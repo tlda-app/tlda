@@ -22,7 +22,10 @@ export function createCloudJoin({ machines = {}, fleetStore }) {
     if (holder?.dead) throw new Error(`${agentId} for cloud session ${session} was retired; reanimate it to rejoin`)
     const heldMachine = holder?.metadata?.cloud_machine ?? null
     if (holder && heldMachine !== machine) throw new Error(`${agentId} joined under cloud machine ${heldMachine}, not ${machine}`)
-    return { agentId, holder, joined: !!holder }
+    // Joined means the reservation finished, not only that the claim wrote its
+    // shell: mint-shell marks the row once its subscriptions are written. A
+    // claim interrupted before that is reserved again rather than skipped.
+    return { agentId, holder, joined: !!holder?.metadata?.mintSubscriptionsWrittenAt }
   }
 
   // Serialized per agent id across the check and the first write, so two

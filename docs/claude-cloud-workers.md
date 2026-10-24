@@ -49,10 +49,11 @@ On startup `scripts/claude-cloud-worker/join.mjs`:
 1. asks the server for this session's identity (`cloud-identity`, with its
    machine): the row that recorded this session, else an id derived from the
    session id, so every join of one session lands on one row;
-2. on the session's first join, reserves that row with the ordinary
-   `mint-shell` (kind `claude`, `metadata.cloud_session_id` and
-   `metadata.cloud_machine`); later joins skip this, so subscriptions stay as
-   the agent left them;
+2. until the row's reservation has finished (mint-shell's
+   `mintSubscriptionsWrittenAt`), reserves it with the ordinary `mint-shell`
+   (kind `claude`, `metadata.cloud_session_id` and `metadata.cloud_machine`);
+   later joins skip this, so subscriptions stay as the agent left them, and a
+   first join interrupted after its claim is completed by the next start;
 3. sets `FLEET_ID` and `FLEET_DAEMON_KEY=claude-cloud-example:cloud` and loads
    the ordinary `mcp-server`, whose login sets the agent's daemon route.
 
@@ -77,9 +78,11 @@ node scripts/claude-cloud-worker/migrate-hosted-bindings.mjs          # plan
 node scripts/claude-cloud-worker/migrate-hosted-bindings.mjs --apply  # record
 ```
 
-run with the server's `TLDA_CONFIG_DIR`, `TLDA_ENV` and `TLDA_FLEET_DB`. It
-records each Claude binding's session and matching machine on the binding's
-existing agent row, so the session rejoins under the identity it has. Then
+run with the server's `TLDA_CONFIG_DIR` and `TLDA_ENV`, and `TLDA_FLEET_DB`
+naming the server's existing database (required; the plan opens it read-only).
+It records each Claude binding's session and matching machine on the binding's
+existing agent row, so the session rejoins under the identity it has, and
+refuses a row that already records a different session or machine. Then
 remove those bindings from `server.yaml` and set `TLDA_CLOUD_MACHINE` in their
 environment. `/mcp/hosted` remains the transport for hosted connections that
 are not on the tailnet, such as ChatGPT conversations.

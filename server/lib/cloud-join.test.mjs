@@ -46,6 +46,11 @@ test('the first claim records session and machine; the row is then joined, and o
   assert.equal(row.metadata.cloud_session_id, 'session_first')
   assert.equal(row.metadata.cloud_machine, 'claude-cloud-a')
   assert.equal(row.metadata.shell, true)
+  // The claim alone is not a finished join: a reservation interrupted here is
+  // made again on the next start rather than skipped forever.
+  assert.deepEqual(await cloud.identity('cse_first', 'claude-cloud-a'), { agent_id: id, joined: false })
+  await cloud.claim(id, 'session_first', 'claude-cloud-a')
+  await store.updateAgentMeta(id, { mintSubscriptionsWrittenAt: '2026-10-24T00:00:00.000Z' })
   assert.deepEqual(await cloud.identity('cse_first', 'claude-cloud-a'), { agent_id: id, joined: true })
   await assert.rejects(cloud.identity('session_first', 'claude-cloud-b'), /joined under cloud machine claude-cloud-a, not claude-cloud-b/)
   await assert.rejects(cloud.claim(id, 'session_first', 'claude-cloud-b'), /joined under cloud machine claude-cloud-a/)
@@ -54,7 +59,7 @@ test('the first claim records session and machine; the row is then joined, and o
 
 test('a row that recorded the session keeps its own id, and one session recorded twice is refused', async t => {
   const { store, join: cloud } = fixture(t)
-  await store.upsertAgent({ id: 'fleet:migrated', friendly_name: 'migrated', human: false, dead: false, metadata: { cloud_session_id: 'session_migrated', cloud_machine: 'claude-cloud-a' } })
+  await store.upsertAgent({ id: 'fleet:migrated', friendly_name: 'migrated', human: false, dead: false, metadata: { cloud_session_id: 'session_migrated', cloud_machine: 'claude-cloud-a', mintSubscriptionsWrittenAt: '2026-10-23T00:00:00.000Z' } })
   assert.deepEqual(await cloud.identity('session_migrated', 'claude-cloud-a'), { agent_id: 'fleet:migrated', joined: true })
   await cloud.claim('fleet:migrated', 'session_migrated', 'claude-cloud-a')
   await assert.rejects(cloud.claim(cloudSessionFleetId('session_migrated'), 'session_migrated', 'claude-cloud-a'), /joins as fleet:migrated/)
@@ -83,16 +88,19 @@ test('two sessions whose derived ids collide cannot both claim the row, even con
 test('the one-time migration records each Claude binding on its own row, and changes nothing without --apply', async t => {
   const { store, join: cloud } = fixture(t)
   const { migrateHostedBindings } = await import('../../scripts/claude-cloud-worker/migrate-hosted-bindings.mjs')
-  await store.upsertAgent({ id: 'fleet:pm', friendly_name: 'pm', human: false, dead: false })
+  await store.upsertAgent({ id: 'fleet:pm', friendly_name: 'pm', human: false, dead: false, metadata: { mintSubscriptionsWrittenAt: '2026-10-23T00:00:00.000Z' } })
+  await store.upsertAgent({ id: 'fleet:elsewhere', friendly_name: 'elsewhere', human: false, dead: false, metadata: { cloud_session_id: 'session_previous', cloud_machine: 'claude-cloud-a' } })
   await store.upsertAgent({ id: 'fleet:other', friendly_name: 'other', human: false, dead: false })
   const serverConfig = { cloudMachines: machines, hostedEvents: { namespace: 'n', callbackOrigins: [], bindings: [
     { recipientId: 'fleet:pm', hostedThreadId: 'cse_pmsession', tokenEnv: 'T', claudeCloud: { mode: 'cli', accountContext: '/accounts/a' } },
     { recipientId: 'fleet:other', hostedThreadId: 'session_other', tokenEnv: 'U', claudeCloud: { mode: 'cli', accountContext: '/accounts/unconfigured' } },
+    { recipientId: 'fleet:elsewhere', hostedThreadId: 'session_new', tokenEnv: 'W', claudeCloud: { mode: 'cli', accountContext: '/accounts/a' } },
     { recipientId: 'fleet:chatgpt', hostedThreadId: 'thread', tokenEnv: 'V' },
   ] } }
   const lines = []
   const dry = await migrateHostedBindings({ serverConfig, fleetStore: store, log: line => lines.push(line) })
-  assert.deepEqual(dry.map(row => [row.recipientId, row.problem]), [['fleet:pm', null], ['fleet:other', '0 cloudMachines entries use account context /accounts/unconfigured']])
+  assert.deepEqual(dry.map(row => [row.recipientId, row.problem]), [['fleet:pm', null], ['fleet:other', '0 cloudMachines entries use account context /accounts/unconfigured'],
+    ['fleet:elsewhere', 'row already records cloud_session_id=session_previous cloud_machine=claude-cloud-a']])
   assert.equal((await store.getAgent('fleet:pm')).metadata?.cloud_session_id, undefined)
   assert.match(lines.at(-1), /Dry run: nothing changed/)
   await migrateHostedBindings({ serverConfig, fleetStore: store, apply: true, log: () => {} })
@@ -100,5 +108,36 @@ test('the one-time migration records each Claude binding on its own row, and cha
   assert.equal(pm.metadata.cloud_session_id, 'session_pmsession')
   assert.equal(pm.metadata.cloud_machine, 'claude-cloud-a')
   assert.equal((await store.getAgent('fleet:other')).metadata?.cloud_session_id, undefined)
+  assert.equal((await store.getAgent('fleet:elsewhere')).metadata.cloud_session_id, 'session_previous', 'an existing record is never overwritten')
   assert.deepEqual(await cloud.identity('session_pmsession', 'claude-cloud-a'), { agent_id: 'fleet:pm', joined: true })
+  const again = []
+  await migrateHostedBindings({ serverConfig, fleetStore: store, apply: true, log: line => again.push(line) })
+  assert.match(again[0], /fleet:pm session_pmsession: already recorded/)
+})
+
+test('the migration command needs an explicit existing database and its dry run writes nothing', async () => {
+  const { execFileSync, spawnSync } = await import('node:child_process')
+  const { createHash } = await import('node:crypto')
+  const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import('node:fs')
+  const script = new URL('../../scripts/claude-cloud-worker/migrate-hosted-bindings.mjs', import.meta.url).pathname
+  const dir = join(root, 'migrate-cli'); mkdirSync(dir)
+  writeFileSync(join(dir, 'daemon.yaml'), JSON.stringify({ environments: { default: 'm', values: { m: { database: 'http://127.0.0.1:1', store: 'http://127.0.0.1:1', licenseKey: '' } } } }))
+  writeFileSync(join(dir, 'server.yaml'), JSON.stringify({ cloudMachines: machines, hostedEvents: { namespace: 'n', callbackOrigins: [], bindings: [{ recipientId: 'fleet:pm', hostedThreadId: 'session_cli', tokenEnv: 'T', claudeCloud: { mode: 'cli', accountContext: '/accounts/a' } }] } }))
+  const db = join(dir, 'fleet.db')
+  const env = { PATH: process.env.PATH, HOME: dir, TLDA_CONFIG_DIR: dir, TLDA_ENV: 'm', T: 'x'.repeat(40) }
+  const missing = spawnSync(process.execPath, [script], { env, encoding: 'utf8' })
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /TLDA_FLEET_DB must name the server's existing fleet database/)
+  assert.equal(spawnSync(process.execPath, [script], { env: { ...env, TLDA_FLEET_DB: db }, encoding: 'utf8' }).status, 1, 'an absent database is not created')
+  assert.equal(existsSync(db), false)
+  const seed = new FleetStore(db, { taskDoc: false })
+  await seed.upsertAgent({ id: 'fleet:pm', friendly_name: 'pm', human: false, dead: false })
+  seed.close()
+  const digest = () => createHash('sha256').update(readFileSync(db)).digest('hex')
+  const before = digest()
+  const out = execFileSync(process.execPath, [script], { env: { ...env, TLDA_FLEET_DB: db }, encoding: 'utf8' })
+  assert.match(out, /fleet:pm session_cli: would record/)
+  assert.equal(digest(), before, 'the dry run leaves the database byte-identical')
+  // A WAL-mode reader may create the -wal/-shm pair; it must hold no frames.
+  assert.ok(!existsSync(db + '-wal') || readFileSync(db + '-wal').length === 0, 'and writes nothing to the write-ahead log')
 })

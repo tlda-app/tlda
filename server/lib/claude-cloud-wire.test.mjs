@@ -548,3 +548,38 @@ test('a row migrated from a hosted binding rejoins under its own id and is woken
     await d.cleanup()
   }
 })
+
+test('a first join interrupted after its claim is completed by the next start, not skipped', { timeout: 120000 }, async () => {
+  const d = await deployment()
+  const { spawn } = await import('node:child_process')
+  const { cloudSessionFleetId } = await import('../../shared/cloud-session-identity.mjs')
+  const MACHINE = 'claude-cloud-wire', SESSION_I = 'session_interruptedwire', id = cloudSessionFleetId(SESSION_I)
+  let child
+  try {
+    d.configure(undefined, { tokenGating: false, cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account } } })
+    // Exactly what the claim writes before mint-shell runs.
+    await d.seed(store => store.upsertAgent({ id, friendly_name: null, labels: [], human: false, dead: false, metadata: { kind: 'claude', shell: true, cloud_session_id: SESSION_I, cloud_machine: MACHINE } }))
+    const rpc = await d.start()
+    assert.deepEqual(await rpc('cloud-identity', { session_id: SESSION_I, machine: MACHINE }), { ok: true, agent_id: id, joined: false })
+    child = spawn(process.execPath, [join(repo, 'scripts/claude-cloud-worker/join.mjs')], { cwd: repo, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH, HOME: join(d.state, 'home'), CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: SESSION_I, TLDA_FLEET_SERVER: d.base, TLDA_CLOUD_MACHINE: MACHINE } })
+    child.stderrText = ''; child.stderr.on('data', chunk => { child.stderrText += chunk })
+    let row = null
+    for (let i = 0; i < 200 && !row; i++) {
+      const agent = await d.seed(store => store.getAgent(id))
+      if (agent?.metadata?.mintSubscriptionsWrittenAt && !agent.metadata.shell) row = agent
+      else await sleep(100)
+    }
+    assert.ok(row, 'the interrupted join was never completed:\n' + child.stderrText)
+    assert.match(child.stderrText, new RegExp(`tlda cloud join: joined as ${id}`))
+    assert.ok(row.friendly_name, 'the reservation that was interrupted now names the agent')
+    assert.ok((await d.seed(store => store.getSubscriptionsByOwner(id))).length > 0, 'and writes its subscriptions')
+    assert.deepEqual(await rpc('cloud-identity', { session_id: SESSION_I, machine: MACHINE }), { ok: true, agent_id: id, joined: true })
+  } catch (error) {
+    error.message += '\nLauncher stderr:\n' + (child?.stderrText || '') + '\nDisposable unified-server log:\n' + d.log()
+    throw error
+  } finally {
+    child?.kill('SIGTERM')
+    await d.cleanup()
+  }
+})
