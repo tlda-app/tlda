@@ -1,14 +1,14 @@
 // A real nats-server for wire tests, running the shipped
 // config/examples/nats-server.conf, and the server config that points a tlda
 // server at it.
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 
 export const NATS_SERVER = process.env.NATS_SERVER || 'nats-server'
-export const HAVE_NATS = spawnSync(NATS_SERVER, ['--version']).status === 0
+export const HAVE_NATS = await new Promise(resolve => execFile(NATS_SERVER, ['--version'], error => resolve(!error)))
 /** node:test options that skip a test, saying why, when there is no nats-server. */
 export const NEED_NATS = { skip: !HAVE_NATS && `no nats-server (tried ${NATS_SERVER}; set NATS_SERVER to its path)` }
 
