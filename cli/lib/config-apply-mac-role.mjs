@@ -108,6 +108,19 @@ export function validateMacRoleConfigChange(before, after) {
     : { added: validateHostedRoleAddition(before, after) }
 }
 
+// Why the declared and installed broker sections differ, by field name only:
+// a value may be anything, including a misplaced secret. Null when equal.
+export function brokerSettingsDrift(declared, installed) {
+  if (isDeepStrictEqual(declared, installed)) return null
+  if (!declared || !installed) return `Declared and installed broker settings differ before apply: section ${declared ? 'not installed' : 'not declared'}`
+  const fields = [...new Set([...Object.keys(declared), ...Object.keys(installed)])]
+    .filter(key => !isDeepStrictEqual(declared[key], installed[key]))
+  const known = ['url', 'maxBytes', 'maxAge', 'duplicateWindow', 'ackWait', 'user', 'passwordEnv', 'clientWebsocketUrl']
+  const named = fields.filter(key => known.includes(key))
+  const unknown = fields.length - named.length
+  return `Declared and installed broker settings differ before apply: ${[...named, ...(unknown ? [`${unknown} unknown field(s)`] : [])].join(', ')}`
+}
+
 export async function transitionMacRoleConfig({ install, stop, start, verify, restore }) {
   await install()
   try {
@@ -227,7 +240,8 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   if (!isDeepStrictEqual(liveConfig.hostedEvents, oldConfig.hostedEvents)) throw new Error('Declared and installed hosted bindings differ before apply')
   if (!isDeepStrictEqual(liveConfig.cloudMachines, oldConfig.cloudMachines)) throw new Error('Declared and installed cloud machines differ before apply')
   if (!isDeepStrictEqual(liveConfig.diskHealth, oldConfig.diskHealth)) throw new Error('Declared and installed disk health settings differ before apply')
-  if (!isDeepStrictEqual(liveConfig.broker, oldConfig.broker)) throw new Error(`Declared and installed broker settings differ before apply: declared ${JSON.stringify(oldConfig.broker ?? null)}, installed ${JSON.stringify(liveConfig.broker ?? null)}`)
+  const brokerDrift = brokerSettingsDrift(oldConfig.broker, liveConfig.broker)
+  if (brokerDrift) throw new Error(brokerDrift)
   const beforeConfigs = [['http://127.0.0.1:5176', oldConfig]]
   const afterConfigs = [['http://127.0.0.1:5176', newConfig]]
   for (const binding of newConfig.hostedEvents.bindings) {

@@ -440,20 +440,26 @@ function validateBrokerConfig(broker, label) {
   const required = ['url', 'maxBytes', 'maxAge', 'duplicateWindow', 'ackWait']
   const optional = ['user', 'passwordEnv', 'clientWebsocketUrl']
   const keys = [...required, ...optional]
+  // Diagnostics here name the field and the rule, never the value: a value in
+  // the wrong place may be a credential, and these messages reach CLI logs.
   if (!isRecord(broker)) throw new Error(`${label}: "broker" must be an object with ${required.join(', ')}`)
   const extra = Object.keys(broker).filter(key => !keys.includes(key))
-  if (extra.length) throw new Error(`${label}: broker supports only ${keys.join(', ')}; unknown key(s): ${extra.join(', ')}`)
-  const plainUrl = (value, protocols) => {
+  if (extra.length) throw new Error(`${label}: broker supports only ${keys.join(', ')}; ${extra.length} unknown key(s)`)
+  // scheme://host:port and nothing else: no credentials, path, query or fragment.
+  const endpoint = (value, protocols) => {
+    if (typeof value !== 'string') return null
     let url
-    try { url = new URL(value) } catch { return false }
-    return typeof value === 'string' && protocols.includes(url.protocol) && !url.username && !url.password
+    try { url = new URL(value) } catch { return null }
+    if (!protocols.includes(url.protocol) || !url.hostname || !url.port || url.username || url.password) return null
+    if ((url.pathname && url.pathname !== '/') || url.search || url.hash || value.includes('?') || value.includes('#')) return null
+    return url
   }
-  if (!plainUrl(broker.url, ['nats:', 'tls:'])) {
-    throw new Error(`${label}: broker.url must be a nats:// or tls:// URL without credentials; got ${JSON.stringify(broker.url ?? null)}`)
+  if (!endpoint(broker.url, ['nats:', 'tls:'])) {
+    throw new Error(`${label}: broker.url must be nats://host:port or tls://host:port, with no credentials, path, query or fragment`)
   }
   validatePositiveInteger(broker.maxBytes, 'broker.maxBytes', label)
   for (const key of ['maxAge', 'duplicateWindow', 'ackWait']) {
-    if (!parseDurationMs(broker[key])) throw new Error(`${label}: broker.${key} must be a duration in ms, s, m or h (e.g. 2m, 336h); got ${JSON.stringify(broker[key] ?? null)}`)
+    if (!parseDurationMs(broker[key])) throw new Error(`${label}: broker.${key} must be a duration in ms, s, m or h (e.g. 2m, 336h)`)
   }
   // The server's own NATS login: both or neither. The password itself lives in
   // the named environment variable, never in this file.
@@ -467,8 +473,9 @@ function validateBrokerConfig(broker, label) {
   // Where /nats is forwarded: the broker's WebSocket listener, on this machine.
   // Absent, /nats does not exist and only the server publishes.
   if (broker.clientWebsocketUrl !== undefined) {
-    if (!plainUrl(broker.clientWebsocketUrl, ['ws:']) || !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(broker.clientWebsocketUrl).hostname)) {
-      throw new Error(`${label}: broker.clientWebsocketUrl must be a ws:// URL on the loopback interface (the tlda server is the only way in); got ${JSON.stringify(broker.clientWebsocketUrl)}`)
+    const url = endpoint(broker.clientWebsocketUrl, ['ws:'])
+    if (!url || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+      throw new Error(`${label}: broker.clientWebsocketUrl must be ws://<loopback>:port on this machine (the tlda server is the only way in), with no credentials, path, query or fragment`)
     }
   }
 }

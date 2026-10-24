@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import YAML from 'yaml'
-import { validateHostedRoleAddition, validateCloudRoleMigration, validateMacRoleConfigChange, transitionMacRoleConfig } from './config-apply-mac-role.mjs'
+import { validateHostedRoleAddition, validateCloudRoleMigration, validateMacRoleConfigChange, transitionMacRoleConfig, brokerSettingsDrift } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
@@ -294,4 +294,40 @@ test('broker changes cannot accompany any unrelated field, hosted change or migr
     mutate(next)
     assert.throws(() => validateMacRoleConfigChange(old, next), /preserve every unrelated/)
   }
+})
+
+// A value in the wrong place may be a credential: refusals and drift reports
+// name fields and rules, never values.
+test('broker refusals and drift reports never repeat a value', () => {
+  const secret = 'SENTINEL-SECRET-4d1f9a'
+  const broker = documentedBroker()
+  const refusals = []
+  for (const invalid of [
+    { ...broker, url: `nats://tlda-server:${secret}@127.0.0.1:4222` },
+    { ...broker, url: `nats://127.0.0.1:4222/?token=${secret}` },
+    { ...broker, url: `nats://127.0.0.1:4222#${secret}` },
+    { ...broker, url: `nats:${secret}` },
+    { ...broker, url: `nats://127.0.0.1:4222/${secret}` },
+    { ...broker, clientWebsocketUrl: `ws://user:${secret}@127.0.0.1:4223` },
+    { ...broker, clientWebsocketUrl: `ws://127.0.0.1:4223/?t=${secret}` },
+    { ...broker, maxAge: secret },
+    { ...broker, ackWait: secret },
+    { ...broker, [secret]: 'x' },
+    { ...broker, password: secret },
+  ]) {
+    try { validateMacRoleConfigChange(before, { ...before, broker: invalid }); refusals.push(null) } catch (error) { refusals.push(error.message) }
+  }
+  assert.equal(refusals.filter(message => message === null).length, 0, 'every invalid section is refused')
+  for (const message of refusals) assert.ok(!message.includes(secret), message)
+
+  for (const [declared, installed] of [
+    [broker, { ...broker, url: `nats://u:${secret}@127.0.0.1:4222` }],
+    [broker, { ...broker, [secret]: secret }],
+    [broker, null], [null, { password: secret }],
+  ]) {
+    const message = brokerSettingsDrift(declared, installed)
+    assert.ok(message && !message.includes(secret), message)
+  }
+  assert.equal(brokerSettingsDrift(broker, structuredClone(broker)), null)
+  assert.match(brokerSettingsDrift(broker, { ...broker, maxBytes: 1 }), /maxBytes/)
 })
