@@ -4,6 +4,7 @@ import { PRIVATE_PAGE_IDENTITY_HEADER, sameCaptureIdentity, serializePrivatePage
 import { EMBEDDED_PAGE_CHROME_CSS, snapshotResources } from '../../shared/html-snapshot-resources.mjs'
 import { assertRecordedPdfResources } from '../sticky/pdfAssets'
 import type { HtmlSnapshot } from '../sticky/htmlSnapshot'
+import { QUARTO_DEFAULT_KATEX_CSS, katexStyles } from './captureKatexStyles'
 import { getToken } from '../authToken'
 import { readClassroomToken } from './classroomToken'
 import { isPrivateTransportUrl, privateCredentials } from './privateTransport'
@@ -129,6 +130,14 @@ async function carriedInput(html: string, pageUrl: URL, signal: AbortSignal, sta
       if (name === 'link') {
         const rel = attribute(child, 'rel').toLowerCase().split(/\s+/)
         if (!rel.includes('stylesheet') || rel.includes('alternate') || child.attrs.some(a => a.name === 'disabled')) continue
+        // Pages built before the course carried its own KaTeX link Quarto's
+        // default CDN stylesheet. That one exact URL is replaced by the app's
+        // bundled copy; every other outside stylesheet is still refused.
+        if (attribute(child, 'href') === QUARTO_DEFAULT_KATEX_CSS) {
+          child.tagName = child.nodeName = 'style'; child.attrs = child.attrs.filter(a => a.name === 'media'); text(child, katexStyles())
+          retained.push(child)
+          continue
+        }
         const url = admitted(attribute(child, 'href'), base)
         const css = await stylesheet(await (await loadBlob(url.href)).text(), url.href)
         child.tagName = child.nodeName = 'style'; child.attrs = child.attrs.filter(a => a.name === 'media'); text(child, css)
