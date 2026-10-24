@@ -8206,7 +8206,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           }
           agentFleetConnections.set(msg.agent_id, ws)
           ws._tldaAgentId = msg.agent_id
-          ws._tldaLoggedInAgentId = msg.agent_id
+          ws._tldaLaunchPrincipal = msg.agent_id
           // BOTH fields, because notification eligibility needs both. This path
           // (b940c4c9e) claimed the new socket with the agent id alone, which was
           // the whole identity a socket had. `6a430a9b5` added `_tldaClientKind`
@@ -8501,8 +8501,7 @@ async function dispatchFleetWsMessage(ws, msg) {
   // The caller is the identity this connection logged in as, never one the
   // message names: a launch spends an account's sessions and records who asked.
   if (type === 'cloud-launch') {
-    const loggedIn = (id, bound) => (id && id === bound ? id : null)
-    const launchedBy = loggedIn(ws._tldaLoggedInAgentId, ws._tldaAgentId) || loggedIn(ws._tldaLoggedInHumanId, ws._tldaHumanId)
+    const launchedBy = ws._tldaLaunchPrincipal || null
     if (!launchedBy) { error('refused: cloud-launch requires a connection logged in as a fleet agent or person; this one is not'); return }
     let launched
     try {
@@ -8546,6 +8545,9 @@ async function dispatchFleetWsMessage(ws, msg) {
       // tlda-feedback subscriptions on close.
       ws._tldaAgentId = agentId
     }
+    // Whatever this socket logged in as before, it now speaks for a reserved
+    // or registered identity nobody logged in as.
+    ws._tldaLaunchPrincipal = null
     const now = new Date().toISOString()
     const existing = await fleetStore.getAgent?.(agentId)
     // The friendly name is set once (first identity creation) and is thereafter owned
@@ -8805,9 +8807,10 @@ async function dispatchFleetWsMessage(ws, msg) {
       await fleetStore.upsertAgent(agent)
       agentFleetConnections.set(loginAgentId, ws)
       ws._tldaAgentId = loginAgentId
-      // A login, as distinct from a shell reservation, which also binds
-      // _tldaAgentId to this socket without anyone having logged in.
-      ws._tldaLoggedInAgentId = loginAgentId
+      // The one identity this socket logged in as, which a launch is
+      // attributed to. A shell reservation or register binds an identity to
+      // the socket too, without a login, and clears this.
+      ws._tldaLaunchPrincipal = loginAgentId
       // What kind of client this connection is, taken from its own login rather
       // than from the agent row, because the row can be stale and this is a fact
       // about THIS socket. See `isMcpChannelSocket`.
@@ -8833,9 +8836,8 @@ async function dispatchFleetWsMessage(ws, msg) {
     await fleetStore.upsertAgent({ ...agent, last_seen: new Date().toISOString() })
     ws._tldaAgentId = null
     humanPresence.attach(ws, agent.id)
-    // A name login, as distinct from register(human), which attaches presence
-    // without one. It names a fleet person; it authenticates no account.
-    ws._tldaLoggedInHumanId = agent.id
+    // A name login names a fleet person; it authenticates no account.
+    ws._tldaLaunchPrincipal = agent.id
     broadcastState(agent.id)
     reply({ id: agent.id, name: agent.friendly_name, human: !!agent.human })
     return

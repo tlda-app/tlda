@@ -426,6 +426,13 @@ test('a logged-in agent launches a cloud session through cloud_launch; the sessi
     await rpc('login', { name: 'person' })
     const byPerson = await rpc('cloud-launch', { ...launchArgs, name: 'person-worker' })
     assert.equal(byPerson.launched_by, 'fleet:person')
+    // Reserving another identity on that socket ends the login: the launch is
+    // not attributed to the person it no longer speaks for. Logging in again
+    // restores it.
+    await rpc('mint-shell', { agent_id: 'fleet:reserved-after-login', kind: 'claude', shell: true })
+    await assert.rejects(rpc('cloud-launch', { ...launchArgs, name: 'stale-worker' }), /refused: cloud-launch requires a connection logged in/)
+    await rpc('login', { name: 'person' })
+    assert.equal((await rpc('cloud-launch', { ...launchArgs, name: 'relogin-worker' })).launched_by, 'fleet:person')
   } catch (error) {
     error.message += '\nLauncher stderr:\n' + children.map(child => child.stderrText).join('\n---\n') + '\nDisposable unified-server log:\n' + d.log()
     throw error
