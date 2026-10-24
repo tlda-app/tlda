@@ -6,6 +6,41 @@ const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, to
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
 const desired = () => ({ ...structuredClone(before), hostedEvents: { ...structuredClone(before.hostedEvents), bindings: [...structuredClone(before.hostedEvents.bindings), binding('fleet:new', 'session_new')] } })
 
+const openaiBefore = () => ({ ...structuredClone(before), hostedEvents: { ...structuredClone(before.hostedEvents), bindings: [
+  ...structuredClone(before.hostedEvents.bindings),
+  { recipientId: 'fleet:parent', hostedThreadId: 'existing-parent-task', tokenEnv: 'OPENAI_TOKEN', documentRead: true, fleetRead: true, fleetChat: { mode: 'local' } },
+] } })
+const openaiDesired = () => {
+  const value = openaiBefore(), parent = value.hostedEvents.bindings[1]
+  parent.openaiCloud = { owner: 'existing-connection', sessionHash: 'a'.repeat(64) }
+  value.hostedEvents.bindings.push({ ...structuredClone(parent), recipientId: 'fleet:pm', hostedThreadId: 'existing-pm-task',
+    openaiCloud: { owner: 'existing-connection', sessionHash: 'b'.repeat(64) } })
+  return value
+}
+
+test('role apply admits only paired OpenAI parent enrollment and one same-credential, same-scope member', () => {
+  assert.deepEqual(validateHostedRoleAddition(openaiBefore(), openaiDesired()).map(row => row.recipientId), ['fleet:pm'])
+  assert.deepEqual(validateHostedRoleAddition(openaiDesired(), openaiDesired()), [])
+})
+
+test('OpenAI role apply rejects scope, credential, owner, existing-route and unrelated configuration changes', () => {
+  for (const mutate of [
+    c => { c.hostedEvents.bindings.pop() },
+    c => { delete c.hostedEvents.bindings[1].openaiCloud },
+    c => { c.hostedEvents.bindings[2].tokenEnv = 'NEW_TOKEN' },
+    c => { c.hostedEvents.bindings[2].openaiCloud.owner = 'another-owner' },
+    c => { c.hostedEvents.bindings[2].fleetRead = false },
+    c => { c.hostedEvents.bindings[1].fleetChat = { mode: 'scoped', to: 'fleet:other' } },
+    c => { c.hostedEvents.bindings[1].hostedThreadId = 'different-parent' },
+    c => { c.hostedEvents.bindings[0].fleetRead = false },
+    c => { c.hostedEvents.callbackOrigins.push('https://other.example') },
+    c => { c.hostedEvents.bindings.push({ ...binding('fleet:extra', 'session_extra') }) },
+    c => { c.hostedEvents.bindings.push({ ...structuredClone(c.hostedEvents.bindings[2]), recipientId: 'fleet:extra', hostedThreadId: 'extra-task', openaiCloud: { owner: 'existing-connection', sessionHash: 'c'.repeat(64) } }) },
+  ]) { const value = openaiDesired(); mutate(value); assert.throws(() => validateHostedRoleAddition(openaiBefore(), value)) }
+  const changed = openaiDesired(); changed.hostedEvents.bindings[1].openaiCloud.sessionHash = 'c'.repeat(64)
+  assert.throws(() => validateHostedRoleAddition(openaiDesired(), changed), /preserve existing binding/)
+})
+
 test('role apply admits an addition for the existing Claude owner without changing the old seat', () => {
   assert.deepEqual(validateHostedRoleAddition(before, desired()).map(b => b.recipientId), ['fleet:new'])
   assert.deepEqual(validateHostedRoleAddition(before, structuredClone(before)), [])

@@ -85,14 +85,15 @@ hostedEvents:
 The example is not a runnable platform configuration. Keep `namespace` stable
 for the lifetime of this deployment's fleet database. Each binding needs a
 different existing nonhuman, nondead fleet identity and hosted thread. Token
-variables and secret values must also be distinct except for one owner's
-Claude cloud sessions sharing an `accountContext`; see
-[Claude cloud workers](claude-cloud-workers.md). Shared tokens require the
-session header to select an explicitly configured binding. Provision a randomly
+variables and secret values must also be distinct except within an explicitly
+configured cloud owner: Claude sessions sharing an `accountContext`, or OpenAI
+conversations sharing `openaiCloud.owner`. See
+[Claude cloud workers](claude-cloud-workers.md) and the OpenAI routing section
+below. Claude shared tokens require the session header. Provision a randomly
 generated secret of at least 32 bytes through the deployment's secret store.
 The server rejects values shorter than 32 characters, unauthorized sharing, and reuse of the ordinary read, write,
 or agent token. Authentication is enforced even when general TLDA token gating
-is disabled. The client receives only its configured recipient's capabilities.
+is disabled. Tool execution uses only the selected binding's capabilities.
 
 The platform supplies its callback URL and signing secret in `events/subscribe`,
 after authenticated `server/discover` and `events/list`. An empty allowlist lets
@@ -168,6 +169,78 @@ The operator supplies the thread binding after verifying it against the hosted
 platform. Message content, subscription arguments, and tool arguments cannot
 replace that binding. `hosted_binding` returns the trusted pair. A binding does
 not itself create a hosted session or grant permission to send it a message.
+
+### Optional OpenAI conversation routing
+
+This source supports selecting an explicitly configured member of one OpenAI
+connection using `_meta["openai/session"]`. The existing bearer credential
+authenticates the connection owner. The metadata and `X-Tlda-Hosted-Thread`
+header are **caller-controlled selectors**, not signed provider context or
+independent proof of task identity. A bearer holder can select any configured
+member of that credential's owner group. This provides conversation attribution;
+it does not isolate tasks from a holder of the shared credential. Approve that
+authority explicitly before activation. Use separate credentials when that
+authority sharing is unacceptable. No claim that OpenAI originated a request is
+derived from its metadata, client name, or callback origin.
+
+Add `openaiCloud: {owner, sessionHash}` only to approved bindings. `owner` is a
+deployment-owned connection label, not an OpenAI account assertion. `sessionHash`
+is the full lowercase SHA-256 fingerprint of the opaque conversation metadata;
+it is not a credential or the public hosted task ID. Each owner needs distinct
+fingerprints and each binding retains its canonical recipient and hosted task.
+For example, replace these placeholders in private deployment configuration:
+
+```yaml
+recipientId: fleet:existing-worker
+hostedThreadId: <verified-existing-hosted-task>
+tokenEnv: EXISTING_OPENAI_OWNER_TOKEN
+openaiCloud:
+  owner: approved-connection
+  sessionHash: <full-64-character-lowercase-conversation-fingerprint>
+```
+
+The same token variable and value may be shared only within this explicit owner;
+cross-owner and Claude/OpenAI sharing are rejected. Omitted `openaiCloud` preserves
+legacy and Claude routing. On an enrolled connection, a tool call without a
+recognized conversation refuses with 401; it does not inherit the parent. An
+explicit bearer-owned thread header remains available for operator configuration
+readback. When both selectors are supplied, they must select the same member.
+The selected binding's document, fleet and chat scopes, receipts and retry
+identity apply without combining permissions from other members.
+
+Generic discovery can omit conversation metadata. It advertises the live members
+and available tools authorized by that credential, without claiming a reserved
+member. Event subscribe/refresh/unsubscribe can also omit conversation metadata:
+their explicit `arguments.recipient_id` must name a member authorized by that
+credential. Any supplied conversation or thread selector must agree with it.
+Existing callback verification, allowlists, persistence, expiry and mutation
+serialization still apply. Owner enrollment preserves existing parent callback
+ownership when its namespace, canonical recipient, hosted task and credential
+remain unchanged. It creates no subscriptions and starts no hosted turn.
+
+Before enrollment, an authenticated native `hosted_binding` call returns the
+usual pair plus `conversation_fingerprint` when valid conversation metadata is
+present. It exposes no raw session, subject or bearer and performs no enrollment.
+After enrollment, `configured_conversation_fingerprint` also reports the loaded
+selector. Keep selectors in private deployment configuration. A truncated trace
+digest cannot supply the full selector. A header-only operator read confirms
+loaded configuration; it does not prove native conversation selection.
+
+The existing Mac role apply path admits one unchanged non-Claude parent enrolled
+with `openaiCloud` together with exactly one new member using the same owner,
+credential variable and read/chat scopes. Existing Claude and other bindings,
+callback settings and unrelated configuration must remain unchanged. It retains
+exact prior authority and restores it before recovery startup on failure. Code
+deployment with the old configuration followed by binding activation requires
+two separate interruptions of testing, preview, static, executor,
+preview-integration and voice. Neither stage runs as part of source preparation.
+Before activation, review the exact diff and approve the owner-sharing scope.
+After activation, require native parent/worker binding and inbox/ack/chat checks,
+preserved Claude access, and an actual later worker turn from its own verified
+subscription. Isolated HTTP tests and callback receipt do not establish that
+hosted acceptance.
+
+### Shared adapter operation
 
 Use one unified-server process for this adapter. Its subscription mutations,
 in-flight coalescing, and receipt signing key are process-local; multiple replicas

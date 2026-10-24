@@ -15,14 +15,29 @@ export function validateHostedRoleAddition(before, after) {
   validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
   const { hostedEvents: oldHosted, ...oldRest } = before
   const { hostedEvents: newHosted, ...newRest } = after
-  if (!isDeepStrictEqual(oldRest, newRest) || !oldHosted || !newHosted) throw new Error('Role apply accepts only additions to existing hosted bindings')
+  if (!isDeepStrictEqual(oldRest, newRest) || !oldHosted || !newHosted) throw new Error('Role apply accepts only hosted binding additions and explicit OpenAI parent enrollment')
   const { bindings: oldBindings, ...oldSettings } = oldHosted
   const { bindings: newBindings, ...newSettings } = newHosted
   if (!isDeepStrictEqual(oldSettings, newSettings)) throw new Error('Role apply cannot change hosted namespace or callback settings')
+  const enrolled = []
   for (const binding of oldBindings) {
-    if (!newBindings.some(row => isDeepStrictEqual(row, binding))) throw new Error(`Role apply must preserve existing binding ${binding.recipientId}`)
+    const next = newBindings.find(row => row.recipientId === binding.recipientId)
+    if (isDeepStrictEqual(next, binding)) continue
+    const { openaiCloud, ...preserved } = next || {}
+    if (!binding.claudeCloud && !binding.openaiCloud && openaiCloud && isDeepStrictEqual(preserved, binding)) enrolled.push(next)
+    else throw new Error(`Role apply must preserve existing binding ${binding.recipientId}`)
   }
   const added = newBindings.filter(binding => !oldBindings.some(row => row.recipientId === binding.recipientId))
+  const openai = added.filter(binding => binding.openaiCloud)
+  if (enrolled.length || openai.length) {
+    if (enrolled.length !== 1 || added.length !== 1 || openai.length !== 1) throw new Error('Role apply permits only one OpenAI parent enrollment and one new member together')
+    const parent = enrolled[0], member = openai[0]
+    const parentScope = { ...parent }, memberScope = { ...member }
+    for (const scope of [parentScope, memberScope]) for (const key of ['recipientId', 'hostedThreadId', 'openaiCloud']) delete scope[key]
+    if (member.openaiCloud.owner !== parent.openaiCloud.owner || !isDeepStrictEqual(parentScope, memberScope)
+      || newBindings.filter(row => row.openaiCloud?.owner === parent.openaiCloud.owner).length !== 2) throw new Error('Role apply OpenAI member must preserve the enrolled parent credential and scopes')
+    return added
+  }
   for (const binding of added) {
     if (!binding.claudeCloud || !oldBindings.some(row => row.tokenEnv === binding.tokenEnv && isDeepStrictEqual(row.claudeCloud, binding.claudeCloud))) throw new Error('Role apply additions must use an existing Claude owner account and credential variable')
   }
@@ -86,7 +101,9 @@ async function verifyBindings(origin, config, environment) {
     } } }) })
     const value = result.result?.structuredContent
     if (result.error || result.result?.isError || value?.recipient_id !== binding.recipientId || value?.hosted_thread_id !== binding.hostedThreadId) throw new Error(`Hosted binding not confirmed for ${binding.recipientId} / ${binding.hostedThreadId}`)
+    if (binding.openaiCloud && value.configured_conversation_fingerprint !== binding.openaiCloud.sessionHash) throw new Error(`Configured OpenAI conversation fingerprint not confirmed for ${binding.recipientId}`)
     console.log(`Verified hosted binding ${binding.recipientId} / ${binding.hostedThreadId}`)
+    if (binding.openaiCloud) console.log('  Configuration loaded; native conversation selection and subsequent-turn acceptance require actual hosted client checks.')
   }
 }
 
@@ -149,6 +166,9 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   const rows = added.length ? [{ source, installed, before, after }] : []
   console.log(`Role: ${role}; revision: ${sha}; changed configuration files: ${rows.length}`)
   for (const row of rows) console.log(`  ${row.source} -> ${row.installed}`)
+  for (const binding of newConfig.hostedEvents.bindings) {
+    if (binding.openaiCloud && !oldConfig.hostedEvents.bindings.find(row => row.recipientId === binding.recipientId)?.openaiCloud) console.log(`  Configure OpenAI conversation for ${binding.recipientId}`)
+  }
   for (const binding of added) console.log(`  Add hosted binding ${binding.recipientId} / ${binding.hostedThreadId}; credential variable ${binding.tokenEnv}`)
   console.log('Restart scope: testing, preview, static, executor, preview-integration, voice. No launchd or network changes.')
   if (dryRun) { console.log('Dry run: no configuration files or processes changed.'); return }

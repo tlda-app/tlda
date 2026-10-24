@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+import express from 'express'
+import { createHostedEvents, HOSTED_EVENT_NAME, MCP_VERSION } from './hosted-events.mjs'
+import { createHostedEventsRouter } from '../routes/hosted-events.mjs'
+import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
+
+const root = mkdtempSync(join(tmpdir(), 'tlda-openai-routing-'))
+process.env.TLDA_CONFIG_DIR = root
+writeFileSync(join(root, 'server.yaml'), '{}\n')
+const { FleetStore } = await import('./fleet-store.mjs')
+after(() => rmSync(root, { recursive: true, force: true }))
+const hash = value => createHash('sha256').update(value).digest('hex')
+const session = { parent: 'opaque-parent-conversation', pm: 'opaque-pm-conversation', foreign: 'opaque-other-owner-conversation' }
+const binding = name => ({ recipientId: `fleet:${name}`, hostedThreadId: `task-${name}`, tokenEnv: name === 'foreign' ? 'OTHER_TOKEN' : 'OWNER_TOKEN',
+  openaiCloud: { owner: name === 'foreign' ? 'other-owner' : 'test-owner', sessionHash: hash(session[name]) },
+  fleetChat: { mode: 'scoped', to: 'fleet:peer' }, fleetRead: true, documentRead: true })
+const config = () => ({ namespace: 'openai-test', callbackOrigins: ['https://callback.example'], bindings: [binding('parent'), binding('pm'), binding('foreign')] })
+const eventParams = (recipient, path = recipient) => ({ name: HOSTED_EVENT_NAME, arguments: { recipient_id: `fleet:${recipient}` },
+  delivery: { mode: 'webhook', url: `https://callback.example/${path}`, secret: 'whsec_' + Buffer.alloc(32, 3).toString('base64') }, ttlMs: 60000 })
+
+async function setup(t, customize = () => {}) {
+  const store = new FleetStore(join(root, randomBytes(6).toString('hex') + '.db'), { taskDoc: false })
+  const environment = { OWNER_TOKEN: randomBytes(32).toString('hex'), OTHER_TOKEN: randomBytes(32).toString('hex') }
+  const selected = config(), claims = [], sends = [], posts = [], observations = []
+  customize(selected, environment)
+  for (const id of [...selected.bindings.map(row => row.recipientId), 'fleet:peer', 'fleet:outside']) {
+    await store.upsertAgent({ id, friendly_name: id.slice(6), human: false, dead: false, metadata: { shell: 'reserved' } })
+  }
+  const post = async (url, request) => {
+    const body = JSON.parse(request.body); posts.push({ url, body })
+    return { status: 200, body: JSON.stringify(body.type === 'verification' ? { challenge: body.challenge } : {}) }
+  }
+  const service = createHostedEvents(selected, { fleetStore: store, environment, post, onClaim: id => claims.push(id),
+    queueCli: async () => { throw new Error('this source check must not invoke a provider CLI') },
+    sendChat: async (payload, guards) => {
+      await guards?.authorizeRecipients?.(['fleet:peer']); sends.push(payload)
+      const prior = await store.getChatRequestResult(payload.metadata.client_request_key, payload.metadata.client_request_hash)
+      if (prior?.conflict) throw Object.assign(new Error('request id conflicts'), { code: 'request-id-conflict' })
+      if (prior?.result) return prior.result
+      const event = await store.insertEventRecord({ type: 'chat', from: payload.from, to: 'fleet:peer', text: payload.message, metadata: payload.metadata }, { notify: false })
+      return { ok: true, event_ids: [Number(event.id)] }
+    } })
+  const app = express(); app.use(createHostedEventsRouter(service, { observe: value => observations.push(value) }))
+  const server = app.listen(0, '127.0.0.1'); await new Promise(done => server.once('listening', done))
+  t.after(async () => { server.closeAllConnections(); await new Promise(done => server.close(done)); store.close() })
+  const url = `http://127.0.0.1:${server.address().port}/mcp/hosted`
+  async function rpc(method, params = {}, { conversation, credential = environment.OWNER_TOKEN, thread, raw } = {}) {
+    const response = await fetch(url, { method: 'POST', headers: {
+      authorization: 'Bearer ' + credential, 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': method,
+      ...(method === 'tools/call' ? { 'mcp-name': params.name } : {}), ...(thread ? { 'x-tlda-hosted-thread': thread } : {}),
+    }, body: raw ?? JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params, _meta: {
+      'io.modelcontextprotocol/protocolVersion': MCP_VERSION,
+      'io.modelcontextprotocol/clientInfo': { name: 'isolated-http-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {},
+      ...(conversation !== undefined ? { 'openai/session': conversation } : {}),
+    } } }) })
+    return { status: response.status, body: await response.json() }
+  }
+  const call = (name, args = {}, options = {}) => rpc('tools/call', { name, arguments: args }, options)
+  return { store, environment, config: selected, claims, sends, posts, observations, post, service, rpc, call }
+}
+
+test('OpenAI schema confines token sharing and full conversation selectors to one explicit owner', async t => {
+  assert.doesNotThrow(() => validateHostedEventsConfig(config()))
+  for (const mutate of [
+    c => { c.bindings[1].openaiCloud.sessionHash = 'a'.repeat(16) },
+    c => { c.bindings[1].openaiCloud.sessionHash = c.bindings[0].openaiCloud.sessionHash },
+    c => { c.bindings[1].openaiCloud.owner = '' },
+    c => { c.bindings[1].openaiCloud.owner = 'other-owner' },
+    c => { c.bindings[1].openaiCloud.extra = true },
+    c => { c.bindings[1].claudeCloud = { mode: 'cli', accountContext: '/srv/example' } },
+  ]) { const c = config(); mutate(c); assert.throws(() => validateHostedEventsConfig(c)) }
+  const f = await setup(t)
+  assert.throws(() => createHostedEvents(f.config, { fleetStore: f.store, environment: { ...f.environment, OTHER_TOKEN: f.environment.OWNER_TOKEN } }), /one explicit cloud owner/)
+  assert.throws(() => createHostedEvents(f.config, { fleetStore: f.store, environment: { ...f.environment, TLDA_TOKEN_RW: f.environment.OWNER_TOKEN } }), /operator token/)
+})
+
+test('native HTTP selects the PM conversation and claims only the selected shell', async t => {
+  const f = await setup(t)
+  assert.equal((await f.rpc('server/discover')).status, 200)
+  assert.deepEqual(f.claims, [], 'owner discovery does not log in an arbitrary member')
+  assert.deepEqual((await f.rpc('events/list')).body.result.events[0].inputSchema.properties.recipient_id.enum, ['fleet:parent', 'fleet:pm'])
+  const pm = await f.call('hosted_binding', {}, { conversation: session.pm })
+  assert.equal(pm.status, 200)
+  assert.deepEqual(pm.body.result.structuredContent, { recipient_id: 'fleet:pm', hosted_thread_id: 'task-pm',
+    conversation_fingerprint: hash(session.pm), configured_conversation_fingerprint: hash(session.pm) })
+  assert.deepEqual(f.claims, ['fleet:pm'])
+  assert.equal((await f.store.getAgent('fleet:parent')).metadata.shell, 'reserved')
+  assert.equal((await f.call('hosted_binding', {}, { conversation: session.parent })).body.result.structuredContent.recipient_id, 'fleet:parent')
+  assert.deepEqual((await f.rpc('events/list', {}, { conversation: session.pm })).body.result.events[0].inputSchema.properties.recipient_id.enum, ['fleet:pm'])
+  // This is deliberate: a bearer holder can supply either routing label.
+  // The test does not certify provider-signed context or task isolation.
+  assert.equal((await f.call('hosted_binding', {}, { conversation: session.pm })).status, 200)
+})
+
+test('unknown, foreign-owner, missing and conflicting selectors cannot fall back to parent', async t => {
+  const f = await setup(t)
+  for (const options of [
+    {}, { conversation: 'unknown-conversation' }, { conversation: session.foreign }, { conversation: null }, { conversation: 1 },
+    { conversation: '' }, { conversation: 'x'.repeat(4097) },
+    { conversation: session.pm, thread: 'task-parent' }, { conversation: session.pm, thread: 'task-foreign' },
+    { conversation: session.pm, credential: f.environment.OTHER_TOKEN },
+    { conversation: session.pm, thread: 'nonexistent-thread' },
+  ]) assert.equal((await f.call('hosted_binding', {}, options)).status, 401, JSON.stringify(options))
+  assert.deepEqual(f.claims, [])
+  assert.equal((await f.rpc('server/discover', {}, { credential: 'wrong', raw: '{' })).status, 401, 'authentication precedes JSON parsing')
+  assert.equal((await f.call('hosted_binding', {}, { conversation: session.pm, thread: 'task-pm' })).status, 200)
+  const configured = await f.call('hosted_binding', {}, { thread: 'task-pm' })
+  assert.equal(configured.status, 200, 'explicit bearer-owned header supports operator configuration readback')
+  assert.equal(configured.body.result.structuredContent.conversation_fingerprint, undefined, 'header readback is not native selection proof')
+})
+
+test('HTTP inbox receipts, chat sender and read scopes follow the selected member', async t => {
+  const f = await setup(t, c => { c.bindings[1].documentRead = false; c.bindings[1].fleetRead = false })
+  const insert = async name => Number((await f.store.insertEventRecord({ type: 'chat', from: 'fleet:peer', to: `fleet:${name}`, text: name }, { notify: false })).id)
+  const parentId = await insert('parent'), pmId = await insert('pm')
+  const parent = (await f.call('inbox', {}, { conversation: session.parent })).body.result.structuredContent
+  const pm = (await f.call('inbox', {}, { conversation: session.pm })).body.result.structuredContent
+  assert.deepEqual(pm.messages.map(row => row.id), [pmId]); assert.deepEqual(parent.messages.map(row => row.id), [parentId])
+  assert.equal((await f.call('ack_inbox', { fetched_receipt: parent.fetched_receipt, event_ids: [parentId] }, { conversation: session.pm })).status, 400)
+  assert.equal((await f.call('ack_inbox', { fetched_receipt: pm.fetched_receipt, event_ids: [pmId] }, { conversation: session.pm })).status, 200)
+  assert.equal(await f.store.isUnreadPending(parentId, 'fleet:parent'), true)
+  assert.equal((await f.call('thread', { agent_id: 'fleet:parent' }, { conversation: session.pm })).status, 400)
+  assert.equal((await f.call('roster', {}, { conversation: session.pm })).status, 400)
+  const args = { to: 'fleet:peer', message: 'PM result', request_id: 'stable-pm-result' }
+  const sent = await f.call('chat', args, { conversation: session.pm })
+  assert.equal(sent.status, 200)
+  const event = await f.store.getEventById(sent.body.result.structuredContent.event_ids[0])
+  assert.equal(event.from, 'fleet:pm'); assert.equal(event.text, 'PM result')
+  const retry = await f.call('chat', args, { conversation: session.pm })
+  assert.equal(retry.status, 200); assert.deepEqual(retry.body.result.structuredContent.event_ids, sent.body.result.structuredContent.event_ids)
+  assert.equal((await f.call('chat', { ...args, message: 'conflicting result' }, { conversation: session.pm })).status, 400)
+  assert.equal(f.sends[0]._tempId, f.sends[1]._tempId, 'selection retains stable request identity')
+  assert.equal((await f.call('chat', { ...args, from: 'fleet:parent' }, { conversation: session.pm })).status, 400)
+  assert.equal((await f.call('chat', { ...args, to: 'fleet:outside' }, { conversation: session.pm })).status, 400)
+})
+
+test('metadata-free event lifecycle stays within the bearer group and preserves parent subscriptions', async t => {
+  const f = await setup(t)
+  const legacyParent = { ...binding('parent') }; delete legacyParent.openaiCloud
+  const old = createHostedEvents({ ...f.config, bindings: [legacyParent] }, { fleetStore: f.store, environment: f.environment, post: f.post })
+  const oldBinding = await old.authenticate('Bearer ' + f.environment.OWNER_TOKEN)
+  const parentSubscription = await old.subscribe(oldBinding, eventParams('parent'))
+  assert.equal(await f.service.hasRoute('fleet:parent'), true, 'enrollment does not invalidate existing callback ownership')
+  assert.equal((await f.rpc('events/subscribe', eventParams('foreign'))).status, 401)
+  assert.equal((await f.rpc('events/subscribe', eventParams('parent'), { conversation: session.pm })).status, 401)
+  assert.equal((await f.rpc('events/subscribe', eventParams('pm'), { thread: 'task-parent' })).status, 401)
+  const first = await f.rpc('events/subscribe', eventParams('pm'))
+  assert.equal(first.status, 200)
+  const renewed = await f.rpc('events/subscribe', eventParams('pm'))
+  assert.equal(renewed.body.result.id, first.body.result.id)
+  const restart = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
+  assert.equal(await restart.hasRoute('fleet:pm'), true)
+  const event = await f.store.insertEventRecord({ type: 'chat', from: 'fleet:peer', to: 'fleet:pm', text: 'wake test' }, { notify: false })
+  const notified = await f.service.notify('fleet:pm', { sourceEventId: Number(event.id) })
+  assert.equal(notified.ok, true); assert.equal(notified.delivered, false)
+  assert.equal(f.posts.at(-1).body.data.hosted_thread_id, 'task-pm')
+  const stop = eventParams('pm'); delete stop.delivery.secret; delete stop.ttlMs
+  assert.equal((await f.rpc('events/unsubscribe', stop)).status, 200)
+  assert.equal(await f.service.hasRoute('fleet:pm'), false)
+  assert.ok(await f.store.getHostedEventSubscription(parentSubscription.id))
+  assert.equal(await f.service.hasRoute('fleet:parent'), true)
+})
+
+test('legacy and both Claude sessions preserve existing selection semantics', async t => {
+  const f = await setup(t, (c, environment) => {
+    environment.CLAUDE_TOKEN = randomBytes(32).toString('hex'); environment.LEGACY_TOKEN = randomBytes(32).toString('hex')
+    c.bindings.push({ recipientId: 'fleet:legacy', hostedThreadId: 'legacy-thread', tokenEnv: 'LEGACY_TOKEN' },
+      ...['one', 'two'].map(name => ({ recipientId: `fleet:claude-${name}`, hostedThreadId: `session_${name}`, tokenEnv: 'CLAUDE_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/example' } })))
+  })
+  assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.LEGACY_TOKEN })).body.result.structuredContent.recipient_id, 'fleet:legacy')
+  assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN })).status, 401)
+  for (const name of ['one', 'two']) {
+    const result = await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN, thread: `session_${name}` })
+    assert.equal(result.status, 200); assert.equal(result.body.result.structuredContent.recipient_id, `fleet:claude-${name}`)
+  }
+  assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN, thread: 'task-pm' })).status, 401)
+  await f.store.upsertAgent({ id: 'fleet:claude-one', dead: true })
+  assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN })).status, 401, 'a retired member does not make a shared Claude token unambiguous')
+  assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN, thread: 'session_two' })).status, 200)
+})
+
+test('revoked members cannot execute or appear in generic owner discovery', async t => {
+  const f = await setup(t)
+  await f.store.upsertAgent({ id: 'fleet:parent', dead: true })
+  assert.deepEqual((await f.rpc('events/list')).body.result.events[0].inputSchema.properties.recipient_id.enum, ['fleet:pm'])
+  assert.equal((await f.call('hosted_binding', {}, { conversation: session.parent })).status, 401)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: session.pm })).status, 200)
+  f.environment.OWNER_TOKEN = randomBytes(32).toString('hex')
+  assert.equal((await f.call('hosted_binding', {}, { conversation: session.pm })).status, 401, 'runtime credential replacement revokes the loaded route')
+})
+
+test('pre-enrollment fingerprint is read-only and exposes no raw provider metadata', async t => {
+  const f = await setup(t, c => { c.bindings = [binding('parent')]; delete c.bindings[0].openaiCloud })
+  const ordinary = await f.call('hosted_binding')
+  assert.deepEqual(ordinary.body.result.structuredContent, { recipient_id: 'fleet:parent', hosted_thread_id: 'task-parent' })
+  const enrollment = await f.call('hosted_binding', {}, { conversation: session.pm })
+  assert.equal(enrollment.status, 200)
+  assert.equal(enrollment.body.result.structuredContent.conversation_fingerprint, hash(session.pm))
+  for (const value of [session.pm, f.environment.OWNER_TOKEN]) {
+    assert.equal(JSON.stringify(enrollment).includes(value), false)
+    assert.equal(JSON.stringify(f.observations).includes(value), false)
+  }
+  assert.equal(f.config.bindings[0].openaiCloud, undefined, 'reading a fingerprint never enrolls a conversation')
+})

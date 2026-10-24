@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
+import { hostedBindingOwner, validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 import { callbackUrl, postWebhook, signingKey, webhookHeaders } from './hosted-event-webhook.mjs'
 import { createHostedFleetReader } from './hosted-fleet-reader.mjs'
 import { createHostedMessaging } from './hosted-messaging.mjs'
@@ -9,6 +9,8 @@ import { createClaudeCloudDispatcher } from './claude-cloud-dispatch.mjs'
 export const HOSTED_EVENT_NAME = 'tlda.inbox.notification'
 export const MCP_VERSION = '2026-07-28'
 const digest = value => createHash('sha256').update(value).digest('hex')
+// A caller-controlled routing label, never an authentication claim.
+const openaiConversationFingerprint = session => typeof session === 'string' && session.length > 0 && session.length <= 4096 ? digest(session) : null
 const equal = (a, b) => typeof a === 'string' && typeof b === 'string' && timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest())
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
 export class HostedRpcError extends Error {
@@ -37,8 +39,8 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   const receiptKey = randomBytes(32)
   for (const entry of config.bindings) {
     const token = environment[entry.tokenEnv]
-    const owner = entry.claudeCloud ? `claude:${entry.claudeCloud.accountContext}` : `binding:${entry.recipientId}`
-    if (typeof token !== 'string' || token.length < 32 || (tokens.has(token) && tokens.get(token) !== owner)) throw new Error('hostedEvents requires secret environment values of at least 32 characters, shared only by one owner\'s Claude cloud sessions')
+    const owner = hostedBindingOwner(entry)
+    if (typeof token !== 'string' || token.length < 32 || (tokens.has(token) && tokens.get(token) !== owner)) throw new Error('hostedEvents requires secret environment values of at least 32 characters, shared only within one explicit cloud owner')
     if (['TLDA_TOKEN_READ', 'TLDA_TOKEN_RW', 'TLDA_TOKEN_AGENT'].some(key => environment[key] === token)) throw new Error('hostedEvents must not reuse an operator token')
     tokens.set(token, owner)
     bindings.set(entry.recipientId, { ...entry, token, key: digest(JSON.stringify([config.namespace, entry.recipientId, entry.hostedThreadId, token])) })
@@ -72,18 +74,50 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     return (await fleetStore.listHostedEventSubscriptions(binding.recipientId, binding.key)).filter(row => row.expires_at > now())
   }
   const messaging = createHostedMessaging({ fleetStore, sendChat, active: allowed })
-  async function authenticate(header, thread) {
+  async function authenticateOwner(header) {
     const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : ''
-    const holders = [...bindings.values()].filter(value => equal(token, value.token))
-    const binding = thread ? holders.find(value => value.hostedThreadId === thread) : holders.length === 1 ? holders[0] : null
-    if (!await allowed(binding)) return null
+    const holders = [...bindings.values()].filter(binding => equal(token, binding.token))
+    for (const binding of holders) if (await allowed(binding)) return holders
+    return null
+  }
+  async function claim(binding) {
     // A worker minted as a shell has no daemon login; its first authenticated
     // contact here is that login. Rows that are not reserved shells are untouched.
     if ((await fleetStore.getAgent(binding.recipientId))?.metadata?.shell) {
       await fleetStore.updateAgentMeta(binding.recipientId, { shell: null })
       await onClaim(binding.recipientId)
     }
-    return binding
+  }
+  async function resolveRequest(holders, thread, method, params) {
+    if (!holders?.length) return null
+    const explicit = thread ? holders.find(value => value.hostedThreadId === thread) : null
+    if (thread && !explicit) return null
+    const fingerprint = openaiConversationFingerprint(params._meta?.['openai/session'])
+    let binding, discoveryBindings = null
+    if (holders[0].openaiCloud) {
+      // The bearer owns this entire group. Metadata and headers select within
+      // it; neither proves that the caller is OpenAI or owns a particular task.
+      const hasSession = Object.hasOwn(params._meta || {}, 'openai/session')
+      const conversation = hasSession && fingerprint ? holders.find(value => value.openaiCloud.sessionHash === fingerprint) : null
+      if (hasSession && !conversation) return null
+      const event = ['events/subscribe', 'events/unsubscribe'].includes(method)
+      const recipient = event ? holders.find(value => value.recipientId === params.arguments?.recipient_id) : null
+      if (event && !recipient) return null
+      binding = conversation || explicit || recipient
+      if ([conversation, explicit, recipient].some(value => value && value !== binding)) return null
+      if (!binding && ['server/discover', 'tools/list', 'events/list'].includes(method)) {
+        discoveryBindings = []
+        for (const value of holders) if (await allowed(value)) discoveryBindings.push(value)
+        binding = discoveryBindings[0]
+      }
+    } else binding = explicit || (holders.length === 1 ? holders[0] : null)
+    if (!binding || !await allowed(binding)) return null
+    // Generic owner discovery must not claim an arbitrary reserved member.
+    if (!discoveryBindings) await claim(binding)
+    return { binding, discoveryBindings: discoveryBindings || [binding], fingerprint }
+  }
+  async function authenticate(header, thread) {
+    return (await resolveRequest(await authenticateOwner(header), thread, 'tools/call', {}))?.binding || null
   }
   function subscriptionIdentity(binding, params) {
     exact(params.arguments, ['recipient_id'])
@@ -264,12 +298,16 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     }
     return { ok: deliveries.length > 0 && deliveries.every(item => item.accepted), delivered: false, channel: 'mcp-events', status: 'callback-receipt-only', reason: deliveries.find(item => !item.accepted)?.reason || null, deliveries }
   }
-  async function toolResult(binding, name, args) {
+  async function toolResult(binding, name, args, { fingerprint } = {}) {
     const value = await tool(binding, name, args)
+    if (name === 'hosted_binding') {
+      if (fingerprint) value.conversation_fingerprint = fingerprint
+      if (binding.openaiCloud) value.configured_conversation_fingerprint = binding.openaiCloud.sessionHash
+    }
     if (['ref', 'view'].includes(name)) return value
     const images = name === 'inbox' && documents ? await documents.inboxImages(binding, value.messages, { active: () => allowed(binding) }) : []
     return { content: [{ type: 'text', text: JSON.stringify(value) }, ...images], structuredContent: value, isError: false }
   }
-  return { authenticate, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (bindings.get(id).claudeCloud ? await allowed(bindings.get(id)) : (await active(bindings.get(id))).length > 0), subscribe, unsubscribe, tool, toolResult,
+  return { authenticate, authenticateOwner, resolveRequest, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (bindings.get(id).claudeCloud ? await allowed(bindings.get(id)) : (await active(bindings.get(id))).length > 0), subscribe, unsubscribe, tool, toolResult,
     tools: binding => [...HOSTED_TOOLS.filter(tool => tool.name !== 'reply' || !binding.fleetChat), ...(binding.claudeCloud ? [TURN_TOOL] : []), ...messaging.tools(binding), ...fleetReader.tools(binding), ...(documents?.tools(binding) || [])], notify, publicBinding }
 }

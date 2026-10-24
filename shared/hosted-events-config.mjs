@@ -1,5 +1,8 @@
 import { parseFilter } from './fleet-labels.mjs'
 
+export const hostedBindingOwner = binding => binding.claudeCloud ? `claude:${binding.claudeCloud.accountContext}`
+  : binding.openaiCloud ? `openai:${binding.openaiCloud.owner}` : `binding:${binding.recipientId}`
+
 // Deployment-owned routes. Event content can never choose a hosted thread.
 export function validateHostedEventsConfig(config) {
   if (config === undefined) return null
@@ -17,9 +20,18 @@ export function validateHostedEventsConfig(config) {
     if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password) throw new Error('hostedEvents.callbackOrigins must contain exact HTTPS origins')
   }
   if (!Array.isArray(config.bindings) || !config.bindings.length) throw new Error('hostedEvents.bindings must contain at least one explicit route')
-  const recipients = new Set(), tokens = new Map(), threads = new Set()
+  const recipients = new Set(), tokens = new Map(), threads = new Set(), conversations = new Set()
   for (const binding of config.bindings) {
-    exact(binding, ['recipientId', 'hostedThreadId', 'tokenEnv', 'documentRead', 'fleetRead', 'fleetChat', 'claudeCloud'], 'binding')
+    exact(binding, ['recipientId', 'hostedThreadId', 'tokenEnv', 'documentRead', 'fleetRead', 'fleetChat', 'claudeCloud', 'openaiCloud'], 'binding')
+    if (binding.openaiCloud !== undefined) {
+      exact(binding.openaiCloud, ['owner', 'sessionHash'], 'openaiCloud route')
+      if (binding.claudeCloud !== undefined) throw new Error('hostedEvents binding cannot combine Claude and OpenAI owners')
+      if (typeof binding.openaiCloud.owner !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(binding.openaiCloud.owner)) throw new Error('hostedEvents openaiCloud.owner requires an explicit connection owner')
+      if (typeof binding.openaiCloud.sessionHash !== 'string' || !/^[a-f0-9]{64}$/.test(binding.openaiCloud.sessionHash)) throw new Error('hostedEvents openaiCloud.sessionHash requires a full SHA-256 conversation fingerprint')
+      const conversation = JSON.stringify([binding.openaiCloud.owner, binding.openaiCloud.sessionHash])
+      if (conversations.has(conversation)) throw new Error('hostedEvents OpenAI conversations must be distinct within one owner')
+      conversations.add(conversation)
+    }
     if (binding.fleetChat !== undefined && binding.fleetChat !== false) {
       exact(binding.fleetChat, ['mode', 'to'], 'fleetChat scope')
       if (!['local', 'scoped'].includes(binding.fleetChat.mode)) throw new Error('hostedEvents fleetChat mode must be local or scoped')
@@ -42,10 +54,10 @@ export function validateHostedEventsConfig(config) {
     if (typeof binding.recipientId !== 'string' || !/^fleet:[\w-]+$/.test(binding.recipientId)) throw new Error('hostedEvents binding requires a canonical fleet recipientId')
     if (typeof binding.hostedThreadId !== 'string' || !binding.hostedThreadId.trim() || binding.hostedThreadId.length > 200) throw new Error('hostedEvents binding requires the actual hostedThreadId')
     if (typeof binding.tokenEnv !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(binding.tokenEnv)) throw new Error('hostedEvents binding requires a tokenEnv name, never a token value')
-    // One Claude owner's environment can serve several explicitly bound sessions.
-    const owner = binding.claudeCloud ? `claude:${binding.claudeCloud.accountContext}` : `binding:${binding.recipientId}`
+    // Sharing grants the credential authority over every configured owner member.
+    const owner = hostedBindingOwner(binding)
     if (recipients.has(binding.recipientId) || threads.has(binding.hostedThreadId)) throw new Error('hostedEvents bindings must have distinct recipients and hosted threads')
-    if (tokens.has(binding.tokenEnv) && tokens.get(binding.tokenEnv) !== owner) throw new Error('hostedEvents token variables may be shared only by one owner\'s Claude cloud sessions')
+    if (tokens.has(binding.tokenEnv) && tokens.get(binding.tokenEnv) !== owner) throw new Error('hostedEvents token variables may be shared only within one explicit cloud owner')
     recipients.add(binding.recipientId); tokens.set(binding.tokenEnv, owner); threads.add(binding.hostedThreadId)
   }
   return config
