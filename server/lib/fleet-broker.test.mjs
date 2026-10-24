@@ -88,7 +88,7 @@ test('server.yaml broker key: absent is off, the limits required, no credentials
     const { [key]: _omitted, ...missing } = valid
     assert.throws(() => validateServerConfigTopLevel({ broker: missing }), /broker/, `missing ${key}`)
   }
-  assert.throws(() => validateServerConfigTopLevel({ broker: { ...valid, url: 'nats://u:p@127.0.0.1:4222' } }), /without credentials/)
+  assert.throws(() => validateServerConfigTopLevel({ broker: { ...valid, url: 'nats://u:p@127.0.0.1:4222' } }), /with no credentials/)
   assert.throws(() => validateServerConfigTopLevel({ broker: { ...valid, maxAge: 14 } }), /duration/)
   assert.throws(() => validateServerConfigTopLevel({ broker: { ...valid, user: 'tlda-server' } }), /go together/)
   assert.throws(() => validateServerConfigTopLevel({ broker: { ...valid, clientWebsocketUrl: 'ws://10.0.0.5:8443' } }), /loopback/)
