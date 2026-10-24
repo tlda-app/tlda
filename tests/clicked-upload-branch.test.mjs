@@ -31,15 +31,14 @@ function writeUpload(name, bytes) {
   return { abs, url: `/api/file?path=${encodeURIComponent(abs)}` }
 }
 
-// The daemon stub records submissions and accepts them. The local-adopt leg
-// fails loudly so the route must file the upload into the branch — a re-click
+// The daemon stub records static-upload submissions and accepts them. A re-click
 // of an occupied name is the branch tree's answer, not another submit.
 function stubApp() {
   const calls = []
   const app = express()
   app.use(express.json())
-  app.locals.sendProjectSourceDaemon = async (...args) => {
-    calls.push(['sendProjectSourceDaemon', ...args])
+  app.locals.adoptClickedSourceDocument = async (...args) => {
+    calls.push(['adoptClickedSourceDocument', ...args])
     throw new Error(`Project ${PROJECT} has no source checkout binding`)
   }
   app.locals.sourceRoomDaemon = {
@@ -54,12 +53,14 @@ function stubApp() {
         context: { referencedRoots: (body?.files || []).map(f => f.path) },
       })
       const git = await lifecycle.gitRepository()
+      const parent = await git.head(name)
       const revision = await git.acceptRevision({
         project: name,
+        parent,
         files: body?.files || [],
         message: 'test clicked-file filing',
       })
-      await git.advanceHead(name, revision, null)
+      await git.advanceHead(name, revision, parent)
       for (const file of body?.files || []) {
         const target = join(projectsDir, name, 'source', file.path)
         mkdirSync(dirname(target), { recursive: true })
@@ -98,7 +99,7 @@ test('a click files the upload into the project branch and resolves that file di
   const { app, calls } = stubApp()
   const upload = writeUpload('1791406522606-register-proposals.md', '# Register proposals\n\nv1\n')
   const res = await postParts(app, {
-    sourcePath: '/Users/skip/work/teaching/qtm285-materials/_projects/homework-random-variables-and-moments/scratch/register-proposals.md',
+    sourcePath: 'scratch/register-proposals.md',
     title: 'register-proposals.md',
     sourceUrl: upload.url,
   })
@@ -136,12 +137,8 @@ test('a non-markdown upload is refused before the branch is touched', async () =
 test('a refused checkout submission never substitutes the older uploaded bytes', async () => {
   const { app, calls } = stubApp()
   const upload = writeUpload('1791406522606-current-notes.md', '# Older uploaded contents\n')
-  app.locals.sendProjectSourceDaemon = async (_name, _method, params) => {
-    if (params.operation === 'repo-path') return { inRepo: true, tracked: false, path: null }
-    if (params.operation === 'adopt-document') {
-      return { inRepo: true, tracked: true, path: 'scratch/current-notes.md', submission: { ok: false, status: 'WrongHead', head: 'newer-head' } }
-    }
-    throw new Error('checkout submission refused')
+  app.locals.adoptClickedSourceDocument = async () => {
+    throw new Error('verified owner refused checkout submission: WrongHead')
   }
   const res = await postParts(app, {
     sourcePath: '/author/scratch/current-notes.md',
@@ -153,10 +150,28 @@ test('a refused checkout submission never substitutes the older uploaded bytes',
   assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 0)
 })
 
+test('unreachable live source with an uploaded copy fails without filing the copy', async () => {
+  const { app, calls } = stubApp()
+  const upload = writeUpload('old-outline.md', '# Stale outline\n')
+  const res = await postParts(app, { sourcePath: '/author/outline.md', sourceUrl: upload.url })
+  assert.equal(res.status, 500)
+  assert.match(res.body.error, /no source checkout binding/)
+  assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 0)
+})
+
+test('a stored upload path remains a legitimate static attachment', async () => {
+  const { app, calls } = stubApp()
+  const upload = writeUpload('static-upload.md', '# Static attachment\n')
+  const res = await postParts(app, { sourcePath: upload.abs, sourceUrl: upload.url })
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(calls.filter(([op]) => op === 'adoptClickedSourceDocument').length, 0)
+  assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 1)
+})
+
 test('an upload outside the upload directory falls through to the legacy leg with a clear error', async () => {
   const { app, calls } = stubApp()
   const res = await postParts(app, {
-    sourcePath: '/abs/scratch/member.md',
+    sourcePath: 'scratch/member.md',
     title: 'member.md',
     sourceUrl: '/api/file?path=%2Fsomewhere%2Felse%2Fmember.md',
   })

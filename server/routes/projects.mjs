@@ -622,19 +622,18 @@ router.get('/:name', async (req, res) => {
 async function submitClickedProjectFile(req, name, sourcePath) {
   const absolute = String(sourcePath || '')
   if (!absolute.startsWith('/') || !/\.(md|markdown)$/i.test(absolute)) return null
-  const send = req.app?.locals?.sendProjectSourceDaemon
-  if (!send) return null
-  const answer = await send(name, 'project-git-remote', { operation: 'repo-path', path: absolute }).catch(error => {
-    console.warn(`[projects] clicked-file checkout lookup failed for ${name}, trying uploaded copy: ${error?.message || error}`)
-    return null
-  })
-  if (!answer?.inRepo) return null
-  const adopted = await send(name, 'project-git-remote', { operation: 'adopt-document', path: absolute })
+  // A stored upload is a static attachment. A sender's absolute source path
+  // names a live file: inability to reach its owner is not permission to copy
+  // the older uploaded bytes and call that copy live.
+  if (resolve(absolute).startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`)) return null
+  const adopt = req.app?.locals?.adoptClickedSourceDocument
+  if (!adopt) throw new Error(`${name}: live source ownership lookup is unavailable; uploaded bytes were not substituted`)
+  const adopted = await adopt(name, absolute)
   const submission = adopted?.submission
   if (!adopted?.tracked || !adopted.path || !submission?.ok || !submission.revision) {
     throw new Error(`${name}: clicked checkout document ${absolute} was not submitted: ${JSON.stringify(submission || adopted)}`)
   }
-  return { path: adopted.path, staged: !answer.tracked, revision: submission.revision }
+  return { path: adopted.path, staged: !adopted.wasTracked, revision: submission.revision }
 }
 
 // An attachment's stored upload name is its stable identity in the destination

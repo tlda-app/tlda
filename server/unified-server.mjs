@@ -31,6 +31,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 }
 
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
+import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
 import { HARNESS } from '../shared/harness.ts'
 import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
 import { addChatMark, removeChatMark, restatusChatMark } from '../shared/chat-marks.mjs'
@@ -6492,6 +6493,11 @@ app.locals.fleetStore = fleetStore
 app.locals.sendDaemonEphemeral = sendDaemonEphemeral
 app.locals.sourceRoomDaemon = sourceRoomDaemon
 app.locals.sendProjectSourceDaemon = sendProjectSourceDaemon
+app.locals.adoptClickedSourceDocument = (project, path) => adoptClickedSourceDocument({
+  project, path, bindings: sourceBindingsForProject(project),
+  isConnected: key => daemonConnections.has(key),
+  send: (key, params) => sendDaemonEphemeral(key, 'project-git-remote', params, { timeoutMs: 120000 }),
+})
 app.locals.classroomStore = classroomStore
 
 
