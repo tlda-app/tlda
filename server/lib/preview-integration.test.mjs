@@ -66,18 +66,18 @@ function fixtureCourse(root) {
   ].join('\n') + '\n')
 }
 
-function retainPage(storeRoot, project, root, body, { buildId = null, sourceRevision = 'a'.repeat(40) } = {}) {
+async function retainPage(storeRoot, project, root, body, { buildId = null, sourceRevision = 'a'.repeat(40) } = {}) {
   const from = mkdtempSync(join(tmpdir(), 'tlda-preview-int-fix-'))
   const page = root.replace(/\.qmd$/i, '.html')
   writePage(from, page, `${project} ${body}`, body)
   try {
-    return retainArtifact({ project, root, branch: 'main', fromDir: from, sourceRevision, storeRoot, buildId })
+    return await retainArtifact({ project, root, branch: 'main', fromDir: from, sourceRevision, storeRoot, buildId })
   } finally {
     rmSync(from, { recursive: true, force: true })
   }
 }
 
-function harness() {
+async function harness() {
   const root = mkdtempSync(join(tmpdir(), 'tlda-preview-int-'))
   const courseDir = join(root, 'course')
   const projectsDir = join(root, 'projects')
@@ -89,15 +89,15 @@ function harness() {
   mkdirSync(staticDir, { recursive: true })
   fixtureCourse(courseDir)
   for (const project of ['index', 'a', 'b', 'hw']) mkdirSync(join(projectsDir, project), { recursive: true })
-  retainPage(storeRoot, 'index', 'index.qmd', 'v1')
-  retainPage(storeRoot, 'a', 'chapters/a.qmd', 'v1')
-  retainPage(storeRoot, 'b', 'chapters/b.qmd', 'v1-old', { buildId: 'oldbuild-1' })
-  const second = retainPage(storeRoot, 'b', 'chapters/b.qmd', 'v1-new', { buildId: 'newbuild-1' })
+  await retainPage(storeRoot, 'index', 'index.qmd', 'v1')
+  await retainPage(storeRoot, 'a', 'chapters/a.qmd', 'v1')
+  await retainPage(storeRoot, 'b', 'chapters/b.qmd', 'v1-old', { buildId: 'oldbuild-1' })
+  const second = await retainPage(storeRoot, 'b', 'chapters/b.qmd', 'v1-new', { buildId: 'newbuild-1' })
   const homework = mkdtempSync(join(tmpdir(), 'tlda-preview-hw-'))
   writePage(homework, 'homework/hw.html', 'Homework template', 'template')
   writePage(homework, 'homework/hw-solutions.html', 'Homework solutions', 'solutions')
   try {
-    retainArtifact({ project: 'hw', root: 'homework/hw.qmd', branch: 'main', fromDir: homework, sourceRevision: 'a'.repeat(40), storeRoot })
+    await retainArtifact({ project: 'hw', root: 'homework/hw.qmd', branch: 'main', fromDir: homework, sourceRevision: 'a'.repeat(40), storeRoot })
   } finally {
     rmSync(homework, { recursive: true, force: true })
   }
@@ -137,7 +137,7 @@ const LANDING = '<html><head><title>Course</title><link rel="stylesheet" href="c
 const CSS = 'body{margin:0}'
 
 test('integration items keep paired homework outputs on the master project', async () => {
-  const { projectsDir } = harness()
+  const { projectsDir } = await harness()
   const { items, skipped, outputs } = integrationItems({
     documents: ['index.qmd', 'chapters/a.qmd', 'homework/hw.qmd'],
     decks: [],
@@ -156,8 +156,8 @@ test('integration items keep paired homework outputs on the master project', asy
   assert.deepEqual(integrationItems({ assets: ['homework/handouts/sample-handout.zip', 'homework/handouts/missing-handout.zip'] }, projectsDir).assets, ['homework/handouts/sample-handout.zip', 'homework/handouts/missing-handout.zip'])
 })
 
-test('preview selects only ready homework outputs while a direct build links both', () => {
-  const { storeRoot } = harness()
+test('preview selects only ready homework outputs while a direct build links both', async () => {
+  const { storeRoot } = await harness()
   const item = { project: 'hw', root: 'homework/hw.qmd', branch: 'main' }
   const selected = join(mkdtempSync(join(tmpdir(), 'tlda-book-selected-')), 'book')
   const preview = linkBook({
@@ -180,7 +180,7 @@ test('preview selects only ready homework outputs while a direct build links bot
 })
 
 test('artifact choice is selected, else newest retained, else none', async () => {
-  const { storeRoot } = harness()
+  const { storeRoot } = await harness()
   const chosen = readIntegrationArtifact('b', 'chapters/b.qmd', 'main', storeRoot)
   assert.equal(chosen.via, 'selected')
   assert.equal(chosen.entry.buildId, 'newbuild-1')
@@ -195,7 +195,7 @@ test('artifact choice is selected, else newest retained, else none', async () =>
 })
 
 test('preparation passes the same inspected immutable member builds and declared outputs to the linker', async t => {
-  const h = harness()
+  const h = await harness()
   t.after(() => rmSync(h.root, { recursive: true, force: true }))
   const spec = JSON.parse(readFileSync(join(h.courseDir, 'bin/book-spec.json'), 'utf8'))
   spec.indexText = '# Prepared full schedule\n'
@@ -206,7 +206,7 @@ test('preparation passes the same inspected immutable member builds and declared
   const beta = prepared.items.find(item => item.project === 'b')
   assert.equal(beta.buildId, 'newbuild-1')
 
-  retainPage(h.storeRoot, 'b', 'chapters/b.qmd', 'after preparation', { buildId: 'after-preparation' })
+  await retainPage(h.storeRoot, 'b', 'chapters/b.qmd', 'after preparation', { buildId: 'after-preparation' })
   const result = linkBook({ project: 'course-publication', items: prepared.items,
     declaredRoots: prepared.items.map(item => item.root), outputs: prepared.outputs,
     into: join(h.root, 'linked'), storeRoot: h.storeRoot, log: () => {} })
@@ -218,7 +218,7 @@ test('preparation passes the same inspected immutable member builds and declared
 })
 
 test('preparation carries cross-branch and newest-retained choices without rereading a missing selection', async t => {
-  const h = harness()
+  const h = await harness()
   t.after(() => rmSync(h.root, { recursive: true, force: true }))
   const spec = { documents: ['chapters/b.qmd'], outputs: [{ source: 'chapters/b.qmd', file: 'chapters/b.html' }] }
   const bRoots = join(h.storeRoot, '.build-artifacts/b/main')
@@ -229,7 +229,7 @@ test('preparation carries cross-branch and newest-retained choices without rerea
     outputs: newest.outputs, into: join(h.root, 'newest'), storeRoot: h.storeRoot, log: () => {} })
   assert.equal(linked.pages[0].build.buildId, 'newbuild-1')
 
-  retainArtifact({ project: 'b', root: 'chapters/b.qmd', branch: 'reviewed', fromDir: join(h.root, 'newest'),
+  await retainArtifact({ project: 'b', root: 'chapters/b.qmd', branch: 'reviewed', fromDir: join(h.root, 'newest'),
     buildId: 'reviewed-build', sourceRevision: 'b'.repeat(40), storeRoot: h.storeRoot })
   referenceArtifactOnBranch({ project: 'b', root: 'chapters/b.qmd', fromBranch: 'reviewed', toBranch: 'main', storeRoot: h.storeRoot })
   const referenced = await preparePreviewIntegration({ ...h, spec })
@@ -241,7 +241,7 @@ test('preparation carries cross-branch and newest-retained choices without rerea
 
 test('static half regenerates the landing, carries selected outputs and zips, and logs missing targets', async t => {
   assert.ok(existsSync(join(DIST, 'index.html')), 'run the client build before this integration test')
-  const h = harness()
+  const h = await harness()
   const homeworkArtifact = readIntegrationArtifact('hw', 'homework/hw.qmd', 'main', h.storeRoot).entry
   rmSync(join(homeworkArtifact.output, 'homework', 'hw-solutions.html'))
   const quartoPath = join(h.courseDir, '_quarto.yml')
@@ -345,7 +345,7 @@ test('static half regenerates the landing, carries selected outputs and zips, an
   assert.equal(explicitRepair.delivered, true)
   assert.equal(existsSync(join(h.staticDir, 'unexpected-current-page.html')), false)
 
-  retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v2', { buildId: 'v2build-1' })
+  await retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v2', { buildId: 'v2build-1' })
   const updatedLanding = LANDING.replace('>Alpha</a>', '>Current Alpha</a>')
   writeFileSync(join(h.courseDir, 'bin', 'landing-fixture.html'), updatedLanding)
   const moved = await runPreviewIntegration({ ...base, selectionChangeOnly: true })
@@ -355,7 +355,7 @@ test('static half regenerates the landing, carries selected outputs and zips, an
   assert.deepEqual(JSON.parse(readFileSync(join(h.staticDir, 'app', 'page-info.json'), 'utf8')), JSON.parse(readFileSync(join(h.staticDir, 'static', 'page-info.json'), 'utf8')))
 
   // A retained selection change is still observed by a later automatic pass.
-  retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v3 after restart', { buildId: 'v3build-1' })
+  await retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v3 after restart', { buildId: 'v3build-1' })
   assert.match(await firstWatcherPass(h, base), /pass: delivered/)
   assert.match(readFileSync(join(h.staticDir, 'static/book/chapters/a.html'), 'utf8'), /v3 after restart/)
 })
@@ -366,7 +366,7 @@ test('static half regenerates the landing, carries selected outputs and zips, an
 // publication, as the prepared installer already does.
 test('a selection change through the watcher keeps issued reference pages, their records and app entries', async t => {
   assert.ok(existsSync(join(DIST, 'index.html')), 'run the client build before this integration test')
-  const h = harness()
+  const h = await harness()
   const app = express()
   app.use(createPreviewCopyReceiver({ staticDir: h.staticDir, secret: 'shhh', isPeer: () => true, log: { log() {}, warn() {} } }))
   const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)) })
@@ -393,7 +393,7 @@ test('a selection change through the watcher keeps issued reference pages, their
   const spec = JSON.parse(readFileSync(specPath, 'utf8'))
   spec.outputs = spec.outputs.filter(output => output.variant !== 'solutions')
   writeFileSync(specPath, JSON.stringify(spec))
-  retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v2', { buildId: 'v2build-1' })
+  await retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v2', { buildId: 'v2build-1' })
   assert.match(await firstWatcherPass(h, base), /pass: delivered/)
 
   assert.match(read('static/book/chapters/a.html'), /a v2/, 'the selected chapter still moves')
@@ -407,7 +407,7 @@ test('a selection change through the watcher keeps issued reference pages, their
 })
 
 test('unknown baseline and failed producers preserve exact state and leave inputs pending', async t => {
-  const h = harness()
+  const h = await harness()
   t.after(() => rmSync(h.root, { recursive: true, force: true }))
   const statePath = join(h.root, 'state.json')
   const base = { ...h, statePath, log: () => {} }
@@ -425,7 +425,7 @@ test('unknown baseline and failed producers preserve exact state and leave input
   assert.equal(explicit.delivered, true)
   const handled = readFileSync(statePath, 'utf8')
   const oldFingerprint = JSON.parse(handled).handledInputFingerprint
-  retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'pending change', { buildId: 'pending-build' })
+  await retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'pending change', { buildId: 'pending-build' })
   await assert.rejects(runPreviewIntegration({ ...base, selectionChangeOnly: true,
     publishPrepared: async () => { throw new Error('delivery failed') } }), /delivery failed/)
   assert.equal(readFileSync(statePath, 'utf8'), handled)
@@ -441,12 +441,12 @@ test('unknown baseline and failed producers preserve exact state and leave input
 })
 
 test('concurrent watcher and explicit producer commit only their own pinned input/result under the shared lock', async t => {
-  const h = harness()
+  const h = await harness()
   t.after(() => rmSync(h.root, { recursive: true, force: true }))
   const statePath = join(h.root, 'state.json')
   const base = { ...h, statePath, log: () => {} }
   await runPreviewIntegration({ ...base, publishPrepared: async () => ({ delivered: true, root: '0'.repeat(64) }) })
-  retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'first input', { buildId: 'concurrent-first' })
+  await retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'first input', { buildId: 'concurrent-first' })
   let enterFirst, releaseFirst, enterSecond, releaseSecond
   const firstEntered = new Promise(resolve => { enterFirst = resolve })
   const firstRelease = new Promise(resolve => { releaseFirst = resolve })
@@ -460,7 +460,7 @@ test('concurrent watcher and explicit producer commit only their own pinned inpu
     return { delivered: true, root: '1'.repeat(64) }
   } })
   await firstEntered
-  retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'second input', { buildId: 'concurrent-second' })
+  await retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'second input', { buildId: 'concurrent-second' })
   const second = runPreviewIntegration({ ...base, publishPrepared: async prepared => {
     secondInput = prepared
     enterSecond()
@@ -530,7 +530,7 @@ test('cumulative static assembly preserves issued bytes and page metadata before
 })
 
 test('post-publish hook ignores non-members and a disabled switch', async () => {
-  const h = harness()
+  const h = await harness()
   const previous = { ...process.env }
   try {
     process.env.TLDA_PREVIEW_INTEGRATION = '1'
@@ -547,7 +547,7 @@ test('post-publish hook ignores non-members and a disabled switch', async () => 
 })
 
 test('bound post-publish hook refreshes a now-unready input through its explicit installer', async t => {
-  const h = harness()
+  const h = await harness()
   t.after(() => rmSync(h.root, { recursive: true, force: true }))
   const previous = { ...process.env }
   try {
@@ -609,7 +609,7 @@ test('bound post-publish hook refreshes a now-unready input through its explicit
 })
 
 test('a missing linked input blocks with a named, recorded refusal and later settles', async t => {
-  const h = harness()
+  const h = await harness()
   t.after(() => rmSync(h.root, { recursive: true, force: true }))
   const app = express()
   app.use(createPreviewCopyReceiver({ staticDir: h.staticDir, secret: 'shhh', isPeer: () => true, log: { log() {}, warn() {} } }))

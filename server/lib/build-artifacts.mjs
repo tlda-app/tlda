@@ -1,6 +1,35 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { getProjectsDir } from './project-store.mjs'
+import { cloneTree } from './tree-clone.mjs'
+
+// Darwin copyfile.h: metadata = ACL | STAT | XATTR, excluding DATA. Copy the
+// new staged file's metadata onto the COW clone without rewriting its data.
+// This also removes prior-only xattrs and restores nanosecond timestamps.
+const COPY_STAGED_METADATA = String.raw`
+import ctypes, json, os, sys
+lib = ctypes.CDLL(None, use_errno=True)
+lib.copyfile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32]
+lib.copyfile.restype = ctypes.c_int
+COPYFILE_METADATA = (1 << 0) | (1 << 1) | (1 << 2)
+COPYFILE_NOFOLLOW = (1 << 18) | (1 << 19)
+results = []
+for pair in json.load(sys.stdin):
+    try:
+        source, target = map(os.fsencode, pair)
+        if lib.copyfile(source, target, None, COPYFILE_METADATA | COPYFILE_NOFOLLOW) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error))
+        before, after = os.stat(source), os.stat(target)
+        for field in ('st_mode', 'st_uid', 'st_gid', 'st_mtime_ns', 'st_atime_ns', 'st_flags'):
+            if getattr(before, field) != getattr(after, field):
+                raise RuntimeError('COW metadata differs: ' + field)
+        results.append(None)
+    except Exception as error:
+        results.append(str(error))
+json.dump(results, sys.stdout)
+`
 
 /**
  * Retained artifacts: one immutable compiled result per root per build.
@@ -61,13 +90,81 @@ export function rootStoreDir(project, root, branch = 'main', storeRoot = null) {
   return join(artifactStoreDir(project, storeRoot), slug(branch), slug(root))
 }
 
-/** One immutable build, by its own build id. */
+/**
+ * One immutable build, by its own build id. Identical output can share physical
+ * extents with an earlier build through copy-on-write, never a shared inode.
+ */
 export function artifactDir(project, root, branch, buildId, storeRoot = null) {
   if (!buildId) throw new Error('artifactDir requires the build id of the retained artifact')
   return join(rootStoreDir(project, root, branch, storeRoot), slug(buildId))
 }
 
 const selectionPath = (project, root, branch, storeRoot = null) => join(rootStoreDir(project, root, branch, storeRoot), 'selected.json')
+
+// Match the existing retained-build-sharing repair's equal-byte paths, but use
+// COW clones so even an accidental later write cannot change an earlier build.
+// Never follow a previous artifact's links into mutable external files.
+async function collectUnchangedOutput(staged, previous, buildId, previousBuildId, copies, temporaryDir, parts = []) {
+  // This prevention targets APFS. Other platforms retain their complete copy;
+  // the Darwin metadata operation below must never be substituted there.
+  if (process.platform !== 'darwin') return
+  if (!lstatSync(previous, { throwIfNoEntry: false })?.isDirectory()) return
+  for (const entry of readdirSync(staged, { withFileTypes: true })) {
+    const from = join(staged, entry.name)
+    const previousName = parts.length === 1 && parts[0] === '_assets' && entry.name === buildId
+      ? previousBuildId : entry.name
+    const candidate = join(previous, previousName)
+    if (entry.isDirectory()) {
+      await collectUnchangedOutput(from, candidate, buildId, previousBuildId, copies, temporaryDir, [...parts, entry.name])
+    } else if (entry.isFile()) {
+      const held = lstatSync(candidate, { throwIfNoEntry: false })
+      const current = lstatSync(from)
+      if (!held?.isFile() || held.mode !== current.mode || held.size !== current.size) continue
+      if (!readFileSync(from).equals(readFileSync(candidate))) continue
+      const temporary = join(mkdtempSync(join(temporaryDir, 'file-')), 'clone')
+      try {
+        const result = await cloneTree(candidate, temporary)
+        copies.push({ from, temporary })
+        if (result.method !== 'clone') {
+          console.warn(`[artifact] retained independent copy at ${from}; COW unavailable: ${result.fallbackReason}`)
+        }
+      } catch (error) {
+        // The complete independent copy is still at from if sharing fails.
+        console.warn(`[artifact] retained copy at ${from}; could not share ${candidate}: ${error.message}`)
+      }
+    }
+  }
+}
+
+async function shareUnchangedOutput(staged, previous, buildId, previousBuildId, incoming) {
+  const copies = []
+  // Never borrow a name from rendered output, including a dangling symlink.
+  // Only build/ is published; even failed cleanup cannot publish clone helpers.
+  const temporaryDir = mkdtempSync(join(incoming, 'clones-'))
+  try {
+    await collectUnchangedOutput(staged, previous, buildId, previousBuildId, copies, temporaryDir)
+    if (!copies.length) return
+    // One native metadata invocation per retention, rather than a Python
+    // startup for every file. Failed entries keep their original staged copy.
+    const results = JSON.parse(await new Promise((resolve, reject) => {
+      const child = execFile('python3', ['-c', COPY_STAGED_METADATA], { encoding: 'utf8' }, (error, stdout) => {
+        if (error) reject(error)
+        else resolve(stdout)
+      })
+      child.stdin.on('error', reject)
+      child.stdin.end(JSON.stringify(copies.map(({ from, temporary }) => [from, temporary])))
+    }))
+    for (const [index, { from, temporary }] of copies.entries()) {
+      if (results[index] !== null) {
+        console.warn(`[artifact] retained copy at ${from}; could not restore COW metadata: ${results[index] || 'no result'}`)
+        continue
+      }
+      renameSync(temporary, from)
+    }
+  } finally {
+    rmSync(temporaryDir, { recursive: true, force: true })
+  }
+}
 
 function readProvenance(dir, label) {
   const path = join(dir, 'provenance.json')
@@ -101,7 +198,7 @@ function readProvenance(dir, label) {
  * artifact under a name something may select. The previous builds of this root
  * are untouched — this adds one.
  */
-export function retainArtifact({ project, root, branch = 'main', fromDir, sourceRevision, libraryRevision = null, storeRoot = null, buildId: providedBuildId = null }) {
+export async function retainArtifact({ project, root, branch = 'main', fromDir, sourceRevision, libraryRevision = null, storeRoot = null, buildId: providedBuildId = null }) {
   if (!project || !root || !fromDir) throw new Error('retainArtifact requires project, root and fromDir')
   if (!sourceRevision) throw new Error(`[artifact] ${root}: retaining requires the source revision that produced it`)
   if (!existsSync(fromDir)) throw new Error(`[artifact] ${root}: nothing to retain at ${fromDir}`)
@@ -114,31 +211,54 @@ export function retainArtifact({ project, root, branch = 'main', fromDir, source
   const buildId = providedBuildId || newBuildId()
   const target = artifactDir(project, root, branch, buildId, storeRoot)
   if (existsSync(target)) throw new Error(`[artifact] ${root}: build id ${buildId} is already retained`)
-  const staging = `${target}.incoming`
+  let previous = null
+  try {
+    previous = resolveArtifact(project, root, branch, { storeRoot })
+  } catch (error) {
+    // An unavailable previous selection cannot prevent retaining a new build.
+    console.warn(`[artifact] ${root}: retaining a fresh copy; previous selection cannot be shared: ${error.message}`)
+  }
+  if (previous?.miss) console.warn(describeArtifactMiss(previous))
   mkdirSync(dirname(target), { recursive: true })
-  rmSync(staging, { recursive: true, force: true })
-  cpSync(fromDir, join(staging, 'output'), { recursive: true })
-  writeFileSync(join(staging, 'provenance.json'), `${JSON.stringify({
-    project, root, branch, buildId, sourceRevision,
-    // Recorded, never part of the identity above. This is what lets a root
-    // built against an older library be labelled rather than invalidated.
-    libraryRevision,
-    retainedAt: new Date().toISOString(),
-  }, null, 2)}\n`)
-  // Nothing is removed. The target name is new by construction, so a retain
-  // adds an artifact and never replaces one -- including a rebuild of the same
-  // revision, which is a different build and gets its own identity.
-  renameSync(staging, target)
-  // `root` IS RECORDED HERE AS WELL AS IN PROVENANCE, and the duplication is
-  // the point: provenance lives inside the build directory, so when that whole
-  // directory is the thing that went missing the selection is all that is left
-  // to say which root lost its bytes. Without it a `build-missing` cache miss
-  // could name the root only by its on-disk slug, which is lossy -- the slug
-  // folds `/` and every other path character to `_`. Additive: a selection
-  // written before this simply has no `root`, and the lookup falls back to
-  // provenance exactly as it did.
-  writeFileSync(selectionPath(project, root, branch, storeRoot), `${JSON.stringify({ buildId, root, sourceRevision, selectedAt: new Date().toISOString() }, null, 2)}\n`)
-  return { root, branch, buildId, sourceRevision, dir: target }
+  // A private wrapper keeps concurrent writers separate. Its output is nested
+  // until the atomic rename, so listRootArtifacts never observes a half-build
+  // while the clone subprocess yields to another reader.
+  const incoming = mkdtempSync(`${target}.incoming-`)
+  const staging = join(incoming, 'build')
+  try {
+    cpSync(fromDir, join(staging, 'output'), { recursive: true })
+    if (previous && !previous.miss) {
+      try {
+        await shareUnchangedOutput(join(staging, 'output'), previous.output, buildId, previous.buildId, incoming)
+      } catch (error) {
+        // Sharing is optional: the complete independent staged copy remains usable.
+        console.warn(`[artifact] ${root}: retained a complete copy; previous output could not be shared: ${error.message}`)
+      }
+    }
+    writeFileSync(join(staging, 'provenance.json'), `${JSON.stringify({
+      project, root, branch, buildId, sourceRevision,
+      // Recorded, never part of the identity above. This is what lets a root
+      // built against an older library be labelled rather than invalidated.
+      libraryRevision,
+      retainedAt: new Date().toISOString(),
+    }, null, 2)}\n`)
+    // Nothing is removed. The target name is new by construction, so a retain
+    // adds an artifact and never replaces one -- including a rebuild of the same
+    // revision, which is a different build and gets its own identity.
+    renameSync(staging, target)
+    // `root` IS RECORDED HERE AS WELL AS IN PROVENANCE, and the duplication is
+    // the point: provenance lives inside the build directory, so when that whole
+    // directory is the thing that went missing the selection is all that is left
+    // to say which root lost its bytes. Without it a `build-missing` cache miss
+    // could name the root only by its on-disk slug, which is lossy -- the slug
+    // folds `/` and every other path character to `_`. Additive: a selection
+    // written before this simply has no `root`, and the lookup falls back to
+    // provenance exactly as it did.
+    writeFileSync(selectionPath(project, root, branch, storeRoot), `${JSON.stringify({ buildId, root, sourceRevision, selectedAt: new Date().toISOString() }, null, 2)}\n`)
+    return { root, branch, buildId, sourceRevision, dir: target }
+  } finally {
+    rmSync(incoming, { recursive: true, force: true })
+  }
 }
 
 /**

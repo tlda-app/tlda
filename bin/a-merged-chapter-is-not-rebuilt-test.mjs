@@ -46,12 +46,12 @@ const render = text => {
   return dir
 }
 
-test('a chapter merged from another branch is available without recompiling', () => {
+test('a chapter merged from another branch is available without recompiling', async () => {
   const storeRoot = mkdtempSync(join(tmpdir(), 'merge-store-'))
   const project = 'book'
   const root = 'chapters/chapter-sampling.qmd'
   try {
-    const built = retainArtifact({
+    const built = await retainArtifact({
       project, root, branch: 'chapter-sampling', storeRoot,
       fromDir: render('compiled on chapter-sampling'), sourceRevision: 'rev-1',
     })
@@ -81,19 +81,19 @@ test('a chapter merged from another branch is available without recompiling', ()
   }
 })
 
-test('a later build on the receiving branch supersedes the reference', () => {
+test('a later build on the receiving branch supersedes the reference', async () => {
   const storeRoot = mkdtempSync(join(tmpdir(), 'merge-store-'))
   const project = 'book'
   const root = 'chapters/chapter-sampling.qmd'
   try {
-    retainArtifact({ project, root, branch: 'chapter-sampling', storeRoot, fromDir: render('from the branch'), sourceRevision: 'rev-1' })
+    await retainArtifact({ project, root, branch: 'chapter-sampling', storeRoot, fromDir: render('from the branch'), sourceRevision: 'rev-1' })
     referenceArtifactOnBranch({ project, root, fromBranch: 'chapter-sampling', toBranch: 'main', storeRoot })
     // Editing the chapter ON main must take over. A reference that outlived the
     // receiving branch's own build would serve stale bytes for the active root,
     // which is the one thing the authoring invariant forbids: *"TLDA should never
     // silently continue displaying an old artifact for the active root after its
     // source has changed."*
-    const own = retainArtifact({ project, root, branch: 'main', storeRoot, fromDir: render('rebuilt on main'), sourceRevision: 'rev-2' })
+    const own = await retainArtifact({ project, root, branch: 'main', storeRoot, fromDir: render('rebuilt on main'), sourceRevision: 'rev-2' })
     const after = readArtifact(project, root, 'main', { storeRoot })
     assert.equal(after.buildId, own.buildId)
     assert.equal(after.heldOn, 'main', 'the reference is gone, not merely shadowed')
@@ -103,7 +103,7 @@ test('a later build on the receiving branch supersedes the reference', () => {
   }
 })
 
-test('a transfer that cannot be satisfied refuses instead of pointing nowhere', () => {
+test('a transfer that cannot be satisfied refuses instead of pointing nowhere', async () => {
   const storeRoot = mkdtempSync(join(tmpdir(), 'merge-store-'))
   const project = 'book'
   try {
@@ -113,7 +113,7 @@ test('a transfer that cannot be satisfied refuses instead of pointing nowhere', 
       () => referenceArtifactOnBranch({ project, root: 'chapters/never-built.qmd', fromBranch: 'chapter-a', toBranch: 'main', storeRoot }),
       /nothing retained on chapter-a/,
     )
-    retainArtifact({ project, root: 'chapters/a.qmd', branch: 'main', storeRoot, fromDir: render('on main'), sourceRevision: 'rev-1' })
+    await retainArtifact({ project, root: 'chapters/a.qmd', branch: 'main', storeRoot, fromDir: render('on main'), sourceRevision: 'rev-1' })
     assert.throws(
       () => referenceArtifactOnBranch({ project, root: 'chapters/a.qmd', fromBranch: 'main', toBranch: 'main', storeRoot }),
       /cannot reference main from itself/,

@@ -121,7 +121,7 @@ async function buildFromRetained({ name, root, html, project }) {
   const seed = join(base, 'seed')
   mkdirSync(projectDir, { recursive: true })
   writeLinkedPage(seed, root.replace(/\.qmd$/i, '.html'), html)
-  retainArtifact({
+  await retainArtifact({
     project: name, root, branch: 'main', fromDir: seed,
     sourceRevision: 'rev-1', storeRoot,
   })

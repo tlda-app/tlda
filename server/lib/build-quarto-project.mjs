@@ -502,7 +502,7 @@ export async function buildQuartoProject(name, log = console.log, {
           if (!primary) throw new Error(`[qmd] ${root}: reader companion requires a rendered native deck`)
           await stageReaderCompanion({ readerSource, root, name, staged, buildId, sourceRevision, log })
         }
-        retained = retainArtifact({
+        retained = await retainArtifact({
           project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
           // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
           // Retaining `_book` wholesale gave every root an artifact containing

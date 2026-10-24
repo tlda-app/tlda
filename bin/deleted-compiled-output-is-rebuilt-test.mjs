@@ -188,7 +188,7 @@ test('a root whose compiled bytes are gone is recompiled, and its page comes bac
  * ways they can, without paying for a render to find out. These are the
  * distinctions the repair path reads, so they are asserted on their own.
  */
-test('the store tells a cache miss from a corrupt store, and says which kind', (t) => {
+test('the store tells a cache miss from a corrupt store, and says which kind', async (t) => {
   const storeRoot = mkdtempSync(join(tmpdir(), 'cache-miss-store-'))
   // `retainArtifact` COPIES out of the directory it is given, so the staging
   // tree is the caller's to remove -- nothing downstream owns it. Tracked and
@@ -207,7 +207,7 @@ test('the store tells a cache miss from a corrupt store, and says which kind', (
     return dir
   }
 
-  const built = retainArtifact({
+  const built = await retainArtifact({
     project, root: ROOT, branch: 'main', storeRoot,
     fromDir: render('compiled'), sourceRevision: REVISION_ONE,
   })
@@ -244,7 +244,7 @@ test('the store tells a cache miss from a corrupt store, and says which kind', (
   assert.throws(() => resolveArtifact(project, other, 'main', { storeRoot }), /is not valid JSON/)
 })
 
-test('a cross-branch reference to bytes that are gone refuses, and names why', (t) => {
+test('a cross-branch reference to bytes that are gone refuses, and names why', async (t) => {
   const storeRoot = mkdtempSync(join(tmpdir(), 'cache-miss-ref-'))
   const from = mkdtempSync(join(tmpdir(), 'cache-miss-render-'))
   t.after(() => {
@@ -254,7 +254,7 @@ test('a cross-branch reference to bytes that are gone refuses, and names why', (
   const project = 'book'
   writeFileSync(join(from, 'page.html'), 'compiled on the chapter branch')
 
-  const built = retainArtifact({ project, root: ROOT, branch: 'chapter-x', storeRoot, fromDir: from, sourceRevision: REVISION_ONE })
+  const built = await retainArtifact({ project, root: ROOT, branch: 'chapter-x', storeRoot, fromDir: from, sourceRevision: REVISION_ONE })
   referenceArtifactOnBranch({ project, root: ROOT, fromBranch: 'chapter-x', toBranch: 'main', storeRoot })
   assert.equal(readArtifact(project, ROOT, 'main', { storeRoot }).heldOn, 'chapter-x',
     'main resolves the artifact through the reference while the bytes are there')
