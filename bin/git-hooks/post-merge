@@ -13,9 +13,8 @@
 # reported 26-35 minutes later by REFUSING SOMEBODY ELSE'S PUSH — so whoever
 # learned about a break was never whoever caused it.
 #
-# There IS a CI workflow that compiles main (.github/workflows/deploy.yml, on
-# push to main). It has never run: main is not pushed to GitHub, and local main
-# is over 1200 commits ahead of origin/main. Existing-and-broken, not missing.
+# There is no CI workflow that compiles main (the Pages workflow that did was
+# deleted 2026-10-24; it had never run, since main is not pushed to GitHub).
 #
 # It does not block. post-merge runs after the merge is already made, and that
 # is deliberate — AGENTS.md is explicit that nothing here exists to stop people

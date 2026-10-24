@@ -52,7 +52,7 @@ then cut Fly out of this one. Not the reverse.
 Keep for now, each with a comment saying it is pending the iMac cutover:
 `scripts/live-deploy.mjs`, `fly.live.toml`, `Dockerfile.live`,
 `scripts/fly-entrypoint-live.sh`, `scripts/fly-entrypoint-edge.sh`,
-`scripts/fly-edge-proxy.mjs`, `.github/workflows/deploy.yml`.
+`scripts/fly-edge-proxy.mjs`. (`.github/workflows/deploy.yml`, the Pages demo, was deleted 2026-10-24 on Skip's instruction.)
 
 **`AGENTS.md` is Skip's file. Do not edit it.** It mentions Fly; report the lines
 to me and I will raise them with him. `reference/lane-app.md` and anything under
