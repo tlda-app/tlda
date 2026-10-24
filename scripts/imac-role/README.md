@@ -198,10 +198,13 @@ At the cutover the operator provides `nats-server` 2.11 or later on `PATH`
 digits, `-` and `_`; the broker section is applied ahead of time with the
 broker-only config apply above. Without the binary or the password, a broker
 checkout refuses to start the role and says which is missing. `role-start.sh`,
-`role-stop.sh`, `role-ports.sh`, `role-status.sh` and `role-deploy.mjs` are
-installed copies; install them from the broker release before pushing it
+`role-stop.sh`, `role-ports.sh`, `role-status.sh`, `role-broker-drain.sh` and
+`role-deploy.mjs` are installed copies; install them from the broker release before pushing it
 (against an older checkout they start no broker). The whole sequence is the
-runbook in `docs/messaging-broker.md`, "Cutover". imac-preview runs no broker.
+runbook in `docs/messaging-broker.md`, "Cutover". A deploy that leaves a broker
+release (a rollback) stops the app with the broker kept, requires
+`role-broker-drain.sh` to find nothing undelivered, and only then stops the
+broker; a refusal restarts the broker release. imac-preview runs no broker.
 
 ## Service logs
 

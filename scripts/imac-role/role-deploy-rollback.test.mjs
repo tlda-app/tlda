@@ -63,7 +63,7 @@ function strays(h) {
 }
 const exposure = h => ({ bin: hashTree(join(h.role, 'bin')), config: hashTree(join(h.role, 'config')) })
 
-function fixture(t, { pin } = {}) {
+function fixture(t, { pin, brokerAtC = false } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'tlda-rollback-rehearsal-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const env = isolatedEnv(root)
@@ -91,7 +91,8 @@ function fixture(t, { pin } = {}) {
   for (const path of receiverPaths) write(path, receiver(1, 1))
   const W = commit('w: trailing whitespace', { 'notes.txt': 'trailing   \n' })
   const B = commit('b', { 'notes.txt': 'clean\n', 'b.txt': 'b\n' })
-  const C = commit('c', { 'c.txt': 'c\n' })
+  // With brokerAtC, C is a broker release: it ships the broker's config example.
+  const C = commit('c', { 'c.txt': 'c\n', ...(brokerAtC ? { 'config/examples/nats-server.conf': 'listen: 127.0.0.1:@PORT@\n' } : {}) })
   const repo = join(role, 'deploy.git'), checkout = join(role, 'checkout')
   execFileSync('git', ['clone', '--bare', '--local', seed, repo], { env, stdio: 'pipe' })
   git(repo, 'update-ref', 'refs/heads/main', B)
@@ -102,7 +103,9 @@ function fixture(t, { pin } = {}) {
   fs.writeFileSync(join(role, 'config/overlays/receiver.patch'), patch)
   git(checkout, 'apply', join(role, 'config/overlays/receiver.patch'))
   // Inert command markers, never the real role scripts.
-  fs.writeFileSync(join(role, 'bin/role-stop.sh'), 'printf "stop\\n" >> "$TASK_TEST_ACTIONS"\nexit 0\n')
+  fs.writeFileSync(join(role, 'bin/role-stop.sh'), 'printf "stop%s\\n" "${1:+ $1}" >> "$TASK_TEST_ACTIONS"\nexit 0\n')
+  // The broker drain gate: refuses while a marker file says the broker holds something.
+  fs.writeFileSync(join(role, 'bin/role-broker-drain.sh'), 'printf "drain\\n" >> "$TASK_TEST_ACTIONS"\n[ -e "$TASK_TEST_ACTIONS.held" ] && exit 1\nexit 0\n')
   fs.writeFileSync(join(role, 'bin/role-start.sh'), 'printf "start\\n" >> "$TASK_TEST_ACTIONS"\nexit 0\n')
   fs.writeFileSync(join(role, 'bin/role-ports.sh'), '# inert\n')
   fs.writeFileSync(join(role, 'config/imac.env'), '')
@@ -325,6 +328,50 @@ test('a failed rollback cutover without a hold restores C and starts it', async 
     assert.equal(fs.existsSync(lockPath(h)), false)
     assert.deepEqual(leftovers(h), [])
     assert.equal(h.git(h.repo, 'rev-parse', 'refs/heads/main'), C)
+    assertState(h, C)
+  })
+})
+
+// Leaving the broker: every writer stops with the broker kept, the drain gate
+// runs with nothing left to add to the broker, and only then does it stop.
+test('rolling back from a broker release drains the broker with every writer stopped', async t => {
+  const h = fixture(t, { brokerAtC: true })
+  const { B, C, X } = h.shas
+  await receive(h, B, C)
+  accept(h, B, C)
+  await contained(h, async () => {
+    const before = actionsOf(h)
+    const rolled = await receive(h, C, X)
+    assert.equal(actionsOf(h).slice(before.length), 'stop --keep-broker\ndrain\nstop\nstart\n')
+    assert.deepEqual(rolled.events.filter(e => ['stop the app, keeping the broker', 'broker drain check', 'stop role and release ports', 'start candidate role'].includes(e)),
+      ['stop the app, keeping the broker', 'broker drain check', 'stop role and release ports', 'start candidate role'])
+    accept(h, C, X)
+    assertState(h, X)
+
+    // Into a broker release, or between two releases without one, nothing changes.
+    const forward = actionsOf(h)
+    await receive(h, X, C)
+    assert.equal(actionsOf(h).slice(forward.length), 'stop\nstart\n')
+    accept(h, X, C)
+  })
+})
+
+test('a broker that still holds something refuses the rollback before the swap, and the broker release comes back', async t => {
+  const h = fixture(t, { brokerAtC: true })
+  const { B, C, X } = h.shas
+  await receive(h, B, C)
+  accept(h, B, C)
+  fs.writeFileSync(`${h.actions}.held`, '')
+  await contained(h, async () => {
+    const before = actionsOf(h)
+    const c = controls(h, C, X)
+    try {
+      await assert.rejects(c.context.pre(), /role-broker-drain\.sh/)
+      assert.equal(c.events.includes('stop role and release ports'), false, 'the full stop never ran')
+      assert.equal(c.events.includes('start candidate role'), false)
+    } finally { c.close() }
+    assert.equal(actionsOf(h).slice(before.length), 'stop --keep-broker\ndrain\nstop\nstart\n')
+    assert.equal(fs.existsSync(lockPath(h)), false)
     assertState(h, C)
   })
 })

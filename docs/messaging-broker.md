@@ -192,7 +192,8 @@ releases start on the same file.
 1. `nats-server` 2.11 or later on the role's `PATH`;
 2. `TLDA_BROKER_PASSWORD` in the role's `config/imac.env`;
 3. the role scripts (`role-start.sh`, `role-stop.sh`, `role-ports.sh`,
-   `role-status.sh`) and `role-deploy.mjs` installed from the broker release.
+   `role-status.sh`, `role-broker-drain.sh`) and `role-deploy.mjs` installed
+   from the broker release.
    Against the stage-0 checkout they start no broker, because that checkout has
    no `config/examples/nats-server.conf`.
 
@@ -225,16 +226,22 @@ and the old daemon on each machine, in this order:
    broker is down and the buffer cannot drain, the check refuses; leave that
    daemon on the broker release until the broker is back.
 2. On the serving machine, with the broker release still serving, run
-   `node bin/broker-drain-check.mjs`. An empty buffer means the broker stored
-   the records, not that the server handled them: the check refuses while `UP`
-   holds records the server has not handled, or `NOTIFY_CTL` holds urgent
-   notices or delegates no agent has taken, and names those agents. Let the
-   server drain `UP`; start or wake the named agents so they take their notices.
-   It also refuses when the broker cannot be reached. Ordinary notices and
-   records in `UP_FAILED` are reported but do not hold a rollback: the mail
-   behind a notice is in `fleet.db`, and a given-up record is already out of
-   the delivery path.
-3. Redeploy the stage-0 release, then start the old daemon on each machine.
+   `node bin/broker-drain-check.mjs` until it passes. An empty daemon buffer
+   means the broker stored the records, not that the server handled them: the
+   check refuses while `UP` holds records the server has not handled, or
+   `NOTIFY_CTL` holds urgent notices or delegates no agent has taken, and names
+   those consumers. Let the server drain `UP`; start or wake the named agents so
+   they take their notices. It also refuses when the broker cannot be reached.
+   Ordinary notices and records in `UP_FAILED` are reported but do not hold a
+   rollback: the mail behind a notice is in `fleet.db`, and a given-up record is
+   already out of the delivery path.
+3. Redeploy the stage-0 release. The server can still accept an urgent send
+   after step 2, so the deploy repeats the check where nothing can: leaving a
+   broker release, it stops the app with the broker kept running
+   (`role-stop.sh --keep-broker`), runs the check (`role-broker-drain.sh`), and
+   stops the broker only if it passes. A refusal fails the cutover before the
+   swap, and the broker release is started again.
+4. Start the old daemon on each machine.
 
 Neither the daemon buffer, the old outbox nor the broker's store is deleted by
 this procedure.

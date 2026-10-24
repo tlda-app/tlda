@@ -267,7 +267,8 @@ async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty =
 }
 // The checkout runs the message broker when it ships the broker config
 // (role-start.sh renders it); an older checkout runs none.
-function brokerExpected() { return existsSync(join(checkout, 'config/examples/nats-server.conf')) }
+function brokerAt(tree) { return existsSync(join(tree, 'config/examples/nats-server.conf')) }
+function brokerExpected() { return brokerAt(checkout) }
 function brokerPidFile() { return join(role, 'run', 'broker.child.pid') }
 // The broker's own greeting: a NATS server sends `INFO {json}` on connect.
 async function verifyBroker(requireNewProcesses) {
@@ -440,6 +441,14 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
     if (JSON.stringify(snapshot()) !== JSON.stringify(attempt.before)) throw new Error('current checkout or deployment inputs changed while preparing; refusing cutover')
     checkAbort()
     attempt.phase = 'cutover'; save()
+    // Leaving the broker (a rollback to a release without one): stop every
+    // writer first, keeping the broker, so nothing can reach it after the drain
+    // check; then require it to hold nothing undelivered. A refusal fails the
+    // cutover before the swap, and the failure path restarts this release.
+    if (brokerAt(checkout) && !brokerAt(attempt.candidate)) {
+      await run('stop the app, keeping the broker', 'sh', [join(role, 'bin/role-stop.sh'), '--keep-broker'])
+      await run('broker drain check', 'sh', [join(role, 'bin/role-broker-drain.sh')])
+    }
     await run('stop role and release ports', 'sh', [join(role, 'bin/role-stop.sh')])
     renameSync(checkout, attempt.previous)
     renameSync(attempt.candidate, checkout)
