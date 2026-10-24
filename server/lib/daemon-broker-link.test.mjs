@@ -15,6 +15,7 @@ import { jetstream, jetstreamManager } from '@nats-io/jetstream'
 import { startDaemonBrokerLink } from './daemon-broker-link.mjs'
 import { createDaemonBrokerTransport } from '../../daemon/broker-transport.mjs'
 import { daemonRoute } from '../../daemon/delivery-policy.mjs'
+import { downSubject } from '../../shared/fleet-daemon-subjects.mjs'
 
 const NATS_SERVER = process.env.NATS_SERVER || 'nats-server'
 const HAVE_NATS = spawnSync(NATS_SERVER, ['--version']).status === 0
@@ -97,6 +98,36 @@ test('routes: records durable, verdict states keyed by agent, the rest live', ()
   assert.deepEqual(daemonRoute({ type: 'daemon-hello' }), { kind: 'live' })
   assert.deepEqual(daemonRoute({ type: 'source-proposal-admit', id: 'r1' }), { kind: 'live' })
   assert.deepEqual(daemonRoute({ type: 'terminal-data' }), { kind: 'live' })
+})
+
+// The daemon's handler for one frame can wait on a later one: reconciling a
+// source head submits a proposal and waits for its reply, which arrives on the
+// same subscription. Frames are dispatched as they arrive, as the WebSocket
+// delivered them, not one handler at a time.
+test('a frame handler waiting on a later frame does not hold that frame back', NEED_NATS, async t => {
+  const broker = await startBroker(t)
+  const nc = await connect({ servers: broker.url, user: 'tlda-server', pass: broker.password })
+  t.after(() => nc.close())
+  const seen = []
+  let release
+  const replied = new Promise(resolve => { release = resolve })
+  const daemon = daemonSide(broker, {
+    onFrame: async msg => {
+      seen.push(msg.type)
+      if (msg.type === 'rpc-reply') release()
+      if (msg.type === 'source-head-changed') {
+        seen.push(await Promise.race([replied.then(() => 'head-settled'), sleep(3000).then(() => 'head-gave-up')]))
+      }
+    },
+  })
+  t.after(() => daemon.close())
+  await daemon.start()
+  // Until the daemon's subscription is in place on the broker, frames go nowhere.
+  await waitUntil(() => { nc.publish(downSubject('mini:testing'), JSON.stringify({ type: 'ping' })); return seen.includes('ping') }, 'the daemon to hear a frame')
+  nc.publish(downSubject('mini:testing'), JSON.stringify({ type: 'source-head-changed' }))
+  nc.publish(downSubject('mini:testing'), JSON.stringify({ type: 'rpc-reply', id: 'admit-1' }))
+  await waitUntil(() => seen.includes('head-settled') || seen.includes('head-gave-up'), () => `the head handler to finish (seen ${JSON.stringify(seen)})`, 8000)
+  assert.ok(seen.includes('head-settled'), `the reply was held behind the handler waiting for it: ${JSON.stringify(seen)}`)
 })
 
 test('records sent while the daemon is offline survive its restart and arrive in order, once each', NEED_NATS, async t => {

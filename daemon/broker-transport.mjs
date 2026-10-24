@@ -178,7 +178,10 @@ export function createDaemonBrokerTransport({
         for await (const m of frames) {
           let msg
           try { msg = m.json() } catch { continue }
-          try { await onFrame(msg) } catch (error) { log.error?.(`[broker] handling ${msg?.type} failed: ${error?.message || error}`) }
+          // Started in arrival order and not awaited, as the WebSocket delivered
+          // them: a handler may be waiting on a later frame (a reply to a
+          // request it made), which must not queue behind it.
+          void Promise.resolve().then(() => onFrame(msg)).catch(error => log.error?.(`[broker] handling ${msg?.type} failed: ${error?.message || error}`))
         }
       })()
       void (async () => {
