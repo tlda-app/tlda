@@ -297,6 +297,7 @@ async function wsIdentityMessage(type, {
   permissionGrant,
   sessionId,
   metadata,
+  subscriptions,
   shell = false,
   failIfNotFresh = false,
   machineId,
@@ -318,6 +319,7 @@ async function wsIdentityMessage(type, {
   }
   if (shell) msg.shell = true
   if (failIfNotFresh) msg.fail_if_not_fresh = true
+  if (subscriptions) msg.subscriptions = subscriptions
   const resolvedMachineId = machineId || getMachineId()
   if (resolvedMachineId) msg.machine_id = resolvedMachineId
   const resolvedEnvName = envName || activeEnvName()
@@ -369,30 +371,6 @@ function mintSubscriptions() {
   return mintSubscriptionsFor(readDaemonConfig())
 }
 
-async function assignMintedSubscriptions(reserved, subscriptions, { api, timeoutMs }) {
-  const fleetId = reserved?.server_agent_id || reserved?.agent?.id
-  const wsUrl = `${wsForm(api)}/ws/fleet?agent=${encodeURIComponent(fleetId)}`
-  for (const wanted of subscriptions) {
-    const requestId = `agent-launch-subscribe:${fleetId}:${wanted.query}`
-    try {
-      await wsIdentityAttempt('subscribe', requestId, fleetId, wsUrl, {
-        type: 'subscribe',
-        id: requestId,
-        caller: fleetId,
-        target: fleetId,
-        query: wanted.query,
-        notification_policy: wanted.notification_policy,
-      }, { api, timeoutMs, attempt: 1 })
-    } catch (e) {
-      // The reservation above already succeeded and `fleetId` is that identity.
-      // Throwing here would send the caller down the registration-deferred path
-      // and launch the agent with no fleet id at all.
-      console.error(`[agent-launch] ${fleetId} did not get subscription ${wanted.query}: ${e.message}`)
-    }
-  }
-  return reserved
-}
-
 // The fleet identity a Claude cloud session joins under (server: cloud-identity).
 export async function wsCloudIdentity(sessionId, machine, { api = resolveApi(), timeoutMs = 5000 } = {}) {
   const requestId = `cloud-identity:${randomUUID()}`
@@ -405,12 +383,10 @@ export async function wsCloudIdentity(sessionId, machine, { api = resolveApi(), 
 
 export async function wsReserveShell(options = {}) {
   const subscriptions = mintSubscriptions()
-  const reserved = await wsIdentityMessage('reserve-shell', { ...options, shell: true, subscriptions })
-  return assignMintedSubscriptions(reserved, subscriptions, { api: options.api || resolveApi(), timeoutMs: options.timeoutMs || 5000 })
+  return wsIdentityMessage('reserve-shell', { ...options, shell: true, subscriptions })
 }
 
 export async function wsMintShell(options = {}) {
   const subscriptions = mintSubscriptions()
-  const reserved = await wsIdentityMessage('mint-shell', { ...options, shell: true, subscriptions })
-  return assignMintedSubscriptions(reserved, subscriptions, { api: options.api || resolveApi(), timeoutMs: options.timeoutMs || 5000 })
+  return wsIdentityMessage('mint-shell', { ...options, shell: true, subscriptions })
 }
