@@ -134,7 +134,7 @@ daemon and the MCP reach the broker through the server's own origin, at
      passwordEnv: TLDA_BROKER_PASSWORD
      clientWebsocketUrl: ws://127.0.0.1:<websocket port>
      maxBytes: 268435456
-     maxAge: 7d
+     maxAge: 168h
      duplicateWindow: 2m
      ackWait: 30s
    ```

@@ -205,7 +205,7 @@ repository:
     passwordEnv: TLDA_BROKER_PASSWORD
     clientWebsocketUrl: ws://127.0.0.1:4223
     maxBytes: 268435456   # 256 MiB per stream
-    maxAge: 7d
+    maxAge: 168h
     duplicateWindow: 2m
     ackWait: 30s
   ```

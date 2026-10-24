@@ -51,12 +51,14 @@ broker:
   passwordEnv: TLDA_BROKER_PASSWORD
   clientWebsocketUrl: ws://127.0.0.1:4223   # loopback only; what /nats forwards to
   maxBytes: 268435456                  # per stream
-  maxAge: 7d                           # per stream
+  maxAge: 168h                         # per stream; ms, s, m or h
   duplicateWindow: 2m                  # publish de-duplication window
+  ackWait: 30s                         # before an unacknowledged notice is redelivered
 ```
 
-`url`, `maxBytes`, `maxAge` and `duplicateWindow` are required and not
-defaulted: they are a capacity decision. Without a `broker` section the server
+`url`, `maxBytes`, `maxAge`, `duplicateWindow` and `ackWait` are required and
+not defaulted: the limits are a capacity decision, and `ackWait` is how long an
+MCP has to acknowledge a notice. Without a `broker` section the server
 starts, says so in its log, notifies no agent and accepts no daemon. Without
 `clientWebsocketUrl`, `/nats` answers 404.
 
@@ -87,7 +89,7 @@ after start, whichever is first), reads `ctl` ahead of `msg`, surfaces each
 notice through the harness channel, and acknowledges it. A notice the harness
 could not surface is negatively acknowledged with a delay and comes back; a
 malformed one is terminated. A notice taken and never answered (the process
-died holding it) is redelivered after the 30s ack wait.
+died holding it) is redelivered after `ackWait`.
 
 **Sleep is transparent.** After publishing, the server reads the consumer: no
 waiting puller means nobody is reading for this agent (`no-channel`); a notice
