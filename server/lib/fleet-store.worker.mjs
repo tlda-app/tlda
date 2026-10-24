@@ -79,4 +79,4 @@ parentPort.on('message', async (msg) => {
   }
 })
 
-parentPort.postMessage({ kind: 'ready' })
+parentPort.postMessage({ kind: 'ready', resolvedDbPath: store.dbPath })

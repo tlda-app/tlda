@@ -79,7 +79,10 @@ export class FleetStoreClient {
     })
 
     this._worker.on('message', (msg) => {
-      if (msg.kind === 'ready') return this._resolveReady()
+      if (msg.kind === 'ready') {
+        this.resolvedDbPath = msg.resolvedDbPath
+        return this._resolveReady()
+      }
       if (msg.kind === 'event') {
         const event = Array.isArray(msg.event?._filter_agents)
           ? { ...msg.event, _filter_agents: this._stampAgents(msg.event._filter_agents, 'many') }

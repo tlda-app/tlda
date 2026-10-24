@@ -58,6 +58,7 @@ import { createHash, randomUUID } from 'crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { CONFIG_DIR, DEFAULT_PORT, getActiveEnvName, getFleetServerUrl, getRwToken, getServerUrl, hasTls, loadServerConfig, resolveConfig } from '../shared/config.mjs'
 import { createLagProfiler } from './lib/lag-profiler.mjs'
+import { createDataDiskHealth } from './lib/data-disk-health.mjs'
 import { createContinuousProfiler } from './lib/continuous-profiler.mjs'
 import { createFleetFrameStallTracker, resolveStallMs } from './lib/fleet-frame-stalls.mjs'
 import { createClientLogHandler } from './lib/client-log-sink.mjs'
@@ -4056,6 +4057,11 @@ initAuth()
 // Express app
 const app = express()
 const serverRuntimeConfig = loadServerConfig()
+const dataDiskHealth = createDataDiskHealth({
+  dbPath: fleetStore.resolvedDbPath,
+  config: serverRuntimeConfig.diskHealth,
+  sendChat: payload => dispatchInternalChat(payload),
+})
 app.locals.classroomReaderUrls = classroomReaderUrls(serverRuntimeConfig.classroomReaderUrls)
 const cloudCliQueue = createCliQueue()
 const cloudMachineWake = serverRuntimeConfig.cloudMachines ? createCloudMachineWake({ machines: serverRuntimeConfig.cloudMachines, fleetStore, queueCli: cloudCliQueue }) : null
@@ -6586,6 +6592,7 @@ function clearEphemeralState(agentId) {
   _contextState.delete(agentId)
 }
 const fleetRouter = createFleetRouter({
+  diskHealth: dataDiskHealth.snapshot,
   fleetStore, broadcastEvent, broadcastState, clearEphemeralState, markAgentDeadAndRetire,
   suppressEchoFor: () => {},
   sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget,
@@ -12383,6 +12390,7 @@ async function generateManifest() {
 
 let shuttingDown = false
 function shutdown() {
+  dataDiskHealth.stop()
   if (shuttingDown) return // prevent double-shutdown
   shuttingDown = true
   console.log('\nShutting down...')
@@ -12478,6 +12486,7 @@ await traceStartupPhase('recover-build-publications', () => recoverBuildPublicat
 
 markStartupPhase('listen', 'start')
 server.listen(PORT, HOST, () => {
+  dataDiskHealth.start()
   markStartupPhase('listen', 'callback')
   // The routes need to ask the app what it serves — the mount touches the
   // bytes (solutions variants, metadata aliases, 404 semantics), so reading

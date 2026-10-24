@@ -386,6 +386,13 @@ const STARTER_SERVER_YAML = `# tlda server settings. The file itself is required
 # Absent = ~/.config/tlda/uploads, which is right where nothing is ephemeral.
 # uploadDir: /app/server/persist/uploads
 
+# Cached health measurement of the fleet database filesystem (no directory scan).
+# Interval is milliseconds, bounded to 30000..3600000. Alerts are opt-in.
+# Low-space thresholds are 10 and 5 decimal GB, per-process crossing state.
+# diskHealth:
+#   intervalMs: 60000
+#   alertsEnabled: false
+
 # Turn token auth off entirely — true where the server is gated at the NETWORK
 # layer instead, e.g. behind Tailscale, where the tailnet is the auth posture.
 # tokenGating: false

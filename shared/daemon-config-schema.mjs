@@ -65,6 +65,7 @@ export const DAEMON_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
 // Like DAEMON_CONFIG_TOP_LEVEL_KEYS, a CLOSED allow-list: the server refuses to
 // start on an unknown key, so a new setting is not usable until it is named here.
 export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
+  'diskHealth',
   // What this deployment calls itself in the browser tab. Absent = "tlda", the
   // title baked into index.html at build time. It lives here rather than in the
   // built HTML because dist/ is one artifact every deployment serves, so a
@@ -305,8 +306,24 @@ export function validateProjectDaemonOverrideTopLevel(root, label = 'project dae
   return validateTopLevelKeys(root, PROJECT_DAEMON_OVERRIDE_TOP_LEVEL_KEYS, label)
 }
 
+export function diskHealthConfig(value = {}) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).some(key => !['intervalMs', 'alertsEnabled'].includes(key))) {
+    throw new Error('diskHealth accepts only intervalMs and alertsEnabled')
+  }
+  const intervalMs = value.intervalMs === undefined ? 60_000 : value.intervalMs
+  if (!Number.isInteger(intervalMs) || intervalMs < 30_000 || intervalMs > 3_600_000) {
+    throw new Error('diskHealth.intervalMs must be an integer from 30000 to 3600000 milliseconds')
+  }
+  if (value.alertsEnabled !== undefined && typeof value.alertsEnabled !== 'boolean') {
+    throw new Error('diskHealth.alertsEnabled must be boolean')
+  }
+  return { intervalMs, alertsEnabled: value.alertsEnabled === true }
+}
+
 export function validateServerConfigTopLevel(root, label = 'server config') {
   const config = validateTopLevelKeys(root, SERVER_CONFIG_TOP_LEVEL_KEYS, label)
+  diskHealthConfig(config.diskHealth)
   validateHostedEventsConfig(config.hostedEvents)
   validateCloudMachinesConfig(config.cloudMachines, label)
   if (config.classroomReaderUrls !== undefined) {
