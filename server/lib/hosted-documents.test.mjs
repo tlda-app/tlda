@@ -24,6 +24,8 @@ function setup(t, scopes = {}, options = {}) {
     if (url.includes('submission-private')) throw Object.assign(new Error('Existing document authorization refused this reader'), { status: 403 })
     if (url === '/api/projects') return { projects: [{ name: project, title: 'Teaching chapter' }, { name: 'another-project', archived: true }] }
     if (url.endsWith('/files')) return { files: options.files ?? ['chapter.qmd', 'chapter.solutions.qmd'], documents: [] }
+    if (url.endsWith('/shapes')) return options.shapes || []
+    if (url.includes('/history/shadow/source?')) return { version: 'b'.repeat(40), content: 'Historical source bytes.\nSecond historical line.' }
     if (url.includes('/source/')) {
       assert.equal(request.raw, true)
       if (url.endsWith('/untracked.qmd')) throw Object.assign(new Error('File not found'), { status: 404 })
@@ -83,9 +85,55 @@ test('accepted source remains discoverable and readable when checkout inventory 
   const result = await f.service.toolResult(binding, 'ref', { project, file: 'chapter.qmd', lines: 2 })
   assert.equal(result.structuredContent.sourceRevision, 'exact-response-revision')
   assert.equal(result.structuredContent.content, source.split('\n').slice(0, 2).join('\n'))
-  for (const selector of ['version', 'sourceRevision']) {
-    await assert.rejects(f.service.tool(binding, 'ref', { project, [selector]: 'a'.repeat(40) }), /Invalid document arguments/)
+  const historical = await f.service.toolResult(binding, 'ref', { project, version: 'b'.repeat(40) })
+  assert.equal(historical.structuredContent.version, 'b'.repeat(40))
+  assert.match(historical.structuredContent.content, /Historical source bytes/)
+  const pinned = await f.service.toolResult(binding, 'ref', { project, sourceRevision: 'a'.repeat(40) })
+  assert.equal(pinned.structuredContent.sourceRevision, 'exact-response-revision')
+  assert.ok(f.calls.some(url => url.endsWith('?revision=' + 'a'.repeat(40))))
+})
+
+test('versioned reads and source searches retain project refusals and reject selector injection', async t => {
+  const f = setup(t, { documentRead: true })
+  const binding = await f.binding()
+  for (const name of ['ref', 'document_search']) {
+    const extra = name === 'document_search' ? { query: 'source' } : {}
+    await assert.rejects(f.service.tool(binding, name, { project: 'submission-private', version: 'b'.repeat(40), ...extra }), /403/)
+    await assert.rejects(f.service.tool(binding, name, { project, version: '../private', ...extra }), /Invalid version/)
+    await assert.rejects(f.service.tool(binding, name, { project, version: 'a'.repeat(40), sourceRevision: 'b'.repeat(40), ...extra }), /Choose version/)
+    const denied = setup(t)
+    await assert.rejects(denied.service.tool(await denied.binding(), name, { project, ...extra }), /not configured/)
   }
+  const found = await f.service.tool(binding, 'document_search', { project, query: 'Historical', version: 'b'.repeat(40), lines: 1 })
+  assert.equal(found.version, 'b'.repeat(40))
+  assert.deepEqual(found.matches, [{ line: 1, text: 'Historical source bytes.' }])
+  assert.equal(found.nextLine, 2)
+})
+
+test('indirect source filenames cannot cross the project boundary', async t => {
+  for (const file of ['../other/private.qmd', '/etc/passwd', '..\\other\\private.qmd']) {
+    const calls = []
+    const f = setup(t, { documentRead: true }, { serverFetch: async url => {
+      calls.push(url)
+      return { mainFile: file }
+    } })
+    await assert.rejects(f.service.tool(await f.binding(), 'ref', { project, version: 'b'.repeat(40) }), /project-relative/)
+    assert.deepEqual(calls, [`/api/projects/${project}`])
+  }
+})
+
+test('annotation reads withhold marks on unreadable embedded projects', async t => {
+  const f = setup(t, { documentRead: true }, { shapes: [
+    { typeName: 'shape', id: 'note', type: 'math-note', props: { text: 'Visible note' }, meta: { sourceAnchor: { file: 'chapter.qmd', line: 4 } } },
+    { typeName: 'shape', id: 'private', type: 'highlight', meta: { onEmbedded: { project: 'submission-private' }, highlightText: 'secret embedded bytes' } },
+    { typeName: 'shape', id: 'public', type: 'highlight', meta: { onEmbedded: { project: 'another-project' }, highlightText: 'Visible highlight' } },
+    { typeName: 'shape', id: 'editor', type: 'fleet-source-editor', props: { text: 'not an annotation' } },
+  ] })
+  const result = await f.service.tool(await f.binding(), 'annotations', { project })
+  assert.deepEqual(result.annotations.map(row => row.id), ['note', 'public'])
+  assert.match(result.annotations[0].display, /L4.*chapter.qmd/)
+  assert.doesNotMatch(JSON.stringify(result), /secret embedded bytes|not an annotation/)
+  await assert.rejects(f.service.tool(await f.binding(), 'annotations', { project: 'submission-private' }), /403/)
 })
 
 test('source window returns exact response revision and complete line pagination', async t => {
@@ -122,6 +170,10 @@ test('HTTP inbox returns verified native image bytes and refuses changed or arbi
   const result = (await response.json()).result
   assert.equal(result.content[1].type, 'image')
   assert.deepEqual(Buffer.from(result.content[1].data, 'base64'), bytes)
+  completion.metadata.detail.project = 'submission-private'
+  const forbiddenProject = await f.service.toolResult(await f.binding(), 'inbox', {})
+  assert.equal(forbiddenProject.content.some(block => block.type === 'image'), false)
+  completion.metadata.detail.project = project
   writeFileSync(file, 'changed bytes')
   const changed = await f.service.toolResult(await f.binding(), 'inbox', {})
   assert.equal(changed.content.some(block => block.type === 'image'), false)

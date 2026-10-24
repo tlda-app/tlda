@@ -13,6 +13,20 @@ import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mj
 const recipientId = 'fleet:cloud-reader', peer = 'fleet:worker', token = 'a'.repeat(64)
 const stamp = '2026-01-01T12:00:00.000Z'
 
+test('hosted search stays within canonical events for the requested agent', async t => {
+  const f = await setup(t)
+  const wanted = await f.event({ from: peer, text: 'needle approved event' })
+  const received = await f.event({ from: recipientId, to: peer, text: 'needle received event' })
+  const owned = await f.event({ from: null, to: null, agentId: peer, type: 'task_update', text: 'needle owned event' })
+  await f.event({ from: 'fleet:outside', to: 'fleet:outside', text: 'needle other event' })
+  const result = await f.call('search', { query: 'needle', agent_id: peer })
+  for (const event of [wanted, received, owned]) assert.ok(result.results.some(row => row.id === event.id))
+  assert.ok(result.results.every(row => !row.text.includes('other event')))
+  for (const args of [{ query: 'needle' }, { query: 'needle', agent_id: '../private' }, { query: 'needle', agent_id: peer, project: 'extra-scope' }]) await assert.rejects(f.call('search', args))
+  const denied = await setup(t, false)
+  await assert.rejects(denied.call('search', { query: 'needle', agent_id: peer }), /not configured/)
+})
+
 test('empty typed history stays on identity indexes instead of scanning global activity', t => {
   const store = new FleetStore(':memory:', { taskDoc: false })
   t.after(() => store.close())

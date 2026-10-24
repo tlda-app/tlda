@@ -7,6 +7,8 @@ const schema = properties => ({ type: 'object', properties, additionalProperties
 const revision = { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Use the preceding record window’s revision for continuation. Required when offset is greater than zero; refuses if the record changed.' }
 const eventTypes = ['chat', 'amend', 'delegate', 'report', 'task_update', 'task_done', 'activity', 'login', 'register', 'lifecycle']
 export const HOSTED_FLEET_READ_TOOLS = [
+  { name: 'search', description: 'Search canonical fleet events involving one canonical agent within existing fleetRead access. Uses the local search engine’s default chat/delegation/report/task event types; excludes session files and document corpora. Read full matches with thread(message_id).',
+    inputSchema: { ...schema({ query: { type: 'string', minLength: 2, maxLength: 500 }, agent_id: { type: 'string', pattern: '^fleet:[\\w-]+$' }, limit: integer(1, 50) }), required: ['query', 'agent_id'] }, annotations },
   { name: 'tasks', description: 'Read authoritative current fleet task ownership/status without updating presence or read state. List active tasks with cursor pagination, or read one complete task as a JSON text window using task_id and offset. Task status is not proof of completed work.',
     inputSchema: schema({ task_id: { type: 'string', maxLength: 200 }, cursor: { type: 'string', maxLength: 2048 }, limit: integer(1, 50), offset: integer(0, Number.MAX_SAFE_INTEGER), revision }), annotations },
   { name: 'thread', description: 'Read canonical history and recorded tool activity. Select exactly one canonical agent_id (all traffic involving that agent, not a two-party conversation), task_id (events attached to that task), or message_id. Pages select newest event IDs and display in ascending ID order; continue older history with next_before_id. This is insertion order; backfilled timestamps may differ. Message reads return complete JSON text in windows, including recorded tool input/result. Missing recorded results are not proof that a tool succeeded.',
@@ -40,6 +42,14 @@ export function createHostedFleetReader({ fleetStore, now = Date.now }) {
     if (args.revision !== undefined && (typeof args.revision !== 'string' || !/^[a-f0-9]{64}$/.test(args.revision))) invalid('Invalid revision')
     if (args.task_id !== undefined && (typeof args.task_id !== 'string' || !args.task_id || args.task_id.length > 200)) invalid('Invalid task_id')
     const observed_at = new Date(now()).toISOString()
+    if (name === 'search') {
+      if (typeof args.query !== 'string' || args.query.length < 2 || args.query.length > 500 || typeof args.agent_id !== 'string' || !/^fleet:[\w-]+$/.test(args.agent_id)) invalid('Search requires query and canonical agent_id')
+      const rows = await fleetStore.searchAll(args.query, { agent: args.agent_id, eventOnly: true, limit })
+      // Recheck the returned identity boundary before releasing snippets; no
+      // local session corpus or search-derived reference can expand this scope.
+      return { observed_at, results: rows.filter(row => row.source === 'fleet' && (row.from === args.agent_id || row.agentId === args.agent_id || row.recipients?.includes(args.agent_id)))
+        .map(row => ({ id: row.id, type: row.type, timestamp: row.timestamp, ...preview(row.text), detail: { message_id: row.id } })) }
+    }
     if (name === 'tasks') {
       if (args.task_id !== undefined) {
         if (args.cursor !== undefined || args.limit !== undefined) invalid('Task detail accepts only task_id and offset')

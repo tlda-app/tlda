@@ -200,11 +200,11 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       try { return await messaging.tool(binding, name, args) }
       catch (error) { if (error.code === -32602 || error.code === -32603) throw rpcError(error.code, error.message, undefined, error.status); throw error }
     }
-    if (['tasks', 'thread'].includes(name)) {
+    if (['tasks', 'thread', 'search'].includes(name)) {
       try { return await fleetReader.tool(binding, name, args) }
       catch (error) { if (error.code === -32602) throw rpcError(-32602, error.message); throw error }
     }
-    if (['documents', 'ref', 'view'].includes(name)) {
+    if (['documents', 'ref', 'view', 'annotations', 'document_search'].includes(name)) {
       if (!documents) throw rpcError(-32602, 'Document reader is unavailable')
       try { return await documents.tool(binding, name, args, { active: () => allowed(binding) }) }
       catch (error) {

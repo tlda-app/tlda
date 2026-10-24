@@ -8,18 +8,23 @@ import { createOperationMailbox, operationMailboxStartedResult, operationMailbox
 import { resolveEventImages, extractImageRefAlts, THREAD_HYDRATE_MAX_IMAGES, IMAGE_DELIVERY_MAX_BYTES } from '../../shared/image-attachments.mjs'
 import { uploadBufferToServer } from '../../shared/chat-file-processing.mjs'
 import { tldaFetch } from '../../shared/http-client.mjs'
+import { formatNote, formatHighlight } from '../../mcp-server/format-annotation.mjs'
 
 const readOnly = { readOnlyHint: true, openWorldHint: false, destructiveHint: false }
-const sourceKeys = ['project', 'file', 'startLine', 'endLine', 'lines']
+const sourceKeys = ['project', 'file', 'startLine', 'endLine', 'lines', 'version', 'sourceRevision']
 export const HOSTED_DOCUMENT_TOOLS = [
   { name: 'documents', description: 'Find permitted TLDA projects, or list one project’s current source files and rendered pages. Results identify source revisions and build status; no local file upload is needed.',
     inputSchema: { type: 'object', additionalProperties: false, properties: {
       project: { type: 'string' }, query: { type: 'string' }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 100 },
     } }, annotations: readOnly },
-  { ...SOURCE_TOOL, description: 'Read current synchronized TLDA source with its exact revision, filename and paginated line window. Find project and file names with documents. This never reads an arbitrary machine file.',
+  { ...SOURCE_TOOL, description: 'Read current or explicitly versioned TLDA source with its exact identity, filename and paginated line window. version names project history; sourceRevision names source Git history. Find project and file names with documents. This never reads an arbitrary machine file.',
     inputSchema: { type: 'object', additionalProperties: false,
       properties: Object.fromEntries(sourceKeys.map(key => [key, SOURCE_TOOL.inputSchema.properties[key]])), required: ['project'] }, annotations: readOnly },
   { ...VIEW_TOOL, inputSchema: { ...VIEW_TOOL.inputSchema, additionalProperties: false }, annotations: readOnly },
+  { name: 'annotations', description: 'Read current project annotations and their recorded source/slide locations. Does not resolve arbitrary links or modify marks. Embedded-project marks require that project to be readable too.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: { project: { type: 'string' }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 100 } }, required: ['project'] }, annotations: readOnly },
+  { name: 'document_search', description: 'Literal text search within a paginated source window of one permitted document. Reuses ref identity/version semantics. Follow nextLine to search the remainder; results are not a whole-project completeness claim.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: { ...Object.fromEntries(sourceKeys.map(key => [key, SOURCE_TOOL.inputSchema.properties[key]])), query: { type: 'string', minLength: 2, maxLength: 200 } }, required: ['project', 'query'] }, annotations: readOnly },
 ]
 const toolKeys = new Map(HOSTED_DOCUMENT_TOOLS.map(tool => [tool.name, Object.keys(tool.inputSchema.properties)]))
 export const hasHostedDocumentScope = binding => binding.documentRead === true
@@ -41,7 +46,7 @@ export function createHostedDocuments({ serverUrl, configDir, environment,
     if (!keys || !args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some(key => !keys.includes(key))) invalid('Invalid document arguments')
     if (!hasHostedDocumentScope(binding)) invalid('Document access is not configured for this binding')
     for (const key of ['project', 'file', 'deckFile', 'query', 'heading', 'lines', 'range', 'title', 'slideId', 'fragments', 'resolution']) {
-      if (args[key] !== undefined && (typeof args[key] !== 'string' && !(name === 'ref' && key === 'lines'))) invalid(`Invalid ${key}`)
+      if (args[key] !== undefined && (typeof args[key] !== 'string' && !(['ref', 'document_search'].includes(name) && key === 'lines'))) invalid(`Invalid ${key}`)
     }
     for (const key of ['file', 'deckFile']) if (args[key] !== undefined && !relative(args[key])) invalid('File must name a project-relative document')
     if (name === 'documents') {
@@ -69,9 +74,42 @@ export function createHostedDocuments({ serverUrl, configDir, environment,
     }
     if (!args.project) invalid('project is required')
     await admit(binding, args.project, active)
+    if (name === 'annotations') {
+      const offset = args.offset ?? 0, limit = args.limit ?? 50
+      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) invalid('Invalid annotation page')
+      await serverFetch(`/api/projects/${encodeURIComponent(args.project)}`)
+      const records = await serverFetch(`/api/projects/${encodeURIComponent(args.project)}/shapes`)
+      const items = []
+      for (const shape of records) {
+        if (!shape || shape.typeName !== 'shape' || !['math-note', 'highlight', 'draw', 'arrow', 'geo', 'text', 'line'].includes(shape.type)) continue
+        const embedded = shape.meta?.onEmbedded
+        const referencedProjects = new Set([embedded?.project, shape.meta?.sourceAnchor?.project].filter(Boolean))
+        let readable = true
+        for (const project of referencedProjects) {
+          await admit(binding, project, active)
+          try { await serverFetch(`/api/projects/${encodeURIComponent(project)}`) }
+          catch (error) { if (![403, 404].includes(error.status)) throw error; readable = false; break }
+        }
+        if (!readable) continue
+        const item = { id: shape.id, type: shape.type, text: shape.props?.text || '', color: shape.props?.color,
+          file: shape.meta?.sourceAnchor?.file, sortLine: shape.meta?.sourceAnchor?.line,
+          deckSlide: shape.meta?.deckSlide, highlightedText: shape.meta?.highlightedText || shape.meta?.highlightText,
+          ...(embedded && { embedded: { project: embedded.project, file: embedded.file, line: embedded.line, version: embedded.version } }) }
+        items.push({ ...item, display: shape.type === 'math-note' ? formatNote(item) : shape.type === 'highlight' ? formatHighlight(item) : `[${shape.type}] ${item.text}` })
+      }
+      await admit(binding, args.project, active)
+      return { project: args.project, annotations: items.slice(offset, offset + limit), nextOffset: offset + limit < items.length ? offset + limit : null }
+    }
     let currentSourceRevision = null
     const checkedFetch = async (url, options) => {
       await admit(binding, args.project, active)
+      const parsed = new URL(url, serverUrl)
+      let decoded
+      try { decoded = decodeURIComponent(parsed.pathname).replaceAll('\\', '/') } catch { invalid('Invalid document reference encoding') }
+      if (decoded.split('/').includes('..') || decoded.includes('\0')) invalid('Document reference leaves the requested project')
+      const api = `/api/projects/${encodeURIComponent(args.project)}`
+      const docs = `/docs/${encodeURIComponent(args.project)}/`
+      if (parsed.origin !== new URL(serverUrl).origin || !(parsed.pathname === api || parsed.pathname.startsWith(api + '/') || parsed.pathname.startsWith(docs))) invalid('Document reference leaves the requested project')
       const result = await serverFetch(url, options)
       if (url === `/api/projects/${encodeURIComponent(args.project)}?include=page-info`) {
         currentSourceRevision = result.sourceRevision
@@ -79,7 +117,10 @@ export function createHostedDocuments({ serverUrl, configDir, environment,
       return result
     }
     const reader = createDocumentReader({ serverFetch: checkedFetch, serverUrl, configDir, environment, projectRoot, pinRenderedRevision: true })
-    if (name === 'ref') {
+    if (name === 'ref' || name === 'document_search') {
+      if (name === 'document_search' && (typeof args.query !== 'string' || args.query.length < 2 || args.query.length > 200)) invalid('query must contain 2–200 characters')
+      for (const key of ['version', 'sourceRevision']) if (args[key] !== undefined && (typeof args[key] !== 'string' || !/^[a-f0-9]{7,40}$/i.test(args[key]))) invalid(`Invalid ${key}`)
+      if (args.version !== undefined && args.sourceRevision !== undefined) invalid('Choose version or sourceRevision, not both')
       for (const key of ['startLine', 'endLine', 'lines']) if (args[key] !== undefined && (!Number.isSafeInteger(args[key]) || args[key] < 1)) invalid(`Invalid ${key}`)
       if ((args.lines ?? 400) > 400 || (args.endLine !== undefined && (args.endLine < (args.startLine ?? 1) || args.endLine - (args.startLine ?? 1) >= 400))) invalid('Source window must contain at most 400 lines')
       const base = `/api/projects/${encodeURIComponent(args.project)}`
@@ -89,7 +130,13 @@ export function createHostedDocuments({ serverUrl, configDir, environment,
       // The normal source endpoint reads accepted revision bytes and enforces
       // its own refusals. /files enumerates a checkout and can be empty for a
       // project whose current source is held by the revision store.
-      return reader.readSource({ ...args, file }, { withIdentity: true })
+      const result = await reader.readSource({ ...args, file }, { withIdentity: true })
+      await admit(binding, args.project, active)
+      if (name === 'ref' || result.isError) return result
+      const page = result.structuredContent
+      const hits = page.content.split('\n').flatMap((text, index) => text.toLowerCase().includes(args.query.toLowerCase()) ? [{ line: page.startLine + index, text }] : [])
+      return { project: page.project, file: page.file, sourceRevision: page.sourceRevision, version: page.version,
+        startLine: page.startLine, endLine: page.endLine, matches: hits, nextLine: page.hasMore ? page.endLine + 1 : null }
     }
     return startViewPreparation({ args, scope: { binding: binding.key, environment },
       start: () => createOperationMailbox(binding.recipientId, 'document-view', { label: args.project, project: args.project }, { timeoutMs: 15 * 60_000 }),
