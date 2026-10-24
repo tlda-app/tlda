@@ -521,4 +521,11 @@ async function main() {
 }
 
 const invoked = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
-if (invoked) main()
+if (invoked) {
+  // An error that escapes main (a browser that will not launch) must still end on
+  // the `failed:` line the caller reads, not a bare crash trace.
+  main().catch(e => {
+    process.stderr.write(`[document-view-capture] failed: ${e?.message || e}\n`)
+    process.exit(1)
+  })
+}

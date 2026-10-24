@@ -1,5 +1,6 @@
 // Shared document readers. Local and hosted MCPs use the same selection,
 // capture drivers and artifact identity; transports own admission and delivery.
+import { captureFailureMessage } from './capture-failure.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -417,7 +418,7 @@ function viewUploadCache(recordPath, artifactId) {
           child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
           child.on('close', (code) => {
             if (code === 0) resolveRun();
-            else rejectRun(new Error(`capture exited ${code}${stderr ? `: ${stderr.trim().split('\n').pop()}` : ''}`));
+            else rejectRun(new Error(captureFailureMessage(code, stderr)));
           });
         });
         const result = JSON.parse(fs.readFileSync(path.join(tmpDir, 'result.json'), 'utf8'));
@@ -687,7 +688,7 @@ function viewUploadCache(recordPath, artifactId) {
           child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
           child.on('close', (code) => {
             if (code === 0) resolveRun();
-            else rejectRun(new Error(`capture exited ${code}${stderr ? `: ${stderr.trim().split('\n').pop()}` : ''}`));
+            else rejectRun(new Error(captureFailureMessage(code, stderr)));
           });
         });
         const result = JSON.parse(fs.readFileSync(path.join(tmpDir, 'result.json'), 'utf8'));
