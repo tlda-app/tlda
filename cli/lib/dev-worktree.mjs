@@ -46,6 +46,7 @@ import { spawnDetachedServer } from './server-start.mjs'
 import { STARTUP_TRACE_FLAG } from '../../shared/startup-trace.mjs'
 import { findTailscaleIPv4 } from './share-url.mjs'
 import { acquireLease, releaseLease, listLeases } from './resource-leases.mjs'
+import { natsServerBinary, startPreviewBroker, stopPreviewBroker } from './preview-broker.mjs'
 
 const DEFAULT_BASE_DIR = join(homedir(), '.config', 'tlda', 'dev-worktree')
 let BASE_DIR = DEFAULT_BASE_DIR
@@ -124,6 +125,9 @@ Usage:
 Notes:
   tlda-dev serve is worktree-relative. It serves the branch checked out in the
   current working tree; it does not accept a positional branch name.
+  A preview with its own fleet runs its own message broker: nats-server from
+  NATS_SERVER or the PATH, on loopback, stopped with the preview. --sandbox
+  refuses to start without one, since its daemon reaches the server through it.
 `
 
 // ---- worktree identity (everything is relative to cwd, not a positional) ----
@@ -181,6 +185,7 @@ function daemonLogFile(branch) { return join(stateDir(branch), 'daemon.log') }
 // can't evict the real daemon: eviction is server-side and this one only ever
 // connects to the sandbox server.)
 function daemonConfigDir(branch) { return join(stateDir(branch), 'daemon-cfg') }
+function brokerDir(branch) { return join(stateDir(branch), 'broker') }
 function manifestFile(branch) { return join(stateDir(branch), 'manifest.json') }
 function previewLeaseId(branch) { return `preview-server:${sanitize(branch)}` }
 function projectsDir(branch) { return join(stateDir(branch), 'projects') }
@@ -335,7 +340,7 @@ function previewTokens() {
   return { read: randomBytes(24).toString('base64url'), rw: randomBytes(24).toString('base64url') }
 }
 
-function writePreviewConfig(branch, base, { realFleet = false, tokens = null } = {}) {
+function writePreviewConfig(branch, base, { realFleet = false, tokens = null, brokerYaml = [] } = {}) {
   const source = loopback ? { licenseKey: '' } : resolveConfig()
   const database = realFleet ? source.database.http : base
   // Preview servers get an isolated copy. Writing the shared config would both
@@ -359,6 +364,7 @@ function writePreviewConfig(branch, base, { realFleet = false, tokens = null } =
     // tokens.json, so a preview cannot fall back to the real ones.
     serverYaml.push('tokensFromEnvironmentOnly: true')
   }
+  serverYaml.push(...brokerYaml)
   writeFileSync(join(dir, 'server.yaml'), serverYaml.length ? `${serverYaml.join('\n')}\n` : '')
   writeFileSync(join(dir, 'daemon.yaml'), [
     'environments:',
@@ -818,7 +824,27 @@ export async function cmdServeWorktree(args) {
   // enrolment token is ever read — so a student check passes for the wrong
   // reason, which is the hardest kind of green to notice.
   const tokens = flags.has('gated') ? previewTokens() : null
-  writePreviewConfig(branch, base, { realFleet, tokens })
+  // The preview's own fleet needs its own broker: its daemon reaches the
+  // preview server through it, and its agents are notified through it. A
+  // --real-fleet preview has no fleet of its own.
+  let broker = null
+  if (!realFleet) {
+    const nats = natsServerBinary()
+    if (!nats.path) {
+      const why = `no nats-server (tried ${JSON.stringify(nats.tried)}: ${nats.error}; set NATS_SERVER to its path)`
+      if (flags.has('sandbox')) { console.error(`--sandbox needs a broker for its daemon: ${why}`); process.exit(1) }
+      console.error(`warning: ${why} — this preview notifies no agent and accepts no daemon`)
+    } else {
+      try {
+        broker = await startPreviewBroker({ dir: brokerDir(branch), worktreeDir, binary: nats.path })
+      } catch (error) {
+        console.error(error.message)
+        process.exit(1)
+      }
+      console.log(`preview broker started (pid ${broker.pid}, ${nats.version}) on 127.0.0.1:${broker.port}`)
+    }
+  }
+  writePreviewConfig(branch, base, { realFleet, tokens, brokerYaml: broker?.serverYaml || [] })
 
   // Delegate to the SAME robust detached spawn `tlda server start` uses — don't
   // hand-roll a parallel spawn (a hand-rolled `node … &` is exactly what dies
@@ -853,6 +879,7 @@ export async function cmdServeWorktree(args) {
       // Only meaningful alongside `tokenGating: true` in the config written
       // above; on their own these do nothing.
       ...(tokens ? { TLDA_TOKEN_READ: tokens.read, TLDA_TOKEN_RW: tokens.rw } : {}),
+      ...(broker ? { TLDA_BROKER_PASSWORD: broker.password } : {}),
       ...(loopback ? loopbackRuntimeEnv(branch, base) : {}),
     },
   })
@@ -865,6 +892,7 @@ export async function cmdServeWorktree(args) {
     // The startup we abandon is ours to clean up. A recorded exit is proof the
     // child is gone even when the pid is still a zombie awaiting reap, so it
     // answers ahead of the liveness probe.
+    stopPreviewBroker(brokerDir(branch))
     const discarded = await discardStartedServer(pid, {
       configDir: previewConfigDir(branch),
       pidPath: pidFile(branch),
@@ -963,6 +991,7 @@ export async function cmdServeWorktree(args) {
     } catch (error) {
       try { process.kill(daemonPid) } catch { /* already exited */ }
       try { process.kill(pid) } catch { /* already exited */ }
+      stopPreviewBroker(brokerDir(branch))
       removePreviewConfig(branch)
       console.error(error.message)
       process.exit(1)
@@ -978,7 +1007,7 @@ export async function cmdServeWorktree(args) {
     : viewerUrl(base, previewProject)
   const manifest = {
     branch, worktreeDir, base, project: previewProject, port, host: reach.host, kind: reach.kind,
-    url, pid, daemonPid, sandbox: flags.has('sandbox'), realFleet, tokenless: !tokens, config: configName(branch), loopback,
+    url, pid, daemonPid, brokerPid: broker?.pid ?? null, sandbox: flags.has('sandbox'), realFleet, tokenless: !tokens, config: configName(branch), loopback,
     ...(tokens ? { tokens } : {}),
     projectsDir: projectsDir(branch), fleetDb: fleetDb(branch),
   }
@@ -1047,6 +1076,7 @@ function stopPreview(branch, json) {
     const dpid = parseInt(readFileSync(daemonPidFile(branch), 'utf8').trim(), 10)
     if (Number.isInteger(dpid)) { try { process.kill(dpid) } catch { /* gone */ } }
   }
+  stopPreviewBroker(brokerDir(branch))
   removePreviewConfig(branch)
   releaseLease(previewLeaseId(branch), leaseOptions())
   for (const f of [pidFile(branch), manifestFile(branch)]) if (existsSync(f)) unlinkSync(f)
@@ -1117,6 +1147,8 @@ export function sweepOrphanPreviewDirs() {
     let mtime
     try { mtime = statSync(dir).mtime } catch { continue }
     if (mtime.toDateString() === todayStr) { kept.push({ branch: s.key, reason: 'today-mtime' }); continue }
+    // Its server is gone, so its broker serves nobody.
+    stopPreviewBroker(brokerDir(s.key))
     try { rmSync(dir, { recursive: true, force: true }); swept.push(s.key) }
     catch (e) { kept.push({ branch: s.key, reason: `rm-failed: ${e.message}` }) }
   }

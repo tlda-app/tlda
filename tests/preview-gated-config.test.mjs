@@ -28,7 +28,7 @@ test('gating is off unless asked for', () => {
   // Default must stay exactly as it was: every existing preview is unchanged.
   assert.match(source, /const tokens = flags\.has\('gated'\) \? previewTokens\(\) : null/,
     'gating is no longer opt-in')
-  assert.match(source, /writePreviewConfig\(branch, base, \{ realFleet, tokens \}\)/,
+  assert.match(source, /writePreviewConfig\(branch, base, \{ realFleet, tokens(, [^}]*)? \}\)/,
     'the config writer no longer receives the tokens')
 })
 
