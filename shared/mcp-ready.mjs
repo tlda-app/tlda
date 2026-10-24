@@ -10,15 +10,20 @@
 // tools are there is Claude asking the MCP for them, so the MCP records that,
 // and the launcher waits for the record.
 //
-// The file lives under the fence's temp root, which a fenced agent may write.
+// Each launch names a fresh file and hands it only to the MCP it spawns, so a
+// record can come from no other launch: not one of the same session name on
+// another tmux socket, and not a late write from an earlier MCP of the same
+// session. The file lives under the fence's temp root, which a fenced agent
+// may write.
+import { randomUUID } from 'crypto'
 import fs from 'fs'
 import path from 'path'
 
 export const MCP_READY_ROOT = '/tmp/tlda-fence-env/mcp-ready'
 
-/** One file per tmux session: the launch that owns the session owns the file. */
-export function mcpReadyPath(tmuxSession) {
-  return path.join(MCP_READY_ROOT, `${String(tmuxSession).replace(/[^\w.-]/g, '_')}.json`)
+/** A readiness file no earlier launch has named. */
+export function newMcpReadyFile() {
+  return path.join(MCP_READY_ROOT, `${randomUUID()}.json`)
 }
 
 /** The MCP side: Claude has listed the tools. Written once; never throws. */
@@ -34,9 +39,9 @@ export function markMcpToolsListed(file, { pid = process.pid, now = () => new Da
   }
 }
 
-/** The launcher side, before spawning: a record from an earlier process says nothing about this one. */
-export function clearMcpReady(file) {
-  try { fs.rmSync(file, { force: true }) } catch { /* nothing to clear */ }
+/** Once the kickoff is delivered the record has done its job. */
+export function discardMcpReady(file) {
+  try { fs.rmSync(file, { force: true }) } catch { /* a leftover file gates nothing */ }
 }
 
 /** Whether this launch's MCP has had its tools listed. */
