@@ -104,6 +104,7 @@ import { admitDaemonHeartbeat } from './lib/daemon-heartbeat-admission.mjs'
 import { annotateIdleFreshness } from './lib/trusted-idle-freshness.mjs'
 import projectRoutes from './routes/projects.mjs'
 import { createInFlightRequestTracker } from './lib/in-flight-request-tracker.mjs'
+import { markdownResponseTiming } from './lib/markdown-response-timing.mjs'
 import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, requireClassroomDocumentAccess, requireClassroomDocumentReader } from './routes/classroom.mjs'
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
@@ -4096,6 +4097,7 @@ app.use(classroomReaderCors(app.locals.classroomReaderUrls))
 app.use((req, res, next) => {
   inFlightRequestTracker.start(req, res)
   const start = performance.now()
+  res.locals.requestStartedAtMs = start
   res.on('finish', () => {
     const durationMs = performance.now() - start
     if (res.statusCode >= 500 || durationMs >= 1000) {
@@ -4104,6 +4106,7 @@ app.use((req, res, next) => {
         path: req.originalUrl || req.url,
         statusCode: res.statusCode,
         durationMs,
+        ...(res.locals.markdownPhasesMs ? { markdownPhasesMs: res.locals.markdownPhasesMs } : {}),
       })
     }
   })
@@ -6250,6 +6253,7 @@ app.use('/docs', async (req, res, next) => {
   }
 
   if (filePath.endsWith('.html')) {
+    const markdownTiming = markdownResponseTiming(res)
     try {
       const project = await readProject(name)
       if (project) {
@@ -6260,6 +6264,7 @@ app.use('/docs', async (req, res, next) => {
         // markdown renderer — the parent project's own format only owns its
         // own main document, not its parts.
         const srcDir = join(PROJECTS_DIR, name, 'source')
+        markdownTiming.mark() // project lookup and renderer imports
         const columns = await listLazyMarkdownColumns(name, { project, srcDir, outputFile: filePath })
         // Falling through to the project source is what keeps a linked document
         // reachable now that it is no longer one of this document's pages. "Is
@@ -6270,11 +6275,13 @@ app.use('/docs', async (req, res, next) => {
           || (project.format === 'markdown'
             ? await markdownDocumentColumnForOutputFile(name, filePath, { srcDir })
             : null)
+        markdownTiming.mark() // column lookup, including linked-file fallback
         if (column) {
           // Read against the root the column was listed from. A part lives under
           // the parts root and a project document under `source/`; hardcoding
           // `source/` here read the wrong directory for a part.
           const source = await fs.promises.readFile(join(column.sourceRoot, column.sourceFile), 'utf8')
+          markdownTiming.mark()
           let macros = {}
           const texBase = /\.tex$/i.test(project.mainFile || '')
             ? basename(project.mainFile, '.tex')
@@ -6306,7 +6313,9 @@ app.use('/docs', async (req, res, next) => {
             }
           }
           const isTaskDoc = /(^|\n)tlda-kind:\s*task-doc\s*(\n|$)/.test(source)
+          markdownTiming.mark() // inherited macros
           const agentNames = isTaskDoc ? await fleetStore.getAgentDisplayNames() : []
+          markdownTiming.mark()
           const html = renderMarkdownColumnHtml({
             source,
             title: column.title,
@@ -6319,6 +6328,7 @@ app.use('/docs', async (req, res, next) => {
             macros,
           })
           const bridged = injectBridge(html, `/docs/${name}/`)
+          markdownTiming.mark()
 
           async function memberTitle(memberName) {
             const tp = join(PROJECTS_DIR, memberName, 'output', 'toc.json')
@@ -6347,7 +6357,11 @@ app.use('/docs', async (req, res, next) => {
           }
 
           res.set('Cache-Control', 'no-cache')
-          res.type('html').send(injectChapterTitle(bridged, chapterTitle, prev, next))
+          markdownTiming.mark() // collection scan and neighbour titles
+          const responseHtml = injectChapterTitle(bridged, chapterTitle, prev, next)
+          markdownTiming.mark()
+          markdownTiming.finish()
+          res.type('html').send(responseHtml)
           return
         }
       }
