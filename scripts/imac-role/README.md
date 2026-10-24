@@ -189,31 +189,19 @@ predates the broker, as after a rollback to older code, so it runs no broker;
 covers the listener's process and the broker's own greeting on 4222, which
 must report JetStream and authentication.
 
-The operator provides three things at cutover, none of them in this
-repository:
+The deploy also requires the testing server's `/api/health` to report
+`broker: up`: a listening broker is not the server having it.
 
-- `nats-server` 2.11 or later on `PATH`, e.g. `/opt/homebrew/bin` from
-  `brew install nats-server`;
-- `TLDA_BROKER_PASSWORD` in `config/imac.env`: a new random value of letters,
-  digits, `-` and `_`;
-- this section in the private `config/deployments/imac-testing/server.yaml`:
-
-  ```yaml
-  broker:
-    url: nats://127.0.0.1:4222
-    user: tlda-server
-    passwordEnv: TLDA_BROKER_PASSWORD
-    clientWebsocketUrl: ws://127.0.0.1:4223
-    maxBytes: 268435456   # 256 MiB per stream
-    maxAge: 168h
-    duplicateWindow: 2m
-    ackWait: 30s
-  ```
-
-`role-start.sh`, `role-stop.sh` and `role-ports.sh` are installed copies, so
-they are reinstalled from this checkout with the code that needs them. Without
-the binary or the password, a broker checkout refuses to start the role, and
-says which of the two is missing. imac-preview runs no broker.
+At the cutover the operator provides `nats-server` 2.11 or later on `PATH`
+(e.g. `/opt/homebrew/bin` from `brew install nats-server`) and
+`TLDA_BROKER_PASSWORD` in `config/imac.env`, a new random value of letters,
+digits, `-` and `_`; the broker section is applied ahead of time with the
+broker-only config apply above. Without the binary or the password, a broker
+checkout refuses to start the role and says which is missing. `role-start.sh`,
+`role-stop.sh`, `role-ports.sh`, `role-status.sh` and `role-deploy.mjs` are
+installed copies; install them from the broker release before pushing it
+(against an older checkout they start no broker). The whole sequence is the
+runbook in `docs/messaging-broker.md`, "Cutover". imac-preview runs no broker.
 
 ## Service logs
 
