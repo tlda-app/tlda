@@ -14,7 +14,7 @@ const handler = source.slice(start, end)
 
 function heldEditor({ response, refusal } = {}) {
   const file = 'decks/power.qmd'
-  const writes = [], statuses = [], dispatches = [], reads = []
+  const writes = [], statuses = [], dispatches = [], reads = [], resolutions = []
   const editability = new Compartment()
   const view = {
     state: EditorState.create({ doc: 'HELD LOCAL TEXT', extensions: [editability.of([])] }),
@@ -41,6 +41,7 @@ function heldEditor({ response, refusal } = {}) {
     normalizeFile: value => value,
     file,
     choosingIncoming: false,
+    resolveConflict: () => resolutions.push('ours'),
     doc: { projectName: 'power' },
     setChoosingIncoming: value => { if (!value) finished() },
     setStatus: value => statuses.push(value),
@@ -51,7 +52,7 @@ function heldEditor({ response, refusal } = {}) {
     writeSourceFile: async (...args) => { if (refusal) throw new Error(refusal); writes.push(args) },
   }
   const apply = new Function(...Object.keys(bindings), `${handler}; return applyConflictSide`)(...Object.values(bindings))
-  return { apply, completed, writes, statuses, dispatches, reads, file, view, cmViewRef, generation }
+  return { apply, completed, writes, statuses, dispatches, reads, resolutions, file, view, cmViewRef, generation }
 }
 
 const revision = 'a'.repeat(40)
@@ -93,6 +94,7 @@ test('a moved accepted head leaves held text and reports refusal without retryin
 test('marker-free ours does not use the incoming recovery path', () => {
   const editor = heldEditor({ response: incoming() })
   editor.apply('ours')
+  assert.deepEqual(editor.resolutions, ['ours'])
   assert.deepEqual(editor.reads, [])
   assert.deepEqual(editor.writes, [])
 })
