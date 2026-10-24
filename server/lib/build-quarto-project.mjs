@@ -8,6 +8,7 @@ import { childFailureDetail, streamChildOutput } from './child-output.mjs'
 import { describeArtifactMiss, newBuildId, retainArtifact, retainedArtifact } from './build-artifacts.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
+import { readReaderCompanion, READER_COMPANION_FILE } from './reader-companion.mjs'
 import { injectQuartoSourceLines, stampQuartoSourceLines } from './quarto-source-lines.mjs'
 import { linkBook } from './book-link.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
@@ -373,6 +374,10 @@ export async function buildQuartoProject(name, log = console.log, {
   // Absent a snapshot nothing changes: the passed declared/ordinary roots
   // stand exactly as before, which is the legacy contract.
   const declared = liveRoots !== null ? liveRoots : (declaredRoots || (ordinaryRoots || []))
+  const readerRoots = declared.filter(root => wantsReaderCompanion(projectDir, root))
+  if (readerRoots.length && declared.length !== 1) {
+    throw new Error(`[qmd] ${name}: a reader companion requires exactly one declared deck root`)
+  }
   // A ROOT WHOSE COMPILED BYTES ARE GONE HAS NO RETAINED BUILD, so it compiles
   // — which is already what `ordinaryRootsToCompile` does with a `false` here
   // (its `no-retained-artifact` branch). Reading the store with `readArtifact`
@@ -480,6 +485,13 @@ export async function buildQuartoProject(name, log = console.log, {
     const staged = stageRootOutputs(projectDir, root, results.map(result => result.outputPath), log, buildId)
     let retained
     try {
+      if (readerRoots.includes(root)) {
+        // Validate the primary with the existing deck boundary, not a format
+        // flag. The companion stays inside _assets, outside its page list.
+        const primary = linkedDeck({ outputDir: staged, pages: [{ file: primaryPageIn(staged) }], declaredRoots: [root] })
+        if (!primary) throw new Error(`[qmd] ${root}: reader companion requires a rendered native deck`)
+        await stageReaderCompanion({ projectDir, root, name, staged, buildId, sourceRevision, log })
+      }
       retained = retainArtifact({
         project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
         // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
@@ -562,6 +574,16 @@ export async function buildQuartoProject(name, log = console.log, {
   // before -- so the linked bytes are the authority, read by the same parser
   // the slides builder uses.
   const deck = linkedDeck({ outputDir, pages: toc.pages, declaredRoots: declared })
+  const companionFile = READER_COMPANION_FILE
+  if (readerRoots.length) {
+    const companion = readReaderCompanion(outputDir)
+    if (!deck || !companion || companion.sourceRevision !== deck.pages[0].build.sourceRevision
+        || companion.buildId !== deck.pages[0].build.buildId || companion.root !== readerRoots[0]
+        || !existsSync(join(outputDir, companion.file))) {
+      throw new Error(`[qmd] ${name}: reader companion does not match the retained primary deck`)
+    }
+    log(`[qmd] ${name}: reader companion ${companion.href} (source ${companion.sourceRevision}, build ${companion.buildId})`)
+  }
   let manifest
   let renderedFormat = null
   if (deck) {
@@ -578,6 +600,7 @@ export async function buildQuartoProject(name, log = console.log, {
       {
         sourceMapping: 'none',
         view: deck.view,
+        assets: readerRoots.length ? [companionFile] : [],
       },
     )
     renderedFormat = 'slides'
@@ -606,6 +629,67 @@ export async function buildQuartoProject(name, log = console.log, {
     // of quarto's two outputs it produced. Only decks return it -- a chapter
     // build leaves any stored value untouched, and every other adapter omits it.
     ...(renderedFormat ? { renderedFormat } : {}),
+  }
+}
+
+// The opt-in belongs to the authored root, so edits, undo and historical
+// builds carry it with the same immutable source as the deck itself.
+function wantsReaderCompanion(projectDir, root) {
+  if (!MARKABLE_QUARTO_ROOT_RE.test(root) || !existsSync(join(projectDir, root))) return false
+  const text = readFileSync(join(projectDir, root), 'utf8')
+  const front = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+  if (!front) return false
+  const value = parseYaml(front[1])?.tlda?.reader
+  if (value !== undefined && typeof value !== 'boolean') {
+    throw new Error(`[qmd] ${root}: tlda.reader must be true or false`)
+  }
+  return value === true
+}
+
+function primaryPageIn(staged) {
+  const pages = []
+  const visit = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory() && entry.name !== '_assets' && !entry.name.endsWith('_files')) visit(path)
+      else if (entry.isFile() && /\.html?$/i.test(entry.name)) pages.push(relative(staged, path).split(sep).join('/'))
+    }
+  }
+  visit(staged)
+  if (pages.length !== 1) throw new Error('[qmd] reader companion requires exactly one primary HTML output')
+  return pages[0]
+}
+
+async function stageReaderCompanion({ projectDir, root, name, staged, buildId, sourceRevision, log }) {
+  // Reader and slides may use the same <stem>_files names; Quarto can move
+  // those trees between formats. Render in a disposable copy of this build's
+  // inputs and stage both outputs before selecting either as a new artifact.
+  const scratch = mkdtempSync(join(tmpdir(), 'tlda-reader-'))
+  let readerStage
+  try {
+    const source = join(scratch, 'source')
+    cpSync(projectDir, source, { recursive: true, dereference: true })
+    const result = await compileQuartoRoot({ projectDir: source, root, name, log, reader: true })
+    if (hasSlidesContainer(readFileSync(result.outputPath, 'utf8'))) {
+      throw new Error(`[qmd] ${root}: reader profile returned slides instead of a reading page`)
+    }
+    readerStage = stageRootOutput(source, root, result.outputPath, log, buildId)
+    const page = primaryPageIn(readerStage)
+    const prefix = `_assets/${buildId}/reader`
+    const file = `${prefix}/${page}`
+    cpSync(readerStage, join(staged, prefix), { recursive: true })
+    writeFileSync(join(staged, READER_COMPANION_FILE), `${JSON.stringify({
+      kind: 'reader', root, sourceRevision, buildId, file,
+      href: `/docs/${encodeURIComponent(name)}/${file.split('/').map(encodeURIComponent).join('/')}`,
+    }, null, 2)}\n`)
+  } catch (error) {
+    const failure = new Error(`[qmd] ${root}: reader companion failed; no new deck/reader pair retained: ${error.message}`, { cause: error })
+    failure.stdout = error.stdout
+    failure.stderr = error.stderr
+    throw failure
+  } finally {
+    if (readerStage) rmSync(readerStage, { recursive: true, force: true })
+    rmSync(scratch, { recursive: true, force: true })
   }
 }
 

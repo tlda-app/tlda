@@ -32,6 +32,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
+import { companionViewFormat } from './lib/reader-companion.mjs'
 import { HARNESS } from '../shared/harness.ts'
 import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
 import { addChatMark, removeChatMark, restatusChatMark } from '../shared/chat-marks.mjs'
@@ -6391,7 +6392,9 @@ app.use('/docs', async (req, res, next) => {
         if (project) {
           // A .qmd is served as whatever quarto rendered it to, which is the
           // difference between the reveal bridge and the html one.
-          let shownAs = viewFormat(project)
+          // The reader is an asset of a native deck, not a second primary
+          // page. Only its exact retained path receives the HTML bridge.
+          let shownAs = await companionViewFormat(outputRoot, servedFilePath, viewFormat(project))
           // A course is one HTML document to the viewer, but individual files
           // inside it can still be Reveal decks. `page-info.json` is the build's
           // per-file format statement; using only the project-wide `html` value

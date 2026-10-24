@@ -116,7 +116,7 @@ export function assertQuartoOutputHasBody(outputPath, root) {
  */
 export async function compileQuartoRoot({
   projectDir, root, name = 'quarto', log = console.log,
-  outputFile = null, withholdSolutions = null,
+  outputFile = null, withholdSolutions = null, reader = false,
 }) {
   if (!projectDir || !root) throw new Error('compileQuartoRoot requires projectDir and root')
   if (!existsSync(join(projectDir, root))) {
@@ -138,7 +138,12 @@ export async function compileQuartoRoot({
   // fixed separately. Turning the volume up made the signal harder to find, not
   // easier.
   const args = ['render', root]
-  if (qmdDeckRenderRoots(projectDir, log).includes(root)) args.push('--profile', DECK_PROFILE)
+  if (reader) {
+    if (!['_quarto-reader.yml', '_quarto-reader.yaml'].some(file => existsSync(join(projectDir, file)))) {
+      throw new Error(`[quarto] ${root}: reader companion requires the reader profile in this build tree`)
+    }
+    args.push('--profile', 'reader', '--to', 'live-html')
+  } else if (qmdDeckRenderRoots(projectDir, log).includes(root)) args.push('--profile', DECK_PROFILE)
   if (outputFile !== null) args.push('--metadata', `output-file:${outputFile}`)
   if (withholdSolutions !== null) args.push('--metadata', `withhold-solutions:${withholdSolutions}`)
   log(`[quarto] ${args.join(' ')}`)
