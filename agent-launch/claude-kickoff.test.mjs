@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -9,10 +9,10 @@ import { injectClaudePrompt } from './tmux.mjs'
 import { markMcpToolsListed } from '../shared/mcp-ready.mjs'
 
 // The kickoff of a resumed Claude waits for this launch's own MCP to list its
-// tools (shared/mcp-ready.mjs), and a kickoff that could not be typed is owed
-// to that runtime until a later wake types it (claude-kickoff.mjs). These run
-// the real session-mode launcher and the real injector; tmux, the reservation
-// and the pane probe are stubbed.
+// tools (shared/mcp-ready.mjs). A kickoff definitely not typed stops the
+// runtime the launch started and fails the wake; one typed but unconfirmed is
+// left alone. These run the real session-mode launcher and the real injector;
+// tmux, the reservation and the runtime stop are stubbed.
 
 const PERMISSION_SET = {
   type: 'permission-set',
@@ -27,7 +27,7 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const projectsBase = path.join(root, 'projects')
   mkdirSync(path.join(projectsBase, '-work'), { recursive: true })
-  return { root, projectsBase, pendingDir: path.join(root, 'pending') }
+  return { root, projectsBase }
 }
 
 function writeSession(projectsBase, sessionId, cwd) {
@@ -44,27 +44,34 @@ function machine(t) {
     for (const state of sockets.values()) for (const launch of state.launches) if (launch.readyFile) rmSync(launch.readyFile, { force: true })
   })
   const socket = (name) => {
-    if (!sockets.has(name)) sockets.set(name, { typed: [], launches: [], panePids: [], onCapture: null, composer: '', probe: null, onEnter: null, captureFailsAfterEnter: false, entered: false })
+    if (!sockets.has(name)) sockets.set(name, { typed: [], launches: [], live: false, stops: [], stopResult: null, onCapture: null, composer: '', captureFailsAfterEnter: false, entered: false })
     return sockets.get(name)
   }
   return {
     socket,
-    deps(name, { live = false, pendingDir }) {
+    deps(name) {
       const state = socket(name)
       return {
         resolveApi: () => 'http://127.0.0.1:1',
         ensureServer: async () => {},
-        sessionHasRuntime: async () => live,
+        sessionHasRuntime: async () => state.live,
         checkFreshNameAvailable: async () => {},
         resolveDnsAlias: async () => null,
         wsReserveShell: async () => {},
-        kickoffPendingDir: pendingDir,
-        sessionPaneAlive: async () => state.probe?.() ?? ({ probed: true, alive: state.panePids.length > 0, pids: state.panePids }),
+        stopSessionRuntime: async (session) => {
+          state.stops.push(session)
+          const result = state.stopResult || { stopped: true, pids: [900, 901], remaining: [] }
+          if (result.stopped) state.live = false
+          return result
+        },
         spawnTmux: async (tmuxSession, cwd, cmd) => {
           const script = /^source '([^']+)'$/.exec(cmd)?.[1]
           const text = script && existsSync(script) ? readFileSync(script, 'utf8') : cmd
           if (script) rmSync(script, { force: true })
           state.launches.push({ tmuxSession, readyFile: /FLEET_MCP_READY_FILE='([^']+)'/.exec(text)?.[1] || null })
+          state.live = true
+          state.composer = ''
+          state.entered = false
           return true
         },
         injectClaudePrompt: (session, prompt, options) => injectClaudePrompt(session, prompt, {
@@ -84,7 +91,6 @@ function machine(t) {
             state.typed.push(keys)
             if (keys === 'C-u') state.composer = ''
             else if (keys === 'Enter') {
-              if (state.composer) state.onEnter?.(state.composer)
               state.entered = true
               state.composer = ''
             } else state.composer += keys
@@ -111,15 +117,13 @@ test('a launch on another tmux socket cannot satisfy this launch\'s gate', async
   writeSession(fx.projectsBase, '11111111-1111-4111-8111-111111111111', fx.root)
   writeSession(fx.projectsBase, '22222222-2222-4222-8222-222222222222', fx.root)
   // Socket a: the same session name; its MCP lists its tools in time.
-  box.socket('a').panePids = [101]
   box.socket('a').onCapture = () => markMcpToolsListed(box.socket('a').launches[0].readyFile)
-  const first = await enlist(fx, { sessionId: '11111111-1111-4111-8111-111111111111', socket: 'a', deps: box.deps('a', fx) })
+  const first = await enlist(fx, { sessionId: '11111111-1111-4111-8111-111111111111', socket: 'a', deps: box.deps('a') })
   assert.equal(first.ok, true)
   // Socket b: its MCP never lists; socket a's MCP lists again meanwhile.
-  box.socket('b').panePids = [202]
   box.socket('b').onCapture = () => markMcpToolsListed(box.socket('a').launches[0].readyFile)
   await assert.rejects(
-    enlist(fx, { sessionId: '22222222-2222-4222-8222-222222222222', socket: 'b', deps: box.deps('b', fx) }),
+    enlist(fx, { sessionId: '22222222-2222-4222-8222-222222222222', socket: 'b', deps: box.deps('b') }),
     (error) => error.detail?.stage === 'mcp-tools-not-listed',
   )
   assert.notEqual(box.socket('a').launches[0].readyFile, box.socket('b').launches[0].readyFile)
@@ -132,148 +136,64 @@ test('a late record from an earlier MCP of the same session cannot satisfy a new
   const sessionId = '33333333-3333-4333-8333-333333333333'
   writeSession(fx.projectsBase, sessionId, fx.root)
   const seat = box.socket('a')
-  // Generation 1 times out and its runtime goes away.
-  seat.panePids = [301]
-  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', fx) }), (error) => error.detail?.stage === 'mcp-tools-not-listed')
-  seat.panePids = [302]
+  // Generation 1 times out and is stopped.
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }), (error) => error.detail?.stage === 'mcp-tools-not-listed')
   // Generation 2: the old MCP's listing lands while the new launch waits.
   seat.onCapture = () => markMcpToolsListed(seat.launches[0].readyFile)
-  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', fx) }), (error) => error.detail?.stage === 'mcp-tools-not-listed')
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }), (error) => error.detail?.stage === 'mcp-tools-not-listed')
   assert.equal(seat.typed.some((keys) => KICKOFF.test(keys)), false, 'the earlier generation\'s record did not release the kickoff')
 })
 
-test('a kickoff that timed out is typed by the next wake of the same runtime', async (t) => {
+const typedKickoffs = (seat) => seat.typed.filter((keys) => KICKOFF.test(keys)).length
+
+test('tools never listed: the runtime is stopped, the wake fails, and the next wake starts it and delivers', async (t) => {
   const fx = fixture(t)
   const box = machine(t)
   const sessionId = '44444444-4444-4444-8444-444444444444'
   writeSession(fx.projectsBase, sessionId, fx.root)
   const seat = box.socket('a')
-  seat.panePids = [401]
-  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', fx) }),
-    (error) => error.detail?.stage === 'mcp-tools-not-listed' && error.detail.pendingRecorded === true && /next wake/.test(error.message))
-  assert.equal(seat.typed.some((keys) => KICKOFF.test(keys)), false)
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
+    (error) => error.detail?.stage === 'mcp-tools-not-listed' && error.detail.stopped === true && /was stopped \(pids 900, 901 gone\); the next wake starts it again/.test(error.message))
+  assert.deepEqual(seat.stops, ['fleet-enlisted'], 'the runtime this launch started was stopped')
+  assert.equal(typedKickoffs(seat), 0)
 
-  // A wake while the tools are still missing refuses again instead of
-  // reporting the live process as an awake agent.
-  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) }),
-    (error) => error.detail?.stage === 'mcp-tools-not-listed' && /on retry/.test(error.message))
-
-  // The tools arrive; the next wake types the kickoff it owed.
-  markMcpToolsListed(seat.launches[0].readyFile)
-  const woken = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) })
-  assert.equal(woken.alreadyAlive, true)
-  assert.equal(woken.kickoff, 'delivered-owed')
-  assert.equal(seat.typed.filter((keys) => KICKOFF.test(keys)).length, 1, 'typed exactly once')
-
-  // Nothing is owed after that.
-  const again = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) })
-  assert.equal(again.kickoff, undefined)
-  assert.equal(seat.typed.filter((keys) => KICKOFF.test(keys)).length, 1)
+  // The next wake finds no runtime and launches again; this MCP lists in time.
+  seat.onCapture = () => markMcpToolsListed(seat.launches[1].readyFile)
+  const woken = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') })
+  assert.equal(woken.ok, true)
+  assert.equal(woken.kickoff, 'delivered')
+  assert.equal(seat.launches.length, 2, 'a second launch, not a reuse')
+  assert.equal(typedKickoffs(seat), 1)
 })
 
-test('a kickoff owed to one runtime is dropped when another runtime holds the seat', async (t) => {
+test('a stop that leaves processes behind fails the wake naming them', async (t) => {
   const fx = fixture(t)
   const box = machine(t)
   const sessionId = '55555555-5555-4555-8555-555555555555'
   writeSession(fx.projectsBase, sessionId, fx.root)
-  const seat = box.socket('a')
-  seat.panePids = [501]
-  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', fx) }), (error) => error.detail?.pendingRecorded === true)
-  seat.panePids = [502]
-  markMcpToolsListed(seat.launches[0].readyFile)
-  const woken = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) })
-  assert.equal(woken.alreadyAlive, true)
-  assert.equal(woken.kickoff, undefined)
-  assert.equal(seat.typed.some((keys) => KICKOFF.test(keys)), false, 'nothing typed into a runtime the kickoff was not owed to')
+  box.socket('a').stopResult = { stopped: false, pids: [900, 901], remaining: [901], error: 'tmux kill-session failed: no server' }
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
+    (error) => error.detail?.stopped === false && /pids 901 still running \(tmux kill-session failed: no server\)/.test(error.message))
 })
 
-const typedKickoffs = (seat) => seat.typed.filter((keys) => KICKOFF.test(keys)).length
-
-async function owedKickoff(t, sessionId) {
+test('an unconfirmed submission leaves the runtime running and is not typed again', async (t) => {
   const fx = fixture(t)
   const box = machine(t)
-  writeSession(fx.projectsBase, sessionId, fx.root)
-  const seat = box.socket('a')
-  seat.panePids = [601]
-  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', fx) }), (error) => error.detail?.pendingRecorded === true)
-  return { fx, box, seat }
-}
-
-test('concurrent wakes deliver an owed kickoff exactly once', async (t) => {
   const sessionId = '66666666-6666-4666-8666-666666666666'
-  const { fx, box, seat } = await owedKickoff(t, sessionId)
-  markMcpToolsListed(seat.launches[0].readyFile)
-  const wakes = await Promise.allSettled([1, 2].map(() => enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) })))
-  assert.equal(typedKickoffs(seat), 1, `typed once, not once per wake: ${JSON.stringify(wakes.map((wake) => wake.status === 'fulfilled' ? wake.value.kickoff : wake.reason.detail?.stage))}`)
-  const delivered = wakes.filter((wake) => wake.status === 'fulfilled' && wake.value.kickoff === 'delivered-owed')
-  const refused = wakes.filter((wake) => wake.status === 'rejected')
-  assert.equal(delivered.length, 1)
-  assert.equal(refused.length, 1)
-  assert.equal(refused[0].reason.detail.stage, 'kickoff-claimed', 'the other wake says another wake holds the kickoff')
-})
-
-function ambiguousSubmit(seat, transcript, { submits }) {
-  // Enter takes, but no capture after it can be read: the injector cannot
-  // confirm the submission either way.
+  writeSession(fx.projectsBase, sessionId, fx.root)
+  const seat = box.socket('a')
+  seat.onCapture = () => markMcpToolsListed(seat.launches[0].readyFile)
+  // Enter is pressed, but no capture after it can be read.
   seat.captureFailsAfterEnter = true
-  seat.onEnter = (text) => {
-    if (submits) writeFileSync(transcript, `${JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: text } })}\n`, { flag: 'a' })
-  }
-}
-
-test('an unconfirmed submission that reached the transcript is not typed again', async (t) => {
-  const fx = fixture(t)
-  const box = machine(t)
-  const sessionId = '77777777-7777-4777-8777-777777777777'
-  writeSession(fx.projectsBase, sessionId, fx.root)
-  const seat = box.socket('a')
-  seat.panePids = [701]
-  seat.onCapture = () => { if (seat.launches[0]) markMcpToolsListed(seat.launches[0].readyFile) }
-  ambiguousSubmit(seat, path.join(fx.projectsBase, '-work', `${sessionId}.jsonl`), { submits: true })
-  const launched = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', fx) })
-  assert.equal(launched.ok, true, 'the transcript shows the kickoff was submitted')
-  seat.captureFailsAfterEnter = false
-  const woken = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) })
-  assert.equal(woken.kickoff, undefined, 'nothing is owed')
+  const launched = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') })
+  assert.equal(launched.ok, true)
+  assert.equal(launched.kickoff, 'submitted-unconfirmed')
+  assert.match(launched.kickoffNote, /left running and nothing was typed again/)
+  assert.deepEqual(seat.stops, [], 'a possibly working agent is not stopped')
   assert.equal(typedKickoffs(seat), 1)
-})
 
-test('an unconfirmed submission absent from the transcript is owed and typed once more', async (t) => {
-  const fx = fixture(t)
-  const box = machine(t)
-  const sessionId = '88888888-8888-4888-8888-888888888888'
-  writeSession(fx.projectsBase, sessionId, fx.root)
-  const seat = box.socket('a')
-  seat.panePids = [801]
-  seat.onCapture = () => { if (seat.launches[0]) markMcpToolsListed(seat.launches[0].readyFile) }
-  ambiguousSubmit(seat, path.join(fx.projectsBase, '-work', `${sessionId}.jsonl`), { submits: false })
-  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', fx) }),
-    (error) => error.detail?.stage === 'submit-not-found' && error.detail.pendingRecorded === true)
   seat.captureFailsAfterEnter = false
-  const woken = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) })
-  assert.equal(woken.kickoff, 'delivered-owed')
-  assert.equal(typedKickoffs(seat), 2, 'typed again because the first was never submitted')
-})
-
-test('a wake that cannot probe the owed runtime refuses instead of reporting it awake', async (t) => {
-  const sessionId = '99999999-9999-4999-8999-999999999999'
-  const { fx, box, seat } = await owedKickoff(t, sessionId)
-  markMcpToolsListed(seat.launches[0].readyFile)
-  seat.probe = () => ({ probed: false, alive: false, pids: [] })
-  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) }),
-    (error) => error.detail?.stage === 'kickoff-owed-unknown' && /pane probe could not say/.test(error.message))
-  assert.equal(typedKickoffs(seat), 0)
-  seat.probe = null
-  const woken = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) })
-  assert.equal(woken.kickoff, 'delivered-owed', 'still owed after the unknown read')
-})
-
-test('an unreadable owed-kickoff record refuses instead of reporting the runtime awake', async (t) => {
-  const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-  const { fx, box, seat } = await owedKickoff(t, sessionId)
-  const [record] = readdirSync(fx.pendingDir)
-  writeFileSync(path.join(fx.pendingDir, record), '{"tmuxSession": ')
-  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) }),
-    (error) => error.detail?.stage === 'kickoff-owed-unknown' && /is not JSON/.test(error.message))
-  assert.equal(typedKickoffs(seat), 0)
+  const woken = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') })
+  assert.equal(woken.alreadyAlive, true)
+  assert.equal(typedKickoffs(seat), 1, 'the next wake types nothing')
 })

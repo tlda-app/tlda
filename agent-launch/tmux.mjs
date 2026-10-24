@@ -241,6 +241,57 @@ export async function terminateTmuxSession(session, { tmuxSocket = process.env.T
   }
 }
 
+// Stop the runtime in a tmux session and confirm its processes are gone: the
+// pane processes and everything under them, read before the kill. Survivors of
+// the session kill get SIGTERM. Reports what was there and what is left.
+export async function stopSessionRuntime(session, {
+  tmuxSocket = process.env.TMUX_SOCKET || null,
+  tmuxExec = tmux,
+  listProcesses = async () => (await execFileP('ps', ['-eo', 'pid,ppid,args'], { timeout: 5000, encoding: 'utf8' })).stdout,
+  waitMs = 5000,
+} = {}) {
+  let pids = []
+  try {
+    const panes = await tmuxExec(tmuxSocket, 'list-panes', '-t', exactTmuxTarget(session), '-F', '#{pane_pid}')
+    const panePids = panes.stdout.trim().split(/\s+/).filter(Boolean)
+    const { children } = parseProcessTree(await listProcesses())
+    pids = walkSubtree(panePids, children).map(Number).filter((pid) => Number.isInteger(pid) && pid > 0)
+  } catch (error) {
+    return { stopped: false, pids, remaining: [], error: `could not read the session's processes before stopping it: ${error.message}` }
+  }
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (error) {
+      return error.code === 'EPERM'
+    }
+  }
+  const settle = async (ms) => {
+    const until = Date.now() + ms
+    let remaining = pids.filter(alive)
+    while (remaining.length && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      remaining = remaining.filter(alive)
+    }
+    return remaining
+  }
+  let error = null
+  try {
+    await tmuxExec(tmuxSocket, 'kill-session', '-t', exactTmuxTarget(session))
+  } catch (killError) {
+    error = `tmux kill-session failed: ${killError.message}`
+  }
+  let remaining = await settle(waitMs)
+  if (remaining.length) {
+    for (const pid of remaining) {
+      try { process.kill(pid, 'SIGTERM') } catch { /* gone in between */ }
+    }
+    remaining = await settle(2000)
+  }
+  return { stopped: remaining.length === 0, pids, remaining, ...(error ? { error } : {}) }
+}
+
 export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKeys = false, tmuxSocket = process.env.TMUX_SOCKET || null, crashLogPath = null } = {}) {
   const launchViaShell = sendKeys || !!crashLogPath
   const launchCommand = nicedAgentCommand(cmd)
