@@ -631,4 +631,38 @@ test('an unused Browse iframe eraser forwards scaled coordinates and restores re
     assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'violet')
   } finally { detach(); frame.remove(); editor.dispose() }
 })
+
+test('Browse unused hold restores the last selected drawing tool even without a stroke in that tool', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  for (const tool of ['draw', 'highlight'] as const) {
+    const { editor } = setup()
+    const surface = document.createElement('div')
+    surface.className = 'tl-canvas'
+    document.body.append(surface)
+    let captured = false
+    surface.setPointerCapture = () => { captured = true }
+    surface.hasPointerCapture = () => captured
+    surface.releasePointerCapture = () => { captured = false }
+    const detach = attachBrowsePencilGestures(editor, surface)
+    try {
+      // A previous hold leaves older tool/color memory behind.
+      editor.setCurrentTool(tool === 'draw' ? 'highlight' : 'draw')
+      editor.setStyleForNextShapes(DefaultColorStyle, 'blue')
+      togglePencilBrowse(editor)
+      // The toolbar's direct tool selection must supersede that old memory,
+      // even if the user enters Browse before putting down a stroke.
+      editor.setCurrentTool(tool)
+      editor.setStyleForNextShapes(DefaultColorStyle, 'violet')
+      editor.setCurrentTool('select')
+      penEvent(surface, 'pointerdown', 100, 100)
+      t.mock.timers.tick(500)
+      assert.equal(editor.getCurrentToolId(), 'eraser')
+      penEvent(surface, 'pointerup', 100, 100)
+      assert.equal(editor.getCurrentToolId(), tool)
+      assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'violet')
+      assert.equal(editor.getCurrentPageShapes().length, 0)
+    } finally { detach(); surface.remove(); editor.dispose() }
+  }
+})
+
 })

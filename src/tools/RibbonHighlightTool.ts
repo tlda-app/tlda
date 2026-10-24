@@ -16,6 +16,7 @@ import type {
   TLShape,
 } from '@tldraw/editor'
 import { PencilDrawing } from './PencilDrawing'
+import { rememberDrawingTool } from './pencilGestures'
 import { log } from '../logger'
 import { ribbonPageHitStrip } from '../shapes/ribbon-geometry'
 
@@ -118,6 +119,7 @@ export class RibbonHighlightTool extends StateNode {
   override shapeType = 'highlight'
 
   override onExit() {
+    rememberDrawingTool(this.editor)
     this.editor.setHoveredShape(null)
     const drawingState = this.children!['drawing'] as any
     drawingState.initialShape = undefined
