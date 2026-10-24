@@ -1,6 +1,14 @@
 # Remove Fly from the docs and the code
 
-**Status:** spec. Written by `app-consultant-4`, 2026-10-07, from Skip's instruction.
+**Status (2026-10-24):** testing no longer deploys through Fly. Since 2026-10-08
+`deploy/testing` runs `pre-receive-imac.sh`, which forwards to the iMac receiver,
+so carve-out 2 below is resolved: `scripts/live-deploy.mjs` and `fly.live.toml`
+were deleted with `live-deploy-preflight.mjs` and its test, and
+[`live-deploy.md`](../live-deploy.md) was rewritten. Fly is still in use by
+`pic` and `pic-dev` (`fly.pic.toml`, `fly.pic-dev.toml`, `Dockerfile.live`, the
+`fly-entrypoint-{live,edge}.sh` scripts, `fly-edge-proxy.mjs`) and by voice
+(carve-out 1). The sections below are the original spec, written 2026-10-07 by
+`app-consultant-4` from Skip's instruction.
 
 ## The instruction
 
