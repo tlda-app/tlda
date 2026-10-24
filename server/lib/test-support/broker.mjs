@@ -41,6 +41,7 @@ export async function startTestBroker(dir, { duplicateWindow = '2m' } = {}) {
   ].join('\n'))
   writeFileSync(join(configDir, 'server.yaml'), [
     'broker:', `  url: nats://127.0.0.1:${port}`, '  user: tlda-server', '  passwordEnv: TLDA_BROKER_PASSWORD',
+    `  clientWebsocketUrl: ws://127.0.0.1:${wsPort}`,
     '  maxBytes: 8388608', '  maxAge: 2h', `  duplicateWindow: ${duplicateWindow}`, '  ackWait: 30s', '',
   ].join('\n'))
   const conf = join(dir, 'nats-server.conf')

@@ -8,6 +8,7 @@
 //
 // The NATS client is loaded only when a server offers /nats.
 import { NOTIFY_CLASSES, NOTIFY_STREAM, notifyDurable } from '../../shared/fleet-notify-subjects.mjs'
+import { brokerWebSocketFactory } from '../../shared/broker-websocket.mjs'
 
 export const REDELIVER_AFTER_FAILURE_MS = 30_000
 export const BIND_RETRY_MS = 30_000
@@ -93,10 +94,26 @@ export function createBrokerInbox({
   }
 
   return {
-    /** Resolves once connected; rejects (and leaves nothing running) when /nats is not there. */
+    /**
+     * Resolves once connected. Until then it keeps trying, saying each new
+     * reason once (refused, TLS, 401 from /nats): an MCP that gave up here
+     * would not be notified again until its channel happened to reopen.
+     */
     async start() {
       const { wsconnect, jetstream } = await loadClient()
-      nc = await wsconnect({ servers: url, name: `tlda-mcp ${agentId}`, maxReconnectAttempts: -1, reconnectTimeWait: 2000 })
+      let lastError = null
+      for (let attempt = 1; ; attempt++) {
+        if (stopped) return
+        try {
+          nc = await wsconnect({ servers: url, name: `tlda-mcp ${agentId}`, maxReconnectAttempts: -1, reconnectTimeWait: 2000, wsFactory: brokerWebSocketFactory })
+          break
+        } catch (error) {
+          const delayMs = Math.min(1000 * 2 ** Math.min(attempt - 1, 5), 30_000)
+          if (error.message !== lastError) log(`[broker-inbox] cannot reach ${redacted} (attempt ${attempt}): ${error.message}; retrying every ${Math.round(delayMs / 1000)}s up to 30s`)
+          lastError = error.message
+          await new Promise(resolve => setTimeout(resolve, delayMs).unref?.())
+        }
+      }
       if (stopped) { await nc.close(); return }
       log(`[broker-inbox] consuming ${agentId} from ${redacted}`)
       const js = jetstream(nc)

@@ -7259,9 +7259,9 @@ export async function deliverChannelNotice(content, meta = {}) {
 }
 
 // This agent's notifications, from the broker. Started once the channel has
-// logged in and the harness is listening (`armBrokerInbox`); a server without
-// /nats refuses the connection and this MCP is not notified until its next
-// channel open tries again. The server writes the notice text.
+// logged in and the harness is listening (`armBrokerInbox`); until /nats
+// answers, the inbox keeps trying and logs why. The server writes the notice
+// text.
 let _brokerInbox = null;
 let _brokerInboxAgentId = null;
 

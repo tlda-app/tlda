@@ -11,6 +11,7 @@
 import Database from 'better-sqlite3'
 import { daemonRoute } from './delivery-policy.mjs'
 import { downSubject, liveSubject, statusSubject, upSubject } from '../shared/fleet-daemon-subjects.mjs'
+import { brokerWebSocketFactory } from '../shared/broker-websocket.mjs'
 
 export const HEARTBEAT_INTERVAL_MS = 15_000
 // Backfill pauses while this many records wait to be published (the broker is
@@ -159,7 +160,7 @@ export function createDaemonBrokerTransport({
       for (let attempt = 1; ; attempt++) {
         if (closed) return
         try {
-          nc = await wsconnect({ servers: url, name: `tlda-daemon ${daemonKey}`, maxReconnectAttempts: -1, reconnectTimeWait: 2000 })
+          nc = await wsconnect({ servers: url, name: `tlda-daemon ${daemonKey}`, maxReconnectAttempts: -1, reconnectTimeWait: 2000, wsFactory: brokerWebSocketFactory })
           break
         } catch (error) {
           if (closed) throw error
