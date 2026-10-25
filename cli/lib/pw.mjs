@@ -544,8 +544,30 @@ export function classifyPlaywrightProcessLine(line, session = CANONICAL_SESSION,
 }
 
 function listSessionProcesses(session = SESSION) {
+  return sessionProcessTable(session).procs
+}
+
+// The session's processes plus every process's parent, read from one `ps`.
+function sessionProcessTable(session = SESSION) {
   const out = spawnSync('ps', ['-eo', 'pid,ppid,command'], { encoding: 'utf8' }).stdout || ''
-  return out.split('\n').map(line => classifyPlaywrightProcessLine(line, session)).filter(Boolean)
+  const parentOf = new Map()
+  for (const line of out.split('\n')) {
+    const m = line.match(/^\s*(\d+)\s+(\d+)\s/)
+    if (m) parentOf.set(Number(m[1]), Number(m[2]))
+  }
+  return { procs: out.split('\n').map(line => classifyPlaywrightProcessLine(line, session)).filter(Boolean), parentOf }
+}
+
+// The daemon that owns a browser. Chromium's main process is the daemon's
+// child; Playwright launches WebKit through its pw_run.sh shell script, so the
+// WebKit main process is the daemon's grandchild. Walk a few parents up.
+export function browserDaemonPid(browser, daemonPids, parentOf, maxDepth = 3) {
+  let pid = browser.ppid
+  for (let depth = 0; depth < maxDepth && pid && pid !== 1; depth++) {
+    if (daemonPids.has(pid)) return pid
+    pid = parentOf.get(pid)
+  }
+  return null
 }
 
 function killProcess(pid) {
@@ -585,12 +607,12 @@ function enforceCanonicalSession() {
 // wrapper-spawned daemon is canonical, so this only cleans up interlopers started
 // outside the wrapper or before the cwd pin. Returns true if anything was killed.
 function reapAlienSessionProcesses() {
-  const procs = listSessionProcesses(SESSION)
+  const { procs, parentOf } = sessionProcessTable(SESSION)
   const browsers = procs.filter(p => p.kind === 'browser')
   const daemons = procs.filter(p => p.kind === 'daemon')
   // Keep the first canonical browser and the daemon that parents it.
   const keepBrowser = browsers.find(b => b.hash === CANONICAL_HASH && b.engine === b.sessionEngine) || null
-  const keepDaemonPid = keepBrowser ? keepBrowser.ppid : null
+  const keepDaemonPid = keepBrowser ? browserDaemonPid(keepBrowser, new Set(daemons.map(d => d.pid)), parentOf) : null
   let killed = 0
   for (const b of browsers) {
     if (keepBrowser && b.pid === keepBrowser.pid) continue
@@ -615,10 +637,10 @@ function reapAlienSessionProcesses() {
 // the following tab-list/verb budget; process liveness is deliberately NOT
 // reported as browser health.
 function canonicalSessionProcessesAreLive() {
-  const procs = listSessionProcesses(SESSION)
+  const { procs, parentOf } = sessionProcessTable(SESSION)
   const browsers = procs.filter(p => p.kind === 'browser')
   const daemons = new Set(procs.filter(p => p.kind === 'daemon').map(p => p.pid))
-  return browsers.some(browser => browser.hash === CANONICAL_HASH && browser.engine === browser.sessionEngine && daemons.has(browser.ppid))
+  return browsers.some(browser => browser.hash === CANONICAL_HASH && browser.engine === browser.sessionEngine && browserDaemonPid(browser, daemons, parentOf) !== null)
 }
 
 // ---- lock (short, per-verb) ----

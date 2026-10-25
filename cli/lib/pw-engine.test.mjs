@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 import { readFileSync } from 'node:fs'
-import { classifyPlaywrightProcessLine, engineForSession, parseSessionListing, sessionUserDataDirDeterministic } from './pw.mjs'
+import { classifyPlaywrightProcessLine, engineForSession, parseSessionListing, sessionUserDataDirDeterministic, browserDaemonPid } from './pw.mjs'
 
 const daemonDir = '/Users/u/Library/Caches/ms-playwright/daemon/e9044018ee20ff1b'
 // The pool Chrome's main process as ps printed it on the Mini (2026-10-25).
@@ -98,4 +98,19 @@ test('a listing with a missing or unknown browser-type has no engine, so it neve
   for (const type of ['chromium', 'chrome', 'chrome-for-testing', 'chromium-headless-shell']) {
     assert.equal(parseSessionListing(`- shared:\n  - status: open\n  - browser-type: ${type}\n`, 'shared').engine, 'chromium')
   }
+})
+
+// The process tree on the Mini (2026-10-25 06:17Z): Playwright launches WebKit
+// through pw_run.sh, so the reaper killed the daemon on every verb when it kept
+// only a browser's direct parent.
+test('the WebKit browser\'s daemon is its grandparent, through pw_run.sh', () => {
+  const parentOf = new Map([[82773, 1], [82857, 82773], [82863, 82857]])
+  assert.equal(browserDaemonPid({ pid: 82863, ppid: 82857 }, new Set([82773]), parentOf), 82773)
+})
+
+test('a Chromium browser\'s daemon is its parent, and an unrelated daemon owns nothing', () => {
+  const parentOf = new Map([[21395, 1], [21480, 21395], [90000, 1]])
+  assert.equal(browserDaemonPid({ pid: 21480, ppid: 21395 }, new Set([21395]), parentOf), 21395)
+  assert.equal(browserDaemonPid({ pid: 21480, ppid: 21395 }, new Set([90000]), parentOf), null)
+  assert.equal(browserDaemonPid({ pid: 5, ppid: 1 }, new Set([1]), parentOf), null, 'launchd is never a daemon')
 })
