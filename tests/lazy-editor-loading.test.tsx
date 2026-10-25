@@ -69,7 +69,7 @@ test('a failed prefetch is dropped, so editing loads again', async () => {
 
 test('while the editor is loading, keys and pastes are refused, not passed on or applied', async () => {
   const { JSDOM } = await import('jsdom')
-  const dom = new JSDOM('<!doctype html><div id="host"></div>', { url: 'https://tlda.test/' })
+  const dom = new JSDOM('<!doctype html><div id="host"></div>', { url: 'https://tlda.test/', pretendToBeVisual: true })
   const host = dom.window.document.getElementById('host')!
   let reachedCanvas = 0
   dom.window.document.addEventListener('keydown', () => { reachedCanvas += 1 })

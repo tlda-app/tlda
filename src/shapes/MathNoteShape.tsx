@@ -59,6 +59,7 @@ import { cancelWMDrop, currentWMDropPointer, finishWMDrop, updateWMDrop } from '
 // CodeMirror imports
 import type { EditorView } from '@codemirror/view'
 import { lazyModule, prefetchWhenIdle, refuseInputWhileLoading, useLazyModule } from '../lazyModule'
+import { focusNowAndAfterEvent } from '../focusAfterEvent'
 
 // CodeMirror is not in the main chunk; see mathNoteCodeMirror. It is fetched
 // once the app is idle, so it is normally there before a note is edited.
@@ -730,8 +731,9 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
       }
       container.addEventListener('keydown', captureTab, true)
 
-      // Focus the editor
-      view.focus()
+      // Focus the editor, again after the event that started editing if that
+      // event's default action took focus away (see focusAfterEvent).
+      const cancelRefocus = focusNowAndAfterEvent(() => view.focus(), () => view.hasFocus)
       // Move cursor to end of content so the user can continue typing after existing text.
       // On double-click edit of a note, CodeMirror's own click handler repositions the cursor
       // to the clicked location — this just sets the initial position sensibly.
@@ -792,6 +794,7 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
       }
 
       return () => {
+        cancelRefocus()
         view.dom.removeEventListener('focus', onCmFocus, true)
         container.removeEventListener('keydown', captureTab, true)
         clearVoiceAccumulator(onVoiceEdit)

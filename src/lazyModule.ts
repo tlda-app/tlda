@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { focusNowAndAfterEvent } from './focusAfterEvent'
 
 // A module loaded on first use. A failed load is not kept: the next load()
 // imports again, so a transient network failure can be retried in place.
@@ -37,13 +38,15 @@ export function prefetchWhenIdle<T>(lazy: LazyModule<T>, win: Window = window) {
 // applied in part once the module arrives. Returns the cleanup.
 export function refuseInputWhileLoading(el: HTMLElement) {
   el.tabIndex = -1
-  el.focus()
+  const win = el.ownerDocument.defaultView || window
+  const cancelRefocus = focusNowAndAfterEvent(() => el.focus(), () => el.ownerDocument.activeElement === el, win)
   const refuse = (e: Event) => {
     e.preventDefault()
     e.stopPropagation()
   }
   for (const type of ['keydown', 'keypress', 'beforeinput', 'paste']) el.addEventListener(type, refuse, true)
   return () => {
+    cancelRefocus()
     for (const type of ['keydown', 'keypress', 'beforeinput', 'paste']) el.removeEventListener(type, refuse, true)
     el.removeAttribute('tabindex')
   }
