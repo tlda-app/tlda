@@ -11,6 +11,14 @@ import https from 'node:https'
 import { WebSocket } from 'ws'
 import { sendWithTransportDiagnostics } from './ws-transport-diagnostics.mjs'
 
+// Exactly this machine, by parsed hostname: a prefix test also matched
+// wss://localhost.example and wss://127.0.0.1.example.
+export function isLocalWss(url) {
+  let parsed
+  try { parsed = new URL(url) } catch { return false }
+  return parsed.protocol === 'wss:' && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)
+}
+
 export class ResilientWS {
   /**
    * @param {object} options
@@ -143,15 +151,15 @@ export class ResilientWS {
     this._lastAttemptId = attemptId
 
     try {
-      // For wss:// with self-signed certs (local dev), skip cert validation.
-      // External wss:// (production) should validate normally.
-      const isLocalWss = url.startsWith('wss://127.0.0.1') || url.startsWith('wss://localhost')
+      // A wss:// socket to this machine (local dev's self-signed cert) skips
+      // certificate verification; every other host is verified, and a caller's
+      // socketOptions (its own CA) take precedence.
       this._log(`[${this._label}] connecting to ${url.replace(/token=[^&]+/, 'token=***')} (attempt ${attemptId})`)
       // ws dials its own socket unless given an agent, which skips the proxy
       // Node applies to its global agents under NODE_USE_ENV_PROXY. Without
       // that variable the global agent connects directly, as ws would.
       const agent = url.startsWith('wss:') ? https.globalAgent : http.globalAgent
-      const ws = new this._WebSocketImpl(url, { agent, ...(isLocalWss ? { rejectUnauthorized: false } : {}), ...(this._getSocketOptions ? this._getSocketOptions() : {}), ...(this._getHeaders ? { headers: this._getHeaders() } : {}) })
+      const ws = new this._WebSocketImpl(url, { agent, ...(isLocalWss(url) ? { rejectUnauthorized: false } : {}), ...(this._getSocketOptions ? this._getSocketOptions() : {}), ...(this._getHeaders ? { headers: this._getHeaders() } : {}) })
       this._ws = ws
       this._resetConnectAttemptTimer(ws, attemptId)
 

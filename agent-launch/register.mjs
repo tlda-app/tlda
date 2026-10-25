@@ -253,7 +253,10 @@ async function wsIdentityAttempt(type, requestId, wsPeer, wsUrl, msg, { api, tim
   const rws = new ResilientWS({
     url: () => wsUrl,
     headers: credentialHeaders,
-    socketOptions: () => tlsOptionsForApi(api),
+    // The bearer credential travels on this socket, so its certificate is
+    // always verified (with the local CA when there is one), even for a host
+    // the library would otherwise exempt.
+    socketOptions: () => ({ ...tlsOptionsForApi(api), rejectUnauthorized: true }),
     label: `identity-ws ${type}`,
     // The library logs a socket error's text and reports only that the
     // attempt ended; keep the text for the trace and the rejection.
