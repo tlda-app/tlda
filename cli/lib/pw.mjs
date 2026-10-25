@@ -106,9 +106,24 @@ if (!PW_BROWSERS.includes(PW_BROWSER)) {
 }
 const WEBKIT_SESSION = `${SESSION_BASE}-webkit`
 
+// Each managed session runs one engine: the Chromium pool slots run Chromium and
+// shared-webkit runs WebKit. An isolated session runs whatever TLDA_PW_BROWSER says.
+export function engineForSession(session, { isolatedEngine = PW_BROWSER } = {}) {
+  if (session === WEBKIT_SESSION) return 'webkit'
+  if (session === SESSION_BASE || session.startsWith(`${SESSION_BASE}-`)) return 'chromium'
+  return isolatedEngine
+}
+// playwright-cli names a persistent profile ud-<session>-<channel or browser name>.
+function profileDirName(session) {
+  return `ud-${session}-${engineForSession(session) === 'webkit' ? 'webkit' : 'chrome'}`
+}
+
 // Agents are deterministically sharded over a bounded session pool. Explicit
 // TLDA_PW_SESSION remains available for isolated/manual testing.
 const SESSION = process.env.TLDA_PW_SESSION || (PW_BROWSER === 'webkit' ? WEBKIT_SESSION : sessionForAgent())
+if (engineForSession(SESSION) !== PW_BROWSER) {
+  throw new Error(`session "${SESSION}" runs ${engineForSession(SESSION)}, but TLDA_PW_BROWSER selects ${PW_BROWSER}; a session never switches engines`)
+}
 const CANONICAL_SESSION = SESSION_BASE
 const ALLOW_ISOLATED_SESSION = process.env.TLDA_PW_ALLOW_ISOLATED_SESSION === '1'
 
@@ -484,7 +499,7 @@ function pw(args, opts = {}) {
   return runPlaywrightCli([`-s=${SESSION}`, ...args], opts)
 }
 
-export function classifyPlaywrightProcessLine(line, session = CANONICAL_SESSION) {
+export function classifyPlaywrightProcessLine(line, session = CANONICAL_SESSION, engine = engineForSession(session)) {
   const m = String(line || '').match(/^\s*(\d+)\s+(\d+)\s+(.+)$/)
   if (!m) return null
   const pid = Number(m[1])
@@ -496,13 +511,24 @@ export function classifyPlaywrightProcessLine(line, session = CANONICAL_SESSION)
   if (isNode && command.includes('/cliDaemon.js') && new RegExp(`(?:^|\\s)${escapeRegex(session)}(?:\\s|$)`).test(command)) {
     return { kind: 'daemon', pid, ppid, command }
   }
-  const isChromeBrowser = command.includes('Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing')
-  if (isChromeBrowser && command.includes(`ud-${session}-chrome`) && !command.includes('--type=')) {
+  // A browser process is recognized by its engine's main executable and the
+  // session's profile. Chromium helpers carry --type=; WebKit's run as XPC
+  // services under other executables, so only the main process matches.
+  const browserEngine =
+    command.includes('Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing') && !command.includes('--type=') ? 'chromium'
+    : command.includes('Playwright.app/Contents/MacOS/Playwright') ? 'webkit'
+    : null
+  // Chromium's profile carries its channel (ud-shared-2-chrome-for-testing);
+  // WebKit's carries the bare browser name (ud-shared-webkit-webkit).
+  const profile = browserEngine && command.match(new RegExp(`ud-${escapeRegex(session)}-(chrome[\\w-]*|webkit)(?:[/\\s]|$)`))
+  if (profile) {
     // The browser's --user-data-dir lives under .../daemon/<workspaceHash>/ud-…,
     // so the hash tells us which workspace daemon owns this browser — the reaper
     // uses it to spare the canonical pooled browser and kill only interlopers.
     const hm = command.match(/\/daemon\/([0-9a-f]{16})\/ud-/)
-    return { kind: 'browser', pid, ppid, command, hash: hm ? hm[1] : null }
+    // engine is what is actually running; a browser of the other engine in this
+    // session is an interloper, never the session's canonical browser.
+    return { kind: 'browser', pid, ppid, command, hash: hm ? hm[1] : null, engine: browserEngine, sessionEngine: engine }
   }
   // A forwarded verb's own `playwright-cli -s=<session> …` process. These are
   // normally short-lived, so the ones worth knowing about are the ORPHANS: a
@@ -563,7 +589,7 @@ function reapAlienSessionProcesses() {
   const browsers = procs.filter(p => p.kind === 'browser')
   const daemons = procs.filter(p => p.kind === 'daemon')
   // Keep the first canonical browser and the daemon that parents it.
-  const keepBrowser = browsers.find(b => b.hash === CANONICAL_HASH) || null
+  const keepBrowser = browsers.find(b => b.hash === CANONICAL_HASH && b.engine === b.sessionEngine) || null
   const keepDaemonPid = keepBrowser ? keepBrowser.ppid : null
   let killed = 0
   for (const b of browsers) {
@@ -592,7 +618,7 @@ function canonicalSessionProcessesAreLive() {
   const procs = listSessionProcesses(SESSION)
   const browsers = procs.filter(p => p.kind === 'browser')
   const daemons = new Set(procs.filter(p => p.kind === 'daemon').map(p => p.pid))
-  return browsers.some(browser => browser.hash === CANONICAL_HASH && daemons.has(browser.ppid))
+  return browsers.some(browser => browser.hash === CANONICAL_HASH && browser.engine === browser.sessionEngine && daemons.has(browser.ppid))
 }
 
 // ---- lock (short, per-verb) ----
@@ -797,12 +823,12 @@ export function clearCrashFlag(userDataDir, { warn = () => {} } = {}) {
 function sessionUserDataDirDeterministic(session = SESSION, { clobberLive = false } = {}) {
   if (!clobberLive) {
     try {
-      const ps = spawnSync('pgrep', ['-f', `ud-${session}-chrome`], { encoding: 'utf8' })
+      const ps = spawnSync('pgrep', ['-f', profileDirName(session)], { encoding: 'utf8' })
       if (ps.status === 0 && (ps.stdout || '').trim()) return null
     } catch { /* pgrep unavailable — fall through to the path check */ }
   }
   const hash = createHash('sha1').update(PW_CWD).digest('hex').slice(0, 16)
-  const dir = join(homedir(), 'Library', 'Caches', 'ms-playwright', 'daemon', hash, `ud-${session}-chrome`)
+  const dir = join(homedir(), 'Library', 'Caches', 'ms-playwright', 'daemon', hash, profileDirName(session))
   return existsSync(dir) ? dir : null
 }
 
@@ -813,7 +839,7 @@ function sessionUserDataDirDeterministic(session = SESSION, { clobberLive = fals
 // live daemon owns this session, so any surviving ud-<session>-chrome is an
 // orphan that's safe to kill. Kills it and clears the stale singleton locks.
 function recoverStaleSharedBrowser() {
-  const udir = `ud-${SESSION}-chrome`
+  const udir = profileDirName(SESSION)
   const dir = sessionUserDataDir() || sessionUserDataDirDeterministic(SESSION, { clobberLive: true })
   console.error(`pw: launch failed — clearing orphaned "${udir}" (zombie holding the profile lock)`)
   spawnSync('pkill', ['-9', '-f', udir], { encoding: 'utf8' })
