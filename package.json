@@ -13,6 +13,7 @@
     "prepare": "vite build && mkdir -p server/public && cp -r dist/* server/public/",
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "typecheck": "tsc -b",
     "build:wm": "tsc -b packages/tldraw-wm",
     "pretest": "npm run build:wm",
     "test": "node bin/run-test-suite.mjs",
