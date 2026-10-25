@@ -149,14 +149,24 @@ function retry() {
   scheduleFlush(_retryDelayMs)
 }
 
+// The Fetch standard refuses a keepalive request once in-flight keepalive
+// bodies would exceed 64 KiB, and the refusal is a network error. A batch over
+// that size therefore failed on every retry, and since a batch is retried until
+// it lands, the tab's logger stopped for good: on 2026-10-24 one of Skip's tabs
+// went silent at 00:10 behind a 61 KB `reconnect agent refresh settled` row and
+// stayed silent for its remaining 19 hours. Such a batch is sent without
+// keepalive, which only matters for a flush during page unload.
+const KEEPALIVE_BODY_BYTES = 60_000
+
 async function post(batch: InFlightBatch) {
   _sending = true
   try {
+    const body = JSON.stringify(batch)
     const response = await fetch(logBase() + '/api/log', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(batch),
-      keepalive: true,
+      body,
+      keepalive: new TextEncoder().encode(body).length <= KEEPALIVE_BODY_BYTES,
     })
     if (!response.ok) return retry()
     if (_inFlight?.deliveryId === batch.deliveryId) _inFlight = null
