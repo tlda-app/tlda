@@ -82,7 +82,7 @@ import {
 } from '../agent-launch/permission-ledger.mjs'
 import { createLocalAgentLedger } from '../agent-launch/local-agent-ledger.mjs'
 import { MintStore } from '../daemon/mint-store.mjs'
-import { restartMcpTarget, RESTART_MCP_MAX_ATTEMPTS, RESTART_MCP_CALL_TIMEOUT_MS } from './lib/restart-mcp-target.mjs'
+import { restartMcpTarget, restartMcpErrorDisposition, RESTART_MCP_MAX_ATTEMPTS, RESTART_MCP_CALL_TIMEOUT_MS } from './lib/restart-mcp-target.mjs'
 import { sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { NO_CAP, agentCapCommandPlan, awakeLocalAgentBindings } from '../daemon/agent-cap.mjs'
 import { wsMintShell, wsReserveShell } from '../agent-launch/register.mjs'
@@ -7247,6 +7247,7 @@ async function restartMcpAgents(rest) {
       for (let i = pending.length - 1; i >= 0; i--) {
         const name = pending[i]
         process.stdout.write(`restart-mcp ${name} … `)
+        let disclosed = false
         try {
           const choice = restartMcpTarget(name, mintStore.get(name) || mintStore.getByFleetId(name), mintStore.getAllByFriendlyName(name), { envName: localDaemonEnvName() })
           if (choice.error) {
@@ -7255,6 +7256,10 @@ async function restartMcpAgents(rest) {
             throw resolutionError
           }
           const stored = choice.target
+          if (!disclosed) {
+            console.log(`\n  this hibernates and wakes ${stored.friendlyName || name}'s whole session (${stored.fleetId}), not only its MCP`)
+            disclosed = true
+          }
           const res = await callLocalDaemonLifecycle('restart', {
             mint_id: stored.mintId,
             agent_id: stored.fleetId,
@@ -7267,11 +7272,19 @@ async function restartMcpAgents(rest) {
             timeoutMs: RESTART_MCP_CALL_TIMEOUT_MS,
             onEvent: printMintLifecycleEvent,
           })
-          if (res?.ok === false) throw new Error(res?.woke?.error || res?.error || 'the wake did not complete')
+          if (res?.ok === false) throw Object.assign(new Error(res?.woke?.error || res?.error || 'the wake did not complete'), { requestSent: true, daemonAnswered: true })
           console.log('ok (session hibernated and woken; the agent restarted whole, not only its MCP)')
           pending.splice(i, 1)
           ok++
         } catch (e) {
+          const disposition = restartMcpErrorDisposition(e)
+          if (disposition === 'unknown') {
+            console.log(`failed: the restart was sent and its outcome is unknown (${e.message}); see whether ${name} came back with: tlda agent list`)
+            pending.splice(i, 1)
+            failed++
+            continue
+          }
+          if (disposition === 'final') e.permanent = true
           if (e?.permanent) {
             console.log(`failed: ${e.message}`)
             pending.splice(i, 1)

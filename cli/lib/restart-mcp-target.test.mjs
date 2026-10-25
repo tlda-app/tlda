@@ -60,3 +60,11 @@ test('an unknown name says so', () => {
   assert.deepEqual(restartMcpTarget('nobody', null, []), { error: 'no local agent found for "nobody"' })
   assert.deepEqual(restartMcpTarget('nobody', null, [], { envName: 'testing' }), { error: 'no local agent found for "nobody" in testing' })
 })
+
+test('only a failure before the send is retried; an uncertain or answered one is final', async () => {
+  const { restartMcpErrorDisposition } = await import('./restart-mcp-target.mjs')
+  assert.equal(restartMcpErrorDisposition({ requestSent: false, daemonAnswered: false }), 'retry')
+  assert.equal(restartMcpErrorDisposition({ requestSent: true, daemonAnswered: false }), 'unknown')
+  assert.equal(restartMcpErrorDisposition({ requestSent: true, daemonAnswered: true }), 'final')
+  assert.equal(restartMcpErrorDisposition({ permanent: true }), 'final')
+})

@@ -52,6 +52,7 @@
  * Spec: scratch/fleet-daemon-spec.md (Phase 1).
  */
 
+import { restartPreflight, retiredRefusal } from '../daemon/retired-refusal.mjs'
 import { WebSocket } from 'ws'
 import { ResilientWS } from '../shared/fleet-transport.mjs'
 import { describeDropped } from '../shared/dropped-documents.mjs'
@@ -2219,12 +2220,8 @@ async function rpcWake(params = {}) {
   // Named with the verb that resolves it, because the caller cannot see the
   // mint row: a wake refusal that said only "retired" would send the reader
   // looking for a flag they have no way to read.
-  if (facts?.processState?.retired) {
-    throw new Error(
-      `${facts.friendlyName || identifier} is retired: the server marked this identity dead, so it does not get a process. `
-      + `Reanimate it first (lifecycle action "reanimate"), which clears the retirement and lets a wake through.`
-    )
-  }
+  const retired = retiredRefusal(facts, identifier)
+  if (retired) throw retired
   // Recovery for an agent that never joined. Was codex-only, which meant a
   // muse agent that missed discovery at mint time could never get it back --
   // waking it did not repair the route. Every muse agent minted before this
@@ -2368,9 +2365,10 @@ async function rpcAgentRetired(params = {}) {
 // Both halves already exist here; this only composes them, so there is no second
 // mechanism to keep in step with hibernate or wake.
 async function rpcRestart(params = {}) {
-  const agentId = params.agent_id || params.agentId
-  const mintId = params.mint_id || params.mintId
-  if (!agentId && !mintId) throw new Error('restart requires agent_id or mint_id')
+  // Refuse a retired identity before the kill: the wake below goes straight to
+  // wakeMint, which does not ask, and a restart must not revive an agent Skip
+  // killed.
+  const { agentId, mintId } = restartPreflight({ store: mintStore, params })
   const killed = await terminalRpc.handlers['kill-session']({
     agent_id: agentId,
     mint_id: mintId,

@@ -7,11 +7,12 @@
 // The agent that answers to the name is the row that joined, the one with a
 // fleet id.
 
+import { retiredRefusalMessage } from '../../daemon/retired-refusal.mjs'
+
 // A retired identity stays dead: Skip's rule is that agents he has killed do
 // not come back, and the daemon's wake refuses them for the same reason. A
 // restart is a hibernate and a wake, so it refuses them too.
-const retiredRefusal = row => `${row.friendlyName || row.mintId} is retired: the server marked this identity dead, so it does not get a process. ` +
-  'Reanimate it first (lifecycle action "reanimate"), which clears the retirement and lets a wake through.'
+const retiredRefusal = row => retiredRefusalMessage(row, row.mintId)
 
 /**
  * @param {string} name the identifier given on the command line
@@ -54,3 +55,17 @@ export function restartMcpTarget(name, exact, sameName = [], { envName = null } 
  */
 export const RESTART_MCP_MAX_ATTEMPTS = 8
 export const RESTART_MCP_CALL_TIMEOUT_MS = 5 * 60_000
+
+/**
+ * What the retry loop does with a failed round. Only a failure before the
+ * request reached the daemon is retried: after the send, the daemon's kill and
+ * wake may be under way whatever the socket saw, so another send could overlap
+ * them. A definite answer from the daemon is final too.
+ * @returns {'retry'|'unknown'|'final'}
+ */
+export function restartMcpErrorDisposition(error) {
+  if (error?.permanent) return 'final'
+  if (error?.requestSent && !error?.daemonAnswered) return 'unknown'
+  if (error?.requestSent || error?.daemonAnswered) return 'final'
+  return 'retry'
+}
