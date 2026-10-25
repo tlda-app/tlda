@@ -51,3 +51,27 @@ test('without seeding, the same re-declare would broadcast every row', () => {
   const redeclared = Array.from({ length: 50 }, (_, i) => row(`fleet:a${i}`))
   assert.equal(redeclared.filter(r => agentRowChanged(lastKeys, r)).length, 50)
 })
+
+test('for unavailable or unknown health the stamps stay in the key; only ok health drops them', () => {
+  // The directory shows how long ago lastKnownGoodAt was for non-ok health.
+  const unavailable = (at, good) => {
+    const r = row('fleet:a', { state: 'unavailable', at })
+    r.runtime_status.evidence.activity_health.lastKnownGoodAt = good
+    r.metadata.activityHealth.lastKnownGoodAt = good
+    return r
+  }
+  assert.notEqual(stableAgentKey(unavailable('09:01', '08:00')), stableAgentKey(unavailable('09:01', '08:59')))
+  assert.notEqual(stableAgentKey(row('fleet:a', { state: 'unknown', at: '09:00' })), stableAgentKey(row('fleet:a', { state: 'unknown', at: '09:05' })))
+  assert.equal(stableAgentKey(row('fleet:a', { state: 'ok', at: '09:00' })), stableAgentKey(row('fleet:a', { state: 'ok', at: '09:05' })))
+})
+
+test('a change waiting to be broadcast when seeding happens is not recorded as sent', () => {
+  const lastKeys = new Map()
+  // The store read for seeding already includes fleet:a1's change, which
+  // triggered this first broadcast and is still pending.
+  const storeNow = [row('fleet:a0'), row('fleet:a1', { status: 'awake' }), row('fleet:a2')]
+  const pending = new Set(['fleet:a1'])
+  seedAgentKeys(lastKeys, storeNow, id => pending.has(id))
+  assert.equal(agentRowChanged(lastKeys, row('fleet:a1', { status: 'awake' })), true, 'the pending change still goes out')
+  assert.equal(agentRowChanged(lastKeys, row('fleet:a0', { at: '2026-10-25T09:30:00Z' })), false, 'unchanged agents stay quiet')
+})

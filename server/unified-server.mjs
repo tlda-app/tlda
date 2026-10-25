@@ -2261,11 +2261,17 @@ const _lastAgentJson = new Map()
 // every browser. It is seeded once from the live roster before the first
 // broadcast, so a re-declare that changes nothing sends nothing.
 let _agentKeysSeeded = null
-function seedAgentBroadcastKeys() {
+function seedAgentBroadcastKeys(pendingIds) {
   _agentKeysSeeded ??= (async () => {
     const agents = await fleetStore.getAliveAgents() || []
     const subscriptionsByOwner = await fleetStore.getSubscriptionsByOwners?.(agents.map(agent => agent.id)) || {}
-    seedAgentKeys(_lastAgentJson, agents.map(agent => _agentWithEphemeralState(agent, subscriptionsByOwner)))
+    // Never seed an agent with a change waiting, whether it was pending when
+    // this broadcast began or was queued while the store read was out.
+    seedAgentKeys(
+      _lastAgentJson,
+      agents.map(agent => _agentWithEphemeralState(agent, subscriptionsByOwner)),
+      id => pendingIds.has(id) || _pendingBroadcastAgentIds.has(id),
+    )
   })().catch(e => console.error(`[broadcast] seeding agent keys failed: ${e?.message || e}`))
   return _agentKeysSeeded
 }
@@ -2288,9 +2294,9 @@ function _agentWithEphemeralState(agent, subscriptionsByOwner) {
 // The debounce below keeps one run in flight at a time — see the note there.
 async function _broadcastStateNow() {
   if (!fleetStore) return
-  await seedAgentBroadcastKeys()
   const pendingIds = [..._pendingBroadcastAgentIds]
   _pendingBroadcastAgentIds.clear()
+  await seedAgentBroadcastKeys(new Set(pendingIds))
 
   const changed = []
   const removed = []
