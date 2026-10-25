@@ -10,18 +10,20 @@
  * user's actual hardware + gesture + zoom can be read out of
  * ~/.config/tlda/client.log instead of being reproduced on another machine.
  *
- * It logs once per gesture and only for gestures long enough to be meaningful
- * (MIN_FRAMES) — no idle spam. It goes through the standard logger at `info`
- * level: below the default `warn` console threshold, so nothing shows in the
- * user's DevTools, but it is always POSTed to the server sink. No UI.
+ * It reports once per gesture and only for gestures long enough to be
+ * meaningful (MIN_FRAMES) — no idle spam. Each gesture is a `live-perf` row of
+ * kind `pan`, with the tab ID and viewer, sent by beacon like the periodic
+ * samples. No console output, no UI.
  */
 import { useEffect } from 'react'
 import type { RefObject } from 'react'
 import { react, type Editor } from 'tldraw'
-import { log } from '../logger'
 import { isAutomatedBrowser } from '../cameraLink'
 import { longTaskFrameRole } from '../longTaskFrameRole'
 import { stringifyPerfTelemetry } from '../perfTelemetry'
+import { postLivePerf } from '../livePerfUpload'
+import { readLivePerfViewer } from '../livePerfViewer'
+import { perfTabId } from '../perfTabId'
 
 const GESTURE_END_MS = 200 // camera quiet for this long ends the gesture
 const MIN_FRAMES = 12 // ignore tiny nudges
@@ -307,9 +309,12 @@ export function usePanPerfLog(editorRef: RefObject<Editor | null>, editorMounted
         dy: Math.round(dy),
         directionX: dx > 0 ? 1 : dx < 0 ? -1 : 0,
       }
-      // metric() is sink-only (no console, no level gate) so these land in the
-      // client log by default — pan frame-health from a user's real device.
-      log.metric('pan-perf', 'pan', summary)
+      // Sent as a live-perf row, by beacon, carrying the tab and viewer. The
+      // batched logger lost most of these: on 2026-10-24, 12 of the 13
+      // slow-pan profiles in client-profile.jsonl had no matching `pan-perf`
+      // row in client.log, and the rows that did arrive carried only a logger
+      // session, which joins to no tab.
+      postLivePerf({ kind: 'pan', tabId: perfTabId, viewer: readLivePerfViewer(), ...summary })
       if (summary.max > PROFILE_SLOW_FRAME_MS || summary.over50 >= 1) {
         const trace = await tracePromise
         if (trace) postProfile('pan-profile', summary, trace)
