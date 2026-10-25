@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -319,6 +320,39 @@ test('a page with math carries its KaTeX and links nothing outside the page outp
       assert.ok(fs.existsSync(path.join(path.dirname(page), css)), `${css} is not beside the page`)
       assert.ok(fs.existsSync(path.join(path.dirname(page), path.dirname(css), 'fonts')), 'KaTeX fonts are not carried')
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(course, { recursive: true, force: true })
+  }
+})
+
+test('a symlinked include directory stages every name the build resolves an include through', () => {
+  // The course's real layout: `chapters/shared` is a symlink to `../shared`, a chapter
+  // includes `shared/shared-code.qmd`, and that file includes `/shared/shared-style.qmd`.
+  // A build that renders the chapter as a single document resolves the second include
+  // against the chapter's own directory, i.e. `chapters/shared/shared-style.qmd`.
+  const course = tempDir('tlda-classroom-links-course-')
+  const dir = tempDir('tlda-classroom-links-')
+  try {
+    const write = (file, text) => { fs.mkdirSync(path.dirname(path.join(course, file)), { recursive: true }); fs.writeFileSync(path.join(course, file), text) }
+    write('_quarto.yml', 'project:\n  type: book\nbook:\n  title: Linked\n  chapters:\n    - index.qmd\n    - chapters/c.qmd\n')
+    write('index.qmd', '# Index\n')
+    write('shared/shared-code.qmd', 'Code.\n\n{{< include /shared/shared-style.qmd >}}\n')
+    write('shared/shared-style.qmd', 'Style.\n')
+    write('chapters/c.qmd', '# C\n\n{{< include shared/shared-code.qmd >}}\n')
+    fs.symlinkSync('../shared', path.join(course, 'chapters/shared'))
+
+    const fixture = generateClassroomFixture({ sourceRoot: course, outDir: dir, homeworkPath: 'chapters/c.qmd' })
+    for (const staged of ['chapters/shared/shared-code.qmd', 'chapters/shared/shared-style.qmd', 'shared/shared-code.qmd', 'shared/shared-style.qmd']) {
+      assert.ok(fs.existsSync(path.join(dir, staged)), `${staged} is staged`)
+      assert.ok(fixture.copiedFiles.includes(staged), `${staged} is in the fixture's file list`)
+      assert.equal(fs.lstatSync(path.join(dir, staged)).isSymbolicLink(), false, `${staged} carries bytes, not a link`)
+    }
+    // The build's single-document render of the chapter, with no project file above it,
+    // is the one that failed: "could not find .../chapters/shared/shared-style.qmd".
+    fs.rmSync(path.join(dir, '_quarto.yml'))
+    const rendered = spawnSync('quarto', ['render', 'chapters/c.qmd', '--no-execute'], { cwd: dir, encoding: 'utf8' })
+    assert.equal(rendered.status, 0, `${rendered.stdout}${rendered.stderr}`)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
     fs.rmSync(course, { recursive: true, force: true })

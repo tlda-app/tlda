@@ -87,6 +87,39 @@ function includeClosure(root, start, { relativeOnly = false } = {}) {
   return [...copied].sort()
 }
 
+// A course may reach one directory by two names: `chapters/shared` is a symlink to
+// `../shared`. Quarto resolves an include through whichever name the including file
+// used, and a project-absolute include (`/shared/x`) lands under the input file's own
+// directory when a build renders that file as a single document, which is the link's
+// name. Staging copies bytes and never links, so a file that belongs to a linked
+// directory is staged under its real path and under every name that reaches it;
+// otherwise a sibling the closure found only through the other name (`shared-style.qmd`,
+// included by `shared-code.qmd`) is missing from the name the build asks for.
+function withLinkedNames(sourceRoot, files) {
+  const root = fs.realpathSync(sourceRoot)
+  const within = absolute => absolute === root || absolute.startsWith(root + path.sep)
+  const names = new Set(files)
+  const links = new Map() // link directory -> the real directory it names, both relative to the root
+  for (const file of files) {
+    const parts = path.dirname(file).split(path.sep).filter(part => part && part !== '.')
+    for (let depth = 1; depth <= parts.length; depth++) {
+      const link = parts.slice(0, depth).join(path.sep)
+      const absolute = path.join(sourceRoot, link)
+      if (!fs.lstatSync(absolute).isSymbolicLink()) continue
+      const real = fs.realpathSync(absolute)
+      if (within(real)) links.set(link, path.relative(root, real))
+    }
+    const real = fs.realpathSync(path.join(sourceRoot, file))
+    if (within(real)) names.add(path.relative(root, real))
+  }
+  for (const [link, target] of links) {
+    for (const name of [...names]) {
+      if (name.startsWith(target + path.sep)) names.add(path.join(link, name.slice(target.length + 1)))
+    }
+  }
+  return [...names].sort()
+}
+
 const MATH_HEADER_KEYS = ['html-math-method', 'include-in-header', 'header-includes']
 const HEADER_BLOCK = /^[ \t]*include-in-header\s*:\s*\r?\n((?:[ \t]+-[^\n]*\r?\n?)+)/m
 const HEADER_ITEM = /^[ \t]+-\s*(['"]?)([^'"\n]+)\1\s*$/
@@ -375,7 +408,7 @@ export function generateClassroomFixture({
   const copiedFiles = new Set(['_quarto.yml', 'index.qmd'])
   fs.writeFileSync(path.join(outDir, 'index.qmd'), `---\ntitle: ${JSON.stringify(bookTitle)}\n---\n`)
 
-  const includes = includeClosure(sourceRoot, selectedHomework)
+  const includes = withLinkedNames(sourceRoot, includeClosure(sourceRoot, selectedHomework))
   for (const relativePath of [
     ...scheduleResources,
     ...tooling.map(([, value]) => value),
