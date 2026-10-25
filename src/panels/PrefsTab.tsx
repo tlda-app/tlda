@@ -20,7 +20,7 @@ import {
   VimModeToggle,
   ZoneWidthThumbControl,
 } from './TocTab'
-import { useFleetAgents } from '../fleet-data-adapter'
+import { useFleetAgentsSelection, useFleetChatAgents } from '../fleet-data-adapter'
 // @ts-ignore — vanilla JS module
 import { getDeviceId } from '../fleet/fleet-data.mjs'
 import { agentDisplayLabel } from '../shapes/fleet-utils'
@@ -317,7 +317,10 @@ function EmergencyDumpButton() {
 export function PrefsTab({ query = '', identityContent, accountAdditions }: { query?: string; identityContent: () => ReactNode; accountAdditions?: ReactNode }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [prefs, setPrefs] = useState(readAll)
-  const agents = useFleetAgents()
+  // Only the running bots are shown, so only a change to one re-renders this.
+  const runningBots = useFleetAgentsSelection(agents => agents.filter(isRunningBot), [])
+  // Labels are told apart against every name; this updates when a name does.
+  const agents = useFleetChatAgents()
   const { backends: voiceBackends, status: voiceBackendsStatus } = useVoiceBackends()
 
   useEffect(() => subscribePref(() => setPrefs(readAll())), [])
@@ -364,7 +367,6 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
     setPref('prefs-open-sections', next)
   }, [prefs.openSections])
 
-  const runningBots = agents.filter(isRunningBot)
   // Only demote the stored backend to Off once a real list says it is not
   // there. While the list is unknown, showing "Off" would report a setting he
   // did not make, and one touch of the select would then write that lie back.

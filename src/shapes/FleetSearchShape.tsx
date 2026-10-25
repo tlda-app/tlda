@@ -21,7 +21,7 @@ import { FleetPanelButtonGroup } from './FleetPanelChrome'
 import { fleetSearchProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { useState, useCallback, useRef, useMemo, useEffect, useContext, memo } from 'react'
 import { createPortal, flushSync } from 'react-dom'
-import { searchFleet, useFleetAgents, useFleetProjects, useFleetTasks } from '../fleet-data-adapter'
+import { searchFleet, useFleetChatAgents, useFleetProjects, useFleetTasks } from '../fleet-data-adapter'
 import { fleetSearchResultAgentChatFilter } from '../../shared/filter-semantics.mjs'
 import katex from 'katex'
 import { getActiveMacros } from '../katexMacros'
@@ -352,7 +352,9 @@ function FleetSearchInner({ shape }: { shape: any }) {
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
   }, [editor])
 
-  const agents = useFleetAgents()
+  // Names, labels and roles: the fields chat rendering reads, published only
+  // when one of them changes (chatAgentSignature), as the chat shape does.
+  const agents = useFleetChatAgents()
   const projects = useFleetProjects()
   const tasks = useFleetTasks()
   const docCtx = useContext(ProjectContext)

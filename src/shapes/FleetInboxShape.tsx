@@ -36,7 +36,7 @@ import { StandaloneChatPanel } from '../fleet/StandaloneChatPanel'
 import { buildFleetDmFilter } from '../../shared/filter-semantics.mjs'
 import type { VoiceTargetHandle } from './ChatComposer'
 import { useState, useCallback, useRef, useMemo, useEffect, useContext, memo } from 'react'
-import { useFleetAgents, useFleetTasks, useFleetEvents, useFleetIdentity, fleetEphemeral, receiveFilterEvents, ensureFleetAgentsHeld } from '../fleet-data-adapter'
+import { useFleetChatAgents, useFleetTasks, useFleetEvents, useFleetIdentity, fleetEphemeral, receiveFilterEvents, ensureFleetAgentsHeld } from '../fleet-data-adapter'
 import { subscribeChat } from '../fleet/chat-subscription.mjs'
 import { ProjectContext } from '../PanelContext'
 import { fetchProofInfo } from '../docInfoCache'
@@ -404,7 +404,9 @@ function FleetInboxInner({ shape }: { shape: any }) {
   const myId = identity.id || getHumanId()
   const myName = identity.name || ''
 
-  const agents = useFleetAgents()
+  // Names, labels and roles: the fields chat rendering reads, published only
+  // when one of them changes (chatAgentSignature), as the chat shape does.
+  const agents = useFleetChatAgents()
   const tasks = useFleetTasks()
   const preambleMacros = useProjectPreambleMacros(projectName)
   const ctx = useMemo(() => makeChatCtx(agents, tasks, preambleMacros), [agents, tasks, preambleMacros])

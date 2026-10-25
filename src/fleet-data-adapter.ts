@@ -5,6 +5,7 @@
  * subscribe() and re-renders on updates. One SSE connection shared
  * across all fleet shapes.
  */
+import { sameEntries } from './fleet/same-entries'
 import { useMemo, useState, useEffect, useCallback, useRef, useSyncExternalStore } from 'react'
 import {
   init,
@@ -213,6 +214,48 @@ export function useFleetAgentTotals(frameId?: string): { awake: number; hibernat
 
 export { loadNextAgentsPage, ensureFleetAgentsHeld }
 
+// The held agents as they are now, for code that reads them at the moment
+// something happens rather than rendering from them.
+export function getHeldFleetAgents(): readonly any[] {
+  return getAgents() || []
+}
+
+// The held agents a component actually reads, chosen by `select`, published
+// only when the selected agent objects change. A component that reads a few
+// agents (running bots, a project's agents, unread senders) then does not
+// re-render on every agents update. `deps` are what `select` closes over.
+export function useFleetAgentsSelection(select: (agents: readonly any[]) => any[], deps: readonly unknown[]): any[] {
+  const selectRef = useRef(select)
+  selectRef.current = select
+  const [selected, setSelected] = useState<any[]>(() => select(getAgents() || []))
+  const lastRef = useRef(selected)
+
+  useEffect(() => {
+    let cancelled = false
+    const publish = () => {
+      if (cancelled) return
+      const next = selectRef.current(getAgents() || [])
+      if (sameEntries(lastRef.current, next)) return
+      lastRef.current = next
+      setSelected(next)
+    }
+    publish()
+    let unsubscribe: (() => void) | null = null
+    void ensureInit().then(() => {
+      if (cancelled) return
+      publish()
+      const [debounced, cancelDebounce] = debounce16(publish)
+      const [gated, cleanupGate] = visibilityGate(debounced, publish)
+      const rawUnsub = subscribe('agents', null, gated)
+      unsubscribe = () => { rawUnsub(); cleanupGate(); cancelDebounce() }
+    })
+    return () => { cancelled = true; unsubscribe?.() }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `deps` are the caller's select inputs
+  }, deps)
+
+  return selected
+}
+
 export function useFleetChatAgents(frameId?: string): any[] {
   const [agents, setAgents] = useState<any[]>([])
   const signatureRef = useRef('')
@@ -364,8 +407,14 @@ export function useFleetEvents(dnfFilter?: [string, string][][] | null, frameId?
       liveSnapshotRef.current = { key: eventViewKey, list }
       onStoreChange()
     })
+    // A filter can match agents by label, so an agents change can change which
+    // events match. Recompute here and publish only a list that differs: most
+    // agents updates leave the matching events as they were.
     const unsubscribeAgents = subscribe('agents', null, () => {
-      liveSnapshotRef.current = null
+      const next = getFilteredFleetEvents(filter, { matchesFilter: liveMatcher, bufferKey })
+      const cached = liveSnapshotRef.current
+      if (cached?.key === eventViewKey && sameEntries(cached.list, next)) return
+      liveSnapshotRef.current = { key: eventViewKey, list: next }
       onStoreChange()
     })
     return () => {

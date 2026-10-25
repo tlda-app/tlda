@@ -13,7 +13,7 @@ import { SHAPE_RENDER_ERROR_EVENT, dispatchBuildFailureReport, errorFromShapeRen
 import { BookViewer } from './BookViewer'
 import { DocumentWithLayers } from './classroom/DocumentWithLayers'
 import { IdentityPicker } from './IdentityPicker'
-import { searchFleet, sendMessage, useFleetAgents, useFleetIdentity } from './fleet-data-adapter'
+import { getHeldFleetAgents, searchFleet, sendMessage, useFleetAgents, useFleetIdentity } from './fleet-data-adapter'
 import { subscribeChat } from './fleet/chat-subscription.mjs'
 import { convertChatEvent } from './fleet/convert-chat-event.mjs'
 import { sendViewingContext } from './fleet/fleet-data.mjs'
@@ -683,18 +683,13 @@ function DocumentApp() {
 
 function DocumentRadio() {
   const identity = useFleetIdentity()
-  const agents = useFleetAgents()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   // The roster is read when a message arrives, never when the subscription is
-  // established, so it belongs in a ref rather than the dependency list.
-  // useFleetAgents hands back a new array on every agents-delta, and this fleet
-  // emits those continuously: measured on Skip's tab, 103 agents-delta frames
-  // and 100 subscribe/unsubscribe pairs in the same 60 seconds. Each pair tore
-  // down a live subscription and opened a new one with a byte-identical filter,
-  // and any history page still in flight for the old subId was discarded on
-  // arrival as belonging to an unknown subscription.
-  const agentsRef = useRef(agents)
-  agentsRef.current = agents
+  // established. It is not in the dependency list: the fleet emits agents
+  // updates continuously (measured on Skip's tab, 103 agents-delta frames and
+  // 100 subscribe/unsubscribe pairs in the same 60 seconds), and each one tore
+  // down a live subscription for a byte-identical filter. Nor is it subscribed
+  // to: this component renders nothing from it, and re-rendered on every update.
 
   useEffect(() => {
     const target = identity.name || identity.id
@@ -705,7 +700,7 @@ function DocumentRadio() {
       (events, meta) => {
         if (meta.reason !== 'live') return
         for (const raw of events) {
-          maybeShowRadioSubtitleForIncomingChat(convertChatEvent(raw), agentsRef.current, identity.id)
+          maybeShowRadioSubtitleForIncomingChat(convertChatEvent(raw), getHeldFleetAgents() as any[], identity.id)
         }
       },
       { humanId: identity.id, humanName: identity.name, correlationKey: 'radio:document' },

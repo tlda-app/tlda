@@ -33,3 +33,13 @@ test('an agent row re-renders only when its own inputs change', async () => {
   assert.equal(sameListItemProps(base, { ...base, tasks: [] }), false)
   assert.equal(sameListItemProps(base, { ...base, expanded: true }), false)
 })
+
+test('lists are the same when they hold the same objects in order', async () => {
+  const { sameEntries } = await import('../src/fleet/same-entries')
+  const a = { id: 'fleet:a' }, b = { id: 'fleet:b' }
+  assert.equal(sameEntries([a, b], [a, b]), true, 'a fresh array of the same objects')
+  assert.equal(sameEntries([a, b], [b, a]), false, 'order matters')
+  assert.equal(sameEntries([a, b], [a, { id: 'fleet:b' }]), false, 'a replaced object is a change')
+  assert.equal(sameEntries([], []), true)
+  assert.equal(sameEntries(null, []), false)
+})
