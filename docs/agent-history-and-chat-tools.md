@@ -110,10 +110,8 @@ to a build with `/docs/<project>/history/shadow-<hash>/quarto/<file>.html#L<line
 
 ## Marking, yanking, peeling and tags in the browser
 
-These are the parts a person uses in the app. Each was exercised in the app on
-2026-10-25 with one test identity in a pooled browser, on the Candy acceptance
-project's deck, in the fleet layout (drag the ship button left and release over
-a layout; click it to open the panels).
+These are the parts a person uses in the app. In the fleet layout, drag the ship
+button left and release over a layout; click it to open the panels.
 
 - **Highlighter marks in chat.** Choose the highlighter tool and a colour, then
   select words in a chat message. Green makes a `live` mark, orange a `question`
@@ -134,7 +132,7 @@ a layout; click it to open the panels).
   card. The MCP `search()` tool returned only the session message that created it,
   not the document place, so find tags from the search panel.
 - **Place chips and place search.** A `/docs/<project>/<file>.html#L<line>` link
-  in chat renders as a chip such as `georgia-oct29:73 · georgia-oct29`; clicking it
+  in chat renders as a chip such as `<file>:<line> · <project>`; clicking it
   puts a card of that place beside the chat. In the search panel, a document hit
   whose tooltip reads "Tap: card beside this panel" makes the same card on tap.
   A hit marked "Open document" has no rendered page and makes no card. Dragging a
