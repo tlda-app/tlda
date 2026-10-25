@@ -7,6 +7,7 @@
 import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { mkdir, open, rename, rm } from 'node:fs/promises'
 
 function syncFile(path) {
   const fd = openSync(path, 'r')
@@ -21,4 +22,16 @@ export function atomicWrite(path, content) {
   renameSync(pending, path)
   syncFile(path)
   syncFile(dirname(path))
+}
+
+export async function atomicWriteAsync(path, content) {
+  await mkdir(dirname(path), { recursive: true })
+  const pending = `${path}.pending-${process.pid}-${randomUUID()}`
+  try {
+    const file = await open(pending, 'wx', 0o600)
+    try { await file.writeFile(content); await file.sync() } finally { await file.close() }
+    await rename(pending, path)
+    const directory = await open(dirname(path), 'r')
+    try { await directory.sync() } finally { await directory.close() }
+  } finally { await rm(pending, { force: true }) }
 }
