@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { initProjectStore, closeProjectStore, createProject, sourceLifecycleStore } from './project-store.mjs'
-import { deriveBookCollections, PRIMARY_BOOK_OWNER } from './book-collections.mjs'
+import { deriveBookCollections } from './book-collections.mjs'
 import { bookItemProjectName } from '../../shared/quarto-project-config.mjs'
 
 // The book view decides release the way the course does. These run the real
@@ -14,6 +14,8 @@ import { bookItemProjectName } from '../../shared/quarto-project-config.mjs'
 // modelled on the earlier calendar data.
 const COURSE = new URL('./fixtures/course-release/', import.meta.url)
 const course = path => readFileSync(new URL(path, COURSE), 'utf8')
+// The carrier's name is the test's own; the deployment would name its book in configuration.
+const CARRIER = 'course-book'
 const CHAPTERS = {
   ready: ['chapters/chapter-concentration.qmd', 'chapters/chapter-mean-and-variance-of-an-average.qmd'],
   unmarked: ['chapters/chapter-bootstrap.qmd', 'chapters/chapter-sampling.qmd'],
@@ -41,14 +43,14 @@ async function withCourse(t, { generateIndex = course('bin/generate-index.py') }
     createProject({ name, mainFile: item, format: 'quarto' })
     await accept(name, [{ path: item, content: course(item) }])
   }
-  createProject({ name: PRIMARY_BOOK_OWNER, mainFile: 'index.qmd', format: 'quarto' })
-  await accept(PRIMARY_BOOK_OWNER, [
+  createProject({ name: CARRIER, mainFile: 'index.qmd', format: 'quarto' })
+  await accept(CARRIER, [
     { path: '_quarto.yml', content: course('_quarto.yml') },
     { path: 'index.qmd', content: '---\ntitle: Book\n---\n' },
     ...(generateIndex === null ? [] : [{ path: 'bin/generate-index.py', content: generateIndex }]),
   ])
-  const { collections, errors } = await deriveBookCollections()
-  return { book: collections.find(collection => collection.owner === PRIMARY_BOOK_OWNER), errors }
+  const { collections, errors } = await deriveBookCollections({ primary: CARRIER })
+  return { book: collections.find(collection => collection.owner === CARRIER), errors }
 }
 const released = (book, item) => book.members.find(member => member.item === item)?.released
 
@@ -80,9 +82,37 @@ test('a rule that cannot be read releases nothing, structure included, and says 
       assert.equal(book.members.filter(member => member.released).length, 0, 'nothing is released')
       assert.equal(released(book, 'index.qmd'), false)
       assert.equal(errors.length, 1)
-      assert.equal(errors[0].owner, PRIMARY_BOOK_OWNER)
+      assert.equal(errors[0].owner, CARRIER)
       assert.match(errors[0].cause, /release rule unreadable, so no member is released/)
       assert.match(errors[0].cause, pattern)
     })
   }
+})
+
+test('with no primary named the collections still derive and the result says so', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'book-release-no-primary-'))
+  const previous = process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH
+  process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = join(root, 'no-bindings.json')
+  await initProjectStore(join(root, 'projects'))
+  t.after(async () => {
+    await closeProjectStore()
+    if (previous === undefined) delete process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH
+    else process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = previous
+    rmSync(root, { recursive: true, force: true })
+  })
+  createProject({ name: CARRIER, mainFile: 'index.qmd', format: 'quarto' })
+  await accept(CARRIER, [
+    { path: '_quarto.yml', content: course('_quarto.yml') },
+    { path: 'index.qmd', content: '---\ntitle: Book\n---\n' },
+    { path: 'bin/generate-index.py', content: course('bin/generate-index.py') },
+  ])
+  const none = await deriveBookCollections({ primary: null })
+  assert.ok(none.collections.find(collection => collection.owner === CARRIER), 'the book is still derived')
+  assert.equal(none.collections.some(collection => collection.primary), false, 'and none is pinned by guess')
+  assert.equal(none.primaryOwner, null)
+  assert.match(none.primaryNote, /No primary book is configured/)
+  const named = await deriveBookCollections({ primary: CARRIER })
+  assert.equal(named.collections.find(collection => collection.owner === CARRIER).primary, true)
+  assert.equal(named.primaryOwner, CARRIER)
+  assert.equal(named.primaryNote, undefined)
 })

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { PRIMARY_BOOK_OWNER, coalesceRepeatedCarriers, bookNeighboursForMember, boundProjectSet, primaryManifestError, resolveBookMember, servedMemberTitle } from './book-collections.mjs'
+import { coalesceRepeatedCarriers, bookNeighboursForMember, boundProjectSet, primaryManifestError, resolveBookMember, servedMemberTitle } from './book-collections.mjs'
 import { setProjectPathOverride } from './project-store.mjs'
 
 function record(name, { mainFile = null, roots = [], archived = false, built = null, created = '2026-09-01T00:00:00.000Z' } = {}) {
@@ -69,7 +70,8 @@ test('normal item manifests establish one ordered book without a separate owner 
   const [book] = coalesceRepeatedCarriers(collections)
   assert.equal(book.owner, 'z', 'first manifest item, not alphabetic or freshest test carrier')
   assert.deepEqual(book.members.map(member => member.name), ['z', 'missing', 'a'])
-  assert.equal(coalesceRepeatedCarriers([...collections, { owner: PRIMARY_BOOK_OWNER, members }])[0].owner, PRIMARY_BOOK_OWNER)
+  assert.equal(coalesceRepeatedCarriers([...collections, { owner: 'the-book', members }], 'the-book')[0].owner, 'the-book')
+  assert.equal(coalesceRepeatedCarriers([...collections, { owner: 'the-book', members }], null)[0].owner, 'z', 'with no primary named, no carrier is promoted by name')
   assert.equal(coalesceRepeatedCarriers([...collections, { owner: 'other-order', members: [...members].reverse() }]).length, 2,
     'different manifest orders remain separate; neither is silently rearranged')
 })
@@ -133,25 +135,27 @@ test('boundProjectSet: null unless at least one binding is reported', async () =
   }
 })
 
-test('PRIMARY_BOOK_OWNER is the manifest-derived owner, changed only by re-derivation', () => {
-  // A change-detector on purpose: this name is derived from the canonical
-  // checkout's manifest (see the comment on the constant), so a new value
-  // means the book moved and the derivation must be redone — never an edit
-  // to taste, and never a second carrier promoted by guess.
-  assert.equal(PRIMARY_BOOK_OWNER, 'qtm285-book')
+test('the primary book is deployment configuration: a string naming a project, validated, never a name in source', () => {
+  assert.equal(validateServerConfigTopLevel({ primaryBook: 'the-book' }, 'server.yaml').primaryBook, 'the-book')
+  assert.equal(validateServerConfigTopLevel({}, 'server.yaml').primaryBook, undefined, 'absent is allowed: no primary')
+  for (const bad of ['', '   ', 7, null, ['a']]) {
+    assert.throws(() => validateServerConfigTopLevel({ primaryBook: bad }, 'server.yaml'), /primaryBook/)
+  }
 })
 
-test('primaryManifestError fails loud only for the unreadable primary manifest', () => {
-  const err = primaryManifestError({ owner: 'qtm285-book', revision: '8f89190ec1d08b1205c1309ffb4451f605d01121', config: null })
+test('primaryManifestError fails loud only for the unreadable manifest of the configured primary', () => {
+  const primary = 'the-book'
+  const err = primaryManifestError({ owner: primary, revision: '8f89190ec1d08b1205c1309ffb4451f605d01121', config: null, primary })
   assert.ok(err)
-  assert.equal(err.owner, 'qtm285-book')
+  assert.equal(err.owner, primary)
   assert.equal(err.revision, '8f89190ec1d08b1205c1309ffb4451f605d01121')
   assert.match(err.cause, /Book manifest missing from accepted revision 8f89190e/)
-  // Every other shape stays silent: ordinary owners, no revision yet, and a
-  // manifest that reads (even one yielding no items).
-  assert.equal(primaryManifestError({ owner: 'other', revision: 'abc123', config: null }), null)
-  assert.equal(primaryManifestError({ owner: 'qtm285-book', revision: null, config: null }), null)
-  assert.equal(primaryManifestError({ owner: 'qtm285-book', revision: 'abc123', config: { parsed: {} } }), null)
+  // Every other shape stays silent: ordinary owners, no revision yet, a manifest
+  // that reads (even one yielding no items), and a deployment that names no primary.
+  assert.equal(primaryManifestError({ owner: 'other', revision: 'abc123', config: null, primary }), null)
+  assert.equal(primaryManifestError({ owner: primary, revision: null, config: null, primary }), null)
+  assert.equal(primaryManifestError({ owner: primary, revision: 'abc123', config: { parsed: {} }, primary }), null)
+  assert.equal(primaryManifestError({ owner: primary, revision: 'abc123', config: null, primary: null }), null, 'no primary configured, so nothing is the primary')
 })
 
 test('bookNeighboursForMember: adjacency over linked members, primary first', () => {

@@ -74,6 +74,9 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // app, and is a static file in that deployment's dist-overrides/ — two copies
   // of one name, which is worth knowing when you change either.
   'appName',
+  // The project the index pins first and opens by default as the deployment's book.
+  // Absent means this deployment names none, and no project is guessed to be one.
+  'primaryBook',
   // Explicit HTTPS reader bases for the opt-in classroom browser transport.
   'classroomReaderUrls',
   'buildMaxConcurrency',
@@ -344,6 +347,9 @@ export function validateServerConfigTopLevel(root, label = 'server config') {
   }
   if (config.appName !== undefined && (typeof config.appName !== 'string' || !config.appName.trim())) {
     throw new Error(`${label}: "appName" must be a nonempty string`)
+  }
+  if (config.primaryBook !== undefined && (typeof config.primaryBook !== 'string' || !config.primaryBook.trim())) {
+    throw new Error(`${label}: "primaryBook" must be a nonempty string naming a project`)
   }
   if (config.timezone !== undefined) validateTimeZone(config.timezone, label)
   if (config.telemetryUrl !== undefined) validateTelemetryUrl(config.telemetryUrl, label)

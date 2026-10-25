@@ -26,7 +26,7 @@ import { join } from 'node:path'
 import { listProjects, outputDir, readProject, readQuartoConfigAtRevision, sourceLifecycleStore, indexedProjectLifecycleStatuses, getProjectsDir } from './project-store.mjs'
 import { coalesceInflight } from '../../shared/inflight-coalesce.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
-import { CONFIG_DIR } from '../../shared/config.mjs'
+import { CONFIG_DIR, loadServerConfig } from '../../shared/config.mjs'
 import { bookItemProjectName, bookItemTitle, bookRootsFrom, bookRootLevelsFrom } from '../../shared/quarto-project-config.mjs'
 import { annotateReleased, documentReady, readReleaseRule } from './book-release.mjs'
 
@@ -155,7 +155,7 @@ async function readMemberReadiness({ name, revision, items, members, memberSourc
   return { releasedSet, errors }
 }
 
-async function deriveOne(name, records, boundProjects, memberSources = new Map()) {
+async function deriveOne(name, records, boundProjects, memberSources = new Map(), primary = configuredPrimaryBook()) {
   let status
   try {
     status = projectRevisionStatus((await sourceLifecycleStore(name)).listRevisionLifecycles(name))
@@ -174,7 +174,7 @@ async function deriveOne(name, records, boundProjects, memberSources = new Map()
   }
   const items = config ? bookRootsFrom(config.parsed) : []
   if (items.length === 0) {
-    const primaryError = primaryManifestError({ owner: name, revision, config })
+    const primaryError = primaryManifestError({ owner: name, revision, config, primary })
     if (primaryError) return { error: primaryError }
     return null
   }
@@ -230,7 +230,7 @@ function groupKey(collection) {
   ].join('\0\0')
 }
 
-export function coalesceRepeatedCarriers(survivors) {
+export function coalesceRepeatedCarriers(survivors, primary = configuredPrimaryBook()) {
   const groups = new Map()
   for (const collection of survivors) {
     const key = groupKey(collection)
@@ -248,33 +248,30 @@ export function coalesceRepeatedCarriers(survivors) {
       const index = collection.members.findIndex(member => member.name === collection.owner && member.state === 'linked')
       return index < 0 ? Infinity : index
     }
-    group.sort((a, b) => Number(b.owner === PRIMARY_BOOK_OWNER) - Number(a.owner === PRIMARY_BOOK_OWNER)
+    group.sort((a, b) => Number(b.owner === primary) - Number(a.owner === primary)
       || memberIndex(a) - memberIndex(b) || a.owner.localeCompare(b.owner))
     return group[0]
   })
 }
 
 /**
- * The book's owner: the project whose accepted manifest IS the canonical book
- * manifest. Derived from the book model (#8935330 §2/§19: the manifest
- * identifies the book), not configured — a server carries many book
- * manifests (live book, stale scratch carriers, test copies; §13 plus §14's
- * no-cleanup rule predicts exactly these corpses), and neither a title match
- * nor a build date can tell the live one, so the identification is done once
- * against the canonical checkout and recorded here:
+ * The project the deployment names as its primary book, or null when none is.
  *
- * - checkout `~/work/teaching/qtm285-materials` stands on `tlda/qtm285-book`
- * - its `_quarto.yml` (`book.chapters`, "Prediction, Inference, and
- *   Causality") yields the same ordered items as this owner's served
- *   collection (22 live items plus `index.qmd` and the two part files)
- *
- * Recheck mechanically: compare `bookRootsFrom` over that file against the
- * served collection's items for this owner; a mismatch means the book moved
- * and this constant must be re-derived, not edited to taste. With no served
- * collection for this owner there is no primary at all: the index keeps its
- * existing order rather than promoting a carrier by guess.
+ * Deployment-owned configuration (`primaryBook` in the server config), never a
+ * name in this source: a server carries many book manifests (the live book,
+ * stale carriers, test copies), and neither a title match nor a build date can say
+ * which one is the live one, so the deployment says. Nothing configured means no
+ * primary: the collections are still derived, none is pinned first or opened by
+ * default, and the result says so. It is not guessed from a name or a date.
  */
-export const PRIMARY_BOOK_OWNER = 'qtm285-book'
+export function configuredPrimaryBook() {
+  try {
+    const value = loadServerConfig().primaryBook
+    return typeof value === 'string' && value.trim() ? value.trim() : null
+  } catch {
+    return null
+  }
+}
 
 /**
  * The primary failing loud. Every other owner without a readable manifest is
@@ -286,8 +283,8 @@ export const PRIMARY_BOOK_OWNER = 'qtm285-book'
  * for the existing visible owner-row path instead of null. Not a retry and
  * not a guess at an older manifest: it says what is wrong, where he looks.
  */
-export function primaryManifestError({ owner, revision, config }) {
-  if (owner !== PRIMARY_BOOK_OWNER) return null
+export function primaryManifestError({ owner, revision, config, primary = configuredPrimaryBook() }) {
+  if (!primary || owner !== primary) return null
   if (!revision) return null
   if (config) return null
   return {
@@ -326,8 +323,10 @@ export function bookNeighboursForMember(name, collections) {
  * Returns `{ collections, errors }`. `errors` carries one entry per owner
  * whose manifest could not be read or parsed — `{ owner, revision, cause }` —
  * for the existing visible error path. Valid no-book declarations appear in
- * neither array. Each collection carries `primary`, true for the
- * `PRIMARY_BOOK_OWNER` collection — the index pins it first and opens it.
+ * neither array. Each collection carries `primary`, true for the collection
+ * the deployment names (`configuredPrimaryBook`) — the index pins it first and
+ * opens it. `primaryOwner` says which, or null with a `primaryNote` saying why
+ * none is pinned. `options.primary` overrides the configured name (tests).
  */
 // Reuse only while the derivation's inputs match. Accepted revisions are
 // immutable; the existing lifecycle index avoids reopening every source store
@@ -338,13 +337,13 @@ const COLLECTION_MAX_AGE_MS = 30_000
 const collectionInflight = new Map()
 let collectionCache = null
 
-async function collectionInputs() {
+async function collectionInputs(primary) {
   const records = new Map((await listProjects()).map(project => [project.name, project]))
   const boundProjects = boundProjectSet()
   const statuses = indexedProjectLifecycleStatuses()
   const ordered = [...records].sort(([a], [b]) => a.localeCompare(b))
   const key = JSON.stringify([
-    getProjectsDir(), ordered,
+    getProjectsDir(), primary, ordered,
     ordered.map(([name]) => [name, statuses.get(name)?.sourceRevision || null]),
     boundProjects ? [...boundProjects].sort() : null,
     ordered.map(([name]) => {
@@ -357,15 +356,16 @@ async function collectionInputs() {
   return { key, records, boundProjects }
 }
 
-export async function deriveBookCollections() {
-  const inputs = await collectionInputs()
+export async function deriveBookCollections({ primary } = {}) {
+  const primaryOwner = primary === undefined ? configuredPrimaryBook() : primary
+  const inputs = await collectionInputs(primaryOwner)
   if (collectionCache?.key === inputs.key && Date.now() - collectionCache.at < COLLECTION_MAX_AGE_MS) {
     return structuredClone(collectionCache.value)
   }
   const value = await coalesceInflight(collectionInflight, inputs.key, async () => {
-    const result = await scanBookCollections(inputs.records, inputs.boundProjects)
+    const result = await scanBookCollections(inputs.records, inputs.boundProjects, primaryOwner)
     // A change during the scan must not leave a reusable mixed-generation result.
-    if ((await collectionInputs()).key === inputs.key) {
+    if ((await collectionInputs(primaryOwner)).key === inputs.key) {
       collectionCache = { key: inputs.key, at: Date.now(), value: result }
     }
     return result
@@ -373,13 +373,13 @@ export async function deriveBookCollections() {
   return structuredClone(value)
 }
 
-async function scanBookCollections(records, boundProjects) {
+async function scanBookCollections(records, boundProjects, primaryOwner) {
   const memberSources = new Map()
   const names = [...records.keys()].filter(name => !records.get(name)?.archived)
   const survivors = []
   const errors = []
   for (let i = 0; i < names.length; i += SCAN_PARALLELISM) {
-    const batch = await Promise.all(names.slice(i, i + SCAN_PARALLELISM).map(name => deriveOne(name, records, boundProjects, memberSources)))
+    const batch = await Promise.all(names.slice(i, i + SCAN_PARALLELISM).map(name => deriveOne(name, records, boundProjects, memberSources, primaryOwner)))
     for (const row of batch) {
       if (!row) continue
       // Two independent ifs, not if/else: a collection can stand alongside
@@ -390,9 +390,12 @@ async function scanBookCollections(records, boundProjects) {
       else if (row.error) errors.push(row.error)
     }
   }
-  const collections = coalesceRepeatedCarriers(survivors)
-    .map(collection => ({ ...collection, primary: collection.owner === PRIMARY_BOOK_OWNER }))
+  const collections = coalesceRepeatedCarriers(survivors, primaryOwner)
+    .map(collection => ({ ...collection, primary: Boolean(primaryOwner) && collection.owner === primaryOwner }))
   collections.sort((a, b) => a.owner.localeCompare(b.owner))
   errors.sort((a, b) => a.owner.localeCompare(b.owner))
-  return { collections, errors }
+  return {
+    collections, errors, primaryOwner: primaryOwner || null,
+    ...(primaryOwner ? {} : { primaryNote: 'No primary book is configured, so none is pinned first or opened by default. Set primaryBook in the server config to name one.' }),
+  }
 }
