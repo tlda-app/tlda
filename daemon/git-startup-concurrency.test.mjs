@@ -222,6 +222,85 @@ for (const teardown of ['unbind and replace', 'close']) {
   })
 }
 
+for (const stage of ['ensureRepo', 'members']) {
+  for (const teardown of ['unbind', 'close']) {
+    test(`${teardown} invalidates preparation paused in ${stage}`, async t => {
+      let release, entered, paused = false
+      const stalled = new Promise(resolve => { release = resolve })
+      const reached = new Promise(resolve => { entered = resolve })
+      const registered = [], recovered = []
+      const pause = async () => { paused = true; entered(); await stalled }
+      const { root, manager } = await startupScenario(t, {
+        execFile: async (_command, args, options) => {
+          if (stage === 'ensureRepo' && !paused && args[0] === 'rev-parse' && args[1] === '--git-dir') await pause()
+          return { stdout: args.includes('--git-common-dir') ? options.cwd : args[0] === 'remote' && args.length === 1 ? 'tlda\n' : 'remote.git\n' }
+        },
+        watch: dir => {
+          registered.push(dir)
+          return Object.assign(new EventEmitter(), { close() {} })
+        },
+        createProjectSync: ({ project }) => ({
+          ...projectSync(async () => { recovered.push(project) }),
+          members: async () => { if (stage === 'members' && !paused) await pause(); return ['main.md'] },
+        }),
+      })
+      const dir = path.join(root, 'project')
+      manager.bindSource('project', dir)
+      const syncing = manager.sync()
+      try {
+        await reached
+        if (teardown === 'unbind') manager.unbindSource('project')
+        else await manager.closeAll()
+        release()
+        await Promise.allSettled([syncing])
+        assert.deepEqual(registered, [], 'stale preparation must not register after teardown')
+        assert.deepEqual(recovered, [], 'stale preparation must not recover after teardown')
+        assert.deepEqual(manager.watchedProjects(), [])
+        if (teardown === 'unbind') {
+          manager.bindSource('project', dir)
+          await manager.sync()
+          assert.deepEqual(recovered, ['project'], 'a new reservation must still start normally')
+        } else {
+          await manager.sync()
+          assert.deepEqual(registered, [], 'a closed manager cannot create another start reservation')
+        }
+      } finally { release(); await Promise.allSettled([syncing]) }
+    })
+  }
+}
+
+test('an invalidated preparation cannot clear its replacement reservation', async t => {
+  let release, entered, generation = 0
+  const stalled = new Promise(resolve => { release = resolve })
+  const reached = new Promise(resolve => { entered = resolve })
+  const registered = [], recovered = []
+  const { root, manager } = await startupScenario(t, {
+    watch: dir => { registered.push(dir); return Object.assign(new EventEmitter(), { close() {} }) },
+    createProjectSync: () => {
+      const id = ++generation
+      return {
+        ...projectSync(async () => { recovered.push(id) }),
+        members: async () => { if (id === 1) { entered(); await stalled }; return ['main.md'] },
+      }
+    },
+  })
+  const dir = path.join(root, 'project')
+  manager.bindSource('project', dir)
+  const first = manager.sync()
+  let replacement
+  try {
+    await reached
+    manager.unbindSource('project')
+    manager.bindSource('project', dir)
+    replacement = manager.sync()
+    await delay(30)
+    release()
+    await Promise.all([first, replacement])
+    assert.equal(registered.length, 1, 'only the replacement may register')
+    assert.deepEqual(recovered, [2], 'only the replacement may recover')
+  } finally { release(); await Promise.allSettled([first, replacement]) }
+})
+
 test('linked worktrees and symlink aliases serialize by their real Git common directory', async t => {
   let release
   const stalled = new Promise(resolve => { release = resolve })

@@ -106,6 +106,13 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   const starts = new Map()
   const repositoryStarts = new Map()
   const repositoryRecoveries = new Map()
+  let closed = false
+  function cancelledStart(project) {
+    return Object.assign(new Error(`${project}: source startup was cancelled by unbind or close`), { code: 'ERR_SOURCE_START_CANCELLED' })
+  }
+  function assertCurrentStart(item, reservation) {
+    if (closed || starts.get(item.project) !== reservation) throw cancelledStart(item.project)
+  }
   function startupLimiter() {
     const waiters = []
     let active = 0
@@ -136,9 +143,11 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     }
   }
 
-  async function initializeRepository(item) {
+  async function initializeRepository(item, reservation) {
     const repository = await withStartupSlot(async () => {
+      assertCurrentStart(item, reservation)
       await fs.promises.mkdir(item.sourceDir, { recursive: true })
+      assertCurrentStart(item, reservation)
       const sourceDir = await fs.promises.realpath(item.sourceDir)
       let commonDir
       try {
@@ -156,7 +165,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       return fs.promises.realpath(commonDir)
     })
     return serializeRepository(repositoryStarts, repository, async () => {
-      const runtime = await initialize(item)
+      assertCurrentStart(item, reservation)
+      const runtime = await initialize(item, reservation)
       runtime.repository = repository
       return runtime
     }, withStartupSlot)
@@ -467,8 +477,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     return { project, ref, revision }
   }
 
-  async function initialize(item) {
+  async function initialize(item, reservation) {
     await ensureRepo(item)
+    assertCurrentStart(item, reservation)
     let runtime
     const sync = createProjectSync({
       sourceDir: item.sourceDir,
@@ -684,6 +695,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // The filter must be populated locally before the watcher is advertised:
     // an installed watcher with an empty filter would silently drop edits.
     await refreshWatchedMembers()
+    // No await separates this check from watcher creation and insertion.
+    // A removed reservation therefore cannot publish a runtime after teardown.
+    try { assertCurrentStart(item, reservation) } catch (error) { cluster.close(); throw error }
     watcher = createRuntimeSourceWatcher({
       sourceDir: item.sourceDir,
       watchedMembers,
@@ -729,20 +743,22 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   function start(item, { prepareOnly = false, deferRemotePoll = false } = {}) {
+    if (closed) return Promise.reject(cancelledStart(item.project))
     if (item.sourceOwner) {
       return Promise.reject(new Error(`projection ${item.project} has no runtime; source owner ${item.sourceOwner} is the sole watcher`))
     }
     if (runtimes.has(item.project)) return Promise.resolve(runtimes.get(item.project))
-    let preparing = starts.get(item.project)
-    if (!preparing) {
-      preparing = Promise.resolve().then(() => initializeRepository(item))
-      starts.set(item.project, preparing)
-      preparing.then(
-        () => starts.delete(item.project),
-        () => starts.delete(item.project),
-      )
+    let reservation = starts.get(item.project)
+    if (!reservation) {
+      reservation = {}
+      starts.set(item.project, reservation)
+      reservation.promise = Promise.resolve().then(() => initializeRepository(item, reservation))
+      // An old completion must not remove a replacement project's reservation.
+      const clear = () => { if (starts.get(item.project) === reservation) starts.delete(item.project) }
+      reservation.promise.then(clear, clear)
     }
-    return preparing.then(async runtime => {
+    return reservation.promise.then(async runtime => {
+      if (!runtimeIsActive(runtime)) throw cancelledStart(item.project)
       if (!prepareOnly) return finishStartup(runtime)
       if (!deferRemotePoll) {
         runtime.startRemotePolling()
@@ -824,6 +840,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const existingDir = typeof existing === 'string' ? existing : existing.sourceDir
     if (sourceDir && path.resolve(sourceDir) !== path.resolve(existingDir)) throw new Error(`Project ${project} is bound to ${existingDir}`)
     const runtime = runtimes.get(project)
+    starts.delete(project)
     runtimes.delete(project)
     runtime?.cluster.close()
     runtime?.watcher.close()
@@ -864,6 +881,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         try {
           prepared.push(await start({ ...item, mainFile: project?.mainFile || item.mainFile || null }, { prepareOnly: true, deferRemotePoll: !prepareOnly }))
         } catch (error) {
+          if (error.code === 'ERR_SOURCE_START_CANCELLED') continue
           await reportSourceStartupWarning(item, `watcher initialization failed: ${error.message}`)
           failures.push(new Error(`${item.project}: ${error.message}`, { cause: error }))
         }
@@ -1174,6 +1192,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   async function closeAll() {
+    closed = true
+    starts.clear()
     if (recoveryTimer) clearInterval(recoveryTimer)
     const closing = [...runtimes.values()]
     // Invalidate the entire batch before the first asynchronous watcher close.
