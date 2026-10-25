@@ -35,7 +35,7 @@ test('every HUD allowlisted fleet panel uses the shared render gate', () => {
     'FleetNotificationsShape.tsx',
     'FleetReportArtifactShape.tsx',
     'FleetSearchShape.tsx',
-    'FleetSourceEditorShape.tsx',
+    'FleetSourceEditorShapeUtil.tsx',
     'FleetVideoShape.tsx',
   ]
   for (const file of files) {

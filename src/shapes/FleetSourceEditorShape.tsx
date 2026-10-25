@@ -1,16 +1,15 @@
 /**
- * FleetSourceEditorShape — HUD fleet shape for live source editing.
+ * FleetSourceEditorShape — the editor inside the HUD fleet source-editor shape.
+ * Its shape util is FleetSourceEditorShapeUtil, which loads this module (and
+ * CodeMirror with it) the first time a source editor renders.
  *
  * Edits bind to the server-side source room. The room is the browser
  * participant and pushes checkpoints through the normal project authority path.
  */
 import {
-  BaseBoxShapeUtil,
-  HTMLContainer,
   stopEventPropagation,
   useEditor,
 } from 'tldraw'
-import { fleetSourceEditorProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { normalizeSourceManifest, referencedRootsFromPaths } from '../../shared/source-manifest.mjs'
 import { remoteEditsStayOutOfHistory, undoPreservingRedoSelection as undo, viewSelectionGuard, vimEscapeBeforeCompletion, vimUndoRedoKeepingMode } from './source-editor-history'
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
@@ -73,12 +72,8 @@ import { editorWheelLineDelta, htmlShapeForSourceFile, shouldReuseTrackedSourceA
 import { getVimMode, subscribeVimMode } from '../vimMode'
 import { clearVoiceAccumulator, notifyAccumulatorCursorMoved, setVoiceAccumulator } from '../voice.mjs'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
-import { nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
-import { FleetHudRenderGate } from './useIsInViewport'
 import './fleet-chat.css'
 
-const DEFAULT_W = 560
-const DEFAULT_H = 520
 // Seconds of no typing before the editor commits on its own. This is the
 // third write boundary — see AGENTS.md "Project as world". Clamped so a
 // bad preference can't turn the editor back into a keystroke stream or
@@ -161,41 +156,6 @@ const sourceEditorTheme = EditorView.theme({
     fontSize: '11px',
   },
 })
-
-export class FleetSourceEditorShapeUtil extends BaseBoxShapeUtil<any> {
-  static override type = 'fleet-source-editor' as const
-  static override props = fleetSourceEditorProps
-
-  getDefaultProps() {
-    return { w: DEFAULT_W, h: DEFAULT_H, file: '', line: 1, title: 'Source', userId: '', deviceId: '' }
-  }
-
-  override canEdit = () => false
-  override canResize = () => true
-  override onTranslate = (initial: any, current: any) => nudgeFleetPanelTranslate(this.editor, initial, current)
-  override onResize = (shape: any, info: any) => nudgeFleetPanelResize(this.editor, shape, info)
-  override canSnap = () => true
-  override canBind = () => false
-  override hideRotateHandle = () => true
-
-  component(shape: any) {
-    return (
-      <FleetHudRenderGate>
-        <HTMLContainer style={{ pointerEvents: 'all' }}>
-          <FleetSourceEditorComponent shape={shape} />
-        </HTMLContainer>
-      </FleetHudRenderGate>
-    )
-  }
-
-  getIndicatorPath() {
-    return undefined
-  }
-
-  indicator() {
-    return null
-  }
-}
 
 function normalizeFile(file: string) {
   return file.replace(/^\.\//, '') || 'main.tex'
@@ -614,7 +574,7 @@ function sourceCursorEditor(fallback: unknown): SourceCursorEditor {
   return ((typeof window !== 'undefined' && (window as Window & { __tldraw_editor__?: SourceCursorEditor }).__tldraw_editor__) || fallback || {}) as SourceCursorEditor
 }
 
-function FleetSourceEditorComponent({ shape }: { shape: any }) {
+export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const editor = useEditor()
   const doc = useContext(ProjectContext)
   const styleVars = useFleetStyleVars()

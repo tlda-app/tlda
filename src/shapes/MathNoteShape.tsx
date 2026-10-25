@@ -57,10 +57,11 @@ import {
 import { cancelWMDrop, currentWMDropPointer, finishWMDrop, updateWMDrop } from '../wm/drop-targets'
 
 // CodeMirror imports
-import { EditorView, keymap } from '@codemirror/view'
-import { EditorState, Prec } from '@codemirror/state'
-import { vim, getCM, Vim, CodeMirror as CM5 } from '@replit/codemirror-vim'
-import { latex } from 'codemirror-lang-latex'
+import type { EditorView } from '@codemirror/view'
+import { lazyModule, useLazyModule } from '../lazyModule'
+
+// CodeMirror loads when a note is first edited; see mathNoteCodeMirror.
+const mathNoteEditorModule = lazyModule(() => import('./mathNoteCodeMirror'))
 
 function currentManagedSurfaceOwner() {
   if (!isDeviceReady()) return { userId: '', deviceId: '' }
@@ -196,7 +197,6 @@ export function setReplyContext(text: string | null) { pendingReplyContext = tex
 // maxTouchPoints (not pointer:coarse) — a Magic Keyboard/trackpad makes the
 // iPad's primary pointer "fine", which would wrongly drop the no-keyboard rule.
 const _isTouchDevice = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0
-const noKeyboardOnTouch = _isTouchDevice ? [EditorView.contentAttributes.of({ inputmode: 'none' })] : []
 
 function annotationDropToken(shape: any) {
   const text = (shape.props.text as string) || ''
@@ -229,32 +229,6 @@ function markdownSelectorFooterLabel(meta: unknown) {
   return `from ${fileName} ${source.selector}`
 }
 
-// CodeMirror theme: minimal, transparent, monospace
-const cmTheme = EditorView.theme({
-  '&': {
-    backgroundColor: 'transparent',
-    height: '100%',
-  },
-  '.cm-content': {
-    fontFamily: '"SF Mono", Menlo, Monaco, "Courier New", monospace',
-    fontSize: '13px',
-    padding: '8px',
-    color: '#1a1a1a',
-    caretColor: '#1a1a1a',
-  },
-  '.cm-gutters': { display: 'none' },
-  '&.cm-focused': { outline: 'none' },
-  '.cm-activeLine': { backgroundColor: 'rgba(0,0,0,0.04)' },
-  '.cm-selectionBackground, ::selection': { backgroundColor: 'rgba(0,0,0,0.15) !important' },
-  '.cm-panels': { fontSize: '12px' },
-  '.cm-panels input': { fontFamily: 'monospace', fontSize: '12px' },
-  '.cm-tooltip-autocomplete': {
-    opacity: '0.5',
-    fontSize: '11px',
-    border: '1px solid rgba(0,0,0,0.1)',
-    boxShadow: '0 1px 3px rgba(0,0,0,0.08)',
-  },
-})
 
 /**
  * In pen mode, finger touches should pass through to TLDraw (for palm rejection).
@@ -366,6 +340,9 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
     const isEditing = editor.getEditingShapeId() === shape.id
     const cmContainerRef = useRef<HTMLDivElement>(null)
     const cmViewRef = useRef<EditorView | null>(null)
+    // Keys typed while CodeMirror is loading, replayed into it once it has.
+    const pendingKeysRef = useRef<KeyboardEvent[]>([])
+    const { mod: cm6, error: editorLoadError, retry: retryEditorLoad } = useLazyModule(mathNoteEditorModule, isEditing)
     const [localText, setLocalText] = useState(shape.props.text || '')
     const [previewHtml, setPreviewHtml] = useState('')
     const [isVimInsert, setIsVimInsert] = useState(false)
@@ -615,6 +592,26 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
       }
     }, [isEditing, shape.props.autoSize, shape.props.text, shape.props.w, shape.props.h, shape.props.collapsed])
 
+    // Until CodeMirror has loaded, keys typed into a note being edited are held
+    // and replayed into the editor, rather than reaching the canvas.
+    useEffect(() => {
+      const host = cmContainerRef.current
+      if (!isEditing || cm6 || !host) return
+      host.tabIndex = -1
+      host.focus()
+      const hold = (e: KeyboardEvent) => {
+        if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta' || e.key === 'CapsLock') return
+        e.preventDefault()
+        e.stopPropagation()
+        pendingKeysRef.current.push(e)
+      }
+      host.addEventListener('keydown', hold, true)
+      return () => {
+        host.removeEventListener('keydown', hold, true)
+        host.removeAttribute('tabindex')
+      }
+    }, [isEditing, cm6])
+
     // Create/destroy CodeMirror when editing state changes
     useEffect(() => {
       if (!isEditing || !cmContainerRef.current) {
@@ -622,10 +619,13 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
           cmViewRef.current.destroy()
           cmViewRef.current = null
         }
+        pendingKeysRef.current = []
         setIsVimInsert(false)
         setVimMode('normal')
         return
       }
+      if (!cm6) return
+      const { EditorView, EditorState, keymap, Prec, vim, getCM, Vim, CM5, latex, cmTheme, noKeyboardOnTouch, replayHeldKeys } = cm6
 
       const exitEditing = () => {
         editor.setEditingShape(null)
@@ -642,7 +642,7 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
         doc: shape.props.text || '',
         extensions: [
           ...(useVim ? [vim()] : []),
-          ...noKeyboardOnTouch,
+          ...noKeyboardOnTouch(_isTouchDevice),
           latex(),
           // Auto-expand $$: typing second $ after first opens display math block
           EditorView.inputHandler.of((view, from, to, text) => {
@@ -804,6 +804,11 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
         }
       }
 
+      // Keys typed while CodeMirror was loading go in now, in order.
+      const held = pendingKeysRef.current
+      pendingKeysRef.current = []
+      if (!replayHeldKeys(view, held, !!cm)) exitEditing()
+
       return () => {
         view.dom.removeEventListener('focus', onCmFocus, true)
         container.removeEventListener('keydown', captureTab, true)
@@ -813,7 +818,7 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
         setIsVimInsert(false)
         setVimMode('normal')
       }
-    }, [isEditing, useVim])
+    }, [isEditing, useVim, cm6])
 
     // Grow the note to fit content WHILE editing (the dictation case). The
     // CodeMirror container is overflow:auto at a fixed height derived from
@@ -1101,14 +1106,26 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
             />
           )}
           {/* CodeMirror editor */}
-          <div
-            ref={cmContainerRef}
-            style={{
-              height: editorHeight,
-              overflow: 'auto',
-              flexShrink: 0,
-            }}
-          />
+          <div style={{ position: 'relative', height: editorHeight, flexShrink: 0 }}>
+            <div
+              ref={cmContainerRef}
+              style={{
+                height: '100%',
+                overflow: 'auto',
+                outline: 'none',
+              }}
+            />
+            {!cm6 && (
+              <div style={{ position: 'absolute', inset: 0, display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'center', color: '#888', fontSize: '12px', pointerEvents: editorLoadError ? 'auto' : 'none' }}>
+                {editorLoadError ? (
+                  <>
+                    <span>Editor failed to load: {editorLoadError}</span>
+                    <button type="button" onPointerDown={stopEventPropagation} onClick={retryEditorLoad}>Retry</button>
+                  </>
+                ) : 'Loading editor…'}
+              </div>
+            )}
+          </div>
           {/* Draggable divider */}
           {showPreview && (
             <div
