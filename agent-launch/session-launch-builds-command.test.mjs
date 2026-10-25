@@ -32,8 +32,7 @@ function launchDeps(launched) {
     checkFreshNameAvailable: async () => {},
     resolveDnsAlias: async () => null,
     wsReserveShell: async () => {},
-    spawnTmux: async (tmuxSession, cwd, cmd, options) => {
-      if (options?.report) options.report.paneId = '%1'
+    spawnTmux: async (tmuxSession, cwd, cmd) => {
       // A long command is handed to tmux as `source <private script>`.
       const script = /^source '([^']+)'$/.exec(cmd)?.[1]
       launched.push({ tmuxSession, cwd, cmd: script && existsSync(script) ? readFileSync(script, 'utf8') : cmd })
@@ -41,10 +40,7 @@ function launchDeps(launched) {
       if (script) rmSync(script, { force: true })
       return true
     },
-    captureSessionRuntime: async (session, paneId) => ({ session, sessionId: '$1', paneId, panePid: 900, panePidStart: 'start' }),
-    setKickoffMark: async () => {},
     injectCodexPrompt: async () => true,
-    injectClaudePrompt: async () => true,
   }
 }
 

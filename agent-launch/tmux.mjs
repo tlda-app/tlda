@@ -5,10 +5,9 @@ import path from 'path'
 import { promisify } from 'util'
 import { randomUUID } from 'node:crypto'
 import { exactTmuxTarget, exactTmuxTargets, exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
-import { AGY_APPROVAL_RE, AGY_TRUST_DIALOG_RE, claudeComposerBox, composerState as paneComposerState, dialogAwaitingKeypress, kickoffMarker } from '../agent-runtime/status-classifier.mjs'
+import { AGY_APPROVAL_RE, AGY_TRUST_DIALOG_RE, composerState as paneComposerState, dialogAwaitingKeypress, kickoffMarker } from '../agent-runtime/status-classifier.mjs'
 import { AGY_STANDBY_MARKER, AGY_WAKE_LOGIN_TEXT } from './harness/agy.mjs'
 import { parseProcessTree, walkSubtree } from './process-tree.mjs'
-import { mcpToolsListed } from '../shared/mcp-ready.mjs'
 
 const execFileP = promisify(execFile)
 const AGENT_NICE_INCREMENT = 5
@@ -241,216 +240,27 @@ export async function terminateTmuxSession(session, { tmuxSocket = process.env.T
   }
 }
 
-const listProcessStarts = async () => (await execFileP('ps', ['-eo', 'pid=,ppid=,lstart='], { timeout: 5000, encoding: 'utf8' })).stdout
-
-// pid -> { ppid, start } from `ps -eo pid=,ppid=,lstart=`. The start time is
-// what tells a process from a later one that reused its pid.
-function processStarts(text) {
-  const table = new Map()
-  for (const line of String(text || '').split('\n')) {
-    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/)
-    if (match) table.set(Number(match[1]), { ppid: Number(match[2]), start: match[3].trim() })
-  }
-  return table
-}
-
-function subtreeOf(root, table) {
-  const out = [root]
-  for (let i = 0; i < out.length; i += 1) {
-    for (const [pid, entry] of table) if (entry.ppid === out[i] && !out.includes(pid)) out.push(pid)
-  }
-  return out
-}
-
-const RUNTIME_FORMAT = '#{session_id} #{pane_id} #{pane_pid}'
-
-async function readRuntime(target, { tmuxSocket, tmuxExec, listProcesses }) {
-  const { stdout } = await tmuxExec(tmuxSocket, 'display-message', '-p', '-t', target, RUNTIME_FORMAT)
-  const [sessionId, paneId, pid] = stdout.trim().split(/\s+/)
-  if (!/^\$\d+$/.test(sessionId || '') || !/^%\d+$/.test(paneId || '') || !/^\d+$/.test(pid || '')) {
-    throw new Error(`tmux described ${target} as ${JSON.stringify(stdout.trim())}`)
-  }
-  const table = processStarts(await listProcesses())
-  return { sessionId, paneId, panePid: Number(pid), panePidStart: table.get(Number(pid))?.start || null, table }
-}
-
-// What a launch started, named so that nothing else can be mistaken for it:
-// the pane the spawn ran in (spawnTmux's report.paneId), its session's id (a
-// later session of the same name gets new ones) and the pane process with its
-// start time.
-export async function captureSessionRuntime(session, paneId, {
-  tmuxSocket = process.env.TMUX_SOCKET || null,
-  tmuxExec = tmux,
-  listProcesses = listProcessStarts,
-} = {}) {
-  if (!/^%\d+$/.test(String(paneId || ''))) throw new Error(`the spawn of ${session} did not report its pane`)
-  const { table: _table, ...runtime } = await readRuntime(paneId, { tmuxSocket, tmuxExec, listProcesses })
-  if (runtime.paneId !== paneId) throw new Error(`tmux described pane ${paneId} as ${runtime.paneId}`)
-  if (!runtime.panePidStart) throw new Error(`pane process ${runtime.panePid} of ${session} is not in the process table`)
-  return { session, ...runtime }
-}
-
-// Whether the pane captureSessionRuntime named still holds that runtime: the
-// same session, pane process and start time. Unreadable is not ours.
-export async function runtimeStillOwned(owned, {
-  tmuxSocket = process.env.TMUX_SOCKET || null,
-  tmuxExec = tmux,
-  listProcesses = listProcessStarts,
-} = {}) {
-  try {
-    const now = await readRuntime(owned.paneId, { tmuxSocket, tmuxExec, listProcesses })
-    return now.sessionId === owned.sessionId && now.panePid === owned.panePid && now.panePidStart === owned.panePidStart
-  } catch {
-    return false
-  }
-}
-
-// The session's current pane, for reporting what holds a seat; ownership is
-// captureSessionRuntime's.
-export async function describeSessionRuntime(session, {
-  tmuxSocket = process.env.TMUX_SOCKET || null,
-  tmuxExec = tmux,
-  listProcesses = listProcessStarts,
-} = {}) {
-  const { table: _table, ...runtime } = await readRuntime(exactTmuxTarget(session), { tmuxSocket, tmuxExec, listProcesses })
-  return { session, ...runtime }
-}
-
-// Stop the runtime a launch started (captureSessionRuntime) and confirm its
-// processes are gone. It acts only on that runtime: the pane must still be
-// the same pane of the same session with the same process, or nothing is
-// touched. Only that pane is killed; other panes and windows of the session
-// stay (tmux removes the session itself when it was the last pane). Survivors
-// get SIGTERM only while their start time still matches.
-export async function stopSessionRuntime(owned, {
-  tmuxSocket = process.env.TMUX_SOCKET || null,
-  tmuxExec = tmux,
-  listProcesses = listProcessStarts,
-  signal = (pid, sig) => process.kill(pid, sig),
-  waitMs = 5000,
-} = {}) {
-  const refuse = (error, found = null) => ({ stopped: false, refused: true, pids: [], remaining: [], error, ...(found ? { found } : {}) })
-  if (!owned?.sessionId || !owned.paneId || !owned.panePid || !owned.panePidStart) {
-    return refuse(`the runtime this launch started was never identified${owned?.error ? ` (${owned.error})` : ''}`)
-  }
-  let now
-  try {
-    now = await readRuntime(owned.paneId, { tmuxSocket, tmuxExec, listProcesses })
-  } catch (error) {
-    return refuse(`pane ${owned.paneId} of session ${owned.sessionId} could not be read: ${error.message}`)
-  }
-  const found = { sessionId: now.sessionId, paneId: now.paneId, panePid: now.panePid, panePidStart: now.panePidStart }
-  if (now.sessionId !== owned.sessionId || now.panePid !== owned.panePid || now.panePidStart !== owned.panePidStart) {
-    return refuse(`pane ${owned.paneId} no longer holds the runtime this launch started (session ${owned.sessionId}, pid ${owned.panePid} started ${owned.panePidStart})`, found)
-  }
-  const starts = new Map(subtreeOf(owned.panePid, now.table).map((pid) => [pid, now.table.get(pid).start]))
-  const pids = [...starts.keys()]
-  const stillOurs = async () => {
-    const table = processStarts(await listProcesses())
-    return pids.filter((pid) => table.get(pid)?.start === starts.get(pid))
-  }
-  const settle = async (ms) => {
-    const until = Date.now() + ms
-    let remaining = await stillOurs()
-    while (remaining.length && Date.now() < until) {
-      await new Promise((resolve) => setTimeout(resolve, 250))
-      remaining = await stillOurs()
-    }
-    return remaining
-  }
-  let error = null
-  try {
-    await tmuxExec(tmuxSocket, 'kill-pane', '-t', owned.paneId)
-  } catch (killError) {
-    error = `tmux kill-pane -t ${owned.paneId} failed: ${killError.message}`
-  }
-  let remaining = await settle(waitMs)
-  if (remaining.length) {
-    for (const pid of await stillOurs()) {
-      try { signal(pid, 'SIGTERM') } catch { /* gone in between */ }
-    }
-    remaining = await settle(2000)
-  }
-  return { stopped: remaining.length === 0, pids, remaining, ...(error ? { error } : {}) }
-}
-
-// Whether the launch that started a Claude runtime has delivered its kickoff,
-// kept on the tmux session itself so it goes when the runtime goes.
-const KICKOFF_OPTION = '@tlda-kickoff'
-
-export async function setKickoffMark(owned, value, { tmuxSocket = process.env.TMUX_SOCKET || null, tmuxExec = tmux } = {}) {
-  const args = value ? ['set-option', '-t', owned.sessionId, KICKOFF_OPTION, value] : ['set-option', '-u', '-t', owned.sessionId, KICKOFF_OPTION]
-  await tmuxExec(tmuxSocket, ...args)
-}
-
-export async function readKickoffMark(session, { tmuxSocket = process.env.TMUX_SOCKET || null, tmuxExec = tmux } = {}) {
-  const { stdout } = await tmuxExec(tmuxSocket, 'show-options', '-qv', '-t', exactTmuxTarget(session), KICKOFF_OPTION)
-  return stdout.trim() || null
-}
-
-// `report.paneId` is the pane the launch ran in: the one respawned, resolved
-// before respawning it, or the one tmux created with the session.
-//
-// `markPending` sets the session's @tlda-kickoff=pending, and reads it back,
-// before the command starts: on a dead seat before respawning it, on a new
-// session while its pane runs a placeholder. A mark that does not take means
-// the command is never started.
-export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKeys = false, tmuxSocket = process.env.TMUX_SOCKET || null, crashLogPath = null, report = {}, markPending = false, tmuxExec = tmux } = {}) {
+export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKeys = false, tmuxSocket = process.env.TMUX_SOCKET || null, crashLogPath = null } = {}) {
   const launchViaShell = sendKeys || !!crashLogPath
   const launchCommand = nicedAgentCommand(cmd)
-  const markOrRefuse = async (sessionId, paneId, { created }) => {
-    let failure = null
-    try {
-      await tmuxExec(tmuxSocket, 'set-option', '-t', sessionId, KICKOFF_OPTION, 'pending')
-      const { stdout } = await tmuxExec(tmuxSocket, 'show-options', '-qv', '-t', sessionId, KICKOFF_OPTION)
-      if (stdout.trim() !== 'pending') failure = `it reads back as ${JSON.stringify(stdout.trim())}`
-    } catch (error) {
-      failure = error.message
-    }
-    if (!failure) return
-    // A pane this launch created holds only the placeholder or a bare shell.
-    if (created) await tmuxExec(tmuxSocket, 'kill-pane', '-t', paneId).catch(() => {})
-    const error = new Error(`nothing was launched in ${session}: ${KICKOFF_OPTION}=pending could not be set on ${sessionId} (${failure})`)
-    error.kickoffMarkFailed = true
-    throw error
-  }
-  let seat = null
   try {
-    const { stdout } = await tmuxExec(tmuxSocket, 'display-message', '-p', '-t', exactTmuxTarget(session), '#{session_id} #{pane_id} #{pane_dead}')
-    const [sessionId, paneId, dead] = stdout.trim().split(/\s+/)
-    if (/^\$\d+$/.test(sessionId || '') && /^%\d+$/.test(paneId || '')) seat = { sessionId, paneId, dead: dead === '1' }
-  } catch {
-    // No such session.
-  }
-  if (seat) {
-    // A generic launch operation never replaces or deletes a live pane, even a
-    // shell-only or otherwise unusable one. Its owner must decide whether an
-    // explicitly destructive lifecycle operation is appropriate.
-    if (!seat.dead) return false
-    if (markPending) await markOrRefuse(seat.sessionId, seat.paneId, { created: false })
-    const args = ['respawn-pane', '-t', seat.paneId, '-c', cwd]
+    const args = ['respawn-pane', '-t', exactTmuxTarget(session), '-c', cwd]
     if (!launchViaShell) args.push(launchCommand)
+    await tmux(tmuxSocket, ...args)
+  } catch {
+    if (await sessionHasRuntime(session, { tmuxSocket })) return false
     try {
-      await tmuxExec(tmuxSocket, ...args)
-    } catch {
-      // The mark stays: the pane may now hold another launch's marked runtime
-      // (it won the dead seat), and a stray mark only makes wakes refuse.
+      await tmux(tmuxSocket, 'has-session', '-t', exactTmuxTarget(session))
+      // A generic launch operation never deletes an existing session, even a
+      // shell-only or otherwise unusable one. Its owner must decide whether an
+      // explicitly destructive lifecycle operation is appropriate.
       return false
+    } catch {
+      // No existing session: safe to create a new one.
     }
-    report.paneId = seat.paneId
-  } else {
-    const args = ['new-session', '-d', '-P', '-F', '#{session_id} #{pane_id}', '-s', session, '-c', cwd]
-    // Marked first: the pane holds a placeholder (or the bare shell the launch
-    // script is typed into) until the mark has taken.
-    if (!launchViaShell) args.push(markPending ? 'exec sleep 2147483647' : launchCommand)
-    const { stdout } = await tmuxExec(tmuxSocket, ...args)
-    const [sessionId, paneId] = stdout.trim().split(/\s+/)
-    if (/^%\d+$/.test(paneId || '')) report.paneId = paneId
-    if (markPending) {
-      if (!report.paneId) throw new Error(`tmux did not name the pane it created for ${session}: ${JSON.stringify(stdout.trim())}`)
-      await markOrRefuse(sessionId, paneId, { created: true })
-      if (!launchViaShell) await tmuxExec(tmuxSocket, 'respawn-pane', '-k', '-t', paneId, '-c', cwd, launchCommand)
-    }
+    const args = ['new-session', '-d', '-s', session, '-c', cwd]
+    if (!launchViaShell) args.push(launchCommand)
+    await tmux(tmuxSocket, ...args)
   }
   await enableCrashCapture(session, crashLogPath, { tmuxSocket })
   await tmux(tmuxSocket, 'set-option', '-t', exactTmuxTarget(session), 'window-size', 'manual')
@@ -458,9 +268,8 @@ export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKey
   if (launchViaShell) {
     const script = path.join(os.tmpdir(), `tlda-launch-${process.pid}-${Date.now()}.sh`)
     fs.writeFileSync(script, `${launchCommand}\n`, { mode: 0o600 })
-    const target = report.paneId || exactTmuxTarget(session)
-    await tmux(tmuxSocket, 'send-keys', '-t', target, '--', `source ${script}`)
-    await tmux(tmuxSocket, 'send-keys', '-t', target, 'Enter')
+    await tmux(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), '--', `source ${script}`)
+    await tmux(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'Enter')
   }
   if (autoDismiss) dismissDevchannels(session, { tmuxSocket }).catch(() => {})
   return true
@@ -567,7 +376,8 @@ export async function dismissDevchannels(session, {
         }
         continue
       }
-      if (Date.now() > noDialogOkAt && claudeComposerBox(stdout) && !stdout.includes('Enter to confirm')) return false
+      const promptReady = stdout.split('\n').slice(-3).some((line) => line.includes('❯'))
+      if (Date.now() > noDialogOkAt && promptReady && !stdout.includes('Enter to confirm')) return false
     } catch {
       // Dialog polling tolerates transient tmux capture failures until timeout.
     }
@@ -784,162 +594,6 @@ export async function injectCodexPrompt(session, prompt, {
   // Out of budget. If anything was ever pasted it is still in the composer, and
   // this is the last chance to take it back out.
   return await abandonAfterPaste()
-}
-
-// What the kickoff injector may clear from a composer: blank rows, and the
-// lone `1` a dev-channels dismissal leaves when it lands after the dialog has
-// closed. Anything else may be a person's draft and is never touched.
-function claudeStartupResidue(rows) {
-  const filled = rows.filter(Boolean)
-  return filled.length === 0 || (filled.length === 1 && filled[0] === '1')
-}
-
-// `owned` is the runtime the launch started (captureSessionRuntime). Given
-// it, every read and keystroke goes to that pane, and every keystroke of any
-// kind (a dialog answer, a C-u, the kickoff) waits on a check that the pane
-// still holds that process; the first failed check ends the injection with
-// nothing sent. A lone `1` is cleared only on that verified runtime.
-export async function injectClaudePrompt(session, prompt, {
-  timeoutMs = 60_000,
-  tmuxSocket = process.env.TMUX_SOCKET || null,
-  tmuxExec = tmux,
-  listProcesses = listProcessStarts,
-  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  dialogGraceMs = null,
-  // Typed before Claude has listed the tlda tools, the kickoff runs without
-  // them (shared/mcp-ready.mjs); the prompt is drawn seconds earlier.
-  mcpReadyFile = null,
-  owned = null,
-  report = {},
-} = {}) {
-  const deadline = Date.now() + timeoutMs
-  const target = exactTmuxTarget(owned ? owned.paneId : session)
-  const promptMarker = kickoffMarker(prompt)
-  const composerState = (pane = '') => paneComposerState('claude', pane, promptMarker)
-  let lostOwnership = false
-  const exec = owned
-    ? async (socket, command, ...args) => {
-      if (command === 'send-keys' && (lostOwnership || !(await runtimeStillOwned(owned, { tmuxSocket, tmuxExec, listProcesses })))) {
-        lostOwnership = true
-        throw new Error(`pane ${owned.paneId} no longer holds the runtime this launch started`)
-      }
-      return tmuxExec(socket, command, ...args)
-    }
-    : tmuxExec
-  const keys = (key) => exec(tmuxSocket, 'send-keys', '-t', target, key)
-  const notOwned = () => {
-    report.stage = 'runtime-not-owned'
-    return false
-  }
-  report.stage = 'prompt-not-seen'
-  await dismissDevchannels(target, {
-    timeoutMs: Math.min(15_000, timeoutMs),
-    tmuxSocket,
-    tmuxExec: exec,
-    sleep,
-    ...(dialogGraceMs === null ? {} : { noDialogGraceMs: dialogGraceMs }),
-  })
-  let blankRowsCleared = false
-  while (Date.now() < deadline) {
-    if (lostOwnership) return notOwned()
-    try {
-      const { stdout } = await tmuxExec(tmuxSocket, 'capture-pane', '-t', target, '-p')
-      const action = claudeStartupDialogAction(stdout)
-      if (action) {
-        await dismissClaudeStartupDialog(target, action, { tmuxSocket, tmuxExec: exec, sleep })
-        await sleep(3000)
-        continue
-      }
-      const lower = stdout.toLowerCase()
-      if (stdout.includes('Paste text') || lower.includes('paste mode')) {
-        await keys('Enter')
-        await sleep(500)
-        continue
-      }
-      // Idle is read from the plain pane (the footer's `esc to interrupt` is
-      // dim); the input rows from an `-e` one, so a dim placeholder is not
-      // taken for input.
-      const box = claudeComposerBox(stdout)
-      if (!box || box.busy) {
-        await sleep(1000)
-        continue
-      }
-      if (mcpReadyFile && !mcpToolsListed(mcpReadyFile)) {
-        report.stage = 'mcp-tools-not-listed'
-        await sleep(250)
-        continue
-      }
-      const { stdout: shown } = await tmuxExec(tmuxSocket, 'capture-pane', '-t', target, '-p', '-e')
-      const rows = claudeComposerBox(shown, { escapes: true })?.rows
-      if (!rows) {
-        await sleep(250)
-        continue
-      }
-      if (!claudeStartupResidue(rows)) {
-        report.stage = 'composer-occupied'
-        report.composerChars = rows.join('\n').trim().length
-        await sleep(500)
-        continue
-      }
-      // One C-u takes one row out of the box. After clearing, the loop reads
-      // the pane again from the top, so the reads just above are always the
-      // last look before typing: idle, tools listed, composer empty.
-      const filled = rows.some(Boolean)
-      if (filled || (rows.length > 1 && !blankRowsCleared)) {
-        if (!filled) blankRowsCleared = true
-        for (const _row of rows) {
-          await keys('C-u')
-          await sleep(100)
-        }
-        await sleep(200)
-        continue
-      }
-      // From the first key of the prompt on, a failure cannot say how much
-      // reached the pane, so nothing here types again.
-      report.stage = 'submit-unconfirmed'
-      let promptSent = false
-      try {
-        await keys(prompt)
-        promptSent = true
-        await sleep(300)
-        await keys('Enter')
-      } catch (error) {
-        // Refused before the first key: nothing was typed.
-        if (lostOwnership && !promptSent) return notOwned()
-        report.error = `tmux send-keys failed: ${error.message}`
-        await keys('C-u').catch(() => {})
-        return false
-      }
-      // Confirm the submission instead of assuming it. This used to `return
-      // true` here, having looked at nothing after the keypress -- so a
-      // kickoff parked in Claude's composer reported as delivered and every
-      // caller believed it. Codex at least knew when it had failed.
-      while (Date.now() < deadline) {
-        await sleep(500)
-        let submitted
-        try {
-          submitted = await tmuxExec(tmuxSocket, 'capture-pane', '-t', target, '-p')
-        } catch {
-          continue
-        }
-        const state = composerState(submitted.stdout)
-        if (state.busyAfter || (state.promptIndex >= 0 && !state.containsMarker)) {
-          report.stage = 'submitted'
-          return true
-        }
-        // A submitted prompt has already left the composer, so Enter on an
-        // empty one does nothing, which makes the retry safe to repeat.
-        await keys('Enter').catch(() => {})
-      }
-      // Never abandon a loaded composer: see injectCodexPrompt.
-      await keys('C-u').catch(() => {})
-      return false
-    } catch {
-      // Prompt polling tolerates transient tmux capture failures until timeout.
-    }
-    await sleep(1000)
-  }
-  return lostOwnership ? notOwned() : false
 }
 
 // agy shows a workspace trust dialog on first launch per cwd ("Do you trust

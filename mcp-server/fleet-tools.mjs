@@ -2,6 +2,7 @@
  * Fleet tools module — imported by the unified MCP server (index.mjs).
  * Exports: getFleetTools(), handleFleetTool(), initFleet()
  */
+import { wakeStartedLine } from '../shared/wake-started.mjs';
 import { describeFetchError } from '../shared/fetch-error.mjs';
 import { execSync, execFileSync, exec, execFile } from 'child_process';
 import { CHAT_MARK_COLORS, formatChatMarks, formatChatPlan, slideLabel } from '../shared/chat-marks.mjs';
@@ -5177,14 +5178,13 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       }
       if (data.status === 'pending' && data.outcome_by_message) {
         return {
-          content: [{ type: 'text', text: `Lifecycle wake for ${args.agent} is still running; completion is unconfirmed as of ${new Date().toISOString()}.\noperation_id: ${data.operation_id} · mailbox: ${data.mailbox_id}\nWhen the wake settles, fleet:tlda will try to message you the outcome (including the kickoff). That message is best effort: it is lost if the server restarts first, or if writing it fails (logged on the server, not retried). Do not re-send.` }],
+          content: [{ type: 'text', text: `Lifecycle wake for ${args.agent} is still running; completion is unconfirmed as of ${new Date().toISOString()}.\noperation_id: ${data.operation_id} · mailbox: ${data.mailbox_id}\nWhen the wake settles, fleet:tlda will try to message you the outcome. That message is best effort: it is lost if the server restarts first, or if writing it fails (logged on the server, not retried). Do not re-send.` }],
           isError: true,
         };
       }
       if (data.error) {
-        // A wake that did not work is where the parked-kickoff failure surfaces,
-        // so this is exactly where the reader must be shown the terminal rather
-        // than handed a symptom name and left to go looking.
+        // A wake that did not work is where the reader must be shown the
+        // terminal rather than handed a symptom name and left to go looking.
         const failedPane = args.action === 'wake' ? await readWakePane() : await capturePaneText(args.agent, 60);
         return {
           content: [{
@@ -5205,13 +5205,14 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         const absent = data.already_unavailable ? ' The daemon confirmed the session was already absent.' : '';
         return { content: [{ type: 'text', text: `${args.action} ${label}.${absent}` }] };
       }
-      // The kickoff line is the launcher's own account of the wake.
-      const kickoff = data.kickoff
-        ? `\nkickoff: ${data.kickoff}${data.kickoffNote ? ` — ${data.kickoffNote}` : ''}`
-        : '';
+      // A wake starts the process and carries no mail: the agent's MCP tells it
+      // about its unread mail once Claude has listed the tools, and each
+      // message's own delivery state says when it was heard
+      // (docs/notifications-and-liveness.md).
+      const started = `\n${wakeStartedLine(label, data)}`;
       const pane = await readWakePane();
       if (pane.budget) {
-        return { content: [{ type: 'text', text: `wake ${label}.${kickoff}\n\n${budgetNote()}` }] };
+        return { content: [{ type: 'text', text: `wake ${label}.${started}\n\n${budgetNote()}` }] };
       }
       if (!pane.ok) {
         // The wake RPC answered, but without the terminal there is no evidence
@@ -5229,7 +5230,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       return {
         content: [{
           type: 'text',
-          text: `wake ${label}.${kickoff}\n\n${observedTerminalReport(label, pane.text)}`,
+          text: `wake ${label}.${started}\n\n${observedTerminalReport(label, pane.text)}`,
         }],
       };
     } catch (e) {
@@ -7292,9 +7293,48 @@ let _flushPendingOnClient = false;
 // no worse than the silence it replaces.
 let _flushFallbackTimer = null;
 const FLUSH_FALLBACK_MS = 60000;
+// Claude asking for this MCP's tools has finished its handshake: the earliest
+// a woken Claude, which has no prompt of its own, can hear the backlog notice.
+// It is still not proof its channel listener is registered, so the notice is
+// repeated (FLUSH_RETRY_DELAYS_MS) until the agent calls a tool, which only a
+// running turn does. That notice is what starts a woken Claude's first turn.
+let _clientListedTools = false;
+const FLUSH_RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 120_000, 240_000];
+let _flushRetryTimer = null;
+let _flushRetries = 0;
+// Read without harnessKindFromEnv, which throws when FLEET_HARNESS is unset:
+// this runs inside the channel's onOpen.
+const claudeHarness = () => process.env.FLEET_HARNESS === 'claude';
+function clientCanHearFlush() {
+  return _clientHasRequested || (_clientListedTools && claudeHarness());
+}
+function releasePendingFlush() {
+  if (!_flushPendingOnClient) return;
+  _flushPendingOnClient = false;
+  if (_flushFallbackTimer) {
+    clearTimeout(_flushFallbackTimer);
+    _flushFallbackTimer = null;
+  }
+  void _flushUnread();
+}
+function scheduleFlushRetry() {
+  if (_clientHasRequested || _flushRetryTimer || !claudeHarness()) return;
+  if (_flushRetries >= FLUSH_RETRY_DELAYS_MS.length) {
+    process.stderr.write(`[fleet-channel] unread mail announced ${_flushRetries + 1} times and no tool was called; not repeating it\n`);
+    return;
+  }
+  const delayMs = FLUSH_RETRY_DELAYS_MS[_flushRetries++];
+  _flushRetryTimer = setTimeout(() => {
+    _flushRetryTimer = null;
+    if (_clientHasRequested) return;
+    process.stderr.write(`[fleet-channel] no tool called ${Math.round(delayMs / 1000)}s after announcing unread mail; announcing again (attempt ${_flushRetries + 1})\n`);
+    void _flushUnread();
+  }, delayMs);
+  _flushRetryTimer.unref?.();
+}
 function armOrFlushUnread() {
   if (!activeAgentId() || !_channelRWS?.connected) return;
-  if (_clientHasRequested) {
+  if (clientCanHearFlush()) {
     void _flushUnread();
     return;
   }
@@ -7479,6 +7519,7 @@ async function _flushUnread() {
     // mail still unread (measured 2026-09-25 on fleet:b69428ee: detached at
     // kickoff, healed ~2min later, first message never surfaced).
     await deliverChannelNotice(`📬 ${label}: ${msgs.length} unread item(s). ${inboxCallText('triage')}; if the tlda tools are missing, wait a minute and retry a few times.`, { event_type: 'flush' });
+    scheduleFlushRetry();
   } catch (e) {
     process.stderr.write(`[fleet-channel] unread flush notification failed: ${e.message}\n`);
   }
@@ -7725,11 +7766,15 @@ export function initFleet(serverInstance) {
  */
 export function noteClientRequest() {
   _clientHasRequested = true;
-  if (!_flushPendingOnClient) return;
-  _flushPendingOnClient = false;
-  if (_flushFallbackTimer) {
-    clearTimeout(_flushFallbackTimer);
-    _flushFallbackTimer = null;
+  if (_flushRetryTimer) {
+    clearTimeout(_flushRetryTimer);
+    _flushRetryTimer = null;
   }
-  void _flushUnread();
+  releasePendingFlush();
+}
+
+/** Claude listed this MCP's tools: see `_clientListedTools`. */
+export function noteClientListedTools() {
+  _clientListedTools = true;
+  if (claudeHarness()) releasePendingFlush();
 }

@@ -1,4 +1,4 @@
-// The `lifecycle` wake's reply is the daemon's result, kickoff included, when
+// The `lifecycle` wake's reply is the daemon's result when
 // the wake settles inside the reply window; past it, the reply is pending under
 // the operation id and the caller is messaged the outcome when it settles.
 // Real server; the daemon is a WebSocket answering `wake`.
@@ -99,15 +99,15 @@ async function lifecycleWake(open) {
   return { reply: await reply, operationId }
 }
 
-const wakeResult = { ok: true, resumed: true, kickoff: 'delivered', tmux_session: 'fleet-wake-sleeper' }
+const wakeResult = { ok: true, resumed: true, tmux_session: 'fleet-wake-sleeper' }
 
-test('a wake settled inside the window replies with the daemon\'s result, kickoff included', { timeout: 180_000 }, async (t) => {
+test('a wake settled inside the window replies with the daemon\'s result', { timeout: 180_000 }, async (t) => {
   const { open } = await startServer(t, { replyWaitMs: 20_000 })
   await openDaemon(open, () => wakeResult)
   const { reply } = await lifecycleWake(open)
   assert.equal(reply.error, undefined, JSON.stringify(reply))
   assert.equal(reply.result.ok, true, JSON.stringify(reply))
-  assert.equal(reply.result.kickoff, 'delivered')
+  assert.equal(reply.result.resumed, true)
   assert.notEqual(reply.result.status, 'pending')
 })
 
@@ -134,6 +134,6 @@ test('a wake settled after the window replies pending under its operation id, an
   assert.equal(notice.from_id, 'fleet:tlda')
   assert.deepEqual(JSON.parse(notice.to_json), [CALLER], 'to the caller only')
   assert.equal(notice.metadata.operation_id, operationId)
-  assert.equal(notice.metadata.kickoff, 'delivered')
-  assert.match(notice.text, /^\*\*wake completed\*\* — `.*`\.\n\nkickoff: delivered\n\noperation: `/)
+  assert.equal(notice.metadata.already_alive, false)
+  assert.match(notice.text, /^\*\*wake completed\*\* — `.*`\.\n\nprocess started\. .* hears about its unread mail through its channel; each message shows `delivered` once it has\.\n\noperation: `/)
 })

@@ -9,7 +9,7 @@ import path from 'node:path'
 import { normalizeSpawnModelKwargs } from './models.mjs'
 import { getMachineId } from '../shared/config.mjs'
 import { checkFreshNameAvailable, ensureServer, findAgent, markAgentDead, resolveApi, wsMintShell, wsReserveShell } from './register.mjs'
-import { injectClaudePrompt, injectCodexPrompt, rendezvousAgyKickoff, captureSessionRuntime, readKickoffMark, describeSessionRuntime, sessionHasRuntime, sessionRuntimeState, setKickoffMark, spawnTmux, stopSessionRuntime, submitParkedKickoff, terminateTmuxSession, uniqueSessionName, privateLaunchCommand } from './tmux.mjs'
+import { injectCodexPrompt, rendezvousAgyKickoff, sessionHasRuntime, sessionRuntimeState, spawnTmux, submitParkedKickoff, terminateTmuxSession, uniqueSessionName, privateLaunchCommand } from './tmux.mjs'
 import { wrapSandboxCmd } from './fence.mjs'
 import { resolveLaunchPolicy, permissionMetadata } from './permissions.mjs'
 import { resolveCodexResumeHandle } from '../agent-runtime/codex-resume-resolver.mjs'
@@ -47,7 +47,6 @@ export function identityIsDiscoveredAfterLaunch({ requestedKind, freshSessionId,
 }
 
 import { assertAgyKickoffDelivered, assertCodexKickoffDelivered, recordKickoffFailure } from './launch-result.mjs'
-import { discardMcpReady, newMcpReadyFile } from '../shared/mcp-ready.mjs'
 
 export class SpawnError extends Error {
   constructor(reason, message, detail = {}) {
@@ -327,7 +326,7 @@ function shellReservationOptions(params = {}) {
   return params.shellReservationTimeoutMs ? { timeoutMs: params.shellReservationTimeoutMs } : {}
 }
 
-async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmuxSession, model, modelProvider = null, name, cwd, effort, permissionMode, permissionGrant, api, dnsAlias, resumeId = null, freshSessionId = null, includePrompt = true, leasePolicy = null, enforceFence = false, harnessOptions = {}, config = undefined, env = process.env, botScript = null, botName = null, botPidFile = null, botHeartbeatFile = null, botWaitChannel = null, botEnv = null, mcpReadyFile = null }) {
+async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmuxSession, model, modelProvider = null, name, cwd, effort, permissionMode, permissionGrant, api, dnsAlias, resumeId = null, freshSessionId = null, includePrompt = true, leasePolicy = null, enforceFence = false, harnessOptions = {}, config = undefined, env = process.env, botScript = null, botName = null, botPidFile = null, botHeartbeatFile = null, botWaitChannel = null, botEnv = null }) {
   let cmd
   let sendKeys = false
   if (requestedKind === 'codex') {
@@ -406,7 +405,6 @@ async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmu
       botHeartbeatFile,
       botWaitChannel,
       botEnv,
-      mcpReadyFile,
     })
   }
   let cleanupCommand = null
@@ -547,10 +545,6 @@ export async function launchMintProcess(params) {
       launchConfig = { ...config, agentConfigDir: sessionBase.agentConfigDir }
     }
   }
-  // A resumed Claude gets its kickoff typed once its own MCP has listed its
-  // tools (deliverClaudeKickoff); on the command line it would run before them.
-  const claudeKickoffTyped = requestedKind === 'claude' && !!resumeId
-  const claudeReadyFile = claudeKickoffTyped ? newMcpReadyFile() : null
   const { cmd, sendKeys, cleanupCommand } = await buildCommand({
     requestedKind,
     adapter,
@@ -568,8 +562,11 @@ export async function launchMintProcess(params) {
     dnsAlias,
     resumeId,
     freshSessionId,
-    includePrompt: !claudeKickoffTyped,
-    mcpReadyFile: claudeReadyFile,
+    // A resumed Claude is given no prompt: on the command line it would run
+    // before the tlda MCP is up. Its MCP logs in when it starts and announces
+    // the unread mail once Claude has listed its tools, and that notice starts
+    // the first turn (mcp-server/fleet-tools.mjs noteClientListedTools).
+    includePrompt: !(requestedKind === 'claude' && resumeId),
     leasePolicy: launchPolicy.leasePolicy,
     enforceFence: !!params.enforceFence,
     harnessOptions: launchPolicy.harnessOptions,
@@ -585,23 +582,17 @@ export async function launchMintProcess(params) {
     botWaitChannel: params.botWaitChannel || params.bot_wait_channel || declaredLaunch?.botWaitChannel || null,
     botEnv: params.botEnv || params.bot_env || declaredLaunch?.botEnv || null,
   })
-  const spawnReport = {}
-  // When the kickoff is typed, its injector answers Claude's startup dialogs.
-  // A second dismissal loop racing it pressed `1` after the dialog had closed,
-  // and the `1` sat in the composer the kickoff was to go into.
   const launched = await spawnPreparedCommand(params._deps?.spawnTmux || spawnTmux, cleanupCommand,
     tmuxSession,
     cwd,
     cmd,
     {
-      autoDismiss: requestedKind === 'claude' && !claudeKickoffTyped,
+      autoDismiss: requestedKind === 'claude',
       sendKeys,
       tmuxSocket: params.tmuxSocket,
       crashLogPath: params.crashLogPath,
-      report: spawnReport,
-      markPending: claudeKickoffTyped,
     },
-  ).catch((error) => { throw claudeLaunchRefused(error, { tmuxSession, friendlyName: name, fleetId }) })
+  )
   if (!launched) {
     throw new SpawnError(
       'launch-failed',
@@ -620,9 +611,6 @@ export async function launchMintProcess(params) {
       detail: { name, mint_id: mintId, fleet_id: fleetId, path: 'mint' },
     })
   }
-  const claudeKickoff = claudeKickoffTyped
-    ? await deliverClaudeKickoff(params._deps || {}, { tmuxSession, paneId: spawnReport.paneId, friendlyName: name, fleetId, params, mcpReadyFile: claudeReadyFile, path: 'wake' })
-    : null
   if (requestedKind === 'agy') {
     const kickoffReport = {}
     const delivered = await (params._deps?.rendezvousAgyKickoff || rendezvousAgyKickoff)(
@@ -665,7 +653,6 @@ export async function launchMintProcess(params) {
       ? `${params.machineId}:${params.activeEnvName}`
       : null,
     alive: true,
-    ...(claudeKickoff || {}),
   }
 }
 
@@ -1164,7 +1151,6 @@ async function spawnRespawn(params) {
         model,
       }
     }
-    if (requestedKind === 'claude') await refuseUndeliveredClaudeRuntime(deps, { tmuxSession, friendlyName, fleetId, params })
     const composer = await recoverParkedKickoff()
     if (composer?.parked) {
       // Recorded whether or not it worked. An auto-repair that fires constantly
@@ -1300,7 +1286,6 @@ async function spawnRespawn(params) {
     const sessionConfigDir = agentConfigDirForSessionPath(handle.jsonlPath)
     if (sessionConfigDir && sessionConfigDir !== config?.agentConfigDir) wakeConfig = { ...config, agentConfigDir: sessionConfigDir }
   }
-  const claudeReadyFile = requestedKind === 'claude' && resumeId ? newMcpReadyFile() : null
   const { cmd, sendKeys, cleanupCommand } = await buildCommand({
     requestedKind,
     adapter,
@@ -1317,7 +1302,6 @@ async function spawnRespawn(params) {
     dnsAlias: null,
     resumeId,
     includePrompt: !(requestedKind === 'claude' && resumeId),
-    mcpReadyFile: claudeReadyFile,
     leasePolicy: launchPolicy.leasePolicy,
     enforceFence: !!params.enforceFence,
     harnessOptions: launchPolicy.harnessOptions,
@@ -1331,10 +1315,7 @@ async function spawnRespawn(params) {
     // — so nothing had to be threaded through to get here.
     ...(botLaunch || {}),
   })
-  const spawnReport = {}
-  // The kickoff injector answers the startup dialogs (see launchMintProcess).
-  const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: requestedKind === 'claude' && !claudeReadyFile, sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath, report: spawnReport, markPending: !!claudeReadyFile })
-    .catch((error) => { throw claudeLaunchRefused(error, { tmuxSession, friendlyName, fleetId }) })
+  const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: requestedKind === 'claude', sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
   if (!launched) {
     const occupiedRuntimeState = await readRuntimeState()
     if (occupiedRuntimeState.runtime) return await liveRuntimeResult(occupiedRuntimeState)
@@ -1360,9 +1341,6 @@ async function spawnRespawn(params) {
       throw new SpawnError('launch-failed', `agy kickoff rendezvous did not complete in ${tmuxSession}${detail.stage ? ` (stage: ${detail.stage})` : ''}`, { fleetId, tmuxSession, stage: detail.stage, paneTail: detail.paneTail })
     }
   }
-  const claudeKickoff = requestedKind === 'claude' && resumeId
-    ? await deliverClaudeKickoff(deps, { tmuxSession, paneId: spawnReport.paneId, friendlyName, fleetId, params, mcpReadyFile: claudeReadyFile, path: 'respawn' })
-    : null
   let reconciliation = null
   if (requestedKind === 'codex' && resumeId) {
     try {
@@ -1396,7 +1374,7 @@ async function spawnRespawn(params) {
       })
     }
   }
-  return { ok: true, fleetId, tmuxSession, harness: requestedKind, model, resumeId, ...(claudeKickoff || {}), ...(reconciliation ? { reconciliation } : {}), ...lifecycleOutcome(params) }
+  return { ok: true, fleetId, tmuxSession, harness: requestedKind, model, resumeId, ...(reconciliation ? { reconciliation } : {}), ...lifecycleOutcome(params) }
 }
 
 async function spawnRefresh(params) {
@@ -1896,7 +1874,6 @@ async function spawnClaudeSession(params, { api, sessionId, identity, deps = {} 
   const model = modelResolved.model
   const tmuxSession = params.tmuxSession || `fleet-${sanitizeSessionName(friendlyName)}`
   if (await (deps.sessionHasRuntime || sessionHasRuntime)(tmuxSession, { tmuxSocket: params.tmuxSocket })) {
-    await refuseUndeliveredClaudeRuntime(deps, { tmuxSession, friendlyName, fleetId, params })
     return { ok: true, fleetId, localAgentId: identity.localAgentId || null, tmuxSession, harness: 'claude', model, resumeId: sessionId, alreadyAlive: true }
   }
   if (params.enroll) await (deps.checkFreshNameAvailable || checkFreshNameAvailable)(friendlyName, { api, serverUp: true })
@@ -1930,7 +1907,6 @@ async function spawnClaudeSession(params, { api, sessionId, identity, deps = {} 
     api,
     ...shellReservationOptions(params),
   })
-  const claudeReadyFile = newMcpReadyFile()
   const { cmd, sendKeys, cleanupCommand } = await buildCommand({
     requestedKind: 'claude',
     adapter: claude,
@@ -1947,133 +1923,15 @@ async function spawnClaudeSession(params, { api, sessionId, identity, deps = {} 
     dnsAlias,
     resumeId: sessionId,
     includePrompt: false,
-    mcpReadyFile: claudeReadyFile,
     leasePolicy: launchPolicy.leasePolicy,
     enforceFence: !!params.enforceFence,
     harnessOptions: launchPolicy.harnessOptions,
     config,
     env: spawnEnv(params, config, 'claude', { resume: true }),
   })
-  const spawnReport = {}
-  // The kickoff injector answers the startup dialogs (see launchMintProcess).
-  const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: false, sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath, report: spawnReport, markPending: true })
-    .catch((error) => { throw claudeLaunchRefused(error, { tmuxSession, friendlyName, fleetId }) })
-  if (!launched) {
-    await refuseUndeliveredClaudeRuntime(deps, { tmuxSession, friendlyName, fleetId, params })
-    return { ok: true, fleetId, tmuxSession, harness: 'claude', model, resumeId: sessionId, alreadyAlive: true }
-  }
-  const kickoff = await deliverClaudeKickoff(deps, { tmuxSession, paneId: spawnReport.paneId, friendlyName, fleetId, params, mcpReadyFile: claudeReadyFile, path: 'session' })
-  return { ok: true, fleetId, tmuxSession, harness: 'claude', model, resumeId: sessionId, enrolled: !!params.enroll, ...kickoff }
-}
-
-const CLAUDE_KICKOFF_TIMEOUT_MS = 60_000
-
-// A resumed Claude session's kickoff, typed once this launch's own tlda MCP
-// has listed its tools (shared/mcp-ready.mjs).
-// - Typed and confirmed: delivered.
-// - Definitely not typed (no idle prompt, or the tools never listed): the
-//   runtime this launch started, and only it, is stopped and the wake fails,
-//   so the next wake starts it through the normal path.
-// - Submission attempted, outcome unknown: Claude may be working on it, so it
-//   is left running and nothing is typed again; the result says so.
-// The session carries @tlda-kickoff=pending from before Claude starts
-// (spawnTmux markPending) until the kickoff is delivered, so a runtime that
-// could not be stopped is never later reported as awake.
-async function deliverClaudeKickoff(deps, { tmuxSession, paneId, friendlyName, fleetId, params, mcpReadyFile, path: launchPath }) {
-  const tmuxSocket = params.tmuxSocket
-  const seconds = CLAUDE_KICKOFF_TIMEOUT_MS / 1000
-  let owned
-  try {
-    owned = await (deps.captureSessionRuntime || captureSessionRuntime)(tmuxSession, paneId, { tmuxSocket })
-  } catch (error) {
-    owned = { error: error.message }
-  }
-  const mark = async (value) => {
-    if (!owned.sessionId) return 'the runtime was never identified'
-    try {
-      await (deps.setKickoffMark || setKickoffMark)(owned, value, { tmuxSocket })
-      return null
-    } catch (error) {
-      return error.message
-    }
-  }
-  const report = {}
-  // Every read and keystroke goes to the pane this launch started, so an
-  // unidentified runtime gets nothing typed.
-  let delivered = false
-  if (owned.paneId) delivered = await (deps.injectClaudePrompt || injectClaudePrompt)(tmuxSession, claude.kickoffPrompt(friendlyName), { tmuxSocket, mcpReadyFile, owned, report, timeoutMs: CLAUDE_KICKOFF_TIMEOUT_MS })
-  else report.stage = 'runtime-not-identified'
-  discardMcpReady(mcpReadyFile)
-  const stage = report.stage || 'prompt-not-seen'
-  const detail = { name: friendlyName, fleet_id: fleetId, path: launchPath, stage, runtime: owned }
-  if (delivered || stage === 'submit-unconfirmed') {
-    const clearError = await mark(null)
-    const markNote = clearError ? { kickoffMarkError: `@tlda-kickoff could not be cleared on ${owned.sessionId || tmuxSession}: ${clearError}` } : {}
-    if (delivered) return { kickoff: 'delivered', ...markNote }
-    recordKickoffFailure(tmuxSession, params.crashLogPath, { ...detail, error: report.error || null }, 'claude-kickoff-outcome-unknown')
-    return {
-      kickoff: 'submission-outcome-unknown',
-      kickoffNote: `Submission of the kickoff was attempted in ${tmuxSession}, outcome unknown: ${report.error || `the pane never showed it leave the composer within ${seconds}s`}. Claude was left running and nothing was typed again.`,
-      ...markNote,
-    }
-  }
-  if (stage === 'composer-occupied') {
-    // The input may be a person's, so the runtime holding it is not stopped.
-    // It stays marked as awaiting its kickoff, and later wakes refuse it.
-    recordKickoffFailure(tmuxSession, params.crashLogPath, detail, 'claude-kickoff-not-delivered')
-    const error = new SpawnError('launch-failed', `Claude kickoff not delivered to ${friendlyName} (${fleetId}) in ${tmuxSession}: Claude's composer held ${report.composerChars} characters that are not startup residue (possibly a person's draft), so nothing was typed and the input was left in place. The runtime was left running in pane ${owned.paneId}, and its session stays marked as awaiting the kickoff, so later wakes refuse it.`, { fleetId, tmuxSession, stage, stopped: false, runtime: owned })
-    error.kickoffNotDelivered = true
-    throw error
-  }
-  const stop = await (deps.stopSessionRuntime || stopSessionRuntime)(owned, { tmuxSocket })
-  recordKickoffFailure(tmuxSession, params.crashLogPath, { ...detail, stop }, 'claude-kickoff-not-delivered')
-  const why = stage === 'mcp-tools-not-listed'
-    ? `Claude's prompt was up but its tlda MCP had not been asked for its tools after ${seconds}s`
-    : stage === 'runtime-not-owned'
-      ? `pane ${owned.paneId} no longer held the runtime this launch started, so nothing more was sent to it`
-      : stage === 'runtime-not-identified'
-        ? `the runtime this launch started could not be identified (${owned.error}), so nothing was typed`
-        : `no idle Claude prompt appeared within ${seconds}s`
-  let outcome
-  if (stop.stopped) {
-    // Other panes may keep the session; the mark was this pane's.
-    await mark(null)
-    outcome = `The runtime this wake started was stopped (pane ${owned.paneId}, pids ${stop.pids.join(', ')} gone); the next wake starts it again.`
-  }
-  else if (stop.refused) outcome = `The runtime was not stopped: ${stop.error}${stop.found ? `; found ${JSON.stringify(stop.found)}` : ''}.`
-  else outcome = `Stopping the runtime this wake started did not finish: pids ${stop.remaining.join(', ')} still running${stop.error ? ` (${stop.error})` : ''}.`
-  if (!stop.stopped) outcome += ' Its session stays marked as awaiting the kickoff, so later wakes refuse it.'
-  const error = new SpawnError('launch-failed', `Claude kickoff not delivered to ${friendlyName} (${fleetId}) in ${tmuxSession}: ${why}. ${outcome}`, { fleetId, tmuxSession, stage, stopped: stop.stopped, refused: !!stop.refused, remainingPids: stop.remaining, runtime: owned })
-  // Not retried by a wake: another attempt waits out the same gate.
-  error.kickoffNotDelivered = true
-  throw error
-}
-
-// spawnTmux refused to start Claude because its session could not be marked.
-function claudeLaunchRefused(error, { tmuxSession, friendlyName, fleetId }) {
-  if (!error?.kickoffMarkFailed) return error
-  const refused = new SpawnError('launch-failed', `Claude was not launched for ${friendlyName} (${fleetId}): ${error.message}.`, { fleetId, tmuxSession, stage: 'kickoff-mark-failed', launched: false })
-  refused.kickoffNotDelivered = true
-  return refused
-}
-
-// A wake that finds a live Claude runtime asks its session whether the launch
-// that started it delivered the kickoff.
-async function refuseUndeliveredClaudeRuntime(deps, { tmuxSession, friendlyName, fleetId, params }) {
-  let markValue
-  try {
-    markValue = await (deps.readKickoffMark || readKickoffMark)(tmuxSession, { tmuxSocket: params.tmuxSocket })
-  } catch (error) {
-    throw new SpawnError('launch-failed', `Wake of ${friendlyName} (${fleetId}) found a Claude runtime in ${tmuxSession} and could not read whether its kickoff was delivered: ${error.message}.`, { fleetId, tmuxSession })
-  }
-  if (markValue !== 'pending') return
-  let runtime
-  try {
-    runtime = await (deps.describeSessionRuntime || describeSessionRuntime)(tmuxSession, { tmuxSocket: params.tmuxSocket })
-  } catch (error) {
-    runtime = { error: error.message }
-  }
-  throw new SpawnError('launch-failed', `Wake of ${friendlyName} (${fleetId}): the launch that started the Claude runtime in ${tmuxSession} has not delivered its kickoff; runtime still present: ${JSON.stringify(runtime)}.`, { fleetId, tmuxSession, runtime, kickoff: 'pending' })
+  const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: true, sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
+  if (!launched) return { ok: true, fleetId, tmuxSession, harness: 'claude', model, resumeId: sessionId, alreadyAlive: true }
+  return { ok: true, fleetId, tmuxSession, harness: 'claude', model, resumeId: sessionId, enrolled: !!params.enroll }
 }
 
 export async function spawn(params = {}) {

@@ -4,7 +4,6 @@
  */
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { markMcpToolsListed } from '../shared/mcp-ready.mjs';
 import { readSourceLookup, lineInLookup } from '../shared/source-lookup.mjs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -16,6 +15,7 @@ import {
   getFleetTools,
   handleFleetTool,
   initFleet,
+  noteClientListedTools,
   noteClientRequest,
   operationMailboxStartedResult,
   setAgentPreambleDoc,
@@ -1995,12 +1995,10 @@ const server = new Server(
   }
 );
 
-// List available tools
-// Claude asking for the tools is the moment its session can call them; the
-// launcher waits for this before typing the kickoff (shared/mcp-ready.mjs).
-let _toolsListedMarked = false;
+// List available tools. Claude asking for them releases the unread-mail
+// notice that starts a woken Claude's first turn (noteClientListedTools).
 server.setRequestHandler(ListToolsRequestSchema, async () => {
-  if (!_toolsListedMarked) _toolsListedMarked = markMcpToolsListed(process.env.FLEET_MCP_READY_FILE);
+  noteClientListedTools();
   return listTools();
 });
 const listTools = () => ({
