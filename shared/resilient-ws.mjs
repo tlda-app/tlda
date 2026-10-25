@@ -16,7 +16,7 @@ import { sendWithTransportDiagnostics } from './ws-transport-diagnostics.mjs'
 export function isLocalWss(url) {
   let parsed
   try { parsed = new URL(url) } catch { return false }
-  return parsed.protocol === 'wss:' && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)
+  return parsed.protocol === 'wss:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
 }
 
 export class ResilientWS {
