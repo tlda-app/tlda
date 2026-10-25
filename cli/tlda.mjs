@@ -82,6 +82,7 @@ import {
 } from '../agent-launch/permission-ledger.mjs'
 import { createLocalAgentLedger } from '../agent-launch/local-agent-ledger.mjs'
 import { MintStore } from '../daemon/mint-store.mjs'
+import { restartMcpTarget, RESTART_MCP_MAX_ATTEMPTS } from './lib/restart-mcp-target.mjs'
 import { sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { NO_CAP, agentCapCommandPlan, awakeLocalAgentBindings } from '../daemon/agent-cap.mjs'
 import { wsMintShell, wsReserveShell } from '../agent-launch/register.mjs'
@@ -7247,22 +7248,13 @@ async function restartMcpAgents(rest) {
         const name = pending[i]
         process.stdout.write(`restart-mcp ${name} … `)
         try {
-          let stored = mintStore.resolve(name)
-          if (!stored) {
-            const matches = mintStore.getAllByFriendlyName(name)
-            if (matches.length > 1) {
-              const environments = [...new Set(matches.map(match => match.envName || '(unset)'))].sort()
-              const resolutionError = new Error(`multiple local agents named "${name}" exist across environments: ${environments.join(', ')}`)
-              resolutionError.permanent = true
-              throw resolutionError
-            }
-            stored = matches[0] || null
-          }
-          if (!stored) {
-            const resolutionError = new Error(`no local agent found for "${name}"`)
+          const choice = restartMcpTarget(name, mintStore.resolve(name), mintStore.getAllByFriendlyName(name))
+          if (choice.error) {
+            const resolutionError = new Error(choice.error)
             resolutionError.permanent = true
             throw resolutionError
           }
+          const stored = choice.target
           const res = await callLocalDaemonLifecycle('restart', {
             mint_id: stored.mintId,
             agent_id: stored.fleetId,
@@ -7285,7 +7277,14 @@ async function restartMcpAgents(rest) {
             failed++
             continue
           }
-          // This target remains pending and is retried after the other targets run.
+          // This target remains pending and is retried after the other targets run,
+          // up to the bound: a refusal that repeats is not going to clear itself.
+          if (attempt >= RESTART_MCP_MAX_ATTEMPTS) {
+            console.log(`failed after ${attempt} attempts: ${e?.message || String(e)}`)
+            pending.splice(i, 1)
+            failed++
+            continue
+          }
           console.log(`unfinished: ${e?.message || String(e)}`)
         }
       }
