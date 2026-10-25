@@ -17,10 +17,18 @@ if [ ! -f "$ROLE/config/imac.env" ]; then
   echo "role-start: $ROLE/config/imac.env is missing" >&2
   exit 1
 fi
+# The broker password is never taken from the environment this script was
+# started in, nor from imac.env: it is read from its own file below and handed
+# to the broker's config and the testing server alone.
+unset TLDA_BROKER_PASSWORD
 # shellcheck disable=SC1091
 set -a
 . "$ROLE/config/imac.env"
 set +a
+if [ -n "${TLDA_BROKER_PASSWORD+set}" ]; then
+  echo "role-start: FATAL: $ROLE/config/imac.env sets TLDA_BROKER_PASSWORD, which would reach every role process; it belongs in $ROLE/config/secrets/TLDA_BROKER_PASSWORD (mode 600) instead. Move it there and remove it from imac.env." >&2
+  exit 1
+fi
 export PATH="$ROLE/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 # Deployment values come from the private $ROLE/config/imac.env, never from this
@@ -152,20 +160,28 @@ launch() {
 BROKER_TEMPLATE="$CHECKOUT/config/examples/nats-server.conf"
 if [ -f "$BROKER_TEMPLATE" ]; then
   NATS_SERVER=$(command -v nats-server) || { echo "role-start: FATAL: this checkout needs the message broker and nats-server is not on PATH ($PATH)" >&2; exit 1; }
-  case "${TLDA_BROKER_PASSWORD:-}" in
-    "") echo "role-start: FATAL: TLDA_BROKER_PASSWORD is not set in $ROLE/config/imac.env" >&2; exit 1 ;;
-    *[!A-Za-z0-9_-]*) echo "role-start: FATAL: TLDA_BROKER_PASSWORD in $ROLE/config/imac.env has characters other than letters, digits, - and _" >&2; exit 1 ;;
+  BROKER_PASSWORD_FILE="$ROLE/config/secrets/TLDA_BROKER_PASSWORD"
+  if [ ! -f "$BROKER_PASSWORD_FILE" ] || [ -L "$BROKER_PASSWORD_FILE" ]; then
+    echo "role-start: FATAL: this checkout needs the message broker's password in $BROKER_PASSWORD_FILE (a regular file, mode 600)" >&2
+    exit 1
+  fi
+  broker_password=$(cat "$BROKER_PASSWORD_FILE")
+  case "$broker_password" in
+    "") echo "role-start: FATAL: $BROKER_PASSWORD_FILE is empty" >&2; exit 1 ;;
+    *[!A-Za-z0-9_-]*) echo "role-start: FATAL: $BROKER_PASSWORD_FILE has characters other than letters, digits, - and _" >&2; exit 1 ;;
   esac
   BROKER_CONF="$DATA/broker/nats-server.conf"
-  # awk reads the password from the environment, so it is on no command line.
+  # awk reads the password from its own environment, so it is on no command
+  # line and is not exported to anything else.
   (
     umask 077
-    BROKER_STORE="$DATA/broker/jetstream" awk '{
+    TLDA_BROKER_PASSWORD="$broker_password" BROKER_STORE="$DATA/broker/jetstream" awk '{
       gsub(/@PORT@/, "4222"); gsub(/@WEBSOCKET_PORT@/, "4223")
       gsub(/@STORE_DIR@/, ENVIRON["BROKER_STORE"]); gsub(/@SERVER_PASSWORD@/, ENVIRON["TLDA_BROKER_PASSWORD"])
       print
     }' "$BROKER_TEMPLATE" >"$BROKER_CONF.tmp"
   ) || { echo "role-start: FATAL: could not render $BROKER_CONF from $BROKER_TEMPLATE" >&2; exit 1; }
+  unset broker_password
   chmod 600 "$BROKER_CONF.tmp" && mv "$BROKER_CONF.tmp" "$BROKER_CONF" || exit 1
   if grep -q '@[A-Z_]*@' "$BROKER_CONF"; then
     echo "role-start: FATAL: $BROKER_CONF still has placeholders: $(grep -o '@[A-Z_]*@' "$BROKER_CONF" | sort -u | tr '\n' ' ')" >&2
@@ -204,11 +220,13 @@ for name in $(env | sed -n 's/^\(TLDA_LAUNCH_TOKEN[A-Za-z0-9_]*\)=.*/\1/p'); do
 done
 
 # Credentials the testing server alone holds (a cloud machine's launch-routine
-# fire token): one mode-600 file per variable under $ROLE/config/secrets,
-# written by the role config apply. Each is exported inside the testing loop,
-# so a value never appears on a command line and never reaches another process,
-# least of all the build executor, which runs document code.
-TESTING_SECRETS="for f in '$ROLE/config/secrets'/TLDA_LAUNCH_TOKEN*; do [ -f \"\$f\" ] && [ ! -L \"\$f\" ] || continue; case \"\${f##*/}\" in *[!A-Z0-9_]*) continue ;; TLDA_LAUNCH_TOKEN|TLDA_LAUNCH_TOKEN_?*) export \"\${f##*/}=\$(cat \"\$f\")\" ;; esac; done;"
+# fire token, written by the role config apply; the message broker's password):
+# one mode-600 file per variable under $ROLE/config/secrets. Each is exported
+# inside the testing loop, so a value never appears on a command line and never
+# reaches another process, least of all the build executor, which runs document
+# code. The server takes the broker password out of its own environment as it
+# starts, so what it spawns does not inherit it either (takeBrokerPassword).
+TESTING_SECRETS="for f in '$ROLE/config/secrets'/TLDA_LAUNCH_TOKEN* '$ROLE/config/secrets/TLDA_BROKER_PASSWORD'; do [ -f \"\$f\" ] && [ ! -L \"\$f\" ] || continue; case \"\${f##*/}\" in *[!A-Z0-9_]*) continue ;; TLDA_LAUNCH_TOKEN|TLDA_LAUNCH_TOKEN_?*|TLDA_BROKER_PASSWORD) export \"\${f##*/}=\$(cat \"\$f\")\" ;; esac; done;"
 
 launch testing "unified-server.mjs --i-am-tlda-cli (testing)" \
   "$TESTING_SECRETS cd '$CHECKOUT/server' && PORT=5176 TLDA_CONFIG_DIR='$DATA/tlda-config' TLDA_FLEET_DB='$DATA/tlda-config/fleet.db' PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_COPY_RECEIVE=1 TLDA_PREVIEW_COPY_PORT=5181 TLDA_PREVIEW_COPY_HOST=127.0.0.1 TLDA_STATIC_DIR='$DATA/static-site' $TESTING_PREVIEW TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \

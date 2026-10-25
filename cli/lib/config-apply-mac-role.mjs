@@ -411,7 +411,7 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   console.log(`Role: ${role}; revision: ${sha}; changed configuration files: ${rows.length}`)
   for (const row of rows) console.log(`  ${row.source} -> ${row.installed}`)
   if (diskHealthChanged) console.log('  Change disk health settings only; thresholds and recipients remain fixed by the installed schema.')
-  if (brokerChanged) console.log(`  Change broker settings only (${newConfig.broker ? 'set' : 'removed'}). A server that reads them needs the broker running and ${newConfig.broker?.passwordEnv || 'its password variable'} set; neither is changed here.`)
+  if (brokerChanged) console.log(`  Change broker settings only (${newConfig.broker ? 'set' : 'removed'}). A server that reads them needs the broker running and its password in config/secrets/${newConfig.broker?.passwordEnv || 'TLDA_BROKER_PASSWORD'}; neither is changed here.`)
   if (ownerLabelEnrollmentChanged) console.log('  Change owner-controlled label policy only. Labels are unverified: the same bearer can select other labels or use a fresh label after revocation while capacity remains.')
   for (const binding of newConfig.hostedEvents.bindings) {
     if (binding.openaiCloud && !oldConfig.hostedEvents.bindings.find(row => row.recipientId === binding.recipientId)?.openaiCloud) console.log(`  Configure OpenAI conversation for ${binding.recipientId}`)

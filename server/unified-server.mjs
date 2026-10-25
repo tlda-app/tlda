@@ -114,7 +114,8 @@ import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, require
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
-import { createFleetBroker, proxyBrokerUpgrade } from './lib/fleet-broker.mjs'
+import { createFleetBroker, proxyBrokerUpgrade, takeBrokerPassword } from './lib/fleet-broker.mjs'
+import { createHeldNotifications } from './lib/held-notifications.mjs'
 import { startDaemonBrokerLink } from './lib/daemon-broker-link.mjs'
 import { createCliQueue, createRoutineFire } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
@@ -4048,6 +4049,8 @@ initAuth()
 // Express app
 const app = express()
 const serverRuntimeConfig = loadServerConfig()
+// Out of the environment before anything is spawned: see takeBrokerPassword.
+const brokerPasswordEnvironment = takeBrokerPassword(serverRuntimeConfig.broker)
 const serveCourseContent = serverRuntimeConfig.serveCourseContent !== false
 const dataDiskHealth = createDataDiskHealth({
   dbPath: fleetStore.resolvedDbPath,
@@ -4074,13 +4077,13 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
 }) : null
 // The message broker: how agents are notified (docs/messaging-broker.md).
 // Not awaited: an unreachable broker must not hold up startup. Until it
-// connects, a notification is held (holdNotification) and released once it
+// connects, a notification is held (heldNotifications) and released once it
 // does, and again after each reconnect.
 let fleetBroker = null
 // Daemons are reached only through the broker too; see startDaemonBrokerLink.
 let daemonBrokerLink = null
 if (serverRuntimeConfig.broker) {
-  createFleetBroker(serverRuntimeConfig.broker).then(
+  createFleetBroker(serverRuntimeConfig.broker, { environment: brokerPasswordEnvironment }).then(
     async broker => {
       fleetBroker = broker
       broker.onReconnect(() => { void releaseHeldNotifications('reconnect') })
@@ -7565,30 +7568,6 @@ async function publishAgentNotification(agent, text, traceId, source = {}) {
   }
 }
 
-// A notification the broker did not take is held here, in memory, and sent
-// again through requestWake once the broker is back (its reconnect, or the
-// retry tick), so a sleeping recipient is still woken. Bounded: at most
-// HELD_NOTIFICATION_MAX at once, each for HELD_NOTIFICATION_MAX_AGE_MS. A
-// notification given up, or lost with a server restart, leaves its message
-// accepted and unread in the inbox, and the event's delivery record says so;
-// `notified` is recorded only once the broker has acknowledged the publish.
-const HELD_NOTIFICATION_MAX = 10_000
-const HELD_NOTIFICATION_MAX_AGE_MS = 6 * 60 * 60 * 1000
-const HELD_NOTIFICATION_RETRY_MS = 15_000
-const heldNotifications = new Map()
-let releasingHeldNotifications = false
-
-function holdNotification({ agentId, text, asker, traceId, source, reason }) {
-  const key = notificationMsgId(agentId, source) || `held:${agentId}:${randomUUID()}`
-  const existing = heldNotifications.get(key)
-  if (!existing && heldNotifications.size >= HELD_NOTIFICATION_MAX) {
-    return { held: false, refused: `${heldNotifications.size} notifications already held, the most this server keeps` }
-  }
-  const heldAt = existing?.heldAt || new Date().toISOString()
-  heldNotifications.set(key, { agentId, text, asker, traceId, source, heldAt, reason })
-  return { held: true, heldAt }
-}
-
 // Rewrites this recipient's entries in a chat event's delivery record.
 async function recordNotificationOutcome(item, change) {
   const eventId = item.source?.sourceEventId
@@ -7603,28 +7582,25 @@ async function recordNotificationOutcome(item, change) {
   }))
 }
 
-async function releaseHeldNotifications(trigger) {
-  if (releasingHeldNotifications || !heldNotifications.size || !fleetBroker?.connected()) return
-  releasingHeldNotifications = true
-  try {
-    for (const [key, item] of [...heldNotifications]) {
-      if (!fleetBroker.connected()) break
-      heldNotifications.delete(key)
-      const ageMs = Date.now() - Date.parse(item.heldAt)
-      if (ageMs > HELD_NOTIFICATION_MAX_AGE_MS) {
-        if (item.traceId) controlPlaneTraces.append({ trace_id: item.traceId, component: 'server', operation: 'notify.held', status: 'given-up', detail: { agent: item.agentId, held_since: item.heldAt, reason: item.reason } })
-        await recordNotificationOutcome(item, { delivery: 'accepted', reason: `notification not delivered: the broker did not take it from ${item.heldAt} for ${Math.round(ageMs / 60000)} minutes (${item.reason})` }).catch(() => {})
-        continue
-      }
-      const result = await requestWake(item.agentId, item.text, item.asker, item.traceId, item.source)
-      if (result?.status === 'notification-held') break
-      if (item.traceId) controlPlaneTraces.append({ trace_id: item.traceId, component: 'server', operation: 'notify.held', status: result?.ok ? 'released' : 'not-released', detail: { agent: item.agentId, held_since: item.heldAt, trigger, status: result?.status || null, reason: result?.reason || null } })
-      if (result?.ok) await recordNotificationOutcome(item, { delivery: 'notified', notified_at: new Date().toISOString(), held_since: item.heldAt, reason: undefined }).catch(() => {})
-    }
-  } finally {
-    releasingHeldNotifications = false
-  }
-}
+// Notifications the broker did not take: server/lib/held-notifications.mjs.
+const HELD_NOTIFICATION_RETRY_MS = 15_000
+const heldNotifications = createHeldNotifications({
+  keyFor: notificationMsgId,
+  connected: () => !!fleetBroker?.connected(),
+  wake: (item, { heldSince }) => requestWake(item.agentId, item.text, item.asker, item.traceId, item.source, { heldSince }),
+  onGivenUp: async (item, ageMs) => {
+    if (item.traceId) controlPlaneTraces.append({ trace_id: item.traceId, component: 'server', operation: 'notify.held', status: 'given-up', detail: { agent: item.agentId, held_since: item.heldAt, reason: item.reason } })
+    await recordNotificationOutcome(item, { delivery: 'accepted', reason: `notification not delivered: the broker did not take it from ${item.heldAt} for ${Math.round(ageMs / 60000)} minutes (${item.reason})` }).catch(() => {})
+  },
+  onReleased: async (item, result, trigger) => {
+    if (item.traceId) controlPlaneTraces.append({ trace_id: item.traceId, component: 'server', operation: 'notify.held', status: 'released', detail: { agent: item.agentId, held_since: item.heldAt, trigger, status: result?.status || null } })
+    await recordNotificationOutcome(item, { delivery: 'notified', notified_at: new Date().toISOString(), held_since: item.heldAt, reason: undefined }).catch(() => {})
+  },
+  onNotReleased: async (item, result, trigger) => {
+    if (item.traceId) controlPlaneTraces.append({ trace_id: item.traceId, component: 'server', operation: 'notify.held', status: 'not-released', detail: { agent: item.agentId, held_since: item.heldAt, trigger, status: result?.status || null, reason: result?.reason || null } })
+  },
+})
+const releaseHeldNotifications = trigger => heldNotifications.release(trigger)
 
 setInterval(() => { void releaseHeldNotifications('retry') }, HELD_NOTIFICATION_RETRY_MS).unref()
 
@@ -7731,7 +7707,9 @@ async function reportNotificationSymptom(agent, symptom, traceId = null) {
   }
 }
 
-async function requestWake(agentId, nudgeText = null, asker = null, traceId = null, source = {}) {
+// `heldSince`: a held notification being sent again keeps its first hold time
+// if the broker refuses it once more (server/lib/held-notifications.mjs).
+async function requestWake(agentId, nudgeText = null, asker = null, traceId = null, source = {}, { heldSince = null } = {}) {
   const agent = await fleetStore.getAgent(agentId)
   if (!agent) return { ok: false, delivered: false, skipped: true, reason: 'missing-agent' }
   if (agent.dead) return { ok: false, delivered: false, skipped: true, reason: 'dead-agent' }
@@ -7797,7 +7775,7 @@ async function requestWake(agentId, nudgeText = null, asker = null, traceId = nu
   if (!nudgeText) return { ok: false, delivered: false, skipped: true, reason: 'no-notification-text' }
   const notification = await publishAgentNotification(agent, nudgeText, traceId, source)
   if (!notification.ok) {
-    const held = serverRuntimeConfig.broker ? holdNotification({ agentId, text: nudgeText, asker, traceId, source, reason: notification.error || notification.reason }) : null
+    const held = serverRuntimeConfig.broker ? heldNotifications.hold({ agentId, text: nudgeText, asker, traceId, source, reason: notification.error || notification.reason, heldSince }) : null
     const status = held?.held ? 'notification-held' : 'notification-not-published'
     if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'wake.request', status, detail: { agent: agentId, reason: notification.reason, error: notification.error || null, ...(held ? { held_since: held.heldAt, held_refused: held.refused || null } : {}) } })
     return { ok: false, delivered: false, status, reason: notification.reason, ...(notification.error ? { error: notification.error } : {}), ...(held?.held ? { heldSince: held.heldAt } : {}), ...(held?.refused ? { heldRefused: held.refused } : {}) }
@@ -9884,7 +9862,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     }
     // Broker notifications are published before the reply, so `notified` in
     // the receipt and the stored record means the broker took it. One it did
-    // not take is held (holdNotification) and recorded as accepted until then.
+    // not take is held (heldNotifications) and recorded as accepted until then.
     const heldOutcomes = new Map()
     for (const wake of wakeRequests.filter(w => !w.offBroker)) {
       const result = await requestWake(wake.to, wake.text, wake.asker, wake.traceId, wake.source)
@@ -11487,10 +11465,13 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       try { existing.close() } catch {}
       daemonConnections.delete(daemonKey)
     }
-    // On the broker every daemon on an address shares one connection, so a
-    // hello from another boot on it is the same contest as a second socket
-    // above: the registered daemon holds the address while it is still heard.
-    if (existing === ws && ws._bootId != null && String(ws._bootId) !== String(boot_id ?? '')) {
+    // On the broker every daemon on an address shares one connection, so every
+    // later hello on it is the same contest as a second socket above, decided
+    // the same way: the registered daemon holds the address while it is still
+    // heard. Including a hello naming the registered boot: from the same
+    // install it is that daemon reconnecting, from another it is refused, and
+    // either way it decides before anything about the address is overwritten.
+    if (existing === ws && ws._bootId != null) {
       const decision = daemonHelloDecision({
         existing: { open: typeof ws.heardBoot === 'function' ? ws.heardBoot(ws._bootId) : ws.readyState === 1, bootId: ws._bootId || 0, installPath: ws._installPath },
         incoming: { bootId: boot_id || 0, installPath: install_path },
@@ -11502,7 +11483,10 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
           : `daemon address ${daemonKey} is already held live by a different daemon install (${ws._installPath || 'unknown'}); refusing this one (${install_path || 'unknown'})`
         console.warn(`[fleet-daemon] REFUSED daemon-hello: ${reason}`)
         traceGate1('hello-refused', { daemon_key: daemonKey, boot_id, connection_attempt_id, ws_session_id: ws._wsSessionId })
-        ws.send(JSON.stringify({ type: 'daemon-evict', reason, held_by_boot_id: ws._bootId || 0, refused_boot_id: boot_id || 0 }))
+        // Every daemon on the address reads this; it names the install as well
+        // as the boot, so a refused hello that copied the owner's boot does
+        // not send the owner away.
+        ws.send(JSON.stringify({ type: 'daemon-evict', reason, held_by_boot_id: ws._bootId || 0, refused_boot_id: boot_id || 0, refused_install_path: install_path || null }))
         return
       }
     }

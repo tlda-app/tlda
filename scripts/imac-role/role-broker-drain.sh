@@ -21,5 +21,13 @@ set -a
 . "$ROLE/config/imac.env"
 set +a
 export PATH="$ROLE/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+unset TLDA_BROKER_PASSWORD
 cd "$CHECKOUT" || exit 1
-TLDA_CONFIG_DIR="$DATA/tlda-config" exec node bin/broker-drain-check.mjs
+# The check logs in as the server; its password is read from its own file
+# into the check's environment alone (role-start.sh).
+BROKER_PASSWORD_FILE="$ROLE/config/secrets/TLDA_BROKER_PASSWORD"
+if [ ! -f "$BROKER_PASSWORD_FILE" ] || [ -L "$BROKER_PASSWORD_FILE" ]; then
+  echo "role-broker-drain: FATAL: $BROKER_PASSWORD_FILE is missing or not a regular file, so the broker cannot be checked" >&2
+  exit 1
+fi
+TLDA_BROKER_PASSWORD=$(cat "$BROKER_PASSWORD_FILE") TLDA_CONFIG_DIR="$DATA/tlda-config" exec node bin/broker-drain-check.mjs

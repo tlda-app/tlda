@@ -238,8 +238,12 @@ The deploy also requires the testing server's `/api/health` to report
 
 At the cutover the operator provides `nats-server` 2.11 or later on `PATH`
 (e.g. `/opt/homebrew/bin` from `brew install nats-server`) and
-`TLDA_BROKER_PASSWORD` in `config/imac.env`, a new random value of letters,
-digits, `-` and `_`; the broker section is applied ahead of time with the
+the broker password in `config/secrets/TLDA_BROKER_PASSWORD` (mode 600, in
+the mode-700 `config/secrets`), a new random value of letters, digits, `-` and
+`_`. It is not put in `config/imac.env`, which every role process receives and
+which `role-start.sh` refuses when it sets it: the password goes to the broker's
+config and the testing server alone, and the server drops it from its own
+environment as it starts, so builds and project scripts never see it; the broker section is applied ahead of time with the
 broker-only config apply above. Without the binary or the password, a broker
 checkout refuses to start the role and says which is missing. `role-start.sh`,
 `role-stop.sh`, `role-ports.sh`, `role-status.sh`, `role-broker-drain.sh` and

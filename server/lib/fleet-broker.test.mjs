@@ -151,3 +151,13 @@ test('with the broker gone, a publish rejects rather than hanging', NEED_NATS, a
   await assert.rejects(broker.publishNotification({ agentId: 'fleet:a', text: '📬 after', priority: 'normal', msgId: '2:fleet:a' }))
   await broker.close()
 })
+
+test('the server takes its broker password out of the environment it would hand to children', async () => {
+  const { takeBrokerPassword, brokerCredentials } = await import('./fleet-broker.mjs')
+  const environment = { TLDA_BROKER_PASSWORD: 'sentinel-pw', PATH: '/bin' }
+  const config = { user: 'tlda-server', passwordEnv: 'TLDA_BROKER_PASSWORD' }
+  const kept = takeBrokerPassword(config, environment)
+  assert.deepEqual(environment, { PATH: '/bin' }, 'gone from the environment children inherit')
+  assert.deepEqual(brokerCredentials(config, kept), { user: 'tlda-server', pass: 'sentinel-pw' }, 'and still there for the broker connection')
+  assert.deepEqual(takeBrokerPassword({}, { X: '1' }), {}, 'no broker password configured: nothing taken')
+})

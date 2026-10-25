@@ -26,10 +26,41 @@ async function waitFor(socket, match, what, timeoutMs = 20_000) {
   }
 }
 
-const hello = (bootId, installPath) => ({
+const hello = (bootId, installPath, attempt = `attempt-${bootId}`) => ({
   type: 'daemon-hello', machine_id: 'own', env_name: 'test', boot_id: bootId, install_path: installPath,
-  hostname: 'own.local', version: 'test', connection_attempt_id: `attempt-${bootId}`,
+  hostname: 'own.local', version: 'test', connection_attempt_id: attempt,
 })
+
+async function ownershipRig(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'hello-ownership-'))
+  const broker = await startTestBroker(dir)
+  const saved = { ...process.env }
+  Object.assign(process.env, broker.serverEnv, { TLDA_TLS_CERT: join(dir, 'no-cert.pem'), TLDA_TLS_KEY: join(dir, 'no-key.pem') })
+  const port = await unusedPort()
+  let server
+  try { server = await startServer({ port, projectsDir: join(dir, 'projects'), fleetDb: join(dir, 'fleet.db') }) }
+  finally { for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]; Object.assign(process.env, saved) }
+  const sockets = []
+  t.after(async () => {
+    for (const socket of sockets) await socket.close()
+    await stopServer(server)
+    broker.stop()
+    removeTempDir(dir)
+  })
+  // Each daemon's own transport on the shared address; each sees every frame.
+  const daemon = async bootId => {
+    const socket = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'own', envName: 'test', bootId })
+    sockets.push(socket)
+    return socket
+  }
+  const welcomed = attempt => m => m.type === 'daemon-welcome' && m.connection_attempt_id === attempt
+
+  for (const deadline = Date.now() + 30_000; (await fetch(`${server.origin}/api/health`).then(r => r.json())).broker !== 'up';) {
+    if (Date.now() > deadline) throw new Error('the server did not report its broker up within 30s')
+    await sleep(100)
+  }
+  return { server, daemon, welcomed }
+}
 
 test('a live daemon keeps its address against another install and an older boot; a newer boot takes over', NEED_NATS, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'hello-ownership-'))
@@ -93,4 +124,33 @@ test('a live daemon keeps its address against another install and an older boot;
   restarted.send(hello(3000, '/srv/tlda/daemon'))
   await waitFor(restarted, welcomed('attempt-3000'), 'welcome for the newer boot')
   await waitFor(owner, m => m.type === 'daemon-evict' && String(m.replaced_by_boot_id) === '3000', 'the older boot told to exit')
+})
+
+test('a hello copying the owner\'s boot from another install is refused and changes nothing; the owner reconnecting is accepted', NEED_NATS, async t => {
+  const { server, daemon, welcomed } = await ownershipRig(t)
+  const owner = await daemon(1000)
+  owner.send(hello(1000, '/srv/tlda/daemon'))
+  await waitFor(owner, welcomed('attempt-1000'), 'welcome for the owner')
+
+  // The same boot id, from a different install and connection.
+  const rogue = await daemon(1000)
+  rogue.send(hello(1000, '/tmp/rogue/daemon', 'attempt-rogue'))
+  const refused = await waitFor(rogue, m => m.type === 'daemon-evict' && m.refused_install_path === '/tmp/rogue/daemon', 'refusal of the other install')
+  assert.equal(String(refused.refused_boot_id), '1000')
+  assert.match(refused.reason, /different daemon install/)
+  assert.equal(owner._testMessages.some(welcomed('attempt-rogue')), false, 'it is not welcomed')
+  // The owner reads the refusal too; it names the other install, so it is not the owner's.
+  assert.equal(owner._testMessages.some(m => m.type === 'daemon-evict' && (m.refused_install_path ?? '/srv/tlda/daemon') === '/srv/tlda/daemon' && String(m.refused_boot_id) === '1000'), false, 'no refusal names the owner')
+
+  // The owner's own reconnect (same boot, same install) is the same daemon, and is accepted.
+  owner.send(hello(1000, '/srv/tlda/daemon', 'attempt-1000-again'))
+  await waitFor(owner, welcomed('attempt-1000-again'), 'welcome for the owner reconnecting')
+
+  // The address still belongs to the owner's install: its newer boot takes over,
+  // which a stolen install path would have refused.
+  await rogue.close()
+  const restarted = await daemon(3000)
+  restarted.send(hello(3000, '/srv/tlda/daemon'))
+  await waitFor(restarted, welcomed('attempt-3000'), 'welcome for the owner\'s newer boot')
+  assert.ok((await fetch(`${server.origin}/api/health`).then(r => r.json())).machines.includes('own:test'))
 })

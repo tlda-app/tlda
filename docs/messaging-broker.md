@@ -208,7 +208,8 @@ releases start on the same file.
 **Before the window**, on the serving machine:
 
 1. `nats-server` 2.11 or later on the role's `PATH`;
-2. `TLDA_BROKER_PASSWORD` in the role's `config/imac.env`;
+2. the broker password in the role's `config/secrets/TLDA_BROKER_PASSWORD`
+   (mode 600), never in `config/imac.env`, which every role process receives;
 3. the role scripts (`role-start.sh`, `role-stop.sh`, `role-ports.sh`,
    `role-status.sh`, `role-broker-drain.sh`) and `role-deploy.mjs` installed
    from the broker release.

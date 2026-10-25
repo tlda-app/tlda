@@ -1,0 +1,63 @@
+import { randomUUID } from 'node:crypto'
+
+// A notification the broker did not take is held here, in memory, and sent
+// again through `wake` once the broker is back (its reconnect, or the retry
+// tick), so a sleeping recipient is still woken. Bounded: at most `maxEntries`
+// at once, each for `maxAgeMs` from when it was first held. A notification given
+// up, or lost with a server restart, leaves its message accepted and unread in
+// the inbox, and the event's delivery record says so; `notified` is recorded
+// only once the broker has acknowledged the publish.
+//
+// A release that fails holds the notification again through the same path
+// (`wake` -> requestWake -> hold); `wake` is handed the first hold time, which
+// that hold keeps, so neither the age limit nor `held_since` restarts on each
+// failed retry.
+export function createHeldNotifications({
+  keyFor,
+  connected,
+  wake,
+  onGivenUp = async () => {},
+  onReleased = async () => {},
+  onNotReleased = async () => {},
+  maxEntries = 10_000,
+  maxAgeMs = 6 * 60 * 60 * 1000,
+  now = () => Date.now(),
+}) {
+  const held = new Map()
+  let releasing = false
+
+  function hold({ agentId, text, asker, traceId, source, reason, heldSince = null }) {
+    const key = keyFor(agentId, source) || `held:${agentId}:${randomUUID()}`
+    const existing = held.get(key)
+    if (!existing && held.size >= maxEntries) {
+      return { held: false, refused: `${held.size} notifications already held, the most this server keeps` }
+    }
+    const heldAt = existing?.heldAt || heldSince || new Date(now()).toISOString()
+    held.set(key, { agentId, text, asker, traceId, source, heldAt, reason })
+    return { held: true, heldAt }
+  }
+
+  async function release(trigger) {
+    if (releasing || !held.size || !connected()) return
+    releasing = true
+    try {
+      for (const [key, item] of [...held]) {
+        if (!connected()) break
+        held.delete(key)
+        const ageMs = now() - Date.parse(item.heldAt)
+        if (ageMs > maxAgeMs) {
+          await onGivenUp(item, ageMs)
+          continue
+        }
+        const result = await wake(item, { heldSince: item.heldAt })
+        if (result?.status === 'notification-held') break
+        if (result?.ok) await onReleased(item, result, trigger)
+        else await onNotReleased(item, result, trigger)
+      }
+    } finally {
+      releasing = false
+    }
+  }
+
+  return { hold, release, size: () => held.size, entries: () => [...held.values()] }
+}

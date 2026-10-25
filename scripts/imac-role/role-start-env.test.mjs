@@ -13,7 +13,7 @@ import vm from 'node:vm'
 // role-stop.sh, whose pkill patterns are machine-wide.
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const start = join(checkout, 'scripts/imac-role/role-start.sh')
-const WATCHED = ['QUARTO_R', 'TLDA_PREVIEW_INTEGRATION', 'TLDA_PREVIEW_ARTIFACT_STORE', 'TLDA_PREVIEW_COURSE_PROJECT', 'TLDA_PREVIEW_PROJECT', 'TLDA_BUILD_UTILITY_SMALL', 'TLDA_LAUNCH_TOKEN', 'TLDA_LAUNCH_TOKEN_X', 'IMAC_SNEAK', 'OWNER_TOKEN']
+const WATCHED = ['QUARTO_R', 'TLDA_PREVIEW_INTEGRATION', 'TLDA_PREVIEW_ARTIFACT_STORE', 'TLDA_PREVIEW_COURSE_PROJECT', 'TLDA_PREVIEW_PROJECT', 'TLDA_BUILD_UTILITY_SMALL', 'TLDA_LAUNCH_TOKEN', 'TLDA_LAUNCH_TOKEN_X', 'IMAC_SNEAK', 'OWNER_TOKEN', 'TLDA_BROKER_PASSWORD']
 
 function scratchRole(t, imacEnv) {
   const home = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'role-start-env-')))
@@ -25,7 +25,7 @@ function scratchRole(t, imacEnv) {
   for (const name of ['imac-testing', 'imac-preview']) for (const file of ['server.yaml', 'daemon.yaml']) write(join(role, 'config/deployments', name, file), `${name}\n`)
   fs.mkdirSync(join(role, 'checkout/server'), { recursive: true })
   fs.mkdirSync(join(role, 'log'), { recursive: true })
-  write(join(role, 'bin/role-ports.sh'), 'require_ports_free() { return 0; }\nwait_for_ports_free() { return 0; }\n')
+  write(join(role, 'bin/role-ports.sh'), 'require_ports_free() { return 0; }\nwait_for_ports_free() { return 0; }\nwait_for_ports_bound() { return 0; }\n')
   const probe = join(home, 'probe.log')
   const report = WATCHED.map(name => `${name}=\${${name}-unset}`).join(' ')
   write(join(role, 'venv/bin/node'), `#!/bin/sh\necho "port=\${PORT-none} args=$* ${report}" >> '${probe}'\nexit 0\n`, 0o755)
@@ -116,6 +116,53 @@ test('the apply flow: a token installed by the apply and also present in its env
   for (const [name, line] of Object.entries(lines)) {
     assert.equal(value(line, 'TLDA_LAUNCH_TOKEN_X'), 'unset', `${name}: no inherited or imac.env launch token`)
     if (name !== 'testing') assert.equal(value(line, 'TLDA_LAUNCH_TOKEN'), 'unset', `${name}: the token does not reach it`)
+  }
+})
+
+// A checkout that runs the message broker: its config template, and a stub
+// nats-server that records what it was given.
+function withBroker(h) {
+  fs.mkdirSync(join(h.role, 'checkout/config/examples'), { recursive: true })
+  fs.writeFileSync(join(h.role, 'checkout/config/examples/nats-server.conf'), 'listen: 127.0.0.1:@PORT@\nstore: "@STORE_DIR@"\npassword: "@SERVER_PASSWORD@"\nws: @WEBSOCKET_PORT@\n')
+  fs.writeFileSync(join(h.role, 'venv/bin/nats-server'), `#!/bin/sh\necho "nats-server args=$* TLDA_BROKER_PASSWORD=\${TLDA_BROKER_PASSWORD-unset}" >> '${h.probe}'\nexec sleep 60\n`, { mode: 0o755 })
+}
+const brokerPassword = (h, value) => {
+  fs.mkdirSync(join(h.role, 'config/secrets'), { recursive: true, mode: 0o700 })
+  fs.writeFileSync(join(h.role, 'config/secrets/TLDA_BROKER_PASSWORD'), value, { mode: 0o600 })
+}
+
+test('the broker password reaches the broker config and the testing server alone, and never a command line', async t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\n')
+  withBroker(h)
+  const sentinel = `brokerSentinel_${process.pid}_${Date.now()}`
+  brokerPassword(h, sentinel)
+  const result = run(h, { TLDA_BROKER_PASSWORD: 'inherited_value' })
+  assert.equal(result.status, 0, result.stderr)
+  const lines = await seen(h, { ...PROCESSES, broker: 'nats-server args=' })
+  assert.equal(value(lines.testing, 'TLDA_BROKER_PASSWORD'), sentinel, 'the testing server has the password from its file')
+  for (const name of ['preview', 'executor', 'watcher', 'broker']) assert.equal(value(lines[name], 'TLDA_BROKER_PASSWORD'), 'unset', `the password does not reach ${name}`)
+  const conf = join(h.role, 'data/broker/nats-server.conf')
+  assert.match(fs.readFileSync(conf, 'utf8'), new RegExp(`password: "${sentinel}"`), 'the broker config carries it')
+  assert.equal(fs.statSync(conf).mode & 0o777, 0o600)
+  const commandLines = spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout
+  assert.ok(!commandLines.includes(sentinel), 'no process command line carries the password')
+  assert.ok(!fs.readFileSync(h.probe, 'utf8').includes('inherited_value'), 'an inherited password reaches nothing')
+})
+
+test('a broker password in imac.env, or none in its file, stops the boot before anything starts', t => {
+  for (const [name, env, setup, pattern] of [
+    ['set in imac.env', 'IMAC_QUARTO_R=$R\nTLDA_BROKER_PASSWORD=inImacEnv\n', h => brokerPassword(h, 'inFile'), /imac\.env sets TLDA_BROKER_PASSWORD, which would reach every role process; it belongs in .*config\/secrets\/TLDA_BROKER_PASSWORD/],
+    ['no file', 'IMAC_QUARTO_R=$R\n', () => {}, /needs the message broker's password in .*config\/secrets\/TLDA_BROKER_PASSWORD/],
+    ['an empty file', 'IMAC_QUARTO_R=$R\n', h => brokerPassword(h, ''), /TLDA_BROKER_PASSWORD is empty/],
+  ]) {
+    const h = scratchRole(t, env)
+    withBroker(h)
+    setup(h)
+    const result = run(h)
+    assert.equal(result.status, 1, `${name}: ${result.stdout}${result.stderr}`)
+    assert.match(result.stderr, pattern, name)
+    assert.ok(!result.stderr.includes('inImacEnv') && !result.stderr.includes('inFile'), `${name}: no value is printed`)
+    assert.deepEqual(fs.existsSync(join(h.role, 'run')) ? fs.readdirSync(join(h.role, 'run')) : [], [], `${name}: no loop was started`)
   }
 })
 

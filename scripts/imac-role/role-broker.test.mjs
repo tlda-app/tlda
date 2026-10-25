@@ -42,7 +42,7 @@ function renderConfig(dir, password) {
   fs.mkdirSync(join(data, 'broker'), { recursive: true })
   const conf = join(data, 'broker', 'nats-server.conf')
   execFileSync('sh', ['-c', `${render} && chmod 600 "$BROKER_CONF.tmp" && mv "$BROKER_CONF.tmp" "$BROKER_CONF"`], {
-    env: { PATH: process.env.PATH, DATA: data, BROKER_TEMPLATE: join(repoRoot, 'config/examples/nats-server.conf'), BROKER_CONF: conf, TLDA_BROKER_PASSWORD: password },
+    env: { PATH: process.env.PATH, DATA: data, BROKER_TEMPLATE: join(repoRoot, 'config/examples/nats-server.conf'), BROKER_CONF: conf, broker_password: password },
   })
   return conf
 }
