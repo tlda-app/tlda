@@ -5,8 +5,8 @@ import https from 'https'
 import os from 'os'
 import path from 'path'
 import tls from 'tls'
-import { WebSocket } from 'ws'
-import { getFleetServerUrl, getMachineId } from '../shared/config.mjs'
+import { getFleetServerUrl, getMachineId, getRwToken } from '../shared/config.mjs'
+import { ResilientWS } from '../shared/resilient-ws.mjs'
 import { activeEnvName, sanitizeSessionName } from './identity.mjs'
 import { createPermissionLedger, readDaemonConfig } from './permission-ledger.mjs'
 import { mintSubscriptionsFor, defaultSubscription } from '../shared/subscriptions.mjs'
@@ -27,6 +27,13 @@ function wsForm(url) {
 export function resolveApi({ env = process.env, config = null } = {}) {
   if (config !== null) throw new TypeError('resolveApi no longer accepts a legacy config object')
   return httpForm(getFleetServerUrl())
+}
+
+// The operator credential the other fleet clients send (mcp-server/fleet-tools.mjs):
+// a server that requires fleet authentication refuses the launcher without it.
+function credentialHeaders() {
+  const token = getRwToken()
+  return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
 export function tlsOptionsForApi(api) {
@@ -56,7 +63,7 @@ export async function apiJson(pathname, { api = resolveApi(), timeoutMs = 5000, 
   const opts = {
     ...(url.protocol === 'https:' ? { ca: tlsOptionsForApi(api).ca } : {}),
     method,
-    headers: payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : undefined,
+    headers: { ...credentialHeaders(), ...(payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {}) },
   }
   return await new Promise((resolve, reject) => {
     const req = lib.request(url, opts, (res) => {
@@ -222,66 +229,55 @@ function traceIdentityAttempt(detail) {
   process.stderr.write(`[spawn-trace] identity-ws ${JSON.stringify({ ts: new Date().toISOString(), ...detail })}\n`)
 }
 
-// One connect-then-ack round trip. Failures at either stage are traced with
-// the operation id and which stage failed, so a WS hiccup is diagnosable
-// instead of surfacing only as an opaque "timed out" spawn failure.
+// One connect-then-ack round trip over the fleet transport library, closed as
+// soon as it settles so the library never reconnects it: the caller's own
+// attempts are the retries. Failures at either stage are traced with the
+// operation id and which stage failed, so a WS hiccup is diagnosable instead
+// of surfacing only as an opaque "timed out" spawn failure.
 async function wsIdentityAttempt(type, requestId, wsPeer, wsUrl, msg, { api, timeoutMs, attempt }) {
-  // ws dials its own socket unless given an agent, which skips the proxy Node
-  // applies to its global agents under NODE_USE_ENV_PROXY (as in resilient-ws).
-  const agent = wsUrl.startsWith('wss:') ? https.globalAgent : http.globalAgent
-  const ws = new WebSocket(wsUrl, { agent, ...tlsOptionsForApi(api) })
-  try {
-    const opened = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`registration timed out connecting to ${wsUrl}`)), timeoutMs)
-      ws.once('open', () => {
-        clearTimeout(timer)
-        resolve()
-      })
-      ws.once('error', (e) => {
-        clearTimeout(timer)
-        reject(e)
-      })
-    })
-    try {
-      await opened
-    } catch (e) {
-      traceIdentityAttempt({ type, requestId, wsPeer, attempt, stage: 'connect', ok: false, error: e.message, timeoutMs })
-      throw e
-    }
-    traceIdentityAttempt({ type, requestId, wsPeer, attempt, stage: 'connect', ok: true })
-    const reply = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        ws.off('message', onMessage)
-        reject(new Error(`${type} timed out waiting for shell reservation ack from ${wsUrl}`))
-      }, timeoutMs)
-      const onMessage = (raw) => {
-        try {
-          const data = JSON.parse(raw.toString())
-          if (data.id !== requestId) return
-          clearTimeout(timer)
-          ws.off('message', onMessage)
-          if (data.error) reject(new Error(data.error.message || data.error))
-          else resolve(data.result || { ok: true })
-        } catch {
-          clearTimeout(timer)
-          ws.off('message', onMessage)
-          resolve({ ok: true })
-        }
-      }
-      ws.on('message', onMessage)
-    })
-    ws.send(JSON.stringify(msg))
-    try {
-      const result = await reply
-      traceIdentityAttempt({ type, requestId, wsPeer, attempt, stage: 'ack', ok: true })
-      return result
-    } catch (e) {
-      traceIdentityAttempt({ type, requestId, wsPeer, attempt, stage: 'ack', ok: false, error: e.message, timeoutMs })
-      throw e
-    }
-  } finally {
-    ws.close()
+  let stage = 'connect'
+  let lastError = null
+  let timer = null
+  let settle = null
+  const result = new Promise((resolve, reject) => { settle = { resolve, reject } })
+  let settled = false
+  const finish = (error, value) => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    rws.close()
+    traceIdentityAttempt({ type, requestId, wsPeer, attempt, stage, ok: !error, ...(error ? { error: error.message, timeoutMs } : {}) })
+    if (error) settle.reject(error)
+    else settle.resolve(value)
   }
+  const rws = new ResilientWS({
+    url: () => wsUrl,
+    headers: credentialHeaders,
+    socketOptions: () => tlsOptionsForApi(api),
+    label: `identity-ws ${type}`,
+    // The library logs a socket error's text and reports only that the
+    // attempt ended; keep the text for the trace and the rejection.
+    log: line => {
+      const match = /\] error: (.*) \(attempt /.exec(line)
+      if (match) lastError = match[1]
+    },
+    onOpen: (ws) => {
+      clearTimeout(timer)
+      traceIdentityAttempt({ type, requestId, wsPeer, attempt, stage: 'connect', ok: true })
+      stage = 'ack'
+      timer = setTimeout(() => finish(new Error(`${type} timed out waiting for shell reservation ack from ${wsUrl}`)), timeoutMs)
+      ws.send(JSON.stringify(msg))
+    },
+    onMessage: (data) => {
+      if (data?.id !== requestId) return
+      if (data.error) finish(new Error(data.error.message || data.error))
+      else finish(null, data.result || { ok: true })
+    },
+    onClose: () => finish(new Error(lastError || `${type} connection to ${wsUrl} closed during ${stage}`)),
+  })
+  timer = setTimeout(() => finish(new Error(`registration timed out connecting to ${wsUrl}`)), timeoutMs)
+  rws.connect()
+  return result
 }
 
 async function wsIdentityMessage(type, {
