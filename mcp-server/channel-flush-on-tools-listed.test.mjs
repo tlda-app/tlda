@@ -44,7 +44,8 @@ test('the unread notice waits for the tool listing, repeats, and stops at the fi
   })
 
   const notices = []
-  const { initFleet, noteClientListedTools, noteClientRequest } = await import('./fleet-tools.mjs')
+  const { __closeFleetChannelForTest, initFleet, noteClientListedTools, noteClientRequest } = await import('./fleet-tools.mjs')
+  t.after(() => __closeFleetChannelForTest())
   initFleet({ notification: async (n) => { if (n.method === 'notifications/claude/channel') notices.push({ at: Date.now(), text: n.params.content }) } })
   for (const deadline = Date.now() + 5000; !logins && Date.now() < deadline;) await sleep(20)
   assert.equal(logins, 1, 'the MCP logged its channel in on its own')
