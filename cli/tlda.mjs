@@ -7248,7 +7248,7 @@ async function restartMcpAgents(rest) {
         const name = pending[i]
         process.stdout.write(`restart-mcp ${name} … `)
         try {
-          const choice = restartMcpTarget(name, mintStore.resolve(name), mintStore.getAllByFriendlyName(name))
+          const choice = restartMcpTarget(name, mintStore.get(name) || mintStore.getByFleetId(name), mintStore.getAllByFriendlyName(name))
           if (choice.error) {
             const resolutionError = new Error(choice.error)
             resolutionError.permanent = true
@@ -7267,7 +7267,7 @@ async function restartMcpAgents(rest) {
             onEvent: printMintLifecycleEvent,
           })
           if (res?.ok === false) throw new Error(res?.woke?.error || res?.error || 'the wake did not complete')
-          console.log('ok')
+          console.log('ok (session hibernated and woken; the agent restarted whole, not only its MCP)')
           pending.splice(i, 1)
           ok++
         } catch (e) {
