@@ -9,9 +9,9 @@ import { refuseInputWhileLoading } from '../src/lazyModule'
 // during the event must therefore be applied again once the event is over.
 
 function page() {
-  const dom = new JSDOM('<!doctype html><div id="container" tabindex="0"></div><div id="note" tabindex="-1"></div>', { url: 'https://tlda.test/', pretendToBeVisual: true })
+  const dom = new JSDOM('<!doctype html><div id="container" class="tl-container" tabindex="0"></div><div id="note" tabindex="-1"></div><input id="field">', { url: 'https://tlda.test/', pretendToBeVisual: true })
   const doc = dom.window.document
-  return { win: dom.window as unknown as Window, doc, container: doc.getElementById('container')!, note: doc.getElementById('note')! }
+  return { win: dom.window as unknown as Window, doc, container: doc.getElementById('container')!, note: doc.getElementById('note')!, field: doc.getElementById('field')! }
 }
 const nextFrame = (win: Window) => new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()))
 
@@ -52,4 +52,24 @@ test('a note refusing input while its editor loads keeps focus after the creatin
   await nextFrame(win)
   assert.equal(doc.activeElement, note, 'keys typed during the load reach the refusing note, not the canvas')
   release()
+})
+
+test('focus the user moves to another field before the frame is not taken back', async () => {
+  const { win, doc, container, note, field } = page()
+  focusNowAndAfterEvent(() => note.focus(), () => doc.activeElement === note, win)
+  container.focus() // the creating event's default action
+  field.focus() // then the user clicks into another field
+  await nextFrame(win)
+  await nextFrame(win)
+  assert.equal(doc.activeElement, field)
+})
+
+test('focus left on the page body is given back to the note', async () => {
+  const { win, doc, note } = page()
+  focusNowAndAfterEvent(() => note.focus(), () => doc.activeElement === note, win)
+  note.blur()
+  assert.equal(doc.activeElement, doc.body)
+  await nextFrame(win)
+  await nextFrame(win)
+  assert.equal(doc.activeElement, note)
 })
