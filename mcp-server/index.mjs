@@ -2784,7 +2784,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const choicesNote = choices?.length ? `\n  choices: ${choices.join(' | ')}` : '';
       const refValidation = validateRefs(text, doc);
       const refWarning = formatRefWarnings(refValidation);
-      return { content: [{ type: 'text', text: `Created ${result.shapeId}\n  ${line ? `line ${line}` : `page ${pageNum}`} → ${result.placedBesidePage ? 'beside the rendered page; the viewer moves it onto the line' : `page ${result.page}, canvas (${result.x.toFixed(0)}, ${result.y.toFixed(0)})`}\n  "${text.slice(0, 60)}${text.length > 60 ? '...' : ''}"${tagSearchNote(collapsed)}${choicesNote}${refWarning}` }] };
+      return { content: [{ type: 'text', text: `Created ${result.shapeId}\n  ${line ? `line ${line}` : `page ${pageNum}`} → ${result.placedBesidePage ? 'beside the rendered page; the viewer moves it onto the line' : `page ${result.page}, canvas (${result.x.toFixed(0)}, ${result.y.toFixed(0)})`}\n  "${text.slice(0, 60)}${text.length > 60 ? '...' : ''}"${tagSearchNote(collapsed, line)}${choicesNote}${refWarning}` }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true };
     }
