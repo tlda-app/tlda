@@ -41,22 +41,24 @@ export async function classroomOutputAssetAccess({ store, name, principal, fileP
   const assignments = store.assignmentsForSolutionBearingDoc(name)
   if (!assignments.length) return { restricted: false, allowed: true }
   if (isPublicFrameworkAsset(filePath)) return { restricted: true, allowed: true, public: true }
-  if (assignments.some(assignment => store.isInstructorOf(principal, assignment.courseId))) {
-    return { restricted: true, allowed: true, public: false }
-  }
-  if (!PAGE_ASSET.test(filePath) || filePath.startsWith('history/')) return { restricted: true, allowed: false }
+  const instructor = assignments.some(assignment => store.isInstructorOf(principal, assignment.courseId))
+  if (!PAGE_ASSET.test(filePath) || filePath.startsWith('history/')) return { restricted: true, allowed: instructor, public: false }
   try {
     outputRoot = await fs.realpath(outputRoot)
     const asset = await resolvePublishedAssetPath(outputRoot, filePath)
-    if (!asset) return { restricted: true, allowed: false }
+    if (!asset) return { restricted: true, allowed: instructor, public: false }
     const relative = path.relative(outputRoot, asset).split(path.sep).join('/')
     const pages = JSON.parse(await fs.readFile(path.join(outputRoot, 'page-info.json'), 'utf8'))
-    if (!Array.isArray(pages)) return { restricted: true, allowed: false }
-    const solutionProject = assignments.some(assignment => assignment.solutionsDocKey === name && assignment.sourceDocKey !== name)
+    if (!Array.isArray(pages)) return { restricted: true, allowed: instructor, public: false }
     let entitled = false
     for (const page of pages) {
       if (typeof page?.file !== 'string' || !page.file.endsWith('.html')) continue
       const sourcePage = page.source?.file?.replace(/\.solutions\.qmd$/i, '.qmd').replace(/\.(?:qmd|md|markdown|ipynb)$/i, '.html')
+      // A solution destination may be a mixed course book. Only the recorded
+      // assignment output is solution-bearing, not every chapter in that book.
+      const unknownOutput = assignments.some(assignment => assignment.solutionsDocKey === name && !assignment.bookPageFile)
+      const outputAssignments = assignments.filter(assignment => assignment.solutionsDocKey === name && assignment.bookPageFile
+        && [page.file, sourcePage].some(file => file && assignmentPage(file) === assignmentPage(assignment.bookPageFile)))
       // The recorded assignment source is answer-bearing even when its
       // renderer supplied no variant mark (for example, a master outside
       // homework/). A genuine public chapter or separate handout is not that
@@ -69,22 +71,22 @@ export async function classroomOutputAssetAccess({ store, name, principal, fileP
           page.source.file === assignment.templateSourceFile
           || sourcePage === assignment.templateSourceFile.replace(/\.(?:qmd|md|markdown|ipynb)$/i, '.html')
         ))
-      const solution = solutionProject || unknownSource || sourceAssignments.length > 0
+      const solution = unknownOutput || outputAssignments.length > 0 || unknownSource || sourceAssignments.length > 0
         || page.variant === 'solutions' || /\.solutions\.qmd$/i.test(page.source?.file || '')
       const { paths } = collectHtmlArtifactPaths(outputRoot, { mainFiles: [page.file], followHtmlLinks: false })
       if (!paths.includes(relative)) continue
       if (!solution) return { restricted: true, allowed: true, public: true }
-      // No mapping means no assignment-specific student grant. Instructors
-      // were handled above; handing in an unrelated task cannot resolve this.
-      if (unknownSource) continue
-      const bearing = sourceAssignments.length ? sourceAssignments
+      // No mapping means no assignment-specific student grant; handing in an
+      // unrelated task cannot resolve this. Instructors retain their grant.
+      if (unknownSource || unknownOutput) continue
+      const bearing = sourceAssignments.length ? sourceAssignments : outputAssignments.length ? outputAssignments
         : assignments.filter(assignment => assignmentPage(assignment.bookPageFile) === assignmentPage(sourcePage || page.file))
       if (!bearing.length && assignments.length === 1) bearing.push(assignments[0])
       if (bearing.some(assignment => store.maySeeSolutionsFor(assignment, principal))) entitled = true
     }
-    return { restricted: true, allowed: entitled, public: false }
+    return { restricted: true, allowed: instructor || entitled, public: false }
   } catch {
-    return { restricted: true, allowed: false }
+    return { restricted: true, allowed: instructor, public: false }
   }
 }
 
@@ -98,6 +100,9 @@ export function createClassroomOutputAssetGate({ store, projectsDir, resolvePrin
     const access = await classroomOutputAssetAccess({ store, name, principal: resolvePrincipal(req, store), filePath, outputRoot })
     if (!access.restricted) return next()
     if (!access.allowed) return res.status(403).json({ error: 'Classroom solution access requires instructor access or a submitted assignment' })
+    // Ordinary render dependencies keep their original format-specific route
+    // and admission. In particular, a qmd chapter asset still requires read auth.
+    if (access.public) return next()
     // Historical reads still require operator admission in the existing route.
     if (filePath.startsWith('history/')) return next()
     let resolved
