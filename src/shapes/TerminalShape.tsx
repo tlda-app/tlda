@@ -22,7 +22,8 @@ import {
   useEditor,
 } from 'tldraw'
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { Terminal } from 'xterm'
+import type { Terminal } from 'xterm'
+import { useXterm } from './lazyXterm'
 import { FitAddon } from '@xterm/addon-fit'
 import 'xterm/css/xterm.css'
 import './TerminalShape.css'
@@ -132,6 +133,20 @@ function useAgents(): { agents: Agent[]; error: string } {
 // ---- Terminal component ----
 
 function TerminalComponent({ shape }: { shape: any }) {
+  const { xterm, error } = useXterm()
+  if (!xterm) {
+    return (
+      <HTMLContainer style={{ width: shape.props.w, height: shape.props.h, pointerEvents: 'all' }}>
+        <div className="terminal-shape" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#888', font: "12px 'SF Mono', Menlo, monospace" }}>
+          {error ? `Terminal failed to load: ${error}` : 'Loading terminal…'}
+        </div>
+      </HTMLContainer>
+    )
+  }
+  return <TerminalComponentLoaded shape={shape} Terminal={xterm.Terminal} />
+}
+
+function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: typeof import('xterm').Terminal }) {
   const editor = useEditor()
   const { w, h, agentId } = shape.props
   const fleetStyleVars = useFleetStyleVars()

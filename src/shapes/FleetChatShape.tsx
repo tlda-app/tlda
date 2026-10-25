@@ -107,7 +107,8 @@ import { linkifyDocRefs, linkifyArrowRefs, linkifyAtRefs, linkifyLabelRefs, link
 import { prettyFoldKey } from './fleet-chat-fold-key.mjs'
 import { fetchProofInfo, fetchTheoremMap } from '../docInfoCache'
 import { PDF_HEIGHT } from '../layoutConstants'
-import { Terminal } from 'xterm'
+import type { Terminal } from 'xterm'
+import { useXterm } from './lazyXterm'
 import { FleetHudRenderGate } from './useIsInViewport'
 import {
   dispatchManagedAnnotationViewerHide,
@@ -579,7 +580,7 @@ type TerminalOutputFrame = {
 
 // Hover mode: read-only snapshot that resets on each server push.
 // Pinned mode: stays open, shows input bar for sending commands, resizable.
-function TerminalHoverPane({ agentId, agentName, pinned, terminalInputAllowed: advertisedTerminalInputAllowed, anchorRef, onDismiss, onMouseEnter, onMouseLeave }: {
+type TerminalHoverPaneProps = {
   agentId: string
   agentName: string
   pinned: boolean
@@ -588,7 +589,19 @@ function TerminalHoverPane({ agentId, agentName, pinned, terminalInputAllowed: a
   onDismiss: () => void
   onMouseEnter: () => void
   onMouseLeave: () => void
-}) {
+}
+
+// The pane appears once xterm has loaded; until then there is nothing to anchor.
+// A failed load is reported where the pane would be: in the console and the log.
+function TerminalHoverPane(props: TerminalHoverPaneProps) {
+  const { xterm, error } = useXterm()
+  useEffect(() => {
+    if (error) log.warn('terminal', 'terminal module failed to load', { error })
+  }, [error])
+  return xterm ? <TerminalHoverPaneLoaded {...props} Terminal={xterm.Terminal} /> : null
+}
+
+function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllowed: advertisedTerminalInputAllowed, anchorRef, onDismiss, onMouseEnter, onMouseLeave, Terminal }: TerminalHoverPaneProps & { Terminal: typeof import('xterm').Terminal }) {
   // The pane is portaled to <body> so it's OUTSIDE the chat shape's opacity group
   // (the chat sits at a semi-transparent resting opacity; a child can't be more
   // opaque than its parent). Rendered fixed, anchored to the chat input's bottom
