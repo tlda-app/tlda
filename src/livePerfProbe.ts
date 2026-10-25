@@ -1,7 +1,13 @@
 import type { Editor } from 'tldraw'
 import type { SvgDocument } from './svgDocumentLoader'
-import { onCLS, onFCP, onINP, onLCP, onTTFB } from 'web-vitals/attribution'
+import { onCLS, onFCP, onLCP, onTTFB } from 'web-vitals/attribution'
 import type { MetricWithAttribution } from 'web-vitals/attribution'
+// INP from the plain build. Its attribution build matches every event entry to
+// a frame and keeps long-animation-frame bookkeeping for the whole session: 23 s
+// of Skip's tab's 805 sampled JavaScript seconds (2026-10-25), and 211 ms inside
+// one 2.4 s stall. Nothing reads INP attribution; the value and rating remain.
+import { onINP } from 'web-vitals'
+import type { Metric } from 'web-vitals'
 import { getFleetRuntimeSummary } from './fleet/fleet-data.mjs'
 import { getVoiceRuntimeSummary } from './voice.mjs'
 import { getAppShellFreshnessSummary } from './appShellFreshness'
@@ -244,7 +250,7 @@ function safeCollect<T>(fn: () => T): T | { error: string } {
   }
 }
 
-function postWebVital(metric: MetricWithAttribution, context: () => Record<string, unknown>) {
+function postWebVital(metric: MetricWithAttribution | Metric, context: () => Record<string, unknown>) {
   postLivePerf({
     version: LIVE_PERF_VERSION,
     source: 'web-vitals',
@@ -255,7 +261,7 @@ function postWebVital(metric: MetricWithAttribution, context: () => Record<strin
       rating: metric.rating,
       delta: metric.delta,
       navigationType: metric.navigationType,
-      attribution: metric.attribution,
+      attribution: 'attribution' in metric ? metric.attribution : undefined,
     },
     ...context(),
   })
@@ -413,7 +419,7 @@ export function installLivePerfProbe(
     readyState: document.readyState,
     navigation: collectNavigationTiming(),
   }), 0)
-  const reportVital = (metric: MetricWithAttribution) => postWebVital(metric, baseContext)
+  const reportVital = (metric: MetricWithAttribution | Metric) => postWebVital(metric, baseContext)
   onCLS(reportVital, { reportAllChanges: true })
   onFCP(reportVital)
   onINP(reportVital, { reportAllChanges: true })
