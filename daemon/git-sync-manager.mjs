@@ -12,14 +12,18 @@ import { redactProcessError } from '../shared/redact-url-credentials.mjs'
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
 
-export function createRuntimeSourceWatcher({ sourceDir, watchedMembers, note, watch = watchSourceTree }) {
+export function createRuntimeSourceWatcher({ sourceDir, watchedMembers, membersReady = () => true, note, watch = watchSourceTree }) {
   return watch(sourceDir, (_eventType, filename) => {
     if (filename == null) {
       note(watchedMembers.values().next().value || path.join(sourceDir, '__tlda_ambiguous_source_event__'))
       return
     }
     const file = path.resolve(sourceDir, String(filename))
-    if (watchedMembers.has(file)) note(file)
+    // A new binding may not yet have a local revision naming its closure.
+    // Retain its edits until recovery derives that membership; Git's own
+    // writes must never feed the edit cluster back into itself.
+    const relative = path.relative(sourceDir, file).split(path.sep)
+    if (watchedMembers.has(file) || (!membersReady() && !relative.includes('.git'))) note(file)
   })
 }
 
@@ -101,20 +105,35 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   const runtimes = new Map()
   const starts = new Map()
   const repositoryStarts = new Map()
-  const startupWaiters = []
-  let activeStartups = 0
+  const repositoryRecoveries = new Map()
+  function startupLimiter() {
+    const waiters = []
+    let active = 0
+    return async run => {
+      if (active >= STARTUP_CONCURRENCY) await new Promise(resolve => waiters.push(resolve))
+      else active++
+      try { return await run() } finally {
+        const next = waiters.shift()
+        if (next) next()
+        else active--
+      }
+    }
+  }
+  // Local preparation cannot borrow a slot held by network recovery. A later
+  // welcome can add bindings while all four recovery operations are waiting.
+  const withStartupSlot = startupLimiter()
+  const withRecoverySlot = startupLimiter()
 
-  async function withStartupSlot(run) {
-    if (activeStartups >= STARTUP_CONCURRENCY) await new Promise(resolve => startupWaiters.push(resolve))
-    else activeStartups++
-    try { return await run() } finally {
-      const next = startupWaiters.shift()
-      if (next) next()
-      else activeStartups--
+  async function serializeRepository(pending, repository, run, withSlot) {
+    const previous = pending.get(repository) || Promise.resolve()
+    const starting = previous.catch(() => {}).then(() => withSlot(run))
+    pending.set(repository, starting)
+    try { return await starting } finally {
+      if (pending.get(repository) === starting) pending.delete(repository)
     }
   }
 
-  async function initializeRepository(item, options) {
+  async function initializeRepository(item) {
     const repository = await withStartupSlot(async () => {
       await fs.promises.mkdir(item.sourceDir, { recursive: true })
       const sourceDir = await fs.promises.realpath(item.sourceDir)
@@ -133,13 +152,25 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       }
       return fs.promises.realpath(commonDir)
     })
-    const previous = repositoryStarts.get(repository) || Promise.resolve()
-    // A failed binding releases the repository for its other worktrees.
-    const starting = previous.catch(() => {}).then(() => withStartupSlot(() => initialize(item, options)))
-    repositoryStarts.set(repository, starting)
-    try { return await starting } finally {
-      if (repositoryStarts.get(repository) === starting) repositoryStarts.delete(repository)
-    }
+    return serializeRepository(repositoryStarts, repository, async () => {
+      const runtime = await initialize(item)
+      runtime.repository = repository
+      return runtime
+    }, withStartupSlot)
+  }
+
+  function finishStartup(runtime) {
+    if (runtime.startupRecovery) return runtime.startupRecovery
+    if (runtime.startupStarted) return Promise.resolve(runtime)
+    runtime.startupStarted = true
+    const recovering = serializeRepository(repositoryRecoveries, runtime.repository,
+      () => runtime.recoverStartup(), withRecoverySlot)
+    runtime.startupRecovery = recovering
+    recovering.then(
+      () => { runtime.startupRecovery = null },
+      () => { runtime.startupRecovery = null },
+    )
+    return recovering
   }
 
   // Live-viewing predicate, mirroring isLiveViewingContext/isViewedFromViewing
@@ -432,7 +463,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     return { project, ref, revision }
   }
 
-  async function initialize(item, { prepareOnly = false } = {}) {
+  async function initialize(item) {
     await ensureRepo(item)
     let runtime
     const sync = createProjectSync({
@@ -644,73 +675,69 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       onPublishFailed: onRemotePublishFailed,
       log,
     }) : null
+    // The filter must be populated locally before the watcher is advertised:
+    // an installed watcher with an empty filter would silently drop edits.
+    await refreshWatchedMembers()
     watcher = createRuntimeSourceWatcher({
       sourceDir: item.sourceDir,
       watchedMembers,
+      membersReady: () => watchedMembers.size > 0,
       note: file => cluster.note(file),
       watch,
     })
     watcher.on('error', error => log.warn(`${item.project}: source watcher failed: ${error.message}`))
-    const remoteTimer = remoteBridge ? setInterval(
-      () => remoteBridge.poll().catch(error => log.warn(`${item.project}: remote Git poll failed: ${error.message}`)),
-      Math.max(15, Number(item.pollSeconds) || 60) * 1000,
-    ) : null
-    remoteTimer?.unref?.()
+    function startRemotePolling() {
+      if (!remoteBridge || runtime.remoteTimer) return
+      runtime.remoteTimer = setInterval(
+        () => remoteBridge.poll().catch(error => log.warn(`${item.project}: remote Git poll failed: ${error.message}`)),
+        Math.max(15, Number(item.pollSeconds) || 60) * 1000,
+      )
+      runtime.remoteTimer.unref?.()
+    }
     // The refusal reporters ride on the runtime so the recovery sweep can use
     // the same path a refused settle does. `recoveryProbeRefused` says the
     // visible refusal is the probe's, so only the probe clears it.
-    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, clearSyncRefusal, recoveryProbeRefused: false }
+    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer: null, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, clearSyncRefusal, recoveryProbeRefused: false, startRemotePolling, recoverStartup }
     runtimes.set(item.project, runtime)
-    // Prepare-only startup for explicit room transactions: the runtime exists
-    // (binding, watcher, cluster) but neither recover() nor the startup settle
-    // runs, so a cold room cannot publish its stale tree ahead of the
-    // requested edit. Ordinary daemon startup passes no options and keeps
-    // both. A runtime that already exists is returned as-is either way.
-    if (!prepareOnly) {
+    // Explicit room transactions can use the local runtime without publishing
+    // its retained tree first. Ordinary startup runs this only after every
+    // eligible binding has completed local registration.
+    async function recoverStartup() {
+      startRemotePolling()
       await sync.recover()
-    }
-    await refreshWatchedMembers()
-    // Re-derive what the working tree says, once, at startup.
-    //
-    // An edit made while this daemon was down reaches nothing otherwise. The
-    // The watcher starts after the edit, so no event fires and recover() cannot
-    // help: it only re-pushes a revision already at `localRef`, and the missed
-    // edit never became one. The debouncer is pure memory, so anything pending
-    // when the process died is gone too.
-    //
-    // The file therefore only reached the server when the author happened to
-    // edit again — the settle stages the whole tree, so a later edit swept it
-    // in. That is convergence by coincidence: one edit inside the window
-    // followed by a pause was never submitted at all, silently and forever.
-    //
-    // This is a re-derivation, not a queue: nothing remembers the missed edit
-    // because the working tree already does. It is also idempotent — `settle()`
-    // compares its tree against the shared one and returns `equal-tree` without
-    // pushing when they match, so a startup with nothing outstanding costs a
-    // comparison and submits nothing.
-    //
-    // Skipped for prepare-only startup (see above): the explicit transaction
-    // that follows captures the current tree as its own baseline instead.
-    if (!prepareOnly) {
+      await refreshWatchedMembers()
+      // Re-derive edits made while the daemon was down: they emitted no event
+      // to this watcher and were never captured at localRef for recover(). The
+      // ordinary settle compares trees and captures any outstanding edit.
       await settleEditCluster({ trigger: 'startup' })
+      if (remoteBridge) await remoteBridge.poll()
+      return runtime
     }
-    if (remoteBridge) await remoteBridge.poll()
     return runtime
   }
 
-  function start(item, { prepareOnly = false } = {}) {
+  function start(item, { prepareOnly = false, deferRemotePoll = false } = {}) {
     if (item.sourceOwner) {
       return Promise.reject(new Error(`projection ${item.project} has no runtime; source owner ${item.sourceOwner} is the sole watcher`))
     }
     if (runtimes.has(item.project)) return Promise.resolve(runtimes.get(item.project))
-    if (starts.has(item.project)) return starts.get(item.project)
-    const starting = Promise.resolve().then(() => initializeRepository(item, { prepareOnly }))
-    starts.set(item.project, starting)
-    starting.then(
-      () => starts.delete(item.project),
-      () => starts.delete(item.project),
-    )
-    return starting
+    let preparing = starts.get(item.project)
+    if (!preparing) {
+      preparing = Promise.resolve().then(() => initializeRepository(item))
+      starts.set(item.project, preparing)
+      preparing.then(
+        () => starts.delete(item.project),
+        () => starts.delete(item.project),
+      )
+    }
+    return preparing.then(async runtime => {
+      if (!prepareOnly) return finishStartup(runtime)
+      if (!deferRemotePoll) {
+        runtime.startRemotePolling()
+        if (runtime.remoteBridge) await runtime.remoteBridge.poll()
+      }
+      return runtime
+    })
   }
 
   function bindSource(project, sourceDir, metadata = {}) {
@@ -796,6 +823,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   async function sync(projects = [], { prepareOnly = false } = {}) {
+    const startedAt = Date.now()
     const byName = new Map(projects.map(project => [project.name, project]))
     const failures = []
     // Worlds ownership still gates: a checkout mapped to another environment
@@ -806,6 +834,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // runtime, no watcher, and no line anywhere.
     const items = records().filter(item => !item.sourceOwner
       && (typeof ownsSourceDir !== 'function' || ownsSourceDir(item.sourceDir)))
+    const prepared = []
     let next = 0
     // Recovery may wait on a remote push. Do not leave every later binding
     // unwatched behind it, or launch one Git recovery per binding at once.
@@ -821,8 +850,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           log.warn(`${item.project}: no server metadata in the project list — starting from the local binding`)
         }
         try {
-          await (starts.get(item.project)
-            || start({ ...item, mainFile: project?.mainFile || item.mainFile || null }, { prepareOnly }))
+          prepared.push(await start({ ...item, mainFile: project?.mainFile || item.mainFile || null }, { prepareOnly: true, deferRemotePoll: !prepareOnly }))
         } catch (error) {
           await reportSourceStartupWarning(item, `watcher initialization failed: ${error.message}`)
           failures.push(new Error(`${item.project}: ${error.message}`, { cause: error }))
@@ -830,6 +858,24 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       }
     }
     await Promise.all(Array.from({ length: Math.min(STARTUP_CONCURRENCY, items.length) }, () => startNext()))
+    log.info(`source watcher registration completed: ${prepared.length}/${items.length} eligible bindings in ${Date.now() - startedAt}ms`)
+    // No recovery, proposal admission or initial remote poll belongs ahead of
+    // another binding's local watcher. The daemon already runs sync() in the
+    // background; its promise still covers recovery failures and completion.
+    if (!prepareOnly) {
+      let recoveryNext = 0
+      async function recoverNext() {
+        while (recoveryNext < prepared.length) {
+          const runtime = prepared[recoveryNext++]
+          try { await finishStartup(runtime) } catch (error) {
+            await reportSourceStartupWarning(runtime.item, `startup recovery failed: ${error.message}`)
+            failures.push(new Error(`${runtime.item.project}: ${error.message}`, { cause: error }))
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(STARTUP_CONCURRENCY, prepared.length) }, () => recoverNext()))
+      log.info(`source startup recovery completed: ${prepared.length} bindings, ${failures.length} failures, ${Date.now() - startedAt}ms since registration began`)
+    }
     if (failures.length) {
       const summary = failures.map(failure => failure.message).join('; ')
       throw new AggregateError(failures, `${failures.length} project Git sync binding${failures.length === 1 ? '' : 's'} failed: ${summary}`)

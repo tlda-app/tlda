@@ -28,6 +28,39 @@ async function startupScenario(t, options) {
 const projectSync = recover => ({ recover, members: async () => ['main.md'],
   editClusterSettled: async () => ({ ok: true, status: 'equal-tree' }) })
 
+test('every local watcher and its member filter are ready before all four recovery slots stall', async t => {
+  let release
+  const stalled = new Promise(resolve => { release = resolve })
+  const callbacks = new Map(), started = [], edits = [], registrationCounts = []
+  const { root, manager } = await startupScenario(t, {
+    watch: (dir, callback) => {
+      callbacks.set(dir, callback)
+      return Object.assign(new EventEmitter(), { close() {} })
+    },
+    createProjectSync: ({ project }) => ({
+      ...projectSync(async () => { registrationCounts.push(manager.watchedProjects().length); started.push(project); await stalled }),
+      members: async () => project === 'project-11' ? [] : ['main.md'],
+      editClusterSettled: async () => { edits.push(project); return { ok: true, status: 'equal-tree' } },
+    }),
+  })
+  for (let i = 0; i < 12; i++) manager.bindSource(`project-${i}`, path.join(root, `project-${i}`))
+  const syncing = manager.sync()
+  try {
+    const deadline = Date.now() + 2000
+    while (started.length < 4 && Date.now() < deadline) await delay(10)
+    assert.equal(started.length, 4)
+    assert.deepEqual(registrationCounts, [12, 12, 12, 12], 'no recovery may begin before the last local watcher')
+    assert.equal(manager.watchedProjects().length, 12, 'network recovery must not gate any later watcher')
+    callbacks.get(path.join(root, 'project-11'))('change', '.git/index')
+    await delay(300)
+    assert.ok(!edits.includes('project-11'), 'Git writes must not trigger an uninitialized membership filter')
+    callbacks.get(path.join(root, 'project-11'))('change', 'main.md')
+    const editDeadline = Date.now() + 2000
+    while (!edits.includes('project-11') && Date.now() < editDeadline) await delay(10)
+    assert.ok(edits.includes('project-11'), 'the last watcher must capture a member edit while recovery waits')
+  } finally { release(); await syncing }
+})
+
 test('a stalled recovery does not prevent later watchers, while startup stays bounded', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'tlda-startup-concurrency-'))
   let release
@@ -107,6 +140,7 @@ test('overlapping sync calls share the four initialization slots', async t => {
     second = manager.sync()
     await delay(100)
     assert.equal(started.length, 4, 'the second sync must wait for the manager-wide slots')
+    assert.equal(manager.watchedProjects().length, 8, 'a later registration batch must not wait for network slots')
   } finally { release(); await Promise.all([first, second]) }
   assert.equal(started.length, 8)
   assert.equal(peak, 4)
@@ -138,6 +172,7 @@ test('linked worktrees and symlink aliases serialize by their real Git common di
     const deadline = Date.now() + 10000
     while (!started.length && Date.now() < deadline) await delay(10)
     assert.equal(started.length, 1)
+    assert.equal(manager.watchedProjects().length, 3, 'shared-repository watchers must register before network recovery')
     await delay(500)
     assert.equal(started.length, 1, 'all three paths share one repository initialization lock')
   } finally { release(); await syncing }
