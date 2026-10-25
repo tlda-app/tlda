@@ -321,6 +321,40 @@ export const dotOwner = (v: { f?: unknown }): string =>
  * most once, and neither runs after the returned cancel. The timer is
  * injected so this is testable without a DOM or a real clock.
  */
+/**
+ * The figure's corners, in top-window screen pixels.
+ *
+ * TWO COORDINATE SPACES MEET HERE, AND THEY ARE NOT THE SAME SCALE. The
+ * image's rect comes from inside the iframe, in that document's own layout
+ * pixels. The iframe's rect comes from the host, where the canvas has
+ * already scaled the element by the camera zoom (and by any CSS scaling of
+ * the shape). Adding the first to the second is only correct at 1:1.
+ *
+ * The error is `img.left * (1 - scale)`, so it grows with the figure's
+ * distance from the frame's origin. A chapter figure a few hundred pixels
+ * in drifts harmlessly; a deck figure 15000px into a 40000px-wide slide
+ * frame moves thousands of pixels at an ordinary zoom, every stroke's
+ * centroid then fails the dot gate, and the lab goes silently dead --
+ * measured as 0 of 5 strokes resolving at zoom 0.9 and 1 of 1 at zoom 1.0.
+ *
+ * The scale is taken from the frame itself rather than from the camera, so
+ * it also covers CSS scaling of the shape; with nothing else scaling it
+ * equals the zoom.
+ */
+export function figureScreenCorners(
+  img: { left: number; top: number; right: number; bottom: number },
+  frame: { left: number; top: number; width: number },
+  frameLayoutWidth: number,
+): { x0: number; y0: number; x1: number; y1: number } {
+  const scale = frameLayoutWidth > 0 ? frame.width / frameLayoutWidth : 1
+  return {
+    x0: frame.left + img.left * scale,
+    y0: frame.top + img.top * scale,
+    x1: frame.left + img.right * scale,
+    y1: frame.top + img.bottom * scale,
+  }
+}
+
 export function waitForValue<T>(
   probe: () => T | null | undefined,
   onReady: (value: T) => void,

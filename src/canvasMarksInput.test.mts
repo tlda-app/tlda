@@ -28,6 +28,7 @@ const {
   GUIDE_DATA_ROWS,
   dotOwner,
   waitForValue,
+  figureScreenCorners,
 } = await import('./canvasMarksCore')
 
 function equal(actual: unknown, expected: unknown, label: string) {
@@ -421,6 +422,61 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
     equal(gaveUp, false, 'cancelled wait does not report giving up either')
     equal(clock.pending(), 0, 'cancel cleared the timer')
     cancel() // second cancel must be harmless
+  }
+}
+
+
+// --- the figure must land in the same place at every zoom -------------
+// The host scales the iframe element by the camera zoom; the image's rect
+// comes from inside that frame, unscaled. Adding them without the scale
+// is right only at 1:1, and wrong in proportion to how far the figure
+// sits from the frame's origin. Candy's lab grid is ~15480px into a
+// 39990px-wide deck frame, which is why it died at ordinary zooms while
+// Berkeley, ~322px in, kept working.
+{
+  const LAYOUT_W = 39990            // the deck frame's unscaled width
+  const IMG = { left: 15480, top: 263, right: 15480 + 1032, bottom: 263 + 442 }
+  const FRAME_ORIGIN = { left: 40, top: 70 }
+
+  // tldraw's mapping, modelled: page = screen / z - cameraOffset.
+  const screenToPage = (z: number, cam: { x: number; y: number }) =>
+    (pt: { x: number; y: number }) => ({ x: pt.x / z - cam.x, y: pt.y / z - cam.y })
+
+  // The figure occupies ONE rectangle in page space. Whatever the zoom,
+  // resolving its corners must give that same rectangle.
+  const pageRectAtZoom = (z: number) => {
+    const frame = { left: FRAME_ORIGIN.left, top: FRAME_ORIGIN.top, width: LAYOUT_W * z }
+    const c = figureScreenCorners(IMG, frame, LAYOUT_W)
+    const toPage = screenToPage(z, { x: FRAME_ORIGIN.left / z, y: FRAME_ORIGIN.top / z })
+    const p0 = toPage({ x: c.x0, y: c.y0 })
+    const p1 = toPage({ x: c.x1, y: c.y1 })
+    return { x: p0.x, y: p0.y, w: p1.x - p0.x, h: p1.y - p0.y }
+  }
+
+  const ref = pageRectAtZoom(1)
+  close(ref.x, IMG.left, 1e-6, 'at zoom 1 the figure sits at its own offset')
+  close(ref.w, 1032, 1e-6, 'and is its own width')
+
+  for (const z of [0.5, 0.9, 1.0, 1.4]) {
+    const got = pageRectAtZoom(z)
+    close(got.x, ref.x, 1e-6, `figure x is zoom-invariant at z=${z}`)
+    close(got.y, ref.y, 1e-6, `figure y is zoom-invariant at z=${z}`)
+    close(got.w, ref.w, 1e-6, `figure width is zoom-invariant at z=${z}`)
+    close(got.h, ref.h, 1e-6, `figure height is zoom-invariant at z=${z}`)
+  }
+
+  // A scale of 1 must leave the old arithmetic unchanged, so the chapter
+  // case that always worked keeps working.
+  {
+    const frame = { left: FRAME_ORIGIN.left, top: FRAME_ORIGIN.top, width: LAYOUT_W }
+    const c = figureScreenCorners(IMG, frame, LAYOUT_W)
+    close(c.x0, FRAME_ORIGIN.left + IMG.left, 1e-9, 'unscaled frame is the plain sum')
+  }
+
+  // A frame with no layout width must not divide by zero.
+  {
+    const c = figureScreenCorners(IMG, { left: 0, top: 0, width: 0 }, 0)
+    close(c.x0, IMG.left, 1e-9, 'degenerate frame falls back to scale 1')
   }
 }
 

@@ -65,6 +65,7 @@ import { getPointsFromDrawSegment } from 'tldraw'
 import { log } from './logger'
 import {
   dotOwner,
+  figureScreenCorners,
   waitForValue,
   FIGURE_DESCRIPTORS,
   type FigureDescriptor,
@@ -395,8 +396,9 @@ function attachFigure(
     // bridge — without it every stroke shifts by the iframe's screen
     // position and the gate rejects the world (observed live: 22/22 out).
     const f = iframe.getBoundingClientRect()
-    const p0 = editor.screenToPage({ x: r.left + f.left, y: r.top + f.top })
-    const p1 = editor.screenToPage({ x: r.right + f.left, y: r.bottom + f.top })
+    const c = figureScreenCorners(r, f, iframe.offsetWidth)
+    const p0 = editor.screenToPage({ x: c.x0, y: c.y0 })
+    const p1 = editor.screenToPage({ x: c.x1, y: c.y1 })
     const pw = p1.x - p0.x
     const ph = p1.y - p0.y
     if (!(pw > 0) || !(ph > 0)) return null
