@@ -30,7 +30,7 @@ export const HOSTED_TOOLS = [
   { name: 'reply', description: 'Return work to the canonical sender of a message addressed to this worker. Sender and destination come from the server. Reuse request_id and identical content for retries. This sends fleet chat; it does not close a structured task or prove delivery.', inputSchema: { ...schema({ event_id: { type: 'integer', minimum: 1 }, message: { type: 'string', minLength: 1, maxLength: 64000 }, request_id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-zA-Z0-9_-]+$' } }), required: ['event_id', 'message', 'request_id'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
 ]
 
-export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, onTurn, sendChat, documents, queueCli }) {
+export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, onTurn, sendChat, documents, queueCli, projectAgent }) {
   validateHostedEventsConfig(config)
   const fleetReader = createHostedFleetReader({ fleetStore, now })
   const bindings = new Map(), tokens = new Map(), inflight = new Map(), mutations = new Map()
@@ -72,7 +72,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     if (!config.callbackOrigins.length || !await allowed(binding)) return []
     return (await fleetStore.listHostedEventSubscriptions(binding.recipientId, binding.key)).filter(row => row.expires_at > now())
   }
-  const messaging = createHostedMessaging({ fleetStore, sendChat, active: allowed })
+  const messaging = createHostedMessaging({ fleetStore, sendChat, active: allowed, projectAgent })
   async function authenticateOwner(header) {
     const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : ''
     const holders = [...bindings.values()].filter(binding => equal(token, binding.token))

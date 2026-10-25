@@ -139,6 +139,7 @@ import { agentsForTerminalWatchResume } from './lib/terminal-watch-resume.mjs'
 import { applyNativeTaskEvents } from './lib/native-task-wrapper.mjs'
 import { resolveMachine } from './lib/tailscale-peers.mjs'
 import { createFleetRouter, RESOLVED_UPLOAD_DIR } from './routes/fleet.mjs'
+import { createDaemonTransport } from './lib/daemon-transport.mjs'
 import { previewCopyReceiverConfig, startPreviewCopyReceiver } from './routes/preview-copy.mjs'
 import { createStaticPublicationRouter } from './lib/static-publication-router.mjs'
 import { approvedReaderOrigins, classroomReaderCors, classroomReaderUrls, classroomSocketOriginAllowed, requestOrigin } from './lib/classroom-reader-session.mjs'
@@ -718,13 +719,17 @@ function daemonTerminalInputAllowed(daemonKey) {
   return ws?._capabilities?.terminalInputAllowed === true
 }
 
+// Each daemon's transport state, projected into its agents' rows on the way
+// out rather than written into every one of them.
+const daemonTransport = createDaemonTransport()
+
 function agentWithDaemonCapabilities(agent) {
   if (!agent) return agent
   const daemonKey = agent.route_daemon_key
-  return {
+  return daemonTransport.projectAgent({
     ...agent,
     terminalInputAllowed: daemonKey ? daemonTerminalInputAllowed(daemonKey) : false,
-  }
+  })
 }
 
 // The agents panel renders an agent's subscriptions in its expanded row, so the
@@ -3685,28 +3690,6 @@ async function updateAgentActivityHealth(agentId, patch, helloTrace = null) {
   return withIncidentState
 }
 
-async function updateDaemonActivityTransportHealth(daemonKey, patch, helloTrace = null) {
-  if (!fleetStore || !daemonKey) return
-  const agentsTimer = startHelloOperationTiming(helloTrace, 'fleetStore.getAgentsByDaemonKey', {
-    phase: 'transport-health',
-  })
-  let agents
-  try {
-    agents = await fleetStore.getAgentsByDaemonKey?.(daemonKey) || []
-  } finally {
-    agentsTimer?.()
-  }
-  if (helloTrace) helloTrace.agent_count = agents.length
-  let agentIndex = 0
-  for (const agent of agents) {
-    const agentTrace = helloTrace
-      ? { ...helloTrace, agent_id: agent.id, agent_index: agentIndex, agent_count: agents.length }
-      : null
-    agentIndex += 1
-    await updateAgentActivityHealth(agent.id, patch, agentTrace)
-  }
-}
-
 async function reportSyncSignalFailure(failure) {
   syncSignalLog.warn(failure, 'sync signal delivery failed')
   try {
@@ -4146,6 +4129,7 @@ const cloudCliQueue = createCliQueue()
 const cloudMachineWake = serverRuntimeConfig.cloudMachines ? createCloudMachineWake({ machines: serverRuntimeConfig.cloudMachines, fleetStore, queueCli: cloudCliQueue }) : null
 const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serverRuntimeConfig.hostedEvents, {
   fleetStore,
+  projectAgent: agentWithDaemonCapabilities,
   onRead: (agent, event_ids) => broadcastEvent('read-receipt', { agent, event_ids }),
   onClaim: async agentId => broadcastState(await fleetStore.getAgent(agentId)),
   onTurn: async (agentId, phase, promptId) => {
@@ -6690,6 +6674,7 @@ const fleetRouter = createFleetRouter({
   hasOpenFleetSocketForAgent,
   reanimateAgent,
   requireOperationRead: requireOperatorWrite,
+  projectAgentForClient: agentWithDaemonCapabilities,
 })
 app.use(fleetRouter)
 
@@ -7467,12 +7452,12 @@ server.on('upgrade', async (req, socket, head) => {
           // cannot make every working agent on that machine vanish.
           failPendingRpcsForDaemon(ws._machineId, ws._envName, 'daemon disconnected')
           clearServerDaemonOutboxInflightForDaemon(ws._daemonKey)
-          updateDaemonActivityTransportHealth(ws._daemonKey, {
+          daemonTransport.record(ws._daemonKey, {
             state: ACTIVITY_HEALTH_UNAVAILABLE,
             boundary: ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED,
             reason: 'daemon websocket closed',
             ts: new Date().toISOString(),
-          }).catch(e => console.error(`[activity-health] daemon disconnect update failed: ${e.message}`))
+          })
           broadcastState()
           console.log(`[fleet-daemon] disconnected: daemon=${ws._daemonKey}`)
         }
@@ -7499,12 +7484,12 @@ server.on('upgrade', async (req, socket, head) => {
             .catch(e => console.error(`[runtime-routes] refresh failed for ${ws._daemonKey}: ${e?.message || e}`))
           failPendingRpcsForDaemon(ws._machineId, ws._envName, 'daemon ws error')
           clearServerDaemonOutboxInflightForDaemon(ws._daemonKey)
-          updateDaemonActivityTransportHealth(ws._daemonKey, {
+          daemonTransport.record(ws._daemonKey, {
             state: ACTIVITY_HEALTH_UNAVAILABLE,
             boundary: ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED,
             reason: 'daemon websocket error',
             ts: new Date().toISOString(),
-          }).catch(e => console.error(`[activity-health] daemon error update failed: ${e.message}`))
+          })
           broadcastState()
         }
       })
@@ -8540,7 +8525,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     })
     const stored = await fleetStore.getAgent?.(child.id) || child
     broadcastState(stored)
-    reply({ ok: true, agent: stored })
+    reply({ ok: true, agent: agentWithDaemonCapabilities(stored) })
     return
   }
 
@@ -8891,7 +8876,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       // about THIS socket. See `isMcpChannelSocket`.
       ws._tldaClientKind = kind || metadata?.kind || null
       const stored = await fleetStore.getAgent?.(loginAgentId) || agent
-      const storedAgent = await fleetStore.projectAgentDaemonRoute?.(stored) || stored
+      const storedAgent = agentWithDaemonCapabilities(await fleetStore.projectAgentDaemonRoute?.(stored) || stored)
       reply({ ok: true, agent: storedAgent, assigned_name: storedAgent.friendly_name || null, ...(returnNotice ? { return_notice: returnNotice } : {}) })
       void fleetStore.share?.({ type: 'login', agent_id: loginAgentId, from: loginAgentId, to: loginAgentId, text: `${agent.friendly_name || loginAgentId} logged in` })
       spawnLibrarian.observeLogin(await fleetStore.getAgent?.(loginAgentId) || agent)
@@ -8959,7 +8944,7 @@ async function dispatchFleetWsMessage(ws, msg) {
   }
 
   if (type === 'resolve-agent') {
-    reply({ agent: await fleetStore.findAgent(msg.agent) || null })
+    reply({ agent: agentWithDaemonCapabilities(await fleetStore.findAgent(msg.agent) || null) })
     return
   }
 
@@ -11868,20 +11853,16 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       console.error(`[fleet-daemon] routability invariant failed after welcome setup: daemon=${daemonKey}`)
     }
     const transportHealthStartedAt = performance.now()
-    const transportHealthTrace = { ...helloPhaseContext, phase: 'transport-health', agent_count: null, operationTimings: [] }
-    await updateDaemonActivityTransportHealth(daemonKey, {
+    daemonTransport.record(daemonKey, {
       state: ACTIVITY_HEALTH_OK,
       boundary: ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_CONNECTED,
       reason: 'daemon websocket connected',
       ts: new Date().toISOString(),
-      lastKnownGoodAt: new Date().toISOString(),
-    }, transportHealthTrace)
+    })
+    broadcastState()
     traceGate1('hello-transport-health-complete', {
       ...helloPhaseContext,
       elapsed_ms: performance.now() - transportHealthStartedAt,
-      agent_count: transportHealthTrace.agent_count,
-      operation_count: transportHealthTrace.operationTimings.length,
-      operation_timings: transportHealthTrace.operationTimings,
     })
     console.log(`[fleet-daemon] connected: daemon=${daemonKey} user=${user}@${hostname} v=${version} boot_id=${boot_id}`)
 

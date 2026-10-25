@@ -198,7 +198,7 @@ function mintFleetId() {
 
 export { collectFilterNameTokens, filterMentionsDead, filteredFleetRosterPage } from '../lib/fleet-roster-page.mjs'
 
-export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, enqueueDaemonMessage, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null }) {
+export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, enqueueDaemonMessage, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null, projectAgentForClient = agent => agent }) {
   const router = Router()
 
   router.get('/api/fleet/operations/:operationId', requireOperationRead, async (req, res) => {
@@ -452,7 +452,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
       const agents = name
         ? [await fleetStore.findAgent(name)].filter(Boolean)
         : (await fleetStore.getAgentsByIds?.(ids) || [])
-      res.json({ agents })
+      res.json({ agents: agents.map(projectAgentForClient) })
     }
     catch (e) { res.status(500).json({ error: e.message }) }
   })
@@ -466,8 +466,10 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     const requested = Number.parseInt(req.query.limit, 10)
     const limit = Number.isFinite(requested) ? Math.max(1, Math.min(requested, 200)) : 100
     try {
+      const stored = await fleetStore.getAliveAgentsPage({ limit, cursor: req.query.cursor || null })
       const page = {
-        ...await fleetStore.getAliveAgentsPage({ limit, cursor: req.query.cursor || null }),
+        ...stored,
+        agents: (stored.agents || []).map(projectAgentForClient),
         totals: await fleetStore.getAliveAgentCounts(),
       }
       // Cursor-paginated and, until now, silent about it. `totals.total` is the
@@ -571,7 +573,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
   //   ?limit=<n>          cap rows (default 50); totals are always whole-fleet
   router.get('/api/fleet-table', async (req, res) => {
     try {
-      res.json(await readFleetRoster(fleetStore, req.query))
+      res.json(await readFleetRoster(fleetStore, req.query, { projectAgent: projectAgentForClient }))
     } catch (e) { res.status(e.status || 500).json({ error: e.message }) }
   })
 
@@ -583,14 +585,14 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
       }
       const now = Date.now()
       const limit = Math.max(1, Math.min(parseInt(req.query.limit) || 50, 500))
-      const roster = await fleetStore.getAliveAgents?.() || []
+      const roster = (await fleetStore.getAliveAgents?.() || []).map(projectAgentForClient)
       let filterAst = null
       if (req.query.filter) {
         try { filterAst = parseFilter(req.query.filter) } catch (e) { res.status(400).json({ error: `bad filter: ${e.message}` }); return }
       }
       // Dead discovery (tail-11): same union as /api/fleet-table — the dead
       // table joins the candidate set only when the filter can match one.
-      const deadRoster = filterMentionsDead(filterAst) ? await fleetStore.getDeadAgents?.() || [] : []
+      const deadRoster = (filterMentionsDead(filterAst) ? await fleetStore.getDeadAgents?.() || [] : []).map(projectAgentForClient)
       const servedRoster = [...roster, ...deadRoster]
       const page = filteredFleetRosterPage(servedRoster, {
         filterAst,

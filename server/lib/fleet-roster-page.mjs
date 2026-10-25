@@ -157,7 +157,7 @@ export function filteredFleetRosterPage(roster, {
 
 
 // Shared by the ordinary roster route and scoped hosted discovery.
-export async function readFleetRoster(fleetStore, query = {}, { allowIds = null } = {}) {
+export async function readFleetRoster(fleetStore, query = {}, { allowIds = null, projectAgent = agent => agent } = {}) {
   // No store means nothing was counted, including the dead. `null` says so;
   // `0` would be the same unmeasured zero this route just stopped reporting.
   if (!fleetStore) return { totals: { awake: 0, hibernating: 0, dead: null, total: null }, agents: [], shown: 0, matched: 0 }
@@ -168,7 +168,8 @@ export async function readFleetRoster(fleetStore, query = {}, { allowIds = null 
   // one of the three (getAliveAgents) reads an in-memory view and does no
   // query at all. See getFleetTableSnapshot for the measurement.
   const snapshot = await fleetStore.getFleetTableSnapshot?.() || {}
-  const withinScope = rows => allowIds ? rows.filter(row => allowIds.has(row.id)) : rows
+  // projectAgent puts each daemon's current transport into its agents' health.
+  const withinScope = rows => (allowIds ? rows.filter(row => allowIds.has(row.id)) : rows).map(projectAgent)
   const roster = withinScope(snapshot.roster || [])
   // An agent whose login never completed keeps metadata.shell=1, and no roster read
   // returns it — so the one surface people use to ask "where is X" answers "no agents

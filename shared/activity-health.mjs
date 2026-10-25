@@ -179,3 +179,37 @@ export function activityHealthForProjection(metadata = {}) {
   } : health
   return projected
 }
+
+const TRANSPORT_BOUNDARIES = new Set([
+  ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_CONNECTED,
+  ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED,
+])
+
+export function isTransportActivityHealth(health) {
+  return !!health && typeof health === 'object' && TRANSPORT_BOUNDARIES.has(health.boundary)
+}
+
+// An agent's activity-health metadata as shown, given its daemon's transport
+// record. Transport is a fact about the daemon, kept once per daemon rather
+// than written into each of its agents. While the daemon is disconnected the
+// outage is shown; while it is connected the agent's own health is, and a
+// transport copy left in the stored slot by an earlier write counts as none.
+// Without a record (no hello since the server started) the stored metadata
+// is shown as it is.
+export function projectAgentActivityHealth(metadata = {}, daemonTransport = null) {
+  if (!daemonTransport) return metadata
+  const stored = metadata?.activityHealth || null
+  const own = isTransportActivityHealth(stored) ? null : stored
+  const incidents = metadata?.activityHealthIncidents && typeof metadata.activityHealthIncidents === 'object'
+    ? Object.fromEntries(Object.entries(metadata.activityHealthIncidents).filter(([, incident]) => !isTransportActivityHealth(incident)))
+    : metadata?.activityHealthIncidents
+  const activityHealth = isActivityHealthOk(daemonTransport) ? own : {
+    state: daemonTransport.state,
+    boundary: daemonTransport.boundary,
+    reason: daemonTransport.reason || null,
+    ts: daemonTransport.ts,
+    lastKnownGoodAt: daemonTransport.lastConnectedAt || stored?.lastKnownGoodAt || null,
+    lastActivityAt: stored?.lastActivityAt || null,
+  }
+  return { ...metadata, activityHealth, activityHealthIncidents: incidents }
+}
