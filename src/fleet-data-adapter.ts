@@ -216,7 +216,7 @@ export { loadNextAgentsPage, ensureFleetAgentsHeld }
 
 // The held agents as they are now, for code that reads them at the moment
 // something happens rather than rendering from them.
-export function getHeldFleetAgents(): readonly any[] {
+export function getHeldFleetAgents(): any[] {
   return getAgents() || []
 }
 

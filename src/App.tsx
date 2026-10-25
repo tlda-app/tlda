@@ -700,7 +700,7 @@ function DocumentRadio() {
       (events, meta) => {
         if (meta.reason !== 'live') return
         for (const raw of events) {
-          maybeShowRadioSubtitleForIncomingChat(convertChatEvent(raw), getHeldFleetAgents() as any[], identity.id)
+          maybeShowRadioSubtitleForIncomingChat(convertChatEvent(raw), getHeldFleetAgents(), identity.id)
         }
       },
       { humanId: identity.id, humanName: identity.name, correlationKey: 'radio:document' },
