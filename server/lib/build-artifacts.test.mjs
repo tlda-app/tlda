@@ -40,7 +40,7 @@ test('COW retained builds preserve byte, mode, symlink and branch boundaries', a
     put(external, 'nested.txt', 'external bytes')
     symlinkSync(external, join(firstOut, 'linked-directory'))
     symlinkSync(join(external, 'nested.txt'), join(firstOut, 'linked-file.txt'))
-    referenceArtifactOnBranch({ project, root, fromBranch: 'authored', toBranch: 'main', storeRoot })
+    await referenceArtifactOnBranch({ project, root, fromBranch: 'authored', toBranch: 'main', storeRoot })
 
     const nextTree = join(base, 'next')
     put(nextTree, '_assets/second/shared.js', 'unchanged library')

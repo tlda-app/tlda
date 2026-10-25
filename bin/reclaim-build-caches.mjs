@@ -39,9 +39,9 @@
 //
 //   node bin/reclaim-build-caches.mjs --executor-cache <dir> --project <name> [--keep-days 7] [--apply]
 
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { join } from 'node:path'
-import { artifactStoreDir, slug } from '../server/lib/build-artifacts.mjs'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { isAbsolute, join, relative, sep } from 'node:path'
+import { artifactStoreDir, slug, withArtifactSelectionLock } from '../server/lib/build-artifacts.mjs'
 
 const arg = (name, fallback = null) => {
   const i = process.argv.indexOf(`--${name}`)
@@ -95,7 +95,7 @@ function newestMtime(dir) {
 }
 const gb = bytes => (bytes / 1073741824).toFixed(1)
 const removals = []
-const plan = (rule, path, bytes, why) => removals.push({ rule, path, bytes, why })
+const plan = (rule, path, bytes, why, project = null) => removals.push({ rule, path, bytes, why, project })
 const notes = []
 
 // Rule 1: workspace caches. Not per project: a build has just touched its own.
@@ -122,9 +122,24 @@ for (const name of PROJECT ? [] : readdirSync(EXECUTOR)) {
 // item from that item's own store.
 const artifacts = join(EXECUTOR, '.build-artifacts')
 const projectDirs = !existsSync(artifacts) ? []
-  : PROJECT ? [artifactStoreDir(PROJECT, EXECUTOR)].filter(dir => existsSync(dir))
+  : PROJECT ? [artifactStoreDir(PROJECT, EXECUTOR)].filter(dir => {
+    // Followed only as a real directory: a symlink here would aim every
+    // removal below at whatever it points to.
+    const st = lstatSync(dir, { throwIfNoEntry: false })
+    if (st && !st.isDirectory()) notes.push(`  skipping ${dir}: not a real directory (${st.isSymbolicLink() ? 'a symlink' : 'a file'})`)
+    return !!st?.isDirectory()
+  })
   : safeDirs(artifacts).map(project => join(artifacts, project))
 for (const projectDir of projectDirs) {
+  const project = projectDir.slice(artifacts.length + 1)
+  for (const build of removableBuilds(projectDir, notes)) {
+    plan('artifact', build.dir, sizeOf(build.dir), build.why, project)
+  }
+}
+
+// The rule itself, run at planning and again under the selection lock just
+// before each removal, so a selection written in between is honoured.
+function removableBuilds(projectDir, notes = []) {
   const project = projectDir.slice(artifacts.length + 1)
   // `<held-on branch slug>/<root slug>` -> build ids some selection names.
   const selectedHere = new Map()
@@ -148,6 +163,7 @@ for (const projectDir of projectDirs) {
       selectedHere.get(key).add(selection.buildId)
     }
   }
+  const removable = []
   for (const branch of safeDirs(projectDir)) {
     const branchDir = join(projectDir, branch)
     for (const root of safeDirs(branchDir)) {
@@ -157,23 +173,27 @@ for (const projectDir of projectDirs) {
       const builds = []
       for (const buildId of safeDirs(rootDir)) {
         const dir = join(rootDir, buildId)
-        let retainedAt = null
-        try { retainedAt = JSON.parse(readFileSync(join(dir, 'provenance.json'), 'utf8')).retainedAt || null } catch { /* no provenance: fall back to the directory mtime below */ }
-        let at
-        try { at = retainedAt ? Date.parse(retainedAt) : statSync(dir).mtimeMs } catch { continue /* vanished since listing: nothing to reclaim */ }
-        builds.push({ buildId, dir, retainedAt: at, hasOutput: existsSync(join(dir, 'output')) })
+        // An age comes only from the build's own provenance. One that cannot be
+        // read, or does not parse, is a build of unknown age, and it stays.
+        let retainedAt = NaN
+        try { retainedAt = Date.parse(JSON.parse(readFileSync(join(dir, 'provenance.json'), 'utf8')).retainedAt) } catch { /* left NaN: kept below */ }
+        if (!Number.isFinite(retainedAt)) {
+          notes.push(`  keeping ${dir}: no readable retention time in its provenance${buildId.includes('.incoming-') ? ' (a retain in flight, or one that never finished)' : ''}`)
+          continue
+        }
+        builds.push({ buildId, dir, retainedAt, hasOutput: existsSync(join(dir, 'output')) })
       }
-      // The newest a reader would fall back to, so one with output. A
-      // `<id>.incoming-*` directory is a retain in flight and never qualifies.
+      // The newest a reader would fall back to, so one with output.
       const newest = builds.filter(build => build.hasOutput).sort((a, b) => b.retainedAt - a.retainedAt)[0]?.buildId || null
       for (const build of builds) {
         if (selected.has(build.buildId)) continue
         if (build.buildId === newest) continue
         if (build.retainedAt >= keepCutoff) continue
-        plan('artifact', build.dir, sizeOf(build.dir), `${project} ${root}: not selected (${[...selected].join(', ') || 'none'}), not newest (${newest || 'none'}), ${Math.floor((now - build.retainedAt) / 86400000)} days old`)
+        removable.push({ ...build, why: `${project} ${root}: not selected (${[...selected].join(', ') || 'none'}), not newest (${newest || 'none'}), ${Math.floor((now - build.retainedAt) / 86400000)} days old` })
       }
     }
   }
+  return removable
 }
 function safeDirs(dir) {
   try { return readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name) } catch { return [] /* unreadable: no children */ }
@@ -192,9 +212,42 @@ console.log(`  total      ${String(removals.length).padStart(5)} dirs  ${gb(remo
 if (process.argv.includes('--list')) for (const r of removals) console.log(`  - [${r.rule}] ${r.path}  ${gb(r.bytes)} GB  (${r.why})`)
 if (APPLY) {
   let freed = 0
+  let removed = 0
   for (const r of removals) {
-    try { rmSync(r.path, { recursive: true, force: true }); freed += r.bytes }
-    catch (error) { console.error(`  FAILED ${r.path}: ${error.message}`) /* one failed removal must not stop the rest; it is reported and the summary counts only what went */ }
+    try {
+      const went = r.rule === 'artifact'
+        ? await withArtifactSelectionLock(r.project, EXECUTOR, () => {
+          // Under the lock every selector takes: still removable by the rule
+          // as it reads now, or left alone.
+          if (!removableBuilds(join(artifacts, r.project)).some(build => build.dir === r.path)) {
+            console.log(`  kept ${r.path}: selected or newest since the scan`)
+            return false
+          }
+          return removeContained(artifacts, r.path)
+        })
+        : removeContained(EXECUTOR, r.path)
+      if (went) { freed += r.bytes; removed++ }
+    } catch (error) { console.error(`  FAILED ${r.path}: ${error.message}`) /* one failed removal must not stop the rest; it is reported and the summary counts only what went */ }
   }
-  console.log(`removed ${removals.length} dirs, ${gb(freed)} GB`)
+  console.log(`removed ${removed} dirs, ${gb(freed)} GB`)
+}
+
+// Removes `path` only when every component below `root` is a real directory
+// and its real path is still inside the root's: a symlink anywhere on the way
+// would aim the recursive removal outside the store.
+function removeContained(root, path) {
+  const rest = relative(root, path)
+  if (!rest || rest.startsWith('..') || isAbsolute(rest)) throw new Error(`refusing ${path}: not inside ${root}`)
+  let at = root
+  for (const part of rest.split(sep)) {
+    at = join(at, part)
+    const st = lstatSync(at, { throwIfNoEntry: false })
+    if (!st) return false
+    if (!st.isDirectory()) throw new Error(`refusing ${path}: ${at} is ${st.isSymbolicLink() ? 'a symlink' : 'not a directory'}`)
+  }
+  const real = realpathSync(path)
+  const realRoot = realpathSync(root)
+  if (!real.startsWith(realRoot + sep)) throw new Error(`refusing ${path}: it resolves to ${real}, outside ${realRoot}`)
+  rmSync(path, { recursive: true, force: true })
+  return true
 }

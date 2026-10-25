@@ -8,13 +8,13 @@
  */
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
-import { artifactDir, readArtifact, rootStoreDir } from './build-artifacts.mjs'
+import { artifactDir, artifactStoreDir, readArtifact, rootStoreDir, withArtifactSelectionLock } from './build-artifacts.mjs'
 import { reclaimAfterBuild } from './reclaim-after-build.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'reclaim-build-caches.mjs')
@@ -40,12 +40,12 @@ function select(storeRoot, project, root, branch, buildId, extra = {}) {
 // test reads what the executor log would.
 const piped = (command, args, options) => spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
 
-function reclaim(storeRoot, project) {
+function reclaim(storeRoot, project, onOutput = () => {}) {
   return new Promise((resolve, reject) => {
     const child = reclaimAfterBuild({ project, storeRoot, log: reject, spawnProcess: piped })
     assert.ok(child, 'a project with retained artifacts starts a reclaim')
     let out = ''
-    child.stdout.on('data', chunk => { out += chunk })
+    child.stdout.on('data', chunk => { out += chunk; onOutput(out) })
     child.stderr.on('data', chunk => { out += chunk })
     child.on('exit', code => resolve({ code, out }))
   })
@@ -98,6 +98,75 @@ test('a selection that cannot be read keeps every build of its root', async () =
     assert.equal(code, 0, out)
     assert.ok(existsSync(old), out)
     assert.match(out, /keeping every build of book a\.qmd: the selection at .* is unreadable/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a build selected between the scan and its removal stays', async () => {
+  const root = store()
+  try {
+    build(root, 'book', 'a.qmd', 'main', 'newest', 20)
+    const old = build(root, 'book', 'a.qmd', 'main', 'old', 30)
+    // Held from before the reclaim starts, so it plans `old` and then waits
+    // here; the selection is written inside the lock, as a selector writes it.
+    let selected
+    const selectedOld = new Promise(resolve => { selected = resolve })
+    const holding = withArtifactSelectionLock('book', root, () => selectedOld)
+    let wrote = false
+    const run = reclaim(root, 'book', out => {
+      if (wrote || !/- \[artifact\] .*\/old /.test(out)) return
+      wrote = true
+      select(root, 'book', 'a.qmd', 'draft', 'old', { fromBranch: 'main' })
+      selected()
+    })
+    await holding
+    const { code, out } = await run
+    assert.equal(code, 0, out)
+    assert.ok(wrote, `the reclaim planned to remove old:\n${out}`)
+    assert.ok(existsSync(old), out)
+    assert.match(out, /kept .*\/old: selected or newest since the scan/)
+    assert.match(out, /removed 0 dirs/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a symlinked project store is not followed', async () => {
+  const root = store()
+  const outside = store()
+  try {
+    build(outside, 'book', 'a.qmd', 'main', 'newest', 20)
+    const old = build(outside, 'book', 'a.qmd', 'main', 'old', 30)
+    mkdirSync(join(root, '.build-artifacts'), { recursive: true })
+    symlinkSync(artifactStoreDir('book', outside), artifactStoreDir('book', root))
+    const run = spawnSync(process.execPath, [SCRIPT, '--executor-cache', root, '--project', 'book', '--apply'], { encoding: 'utf8' })
+    assert.equal(run.status, 0, run.stderr)
+    assert.ok(existsSync(old), run.stdout)
+    assert.match(run.stdout, /skipping .*book: not a real directory \(a symlink\)/)
+    // Nor by the whole-store run.
+    const all = spawnSync(process.execPath, [SCRIPT, '--executor-cache', root, '--projects', join(root, 'none'), '--apply'], { encoding: 'utf8' })
+    assert.equal(all.status, 0, all.stderr)
+    assert.ok(existsSync(old), all.stdout)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('a build of unknown age stays', async () => {
+  const root = store()
+  try {
+    build(root, 'book', 'a.qmd', 'main', 'newest', 20)
+    const garbled = build(root, 'book', 'a.qmd', 'main', 'garbled', 30)
+    writeFileSync(join(garbled, 'provenance.json'), JSON.stringify({ retainedAt: 'last tuesday' }))
+    const missing = build(root, 'book', 'a.qmd', 'main', 'missing', 30)
+    rmSync(join(missing, 'provenance.json'))
+    const { code, out } = await reclaim(root, 'book')
+    assert.equal(code, 0, out)
+    assert.ok(existsSync(garbled), out)
+    assert.ok(existsSync(missing), out)
+    assert.match(out, /keeping .*\/garbled: no readable retention time/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -231,7 +231,7 @@ test('preparation carries cross-branch and newest-retained choices without rerea
 
   await retainArtifact({ project: 'b', root: 'chapters/b.qmd', branch: 'reviewed', fromDir: join(h.root, 'newest'),
     buildId: 'reviewed-build', sourceRevision: 'b'.repeat(40), storeRoot: h.storeRoot })
-  referenceArtifactOnBranch({ project: 'b', root: 'chapters/b.qmd', fromBranch: 'reviewed', toBranch: 'main', storeRoot: h.storeRoot })
+  await referenceArtifactOnBranch({ project: 'b', root: 'chapters/b.qmd', fromBranch: 'reviewed', toBranch: 'main', storeRoot: h.storeRoot })
   const referenced = await preparePreviewIntegration({ ...h, spec })
   assert.equal(referenced.items[0].branch, 'reviewed')
   const carried = linkBook({ project: 'course-publication', items: referenced.items, declaredRoots: ['chapters/b.qmd'],
