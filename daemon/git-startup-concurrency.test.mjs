@@ -146,6 +146,82 @@ test('overlapping sync calls share the four initialization slots', async t => {
   assert.equal(peak, 4)
 })
 
+for (const teardown of ['unbind and replace', 'close']) {
+  test(`${teardown} invalidates recovery waiting for a network slot`, async t => {
+    let release, releaseClose
+    const stalled = new Promise(resolve => { release = resolve })
+    const closeStalled = new Promise(resolve => { releaseClose = resolve })
+    const recovered = [], settled = [], remoteTimers = []
+    const generations = new Map()
+    let allowed = new Set(), blockClose = false
+    const realSetInterval = globalThis.setInterval
+    t.mock.method(globalThis, 'setInterval', (...args) => {
+      const timer = realSetInterval(...args)
+      if (args[1] >= 15000) remoteTimers.push(timer)
+      return timer
+    })
+    const { root, manager } = await startupScenario(t, {
+      ownsSourceDir: dir => allowed.has(dir),
+      watch: () => Object.assign(new EventEmitter(), { close: () => blockClose ? closeStalled : undefined }),
+      createProjectSync: ({ project }) => {
+        const generation = (generations.get(project) || 0) + 1
+        generations.set(project, generation)
+        const id = `${project}:${generation}`
+        return {
+          ...projectSync(async () => { recovered.push(id); await stalled }),
+          editClusterSettled: async () => { settled.push(id); return { ok: true, status: 'equal-tree' } },
+        }
+      },
+    })
+    const dirs = Array.from({ length: 8 }, (_, i) => path.join(root, `project-${i}`))
+    dirs.forEach((dir, i) => manager.bindSource(`project-${i}`, dir, i === 4 ? { remote: 'origin' } : {}))
+    const waitFor = async predicate => {
+      const deadline = Date.now() + 2000
+      while (!predicate() && Date.now() < deadline) await delay(10)
+      assert.ok(predicate())
+    }
+    allowed = new Set(dirs.slice(0, 4))
+    const first = manager.sync()
+    let second, closing
+    try {
+      await waitFor(() => recovered.length === 4)
+      allowed = new Set(dirs.slice(4))
+      second = manager.sync()
+      await waitFor(() => manager.watchedProjects().length === 8)
+      await delay(30)
+      assert.equal(recovered.length, 4, 'the second batch is waiting for network slots')
+      if (teardown === 'close') {
+        blockClose = true
+        closing = manager.closeAll()
+      } else {
+        manager.unbindSource('project-4')
+        manager.bindSource('project-4', dirs[4])
+        allowed = new Set([dirs[4]])
+        await manager.sync([], { prepareOnly: true })
+        assert.equal(generations.get('project-4'), 2, 'a replacement generation is registered')
+      }
+      release()
+      const results = await Promise.allSettled([first, second])
+      assert.ok(!recovered.includes('project-4:1'), 'removed generation must never recover')
+      assert.ok(!settled.includes('project-4:1'), 'removed generation must never settle')
+      assert.equal(remoteTimers.length, 0, 'removed generation must not recreate remote polling')
+      assert.ok(results.every(result => result.status === 'fulfilled'))
+      if (teardown === 'close') {
+        assert.equal(settled.length, 0, 'in-flight recoveries cannot continue to settle after close begins')
+        assert.equal(recovered.length, 4, 'all queued runtimes are invalid before the first watcher closes')
+      } else {
+        assert.ok(recovered.includes('project-7:1'), 'other queued runtimes still recover')
+        await manager.sync()
+        assert.ok(recovered.includes('project-4:2'), 'the replacement generation still recovers normally')
+      }
+    } finally {
+      release(); releaseClose(); blockClose = false
+      await Promise.allSettled([first, second, closing])
+      remoteTimers.forEach(clearInterval)
+    }
+  })
+}
+
 test('linked worktrees and symlink aliases serialize by their real Git common directory', async t => {
   let release
   const stalled = new Promise(resolve => { release = resolve })

@@ -123,6 +123,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   // welcome can add bindings while all four recovery operations are waiting.
   const withStartupSlot = startupLimiter()
   const withRecoverySlot = startupLimiter()
+  // Object identity is the runtime generation: rebinding the same project
+  // cannot make work captured from its removed runtime current again.
+  const runtimeIsActive = runtime => runtimes.get(runtime.item.project) === runtime
 
   async function serializeRepository(pending, repository, run, withSlot) {
     const previous = pending.get(repository) || Promise.resolve()
@@ -160,11 +163,12 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   function finishStartup(runtime) {
+    if (!runtimeIsActive(runtime)) return Promise.resolve(runtime)
     if (runtime.startupRecovery) return runtime.startupRecovery
     if (runtime.startupStarted) return Promise.resolve(runtime)
     runtime.startupStarted = true
     const recovering = serializeRepository(repositoryRecoveries, runtime.repository,
-      () => runtime.recoverStartup(), withRecoverySlot)
+      () => runtimeIsActive(runtime) ? runtime.recoverStartup() : runtime, withRecoverySlot)
     runtime.startupRecovery = recovering
     recovering.then(
       () => { runtime.startupRecovery = null },
@@ -578,6 +582,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // path sets it; the startup sweep does not, and that distinction is the
     // difference between a useful warning and a flood.
     const settleEditCluster = async ({ fromEdit = false, trigger = 'watch', triggerFile = null } = {}) => {
+      if (!runtimeIsActive(runtime)) return
       const rel = triggerFile ? path.relative(item.sourceDir, triggerFile).split(path.sep).join('/') : null
       log.info(`${item.project}: settle via ${trigger}${rel && !rel.startsWith('..') ? ` (${rel})` : ''}`)
       // Coalesce with the recovery sweep: while this settle runs, the tree is
@@ -594,6 +599,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         // and leave no trace anywhere -- no log, no retry, no state change. That
         // silence is what made "in-app editing does nothing" cost hours to find.
         const result = await sync.editClusterSettled()
+        if (!runtimeIsActive(runtime)) return
         if (result && result.ok === false) {
           log.warn(`${item.project}: proposal not accepted: ${result.status || 'unknown'}`)
           // AND SAY IT WHERE A PERSON IS. The log line above is on the machine
@@ -687,9 +693,11 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     })
     watcher.on('error', error => log.warn(`${item.project}: source watcher failed: ${error.message}`))
     function startRemotePolling() {
-      if (!remoteBridge || runtime.remoteTimer) return
+      if (!runtimeIsActive(runtime) || !remoteBridge || runtime.remoteTimer) return
       runtime.remoteTimer = setInterval(
-        () => remoteBridge.poll().catch(error => log.warn(`${item.project}: remote Git poll failed: ${error.message}`)),
+        () => {
+          if (runtimeIsActive(runtime)) void remoteBridge.poll().catch(error => log.warn(`${item.project}: remote Git poll failed: ${error.message}`))
+        },
         Math.max(15, Number(item.pollSeconds) || 60) * 1000,
       )
       runtime.remoteTimer.unref?.()
@@ -703,13 +711,17 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // its retained tree first. Ordinary startup runs this only after every
     // eligible binding has completed local registration.
     async function recoverStartup() {
+      if (!runtimeIsActive(runtime)) return runtime
       startRemotePolling()
       await sync.recover()
+      if (!runtimeIsActive(runtime)) return runtime
       await refreshWatchedMembers()
+      if (!runtimeIsActive(runtime)) return runtime
       // Re-derive edits made while the daemon was down: they emitted no event
       // to this watcher and were never captured at localRef for recover(). The
       // ordinary settle compares trees and captures any outstanding edit.
       await settleEditCluster({ trigger: 'startup' })
+      if (!runtimeIsActive(runtime)) return runtime
       if (remoteBridge) await remoteBridge.poll()
       return runtime
     }
@@ -812,10 +824,10 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const existingDir = typeof existing === 'string' ? existing : existing.sourceDir
     if (sourceDir && path.resolve(sourceDir) !== path.resolve(existingDir)) throw new Error(`Project ${project} is bound to ${existingDir}`)
     const runtime = runtimes.get(project)
+    runtimes.delete(project)
     runtime?.cluster.close()
     runtime?.watcher.close()
     if (runtime?.remoteTimer) clearInterval(runtime.remoteTimer)
-    runtimes.delete(project)
     recoveryProbeFailures.delete(project)
     delete all[project]
     save(all)
@@ -1163,12 +1175,14 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
 
   async function closeAll() {
     if (recoveryTimer) clearInterval(recoveryTimer)
-    for (const runtime of runtimes.values()) {
+    const closing = [...runtimes.values()]
+    // Invalidate the entire batch before the first asynchronous watcher close.
+    runtimes.clear()
+    for (const runtime of closing) {
       runtime.cluster.close()
       if (runtime.remoteTimer) clearInterval(runtime.remoteTimer)
       await runtime.watcher.close()
     }
-    runtimes.clear()
   }
 
   return {
