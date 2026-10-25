@@ -246,6 +246,13 @@ export function buildLiveTable(rows: DotRow[]): HTMLTableElement {
 // How long to wait for Quarto's OJS runtime before giving up on the live
 // figure. Generous enough for a cold load on a slow deck, short enough that
 // a page genuinely without OJS still reports it while the reader is looking.
+// How long to wait for a deck to build its slide DOM before deciding the
+// figure is genuinely absent. Decks finish in well under a second warm;
+// this is generous for a cold load without leaving a real selector bug
+// unreported for long.
+const FIGURE_WAIT_ATTEMPTS = 40
+const FIGURE_WAIT_INTERVAL_MS = 250
+
 const OJS_WAIT_ATTEMPTS = 40
 const OJS_WAIT_INTERVAL_MS = 250
 
@@ -281,11 +288,73 @@ export function attachCanvasMarksInput(
   return teardownAll
 }
 
+/**
+ * WAIT FOR THE FIGURE, don't read for it once.
+ *
+ * The frame controller commits as soon as the iframe fires `load`, but a
+ * reveal deck is still building its slide DOM at that moment, so the
+ * figure's <img> may not exist yet. Reading once and returning a silent
+ * no-op is why the Candy lab attached on a warm reload and never on a
+ * cold load: five cold loads produced no resolver at all, no panel and
+ * not one log line. A chapter page has no such build step, which is why
+ * Berkeley always looked healthy.
+ */
 function attachFigure(
   editor: Editor,
   shapeId: TLShapeId,
   iframe: HTMLIFrameElement,
   fig: FigureDescriptor,
+) {
+  const doc = iframe.contentDocument
+  if (!doc?.body) return () => {}
+
+  const probeFigure = (): HTMLImageElement | null => {
+    const el = doc.querySelector(`img[src*="${fig.selector}"]`)
+    if (!el || el.tagName !== 'IMG') return null
+    const img = el as HTMLImageElement
+    return img.src ? img : null
+  }
+
+  let inner: (() => void) | null = null
+  const cancel = waitForValue(
+    probeFigure,
+    img => {
+      inner = attachResolvedFigure(editor, shapeId, iframe, fig, img)
+    },
+    () => {
+      // Two-tier silence, unchanged: a page that never held the exercise
+      // says nothing; the exercise's own page without its figure is a
+      // selector bug and says so, now after waiting rather than at once.
+      if (fig.pageMarker && doc.body?.textContent?.includes(fig.pageMarker)) {
+        log.metric('canvas-marks', 'exercise figure missing on its page', {
+          shapeId,
+          figure: fig.key,
+        })
+        console.error(
+          `[canvas-marks] ${fig.key} page still has no ${fig.selector} figure after waiting; resolver not attached`,
+          { shapeId, waitedMs: FIGURE_WAIT_ATTEMPTS * FIGURE_WAIT_INTERVAL_MS },
+        )
+      }
+    },
+    {
+      attempts: FIGURE_WAIT_ATTEMPTS,
+      intervalMs: FIGURE_WAIT_INTERVAL_MS,
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: h => clearTimeout(h as ReturnType<typeof setTimeout>),
+    },
+  )
+  return () => {
+    cancel()
+    inner?.()
+  }
+}
+
+function attachResolvedFigure(
+  editor: Editor,
+  shapeId: TLShapeId,
+  iframe: HTMLIFrameElement,
+  fig: FigureDescriptor,
+  figureImg: HTMLImageElement,
 ) {
   // The outer attachCanvasMarksInput owns the per-iframe map entry; this
   // returns only its own teardown.
@@ -302,30 +371,11 @@ function attachFigure(
   const ownsLabel = (v: unknown) =>
     v === labelOwner || (fig.key === 'berkeley' && v === shapeId)
 
+  // The caller has already waited for this image and hands it over; the
+  // document is the one it was found in.
   const doc = iframe.contentDocument
   if (!doc?.body) return noop
-  // The figure's chunk label survives only in its filename (the output cell
-  // carries no id), which is why the descriptor selects on a src substring.
-  // tagName, NOT instanceof: this element lives in the iframe's window, whose
-  // prototypes are not the host's, so cross-window instanceof is always false.
-  const img = doc.querySelector(`img[src*="${fig.selector}"]`)
-  if (!img || img.tagName !== 'IMG' || !(img as HTMLImageElement).src) {
-    // Two-tier silence: pages that never held the exercise say nothing, but
-    // the exercise's own page WITHOUT its figure is a selector bug and says
-    // so loudly. A descriptor with no pageMarker is always quiet.
-    if (fig.pageMarker && doc.body.textContent?.includes(fig.pageMarker)) {
-      log.metric('canvas-marks', 'exercise figure missing on its page', {
-        shapeId,
-        figure: fig.key,
-      })
-      console.error(
-        `[canvas-marks] ${fig.key} page has no ${fig.selector} figure; resolver not attached`,
-        { shapeId },
-      )
-    }
-    return noop
-  }
-  const figureImg = img as HTMLImageElement
+  const img: Element = figureImg
 
   let disposed = false
   let cancelOjsWait: (() => void) | null = null

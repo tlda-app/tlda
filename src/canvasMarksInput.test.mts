@@ -480,4 +480,64 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
   }
 }
 
+// --- a deck that builds its slide DOM after the frame loads ----------
+// The frame controller commits as soon as the iframe fires `load`, but a
+// reveal deck is still constructing slides then, so the figure's <img>
+// does not exist yet. Reading once and returning a silent no-op is why
+// the Candy lab attached on a warm reload and never on a cold one: five
+// cold loads, no resolver, no panel, not one log line.
+{
+  const clock = () => {
+    const q: { id: number; fn: () => void }[] = []
+    let n = 1
+    return {
+      setTimer: (fn: () => void) => { const id = n++; q.push({ id, fn }); return id },
+      clearTimer: (h: unknown) => { const i = q.findIndex(x => x.id === h); if (i >= 0) q.splice(i, 1) },
+      tick: (k: number) => { for (let i = 0; i < k; i++) { const j = q.shift(); if (!j) return; j.fn() } },
+    }
+  }
+  function opts(c: { setTimer: (fn: () => void) => number; clearTimer: (h: unknown) => void }) {
+    return { attempts: 40, intervalMs: 250, setTimer: c.setTimer, clearTimer: c.clearTimer }
+  }
+
+  // The figure arrives on the 12th probe, long after the load event.
+  {
+    const c = clock()
+    const figure = { tagName: 'IMG', src: 'x/candy-lab-grid-1.svg' }
+    let probes = 0
+    let attached: unknown = null
+    let reportedMissing = false
+    waitForValue(
+      () => (++probes >= 12 ? figure : null),
+      f => { attached = f },
+      () => { reportedMissing = true },
+      opts(c),
+    )
+    equal(attached, null, 'not there at commit -- a one-shot read stops here and goes silent')
+    c.tick(20)
+    equal(attached, figure, 'the late figure still gets a resolver')
+    equal(reportedMissing, false, 'and it is not reported missing')
+  }
+
+  // A page that genuinely lacks the figure must still say so, once, after
+  // the bound -- the loud case must not become permanently silent.
+  {
+    const c = clock()
+    let reported = 0
+    waitForValue(() => null, () => {}, () => { reported++ }, opts(c))
+    c.tick(60)
+    equal(reported, 1, 'a genuinely absent figure is still reported, exactly once')
+  }
+
+  // Teardown before the figure arrives must not attach afterwards.
+  {
+    const c = clock()
+    let attached = false
+    const cancel = waitForValue(() => null, () => { attached = true }, () => {}, opts(c))
+    cancel()
+    c.tick(60)
+    equal(attached, false, 'a torn-down wait never attaches to a dead frame')
+  }
+}
+
 console.log('canvasMarksInput.test.mts: ok')
