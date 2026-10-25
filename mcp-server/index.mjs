@@ -35,6 +35,7 @@ import { getIndexAbove } from '@tldraw/utils';
 import { findRenderedText } from './svg-text.mjs';
 import { initDataSource, readJsonSync, readJson, readManifestSync, readManifest, localProjectDir, isRemote } from './data-source.mjs';
 import { resolveToken } from './resolve-token.mjs';
+import { tagSearchNote } from './tag-search-note.mjs';
 import { annotationWhere, formatHighlight, formatNote } from './format-annotation.mjs';
 import { formatDisplayTimestamp } from '../shared/display-time.mjs';
 import { stageNote, stageHighlight, stageCard } from './lib/annotate.mjs';
@@ -2783,7 +2784,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const choicesNote = choices?.length ? `\n  choices: ${choices.join(' | ')}` : '';
       const refValidation = validateRefs(text, doc);
       const refWarning = formatRefWarnings(refValidation);
-      return { content: [{ type: 'text', text: `Created ${result.shapeId}\n  ${line ? `line ${line}` : `page ${pageNum}`} → ${result.placedBesidePage ? 'beside the rendered page; the viewer moves it onto the line' : `page ${result.page}, canvas (${result.x.toFixed(0)}, ${result.y.toFixed(0)})`}\n  "${text.slice(0, 60)}${text.length > 60 ? '...' : ''}"${choicesNote}${refWarning}` }] };
+      return { content: [{ type: 'text', text: `Created ${result.shapeId}\n  ${line ? `line ${line}` : `page ${pageNum}`} → ${result.placedBesidePage ? 'beside the rendered page; the viewer moves it onto the line' : `page ${result.page}, canvas (${result.x.toFixed(0)}, ${result.y.toFixed(0)})`}\n  "${text.slice(0, 60)}${text.length > 60 ? '...' : ''}"${tagSearchNote(collapsed)}${choicesNote}${refWarning}` }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true };
     }

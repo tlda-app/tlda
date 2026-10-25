@@ -5690,6 +5690,15 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         `Next page: search({ ${nextArgs.join(', ')} }) — or bound it with since:/before:, which returns the full range.`,
       );
     }
+    // Documents and tags are merged with chat rows by score and the page is cut
+    // at the limit, so a page can come back as documents only. Say so: chat
+    // matches may sit below the cut, and `type:chat` asks for them alone.
+    if (query && results.length >= limit && results.every(r => r.source === 'project')) {
+      searchFooters.push(
+        `All ${results.length} results are documents. Chat matches for these terms may rank below this page; ` +
+        `add type:chat to the query to search chat alone.`,
+      );
+    }
     const searchTail = searchFooters.length ? `\n\n⚠️ ${searchFooters.join('\n')}` : '';
 
     return { content: [{ type: 'text', text: `${header}\n\n${searchLines.join('\n\n')}${searchTail}` }] };
