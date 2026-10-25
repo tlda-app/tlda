@@ -147,7 +147,7 @@ function runtimeStatusRows(dbPath) {
   }
 }
 
-async function runHibernate({ killSessionReply }) {
+async function runHibernate({ killSessionReply, verdict = null }) {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-hibernate-authority-'))
   const dbPath = join(dir, 'fleet.db')
   await seedAgent(dbPath)
@@ -163,11 +163,19 @@ async function runHibernate({ killSessionReply }) {
     const frame = await client.request({ type: 'hibernate-session', agent: AGENT_ID })
     // Read the durable rows while the server is still up but after it replied.
     await new Promise(resolve => setTimeout(resolve, 250))
-    const sendVerdict = async verdict => {
+    const rows = runtimeStatusRows(dbPath)
+    // The daemon's verdict arrives over the same transport afterwards, while
+    // the rig is still up.
+    let after = null
+    if (verdict) {
       daemon.ws.send(JSON.stringify({ type: 'process-liveness', agent_id: AGENT_ID, ...verdict }))
-      await new Promise(resolve => setTimeout(resolve, 250))
+      for (const deadline = Date.now() + 10_000; ;) {
+        after = runtimeStatusRows(dbPath)
+        if (after.length > rows.length || Date.now() > deadline) break
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
     }
-    return { frame, rpcs: daemon.rpcs, rows: runtimeStatusRows(dbPath), sendVerdict, readRows: () => runtimeStatusRows(dbPath) }
+    return { frame, rpcs: daemon.rpcs, rows, after }
   } finally {
     client?.ws?.close()
     await daemon?.ws?.close()
@@ -204,8 +212,9 @@ test('NEGATIVE: hibernate on a no-ledger agent errors, writes no status, and sen
 })
 
 test('POSITIVE CONTROL: hibernate acks the kill, writes nothing itself, and records the daemon verdict', { timeout: 180_000, ...NEED_NATS }, async () => {
-  const { frame, rpcs, rows, sendVerdict, readRows } = await runHibernate({
+  const { frame, rpcs, rows, after } = await runHibernate({
     killSessionReply: { ok: true },
+    verdict: { alive: false },
   })
 
   assert.equal(rpcs.length, 1)
@@ -220,8 +229,6 @@ test('POSITIVE CONTROL: hibernate acks the kill, writes nothing itself, and reco
     `the ack must not write status; only the daemon verdict does. got ${JSON.stringify(rows)}`,
   )
 
-  await sendVerdict({ alive: false })
-  const after = readRows()
   assert.equal(after.length, 1, `expected one durable hibernation row; got ${JSON.stringify(after)}`)
   assert.equal(after[0].kind, 'ai')
   assert.equal(after[0].status, 'hibernating')

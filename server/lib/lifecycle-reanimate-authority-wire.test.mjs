@@ -139,6 +139,10 @@ test('reanimate succeeds over the current agent_daemon_routes owner wire', { tim
     await waitForServer(child)
     daemon = await openDaemon(broker, dir, {
       onRpc: message => {
+        if (message.op === 'agent-retired') {
+          wakeCalls.push({ op: message.op, agent_id: message.agent_id, retired: message.retired })
+          return { ok: true }
+        }
         wakeCalls.push({ op: message.op, fleet_id: message.fleet_id })
         assert.equal(message.op, 'wake')
         assert.equal(message.fleet_id, 'fleet:reanimate-wire')
@@ -150,7 +154,11 @@ test('reanimate succeeds over the current agent_daemon_routes owner wire', { tim
 
     assert.equal(response.status, 200, response.text)
     assert.equal(response.json.ok, true)
-    assert.deepEqual(wakeCalls, [{ op: 'wake', fleet_id: 'fleet:reanimate-wire' }])
+    // The daemon's retirement is lifted first: it refuses to wake a retired row.
+    assert.deepEqual(wakeCalls, [
+      { op: 'agent-retired', agent_id: 'fleet:reanimate-wire', retired: false },
+      { op: 'wake', fleet_id: 'fleet:reanimate-wire' },
+    ])
   } finally {
     await daemon?.ws?.close()
     await stopServer(child)
