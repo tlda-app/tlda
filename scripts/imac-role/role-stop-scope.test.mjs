@@ -101,3 +101,70 @@ test('--keep-broker leaves the role broker port held', NEED_LSOF, async t => {
   assert.equal(alive(appOrphan), false)
   assert.equal(alive(brokerProcess), true, 'the broker keeps running')
 })
+
+// A process that is not listening, running from `cwd`.
+function sleeper(t, cwd) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)'], { cwd, stdio: 'ignore', detached: true })
+  child.unref()
+  t.after(() => { try { process.kill(child.pid, 'SIGKILL') } catch { /* gone */ } })
+  return child.pid
+}
+
+test("a pidfile naming this role's live process stops it", NEED_LSOF, async t => {
+  const [app, broker] = [await freePort(), await freePort()]
+  const r = role(t, { appPorts: [app], brokerPorts: [broker] })
+  const own = sleeper(t, r.checkout)
+  await new Promise(resolve => setTimeout(resolve, 200))
+  fs.writeFileSync(join(r.root, 'run/static.child.pid'), `${own}\n`)
+  const result = stop(r)
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(alive(own), false)
+  assert.equal(fs.existsSync(join(r.root, 'run/static.child.pid')), false)
+})
+
+for (const [what, value, pattern] of [
+  ['zero', '0', /holds '0', not a process id/],
+  ['minus one', '-1', /holds '-1', not a process id/],
+  ['garbage', 'not-a-pid', /holds 'not-a-pid', not a process id/],
+  ['empty', '', /holds '', not a process id/],
+]) {
+  test(`a pidfile holding ${what} signals nothing and fails the stop`, NEED_LSOF, async t => {
+    const [app, broker] = [await freePort(), await freePort()]
+    const r = role(t, { appPorts: [app], brokerPorts: [broker] })
+    const bystander = sleeper(t, r.checkout)
+    fs.writeFileSync(join(r.root, 'run/testing.pid'), value)
+    const result = stop(r)
+    assert.equal(result.status, 1, result.stdout + result.stderr)
+    assert.match(result.stderr, pattern)
+    assert.equal(alive(bystander), true, 'a process of the role not named by any valid pidfile is untouched')
+    assert.equal(alive(process.pid), true)
+    assert.equal(fs.existsSync(join(r.root, 'run/testing.pid')), true, 'the pidfile is kept')
+  })
+}
+
+test('a stale pidfile naming a live foreign process leaves it running and fails the stop', NEED_LSOF, async t => {
+  const [app, broker] = [await freePort(), await freePort()]
+  const r = role(t, { appPorts: [app], brokerPorts: [broker] })
+  const foreign = sleeper(t, tmpdir())
+  fs.writeFileSync(join(r.root, 'run/testing.child.pid'), `${foreign}\n`)
+  const result = stop(r)
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.match(result.stderr, new RegExp(`names pid ${foreign}, which is not running from this role`))
+  assert.equal(alive(foreign), true)
+})
+
+test('a pidfile written after its process started is refused (a reused pid from the role directory)', NEED_LSOF, async t => {
+  const [app, broker] = [await freePort(), await freePort()]
+  const r = role(t, { appPorts: [app], brokerPorts: [broker] })
+  const earlier = sleeper(t, r.checkout)
+  const pidfile = join(r.root, 'run/testing.child.pid')
+  fs.writeFileSync(pidfile, `${earlier}\n`)
+  // The pidfile is dated a minute after the process started.
+  const later = new Date(Date.now() + 60_000)
+  fs.utimesSync(pidfile, later, later)
+  const result = stop(r)
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.match(result.stderr, /started before the pidfile was written/)
+  assert.equal(alive(earlier), true)
+})

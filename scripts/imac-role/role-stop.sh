@@ -30,11 +30,66 @@ if [ "${1:-}" = "--keep-broker" ]; then
   ROLE_PORTS="$ROLE_APP_PORTS"
 fi
 CHECKOUT_REAL=$(cd "$ROLE/checkout" 2>/dev/null && pwd -P || echo "$ROLE/checkout")
+REFUSED=""
 
+# in_role PID -> exit 0 when the process's working directory is inside the
+# role or its checkout: every process role-start launches runs from there.
+in_role() {
+  ir_cwd=$(lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
+  case "$ir_cwd" in
+    "$ROLE"|"$ROLE"/*|"$CHECKOUT_REAL"|"$CHECKOUT_REAL"/*) return 0 ;;
+  esac
+  return 1
+}
+
+# age_s PID -> the process's age in seconds, from ps etime ([[dd-]hh:]mm:ss),
+# which Linux and macOS both print.
+age_s() {
+  as_e=$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' ')
+  [ -n "$as_e" ] || return 1
+  as_d=0
+  case "$as_e" in *-*) as_d=${as_e%%-*}; as_e=${as_e#*-} ;; esac
+  as_old_ifs=$IFS; IFS=:; set -- $as_e; IFS=$as_old_ifs
+  case $# in
+    3) echo $(( as_d * 86400 + ${1#0} * 3600 + ${2#0} * 60 + ${3#0} )) ;;
+    2) echo $(( as_d * 86400 + ${1#0} * 60 + ${2#0} )) ;;
+    *) return 1 ;;
+  esac
+}
+
+# mtime_s FILE -> the file's modification time in epoch seconds (GNU stat, then BSD).
+mtime_s() {
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null
+}
+
+# A pidfile's process is stopped only when it is this role's: a positive
+# integer, alive, running from the role, and started no earlier than its
+# pidfile was written (5s slack: the pidfile is written just after the spawn).
+# Anything else is left alone and named, and the stop fails.
 for pidfile in "$ROLE"/run/*.pid "$ROLE"/run/*.child.pid; do
   [ -e "$pidfile" ] || continue
   case "$KEEP_BROKER:$pidfile" in 1:*/run/broker.pid|1:*/run/broker.child.pid) continue ;; esac
-  kill "$(cat "$pidfile")" 2>/dev/null || true
+  pid=$(head -c 32 "$pidfile" | tr -d ' \n')
+  case "$pid" in
+    ""|0*|*[!0-9]*)
+      echo "role-stop: $pidfile holds '$pid', not a process id; nothing was signalled for it" >&2
+      REFUSED=1; continue ;;
+  esac
+  if ! kill -0 "$pid" 2>/dev/null; then
+    rm -f "$pidfile"
+    continue
+  fi
+  if ! in_role "$pid"; then
+    echo "role-stop: $pidfile names pid $pid, which is not running from this role ($ROLE or $CHECKOUT_REAL); it was left running and the pidfile kept" >&2
+    REFUSED=1; continue
+  fi
+  age=$(age_s "$pid") || age=""
+  written=$(mtime_s "$pidfile") || written=""
+  if [ -z "$age" ] || [ -z "$written" ] || [ $(( $(date +%s) - age )) -lt $(( written - 5 )) ]; then
+    echo "role-stop: $pidfile names pid $pid, which started before the pidfile was written (age ${age:-unknown}s, pidfile written at ${written:-unknown}); it was left running and the pidfile kept" >&2
+    REFUSED=1; continue
+  fi
+  kill "$pid" 2>/dev/null || true
   rm -f "$pidfile"
 done
 sleep 1
@@ -65,5 +120,9 @@ if ! wait_for_ports_free 10 $ROLE_PORTS; then
     echo "role-stop: a port of this role ($ROLE) is held by a process it did not start (working directory outside $ROLE and $CHECKOUT_REAL); it was left running" >&2
     exit 1
   fi
+fi
+if [ -n "$REFUSED" ]; then
+  echo "role-stop: ports released ($ROLE_PORTS), but a pidfile above was not this role's process; see its line" >&2
+  exit 1
 fi
 echo "role-stop: stopped${KEEP_BROKER:+ (broker kept running)}; ports released ($ROLE_PORTS)"
