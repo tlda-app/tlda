@@ -86,7 +86,7 @@ export function describeRecoveryProbeFailure({ project, sourceDir, error, observ
     + `(recovery probe failed at ${when}): ${detail}`
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
 
   // The project remote carries this daemon's token as URL userinfo, and it is
@@ -534,6 +534,39 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     let reportedDropped = null
     let reportedRefusal = null
     let reportedRefusalAt = 0
+    let branchRefusalTimer = null
+    let branchRefusalPending = null
+    function cancelBranchRefusal() {
+      if (branchRefusalTimer) clearTimeout(branchRefusalTimer)
+      branchRefusalTimer = null
+      branchRefusalPending = null
+    }
+    function watchBranchRefusal() {
+      if (branchRefusalPending) return
+      const pending = {}
+      branchRefusalPending = pending
+      const check = async () => {
+        branchRefusalTimer = null
+        if (!runtimeIsActive(runtime) || branchRefusalPending !== pending) return
+        try {
+          // Read only: a warning must not itself settle or change the checkout.
+          const result = await sync.workBranchStatus()
+          if (!runtimeIsActive(runtime) || branchRefusalPending !== pending) return
+          if (result.ok) { cancelBranchRefusal(); return }
+          await reportSyncRefusal(result)
+        } catch (error) {
+          // Keep the source watcher alive: this read-only warning probe retries
+          // on the next scheduled check below, without replaying a settle.
+          log.warn(`${item.project}: sustained branch refusal could not be reported: ${error.message}`)
+        }
+        if (runtimeIsActive(runtime) && branchRefusalPending === pending) {
+          branchRefusalTimer = setTimeout(() => { void check() }, Math.max(branchRefusalAfterMs, syncRefusalReminderMs))
+          branchRefusalTimer.unref?.()
+        }
+      }
+      branchRefusalTimer = setTimeout(() => { void check() }, branchRefusalAfterMs)
+      branchRefusalTimer.unref?.()
+    }
     async function reportDroppedDocuments(dropped = []) {
       const signature = dropped.join('\n')
       if (signature === reportedDropped) return
@@ -634,6 +667,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         const result = await sync.editClusterSettled()
         if (!runtimeIsActive(runtime)) return
         if (result && result.ok === false) {
+          if (result.status === 'not-on-work-branch') watchBranchRefusal()
+          else cancelBranchRefusal()
           log.warn(`${item.project}: proposal not accepted: ${result.status || 'unknown'}`)
           // AND SAY IT WHERE A PERSON IS. The log line above is on the machine
           // and nowhere else, so the person edits, the daemon commits, their
@@ -667,6 +702,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           if (fromEdit) await reportSyncRefusal(result)
         }
         if (result?.ok) {
+          cancelBranchRefusal()
           if (result.revision) await publishProjections(item.project, result.revision)
           await clearSyncRefusal()
           await reportDroppedDocuments(result.dropped || [])
@@ -741,7 +777,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // The refusal reporters ride on the runtime so the recovery sweep can use
     // the same path a refused settle does. `recoveryProbeRefused` says the
     // visible refusal is the probe's, so only the probe clears it.
-    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer: null, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, clearSyncRefusal, recoveryProbeRefused: false, startRemotePolling, recoverStartup }
+    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer: null, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, clearSyncRefusal, cancelBranchRefusal, recoveryProbeRefused: false, startRemotePolling, recoverStartup }
     runtimes.set(item.project, runtime)
     // Explicit room transactions can use the local runtime without publishing
     // its retained tree first. Ordinary startup runs this only after every
@@ -790,11 +826,22 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     })
   }
 
-  function bindSource(project, sourceDir, metadata = {}) {
+  function checkoutIdentity(sourceDir) {
     const absolute = path.resolve(sourceDir)
+    try { return fs.realpathSync(absolute) } catch (error) {
+      if (error.code === 'ENOENT') return absolute
+      throw error
+    }
+  }
+
+  // Read-only, so link can refuse before creating a project or preparing history.
+  // bindSource repeats the same check immediately before writing the binding.
+  function assertCanBindSource(project, sourceDir, metadata = {}) {
+    const absolute = path.resolve(sourceDir)
+    const identity = checkoutIdentity(absolute)
     const all = load()
     const existing = all[project]
-    if (existing && path.resolve(typeof existing === 'string' ? existing : existing.sourceDir) !== absolute) {
+    if (existing && checkoutIdentity(typeof existing === 'string' ? existing : existing.sourceDir) !== identity) {
       throw new Error(`Project ${project} is already bound to another checkout`)
     }
     // AND THE CONVERSE, which was missing: one checkout carries one project.
@@ -813,24 +860,32 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // Rejected at bind, which is the one place every route arrives -- the CLI,
     // the source room, and the server-side room manager all come through here.
     const taken = Object.entries(all).find(([name, value]) => name !== project
-      && path.resolve(typeof value === 'string' ? value : value.sourceDir) === absolute)
-    const sourceOwner = metadata.sourceOwner || (existing && typeof existing === 'object' ? existing.sourceOwner : null)
+      && !(typeof value === 'object' && value.sourceOwner)
+      && checkoutIdentity(typeof value === 'string' ? value : value.sourceDir) === identity)
+    const sourceOwner = metadata.sourceOwner !== undefined
+      ? metadata.sourceOwner
+      : (existing && typeof existing === 'object' ? existing.sourceOwner : null)
     if (sourceOwner) {
       const owner = all[sourceOwner]
       if (!owner) throw new Error(`Source owner ${sourceOwner} is not bound on this daemon`)
       if (typeof owner === 'object' && owner.sourceOwner) {
         throw new Error(`Source owner ${sourceOwner} is itself a projection`)
       }
-      if (path.resolve(typeof owner === 'string' ? owner : owner.sourceDir) !== absolute) {
+      if (checkoutIdentity(typeof owner === 'string' ? owner : owner.sourceDir) !== identity) {
         throw new Error(`Source owner ${sourceOwner} is bound to another checkout`)
-      }
-      if (!Array.isArray(metadata.documentRoots) || metadata.documentRoots.length === 0) {
-        throw new Error(`Projection ${project} must declare at least one document root`)
       }
     } else if (taken) {
       throw new Error(`${absolute} is already the checkout for project ${taken[0]}. `
         + 'One checkout carries one project: clone the repository again and link '
         + `${project} to the new clone.`)
+    }
+    return { absolute, all, existing, sourceOwner }
+  }
+
+  function bindSource(project, sourceDir, metadata = {}) {
+    const { absolute, all, existing, sourceOwner } = assertCanBindSource(project, sourceDir, metadata)
+    if (sourceOwner && (!Array.isArray(metadata.documentRoots) || metadata.documentRoots.length === 0)) {
+      throw new Error(`Projection ${project} must declare at least one document root`)
     }
     const prior = existing && typeof existing === 'object' ? existing : {}
     const definedMetadata = Object.fromEntries(Object.entries(metadata).filter(([, value]) => value !== undefined))
@@ -842,6 +897,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     if (previousGeneration !== generation) starts.delete(project)
     const runtime = runtimes.get(project)
     if (runtime) {
+      runtime.cancelBranchRefusal()
       Object.assign(runtime.item, value)
       runtime.item[bindingGeneration] = generation
       runtime.sync.setDocumentRoots(value.documentRoots || [])
@@ -869,6 +925,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     bindingGenerations.delete(project)
     starts.delete(project)
     runtimes.delete(project)
+    runtime?.cancelBranchRefusal()
     runtime?.cluster.close()
     runtime?.watcher.close()
     if (runtime?.remoteTimer) clearInterval(runtime.remoteTimer)
@@ -1227,6 +1284,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // Invalidate the entire batch before the first asynchronous watcher close.
     runtimes.clear()
     for (const runtime of closing) {
+      runtime.cancelBranchRefusal()
       runtime.cluster.close()
       if (runtime.remoteTimer) clearInterval(runtime.remoteTimer)
       await runtime.watcher.close()
@@ -1238,6 +1296,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // thing `--server` is meant to govern, so it is what a check about that
     // contract has to look at.
     projectRemoteUrl,
+    assertCanBindSource,
     bindSource,
     unbindSource,
     sync,
@@ -1255,7 +1314,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     getSourceDir: project => record(project)?.sourceDir || null,
     bindingStatus: (project, sourceDir) => {
       const existing = record(project)
-      const alreadyLinked = Boolean(existing && path.resolve(existing.sourceDir) === path.resolve(sourceDir))
+      const alreadyLinked = Boolean(existing && checkoutIdentity(existing.sourceDir) === checkoutIdentity(sourceDir))
       return { linked: alreadyLinked, alreadyLinked, sourceDir: existing?.sourceDir || null, binding: existing }
     },
     bindingRecords: records,

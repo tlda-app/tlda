@@ -27,7 +27,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile as execFileCb } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -44,6 +44,53 @@ const managerOver = (root, options = {}) => createGitSyncManager({
   server: 'http://unused.test',
   log: { info() {}, warn() {}, error() {} },
   ...options,
+})
+
+test('preflight refuses the real checkout through a symlink without changing its binding or HEAD', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-owned-preflight-'))
+  const checkout = join(root, 'checkout')
+  const alias = join(root, 'alias')
+  await git(root, ['init', '-b', 'main', checkout])
+  symlinkSync(checkout, alias, 'dir')
+  const manager = managerOver(root)
+  manager.bindSource('first-project', checkout)
+  const before = readFileSync(join(root, 'bindings.json'), 'utf8')
+  const head = (await git(checkout, ['symbolic-ref', 'HEAD'])).stdout
+
+  assert.throws(() => manager.assertCanBindSource('second-project', alias), /already the checkout for project first-project/)
+  assert.throws(() => manager.bindSource('second-project', alias), /already the checkout for project first-project/)
+  assert.equal(readFileSync(join(root, 'bindings.json'), 'utf8'), before)
+  assert.equal((await git(checkout, ['symbolic-ref', 'HEAD'])).stdout, head)
+  assert.equal(manager.bindingStatus('first-project', alias).alreadyLinked, true)
+})
+
+test('owner relink and projection preflight remain allowed through a checkout alias', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-owned-projection-'))
+  const checkout = join(root, 'checkout')
+  const alias = join(root, 'alias')
+  await git(root, ['init', '-b', 'main', checkout])
+  symlinkSync(checkout, alias, 'dir')
+  const manager = managerOver(root)
+  manager.bindSource('book', checkout)
+  manager.assertCanBindSource('deck', alias, { sourceOwner: 'book' })
+  manager.bindSource('deck', alias, { sourceOwner: 'book', documentRoots: ['deck.qmd'] })
+  manager.assertCanBindSource('book', alias)
+  manager.bindSource('book', checkout)
+  assert.throws(() => manager.assertCanBindSource('other', checkout), /project book/)
+})
+
+test('relinking a projection as an ordinary project cannot clear its owner and take the checkout', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-projection-relink-'))
+  const checkout = join(root, 'checkout')
+  await git(root, ['init', '-b', 'main', checkout])
+  const manager = managerOver(root)
+  manager.bindSource('book', checkout)
+  manager.bindSource('deck', checkout, { sourceOwner: 'book', documentRoots: ['deck.qmd'] })
+  const before = readFileSync(join(root, 'bindings.json'), 'utf8')
+  assert.throws(() => manager.assertCanBindSource('deck', checkout, { sourceOwner: null }), /already the checkout for project book/)
+  assert.throws(() => manager.bindSource('deck', checkout, { sourceOwner: null }), /already the checkout for project book/)
+  assert.equal(readFileSync(join(root, 'bindings.json'), 'utf8'), before)
+  assert.equal((await git(checkout, ['symbolic-ref', 'HEAD'])).stdout.trim(), 'refs/heads/main')
 })
 
 test('a second project cannot be linked to a checkout that already has one', async () => {

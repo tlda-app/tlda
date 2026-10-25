@@ -891,6 +891,7 @@ function assertLinkNamesThisDaemonsServer(project, named) {
 async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, continueServerSourceHead = false, preflightOnly = false, server = null, token = null }) {
   if (!project || !sourceDir) throw new Error('project and sourceDir are required')
   assertLinkNamesThisDaemonsServer(project, server)
+  sourceSync.assertCanBindSource(project, sourceDir, { sourceOwner, documentRoots })
 
   const status = sourceSync.bindingStatus(project, sourceDir)
   if (preflightOnly || projectMetadata?.name !== project) {
