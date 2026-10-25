@@ -42,34 +42,23 @@ in_role() {
   return 1
 }
 
-# age_s PID -> the process's age in seconds, from ps etime ([[dd-]hh:]mm:ss),
-# which Linux and macOS both print.
-age_s() {
-  as_e=$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' ')
-  [ -n "$as_e" ] || return 1
-  as_d=0
-  case "$as_e" in *-*) as_d=${as_e%%-*}; as_e=${as_e#*-} ;; esac
-  as_old_ifs=$IFS; IFS=:; set -- $as_e; IFS=$as_old_ifs
-  case $# in
-    3) echo $(( as_d * 86400 + ${1#0} * 3600 + ${2#0} * 60 + ${3#0} )) ;;
-    2) echo $(( as_d * 86400 + ${1#0} * 60 + ${2#0} )) ;;
-    *) return 1 ;;
-  esac
+# start_marker PID -> the process's start time as ps prints it (lstart),
+# spaces collapsed: the same text role-start.sh stored in the pidfile.
+start_marker() {
+  ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'
 }
 
-# mtime_s FILE -> the file's modification time in epoch seconds (GNU stat, then BSD).
-mtime_s() {
-  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null
-}
-
-# A pidfile's process is stopped only when it is this role's: a positive
-# integer, alive, running from the role, and started no earlier than its
-# pidfile was written (5s slack: the pidfile is written just after the spawn).
+# A pidfile's process is stopped only when it is this role's: the pidfile's
+# first line is a positive integer, the process is alive, it runs from the
+# role, and its start time is the one role-start.sh recorded on the second
+# line -- so a pid reused by any later process is never signalled. A pidfile
+# without that line (written before role-start recorded it) is not trusted.
 # Anything else is left alone and named, and the stop fails.
 for pidfile in "$ROLE"/run/*.pid "$ROLE"/run/*.child.pid; do
   [ -e "$pidfile" ] || continue
   case "$KEEP_BROKER:$pidfile" in 1:*/run/broker.pid|1:*/run/broker.child.pid) continue ;; esac
-  pid=$(head -c 32 "$pidfile" | tr -d ' \n')
+  pid=$(head -n 1 "$pidfile" | head -c 32 | tr -d ' ')
+  stored=$(sed -n 2p "$pidfile" | tr -s ' ' | sed 's/^ //; s/ $//')
   case "$pid" in
     ""|0*|*[!0-9]*)
       echo "role-stop: $pidfile holds '$pid', not a process id; nothing was signalled for it" >&2
@@ -79,14 +68,17 @@ for pidfile in "$ROLE"/run/*.pid "$ROLE"/run/*.child.pid; do
     rm -f "$pidfile"
     continue
   fi
+  if [ -z "$stored" ]; then
+    echo "role-stop: $pidfile names pid $pid but records no start time, so it cannot be told from a reused pid; it was left running and the pidfile kept" >&2
+    REFUSED=1; continue
+  fi
   if ! in_role "$pid"; then
     echo "role-stop: $pidfile names pid $pid, which is not running from this role ($ROLE or $CHECKOUT_REAL); it was left running and the pidfile kept" >&2
     REFUSED=1; continue
   fi
-  age=$(age_s "$pid") || age=""
-  written=$(mtime_s "$pidfile") || written=""
-  if [ -z "$age" ] || [ -z "$written" ] || [ $(( $(date +%s) - age )) -lt $(( written - 5 )) ]; then
-    echo "role-stop: $pidfile names pid $pid, which started before the pidfile was written (age ${age:-unknown}s, pidfile written at ${written:-unknown}); it was left running and the pidfile kept" >&2
+  live=$(start_marker "$pid")
+  if [ "$live" != "$stored" ]; then
+    echo "role-stop: $pidfile names pid $pid, which started at '$live', not at the recorded '$stored': a reused pid; it was left running and the pidfile kept" >&2
     REFUSED=1; continue
   fi
   kill "$pid" 2>/dev/null || true

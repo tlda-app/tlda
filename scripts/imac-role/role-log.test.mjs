@@ -85,7 +85,7 @@ ROLE='${root}'
 CHECKOUT='${checkout}'
 ${launch}
 launch probe probe "exec '${process.execPath}' '${producer}'" 0
-wait "$(cat "$ROLE/run/probe.pid")"
+wait "$(head -n 1 "$ROLE/run/probe.pid")"
 `
   shell = spawn('sh', ['-c', script], {
     detached: true,
@@ -97,7 +97,7 @@ wait "$(cat "$ROLE/run/probe.pid")"
     while (Date.now() < deadline) {
       const pidFile = join(root, 'run/probe.child.pid')
       if (fs.existsSync(pidFile) && fs.existsSync(file)) {
-        const pid = Number(fs.readFileSync(pidFile, 'utf8'))
+        const pid = Number(fs.readFileSync(pidFile, 'utf8').split('\n')[0])
         const text = fs.readFileSync(file, 'utf8')
         if (pid && pid !== after && text.includes(`stderr ${pid}\n`)) return pid
       }
@@ -143,7 +143,7 @@ ROLE='${root}'
 CHECKOUT='${root}/missing-checkout'
 ${launch}
 launch probe probe "exec '${process.execPath}' '${producer}'" 0
-wait "$(cat "$ROLE/run/probe.pid")"
+wait "$(head -n 1 "$ROLE/run/probe.pid")"
 `], {
     detached: true,
     env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH}`, TLDA_LOG_MAX_BYTES: '128' },
@@ -154,7 +154,7 @@ wait "$(cat "$ROLE/run/probe.pid")"
   while (Date.now() < deadline) {
     const pidFile = join(root, 'run/probe.child.pid')
     if (fs.existsSync(pidFile)) {
-      pid = Number(fs.readFileSync(pidFile, 'utf8'))
+      pid = Number(fs.readFileSync(pidFile, 'utf8').split('\n')[0])
       if (pid && fs.readFileSync(file, 'utf8').includes(`real writer ${pid}\n`)) break
     }
     await new Promise(resolve => setTimeout(resolve, 20))

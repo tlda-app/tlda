@@ -110,12 +110,15 @@ function sleeper(t, cwd) {
   return child.pid
 }
 
+// The start marker role-start.sh records: ps lstart, spaces collapsed.
+const marker = pid => spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).stdout.replace(/\s+/g, ' ').trim()
+
 test("a pidfile naming this role's live process stops it", NEED_LSOF, async t => {
   const [app, broker] = [await freePort(), await freePort()]
   const r = role(t, { appPorts: [app], brokerPorts: [broker] })
   const own = sleeper(t, r.checkout)
   await new Promise(resolve => setTimeout(resolve, 200))
-  fs.writeFileSync(join(r.root, 'run/static.child.pid'), `${own}\n`)
+  fs.writeFileSync(join(r.root, 'run/static.child.pid'), `${own}\n${marker(own)}\n`)
   const result = stop(r)
   assert.equal(result.status, 0, result.stdout + result.stderr)
   await new Promise(resolve => setTimeout(resolve, 300))
@@ -147,24 +150,32 @@ test('a stale pidfile naming a live foreign process leaves it running and fails 
   const [app, broker] = [await freePort(), await freePort()]
   const r = role(t, { appPorts: [app], brokerPorts: [broker] })
   const foreign = sleeper(t, tmpdir())
-  fs.writeFileSync(join(r.root, 'run/testing.child.pid'), `${foreign}\n`)
+  fs.writeFileSync(join(r.root, 'run/testing.child.pid'), `${foreign}\n${marker(foreign)}\n`)
   const result = stop(r)
   assert.equal(result.status, 1, result.stdout + result.stderr)
   assert.match(result.stderr, new RegExp(`names pid ${foreign}, which is not running from this role`))
   assert.equal(alive(foreign), true)
 })
 
-test('a pidfile written after its process started is refused (a reused pid from the role directory)', NEED_LSOF, async t => {
+test('a pid reused by a newer process from the same checkout is left running: its start time is not the recorded one', NEED_LSOF, async t => {
   const [app, broker] = [await freePort(), await freePort()]
   const r = role(t, { appPorts: [app], brokerPorts: [broker] })
-  const earlier = sleeper(t, r.checkout)
-  const pidfile = join(r.root, 'run/testing.child.pid')
-  fs.writeFileSync(pidfile, `${earlier}\n`)
-  // The pidfile is dated a minute after the process started.
-  const later = new Date(Date.now() + 60_000)
-  fs.utimesSync(pidfile, later, later)
+  const newer = sleeper(t, r.checkout)
+  // The pidfile an earlier process left: the same pid, another start time.
+  fs.writeFileSync(join(r.root, 'run/testing.child.pid'), `${newer}\nSun Jan  1 00:00:00 2023\n`)
   const result = stop(r)
   assert.equal(result.status, 1, result.stdout + result.stderr)
-  assert.match(result.stderr, /started before the pidfile was written/)
-  assert.equal(alive(earlier), true)
+  assert.match(result.stderr, new RegExp(`names pid ${newer}, which started at '.+', not at the recorded 'Sun Jan 1 00:00:00 2023': a reused pid`))
+  assert.equal(alive(newer), true)
+})
+
+test('a pidfile with no recorded start time is not trusted, even for a process of the role', NEED_LSOF, async t => {
+  const [app, broker] = [await freePort(), await freePort()]
+  const r = role(t, { appPorts: [app], brokerPorts: [broker] })
+  const own = sleeper(t, r.checkout)
+  fs.writeFileSync(join(r.root, 'run/testing.child.pid'), `${own}\n`)
+  const result = stop(r)
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.match(result.stderr, /records no start time/)
+  assert.equal(alive(own), true)
 })

@@ -347,7 +347,7 @@ async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty =
   const executor = await json('http://127.0.0.1:7711/health')
   if (executor.ok !== true || executor.revision !== sha) throw new Error(`executor health: ${JSON.stringify(executor)}; wanted ${sha}`)
   for (const name of listeners) {
-    const pid = Number(readFileSync(join(role, 'run', `${name}.child.pid`), 'utf8'))
+    const pid = pidFromFile(join(role, 'run', `${name}.child.pid`))
     if (!identity(pid)) throw new Error(`${name} listener pid ${pid} is absent`)
     if (requireNewProcesses && attempt.oldPids[name] === pid) throw new Error(`${name} kept its old listener pid ${pid}`)
     const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim()
@@ -378,9 +378,12 @@ async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty =
 function brokerAt(tree) { return existsSync(join(tree, 'config/examples/nats-server.conf')) }
 function brokerExpected() { return brokerAt(checkout) }
 function brokerPidFile() { return join(role, 'run', 'broker.child.pid') }
+// A role pidfile's pid is its first line; a second line, when present, is the
+// process's start time (role-start.sh), which role-stop.sh checks.
+function pidFromFile(path) { return Number(readFileSync(path, 'utf8').split('\n')[0]) }
 // The broker's own greeting: a NATS server sends `INFO {json}` on connect.
 async function verifyBroker(requireNewProcesses) {
-  const pid = Number(readFileSync(brokerPidFile(), 'utf8'))
+  const pid = pidFromFile(brokerPidFile())
   if (!identity(pid)) throw new Error(`broker listener pid ${pid} is absent`)
   if (requireNewProcesses && attempt.oldPids.broker === pid) throw new Error(`broker kept its old listener pid ${pid}`)
   const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim()
@@ -507,8 +510,8 @@ async function pre() {
     attempt.rollbackStartHold = hold || null
     attempt.oldPids = attempt.recoveryOf
       ? readJson(attempt.recoveryOf.retainAt).oldPids || {}
-      : Object.fromEntries(listeners.map(name => [name, Number(readFileSync(join(role, 'run', `${name}.child.pid`), 'utf8'))])
-        .concat(existsSync(brokerPidFile()) ? [['broker', Number(readFileSync(brokerPidFile(), 'utf8'))]] : []))
+      : Object.fromEntries(listeners.map(name => [name, pidFromFile(join(role, 'run', `${name}.child.pid`))])
+        .concat(existsSync(brokerPidFile()) ? [['broker', pidFromFile(brokerPidFile())]] : []))
     save()
     if (attempt.recoveryOf) stoppedRole()
     else await verifyOnce(attempt.before.sha, cfg, false, attempt.before.dirty)

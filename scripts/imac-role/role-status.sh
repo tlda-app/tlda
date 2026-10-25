@@ -6,12 +6,12 @@
 set -u
 ROLE="$HOME/apps/tlda"
 for name in broker testing preview static executor voice; do
-  if [ -f "$ROLE/run/$name.pid" ] && kill -0 "$(cat "$ROLE/run/$name.pid")" 2>/dev/null; then
+  if [ -f "$ROLE/run/$name.pid" ] && kill -0 "$(head -n 1 "$ROLE/run/$name.pid")" 2>/dev/null; then
     loop="loop live"
   else
     loop="loop DEAD"
   fi
-  if [ -f "$ROLE/run/$name.child.pid" ] && kill -0 "$(cat "$ROLE/run/$name.child.pid")" 2>/dev/null; then
+  if [ -f "$ROLE/run/$name.child.pid" ] && kill -0 "$(head -n 1 "$ROLE/run/$name.child.pid")" 2>/dev/null; then
     child="child live"
   else
     child="child DEAD"

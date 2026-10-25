@@ -32,7 +32,7 @@ function scratchRole(t, imacEnv) {
   t.after(() => {
     for (const file of fs.existsSync(join(role, 'run')) ? fs.readdirSync(join(role, 'run')) : []) {
       if (!file.endsWith('.pid')) continue
-      try { process.kill(Number(fs.readFileSync(join(role, 'run', file), 'utf8')), 'SIGKILL') } catch { /* already gone */ }
+      try { process.kill(Number(fs.readFileSync(join(role, 'run', file), 'utf8').split('\n')[0]), 'SIGKILL') } catch { /* already gone */ }
     }
     fs.rmSync(home, { recursive: true, force: true })
   })

@@ -119,7 +119,7 @@ node scripts/install-private-environment-url.mjs \
 
 for pidfile in "$ROLE"/run/*.pid; do
   [ -e "$pidfile" ] || continue
-  if kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+  if kill -0 "$(head -n 1 "$pidfile")" 2>/dev/null; then
     echo "role-start: $pidfile is live; run role-stop.sh first" >&2
     exit 1
   fi
@@ -136,16 +136,19 @@ launch() {
   name="$1"; child="$2"; cmd="$3"; port="$4"
   # child.pid is the LISTENER's pid: every $cmd below execs node, so the
   # background job replaces itself with the server and killing the pidfile
-  # kills the listener instead of orphaning it on its port. The pkill
-  # patterns in role-stop.sh are the backstop for a stale pidfile.
+  # kills the listener instead of orphaning it on its port. Each pidfile
+  # holds the pid and, on its second line, the process's start time
+  # (ps lstart): role-stop.sh signals a pid only while that still matches, so
+  # a pid reused by another process is never signalled.
   # The loop re-sources role-ports.sh because it runs in a fresh shell; if
   # the lib ever goes missing mid-run, respawns continue without the port
   # wait and say so, rather than wedging the role silent.
   # Archive only with no child holding the descriptor; keep every generation.
   # Report archive failure but preserve service availability and existing bytes.
-  nohup sh -c ". \"$ROLE/bin/role-ports.sh\" 2>/dev/null || wait_for_ports_free() { echo \"[role] $name: role-ports.sh missing; respawning without port wait\" >>\"$ROLE/log/$name.log\"; return 0; }; while true; do node '$CHECKOUT/bin/rotate-role-log.mjs' '$ROLE/log/$name.log' 2>>\"$ROLE/log/$name.log\" || echo \"[role] $name: log archive failed; starting child with existing log\" >>\"$ROLE/log/$name.log\"; $cmd >>\"$ROLE/log/$name.log\" 2>&1 & echo \$! >\"$ROLE/run/$name.child.pid\"; wait \$!; echo \"[role] $name exited with status \$?; waiting for port $port\" >>\"$ROLE/log/$name.log\"; wait_for_ports_free 30 $port >>\"$ROLE/log/$name.log\" 2>&1 || echo \"[role] $name: port $port still held after 30s; respawning anyway\" >>\"$ROLE/log/$name.log\"; sleep 2; done" \
+  nohup sh -c ". \"$ROLE/bin/role-ports.sh\" 2>/dev/null || wait_for_ports_free() { echo \"[role] $name: role-ports.sh missing; respawning without port wait\" >>\"$ROLE/log/$name.log\"; return 0; }; while true; do node '$CHECKOUT/bin/rotate-role-log.mjs' '$ROLE/log/$name.log' 2>>\"$ROLE/log/$name.log\" || echo \"[role] $name: log archive failed; starting child with existing log\" >>\"$ROLE/log/$name.log\"; $cmd >>\"$ROLE/log/$name.log\" 2>&1 & cp=\$!; { echo \$cp; ps -o lstart= -p \$cp; } >\"$ROLE/run/$name.child.pid\"; wait \$cp; echo \"[role] $name exited with status \$?; waiting for port $port\" >>\"$ROLE/log/$name.log\"; wait_for_ports_free 30 $port >>\"$ROLE/log/$name.log\" 2>&1 || echo \"[role] $name: port $port still held after 30s; respawning anyway\" >>\"$ROLE/log/$name.log\"; sleep 2; done" \
     >/dev/null 2>&1 &
-  echo $! >"$ROLE/run/$name.pid"
+  lp=$!
+  { echo "$lp"; ps -o lstart= -p "$lp"; } >"$ROLE/run/$name.pid"
   echo "role-start: $name launched ($child)"
 }
 

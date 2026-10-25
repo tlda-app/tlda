@@ -293,7 +293,7 @@ export function runScript(role, name, environment = process.env) {
 function pids(role) {
   return Object.fromEntries(loops.flatMap(name => ['', '.child'].map(suffix => {
     const file = join(role, 'run', `${name}${suffix}.pid`)
-    const pid = existsSync(file) ? Number(readFileSync(file, 'utf8')) : null
+    const pid = existsSync(file) ? Number(readFileSync(file, 'utf8').split('\n')[0]) : null
     if (!Number.isInteger(pid) || pid <= 1) throw new Error(`${name}${suffix}: no valid pid in ${file}`)
     process.kill(pid, 0)
     return [`${name}${suffix}`, pid]
