@@ -158,6 +158,15 @@ function retry() {
 // keepalive, which only matters for a flush during page unload.
 const KEEPALIVE_BODY_BYTES = 60_000
 
+// A 4xx other than a timeout or rate limit is the server rejecting the batch
+// itself. Transient failures (network errors, 5xx, 408, 429) keep retrying;
+// a rejected batch is dropped after this many answers so newer rows can flow.
+const MAX_PERMANENT_REJECTIONS = 3
+let _inFlightRejections = 0
+function isPermanentRejection(status: number) {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429
+}
+
 async function post(batch: InFlightBatch) {
   _sending = true
   try {
@@ -168,8 +177,16 @@ async function post(batch: InFlightBatch) {
       body,
       keepalive: new TextEncoder().encode(body).length <= KEEPALIVE_BODY_BYTES,
     })
-    if (!response.ok) return retry()
+    if (!response.ok) {
+      if (!isPermanentRejection(response.status)) return retry()
+      // The server refused this batch as such; sending it again will not
+      // change the answer, and while it is retried nothing newer is sent.
+      _inFlightRejections += 1
+      if (_inFlightRejections < MAX_PERMANENT_REJECTIONS) return retry()
+      console.warn(`[logger] dropped ${batch.entries.length} log entries: /api/log answered ${response.status} ${MAX_PERMANENT_REJECTIONS} times`)
+    }
     if (_inFlight?.deliveryId === batch.deliveryId) _inFlight = null
+    _inFlightRejections = 0
     _retryDelayMs = FLUSH_DELAY_MS
     if (_queue.length) scheduleFlush(FLUSH_DELAY_MS)
   } catch {
