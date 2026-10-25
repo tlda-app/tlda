@@ -99,7 +99,7 @@ async function lifecycleWake(open) {
   return { reply: await reply, operationId }
 }
 
-const wakeResult = { ok: true, resumed: true, tmux_session: 'fleet-wake-sleeper' }
+const wakeResult = { ok: true, resumed: true, harness: 'claude', tmux_session: 'fleet-wake-sleeper' }
 
 test('a wake settled inside the window replies with the daemon\'s result', { timeout: 180_000 }, async (t) => {
   const { open } = await startServer(t, { replyWaitMs: 20_000 })
@@ -135,5 +135,5 @@ test('a wake settled after the window replies pending under its operation id, an
   assert.deepEqual(JSON.parse(notice.to_json), [CALLER], 'to the caller only')
   assert.equal(notice.metadata.operation_id, operationId)
   assert.equal(notice.metadata.already_alive, false)
-  assert.match(notice.text, /^\*\*wake completed\*\* — `.*`\.\n\nprocess started\. .*'s MCP announces its unread mail on its channel once Claude has listed the tools; this does not confirm that .* takes a turn \(a message shows read once .* has fetched it\)\.\n\noperation: `/)
+  assert.match(notice.text, /^\*\*wake completed\*\* — `.*`\.\n\nprocess started\. .*'s MCP announces its unread mail once Claude has listed the tools; this does not confirm that .* takes a turn \(a message shows read once .* has fetched it\)\.\n\noperation: `/)
 })
