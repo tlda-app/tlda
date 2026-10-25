@@ -2,6 +2,9 @@ import { canonicalCloudSession, cloudSessionFleetId, isCloudSessionId } from '..
 
 // The routine fire API's documented limit on `text`.
 const MAX_PROMPT_CHARS = 65536
+// The fire API's documented error types. Anything else in a response is
+// reported as unknown_error, so no response text reaches an error or the log.
+const ERROR_TYPES = new Set(['invalid_request_error', 'authentication_error', 'permission_error', 'not_found_error', 'rate_limit_error', 'api_error', 'overloaded_error'])
 
 // Every launch failure is one of these categories, followed by what is known:
 // HTTP status, error type, session and agent ids, and whether a session may
@@ -45,12 +48,15 @@ export function createCloudLaunch({ machines = {}, fleetStore, fireRoutine, clou
       }
       let body = null
       try { body = JSON.parse(response.body) } catch { /* judged below */ }
-      const named = body?.type === 'routine_fire' && isCloudSessionId(body.claude_code_session_id) ? canonicalCloudSession(body.claude_code_session_id) : null
-      if (response.status !== 200 || !named) {
-        // The error type is the API's fixed vocabulary; its message is not logged.
-        const errorType = typeof body?.error?.type === 'string' && /^[a-z_]{1,40}$/.test(body.error.type) ? body.error.type : null
-        log(`[cloud-launch] ${fire}: HTTP ${response.status}${errorType ? ` ${errorType}` : ''}`)
+      // Any session id in the answer is kept, whatever else it says.
+      const named = isCloudSessionId(body?.claude_code_session_id) ? canonicalCloudSession(body.claude_code_session_id) : null
+      if (response.status !== 200 || body?.type !== 'routine_fire' || !named) {
+        const errorType = body?.error === undefined ? null : ERROR_TYPES.has(body?.error?.type) ? body.error.type : 'unknown_error'
+        log(`[cloud-launch] ${fire}: HTTP ${response.status}${errorType ? ` ${errorType}` : ''}${named ? ` naming ${named}` : ''}`)
         const answered = `${fire} answered HTTP ${response.status}${errorType ? ` ${errorType}` : ''}`
+        // A session it names may exist whatever the status. It joins as its
+        // derived id by itself if it does; it is not claimed or named here.
+        if (named) throw failure('unknown-outcome', `${answered} but named session ${named} (https://claude.ai/code/${named}); if it exists it joins as ${cloudSessionFleetId(named)}; not claimed, not retried`)
         if ([400, 401, 403, 404].includes(response.status)) throw failure('refused', `${answered}; no session was created`)
         if (response.status === 429) throw failure('refused', `${answered}; no session was created${response.retryAfter ? `; the fire limit resets after ${response.retryAfter}s` : ''}`)
         throw failure('unknown-outcome', `${answered}${response.status === 200 ? ' without a session id' : ''}; a session may have been created; not retried`)

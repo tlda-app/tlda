@@ -126,6 +126,28 @@ test('the fire executor sends the documented request with the token from the nam
   assert.deepEqual(answer, { status: 200, body: JSON.stringify({ type: 'routine_fire', claude_code_session_id: 'session_x' }), retryAfter: null })
 })
 
+test('an undocumented error type is reported as unknown_error, never as response text', async t => {
+  const { logged, launch } = fixture(t, async () => ({ status: 400, body: JSON.stringify({ type: 'error', error: { type: 'prompt_or_token_sk_leak', message: SECRET } }) }))
+  const text = await message(launch(args('odd')))
+  assert.equal(text, 'refused: routine trig_launchA for claude-cloud-a answered HTTP 400 unknown_error; no session was created')
+  assert.ok(logged.every(line => !line.includes('prompt_or_token')), logged.join('\n'))
+})
+
+test('a session id in any non-success answer is kept and the outcome is uncertain, not refused', async t => {
+  const answers = [
+    { status: 401, body: JSON.stringify({ type: 'error', error: { type: 'authentication_error' }, claude_code_session_id: 'session_odd1' }) },
+    { status: 200, body: JSON.stringify({ type: 'something_else', claude_code_session_id: 'session_odd2' }) },
+    { status: 503, body: JSON.stringify({ claude_code_session_id: 'session_odd3' }) },
+  ]
+  const { store, calls, launch } = fixture(t, async (request, n) => answers[n - 1])
+  for (let i = 1; i <= answers.length; i++) {
+    const text = await message(launch(args(`odd${i}`)))
+    assert.match(text, new RegExp(`^unknown-outcome: .* but named session session_odd${i} \\(https://claude.ai/code/session_odd${i}\\); if it exists it joins as ${cloudSessionFleetId(`session_odd${i}`)}; not claimed, not retried$`))
+    assert.equal(await store.getAgent(cloudSessionFleetId(`session_odd${i}`)), null, 'an uncertain session is not claimed')
+  }
+  assert.equal(calls.length, answers.length, 'never re-fired')
+})
+
 test('a created session whose registration fails is reported with its session and agent', async t => {
   const { store, launch } = fixture(t, fired('session_taken'))
   await store.upsertAgent({ id: cloudSessionFleetId('session_taken'), friendly_name: 'unrelated', human: false, dead: false })

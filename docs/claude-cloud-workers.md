@@ -107,13 +107,15 @@ none carries the provider's message text or the prompt:
   name held or being launched, no logged-in caller, a missing fire token, or a
   documented 400/401/403/404/429 answer from the fire API);
 - `unknown-outcome`: the fire API or the connection gave no usable answer (a
-  timeout, a 5xx, or a 200 without a session id); a session may exist, and the
-  fire API has no idempotency key, so nothing is retried;
+  timeout, a 5xx, or a 200 without a session id), or any answer other than a
+  clean success named a session; that session and the agent it would join as
+  are included and nothing is claimed. A session may exist, and the fire API
+  has no idempotency key, so nothing is retried;
 - `registration-incomplete`: a session was created, with its URL and agent id,
   but its claim or name failed.
 
-The server log records the HTTP status and the API's error type, not the
-message or the prompt.
+The server log records the HTTP status and the API's error type (one of the
+documented types, else `unknown_error`), not the message or the prompt.
 
 Workers that were configured as `hostedEvents` bindings move once, when
 `cloudMachines` is added:
