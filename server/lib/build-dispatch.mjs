@@ -360,8 +360,8 @@ function restoreAside(live, held) {
 // each, and its publish grew about 18 ms per tree, 1.4 s at under 50 and 6.8 s
 // at 300.
 //
-// A live tree the new output does not serve is carried for 24 hours from the
-// first publish that found it unserved, so a tab still open on an old build
+// A live tree the new output does not serve is carried for 24 hours, by the
+// server's wall clock, from the first publish that found it unserved, so a tab still open on an old build
 // can keep lazy-loading from it; ordinary serving reads only `output/`. A tree
 // newer than every build the staged tree names is a concurrent publish and is
 // always carried. When those 24 hours start is recorded in RETENTION_FILE,
@@ -394,22 +394,42 @@ function pageBuildIds(output) {
   }
 }
 
-function supersededSince(output) {
+// When each tree was first found unserved, from RETENTION_FILE, keeping only
+// well-formed entries: version 1, a finite time no earlier than the tree's own
+// build and not in the future by the server's clock. A malformed entry is
+// absent, so its tree's clock restarts now and it is carried. The record is
+// trusted local metadata, written only by this publish transaction, not
+// authenticated provenance: a well-formed entry back-dated by more than a day
+// does expire its tree. That is acceptable because only the server writes
+// `output/`, and the interval is measured on the server's wall clock.
+function supersededSince(output, now) {
+  let recorded
   try {
-    const recorded = JSON.parse(readFileSync(join(output, RETENTION_FILE), 'utf8'))?.superseded
-    return recorded && typeof recorded === 'object' ? recorded : {}
+    const record = JSON.parse(readFileSync(join(output, RETENTION_FILE), 'utf8'))
+    if (record?.version !== 1 || !record.superseded || typeof record.superseded !== 'object' || Array.isArray(record.superseded)) return {}
+    recorded = record.superseded
   } catch {
     return {}
   }
+  const trusted = {}
+  for (const [entry, at] of Object.entries(recorded)) {
+    const built = buildIdTime(entry)
+    if (built !== null && Number.isFinite(at) && at >= built && at <= now) trusted[entry] = at
+  }
+  return trusted
 }
 
 async function preserveLiveAssetTrees(liveOutput, stagedOutput, now = Date.now()) {
   if (!existsSync(stagedOutput)) return { preserved: 0, superseded: 0 }
   const liveAssets = join(liveOutput, '_assets')
-  if (!existsSync(liveAssets)) return { preserved: 0, superseded: 0 }
+  if (!existsSync(liveAssets)) {
+    // Nothing to carry; a record the staged tree brought from its seed is stale.
+    if (existsSync(join(stagedOutput, RETENTION_FILE))) writeFileSync(join(stagedOutput, RETENTION_FILE), `${JSON.stringify({ version: 1, superseded: {} }, null, 2)}\n`)
+    return { preserved: 0, superseded: 0 }
+  }
   const judged = pageBuildIds(liveOutput) !== null ? pageBuildIds(stagedOutput) : null
   const newestStaged = judged ? Math.max(...[...judged].map(buildIdTime)) : null
-  const since = judged ? supersededSince(liveOutput) : {}
+  const since = judged ? supersededSince(liveOutput, now) : {}
   const stillCarried = {}
   let preserved = 0
   let superseded = 0
@@ -417,7 +437,9 @@ async function preserveLiveAssetTrees(liveOutput, stagedOutput, now = Date.now()
     const target = join(stagedOutput, '_assets', entry)
     if (existsSync(target)) continue
     const time = buildIdTime(entry)
-    if (judged && time !== null && time <= newestStaged) {
+    // A tree a staged page names is never superseded, whether or not the
+    // staged output holds a directory for it.
+    if (judged && time !== null && time <= newestStaged && !judged.has(entry)) {
       const unservedSince = Number.isFinite(since[entry]) ? since[entry] : now
       if (now - unservedSince >= SUPERSEDED_RETENTION_MS) {
         superseded += 1
@@ -429,7 +451,10 @@ async function preserveLiveAssetTrees(liveOutput, stagedOutput, now = Date.now()
     await cloneTree(join(liveAssets, entry), target)
     preserved += 1
   }
-  if (judged) writeFileSync(join(stagedOutput, RETENTION_FILE), `${JSON.stringify({ version: 1, superseded: stillCarried }, null, 2)}\n`)
+  // Rewritten on every wholesale publish, judged or not: when provenance is
+  // incomplete everything is carried and every clock is cleared, so a stale
+  // clock cannot survive into the next publish.
+  writeFileSync(join(stagedOutput, RETENTION_FILE), `${JSON.stringify({ version: 1, superseded: stillCarried }, null, 2)}\n`)
   return { preserved, superseded }
 }
 
