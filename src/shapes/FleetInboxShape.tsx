@@ -20,7 +20,7 @@ import {
 } from 'tldraw'
 import { fleetInboxProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { fleetParticipantResolver } from '../fleet/participant-resolver'
-import { inboxThreadBuckets, isUnreadForMe } from '../fleet/inbox-threads'
+import { inboxThreadBuckets, isUnreadForMe, olderHistoryUnloaded } from '../fleet/inbox-threads'
 // @ts-ignore — vanilla JS module
 import { agentDisplayLabel, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
@@ -438,9 +438,7 @@ function FleetInboxInner({ shape }: { shape: any }) {
       INBOX_PAGE,
       (rows, meta) => {
         receiveFilterEvents(bufferKey, rows, meta)
-        // The server's own answer to whether anything older than this page
-        // exists; the inbox loads no further pages, so it stays unloaded.
-        setOlderUnloaded(!!meta?.hasMore)
+        setOlderUnloaded(previous => olderHistoryUnloaded(previous, meta))
       },
       { humanId: myId, humanName: myName, correlationKey: bufferKey },
     )

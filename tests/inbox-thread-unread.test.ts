@@ -49,3 +49,17 @@ test('a group message I have read clears my badge even while others have not rea
   assert.equal(readByMeOnly.unreadByPartner.get('fleet:chief') || 0, 0)
   assert.equal(readByOtherOnly.unreadByPartner.get('fleet:chief'), 1, "someone else's read does not clear mine")
 })
+
+test('the unread floor follows the history page, not live arrivals', async () => {
+  const { olderHistoryUnloaded } = await import('../src/fleet/inbox-threads')
+  // Full history loaded: the server's read ran short, so no "+".
+  let older = olderHistoryUnloaded(false, { hasMore: false })
+  assert.equal(older, false)
+  older = olderHistoryUnloaded(older, {})                       // a live arrival
+  assert.equal(older, false, 'a live arrival does not invent older history')
+  // Older history remains: "+", and a live arrival does not clear it.
+  older = olderHistoryUnloaded(false, { hasMore: true })
+  assert.equal(older, true)
+  older = olderHistoryUnloaded(older, {})
+  assert.equal(older, true, 'a live arrival does not erase older history')
+})

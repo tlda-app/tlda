@@ -40,3 +40,12 @@ export function inboxThreadBuckets(events: any[], resolveParticipant: Participan
   }
   return { byPartner, unreadByPartner }
 }
+
+// Whether older inbox history remains unloaded, after one subscription
+// callback. Only a history page carries the server's end-of-history answer
+// (`hasMore`, false once its read of the source ran short); a live arrival says
+// nothing about older history and leaves the previous answer standing.
+export function olderHistoryUnloaded(previous: boolean, meta: { hasMore?: boolean } | null | undefined): boolean {
+  if (!meta || !('hasMore' in meta)) return previous
+  return meta.hasMore === true
+}
