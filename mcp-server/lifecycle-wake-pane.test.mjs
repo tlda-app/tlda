@@ -15,6 +15,13 @@ const stub = createServer((req, res) => {
     captureRequests += 1
     req.resume()
     req.on('end', () => {
+      if (captureMode === 'slow') {
+        setTimeout(() => {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ pane: PANE_TEXT }))
+        }, 5000)
+        return
+      }
       if (captureMode === 'ok') {
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ pane: PANE_TEXT }))
@@ -147,14 +154,14 @@ test('a wake waits for the daemon\'s own result, within what a client will wait'
 
 test('a wake still running past the reply window is unconfirmed, with its operation id', async () => {
   captureMode = 'ok'
-  lifecycleReply = { ok: true, async: true, status: 'pending', outcome_by_message: true, operation_id: 'op-wake-late', agent_id: 'fleet:agent-x', name: 'agent-x' }
+  lifecycleReply = { ok: true, async: true, status: 'pending', outcome_by_message: true, operation_id: 'op-wake-late', mailbox_id: 'mbx-late', agent_id: 'fleet:agent-x', name: 'agent-x' }
   try {
     const result = await handleFleetTool('lifecycle', { action: 'wake', agent: 'agent-x' })
     assert.equal(result.isError, true)
     const text = result.content[0].text
     assert.match(text, /^Lifecycle wake for agent-x is still running; completion is unconfirmed as of /)
-    assert.match(text, /operation_id: op-wake-late/)
-    assert.match(text, /fleet:tlda will message you the outcome \(including the kickoff\) when the wake settles, unless the server restarts before then\./)
+    assert.match(text, /operation_id: op-wake-late · mailbox: mbx-late/)
+    assert.match(text, /fleet:tlda will try to message you the outcome \(including the kickoff\)\. That message is best effort: it is lost if the server restarts first, or if writing it fails \(logged on the server, not retried\)\./)
     assert.doesNotMatch(text, /^wake agent-x\./m, 'not reported as woken')
     assert.doesNotMatch(text, /looked at agent-x's terminal/, 'no terminal from before the wake')
   } finally {
@@ -176,6 +183,24 @@ test('a wake whose reply used up the budget is answered without reading the term
     assert.equal(captureRequests, before, 'no terminal read was started')
     assert.ok(elapsed < 3000, `answered within the budget (${elapsed}ms)`)
   } finally {
+    lifecycleReply = { agent: 'agent-x' }
+    lifecycleReplyDelayMs = 0
+  }
+})
+
+test('a wake failing near the window with a slow terminal keeps its error and stays inside the budget', async () => {
+  captureMode = 'slow'
+  lifecycleReply = { ok: false, error: 'Claude kickoff not delivered to agent-x: no idle Claude prompt appeared within 60s.' }
+  lifecycleReplyDelayMs = 500
+  const startedAt = Date.now()
+  try {
+    const result = await handleFleetTool('lifecycle', { action: 'wake', agent: 'agent-x' })
+    const elapsed = Date.now() - startedAt
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /^Lifecycle wake failed: Claude kickoff not delivered to agent-x: no idle Claude prompt appeared within 60s\.\nterminal not read: time budget \(\d+s of 3s used\)\. To look, say: terminal\(agent: "agent-x"\)$/)
+    assert.ok(elapsed < 3300, `answered within the budget (${elapsed}ms)`)
+  } finally {
+    captureMode = 'ok'
     lifecycleReply = { agent: 'agent-x' }
     lifecycleReplyDelayMs = 0
   }

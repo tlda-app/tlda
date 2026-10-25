@@ -5144,6 +5144,15 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       // before the wake has run, and the terminal read below would show the
       // agent as it was before it.
       const startedAt = Date.now();
+      // A wake's terminal read, inside what is left of the call's budget.
+      const budgetNote = () => `terminal not read: time budget (${Math.round((Date.now() - startedAt) / 1000)}s of ${Math.round(LIFECYCLE_WAKE_DEADLINE_MS / 1000)}s used). To look, say: terminal(agent: "${args.agent}")`;
+      const readWakePane = async () => {
+        const remainingMs = LIFECYCLE_WAKE_DEADLINE_MS - (Date.now() - startedAt);
+        if (remainingMs < LIFECYCLE_WAKE_PANE_MIN_MS) return { ok: false, budget: true };
+        const pane = await capturePaneText(args.agent, 60, { timeoutMs: remainingMs });
+        if (!pane.ok && Date.now() - startedAt >= LIFECYCLE_WAKE_DEADLINE_MS - 50) return { ok: false, budget: true };
+        return pane;
+      };
       const payload = args.action === 'wake' ? { agent: args.agent, fresh: false, await_ready: true } : { agent: args.agent };
       const data = await mcpFleetTransport.durable(transportType, payload, args.action === 'wake' ? { deadlineMs: LIFECYCLE_WAKE_DEADLINE_MS } : {});
       const label = data.agent || data.agent_id || args.agent;
@@ -5155,7 +5164,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       }
       if (data.status === 'pending' && data.outcome_by_message) {
         return {
-          content: [{ type: 'text', text: `Lifecycle wake for ${args.agent} is still running; completion is unconfirmed as of ${new Date().toISOString()}.\noperation_id: ${data.operation_id}\nfleet:tlda will message you the outcome (including the kickoff) when the wake settles, unless the server restarts before then. Do not re-send.` }],
+          content: [{ type: 'text', text: `Lifecycle wake for ${args.agent} is still running; completion is unconfirmed as of ${new Date().toISOString()}.\noperation_id: ${data.operation_id} · mailbox: ${data.mailbox_id}\nWhen the wake settles, fleet:tlda will try to message you the outcome (including the kickoff). That message is best effort: it is lost if the server restarts first, or if writing it fails (logged on the server, not retried). Do not re-send.` }],
           isError: true,
         };
       }
@@ -5163,13 +5172,15 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         // A wake that did not work is where the parked-kickoff failure surfaces,
         // so this is exactly where the reader must be shown the terminal rather
         // than handed a symptom name and left to go looking.
-        const failedPane = await capturePaneText(args.agent, 60);
+        const failedPane = args.action === 'wake' ? await readWakePane() : await capturePaneText(args.agent, 60);
         return {
           content: [{
             type: 'text',
             text: failedPane.ok
               ? `Lifecycle ${args.action} failed: ${data.error}\n\n${observedTerminalReport(label, failedPane.text)}`
-              : `Lifecycle ${args.action} failed: ${data.error}\nI could not read ${label}'s terminal to show you why: ${failedPane.error}`,
+              : failedPane.budget
+                ? `Lifecycle ${args.action} failed: ${data.error}\n${budgetNote()}`
+                : `Lifecycle ${args.action} failed: ${data.error}\nI could not read ${label}'s terminal to show you why: ${failedPane.error}`,
           }],
           isError: true,
         };
@@ -5185,16 +5196,10 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       const kickoff = data.kickoff
         ? `\nkickoff: ${data.kickoff}${data.kickoffNote ? ` — ${data.kickoffNote}` : ''}`
         : '';
-      const remainingMs = LIFECYCLE_WAKE_DEADLINE_MS - (Date.now() - startedAt);
-      if (remainingMs < LIFECYCLE_WAKE_PANE_MIN_MS) {
-        return {
-          content: [{
-            type: 'text',
-            text: `wake ${label}.${kickoff}\n\nterminal not read: time budget (${Math.round((Date.now() - startedAt) / 1000)}s of ${Math.round(LIFECYCLE_WAKE_DEADLINE_MS / 1000)}s used). To look, say: terminal(agent: "${args.agent}")`,
-          }],
-        };
+      const pane = await readWakePane();
+      if (pane.budget) {
+        return { content: [{ type: 'text', text: `wake ${label}.${kickoff}\n\n${budgetNote()}` }] };
       }
-      const pane = await capturePaneText(args.agent, 60, { timeoutMs: remainingMs });
       if (!pane.ok) {
         // The wake RPC answered, but without the terminal there is no evidence
         // the agent is actually up -- answering `wake <name>.` here is what
