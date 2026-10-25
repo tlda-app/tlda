@@ -216,8 +216,13 @@ export function createDaemonWsControlPlane({
     const type = msg?.type ?? null
     const outboxId = daemonOutboxId(msg)
     const attempt = msg?.[DAEMON_TRANSPORT_TRACE_FIELD]?.attempt
-    const transport = outboxId && Number.isInteger(attempt) && attempt > 0 ? {
-      outboxId, operationId: msg.operation_id || null, attempt,
+    const observedIds = outboxId && Number.isInteger(attempt) && attempt > 0
+      ? { outboxId, operationId: msg.operation_id || null, attempt }
+      : type === 'adopt-shadow-history-ref' && msg.id
+        ? { requestId: msg.id, operationId: msg.operation_id || null }
+        : null
+    const transport = observedIds ? {
+      ...observedIds,
       frameDecoded: { atMs: frameReceivedAtMs, monoMs: frameReceivedMonoMs },
       dispatchStarted: { atMs: Date.now(), monoMs: performanceNow() },
     } : null

@@ -7360,7 +7360,8 @@ server.on('upgrade', async (req, socket, head) => {
         // here and dispatch start is the queue wait — the head-of-line
         // signal. performance.now, not Date.now: wall clock can jump.
         const daemonMessageReceivedAt = performance.now()
-        const frameReceivedAtMs = msg[DAEMON_TRANSPORT_TRACE_FIELD] ? Date.now() : null
+        const frameReceivedAtMs = msg[DAEMON_TRANSPORT_TRACE_FIELD] || (msg.type === 'adopt-shadow-history-ref' && msg.id)
+          ? Date.now() : null
         const dispatch = async () => {
           await handleDaemonOutboxEnvelope(ws, msg, handleDaemonWsMessage, {
             onHandlerError: e => console.error('[daemon-ws] handler error:', e?.message),

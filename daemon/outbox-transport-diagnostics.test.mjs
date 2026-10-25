@@ -60,3 +60,34 @@ test('historical and old-source envelopes cannot consume the single observation'
   assert.equal(runtime.observeEnvelope({ id: 'historical', type: 'activity-event', payload: { ts: new Date(now).toISOString(), historical: true } }), null)
   assert.equal(runtime.transportOutboxId, null)
 })
+
+test('history adoption observes each direct request without queuing or recording its payload', t => {
+  const outbox = new DaemonOutbox(':memory:')
+  const counters = createActivityDeliveryCounters({ origin: 'test' })
+  const sent = []
+  const runtime = new DaemonDeliveryRuntime({
+    outbox, activityDeliveryCounters: counters,
+    inflightDeadlineMs: 120000, flushByteBudget: 1048576,
+    isConnected: () => true, isReady: () => true,
+    send: (...args) => { sent.push(args); return true },
+  })
+  t.after(() => { runtime.dispose(); outbox.close() })
+  const request = { type: 'adopt-shadow-history-ref', id: 'request-1', operation_id: 'operation-1', project: 'private-project', head: 'private-head' }
+  assert.equal(runtime.send(request), true)
+  assert.equal(sent[0][0], request, 'the request is unchanged')
+  assert.equal(typeof sent[0][1], 'function')
+  sent[0][1]({ phase: 'sendCall', atMs: 1000, monoMs: 10, queuedFrames: 80 })
+  sent[0][1]({ phase: 'senderDispatch', atMs: 31000, monoMs: 30010 })
+  sent[0][1]({ phase: 'socketWriteComplete', atMs: 31010, monoMs: 30020, errorCode: null })
+  const observed = counters.snapshot().byStage.daemonRequestTransport.lastTransport
+  assert.equal(observed.requestId, 'request-1')
+  assert.equal(observed.operationId, 'operation-1')
+  assert.equal(observed.senderDispatch.monoMs - observed.sendCall.monoMs, 30000)
+  assert.ok(!JSON.stringify(observed).includes('private-'))
+  assert.deepEqual(outbox.pendingRefs(), [])
+  assert.equal(runtime.send({ ...request, id: 'request-2', operation_id: 'operation-2' }), true)
+  sent[1][1]({ phase: 'sendCall', atMs: 32000, monoMs: 31010 })
+  assert.equal(counters.snapshot().byStage.daemonRequestTransport.lastTransport.requestId, 'request-2')
+  runtime.send({ type: 'heartbeat', id: 'other' })
+  assert.equal(sent[2].length, 1, 'other direct messages keep the ordinary send path')
+})

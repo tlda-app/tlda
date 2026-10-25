@@ -128,7 +128,18 @@ export class DaemonDeliveryRuntime {
       return false
     }
 
-    if (policy === DELIVERY_DIRECT && this.trySend(message)) return true
+    if (policy === DELIVERY_DIRECT) {
+      // Adoption can time out long after a healthy activity sample was taken.
+      // Observe each request using its existing identifiers, without retaining
+      // source metadata or changing the direct request/reply delivery path.
+      const transport = this.activityDeliveryCounters && message?.type === 'adopt-shadow-history-ref' && message.id
+        ? { requestId: message.id, operationId: message.operation_id || null }
+        : null
+      const observe = transport
+        ? event => this.recordTransport(transport, event.phase, event, 'daemonRequestTransport', message.type)
+        : null
+      if (this.trySend(message, observe)) return true
+    }
     this.warnDropped(message)
     return false
   }
@@ -448,10 +459,10 @@ export class DaemonDeliveryRuntime {
     return transport
   }
 
-  recordTransport(transport, phase, timing) {
+  recordTransport(transport, phase, timing, stage = 'daemonTransport', type = 'activity-event') {
     transport[phase] = { ...timing }
     try {
-      this.activityDeliveryCounters.record('daemonTransport', { type: 'activity-event' }, 1, { transport })
+      this.activityDeliveryCounters.record(stage, { type }, 1, { transport })
     } catch {
       this.log?.warn?.('Daemon transport observation failed; its timing is unavailable')
     }

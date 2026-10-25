@@ -28,6 +28,25 @@ function fixture(overrides = {}) {
 
 const HANDLER = async () => {}
 
+test('history adoption records receipt and handler boundaries without durable-outbox effects', async () => {
+  const f = fixture()
+  const request = { type: 'adopt-shadow-history-ref', id: 'request-1', operation_id: 'operation-1', project: 'private-project', head: 'private-head' }
+  await f.plane.handleDaemonOutboxEnvelope(f.ws, request, async (_ws, msg) => {
+    assert.equal(msg, request)
+    f.advance(20)
+  }, { frameReceivedAtMs: 990, frameReceivedMonoMs: 995, queueWaitMs: 5 })
+  const records = f.diags.filter(d => d.kind === 'transport')
+  assert.ok(records.length > 0)
+  const last = records.at(-1).transport
+  assert.equal(last.requestId, 'request-1')
+  assert.equal(last.operationId, 'operation-1')
+  assert.deepEqual(last.frameDecoded, { atMs: 990, monoMs: 995 })
+  assert.equal(last.handlerCompleted.monoMs - last.handlerStarted.monoMs, 20)
+  assert.ok(!JSON.stringify(records).includes('private-'))
+  assert.deepEqual(f.sent, [])
+  assert.deepEqual(f.calls, [])
+})
+
 test('selected diagnostic keeps the same handler, processed write and ACK with no payload recording', async () => {
   const f = fixture()
   f.ws.send = (data, callback) => { f.sent.push(JSON.parse(data)); callback?.(null) }
