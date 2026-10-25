@@ -30,6 +30,11 @@ export function voiceControlStrings(
       failed: true,
     }
   }
+  // Joined but not yet in the room (the controller still loading, or joining):
+  // saying "Voice on" would claim a connection that does not exist yet.
+  if (s.intent && s.status === 'connecting') {
+    return { label: 'Connecting…', title: 'Joining the live voice room', active: false, failed: false }
+  }
   const on = s.intent && !s.muteIntent
   return {
     label: on ? 'Voice on' : 'Voice off',

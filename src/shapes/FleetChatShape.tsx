@@ -591,14 +591,26 @@ type TerminalHoverPaneProps = {
   onMouseLeave: () => void
 }
 
-// The pane appears once xterm has loaded; until then there is nothing to anchor.
-// A failed load is reported where the pane would be: in the console and the log.
+// The pane appears once xterm has loaded; until then there is nothing to show.
+// A failed load is shown where the pane would open, with a retry.
 function TerminalHoverPane(props: TerminalHoverPaneProps) {
-  const { xterm, error } = useXterm()
-  useEffect(() => {
-    if (error) log.warn('terminal', 'terminal module failed to load', { error })
-  }, [error])
-  return xterm ? <TerminalHoverPaneLoaded {...props} Terminal={xterm.Terminal} /> : null
+  const { xterm, error, retry } = useXterm()
+  if (xterm) return <TerminalHoverPaneLoaded {...props} Terminal={xterm.Terminal} />
+  if (!error) return null
+  const rect = props.anchorRef.current?.getBoundingClientRect()
+  return createPortal(
+    <div
+      className="fleet-terminal-load-failed"
+      role="alert"
+      style={{ position: 'fixed', left: rect?.left ?? 16, top: rect ? rect.bottom + 4 : 16, zIndex: 100000, background: '#1a1a1a', color: '#ddd', font: "12px 'SF Mono', Menlo, monospace", padding: '6px 10px', borderRadius: 4, display: 'flex', gap: 8, alignItems: 'center' }}
+      onMouseEnter={props.onMouseEnter}
+      onMouseLeave={props.onMouseLeave}
+    >
+      <span>Terminal failed to load: {error}</span>
+      <button type="button" onClick={retry}>Retry</button>
+    </div>,
+    document.body,
+  )
 }
 
 function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllowed: advertisedTerminalInputAllowed, anchorRef, onDismiss, onMouseEnter, onMouseLeave, Terminal }: TerminalHoverPaneProps & { Terminal: typeof import('xterm').Terminal }) {

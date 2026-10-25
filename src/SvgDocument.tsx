@@ -1,4 +1,4 @@
-import { useMemo, useEffect, useRef, useState, useCallback, useContext, createContext, useSyncExternalStore, Component, lazy, Suspense } from 'react'
+import { useMemo, useEffect, useRef, useState, useCallback, useContext, createContext, useSyncExternalStore, Component } from 'react'
 import type { ReactNode, ErrorInfo } from 'react'
 const _pageLoadStart = typeof performance !== 'undefined' ? performance.now() : 0
 import {
@@ -79,7 +79,8 @@ import { ClusterTool } from './tools/ClusterTool'
 import { TerminalTool } from './tools/TerminalTool'
 import { PlaybackTool } from './tools/PlaybackTool'
 import { FleetVideoShapeUtil } from './shapes/FleetVideoShape'
-import { getLiveSession, setLiveRuntime, subscribeLiveSession } from './livekit/liveSession'
+import { getLiveSession, leaveLiveSession, liveRoomLoadingRuntime, setLiveRuntime, subscribeLiveSession } from './livekit/liveSession'
+import { lazyModule, useLazyModule } from './lazyModule'
 import { RibbonEraserTool } from './tools/RibbonEraserTool'
 import { RibbonHighlightTool } from './tools/RibbonHighlightTool'
 import { initSignalConnection, teardownSignalConnection, dispatchSignalDirect, broadcastCamera, broadcastPresenter, onBuildStatusSignal, onCompareSignal, type BuildError, type BuildWarning } from './useYjsSync'
@@ -1832,23 +1833,22 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
 }
 
 // livekit-client is 0.55 MB of the main chunk and only a live room uses it. The
-// controller renders nothing and owns the room, so it mounts once someone wants
-// to be in a call and stays until the call has wound down to idle. A module that
-// fails to load is reported as the join failure the voice control already shows.
-const LiveRoomAudio = lazy(() => import('./livekit/LiveRoomAudio').then(
-  mod => ({ default: mod.LiveRoomAudio }),
-  error => ({
-    default: function LiveRoomUnavailable() {
-      useEffect(() => {
-        setLiveRuntime({ status: 'error', error: `voice module failed to load: ${error instanceof Error ? error.message : String(error)}` })
-      }, [])
-      return null
-    },
-  }),
-))
+// controller renders nothing and owns the room, so it loads when someone joins,
+// and stays mounted until the call has wound down to idle. While it downloads
+// the session reads as connecting. A failed download is the join failure the
+// voice control already shows, with the intent cleared so joining again
+// retries the download.
+const liveRoomAudioModule = lazyModule(() => import('./livekit/LiveRoomAudio'))
 
 function LiveRoomController(props: { projectName: string, editor: Editor }) {
   const session = useSyncExternalStore(subscribeLiveSession, getLiveSession)
-  if (!session.intent && session.status === 'idle') return null
-  return <Suspense fallback={null}><LiveRoomAudio {...props} /></Suspense>
+  const { mod, error } = useLazyModule(liveRoomAudioModule, session.intent)
+  useEffect(() => {
+    if (mod) return
+    const next = liveRoomLoadingRuntime(session, error)
+    if (next.leave) leaveLiveSession()
+    if (next.runtime) setLiveRuntime(next.runtime)
+  }, [mod, error, session])
+  if (!mod || (!session.intent && session.status === 'idle')) return null
+  return <mod.LiveRoomAudio {...props} />
 }

@@ -125,3 +125,25 @@ export async function probeLiveSessionConfig(): Promise<void> {
     setLiveConfigured(false)
   }
 }
+
+/**
+ * What the session should read while the room controller's code is not yet
+ * loaded. The controller publishes runtime once it runs; before that, a wanted
+ * call is connecting, a call left mid-download is idle again, and a failed
+ * download is an error with the intent cleared, so joining again retries it.
+ */
+export function liveRoomLoadingRuntime(
+  session: Pick<LiveSessionState, 'intent' | 'status'>,
+  loadError: string | null,
+): { leave: boolean, runtime: Partial<Pick<LiveSessionState, 'status' | 'error'>> | null } {
+  if (loadError) {
+    return session.intent
+      ? { leave: true, runtime: { status: 'error', error: `voice module failed to load: ${loadError}` } }
+      : { leave: false, runtime: null }
+  }
+  if (session.intent && (session.status === 'idle' || session.status === 'error')) {
+    return { leave: false, runtime: { status: 'connecting', error: null } }
+  }
+  if (!session.intent && session.status === 'connecting') return { leave: false, runtime: { status: 'idle' } }
+  return { leave: false, runtime: null }
+}

@@ -133,12 +133,17 @@ function useAgents(): { agents: Agent[]; error: string } {
 // ---- Terminal component ----
 
 function TerminalComponent({ shape }: { shape: any }) {
-  const { xterm, error } = useXterm()
+  const { xterm, error, retry } = useXterm()
   if (!xterm) {
     return (
       <HTMLContainer style={{ width: shape.props.w, height: shape.props.h, pointerEvents: 'all' }}>
-        <div className="terminal-shape" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#888', font: "12px 'SF Mono', Menlo, monospace" }}>
-          {error ? `Terminal failed to load: ${error}` : 'Loading terminal…'}
+        <div className="terminal-shape" style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center', justifyContent: 'center', color: '#888', font: "12px 'SF Mono', Menlo, monospace" }}>
+          {error ? (
+            <>
+              <span>Terminal failed to load: {error}</span>
+              <button type="button" onPointerDown={stopEventPropagation} onClick={retry}>Retry</button>
+            </>
+          ) : 'Loading terminal…'}
         </div>
       </HTMLContainer>
     )
