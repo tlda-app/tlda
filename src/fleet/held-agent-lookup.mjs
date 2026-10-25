@@ -74,10 +74,12 @@ export function createHeldAgentLookup({
         // Sent before a reset: drop the answer, and ask again in this epoch for
         // whatever the tab still does not hold.
         for (const id of batch) {
+          const removed = removedMeanwhile.has(id)
           outstanding.delete(id)
           changedMeanwhile.delete(id)
           removedMeanwhile.delete(id)
-          if (isHeld(id)) asked.delete(id)
+          // A removal the socket reported meanwhile still stands: not refetched.
+          if (removed || isHeld(id)) asked.delete(id)
           else pending.add(id)
         }
         continue

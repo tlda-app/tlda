@@ -180,3 +180,25 @@ test('an answer sent before a reset is dropped, and the agent asked for again', 
   await new Promise(r => setTimeout(r, 0))
   assert.deepEqual(applied, ['fleet:a:current'])
 })
+
+test('a reset and a removal while a request is out: the removed agent is not refetched', async () => {
+  const held = new Set()
+  const applied = []
+  const answers = []
+  const lookup = createHeldAgentLookup({
+    isHeld: id => held.has(id),
+    fetchAgents: ids => new Promise(resolve => answers.push(() => resolve(ids.map(id => ({ id }))))),
+    apply: rows => rows.forEach(r => { held.add(r.id); applied.push(r.id) }),
+    schedule: fn => { queueMicrotask(fn); return 1 }, delayMs: 0,
+  })
+  lookup(['fleet:gone', 'fleet:kept'])
+  await new Promise(r => setTimeout(r, 0))        // request out
+  lookup.reset()
+  lookup.noteDelta([], ['fleet:gone'])            // the socket removes one of them
+  answers[0]()                                    // the pre-reset answer arrives
+  await new Promise(r => setTimeout(r, 0))
+  assert.equal(answers.length, 2, 'the kept agent is asked for again')
+  answers[1]()
+  await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual(applied, ['fleet:kept'], 'the removed agent is neither applied nor refetched')
+})
