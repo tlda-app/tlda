@@ -10,5 +10,5 @@ export function tagSearchNote(collapsed, line) {
   if (!Number.isFinite(Number(line)) || !Number(line)) {
     return '\n  search will not find this tag: it is placed by page and has no source line to anchor it'
   }
-  return '\n  search should find this tag shortly, once the room snapshot saves (usually a few seconds; up to about a minute for a newly linked project). It is found only on a project with linked source.'
+  return '\n  search finds this tag once the room snapshot saves (usually seconds; up to about a minute for a newly linked project), if it was saved with a source file and line on a linked project; tags on HTML pages without a source file, or on unlinked projects, are not indexed'
 }

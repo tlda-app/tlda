@@ -2,11 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { tagSearchNote } from './tag-search-note.mjs'
 
-test('a tag on a source line says search should find it once the snapshot saves', () => {
+test('a tag on a source line says search finds it once the snapshot saves, if it has a source file and line on a linked project', () => {
   const note = tagSearchNote(true, 20)
-  assert.match(note, /should find this tag shortly, once the room snapshot saves/)
+  assert.match(note, /search finds this tag once the room snapshot saves \(usually seconds/)
   assert.match(note, /up to about a minute for a newly linked project/)
-  assert.match(note, /linked source/)
+  assert.match(note, /, if it was saved with a source file and line on a linked project;/)
+  assert.match(note, /without a source file, or on unlinked projects, are not indexed/)
 })
 
 test('a tag placed by page, with no source line, says search will not find it', () => {
