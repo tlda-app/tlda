@@ -169,8 +169,18 @@ function installRoleScripts() {
   }
 }
 function restoreRoleScripts() {
-  if (!attempt.scripts) return
-  const { backup, before } = attempt.scripts, binDir = join(role, 'bin')
+  const binDir = join(role, 'bin')
+  if (!attempt.scripts) {
+    // Nothing was kept, so nothing was meant to change; the installed scripts must still be the verified ones.
+    const expected = attempt.before?.scripts
+    if (!expected) { emit('rollback: no preflight script hashes were recorded for this attempt; installed scripts not compared'); return }
+    const found = scriptDigests(binDir)
+    const changed = scriptNames().filter(name => found[name] !== expected[name])
+    if (changed.length) throw new Error(`rollback refuses to start: installed ${changed.join(', ')} differ from the verified preflight scripts and nothing was kept to restore them from`)
+    emit('rollback: installed role scripts match the verified preflight set')
+    return
+  }
+  const { backup, before } = attempt.scripts
   for (const name of scriptNames()) {
     const target = join(binDir, name)
     if (before[name] === null) { rmSync(target, { force: true }); continue }
@@ -473,6 +483,10 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
     if (builtStatus.split('\n').filter(Boolean).some(line => !receiverPaths.map(path => ` M ${path}`).includes(line))) throw new Error(`candidate build changed source outside receiver overlay:\n${builtStatus}`)
     checkOverlay(attempt.candidate, item)
     emit(`candidate role scripts: ${JSON.stringify(candidateScripts(attempt.candidate))}`)
+    // The candidate's own launcher validates the private configuration it will boot with,
+    // before anything is stopped (one implementation: it refuses, with the setting's name,
+    // on a missing or non-executable R and on a malformed value).
+    await run('check role configuration', 'sh', [join(attempt.candidate, 'scripts/imac-role/role-start.sh'), '--check-config'], { env: { ...gitEnv, HOME: dirname(dirname(role)) } })
     if (JSON.stringify(snapshot()) !== JSON.stringify(attempt.before)) throw new Error('current checkout or deployment inputs changed while preparing; refusing cutover')
     checkAbort()
     attempt.phase = 'cutover'; save()

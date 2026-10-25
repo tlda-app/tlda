@@ -160,6 +160,8 @@ file with the candidate's, renames it into place, and compares the installed fil
 again. Any mismatch fails the cutover and rolls back. After verification it checks
 the installed hashes once more. A rollback restores the kept scripts, verifies them
 against the hashes recorded before the deploy, and only then starts the prior role.
+Where nothing was kept yet, it still compares the installed scripts with the preflight
+hashes and refuses to start the old role if any differs.
 Post-receive discards the kept copies. Nothing is edited into the installed copies;
 change the script in the repository.
 
@@ -180,7 +182,12 @@ It is never committed. Each value reaches only the processes that use it:
 | `IMAC_PREVIEW_COURSE_PROJECT` | testing (with integration), preview-integration watcher | The assembled course's project; default `index`. |
 
 Values must be plain words or paths, and the flags must be `1` or unset; anything else
-stops the boot with the variable's name. `role-start.sh` never turns publication
+stops the boot with the variable's name. The coordinator runs the candidate's
+`role-start.sh --check-config` before stopping anything, so a bad value, or an R that is
+missing or not executable, is found while the old role still serves. The launcher also
+unsets every role-scoped name (`TLDA_PREVIEW_*`, `TLDA_BUILD_*`, `PORT` and the rest)
+that it passes inline, so a stale export from whatever started it, or from `imac.env`,
+cannot reach a process that did not ask for it. `role-start.sh` never turns publication
 integration on in the preview process or the executor.
 
 A cutover failure restores and verifies the prior checkout while Git keeps its

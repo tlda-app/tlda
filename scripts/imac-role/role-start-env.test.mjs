@@ -37,7 +37,7 @@ function scratchRole(t, imacEnv) {
   })
   return { home, role, probe, rBinary }
 }
-const run = h => spawnSync('sh', [start], { encoding: 'utf8', timeout: 20000, env: { PATH: process.env.PATH, HOME: h.home } })
+const run = (h, extraEnv = {}, args = []) => spawnSync('sh', [start, ...args], { encoding: 'utf8', timeout: 20000, env: { PATH: process.env.PATH, HOME: h.home, ...extraEnv } })
 async function seen(h, wanted) {
   const deadline = Date.now() + 10000
   while (Date.now() < deadline) {
@@ -94,5 +94,44 @@ test('a missing or unusable configuration stops the boot and names the setting',
     assert.match(result.stderr, pattern, name)
     assert.equal(fs.existsSync(h.probe), false, `${name}: nothing was launched`)
     assert.deepEqual(fs.existsSync(join(h.role, 'run')) ? fs.readdirSync(join(h.role, 'run')) : [], [], `${name}: no loop was started`)
+  }
+})
+
+test('inherited or exported role settings never reach a process that did not ask for them', async t => {
+  // The launching environment and imac.env both carry stale values for every role-scoped name.
+  const stale = { TLDA_PREVIEW_INTEGRATION: '1', TLDA_PREVIEW_ARTIFACT_STORE: '/stale/store', TLDA_PREVIEW_COURSE_PROJECT: 'stale-course', TLDA_PREVIEW_PROJECT: 'stale-book', TLDA_BUILD_UTILITY_SMALL: '1', QUARTO_R: '/stale/R', PORT: '9999' }
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\nexport TLDA_PREVIEW_INTEGRATION=1\nexport TLDA_BUILD_UTILITY_SMALL=1\nexport TLDA_PREVIEW_ARTIFACT_STORE=/from/imac/env\n')
+  const result = run(h, stale)
+  assert.equal(result.status, 0, result.stderr)
+  const lines = await seen(h, PROCESSES)
+  for (const [name, line] of Object.entries(lines)) {
+    assert.equal(value(line, 'QUARTO_R'), h.rBinary, `${name} renders with the configured R, not the inherited one`)
+    assert.equal(value(line, 'TLDA_PREVIEW_INTEGRATION'), 'unset', `${name}: integration is off because no IMAC setting turned it on`)
+    assert.equal(value(line, 'TLDA_BUILD_UTILITY_SMALL'), 'unset', `${name}: utility priority is off`)
+  }
+  assert.equal(value(lines.testing, 'TLDA_PREVIEW_PROJECT'), 'qtm285-book', 'testing gets the launcher\'s own trigger, not the inherited one')
+  assert.equal(value(lines.testing, 'TLDA_PREVIEW_ARTIFACT_STORE'), 'unset')
+  assert.equal(value(lines.preview, 'TLDA_PREVIEW_PROJECT'), 'unset')
+  assert.equal(value(lines.executor, 'TLDA_PREVIEW_PROJECT'), 'unset')
+  assert.equal(value(lines.watcher, 'TLDA_PREVIEW_ARTIFACT_STORE'), join(h.role, 'data/executor-cache'), 'the watcher gets its own store, not the inherited one')
+  assert.equal(value(lines.watcher, 'TLDA_PREVIEW_COURSE_PROJECT'), 'index')
+})
+
+test('--check-config validates the configuration and starts nothing', t => {
+  const good = scratchRole(t, 'IMAC_QUARTO_R=$R\nIMAC_TESTING_PREVIEW_INTEGRATION=1\n')
+  const ok = run(good, {}, ['--check-config'])
+  assert.equal(ok.status, 0, ok.stderr)
+  assert.match(ok.stdout, /configuration ok/)
+  assert.equal(fs.existsSync(good.probe), false)
+  assert.equal(fs.existsSync(join(good.role, 'run')), false, 'no loop, pidfile or directory was created')
+  for (const [name, env, pattern] of [
+    ['no R', '', /IMAC_QUARTO_R .* must name the R/],
+    ['R that is not executable', 'IMAC_QUARTO_R=/etc/hosts\n', /IMAC_QUARTO_R .* must name the R.*\/etc\/hosts/],
+    ['bad flag', 'IMAC_QUARTO_R=$R\nIMAC_EXECUTOR_BUILD_UTILITY_SMALL=2\n', /IMAC_EXECUTOR_BUILD_UTILITY_SMALL .* must be 1 or unset/],
+  ]) {
+    const h = scratchRole(t, env)
+    const refused = run(h, {}, ['--check-config'])
+    assert.equal(refused.status, 1, name)
+    assert.match(refused.stderr, pattern, name)
   }
 })

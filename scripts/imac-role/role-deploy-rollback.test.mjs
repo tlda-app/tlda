@@ -146,7 +146,7 @@ function stamp(h, sha) {
 // command and every git path is confined to the scratch container; the build
 // steps, verifyOnce and verify are replaced; `run` executes only git, the
 // scratch inert role scripts and `node --check` on scratch files.
-function controls(h, from, to, { failCandidate = false, corruptStaged = null } = {}) {
+function controls(h, from, to, { failCandidate = false, corruptStaged = null, driftDuringStop = null } = {}) {
   const events = []
   const inside = path => { const full = resolve(String(path)); return full === h.root || full.startsWith(h.root + sep) }
   const need = (what, path) => { if (!inside(path)) throw new Error(`containment: ${what} outside the scratch container: ${path}`); return path }
@@ -208,8 +208,15 @@ function controls(h, from, to, { failCandidate = false, corruptStaged = null } =
       context.stage = name
       events.push(name)
       if (name === 'start candidate role' && failCandidate) throw new Error('candidate control failed')
+      // The scratch role scripts are inert markers; the real configuration check runs
+      // against the real launcher in role-start-env.test.mjs.
+      if (name === 'check role configuration') return
       if (executable === 'git') execGuarded('git', args, { stdio: 'pipe' })
-      else if (executable === 'sh') execGuarded('sh', args, { stdio: 'pipe' })
+      else if (executable === 'sh') {
+        execGuarded('sh', args, { stdio: 'pipe' })
+        // Someone edits an installed script while the role is being stopped.
+        if (driftDuringStop && name === 'stop role and release ports') fs.appendFileSync(join(h.role, 'bin', driftDuringStop), '# edited by hand\n')
+      }
       else if (executable === process.execPath && args[0] === '--check') execGuarded(process.execPath, args, { stdio: 'pipe' })
       else if (name === 'type and client build') {
         fs.mkdirSync(join(context.attempt.candidate, 'dist'))
@@ -461,6 +468,28 @@ test('a candidate without a role script is refused before anything is stopped', 
     assert.equal(fs.existsSync(lockPath(h)), false)
     assertState(h, C)
   })
+})
+
+test('a rollback that has nothing kept still refuses to start unverified scripts', async t => {
+  const h = fixture(t)
+  const { B, C } = h.shas
+  await receive(h, B, C)
+  accept(h, B, C)
+  const D = scriptCommit(h, { 'role-start.sh': START_V2 })
+  const actionsBefore = actionsOf(h)
+  const c = controls(h, C, D, { driftDuringStop: 'role-start.sh' })
+  try {
+    // The install notices the edit and refuses; no copy of the scripts exists yet to restore from.
+    await assert.rejects(c.context.pre(), /installed role scripts changed since preflight/)
+    assert.ok(c.events.includes('rollback stop'))
+    assert.equal(c.events.includes('rollback start'), false, 'the edited launcher is never run')
+    assert.equal(c.events.includes('start candidate role'), false)
+  } finally { c.close() }
+  assert.match(c.events.join('\n'), /ROLLBACK FAILED: rollback refuses to start: installed role-start\.sh differ from the verified preflight scripts/)
+  assert.equal(actionsOf(h).slice(actionsBefore.length), 'stop\nstop\n', 'two stops and no start')
+  const lock = JSON.parse(fs.readFileSync(lockPath(h)))
+  assert.equal(lock.phase, 'rollback-failed', 'the attempt is retained for the operator')
+  assert.equal(JSON.parse(fs.readFileSync(lockPath(h))).scripts, undefined)
 })
 
 // Layer B: real git transport and hooks. The scratch pre-receive hook is an inert
