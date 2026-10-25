@@ -105,8 +105,11 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
     // whenever the pill mounts later, so a reloaded viewer would sit empty
     // mid-drain. The cached last value closes the race; the timestamp guard
     // makes a stale seed a no-op against live state already reduced.
-    fetch(`/api/projects/${document.name}/signal/${encodeURIComponent('signal:build-queue')}`)
-      .then(response => (response.ok ? response.json() : null))
+    // `optional=1`: a document that has never built has no cached signal, which
+    // is an ordinary answer (204) and not a missing resource (404) — the latter
+    // is a console error on every load of a document nobody has built lately.
+    fetch(`/api/projects/${document.name}/signal/${encodeURIComponent('signal:build-queue')}?optional=1`)
+      .then(response => (response.status === 200 ? response.json() : null))
       .then(cached => {
         if (cached) setQueue(previous => applyQueueSeed(previous, cached, getSignalReplayMs('signal:build-queue') ?? 0))
       })

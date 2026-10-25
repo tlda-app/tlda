@@ -615,6 +615,9 @@ router.get('/:name', async (req, res) => {
     ...project,
     buildStatus: durableStatus.status,
     buildQueued: buildIsQueued(req.params.name, durableStatus),
+    // Whether the build wrote a table of contents. A deck's build removes it on
+    // purpose, so a client that asks first never requests a file that is not there.
+    tocAvailable: await access(join(getOutputDir(req.params.name), 'toc.json')).then(() => true, () => false),
     buildPhase: durableStatus.phase,
     sourceRevision: durableStatus.sourceRevision,
     acceptSeq: durableStatus.acceptSeq,
@@ -2651,7 +2654,13 @@ router.get('/:name/signal/stream', requireRead, async (req, res) => {
 // GET /:name/signal/:key — read last cached value of a signal
 router.get('/:name/signal/:key', requireRead, async (req, res) => {
   const signal = getLastSignal(syncRoomName(req.params.name), req.params.key)
-  if (!signal) return res.status(404).json({ error: 'No cached signal' })
+  if (!signal) {
+    // `?optional=1` is a caller that expects an empty answer on a fresh page
+    // load; it gets 204 so the browser does not log a failed request. Every
+    // other caller keeps the 404 it has always been given.
+    if (req.query.optional === '1') return res.status(204).end()
+    return res.status(404).json({ error: 'No cached signal' })
+  }
   res.json(signal)
 })
 

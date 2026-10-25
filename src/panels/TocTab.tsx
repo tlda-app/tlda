@@ -13,7 +13,7 @@ import { pdfToCanvas } from '../synctexAnchor'
 import { ProjectContext, PanelContext } from '../PanelContext'
 import { presentationPath } from '../presentationRoute'
 import { PAGES_FROM } from '../activeConfig'
-import { documentBase } from '../pageSource'
+import { documentBase, fetchDocConfig } from '../pageSource'
 import { getHtmlHeadingOutline, subscribeHtmlHeadingOutline } from '../htmlHeadingOutline'
 import { onReloadSignal, onBuildProgressSignal } from '../useYjsSync'
 import { rowState, markForRow, NO_BUILD, type PageCurrency, type TocBuildState, type TocTimingRow } from './tocRowState'
@@ -295,7 +295,14 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
         // A deck's TOC is its ordinary rendered heading outline. Slide-number
         // rows and presenter state are navigation chrome, not document
         // structure, and do not belong in this panel.
+        //
+        // A deck's build removes `toc.json` on purpose
+        // (server/lib/build-quarto-project.mjs), while an older deck still has
+        // the one it was built with. The project says which: asking for a file
+        // that is not there logs a 404 in the console on every deck load.
         if (doc.format === 'slides') {
+          const config = await fetchDocConfig(doc.projectName)
+          if (cancelled || config?.tocAvailable === false) return
           const toc = await loadHtmlToc(doc.projectName)
           if (!cancelled && toc) {
             setHtmlToc(toc)
