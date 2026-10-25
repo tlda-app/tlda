@@ -68,12 +68,20 @@ function replaceById<T extends Rec>(list: readonly T[], rec: T): readonly T[] {
   return next
 }
 
+// Among records the comparator ranks equal, store insertion order decides, so
+// an update that leaves a record's sort key unchanged leaves it in place, and a
+// per-write insert agrees with the stable sort a bulk rebuild uses.
 function insertSorted<T extends Rec>(
   list: readonly T[],
   rec: T,
-  compare: (a: T, b: T) => number
+  compare: (a: T, b: T) => number,
+  orderOf: (id: Id) => number
 ): readonly T[] {
-  const index = list.findIndex((item) => compare(rec, item) < 0)
+  const recOrder = orderOf(rec.id)
+  const index = list.findIndex((item) => {
+    const c = compare(rec, item)
+    return c < 0 || (c === 0 && orderOf(item.id) > recOrder)
+  })
   if (index === -1) return [...list, rec]
   return [...list.slice(0, index), rec, ...list.slice(index)]
 }
@@ -95,12 +103,56 @@ class MaintainedIndex<T extends Rec, K> implements Index<T, K> {
     this.orderOf = orderOf
   }
 
+  // Inside a store bulk the buckets are not rebuilt per record; the index is
+  // marked stale and rebuilt once when the bulk ends. A read in the middle of
+  // the bulk computes from the store without publishing.
+  private staleSource: (() => readonly T[]) | null = null
+
   get(key: K): readonly T[] {
+    if (this.staleSource) return this.grouped(this.staleSource()).get(key) ?? EMPTY
     return this.buckets.get(key)?.atom.get() ?? EMPTY
   }
 
   keys(): IterableIterator<K> {
+    if (this.staleSource) return this.grouped(this.staleSource()).keys()
     return this.buckets.keys()
+  }
+
+  markStale(source: () => readonly T[]): void {
+    this.staleSource = source
+  }
+
+  // Rebuild every bucket from the records, keeping each existing bucket's atom
+  // so its subscribers stay attached.
+  refresh(): void {
+    const source = this.staleSource
+    this.staleSource = null
+    if (!source) return
+    const next = this.grouped(source())
+    for (const [key, bucket] of this.buckets) {
+      if (next.has(key)) continue
+      bucket.atom.set(EMPTY)
+      this.buckets.delete(key)
+    }
+    for (const [key, list] of next) {
+      const bucket = this.getOrCreateBucket(key)
+      if (bucket.list.length === list.length && bucket.list.every((rec, i) => rec === list[i])) continue
+      bucket.list = list
+      bucket.atom.set(list)
+    }
+  }
+
+  // Records per key, in store insertion order: what the per-write path keeps.
+  private grouped(all: readonly T[]): Map<K, readonly T[]> {
+    const out = new Map<K, T[]>()
+    for (const rec of all) {
+      for (const key of toKeySet(this.keyOf(rec))) {
+        const list = out.get(key)
+        if (list) list.push(rec)
+        else out.set(key, [rec])
+      }
+    }
+    return out
   }
 
   add(rec: T): void {
@@ -282,6 +334,7 @@ class MaintainedView<T extends Rec> implements LiveView<T> {
     this.disposed = true
     this.refCount = 0
     this.subscribers.clear()
+    this.staleSource = null
     this.current = EMPTY
     this.atom.set(EMPTY)
   }
@@ -297,7 +350,7 @@ class MaintainedView<T extends Rec> implements LiveView<T> {
 
   applyAdd(rec: T): boolean {
     if (!this.filter(rec)) return false
-    this.current = this.compare ? insertSorted(this.current, rec, this.compare) : [...this.current, rec]
+    this.current = this.compare ? insertSorted(this.current, rec, this.compare, this.orderOf) : [...this.current, rec]
     this.atom.set(this.current)
     return true
   }
@@ -307,7 +360,7 @@ class MaintainedView<T extends Rec> implements LiveView<T> {
     const now = this.filter(rec)
     if (!was && !now) return false
     if (!was && now) {
-      this.current = this.compare ? insertSorted(this.current, rec, this.compare) : this.insertByOrder(rec)
+      this.current = this.compare ? insertSorted(this.current, rec, this.compare, this.orderOf) : this.insertByOrder(rec)
     } else if (was && !now) {
       this.current = removeById(this.current, prev.id)
     } else {
@@ -325,7 +378,7 @@ class MaintainedView<T extends Rec> implements LiveView<T> {
           updated[index] = rec
           this.current = updated
         } else {
-          this.current = insertSorted(removeById(this.current, prev.id), rec, this.compare)
+          this.current = insertSorted(removeById(this.current, prev.id), rec, this.compare, this.orderOf)
         }
       } else {
         this.current = replaceById(this.current, rec)
@@ -374,13 +427,14 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
   private notifyDepth = 0
   private bulkDepth = 0
   private disposed = false
-  // A bulk of k writes into n records used to copy the record list, and every
-  // affected view's list, once per write: k * n. A reconnect refreshing 3,442
-  // agents took ~600 ms that way (2026-10-25). Inside a bulk the list and the
-  // affected views are now rebuilt once, when the outermost bulk ends.
+  // A bulk of k writes into n records used to copy the record list, every
+  // affected view's list and every index bucket, once per write: k * n. A
+  // reconnect refreshing 3,442 agents took ~600 ms that way (2026-10-25). Inside
+  // a bulk they are now rebuilt once, when the outermost bulk ends.
   private allStale = false
   private allSnapshot: readonly T[] | null = null
   private staleViews = new Set<MaintainedView<T>>()
+  private staleIndexes = new Set<MaintainedIndex<T, unknown>>()
 
   constructor(opts?: { initial?: Iterable<T> }) {
     if (opts?.initial) {
@@ -467,6 +521,7 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
       this.all().filter(filter),
       (deadView) => {
         this.views.delete(deadView)
+        this.staleViews.delete(deadView)
         if (key) this.keyedViews.delete(key)
       },
       (id) => this.insertionOrder.get(id) ?? Number.MAX_SAFE_INTEGER,
@@ -515,6 +570,7 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
     this.pendingDeltas = []
     this.changedViews.clear()
     this.staleViews.clear()
+    this.staleIndexes.clear()
     this.allStale = false
     this.allSnapshot = null
   }
@@ -533,7 +589,10 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
     this.insertionOrder.set(rec.id, this.nextOrder++)
     if (this.bulkDepth > 0) this.markAllStale()
     else this.allAtom.set([...this.allAtom.get(), rec])
-    for (const index of this.indexes.values()) index.add(rec)
+    for (const index of this.indexes.values()) {
+      if (this.bulkDepth > 0) this.markIndexStale(index)
+      else index.add(rec)
+    }
     for (const view of this.views) {
       const changed = this.bulkDepth > 0 ? this.markViewStale(view, view.filter(rec)) : view.applyAdd(rec)
       if (changed) this.changedViews.set(view, { kind: 'add', rec })
@@ -544,7 +603,10 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
     this.byId.set(rec.id, rec)
     if (this.bulkDepth > 0) this.markAllStale()
     else this.allAtom.set(replaceById(this.allAtom.get(), rec))
-    for (const index of this.indexes.values()) index.update(prev, rec)
+    for (const index of this.indexes.values()) {
+      if (this.bulkDepth > 0) this.markIndexStale(index)
+      else index.update(prev, rec)
+    }
     for (const view of this.views) {
       const changed = this.bulkDepth > 0
         ? this.markViewStale(view, view.filter(prev) || view.filter(rec))
@@ -558,7 +620,10 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
     this.insertionOrder.delete(prev.id)
     if (this.bulkDepth > 0) this.markAllStale()
     else this.allAtom.set(removeById(this.allAtom.get(), prev.id))
-    for (const index of this.indexes.values()) index.remove(prev)
+    for (const index of this.indexes.values()) {
+      if (this.bulkDepth > 0) this.markIndexStale(index)
+      else index.remove(prev)
+    }
     for (const view of this.views) {
       const changed = this.bulkDepth > 0 ? this.markViewStale(view, view.filter(prev)) : view.applyRemove(prev)
       if (changed) this.changedViews.set(view, { kind: 'remove', id: prev.id, prev })
@@ -568,6 +633,12 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
   private markAllStale(): void {
     this.allStale = true
     this.allSnapshot = null
+  }
+
+  private markIndexStale(index: MaintainedIndex<T, unknown>): void {
+    if (this.staleIndexes.has(index)) return
+    index.markStale(() => this.currentAll())
+    this.staleIndexes.add(index)
   }
 
   private markViewStale(view: MaintainedView<T>, affected: boolean): boolean {
@@ -580,9 +651,11 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
   // End of the outermost bulk: publish the record list and each affected view
   // once, in one transaction, before listeners and view subscribers are told.
   private publishBulk(): void {
-    if (!this.allStale && this.staleViews.size === 0) return
+    if (!this.allStale && this.staleViews.size === 0 && this.staleIndexes.size === 0) return
     transact(() => {
       if (this.allStale) this.allAtom.set(this.currentAll())
+      for (const index of this.staleIndexes) index.refresh()
+      this.staleIndexes.clear()
       for (const view of this.staleViews) view.refresh()
       this.staleViews.clear()
       this.allStale = false

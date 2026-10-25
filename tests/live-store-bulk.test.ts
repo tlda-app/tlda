@@ -41,7 +41,9 @@ function snapshot(s: ReturnType<typeof build>) {
     all: s.store.all().map(r => `${r.id}:${r.n}:${r.live}`),
     sorted: s.sorted.get().map(r => r.id),
     unsorted: s.unsorted.get().map(r => r.id),
-    live: s.index.get(true).map(r => r.id).sort(),
+    live: s.index.get(true).map(r => r.id),
+    notLive: s.index.get(false).map(r => r.id),
+    keys: [...s.index.keys()].map(String).sort(),
   }
 }
 
@@ -84,4 +86,54 @@ test('a view created inside a bulk starts from the current records', () => {
     const v = store.view(rec => rec.id === 'late')
     assert.deepEqual(v.get().map(r => r.id), ['late'])
   })
+})
+
+test('equal sort keys keep store insertion order, per write and in a bulk alike', () => {
+  const make = () => {
+    const store = createLiveStore<R>({ initial: [{ id: 'a', n: 1, live: true }, { id: 'b', n: 1, live: true }, { id: 'c', n: 2, live: true }] })
+    const view = store.view(() => true, { compare: (x, y) => x.n - y.n })
+    return { store, view }
+  }
+  const single = make()
+  single.store.upsert({ id: 'a', n: 1, live: false })      // key unchanged: stays ahead of b
+  assert.deepEqual(single.view.get().map(r => r.id), ['a', 'b', 'c'])
+  single.store.upsert({ id: 'c', n: 1, live: true })       // joins the tie: c was inserted last
+  assert.deepEqual(single.view.get().map(r => r.id), ['a', 'b', 'c'])
+  single.store.remove('a')
+  single.store.upsert({ id: 'a', n: 1, live: true })       // a re-add is newest
+  assert.deepEqual(single.view.get().map(r => r.id), ['b', 'c', 'a'])
+
+  const bulk = make()
+  bulk.store.bulk(s => {
+    s.upsert({ id: 'a', n: 1, live: false })
+    s.upsert({ id: 'c', n: 1, live: true })
+    s.remove('a')
+    s.upsert({ id: 'a', n: 1, live: true })
+  })
+  assert.deepEqual(bulk.view.get().map(r => r.id), single.view.get().map(r => r.id))
+})
+
+test('an index read in the middle of a bulk sees the writes so far', () => {
+  const s = build(11)
+  s.store.bulk(store => {
+    store.upsert({ id: 'fresh', n: 3, live: true })
+    store.upsert({ id: 'r1', n: 3, live: false })
+    assert.ok(s.index.get(true).some(r => r.id === 'fresh'))
+    assert.ok(s.index.get(false).some(r => r.id === 'r1'))
+    assert.ok(!s.index.get(true).some(r => r.id === 'r1'))
+  })
+  assert.ok(s.index.get(true).some(r => r.id === 'fresh'))
+})
+
+test('a view disposed in the middle of a bulk is not republished', () => {
+  const store = createLiveStore<R>({ initial: [{ id: 'a', n: 1, live: true }] })
+  const view = store.view(rec => rec.live)
+  let told = 0
+  view.subscribe(() => { told += 1 })
+  store.bulk(s => {
+    s.upsert({ id: 'b', n: 2, live: true })
+    view.dispose()
+  })
+  assert.deepEqual(view.get(), [])
+  assert.equal(told, 0)
 })
