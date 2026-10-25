@@ -105,6 +105,9 @@ class MaintainedIndex<T extends Rec, K> implements Index<T, K> {
     return this.buckets.get(key)?.atom.get() ?? EMPTY
   }
 
+  // The set of keys is exact; their iteration order is not part of the
+  // contract (a bulk rebuild and per-write updates can order a key that was
+  // emptied and refilled differently), and no caller iterates keys().
   keys(): IterableIterator<K> {
     if (this.staleSource) return this.grouped(this.staleSource()).keys()
     return this.buckets.keys()

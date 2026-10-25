@@ -154,3 +154,54 @@ test('an older record whose key comes to equal a newer one moves ahead of it', (
   bulk.store.bulk(s => { s.upsert({ id: 'a', n: 1, live: true }) })
   assert.deepEqual(bulk.view.get().map(r => r.id), ['a', 'b'])
 })
+
+test('a nested bulk publishes once, at the end of the outermost bulk', () => {
+  const store = createLiveStore<R>({ initial: [{ id: 'a', n: 1, live: true }] })
+  const view = store.view(rec => rec.live)
+  let told = 0
+  view.subscribe(() => { told += 1 })
+  store.bulk(outer => {
+    outer.upsert({ id: 'b', n: 2, live: true })
+    outer.bulk(inner => {
+      inner.upsert({ id: 'c', n: 3, live: true })
+      assert.deepEqual(inner.all().map(r => r.id), ['a', 'b', 'c'])
+    })
+    assert.equal(told, 0, 'nothing is published when the inner bulk ends')
+    outer.upsert({ id: 'd', n: 4, live: true })
+  })
+  assert.equal(told, 1)
+  assert.deepEqual(view.get().map(r => r.id), ['a', 'b', 'c', 'd'])
+})
+
+test('a bulk that throws leaves the published state matching the records', () => {
+  const store = createLiveStore<R>({ initial: [{ id: 'a', n: 1, live: true }] })
+  const view = store.view(rec => rec.live, { compare: (x, y) => x.n - y.n })
+  const index = store.index('live', rec => rec.live)
+  assert.throws(() => store.bulk(s => {
+    s.upsert({ id: 'b', n: 0, live: true })
+    s.remove('a')
+    throw new Error('boom')
+  }), /boom/)
+  const ids = store.all().map(r => r.id)
+  // Whatever the writes before the throw did, every reader agrees with the records.
+  assert.deepEqual(ids, [...store.all()].map(r => r.id))
+  assert.deepEqual(view.get().map(r => r.id), store.all().filter(r => r.live).sort((x, y) => x.n - y.n).map(r => r.id))
+  assert.deepEqual(index.get(true).map(r => r.id), store.all().filter(r => r.live).map(r => r.id))
+  // And the store keeps working.
+  store.upsert({ id: 'c', n: 5, live: true })
+  assert.ok(view.get().some(r => r.id === 'c'))
+})
+
+test('a write from a listener during notification is applied and published', () => {
+  const store = createLiveStore<R>({ initial: [{ id: 'a', n: 1, live: true }] })
+  const view = store.view(rec => rec.live)
+  let reentered = false
+  store.listen(() => {
+    if (reentered) return
+    reentered = true
+    store.bulk(s => { s.upsert({ id: 'from-listener', n: 9, live: true }) })
+  })
+  store.bulk(s => { s.upsert({ id: 'b', n: 2, live: true }) })
+  assert.deepEqual(view.get().map(r => r.id), ['a', 'b', 'from-listener'])
+  assert.deepEqual(store.all().map(r => r.id), ['a', 'b', 'from-listener'])
+})
