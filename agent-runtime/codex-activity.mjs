@@ -314,6 +314,7 @@ export function parseCodexLine(jsonStr) {
 }
 
 const TOOL_CALL_TYPES = new Set(['custom_tool_call', 'function_call', 'tool_search_call'])
+const isToolCallId = value => typeof value === 'string' && value.length > 0 && value.length <= 256
 
 // Status-relevant facts in one Codex rollout record, for the daemon's state
 // machine. PURE and envelope-agnostic: it reports what the record SAYS
@@ -358,6 +359,7 @@ export function extractCodexStatusFacts(record) {
     // the outer cell opening is sufficient — something started — so unlike the
     // activity path this does not unwrap inner calls.
     if (TOOL_CALL_TYPES.has(p.type)) {
+      if (!isToolCallId(p.call_id)) return { ts, turn: 'unknown' }
       return {
         ts,
         turnId: typeof p.turn_id === 'string' ? p.turn_id : null,
@@ -368,6 +370,7 @@ export function extractCodexStatusFacts(record) {
       }
     }
     if (TOOL_OUTPUT_TYPES.has(p.type)) {
+      if (!isToolCallId(p.call_id)) return { ts, turn: 'unknown' }
       return { ts, turnId: null, turn: null, tool: 'close', callId: p.call_id ?? null, toolName: null }
     }
     if (p.type === 'message' || p.type === 'reasoning') return { ts, work: true }

@@ -27,6 +27,9 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
     } else return unknown()
     return { ...base, pendingInput: state.queued > 0 || state.queueUnknown, work: true }
   }
+  const needsIdentity = record.type === 'assistant' || record.type === 'user'
+    || (record.type === 'system' && ['stop_hook_summary', 'turn_duration'].includes(record.subtype))
+  if (needsIdentity && !id(record.uuid)) return unknown()
   const content = record.message?.content
   const blocks = Array.isArray(content) ? content : typeof content === 'string' ? [{ type: 'text' }] : []
   const results = blocks.filter(block => block?.type === 'tool_result')

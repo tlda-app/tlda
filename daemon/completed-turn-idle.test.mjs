@@ -3,7 +3,22 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createAgentStatus as currentAgentStatus } from './agent-status.mjs'
 import { createEvidenceAdmission } from './agent-evidence.mjs'
-import { harnessFactsToEnvelope } from '../agent-runtime/codex-activity.mjs'
+import { harnessFactsToEnvelope, extractCodexStatusFacts as currentCodexStatusFacts } from '../agent-runtime/codex-activity.mjs'
+import { createClaudeStatusState, extractClaudeStatusFacts as currentClaudeStatusFacts } from '../agent-runtime/claude-status.mjs'
+
+let extractClaudeStatusFacts = currentClaudeStatusFacts
+if (process.env.COMPLETION_IDLE_CLAUDE_REF) {
+  const source = execFileSync('git', ['show', `${process.env.COMPLETION_IDLE_CLAUDE_REF}:agent-runtime/claude-status.mjs`], { encoding: 'utf8' })
+  ;({ extractClaudeStatusFacts } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64')))
+}
+
+let extractCodexStatusFacts = currentCodexStatusFacts
+if (process.env.COMPLETION_IDLE_CODEX_REF) {
+  const url = new URL('../agent-runtime/codex-activity.mjs', import.meta.url)
+  const source = execFileSync('git', ['show', `${process.env.COMPLETION_IDLE_CODEX_REF}:agent-runtime/codex-activity.mjs`], { encoding: 'utf8' })
+    .replace(/from '([.][^']+)'/g, (_m, rel) => `from '${new URL(rel, url).href}'`)
+  ;({ extractCodexStatusFacts } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64')))
+}
 
 let createAgentStatus = currentAgentStatus
 if (process.env.COMPLETION_IDLE_BASELINE_REF) {
@@ -33,7 +48,7 @@ function harness(kind = 'codex') {
   const admit = createEvidenceAdmission({ activity: status, now: () => time })
   const edge = facts => admit({ ...harnessFactsToEnvelope({ ts: new Date(time).toISOString(), ...facts }, 'fleet:a'),
     transcriptBinding: 'watch-a\0session-a', recordKey: key++ })
-  return { status, agents, edge,
+  return { status, agents, edge, timestamp: () => new Date(time).toISOString(),
     start: () => edge({ turn: 'open', turnId: 'turn-a' }),
     complete: () => edge({ turn: 'close', turnId: 'turn-a' }),
     advance: ms => { time += ms }, pane: text => { pane = text }, fail: () => { fail = true },
@@ -41,6 +56,64 @@ function harness(kind = 'codex') {
     inspect: () => status.inspectIdle('fleet:a', 1200, 'fleet-a'),
   }
 }
+
+test('malformed Codex function_call then completion stays held until a fresh turn', async () => {
+  const h = harness()
+  const read = (type, payload) => h.edge(extractCodexStatusFacts({ timestamp: h.timestamp(), type, payload }))
+  read('event_msg', { type: 'task_started', turn_id: 'turn-a' })
+  read('response_item', { type: 'function_call', name: 'exec_command' })
+  read('event_msg', { type: 'task_complete', turn_id: 'turn-a' })
+  h.advance(25 * 60_000)
+  assert.equal((await h.inspect()).held, true)
+  read('response_item', { type: 'reasoning' })
+  read('event_msg', { type: 'task_complete', turn_id: 'turn-a' })
+  h.advance(25 * 60_000)
+  assert.equal((await h.inspect()).held, true)
+  read('event_msg', { type: 'task_started', turn_id: 'turn-b' })
+  read('event_msg', { type: 'task_complete', turn_id: 'turn-b' })
+  h.advance(20 * 60_000)
+  assert.equal((await h.inspect()).held, false)
+})
+
+test('Claude tool_use without an id then completion stays held until a fresh turn', async () => {
+  const h = harness('claude'), state = createClaudeStatusState()
+  const read = record => {
+    const facts = extractClaudeStatusFacts({ timestamp: h.timestamp(), sessionId: 'session-a', ...record }, state, 'session-a')
+    if (facts) h.edge(facts)
+  }
+  const start = uuid => read({ type: 'user', uuid, message: { content: 'work' } })
+  const end = (uuid, parentUuid) => read({ type: 'assistant', uuid, parentUuid,
+    message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'finished' }] } })
+  const duration = (uuid, parentUuid) => read({ type: 'system', subtype: 'turn_duration', uuid, parentUuid })
+  start('turn-a')
+  read({ type: 'assistant', uuid: 'tool', parentUuid: 'turn-a',
+    message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'Bash' }] } })
+  end('answer-a', 'tool'); duration('duration-a', 'answer-a')
+  h.advance(25 * 60_000)
+  assert.equal((await h.inspect()).held, true)
+  start('turn-b'); end('answer-b', 'turn-b'); duration('duration-b', 'answer-b')
+  h.advance(20 * 60_000)
+  assert.equal((await h.inspect()).held, false)
+})
+
+test('UUID-less Claude assistant then duration stays held until a fresh turn', async () => {
+  const h = harness('claude'), state = createClaudeStatusState()
+  const read = record => {
+    const facts = extractClaudeStatusFacts({ timestamp: h.timestamp(), sessionId: 'session-a', ...record }, state, 'session-a')
+    if (facts) h.edge(facts)
+  }
+  const start = uuid => read({ type: 'user', uuid, message: { content: 'work' } })
+  start('turn-a')
+  read({ type: 'assistant', parentUuid: 'turn-a', message: { stop_reason: 'end_turn', content: [] } })
+  read({ type: 'system', subtype: 'turn_duration', uuid: 'duration-a', parentUuid: 'turn-a' })
+  h.advance(25 * 60_000)
+  assert.equal((await h.inspect()).held, true)
+  start('turn-b')
+  read({ type: 'assistant', uuid: 'answer-b', parentUuid: 'turn-b', message: { stop_reason: 'end_turn', content: [] } })
+  read({ type: 'system', subtype: 'turn_duration', uuid: 'duration-b', parentUuid: 'answer-b' })
+  h.advance(20 * 60_000)
+  assert.equal((await h.inspect()).held, false)
+})
 
 for (const kind of ['claude', 'codex']) {
   test(`completed ${kind} conversation qualifies after the unchanged 20-minute interval`, async () => {

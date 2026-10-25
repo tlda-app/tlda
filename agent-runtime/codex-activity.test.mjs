@@ -66,6 +66,16 @@ test('non-edge records carry no status signal', () => {
   }
 })
 
+test('tool calls and outputs without a usable identity invalidate completion', () => {
+  for (const type of ['custom_tool_call', 'function_call', 'tool_search_call',
+    'custom_tool_call_output', 'function_call_output', 'tool_search_output']) {
+    for (const call_id of [undefined, null, '', 42, 'x'.repeat(257)]) {
+      assert.deepEqual(extractCodexStatusFacts({ timestamp: TS, type: 'response_item',
+        payload: { type, name: 'exec_command', call_id } }), { ts: TS, turn: 'unknown' })
+    }
+  }
+})
+
 test('task edges without a turn id are not edges', () => {
   assert.equal(extractCodexStatusFacts({ timestamp: TS, type: 'event_msg', payload: { type: 'task_started' } }).turn, 'unknown')
   assert.equal(extractCodexStatusFacts({ timestamp: TS, type: 'event_msg', payload: { type: 'task_complete' } }).turn, 'unknown')

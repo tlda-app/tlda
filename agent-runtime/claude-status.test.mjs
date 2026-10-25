@@ -63,3 +63,15 @@ test('another input supersedes an old completion and sidechains cannot close the
   assert.equal(child.read({ type: 'system', subtype: 'turn_duration', uuid: 'child', parentUuid: 'answer', isSidechain: true }), null)
   assert.equal(child.read({ type: 'system', subtype: 'turn_duration', uuid: 'foreign', parentUuid: 'answer', sessionId: 'another-session' }).turn, 'unknown')
 })
+
+test('UUID-less assistant and hook outcomes cannot complete a turn', () => {
+  for (const record of [
+    { type: 'assistant', parentUuid: 'user-a', message: { stop_reason: 'end_turn', content: [] } },
+    { type: 'system', subtype: 'stop_hook_summary', parentUuid: 'user-a', hookErrors: [], preventedContinuation: false, stopReason: '' },
+  ]) {
+    const h = harness(); h.start()
+    assert.equal(h.read(record).turn, 'unknown')
+    h.end()
+    assert.equal(h.duration().turn, 'unknown')
+  }
+})
