@@ -547,6 +547,10 @@ export async function launchMintProcess(params) {
       launchConfig = { ...config, agentConfigDir: sessionBase.agentConfigDir }
     }
   }
+  // A resumed Claude gets its kickoff typed once its own MCP has listed its
+  // tools (deliverClaudeKickoff); on the command line it would run before them.
+  const claudeKickoffTyped = requestedKind === 'claude' && !!resumeId
+  const claudeReadyFile = claudeKickoffTyped ? newMcpReadyFile() : null
   const { cmd, sendKeys, cleanupCommand } = await buildCommand({
     requestedKind,
     adapter,
@@ -564,6 +568,8 @@ export async function launchMintProcess(params) {
     dnsAlias,
     resumeId,
     freshSessionId,
+    includePrompt: !claudeKickoffTyped,
+    mcpReadyFile: claudeReadyFile,
     leasePolicy: launchPolicy.leasePolicy,
     enforceFence: !!params.enforceFence,
     harnessOptions: launchPolicy.harnessOptions,
@@ -579,6 +585,7 @@ export async function launchMintProcess(params) {
     botWaitChannel: params.botWaitChannel || params.bot_wait_channel || declaredLaunch?.botWaitChannel || null,
     botEnv: params.botEnv || params.bot_env || declaredLaunch?.botEnv || null,
   })
+  const spawnReport = {}
   const launched = await spawnPreparedCommand(params._deps?.spawnTmux || spawnTmux, cleanupCommand,
     tmuxSession,
     cwd,
@@ -588,8 +595,10 @@ export async function launchMintProcess(params) {
       sendKeys,
       tmuxSocket: params.tmuxSocket,
       crashLogPath: params.crashLogPath,
+      report: spawnReport,
+      markPending: claudeKickoffTyped,
     },
-  )
+  ).catch((error) => { throw claudeLaunchRefused(error, { tmuxSession, friendlyName: name, fleetId }) })
   if (!launched) {
     throw new SpawnError(
       'launch-failed',
@@ -608,6 +617,9 @@ export async function launchMintProcess(params) {
       detail: { name, mint_id: mintId, fleet_id: fleetId, path: 'mint' },
     })
   }
+  const claudeKickoff = claudeKickoffTyped
+    ? await deliverClaudeKickoff(params._deps || {}, { tmuxSession, paneId: spawnReport.paneId, friendlyName: name, fleetId, params, mcpReadyFile: claudeReadyFile, path: 'wake' })
+    : null
   if (requestedKind === 'agy') {
     const kickoffReport = {}
     const delivered = await (params._deps?.rendezvousAgyKickoff || rendezvousAgyKickoff)(
@@ -650,6 +662,7 @@ export async function launchMintProcess(params) {
       ? `${params.machineId}:${params.activeEnvName}`
       : null,
     alive: true,
+    ...(claudeKickoff || {}),
   }
 }
 
@@ -2009,13 +2022,18 @@ async function deliverClaudeKickoff(deps, { tmuxSession, paneId, friendlyName, f
   else if (stop.refused) outcome = `The runtime was not stopped: ${stop.error}${stop.found ? `; found ${JSON.stringify(stop.found)}` : ''}.`
   else outcome = `Stopping the runtime this wake started did not finish: pids ${stop.remaining.join(', ')} still running${stop.error ? ` (${stop.error})` : ''}.`
   if (!stop.stopped) outcome += ' Its session stays marked as awaiting the kickoff, so later wakes refuse it.'
-  throw new SpawnError('launch-failed', `Claude kickoff not delivered to ${friendlyName} (${fleetId}) in ${tmuxSession}: ${why}. ${outcome}`, { fleetId, tmuxSession, stage, stopped: stop.stopped, refused: !!stop.refused, remainingPids: stop.remaining, runtime: owned })
+  const error = new SpawnError('launch-failed', `Claude kickoff not delivered to ${friendlyName} (${fleetId}) in ${tmuxSession}: ${why}. ${outcome}`, { fleetId, tmuxSession, stage, stopped: stop.stopped, refused: !!stop.refused, remainingPids: stop.remaining, runtime: owned })
+  // Not retried by a wake: another attempt waits out the same gate.
+  error.kickoffNotDelivered = true
+  throw error
 }
 
 // spawnTmux refused to start Claude because its session could not be marked.
 function claudeLaunchRefused(error, { tmuxSession, friendlyName, fleetId }) {
   if (!error?.kickoffMarkFailed) return error
-  return new SpawnError('launch-failed', `Claude was not launched for ${friendlyName} (${fleetId}): ${error.message}.`, { fleetId, tmuxSession, stage: 'kickoff-mark-failed', launched: false })
+  const refused = new SpawnError('launch-failed', `Claude was not launched for ${friendlyName} (${fleetId}): ${error.message}.`, { fleetId, tmuxSession, stage: 'kickoff-mark-failed', launched: false })
+  refused.kickoffNotDelivered = true
+  return refused
 }
 
 // A wake that finds a live Claude runtime asks its session whether the launch
