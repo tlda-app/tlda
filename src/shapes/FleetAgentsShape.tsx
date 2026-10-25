@@ -232,6 +232,60 @@ function useFleetStyleVars() {
 
 // --- Shape definition ---
 
+import { sameListItemProps } from './fleet-agent-list-item'
+
+const ROW_CLOCK_MS = 10_000
+
+type FleetAgentListItemProps = {
+  agent: any
+  spawnModels: any
+  tasks: any[]
+  contextPct: number | undefined
+  expanded: boolean
+  childCount: number
+  childrenFolded: boolean
+  knownProjects: readonly string[]
+  clock: number
+  onCycle: (agentId: string, expanded: boolean, childCount: number, childrenFolded: boolean) => void
+  startDrag: (e: React.PointerEvent, pillType: 'agent' | 'label' | 'team', value: string, displayName: string, color: string, onTap?: () => void) => void
+}
+
+// One agent's row, re-rendered only when its agent, its tasks, its expand state
+// or the row clock changes, not on every agents update.
+const FleetAgentListItem = memo(function FleetAgentListItem({
+  agent, spawnModels, tasks, contextPct, expanded, childCount, childrenFolded, knownProjects, clock, onCycle, startDrag,
+}: FleetAgentListItemProps) {
+  // The clock is a dependency so relative times are formatted afresh on its tick.
+  const row = useMemo(() => toFleetAgentDirectoryRow(agent, { spawnModels }), [agent, spawnModels, clock])
+  const taskText = tasks[0]?.title || tasks[0]?.description || ''
+  const cycle = useCallback(() => onCycle(agent.id, expanded, childCount, childrenFolded), [onCycle, agent.id, expanded, childCount, childrenFolded])
+  return (
+    <FleetAgentDirectoryRow
+      row={row}
+      taskDesc={taskText}
+      taskTitle={taskText}
+      tasks={tasks}
+      contextPct={contextPct}
+      expanded={expanded}
+      childCount={childCount}
+      childrenFolded={childrenFolded}
+      knownProjects={knownProjects}
+      onCycleState={cycle}
+      onControlPointerDown={childCount > 0 ? (e) => startDrag(
+        e,
+        'team',
+        agent.id,
+        `${agentDisplayLabel(agent)} + team`,
+        getFleetAgentNickColor(agent.id),
+        cycle,
+      ) : undefined}
+      onHibernate={() => hibernateSession(agent.id)}
+      onAgentPointerDown={(e, r) => { e.stopPropagation(); startDrag(e, 'agent', r.exactName, r.displayName, r.color) }}
+      onLabelPointerDown={(e, label) => startDrag(e, 'label', label, label, fleetAgentLabelColor(label))}
+    />
+  )
+}, sameListItemProps)
+
 export class FleetAgentsShapeUtil extends BaseBoxShapeUtil<any> {
   static override type = 'fleet-agents' as const
   static override props = fleetAgentsProps
@@ -760,6 +814,36 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   )
 
   const contextPercent = useFleetContext(null, frameId)
+
+  // Rows are memoized (FleetAgentListItem), so they no longer re-render on every
+  // agents update; their relative times ("now", "3m", "activity unavailable:45s")
+  // advance on this clock instead.
+  const [rowClock, setRowClock] = useState(() => Date.now())
+  useEffect(() => {
+    const id = window.setInterval(() => setRowClock(Date.now()), ROW_CLOCK_MS)
+    return () => window.clearInterval(id)
+  }, [])
+
+  // One stable handler for every row's expand/fold control; each row passes its
+  // own state.
+  const cycleAgentState = useCallback((agentId: string, expanded: boolean, childCount: number, childrenFolded: boolean) => {
+    if (expanded) {
+      if (childCount > 0) {
+        setChildFoldOverrides(current => ({ ...current, [agentId]: true }))
+      }
+      setExpandedId(null)
+      return
+    }
+    if (childCount > 0 && childrenFolded) {
+      setChildFoldOverrides(current => ({ ...current, [agentId]: false }))
+      setExpandedId(null)
+      return
+    }
+    if (childCount > 0) {
+      setChildFoldOverrides(current => ({ ...current, [agentId]: false }))
+    }
+    setExpandedId(agentId)
+  }, [])
   const rowItems = useMemo<AgentListItem[]>(() => {
     const unfoldedAgentIds = new Set<string>()
     const unfoldingItems = optimisticAgents.map((opt): AgentListItem => {
@@ -874,55 +958,19 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                   }}
                 />
               ) : (
-                (() => {
-                  const agentTasks = getTasksForAgent(item.agent.id)
-                  const taskText = agentTasks[0]?.title || agentTasks[0]?.description || ''
-                  const childCount = childFolding.childCounts.get(item.agent.id) || 0
-                  const childrenFolded = childFolding.foldedParentIds.has(item.agent.id)
-                  const cycleAgentState = () => {
-                    if (expandedId === item.agent.id) {
-                      if (childCount > 0) {
-                        setChildFoldOverrides(current => ({ ...current, [item.agent.id]: true }))
-                      }
-                      setExpandedId(null)
-                      return
-                    }
-                    if (childCount > 0 && childrenFolded) {
-                      setChildFoldOverrides(current => ({ ...current, [item.agent.id]: false }))
-                      setExpandedId(null)
-                      return
-                    }
-                    if (childCount > 0) {
-                      setChildFoldOverrides(current => ({ ...current, [item.agent.id]: false }))
-                    }
-                    setExpandedId(item.agent.id)
-                  }
-                  return (
-                    <FleetAgentDirectoryRow
-                      row={toFleetAgentDirectoryRow(item.agent, { spawnModels: spawnModelInfo.models })}
-                      taskDesc={taskText}
-                      taskTitle={taskText}
-                      tasks={agentTasks}
-                      contextPct={contextPercent.get(item.agent.id)}
-                      expanded={expandedId === item.agent.id}
-                      childCount={childCount}
-                      childrenFolded={childrenFolded}
-                      knownProjects={projectList}
-                      onCycleState={cycleAgentState}
-                      onControlPointerDown={childCount > 0 ? (e) => startDrag(
-                        e,
-                        'team',
-                        item.agent.id,
-                        `${agentDisplayLabel(item.agent)} + team`,
-                        getFleetAgentNickColor(item.agent.id),
-                        cycleAgentState,
-                      ) : undefined}
-                      onHibernate={() => hibernateSession(item.agent.id)}
-                      onAgentPointerDown={(e, row) => { e.stopPropagation(); startDrag(e, 'agent', row.exactName, row.displayName, row.color) }}
-                      onLabelPointerDown={(e, label) => startDrag(e, 'label', label, label, fleetAgentLabelColor(label))}
-                    />
-                  )
-                })()
+                <FleetAgentListItem
+                  agent={item.agent}
+                  spawnModels={spawnModelInfo.models}
+                  tasks={getTasksForAgent(item.agent.id)}
+                  contextPct={contextPercent.get(item.agent.id)}
+                  expanded={expandedId === item.agent.id}
+                  childCount={childFolding.childCounts.get(item.agent.id) || 0}
+                  childrenFolded={childFolding.foldedParentIds.has(item.agent.id)}
+                  knownProjects={projectList}
+                  clock={rowClock}
+                  onCycle={cycleAgentState}
+                  startDrag={startDrag}
+                />
               )
             )}
           />

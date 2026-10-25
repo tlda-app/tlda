@@ -64,14 +64,19 @@ export function SyncErrorPill() {
 
   useEffect(() => {
     if (!editor) return
-    const read = (): SyncError[] => {
+    // The listener runs on every store change; the errors change only when the
+    // sentinel's JSON does, so only that sets state.
+    let lastJson: string | undefined
+    const read = () => {
       const s = editor.store.get('shape:doc-version--sentinel' as TLShapeId)
-      const json = (s as any)?.props?.syncErrorJson
-      if (!json) return []
-      try { const arr = JSON.parse(json); return Array.isArray(arr) ? arr : [] } catch { return [] }
+      const json = (s as any)?.props?.syncErrorJson || ''
+      if (json === lastJson) return
+      lastJson = json
+      if (!json) { setSentinelErrors([]); return }
+      try { const arr = JSON.parse(json); setSentinelErrors(Array.isArray(arr) ? arr : []) } catch { setSentinelErrors([]) }
     }
-    setSentinelErrors(read())
-    return editor.store.listen(() => setSentinelErrors(read()), { scope: 'all' })
+    read()
+    return editor.store.listen(read, { scope: 'all' })
   }, [editor])
 
   useEffect(() => {
