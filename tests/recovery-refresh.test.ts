@@ -61,11 +61,31 @@ test('a requested agent the lookup does not return is reported, as is a failed c
   h.calls[0].resolve([row('fleet:a', 'watch-attached')])
   await done
   assert.equal(h.conditions.length, 1)
-  assert.match(String(h.conditions[0]), /mini:testing as down for 1 agent: the refetch after its reconnect did not return them/)
+  assert.match(String(h.conditions[0]), /mini:testing: 1 agent \(not returned by the refetch\)/)
 
   const again = h.refresh(['mini:testing'])
   h.calls[1].reject(new Error('agents-lookup http-502'))
   await again
-  assert.match(String(h.conditions[1]), /for 2 agents: the refetch after its reconnect failed \(agents-lookup http-502\)/)
+  assert.match(String(h.conditions[1]), /mini:testing: 2 agents \(refetch failed: agents-lookup http-502\)/)
   await settle()
+})
+
+test("one daemon's successful recovery does not clear another daemon's unverified agents", async () => {
+  const h = harness([row('fleet:a', 'transport-disconnected', 'air:testing'), row('fleet:m', 'transport-disconnected', 'mini:testing')])
+  const airFirst = h.refresh(['air:testing'])
+  h.calls[0].resolve([]) // the lookup omits air's agent
+  await airFirst
+  assert.match(String(h.conditions.at(-1)), /air:testing: 1 agent/)
+
+  const mini = h.refresh(['mini:testing'])
+  h.calls[1].resolve([row('fleet:m', 'watch-attached', 'mini:testing')])
+  await mini
+  const afterMini = String(h.conditions.at(-1))
+  assert.match(afterMini, /air:testing: 1 agent/, 'still shown, naming air')
+  assert.doesNotMatch(afterMini, /mini:testing/)
+
+  const airAgain = h.refresh(['air:testing'])
+  h.calls[2].resolve([row('fleet:a', 'watch-attached', 'air:testing')])
+  await airAgain
+  assert.equal(h.conditions.at(-1), null, "air's own next successful cycle clears it")
 })
