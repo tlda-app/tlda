@@ -355,6 +355,64 @@ export function createGitProjectSync({
     try { return (await git(['symbolic-ref', '-q', 'HEAD'])).stdout.trim() || null } catch { return null }
   }
 
+  // TWO ways a work branch turns out to be the revision chain wearing a
+  // branch's name, and a project falls into one or the other depending on
+  // when it was created.
+  //
+  // Both refs present and related: promotion created the branch AT the old
+  // ref and left the old ref in place, so a repository that lived through
+  // the rename has both.
+  //
+  // Or the branch's own tip is a chain commit. A project created AFTER the
+  // rename never had the old ref at all — the branch was made directly, so
+  // there is nothing to compare it against. Measured on such a project: the
+  // branch held `tlda project revision` commits and `refs/tlda/project/<p>`
+  // did not exist, so requiring both refs refused to migrate it and
+  // relinking could not fix it. That is most projects created recently.
+  //
+  // The subject is the discriminator because this file writes it: a chain
+  // commit says REVISION_COMMIT_SUBJECT, a settled one says `tlda settled
+  // edit cluster`. It is not a heuristic about someone else's commits.
+  //
+  // What is NOT adopted is a branch holding real settled work, which is
+  // what standOnWorkBranch creates at HEAD on a new link. Adopting that
+  // made `recover()` push it as an outstanding revision that had never been
+  // sent — one extra admission in the readmit test.
+  //
+  // FORWARD ONLY, and never on a guess. The branch ahead of the chain (or no
+  // chain yet, with a chain-subject tip) is the migration and moves it. The
+  // chain ahead of the branch is left alone: a clean checkout settles to HEAD,
+  // so a chain-subject tip stays put while the chain advances, and re-adopting
+  // it in every new process moved the chain BACK and minted a revision of an
+  // unchanged checkout at each restart (testing, 22-25 October: 17 projects,
+  // 510 of 581 failed builds). DIVERGENT refs are left alone too and said so:
+  // the chain is the record of what was submitted, and the branch's commits
+  // stay reachable through the branch.
+  async function adoptionTarget(branchTip, chainTip) {
+    if (!branchTip || branchTip === chainTip) return null
+    const tipSubject = (await git(['log', '-1', '--format=%s', branchTip])).stdout.trim()
+    if (!chainTip) return tipSubject === REVISION_COMMIT_SUBJECT ? branchTip : null
+    if (await isAncestorStrict(chainTip, branchTip)) return branchTip
+    if (await isAncestorStrict(branchTip, chainTip)) return null
+    if (tipSubject === REVISION_COMMIT_SUBJECT) {
+      log.warn?.(`${project}: ${workBranchRef} (${branchTip.slice(0, 12)}) and ${revisionRef} (${chainTip.slice(0, 12)}) have diverged; the chain is left where it is`)
+    }
+    return null
+  }
+
+  // Ancestry where a wrong answer moves a ref. `merge-base --is-ancestor` exits
+  // 1 for "no"; a timeout, a missing object or a broken repository is an error,
+  // and answering false for it is how adoption would decide on a failure.
+  async function isAncestorStrict(older, newer) {
+    try {
+      await git(['merge-base', '--is-ancestor', older, newer])
+      return true
+    } catch (error) {
+      if (error?.code === 1 && !error.killed && error.signal == null) return false
+      throw new Error(`could not tell whether ${older.slice(0, 12)} is an ancestor of ${newer.slice(0, 12)}: ${error?.message || error}`)
+    }
+  }
+
   /**
    * Hand the branch name over to the person's real work, once per process.
    *
@@ -382,48 +440,22 @@ export function createGitProjectSync({
           log.warn?.(`${project}: this checkout has a branch named "tlda", which blocks the branch tlda/${projectPart}. Syncing continues; rename that branch to get your work branch.`)
           return { ok: false, reason: 'blocked-by-tlda-branch' }
         }
-        const branchTip = await rev(workBranchRef)
-        const chainTip = await rev(revisionRef)
-        // TWO ways a work branch turns out to be the revision chain wearing a
-        // branch's name, and a project falls into one or the other depending on
-        // when it was created.
-        //
-        // Both refs present and related: promotion created the branch AT the old
-        // ref and left the old ref in place, so a repository that lived through
-        // the rename has both.
-        //
-        // Or the branch's own tip is a chain commit. A project created AFTER the
-        // rename never had the old ref at all — the branch was made directly, so
-        // there is nothing to compare it against. Measured on such a project: the
-        // branch held `tlda project revision` commits and `refs/tlda/project/<p>`
-        // did not exist, so requiring both refs refused to migrate it and
-        // relinking could not fix it. That is most projects created recently.
-        //
-        // The subject is the discriminator because this file writes it: a chain
-        // commit says REVISION_COMMIT_SUBJECT, a settled one says `tlda settled
-        // edit cluster`. It is not a heuristic about someone else's commits.
-        //
-        // What is NOT adopted is a branch holding real settled work, which is
-        // what standOnWorkBranch creates at HEAD on a new link. Adopting that
-        // made `recover()` push it as an outstanding revision that had never been
-        // sent — one extra admission in the readmit test.
-        const tipSubject = branchTip
-          ? (await git(['log', '-1', '--format=%s', branchTip]).catch(() => ({ stdout: '' }))).stdout.trim()
-          : ''
-        const branchIsChain = Boolean(branchTip) && (
-          (Boolean(chainTip) && await isAncestor(chainTip, branchTip))
-          || tipSubject === REVISION_COMMIT_SUBJECT
-        )
-        // FORWARD ONLY. A branch whose tip is a chain commit and which no settle
-        // has moved (a clean checkout settles to HEAD) keeps that tip forever,
-        // while the chain advances past it. Re-adopting it in every new process
-        // moved the chain BACK, so the unchanged-closure gate missed and each
-        // daemon restart minted a fresh revision of an unchanged checkout.
-        // Measured on testing, 22-25 October: 17 projects, one failed build per
-        // restart each, 510 of the 581 failed builds.
-        const chainIsAhead = Boolean(chainTip) && chainTip !== branchTip && await isAncestor(branchTip, chainTip)
-        if (branchIsChain && !chainIsAhead) await git(['update-ref', revisionRef, branchTip])
-        return { ok: true }
+        // One decision per read of the two refs, retried once when the chain
+        // ref moved between the read and the write (the expected-old value on
+        // `update-ref` refuses that). These refs live in a common `.git` that
+        // every item worktree of a course shares, so a concurrent writer is real.
+        for (let attempt = 1; ; attempt += 1) {
+          const branchTip = await rev(workBranchRef)
+          const chainTip = await rev(revisionRef)
+          const target = await adoptionTarget(branchTip, chainTip)
+          if (!target) return { ok: true }
+          try {
+            await git(['update-ref', revisionRef, target, chainTip || ''])
+            return { ok: true }
+          } catch (error) {
+            if (attempt >= 2) throw new Error(`${revisionRef} moved again while adopting ${workBranchRef}: ${error.message}`)
+          }
+        }
       } catch (error) {
         log.warn?.(`${project}: could not adopt the work branch ${workBranchRef}: ${error.message}`)
         return { ok: false, reason: error.message }

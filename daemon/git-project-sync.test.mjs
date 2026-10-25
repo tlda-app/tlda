@@ -515,6 +515,121 @@ test('a restart does not rewind the revision chain onto a branch tip it has pass
   assert.equal((await git(checkout, ['rev-parse', 'refs/tlda/project/paper'])).stdout.trim(), before.revision)
 })
 
+// Work-branch adoption moves the revision chain forward only, never on a
+// guess, and never over a concurrent writer. One test per case.
+async function adoptionCheckout(name) {
+  const root = mkdtempSync(join(tmpdir(), name))
+  const checkout = join(root, 'checkout')
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  writeFileSync(join(checkout, 'main.tex'), 'the document\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'base'])
+  const base = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
+  const tree = (await git(checkout, ['rev-parse', `${base}^{tree}`])).stdout.trim()
+  const chainCommit = async (...parents) => (await git(checkout, ['commit-tree', tree, ...parents.flatMap(p => ['-p', p]), '-m', 'tlda project revision'])).stdout.trim()
+  const ref = async name => (await git(checkout, ['rev-parse', name])).stdout.trim()
+  return { checkout, base, chainCommit, ref }
+}
+const adoptionSync = (checkout, extra = {}) => createGitProjectSync({
+  sourceDir: checkout, project: 'paper', daemonId: 'daemon-a', bindingId: 'binding-a',
+  documentRoots: ['main.tex'], log: { warn() {}, info() {}, error() {} }, ...extra,
+})
+
+test('adoption moves the chain forward onto a branch that is ahead of it', async () => {
+  const { checkout, base, chainCommit, ref } = await adoptionCheckout('tlda-adopt-ahead-')
+  const older = await chainCommit(base)
+  const newer = await chainCommit(older)
+  await git(checkout, ['update-ref', 'refs/tlda/project/paper', older])
+  await git(checkout, ['update-ref', 'refs/heads/tlda/paper', newer])
+  const stood = await adoptionSync(checkout).standOnWorkBranch()
+  assert.equal(stood.ok, true, `adoption failed: ${stood.status}`)
+  assert.equal(await ref('refs/tlda/project/paper'), newer)
+})
+
+test('adoption leaves a chain that has diverged from the branch where it is, and says so', async () => {
+  const { checkout, base, chainCommit, ref } = await adoptionCheckout('tlda-adopt-diverged-')
+  const chain = await chainCommit(base)
+  const branch = (await git(checkout, ['commit-tree', `${base}^{tree}`, '-p', base, '-m', 'tlda project revision', '-m', 'other side'])).stdout.trim()
+  await git(checkout, ['update-ref', 'refs/tlda/project/paper', chain])
+  await git(checkout, ['update-ref', 'refs/heads/tlda/paper', branch])
+  const warnings = []
+  const stood = await adoptionSync(checkout, { log: { warn: m => warnings.push(m), info() {}, error() {} } }).standOnWorkBranch()
+  assert.equal(stood.ok, true, `adoption failed: ${stood.status}`)
+  assert.equal(await ref('refs/tlda/project/paper'), chain, 'a divergent chain is the record of what was submitted and is not overwritten')
+  assert.ok(warnings.some(m => /have diverged/.test(m)), 'and the divergence is reported')
+})
+
+test('an ancestry check that fails is an adoption failure, not a "no"', async () => {
+  const { checkout, base, chainCommit, ref } = await adoptionCheckout('tlda-adopt-ancestry-error-')
+  const older = await chainCommit(base)
+  const newer = await chainCommit(older)
+  await git(checkout, ['update-ref', 'refs/tlda/project/paper', older])
+  await git(checkout, ['update-ref', 'refs/heads/tlda/paper', newer])
+  const sync = adoptionSync(checkout, {
+    runGit: async (args, options = {}) => {
+      if (args[0] === 'merge-base') throw Object.assign(new Error('git merge-base timed out'), { code: null, killed: true, signal: 'SIGTERM' })
+      return execFile('git', args, { cwd: checkout, encoding: 'utf8', timeout: 30000, ...options })
+    },
+  })
+  const stood = await sync.standOnWorkBranch()
+  assert.equal(stood.ok, false, 'a timed-out ancestry check must not be read as an answer')
+  assert.match(stood.status, /could not tell whether/)
+  assert.equal(await ref('refs/tlda/project/paper'), older, 'and nothing moves')
+})
+
+test('adoption refuses to overwrite a chain ref that moved under it, and decides again once', async () => {
+  const { checkout, base, chainCommit, ref } = await adoptionCheckout('tlda-adopt-cas-')
+  const older = await chainCommit(base)
+  const middle = await chainCommit(older)
+  const newer = await chainCommit(middle)
+  await git(checkout, ['update-ref', 'refs/tlda/project/paper', older])
+  await git(checkout, ['update-ref', 'refs/heads/tlda/paper', newer])
+  let writes = 0
+  const sync = adoptionSync(checkout, {
+    runGit: async (args, options = {}) => {
+      if (args[0] === 'update-ref' && args[1] === 'refs/tlda/project/paper' && writes++ === 0) {
+        // Another worktree of the same repository writes first.
+        await git(checkout, ['update-ref', 'refs/tlda/project/paper', middle])
+      }
+      return execFile('git', args, { cwd: checkout, encoding: 'utf8', timeout: 30000, ...options })
+    },
+  })
+  const stood = await sync.standOnWorkBranch()
+  assert.equal(stood.ok, true, `adoption failed: ${stood.status}`)
+  assert.equal(writes, 2, 'the first write was refused by its expected old value, and the decision was made again')
+  assert.equal(await ref('refs/tlda/project/paper'), newer)
+})
+
+test('adoption fails loudly when the chain ref keeps moving under it', async () => {
+  const { checkout, base, chainCommit, ref } = await adoptionCheckout('tlda-adopt-cas-twice-')
+  const older = await chainCommit(base)
+  const newer = await chainCommit(older)
+  await git(checkout, ['update-ref', 'refs/tlda/project/paper', older])
+  await git(checkout, ['update-ref', 'refs/heads/tlda/paper', newer])
+  let writes = 0
+  let last = null
+  const sync = adoptionSync(checkout, {
+    runGit: async (args, options = {}) => {
+      if (args[0] === 'update-ref' && args[1] === 'refs/tlda/project/paper') {
+        // Before every write, another worktree moves the chain to a value other
+        // than the one just read, still behind the branch, so each decision
+        // is to adopt and each write is refused.
+        writes += 1
+        last = writes % 2 === 1 ? base : older
+        await git(checkout, ['update-ref', 'refs/tlda/project/paper', last])
+      }
+      return execFile('git', args, { cwd: checkout, encoding: 'utf8', timeout: 30000, ...options })
+    },
+  })
+  const stood = await sync.standOnWorkBranch()
+  assert.equal(stood.ok, false)
+  assert.match(stood.status, /moved again while adopting/)
+  assert.equal(writes, 2, 'one re-read, then a refusal')
+  assert.equal(await ref('refs/tlda/project/paper'), last, "the concurrent writer's value stands")
+})
+
 async function actorStampCheckout(name) {
   const root = mkdtempSync(join(tmpdir(), name))
   const remote = join(root, 'server.git')
