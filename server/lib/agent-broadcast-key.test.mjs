@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { sendFleetPush } from './fleet-socket-access.mjs'
-import { agentRowChanged, changedDaemonCapabilities, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities, stableAgentKey } from './agent-broadcast-key.mjs'
+import { agentRowChanged, agentRowToSend, changedDaemonCapabilities, daemonCapabilityEntries, routedDaemonKeySet, seedAgentKeys, sendDaemonCapabilities, stableAgentKey } from './agent-broadcast-key.mjs'
+import { createDaemonTransport } from './daemon-transport.mjs'
 
 // A row in the broadcast's shape: the volatile stamps are the projection time
 // (runtime_status.updated_at) and the activity-health heartbeat (ts,
@@ -156,9 +157,32 @@ test('the map goes where agent rows go: through the fleet push gate', () => {
 
 test('the map names only daemons that route a live agent', () => {
   const rows = [{ id: 'fleet:a', route_daemon_key: 'mini:testing' }, { id: 'fleet:b', route_daemon_key: 'mini:testing' }, { id: 'fleet:c', route_daemon_key: null }]
-  const entries = daemonCapabilityEntries(rows, key => ({ terminalInputAllowed: key === 'mini:testing', transport: null }))
+  const entries = daemonCapabilityEntries(routedDaemonKeySet(rows), key => ({ terminalInputAllowed: key === 'mini:testing', transport: null }))
   assert.deepEqual(entries, { 'mini:testing': { terminalInputAllowed: true, transport: null } }, 'a connected daemon with no agents is not named')
   const lastCaps = new Map()
   changedDaemonCapabilities(lastCaps, entries)
-  assert.deepEqual(changedDaemonCapabilities(lastCaps, daemonCapabilityEntries([], () => ({}))), { 'mini:testing': null }, 'its last agent leaving drops it')
+  assert.deepEqual(changedDaemonCapabilities(lastCaps, daemonCapabilityEntries(routedDaemonKeySet([]), () => ({}))), { 'mini:testing': null }, 'its last agent leaving drops it')
+})
+
+test("a daemon flip through the server's real transport projection resends no rows", () => {
+  // An agent with its own watch-attached health, on a daemon that has said hello.
+  const transport = createDaemonTransport()
+  transport.record('mini:testing', { state: 'ok', boundary: 'transport-connected', reason: 'daemon websocket connected', ts: '2026-10-25T09:00:00.000Z' })
+  const stored = id => ({ ...row(id, { boundary: 'watch-attached' }), route_daemon_key: 'mini:testing' })
+  const ids = Array.from({ length: 20 }, (_, i) => `fleet:w${i}`)
+  const lastKeys = new Map()
+  seedAgentKeys(lastKeys, ids.map(stored))
+
+  transport.record('mini:testing', { state: 'unavailable', boundary: 'transport-disconnected', reason: 'daemon websocket closed', ts: '2026-10-25T09:44:28.000Z' })
+  assert.equal(transport.projectAgent(stored('fleet:w0')).metadata.activityHealth.boundary, 'transport-disconnected', 'the projection really does change while the daemon is down')
+  assert.equal(ids.map(stored).filter(r => agentRowToSend(lastKeys, r, transport.projectAgent)).length, 0, 'no row is resent for the disconnect')
+  transport.record('mini:testing', { state: 'ok', boundary: 'transport-connected', reason: 'daemon websocket connected', ts: '2026-10-25T09:45:10.000Z' })
+  assert.equal(ids.map(stored).filter(r => agentRowToSend(lastKeys, r, transport.projectAgent)).length, 0, 'nor for the hello')
+
+  // A real change to one agent still goes out, projected.
+  const changed = { ...stored('fleet:w3'), runtime_status: { ...stored('fleet:w3').runtime_status, status: 'awake' } }
+  transport.record('mini:testing', { state: 'unavailable', boundary: 'transport-disconnected', reason: 'daemon websocket closed', ts: '2026-10-25T10:00:00.000Z' })
+  const sent = agentRowToSend(lastKeys, changed, transport.projectAgent)
+  assert.equal(sent?.id, 'fleet:w3')
+  assert.equal(sent.metadata.activityHealth.boundary, 'transport-disconnected', 'and carries the current projection')
 })

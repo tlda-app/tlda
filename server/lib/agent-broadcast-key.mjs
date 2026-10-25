@@ -101,6 +101,15 @@ export function seedAgentKeys(lastKeys, rows, isPending = () => false) {
   }
 }
 
+// The row to broadcast for an agent, or null when nothing about the agent
+// changed. It is compared before daemon transport is projected into it
+// (`project` is the server's daemonTransport.projectAgent) and projected only
+// when sent, so a daemon disconnect or hello, which changes every projected
+// row on that daemon, resends none of them.
+export function agentRowToSend(lastKeys, storedRow, project = row => row) {
+  return agentRowChanged(lastKeys, storedRow) ? project(storedRow) : null
+}
+
 // Whether a row differs from the last one sent; when it does, it becomes the
 // last one sent.
 export function agentRowChanged(lastKeys, row) {
@@ -110,14 +119,18 @@ export function agentRowChanged(lastKeys, row) {
   return true
 }
 
-// One entry per daemon that routes at least one live agent. A daemon with no
-// agents is left out, so the map names no machine that the agent rows don't.
-export function daemonCapabilityEntries(agentRows, entryFor) {
+// The daemons that route at least one of these agents.
+export function routedDaemonKeySet(agentRows) {
+  const keys = new Set()
+  for (const agent of agentRows || []) if (agent?.route_daemon_key) keys.add(agent.route_daemon_key)
+  return keys
+}
+
+// One entry per daemon key given. A daemon with no live agents is left out of
+// the keys, so the map names no machine that the agent rows don't.
+export function daemonCapabilityEntries(daemonKeys, entryFor) {
   const entries = {}
-  for (const agent of agentRows || []) {
-    const daemonKey = agent?.route_daemon_key
-    if (daemonKey && !Object.hasOwn(entries, daemonKey)) entries[daemonKey] = entryFor(daemonKey)
-  }
+  for (const daemonKey of daemonKeys || []) entries[daemonKey] = entryFor(daemonKey)
   return entries
 }
 
