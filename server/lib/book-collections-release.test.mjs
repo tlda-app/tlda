@@ -69,8 +69,10 @@ test('a rule that cannot be read releases nothing, structure included, and says 
   for (const [label, generateIndex, pattern] of [
     ['no generate-index.py at all', null, /bin\/generate-index\.py is absent/],
     ['an empty file', '   \n', /generate-index\.py is empty/],
-    ['a script from before the ready rule (calendar data only)', "SCHEDULE_DATES = ['Th Aug 27']\nSCHEDULE_CONTENT = [('session', '[B](chapters/b.qmd)')]\n", /does not declare READY_LINE/],
-    ['a script that names the pattern but not its values', 'READY_LINE = re.compile(r"^ready")\n', /does not declare READY_VALUES/],
+    ['a script from before the ready rule (calendar data only)', "SCHEDULE_DATES = ['Th Aug 27']\nSCHEDULE_CONTENT = [('session', '[B](chapters/b.qmd)')]\n", /unsupported release rule.*READY_LINE/],
+    ['a script that declares the pattern but not its values', 'READY_LINE = re.compile(r"^ready\\s*:\\s*(\\S+)", re.M)\n', /unsupported release rule.*READY_VALUES/],
+    ['a changed pattern (approved, not ready)', course('bin/generate-index.py').replace('^ready\\s*:', '^approved\\s*:'), /unsupported release rule.*READY_LINE/],
+    ['a changed values literal', course('bin/generate-index.py').replace('READY_VALUES = {"true", "yes", "on", "1"}', "READY_VALUES = {'true'}"), /unsupported release rule.*READY_VALUES/],
   ]) {
     await t.test(label, async sub => {
       const { book, errors } = await withCourse(sub, { generateIndex })

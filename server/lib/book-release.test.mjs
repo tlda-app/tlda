@@ -23,10 +23,35 @@ test('the accepted ready values come from the course file, not from this module'
 test('a rule that cannot be read throws, naming why, instead of defaulting', () => {
   assert.throws(() => readReleaseRule(''), /is empty/)
   assert.throws(() => readReleaseRule(null), /is empty/)
-  assert.throws(() => readReleaseRule('SCHEDULE_DATES = []\n'), /does not declare READY_LINE/)
-  assert.throws(() => readReleaseRule('READY_LINE = re.compile(r"^ready")\n'), /does not declare READY_VALUES/)
-  assert.throws(() => readReleaseRule('READY_LINE = re.compile(r"^ready")\nREADY_VALUES = set()\n'), /does not declare READY_VALUES|declares no READY_VALUES/)
-  assert.throws(() => readReleaseRule('READY_LINE = re.compile(r"^ready")\nREADY_VALUES = {}\n'), /declares no READY_VALUES/)
+  assert.throws(() => readReleaseRule('SCHEDULE_DATES = []\n'), /unsupported release rule.*READY_LINE/)
+  assert.throws(() => readReleaseRule('READY_LINE = re.compile(r"^ready\\s*:\\s*(\\S+)", re.M)\n'), /unsupported release rule.*READY_VALUES/)
+})
+
+// A generator that spells the rule any other way has changed the rule. tlda refuses it
+// rather than interpreting it as if its own copy still agreed.
+test('a changed rule is refused as unsupported, never read as the current one', () => {
+  const real = course('bin/generate-index.py')
+  const edit = (from, to) => { assert.ok(real.includes(from), `the course file still contains ${from}`); return real.replace(from, to) }
+  const READY_LINE = 'READY_LINE = re.compile(r"^ready\\s*:\\s*(\\S+)", re.M)'
+  const READY_VALUES = 'READY_VALUES = {"true", "yes", "on", "1"}'
+  for (const [label, changed, pattern] of [
+    ['a different key (approved)', edit(READY_LINE, 'READY_LINE = re.compile(r"^approved\\s*:\\s*(\\S+)", re.M)'), /READY_LINE/],
+    ['a different flag on the pattern', edit(READY_LINE, 'READY_LINE = re.compile(r"^ready\\s*:\\s*(\\S+)")'), /READY_LINE/],
+    ['single-quoted values', edit(READY_VALUES, "READY_VALUES = {'true', 'yes'}"), /READY_VALUES/],
+    ['a list, not a set', edit(READY_VALUES, 'READY_VALUES = ["true", "yes"]'), /READY_VALUES/],
+    ['a set() call', edit(READY_VALUES, 'READY_VALUES = set(["true"])'), /READY_VALUES/],
+    ['values built by name', edit(READY_VALUES, 'READY_VALUES = {TRUE_WORD}'), /READY_VALUES/],
+    ['an empty set', edit(READY_VALUES, 'READY_VALUES = {}'), /READY_VALUES/],
+    ['a set spread over lines', edit(READY_VALUES, 'READY_VALUES = {\n    "true",\n}'), /READY_VALUES/],
+    ['an escaped value', edit(READY_VALUES, 'READY_VALUES = {"tr\\u0075e"}'), /READY_VALUES/],
+  ]) {
+    assert.throws(() => readReleaseRule(changed), error => /unsupported release rule/.test(error.message) && pattern.test(error.message), label)
+  }
+  // The values are taken as written: the course lowercases the document's value and not
+  // its own set, so an uppercase entry can never match, here as in Python.
+  const uppercase = readReleaseRule(edit(READY_VALUES, 'READY_VALUES = {"True"}'))
+  assert.deepEqual([...uppercase.values], ['True'])
+  assert.equal(documentReady('---\nready: true\n---\n', uppercase), false)
 })
 
 test("real course documents: ready is the document's own front matter, absent is not ready", () => {

@@ -30,21 +30,32 @@
 // Mirror of generate-index.py READY_LINE, searched in the front matter only.
 const READY_LINE = /^ready\s*:\s*(\S+)/m
 
+// The one shape of the rule this module implements, spelled exactly as the course's
+// generate-index.py declares it. A generator that spells either differently has
+// changed the rule, and this module must not guess that its own copy still agrees.
+const READY_LINE_DECLARATION = 'READY_LINE = re.compile(r"^ready\\s*:\\s*(\\S+)", re.M)'
+const READY_VALUES_DECLARATION = /^READY_VALUES = \{((?:"[^"\\\n]*"(?:, )?)+)\}$/m
+
 /**
  * The accepted `ready:` values, from the course's own generate-index.py.
- * Throws, naming what is wrong, when the file does not declare them: the
- * rule cannot be read, and the caller must not guess a default.
+ *
+ * Only the exact current rule is recognised: the `READY_LINE` pattern above and a
+ * `READY_VALUES` set of plain double-quoted strings, taken as written (the course
+ * lowercases the document's value, not its own set, and so does this). Anything else
+ * throws "unsupported release rule", naming what differs, and the caller releases
+ * nothing: a changed generator is never interpreted as if it were supported.
  */
 export function readReleaseRule(generateIndexPy) {
   const text = String(generateIndexPy || '')
   if (!text.trim()) throw new Error('bin/generate-index.py is empty, so the course release rule cannot be read')
-  if (!/^READY_LINE\s*=\s*re\.compile\(/m.test(text)) {
-    throw new Error('bin/generate-index.py does not declare READY_LINE, so the course release rule cannot be read')
+  if (!text.split('\n').includes(READY_LINE_DECLARATION)) {
+    throw new Error(`unsupported release rule: bin/generate-index.py does not declare READY_LINE as ${READY_LINE_DECLARATION}`)
   }
-  const declared = /^READY_VALUES\s*=\s*\{([^}]*)\}/m.exec(text)
-  if (!declared) throw new Error('bin/generate-index.py does not declare READY_VALUES, so the course release rule cannot be read')
-  const values = [...declared[1].matchAll(/(["'])(.*?)\1/g)].map(match => match[2].toLowerCase())
-  if (values.length === 0) throw new Error('bin/generate-index.py declares no READY_VALUES, so nothing could ever be ready')
+  const declared = READY_VALUES_DECLARATION.exec(text)
+  if (!declared) {
+    throw new Error('unsupported release rule: bin/generate-index.py does not declare READY_VALUES as a set of double-quoted strings on one line')
+  }
+  const values = [...declared[1].matchAll(/"([^"\\\n]*)"/g)].map(match => match[1])
   return { values: new Set(values) }
 }
 
