@@ -27,7 +27,9 @@ tlda server  ──nats───────────────────
 - Clients reach the broker only through the tlda server's `/nats` route, on the
   server's existing origin. The route checks the client's tlda token like any
   other route, strips the token and cookies, and forwards the WebSocket to the
-  broker's loopback listener. No new port is exposed.
+  broker's loopback listener. No new port is exposed. Where server.yaml sets
+  `requireFleetAuthentication`, the route also takes the fleet credential
+  `/ws/fleet` takes, so a caller refused the fleet socket is refused the broker.
 - Every `/nats` connection is the broker's restricted `agents` user. It may read
   and acknowledge notification consumers, publish daemon records, status and
   live frames, and subscribe to daemon frames. It cannot create or delete

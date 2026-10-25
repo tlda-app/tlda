@@ -400,6 +400,7 @@ test('chat reply names a resolved recipient with no direct subscription', async 
       deliveryChannel: 'channel',
       wokeRecipient: 'no',
       notifyBy: null,
+      recipientDead: false,
       reason: 'no matching direct subscription',
     }])
 
@@ -472,6 +473,7 @@ test('chat to a pending shell is accepted without reporting delivery or wake', a
       deliveryChannel: 'channel',
       wokeRecipient: 'no',
       notifyBy: null,
+      recipientDead: false,
       reason: 'recipient is a pending shell',
     }])
 

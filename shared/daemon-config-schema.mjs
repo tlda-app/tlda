@@ -77,6 +77,7 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // Omit public course files while retaining private classroom document reads.
   'serveCourseContent',
   'classroomCourseUrl',
+  'requireFleetAuthentication',
   // The project the index pins first and opens by default as the deployment's book.
   // Absent means this deployment names none, and no project is guessed to be one.
   'primaryBook',
@@ -325,6 +326,12 @@ export function diskHealthConfig(value = {}) {
 export function validateServerConfigTopLevel(root, label = 'server config') {
   const config = validateTopLevelKeys(root, SERVER_CONFIG_TOP_LEVEL_KEYS, label)
   diskHealthConfig(config.diskHealth)
+  if (config.requireFleetAuthentication !== undefined && typeof config.requireFleetAuthentication !== 'boolean') {
+    throw new Error(`${label}: requireFleetAuthentication must be a boolean`)
+  }
+  if (config.requireFleetAuthentication && config.tokenGating !== true) {
+    throw new Error(`${label}: requireFleetAuthentication requires tokenGating`)
+  }
   if (config.serveCourseContent !== undefined && typeof config.serveCourseContent !== 'boolean') {
     throw new Error(`${label}: serveCourseContent must be a boolean`)
   }

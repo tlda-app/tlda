@@ -19,7 +19,7 @@ import WebSocket from 'ws';
 import { appendFileSync, writeFileSync, readFileSync, existsSync, unlinkSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
-import { getServerUrl } from '../../shared/config.mjs';
+import { getServerUrl, getRwToken } from '../../shared/config.mjs';
 import { ResilientWS } from '../../shared/resilient-ws.mjs';
 import { createCommandRegistry } from './commands.mjs';
 import { createMuteState } from './mute.mjs';
@@ -211,6 +211,7 @@ export function createBot({
   }
 
   const rws = new ResilientWS({
+    headers: () => { const token = getRwToken(); return token ? { Authorization: `Bearer ${token}` } : {}; },
     url: () => WS_URL,
     label: key,
     initialBackoffMs: reconnectInitialMs,

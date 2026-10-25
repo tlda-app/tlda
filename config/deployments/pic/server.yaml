@@ -7,6 +7,7 @@ appName: PIC
 # Public course files live on Pages. Keep the app shell until its Pages
 # classroom entry is available; private submitted/solution documents stay here.
 serveCourseContent: false
+requireFleetAuthentication: true
 classroomCourseUrl: https://qtm285.github.io/static/
 
 # Server settings for this deployment. Installed to ~/.config/tlda/server.yaml

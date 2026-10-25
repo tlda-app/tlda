@@ -117,6 +117,7 @@ import { markdownResponseTiming } from './lib/markdown-response-timing.mjs'
 import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, requireClassroomDocumentAccess, requireClassroomDocumentReader } from './routes/classroom.mjs'
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
+import { mayUseFleetSocket, sendFleetPush } from './lib/fleet-socket-access.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
 import { createFleetBroker, proxyBrokerUpgrade } from './lib/fleet-broker.mjs'
 import { createHeldNotifications } from './lib/held-notifications.mjs'
@@ -143,6 +144,7 @@ import { agentsForTerminalWatchResume } from './lib/terminal-watch-resume.mjs'
 import { applyNativeTaskEvents } from './lib/native-task-wrapper.mjs'
 import { resolveMachine } from './lib/tailscale-peers.mjs'
 import { createFleetRouter, RESOLVED_UPLOAD_DIR } from './routes/fleet.mjs'
+import { createDaemonTransport } from './lib/daemon-transport.mjs'
 import { previewCopyReceiverConfig, startPreviewCopyReceiver } from './routes/preview-copy.mjs'
 import { createStaticPublicationRouter } from './lib/static-publication-router.mjs'
 import { approvedReaderOrigins, classroomReaderCors, classroomReaderUrls, classroomSocketOriginAllowed, requestOrigin } from './lib/classroom-reader-session.mjs'
@@ -581,6 +583,7 @@ async function stampNames(rows) {
 
 // Fleet state: in-memory
 const wsFleetClients = new Set()            // active /ws/fleet connections
+const FLEET_FRAME_ACCESS_EPOCH = Symbol('fleet-frame-access-epoch')
 const agentFleetConnections = new Map()     // agent_id -> latest /ws/fleet connection
 
 // Daemon connections — keyed by machine_id:env_name. Each value is the live WS
@@ -718,13 +721,17 @@ function daemonTerminalInputAllowed(daemonKey) {
   return ws?._capabilities?.terminalInputAllowed === true
 }
 
+// Each daemon's transport state, projected into its agents' rows on the way
+// out rather than written into every one of them.
+const daemonTransport = createDaemonTransport()
+
 function agentWithDaemonCapabilities(agent) {
   if (!agent) return agent
   const daemonKey = agent.route_daemon_key
-  return {
+  return daemonTransport.projectAgent({
     ...agent,
     terminalInputAllowed: daemonKey ? daemonTerminalInputAllowed(daemonKey) : false,
-  }
+  })
 }
 
 // The agents panel renders an agent's subscriptions in its expanded row, so the
@@ -1741,7 +1748,7 @@ async function pushFilteredEvent(data, { updateOnly = false } = {}) {
       // updateOnly rides the ENVELOPE, never publicData. It is a fact about this
       // delivery, not about the event, so it must not reach a panel's store or
       // travel anywhere a live row is compared against a fetched one.
-      if (conn.readyState === 1) conn.send(JSON.stringify({ event: 'filter-event', data: { subId, event: publicData, ...(updateOnly ? { updateOnly: true } : {}) } }))
+      sendFleetPush(conn, { event: 'filter-event', data: { subId, event: publicData, ...(updateOnly ? { updateOnly: true } : {}) } })
     } catch { /* the socket's own close path cleans up */ }
   }
   if (traceId) {
@@ -1765,7 +1772,7 @@ function broadcastFleet(msg) {
     ? { ...msg, fleet_operation: operation }
     : msg)
   for (const ws of wsFleetClients) {
-    try { if (ws.readyState === 1) ws.send(data) } catch { wsFleetClients.delete(ws) }
+    try { sendFleetPush(ws, data) } catch { wsFleetClients.delete(ws) }
   }
 }
 function broadcastEvent(type, data, options = {}) {
@@ -1801,7 +1808,7 @@ function broadcastEvent(type, data, options = {}) {
       if (directRecipients.has(observerId)) continue
       const ws = agentFleetConnections.get(observerId)
       try {
-        if (ws?.readyState === 1) ws.send(JSON.stringify({ event: 'fleet-event', data }))
+        if (ws) sendFleetPush(ws, { event: 'fleet-event', data })
       } catch { /* the socket's own close path cleans up */ }
     }
     return
@@ -1937,6 +1944,27 @@ async function handleFleetWsFrame(ws, raw) {
   let frameKey = null
   try {
     msg = JSON.parse(raw.toString())
+    const access = ws._fleetAccess
+    if (access?.required) {
+      if (!mayUseFleetSocket(access.request) || (!access.active && msg.type !== 'login')) {
+        ws.close(1008, 'Fleet authorization required')
+        return
+      }
+      if (['login', 'register', 'reserve-shell', 'mint-shell', 'logout'].includes(msg.type)) {
+        access.active = false
+        access.epoch++
+        filterSubscriptions.dropConnection(ws)
+        humanPresence.detach(ws)
+        if (agentFleetConnections.get(ws._tldaAgentId) === ws) agentFleetConnections.delete(ws._tldaAgentId)
+        ws._tldaAgentId = null
+        ws._tldaLaunchPrincipal = null
+        if (msg.type === 'logout') {
+          ws.close(1000, 'Logged out')
+          return
+        }
+      }
+      msg[FLEET_FRAME_ACCESS_EPOCH] = access.epoch
+    }
     // Only frames that expect a reply can be "unanswered".
     if (msg?.id) frameKey = fleetFrameStalls.note(ws, msg)
     await fleetOperationContext.run(msg.fleet_operation || null, () => handleFleetWsMessage(ws, msg))
@@ -3622,28 +3650,6 @@ async function updateAgentActivityHealth(agentId, patch, helloTrace = null) {
   return withIncidentState
 }
 
-async function updateDaemonActivityTransportHealth(daemonKey, patch, helloTrace = null) {
-  if (!fleetStore || !daemonKey) return
-  const agentsTimer = startHelloOperationTiming(helloTrace, 'fleetStore.getAgentsByDaemonKey', {
-    phase: 'transport-health',
-  })
-  let agents
-  try {
-    agents = await fleetStore.getAgentsByDaemonKey?.(daemonKey) || []
-  } finally {
-    agentsTimer?.()
-  }
-  if (helloTrace) helloTrace.agent_count = agents.length
-  let agentIndex = 0
-  for (const agent of agents) {
-    const agentTrace = helloTrace
-      ? { ...helloTrace, agent_id: agent.id, agent_index: agentIndex, agent_count: agents.length }
-      : null
-    agentIndex += 1
-    await updateAgentActivityHealth(agent.id, patch, agentTrace)
-  }
-}
-
 async function reportSyncSignalFailure(failure) {
   syncSignalLog.warn(failure, 'sync signal delivery failed')
   try {
@@ -4072,6 +4078,7 @@ initAuth()
 const app = express()
 const serverRuntimeConfig = loadServerConfig()
 const serveCourseContent = serverRuntimeConfig.serveCourseContent !== false
+const requireFleetAuthentication = serverRuntimeConfig.requireFleetAuthentication === true
 const dataDiskHealth = createDataDiskHealth({
   dbPath: fleetStore.resolvedDbPath,
   config: serverRuntimeConfig.diskHealth,
@@ -4082,6 +4089,7 @@ const cloudCliQueue = createCliQueue()
 const cloudMachineWake = serverRuntimeConfig.cloudMachines ? createCloudMachineWake({ machines: serverRuntimeConfig.cloudMachines, fleetStore, queueCli: cloudCliQueue }) : null
 const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serverRuntimeConfig.hostedEvents, {
   fleetStore,
+  projectAgent: agentWithDaemonCapabilities,
   onRead: (agent, event_ids) => broadcastEvent('read-receipt', { agent, event_ids }),
   onClaim: async agentId => broadcastState(await fleetStore.getAgent(agentId)),
   onTurn: async (agentId, phase, promptId) => {
@@ -6663,6 +6671,7 @@ const fleetRouter = createFleetRouter({
   hasOpenFleetSocketForAgent,
   reanimateAgent,
   requireOperationRead: requireOperatorWrite,
+  projectAgentForClient: agentWithDaemonCapabilities,
 })
 app.use(fleetRouter)
 
@@ -7053,6 +7062,15 @@ server.on('upgrade', async (req, socket, head) => {
   // above like every other non-exempt path; exists only when server.yaml names
   // the loopback listener it forwards to.
   if (url.pathname === '/nats') {
+    // Daemons and agents' MCPs share one broker user behind this route, so it
+    // takes the same fleet credential /ws/fleet does where the deployment
+    // requires one: a reader who may not use the fleet socket may not read
+    // notifications or publish daemon records either.
+    if (requireFleetAuthentication && !mayUseFleetSocket(req)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n')
+      socket.destroy()
+      return
+    }
     const upstreamUrl = serverRuntimeConfig.broker?.clientWebsocketUrl
     if (!upstreamUrl) {
       socket.end('HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nthis server has no broker client route (server.yaml broker.clientWebsocketUrl is not set)\n')
@@ -7378,6 +7396,11 @@ server.on('upgrade', async (req, socket, head) => {
 
   // /ws/fleet — direct fleet WebSocket (no proxy)
   if (url.pathname === '/ws/fleet') {
+    if (requireFleetAuthentication && !mayUseFleetSocket(req)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n')
+      socket.destroy()
+      return
+    }
     const remoteAddr = req.socket.remoteAddress
     const remotePort = req.socket.remotePort
     // Behind `tailscale serve` (Fly) the socket peer is 127.0.0.1; the client's
@@ -7385,6 +7408,7 @@ server.on('upgrade', async (req, socket, head) => {
     // message can be stamped with the sender's machine (resolveMachine).
     const fwdFor = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || null
     fleetWss.handleUpgrade(req, socket, head, (ws) => {
+      ws._fleetAccess = { required: requireFleetAuthentication, request: req, active: true, epoch: 0 }
       ws._fwdFor = fwdFor
       ws._remoteAddr = remoteAddr
       const agentFilter = url.searchParams.get('agent') || null
@@ -7876,6 +7900,15 @@ async function handleFleetWsMessage(ws, msg) {
 
 async function dispatchFleetWsMessage(ws, msg) {
   const { id, type } = msg
+  const access = ws._fleetAccess
+  const bindingEpoch = msg[FLEET_FRAME_ACCESS_EPOCH]
+  if (access?.required && (bindingEpoch !== access.epoch || !mayUseFleetSocket(access.request))) return
+  const acceptBinding = () => {
+    if (access?.required && access.epoch === bindingEpoch
+      && (type === 'login' || (type === 'register' && msg.human))) {
+      access.active = mayUseFleetSocket(access.request)
+    }
+  }
   const operationEnvelope = msg.fleet_operation || null
   if (operationEnvelope) {
     if (operationEnvelope.operation_type !== type) {
@@ -7887,6 +7920,7 @@ async function dispatchFleetWsMessage(ws, msg) {
   }
   const clientOperationId = msg.operation_id || operationEnvelope?.operation_id || null
   const reply = (result) => {
+    acceptBinding()
     if (clientOperationId && fleetStore) {
       // Still not awaited here -- the reply must not wait on the record write.
       // It is PARKED on the message so the coalescing wrapper above can await it
@@ -7969,6 +8003,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           ws._tldaAgentId = msg.agent_id
           ws._tldaLaunchPrincipal = msg.agent_id
         }
+        acceptBinding()
         sendFleetResponseFrame(ws, { id, result: previous.payload })
         msg._fleetReplied = true
         return
@@ -8218,7 +8253,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     })
     const stored = await fleetStore.getAgent?.(child.id) || child
     broadcastState(stored)
-    reply({ ok: true, agent: stored })
+    reply({ ok: true, agent: agentWithDaemonCapabilities(stored) })
     return
   }
 
@@ -8569,7 +8604,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       // the socket too, without a login, and clears this.
       ws._tldaLaunchPrincipal = loginAgentId
       const stored = await fleetStore.getAgent?.(loginAgentId) || agent
-      const storedAgent = await fleetStore.projectAgentDaemonRoute?.(stored) || stored
+      const storedAgent = agentWithDaemonCapabilities(await fleetStore.projectAgentDaemonRoute?.(stored) || stored)
       reply({ ok: true, agent: storedAgent, assigned_name: storedAgent.friendly_name || null, ...(returnNotice ? { return_notice: returnNotice } : {}) })
       void fleetStore.share?.({ type: 'login', agent_id: loginAgentId, from: loginAgentId, to: loginAgentId, text: `${agent.friendly_name || loginAgentId} logged in` })
       spawnLibrarian.observeLogin(await fleetStore.getAgent?.(loginAgentId) || agent)
@@ -8637,7 +8672,7 @@ async function dispatchFleetWsMessage(ws, msg) {
   }
 
   if (type === 'resolve-agent') {
-    reply({ agent: await fleetStore.findAgent(msg.agent) || null })
+    reply({ agent: agentWithDaemonCapabilities(await fleetStore.findAgent(msg.agent) || null) })
     return
   }
 
@@ -10983,19 +11018,19 @@ async function dispatchFleetWsMessage(ws, msg) {
           // index-driven queries — `idx_name_history_fleet` on
           // (fleet_id, from_ts), and the `agents` primary key.
           await stampNames(events)
-          ws.send(JSON.stringify({ event: 'filter-events', data: {
+          sendFleetPush(ws, { event: 'filter-events', data: {
             subId, events, reason: 'history',
             requestBefore: msg.before || null,
             hasMore: page.hasMore, nextCursor: page.nextCursor, truncated: page.truncated,
-          } }))
+          } })
         }).catch(e => {
           // A panel that silently gets no history is the failure being removed,
           // so this is reported to the client rather than only logged here.
           console.warn('[filter-subs] history failed:', e.message)
           try {
-            if (ws.readyState === 1) ws.send(JSON.stringify({ event: 'filter-events', data: {
+            sendFleetPush(ws, { event: 'filter-events', data: {
               subId, events: [], reason: 'history', requestBefore: msg.before || null, error: e.message,
-            } }))
+            } })
           } catch { /* socket already gone */ }
         })
       }
@@ -11406,12 +11441,12 @@ function handleDaemonGone(connection, reason) {
   refreshRuntimeRoutesForDaemon(daemonKey)
     .catch(e => console.error(`[runtime-routes] refresh failed for ${daemonKey}: ${e?.message || e}`))
   failPendingRpcsForDaemon(connection._machineId, connection._envName, `daemon gone (${reason})`)
-  updateDaemonActivityTransportHealth(daemonKey, {
+  daemonTransport.record(daemonKey, {
     state: ACTIVITY_HEALTH_UNAVAILABLE,
     boundary: ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED,
     reason: `daemon gone (${reason})`,
     ts: new Date().toISOString(),
-  }).catch(e => console.error(`[activity-health] daemon gone update failed: ${e.message}`))
+  })
   broadcastState()
   console.log(`[fleet-daemon] gone: daemon=${daemonKey} (${reason})`)
 }
@@ -11607,20 +11642,16 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       console.error(`[fleet-daemon] routability invariant failed after welcome setup: daemon=${daemonKey}`)
     }
     const transportHealthStartedAt = performance.now()
-    const transportHealthTrace = { ...helloPhaseContext, phase: 'transport-health', agent_count: null, operationTimings: [] }
-    await updateDaemonActivityTransportHealth(daemonKey, {
+    daemonTransport.record(daemonKey, {
       state: ACTIVITY_HEALTH_OK,
       boundary: ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_CONNECTED,
-      reason: 'daemon websocket connected',
+      reason: 'daemon connected',
       ts: new Date().toISOString(),
-      lastKnownGoodAt: new Date().toISOString(),
-    }, transportHealthTrace)
+    })
+    broadcastState()
     traceGate1('hello-transport-health-complete', {
       ...helloPhaseContext,
       elapsed_ms: performance.now() - transportHealthStartedAt,
-      agent_count: transportHealthTrace.agent_count,
-      operation_count: transportHealthTrace.operationTimings.length,
-      operation_timings: transportHealthTrace.operationTimings,
     })
     console.log(`[fleet-daemon] connected: daemon=${daemonKey} user=${user}@${hostname} v=${version} boot_id=${boot_id}`)
 
