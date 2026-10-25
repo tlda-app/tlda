@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 import { readFileSync } from 'node:fs'
-import { classifyPlaywrightProcessLine, engineForSession, parseSessionListing, sessionUserDataDirDeterministic, browserDaemonPid } from './pw.mjs'
+import { classifyPlaywrightProcessLine, engineForSession, parseSessionListing, sessionUserDataDirDeterministic, browserDaemonPid, planAlienReap, sameProcess } from './pw.mjs'
 
 const daemonDir = '/Users/u/Library/Caches/ms-playwright/daemon/e9044018ee20ff1b'
 // The pool Chrome's main process as ps printed it on the Mini (2026-10-25).
@@ -113,4 +113,44 @@ test('a Chromium browser\'s daemon is its parent, and an unrelated daemon owns n
   assert.equal(browserDaemonPid({ pid: 21480, ppid: 21395 }, new Set([21395]), parentOf), 21395)
   assert.equal(browserDaemonPid({ pid: 21480, ppid: 21395 }, new Set([90000]), parentOf), null)
   assert.equal(browserDaemonPid({ pid: 5, ppid: 1 }, new Set([1]), parentOf), null, 'launchd is never a daemon')
+})
+
+// The reaper is fail-safe: it kills only what a complete snapshot attributes.
+const HASH = 'e9044018ee20ff1b'
+const wkBrowser = { kind: 'browser', pid: 82863, ppid: 82857, hash: HASH, engine: 'webkit', sessionEngine: 'webkit', command: 'Playwright' }
+const wkDaemon = { kind: 'daemon', pid: 82773, ppid: 1, command: 'node cliDaemon.js shared-webkit' }
+const strayDaemon = { kind: 'daemon', pid: 70000, ppid: 1, command: 'node cliDaemon.js shared-webkit (stale)' }
+
+test('a complete snapshot keeps the WebKit owner through pw_run.sh and kills only the stray', () => {
+  const parentOf = new Map([[82773, 1], [82857, 82773], [82863, 82857], [70000, 1]])
+  const plan = planAlienReap({ ok: true, procs: [wkBrowser, wkDaemon, strayDaemon], parentOf }, HASH)
+  assert.equal(plan.refused, null)
+  assert.deepEqual(plan.kill.map(k => k.pid), [70000])
+})
+
+test('a missing intermediate ps row kills nothing, and says which row', () => {
+  const parentOf = new Map([[82773, 1], [82863, 82857], [70000, 1]]) // pw_run.sh's row is gone
+  const plan = planAlienReap({ ok: true, procs: [wkBrowser, wkDaemon, strayDaemon], parentOf }, HASH)
+  assert.deepEqual(plan.kill, [])
+  assert.match(plan.refused, /daemon is unresolved: no ps row for pid 82857 \(chain 82863 <- 82857\)/)
+})
+
+test('a failed or empty ps snapshot kills nothing', () => {
+  const plan = planAlienReap({ ok: false, procs: [strayDaemon], parentOf: new Map() }, HASH)
+  assert.deepEqual(plan.kill, [])
+  assert.equal(plan.refused, 'the ps snapshot failed or was empty')
+})
+
+test('with no canonical browser, the session\'s daemons are strays, as before', () => {
+  const plan = planAlienReap({ ok: true, procs: [wkDaemon], parentOf: new Map([[82773, 1]]) }, HASH)
+  assert.deepEqual(plan.kill.map(k => k.pid), [82773])
+})
+
+test('a kill goes ahead only on the same command and start time', () => {
+  const id = { start: 'Sun Oct 25 06:17:01 2026', command: 'node cliDaemon.js shared-webkit (stale)' }
+  assert.equal(sameProcess(id.command, id, { ...id }), true)
+  assert.equal(sameProcess(id.command, id, { ...id, start: 'Sun Oct 25 06:30:00 2026' }), false, 'pid reused')
+  assert.equal(sameProcess(id.command, id, { ...id, command: 'something else' }), false)
+  assert.equal(sameProcess(id.command, null, id), false, 'gone')
+  assert.equal(sameProcess(id.command, { start: null, command: id.command }, { start: null, command: id.command }), false, 'no start time, no kill')
 })

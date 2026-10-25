@@ -548,26 +548,84 @@ function listSessionProcesses(session = SESSION) {
 }
 
 // The session's processes plus every process's parent, read from one `ps`.
+// ok is false when ps failed or printed nothing, and no decision may kill on it.
 function sessionProcessTable(session = SESSION) {
-  const out = spawnSync('ps', ['-eo', 'pid,ppid,command'], { encoding: 'utf8' }).stdout || ''
+  const r = spawnSync('ps', ['-eo', 'pid,ppid,command'], { encoding: 'utf8' })
+  const out = r.stdout || ''
+  const ok = r.status === 0 && /^\s*\d+\s+\d+\s/m.test(out)
   const parentOf = new Map()
   for (const line of out.split('\n')) {
     const m = line.match(/^\s*(\d+)\s+(\d+)\s/)
     if (m) parentOf.set(Number(m[1]), Number(m[2]))
   }
-  return { procs: out.split('\n').map(line => classifyPlaywrightProcessLine(line, session)).filter(Boolean), parentOf }
+  return { ok, procs: out.split('\n').map(line => classifyPlaywrightProcessLine(line, session)).filter(Boolean), parentOf }
 }
 
 // The daemon that owns a browser. Chromium's main process is the daemon's
 // child; Playwright launches WebKit through its pw_run.sh shell script, so the
 // WebKit main process is the daemon's grandchild. Walk a few parents up.
 export function browserDaemonPid(browser, daemonPids, parentOf, maxDepth = 3) {
+  return browserDaemonAncestry(browser, daemonPids, parentOf, maxDepth).pid
+}
+
+// The walk behind browserDaemonPid, saying why it found no daemon: the chain
+// reached launchd or the depth bound (no daemon owns it), or a parent's ps row
+// was missing (unresolved: the snapshot cannot say who owns it).
+export function browserDaemonAncestry(browser, daemonPids, parentOf, maxDepth = 3) {
+  const chain = [browser.pid]
   let pid = browser.ppid
-  for (let depth = 0; depth < maxDepth && pid && pid !== 1; depth++) {
-    if (daemonPids.has(pid)) return pid
-    pid = parentOf.get(pid)
+  for (let depth = 0; depth < maxDepth; depth++) {
+    if (!pid || pid === 1) return { pid: null, chain, unresolved: null }
+    chain.push(pid)
+    if (daemonPids.has(pid)) return { pid, chain, unresolved: null }
+    const parent = parentOf.get(pid)
+    if (parent === undefined) return { pid: null, chain, unresolved: `no ps row for pid ${pid}` }
+    pid = parent
   }
-  return null
+  return { pid: null, chain, unresolved: null }
+}
+
+/**
+ * Which of a session's processes the alien reaper may kill. Fail-safe: a failed
+ * or empty ps snapshot, or a canonical browser whose owning daemon cannot be
+ * resolved, kills nothing, because killing then could take the live owner.
+ * Returns { kill: [{ pid, command }], keep, refused } where refused names why
+ * nothing was killed.
+ */
+export function planAlienReap({ ok, procs, parentOf }, canonicalHash = CANONICAL_HASH) {
+  if (!ok) return { kill: [], keep: null, refused: 'the ps snapshot failed or was empty' }
+  const browsers = procs.filter(p => p.kind === 'browser')
+  const daemons = procs.filter(p => p.kind === 'daemon')
+  const keepBrowser = browsers.find(b => b.hash === canonicalHash && b.engine === b.sessionEngine) || null
+  let keepDaemonPid = null
+  if (keepBrowser) {
+    const walk = browserDaemonAncestry(keepBrowser, new Set(daemons.map(d => d.pid)), parentOf)
+    if (walk.unresolved) {
+      return { kill: [], keep: keepBrowser, refused: `the canonical browser ${keepBrowser.pid}'s daemon is unresolved: ${walk.unresolved} (chain ${walk.chain.join(' <- ')})` }
+    }
+    keepDaemonPid = walk.pid
+  }
+  const kill = [
+    ...browsers.filter(b => !keepBrowser || b.pid !== keepBrowser.pid),
+    ...daemons.filter(d => !keepDaemonPid || d.pid !== keepDaemonPid),
+  ].map(p => ({ pid: p.pid, command: p.command }))
+  return { kill, keep: keepBrowser, refused: null }
+}
+
+// A process's identity: its start time and command, or null when it is gone.
+function processIdentity(pid) {
+  const r = spawnSync('ps', ['-o', 'lstart=,command=', '-p', String(pid)], { encoding: 'utf8' })
+  const line = (r.stdout || '').trim()
+  if (r.status !== 0 || !line) return null
+  const m = line.match(/^(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/)
+  return m ? { start: m[1], command: m[2] } : { start: null, command: line }
+}
+
+// Whether a pid still is the process the plan saw: same command, and, across
+// the two reads at kill time, the same start time.
+export function sameProcess(expectedCommand, before, now) {
+  return !!before && !!now && before.command === expectedCommand && now.command === expectedCommand &&
+    !!before.start && before.start === now.start
 }
 
 function killProcess(pid) {
@@ -607,23 +665,25 @@ function enforceCanonicalSession() {
 // wrapper-spawned daemon is canonical, so this only cleans up interlopers started
 // outside the wrapper or before the cwd pin. Returns true if anything was killed.
 function reapAlienSessionProcesses() {
-  const { procs, parentOf } = sessionProcessTable(SESSION)
-  const browsers = procs.filter(p => p.kind === 'browser')
-  const daemons = procs.filter(p => p.kind === 'daemon')
-  // Keep the first canonical browser and the daemon that parents it.
-  const keepBrowser = browsers.find(b => b.hash === CANONICAL_HASH && b.engine === b.sessionEngine) || null
-  const keepDaemonPid = keepBrowser ? browserDaemonPid(keepBrowser, new Set(daemons.map(d => d.pid)), parentOf) : null
-  let killed = 0
-  for (const b of browsers) {
-    if (keepBrowser && b.pid === keepBrowser.pid) continue
-    killProcess(b.pid); killed++
+  const plan = planAlienReap(sessionProcessTable(SESSION))
+  if (plan.refused) {
+    console.error(`pw: not reaping "${SESSION}": ${plan.refused}`)
+    return false
   }
-  for (const d of daemons) {
-    if (keepDaemonPid && d.pid === keepDaemonPid) continue
-    killProcess(d.pid); killed++
+  let killed = 0
+  for (const target of plan.kill) {
+    // Recheck identity right before the kill: the pid may have exited and been
+    // reused since the snapshot.
+    const before = processIdentity(target.pid)
+    const now = before && processIdentity(target.pid)
+    if (!sameProcess(target.command, before, now)) {
+      console.error(`pw: not reaping pid ${target.pid}: it is no longer the process the snapshot saw`)
+      continue
+    }
+    killProcess(target.pid); killed++
   }
   if (killed) {
-    console.error(`pw: reaped ${killed} non-canonical "${SESSION}" process(es)${keepBrowser ? ' (kept the canonical pooled browser)' : ''}`)
+    console.error(`pw: reaped ${killed} non-canonical "${SESSION}" process(es)${plan.keep ? ' (kept the canonical pooled browser)' : ''}`)
     spawnSync('sleep', ['0.3'])
   }
   return killed > 0
