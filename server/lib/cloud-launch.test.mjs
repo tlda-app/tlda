@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { createCloudJoin } from './cloud-join.mjs'
-import { createCloudLaunch } from './cloud-launch.mjs'
+import { createCloudLaunch, providerCause } from './cloud-launch.mjs'
 import { createRoutineFire } from './claude-cloud-executors.mjs'
 import { cloudSessionFleetId, validateCloudMachinesConfig } from '../../shared/cloud-session-identity.mjs'
 
@@ -30,6 +30,7 @@ function fixture(t, fire) {
 }
 const fired = session => async () => ({ status: 200, body: JSON.stringify({ type: 'routine_fire', claude_code_session_id: session, claude_code_session_url: `https://claude.ai/code/${session}` }) })
 const message = promise => promise.then(() => assert.fail('launch succeeded'), error => error.message)
+const message_ = message
 const args = (name, extra = {}) => ({ launchedBy: BY, machine: 'claude-cloud-a', name, prompt: 'go', ...extra })
 
 test('a launch fires the machine routine once with the prompt, then claims, names and attributes the agent', async t => {
@@ -76,7 +77,7 @@ test('documented refusals create no session; their messages carry status and err
     : { status: 429, body: JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: SECRET } }), retryAfter: 1200 })
   for (const [status, type] of answers) {
     const text = await message(launch(args('refused', { prompt: SECRET })))
-    assert.equal(text, `refused: routine trig_launchA for claude-cloud-a answered HTTP ${status} ${type}; no session was created`)
+    assert.equal(text, `refused: routine trig_launchA for claude-cloud-a answered HTTP ${status} ${type}${status === 400 ? ' (cause: other)' : ''}; no session was created`)
   }
   assert.equal(await message(launch(args('refused'))), 'refused: routine trig_launchA for claude-cloud-a answered HTTP 429 rate_limit_error; no session was created; the fire limit resets after 1200s')
   for (const line of logged) assert.ok(!line.includes(SECRET), line)
@@ -129,7 +130,7 @@ test('the fire executor sends the documented request with the token from the nam
 test('an undocumented error type is reported as unknown_error, never as response text', async t => {
   const { logged, launch } = fixture(t, async () => ({ status: 400, body: JSON.stringify({ type: 'error', error: { type: 'prompt_or_token_sk_leak', message: SECRET } }) }))
   const text = await message(launch(args('odd')))
-  assert.equal(text, 'refused: routine trig_launchA for claude-cloud-a answered HTTP 400 unknown_error; no session was created')
+  assert.equal(text, 'refused: routine trig_launchA for claude-cloud-a answered HTTP 400 unknown_error (cause: other); no session was created')
   assert.ok(logged.every(line => !line.includes('prompt_or_token')), logged.join('\n'))
 })
 
@@ -167,4 +168,22 @@ test('the launch block of a cloud machine is validated where server.yaml is read
     assert.throws(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'trig_abc', tokenEnv } } }), /tokenEnv must be TLDA_LAUNCH_TOKEN/, tokenEnv)
   }
   assert.doesNotThrow(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'trig_abc', tokenEnv: 'TLDA_LAUNCH_TOKEN_DAVID' } } }))
+})
+
+test('a refusal names the documented cause its message gives, and never the message itself', async t => {
+  const said = [
+    ['Routine is paused; resume it to accept fires.', 'routine_paused'],
+    ['Unsupported anthropic-version header: 2023-01-01', 'unsupported_version'],
+    ['text exceeds the maximum length of 65,536 characters', 'text_too_long'],
+    [`Something new happened with ${SECRET} and sk-ant-oat01-${'z'.repeat(30)}`, 'other'],
+  ]
+  const { logged, launch } = fixture(t, async (request, n) => ({ status: 400, body: JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: said[n - 1][0] } }) }))
+  for (const [message, cause] of said) {
+    const text = await message_(launch(args(`cause-${cause}`)))
+    assert.equal(text, `refused: routine trig_launchA for claude-cloud-a answered HTTP 400 invalid_request_error (cause: ${cause}); no session was created`)
+    assert.ok(!text.includes(message))
+  }
+  for (const line of logged) assert.ok(!line.includes(SECRET) && !line.includes('sk-ant-oat01-') && !line.includes('Routine is paused'), line)
+  assert.equal(providerCause({}), null)
+  assert.equal(providerCause({ error: { type: 'x' } }), null)
 })

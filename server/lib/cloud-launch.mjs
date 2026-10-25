@@ -6,9 +6,23 @@ const MAX_PROMPT_CHARS = 65536
 // reported as unknown_error, so no response text reaches an error or the log.
 const ERROR_TYPES = new Set(['invalid_request_error', 'authentication_error', 'permission_error', 'not_found_error', 'rate_limit_error', 'api_error', 'overloaded_error'])
 
+// The documented cause of a fire API refusal, read from its error message,
+// which can tell apart what one error type covers (a 400 is a bad version
+// header, an oversized text or a paused routine alike). Only the category is
+// reported: the message itself is provider text that may echo what was sent.
+export function providerCause(body) {
+  const text = body?.error?.message
+  if (typeof text !== 'string' || !text.trim()) return null
+  if (/\bpaused\b/i.test(text)) return 'routine_paused'
+  if (/anthropic-version/i.test(text)) return 'unsupported_version'
+  if (/65,?536|too long|exceeds?/i.test(text)) return 'text_too_long'
+  return 'other'
+}
+
 // Every launch failure is one of these categories, followed by what is known:
 // HTTP status, error type, session and agent ids, and whether a session may
-// exist. Never the provider's message text or the prompt.
+// exist, and the documented cause when the provider's message names one.
+// Never the provider's message text or the prompt.
 const failure = (category, detail) => new Error(`${category}: ${detail}`)
 
 // Starts a new Claude cloud session by firing the cloud machine's launch
@@ -52,8 +66,9 @@ export function createCloudLaunch({ machines = {}, fleetStore, fireRoutine, clou
       const named = isCloudSessionId(body?.claude_code_session_id) ? canonicalCloudSession(body.claude_code_session_id) : null
       if (response.status !== 200 || body?.type !== 'routine_fire' || !named) {
         const errorType = body?.error === undefined ? null : ERROR_TYPES.has(body?.error?.type) ? body.error.type : 'unknown_error'
-        log(`[cloud-launch] ${fire}: HTTP ${response.status}${errorType ? ` ${errorType}` : ''}${named ? ` naming ${named}` : ''}`)
-        const answered = `${fire} answered HTTP ${response.status}${errorType ? ` ${errorType}` : ''}`
+        const cause = response.status === 400 ? providerCause(body) : null
+        const answered = `${fire} answered HTTP ${response.status}${errorType ? ` ${errorType}` : ''}${cause ? ` (cause: ${cause})` : ''}`
+        log(`[cloud-launch] ${answered}${named ? ` naming ${named}` : ''}`)
         // A session it names may exist whatever the status. It joins as its
         // derived id by itself if it does; it is not claimed or named here.
         if (named) throw failure('unknown-outcome', `${answered} but named session ${named} (https://claude.ai/code/${named}); if it exists it joins as ${cloudSessionFleetId(named)}; not claimed, not retried`)
