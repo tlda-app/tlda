@@ -673,7 +673,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
   usePanMode(editorRef)
 
   // Sample pan-gesture frame-health into the client log (no UI; sink-only metric)
-  usePanPerfLog(editorRef, editorMounted)
+  usePanPerfLog(editorRef, editorMounted, document.name)
 
   // Capture a JS self-profile whenever the main thread stalls, so a real stack
   // names what is eating it instead of it being inferred (no UI; capped + rate-limited)

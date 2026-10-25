@@ -210,7 +210,7 @@ export function useLongTaskProfileLog() {
   }, [])
 }
 
-export function usePanPerfLog(editorRef: RefObject<Editor | null>, editorMounted: number) {
+export function usePanPerfLog(editorRef: RefObject<Editor | null>, editorMounted: number, docName: string) {
   useEffect(() => {
     // editorMounted is a re-run trigger: the tldraw editor mounts asynchronously
     // (after this effect first runs), so editorRef.current is null on the initial
@@ -309,12 +309,12 @@ export function usePanPerfLog(editorRef: RefObject<Editor | null>, editorMounted
         dy: Math.round(dy),
         directionX: dx > 0 ? 1 : dx < 0 ? -1 : 0,
       }
-      // Sent as a live-perf row, by beacon, carrying the tab and viewer. The
-      // batched logger lost most of these: on 2026-10-24, 12 of the 13
-      // slow-pan profiles in client-profile.jsonl had no matching `pan-perf`
-      // row in client.log, and the rows that did arrive carried only a logger
-      // session, which joins to no tab.
-      postLivePerf({ kind: 'pan', tabId: perfTabId, viewer: readLivePerfViewer(), ...summary })
+      // Sent as a live-perf row, by beacon, carrying the tab, viewer and
+      // document. Through the batched logger these rows carried only a logger
+      // session, which joins to no tab. Observed, not yet explained: on
+      // 2026-10-24, 12 of the 13 slow-pan profiles in client-profile.jsonl had
+      // no matching `pan-perf` row in client.log.
+      postLivePerf({ kind: 'pan', tabId: perfTabId, viewer: readLivePerfViewer(), doc: docName, ...summary })
       if (summary.max > PROFILE_SLOW_FRAME_MS || summary.over50 >= 1) {
         const trace = await tracePromise
         if (trace) postProfile('pan-profile', summary, trace)
@@ -352,5 +352,5 @@ export function usePanPerfLog(editorRef: RefObject<Editor | null>, editorMounted
       profiler = null
       void activeProfiler?.stop().catch(() => {})
     }
-  }, [editorRef, editorMounted])
+  }, [editorRef, editorMounted, docName])
 }
