@@ -223,8 +223,13 @@ class MaintainedView<T extends Rec> implements LiveView<T> {
     this.atom = makeAtom(`live-view:${this.viewKey}`, this.current)
   }
 
+  // Inside a store bulk the view is not rebuilt per record; it is marked stale
+  // and rebuilt once when the bulk ends. A read in the middle of the bulk
+  // computes the current contents from the store without publishing them.
+  private staleSource: (() => readonly T[]) | null = null
+
   get list(): readonly T[] {
-    return this.atom.get()
+    return this.get()
   }
 
   get size(): number {
@@ -232,7 +237,27 @@ class MaintainedView<T extends Rec> implements LiveView<T> {
   }
 
   get(): readonly T[] {
+    if (this.staleSource) return this.contentsOf(this.staleSource())
     return this.atom.get()
+  }
+
+  markStale(source: () => readonly T[]): void {
+    this.staleSource = source
+  }
+
+  refresh(): void {
+    const source = this.staleSource
+    this.staleSource = null
+    if (!source || this.disposed) return
+    this.current = this.contentsOf(source())
+    this.atom.set(this.current)
+  }
+
+  // All records passing the filter, in store insertion order, sorted when the
+  // view has a comparator (stable, so ties keep insertion order).
+  private contentsOf(all: readonly T[]): readonly T[] {
+    const matching = all.filter(this.filter)
+    return this.compare ? matching.sort(this.compare) : matching
   }
 
   subscribe(cb: ViewSubscriber<T>): () => void {
@@ -349,6 +374,13 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
   private notifyDepth = 0
   private bulkDepth = 0
   private disposed = false
+  // A bulk of k writes into n records used to copy the record list, and every
+  // affected view's list, once per write: k * n. A reconnect refreshing 3,442
+  // agents took ~600 ms that way (2026-10-25). Inside a bulk the list and the
+  // affected views are now rebuilt once, when the outermost bulk ends.
+  private allStale = false
+  private allSnapshot: readonly T[] | null = null
+  private staleViews = new Set<MaintainedView<T>>()
 
   constructor(opts?: { initial?: Iterable<T> }) {
     if (opts?.initial) {
@@ -393,7 +425,16 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
   }
 
   all(): readonly T[] {
+    if (this.allStale) return this.currentAll()
     return this.allAtom.get()
+  }
+
+  // The record list as it stands mid-bulk: byId keeps insertion order, with an
+  // update in place and a re-add at the end, which is the order the per-write
+  // path maintains.
+  private currentAll(): readonly T[] {
+    this.allSnapshot ??= Array.from(this.byId.values())
+    return this.allSnapshot
   }
 
   index<K>(name: string, keyOf: (rec: T) => K | readonly K[]): Index<T, K> {
@@ -453,7 +494,10 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
       transact(() => fn(this))
     } finally {
       this.bulkDepth -= 1
-      if (this.bulkDepth === 0) this.flushNotifications()
+      if (this.bulkDepth === 0) {
+        this.publishBulk()
+        this.flushNotifications()
+      }
     }
   }
 
@@ -470,6 +514,9 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
     this.listeners.clear()
     this.pendingDeltas = []
     this.changedViews.clear()
+    this.staleViews.clear()
+    this.allStale = false
+    this.allSnapshot = null
   }
 
   private applyDelta(delta: Delta<T>): void {
@@ -484,30 +531,63 @@ class LiveStoreImpl<T extends Rec> implements LiveStore<T> {
   private applyAdd(rec: T): void {
     this.byId.set(rec.id, rec)
     this.insertionOrder.set(rec.id, this.nextOrder++)
-    this.allAtom.set([...this.allAtom.get(), rec])
+    if (this.bulkDepth > 0) this.markAllStale()
+    else this.allAtom.set([...this.allAtom.get(), rec])
     for (const index of this.indexes.values()) index.add(rec)
     for (const view of this.views) {
-      if (view.applyAdd(rec)) this.changedViews.set(view, { kind: 'add', rec })
+      const changed = this.bulkDepth > 0 ? this.markViewStale(view, view.filter(rec)) : view.applyAdd(rec)
+      if (changed) this.changedViews.set(view, { kind: 'add', rec })
     }
   }
 
   private applyUpdate(prev: T, rec: T): void {
     this.byId.set(rec.id, rec)
-    this.allAtom.set(replaceById(this.allAtom.get(), rec))
+    if (this.bulkDepth > 0) this.markAllStale()
+    else this.allAtom.set(replaceById(this.allAtom.get(), rec))
     for (const index of this.indexes.values()) index.update(prev, rec)
     for (const view of this.views) {
-      if (view.applyUpdate(prev, rec)) this.changedViews.set(view, { kind: 'update', id: rec.id, rec, prev })
+      const changed = this.bulkDepth > 0
+        ? this.markViewStale(view, view.filter(prev) || view.filter(rec))
+        : view.applyUpdate(prev, rec)
+      if (changed) this.changedViews.set(view, { kind: 'update', id: rec.id, rec, prev })
     }
   }
 
   private applyRemove(prev: T): void {
     this.byId.delete(prev.id)
     this.insertionOrder.delete(prev.id)
-    this.allAtom.set(removeById(this.allAtom.get(), prev.id))
+    if (this.bulkDepth > 0) this.markAllStale()
+    else this.allAtom.set(removeById(this.allAtom.get(), prev.id))
     for (const index of this.indexes.values()) index.remove(prev)
     for (const view of this.views) {
-      if (view.applyRemove(prev)) this.changedViews.set(view, { kind: 'remove', id: prev.id, prev })
+      const changed = this.bulkDepth > 0 ? this.markViewStale(view, view.filter(prev)) : view.applyRemove(prev)
+      if (changed) this.changedViews.set(view, { kind: 'remove', id: prev.id, prev })
     }
+  }
+
+  private markAllStale(): void {
+    this.allStale = true
+    this.allSnapshot = null
+  }
+
+  private markViewStale(view: MaintainedView<T>, affected: boolean): boolean {
+    if (!affected) return false
+    view.markStale(() => this.currentAll())
+    this.staleViews.add(view)
+    return true
+  }
+
+  // End of the outermost bulk: publish the record list and each affected view
+  // once, in one transaction, before listeners and view subscribers are told.
+  private publishBulk(): void {
+    if (!this.allStale && this.staleViews.size === 0) return
+    transact(() => {
+      if (this.allStale) this.allAtom.set(this.currentAll())
+      for (const view of this.staleViews) view.refresh()
+      this.staleViews.clear()
+      this.allStale = false
+      this.allSnapshot = null
+    })
   }
 
   private queueNotifications(delta: Delta<T>): void {
