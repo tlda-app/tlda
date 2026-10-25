@@ -17,7 +17,7 @@ import { isClassroomDocumentWorkspace } from '../classroom/classroomDocumentWork
 import { isClassroomSurface } from '../classroom/classroomSurface'
 import { presentationLocationMatchesPage, presentationRoute } from '../presentationRoute'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
-import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, isSameDocumentReload, retryHtmlPageLoad, withoutReloadToken } from '../html-page-navigation-helpers'
+import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, isSameDocumentReload, htmlPageReloadUrl, withoutReloadToken } from '../html-page-navigation-helpers'
 import { isMyFleetShape } from './fleet-ownership'
 import { isDocumentPageShape } from './document-pages'
 import { staleFigureShapeIds } from './figureReportInvalidation'
@@ -42,7 +42,8 @@ import { PAGES_FROM } from '../activeConfig'
 import { documentBase, FILES_BASE } from '../pageSource'
 import { resolveShapeUrlForCurrentPage, resolveShapeUrlForServeBase } from '../shapeUrlBase'
 import { ProjectContext, PanelContext } from '../PanelContext'
-import { previewShapeUrl } from '../hooks/docVersionReload'
+import { previewShapeUrl, retriedPreviewUrl } from '../hooks/docVersionReload'
+import type { PreviewUrl } from '../hooks/docVersionReload'
 import { isLinearizeCaptureRequested } from '../linearizeDeckExport'
 import { ExportPlayback } from '../recording/exportPlayback'
 import { presentationPath } from '../presentationRoute'
@@ -792,7 +793,11 @@ function applyIframeGestalt(iframe: HTMLIFrameElement, on: boolean) {
 
 function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any; gestalt?: boolean }) {
   const panel = useContext(PanelContext)
-  const url = previewShapeUrl(storedShape.id, storedShape.props.url, panel?.heldPreviewUrls, panel?.previewUrls)
+  // The URL a failed page's Retry requested. It is this viewer's alone: a Retry
+  // written to the shared shape reloaded every viewer's frame.
+  const [retried, setRetried] = useState<PreviewUrl | null>(null)
+  const previewUrl = previewShapeUrl(storedShape.id, storedShape.props.url, panel?.heldPreviewUrls, panel?.previewUrls)
+  const url = retriedPreviewUrl(previewUrl, retried)
   const shape = url === storedShape.props.url ? storedShape : { ...storedShape, props: { ...storedShape.props, url } }
   const exporting = useContext(ExportPlayback)
   const project = useContext(ProjectContext)
@@ -1994,27 +1999,13 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
 
   // Re-request a placeholder's document. A failure can be transient — a reload
   // that landed mid-publish — so the placeholder offers the retry rather than
-  // waiting for the next rebuild to re-swap the URL. Same URL swap the
-  // reloader makes, so the frame re-fetches rather than replaying the error
-  // document it holds; the swap itself clears the placeholder, since the
-  // failure is derived against the current URL.
-  // Why the last Retry did nothing, shown under the button. A Retry that runs and produces nothing
-  // is indistinguishable from a button that does not work, so the reason is displayed.
-  const [retryNote, setRetryNote] = useState<string | null>(null)
+  // waiting for the next rebuild. The new token makes the frame re-fetch rather
+  // than replay the error document it holds, and the URL change clears the
+  // placeholder, since the failure is derived against the current URL.
   const retryFailedLoad = useCallback(() => {
-    // Written through the store like the reloader, because the page shape is locked and
-    // `updateShape` would silently drop the write; see retryHtmlPageLoad.
-    const current = editor.store.get(shape.id) as unknown as { props?: { url?: string } } | undefined
-    const url = current?.props?.url || shape.props.url
-    try {
-      const result = retryHtmlPageLoad(editor, shape.id, url || '', Date.now())
-      setRetryNote(result.wrote ? null : `Retry did not run: ${result.reason}.`)
-    } catch (error) {
-      // The write itself threw; the placeholder stands, which is still true: the document did not load.
-      setFailedForUrl(url || null)
-      setRetryNote(`Retry did not run: ${error instanceof Error ? error.message : String(error)}.`)
-    }
-  }, [editor, shape.id, shape.props.url])
+    if (!previewUrl) return
+    setRetried({ sourceUrl: previewUrl, url: htmlPageReloadUrl(previewUrl, Date.now()) })
+  }, [previewUrl])
 
   const failedLoadName = (() => {
     const source = String(shape.props.source || '').trim()
@@ -2123,7 +2114,6 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
                 >
                   Retry
                 </button>
-                {retryNote ? <div role="status" style={{ marginTop: 8, fontSize: 12 }}>{retryNote}</div> : null}
               </div>
             </div>
           ) : (
