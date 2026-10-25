@@ -34,6 +34,7 @@ import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
 import { companionViewFormat } from './lib/reader-companion.mjs'
 import { HARNESS } from '../shared/harness.ts'
+import { spaFallbackRefusal } from '../shared/spa-fallback-refusal.mjs'
 import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
 import { addChatMark, removeChatMark, restatusChatMark } from '../shared/chat-marks.mjs'
 import { observedTerminalReport } from '../shared/observed-terminal.mjs'
@@ -6732,15 +6733,10 @@ app.get('/{*path}', async (req, res) => {
   if (rootRedirect && req.originalUrl === '/') {
     return res.redirect(302, rootRedirect)
   }
-  // Don't catch API or doc routes
-  if (req.path.startsWith('/api/') || req.path.startsWith('/docs/')) {
-    return res.status(404).json({ error: 'Not found' })
-  }
-  // Nor built assets. A tab opened before a deploy still requests its own
-  // content-hashed chunks; answering those with index.html means the browser
-  // parses HTML as a module and throws uncaught, and the 200 hides it. A gone
-  // asset must be gone.
-  if (req.path.startsWith('/assets/')) {
+  // API routes, doc routes, built assets and JSON documents are refused
+  // rather than answered with the shell. The reasons live with the rule in
+  // shared/spa-fallback-refusal.mjs, which the tests exercise directly.
+  if (spaFallbackRefusal(req.path)) {
     return res.status(404).json({ error: 'Not found' })
   }
   // These MCP discovery URLs have no metadata here. HTML is not discovery;
