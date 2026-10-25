@@ -71,9 +71,11 @@ test('fleet authentication is opt-in, on a gated preview only', () => {
     '--require-fleet-auth is accepted without --gated, which the server schema refuses')
 })
 
-test("a gated sandbox's daemon carries the preview's own RW token", () => {
-  // Without it the sandbox daemon falls back to whatever token its environment
-  // or config holds -- none, so /nats refuses it -- and the gated sandbox has no fleet.
-  assert.match(source, /if \(tokens\) writeFileSync\(join\(dcfg, 'tokens\.json'\), JSON\.stringify\(\{ tokenRw: tokens\.rw \}\), \{ mode: 0o600 \}\)/,
+test("a gated sandbox's daemon carries the preview's own RW token, from a clean environment", () => {
+  // The write and the environment are tested on the real filesystem and a real
+  // child in cli/lib/sandbox-daemon-token.test.mjs; this pins that serve uses them.
+  assert.match(source, /if \(tokens\) writeSandboxDaemonToken\(\{ root: stateDir\(branch\), configDir: dcfg, token: tokens\.rw \}\)/,
     "the gated sandbox daemon is not given the preview's RW token")
+  assert.match(source, /env: sandboxDaemonEnv\(process\.env, \{/,
+    'the sandbox daemon inherits the shell environment, credentials included')
 })

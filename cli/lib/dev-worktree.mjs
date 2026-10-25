@@ -47,6 +47,7 @@ import { STARTUP_TRACE_FLAG } from '../../shared/startup-trace.mjs'
 import { findTailscaleIPv4 } from './share-url.mjs'
 import { pickReachableHost } from './preview-host.mjs'
 import { acquireLease, releaseLease, listLeases } from './resource-leases.mjs'
+import { sandboxDaemonEnv, writeSandboxDaemonToken } from './sandbox-daemon-token.mjs'
 import { natsServerBinary, startPreviewBroker, stopPreviewBroker } from './preview-broker.mjs'
 import YAML from 'yaml'
 import { validateDaemonConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
@@ -993,14 +994,15 @@ export async function cmdServeWorktree(args) {
     // A gated sandbox's daemon, and the agents it starts (they resolve their
     // token from this config dir too), carry the preview's own RW token; with
     // none, /nats refuses them and the sandbox has no fleet.
-    if (tokens) writeFileSync(join(dcfg, 'tokens.json'), JSON.stringify({ tokenRw: tokens.rw }), { mode: 0o600 })
+    if (tokens) writeSandboxDaemonToken({ root: stateDir(branch), configDir: dcfg, token: tokens.rw })
     const dlogFd = openSync(daemonLogFile(branch), 'a')
     const daemonSocket = daemonLifecycleSocketPath(dcfg, configName(branch))
     const dchild = spawn(process.execPath, [join(worktreeDir, 'bin', 'fleet-daemon.mjs')], {
       detached: true,
       stdio: ['ignore', dlogFd, dlogFd],
-      env: {
-        ...process.env,
+      // No credential inherited from this shell: the sandbox daemon resolves its
+      // token from its own config dir only (sandboxDaemonEnv).
+      env: sandboxDaemonEnv(process.env, {
         TLDA_CONFIG_DIR: dcfg,           // sandbox config: own machine_id + pidfile; resolves the sandbox's named server authority
         TLDA_DEV_DAEMON: base,           // the authorized sandbox target; arms the invariant
         TLDA_ENV: configName(branch),
@@ -1008,7 +1010,7 @@ export async function cmdServeWorktree(args) {
         PROJECTS_DIR: projectsDir(branch),
         TMUX: undefined,
         TMUX_PANE: undefined,
-      },
+      }),
     })
     const dfacts = watchSpawnedChild(dchild)
     dchild.unref()
