@@ -8,7 +8,7 @@
 // server process where the live rooms actually are. See setBuildReporter.
 
 import { getBuildReporter, setBuildReporter, setBuildOutputSink } from '../server/lib/build-runner.mjs'
-import { initProjectStore, readProject, projectDir, sourceDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
+import { getProjectsDir, initProjectStore, readProject, projectDir, sourceDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
 import { reasonWithStack } from '../server/lib/child-output.mjs'
 import { ordinaryRootsToCompile } from '../server/lib/build-quarto-project.mjs'
 import { describeArtifactMiss, retainedArtifact } from '../server/lib/build-artifacts.mjs'
@@ -20,6 +20,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
 import { installBuildInstanceCleanup } from '../server/lib/build-instance-cleanup.mjs'
+import { reclaimAfterBuild } from '../server/lib/reclaim-after-build.mjs'
 const instanceCleanup = installBuildInstanceCleanup()
 const BUILD_HEARTBEAT_MS = Number(process.env.TLDA_BUILD_HEARTBEAT_MS) || 15_000
 
@@ -713,6 +714,9 @@ process.on('message', async (msg) => {
     if (!relevance?.skip) {
       sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: completion.state }])
     }
+    // Published and recorded, so nothing below can delay the page. Detached:
+    // the queue frees this slot when the worker exits, not when it finishes.
+    if (completion.state === 'built') reclaimAfterBuild({ project: msg.name, storeRoot: getProjectsDir() })
     // `done` is sent here; the cleanup in `finally` still runs after it.
     console.log(
       `[build-worker] ${msg.name}: ${Date.now() - jobReceivedAt}ms from job receipt to done,`

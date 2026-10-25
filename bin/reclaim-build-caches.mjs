@@ -30,9 +30,18 @@
 // Dry by default; --apply removes. Prints what each rule would take.
 //
 //   node bin/reclaim-build-caches.mjs --executor-cache <dir> --projects <dir> [--idle-days 7] [--keep-days 7] [--apply]
+//
+// --project <name> applies rule 2 to that one project and skips rule 1. The
+// build worker runs it that way, detached, after each completed build
+// (`server/lib/reclaim-after-build.mjs`); idle workspaces stay this manual run.
+// The executor cache is the artifact store root wherever the worker ran, which
+// on the server's own fork is its projects directory.
+//
+//   node bin/reclaim-build-caches.mjs --executor-cache <dir> --project <name> [--keep-days 7] [--apply]
 
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { artifactStoreDir, slug } from '../server/lib/build-artifacts.mjs'
 
 const arg = (name, fallback = null) => {
   const i = process.argv.indexOf(`--${name}`)
@@ -41,10 +50,11 @@ const arg = (name, fallback = null) => {
 const APPLY = process.argv.includes('--apply')
 const EXECUTOR = arg('executor-cache')
 const PROJECTS = arg('projects')
+const PROJECT = arg('project')
 const IDLE_DAYS = Number(arg('idle-days', 7))
 const KEEP_DAYS = Number(arg('keep-days', 7))
-if (!EXECUTOR || !PROJECTS) {
-  console.error('usage: reclaim-build-caches.mjs --executor-cache <dir> --projects <dir> [--idle-days 7] [--keep-days 7] [--apply]')
+if (!EXECUTOR || (!PROJECTS && !PROJECT)) {
+  console.error('usage: reclaim-build-caches.mjs --executor-cache <dir> (--projects <dir> [--idle-days 7] | --project <name>) [--keep-days 7] [--apply]')
   process.exit(2)
 }
 const now = Date.now()
@@ -86,10 +96,11 @@ function newestMtime(dir) {
 const gb = bytes => (bytes / 1073741824).toFixed(1)
 const removals = []
 const plan = (rule, path, bytes, why) => removals.push({ rule, path, bytes, why })
+const notes = []
 
-// Rule 1: workspace caches.
+// Rule 1: workspace caches. Not per project: a build has just touched its own.
 const projectExists = name => existsSync(join(PROJECTS, name, 'project.json'))
-for (const name of readdirSync(EXECUTOR)) {
+for (const name of PROJECT ? [] : readdirSync(EXECUTOR)) {
   if (name.startsWith('.')) continue
   const dir = join(EXECUTOR, name)
   let st
@@ -101,32 +112,65 @@ for (const name of readdirSync(EXECUTOR)) {
 }
 
 // Rule 2: retained artifacts that are neither selected, nor newest, nor recent.
+//
+// What reads a project's store: preview, the link phase and course publication
+// take a root's selection, else its newest build that still has output
+// (`readIntegrationArtifact`, `listArtifacts`). A selection may name another
+// branch's bytes (`fromBranch`, written by `referenceArtifactOnBranch`), so
+// every selection on every branch of the project is read before anything on
+// any branch is judged. Selections never cross projects: a book links each
+// item from that item's own store.
 const artifacts = join(EXECUTOR, '.build-artifacts')
-if (existsSync(artifacts)) {
-  for (const project of readdirSync(artifacts)) {
-    const projectDir = join(artifacts, project)
-    for (const branch of safeDirs(projectDir)) {
-      const branchDir = join(projectDir, branch)
-      for (const root of safeDirs(branchDir)) {
-        const rootDir = join(branchDir, root)
-        let selected = null
-        try { selected = JSON.parse(readFileSync(join(rootDir, 'selected.json'), 'utf8')).buildId || null } catch { /* no selection file: nothing is selected */ }
-        const builds = []
-        for (const buildId of safeDirs(rootDir)) {
-          const dir = join(rootDir, buildId)
-          let retainedAt = null
-          try { retainedAt = JSON.parse(readFileSync(join(dir, 'provenance.json'), 'utf8')).retainedAt || null } catch { /* no provenance: fall back to the directory mtime below */ }
-          builds.push({ buildId, dir, retainedAt: retainedAt ? Date.parse(retainedAt) : statSync(dir).mtimeMs })
-        }
-        if (!builds.length) continue
-        builds.sort((a, b) => b.retainedAt - a.retainedAt)
-        const newest = builds[0].buildId
-        for (const build of builds) {
-          if (build.buildId === selected) continue
-          if (build.buildId === newest) continue
-          if (build.retainedAt >= keepCutoff) continue
-          plan('artifact', build.dir, sizeOf(build.dir), `${project} ${root}: not selected (${selected || 'none'}), not newest (${newest}), ${Math.floor((now - build.retainedAt) / 86400000)} days old`)
-        }
+const projectDirs = !existsSync(artifacts) ? []
+  : PROJECT ? [artifactStoreDir(PROJECT, EXECUTOR)].filter(dir => existsSync(dir))
+  : safeDirs(artifacts).map(project => join(artifacts, project))
+for (const projectDir of projectDirs) {
+  const project = projectDir.slice(artifacts.length + 1)
+  // `<held-on branch slug>/<root slug>` -> build ids some selection names.
+  const selectedHere = new Map()
+  // Roots with a selection that exists and cannot be read. What it selects is
+  // unknown, so nothing of that root is removed on any branch.
+  const unreadable = new Set()
+  for (const branch of safeDirs(projectDir)) {
+    for (const root of safeDirs(join(projectDir, branch))) {
+      const path = join(projectDir, branch, root, 'selected.json')
+      if (!existsSync(path)) continue
+      let selection = null
+      try { selection = JSON.parse(readFileSync(path, 'utf8')) } catch { /* recorded as unreadable just below */ }
+      if (!selection?.buildId) {
+        unreadable.add(root)
+        notes.push(`  keeping every build of ${project} ${root}: the selection at ${path} is unreadable or names no build`)
+        continue
+      }
+      const heldOn = selection.fromBranch ? slug(selection.fromBranch) : branch
+      const key = `${heldOn}/${root}`
+      if (!selectedHere.has(key)) selectedHere.set(key, new Set())
+      selectedHere.get(key).add(selection.buildId)
+    }
+  }
+  for (const branch of safeDirs(projectDir)) {
+    const branchDir = join(projectDir, branch)
+    for (const root of safeDirs(branchDir)) {
+      if (unreadable.has(root)) continue
+      const rootDir = join(branchDir, root)
+      const selected = selectedHere.get(`${branch}/${root}`) || new Set()
+      const builds = []
+      for (const buildId of safeDirs(rootDir)) {
+        const dir = join(rootDir, buildId)
+        let retainedAt = null
+        try { retainedAt = JSON.parse(readFileSync(join(dir, 'provenance.json'), 'utf8')).retainedAt || null } catch { /* no provenance: fall back to the directory mtime below */ }
+        let at
+        try { at = retainedAt ? Date.parse(retainedAt) : statSync(dir).mtimeMs } catch { continue /* vanished since listing: nothing to reclaim */ }
+        builds.push({ buildId, dir, retainedAt: at, hasOutput: existsSync(join(dir, 'output')) })
+      }
+      // The newest a reader would fall back to, so one with output. A
+      // `<id>.incoming-*` directory is a retain in flight and never qualifies.
+      const newest = builds.filter(build => build.hasOutput).sort((a, b) => b.retainedAt - a.retainedAt)[0]?.buildId || null
+      for (const build of builds) {
+        if (selected.has(build.buildId)) continue
+        if (build.buildId === newest) continue
+        if (build.retainedAt >= keepCutoff) continue
+        plan('artifact', build.dir, sizeOf(build.dir), `${project} ${root}: not selected (${[...selected].join(', ') || 'none'}), not newest (${newest || 'none'}), ${Math.floor((now - build.retainedAt) / 86400000)} days old`)
       }
     }
   }
@@ -141,7 +185,8 @@ for (const r of removals) {
   byRule[r.rule].count++
   byRule[r.rule].bytes += r.bytes
 }
-console.log(`${APPLY ? 'APPLY' : 'DRY RUN'}  executor-cache=${EXECUTOR}  projects=${PROJECTS}  idle-days=${IDLE_DAYS}  keep-days=${KEEP_DAYS}`)
+console.log(`${APPLY ? 'APPLY' : 'DRY RUN'}  executor-cache=${EXECUTOR}  ${PROJECT ? `project=${PROJECT}` : `projects=${PROJECTS}  idle-days=${IDLE_DAYS}`}  keep-days=${KEEP_DAYS}`)
+for (const note of notes) console.log(note)
 for (const [rule, { count, bytes }] of Object.entries(byRule)) console.log(`  ${rule.padEnd(10)} ${String(count).padStart(5)} dirs  ${gb(bytes).padStart(7)} GB`)
 console.log(`  total      ${String(removals.length).padStart(5)} dirs  ${gb(removals.reduce((s, r) => s + r.bytes, 0)).padStart(7)} GB`)
 if (process.argv.includes('--list')) for (const r of removals) console.log(`  - [${r.rule}] ${r.path}  ${gb(r.bytes)} GB  (${r.why})`)

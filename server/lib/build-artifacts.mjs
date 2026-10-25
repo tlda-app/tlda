@@ -64,7 +64,7 @@ json.dump(results, sys.stdout)
  * its published output.
  */
 
-const slug = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '').replace(/[^A-Za-z0-9._-]+/g, '_')
+export const slug = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '').replace(/[^A-Za-z0-9._-]+/g, '_')
 
 // A retained build's own identity, distinct from the revision it was built
 // from. Two builds of the SAME revision are two builds -- a rebuild after a
