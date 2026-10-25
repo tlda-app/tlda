@@ -268,6 +268,11 @@ const ALLOWED = {
     category: 'tooling',
     reason: 'Wire test for conversation search over /ws/fleet. Endpoint: /ws/fleet.',
   },
+  'server/lib/lifecycle-wake-result-wire.test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'What a lifecycle wake replies is decided by the server racing the daemon\'s `wake` answer against its reply window, so the test must be the daemon answering on /ws/fleet-daemon (fast and slow) and the caller sending `spawn` with await_ready on /ws/fleet, asserting the reply and the later fleet:tlda message. Through the transport library it would test the library\'s own deadlines instead. One construction site opens both. Endpoints: /ws/fleet-daemon, /ws/fleet.',
+  },
   'server/lib/lifecycle-reanimate-authority-wire.test.mjs': {
     count: 1,
     category: 'tooling',
