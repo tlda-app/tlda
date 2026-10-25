@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,13 +41,15 @@ function select(storeRoot, project, root, branch, buildId, extra = {}) {
 const piped = (command, args, options) => spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
 
 function reclaim(storeRoot, project, onOutput = () => {}) {
-  return new Promise((resolve, reject) => {
-    const child = reclaimAfterBuild({ project, storeRoot, log: reject, spawnProcess: piped })
+  return new Promise(resolve => {
+    const logged = []
+    const child = reclaimAfterBuild({ project, storeRoot, log: line => logged.push(line), spawnProcess: piped })
     assert.ok(child, 'a project with retained artifacts starts a reclaim')
     let out = ''
     child.stdout.on('data', chunk => { out += chunk; onOutput(out) })
     child.stderr.on('data', chunk => { out += chunk })
-    child.on('exit', code => resolve({ code, out }))
+    // After the helper's own exit listener, which was registered first.
+    child.on('exit', code => setImmediate(() => resolve({ code, out, logged })))
   })
 }
 
@@ -74,8 +76,9 @@ test('the keep rule, per project: selected, newest with output, recent, and sele
       empty: build(root, 'book', chapter, 'main', 'empty', 10, { output: false }),
       unreferenced: build(root, 'book', 'notes.qmd', 'main', 'unreferenced', 35),
     }
-    const { code, out } = await reclaim(root, 'book')
+    const { code, out, logged } = await reclaim(root, 'book')
     assert.equal(code, 0, out)
+    assert.deepEqual(logged, [], 'a clean reclaim reports nothing through the worker')
     for (const [name, dir] of Object.entries(keep)) assert.ok(existsSync(dir), `${name} stays:\n${out}`)
     for (const [name, dir] of Object.entries(gone)) assert.ok(!existsSync(dir), `${name} is removed:\n${out}`)
     assert.match(out, /removed 3 dirs/)
@@ -128,6 +131,46 @@ test('a build selected between the scan and its removal stays', async () => {
     assert.match(out, /kept .*\/old: selected or newest since the scan/)
     assert.match(out, /removed 0 dirs/)
   } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a project whose directories cannot all be listed has nothing removed', async () => {
+  const root = store()
+  const draft = rootStoreDir('book', 'a.qmd', 'draft', root)
+  try {
+    build(root, 'book', 'a.qmd', 'main', 'newest', 20)
+    const old = build(root, 'book', 'a.qmd', 'main', 'old', 30)
+    // The selection that keeps `old` sits on a branch this run cannot read.
+    select(root, 'book', 'a.qmd', 'draft', 'old', { fromBranch: 'main' })
+    chmodSync(dirname(draft), 0o000)
+    const { code, out } = await reclaim(root, 'book')
+    assert.equal(code, 0, out)
+    assert.ok(existsSync(old), out)
+    assert.match(out, /removing nothing of book: could not list .*draft.*EACCES/)
+  } finally {
+    chmodSync(dirname(draft), 0o755)
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a removal that fails exits non-zero and says so with its project', async () => {
+  const root = store()
+  const rootDir = rootStoreDir('book', 'a.qmd', 'main', root)
+  try {
+    build(root, 'book', 'a.qmd', 'main', 'newest', 20)
+    build(root, 'book', 'a.qmd', 'main', 'old', 30)
+    // `old` can still be listed and judged, but not removed.
+    chmodSync(rootDir, 0o555)
+    const { code, out, logged } = await reclaim(root, 'book')
+    assert.equal(code, 1, out)
+    assert.match(out, /FAILED .*\/old/)
+    // Said by the reclaim itself, for when the worker has already exited, and
+    // by the helper when it is still there to hear it.
+    assert.match(out, /\[reclaim\] book: exited with code 1/)
+    assert.deepEqual(logged, ['[reclaim] book: retained-artifact reclaim exited with code 1'])
+  } finally {
+    chmodSync(rootDir, 0o755)
     rmSync(root, { recursive: true, force: true })
   }
 })
@@ -232,7 +275,7 @@ test('a reclaim that cannot start, or fails, is logged and never thrown to the b
     const failing = reclaimAfterBuild({ project: 'book', storeRoot: root, log: line => logged.push(line),
       spawnProcess: (command, args, options) => piped(command, ['-e', 'process.exit(3)'], options) })
     assert.equal(await new Promise(resolve => failing.on('exit', resolve)), 3)
-    assert.equal(logged.length, 2)
+    assert.match(logged.at(-1), /\[reclaim\] book: retained-artifact reclaim exited with code 3/)
     // A project with nothing retained starts nothing at all.
     assert.equal(reclaimAfterBuild({ project: 'latex-paper', storeRoot: root, log: line => logged.push(line) }), null)
   } finally {

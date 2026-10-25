@@ -9,8 +9,8 @@
 // logs, and it outlives the worker.
 //
 // NEVER FATAL. The build has published and recorded its result by the time
-// this runs. A reclaim that cannot start is logged, and one that fails is its
-// own process's exit status; neither reaches the build.
+// this runs. A reclaim that cannot start, or that exits non-zero, is logged
+// with its project; neither reaches the build.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -28,6 +28,11 @@ export function reclaimAfterBuild({ project, storeRoot, spawnProcess = spawn, lo
       stdio: ['ignore', 'inherit', 'inherit'],
     })
     child.on('error', error => log(`[reclaim] ${project}: retained-artifact reclaim did not start: ${error?.message || error}`))
+    // Heard only while this process lives; the reclaim reports its own exit
+    // code for the usual case, where the worker has already gone.
+    child.on('exit', (code, signal) => {
+      if (code || signal) log(`[reclaim] ${project}: retained-artifact reclaim ${signal ? `was killed by ${signal}` : `exited with code ${code}`}`)
+    })
     child.unref()
     return child
   } catch (error) {

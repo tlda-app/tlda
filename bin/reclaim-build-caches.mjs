@@ -57,6 +57,12 @@ if (!EXECUTOR || (!PROJECTS && !PROJECT)) {
   console.error('usage: reclaim-build-caches.mjs --executor-cache <dir> (--projects <dir> [--idle-days 7] | --project <name>) [--keep-days 7] [--apply]')
   process.exit(2)
 }
+// Said by the reclaim itself, because the worker that starts it has usually
+// exited by the time it finishes: a failure carries its project and code into
+// the same log as its removals.
+process.on('exit', code => {
+  if (code) console.error(`[reclaim] ${PROJECT || 'whole store'}: exited with code ${code}`)
+})
 const now = Date.now()
 const idleCutoff = now - IDLE_DAYS * 86400000
 const keepCutoff = now - KEEP_DAYS * 86400000
@@ -141,13 +147,24 @@ for (const projectDir of projectDirs) {
 // before each removal, so a selection written in between is honoured.
 function removableBuilds(projectDir, notes = []) {
   const project = projectDir.slice(artifacts.length + 1)
+  try {
+    return judgeProject(projectDir, project, notes)
+  } catch (error) {
+    // A directory that could not be listed may hold a selection, so a
+    // project read incompletely has nothing removed.
+    notes.push(`  removing nothing of ${project}: ${error.message}`)
+    return []
+  }
+}
+
+function judgeProject(projectDir, project, notes) {
   // `<held-on branch slug>/<root slug>` -> build ids some selection names.
   const selectedHere = new Map()
   // Roots with a selection that exists and cannot be read. What it selects is
   // unknown, so nothing of that root is removed on any branch.
   const unreadable = new Set()
-  for (const branch of safeDirs(projectDir)) {
-    for (const root of safeDirs(join(projectDir, branch))) {
+  for (const branch of dirs(projectDir)) {
+    for (const root of dirs(join(projectDir, branch))) {
       const path = join(projectDir, branch, root, 'selected.json')
       if (!existsSync(path)) continue
       let selection = null
@@ -164,14 +181,14 @@ function removableBuilds(projectDir, notes = []) {
     }
   }
   const removable = []
-  for (const branch of safeDirs(projectDir)) {
+  for (const branch of dirs(projectDir)) {
     const branchDir = join(projectDir, branch)
-    for (const root of safeDirs(branchDir)) {
+    for (const root of dirs(branchDir)) {
       if (unreadable.has(root)) continue
       const rootDir = join(branchDir, root)
       const selected = selectedHere.get(`${branch}/${root}`) || new Set()
       const builds = []
-      for (const buildId of safeDirs(rootDir)) {
+      for (const buildId of dirs(rootDir)) {
         const dir = join(rootDir, buildId)
         // An age comes only from the build's own provenance. One that cannot be
         // read, or does not parse, is a build of unknown age, and it stays.
@@ -194,6 +211,11 @@ function removableBuilds(projectDir, notes = []) {
     }
   }
   return removable
+}
+// Every subdirectory, or a thrown error naming the one that could not be read.
+function dirs(dir) {
+  try { return readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name) }
+  catch (error) { throw new Error(`could not list ${dir}: ${error.code || error.message}`) }
 }
 function safeDirs(dir) {
   try { return readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name) } catch { return [] /* unreadable: no children */ }
@@ -227,7 +249,12 @@ if (APPLY) {
         })
         : removeContained(EXECUTOR, r.path)
       if (went) { freed += r.bytes; removed++ }
-    } catch (error) { console.error(`  FAILED ${r.path}: ${error.message}`) /* one failed removal must not stop the rest; it is reported and the summary counts only what went */ }
+    } catch (error) {
+      // One failed removal must not stop the rest; it is reported, the summary
+      // counts only what went, and the run exits non-zero.
+      console.error(`  FAILED ${r.path}: ${error.message}`)
+      process.exitCode = 1
+    }
   }
   console.log(`removed ${removed} dirs, ${gb(freed)} GB`)
 }

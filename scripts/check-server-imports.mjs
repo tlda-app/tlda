@@ -44,7 +44,7 @@ const SHIPPED_PATHS = [
   'server/qualifications-default.json', 'server/build-info.json',
   'shared', 'scripts', 'config/deployments',
   'agent-launch', 'agent-runtime', 'daemon', 'migrations', 'cli/lib',
-  'bin/build-worker.mjs', 'dist',
+  'bin/build-worker.mjs', 'bin/reclaim-build-caches.mjs', 'dist',
   'mcp-server/lib/document-reader.mjs', 'mcp-server/lib/document-tools.mjs',
   'mcp-server/lib/view-result.mjs', 'mcp-server/lib/deck-capture.mjs', 'mcp-server/lib/document-view.mjs',
   'mcp-server/lib/thread-filter-normalize.mjs', 'mcp-server/lib/capture-failure.mjs', 'mcp-server/format-annotation.mjs',
