@@ -12,7 +12,7 @@
     "postinstall": "chmod +x node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper 2>/dev/null || true; patch-package --error-on-fail",
     "prepare": "vite build && mkdir -p server/public && cp -r dist/* server/public/",
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/precompress-dist.mjs",
     "typecheck": "tsc -b",
     "build:wm": "tsc -b packages/tldraw-wm",
     "pretest": "npm run build:wm",

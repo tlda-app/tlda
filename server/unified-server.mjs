@@ -40,6 +40,7 @@ import { addChatMark, removeChatMark, restatusChatMark } from '../shared/chat-ma
 import { observedTerminalReport } from '../shared/observed-terminal.mjs'
 import './lib/observability/otel-node.mjs'
 import express from 'express'
+import { appAssetCacheControl, precompressedAssets } from './lib/app-assets.mjs'
 import { createServer } from 'http'
 import { createServer as createHttpsServer } from 'https'
 import { createSecureContext } from 'tls'
@@ -6715,15 +6716,18 @@ if (existsSync(distDir)) {
     next()
   })
 
+  // Built assets go out gzipped from the copy the build wrote (lib/app-assets.mjs);
+  // the API and every stream are untouched.
+  app.use(precompressedAssets(distDir))
+
   app.use(express.static(distDir, {
     // Never auto-serve index.html (for "/" or directly): it MUST go through the
     // SPA catch-all below so the active config gets injected. Hashed assets are
     // still served here.
     index: false,
     setHeaders: (res, filePath) => {
-      if (filePath.endsWith('index.html')) {
-        res.set('Cache-Control', 'no-cache')
-      }
+      const cacheControl = appAssetCacheControl(filePath)
+      if (cacheControl) res.set('Cache-Control', cacheControl)
     }
   }))
 }
