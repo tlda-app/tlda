@@ -8,9 +8,11 @@ import { tmpdir } from 'node:os'
 // Stub fleet server for /api/capture-pane. Mode flips per test: 'ok' returns a
 // fixed pane, 'fail' returns a 500 so capturePaneText reports { ok: false }.
 let captureMode = 'ok'
+let captureRequests = 0
 const PANE_TEXT = 'agent-x-harness$ tlda status\nawake, 1 task open'
 const stub = createServer((req, res) => {
   if (req.method === 'POST' && req.url === '/api/capture-pane') {
+    captureRequests += 1
     req.resume()
     req.on('end', () => {
       if (captureMode === 'ok') {
@@ -34,6 +36,8 @@ process.env.FLEET_ID = 'fleet:test-agent'
 const CONFIG_DIR_FIXTURE = mkdtempSync(join(tmpdir(), 'lifecycle-wake-pane-'))
 process.env.TLDA_CONFIG_DIR = CONFIG_DIR_FIXTURE
 process.env.TLDA_ENV = 'lifecycle-wake-pane-test'
+// The whole lifecycle wake's budget, small enough to exhaust in a test.
+process.env.TLDA_LIFECYCLE_WAKE_DEADLINE_MS = '3000'
 writeFileSync(join(CONFIG_DIR_FIXTURE, 'daemon.yaml'), [
   'environments:',
   '  default: lifecycle-wake-pane-test',
@@ -49,12 +53,14 @@ const { __setFleetTransportForTest, handleFleetTool } = await import('./fleet-to
 
 let lifecycleReply = { agent: 'agent-x' }
 let lastLifecycleSend = null
+let lifecycleReplyDelayMs = 0
 __setFleetTransportForTest({
   // The wake RPC itself succeeds — the pane read is what fails.
   durable: async (operation, payload, options = {}) => {
     assert.ok(['spawn', 'hibernate-session', 'kill-session', 'reanimate'].includes(operation))
     assert.equal(payload.agent, 'agent-x')
     lastLifecycleSend = { operation, payload, options }
+    if (lifecycleReplyDelayMs) await new Promise(resolve => setTimeout(resolve, lifecycleReplyDelayMs))
     return lifecycleReply
   },
   ephemeral: async (operation) => { throw new Error(`unexpected ephemeral operation ${operation}`) },
@@ -133,7 +139,7 @@ test('a wake waits for the daemon\'s own result, within what a client will wait'
   await handleFleetTool('lifecycle', { action: 'wake', agent: 'agent-x' })
   assert.equal(lastLifecycleSend.operation, 'spawn')
   assert.equal(lastLifecycleSend.payload.await_ready, true)
-  assert.equal(lastLifecycleSend.options.deadlineMs, 25_000, 'under the 30s a client gives a tools/call')
+  assert.equal(lastLifecycleSend.options.deadlineMs, 3000, 'the whole call\'s budget')
   await handleFleetTool('lifecycle', { action: 'hibernate', agent: 'agent-x' })
   assert.equal(lastLifecycleSend.payload.await_ready, undefined, 'other actions are unchanged')
   assert.equal(lastLifecycleSend.options.deadlineMs, undefined)
@@ -148,10 +154,29 @@ test('a wake still running past the reply window is unconfirmed, with its operat
     const text = result.content[0].text
     assert.match(text, /^Lifecycle wake for agent-x is still running; completion is unconfirmed as of /)
     assert.match(text, /operation_id: op-wake-late/)
-    assert.match(text, /fleet:tlda will message you the outcome \(including the kickoff\)/)
+    assert.match(text, /fleet:tlda will message you the outcome \(including the kickoff\) when the wake settles, unless the server restarts before then\./)
     assert.doesNotMatch(text, /^wake agent-x\./m, 'not reported as woken')
     assert.doesNotMatch(text, /looked at agent-x's terminal/, 'no terminal from before the wake')
   } finally {
     lifecycleReply = { agent: 'agent-x' }
+  }
+})
+
+test('a wake whose reply used up the budget is answered without reading the terminal', async () => {
+  captureMode = 'ok'
+  lifecycleReply = { agent: 'agent-x', kickoff: 'delivered' }
+  lifecycleReplyDelayMs = 1500
+  const before = captureRequests
+  const startedAt = Date.now()
+  try {
+    const result = await handleFleetTool('lifecycle', { action: 'wake', agent: 'agent-x' })
+    const elapsed = Date.now() - startedAt
+    const text = result.content[0].text
+    assert.match(text, /^wake agent-x\.\nkickoff: delivered\n\nterminal not read: time budget \(\d+s of 3s used\)\. To look, say: terminal\(agent: "agent-x"\)$/)
+    assert.equal(captureRequests, before, 'no terminal read was started')
+    assert.ok(elapsed < 3000, `answered within the budget (${elapsed}ms)`)
+  } finally {
+    lifecycleReply = { agent: 'agent-x' }
+    lifecycleReplyDelayMs = 0
   }
 })

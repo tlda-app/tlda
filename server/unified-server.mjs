@@ -150,6 +150,7 @@ import { emitAgentDiedEvent } from './lib/agent-died-event.mjs'
 import { buildSpawnMailboxStatus } from './lib/spawn-mailbox-status.mjs'
 import { normalizeSpawnRelayInput } from './lib/spawn-relay-input.mjs'
 import { spawnCallerId } from './lib/spawn-caller.mjs'
+import { deliverWakeCompletion } from './lib/wake-completion.mjs'
 import { resolveFreshSpawnAvailabilityModels } from './lib/spawn-availability-models.mjs'
 import { appendTaskLifecycle, completeTaskLifecycle, transferTaskLifecycle } from './lib/task-lifecycle.mjs'
 import { writeCandidateClip } from './lib/recording-publication.mjs'
@@ -2462,24 +2463,7 @@ function deliverSpawnLaunchFailure(entry, detail) {
   )).catch(e => console.error(`[spawn-mailbox] failed to deliver ${entry.id}: ${e.message}`))
 }
 
-// A wake that settled after its caller's reply window (performSpawnRelay
-// await_ready): the outcome the reply could not carry, to the caller only.
 const LIFECYCLE_WAKE_REPLY_WAIT_MS = Number(process.env.TLDA_LIFECYCLE_WAKE_REPLY_WAIT_MS || 20_000)
-
-function deliverWakeCompletion(entry, { operationId }) {
-  if (entry?.kind !== 'spawn' || !entry.ownerId || entry.status !== 'completed') return
-  const result = entry.result || {}
-  const label = result.label || entry.meta?.name || entry.meta?.agentId || 'agent'
-  const kickoff = result.kickoff
-    ? `kickoff: ${result.kickoff}${result.kickoffNote ? ` — ${result.kickoffNote}` : ''}`
-    : 'no kickoff outcome reported'
-  Promise.resolve(fleetStore.chat(
-    'fleet:tlda',
-    entry.ownerId,
-    `**wake completed** — \`${label}\`${result.alreadyAlive ? ' was already awake' : ''}.\n\n${kickoff}\n\noperation: \`${operationId}\` · mailbox: \`${entry.id}\``,
-    { type: 'wake_completed', operation_id: operationId, mailbox_id: entry.id, agent_id: result.agentId || entry.meta?.agentId || null, kickoff: result.kickoff || null },
-  )).catch(e => console.error(`[spawn-mailbox] failed to deliver wake completion ${entry.id}: ${e.message}`))
-}
 
 // The wake twin of the above. A wake failure reported as `mint failed`
 // asserts something untrue about what was attempted and sends the 3am reader
@@ -3367,7 +3351,8 @@ async function performSpawnRelay(caller, msg) {
     // a caller can wait (its client gives up a tools/call at 30s). Otherwise the
     // reply says the outcome is unconfirmed, under its operation id, and the
     // caller is told the outcome when the wake settles: a failure by
-    // deliverWakeLaunchFailure as before, a success by deliverWakeCompletion.
+    // deliverWakeLaunchFailure as before, a success by deliverWakeCompletion
+    // (in memory: a restart before the wake settles loses it).
     if (resolved.respawn) {
       const finished = await Promise.race([
         spawnOutcome.then(() => true),
@@ -3375,7 +3360,7 @@ async function performSpawnRelay(caller, msg) {
       ])
       if (!finished) {
         const operationId = msg.operation_id || mailbox.id
-        void spawnOutcome.then(() => deliverWakeCompletion(mailboxLibrarian.get(mailbox.id), { operationId }))
+        void spawnOutcome.then(() => deliverWakeCompletion(mailboxLibrarian.get(mailbox.id), { operationId, chat: (...args) => fleetStore.chat(...args) }))
         return {
           ok: true,
           async: true,

@@ -2087,12 +2087,13 @@ function windowTail(output, n = 40) {
 // One encoding of "read that agent's pane". `terminal` and `lifecycle` both need
 // it; a second copy would be a second thing to keep in step with the daemon
 // route.
-async function capturePaneText(agent, lines = 200) {
+async function capturePaneText(agent, lines = 200, { timeoutMs = null } = {}) {
   try {
     const res = await fleetFetch(`${TLDA_FLEET_SERVER}/api/capture-pane`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ agent, lines }),
+      ...(Number.isFinite(timeoutMs) ? { signal: AbortSignal.timeout(Math.max(1, timeoutMs)) } : {}),
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && typeof data.pane === 'string') return { ok: true, text: data.pane };
@@ -5142,6 +5143,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       // A wake waits for the daemon's own result: the relay otherwise acks
       // before the wake has run, and the terminal read below would show the
       // agent as it was before it.
+      const startedAt = Date.now();
       const payload = args.action === 'wake' ? { agent: args.agent, fresh: false, await_ready: true } : { agent: args.agent };
       const data = await mcpFleetTransport.durable(transportType, payload, args.action === 'wake' ? { deadlineMs: LIFECYCLE_WAKE_DEADLINE_MS } : {});
       const label = data.agent || data.agent_id || args.agent;
@@ -5153,7 +5155,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       }
       if (data.status === 'pending' && data.outcome_by_message) {
         return {
-          content: [{ type: 'text', text: `Lifecycle wake for ${args.agent} is still running; completion is unconfirmed as of ${new Date().toISOString()}.\noperation_id: ${data.operation_id}\nfleet:tlda will message you the outcome (including the kickoff) when the wake settles. Do not re-send.` }],
+          content: [{ type: 'text', text: `Lifecycle wake for ${args.agent} is still running; completion is unconfirmed as of ${new Date().toISOString()}.\noperation_id: ${data.operation_id}\nfleet:tlda will message you the outcome (including the kickoff) when the wake settles, unless the server restarts before then. Do not re-send.` }],
           isError: true,
         };
       }
@@ -5179,7 +5181,20 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         const absent = data.already_unavailable ? ' The daemon confirmed the session was already absent.' : '';
         return { content: [{ type: 'text', text: `${args.action} ${label}.${absent}` }] };
       }
-      const pane = await capturePaneText(args.agent, 60);
+      // The kickoff line is the launcher's own account of the wake.
+      const kickoff = data.kickoff
+        ? `\nkickoff: ${data.kickoff}${data.kickoffNote ? ` — ${data.kickoffNote}` : ''}`
+        : '';
+      const remainingMs = LIFECYCLE_WAKE_DEADLINE_MS - (Date.now() - startedAt);
+      if (remainingMs < LIFECYCLE_WAKE_PANE_MIN_MS) {
+        return {
+          content: [{
+            type: 'text',
+            text: `wake ${label}.${kickoff}\n\nterminal not read: time budget (${Math.round((Date.now() - startedAt) / 1000)}s of ${Math.round(LIFECYCLE_WAKE_DEADLINE_MS / 1000)}s used). To look, say: terminal(agent: "${args.agent}")`,
+          }],
+        };
+      }
+      const pane = await capturePaneText(args.agent, 60, { timeoutMs: remainingMs });
       if (!pane.ok) {
         // The wake RPC answered, but without the terminal there is no evidence
         // the agent is actually up -- answering `wake <name>.` here is what
@@ -5193,11 +5208,6 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
           isError: true,
         };
       }
-      // The launcher's own account of the kickoff, when the reply carries one
-      // (agent-launch/index.mjs deliverClaudeKickoff).
-      const kickoff = data.kickoff
-        ? `\nkickoff: ${data.kickoff}${data.kickoffNote ? ` — ${data.kickoffNote}` : ''}`
-        : '';
       return {
         content: [{
           type: 'text',
@@ -6780,9 +6790,12 @@ const FLEET_RESOLVE_DEADLINE_MS = 5_000;
 // hanging until the host kills the tool call.
 const FLEET_DURABLE_SEND_DEADLINE_MS = Number(process.env.TLDA_FLEET_DURABLE_SEND_DEADLINE_MS || 15_000);
 // A lifecycle wake asks for the daemon's result (await_ready). The server waits
-// 20s for it and otherwise answers pending; this is kept under the 30s a client
-// gives one tools/call, so the caller always gets an answer it can read.
+// 20s for it and otherwise answers pending. The whole call -- that wait and the
+// terminal read after it -- is held to this, under the 30s a client gives one
+// tools/call, so the caller always gets an answer it can read.
 const LIFECYCLE_WAKE_DEADLINE_MS = Number(process.env.TLDA_LIFECYCLE_WAKE_DEADLINE_MS || 25_000);
+// The least time left in which a terminal read is still attempted.
+const LIFECYCLE_WAKE_PANE_MIN_MS = 2_000;
 
 const _reconnectBuffer = new WsReconnectBuffer({ isConnected: () => !!_channelRWS?.connected });
 
