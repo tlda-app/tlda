@@ -63,3 +63,17 @@ test('the URL that gets printed and shared actually opens', () => {
   assert.match(serve, /token=\$\{tokens\.read\}/, 'the startup URL carries no token')
   assert.match(share, /token=\$\{m\.tokens\.read\}/, 'tlda-dev share prints a URL that will 401')
 })
+
+test('fleet authentication is opt-in, on a gated preview only', () => {
+  assert.match(source, /if \(requireFleetAuth\) serverYaml\.push\('requireFleetAuthentication: true'\)/,
+    '--require-fleet-auth does not reach the config')
+  assert.match(source, /flags\.has\('require-fleet-auth'\) && !tokens/,
+    '--require-fleet-auth is accepted without --gated, which the server schema refuses')
+})
+
+test("a gated sandbox's daemon carries the preview's own RW token", () => {
+  // Without it the sandbox daemon falls back to whatever token its environment
+  // or config holds -- none, so /nats refuses it -- and the gated sandbox has no fleet.
+  assert.match(source, /if \(tokens\) writeFileSync\(join\(dcfg, 'tokens\.json'\), JSON\.stringify\(\{ tokenRw: tokens\.rw \}\), \{ mode: 0o600 \}\)/,
+    "the gated sandbox daemon is not given the preview's RW token")
+})

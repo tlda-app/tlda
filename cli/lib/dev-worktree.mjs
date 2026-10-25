@@ -156,7 +156,7 @@ export function readSandboxDaemonConfig(file) {
 const SERVE_HELP = `tlda-dev serve — run THIS worktree as an isolated preview
 
 Usage:
-  tlda-dev serve [start] [--sandbox [--sandbox-daemon-config FILE]] [--real-fleet] [--gated] [--project NAME] [--port N] [--no-build]
+  tlda-dev serve [start] [--sandbox [--sandbox-daemon-config FILE]] [--real-fleet] [--gated [--require-fleet-auth]] [--project NAME] [--port N] [--no-build]
   tlda-dev serve stop [--json]
   tlda-dev serve status [--all] [--json]
   tlda-dev serve url [--project NAME]
@@ -179,6 +179,9 @@ Notes:
   opens as ${SANDBOX_OPERATOR}, the one identity its daemon lets start agents. The generated
   sandbox config mints nothing (models: {}) and reads every transcript root this
   machine has; this is how a sandbox gets models to mint and its own roots.
+  --gated generates the preview's own read and RW tokens; a gated sandbox's
+  daemon, and the agents it starts, use its RW token. --require-fleet-auth adds
+  requireFleetAuthentication, as a public deployment sets it.
 `
 
 // ---- worktree identity (everything is relative to cwd, not a positional) ----
@@ -371,7 +374,7 @@ function previewTokens() {
   return { read: randomBytes(24).toString('base64url'), rw: randomBytes(24).toString('base64url') }
 }
 
-function writePreviewConfig(branch, base, { realFleet = false, tokens = null, brokerYaml = [] } = {}) {
+function writePreviewConfig(branch, base, { realFleet = false, tokens = null, requireFleetAuth = false, brokerYaml = [] } = {}) {
   const source = loopback ? { licenseKey: '' } : resolveConfig()
   const database = realFleet ? source.database.http : base
   // Preview servers get an isolated copy. Writing the shared config would both
@@ -394,6 +397,7 @@ function writePreviewConfig(branch, base, { realFleet = false, tokens = null, br
     // Take the tokens from the environment only, never this machine's
     // tokens.json, so a preview cannot fall back to the real ones.
     serverYaml.push('tokensFromEnvironmentOnly: true')
+    if (requireFleetAuth) serverYaml.push('requireFleetAuthentication: true')
   }
   serverYaml.push(...brokerYaml)
   writeFileSync(join(dir, 'server.yaml'), serverYaml.length ? `${serverYaml.join('\n')}\n` : '')
@@ -861,6 +865,10 @@ export async function cmdServeWorktree(args) {
   // enrolment token is ever read — so a student check passes for the wrong
   // reason, which is the hardest kind of green to notice.
   const tokens = flags.has('gated') ? previewTokens() : null
+  if (flags.has('require-fleet-auth') && !tokens) {
+    console.error('--require-fleet-auth requires --gated: fleet authentication is enforced only on a token-gated server')
+    process.exit(2)
+  }
   // The preview's own fleet needs its own broker: its daemon reaches the
   // preview server through it, and its agents are notified through it. A
   // --real-fleet preview has no fleet of its own.
@@ -881,7 +889,7 @@ export async function cmdServeWorktree(args) {
       console.log(`preview broker started (pid ${broker.pid}, ${nats.version}) on 127.0.0.1:${broker.port}`)
     }
   }
-  writePreviewConfig(branch, base, { realFleet, tokens, brokerYaml: broker?.serverYaml || [] })
+  writePreviewConfig(branch, base, { realFleet, tokens, requireFleetAuth: flags.has('require-fleet-auth'), brokerYaml: broker?.serverYaml || [] })
 
   // Delegate to the SAME robust detached spawn `tlda server start` uses — don't
   // hand-roll a parallel spawn (a hand-rolled `node … &` is exactly what dies
@@ -982,6 +990,10 @@ export async function cmdServeWorktree(args) {
     mkdirSync(dcfg, { recursive: true })
     writeFileSync(join(dcfg, 'server.yaml'), '')
     writeFileSync(join(dcfg, 'daemon.yaml'), YAML.stringify(sandboxDaemonConfigFor(branch, base, sandboxDaemonConfig)))
+    // A gated sandbox's daemon, and the agents it starts (they resolve their
+    // token from this config dir too), carry the preview's own RW token; with
+    // none, /nats refuses them and the sandbox has no fleet.
+    if (tokens) writeFileSync(join(dcfg, 'tokens.json'), JSON.stringify({ tokenRw: tokens.rw }), { mode: 0o600 })
     const dlogFd = openSync(daemonLogFile(branch), 'a')
     const daemonSocket = daemonLifecycleSocketPath(dcfg, configName(branch))
     const dchild = spawn(process.execPath, [join(worktreeDir, 'bin', 'fleet-daemon.mjs')], {
