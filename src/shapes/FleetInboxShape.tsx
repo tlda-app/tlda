@@ -20,6 +20,7 @@ import {
 } from 'tldraw'
 import { fleetInboxProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { fleetParticipantResolver } from '../fleet/participant-resolver'
+import { inboxThreadBuckets } from '../fleet/inbox-threads'
 // @ts-ignore — vanilla JS module
 import { agentDisplayLabel, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
@@ -458,27 +459,7 @@ function FleetInboxInner({ shape }: { shape: any }) {
   // Group chat messages into per-correspondent threads.
   const threads = useMemo<Thread[]>(() => {
     if (!myId) return []
-    const byPartner = new Map<string, any[]>()
-    for (const ev of events) {
-      if (ev.type !== 'chat') continue
-      const from = resolveParticipant(ev.from || ev.from_id || ev.agent)
-      // A recipient that resolves to no known agent is dropped, not threaded
-      // under a null partner.
-      const recipients = (Array.isArray(ev.recipients) ? ev.recipients : [])
-        .map((id: string) => resolveParticipant(id))
-        .filter((id: string | null): id is string => !!id)
-      // Determine the non-me parties. A group message has several, and belongs
-      // in the thread of each of them.
-      let partners: string[] = []
-      if (recipients.includes(myId)) partners = from ? [from] : []
-      else if (from === myId) partners = recipients
-      else continue // no side is me (shouldn't happen given the filter)
-      for (const partner of partners) {
-        if (!partner || partner === myId) continue
-        if (!byPartner.has(partner)) byPartner.set(partner, [])
-        byPartner.get(partner)!.push(ev)
-      }
-    }
+    const { byPartner, unreadByPartner } = inboxThreadBuckets(events, resolveParticipant, myId)
     const out: Thread[] = []
     for (const [partnerId, msgs] of byPartner) {
       msgs.sort((a, b) => ((a.timestamp || '') < (b.timestamp || '') ? -1 : 1))
@@ -496,7 +477,7 @@ function FleetInboxInner({ shape }: { shape: any }) {
         messages: msgs,
         last,
         lastTs: last?.timestamp || '',
-        unread: 0,
+        unread: unreadByPartner.get(partnerId) || 0,
         preview: previewText(last?.text || ''),
         markdownTag: markdownTagForThread(msgs),
       })
