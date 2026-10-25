@@ -129,7 +129,8 @@ done
 # Pidfiles alone cannot see an orphaned listener, and a second server booted
 # onto an occupied port crash-loops EADDRINUSE: refuse to boot at all unless
 # every role port is free (5181 is the copy receiver inside testing).
-require_ports_free 4222 4223 5176 5179 5180 5181 7711 8180 || exit 1
+# shellcheck disable=SC2086
+require_ports_free $ROLE_BROKER_PORTS $ROLE_APP_PORTS || exit 1
 
 launch() {
   name="$1"; child="$2"; cmd="$3"; port="$4"

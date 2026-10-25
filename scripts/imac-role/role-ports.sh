@@ -12,6 +12,12 @@
 # the port, not on pidfiles: stop waits for release, start refuses an
 # occupied port, and a respawning loop waits for its port before rebooting.
 
+# The role's ports, read by its lifecycle scripts from the copy installed in the
+# role: the broker's two listeners, and the app's (5181 is the copy receiver
+# inside testing).
+ROLE_BROKER_PORTS="4222 4223"
+ROLE_APP_PORTS="5176 5179 5180 5181 7711 8180"
+
 # port_is_bound PORT -> exit 0 when something listens on 127.0.0.1:PORT.
 port_is_bound() {
   lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1

@@ -25,7 +25,7 @@ function scratchRole(t, imacEnv) {
   for (const name of ['imac-testing', 'imac-preview']) for (const file of ['server.yaml', 'daemon.yaml']) write(join(role, 'config/deployments', name, file), `${name}\n`)
   fs.mkdirSync(join(role, 'checkout/server'), { recursive: true })
   fs.mkdirSync(join(role, 'log'), { recursive: true })
-  write(join(role, 'bin/role-ports.sh'), 'require_ports_free() { return 0; }\nwait_for_ports_free() { return 0; }\nwait_for_ports_bound() { return 0; }\n')
+  write(join(role, 'bin/role-ports.sh'), 'ROLE_BROKER_PORTS="4222 4223"\nROLE_APP_PORTS="5176 5179 5180 5181 7711 8180"\nrequire_ports_free() { return 0; }\nwait_for_ports_free() { return 0; }\nwait_for_ports_bound() { return 0; }\n')
   const probe = join(home, 'probe.log')
   const report = WATCHED.map(name => `${name}=\${${name}-unset}`).join(' ')
   write(join(role, 'venv/bin/node'), `#!/bin/sh\necho "port=\${PORT-none} args=$* ${report}" >> '${probe}'\nexit 0\n`, 0o755)

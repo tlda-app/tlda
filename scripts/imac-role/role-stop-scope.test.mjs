@@ -1,0 +1,103 @@
+// role-stop.sh stops only its own role. It runs here as installed (in
+// $ROLE/bin, with the real role-ports.sh functions) against real listeners,
+// with the role's port lists pointed at free ports:
+//   - an orphan of the role (no pidfile, working directory in the role's
+//     checkout, on a role port) is stopped;
+//   - a tlda-like server from the same checkout on a port that is not the
+//     role's, and a shell whose command line names the server, are left alone;
+//   - a process on a role port that the role did not start is left running,
+//     and the stop fails naming it.
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+const here = import.meta.dirname
+const NEED_LSOF = { skip: spawnSync('lsof', ['-v']).error ? 'needs lsof' : false }
+
+async function freePort() {
+  const server = createServer()
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  await new Promise(resolve => server.close(resolve))
+  return port
+}
+
+const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+
+async function bound(port) {
+  for (const deadline = Date.now() + 10_000; Date.now() < deadline;) {
+    if (spawnSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN']).status === 0) return
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  throw new Error(`nothing listened on ${port} within 10s`)
+}
+
+// A listener that runs from `cwd` and carries `label` on its command line.
+function listener(t, { cwd, port, label }) {
+  const child = spawn(process.execPath, ['-e', `require('net').createServer().listen(${port}, '127.0.0.1'); setInterval(() => {}, 1e6)`, label], { cwd, stdio: 'ignore', detached: true })
+  child.unref()
+  t.after(() => { try { process.kill(child.pid, 'SIGKILL') } catch { /* gone */ } })
+  return child.pid
+}
+
+function role(t, { appPorts, brokerPorts }) {
+  const home = fs.mkdtempSync(join(tmpdir(), 'role-stop-scope-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const root = join(home, 'apps/tlda')
+  for (const dir of ['bin', 'run', 'checkout/server']) fs.mkdirSync(join(root, dir), { recursive: true })
+  fs.copyFileSync(join(here, 'role-stop.sh'), join(root, 'bin/role-stop.sh'))
+  const ports = fs.readFileSync(join(here, 'role-ports.sh'), 'utf8')
+  fs.writeFileSync(join(root, 'bin/role-ports.sh'), `${ports}\nROLE_APP_PORTS="${appPorts.join(' ')}"\nROLE_BROKER_PORTS="${brokerPorts.join(' ')}"\n`)
+  return { home, root, checkout: join(root, 'checkout') }
+}
+
+const stop = (r, args = []) => spawnSync('sh', [join(r.root, 'bin/role-stop.sh'), ...args], { encoding: 'utf8', timeout: 60_000, env: { PATH: process.env.PATH, HOME: join(r.home, 'elsewhere') } })
+
+test('role-stop stops its own orphan and nothing else', NEED_LSOF, async t => {
+  const [app, broker, other] = [await freePort(), await freePort(), await freePort()]
+  const r = role(t, { appPorts: [app], brokerPorts: [broker] })
+  const orphan = listener(t, { cwd: join(r.checkout, 'server'), port: app, label: 'role-orphan' })
+  const sameCheckoutOtherPort = listener(t, { cwd: join(r.checkout, 'server'), port: other, label: 'unified-server.mjs --i-am-tlda-cli' })
+  const shell = spawn('sh', ['-c', 'sleep 60; : unified-server.mjs --i-am-tlda-cli'], { stdio: 'ignore', detached: true })
+  shell.unref()
+  t.after(() => { try { process.kill(shell.pid, 'SIGKILL') } catch { /* gone */ } })
+  await bound(app)
+  await bound(other)
+
+  const result = stop(r)
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.match(result.stdout, new RegExp(`ports released \\(${app} ${broker}\\)`))
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(alive(orphan), false, 'the role orphan on its port is stopped')
+  assert.equal(alive(sameCheckoutOtherPort), true, 'a server from the same checkout on another port is left alone')
+  assert.equal(alive(shell.pid), true, 'a shell naming the server is left alone')
+})
+
+test('a role port held by a process the role did not start is left running, and the stop fails naming it', NEED_LSOF, async t => {
+  const [app, broker] = [await freePort(), await freePort()]
+  const r = role(t, { appPorts: [app], brokerPorts: [broker] })
+  const foreign = listener(t, { cwd: tmpdir(), port: app, label: 'foreign' })
+  await bound(app)
+  const result = stop(r)
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /held by a process it did not start/)
+  assert.equal(alive(foreign), true)
+})
+
+test('--keep-broker leaves the role broker port held', NEED_LSOF, async t => {
+  const [app, broker] = [await freePort(), await freePort()]
+  const r = role(t, { appPorts: [app], brokerPorts: [broker] })
+  const appOrphan = listener(t, { cwd: r.checkout, port: app, label: 'app' })
+  const brokerProcess = listener(t, { cwd: r.checkout, port: broker, label: 'broker' })
+  await bound(app)
+  await bound(broker)
+  const result = stop(r, ['--keep-broker'])
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(alive(appOrphan), false)
+  assert.equal(alive(brokerProcess), true, 'the broker keeps running')
+})
