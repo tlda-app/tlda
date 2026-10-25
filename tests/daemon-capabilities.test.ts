@@ -86,3 +86,48 @@ test("a daemon-down entry shows the outage over an agent's own healthy row", () 
   applyDaemonCapabilities({ snapshot: false, entries: { 'mini:testing': { terminalInputAllowed: true, transport: { state: 'ok', boundary: 'transport-connected', ts: '2026-10-25T09:45:10Z', lastConnectedAt: '2026-10-25T09:45:10Z' } } } })
   assert.equal(effectiveAgentMetadata(healthy).activityHealth.boundary, 'watch-attached', 'own health again after the hello')
 })
+
+test("an agent's own health change during an outage reaches the client after the hello", async () => {
+  const { agentRowToSend, createOutageRowLedger, seedAgentKeys } = await import('../server/lib/agent-broadcast-key.mjs')
+  const { createDaemonTransport } = await import('../server/lib/daemon-transport.mjs')
+  const transport = createDaemonTransport()
+  const ledger = createOutageRowLedger()
+  const lastKeys = new Map()
+  const capsEntry = () => {
+    const t = transport.get('mini:testing')
+    return { terminalInputAllowed: t?.state === 'ok', transport: t && { state: t.state, boundary: t.boundary, reason: t.reason, ts: t.ts, lastConnectedAt: t.lastConnectedAt } }
+  }
+  // What the client holds for the agent: the last row it was sent.
+  let clientRow: any = null
+  const broadcast = (stored: any) => {
+    const sent = agentRowToSend(lastKeys, stored, transport.projectAgent)
+    if (sent) { clientRow = sent; ledger.noteSent(sent) }
+    return sent
+  }
+  const stored = (boundary: string, state = 'ok') => ({
+    id: 'fleet:a', route_daemon_key: 'mini:testing',
+    metadata: { activityHealth: { state, boundary, ts: '2026-10-25T09:40:00Z', lastKnownGoodAt: '2026-10-25T09:30:00Z' } },
+  })
+
+  clearDaemonCapabilities()
+  transport.record('mini:testing', { state: 'ok', boundary: 'transport-connected', ts: '2026-10-25T09:00:00Z' })
+  seedAgentKeys(lastKeys, [stored('watch-attached')])
+  clientRow = transport.projectAgent(stored('watch-attached'))
+
+  // The daemon drops, then the agent's own watch fails while it is down.
+  transport.record('mini:testing', { state: 'unavailable', boundary: 'transport-disconnected', ts: '2026-10-25T09:44:28Z' })
+  applyDaemonCapabilities({ snapshot: false, entries: { 'mini:testing': capsEntry() } })
+  assert.ok(broadcast(stored('watch-stat-failed', 'unavailable')), 'the change is broadcast')
+  assert.equal(clientRow.metadata.activityHealth.boundary, 'transport-disconnected', 'but it carries the outage, not the own health')
+
+  // The hello: the server forgets the keys of rows sent during the outage and broadcasts them.
+  transport.record('mini:testing', { state: 'ok', boundary: 'transport-connected', ts: '2026-10-25T09:45:10Z' })
+  applyDaemonCapabilities({ snapshot: false, entries: { 'mini:testing': capsEntry() } })
+  const resend = ledger.takeForHello('mini:testing')
+  assert.deepEqual(resend, ['fleet:a'])
+  for (const id of resend) lastKeys.delete(id)
+  assert.ok(broadcast(stored('watch-stat-failed', 'unavailable')), 'the row is resent at the hello')
+  assert.equal(effectiveAgentMetadata(clientRow).activityHealth.boundary, 'watch-stat-failed')
+  assert.match(formatFleetAgentActivityHealthForAgent(clientRow), /activity unavailable/, "the client shows the agent's own failure")
+  assert.deepEqual(ledger.takeForHello('mini:testing'), [], 'and only once')
+})

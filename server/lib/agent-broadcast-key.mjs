@@ -110,6 +110,28 @@ export function agentRowToSend(lastKeys, storedRow, project = row => row) {
   return agentRowChanged(lastKeys, storedRow) ? project(storedRow) : null
 }
 
+// Agents whose row was broadcast while their daemon was down. Such a row
+// carries the outage in place of the agent's own health, so an own-health
+// change made during the outage never reached clients; at the daemon's hello
+// these rows are sent again, projected with the current own health. Only
+// agents that changed during the outage are recorded.
+export function createOutageRowLedger() {
+  const byDaemon = new Map()
+  return {
+    noteSent(row) {
+      const daemonKey = row?.route_daemon_key
+      if (!daemonKey || row?.metadata?.activityHealth?.boundary !== 'transport-disconnected') return
+      if (!byDaemon.has(daemonKey)) byDaemon.set(daemonKey, new Set())
+      byDaemon.get(daemonKey).add(row.id)
+    },
+    takeForHello(daemonKey) {
+      const ids = [...(byDaemon.get(daemonKey) || [])]
+      byDaemon.delete(daemonKey)
+      return ids
+    },
+  }
+}
+
 // Whether a row differs from the last one sent; when it does, it becomes the
 // last one sent.
 export function agentRowChanged(lastKeys, row) {

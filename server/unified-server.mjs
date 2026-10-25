@@ -30,7 +30,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
   process.exit(1)
 }
 
-import { agentRowToSend, changedDaemonCapabilities, createRoutedDaemonKeys, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
+import { agentRowToSend, changedDaemonCapabilities, createOutageRowLedger, createRoutedDaemonKeys, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
 import { companionViewFormat } from './lib/reader-companion.mjs'
@@ -2286,6 +2286,8 @@ async function getTrustedIdleSeconds() {
 const _pendingBroadcastAgentIds = new Set()
 // Last-sent comparison key per agent (stableAgentKey), not the raw row JSON.
 const _lastAgentJson = new Map()
+// Rows sent while their daemon was down, resent at its hello (see the ledger).
+const _outageRows = createOutageRowLedger()
 
 // The daemon-capabilities event: each daemon's terminal-input capability and
 // transport state, sent once per daemon rather than as a change to every agent
@@ -2389,7 +2391,10 @@ async function _broadcastStateNow() {
     const generation = runtime?.evidence?.liveness_generation || null
     const sent = agentRowToSend(_lastAgentJson, a, daemonTransport.projectAgent)
     const changedRowBuilt = !!sent
-    if (sent) changed.push(sent)
+    if (sent) {
+      changed.push(sent)
+      _outageRows.noteSent(sent)
+    }
     if (generation) recordLivenessProjection(agentLivenessTrace, {
       agentId: id,
       generation,
@@ -11902,6 +11907,11 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       ts: new Date().toISOString(),
     })
     noteDaemonCapabilitiesChanged({ routes: true })
+    // Rows sent during the outage showed it instead of the agent's own health;
+    // forget their keys so the broadcast sends them again, now projected up.
+    const resend = _outageRows.takeForHello(daemonKey)
+    for (const id of resend) _lastAgentJson.delete(id)
+    if (resend.length) broadcastState(resend)
     broadcastState()
     traceGate1('hello-transport-health-complete', {
       ...helloPhaseContext,
