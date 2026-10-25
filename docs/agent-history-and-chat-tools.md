@@ -108,6 +108,38 @@ In chat, link a place with `[text](/docs/<project>/<file>.html#L<line>)`. The re
 drags the link onto the canvas, or clicks it, to open a card of that place. Pin it
 to a build with `/docs/<project>/history/shadow-<hash>/quarto/<file>.html#L<line>`.
 
+## Marking, yanking, peeling and tags in the browser
+
+These are the parts a person uses in the app. Each was exercised in the app on
+2026-10-25 with one test identity in a pooled browser, on the Candy acceptance
+project's deck, in the fleet layout (drag the ship button left and release over
+a layout; click it to open the panels).
+
+- **Highlighter marks in chat.** Choose the highlighter tool and a colour, then
+  select words in a chat message. Green makes a `live` mark, orange a `question`
+  mark. The words are shaded in the panel, and agents see the mark in `thread()`
+  as `⟦live✎ → slide #<id> "<title>": words⟧`, tied to the slide on screen. The
+  ✎ means a person made it, so an agent's `chat_mark` cannot change it. Tapping a
+  mark steps it through its statuses.
+- **Yank.** With the black highlighter, selecting words copies the markdown behind
+  them. The panel shows a "Copied markdown" toast and leaves a dark mark where the
+  words came from; `thread()` shows it as `⟦yank✎: words⟧`. The toast was seen;
+  the clipboard contents were not read back.
+- **Mini chat.** Drag a message's timestamp out of a chat and drop it on the
+  document. A mini chat (history only, no composer) appears there showing that
+  conversation and opens at the peeled message; its home button returns to that
+  message.
+- **Tags.** `note(..., collapsed: true)` anchors a note folded to a dot at a source
+  line. The panel search finds it by its words as a place marked `tag`, with a
+  card. The MCP `search()` tool returned only the session message that created it,
+  not the document place, so find tags from the search panel.
+- **Place chips and place search.** A `/docs/<project>/<file>.html#L<line>` link
+  in chat renders as a chip such as `georgia-oct29:73 · georgia-oct29`; clicking it
+  puts a card of that place beside the chat. In the search panel, a document hit
+  whose tooltip reads "Tap: card beside this panel" makes the same card on tap.
+  A hit marked "Open document" has no rendered page and makes no card. Dragging a
+  chip, and dragging a search hit, onto the canvas were not exercised.
+
 ## The daily conversation dump
 
 On the Mini, a launchd job named `com.tlda.behavior-audit-publish` is installed
