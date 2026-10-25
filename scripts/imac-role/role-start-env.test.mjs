@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+
+// The real role-start.sh runs against a scratch HOME (it takes its role root from
+// $HOME/apps/tlda) with a stub `node` that records what each launched process
+// would have seen. Nothing here starts a server, binds a port or runs
+// role-stop.sh, whose pkill patterns are machine-wide.
+const checkout = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const start = join(checkout, 'scripts/imac-role/role-start.sh')
+const WATCHED = ['QUARTO_R', 'TLDA_PREVIEW_INTEGRATION', 'TLDA_PREVIEW_ARTIFACT_STORE', 'TLDA_PREVIEW_COURSE_PROJECT', 'TLDA_PREVIEW_PROJECT', 'TLDA_BUILD_UTILITY_SMALL']
+
+function scratchRole(t, imacEnv) {
+  const home = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'role-start-env-')))
+  const role = join(home, 'apps/tlda')
+  const rBinary = join(home, 'R')
+  fs.writeFileSync(rBinary, '#!/bin/sh\n', { mode: 0o755 })
+  const write = (path, text, mode) => { fs.mkdirSync(dirname(path), { recursive: true }); fs.writeFileSync(path, text, mode ? { mode } : undefined) }
+  write(join(role, 'config/imac.env'), imacEnv.replaceAll('$R', rBinary))
+  for (const name of ['imac-testing', 'imac-preview']) for (const file of ['server.yaml', 'daemon.yaml']) write(join(role, 'config/deployments', name, file), `${name}\n`)
+  fs.mkdirSync(join(role, 'checkout/server'), { recursive: true })
+  fs.mkdirSync(join(role, 'log'), { recursive: true })
+  write(join(role, 'bin/role-ports.sh'), 'require_ports_free() { return 0; }\nwait_for_ports_free() { return 0; }\n')
+  const probe = join(home, 'probe.log')
+  const report = WATCHED.map(name => `${name}=\${${name}-unset}`).join(' ')
+  write(join(role, 'venv/bin/node'), `#!/bin/sh\necho "port=\${PORT-none} args=$* ${report}" >> '${probe}'\nexit 0\n`, 0o755)
+  t.after(() => {
+    for (const file of fs.existsSync(join(role, 'run')) ? fs.readdirSync(join(role, 'run')) : []) {
+      if (!file.endsWith('.pid')) continue
+      try { process.kill(Number(fs.readFileSync(join(role, 'run', file), 'utf8')), 'SIGKILL') } catch { /* already gone */ }
+    }
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+  return { home, role, probe, rBinary }
+}
+const run = h => spawnSync('sh', [start], { encoding: 'utf8', timeout: 20000, env: { PATH: process.env.PATH, HOME: h.home } })
+async function seen(h, wanted) {
+  const deadline = Date.now() + 10000
+  while (Date.now() < deadline) {
+    const lines = fs.existsSync(h.probe) ? fs.readFileSync(h.probe, 'utf8').split('\n').filter(Boolean) : []
+    const by = key => lines.find(line => line.includes(key))
+    const found = Object.fromEntries(Object.entries(wanted).map(([name, key]) => [name, by(key)]))
+    if (Object.values(found).every(Boolean)) return found
+    await new Promise(done => setTimeout(done, 50))
+  }
+  assert.fail(`not every process launched; saw:\n${fs.existsSync(h.probe) ? fs.readFileSync(h.probe, 'utf8') : '(nothing)'}`)
+}
+const PROCESSES = { testing: 'port=5176', preview: 'port=5179', executor: 'build-executor.mjs', watcher: 'preview-integration-watch.mjs' }
+const value = (line, name) => line.match(new RegExp(`${name}=(\\S+)`))[1]
+
+test('settings from imac.env reach only the processes that own them', async t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\nIMAC_EXECUTOR_BUILD_UTILITY_SMALL=1\nIMAC_TESTING_PREVIEW_INTEGRATION=1\nIMAC_PREVIEW_COURSE_PROJECT=index\n')
+  const result = run(h)
+  assert.equal(result.status, 0, result.stderr)
+  const lines = await seen(h, PROCESSES)
+  for (const [name, line] of Object.entries(lines)) assert.equal(value(line, 'QUARTO_R'), h.rBinary, `${name} renders with the configured R`)
+  assert.equal(value(lines.testing, 'TLDA_PREVIEW_INTEGRATION'), '1')
+  assert.equal(value(lines.testing, 'TLDA_PREVIEW_ARTIFACT_STORE'), join(h.role, 'data/executor-cache'))
+  assert.equal(value(lines.testing, 'TLDA_PREVIEW_COURSE_PROJECT'), 'index')
+  assert.equal(value(lines.testing, 'TLDA_PREVIEW_PROJECT'), 'unset', 'the whole-book trigger is not also configured')
+  for (const name of ['preview', 'executor']) {
+    for (const variable of ['TLDA_PREVIEW_INTEGRATION', 'TLDA_PREVIEW_ARTIFACT_STORE', 'TLDA_PREVIEW_PROJECT']) assert.equal(value(lines[name], variable), 'unset', `${variable} does not reach ${name}`)
+  }
+  assert.equal(value(lines.executor, 'TLDA_BUILD_UTILITY_SMALL'), '1')
+  for (const name of ['testing', 'preview', 'watcher']) assert.equal(value(lines[name], 'TLDA_BUILD_UTILITY_SMALL'), 'unset', `utility priority does not reach ${name}`)
+  assert.equal(value(lines.watcher, 'TLDA_PREVIEW_COURSE_PROJECT'), 'index')
+})
+
+test('without the opt-in flags the launcher keeps the whole-book trigger and default priority', async t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\n')
+  const result = run(h)
+  assert.equal(result.status, 0, result.stderr)
+  const lines = await seen(h, PROCESSES)
+  assert.equal(value(lines.testing, 'TLDA_PREVIEW_PROJECT'), 'qtm285-book')
+  assert.equal(value(lines.testing, 'TLDA_PREVIEW_INTEGRATION'), 'unset')
+  assert.equal(value(lines.executor, 'TLDA_BUILD_UTILITY_SMALL'), 'unset')
+  assert.equal(value(lines.watcher, 'TLDA_PREVIEW_COURSE_PROJECT'), 'index')
+})
+
+test('a missing or unusable configuration stops the boot and names the setting', t => {
+  for (const [name, env, pattern] of [
+    ['no R configured', '', /IMAC_QUARTO_R .* must name the R/],
+    ['R that does not exist', 'IMAC_QUARTO_R=/nonexistent/R\n', /IMAC_QUARTO_R .* must name the R.*\/nonexistent\/R/],
+    ['a quote in a value', 'IMAC_QUARTO_R=$R\nIMAC_PREVIEW_COURSE_PROJECT="in\'dex"\n', /IMAC_PREVIEW_COURSE_PROJECT .* plain word or path/],
+    ['a flag that is not 1', 'IMAC_QUARTO_R=$R\nIMAC_TESTING_PREVIEW_INTEGRATION=yes\n', /IMAC_TESTING_PREVIEW_INTEGRATION .* must be 1 or unset \(got 'yes'\)/],
+  ]) {
+    const h = scratchRole(t, env)
+    const result = run(h)
+    assert.equal(result.status, 1, `${name}: ${result.stdout}${result.stderr}`)
+    assert.match(result.stderr, pattern, name)
+    assert.equal(fs.existsSync(h.probe), false, `${name}: nothing was launched`)
+    assert.deepEqual(fs.existsSync(join(h.role, 'run')) ? fs.readdirSync(join(h.role, 'run')) : [], [], `${name}: no loop was started`)
+  }
+})

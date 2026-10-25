@@ -15,6 +15,19 @@ const functions = parsed.statements.filter(node => ts.isFunctionDeclaration(node
   .map(node => node.getText(parsed)).join('\n')
 const git = (path, ...args) => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 
+// Inert command markers standing for the role scripts, never the real ones. The
+// seed carries them as the candidate's scripts and the scratch role has the same
+// bytes installed, so a deploy that installs them changes nothing.
+const INERT = {
+  'role-apply-preview-config.sh': '# inert\n',
+  'role-deploy.mjs': '// inert\n',
+  'role-ports.sh': '# inert\n',
+  'role-serve.sh': '# inert\n',
+  'role-start.sh': 'printf "start\\n" >> "$TASK_TEST_ACTIONS"\nexit 9\n',
+  'role-status.sh': '# inert\n',
+  'role-stop.sh': 'printf "stop\\n" >> "$TASK_TEST_ACTIONS"\nexit 0\n',
+}
+
 function fixture(t, swapped = true) {
   const role = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'tlda-rollback-hold-')))
   t.after(() => fs.rmSync(role, { recursive: true, force: true }))
@@ -24,6 +37,8 @@ function fixture(t, swapped = true) {
   git(seed, 'config', 'user.email', 'test@example.invalid')
   git(seed, 'config', 'user.name', 'Lifecycle test')
   fs.mkdirSync(join(seed, 'server/routes'), { recursive: true })
+  fs.mkdirSync(join(seed, 'scripts/imac-role'), { recursive: true })
+  for (const [name, text] of Object.entries(INERT)) fs.writeFileSync(join(seed, 'scripts/imac-role', name), text)
   fs.writeFileSync(join(seed, '.gitignore'), 'dist/\nserver/build-info.json\n')
   const paths = ['server/routes/preview-copy.mjs', 'server/routes/preview-copy.test.mjs']
   const old = 'export const value = 1 // TLDA_PREVIEW_COPY_HOST peerCheckFor\n'
@@ -53,8 +68,7 @@ function fixture(t, swapped = true) {
   fs.mkdirSync(join(role, 'deploy.git/deploy-logs'), { recursive: true })
   const actions = join(role, 'actions')
   // These are inert command markers, never application or machine-role scripts.
-  fs.writeFileSync(join(role, 'bin/role-stop.sh'), 'printf "stop\\n" >> "$TASK_TEST_ACTIONS"\nexit 0\n')
-  fs.writeFileSync(join(role, 'bin/role-start.sh'), 'printf "start\\n" >> "$TASK_TEST_ACTIONS"\nexit 9\n')
+  for (const [name, text] of Object.entries(INERT)) fs.writeFileSync(join(role, 'bin', name), text)
   fs.writeFileSync(join(role, 'config/overlays/receiver.patch'), patch)
   const config = { testingOrigin: 'https://testing.example.invalid', previewOrigin: 'https://preview.example.invalid', verifySeconds: 1,
     receiverOverlay: { name: 'receiver', file: 'config/overlays/receiver.patch', sha256: createHash('sha256').update(patch).digest('hex') },
@@ -80,7 +94,7 @@ function command(h, mode, ...args) {
 // are controlled here; recover/ref/post below also use the actual isolated CLI.
 function controls(h, { failCandidate = false, failStop = false, failRestore = false } = {}) {
   const events = []
-  const before = { sha: h.fromSha, dirty: true }
+  const before = { sha: h.fromSha, dirty: true, scripts: Object.fromEntries(Object.entries(INERT).map(([name, text]) => [name, createHash('sha256').update(text).digest('hex')])) }
   const context = vm.createContext({ ...fs, join, dirname, resolve, createHash, execFileSync,
     role: h.role, repo: join(h.role, 'deploy.git'), checkout: h.checkout, lock: h.lock,
     configPath: join(h.role, 'config/deploy.json'), gitEnv: { ...process.env },

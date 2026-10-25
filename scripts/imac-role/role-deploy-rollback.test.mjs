@@ -28,6 +28,21 @@ const functions = parsed.statements.filter(node => ts.isFunctionDeclaration(node
 const receiverPaths = ['server/routes/preview-copy.mjs', 'server/routes/preview-copy.test.mjs']
 const listeners = ['testing', 'preview', 'static', 'executor', 'voice']
 
+// Inert command markers standing for the role scripts. The seed carries them as
+// the candidate's scripts and the scratch role has the same bytes installed, so
+// a deploy that installs them changes nothing; a test that wants a change makes
+// a commit that differs.
+const INERT = {
+  'role-apply-preview-config.sh': '# inert\n',
+  'role-deploy.mjs': '// inert\n',
+  'role-ports.sh': '# inert\n',
+  'role-serve.sh': '# inert\n',
+  'role-start.sh': 'printf "start\\n" >> "$TASK_TEST_ACTIONS"\nexit 0\n',
+  'role-status.sh': '# inert\n',
+  'role-stop.sh': 'printf "stop\\n" >> "$TASK_TEST_ACTIONS"\nexit 0\n',
+}
+const scriptFiles = (overrides = {}) => Object.fromEntries(Object.entries({ ...INERT, ...overrides }).map(([name, text]) => [`scripts/imac-role/${name}`, text]))
+
 const isolatedEnv = root => ({ PATH: process.env.PATH, HOME: join(root, 'home'), TMPDIR: join(root, 'tmp'),
   GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', LC_ALL: 'C' })
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -84,7 +99,7 @@ function fixture(t, { pin } = {}) {
   }
   write('.gitignore', 'dist/\nserver/build-info.json\n')
   // X2 differs from every later commit in a receiver line outside the overlay's hunk context.
-  const X2 = commit('x2', Object.fromEntries(receiverPaths.map(path => [path, receiver(1, 0)])))
+  const X2 = commit('x2', { ...Object.fromEntries(receiverPaths.map(path => [path, receiver(1, 0)])), ...scriptFiles() })
   const X = commit('x', Object.fromEntries(receiverPaths.map(path => [path, receiver(1, 1)])))
   for (const path of receiverPaths) write(path, receiver(2, 1))
   const patch = git(seed, 'diff', '--binary') + '\n'
@@ -102,9 +117,7 @@ function fixture(t, { pin } = {}) {
   fs.writeFileSync(join(role, 'config/overlays/receiver.patch'), patch)
   git(checkout, 'apply', join(role, 'config/overlays/receiver.patch'))
   // Inert command markers, never the real role scripts.
-  fs.writeFileSync(join(role, 'bin/role-stop.sh'), 'printf "stop\\n" >> "$TASK_TEST_ACTIONS"\nexit 0\n')
-  fs.writeFileSync(join(role, 'bin/role-start.sh'), 'printf "start\\n" >> "$TASK_TEST_ACTIONS"\nexit 0\n')
-  fs.writeFileSync(join(role, 'bin/role-ports.sh'), '# inert\n')
+  for (const [name, text] of Object.entries(INERT)) fs.writeFileSync(join(role, 'bin', name), text)
   fs.writeFileSync(join(role, 'config/imac.env'), '')
   // Some sandboxes refuse to create files with a .key suffix. The coordinator hashes this input, so
   // when it cannot exist the vm's readFileSync returns an empty buffer for exactly that path (see
@@ -133,7 +146,7 @@ function stamp(h, sha) {
 // command and every git path is confined to the scratch container; the build
 // steps, verifyOnce and verify are replaced; `run` executes only git, the
 // scratch inert role scripts and `node --check` on scratch files.
-function controls(h, from, to, { failCandidate = false } = {}) {
+function controls(h, from, to, { failCandidate = false, corruptStaged = null } = {}) {
   const events = []
   const inside = path => { const full = resolve(String(path)); return full === h.root || full.startsWith(h.root + sep) }
   const need = (what, path) => { if (!inside(path)) throw new Error(`containment: ${what} outside the scratch container: ${path}`); return path }
@@ -144,6 +157,15 @@ function controls(h, from, to, { failCandidate = false } = {}) {
     h.guarded.push(`${name} ${relative(h.root, resolve(String(args[0])))}`)
     return fs[name](...args)
   }]))
+  // A copy that lands bytes other than the source's: the failure the staged hash check exists for.
+  if (corruptStaged) {
+    const copy = guardedFs.copyFileSync
+    let corrupted = false
+    guardedFs.copyFileSync = (from, to, ...rest) => {
+      copy(from, to, ...rest)
+      if (!corrupted && String(to).endsWith(`${corruptStaged}.deploy-staging`)) { corrupted = true; fs.appendFileSync(to, '# corrupted in transit\n') }
+    }
+  }
   guardedFs.openSync = (path, flags = 'r', ...rest) => { if (/[wax+]/.test(String(flags))) need('openSync', path); return fs.openSync(path, flags, ...rest) }
   const execGuarded = (command, args = [], options = {}) => {
     h.guarded.push(`exec ${command} ${args.join(' ').slice(0, 120)}`)
@@ -325,6 +347,118 @@ test('a failed rollback cutover without a hold restores C and starts it', async 
     assert.equal(fs.existsSync(lockPath(h)), false)
     assert.deepEqual(leftovers(h), [])
     assert.equal(h.git(h.repo, 'rev-parse', 'refs/heads/main'), C)
+    assertState(h, C)
+  })
+})
+
+// The vm harness stubs the object transfer, so a commit made after the fixture
+// must already be in the bare repository and in the role checkout it clones.
+function fetchInto(h, sha) {
+  for (const repo of [h.repo, h.checkout]) h.git(repo, 'fetch', '--quiet', h.seed, `+refs/heads/main:refs/scratch/${sha.slice(0, 7)}`)
+}
+// A commit after C whose scripts differ: the seed is the candidate source.
+function scriptCommit(h, overrides) {
+  for (const [path, text] of Object.entries(scriptFiles(overrides))) fs.writeFileSync(join(h.seed, path), text)
+  h.git(h.seed, 'add', '.')
+  h.git(h.seed, 'commit', '-m', 'scripts')
+  const sha = h.git(h.seed, 'rev-parse', 'HEAD')
+  fetchInto(h, sha)
+  return sha
+}
+const START_V2 = 'printf "start-v2\\n" >> "$TASK_TEST_ACTIONS"\nexit 0\n'
+const PORTS_V2 = '# inert, second version\n'
+const binHashes = h => hashTree(join(h.role, 'bin'))
+const scriptBackups = h => fs.readdirSync(h.role).filter(name => name.startsWith('.scripts-'))
+
+test('a deploy installs the candidate scripts, hash-checked, after the stop and before the start', async t => {
+  const h = fixture(t)
+  const { B, C } = h.shas
+  await receive(h, B, C)
+  accept(h, B, C)
+  const D = scriptCommit(h, { 'role-start.sh': START_V2, 'role-ports.sh': PORTS_V2 })
+  const before = binHashes(h)
+  const actionsBefore = actionsOf(h)
+  const c = await receive(h, C, D)
+  const order = c.events.filter(e => ['stop role and release ports', 'step: install role scripts', 'start candidate role'].includes(e))
+  assert.deepEqual(order, ['stop role and release ports', 'step: install role scripts', 'start candidate role'])
+  const after = binHashes(h)
+  assert.equal(after['role-start.sh'], sha256(START_V2), 'the candidate role-start.sh is installed')
+  assert.equal(after['role-ports.sh'], sha256(PORTS_V2))
+  assert.deepEqual(Object.keys(after).filter(name => after[name] !== before[name]).sort(), ['role-ports.sh', 'role-start.sh'], 'only the changed scripts differ')
+  assert.equal(actionsOf(h).slice(actionsBefore.length), 'stop\nstart-v2\n', 'the start that ran is the candidate script')
+  const lock = JSON.parse(fs.readFileSync(lockPath(h)))
+  assert.equal(lock.scripts.wanted['role-start.sh'], sha256(START_V2))
+  assert.equal(lock.scripts.before['role-start.sh'], before['role-start.sh'])
+  assert.equal(scriptBackups(h).length, 1, 'the prior scripts are held until the push is accepted')
+  assert.ok(c.events.some(e => /role script role-start\.sh: [0-9a-f]{12} -> [0-9a-f]{12}$/.test(e)))
+  accept(h, C, D)
+  assert.deepEqual(scriptBackups(h), [], 'acceptance drops the held scripts')
+  assert.deepEqual(binHashes(h), after)
+})
+
+test('a staged script that differs from the candidate is refused, and the prior scripts return', async t => {
+  const h = fixture(t)
+  const { B, C } = h.shas
+  await receive(h, B, C)
+  accept(h, B, C)
+  const D = scriptCommit(h, { 'role-start.sh': START_V2, 'role-ports.sh': PORTS_V2 })
+  await contained(h, async () => {
+    const actionsBefore = actionsOf(h)
+    const c = controls(h, C, D, { corruptStaged: 'role-start.sh' })
+    try {
+      await assert.rejects(c.context.pre(), /staged role-start\.sh \([0-9a-f]{64}\) differs from the candidate's \([0-9a-f]{64}\)/)
+      assert.equal(c.events.includes('start candidate role'), false, 'the candidate never started')
+      assert.ok(c.events.includes('rollback start'))
+      assert.ok(c.events.includes('rollback: prior role scripts restored and verified'))
+    } finally { c.close() }
+    // role-ports.sh had already been installed when role-start.sh failed; contained() checks bin/ is
+    // byte-identical to before, so the restore put it back.
+    assert.equal(actionsOf(h).slice(actionsBefore.length), 'stop\nstop\nstart\n', 'the rollback start is the prior script')
+    assert.deepEqual(scriptBackups(h), [])
+    assert.deepEqual(leftovers(h), [])
+    assert.equal(fs.existsSync(lockPath(h)), false)
+    assertState(h, C)
+  })
+})
+
+test('a candidate that fails to start has its scripts and checkout rolled back together', async t => {
+  const h = fixture(t)
+  const { B, C } = h.shas
+  await receive(h, B, C)
+  accept(h, B, C)
+  const D = scriptCommit(h, { 'role-start.sh': START_V2, 'role-ports.sh': PORTS_V2 })
+  await contained(h, async () => {
+    const c = controls(h, C, D, { failCandidate: true })
+    try {
+      await assert.rejects(c.context.pre(), /candidate control failed/)
+      const order = c.events.filter(e => ['stop role and release ports', 'step: install role scripts', 'start candidate role', 'rollback stop', 'rollback start'].includes(e))
+      assert.deepEqual(order, ['stop role and release ports', 'step: install role scripts', 'start candidate role', 'rollback stop', 'rollback start'])
+    } finally { c.close() }
+    assert.deepEqual(scriptBackups(h), [])
+    assert.equal(fs.existsSync(lockPath(h)), false)
+    assertState(h, C)
+  })
+})
+
+test('a candidate without a role script is refused before anything is stopped', async t => {
+  const h = fixture(t)
+  const { B, C } = h.shas
+  await receive(h, B, C)
+  accept(h, B, C)
+  fs.rmSync(join(h.seed, 'scripts/imac-role/role-status.sh'))
+  h.git(h.seed, 'add', '-A')
+  h.git(h.seed, 'commit', '-m', 'drop a script')
+  const D = h.git(h.seed, 'rev-parse', 'HEAD')
+  fetchInto(h, D)
+  await contained(h, async () => {
+    const actionsBefore = actionsOf(h)
+    const c = controls(h, C, D)
+    try {
+      await assert.rejects(c.context.pre(), /candidate has no scripts\/imac-role\/role-status\.sh/)
+      assert.equal(c.events.includes('stop role and release ports'), false)
+    } finally { c.close() }
+    assert.equal(actionsOf(h), actionsBefore)
+    assert.equal(fs.existsSync(lockPath(h)), false)
     assertState(h, C)
   })
 })

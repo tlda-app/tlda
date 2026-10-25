@@ -148,6 +148,41 @@ the voice listener at loopback :8180, and served
 client assets against built bytes. HTTP checks are deployment evidence; exercise
 the normal browser after the first real push before claiming user-visible completion.
 
+## Installed role scripts
+
+The candidate checkout is the only source of the scripts installed in `~/apps/tlda/bin`:
+`role-apply-preview-config.sh`, `role-deploy.mjs`, `role-ports.sh`, `role-serve.sh`,
+`role-start.sh`, `role-status.sh` and `role-stop.sh`. Before cutover the coordinator
+refuses a candidate that lacks any of them. After the old role is stopped and its
+ports are released, and before the candidate starts, it keeps the installed copies,
+copies each candidate script beside its target, compares the SHA-256 of the staged
+file with the candidate's, renames it into place, and compares the installed file
+again. Any mismatch fails the cutover and rolls back. After verification it checks
+the installed hashes once more. A rollback restores the kept scripts, verifies them
+against the hashes recorded before the deploy, and only then starts the prior role.
+Post-receive discards the kept copies. Nothing is edited into the installed copies;
+change the script in the repository.
+
+`role-deploy.mjs` is in that set, but the hook runs the copy already installed, so a
+new coordinator takes effect on the deploy after the one that installs it. The first
+deploy that carries this mechanism therefore needs the coordinator installed by hand
+from the fetched main (the `show refs/deploy/bootstrap:... > bin/role-deploy.mjs` step
+above); every later deploy installs and checks all seven scripts itself.
+
+Deployment values live in the private `config/imac.env`, which `role-start.sh` sources.
+It is never committed. Each value reaches only the processes that use it:
+
+| Variable | Reaches | Meaning |
+| --- | --- | --- |
+| `IMAC_QUARTO_R` | every process (as `QUARTO_R`) | Required. The R that carries the course packages. Boot stops if it is unset or not executable. |
+| `IMAC_EXECUTOR_BUILD_UTILITY_SMALL` | executor | `1` runs small builds at utility priority (`TLDA_BUILD_UTILITY_SMALL`). |
+| `IMAC_TESTING_PREVIEW_INTEGRATION` | testing | `1` makes any member build re-assemble the preview course (`TLDA_PREVIEW_INTEGRATION`, with the artifact store under `data/executor-cache`). Otherwise testing is given `TLDA_PREVIEW_PROJECT=qtm285-book`, the whole-book trigger. The two are exclusive, as in `build-dispatch.mjs`. |
+| `IMAC_PREVIEW_COURSE_PROJECT` | testing (with integration), preview-integration watcher | The assembled course's project; default `index`. |
+
+Values must be plain words or paths, and the flags must be `1` or unset; anything else
+stops the boot with the variable's name. `role-start.sh` never turns publication
+integration on in the preview process or the executor.
+
 A cutover failure restores and verifies the prior checkout while Git keeps its
 old ref. An aborted ref transaction after successful verification also restores
 the prior role. Post-receive records acceptance and removes the temporary prior
@@ -180,6 +215,14 @@ still starts and appends without discarding the existing bytes.
 This limits growth across service opens, not during an uninterrupted run, and
 does not cap total archived bytes. Log deletion or export requires a separate
 retention decision.
+
+The rotation runs from the installed `role-start.sh`, so it takes effect with the
+deploy that installs the candidate's launcher. Until a role has restarted through
+that launcher, a long-running log keeps growing and its writers hold the live file:
+do not rename or truncate it under them. Archives are not compressed by the
+rotation. Once an archive is confirmed to have no open descriptor
+(`lsof <archive>` prints nothing), `gzip <archive>` compresses it in place without
+discarding a byte.
 
 ## Cancel and recover
 

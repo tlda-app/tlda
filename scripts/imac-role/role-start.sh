@@ -22,6 +22,51 @@ set -a
 . "$ROLE/config/imac.env"
 set +a
 export PATH="$ROLE/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+
+# Deployment values come from the private $ROLE/config/imac.env, never from this
+# file: the script is installed from the candidate checkout at every deploy, so
+# a value edited into the installed copy is overwritten, and a value committed
+# here is public. Each is passed to the processes that need it and to no other.
+# A value that is required and absent, or that is not a plain word or path, stops
+# the boot with the name, rather than starting a role that quietly differs.
+#
+#   IMAC_QUARTO_R                         every process (required)
+#   IMAC_EXECUTOR_BUILD_UTILITY_SMALL     executor only: 1 to run small builds at utility priority
+#   IMAC_TESTING_PREVIEW_INTEGRATION      testing only: 1 to assemble the preview course from members
+#   IMAC_PREVIEW_COURSE_PROJECT           the project that integration assembles (default index)
+for name in IMAC_QUARTO_R IMAC_EXECUTOR_BUILD_UTILITY_SMALL IMAC_TESTING_PREVIEW_INTEGRATION IMAC_PREVIEW_COURSE_PROJECT; do
+  eval "value=\${$name:-}"
+  case "$value" in
+    *[!A-Za-z0-9_./-]*) echo "role-start: FATAL: $name in $ROLE/config/imac.env must be a plain word or path" >&2; exit 1 ;;
+  esac
+done
+if [ -z "${IMAC_QUARTO_R:-}" ] || [ ! -x "$IMAC_QUARTO_R" ]; then
+  echo "role-start: FATAL: IMAC_QUARTO_R in $ROLE/config/imac.env must name the R that carries the course packages (got '${IMAC_QUARTO_R:-}')" >&2
+  exit 1
+fi
+for name in IMAC_EXECUTOR_BUILD_UTILITY_SMALL IMAC_TESTING_PREVIEW_INTEGRATION; do
+  eval "value=\${$name:-}"
+  case "$value" in
+    ""|1) ;;
+    *) echo "role-start: FATAL: $name in $ROLE/config/imac.env must be 1 or unset (got '$value')" >&2; exit 1 ;;
+  esac
+done
+PREVIEW_COURSE_PROJECT="${IMAC_PREVIEW_COURSE_PROJECT:-index}"
+
+# WHICH R RENDERS A DOCUMENT IS A PROPERTY OF THIS BOX, NOT OF ONE PROCESS.
+# This machine has two R installations and only one of them carries the course's
+# packages: /usr/local/bin/R is R 4.1 with `gt` (and the rest); the Homebrew R
+# 4.3.3 that PATH above reaches first has none of them. Quarto's knitr engine
+# picks its R from QUARTO_R, so anything that renders a .qmd without this set
+# dies on the first `library()` in shared/shared-code.qmd.
+#
+# It was on the executor's launch line alone, which made it true of builds and
+# false of everything else. The compare/history view renders old versions of a
+# document IN THE SERVER PROCESS (server/lib/historical-quarto.mjs), so every
+# version of every course chapter and deck was unrenderable there while live
+# builds passed: scrubbing back gave an empty second column and no reason.
+# Exported for the whole role so each loop renders with the same R.
+export QUARTO_R="$IMAC_QUARTO_R"
 export NODE_ENV=production
 export HOST=127.0.0.1
 export TLDA_PROMOTION_SOURCE_URL="https://pic-preview.cormorant-matrix.ts.net"
@@ -82,8 +127,21 @@ launch() {
   echo "role-start: $name launched ($child)"
 }
 
+# Which trigger refreshes the preview copy after a build is decided by the one
+# flag (server/lib/build-dispatch.mjs): with integration on, any member build
+# re-stitches the course and the whole-book trigger is never consulted; without
+# it, only a build of TLDA_PREVIEW_PROJECT does. So the two are exclusive here.
+# Testing alone gets them: the preview process and the executor never refresh.
+if [ "${IMAC_TESTING_PREVIEW_INTEGRATION:-}" = 1 ]; then
+  TESTING_PREVIEW="TLDA_PREVIEW_INTEGRATION=1 TLDA_PREVIEW_ARTIFACT_STORE='$DATA/executor-cache' TLDA_PREVIEW_COURSE_PROJECT=$PREVIEW_COURSE_PROJECT"
+else
+  TESTING_PREVIEW="TLDA_PREVIEW_PROJECT=qtm285-book"
+fi
+EXECUTOR_UTILITY=""
+[ "${IMAC_EXECUTOR_BUILD_UTILITY_SMALL:-}" = 1 ] && EXECUTOR_UTILITY="TLDA_BUILD_UTILITY_SMALL=1"
+
 launch testing "unified-server.mjs --i-am-tlda-cli (testing)" \
-  "cd '$CHECKOUT/server' && PORT=5176 TLDA_CONFIG_DIR='$DATA/tlda-config' TLDA_FLEET_DB='$DATA/tlda-config/fleet.db' PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_COPY_RECEIVE=1 TLDA_PREVIEW_COPY_PORT=5181 TLDA_PREVIEW_COPY_HOST=127.0.0.1 TLDA_STATIC_DIR='$DATA/static-site' TLDA_PREVIEW_PROJECT=qtm285-book TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
+  "cd '$CHECKOUT/server' && PORT=5176 TLDA_CONFIG_DIR='$DATA/tlda-config' TLDA_FLEET_DB='$DATA/tlda-config/fleet.db' PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_COPY_RECEIVE=1 TLDA_PREVIEW_COPY_PORT=5181 TLDA_PREVIEW_COPY_HOST=127.0.0.1 TLDA_STATIC_DIR='$DATA/static-site' $TESTING_PREVIEW TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
   5176
 launch preview "unified-server.mjs --i-am-tlda-cli (preview)" \
   "cd '$CHECKOUT/server' && PORT=5179 TLDA_CONFIG_DIR='$DATA/preview-store/config' TLDA_FLEET_DB='$DATA/preview-store/config/fleet.db' PROJECTS_DIR='$DATA/preview-store/projects' TLDA_STATIC_DIR='$DATA/preview-store/static-site' TLDA_LIVE_STORE_URL=http://127.0.0.1:5176 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
@@ -92,7 +150,7 @@ launch static "serve-static-dir.mjs" \
   "cd '$CHECKOUT/server' && PORT=5180 TLDA_STATIC_DIR='$DATA/static-site' exec node serve-static-dir.mjs" \
   5180
 launch executor "bin/build-executor.mjs" \
-  "cd '$CHECKOUT' && TLDA_BUILD_EXECUTOR_ROOT='$DATA/executor-cache' TLDA_BUILD_EXECUTOR_PORT=7711 TLDA_BUILD_EXECUTOR_HOST=127.0.0.1 QUARTO_R=/usr/local/bin/R exec node bin/build-executor.mjs" \
+  "cd '$CHECKOUT' && TLDA_BUILD_EXECUTOR_ROOT='$DATA/executor-cache' TLDA_BUILD_EXECUTOR_PORT=7711 TLDA_BUILD_EXECUTOR_HOST=127.0.0.1 $EXECUTOR_UTILITY exec node bin/build-executor.mjs" \
   7711
 
 # The preview-integration watch loop: polls member artifact selections and
@@ -101,7 +159,7 @@ launch executor "bin/build-executor.mjs" \
 # the two triggers overlap-safe. Holds no port (polls the filesystem and POSTs
 # to the loopback receiver), so the port wait below is a no-op for it.
 launch preview-integration "bin/preview-integration-watch.mjs" \
-  "cd '$CHECKOUT' && PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_ARTIFACT_STORE='$DATA/executor-cache' TLDA_PREVIEW_COURSE_PROJECT=index TLDA_STATIC_DIR='$DATA/static-site' TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 TLDA_PREVIEW_STATE='$DATA/static-site.integration-state.json' exec node bin/preview-integration-watch.mjs" \
+  "cd '$CHECKOUT' && PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_ARTIFACT_STORE='$DATA/executor-cache' TLDA_PREVIEW_COURSE_PROJECT=$PREVIEW_COURSE_PROJECT TLDA_STATIC_DIR='$DATA/static-site' TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 TLDA_PREVIEW_STATE='$DATA/static-site.integration-state.json' exec node bin/preview-integration-watch.mjs" \
   0
 
 # The Deepgram bridge, on loopback behind `tailscale serve /voice`. This box
