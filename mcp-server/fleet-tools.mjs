@@ -600,7 +600,7 @@ function sendOneShotWS(envName, type, params = {}, opts = {}) {
   const wsUrl = `${getFleetServerUrl(envName).replace(/^http/, 'ws')}/ws/fleet?agent=${encodeURIComponent(activeAgentId() || '')}`;
   return new Promise((resolve, reject) => {
     let settled = false;
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(wsUrl, { headers: _tldaToken ? { Authorization: `Bearer ${_tldaToken}` } : {} });
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -7690,6 +7690,7 @@ function startChannelWS({ bootstrap = false } = {}) {
   if (_channelRWS) return;
 
   _channelRWS = new ResilientWS({
+    headers: () => _tldaToken ? { Authorization: `Bearer ${_tldaToken}` } : {},
     url: () => activeAgentId()
       ? `${TLDA_FLEET_WS_SERVER}/ws/fleet?agent=${encodeURIComponent(activeAgentId())}`
       : `${TLDA_FLEET_WS_SERVER}/ws/fleet`,

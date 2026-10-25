@@ -15,6 +15,7 @@ export class ResilientWS {
   /**
    * @param {object} options
    * @param {() => string}  options.url          — called on each connect (URL may change)
+   * @param {() => object}  [options.headers]    — handshake headers, resolved on each connect
    * @param {string}        options.label        — log prefix (e.g. 'daemon', 'fleet-channel')
    * @param {number}        [options.initialBackoffMs=1000]
    * @param {number}        [options.maxBackoffMs=30000]
@@ -48,6 +49,7 @@ export class ResilientWS {
    */
   constructor(options) {
     this._getUrl = options.url
+    this._getHeaders = options.headers
     this._label = options.label
     this._initialBackoff = options.initialBackoffMs ?? 1000
     // A reconnect that opens briefly and immediately drops is still a failed
@@ -147,7 +149,7 @@ export class ResilientWS {
       // Node applies to its global agents under NODE_USE_ENV_PROXY. Without
       // that variable the global agent connects directly, as ws would.
       const agent = url.startsWith('wss:') ? https.globalAgent : http.globalAgent
-      const ws = new this._WebSocketImpl(url, { agent, ...(isLocalWss ? { rejectUnauthorized: false } : {}) })
+      const ws = new this._WebSocketImpl(url, { agent, ...(isLocalWss ? { rejectUnauthorized: false } : {}), ...(this._getHeaders ? { headers: this._getHeaders() } : {}) })
       this._ws = ws
       this._resetConnectAttemptTimer(ws, attemptId)
 

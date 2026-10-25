@@ -21,8 +21,13 @@ test('a failed unread read is retried, and the notice still goes out', { timeout
   server.on('upgrade', (req, socket, head) => wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req)))
   let logins = 0
   let reads = 0
-  wss.on('connection', ws => ws.on('message', raw => {
+  const handshakes = []
+  const verbs = []
+  wss.on('connection', (ws, req) => {
+    handshakes.push({ authorization: req.headers.authorization, tokenInUrl: new URL(req.url, 'http://localhost').searchParams.has('token') })
+    ws.on('message', raw => {
     const message = JSON.parse(String(raw))
+    verbs.push(message.type)
     if (message.type === 'login') logins += 1
     if (message.type === 'my-task' && ++reads === 1) {
       ws.send(JSON.stringify({ id: message.id, error: { message: 'database is locked' } }))
@@ -32,13 +37,15 @@ test('a failed unread read is retried, and the notice still goes out', { timeout
       ? { ok: true, agent: { id: fleetId, friendly_name: 'flush-on-tools-listed' } }
       : message.type === 'my-task' ? { messages: [{ id: 41, read: false }, { id: 42, read: false }] } : { ok: true }
     ws.send(JSON.stringify({ id: message.id, result }))
-  }))
+    })
+  })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}`
   writeFileSync(path.join(configDir, 'daemon.yaml'), `machineId: flush-test\nenvironments:\n  default: test\n  values:\n    test:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n`)
   Object.assign(process.env, {
     FLEET_ID: fleetId, FLEET_LOCAL_ID: 'mint-flush', FLEET_MINT_ID: 'mint-flush', FLEET_TMUX_SESSION: 'fleet-flush',
     FLEET_HARNESS: 'claude', HOME: configDir, TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'test', TLDA_MACHINE_ID: 'flush-test',
+    TLDA_TOKEN: 'mcp-header-wire-test',
   })
   delete process.env.CODEX_THREAD_ID
   t.after(async () => {
@@ -48,11 +55,18 @@ test('a failed unread read is retried, and the notice still goes out', { timeout
   })
 
   const notices = []
-  const { __closeFleetChannelForTest, initFleet, noteClientListedTools, noteClientRequest } = await import('./fleet-tools.mjs')
+  const { __closeFleetChannelForTest, initFleet, noteClientListedTools, noteClientRequest, handleFleetTool } = await import('./fleet-tools.mjs')
   t.after(() => __closeFleetChannelForTest())
   initFleet({ notification: async (n) => { if (n.method === 'notifications/claude/channel') notices.push({ at: Date.now(), text: n.params.content }) } })
   for (const deadline = Date.now() + 5000; !logins && Date.now() < deadline;) await sleep(20)
   assert.equal(logins, 1, 'the MCP logged its channel in on its own')
+  await handleFleetTool('thread', { message_id: 1, env: 'test' })
+  assert.ok(verbs.includes('event-by-id'), 'the explicit environment uses the one-shot wire')
+  assert.ok(handshakes.length >= 2, 'both channel and one-shot handshakes reached the server')
+  for (const handshake of handshakes) {
+    assert.equal(handshake.authorization, 'Bearer mcp-header-wire-test')
+    assert.equal(handshake.tokenInUrl, false)
+  }
 
   const listedAt = Date.now()
   noteClientListedTools()
