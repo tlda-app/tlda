@@ -69,6 +69,7 @@ import { BARE_METADATA, resolveAssetAsync } from '../shared/doc-assets.mjs'
 import { viewFormat, hasSourceMapping } from '../shared/document-formats.mjs'
 import { resolveContainedPath } from './lib/path-containment.mjs'
 import { resolvePublishedAssetPath } from './lib/site-lib-asset.mjs'
+import { canonicalizeDocsRequest, createClassroomOutputAssetGate, isPublicFrameworkAsset } from './lib/classroom-doc-assets.mjs'
 import { servePublishRawApp } from './lib/publish-raw-app.mjs'
 import { collectHtmlArtifactPaths } from '../cli/lib/html-artifact-files.mjs'
 import { solutionsVariantFileFor } from './lib/classroom-solution-variant.mjs'
@@ -5482,6 +5483,10 @@ app.post('/api/prompt-respond', requireRead, async (req, res) => {
 // ---------- Doc asset serving ----------
 // Serves from server/projects/{name}/output/ at /docs/{name}/*
 
+app.use('/docs', canonicalizeDocsRequest, createClassroomOutputAssetGate({
+  store: classroomStore, projectsDir: PROJECTS_DIR, resolvePrincipal: classroomPrincipal,
+}))
+
 async function docPathExists(path) {
   try {
     await fs.promises.access(path)
@@ -5941,7 +5946,7 @@ app.use('/docs', async (req, res, next) => {
   const parts = req.path.slice(1).split('/')
   if (parts.length < 3) return next() // need at least /name/site_libs/...
   const name = docsProjectName(parts[0])
-  const filePath = parts.slice(1).join('/')
+  const filePath = req.docsAsset?.filePath || parts.slice(1).join('/')
   if (filePath.endsWith('/')) return next()
   // Skip auth for non-HTML sub-resources in html-format projects
   // (CSS, JS, fonts, figures — loaded by iframes that can't pass auth headers)
@@ -5987,11 +5992,11 @@ app.use('/docs', async (req, res, next) => {
 // Serve doc assets from projects output
 app.use('/docs', async (req, res, next) => {
   // Exempt site_libs (Quarto static assets) from auth — loaded by iframes which can't inject Authorization headers
-  if (req.path.includes('/site_libs/')) return next()
+  if (req.docsAsset && isPublicFrameworkAsset(req.docsAsset.filePath)) return next()
   const parts = req.path.slice(1).split('/')
   const name = docsProjectName(parts[0])
   requireClassroomDocumentReader(req, res, next, name, {
-    solutionPages: await classroomSolutionOutputPages(req, name, parts.slice(1).join('/')),
+    solutionPages: await classroomSolutionOutputPages(req, name, req.docsAsset?.filePath || parts.slice(1).join('/')),
     metadata: Boolean(req.classroomSolutionMetadata),
   })
 }, async (req, res, next) => {
@@ -6002,7 +6007,7 @@ app.use('/docs', async (req, res, next) => {
   const parts = req.path.slice(1).split('/')
   if (parts.length < 2) return next()
   const name = docsProjectName(parts[0])
-  const filePath = parts.slice(1).join('/')
+  const filePath = req.docsAsset?.filePath || parts.slice(1).join('/')
   const gated = await runDocsAccessCheck(req, res, name)
   if (gated) return gated === 'sent' ? undefined : next(gated)
   const solutionGated = await runSolutionPageAccessCheck(req, res, name, filePath)

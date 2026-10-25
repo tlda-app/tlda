@@ -5,6 +5,28 @@ import { createRequire } from 'node:module'
 import YAML from 'yaml'
 import { metadataChainFor } from '../../shared/quarto-project-config.mjs'
 
+// The exact records classroom setup sends after rendering and linking.
+export function classroomSetupRecords({ rendered, assignmentId, assignmentTitle, dueAt,
+  solutionsDocKey, solutionsVersion, sourceDocKey, handoutDocKey, handoutFilter, solutionFilter }) {
+  return {
+    assignment: {
+      id: assignmentId,
+      title: assignmentTitle,
+      dueAt,
+      solutionsDocKey,
+      ...(solutionsVersion ? { solutionsVersion } : {}),
+      sourceDocKey,
+      handoutDocKey,
+      bookPageFile: rendered.solutionOutput,
+      handoutFilter,
+      solutionFilter,
+    },
+    template: {
+      templateDocKey: sourceDocKey, templateFile: rendered.handoutSource, templateSourceFile: rendered.homeworkPath,
+    },
+  }
+}
+
 function readText(file) {
   return fs.readFileSync(file, 'utf8')
 }
