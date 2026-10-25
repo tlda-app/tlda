@@ -6,6 +6,7 @@ import test from 'node:test'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
+import { exactTmuxTargets } from '../shared/tmux-target.mjs'
 import { captureSessionRuntime, readKickoffMark, setKickoffMark, spawnTmux, stopSessionRuntime } from './tmux.mjs'
 
 // A launch that could not deliver its kickoff stops the runtime it started,
@@ -193,7 +194,7 @@ test('a dead seat is marked before its command is respawned', { skip }, async (t
 
 test('a launch whose mark does not take starts nothing', { skip }, async (t) => {
   const { socket, tmux } = server(t)
-  const real = async (_socket, ...args) => ({ stdout: execFileSync('tmux', ['-L', socket, ...args], { encoding: 'utf8', env: { ...process.env, TMUX: '' } }) })
+  const real = async (_socket, ...args) => ({ stdout: execFileSync('tmux', ['-L', socket, ...exactTmuxTargets(args)], { encoding: 'utf8', env: { ...process.env, TMUX: '' } }) })
   const tmuxExec = async (sock, ...args) => {
     if (args[0] === 'set-option' && args.includes('@tlda-kickoff')) throw new Error('server exited unexpectedly')
     return real(sock, ...args)
@@ -206,4 +207,28 @@ test('a launch whose mark does not take starts nothing', { skip }, async (t) => 
   await new Promise((resolve) => setTimeout(resolve, 300))
   assert.equal(existsSync(seen), false, 'the command never ran')
   assert.throws(() => tmux('has-session', '-t', '=agent'), 'the created session is gone')
+})
+
+test('a launch that loses a dead seat leaves the winner\'s mark', { skip }, async (t) => {
+  const { socket, tmux } = server(t)
+  tmux('new-session', '-d', '-s', 'agent', 'sleep 0.3')
+  tmux('set-option', '-w', '-t', '=agent:', 'remain-on-exit', 'on')
+  const seat = tmux('display-message', '-p', '-t', '=agent:', '#{pane_id}').trim()
+  const deadline = Date.now() + 5000
+  while (tmux('display-message', '-p', '-t', seat, '#{pane_dead}').trim() !== '1' && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
+  const real = async (_socket, ...args) => ({ stdout: execFileSync('tmux', ['-L', socket, ...exactTmuxTargets(args)], { encoding: 'utf8', env: { ...process.env, TMUX: '' } }) })
+  // Both launches see the seat dead; the loser's respawn comes after the
+  // winner's and fails because the pane is live.
+  let releaseLoser
+  const loserMayRespawn = new Promise((resolve) => { releaseLoser = resolve })
+  const loserExec = async (sock, ...args) => {
+    if (args[0] === 'respawn-pane') await loserMayRespawn
+    return real(sock, ...args)
+  }
+  const loser = spawnTmux('agent', tmpdir(), 'sleep 314', { autoDismiss: false, tmuxSocket: socket, markPending: true, tmuxExec: loserExec })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(await spawnTmux('agent', tmpdir(), 'sleep 315', { autoDismiss: false, tmuxSocket: socket, markPending: true }), true, 'the winner launches')
+  releaseLoser()
+  assert.equal(await loser, false, 'the loser launches nothing')
+  assert.equal(await readKickoffMark('agent', { tmuxSocket: socket }), 'pending', 'the winner\'s mark survives')
 })

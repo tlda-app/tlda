@@ -418,7 +418,8 @@ export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKey
     try {
       await tmuxExec(tmuxSocket, ...args)
     } catch {
-      if (markPending) await tmuxExec(tmuxSocket, 'set-option', '-u', '-t', seat.sessionId, KICKOFF_OPTION).catch(() => {})
+      // The mark stays: the pane may now hold another launch's marked runtime
+      // (it won the dead seat), and a stray mark only makes wakes refuse.
       return false
     }
     report.paneId = seat.paneId
