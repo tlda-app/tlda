@@ -2,7 +2,9 @@
 
 This guide covers the agent tools for finding what was said, marking which parts
 of a planning conversation are current, and putting another document beside the
-one you are working on. The running MCP schemas are authoritative for exact
+one you are working on. It describes the native MCP surface (the tools a local
+agent's tlda MCP server exposes). It makes no claim about what a hosted or cloud
+worker's tool surface offers. The running MCP schemas are authoritative for exact
 arguments.
 
 ## Read a conversation: `thread()`
@@ -54,7 +56,8 @@ chat_mark(message_id: 9800804, quote: "exact words", status: "live")
 - `status` is `live` (green: current), `cut` (black: replaced by a later
   message) or `question` (orange: you cannot tell; ask him).
 - `quote` must occur in the message. If it does not, the call is refused and
-  returns the message text.
+  returns the message's length and its first 600 characters (followed by `…` when
+  the message is longer).
 - A second mark over the same words replaces the first. To change a mark, pass
   `mark_id` with the new `status` or slide; to delete one, pass `remove` with the
   mark id the earlier call returned. Every call returns the marks now on the
@@ -107,10 +110,18 @@ to a build with `/docs/<project>/history/shadow-<hash>/quarto/<file>.html#L<line
 
 ## The daily conversation dump
 
-A launchd job (`com.tlda.behavior-audit-publish`, 04:00) runs
-`dot-claude/bin/behavior-audit-publish.mjs`. It dumps Skip's fleet conversations
-since the previous run, in both directions, and pushes them to
-`tlda-sandbox/dot-claude` under `history-daily/<from>-to-<to>/`. It advances its
-state file (`~/.config/tlda/behavior-audit-publish.json`) only after the push
-succeeds, so a failed run retries the same window. The job's output is
-`~/.config/tlda/behavior-audit-publish.log`.
+On the Mini, a launchd job named `com.tlda.behavior-audit-publish` is installed
+at `~/Library/LaunchAgents/com.tlda.behavior-audit-publish.plist` with a
+`StartCalendarInterval` of 04:00. It runs `~/work/dot-claude/bin/behavior-audit-publish.mjs`
+(in the dot-claude checkout, not in this repository), which dumps Skip's fleet
+conversations since the previous run, in both directions, and pushes them to
+`tlda-sandbox/dot-claude` under `history-daily/<from>-to-<to>/`. The script
+advances its state file (`~/.config/tlda/behavior-audit-publish.json`) only after
+the push succeeds, so a failed run retries the same window.
+
+Evidence as of 2026-10-24: the job's log, `~/.config/tlda/behavior-audit-publish.log`,
+shows one `pushed history-daily/…` line for each day from 2026-10-11 through
+2026-10-24 (the state file's `lastEnd` was 2026-10-24T08:00Z), and one earlier
+failure, `spawnSync node ENOENT`, from the first scheduled run on 2026-10-10. This
+section describes that installation on that machine; it is not a feature of the
+tlda server.
