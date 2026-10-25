@@ -39,7 +39,7 @@ import { fileURLToPath } from 'url'
 import { createHash } from 'crypto'
 import { getServerUrl } from '../../shared/config.mjs'
 import { acquireLease, releaseLease, releaseLeases, PW_RUNTIME_DIR } from './resource-leases.mjs'
-import { materializePoolBrowserConfig } from './pw-browser-config.mjs'
+import { materializePoolBrowserConfig, materializeWebkitBrowserConfig } from './pw-browser-config.mjs'
 
 const REPO_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 
@@ -96,9 +96,19 @@ const PW_OPEN_TIMEOUT_MS = parsePositiveInt(process.env.TLDA_PW_OPEN_TIMEOUT_MS,
 // loaded box, so the close itself is under ~18 s. 30 s is that with headroom.
 const PW_REAP_CLOSE_TIMEOUT_MS = parsePositiveInt(process.env.TLDA_PW_REAP_CLOSE_TIMEOUT_MS, 30_000)
 
+// The pool is Chromium. TLDA_PW_BROWSER=webkit selects one WebKit session
+// beside it, for behavior that differs in Safari; every verb run with that
+// variable goes to the WebKit session, so acquire, goto and release all need it.
+export const PW_BROWSERS = ['chromium', 'webkit']
+const PW_BROWSER = process.env.TLDA_PW_BROWSER || 'chromium'
+if (!PW_BROWSERS.includes(PW_BROWSER)) {
+  throw new Error(`TLDA_PW_BROWSER=${PW_BROWSER} is not a pool browser; use one of ${PW_BROWSERS.join(', ')}`)
+}
+const WEBKIT_SESSION = `${SESSION_BASE}-webkit`
+
 // Agents are deterministically sharded over a bounded session pool. Explicit
 // TLDA_PW_SESSION remains available for isolated/manual testing.
-const SESSION = process.env.TLDA_PW_SESSION || sessionForAgent()
+const SESSION = process.env.TLDA_PW_SESSION || (PW_BROWSER === 'webkit' ? WEBKIT_SESSION : sessionForAgent())
 const CANONICAL_SESSION = SESSION_BASE
 const ALLOW_ISOLATED_SESSION = process.env.TLDA_PW_ALLOW_ISOLATED_SESSION === '1'
 
@@ -176,7 +186,7 @@ function sessionForSlot(slot) {
 }
 
 function managedPoolSessions() {
-  return Array.from({ length: PW_CAPACITY }, (_, i) => sessionForSlot(i))
+  return [...Array.from({ length: PW_CAPACITY }, (_, i) => sessionForSlot(i)), WEBKIT_SESSION]
 }
 
 function sessionForAgent() {
@@ -858,11 +868,15 @@ export function poolBrowserConfigPath(repoRoot, { workspace = PW_CWD, cwd = proc
 // does, write one from the tracked options in pw-browser-config.mjs rather than
 // launching bare. An existing config is found above and never touched.
 export function openArgs(repoRoot, opts = {}) {
-  const args = ['open', '--browser', 'chromium', '--headed', '--persistent']
+  const browser = opts.browser || PW_BROWSER
+  const args = ['open', '--browser', browser, '--headed', '--persistent']
   const warn = opts.warn || ((m) => console.error(m))
   const workspace = opts.workspace === undefined ? PW_CWD : opts.workspace
-  const cfg = poolBrowserConfigPath(repoRoot, opts)
-    || materializePoolBrowserConfig(workspace || repoRoot, { repoRoot, warn })
+  // WebKit refuses Chromium's launch args, so it gets its own config file.
+  const cfg = browser === 'webkit'
+    ? materializeWebkitBrowserConfig(workspace || repoRoot, { warn })
+    : poolBrowserConfigPath(repoRoot, opts)
+      || materializePoolBrowserConfig(workspace || repoRoot, { repoRoot, warn })
   if (cfg) args.push('--config', cfg)
   else {
     warn(
@@ -1458,6 +1472,7 @@ export async function cmdPw(args, repoRoot) {
         '',
         `  my tab key: ${myTabKey()}   session: ${SESSION}   capacity: ${PW_CAPACITY}`,
         '  override identity with TLDA_PW_AS; override pool size with TLDA_PW_CAPACITY',
+        '  TLDA_PW_BROWSER=webkit sends every verb to the one WebKit session (shared-webkit)',
       ].join('\n')
     )
     return
@@ -1573,7 +1588,7 @@ export async function cmdPw(args, repoRoot) {
       const info = disableInfo()
       console.log(`DISABLED: playwright is LOCKED by ${info.by || 'Skip'}${info.reason ? ` — "${info.reason}"` : ''} (unlock: tlda-dev pw unlock)`)
     }
-    console.log(`pool:    ${PW_CAPACITY} session${PW_CAPACITY === 1 ? '' : 's'} (${managedPoolSessions().join(', ')}); mine "${SESSION}"`)
+    console.log(`pool:    ${PW_CAPACITY} Chromium session${PW_CAPACITY === 1 ? '' : 's'} and one WebKit (${managedPoolSessions().join(', ')}); mine "${SESSION}"`)
     console.log(`limits:  ${PW_MAX_TABS_PER_SESSION} tab cap/session; open blocked at ${formatPressure(PW_BLOCK_OPEN_PRESSURE)} memory pressure`)
     console.log(`memory:  ${formatPressure(pressure)} pressure${Number.isFinite(pressure) && pressure >= PW_BLOCK_OPEN_PRESSURE ? ' (new load blocked)' : ''}`)
     console.log(`lock:    ${formatLockStatus(lk)}`)

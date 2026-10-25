@@ -22,6 +22,7 @@ import { join, dirname } from 'path'
 import { existsSync, mkdirSync, writeFileSync } from 'fs'
 
 export const POOL_CONFIG_RELPATH = join('.playwright', 'cli.config.json')
+export const WEBKIT_CONFIG_RELPATH = join('.playwright', 'cli.webkit.config.json')
 export const MIC_FIXTURE_RELPATH = join('test', 'fixtures', 'fake-mic-16k.wav')
 
 // --no-sandbox/--disable-setuid-sandbox/--disable-gpu keep Chromium alive on
@@ -93,6 +94,29 @@ export function materializePoolBrowserConfig(dir, { repoRoot = null, warn = () =
       `pw: WARN could not write the pool browser config to ${cfg} (${err?.message || err}) — ` +
       'launching WITHOUT --no-sandbox/--disable-gpu/--ignore-certificate-errors'
     )
+    return existsSync(cfg) ? cfg : null
+  }
+  return cfg
+}
+
+/**
+ * WebKit's config: only the certificate option. Every BASE_ARGS entry is a
+ * Chromium switch, and WebKit refuses to launch on an argument it does not know.
+ */
+export function webkitBrowserConfig() {
+  return { browser: { contextOptions: { ignoreHTTPSErrors: true } } }
+}
+
+/** Write `<dir>/.playwright/cli.webkit.config.json` if absent; same contract as the Chromium one. */
+export function materializeWebkitBrowserConfig(dir, { warn = () => {} } = {}) {
+  if (!dir) return null
+  const cfg = join(dir, WEBKIT_CONFIG_RELPATH)
+  if (existsSync(cfg)) return cfg
+  try {
+    mkdirSync(dirname(cfg), { recursive: true })
+    writeFileSync(cfg, JSON.stringify(webkitBrowserConfig(), null, 2) + '\n')
+  } catch (err) {
+    warn(`pw: WARN could not write the WebKit browser config to ${cfg} (${err?.message || err}) — launching WITHOUT ignoreHTTPSErrors`)
     return existsSync(cfg) ? cfg : null
   }
   return cfg
