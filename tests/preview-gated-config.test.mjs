@@ -67,8 +67,11 @@ test('the URL that gets printed and shared actually opens', () => {
 test('fleet authentication is opt-in, on a gated preview only', () => {
   assert.match(source, /if \(requireFleetAuth\) serverYaml\.push\('requireFleetAuthentication: true'\)/,
     '--require-fleet-auth does not reach the config')
-  assert.match(source, /flags\.has\('require-fleet-auth'\) && !tokens/,
-    '--require-fleet-auth is accepted without --gated, which the server schema refuses')
+  assert.match(source, /flags\.has\('require-fleet-auth'\) && !\(flags\.has\('gated'\) && flags\.has\('sandbox'\)\)/,
+    '--require-fleet-auth is accepted without --gated and --sandbox')
+  const serve = source.slice(source.indexOf('export async function cmdServeWorktree'))
+  assert.ok(serve.indexOf('preflightSandboxRoot(') > -1 && serve.indexOf('preflightSandboxRoot(') < serve.indexOf('mkdirSync(stateDir(branch)'),
+    'the gated sandbox root is not checked before the first write')
 })
 
 test("a gated sandbox's daemon carries the preview's own RW token, from a clean environment", () => {

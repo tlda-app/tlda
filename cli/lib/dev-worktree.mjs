@@ -47,7 +47,7 @@ import { STARTUP_TRACE_FLAG } from '../../shared/startup-trace.mjs'
 import { findTailscaleIPv4 } from './share-url.mjs'
 import { pickReachableHost } from './preview-host.mjs'
 import { acquireLease, releaseLease, listLeases } from './resource-leases.mjs'
-import { sandboxDaemonEnv, writeSandboxDaemonToken } from './sandbox-daemon-token.mjs'
+import { preflightSandboxRoot, sandboxDaemonEnv, writeSandboxDaemonToken } from './sandbox-daemon-token.mjs'
 import { natsServerBinary, startPreviewBroker, stopPreviewBroker } from './preview-broker.mjs'
 import YAML from 'yaml'
 import { validateDaemonConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
@@ -181,8 +181,9 @@ Notes:
   sandbox config mints nothing (models: {}) and reads every transcript root this
   machine has; this is how a sandbox gets models to mint and its own roots.
   --gated generates the preview's own read and RW tokens; a gated sandbox's
-  daemon, and the agents it starts, use its RW token. --require-fleet-auth adds
-  requireFleetAuthentication, as a public deployment sets it.
+  daemon, and the agents it starts, use its RW token. --require-fleet-auth (with
+  --gated and --sandbox) adds requireFleetAuthentication, as a public deployment
+  sets it.
 `
 
 // ---- worktree identity (everything is relative to cwd, not a positional) ----
@@ -811,6 +812,20 @@ export async function cmdServeWorktree(args) {
   console.log(`Serving worktree: ${worktreeDir}`)
   console.log(`Branch: ${branch}`)
 
+  if (flags.has('require-fleet-auth') && !(flags.has('gated') && flags.has('sandbox'))) {
+    console.error('--require-fleet-auth requires --gated and --sandbox: fleet authentication is enforced only on a token-gated server, and only a sandbox preview takes it')
+    process.exit(2)
+  }
+  // A gated sandbox writes its token below the state root: check that root and
+  // its config dirs before the first write.
+  if (flags.has('gated') && flags.has('sandbox')) {
+    try {
+      preflightSandboxRoot({ root: stateDir(branch), configDirs: [previewConfigDir(branch), daemonConfigDir(branch)] })
+    } catch (error) {
+      console.error(error.message)
+      process.exit(1)
+    }
+  }
   mkdirSync(stateDir(branch), { recursive: true })
   mkdirSync(projectsDir(branch), { recursive: true })
   if (loopback) mkdirSync(join(stateDir(branch), 'home', '.config', 'tlda'), { recursive: true })
@@ -866,10 +881,6 @@ export async function cmdServeWorktree(args) {
   // enrolment token is ever read — so a student check passes for the wrong
   // reason, which is the hardest kind of green to notice.
   const tokens = flags.has('gated') ? previewTokens() : null
-  if (flags.has('require-fleet-auth') && !tokens) {
-    console.error('--require-fleet-auth requires --gated: fleet authentication is enforced only on a token-gated server')
-    process.exit(2)
-  }
   // The preview's own fleet needs its own broker: its daemon reaches the
   // preview server through it, and its agents are notified through it. A
   // --real-fleet preview has no fleet of its own.

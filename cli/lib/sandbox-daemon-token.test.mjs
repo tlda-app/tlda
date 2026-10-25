@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { sandboxDaemonEnv, writeSandboxDaemonToken } from './sandbox-daemon-token.mjs'
+import { preflightSandboxRoot, sandboxDaemonEnv, writeSandboxDaemonToken } from './sandbox-daemon-token.mjs'
 
 function sandbox(t) {
   const base = mkdtempSync(join(tmpdir(), 'sandbox-token-'))
@@ -91,4 +91,52 @@ test('a sandbox daemon started from a shell holding a token resolves the sandbox
   const env = sandboxDaemonEnv(shell, { TLDA_CONFIG_DIR: configDir })
   assert.equal(resolvedToken(env), 'sandbox-rw-sentinel')
   for (const name of ['TLDA_TOKEN', 'TLDA_TOKEN_RW', 'TLDA_BROKER_PASSWORD']) assert.equal(name in env, false, name)
+})
+
+function freshBase(t) {
+  const base = mkdtempSync(join(tmpdir(), 'sandbox-token-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  return base
+}
+
+test('the preflight passes a real sandbox root not yet created, and one that exists', t => {
+  const base = freshBase(t)
+  const root = join(base, 'state')
+  assert.doesNotThrow(() => preflightSandboxRoot({ root, configDirs: [join(root, 'config'), join(root, 'daemon-cfg')] }))
+  mkdirSync(join(root, 'daemon-cfg'), { recursive: true })
+  assert.doesNotThrow(() => preflightSandboxRoot({ root, configDirs: [join(root, 'config'), join(root, 'daemon-cfg')] }))
+})
+
+test('a symlinked sandbox root is refused before anything is written where it points', t => {
+  const base = freshBase(t)
+  const elsewhere = join(base, 'elsewhere')
+  mkdirSync(elsewhere)
+  const root = join(base, 'state')
+  symlinkSync(elsewhere, root)
+  assert.throws(() => preflightSandboxRoot({ root, configDirs: [join(root, 'daemon-cfg')] }), /the sandbox state root .* is a symlink/)
+  assert.deepEqual(readdirSync(elsewhere), [])
+})
+
+test('a symlinked ancestor of the sandbox root is refused', t => {
+  const base = freshBase(t)
+  mkdirSync(join(base, 'real'))
+  symlinkSync(join(base, 'real'), join(base, 'link'))
+  assert.throws(() => preflightSandboxRoot({ root: join(base, 'link', 'state') }), /an ancestor of the sandbox state root .* is a symlink/)
+})
+
+test('a symlinked config dir under the root is refused', t => {
+  const base = freshBase(t)
+  const root = join(base, 'state')
+  mkdirSync(root)
+  mkdirSync(join(base, 'elsewhere'))
+  symlinkSync(join(base, 'elsewhere'), join(root, 'daemon-cfg'))
+  assert.throws(() => preflightSandboxRoot({ root, configDirs: [join(root, 'daemon-cfg')] }), /under the sandbox state root, is a symlink/)
+})
+
+test("a sandbox root owned by another user is refused", t => {
+  const base = freshBase(t)
+  const root = join(base, 'state')
+  mkdirSync(root)
+  const owner = statSync(root).uid
+  assert.throws(() => preflightSandboxRoot({ root, uid: owner + 1 }), new RegExp(`owned by uid ${owner}, not this user`))
 })
