@@ -63,3 +63,10 @@ test('the unread floor follows the history page, not live arrivals', async () =>
   older = olderHistoryUnloaded(older, {})
   assert.equal(older, true, 'a live arrival does not erase older history')
 })
+
+test('a failed or truncated history page leaves the floor on', async () => {
+  const { olderHistoryUnloaded } = await import('../src/fleet/inbox-threads')
+  assert.equal(olderHistoryUnloaded(false, { hasMore: false, error: 'history query failed' }), true)
+  assert.equal(olderHistoryUnloaded(false, { hasMore: false, truncated: true }), true)
+  assert.equal(olderHistoryUnloaded(true, { reason: 'update' } as never), true, 'an update keeps it')
+})

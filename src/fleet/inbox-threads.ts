@@ -43,9 +43,15 @@ export function inboxThreadBuckets(events: any[], resolveParticipant: Participan
 
 // Whether older inbox history remains unloaded, after one subscription
 // callback. Only a history page carries the server's end-of-history answer
-// (`hasMore`, false once its read of the source ran short); a live arrival says
-// nothing about older history and leaves the previous answer standing.
-export function olderHistoryUnloaded(previous: boolean, meta: { hasMore?: boolean } | null | undefined): boolean {
+// (`hasMore`, false once its read of the source ran short); a live arrival or an
+// update says nothing about older history and leaves the previous answer. A
+// history page that failed or came back truncated may be incomplete, so it
+// counts as older history remaining.
+export function olderHistoryUnloaded(
+  previous: boolean,
+  meta: { hasMore?: boolean, error?: string | null, truncated?: boolean } | null | undefined,
+): boolean {
   if (!meta || !('hasMore' in meta)) return previous
+  if (meta.error || meta.truncated) return true
   return meta.hasMore === true
 }
