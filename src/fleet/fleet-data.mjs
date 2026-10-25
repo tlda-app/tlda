@@ -311,6 +311,9 @@ async function _runLoadedVerdictsRefresh(gen) {
     if (row?.id && !baseline.has(row.id)) baseline.set(row.id, row)
   }
   const refreshed = []
+  // Membership for `refreshed`, which holds every loaded agent (3,442 on
+  // 2026-10-24): an `includes` per row made each reconnect quadratic.
+  const refreshedIds = new Set()
   const unverified = []
   const preserved = []
   const mergeCurrent = (rows, requested, route, totals = null) => {
@@ -330,14 +333,14 @@ async function _runLoadedVerdictsRefresh(gen) {
       current.push(row)
     }
     for (const id of requested) {
-      if (returned.has(id) || refreshed.includes(id)) continue
+      if (returned.has(id) || refreshedIds.has(id)) continue
       if (held.has(id)) unverified.push(id)
       // Else removed mid-read: the delta stands, nothing to report.
     }
     if (current.length || totals) applyAgentDelta(current, [], totals || null)
     for (const row of current) {
       baseline.set(row.id, row)
-      if (!refreshed.includes(row.id)) refreshed.push(row.id)
+      if (!refreshedIds.has(row.id)) { refreshedIds.add(row.id); refreshed.push(row.id) }
     }
   }
   for (let i = 0; i < ids.length; i += _reconnectRefreshChunkSize) {
@@ -374,6 +377,22 @@ async function _runLoadedVerdictsRefresh(gen) {
     clearChromeCondition(ROSTER_REFRESH_CONDITION)
   }
   return { refreshed, unverified, preserved }
+}
+
+// Counts, and a bounded sample of the IDs that need attention. The full
+// summary listed every refreshed agent: 3,442 IDs, 61 KB in one log row, which
+// is over the 64 KiB keepalive limit with its batch and stopped the tab's
+// logger (2026-10-24).
+const RECONNECT_LOG_ID_SAMPLE = 20
+function reconnectRefreshLogRow(summary) {
+  return {
+    refreshed: summary.refreshed.length,
+    unverified: summary.unverified.length,
+    preserved: summary.preserved.length,
+    unverifiedIds: summary.unverified.slice(0, RECONNECT_LOG_ID_SAMPLE),
+    preservedIds: summary.preserved.slice(0, RECONNECT_LOG_ID_SAMPLE),
+    ...(summary.superseded ? { superseded: true } : {}),
+  }
 }
 
 export function refreshLoadedAgentVerdicts() {
@@ -1214,7 +1233,7 @@ export function connect() {
     // this tab holds so a reconnect cannot strand stale statuses. Single
     // attempt, no retries; failures reject rather than resolving false.
     void refreshLoadedAgentVerdicts().then(
-      summary => log.metric('fleet-data', 'reconnect agent refresh settled', summary),
+      summary => log.metric('fleet-data', 'reconnect agent refresh settled', reconnectRefreshLogRow(summary)),
       error => {
         // Latest-generation protection AT the write: a failure that went
         // stale behind a newer reconnect must not set the condition.
