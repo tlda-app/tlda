@@ -100,17 +100,21 @@ async function verifyDaemonArchiveExecution(t, documentFile) {
 test('actual daemon factory uses the worker for bulk extraction and preserves immutable source', t => verifyDaemonArchiveExecution(t, 'main.md'))
 test('actual daemon factory uses the worker for selective extraction and preserves immutable source', t => verifyDaemonArchiveExecution(t, 'main.qmd'))
 
-test('actual shutdown closes the executor before stopping source watchers and exiting, without a drain claim', () => {
+test('actual shutdown closes the executor before stopping source watchers and exiting, without a drain claim', async () => {
   const events = []
   const context = vm.createContext({
     log: { info() {} }, daemonGitExecutor: { close: reason => { events.push(`executor:${reason}`); return Promise.resolve() } },
     jsonlIngestor: { shutdown: () => events.push('ingester') }, editOperationStore: { close: () => events.push('store') },
     teardownWatchers: () => events.push('watchers'), unlinkPidfileIfOwnPid: () => events.push('pidfile'), PID_FILE: 'pidfile',
-    _rws: { close: () => events.push('socket') }, process: { pid: 123, exit: code => events.push(`exit:${code}`) },
+    // The goodbye is bounded: the exit timer is armed before the broker link closes.
+    setTimeout: (_fn, ms) => { events.push(`exit-bound:${ms}`); return {} },
+    brokerLink: { close: () => { events.push('bye'); return Promise.resolve() } },
+    process: { pid: 123, exit: code => events.push(`exit:${code}`) },
   })
   const run = vm.runInContext(`(${shutdown.getText(ast)})`, context)
   assert.equal(run('SIGTERM'), undefined)
-  assert.deepEqual(events, ['executor:SIGTERM', 'ingester', 'store', 'watchers', 'pidfile', 'socket', 'exit:0'])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(events, ['executor:SIGTERM', 'ingester', 'store', 'watchers', 'pidfile', 'exit-bound:2000', 'bye', 'exit:0'])
 })
 
 test('the separate execFile seam retains current redaction and the explicit runGit override', async () => {

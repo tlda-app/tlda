@@ -18,23 +18,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import {
-  DELIVERY_DURABLE_FIFO,
-  DELIVERY_LATEST_WINS,
-  daemonDeliveryPolicy,
-  isDurableDaemonMessage,
-} from './delivery-policy.mjs'
+import { daemonRoute } from './delivery-policy.mjs'
 
-test('the heartbeat is latest-wins, not durable', () => {
-  assert.equal(daemonDeliveryPolicy({ type: 'activity-health', agent_id: 'fleet:a' }), DELIVERY_LATEST_WINS)
-  assert.equal(isDurableDaemonMessage({ type: 'activity-health', agent_id: 'fleet:a' }), false,
-    'a heartbeat must not be persisted and retried')
+// On the broker, a heartbeat is a state: the broker keeps only the newest per
+// agent. Activity is a durable record: every one is kept until handled.
+test('the heartbeat is a state, kept newest-only, not a durable record', () => {
+  assert.deepEqual(daemonRoute({ type: 'activity-health', agent_id: 'fleet:a' }), { kind: 'state', key: 'fleet:a' })
 })
 
 test('everything Skip called activity stays durable', () => {
-  const type = 'activity-event'
-  assert.equal(daemonDeliveryPolicy({ type, agent_id: 'fleet:a' }), DELIVERY_DURABLE_FIFO, type)
-  assert.equal(isDurableDaemonMessage({ type, agent_id: 'fleet:a' }), true, type)
+  assert.equal(daemonRoute({ type: 'activity-event', agent_id: 'fleet:a' }).kind, 'durable')
 })
 
 test('the two unresolved types are untouched', () => {
@@ -42,24 +35,24 @@ test('the two unresolved types are untouched', () => {
   // search, and guessing at it is how an index quietly stops being written.
   // They stay durable until someone reads their consumers.
   for (const type of ['agent-context', 'jsonl-index']) {
-    assert.equal(daemonDeliveryPolicy({ type, agent_id: 'fleet:a' }), DELIVERY_DURABLE_FIFO, type)
+    assert.equal(daemonRoute({ type, agent_id: 'fleet:a' }).kind, 'durable', type)
   }
 })
 
 test('the rest of the durable set is unchanged', () => {
   for (const type of ['agent-route', 'daemon-warning']) {
-    assert.equal(daemonDeliveryPolicy({ type }), DELIVERY_DURABLE_FIFO, type)
+    assert.equal(daemonRoute({ type }).kind, 'durable', type)
   }
-  assert.equal(daemonDeliveryPolicy({ type: 'rpc-reply', id: 'r1' }), DELIVERY_DURABLE_FIFO)
+  assert.deepEqual(daemonRoute({ type: 'rpc-reply', id: 'r1' }), { kind: 'durable', cls: 'control' })
 })
 
 test('heartbeats supersede per agent rather than accumulating', () => {
-  // Latest-wins keys on `${type}:${agent_id}`. If it keyed on type alone, one
-  // agent's heartbeat would evict every other agent's -- 18 agents' liveness
+  // The newest-only key is the agent. If it were the type alone, one agent's
+  // heartbeat would evict every other agent's -- 18 agents' liveness
   // collapsing to whichever reported last, which would be a worse lie than the
   // queue was.
-  const a = { type: 'activity-health', agent_id: 'fleet:a' }
-  const b = { type: 'activity-health', agent_id: 'fleet:b' }
-  assert.equal(daemonDeliveryPolicy(a), daemonDeliveryPolicy(b))
-  assert.notEqual(a.agent_id, b.agent_id)
+  const a = daemonRoute({ type: 'activity-health', agent_id: 'fleet:a' })
+  const b = daemonRoute({ type: 'activity-health', agent_id: 'fleet:b' })
+  assert.equal(a.kind, 'state')
+  assert.notEqual(a.key, b.key)
 })

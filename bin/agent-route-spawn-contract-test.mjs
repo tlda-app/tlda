@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { bindAgentRoute } from '../agent-launch/route-binding.mjs'
-import { daemonDeliveryPolicy, DELIVERY_DURABLE_FIFO } from '../daemon/delivery-policy.mjs'
+import { daemonRoute } from '../daemon/delivery-policy.mjs'
 import { normalizeSpawnRelayInput } from '../server/lib/spawn-relay-input.mjs'
 
 test('launcher route publication reaches the server with daemon identity only', async () => {
@@ -22,7 +22,7 @@ test('launcher route publication reaches the server with daemon identity only', 
     agent_id: 'fleet:route-test',
     daemon_key: 'box-a:testing',
   })
-  assert.equal(daemonDeliveryPolicy(published), DELIVERY_DURABLE_FIFO)
+  assert.equal(daemonRoute(published).kind, 'durable')
   for (const forbidden of ['session', 'sessionId', 'session_id', 'resume_id', 'terminal_capability']) {
     assert.equal(Object.hasOwn(published, forbidden), false)
   }

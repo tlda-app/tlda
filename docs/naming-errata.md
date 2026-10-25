@@ -204,7 +204,7 @@ etc)."* Those are his activity cards, they are durable, and a lost one is data l
 `activity-health` carries **liveness** — a periodic claim that an agent is still there. Skip:
 *"a heartbeat is not activity."* The server assigns it to a single overwritten field
 (`metadata.activityHealth`), so every one but the newest per agent is superseded before
-anything reads it. It is `DELIVERY_LATEST_WINS`.
+anything reads it. On the broker it is a state record (`daemonRoute` in `daemon/delivery-policy.mjs`): the broker keeps only the newest per agent.
 
 **The name cost two corrections in twenty minutes on 2026-08-18**, because *"don't drop
 activity"* and *"drop the health beats"* sound contradictory when they are about different
