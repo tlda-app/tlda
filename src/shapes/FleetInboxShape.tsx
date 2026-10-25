@@ -430,12 +430,18 @@ function FleetInboxInner({ shape }: { shape: any }) {
   // nothing. Same convention as unreadRailBufferKey.
   const bufferKey = filter ? `chat:inbox:${shape.id}` : null
   const events = useFleetEvents(filter, undefined, bufferKey)
+  const [olderUnloaded, setOlderUnloaded] = useState(false)
   useEffect(() => {
     if (!filter || !bufferKey) return
     return subscribeChat(
       filter,
       INBOX_PAGE,
-      (rows, meta) => { receiveFilterEvents(bufferKey, rows, meta) },
+      (rows, meta) => {
+        receiveFilterEvents(bufferKey, rows, meta)
+        // The server's own answer to whether anything older than this page
+        // exists; the inbox loads no further pages, so it stays unloaded.
+        setOlderUnloaded(!!meta?.hasMore)
+      },
       { humanId: myId, humanName: myName, correlationKey: bufferKey },
     )
   }, [filter, bufferKey, myId, myName])
@@ -491,9 +497,10 @@ function FleetInboxInner({ shape }: { shape: any }) {
   // A partner the tab does not hold would show as a bare ID; fetch it.
   useEffect(() => { ensureFleetAgentsHeld(threads.map(t => t.partnerId)) }, [threads])
   const totalUnread = useMemo(() => visibleThreads.reduce((n, t) => n + t.unread, 0), [visibleThreads])
-  // Unread is counted over the loaded page of the inbox, not all of it. When the
-  // page is full, older unread messages may exist, so the total is a floor.
-  const unreadIsFloor = events.length >= INBOX_PAGE
+  // Unread is counted over the messages loaded so far: the first page plus live
+  // arrivals. While the server says older history exists, older unread
+  // messages may too, so the total is a floor.
+  const unreadIsFloor = olderUnloaded
 
   const ownedFleetTasks = useMemo<OwnedFleetTask[]>(() => {
     return projectOwnedFleetTasks(tasks, myId)
@@ -840,7 +847,7 @@ function FleetInboxInner({ shape }: { shape: any }) {
               {totalUnread > 0 && (
                 <span
                   className="fleet-inbox-unread-total"
-                  title={unreadIsFloor ? `At least ${totalUnread} unread: counted over the latest ${INBOX_PAGE} messages` : `${totalUnread} unread`}
+                  title={unreadIsFloor ? `At least ${totalUnread} unread among the messages loaded so far` : `${totalUnread} unread`}
                 >
                   {unreadIsFloor ? `${totalUnread}+` : totalUnread}
                 </span>
