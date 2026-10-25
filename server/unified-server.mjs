@@ -93,6 +93,7 @@ import { resolveServerIsolation } from '../shared/server-identity.mjs'
 import { initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore } from './lib/project-store.mjs'
 import { projectRevisionStatus } from './lib/source-lifecycle.mjs'
 import { createSourceGitStore } from './lib/source-git-store.mjs'
+import { sendDaemonHelloProjectHeads } from './lib/daemon-hello-project-heads.mjs'
 import { bookNeighboursForMember, deriveBookCollections } from './lib/book-collections.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, describeStuckEntry, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner, staleSourceSyncEntries } from './lib/source-sync-conflicts.mjs'
 import { createSourceRoomDaemon, sourceRoomDaemonKey } from './lib/source-room-daemon.mjs'
@@ -11812,30 +11813,18 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     } finally {
       projectListTimer?.({ project_count: projectRows?.length ?? null })
     }
-    const sourceBoundProjects = new Set(
-      (Array.isArray(source_bindings) ? source_bindings : [])
-        .map(binding => binding?.project)
-        .filter(project => typeof project === 'string'),
-    )
-    let projectIndex = 0
-    for (const projectRow of projectRows) {
-      const currentProjectIndex = projectIndex++
-      if (!sourceBoundProjects.has(projectRow.name)) continue
-      const git = createSourceGitStore({ gitDir: join(getProjectsDir(), projectRow.name, '.source-lifecycle', 'git') })
-      const headTimer = startHelloOperationTiming(projectHeadTrace, 'git.head', {
+    await sendDaemonHelloProjectHeads({
+      ws, daemonKey, daemonConnections, projectRows,
+      sourceBindings: source_bindings,
+      projectsDir: getProjectsDir(),
+      startTiming: (project, projectIndex) => startHelloOperationTiming(projectHeadTrace, 'git.head', {
         phase: 'project-heads',
-        project: projectRow.name,
-        project_index: currentProjectIndex,
+        project,
+        project_index: projectIndex,
         project_count: projectRows.length,
-      })
-      let revision
-      try {
-        revision = await git.head(projectRow.name)
-      } finally {
-        headTimer?.()
-      }
-      if (revision) ws.send(JSON.stringify({ type: 'head-changed', project: projectRow.name, revision }))
-    }
+      }),
+    })
+    if (ws.readyState !== 1 || daemonConnections.get(daemonKey) !== ws) return
     traceGate1('hello-project-heads-complete', {
       ...helloPhaseContext,
       elapsed_ms: performance.now() - projectHeadsStartedAt,
