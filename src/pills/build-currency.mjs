@@ -12,7 +12,9 @@
  * never a banner — this surface is for writing, not monitoring):
  *   current        rendered == saved
  *   building       equal but a build is running
+ *   queued         equal but a build is waiting for a slot and has not started
  *   stale-building diverged while a build runs (a newer save is on its way)
+ *   stale-queued   diverged while its build is waiting for a slot
  *   stale-dead     diverged with no build running (a save has no
  *                  following build, as far as display can tell)
  *   failed         the newest revision's build settled as failed
@@ -68,6 +70,7 @@ function diverged(renderedRevision, renderedSeq, savedRevision, savedSeq) {
  * @param {unknown} [options.savedRevision]
  * @param {unknown} [options.savedSeq]
  * @param {unknown} [options.status]
+ * @param {boolean} [options.queued] the status is `building` but nothing has started
  * @param {unknown} [options.lastBuild]
  * @param {number} [options.now]
  */
@@ -77,6 +80,7 @@ export function describeBuildCurrency({
   savedRevision = null,
   savedSeq = null,
   status = null,
+  queued = false,
   lastBuild = null,
   now = Date.now(),
 } = {}) {
@@ -133,6 +137,14 @@ export function describeBuildCurrency({
     return { state: 'unknown', loud: false, label: `${renderedName} · save state unknown · ${age}`, title: 'A render is on screen but no save is recorded.' }
   }
   if (diverged(renderedRevision, renderedSeq, savedRevision, savedSeq)) {
+    if (status === 'building' && queued) {
+      return {
+        state: 'stale-queued',
+        loud: false,
+        label: `newer save queued, not started · ${base}`,
+        title: 'These pages lag the latest save; a build for it is waiting its turn and has not started.',
+      }
+    }
     if (status === 'building') {
       // Normal transient: every edit passes through here. Grey, never red —
       // a red flash on every save would be monitoring noise, not signal.
@@ -148,6 +160,14 @@ export function describeBuildCurrency({
       loud: true,
       label: `STALE — save has no following build · ${base}`,
       title: 'These pages lag the latest save and no build is running, as far as display can tell.',
+    }
+  }
+  if (status === 'building' && queued) {
+    return {
+      state: 'queued',
+      loud: false,
+      label: `queued, not started · ${base}`,
+      title: 'A build is waiting its turn; these pages are the previous render until it runs and lands.',
     }
   }
   if (status === 'building') {

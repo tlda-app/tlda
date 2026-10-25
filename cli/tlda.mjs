@@ -4043,7 +4043,7 @@ async function cmdErrors() {
 
   if (data.building) {
     const phase = data.phase ? ` (${data.phase})` : ''
-    console.log(`[building${phase}...]`)
+    console.log(data.queued ? `[queued${phase}: waiting for the executor, not started...]` : `[building${phase}...]`)
   } else if (data.lastBuild) {
     const ago = Math.round((Date.now() - new Date(data.lastBuild).getTime()) / 1000)
     const stamp = ago < 60 ? `${ago}s ago` : ago < 3600 ? `${Math.round(ago / 60)}m ago` : `${Math.round(ago / 3600)}h ago`

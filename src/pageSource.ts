@@ -31,6 +31,8 @@ export interface DocConfig {
   renderer?: string
   documentFormat?: string
   buildStatus?: string
+  /** True only while the build is waiting for a slot and none of it has started; `buildStatus` stays `building`. */
+  buildQueued?: boolean
   buildPhase?: string | null
   sourceRevision?: string | null
   acceptSeq?: number | null

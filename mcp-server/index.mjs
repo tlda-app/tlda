@@ -344,7 +344,7 @@ async function checkProjectBuildStatus(projectName) {
       const info = await res.json();
       if (!info.pages || info.pages === 0) {
         const status = info.buildStatus || 'unknown';
-        if (status === 'building') return { ok: false, reason: `Document "${projectName}" is currently building — no pages available yet` };
+        if (status === 'building') return { ok: false, reason: info.buildQueued ? `Document "${projectName}" has a build queued behind others and not yet started — no pages available yet` : `Document "${projectName}" is currently building — no pages available yet` };
         return { ok: false, reason: `Document "${projectName}" has no built pages (build status: ${status})` };
       }
       return { ok: true, pages: info.pages, buildStatus: info.buildStatus };

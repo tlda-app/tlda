@@ -63,7 +63,7 @@ export function markForRow(
  * start of every run — and `logModified` is when it stopped, which is the one
  * that dates a failure.
  */
-export type TocBuildState = { status: string | null; lastBuild: string | null; logModified: string | null; reason?: string | null }
+export type TocBuildState = { status: string | null; lastBuild: string | null; logModified: string | null; reason?: string | null; queued?: boolean }
 export const NO_BUILD: TocBuildState = { status: null, lastBuild: null, logModified: null, reason: null }
 
 // A render that followed an edit by longer than this did not follow THAT edit:
@@ -171,6 +171,9 @@ export function rowState(row: TocTimingRow | undefined, build: TocBuildState, no
       title: `Older than what you wrote: ${edited}, ${rendered} — ${span(row.behindMs)} behind.`,
       timing: `${span(row.behindMs)} behind`,
     }
+  }
+  if (build.status === 'building' && build.queued) {
+    return { light: 'yellow', caution: false, title: `A build is queued behind others and has not started. This page: ${rendered}.`, timing: null }
   }
   if (build.status === 'building') {
     const since = build.lastBuild ? ` since ${timeShort(build.lastBuild, now)}` : ''

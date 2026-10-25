@@ -97,3 +97,29 @@ test('shortRevision ignores unknown and blank', () => {
   assert.equal(shortRevision('  '), null)
   assert.equal(shortRevision(R1), 'abc1234')
 })
+
+test('building without the queued flag still reads building, as an older payload does', () => {
+  const v = describeBuildCurrency({
+    renderedRevision: R1, renderedSeq: 3, savedRevision: R2, savedSeq: 4,
+    status: 'building', lastBuild: new Date().toISOString(),
+  })
+  assert.equal(v.state, 'stale-building')
+})
+
+test('a queued build is never called building', () => {
+  const same = describeBuildCurrency({
+    renderedRevision: R1, renderedSeq: 3, savedRevision: R1, savedSeq: 3,
+    status: 'building', queued: true, lastBuild: new Date().toISOString(),
+  })
+  assert.equal(same.state, 'queued')
+  assert.equal(same.loud, false)
+  assert.match(same.label, /queued, not started/)
+  assert.doesNotMatch(same.label, /building/)
+  const behind = describeBuildCurrency({
+    renderedRevision: R1, renderedSeq: 3, savedRevision: R2, savedSeq: 4,
+    status: 'building', queued: true, lastBuild: new Date().toISOString(),
+  })
+  assert.equal(behind.state, 'stale-queued')
+  assert.equal(behind.loud, false, 'a build waiting its turn is not a red flash')
+  assert.doesNotMatch(behind.label, /building/)
+})

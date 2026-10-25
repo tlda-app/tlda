@@ -517,7 +517,7 @@ function DocumentApp() {
         if (statusResp.ok) {
           const status = await statusResp.json()
           if (status.status === 'building') {
-            setState({ phase: 'loading', message: `Building ${projectName}...`, roomId })
+            setState({ phase: 'loading', message: status.queued === true ? `Waiting for a build of ${projectName} to start...` : `Building ${projectName}...`, roomId })
             // Poll until build completes, then retry
             const pollBuild = async () => {
               while (gen === loadGeneration) {

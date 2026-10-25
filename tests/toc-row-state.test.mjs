@@ -134,3 +134,11 @@ test('spans read down a column', () => {
   assert.equal(span(4 * 3600_000 + 12 * 60_000), '4h 12m')
   assert.equal(span(26 * 3600_000), '1d 2h')
 })
+
+test('a queued build says it has not started, and a running one still says running', () => {
+  const queued = rowState(CURRENT_ROW, { status: 'building', queued: true, lastBuild: '2026-09-19T11:50:00.000Z', logModified: null })
+  assert.equal(queued.light, 'yellow')
+  assert.match(queued.title, /queued behind others and has not started/)
+  assert.doesNotMatch(queued.title, /running/)
+  assert.match(rowState(CURRENT_ROW, RUNNING).title, /A build is running/)
+})

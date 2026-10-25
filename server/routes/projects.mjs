@@ -47,7 +47,12 @@ import {
   serializeProjectStoreOperation,
 } from '../lib/project-store.mjs'
 import { deriveBookCollections } from '../lib/book-collections.mjs'
-import { deleteProjectAndBuildSubmissions, serializedPublication, rerunFailedRevision, rebuildMissingArtifacts, acceptedRevisionBuildStatus } from '../lib/build-dispatch.mjs'
+import { deleteProjectAndBuildSubmissions, serializedPublication, rerunFailedRevision, rebuildMissingArtifacts, acceptedRevisionBuildStatus, isRevisionQueued } from '../lib/build-dispatch.mjs'
+
+// The wire status says `building` for a waiting build and a running one alike, as it
+// always has, so nothing that waits on it changes. This says which: true only while
+// the revision is queued and none of it has started.
+const buildIsQueued = (name, durableStatus) => durableStatus.status === 'building' && isRevisionQueued(name, durableStatus.sourceRevision)
 import { importProjectPromotionStream, validatePromotionName, writeProjectPromotionStream } from '../lib/project-promotion.mjs'
 import { promotionExportHeaders, requirePromotionExport, validatePromotionSourceOrigin } from '../lib/promotion-source.mjs'
 import { frozenClassroomArchiveTemplate } from '../lib/classroom-handout.mjs'
@@ -609,6 +614,7 @@ router.get('/:name', async (req, res) => {
   res.json({
     ...project,
     buildStatus: durableStatus.status,
+    buildQueued: buildIsQueued(req.params.name, durableStatus),
     buildPhase: durableStatus.phase,
     sourceRevision: durableStatus.sourceRevision,
     acceptSeq: durableStatus.acceptSeq,
@@ -1802,6 +1808,7 @@ router.get('/:name/toc-marks', requireRead, async (req, res) => {
     // ends, successfully or not, so its modification time is when it stopped.
     build: {
       status: durableStatus.status,
+      queued: buildIsQueued(req.params.name, durableStatus),
       lastBuild: project.lastBuild || null,
       logModified: await buildLogModifiedAsync(req.params.name),
       // WHY IT FAILED, which the row could not say. `tocRowState` rendered "the
@@ -1892,6 +1899,7 @@ router.get('/:name/build/status', requireRead, async (req, res) => {
 
   res.json({
     status: durableStatus.status,
+    queued: buildIsQueued(req.params.name, durableStatus),
     phase: durableStatus.phase,
     sourceRevision: durableStatus.sourceRevision,
     acceptSeq: durableStatus.acceptSeq,
@@ -1923,6 +1931,7 @@ router.get('/:name/build/errors', requireRead, async (req, res) => {
 
   res.json({
     building: durableStatus.status === 'building',
+    queued: buildIsQueued(req.params.name, durableStatus),
     phase: durableStatus.phase,
     status: durableStatus.status,
     sourceRevision: durableStatus.sourceRevision,
