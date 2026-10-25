@@ -22,6 +22,14 @@ const {
   snapToLattice,
   wOfClaim,
   DOT_MAX_EXTENT_VB,
+  BERKELEY_FIGURE,
+  CANDY_FIGURE,
+  FIGURE_DESCRIPTORS,
+  GUIDE_DATA_ROWS,
+  dotOwner,
+  waitForValue,
+  figureScreenCorners,
+  publishOjsValue,
 } = await import('./canvasMarksCore')
 
 function equal(actual: unknown, expected: unknown, label: string) {
@@ -229,6 +237,392 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
   const none = computeAnnotations([{ x: null, y: null, w: null }])
   equal(none.pointranges.length, 0, 'all empty, no pointranges')
   equal(none.hlines.length, 0, 'all empty, no hlines')
+}
+
+
+// --- per-figure descriptors -------------------------------------------
+// Berkeley must behave EXACTLY as before. The pairing test above calls
+// pairGuideDots with no second argument, so it already proves the default
+// is unchanged; this proves the descriptor carries that same default.
+{
+  equal(BERKELEY_FIGURE.selector, 'exercise-grid-no-solution-1', 'berkeley selector')
+  equal(BERKELEY_FIGURE.ojsName, 'berkeley', 'berkeley ojs name')
+  equal(BERKELEY_FIGURE.guideRows, GUIDE_DATA_ROWS, 'berkeley reuses the original rows')
+  equal(BERKELEY_FIGURE.lattice.x!.join(','), '0,1', 'berkeley x lattice')
+  equal(BERKELEY_FIGURE.lattice.y!.join(','), '0,1', 'berkeley y lattice')
+
+  // Explicit rows must give the same pairing as the default for Berkeley.
+  const circles = [
+    { cx: 10, cy: 100, r: 3 }, { cx: 20, cy: 100, r: 3 }, { cx: 30, cy: 100, r: 3 },
+    { cx: 10, cy: 10, r: 3 }, { cx: 20, cy: 10, r: 3 }, { cx: 30, cy: 10, r: 3 },
+  ]
+  const viaDefault = pairGuideDots(circles).map(p => `${p.x},${p.y}`).join(' ')
+  const viaDescriptor = pairGuideDots(circles, BERKELEY_FIGURE.guideRows)
+    .map(p => `${p.x},${p.y}`).join(' ')
+  equal(viaDescriptor, viaDefault, 'berkeley descriptor pairing is the default')
+}
+
+// Candy's descriptor must resolve: its guide rows pair to the declared
+// people, and a dot between guides snaps to a real person rather than a
+// fraction of one.
+{
+  equal(CANDY_FIGURE.selector, 'candy-lab-grid-1', 'candy selector')
+  // Without a marker an exhausted wait on the Candy page says nothing,
+  // so a dead lab would report nothing at all.
+  equal(CANDY_FIGURE.pageMarker, 'Draw our population', 'candy reports loudly on its own page')
+  equal(typeof BERKELEY_FIGURE.pageMarker, 'string', 'berkeley still has its marker')
+  equal(CANDY_FIGURE.ojsName, 'candy', 'candy ojs name')
+
+  // y=1 plots higher, so it is the SMALLER cy and pairs as the top row.
+  const circles = [
+    { cx: 10, cy: 100, r: 8 }, { cx: 20, cy: 100, r: 8 }, { cx: 30, cy: 100, r: 8 },
+    { cx: 40, cy: 10, r: 8 }, { cx: 50, cy: 10, r: 8 }, { cx: 60, cy: 10, r: 8 },
+  ]
+  const pairs = pairGuideDots(circles, CANDY_FIGURE.guideRows)
+  equal(
+    pairs.map(p => `${p.x},${p.y}`).join(' '),
+    '4,1 5,1 6,1 1,0 2,0 3,0',
+    'candy pairing: top row people 4-6 at y=1, bottom 1-3 at y=0',
+  )
+
+  // The fit those pairs produce must read a guide back as its own person.
+  const fit = fitAffine(pairs)
+  const p5 = viewBoxToData(fit, 50, 10)
+  close(p5.x, 5, 1e-9, 'candy fit reads person 5')
+  close(p5.y, 1, 1e-9, 'candy fit reads preference 1')
+
+  // Integer lattice: a dot landing at 7.4 is person 7, not 7.4 of a person.
+  equal(snapToLattice(7.4, CANDY_FIGURE.lattice.x), 7, 'candy x snaps to a person')
+  equal(snapToLattice(0.6, CANDY_FIGURE.lattice.y), 1, 'candy y snaps to a preference')
+  // People beyond the six guides are in the lattice: the guides calibrate,
+  // they do not limit which dots count.
+  equal(snapToLattice(9.6, CANDY_FIGURE.lattice.x), 10, 'person 10 is reachable')
+}
+
+// The registry holds both, and nothing collides.
+{
+  equal(FIGURE_DESCRIPTORS.length, 2, 'two figures registered')
+  const sels = FIGURE_DESCRIPTORS.map((f: { selector: string }) => f.selector)
+  const names = FIGURE_DESCRIPTORS.map((f: { ojsName: string }) => f.ojsName)
+  equal(new Set(sels).size, sels.length, 'selectors are distinct')
+  equal(new Set(names).size, names.length, 'ojs names are distinct')
+}
+
+
+// --- same page, both figures: the block cloud-worker found ------------
+// Every figure on a page shares one document shape and therefore one meta
+// namespace. Before per-figure ownership, each resolver read the other's
+// dots, published them under its own OJS name, and then blanked them as
+// off-figure strays. This is that page, as the rows readDots walks.
+{
+  const rows = [
+    // Berkeley's dot, written before figures were named: no `f` at all.
+    { key: 'canvasDot_shape:legacy', v: { x: 1, y: 0, w: 0, j: 1 } },
+    { key: 'canvasDot_shape:b1', v: { x: 0, y: 1, w: 1, j: 2, f: 'berkeley' } },
+    { key: 'canvasDot_shape:c1', v: { x: 7, y: 1, w: 0, j: 1, f: 'candy' } },
+    { key: 'canvasDot_shape:c2', v: { x: 3, y: 0, w: 1, j: 2, f: 'candy' } },
+  ]
+  const forFigure = (k: string) => rows.filter(r => dotOwner(r.v) === k)
+
+  equal(forFigure('berkeley').length, 2, 'berkeley sees its own dot and the legacy one')
+  equal(forFigure('candy').length, 2, 'candy sees only its own two')
+  // The decisive assertions: neither figure sees the other's data.
+  equal(forFigure('berkeley').some(r => r.v.x === 7), false, 'berkeley cannot see candy person 7')
+  equal(forFigure('candy').some(r => r.v.x === 0), false, 'candy cannot see berkeley x=0')
+  // Legacy rows must stay with Berkeley, or already-stored student dots
+  // would vanish from the table on first read after this change.
+  // rows[0].v, not a fresh literal: dotOwner takes { f?: unknown }, so an
+  // inline object with x/y/w/j trips excess-property checking. Asserting on
+  // the fixture's own legacy row is also the truer test -- it is a row
+  // carrying real data and no owner, which is exactly the stored shape this
+  // default exists for.
+  equal(dotOwner(rows[0].v), 'berkeley', 'untagged legacy row is berkeley')
+  equal(dotOwner({ f: 'candy' }), 'candy', 'tagged row is its figure')
+  equal(dotOwner({ f: 42 }), 'berkeley', 'non-string tag is not an owner')
+}
+
+// Annotations are per figure: Berkeley draws them, Candy does not, because
+// computeAnnotations buckets x at 0.5 and Candy's x is the person 1..10.
+{
+  equal(BERKELEY_FIGURE.annotate, true, 'berkeley annotates')
+  equal(CANDY_FIGURE.annotate, false, 'candy does not')
+  // Show why: every Candy x collapses into one bucket.
+  const asCandy = computeAnnotations([
+    { x: 1, y: 0, w: 0 },
+    { x: 10, y: 1, w: 0 },
+  ])
+  equal(asCandy.pointranges.length, 1, 'candy xs would collapse to a single column')
+}
+
+
+// --- waiting for a runtime that is not there yet ----------------------
+// The cold-load regression: Quarto boots OJS asynchronously, the resolver
+// attached first, read the runtime once, and degraded to resolver-only for
+// the life of the frame -- no live table, no <figure>_marks, silently.
+{
+  // A fake clock, so this stays a pure test with no DOM and no real time.
+  const makeClock = () => {
+    const queue: { id: number; fn: () => void }[] = []
+    let next = 1
+    return {
+      setTimer: (fn: () => void) => { const id = next++; queue.push({ id, fn }); return id },
+      clearTimer: (h: unknown) => { const i = queue.findIndex(q => q.id === h); if (i >= 0) queue.splice(i, 1) },
+      tick: (n: number) => { for (let k = 0; k < n; k++) { const j = queue.shift(); if (!j) return k; j.fn() } return n },
+      pending: () => queue.length,
+    }
+  }
+  function opts(c: { setTimer: (fn: () => void) => number; clearTimer: (h: unknown) => void }) {
+    return { attempts: 40, intervalMs: 250, setTimer: c.setTimer, clearTimer: c.clearTimer }
+  }
+
+  // THE REGRESSION TEST. The runtime appears only on the 6th probe, which is
+  // exactly what a one-shot read cannot survive: reading once returns null
+  // and the live figure is lost. The bounded wait must still install it.
+  {
+    const clock = makeClock()
+    let probes = 0
+    const runtime = { define: () => {} }
+    let got: unknown = null
+    let gaveUp = false
+    waitForValue(() => (++probes >= 6 ? runtime : null), v => { got = v }, () => { gaveUp = true }, opts(clock))
+    equal(got, null, 'not ready on the first probe -- a one-shot read would stop here')
+    clock.tick(10)
+    equal(got, runtime, 'bounded wait installs the runtime once it appears')
+    equal(gaveUp, false, 'did not give up')
+    equal(probes, 6, 'stopped probing as soon as it had it')
+  }
+
+  // Already there: no waiting at all.
+  {
+    const clock = makeClock()
+    const runtime = { define: () => {} }
+    let got: unknown = null
+    waitForValue(() => runtime, v => { got = v }, () => {}, opts(clock))
+    equal(got, runtime, 'ready immediately')
+    equal(clock.pending(), 0, 'no timer scheduled when it is already there')
+  }
+
+  // Never appears: give up, bounded, and say so exactly once.
+  {
+    const clock = makeClock()
+    let gaveUp = 0
+    let probes = 0
+    waitForValue(() => { probes++; return null }, () => {}, () => { gaveUp++ }, opts(clock))
+    clock.tick(100)
+    equal(gaveUp, 1, 'gave up exactly once')
+    equal(probes, 40, 'bounded by the attempt count')
+    equal(clock.pending(), 0, 'nothing left scheduled')
+  }
+
+  // Cancel is the teardown path: a pending wait must not install a panel
+  // into a frame the resolver has already finished with.
+  {
+    const clock = makeClock()
+    let got: unknown = null
+    let gaveUp = false
+    const cancel = waitForValue(() => null, v => { got = v }, () => { gaveUp = true }, opts(clock))
+    cancel()
+    clock.tick(100)
+    equal(got, null, 'cancelled wait never installs')
+    equal(gaveUp, false, 'cancelled wait does not report giving up either')
+    equal(clock.pending(), 0, 'cancel cleared the timer')
+    cancel() // second cancel must be harmless
+  }
+}
+
+
+// --- the figure must land in the same place at every zoom -------------
+// The host scales the iframe element by the camera zoom; the image's rect
+// comes from inside that frame, unscaled. Adding them without the scale
+// is right only at 1:1, and wrong in proportion to how far the figure
+// sits from the frame's origin. Candy's lab grid is ~15480px into a
+// 39990px-wide deck frame, which is why it died at ordinary zooms while
+// Berkeley, ~322px in, kept working.
+{
+  const LAYOUT_W = 39990            // the deck frame's unscaled width
+  const IMG = { left: 15480, top: 263, right: 15480 + 1032, bottom: 263 + 442 }
+  const FRAME_ORIGIN = { left: 40, top: 70 }
+
+  // tldraw's mapping, modelled: page = screen / z - cameraOffset.
+  const screenToPage = (z: number, cam: { x: number; y: number }) =>
+    (pt: { x: number; y: number }) => ({ x: pt.x / z - cam.x, y: pt.y / z - cam.y })
+
+  // The figure occupies ONE rectangle in page space. Whatever the zoom,
+  // resolving its corners must give that same rectangle.
+  const pageRectAtZoom = (z: number) => {
+    const frame = { left: FRAME_ORIGIN.left, top: FRAME_ORIGIN.top, width: LAYOUT_W * z }
+    const c = figureScreenCorners(IMG, frame, LAYOUT_W)
+    const toPage = screenToPage(z, { x: FRAME_ORIGIN.left / z, y: FRAME_ORIGIN.top / z })
+    const p0 = toPage({ x: c.x0, y: c.y0 })
+    const p1 = toPage({ x: c.x1, y: c.y1 })
+    return { x: p0.x, y: p0.y, w: p1.x - p0.x, h: p1.y - p0.y }
+  }
+
+  const ref = pageRectAtZoom(1)
+  close(ref.x, IMG.left, 1e-6, 'at zoom 1 the figure sits at its own offset')
+  close(ref.w, 1032, 1e-6, 'and is its own width')
+
+  for (const z of [0.5, 0.9, 1.0, 1.4]) {
+    const got = pageRectAtZoom(z)
+    close(got.x, ref.x, 1e-6, `figure x is zoom-invariant at z=${z}`)
+    close(got.y, ref.y, 1e-6, `figure y is zoom-invariant at z=${z}`)
+    close(got.w, ref.w, 1e-6, `figure width is zoom-invariant at z=${z}`)
+    close(got.h, ref.h, 1e-6, `figure height is zoom-invariant at z=${z}`)
+  }
+
+  // A scale of 1 must leave the old arithmetic unchanged, so the chapter
+  // case that always worked keeps working.
+  {
+    const frame = { left: FRAME_ORIGIN.left, top: FRAME_ORIGIN.top, width: LAYOUT_W }
+    const c = figureScreenCorners(IMG, frame, LAYOUT_W)
+    close(c.x0, FRAME_ORIGIN.left + IMG.left, 1e-9, 'unscaled frame is the plain sum')
+  }
+
+  // A frame with no layout width must not divide by zero.
+  {
+    const c = figureScreenCorners(IMG, { left: 0, top: 0, width: 0 }, 0)
+    close(c.x0, IMG.left, 1e-9, 'degenerate frame falls back to scale 1')
+  }
+}
+
+// --- a deck that builds its slide DOM after the frame loads ----------
+// The frame controller commits as soon as the iframe fires `load`, but a
+// reveal deck is still constructing slides then, so the figure's <img>
+// does not exist yet. Reading once and returning a silent no-op is why
+// the Candy lab attached on a warm reload and never on a cold one: five
+// cold loads, no resolver, no panel, not one log line.
+{
+  const clock = () => {
+    const q: { id: number; fn: () => void }[] = []
+    let n = 1
+    return {
+      setTimer: (fn: () => void) => { const id = n++; q.push({ id, fn }); return id },
+      clearTimer: (h: unknown) => { const i = q.findIndex(x => x.id === h); if (i >= 0) q.splice(i, 1) },
+      tick: (k: number) => { for (let i = 0; i < k; i++) { const j = q.shift(); if (!j) return; j.fn() } },
+    }
+  }
+  function opts(c: { setTimer: (fn: () => void) => number; clearTimer: (h: unknown) => void }) {
+    return { attempts: 40, intervalMs: 250, setTimer: c.setTimer, clearTimer: c.clearTimer }
+  }
+
+  // The figure arrives on the 12th probe, long after the load event.
+  {
+    const c = clock()
+    const figure = { tagName: 'IMG', src: 'x/candy-lab-grid-1.svg' }
+    let probes = 0
+    let attached: unknown = null
+    let reportedMissing = false
+    waitForValue(
+      () => (++probes >= 12 ? figure : null),
+      f => { attached = f },
+      () => { reportedMissing = true },
+      opts(c),
+    )
+    equal(attached, null, 'not there at commit -- a one-shot read stops here and goes silent')
+    c.tick(20)
+    equal(attached, figure, 'the late figure still gets a resolver')
+    equal(reportedMissing, false, 'and it is not reported missing')
+  }
+
+  // A page that genuinely lacks the figure must still say so, once, after
+  // the bound -- the loud case must not become permanently silent.
+  {
+    const c = clock()
+    let reported = 0
+    waitForValue(() => null, () => {}, () => { reported++ }, opts(c))
+    c.tick(60)
+    equal(reported, 1, 'a genuinely absent figure is still reported, exactly once')
+  }
+
+  // Teardown before the figure arrives must not attach afterwards.
+  {
+    const c = clock()
+    let attached = false
+    const cancel = waitForValue(() => null, () => { attached = true }, () => {}, opts(c))
+    cancel()
+    c.tick(60)
+    equal(attached, false, 'a torn-down wait never attaches to a dead frame')
+  }
+}
+
+// --- taking an OJS name without poisoning it -------------------------
+// Observable does not throw on a duplicate name: it resolves BOTH
+// variables to "defined more than once". So a resolver that calls define
+// on a name the page already holds breaks it rather than taking it over,
+// which is why the Candy slide could not carry its own candy_marks = []
+// empty state and had to hide every OJS error instead.
+{
+  // A stub with Observable's actual semantics: define appends (duplicates
+  // are allowed and are the bug), redefine throws when nothing holds the
+  // name, and a variable from variable() appends when first defined.
+  const makeModule = () => {
+    const defs: { name: string; value: unknown }[] = []
+    return {
+      defs,
+      define(name: string, _inputs: string[], definition: () => unknown) {
+        defs.push({ name, value: definition() })
+      },
+      redefine(name: string, value: unknown) {
+        const hit = defs.find(d => d.name === name)
+        if (!hit) throw new Error(name + ' is not defined')
+        hit.value = value
+      },
+      variable() {
+        return {
+          define(name: string, _inputs: string[], definition: () => unknown) {
+            defs.push({ name, value: definition() })
+          },
+        }
+      },
+    }
+  }
+  const live = (m: { defs: { name: string }[] }, name: string) =>
+    m.defs.filter(d => d.name === name).length
+
+  // THE REGRESSION TEST: the page carries a fallback, then the resolver
+  // attaches. Exactly one definition must survive, holding the rows.
+  {
+    const mod = makeModule()
+    mod.define('candy_marks', [], () => [])
+    equal(live(mod, 'candy_marks'), 1, 'page fallback is the only definition')
+    const rows = [{ j: 1, x: 9, y: 1, w: 1 }]
+    publishOjsValue(mod, 'candy_marks', rows, { variable: null })
+    equal(live(mod, 'candy_marks'), 1, 'still exactly one definition -- not poisoned')
+    equal(mod.defs.find(d => d.name === 'candy_marks')!.value, rows, 'and it holds the rows')
+  }
+
+  // No page fallback: the resolver takes the name itself.
+  {
+    const mod = makeModule()
+    const own: { variable: unknown } = { variable: null }
+    const rows = [{ j: 1, x: 2, y: 0, w: 0 }]
+    publishOjsValue(mod, 'candy_marks', rows, own as never)
+    equal(live(mod, 'candy_marks'), 1, 'took the free name')
+    equal(own.variable !== null, true, 'kept its own variable handle')
+  }
+
+  // Re-attach must reuse the handle, never declare the name twice.
+  {
+    const mod = makeModule()
+    const own: { variable: unknown } = { variable: null }
+    publishOjsValue(mod, 'candy_marks', [{ j: 1, x: 1, y: 0, w: 0 }], own as never)
+    const first = own.variable
+    publishOjsValue(mod, 'candy_marks', [{ j: 2, x: 5, y: 1, w: 1 }], own as never)
+    publishOjsValue(mod, 'candy_marks', [{ j: 3, x: 7, y: 1, w: 0 }], own as never)
+    equal(live(mod, 'candy_marks'), 1, 'three pushes, still one definition')
+    equal(own.variable, first, 'reused the same variable handle')
+    const held = mod.defs.find(d => d.name === 'candy_marks')!.value as { j: number }[]
+    equal(held[0].j, 3, 'holds the latest value')
+  }
+
+  // Two figures on one page keep separate names.
+  {
+    const mod = makeModule()
+    publishOjsValue(mod, 'berkeley_marks', [{ j: 1 }], { variable: null })
+    publishOjsValue(mod, 'candy_marks', [{ j: 2 }], { variable: null })
+    equal(live(mod, 'berkeley_marks'), 1, 'berkeley has one')
+    equal(live(mod, 'candy_marks'), 1, 'candy has one')
+  }
 }
 
 console.log('canvasMarksInput.test.mts: ok')

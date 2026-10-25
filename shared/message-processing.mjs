@@ -1,5 +1,6 @@
 // message-processing.mjs — shared pipeline for chat message text processing.
 // Used by MCP chat()/compose(), daemon rechat RPC, and server unquote-file.
+import { describeFetchError } from './fetch-error.mjs'
 import fs from 'fs'
 import path from 'path'
 import { guessMimeType, resolveFilePath, uploadBufferToServer, uploadFileToServer } from './chat-file-processing.mjs'
@@ -217,11 +218,16 @@ export async function uploadAttachments(inlineAttachments, serverBaseUrl) {
           if (rewritten.missing.length) att.depsMissing = rewritten.missing
         }
       } catch (err) {
-        console.error('[message-processing] upload failed:', att.path, err.message)
+        const reason = describeFetchError(err, serverBaseUrl)
+        console.error('[message-processing] upload failed:', att.path, reason)
         att.broken = true
+        att.error = `upload to ${serverBaseUrl} failed: ${reason}`
       }
     } else {
       att.broken = true
+      att.error = att.path
+        ? `no file at ${att.path} as seen from this process (cwd ${process.cwd()})`
+        : 'no path'
     }
   }
 }

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -290,5 +291,70 @@ test('eighteen synthetic solutions render once with the solution filter also dec
     assert.doesNotMatch(handout, /Synthetic solution/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a page with math carries its KaTeX and links nothing outside the page output', async () => {
+  const course = tempDir('tlda-classroom-math-course-')
+  const dir = tempDir('tlda-classroom-math-')
+  try {
+    fs.cpSync(COURSE, course, { recursive: true })
+    // The course declares the katex method and no directory: Quarto's default
+    // for that is a CDN link at katex@latest.
+    const quartoPath = path.join(course, '_quarto.yml')
+    const quarto = YAML.parse(fs.readFileSync(quartoPath, 'utf8'))
+    quarto.format = { 'live-html': { 'html-math-method': 'katex', 'include-in-header': { text: '<script>window.courseMacros = true</script>' } } }
+    fs.writeFileSync(quartoPath, YAML.stringify(quarto))
+    fs.writeFileSync(path.join(course, 'homework/_metadata.yml'), 'format:\n  html:\n    callout-appearance: simple\n')
+    const homework = path.join(course, 'homework/hw1.qmd')
+    fs.appendFileSync(homework, '\n\nThe mean is $\\bar{x} = \\frac{1}{n}\\sum_i x_i$.\n')
+
+    const rendered = await renderHomeworkVariants({ sourceRoot: course, outDir: dir, outputStem: 'hw1', ...TOOLING })
+    for (const page of [rendered.handoutHtml, rendered.solutionHtml]) {
+      const html = fs.readFileSync(page, 'utf8')
+      assert.match(html, /class="math/, `${path.basename(page)} has no math`)
+      assert.deepEqual(html.match(/(?:src|href)=["']https?:[^"']*/g) ?? [], [], `${path.basename(page)} links an outside origin`)
+      assert.doesNotMatch(html, /katex@latest/)
+      const css = html.match(/href=["']([^"']*katex\.min\.css)["']/)?.[1]
+      assert.ok(css, `${path.basename(page)} names no KaTeX stylesheet`)
+      assert.ok(fs.existsSync(path.join(path.dirname(page), css)), `${css} is not beside the page`)
+      assert.ok(fs.existsSync(path.join(path.dirname(page), path.dirname(css), 'fonts')), 'KaTeX fonts are not carried')
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(course, { recursive: true, force: true })
+  }
+})
+
+test('a symlinked include directory stages every name the build resolves an include through', () => {
+  // The course's real layout: `chapters/shared` is a symlink to `../shared`, a chapter
+  // includes `shared/shared-code.qmd`, and that file includes `/shared/shared-style.qmd`.
+  // A build that renders the chapter as a single document resolves the second include
+  // against the chapter's own directory, i.e. `chapters/shared/shared-style.qmd`.
+  const course = tempDir('tlda-classroom-links-course-')
+  const dir = tempDir('tlda-classroom-links-')
+  try {
+    const write = (file, text) => { fs.mkdirSync(path.dirname(path.join(course, file)), { recursive: true }); fs.writeFileSync(path.join(course, file), text) }
+    write('_quarto.yml', 'project:\n  type: book\nbook:\n  title: Linked\n  chapters:\n    - index.qmd\n    - chapters/c.qmd\n')
+    write('index.qmd', '# Index\n')
+    write('shared/shared-code.qmd', 'Code.\n\n{{< include /shared/shared-style.qmd >}}\n')
+    write('shared/shared-style.qmd', 'Style.\n')
+    write('chapters/c.qmd', '# C\n\n{{< include shared/shared-code.qmd >}}\n')
+    fs.symlinkSync('../shared', path.join(course, 'chapters/shared'))
+
+    const fixture = generateClassroomFixture({ sourceRoot: course, outDir: dir, homeworkPath: 'chapters/c.qmd' })
+    for (const staged of ['chapters/shared/shared-code.qmd', 'chapters/shared/shared-style.qmd', 'shared/shared-code.qmd', 'shared/shared-style.qmd']) {
+      assert.ok(fs.existsSync(path.join(dir, staged)), `${staged} is staged`)
+      assert.ok(fixture.copiedFiles.includes(staged), `${staged} is in the fixture's file list`)
+      assert.equal(fs.lstatSync(path.join(dir, staged)).isSymbolicLink(), false, `${staged} carries bytes, not a link`)
+    }
+    // The build's single-document render of the chapter, with no project file above it,
+    // is the one that failed: "could not find .../chapters/shared/shared-style.qmd".
+    fs.rmSync(path.join(dir, '_quarto.yml'))
+    const rendered = spawnSync('quarto', ['render', 'chapters/c.qmd', '--no-execute'], { cwd: dir, encoding: 'utf8' })
+    assert.equal(rendered.status, 0, `${rendered.stdout}${rendered.stderr}`)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(course, { recursive: true, force: true })
   }
 })

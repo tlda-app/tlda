@@ -32,6 +32,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
     sourceRevision: string | null
     acceptSeq: number | null
     buildStatus: string | null
+    buildQueued: boolean
     lastBuild: string | null
   } | null>(null)
   const prevHashRef = useRef<string | null>(null)
@@ -86,6 +87,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
           sourceRevision: config.sourceRevision ?? null,
           acceptSeq: typeof config.acceptSeq === 'number' ? config.acceptSeq : null,
           buildStatus: config.buildStatus ?? null,
+          buildQueued: config.buildQueued === true,
           lastBuild: config.lastBuild ?? null,
         })
       } catch {
@@ -113,6 +115,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
     savedRevision: saved?.sourceRevision ?? null,
     savedSeq: saved?.acceptSeq ?? null,
     status: saved?.buildStatus ?? null,
+    queued: saved?.buildQueued === true,
     lastBuild: saved?.lastBuild ?? null,
   })
   // The wheel gains one entry, red-little in the same styling, when the
@@ -120,7 +123,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
   // build failed). Normal building transients stay grey — no red flash on
   // every edit.
   const savedHash = shortRevision(saved?.sourceRevision) ?? (Number.isInteger(saved?.acceptSeq) ? `·${saved?.acceptSeq}` : null)
-  const unbuiltEntry = (verdict.loud || verdict.state === 'stale-building') && savedHash
+  const unbuiltEntry = (verdict.loud || verdict.state === 'stale-building' || verdict.state === 'stale-queued') && savedHash
     ? {
         text: `${savedHash} · ${verdict.state === 'failed' ? 'build failed' : 'not built'}`,
         title: verdict.label,

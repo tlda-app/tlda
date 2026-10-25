@@ -31,6 +31,10 @@ export interface DocConfig {
   renderer?: string
   documentFormat?: string
   buildStatus?: string
+  /** True only while the build is waiting for a slot and none of it has started; `buildStatus` stays `building`. */
+  buildQueued?: boolean
+  /** Whether the build wrote `toc.json`; absent on a server that does not say, which means ask. */
+  tocAvailable?: boolean
   buildPhase?: string | null
   sourceRevision?: string | null
   acceptSeq?: number | null

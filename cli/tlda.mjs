@@ -17,7 +17,7 @@ import { stringify as stringifyYaml } from 'yaml'
 import { collectSourceFiles, collectProjectSourceHashes, readForUpload, splitServerSourcePathsByManifest, withReferencedRoots } from './lib/source-files.mjs'
 import { diffSourceHashes, isIgnoredSourceDir, isQuartoRenderOutput, isSourceFilePath, normalizeSourceManifest } from '../shared/source-manifest.mjs'
 import { collectHtmlArtifactFiles, htmlArtifactMainForSource } from './lib/html-artifact-files.mjs'
-import { copyClassroomFiles, copyRenderedVariantProject, renderHomeworkVariants } from './lib/classroom-render.mjs'
+import { classroomSetupRecords, copyClassroomFiles, copyRenderedVariantProject, renderHomeworkVariants } from './lib/classroom-render.mjs'
 import {
   loadCliConfig, saveCliConfig, loadServerConfig, initConfig, resolveConfig, listEnvironments, getServerUrl, getFleetServerUrl, getRwToken, getReadToken, saveTokens, getActiveEnvName, DEFAULT_PORT,
   CONFIG_DIR, hasTls, TLS_CA_PATH, getManagedBots, getManagedBotEnvironments, getMachineId,
@@ -4043,7 +4043,7 @@ async function cmdErrors() {
 
   if (data.building) {
     const phase = data.phase ? ` (${data.phase})` : ''
-    console.log(`[building${phase}...]`)
+    console.log(data.queued ? `[queued${phase}: waiting for the executor, not started...]` : `[building${phase}...]`)
   } else if (data.lastBuild) {
     const ago = Math.round((Date.now() - new Date(data.lastBuild).getTime()) / 1000)
     const stamp = ago < 60 ? `${ago}s ago` : ago < 3600 ? `${Math.round(ago / 60)}m ago` : `${Math.round(ago / 3600)}h ago`
@@ -4349,18 +4349,9 @@ async function publishClassroomAssignment({
     )
   }
   const classroomHeaders = { 'x-tlda-student-token': classroomToken }
-  const assignment = await api('POST', `/api/classroom/courses/${encodeURIComponent(courseId)}/assignments`, {
-    id: assignmentId,
-    title: assignmentTitle,
-    dueAt,
-    solutionsDocKey,
-    ...(solutionsVersion ? { solutionsVersion } : {}),
-    sourceDocKey,
-    handoutDocKey,
-    bookPageFile: rendered.solutionOutput,
-    handoutFilter,
-    solutionFilter,
-  }, { headers: classroomHeaders })
+  const setupRecords = classroomSetupRecords({ rendered, assignmentId, assignmentTitle, dueAt,
+    solutionsDocKey, solutionsVersion, sourceDocKey, handoutDocKey, handoutFilter, solutionFilter })
+  const assignment = await api('POST', `/api/classroom/courses/${encodeURIComponent(courseId)}/assignments`, setupRecords.assignment, { headers: classroomHeaders })
   // The frozen template is read as SOURCE TEXT, not served: strayAnswers diffs
   // the student's uploaded QMD against it line by line, and missingAnswers reads
   // the answer-block ids out of it. So it has to be a QMD, and specifically the
@@ -4383,9 +4374,7 @@ async function publishClassroomAssignment({
   // publish operation creates a new source revision each time and restarts the
   // very build this request is waiting for.
   const templateFile = rendered.handoutSource
-  const frozen = await finishCliOperation('classroom template freeze', () => api('PUT', `/api/classroom/assignments/${encodeURIComponent(assignmentId)}/template`, {
-    templateDocKey: sourceDocKey, templateFile, templateSourceFile: rendered.homeworkPath,
-  }, { headers: classroomHeaders }))
+  const frozen = await finishCliOperation('classroom template freeze', () => api('PUT', `/api/classroom/assignments/${encodeURIComponent(assignmentId)}/template`, setupRecords.template, { headers: classroomHeaders }))
 
   console.log(green('Classroom setup complete.'))
   console.log(`Course: ${course.title || courseTitle} (${course.id || courseId})`)

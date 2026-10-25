@@ -126,8 +126,9 @@ import { BUFFER_BACKPRESSURE_PAUSE_AT } from '../daemon/broker-transport.mjs'
 import { EditOperationStore } from '../daemon/edit-operation-store.mjs'
 import { reconcileDaemonRoster } from '../daemon/roster-reconcile.mjs'
 import { createAgentLauncher } from '../agent-launch/agent-launch.mjs'
+import { createAssertKickoffDelivered } from '../daemon/kickoff-delivered.mjs'
 import { launchMintProcess } from '../agent-launch/index.mjs'
-import { listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
+import { listRunningSessionNames, listSessionNames, readKickoffMark, sessionConfirmedDead, sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { sanitizeSessionName } from '../agent-launch/identity.mjs'
 import { resolvePartialMintRuntime } from '../daemon/partial-mint-runtime-recovery.mjs'
 import { resolvePartialMintPermissionAuthority } from '../daemon/partial-mint-permission-authority.mjs'
@@ -761,6 +762,10 @@ const sourceSync = createGitSyncManager({
       type: 'daemon-warning', project, warning: `sync-refused:${status}`, message: reason, head, revision, workBranch,
       ...(status === 'not-on-work-branch' || status === 'WrongHead' || status === 'conflicted' || status === 'unrelated-histories' ? { severity: 'critical' } : {}),
     })
+  },
+  onSourceStartupWarning: ({ project, sourceDir, reason, observedAt }) => {
+    sendMsg({ type: 'daemon-warning', project, warning: 'source-startup-warning',
+      message: reason, sourceDir, observedAt })
   },
   // And the all-clear, without which the badge above could only ever be raised.
   //
@@ -1912,6 +1917,7 @@ daemonMintCore = createDaemonMintCore({
 })
 
 const wakeMint = createDaemonWakeCore({
+  assertKickoffDelivered: createAssertKickoffDelivered({ readKickoffMark, tmuxSocket: TMUX_SOCKET }),
   store: mintStore,
   targetDaemonKey: `${MACHINE_ID}:${ACTIVE_ENV}`,
   recoverExistingRuntime: recoverPartialMintRuntime,

@@ -96,6 +96,7 @@ export type SvgCircle = { cx: number; cy: number; r: number }
  */
 export function pairGuideDots(
   circles: SvgCircle[],
+  guideRows: VPoint[] = GUIDE_DATA_ROWS,
 ): { cx: number; cy: number; x: number; y: number }[] {
   if (circles.length !== 6) {
     throw new Error(`canvas-marks: expected 6 guide circles, found ${circles.length}`)
@@ -115,7 +116,7 @@ export function pairGuideDots(
       `canvas-marks: guide dots do not split 3+3 (top=${top.length}, bottom=${bottom.length})`,
     )
   }
-  const rows = GUIDE_DATA_ROWS
+  const rows = guideRows
   // Top row, left to right: frame rows 6, 5, 4. Bottom: rows 3, 2, 1.
   const order = [rows[5], rows[4], rows[3], rows[2], rows[1], rows[0]]
   return [...top, ...bottom].map((c, i) => ({ cx: c.cx, cy: c.cy, x: order[i].x, y: order[i].y }))
@@ -295,6 +296,154 @@ export function isDot(
 export const dotMetaKey = (shapeId: string) => `canvasDot_${shapeId}` as const
 
 /**
+ * WHOSE DATUM A STORED ROW IS.
+ *
+ * Every figure on a page shares one document shape and therefore one meta
+ * namespace. Without an owner each resolver would read the other's dots,
+ * publish them under its own OJS name, and then blank them as off-figure
+ * strays. A row written before figures were named carries no `f` and is
+ * Berkeley's — that default is what keeps already-stored student dots
+ * resolving instead of silently emptying on first read.
+ */
+export const dotOwner = (v: { f?: unknown }): string =>
+  typeof v.f === 'string' ? v.f : 'berkeley'
+
+/**
+ * Wait, briefly, for something that is not there yet.
+ *
+ * Quarto boots its OJS runtime asynchronously, so the resolver can attach
+ * before the runtime exists. Reading it once and giving up is what left a
+ * cold load with no live table and no `<figure>_marks`, silently, until
+ * something reloaded the frame -- observed on the Candy lab, 1 load in 5.
+ *
+ * `probe` returns the thing or null. `onReady` runs on the first non-null
+ * probe; `onGiveUp` runs if the attempts are exhausted. Both are called at
+ * most once, and neither runs after the returned cancel. The timer is
+ * injected so this is testable without a DOM or a real clock.
+ */
+/**
+ * The figure's corners, in top-window screen pixels.
+ *
+ * TWO COORDINATE SPACES MEET HERE, AND THEY ARE NOT THE SAME SCALE. The
+ * image's rect comes from inside the iframe, in that document's own layout
+ * pixels. The iframe's rect comes from the host, where the canvas has
+ * already scaled the element by the camera zoom (and by any CSS scaling of
+ * the shape). Adding the first to the second is only correct at 1:1.
+ *
+ * The error is `img.left * (1 - scale)`, so it grows with the figure's
+ * distance from the frame's origin. A chapter figure a few hundred pixels
+ * in drifts harmlessly; a deck figure 15000px into a 40000px-wide slide
+ * frame moves thousands of pixels at an ordinary zoom, every stroke's
+ * centroid then fails the dot gate, and the lab goes silently dead --
+ * measured as 0 of 5 strokes resolving at zoom 0.9 and 1 of 1 at zoom 1.0.
+ *
+ * The scale is taken from the frame itself rather than from the camera, so
+ * it also covers CSS scaling of the shape; with nothing else scaling it
+ * equals the zoom.
+ */
+export function figureScreenCorners(
+  img: { left: number; top: number; right: number; bottom: number },
+  frame: { left: number; top: number; width: number },
+  frameLayoutWidth: number,
+): { x0: number; y0: number; x1: number; y1: number } {
+  const scale = frameLayoutWidth > 0 ? frame.width / frameLayoutWidth : 1
+  return {
+    x0: frame.left + img.left * scale,
+    y0: frame.top + img.top * scale,
+    x1: frame.left + img.right * scale,
+    y1: frame.top + img.bottom * scale,
+  }
+}
+
+/**
+ * The slice of Observable's runtime this file needs. Declared here rather
+ * than cast away, so the two calls below are checked.
+ */
+export type OjsVariableLike = {
+  define: (name: string, inputs: string[], definition: () => unknown) => unknown
+}
+export type OjsModuleLike = {
+  define: (name: string, inputs: string[], definition: () => unknown) => unknown
+  redefine: (name: string, value: unknown) => unknown
+  variable: () => OjsVariableLike
+}
+
+/**
+ * Put a value under an OJS name, superseding whatever holds it.
+ *
+ * REDEFINE FIRST. Observable does not throw when a name is declared twice:
+ * it resolves BOTH variables to "defined more than once", so a second
+ * `define` poisons the name rather than taking it over. Defining first and
+ * falling back to redefine -- which this replaces -- therefore had its
+ * cases backwards, and the catch it relied on never ran. It is why a page
+ * could not carry its own `<figure>_marks = []` empty state: the resolver
+ * broke it on attach instead of superseding it.
+ *
+ * `redefine` DOES throw when nothing holds the name, which is the signal
+ * that this caller owns it. `own` carries that variable between calls so a
+ * re-attach reuses it instead of declaring a second one.
+ */
+export function publishOjsValue(
+  mod: OjsModuleLike,
+  name: string,
+  value: unknown,
+  own: { variable: OjsVariableLike | null },
+): void {
+  try {
+    mod.redefine(name, value)
+    return
+  } catch {
+    // Nothing holds the name yet; fall through and take it.
+  }
+  if (!own.variable) own.variable = mod.variable()
+  own.variable.define(name, [], () => value)
+}
+
+export function waitForValue<T>(
+  probe: () => T | null | undefined,
+  onReady: (value: T) => void,
+  onGiveUp: () => void,
+  opts: {
+    attempts: number
+    intervalMs: number
+    setTimer: (fn: () => void, ms: number) => unknown
+    clearTimer: (handle: unknown) => void
+  },
+): () => void {
+  let cancelled = false
+  let handle: unknown = null
+  let left = opts.attempts
+
+  const settleReady = (value: T) => {
+    cancelled = true
+    onReady(value)
+  }
+
+  const attempt = () => {
+    if (cancelled) return
+    const value = probe()
+    if (value != null) {
+      settleReady(value)
+      return
+    }
+    if (--left <= 0) {
+      cancelled = true
+      onGiveUp()
+      return
+    }
+    handle = opts.setTimer(attempt, opts.intervalMs)
+  }
+
+  attempt()
+
+  return () => {
+    if (cancelled) return
+    cancelled = true
+    if (handle !== null) opts.clearTimer(handle)
+  }
+}
+
+/**
  * One datum: x/y are the LATTICE values (what the table shows, what the
  * means consume); xr/yr keep the raw position (aim evidence — whether
  * people miss or the guides do). Optional for migration: keys written
@@ -431,3 +580,107 @@ export function computeAnnotations(dots: { x: number | null; y: number | null; w
   const hlines = [...overall.entries()].map(([w, ys]) => ({ y: mean(ys), w, n: ys.length }))
   return { pointranges, hlines }
 }
+
+/**
+ * WHAT MAKES ONE FIGURE DIFFERENT FROM ANOTHER.
+ *
+ * v1 resolved exactly one figure and said so in four places: the img
+ * selector, two OJS names, the guide rows and the lattice. The mechanism
+ * around them was already general — `fitAffine` takes its pairs,
+ * `snapToLattice` takes its ticks and a null axis passes through — so the
+ * only thing standing between this resolver and a second exercise was that
+ * those four facts were constants rather than arguments.
+ *
+ * This is that descriptor. A new exercise declares one; it does not get a
+ * copy of the resolver. Two attach functions would be two answers to the
+ * same question, and the second one is always the one nobody updates.
+ *
+ * `guideRows` is calibration ONLY — six circles at known data positions,
+ * fit to an affine map. It is not a claim about units, and the guides may
+ * jitter around the lattice while the ticks stay exact.
+ */
+export type FigureDescriptor = {
+  /** Stable id, for logs and for keying one attach per figure per frame. */
+  key: string
+  /** Substring of the figure's filename. The chunk label survives nowhere else. */
+  selector: string
+  /** OJS base name: `<ojsName>_marks` and `<ojsName>_live_table`. */
+  ojsName: string
+  /** The six guide circles' data positions, in the figure's own row order. */
+  guideRows: VPoint[]
+  /** Ticks per axis; null is a continuous axis and passes values through. */
+  lattice: { x: number[] | null; y: number[] | null }
+  /**
+   * Text that identifies the page this figure belongs to. Present and the
+   * figure missing is a selector bug and says so loudly; absent, the page
+   * never held the exercise and says nothing. Optional: a figure with no
+   * marker is simply quiet when it does not match.
+   */
+  pageMarker?: string
+  /**
+   * Whether the resolver draws its own mean annotations on the figure.
+   *
+   * `computeAnnotations` buckets x into two columns at 0.5 — Berkeley's
+   * departments. Candy's x is the person, 1 to 10, so every dot would fall
+   * in one bucket and the means would be drawn across a layout that does
+   * not exist. Candy's statistics belong in OJS beside the grid, computed
+   * from its rows, which is where the sampling and the estimate already
+   * live. A figure that wants different annotations declares its own; it
+   * does not inherit Berkeley's geometry by default.
+   */
+  annotate: boolean
+}
+
+export const BERKELEY_FIGURE: FigureDescriptor = {
+  key: 'berkeley',
+  selector: 'exercise-grid-no-solution-1',
+  ojsName: 'berkeley',
+  guideRows: GUIDE_DATA_ROWS,
+  lattice: BERKELEY_WARMUP_LATTICE,
+  pageMarker: "Berkeley Admissions and Simpson's Paradox",
+  annotate: true,
+}
+
+/**
+ * The Candy-day population grid, declared by candy-writer (chat#9787729).
+ * x is the person j, y is the preference (0 prefers A, 1 prefers B), and
+ * the ink colour is the prime that person chose — red 0, green 1. The
+ * group is NOT on the x axis deliberately: if the column were the prime,
+ * the colour would only repeat it and colouring a circle would stop being
+ * the student's elective choice.
+ *
+ * ORDER MATTERS AND IS NOT THE ORDER YOU WOULD WRITE.
+ * `pairGuideDots` sorts the circles by cy then cx and reads them back as
+ * `[rows[5], rows[4], rows[3], rows[2], rows[1], rows[0]]` — top row left
+ * to right, then bottom row left to right. So indices 3-5 are the TOP row
+ * (here y = 1, which plots higher and therefore has the smaller cy) in
+ * DESCENDING x, and 0-2 are the bottom row the same way. Writing these
+ * ascending would calibrate the fit mirrored and every dot would land on
+ * the wrong person.
+ */
+export const CANDY_FIGURE: FigureDescriptor = {
+  key: 'candy',
+  selector: 'candy-lab-grid-1',
+  ojsName: 'candy',
+  guideRows: [
+    { x: 3, y: 0 },
+    { x: 2, y: 0 },
+    { x: 1, y: 0 },
+    { x: 6, y: 1 },
+    { x: 5, y: 1 },
+    { x: 4, y: 1 },
+  ],
+  lattice: { x: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], y: [0, 1] },
+  annotate: false,
+  // The slide that carries the grid. Without a marker an exhausted wait
+  // is silent, because silence is the correct answer for the hundreds of
+  // pages that simply are not this exercise -- which would leave a dead
+  // Candy lab reporting nothing at all. This is deliberately the heading
+  // of the slide holding the figure rather than the deck's title: if the
+  // two ever part company, the figure is what matters. Renaming that
+  // slide costs the loud report, not the resolver.
+  pageMarker: 'Draw our population',
+}
+
+/** Every figure the resolver will attach to. Order is not significant. */
+export const FIGURE_DESCRIPTORS: FigureDescriptor[] = [BERKELEY_FIGURE, CANDY_FIGURE]

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync, closeSync } from 'node:fs'
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, closeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -119,6 +119,114 @@ async function run(name, command, args, options = {}) {
   checkAbort()
 }
 function digest(path) { return createHash('sha256').update(readFileSync(path)).digest('hex') }
+// The role's installed scripts. The candidate checkout is their only source:
+// a deploy replaces the checkout, so anything installed from elsewhere drifts.
+function scriptNames() {
+  return ['role-apply-preview-config.sh', 'role-broker-drain.sh', 'role-deploy.mjs', 'role-ports.sh', 'role-serve.sh', 'role-start.sh', 'role-status.sh', 'role-stop.sh']
+}
+// A release from before the message broker has no drain gate; installing it
+// removes the broker release's.
+function optionalScript(name) { return name === 'role-broker-drain.sh' }
+function digestOrNull(path) { return existsSync(path) ? digest(path) : null }
+// An attempt recorded before the drain gate existed has no entry for it: absent.
+function recorded(scripts, name) { return scripts[name] === undefined && optionalScript(name) ? null : scripts[name] }
+function scriptDigests(dir) {
+  return Object.fromEntries(scriptNames().map(name => [name, existsSync(join(dir, name)) ? digest(join(dir, name)) : null]))
+}
+// Install the role scripts from the candidate checkout that now stands at
+// `checkout`, after the old role is stopped and before the candidate starts.
+// Each file is copied beside its target, byte-compared with the source, renamed
+// into place, and compared again at the target. The prior bytes are kept first,
+// so a rollback can put back exactly what was verified before this deploy.
+function candidateScripts(tree) {
+  const wanted = {}
+  for (const name of scriptNames()) {
+    const path = join(tree, 'scripts/imac-role', name)
+    if (!existsSync(path) && optionalScript(name)) { wanted[name] = null; continue }
+    if (!existsSync(path)) throw new Error(`candidate has no scripts/imac-role/${name}; refusing to start it on the installed script`)
+    wanted[name] = digest(path)
+  }
+  return wanted
+}
+function installRoleScripts() {
+  const sourceDir = join(checkout, 'scripts/imac-role'), binDir = join(role, 'bin')
+  const wanted = candidateScripts(checkout)
+  const backup = join(role, `.scripts-${attempt.sha}-${process.pid}`)
+  const before = scriptDigests(binDir)
+  if (JSON.stringify(before) !== JSON.stringify(Object.fromEntries(scriptNames().map(name => [name, recorded(attempt.before.scripts, name)])))) {
+    throw new Error(`installed role scripts changed since preflight: now ${JSON.stringify(before)}, preflight ${JSON.stringify(attempt.before.scripts)}`)
+  }
+  attempt.scripts = { backup, before, wanted }
+  save()
+  mkdirSync(backup, { recursive: true })
+  for (const name of scriptNames()) {
+    if (before[name] === null) continue
+    copyFileSync(join(binDir, name), join(backup, name))
+    if (digest(join(backup, name)) !== before[name]) throw new Error(`backup of installed ${name} differs from the bytes it copied`)
+  }
+  for (const name of scriptNames()) {
+    if (wanted[name] === null) { rmSync(join(binDir, name), { force: true }); continue }
+    const staged = join(binDir, `${name}.deploy-staging`)
+    copyFileSync(join(sourceDir, name), staged)
+    chmodSync(staged, 0o755)
+    if (digest(staged) !== wanted[name]) throw new Error(`staged ${name} (${digest(staged)}) differs from the candidate's (${wanted[name]})`)
+    renameSync(staged, join(binDir, name))
+  }
+  for (const name of scriptNames()) {
+    const installed = digestOrNull(join(binDir, name))
+    if (installed !== wanted[name]) throw new Error(`installed ${name} is ${installed || 'absent'}; the candidate's is ${wanted[name] || 'absent'}`)
+    emit(`role script ${name}: ${before[name] === wanted[name] ? 'already' : `${(before[name] || 'absent').slice(0, 12)} ->`} ${(wanted[name] || 'absent').slice(0, 12)}`)
+  }
+}
+function restoreRoleScripts() {
+  const binDir = join(role, 'bin')
+  if (!attempt.scripts) {
+    // Nothing was kept, so nothing was meant to change; the installed scripts must still be the verified ones.
+    const expected = attempt.before?.scripts
+    if (!expected) throw new Error(`rollback refuses to start: attempt ${attempt.sha} (${attempt.log}) recorded no preflight script hashes, so the installed scripts cannot be verified`)
+    const found = scriptDigests(binDir)
+    const changed = scriptNames().filter(name => found[name] !== recorded(expected, name))
+    if (changed.length) throw new Error(`rollback refuses to start: installed ${changed.join(', ')} differ from the verified preflight scripts and nothing was kept to restore them from`)
+    emit('rollback: installed role scripts match the verified preflight set')
+    return
+  }
+  const { backup, before } = attempt.scripts
+  for (const name of scriptNames()) {
+    const target = join(binDir, name)
+    if (before[name] === null) { rmSync(target, { force: true }); continue }
+    if (!existsSync(join(backup, name)) || digest(join(backup, name)) !== before[name]) throw new Error(`retained prior ${name} in ${backup} is missing or changed; cannot restore the verified script`)
+    const staged = `${target}.deploy-staging`
+    copyFileSync(join(backup, name), staged)
+    chmodSync(staged, 0o755)
+    if (digest(staged) !== before[name]) throw new Error(`staged prior ${name} (${digest(staged)}) differs from the verified one (${before[name]})`)
+    renameSync(staged, target)
+  }
+  const restored = scriptDigests(binDir)
+  for (const name of scriptNames()) if (restored[name] !== before[name]) throw new Error(`restored ${name} is ${restored[name]}; the prior verified script was ${before[name]}`)
+  emit('rollback: prior role scripts restored and verified')
+}
+// The settings the launcher will boot with, read as text and judged without running
+// anything: not the candidate's launcher, which an older candidate would run as a real
+// boot. The launcher checks the same rules again when it starts. A line the text cannot
+// show, such as a conditional assignment, is left to that second check.
+function checkRoleConfiguration() {
+  const file = join(role, 'config/imac.env')
+  const values = {}
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    const match = line.match(/^\s*(?:export\s+)?(IMAC_[A-Z0-9_]+)=(.*?)\s*$/)
+    if (match) values[match[1]] = match[2].replace(/^(["'])(.*)\1$/, '$2')
+  }
+  for (const name of ['IMAC_QUARTO_R', 'IMAC_EXECUTOR_BUILD_UTILITY_SMALL', 'IMAC_TESTING_PREVIEW_INTEGRATION', 'IMAC_PREVIEW_COURSE_PROJECT']) {
+    if (name in values && !/^[A-Za-z0-9_./-]*$/.test(values[name])) throw new Error(`${name} in ${file} must be a plain word or path`)
+  }
+  const r = values.IMAC_QUARTO_R || ''
+  let usable = r.startsWith('/')
+  try { if (usable) { accessSync(r, constants.X_OK); usable = statSync(r).isFile() } } catch { usable = false }
+  if (!usable) throw new Error(`IMAC_QUARTO_R in ${file} must name the R that carries the course packages as an absolute path to an executable file (got '${r}')`)
+  for (const name of ['IMAC_EXECUTOR_BUILD_UTILITY_SMALL', 'IMAC_TESTING_PREVIEW_INTEGRATION']) {
+    if (name in values && !['', '1'].includes(values[name])) throw new Error(`${name} in ${file} must be 1 or unset (got '${values[name]}')`)
+  }
+}
 function overlay(cfg = readJson(configPath)) {
   const item = cfg.receiverOverlay
   if (!item || !/^[a-z0-9][a-z0-9-]*$/.test(item.name || '') || !/^[a-f0-9]{64}$/.test(item.sha256 || '')) throw new Error('receiverOverlay requires an explicit name, file and SHA-256')
@@ -153,7 +261,7 @@ function snapshot() {
   if (git(checkout, ['symbolic-ref', '--short', 'HEAD']) !== 'main') throw new Error('canonical checkout must be on main')
   const stamp = readJson(join(checkout, 'server/build-info.json'))
   if (stamp.gitSha !== sha || stamp.sha !== sha || (stamp.dirty && !status)) throw new Error(`stamp disagrees with checkout ${sha}: gitSha=${stamp.gitSha}, sha=${stamp.sha}, dirty=${stamp.dirty}`)
-  return { sha, dirty: Boolean(stamp.dirty), status, files: Object.fromEntries(inputFiles().map(path => [path, digest(path)])), stamp: digest(join(checkout, 'server/build-info.json')) }
+  return { sha, dirty: Boolean(stamp.dirty), status, scripts: scriptDigests(join(role, 'bin')), files: Object.fromEntries(inputFiles().map(path => [path, digest(path)])), stamp: digest(join(checkout, 'server/build-info.json')) }
 }
 function loadConfig() {
   const cfg = readJson(configPath)
@@ -331,6 +439,7 @@ async function rollback(cfg) {
   } else if (git(checkout, ['rev-parse', 'HEAD']) !== attempt.before.sha) {
     throw new Error(`original checkout is missing at ${attempt.previous}; canonical checkout does not match ${attempt.before.sha}`)
   }
+  restoreRoleScripts()
   if (attempt.rollbackStartHold) {
     const restoredSha = git(checkout, ['rev-parse', 'HEAD'])
     if (restoredSha !== attempt.before.sha) throw new Error('rollback hold: restored checkout does not match original SHA')
@@ -388,6 +497,7 @@ async function pre() {
   try {
     stage = 'preflight'
     cfg = loadConfig()
+    checkRoleConfiguration()
     if (cfg.heldSourceRecovery && !attempt.recoveryOf) throw new Error('held recovery config requires its retained stopped attempt')
     attempt.before = snapshot()
     const hold = cfg.rollbackStartHold
@@ -452,6 +562,7 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
     const builtStatus = git(attempt.candidate, ['status', '--porcelain', '--untracked-files=all'])
     if (builtStatus.split('\n').filter(Boolean).some(line => !receiverPaths.map(path => ` M ${path}`).includes(line))) throw new Error(`candidate build changed source outside receiver overlay:\n${builtStatus}`)
     checkOverlay(attempt.candidate, item)
+    emit(`candidate role scripts: ${JSON.stringify(candidateScripts(attempt.candidate))}`)
     if (JSON.stringify(snapshot()) !== JSON.stringify(attempt.before)) throw new Error('current checkout or deployment inputs changed while preparing; refusing cutover')
     checkAbort()
     attempt.phase = 'cutover'; save()
@@ -467,8 +578,13 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
     renameSync(checkout, attempt.previous)
     renameSync(attempt.candidate, checkout)
     attempt.swapped = true; save()
+    stage = 'install role scripts'
+    emit(`step: ${stage}`)
+    installRoleScripts()
     await run('start candidate role', 'sh', [join(role, 'bin/role-start.sh')])
     await verify(sha, cfg, true)
+    const running = scriptDigests(join(role, 'bin'))
+    for (const name of scriptNames()) if (running[name] !== attempt.scripts.wanted[name]) throw new Error(`role script ${name} changed while the candidate started: ${running[name]}, installed ${attempt.scripts.wanted[name]}`)
     checkAbort()
     attempt.phase = 'verified'; save()
     emit(`pre-receive verified ${sha}; waiting for Git acceptance`)
@@ -485,6 +601,7 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
       }
     }
     rmSync(attempt.candidate, { recursive: true, force: true })
+    if (attempt.scripts) rmSync(attempt.scripts.backup, { recursive: true, force: true })
     if (attempt.recoveryOf) {
       const retained = attempt.recoveryOf
       if (digest(retained.retainAt) !== retained.attemptSha256) throw new Error('retained held attempt changed; preserve unresolved recovery')
@@ -504,6 +621,7 @@ async function post() {
   emit(`accepted: ${attempt.sha}`)
   checkAbort()
   rmSync(attempt.previous, { recursive: true })
+  if (attempt.scripts) rmSync(attempt.scripts.backup, { recursive: true, force: true })
   rmSync(lock)
 }
 async function cancel() {
@@ -547,6 +665,7 @@ async function recover() {
     await rollback(cfg)
   } else emit('recovery: preparation never reached cutover')
   rmSync(attempt.candidate, { recursive: true, force: true })
+  if (attempt.scripts) rmSync(attempt.scripts.backup, { recursive: true, force: true })
   rmSync(lock)
 }
 async function abortedRef() {
@@ -559,6 +678,7 @@ async function abortedRef() {
   emit('Git ref transaction aborted after verification; restoring previous role')
   await rollback(loadConfig())
   rmSync(attempt.candidate, { recursive: true, force: true })
+  if (attempt.scripts) rmSync(attempt.scripts.backup, { recursive: true, force: true })
   rmSync(lock)
 }
 async function install() {

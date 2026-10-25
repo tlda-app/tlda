@@ -1,3 +1,4 @@
+import { useWorkshopEffects } from '../workshopEffects'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useEditor, useValue } from 'tldraw'
 import { recordPlaceDeparture } from '../placeStack'
@@ -22,6 +23,7 @@ import { readingPositionStore } from '../readingPositionStore'
 import './SpatialWorldMap.css'
 
 export function SpatialWorldMap({ projectName, projectTitle }: { projectName: string; projectTitle?: string }) {
+  const workshopEffects = useWorkshopEffects()
   const editor = useEditor()
   const ui = useSyncExternalStore(subscribeSpatialWorldUi, getSpatialWorldUi)
   const nodes = useValue(
@@ -35,6 +37,7 @@ export function SpatialWorldMap({ projectName, projectTitle }: { projectName: st
   )
   const [associations, setAssociations] = useState<Array<{ source: string; target: string; weight: number }>>([])
   useEffect(() => {
+    if (!workshopEffects) { setAssociations([]); return }
     const controller = new AbortController()
     fetch(`/api/projects/${encodeURIComponent(projectName)}/document-associations`, {
       method: 'POST',
@@ -48,7 +51,7 @@ export function SpatialWorldMap({ projectName, projectTitle }: { projectName: st
         if (error.name !== 'AbortError') setAssociations([])
       })
     return () => controller.abort()
-  }, [documentRefs, projectName])
+  }, [documentRefs, projectName, workshopEffects])
   const map = useValue('spatial-document-world-map', () => {
     const zoom = editor.getZoomLevel()
     const camera = editor.getCamera()

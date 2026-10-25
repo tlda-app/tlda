@@ -65,7 +65,8 @@ export async function openBrokerDaemon({ brokerHttpUrl, token = null, dir, machi
     const msg = JSON.parse(String(raw))
     if (msg.type !== 'rpc') return
     rpcs.push({ op: msg.op, params: msg })
-    socket.send({ type: 'rpc-reply', id: msg.id, operation_id: `rpc-reply:${msg.id}`, result: reply(msg) || { ok: true } })
+    // `reply` may answer later (a promise), as a slow handler does.
+    void Promise.resolve(reply(msg)).then(result => socket.send({ type: 'rpc-reply', id: msg.id, operation_id: `rpc-reply:${msg.id}`, result: result || { ok: true } }))
   })
   await helloAndWelcome(socket, { machineId, envName, timeoutMs })
   return { transport: socket.transport, socket, rpcs, close: () => socket.close() }

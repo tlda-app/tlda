@@ -111,6 +111,19 @@ export function createMachineRpc({
     if (!id) return
     const identity = { id, op, fingerprint: rpcRequestFingerprint(msg) }
     pruneExecutions()
+    // This process's own record first. A running row in the persisted table
+    // means "outcome unknown after a restart" only when no live execution
+    // holds the id: a re-send arriving while the first is still running is
+    // the same execution, and was answered as a restart that never happened.
+    const existing = executions.get(id)
+    if (existing) {
+      if (existing.op !== op || existing.fingerprint !== identity.fingerprint) {
+        sendMsg(replyFor(identity, { error: 'rpc request id reused with different operation or payload' }))
+        return
+      }
+      sendMsg(existing.reply || await existing.promise)
+      return
+    }
     const persisted = readPersistedExecution?.get(id)
     let recoveringPersisted = false
     if (persisted) {
@@ -130,15 +143,6 @@ export function createMachineRpc({
         return
       }
       recoveringPersisted = true
-    }
-    const existing = executions.get(id)
-    if (existing) {
-      if (existing.op !== op || existing.fingerprint !== identity.fingerprint) {
-        sendMsg(replyFor(identity, { error: 'rpc request id reused with different operation or payload' }))
-        return
-      }
-      sendMsg(existing.reply || await existing.promise)
-      return
     }
     if (!makeExecutionCapacity()) {
       sendMsg(replyFor(identity, { error: 'daemon rpc execution capacity reached; request was not executed' }))

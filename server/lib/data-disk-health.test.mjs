@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { after } from 'node:test'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, writeFile, rm, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import express from 'express'
@@ -13,16 +13,18 @@ process.env.TLDA_CONFIG_DIR = configDir
 after(() => rm(configDir, { recursive: true, force: true }))
 const { createFleetRouter } = await import('../routes/fleet.mjs')
 
-function fixture({ enabled = true, failSend = false } = {}) {
+let fixtureSequence = 0
+function fixture({ enabled = true, failSend = false, statePath = join(configDir, `state-${++fixtureSequence}.json`) } = {}) {
   let free = 12e9, fail = false
-  const sent = [], paths = []
+  const sent = [], paths = [], errors = []
   const monitor = createDataDiskHealth({
     dbPath: '/isolated/data/fleet.db', config: { alertsEnabled: enabled },
+    statePath, log: { error: message => errors.push(message) },
     now: () => new Date('2026-01-01T00:00:00Z'),
     measure: async p => { paths.push(p); if (fail) throw new Error('/secret/path: EIO'); return { bavail: free, bsize: 1, blocks: 100e9 } },
     sendChat: async payload => { sent.push(payload); if (failSend) throw new Error('unconfirmed insert') },
   })
-  return { monitor, sent, paths, free: n => { free = n }, fail: b => { fail = b } }
+  return { monitor, sent, paths, errors, statePath, free: n => { free = n }, fail: b => { fail = b } }
 }
 
 test('measures database volume, preserves route fields and sanitizes failure over HTTP', async () => {
@@ -64,13 +66,45 @@ test('crossings deduplicate independently and rearm only above each threshold', 
   assert.ok(f.sent.every(p => p.from === 'fleet:tlda' && p.to === 'app-owner-night | chief-mini-opus'))
 })
 
-test('startup below both thresholds attempts once; restart starts a new episode', async () => {
-  for (let restart = 0; restart < 2; restart++) {
-    const f = fixture(); f.free(4e9)
-    f.monitor.start(); f.monitor.start(); await f.monitor.check()
-    await f.monitor.check(); f.monitor.stop()
-    assert.equal(f.sent.length, 2)
-  }
+test('first startup below both thresholds alerts immediately; restarts preserve that episode', async () => {
+  const first = fixture(); first.free(4e9)
+  first.monitor.start(); first.monitor.start(); await first.monitor.check()
+  await first.monitor.check(); first.monitor.stop()
+  assert.equal(first.sent.length, 2)
+  const restarted = fixture({ statePath: first.statePath }); restarted.free(4e9)
+  await restarted.monitor.check()
+  assert.equal(restarted.sent.length, 0, 'the same low-space episode does not re-alert after restart')
+  restarted.free(11e9); await restarted.monitor.check(); restarted.monitor.stop()
+  const crossing = fixture({ statePath: first.statePath }); crossing.free(4e9)
+  await crossing.monitor.check()
+  assert.deepEqual(crossing.sent.map(p => p.metadata.thresholdBytes), [10e9, 5e9], 'a persisted recovery rearms the actual next crossing')
+})
+
+test('uncertain sends remain latched across restarts', async () => {
+  const first = fixture({ failSend: true }); first.free(4e9)
+  await first.monitor.check()
+  assert.equal(first.sent.length, 2)
+  const restarted = fixture({ statePath: first.statePath }); restarted.free(4e9)
+  await restarted.monitor.check()
+  assert.equal(restarted.sent.length, 0, 'restart does not replay an uncertain attempted alert')
+})
+
+test('invalid or unwritable state is visible and cannot produce unlatchable alerts', async () => {
+  const invalid = fixture(); invalid.free(4e9)
+  await writeFile(invalid.statePath, '{broken')
+  await invalid.monitor.check()
+  assert.equal(invalid.sent.length, 0)
+  assert.equal(invalid.monitor.snapshot().lastAlert.status, 'state-unavailable')
+  assert.equal(invalid.errors.length, 1)
+  const unwritable = fixture()
+  await unwritable.monitor.check() // Restore the absent state while above thresholds.
+  await mkdir(unwritable.statePath) // A directory cannot be replaced by the state file.
+  unwritable.free(4e9); await unwritable.monitor.check()
+  assert.equal(unwritable.sent.length, 0)
+  assert.equal(unwritable.monitor.snapshot().lastAlert.status, 'state-unavailable')
+  await rm(unwritable.statePath, { recursive: true })
+  await unwritable.monitor.check()
+  assert.equal(unwritable.sent.length, 2, 'failed persistence did not falsely latch in-memory state')
 })
 
 test('unconfirmed sends latch before dispatch and never flood on repeated checks', async () => {

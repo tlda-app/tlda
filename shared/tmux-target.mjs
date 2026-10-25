@@ -1,10 +1,14 @@
+// tmux's own ids ($session, @window, %pane) already name exactly one thing.
+const TMUX_ID = /^[$@%]\d+$/
+
 export function exactTmuxTarget(session) {
   const value = String(session || '')
-  return value.startsWith('=') ? value : `=${value}`
+  return value.startsWith('=') || TMUX_ID.test(value) ? value : `=${value}`
 }
 
 export function exactTmuxWindowTarget(session) {
   const value = String(session || '')
+  if (TMUX_ID.test(value)) return value
   if (value.startsWith('=')) return value.includes(':') ? value : `${value}:`
   return `=${value}:`
 }

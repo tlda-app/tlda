@@ -1410,6 +1410,20 @@ let headNotifier = null
 let activeDispatcher = null
 let admissionOutcomeNotifier = null
 
+/**
+ * Whether this revision's build is waiting for an execution slot and none of its
+ * rows has started. The queue's own rows are the authority: they are reset to
+ * pending by a restart on their own, and nothing has to be written, or can fail
+ * to be written, for the answer to stay true. A project with no dispatcher yet
+ * has nothing queued.
+ */
+export function isRevisionQueued(project, revision, queue = activeDispatcher) {
+  if (!queue || !project || !revision) return false
+  const { pending = [], running = [] } = queue.inspect()
+  const mine = job => job.name === project && job.sourceRevision === revision
+  return pending.some(mine) && !running.some(mine)
+}
+
 export function setBuildHeadNotifier(notifier) {
   headNotifier = typeof notifier === 'function' ? notifier : null
 }

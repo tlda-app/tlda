@@ -1,3 +1,4 @@
+import { useWorkshopEffects } from '../workshopEffects'
 /**
  * useShadowOverlay — manages the shadow history scrubber and canvas overlay.
  *
@@ -121,6 +122,7 @@ export function useShadowOverlay(
    */
   deckBridgeGapY = 0,
 ) {
+  const workshopEffects = useWorkshopEffects()
   const [timeBounds, setTimeBounds] = useState<ShadowTimeBounds | null>(null)
   // activeVersion: null = showing current (no shadow column)
   const [activeVersion, setActiveVersion] = useState<ShadowVersion | null>(null)
@@ -196,10 +198,11 @@ export function useShadowOverlay(
 
   // Fetch time bounds on mount and after new builds
   const fetchBounds = useCallback(async () => {
+    if (!workshopEffects) return null
     const bounds = await fetchShadowTimeBounds(projectName)
     setTimeBounds(bounds)
     return bounds
-  }, [projectName])
+  }, [projectName, workshopEffects])
 
   useEffect(() => { fetchBounds() }, [fetchBounds])
 

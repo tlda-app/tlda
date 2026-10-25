@@ -4,6 +4,7 @@
  */
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { markMcpToolsListed } from '../shared/mcp-ready.mjs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
@@ -343,7 +344,7 @@ async function checkProjectBuildStatus(projectName) {
       const info = await res.json();
       if (!info.pages || info.pages === 0) {
         const status = info.buildStatus || 'unknown';
-        if (status === 'building') return { ok: false, reason: `Document "${projectName}" is currently building — no pages available yet` };
+        if (status === 'building') return { ok: false, reason: info.buildQueued ? `Document "${projectName}" has a build queued behind others and not yet started — no pages available yet` : `Document "${projectName}" is currently building — no pages available yet` };
         return { ok: false, reason: `Document "${projectName}" has no built pages (build status: ${status})` };
       }
       return { ok: true, pages: info.pages, buildStatus: info.buildStatus };
@@ -1987,7 +1988,14 @@ const server = new Server(
 );
 
 // List available tools
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
+// Claude asking for the tools is the moment its session can call them; the
+// launcher waits for this before typing the kickoff (shared/mcp-ready.mjs).
+let _toolsListedMarked = false;
+server.setRequestHandler(ListToolsRequestSchema, async () => {
+  if (!_toolsListedMarked) _toolsListedMarked = markMcpToolsListed(process.env.FLEET_MCP_READY_FILE);
+  return listTools();
+});
+const listTools = () => ({
   tools: [
     {
       name: 'screenshot',
@@ -2326,7 +2334,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     'lookup_theorem',
     'set_preamble',
   ].includes(tool.name)),
-}));
+});
 
 // Track last ping timestamp (consumed by get_feedback)
 let lastPingTimestamp = 0;

@@ -92,6 +92,7 @@ export function buildCmd({
   config = {},
   harnessOptions = null,
   permissionGrant = null,
+  mcpReadyFile = null,
 } = {}) {
   const effectiveHarnessOptions = harnessOptions && Object.keys(harnessOptions).length
     ? harnessOptions
@@ -134,6 +135,10 @@ export function buildCmd({
     `FLEET_TMUX_SESSION=${sq(tmuxSession)}`,
     'FLEET_HARNESS=claude',
   ]
+  // This launch's own readiness file: the tlda MCP inherits it and records
+  // Claude's tool listing there, and the typed kickoff waits for it
+  // (shared/mcp-ready.mjs).
+  if (mcpReadyFile) parts.push(`FLEET_MCP_READY_FILE=${sq(mcpReadyFile)}`)
   // Fresh spawn names can still be tentative before server confirm/rename;
   // GIT_AUTHOR_EMAIL carries the stable fleet id for authoritative attribution.
   parts.push(...gitAuthorEnv(fleetId || localAgentId, name).map(v => sqEnv(v)))

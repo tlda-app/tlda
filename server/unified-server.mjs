@@ -33,11 +33,13 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
 import { companionViewFormat } from './lib/reader-companion.mjs'
+import { spaFallbackRefusal } from '../shared/spa-fallback-refusal.mjs'
 import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
 import { addChatMark, removeChatMark, restatusChatMark } from '../shared/chat-marks.mjs'
 import { observedTerminalReport } from '../shared/observed-terminal.mjs'
 import './lib/observability/otel-node.mjs'
 import express from 'express'
+import { appAssetCacheControl, precompressedAssets } from './lib/app-assets.mjs'
 import { createServer } from 'http'
 import { createServer as createHttpsServer } from 'https'
 import { createSecureContext } from 'tls'
@@ -68,6 +70,7 @@ import { BARE_METADATA, resolveAssetAsync } from '../shared/doc-assets.mjs'
 import { viewFormat, hasSourceMapping } from '../shared/document-formats.mjs'
 import { resolveContainedPath } from './lib/path-containment.mjs'
 import { resolvePublishedAssetPath } from './lib/site-lib-asset.mjs'
+import { canonicalizeDocsRequest, createClassroomOutputAssetGate, isPublicFrameworkAsset } from './lib/classroom-doc-assets.mjs'
 import { servePublishRawApp } from './lib/publish-raw-app.mjs'
 import { collectHtmlArtifactPaths } from '../cli/lib/html-artifact-files.mjs'
 import { solutionsVariantFileFor } from './lib/classroom-solution-variant.mjs'
@@ -151,6 +154,7 @@ import { emitAgentDiedEvent } from './lib/agent-died-event.mjs'
 import { buildSpawnMailboxStatus } from './lib/spawn-mailbox-status.mjs'
 import { normalizeSpawnRelayInput } from './lib/spawn-relay-input.mjs'
 import { spawnCallerId } from './lib/spawn-caller.mjs'
+import { deliverWakeCompletion } from './lib/wake-completion.mjs'
 import { resolveFreshSpawnAvailabilityModels } from './lib/spawn-availability-models.mjs'
 import { appendTaskLifecycle, completeTaskLifecycle, transferTaskLifecycle } from './lib/task-lifecycle.mjs'
 import { writeCandidateClip } from './lib/recording-publication.mjs'
@@ -2418,6 +2422,8 @@ function deliverSpawnLaunchFailure(entry, detail) {
   )).catch(e => console.error(`[spawn-mailbox] failed to deliver ${entry.id}: ${e.message}`))
 }
 
+const LIFECYCLE_WAKE_REPLY_WAIT_MS = Number(process.env.TLDA_LIFECYCLE_WAKE_REPLY_WAIT_MS || 20_000)
+
 // The wake twin of the above. A wake failure reported as `mint failed`
 // asserts something untrue about what was attempted and sends the 3am reader
 // looking for a mint that never happened; the agent exists, it has history,
@@ -3300,7 +3306,34 @@ async function performSpawnRelay(caller, msg) {
     }
   })()
   if (msg.await_ready) {
-    await spawnOutcome
+    // A wake answers with the daemon's result if it has one inside the window
+    // a caller can wait (its client gives up a tools/call at 30s). Otherwise the
+    // reply says the outcome is unconfirmed, under its operation id, and the
+    // caller is told the outcome when the wake settles: a failure by
+    // deliverWakeLaunchFailure as before, a success by deliverWakeCompletion
+    // (in memory: a restart before the wake settles loses it).
+    if (resolved.respawn) {
+      const finished = await Promise.race([
+        spawnOutcome.then(() => true),
+        new Promise(resolve => setTimeout(resolve, LIFECYCLE_WAKE_REPLY_WAIT_MS).unref?.()).then(() => false),
+      ])
+      if (!finished) {
+        const operationId = msg.operation_id || mailbox.id
+        void spawnOutcome.then(() => deliverWakeCompletion(mailboxLibrarian.get(mailbox.id), { operationId, chat: (...args) => fleetStore.chat(...args) }))
+        return {
+          ok: true,
+          async: true,
+          status: 'pending',
+          mailbox_id: mailbox.id,
+          operation_id: operationId,
+          agent_id: targetAgentId,
+          name: spawnName,
+          outcome_by_message: true,
+        }
+      }
+    } else {
+      await spawnOutcome
+    }
     const settled = mailboxLibrarian.get(mailbox.id)
     if (settled?.status === 'completed') {
       return { ok: true, mailbox_id: mailbox.id, ...(settled.result || {}) }
@@ -5443,6 +5476,10 @@ app.post('/api/prompt-respond', requireRead, async (req, res) => {
 // ---------- Doc asset serving ----------
 // Serves from server/projects/{name}/output/ at /docs/{name}/*
 
+app.use('/docs', canonicalizeDocsRequest, createClassroomOutputAssetGate({
+  store: classroomStore, projectsDir: PROJECTS_DIR, resolvePrincipal: classroomPrincipal,
+}))
+
 async function docPathExists(path) {
   try {
     await fs.promises.access(path)
@@ -5902,7 +5939,7 @@ app.use('/docs', async (req, res, next) => {
   const parts = req.path.slice(1).split('/')
   if (parts.length < 3) return next() // need at least /name/site_libs/...
   const name = docsProjectName(parts[0])
-  const filePath = parts.slice(1).join('/')
+  const filePath = req.docsAsset?.filePath || parts.slice(1).join('/')
   if (filePath.endsWith('/')) return next()
   // Skip auth for non-HTML sub-resources in html-format projects
   // (CSS, JS, fonts, figures — loaded by iframes that can't pass auth headers)
@@ -5948,11 +5985,11 @@ app.use('/docs', async (req, res, next) => {
 // Serve doc assets from projects output
 app.use('/docs', async (req, res, next) => {
   // Exempt site_libs (Quarto static assets) from auth — loaded by iframes which can't inject Authorization headers
-  if (req.path.includes('/site_libs/')) return next()
+  if (req.docsAsset && isPublicFrameworkAsset(req.docsAsset.filePath)) return next()
   const parts = req.path.slice(1).split('/')
   const name = docsProjectName(parts[0])
   requireClassroomDocumentReader(req, res, next, name, {
-    solutionPages: await classroomSolutionOutputPages(req, name, parts.slice(1).join('/')),
+    solutionPages: await classroomSolutionOutputPages(req, name, req.docsAsset?.filePath || parts.slice(1).join('/')),
     metadata: Boolean(req.classroomSolutionMetadata),
   })
 }, async (req, res, next) => {
@@ -5963,7 +6000,7 @@ app.use('/docs', async (req, res, next) => {
   const parts = req.path.slice(1).split('/')
   if (parts.length < 2) return next()
   const name = docsProjectName(parts[0])
-  const filePath = parts.slice(1).join('/')
+  const filePath = req.docsAsset?.filePath || parts.slice(1).join('/')
   const gated = await runDocsAccessCheck(req, res, name)
   if (gated) return gated === 'sent' ? undefined : next(gated)
   const solutionGated = await runSolutionPageAccessCheck(req, res, name, filePath)
@@ -6672,15 +6709,18 @@ if (existsSync(distDir)) {
     next()
   })
 
+  // Built assets go out gzipped from the copy the build wrote (lib/app-assets.mjs);
+  // the API and every stream are untouched.
+  app.use(precompressedAssets(distDir))
+
   app.use(express.static(distDir, {
     // Never auto-serve index.html (for "/" or directly): it MUST go through the
     // SPA catch-all below so the active config gets injected. Hashed assets are
     // still served here.
     index: false,
     setHeaders: (res, filePath) => {
-      if (filePath.endsWith('index.html')) {
-        res.set('Cache-Control', 'no-cache')
-      }
+      const cacheControl = appAssetCacheControl(filePath)
+      if (cacheControl) res.set('Cache-Control', cacheControl)
     }
   }))
 }
@@ -6690,15 +6730,10 @@ app.get('/{*path}', async (req, res) => {
   if (rootRedirect && req.originalUrl === '/') {
     return res.redirect(302, rootRedirect)
   }
-  // Don't catch API or doc routes
-  if (req.path.startsWith('/api/') || req.path.startsWith('/docs/')) {
-    return res.status(404).json({ error: 'Not found' })
-  }
-  // Nor built assets. A tab opened before a deploy still requests its own
-  // content-hashed chunks; answering those with index.html means the browser
-  // parses HTML as a module and throws uncaught, and the 200 hides it. A gone
-  // asset must be gone.
-  if (req.path.startsWith('/assets/')) {
+  // API routes, doc routes, built assets and JSON documents are refused
+  // rather than answered with the shell. The reasons live with the rule in
+  // shared/spa-fallback-refusal.mjs, which the tests exercise directly.
+  if (spaFallbackRefusal(req.path)) {
     return res.status(404).json({ error: 'Not found' })
   }
   // These MCP discovery URLs have no metadata here. HTML is not discovery;

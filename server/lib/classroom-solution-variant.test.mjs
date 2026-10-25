@@ -24,6 +24,10 @@ const COURSE = 'qtm285'
 const ASSIGNMENT = 'week1-homework'
 const HANDED_IN = `${COURSE}:ada`
 const NOT_HANDED_IN = `${COURSE}:biko`
+// A real instructor principal always carries the id of an instructor row
+// (server/routes/classroom.mjs builds it from one), and `isInstructorOf` checks
+// that row since the instructors table replaced token grants (a9817b503).
+const INSTRUCTOR = { role: 'instructor', instructorId: `${COURSE}:prof`, courseId: COURSE }
 
 const HOMEWORK_PAGE = '_book/homework/homework-calibration.html'
 const SOLUTIONS_PAGE = '_book/homework/homework-calibration-solutions.html'
@@ -50,6 +54,7 @@ function withStore(fn) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-solution-variant-'))
   const store = new ClassroomStore(join(root, 'classroom.db'))
   store.upsertCourse({ id: COURSE, title: 'QTM 285', preferredName: 'Instructor' })
+  store.registerInstructor({ courseId: COURSE, displayName: 'Prof', universityLogin: 'prof', token: 'tok-prof' })
   store.registerStudent({ courseId: COURSE, preferredName: 'Ada', universityLogin: 'ada', enrollmentToken: 'tok-ada' })
   store.registerStudent({ courseId: COURSE, preferredName: 'Biko', universityLogin: 'biko', enrollmentToken: 'tok-biko' })
   store.upsertAssignment({
@@ -68,7 +73,7 @@ const ask = (store, principal, overrides = {}) => solutionsVariantFileFor({
 
 test('an instructor asking for the homework page is given the solutions rendering', () => {
   withStore(store => {
-    assert.equal(ask(store, { role: 'instructor', courseId: COURSE }), SOLUTIONS_PAGE)
+    assert.equal(ask(store, INSTRUCTOR), SOLUTIONS_PAGE)
   })
 })
 
@@ -91,7 +96,7 @@ test('a reader with no classroom identity gets the page they asked for', () => {
 test('the static site never substitutes, even for an instructor', () => {
   withStore(store => {
     assert.equal(
-      ask(store, { role: 'instructor', courseId: COURSE }, { isStaticPage: true }),
+      ask(store, INSTRUCTOR, { isStaticPage: true }),
       null,
     )
   })
@@ -100,7 +105,7 @@ test('the static site never substitutes, even for an instructor', () => {
 test('a page that is not an assignment is never substituted', () => {
   withStore(store => {
     assert.equal(
-      ask(store, { role: 'instructor', courseId: COURSE }, { servedFilePath: '_book/chapters/chapter-bootstrap.html' }),
+      ask(store, INSTRUCTOR, { servedFilePath: '_book/chapters/chapter-bootstrap.html' }),
       null,
     )
   })
@@ -114,7 +119,7 @@ test('with no solutions rendering in the build, the homework page stands', () =>
     assert.equal(
       solutionsVariantFileFor({
         store,
-        principal: { role: 'instructor', courseId: COURSE },
+        principal: INSTRUCTOR,
         pageInfo: pageInfo.filter(page => page.file !== SOLUTIONS_PAGE),
         servedFilePath: HOMEWORK_PAGE,
       }),
@@ -139,7 +144,7 @@ test('an alternate rendering of the same chapter is found by its variant mark', 
     assert.equal(
       solutionsVariantFileFor({
         store,
-        principal: { role: 'instructor', courseId: COURSE },
+        principal: INSTRUCTOR,
         pageInfo: alternates,
         servedFilePath: HOMEWORK_PAGE,
       }),
@@ -165,7 +170,7 @@ test('a variant entry that IS the requested page is not a substitution', () => {
     assert.equal(
       solutionsVariantFileFor({
         store,
-        principal: { role: 'instructor', courseId: COURSE },
+        principal: INSTRUCTOR,
         pageInfo: [{ ...pageInfo[0], variant: 'solutions' }],
         servedFilePath: HOMEWORK_PAGE,
       }),
@@ -176,7 +181,7 @@ test('a variant entry that IS the requested page is not a substitution', () => {
 
 test('an unreadable page-info is refused rather than guessed at', () => {
   withStore(store => {
-    const instructor = { role: 'instructor', courseId: COURSE }
+    const instructor = INSTRUCTOR
     assert.equal(solutionsVariantFileFor({ store, principal: instructor, pageInfo: null, servedFilePath: HOMEWORK_PAGE }), null)
     assert.equal(solutionsVariantFileFor({ store, principal: instructor, pageInfo: [], servedFilePath: HOMEWORK_PAGE }), null)
   })

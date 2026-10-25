@@ -6,7 +6,7 @@
 
     { "tool": "playwright/*", "requires": ["app-testing"] },
     { "tool": "tlda/delegate", "requires": ["staffing"] },
-    { "tool": "Agent", "requires": ["subagents"] },
+    { "tool": "Agent", "requires": ["staffing"] },
     { "tool": "tlda/chat", "requires": ["explain-math-concretely"], "condition": "math-heavy" }
   ]
 }

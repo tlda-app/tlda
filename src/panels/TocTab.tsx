@@ -1,3 +1,4 @@
+import { useWorkshopEffects } from '../workshopEffects'
 import { type ReactNode, useState, useEffect, useRef, useCallback, useMemo, useContext, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { useBook } from '../BookContext'
 import { useEditor } from 'tldraw'
@@ -12,7 +13,7 @@ import { pdfToCanvas } from '../synctexAnchor'
 import { ProjectContext, PanelContext } from '../PanelContext'
 import { presentationPath } from '../presentationRoute'
 import { PAGES_FROM } from '../activeConfig'
-import { documentBase } from '../pageSource'
+import { documentBase, fetchDocConfig } from '../pageSource'
 import { getHtmlHeadingOutline, subscribeHtmlHeadingOutline } from '../htmlHeadingOutline'
 import { onReloadSignal, onBuildProgressSignal } from '../useYjsSync'
 import { rowState, markForRow, NO_BUILD, type PageCurrency, type TocBuildState, type TocTimingRow } from './tocRowState'
@@ -78,6 +79,7 @@ const EMPTY_MARKS: TocMarks = { byPage: new Map<number, TocMarkRow>(), bySource:
 const EMPTY_PAGE_FILES: readonly string[] = []
 
 export function TocTab({ query = '', rowAddition, singlePageOutline = false, pageFilesOverride }: { query?: string; rowAddition?: (key: string | undefined, row?: { targetFile?: string; level: string }) => ReactNode; singlePageOutline?: boolean; pageFilesOverride?: readonly string[] }) {
+  const workshopEffects = useWorkshopEffects()
   const editor = useEditor()
   const doc = useContext(ProjectContext)
   const tocProjectName = doc?.projectName
@@ -246,7 +248,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   useEffect(() => {
     // Drop marks from a previously mounted document while this one loads.
     setMarksByProject(prev => (prev.key === markProjectsKey ? prev : { key: markProjectsKey, byProject: {} }))
-    const wanted = tocProjectName ? [tocProjectName] : []
+    const wanted = workshopEffects && tocProjectName ? [tocProjectName] : []
     let cancelled = false
     for (const project of wanted) {
       fetch(`/api/projects/${encodeURIComponent(project)}/toc-marks`)
@@ -278,7 +280,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
         .catch(() => { if (!cancelled) setMarksByProject(prev => prev.key !== markProjectsKey ? prev : { key: prev.key, byProject: { ...prev.byProject, [project]: { marks: EMPTY_MARKS, build: NO_BUILD } } }) })
     }
     return () => { cancelled = true }
-  }, [markProjectsKey, reloadCount, buildTick, tocProjectName])
+  }, [markProjectsKey, reloadCount, buildTick, tocProjectName, workshopEffects])
   const entryForRow = (_h: { targetFile?: string }) => tocProjectName ? marksByProject.byProject[tocProjectName] : undefined
 
   useEffect(() => {
@@ -293,7 +295,14 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
         // A deck's TOC is its ordinary rendered heading outline. Slide-number
         // rows and presenter state are navigation chrome, not document
         // structure, and do not belong in this panel.
+        //
+        // A deck's build removes `toc.json` on purpose
+        // (server/lib/build-quarto-project.mjs), while an older deck still has
+        // the one it was built with. The project says which: asking for a file
+        // that is not there logs a 404 in the console on every deck load.
         if (doc.format === 'slides') {
+          const config = await fetchDocConfig(doc.projectName)
+          if (cancelled || config?.tocAvailable === false) return
           const toc = await loadHtmlToc(doc.projectName)
           if (!cancelled && toc) {
             setHtmlToc(toc)
@@ -662,7 +671,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       <div className={`toc-bottom-controls${compactControls ? ' toc-bottom-controls--compact' : ''}`}>
         <PlaceStackNav />
         <CameraLinkToggle />
-        <JoinVoiceVideoToggle />
+        {workshopEffects && <JoinVoiceVideoToggle />}
         {/* Which interval is on screen, and whether its far end will move.
             An unpinned bridge grows as builds arrive, which is wanted while
             somebody is working and misleading if it is not said out loud. */}

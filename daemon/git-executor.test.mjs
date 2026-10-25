@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { Worker, MessageChannel } from 'node:worker_threads'
+import { Worker } from 'node:worker_threads'
 import { execFile as callbackExecFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
@@ -74,19 +74,19 @@ class FakeWorker extends EventEmitter {
   threadId = 17
   requests = []
   terminations = 0
-  unref() {}
+  referenced = false
+  ref() { this.referenced = true }
+  unref() { this.referenced = false }
   postMessage(request) { this.requests.push(request) }
   terminate() { this.terminations++; this.emit('exit', 0); return Promise.resolve(0) }
 }
 
-for (const failure of ['error', 'exit-zero', 'exit-nonzero', 'port-close', 'messageerror', 'invalid-reply']) {
+for (const failure of ['error', 'exit-zero', 'exit-nonzero', 'messageerror', 'invalid-reply', 'unknown-id', 'unreadable-reply']) {
   test(`${failure} settles concurrent calls once and future calls refuse without replay`, { timeout: 5000 }, async t => {
     const worker = new FakeWorker()
-    const channels = []
     let starts = 0
     const executor = createDaemonGitExecutor({
       createWorker: () => { starts++; return worker },
-      createChannel: () => { const channel = new MessageChannel(); channels.push(channel); return channel },
     })
     t.after(() => executor.close('test finished'))
     let settled = 0
@@ -94,9 +94,10 @@ for (const failure of ['error', 'exit-zero', 'exit-nonzero', 'port-close', 'mess
     if (failure === 'error') worker.emit('error', new Error('worker failed'))
     if (failure === 'exit-zero') worker.emit('exit', 0)
     if (failure === 'exit-nonzero') worker.emit('exit', 19)
-    if (failure === 'port-close') worker.requests[0].port.close()
-    if (failure === 'messageerror') channels[0].port1.emit('messageerror', new Error('bad transfer'))
-    if (failure === 'invalid-reply') worker.requests[0].port.postMessage({ notAReply: true })
+    if (failure === 'messageerror') worker.emit('messageerror', new Error('bad transfer'))
+    if (failure === 'invalid-reply') worker.emit('message', { id: worker.requests[0].id, notAReply: true })
+    if (failure === 'unknown-id') worker.emit('message', { id: -1, ok: true })
+    if (failure === 'unreadable-reply') worker.emit('message', { id: worker.requests[0].id, ok: true })
     const results = await pending
     assert.equal(settled, 3)
     for (const result of results) {
@@ -173,8 +174,23 @@ test('a completed result stays settled after worker loss', async t => {
   const executor = createDaemonGitExecutor({ createWorker: () => worker })
   t.after(() => executor.close('test finished'))
   const result = executor.execFile('git', ['status'])
-  worker.requests[0].port.postMessage({ ok: true, stdout: { value: 'done' }, stderr: { value: '' } })
+  worker.emit('message', { id: worker.requests[0].id, ok: true, stdout: { value: 'done' }, stderr: { value: '' } })
   assert.deepEqual(await result, { stdout: 'done', stderr: '' })
   worker.emit('error', new Error('later failure'))
   assert.deepEqual(await result, { stdout: 'done', stderr: '' })
+})
+
+test('concurrent replies settle their own invocation out of order and ref only pending work', async t => {
+  const worker = new FakeWorker()
+  const executor = createDaemonGitExecutor({ createWorker: () => worker })
+  t.after(() => executor.close('test finished'))
+  const results = Array.from({ length: 64 }, (_, index) => executor.execFile('git', [String(index)]))
+  assert.equal(worker.referenced, true)
+  const requests = [...worker.requests].reverse()
+  for (const [index, request] of requests.entries()) {
+    worker.emit('message', { id: request.id, ok: true, stdout: { value: request.args[0] }, stderr: { value: '' } })
+    assert.equal(worker.referenced, index < requests.length - 1)
+  }
+  assert.deepEqual((await Promise.all(results)).map(result => result.stdout), Array.from({ length: 64 }, (_, i) => String(i)))
+  assert.equal(worker.listenerCount('message'), 1, 'one reply listener per worker lifetime')
 })

@@ -28,6 +28,7 @@ function bindingId(project, sourceDir) {
 }
 
 const SYNC_REFUSAL_REMINDER_MS = 30 * 60 * 1000
+const STARTUP_CONCURRENCY = 4
 
 // Recovery-probe backoff for a project whose checkout cannot be read. The
 // first retry waits the base, each further failure doubles it, and the cap
@@ -81,7 +82,7 @@ export function describeRecoveryProbeFailure({ project, sourceDir, error, observ
     + `(recovery probe failed at ${when}): ${detail}`
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
 
   // The project remote carries this daemon's token as URL userinfo, and it is
@@ -99,6 +100,47 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
 
   const runtimes = new Map()
   const starts = new Map()
+  const repositoryStarts = new Map()
+  const startupWaiters = []
+  let activeStartups = 0
+
+  async function withStartupSlot(run) {
+    if (activeStartups >= STARTUP_CONCURRENCY) await new Promise(resolve => startupWaiters.push(resolve))
+    else activeStartups++
+    try { return await run() } finally {
+      const next = startupWaiters.shift()
+      if (next) next()
+      else activeStartups--
+    }
+  }
+
+  async function initializeRepository(item, options) {
+    const repository = await withStartupSlot(async () => {
+      await fs.promises.mkdir(item.sourceDir, { recursive: true })
+      const sourceDir = await fs.promises.realpath(item.sourceDir)
+      let commonDir
+      try {
+        const { stdout } = await execFile('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: sourceDir, encoding: 'utf8' })
+        commonDir = path.resolve(sourceDir, stdout.trim())
+      } catch (error) {
+        // An uninitialized checkout gets the same key its Git directory will
+        // have. A broken existing Git directory must remain a reported failure.
+        try { await fs.promises.lstat(path.join(sourceDir, '.git')) } catch (probeError) {
+          if (probeError.code === 'ENOENT') return path.join(sourceDir, '.git')
+          throw probeError
+        }
+        throw error
+      }
+      return fs.promises.realpath(commonDir)
+    })
+    const previous = repositoryStarts.get(repository) || Promise.resolve()
+    // A failed binding releases the repository for its other worktrees.
+    const starting = previous.catch(() => {}).then(() => withStartupSlot(() => initialize(item, options)))
+    repositoryStarts.set(repository, starting)
+    try { return await starting } finally {
+      if (repositoryStarts.get(repository) === starting) repositoryStarts.delete(repository)
+    }
+  }
 
   // Live-viewing predicate, mirroring isLiveViewingContext/isViewedFromViewing
   // (server/lib/build-dispatch.mjs) without importing the server's dispatcher
@@ -306,18 +348,62 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const remoteUrl = projectRemoteUrl(project, serverOverride, tokenOverride)
     const { stdout } = await execFile('git', ['remote'], { cwd: sourceDir, encoding: 'utf8' })
     const hasTransportRemote = stdout.split(/\r?\n/).includes('tlda')
-    await execFile('git', ['remote', hasTransportRemote ? 'set-url' : 'add', 'tlda', remoteUrl], { cwd: sourceDir })
+    if (hasTransportRemote) {
+      const current = await execFile('git', ['remote', 'get-url', 'tlda'], { cwd: sourceDir, encoding: 'utf8' })
+      if (current.stdout.trim() === remoteUrl) return remoteUrl
+    }
+    await writeGitConfiguration(sourceDir, ['remote', hasTransportRemote ? 'set-url' : 'add', 'tlda', remoteUrl])
     return remoteUrl
+  }
+
+  async function writeGitConfiguration(sourceDir, args) {
+    try { await execFile('git', args, { cwd: sourceDir }) } catch (error) {
+      error.gitConfigWriteFailed = true
+      throw error
+    }
   }
 
   async function ensureRepo(item) {
     fs.mkdirSync(item.sourceDir, { recursive: true })
+    let initialized = false
     try { await execFile('git', ['rev-parse', '--git-dir'], { cwd: item.sourceDir }) } catch {
       await execFile('git', ['init', '-b', 'main'], { cwd: item.sourceDir })
-      await execFile('git', ['config', 'user.name', 'tlda source daemon'], { cwd: item.sourceDir })
-      await execFile('git', ['config', 'user.email', 'tlda@local'], { cwd: item.sourceDir })
+      initialized = true
     }
-    await configureProjectRemote(item.project, item.sourceDir)
+    try {
+      if (initialized) {
+        await writeGitConfiguration(item.sourceDir, ['config', 'user.name', 'tlda source daemon'])
+        await writeGitConfiguration(item.sourceDir, ['config', 'user.email', 'tlda@local'])
+      }
+      await configureProjectRemote(item.project, item.sourceDir)
+    } catch (error) {
+      if (!error.gitConfigWriteFailed) throw error
+      // Configuration writes do not own watcher liveness. Preserve any lock,
+      // report what failed, and keep installing the source watcher.
+      let lockDescription
+      try {
+        const { stdout } = await execFile('git', ['rev-parse', '--git-path', 'config'], { cwd: item.sourceDir, encoding: 'utf8' })
+        if (!stdout.trim()) throw new Error('Git did not identify its config path')
+        const lockPath = `${path.resolve(item.sourceDir, stdout.trim())}.lock`
+        try {
+          const lock = await fs.promises.lstat(lockPath)
+          lockDescription = `${lockPath}, age ${Math.max(0, Math.floor((Date.now() - lock.mtimeMs) / 1000))} seconds`
+        } catch (probeError) {
+          lockDescription = `${lockPath}, ${probeError.code === 'ENOENT' ? 'absent at observation' : `age unavailable: ${probeError.message}`}`
+        }
+      } catch (probeError) {
+        lockDescription = `path and age unavailable: ${probeError.message}`
+      }
+      await reportSourceStartupWarning(item, `Git configuration failed: ${error.message}; config lock ${lockDescription}; continuing watcher startup`)
+    }
+  }
+
+  async function reportSourceStartupWarning(item, detail) {
+    const observedAt = new Date().toISOString()
+    const reason = `Project ${item.project} source startup warning at ${observedAt}: ${detail}`
+    log.error?.(reason)
+    try { await onSourceStartupWarning({ project: item.project, sourceDir: item.sourceDir, reason, observedAt }) }
+    catch (reportError) { log.error?.(`${item.project}: source startup warning report failed: ${reportError.message}`) }
   }
 
   async function pushHistorySeed(project, repositoryDir, revision, serverOverride = null, tokenOverride = undefined, preserveRemote = false) {
@@ -618,7 +704,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     }
     if (runtimes.has(item.project)) return Promise.resolve(runtimes.get(item.project))
     if (starts.has(item.project)) return starts.get(item.project)
-    const starting = Promise.resolve().then(() => initialize(item, { prepareOnly }))
+    const starting = Promise.resolve().then(() => initializeRepository(item, { prepareOnly }))
     starts.set(item.project, starting)
     starting.then(
       () => starts.delete(item.project),
@@ -712,29 +798,38 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   async function sync(projects = [], { prepareOnly = false } = {}) {
     const byName = new Map(projects.map(project => [project.name, project]))
     const failures = []
-    for (const item of records()) {
-      if (item.sourceOwner) continue
-      // Worlds ownership still gates: a checkout mapped to another environment
-      // is that daemon's, not ours. What no longer gates is presence in the
-      // server's project list: a loader GET failure must not silently unwatch
-      // a binding. Measured 2026-09-29: qtm285-book was omitted from every
-      // welcome's list for 28 minutes and this `continue` left it with no
-      // runtime, no watcher, and no line anywhere.
-      if (typeof ownsSourceDir === 'function' && !ownsSourceDir(item.sourceDir)) continue
-      const project = byName.get(item.project)
-      // The burst path (headChanged) already starts from the bindings file with
-      // no server-membership check; sync() does the same now. Server metadata
-      // only enriches: a binding without it starts from its local record, with
-      // the record's own mainFile (if any) standing in for the server's.
-      if (!project) {
-        log.warn(`${item.project}: no server metadata in the project list — starting from the local binding`)
-      }
-      try {
-        await start({ ...item, mainFile: project?.mainFile || item.mainFile || null }, { prepareOnly })
-      } catch (error) {
-        failures.push(new Error(`${item.project}: ${error.message}`, { cause: error }))
+    // Worlds ownership still gates: a checkout mapped to another environment
+    // is that daemon's, not ours. What no longer gates is presence in the
+    // server's project list: a loader GET failure must not silently unwatch
+    // a binding. Measured 2026-09-29: qtm285-book was omitted from every
+    // welcome's list for 28 minutes and this `continue` left it with no
+    // runtime, no watcher, and no line anywhere.
+    const items = records().filter(item => !item.sourceOwner
+      && (typeof ownsSourceDir !== 'function' || ownsSourceDir(item.sourceDir)))
+    let next = 0
+    // Recovery may wait on a remote push. Do not leave every later binding
+    // unwatched behind it, or launch one Git recovery per binding at once.
+    async function startNext() {
+      while (next < items.length) {
+        const item = items[next++]
+        const project = byName.get(item.project)
+        // The burst path (headChanged) already starts from the bindings file with
+        // no server-membership check; sync() does the same now. Server metadata
+        // only enriches: a binding without it starts from its local record, with
+        // the record's own mainFile (if any) standing in for the server's.
+        if (!project) {
+          log.warn(`${item.project}: no server metadata in the project list — starting from the local binding`)
+        }
+        try {
+          await (starts.get(item.project)
+            || start({ ...item, mainFile: project?.mainFile || item.mainFile || null }, { prepareOnly }))
+        } catch (error) {
+          await reportSourceStartupWarning(item, `watcher initialization failed: ${error.message}`)
+          failures.push(new Error(`${item.project}: ${error.message}`, { cause: error }))
+        }
       }
     }
+    await Promise.all(Array.from({ length: Math.min(STARTUP_CONCURRENCY, items.length) }, () => startNext()))
     if (failures.length) {
       const summary = failures.map(failure => failure.message).join('; ')
       throw new AggregateError(failures, `${failures.length} project Git sync binding${failures.length === 1 ? '' : 's'} failed: ${summary}`)

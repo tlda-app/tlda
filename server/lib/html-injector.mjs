@@ -2575,6 +2575,12 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (legacySlideLock && (ev.indexh !== indexh || ev.indexv !== indexv)) {
         Reveal.slide(indexh, indexv, 0);
       }
+      // Reveal's scroll view moves its current page on its own (the first
+      // page at load, then whichever the strip's tracking picks), and each move
+      // runs its stretch sizing against the pinned section height, which leaves
+      // every lone figure in the strip at 0x0. The sizing lands after this event
+      // returns, so the authored sizes go back on the next task.
+      if (deckMode) setTimeout(restoreStretchFigures, 0);
       if (deckMode && holdDeckAddress(ev.currentSlide)) return;
       if (deckMode) {
         reportFragmentState();

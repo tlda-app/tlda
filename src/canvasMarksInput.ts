@@ -64,7 +64,13 @@ import type { Editor, TLShapeId, TLDrawShapeSegment } from 'tldraw'
 import { getPointsFromDrawSegment } from 'tldraw'
 import { log } from './logger'
 import {
-  BERKELEY_WARMUP_LATTICE,
+  dotOwner,
+  figureScreenCorners,
+  type OjsVariableLike,
+  publishOjsValue,
+  waitForValue,
+  FIGURE_DESCRIPTORS,
+  type FigureDescriptor,
   GROUP_COLORS,
   assignJ,
   centroid,
@@ -102,14 +108,25 @@ export type StoredDot = DotDatum & { id: string }
  * rather than swallowed — a half-written datum must never silently
  * become a wrong row.
  */
-export function readDots(editor: Editor, shapeId: TLShapeId): StoredDot[] {
+export function readDots(
+  editor: Editor,
+  shapeId: TLShapeId,
+  figKey: string = 'berkeley',
+): StoredDot[] {
   const shape = editor.store.get(shapeId) as { meta?: Record<string, unknown> } | undefined
   const out: StoredDot[] = []
   for (const [key, raw] of Object.entries(shape?.meta ?? {})) {
     if (!key.startsWith('canvasDot_')) continue
     const id = key.slice('canvasDot_'.length)
     try {
-      const v = JSON.parse(String(raw)) as Partial<DotDatum>
+      const v = JSON.parse(String(raw)) as Partial<DotDatum> & { f?: unknown }
+      // WHOSE DATUM THIS IS. Every figure on a page shares one document
+      // shape and therefore one meta namespace, so without this each
+      // resolver would publish the other's dots, then blank them as
+      // off-figure strays. A row written before figures were named has no
+      // `f` and is Berkeley's, which is what keeps already-stored dots
+      // resolving rather than silently emptying on first read.
+      if (dotOwner(v) !== figKey) continue
       const coords = [v.x, v.y, v.w]
       const allNull = coords.every(c => c === null)
       const allNum = coords.every(c => typeof c === 'number' && Number.isFinite(c))
@@ -228,11 +245,32 @@ export function buildLiveTable(rows: DotRow[]): HTMLTableElement {
   return table
 }
 
+// How long to wait for Quarto's OJS runtime before giving up on the live
+// figure. Generous enough for a cold load on a slow deck, short enough that
+// a page genuinely without OJS still reports it while the reader is looking.
+// How long to wait for a deck to build its slide DOM before deciding the
+// figure is genuinely absent. Decks finish in well under a second warm;
+// this is generous for a cold load without leaving a real selector bug
+// unreported for long.
+const FIGURE_WAIT_ATTEMPTS = 40
+const FIGURE_WAIT_INTERVAL_MS = 250
+
+const OJS_WAIT_ATTEMPTS = 40
+const OJS_WAIT_INTERVAL_MS = 250
+
 const attached = new WeakMap<HTMLIFrameElement, () => void>()
 
 /**
  * Bind the warm-up resolver to a chapter iframe. Scopes itself: pages
  * without the exercise figure get a shared no-op teardown. Returns teardown.
+ */
+/**
+ * Attach every declared figure that this page actually holds.
+ *
+ * The call site (HtmlPageShape) keeps ONE detach ref per iframe, so this
+ * returns one function that tears down whatever attached. A page normally
+ * matches a single descriptor; matching none is the common case and is
+ * silent by design.
  */
 export function attachCanvasMarksInput(
   editor: Editor,
@@ -241,34 +279,108 @@ export function attachCanvasMarksInput(
 ) {
   const existing = attached.get(iframe)
   if (existing) return existing
-  const noop = () => {
+  const detaches = FIGURE_DESCRIPTORS.map(fig =>
+    attachFigure(editor, shapeId, iframe, fig),
+  )
+  const teardownAll = () => {
+    for (const d of detaches) d()
     attached.delete(iframe)
   }
+  attached.set(iframe, teardownAll)
+  return teardownAll
+}
 
+/**
+ * WAIT FOR THE FIGURE, don't read for it once.
+ *
+ * The frame controller commits as soon as the iframe fires `load`, but a
+ * reveal deck is still building its slide DOM at that moment, so the
+ * figure's <img> may not exist yet. Reading once and returning a silent
+ * no-op is why the Candy lab attached on a warm reload and never on a
+ * cold load: five cold loads produced no resolver at all, no panel and
+ * not one log line. A chapter page has no such build step, which is why
+ * Berkeley always looked healthy.
+ */
+function attachFigure(
+  editor: Editor,
+  shapeId: TLShapeId,
+  iframe: HTMLIFrameElement,
+  fig: FigureDescriptor,
+) {
+  const doc = iframe.contentDocument
+  if (!doc?.body) return () => {}
+
+  const probeFigure = (): HTMLImageElement | null => {
+    const el = doc.querySelector(`img[src*="${fig.selector}"]`)
+    if (!el || el.tagName !== 'IMG') return null
+    const img = el as HTMLImageElement
+    return img.src ? img : null
+  }
+
+  let inner: (() => void) | null = null
+  const cancel = waitForValue(
+    probeFigure,
+    img => {
+      inner = attachResolvedFigure(editor, shapeId, iframe, fig, img)
+    },
+    () => {
+      // Two-tier silence, unchanged: a page that never held the exercise
+      // says nothing; the exercise's own page without its figure is a
+      // selector bug and says so, now after waiting rather than at once.
+      if (fig.pageMarker && doc.body?.textContent?.includes(fig.pageMarker)) {
+        log.metric('canvas-marks', 'exercise figure missing on its page', {
+          shapeId,
+          figure: fig.key,
+        })
+        console.error(
+          `[canvas-marks] ${fig.key} page still has no ${fig.selector} figure after waiting; resolver not attached`,
+          { shapeId, waitedMs: FIGURE_WAIT_ATTEMPTS * FIGURE_WAIT_INTERVAL_MS },
+        )
+      }
+    },
+    {
+      attempts: FIGURE_WAIT_ATTEMPTS,
+      intervalMs: FIGURE_WAIT_INTERVAL_MS,
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: h => clearTimeout(h as ReturnType<typeof setTimeout>),
+    },
+  )
+  return () => {
+    cancel()
+    inner?.()
+  }
+}
+
+function attachResolvedFigure(
+  editor: Editor,
+  shapeId: TLShapeId,
+  iframe: HTMLIFrameElement,
+  fig: FigureDescriptor,
+  figureImg: HTMLImageElement,
+) {
+  // The outer attachCanvasMarksInput owns the per-iframe map entry; this
+  // returns only its own teardown.
+  const noop = () => {}
+  // Both OJS names derive from the one declared base, so a figure cannot
+  // half-rename itself and leave a table bound to another figure's rows.
+  const marksName = `${fig.ojsName}_marks`
+  const tableName = `${fig.ojsName}_live_table`
+  // Labels live on the same document shape as everyone else's, so they are
+  // stamped with the figure too. A bare shapeId is a label written before
+  // figures were named and belongs to Berkeley; without that, syncLabels
+  // would treat the other figure's labels as strays and delete them.
+  const labelOwner = `${shapeId}::${fig.key}`
+  const ownsLabel = (v: unknown) =>
+    v === labelOwner || (fig.key === 'berkeley' && v === shapeId)
+
+  // The caller has already waited for this image and hands it over; the
+  // document is the one it was found in.
   const doc = iframe.contentDocument
   if (!doc?.body) return noop
-  // The No Solution tab's left figure. The chunk label survives only in the
-  // figure filename (the output cell carries no id); layout-ncol:2 puts
-  // exercise.grid(data[1:6,]) left (-1) and a blank plot right (-2).
-  // tagName, NOT instanceof: this element lives in the iframe's window, whose
-  // prototypes are not the host's, so cross-window instanceof is always false.
-  const img = doc.querySelector('img[src*="exercise-grid-no-solution-1"]')
-  if (!img || img.tagName !== 'IMG' || !(img as HTMLImageElement).src) {
-    // Two-tier silence: pages that never held the exercise say nothing, but
-    // a Berkeley page WITHOUT the figure is a selector bug and says so loudly.
-    if (doc.body.textContent?.includes("Berkeley Admissions and Simpson's Paradox")) {
-      log.metric('canvas-marks', 'exercise figure missing on Berkeley page', { shapeId })
-      console.error(
-        '[canvas-marks] Berkeley page has no exercise-grid-no-solution-1 figure; resolver not attached',
-        { shapeId },
-      )
-    }
-    attached.set(iframe, noop)
-    return noop
-  }
-  const figureImg = img as HTMLImageElement
+  const img: Element = figureImg
 
   let disposed = false
+  let cancelOjsWait: (() => void) | null = null
   let removeStoreListener: (() => void) | null = null
   let removeTabListener: (() => void) | null = null
   let pendingFrame: number | null = null
@@ -302,7 +414,7 @@ export function attachCanvasMarksInput(
       const res = await fetch(figureImg.src)
       if (!res.ok) throw new Error(`figure SVG fetch failed: HTTP ${res.status}`)
       const parsed = parseFigureSvg(await res.text())
-      fit = fitAffine(pairGuideDots(parsed.circles))
+      fit = fitAffine(pairGuideDots(parsed.circles, fig.guideRows))
       figure = parsed
       console.info(
         `[canvas-marks] attached: ${parsed.circles.length} guide circles, ` +
@@ -336,8 +448,9 @@ export function attachCanvasMarksInput(
     // bridge — without it every stroke shifts by the iframe's screen
     // position and the gate rejects the world (observed live: 22/22 out).
     const f = iframe.getBoundingClientRect()
-    const p0 = editor.screenToPage({ x: r.left + f.left, y: r.top + f.top })
-    const p1 = editor.screenToPage({ x: r.right + f.left, y: r.bottom + f.top })
+    const c = figureScreenCorners(r, f, iframe.offsetWidth)
+    const p0 = editor.screenToPage({ x: c.x0, y: c.y0 })
+    const p1 = editor.screenToPage({ x: c.x1, y: c.y1 })
     const pw = p1.x - p0.x
     const ph = p1.y - p0.y
     if (!(pw > 0) || !(ph > 0)) return null
@@ -356,7 +469,7 @@ export function attachCanvasMarksInput(
       if (disposed) return
       // A minute of QUIET: only compact when no mark write landed since.
       if (Date.now() - markWriteTs < 60_000) return
-      const dots = readDots(editor, shapeId)
+      const dots = readDots(editor, shapeId, fig.key)
       // Emptied rows still empty after quiet close: drop their keys,
       // then renumber the bound dots 1..n.
       const emptyIds = dots.filter(d => d.x === null).map(d => d.id)
@@ -420,8 +533,8 @@ export function attachCanvasMarksInput(
       const pc = centroid(s.points)
       dots.push({
         id: s.id,
-        x: snapToLattice(xr, BERKELEY_WARMUP_LATTICE.x),
-        y: snapToLattice(yr, BERKELEY_WARMUP_LATTICE.y),
+        x: snapToLattice(xr, fig.lattice.x),
+        y: snapToLattice(yr, fig.lattice.y),
         xr,
         yr,
         w: wOfClaim(s.color),
@@ -442,7 +555,7 @@ export function attachCanvasMarksInput(
         `[canvas-marks] resolve: ${strokes.length} color-claiming strokes, 0 gated as dots`,
       )
     }
-    const stored = readDots(editor, shapeId)
+    const stored = readDots(editor, shapeId, fig.key)
     const byId = new Map(stored.map(d => [d.id, d]))
     // Emptied slots read as gaps, so a new dab refills the lowest empty
     // j instead of appending past it (observed live: j=3 appended with
@@ -462,10 +575,10 @@ export function attachCanvasMarksInput(
     const writes: { key: string; value: string | null }[] = []
     for (const d of dots) {
       const key = dotMetaKey(d.id)
-      const value = JSON.stringify({ x: d.x, y: d.y, xr: d.xr, yr: d.yr, w: d.w, j: js.get(d.id) })
+      const value = JSON.stringify({ x: d.x, y: d.y, xr: d.xr, yr: d.yr, w: d.w, j: js.get(d.id), f: fig.key })
       const prev = byId.get(d.id)
       const prevJson =
-        prev && JSON.stringify({ x: prev.x, y: prev.y, xr: prev.xr, yr: prev.yr, w: prev.w, j: prev.j })
+        prev && JSON.stringify({ x: prev.x, y: prev.y, xr: prev.xr, yr: prev.yr, w: prev.w, j: prev.j, f: fig.key })
       if (prevJson !== value) {
         writes.push({ key, value })
       }
@@ -494,7 +607,7 @@ export function attachCanvasMarksInput(
         continue
       }
       confirmedRemovals.delete(s.id)
-      const blank: Record<string, unknown> = { x: null, y: null, w: null, j: s.j }
+      const blank: Record<string, unknown> = { x: null, y: null, w: null, j: s.j, f: fig.key }
       if (Number.isFinite(s.xr)) blank.xr = s.xr
       if (Number.isFinite(s.yr)) blank.yr = s.yr
       writes.push({ key: dotMetaKey(s.id), value: JSON.stringify(blank) })
@@ -615,7 +728,7 @@ export function attachCanvasMarksInput(
     for (const shape of editor.getCurrentPageShapes()) {
       if (shape.type !== 'text') continue
       const meta = (shape as { meta?: Record<string, unknown> }).meta
-      if (meta?.['canvasDotLabel'] !== shapeId) continue
+      if (!ownsLabel(meta?.['canvasDotLabel'])) continue
       const id = shape.id as TLShapeId
       const target = want.get(id)
       if (!target) {
@@ -659,7 +772,7 @@ export function attachCanvasMarksInput(
           x: target.x,
           y: target.y,
           opacity: 0.5,
-          meta: { canvasDotLabel: shapeId },
+          meta: { canvasDotLabel: labelOwner },
           props: {
             richText: richTextOf(target.j),
             color: 'grey',
@@ -731,7 +844,9 @@ export function attachCanvasMarksInput(
     ensureOverlay()
     if (!overlaySvg || !overlayDiv) return
     repositionOverlay()
-    const { pointranges, hlines } = computeAnnotations(dots)
+    const { pointranges, hlines } = fig.annotate
+      ? computeAnnotations(dots)
+      : { pointranges: [], hlines: [] }
     while (overlaySvg.firstChild) overlaySvg.firstChild.remove()
     // Mean points take the guides' own radius: same visual weight as
     // the dots they summarize, measured not assumed.
@@ -835,20 +950,35 @@ export function attachCanvasMarksInput(
   // ---- Stage 2: OJS bridge. Degrades to resolver-only when the page has no
   // usable OJS runtime, loudly: a missing live figure must never read as
   // "no marks" the way a silent no-op would.
+  //
+  // WAIT FOR IT, rather than read it once. Quarto boots OJS asynchronously,
+  // so on a cold load the resolver can arrive first. Reading once and
+  // degrading left the live table and `<figure>_marks` permanently absent
+  // until something reloaded the frame -- measured on the Candy lab at one
+  // load in five, always the coldest. The figure's own size is NOT involved:
+  // pageToViewBox re-reads the rect per call and recovers on its own.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const mainModule = (iframe.contentWindow as any)?._ojs?.ojsConnector?.mainModule as any
-  if (
-    !mainModule ||
-    typeof mainModule.define !== 'function' ||
-    typeof mainModule.redefine !== 'function' ||
-    typeof mainModule.variable !== 'function'
-  ) {
+  const probeOjsModule = (): any => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // One cast, not two: property access on an any is already any.
+    const m = (iframe.contentWindow as any)?._ojs?.ojsConnector?.mainModule
+    const usable =
+      m &&
+      typeof m.define === 'function' &&
+      typeof m.redefine === 'function' &&
+      typeof m.variable === 'function'
+    return usable ? m : null
+  }
+  const giveUpOnOjs = () => {
     log.metric('canvas-marks', 'OJS runtime missing; live figure disabled', { shapeId })
     console.error(
-      '[canvas-marks] exercise page has no usable OJS runtime; resolver runs without the live figure',
-      { shapeId },
+      '[canvas-marks] exercise page has no usable OJS runtime after waiting; resolver runs without the live figure',
+      { shapeId, waitedMs: OJS_WAIT_ATTEMPTS * OJS_WAIT_INTERVAL_MS },
     )
-  } else {
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const installOjsBridge = (mainModule: any) => {
+    if (disposed) return
     const panel = doc.createElement('div')
     panel.id = 'canvas-marks-live'
     const caption = doc.createElement('div')
@@ -861,22 +991,20 @@ export function attachCanvasMarksInput(
     anchor.after(panel)
     livePanel = panel as HTMLDivElement
 
-    const currentValue = (): DotRow[] => dotRows(readDots(editor, shapeId))
+    const currentValue = (): DotRow[] => dotRows(readDots(editor, shapeId, fig.key))
     let lastPushedJson = ''
+    // Carries our variable between calls, so a re-attach reuses it rather
+    // than declaring the name a second time.
+    const ownMarks: { variable: OjsVariableLike | null } = { variable: null }
     const defineFresh = (value: DotRow[]) => {
-      try {
-        mainModule.define('berkeley_marks', [], () => value)
-      } catch {
-        // A previous attach in this same runtime already defined it.
-        mainModule.redefine('berkeley_marks', value)
-      }
+      publishOjsValue(mainModule, marksName, value, ownMarks)
       lastPushedJson = JSON.stringify(value)
     }
     try {
       defineFresh(currentValue())
     } catch (error: unknown) {
-      log.metric('canvas-marks', 'berkeley_marks define failed', { shapeId })
-      console.error('[canvas-marks] could not define berkeley_marks; live table disabled', {
+      log.metric('canvas-marks', 'marks define failed', { shapeId, figure: fig.key })
+      console.error(`[canvas-marks] could not define ${marksName}; live table disabled`, {
         shapeId,
         error: error instanceof Error ? error.message : String(error),
       })
@@ -905,12 +1033,12 @@ export function attachCanvasMarksInput(
               })
             },
           })
-          .define('berkeley_live_table', ['berkeley_marks'], (marks: DotRow[]) =>
+          .define(tableName, [marksName], (marks: DotRow[]) =>
             buildLiveTable(marks),
           )
       } catch (error: unknown) {
         log.metric('canvas-marks', 'live table define failed', { shapeId })
-        console.error('[canvas-marks] could not define berkeley_live_table; live table disabled', {
+        console.error(`[canvas-marks] could not define ${tableName}; live table disabled`, {
           shapeId,
           error: error instanceof Error ? error.message : String(error),
         })
@@ -926,21 +1054,27 @@ export function attachCanvasMarksInput(
         const json = JSON.stringify(value)
         if (json === lastPushedJson) return
         lastPushedJson = json
+        // One path: publishOjsValue already redefines when the name is
+        // held and takes it when it is not. The redefine-then-define pair
+        // that used to live here was the same decision made twice.
         try {
-          mainModule.redefine('berkeley_marks', value)
-        } catch {
-          try {
-            defineFresh(value)
-          } catch (error: unknown) {
-            console.error('[canvas-marks] berkeley_marks push failed', {
-              shapeId,
-              error: error instanceof Error ? error.message : String(error),
-            })
-          }
+          defineFresh(value)
+        } catch (error: unknown) {
+          console.error(`[canvas-marks] ${marksName} push failed`, {
+            shapeId,
+            error: error instanceof Error ? error.message : String(error),
+          })
         }
       }
     }
   }
+
+  cancelOjsWait = waitForValue(probeOjsModule, installOjsBridge, giveUpOnOjs, {
+    attempts: OJS_WAIT_ATTEMPTS,
+    intervalMs: OJS_WAIT_INTERVAL_MS,
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: h => clearTimeout(h as ReturnType<typeof setTimeout>),
+  })
 
   void ensureFigure().then(() => {
     if (!disposed && figure) resolve()
@@ -954,6 +1088,10 @@ export function attachCanvasMarksInput(
   }, 3000)
 
   const teardown = () => {
+    // A wait still pending would otherwise install a panel into a frame
+    // this teardown has already finished with.
+    cancelOjsWait?.()
+    cancelOjsWait = null
     disposed = true
     clearTimeout(convergeTimer)
     if (compactTimer) clearTimeout(compactTimer)
@@ -975,8 +1113,6 @@ export function attachCanvasMarksInput(
     overlayDiv?.remove()
     overlayDiv = null
     overlaySvg = null
-    attached.delete(iframe)
   }
-  attached.set(iframe, teardown)
   return teardown
 }

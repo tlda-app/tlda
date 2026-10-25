@@ -25,6 +25,8 @@ import { transferTaskLifecycle } from '../lib/task-lifecycle.mjs'
 import { emitAgentDiedEvent } from '../lib/agent-died-event.mjs'
 import { projectAgentActivityPage } from '../lib/activity-dashboard-projection.mjs'
 import { parsePermissionMode, permissionModeKeypresses } from '../../agent-runtime/status-classifier.mjs'
+import { requireRead } from '../lib/auth.mjs'
+import { classroomPrincipal } from './classroom.mjs'
 
 // Server owner — the human running this server process. Browser users
 // log in via the WS 'login' message or register via 'register'.
@@ -347,7 +349,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     })
   })
 
-  router.get('/api/events/:type/:id', async (req, res) => {
+  router.get('/api/events/:type/:id', requireRead, async (req, res) => {
     const id = Number(req.params.id)
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'event id must be a positive integer' })
     const event = await fleetStore.getEventById(id)
@@ -355,7 +357,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     res.json({ event })
   })
 
-  router.get('/api/search-results/:source/:id', async (req, res) => {
+  router.get('/api/search-results/:source/:id', requireRead, async (req, res) => {
     const id = Number(req.params.id)
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'search result id must be a positive integer' })
     let result = null
@@ -630,7 +632,13 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
   })
 
   // --- GET /api/file ---
-  router.get('/api/file', (req, res) => {
+  router.get('/api/file', (req, res, next) => {
+    // Images load through the browser's existing HttpOnly classroom cookie;
+    // classroom credentials do not admit callers to raw fleet records above.
+    const store = req.app.locals.classroomStore
+    if (store && classroomPrincipal(req, store)) return next()
+    return requireRead(req, res, next)
+  }, (req, res) => {
     const filePath = req.query.path
     if (!filePath) { res.status(400).send('Missing path'); return }
     try {

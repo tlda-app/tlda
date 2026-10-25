@@ -248,6 +248,16 @@ const ALLOWED = {
     category: 'tooling',
     reason: 'Reads the op and params of the symptom report that actually reach a real daemon transport over the broker, with /ws/fleet as the sender. Routing the sender through the transport library would test the library. Endpoint: /ws/fleet.',
   },
+  'test/notify-broker-outage-wire.test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'A chat sent while the broker is down must be answered with its receipt (accepted, held), which only the /ws/fleet chat reply carries; the daemon is on the broker through the test support. The transport library would retry the send across the outage and hide the receipt under test. Endpoint: /ws/fleet.',
+  },
+  'server/lib/lifecycle-wake-result-wire.test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'What a lifecycle wake replies is decided by the server racing the daemon\'s `wake` answer against its reply window, so the caller must send `spawn` with await_ready on /ws/fleet and read that reply and the later fleet:tlda message; the daemon answers on the broker. Through the transport library it would test the library\'s own deadlines instead. Endpoint: /ws/fleet.',
+  },
   'test/notify-wire.test.mjs': {
     count: 2,
     category: 'tooling',

@@ -2,6 +2,7 @@
  * Fleet tools module — imported by the unified MCP server (index.mjs).
  * Exports: getFleetTools(), handleFleetTool(), initFleet()
  */
+import { describeFetchError } from '../shared/fetch-error.mjs';
 import { execSync, execFileSync, exec, execFile } from 'child_process';
 import { CHAT_MARK_COLORS, formatChatMarks, formatChatPlan, slideLabel } from '../shared/chat-marks.mjs';
 import crypto from 'node:crypto';
@@ -2086,18 +2087,19 @@ function windowTail(output, n = 40) {
 // One encoding of "read that agent's pane". `terminal` and `lifecycle` both need
 // it; a second copy would be a second thing to keep in step with the daemon
 // route.
-async function capturePaneText(agent, lines = 200) {
+async function capturePaneText(agent, lines = 200, { timeoutMs = null } = {}) {
   try {
     const res = await fleetFetch(`${TLDA_FLEET_SERVER}/api/capture-pane`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ agent, lines }),
+      ...(Number.isFinite(timeoutMs) ? { signal: AbortSignal.timeout(Math.max(1, timeoutMs)) } : {}),
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && typeof data.pane === 'string') return { ok: true, text: data.pane };
     return { ok: false, error: `server capture-pane failed: ${data.error || data.message || `HTTP ${res.status}`}` };
   } catch (e) {
-    return { ok: false, error: `server capture-pane failed: ${e.message}` };
+    return { ok: false, error: `server capture-pane failed: ${describeFetchError(e, TLDA_FLEET_SERVER)}` };
   }
 }
 
@@ -4246,9 +4248,9 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       }
     }
 
-    const brokenFiles = inlineAttachments.filter(a => a.broken).map(a => a.path);
+    const brokenFiles = inlineAttachments.filter(a => a.broken);
     if (brokenFiles.length) {
-      warning += `\n\n⚠ **File(s) not uploaded** (not found or upload failed — removed from message):\n${brokenFiles.map(p => `- ${p}`).join('\n')}`;
+      warning += `\n\n⚠ **File(s) not uploaded** (removed from message):\n${brokenFiles.map(a => `- ${a.path} — ${a.error || 'not found or upload failed'}`).join('\n')}`;
     }
     // Path-looking tokens that didn't resolve to a real file: the message was
     // delivered with them left as plain text (warn, don't bounce). If one was
@@ -5136,8 +5138,21 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         kill: 'kill-session',
         reanimate: 'reanimate',
       }[args.action];
-      const payload = args.action === 'wake' ? { agent: args.agent, fresh: false } : { agent: args.agent };
-      const data = await mcpFleetTransport.durable(transportType, payload);
+      // A wake waits for the daemon's own result: the relay otherwise acks
+      // before the wake has run, and the terminal read below would show the
+      // agent as it was before it.
+      const startedAt = Date.now();
+      // A wake's terminal read, inside what is left of the call's budget.
+      const budgetNote = () => `terminal not read: time budget (${Math.round((Date.now() - startedAt) / 1000)}s of ${Math.round(LIFECYCLE_WAKE_DEADLINE_MS / 1000)}s used). To look, say: terminal(agent: "${args.agent}")`;
+      const readWakePane = async () => {
+        const remainingMs = LIFECYCLE_WAKE_DEADLINE_MS - (Date.now() - startedAt);
+        if (remainingMs < LIFECYCLE_WAKE_PANE_MIN_MS) return { ok: false, budget: true };
+        const pane = await capturePaneText(args.agent, 60, { timeoutMs: remainingMs });
+        if (!pane.ok && Date.now() - startedAt >= LIFECYCLE_WAKE_DEADLINE_MS - 50) return { ok: false, budget: true };
+        return pane;
+      };
+      const payload = args.action === 'wake' ? { agent: args.agent, fresh: false, await_ready: true } : { agent: args.agent };
+      const data = await mcpFleetTransport.durable(transportType, payload, args.action === 'wake' ? { deadlineMs: LIFECYCLE_WAKE_DEADLINE_MS } : {});
       const label = data.agent || data.agent_id || args.agent;
       if (data.queued) {
         return {
@@ -5145,17 +5160,25 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
           isError: true,
         };
       }
+      if (data.status === 'pending' && data.outcome_by_message) {
+        return {
+          content: [{ type: 'text', text: `Lifecycle wake for ${args.agent} is still running; completion is unconfirmed as of ${new Date().toISOString()}.\noperation_id: ${data.operation_id} · mailbox: ${data.mailbox_id}\nWhen the wake settles, fleet:tlda will try to message you the outcome (including the kickoff). That message is best effort: it is lost if the server restarts first, or if writing it fails (logged on the server, not retried). Do not re-send.` }],
+          isError: true,
+        };
+      }
       if (data.error) {
         // A wake that did not work is where the parked-kickoff failure surfaces,
         // so this is exactly where the reader must be shown the terminal rather
         // than handed a symptom name and left to go looking.
-        const failedPane = await capturePaneText(args.agent, 60);
+        const failedPane = args.action === 'wake' ? await readWakePane() : await capturePaneText(args.agent, 60);
         return {
           content: [{
             type: 'text',
             text: failedPane.ok
               ? `Lifecycle ${args.action} failed: ${data.error}\n\n${observedTerminalReport(label, failedPane.text)}`
-              : `Lifecycle ${args.action} failed: ${data.error}\nI could not read ${label}'s terminal to show you why: ${failedPane.error}`,
+              : failedPane.budget
+                ? `Lifecycle ${args.action} failed: ${data.error}\n${budgetNote()}`
+                : `Lifecycle ${args.action} failed: ${data.error}\nI could not read ${label}'s terminal to show you why: ${failedPane.error}`,
           }],
           isError: true,
         };
@@ -5167,7 +5190,14 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         const absent = data.already_unavailable ? ' The daemon confirmed the session was already absent.' : '';
         return { content: [{ type: 'text', text: `${args.action} ${label}.${absent}` }] };
       }
-      const pane = await capturePaneText(args.agent, 60);
+      // The kickoff line is the launcher's own account of the wake.
+      const kickoff = data.kickoff
+        ? `\nkickoff: ${data.kickoff}${data.kickoffNote ? ` — ${data.kickoffNote}` : ''}`
+        : '';
+      const pane = await readWakePane();
+      if (pane.budget) {
+        return { content: [{ type: 'text', text: `wake ${label}.${kickoff}\n\n${budgetNote()}` }] };
+      }
       if (!pane.ok) {
         // The wake RPC answered, but without the terminal there is no evidence
         // the agent is actually up -- answering `wake <name>.` here is what
@@ -5184,7 +5214,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       return {
         content: [{
           type: 'text',
-          text: `wake ${label}.\n\n${observedTerminalReport(label, pane.text)}`,
+          text: `wake ${label}.${kickoff}\n\n${observedTerminalReport(label, pane.text)}`,
         }],
       };
     } catch (e) {
@@ -6496,7 +6526,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       const evidenceText = unknownDetails.length ? `\n\n${unknownDetails.join('\n')}` : '';
       return { content: [{ type: 'text', text: `${header}${scope}${summaryText}\n\n${colHead}\n${lines.join('\n')}${evidenceText}${rosterTail}` }] };
     } catch (e) {
-      return { content: [{ type: 'text', text: `roster failed before transport ACK: ${e.message}` }], isError: true };
+      return { content: [{ type: 'text', text: `roster failed before transport ACK: ${describeFetchError(e, TLDA_FLEET_SERVER)}` }], isError: true };
     }
   }
 
@@ -6762,6 +6792,13 @@ const FLEET_RESOLVE_DEADLINE_MS = 5_000;
 // what changes is that one which never would now says "queued" instead of
 // hanging until the host kills the tool call.
 const FLEET_DURABLE_SEND_DEADLINE_MS = Number(process.env.TLDA_FLEET_DURABLE_SEND_DEADLINE_MS || 15_000);
+// A lifecycle wake asks for the daemon's result (await_ready). The server waits
+// 20s for it and otherwise answers pending. The whole call -- that wait and the
+// terminal read after it -- is held to this, under the 30s a client gives one
+// tools/call, so the caller always gets an answer it can read.
+const LIFECYCLE_WAKE_DEADLINE_MS = Number(process.env.TLDA_LIFECYCLE_WAKE_DEADLINE_MS || 25_000);
+// The least time left in which a terminal read is still attempted.
+const LIFECYCLE_WAKE_PANE_MIN_MS = 2_000;
 
 const _reconnectBuffer = new WsReconnectBuffer({ isConnected: () => !!_channelRWS?.connected });
 
@@ -7137,7 +7174,7 @@ async function sendDurableFleet(type, params = {}, opts = {}) {
   const result = await flushFleetTransport({
     operationId,
     agentId: transportAgentId,
-    deadlineMs: FLEET_DURABLE_SEND_DEADLINE_MS,
+    deadlineMs: Number.isFinite(opts.deadlineMs) ? opts.deadlineMs : FLEET_DURABLE_SEND_DEADLINE_MS,
   });
   const latest = outbox.get(operationId);
   if (latest?.status === 'accepted') return latest.result || result || { ok: true, operation_id: operationId };

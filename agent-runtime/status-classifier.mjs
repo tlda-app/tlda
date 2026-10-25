@@ -246,6 +246,35 @@ export function composerState(harnessKind, pane = '', marker = '', { escapes = f
   }
 }
 
+// Claude's composer is a box at the foot of the pane: a rule, the `❯` row and
+// one row per newline in the input, a rule, then the footer. Whether input may
+// go in is read from that box, the footer under it, and the status line just
+// above it, and never from the pane at large. The rest of the pane is the
+// conversation, which on a resumed session is old and can say anything:
+// matching `Working` anywhere refused to type into an idle Claude whose last
+// reply said "Working on it", and a fixed five-line window lost the `❯` row
+// once a stray `1` and two newlines had grown the box to three rows.
+//
+// `busy` is a turn running: Claude puts `esc to interrupt` in the footer and a
+// `<Verb>ing…` spinner (any verb; measured `Harmonizing…`) on the status line.
+// `rows` is the box's input with the glyph removed; with `escapes` it is read
+// from an `-e` capture so dim placeholder text is not mistaken for input.
+// A dialog awaiting a keypress is never a composer, whatever it is drawn with.
+const CLAUDE_RULE_RE = /^─{8,}$/
+export function claudeComposerBox(pane = '', { escapes = false } = {}) {
+  const lines = String(pane).split('\n').map((line) => (escapes ? stripGhostSpans(line) : line).trim())
+  const bottomRule = lines.findLastIndex((line) => CLAUDE_RULE_RE.test(line))
+  const topRule = bottomRule < 0 ? -1 : lines.slice(0, bottomRule).findLastIndex((line) => CLAUDE_RULE_RE.test(line))
+  if (topRule < 0 || !lines[topRule + 1]?.startsWith('❯') || dialogAwaitingKeypress(pane)) return null
+  const rows = lines.slice(topRule + 1, bottomRule)
+  rows[0] = rows[0].slice(1).trim()
+  const status = lines.slice(0, topRule).findLast((line) => line) || ''
+  return {
+    rows,
+    busy: /esc to interrupt/i.test(lines.slice(bottomRule + 1).join('\n')) || THINKING_SPINNER_RE.test(status),
+  }
+}
+
 // Positive idle evidence for a destructive automatic-hibernation decision.
 // Recognize the whole captured idle frame, not two substrings among unknown
 // output. Unparsed text (including dim text) is not positive idle evidence.

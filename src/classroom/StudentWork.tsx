@@ -1,10 +1,11 @@
+import { WorkshopEffectsContext } from '../workshopEffects'
 import { useEffect, useRef, useState } from 'react'
 import type { Editor } from 'tldraw'
 import { ApplicationDocumentEditor } from '../ApplicationDocumentEditor'
 import { useContentAnchoredMarks } from './useContentAnchoredMarks'
 import { createHtmlDocumentFromPageInfo } from '../svgDocumentLoader'
 import type { SvgDocument } from '../loaders/types'
-import { classroomApi, type Assignment, type Submission } from './api'
+import { classroomApi, type Assignment, type Submission, type ClassroomIdentity } from './api'
 import { submissionLabel } from './markingLabels'
 import { readClassroomToken } from './classroomToken'
 import { STORE_HTTP } from '../activeConfig'
@@ -56,6 +57,15 @@ async function firstPage(docKey: string) {
 }
 
 export function StudentWork() {
+  // This standalone route does not mount DocumentApp's identity lookup.
+  // Keep workshop subscriptions off until the classroom API identifies an instructor.
+  const [classroomRole, setClassroomRole] = useState<ClassroomIdentity['role'] | null>(null)
+  useEffect(() => {
+    let active = true
+    void classroomApi.me().then(identity => { if (active) setClassroomRole(identity.role) })
+      .catch(() => { if (active) setClassroomRole(null) })
+    return () => { active = false }
+  }, [])
   const params = new URLSearchParams(window.location.search)
   const assignmentId = params.get('assignment') || ''
   const publicStudentId = params.get('student') || ''
@@ -184,14 +194,16 @@ export function StudentWork() {
 
   return <>
     {document && <>
-      <ApplicationDocumentEditor
-        key={submission.contentRef}
-        document={document}
-        studentWorkAssignment={assignment ? { ...assignment, submission } : undefined}
-        roomId={`doc-${submission.contentRef}`}
-        onEditorMount={setWorkEditor}
-        onEditorRelease={released => setWorkEditor(current => (current === released ? null : current))}
-      />
+      <WorkshopEffectsContext.Provider value={classroomRole === 'instructor'}>
+        <ApplicationDocumentEditor
+          key={submission.contentRef}
+          document={document}
+          studentWorkAssignment={assignment ? { ...assignment, submission } : undefined}
+          roomId={`doc-${submission.contentRef}`}
+          onEditorMount={setWorkEditor}
+          onEditorRelease={released => setWorkEditor(current => (current === released ? null : current))}
+        />
+      </WorkshopEffectsContext.Provider>
       {/*
         RETURNED MARKS ARE NOT SHOWN HERE. They are shown in the book.
 

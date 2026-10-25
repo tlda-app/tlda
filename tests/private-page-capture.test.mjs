@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import * as parse5 from 'parse5'
 import parseSrcset from 'parse-srcset'
@@ -110,6 +110,12 @@ test('capture acquires entitled bytes before layout and refuses missing or chang
   runInNewContext(compile('../src/sticky/pdfAssets.ts'), { ...environment, exports: assets, require: name => name.endsWith('activeConfig') ? { STORE_HTTP: 'https://private.example' } : { readClassroomToken: () => null } })
   const calls = [], layouts = []
   const resourceResponses = new Map()
+  // The app's own KaTeX files, as the Vite-only module would hand them over.
+  const katexDist = new URL('../node_modules/katex/dist/', import.meta.url)
+  const bundledKatex = { css: readFileSync(new URL('katex.min.css', katexDist), 'utf8'), fonts: Object.fromEntries(
+    readdirSync(new URL('fonts/', katexDist)).filter(f => f.endsWith('.woff2')).map(f => [f, `data:font/woff2;base64,${readFileSync(new URL(`fonts/${f}`, katexDist)).toString('base64')}`])) }
+  const katexStyles = {}
+  runInNewContext(compile('../src/classroom/captureKatexStyles.ts'), { exports: katexStyles, require: () => ({ bundledKatex }) })
   let actual = identity, status = 200, body = '<p>Submitted work</p>', token = null
   const dataUri = async blob => `data:${blob.type};base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`
   const resources = (_, load) => ({ ...snapshotResources(host, load), dataUri,
@@ -131,6 +137,7 @@ test('capture acquires entitled bytes before layout and refuses missing or chang
         headers: actual ? { [PRIVATE_PAGE_IDENTITY_HEADER]: JSON.stringify(actual) } : {} })
     },
     require: name => name === 'parse5' ? parse5 : name === 'parse-srcset' ? { default: parseSrcset }
+      : name.endsWith('captureKatexStyles') ? katexStyles
       : name.includes('shared/private-page-capture') ? { PRIVATE_PAGE_IDENTITY_HEADER, sameCaptureIdentity }
         : name.includes('html-snapshot-resources') ? { snapshotResources: resources }
           : name.endsWith('pdfAssets') ? assets : name.endsWith('privateTransport') ? {
@@ -159,6 +166,21 @@ test('capture acquires entitled bytes before layout and refuses missing or chang
     assert.ok(calls.some(call => call.url === 'https://private.example/docs/submitted-control/figures/plot.png'))
     assert.equal(calls[0].init.credentials, 'include')
     assert.equal(calls[0].init.headers, undefined, 'no explicit export principal or credential')
+    // Work submitted before the course carried its own KaTeX links Quarto's
+    // default CDN stylesheet. Exactly that URL is answered from the app's copy.
+    const quartoKatex = 'https://cdn.jsdelivr.net/npm/katex@latest/dist/katex.min.css'
+    const before = calls.length
+    body = `<link rel="stylesheet" href="${quartoKatex}"><p>Submitted work <span class="math inline">\\(x\\)</span></p>`
+    await capture()
+    assert.equal(calls.slice(before).some(call => call.url.startsWith('https://cdn.jsdelivr.net')), false, 'the CDN is never requested')
+    assert.match(layouts.at(-1), /font-family:KaTeX_AMS/)
+    assert.match(layouts.at(-1), /data:font\/woff2;base64/)
+    assert.doesNotMatch(layouts.at(-1), /cdn\.jsdelivr|url\((?!data:)|\.woff[^2]|\.ttf/)
+    layouts.pop()
+    for (const other of ['https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css', `${quartoKatex}?x=1`, 'https://cdn.jsdelivr.net/npm/other@latest/dist/other.css']) {
+      body = `<link rel="stylesheet" href="${other}">`
+      await assert.rejects(capture(), /outside the admitted page output/, other)
+    }
     body = '<img src="https://attacker.example/plot.png">'
     await assert.rejects(capture(), /outside the admitted page output/)
     body = '<canvas></canvas>'
