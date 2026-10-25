@@ -67,6 +67,22 @@ async function retainedFiles(dir) {
   }
 }
 
+/**
+ * The interval the browser actually delivered samples at: the median gap
+ * between consecutive samples, in milliseconds, or null under two samples.
+ *
+ * `sampleIntervalMs` is what the browser reported choosing, not what it
+ * delivered. A tab whose renderer is not being scheduled yields samples ~200 ms
+ * apart while still reporting 10, and each sample then carries gap it did not
+ * spend, so whichever frame it caught reads as the bottleneck. Derived here from
+ * the trace, like `sampleCount`, so no client has to be trusted or updated.
+ */
+function measuredCadenceMs(timeDeltas) {
+  if (!Array.isArray(timeDeltas) || timeDeltas.length < 2) return null
+  const gaps = timeDeltas.slice(1).sort((a, b) => a - b)
+  return Math.round(gaps[gaps.length >> 1]) / 1000
+}
+
 /** Delete oldest-first until the directory fits the budget. Returns what went. */
 async function trim(dir, maxBytes) {
   const files = await retainedFiles(dir)
@@ -130,6 +146,7 @@ export function createClientProfileWindowHandler({ baseDir, maxBytes = MAX_BYTES
     // metadata is co-retained with the trace under the SAME byte budget.
     if (metadata && metadata.tabId === body.tab) {
       metadata.sampleCount = profile.samples.length
+      metadata.measuredCadenceMs = measuredCadenceMs(profile.timeDeltas)
       profile.tlda = metadata
     }
     const serialized = JSON.stringify(profile)

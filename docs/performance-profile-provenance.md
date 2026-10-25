@@ -23,8 +23,12 @@ at the disk sink (`shared/client-profile-metadata.mjs`):
 
 - Schema version and ephemeral tab ID; loaded application SHA and dirty flag.
 - Performance time origin and monotonic start/end milliseconds.
-- Actual sampling interval, sample count, configured buffer capacity, longest
-  observed task and long-task-observer availability.
+- The sampling interval the browser reported (`sampleIntervalMs`), the
+  interval it delivered (`measuredCadenceMs`, the median gap between samples,
+  derived by the sink from the trace), sample count, configured buffer
+  capacity, longest observed task and long-task-observer availability. Read
+  `measuredCadenceMs` before attributing time: a window delivered at ~200 ms
+  credits each sample with gap it did not spend.
 - Start/end visibility and focus, plus counts of delivered visibility and
   focus/blur events within the window.
 

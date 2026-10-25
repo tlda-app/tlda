@@ -214,7 +214,7 @@ test('allowlisted provenance survives on disk with separate tabs and no arbitrar
     assert.deepEqual(profiles.map(p => p.tlda.tabId), tabs, 'full tab IDs survive, even with identical 24-character prefixes')
     for (const p of profiles) {
       const { href: _href, viewer: _viewer, device: _device, text: _text, nested: _nested, ...expected } = metadata
-      assert.deepEqual(p.tlda, { ...expected, tabId: p.tlda.tabId, sampleCount: 2 })
+      assert.deepEqual(p.tlda, { ...expected, tabId: p.tlda.tabId, sampleCount: 2, measuredCadenceMs: 10 })
       assert.doesNotMatch(JSON.stringify(p.tlda), /PRIVATE|href|viewer|device|nested|https:/)
       assert.equal(p.tlda.visibilityChanges, 2, 'visible endpoints must not erase intervening backgrounding')
       assert.equal(p.samples.length, p.timeDeltas.length)
@@ -236,5 +236,27 @@ test('invalid or mismatched provenance is not promoted to a verified tab join', 
       const file = files(clientProfileDirFor(baseDir))[0]
       assert.equal(JSON.parse(readFileSync(join(clientProfileDirFor(baseDir), file), 'utf8')).tlda, undefined)
     }
+  } finally { rmSync(baseDir, { recursive: true, force: true }) }
+})
+
+// On 2026-10-23 a retained corpus read as one function holding 41.7% of busy
+// main-thread time; it was 156 samples each credited with a ~203 ms gap, in
+// windows whose metadata said 10 ms. The disk copy has to say what was delivered.
+test('a window records the cadence it was delivered at, not only the one reported', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'clientprof-cadence-'))
+  try {
+    const handler = createClientProfileWindowHandler({ baseDir, log: silent })
+    const tab = 'tabalpha'
+    const body = windowCarrying('frame')
+    body.trace.samples = [0, 203, 405, 610, 812, 1014].map(timestamp => ({ timestamp, stackId: 0 }))
+    const metadata = {
+      version: 1, tabId: tab, startedAtMs: 0, endedAtMs: 1014,
+      sampleIntervalMs: 10, maxBufferSize: 3000,
+    }
+    await handler({ body: { ...body, tab, metadata } }, fakeRes())
+    const dir = clientProfileDirFor(baseDir)
+    const profile = JSON.parse(readFileSync(join(dir, files(dir)[0]), 'utf8'))
+    assert.equal(profile.tlda.sampleIntervalMs, 10)
+    assert.equal(profile.tlda.measuredCadenceMs, 202)
   } finally { rmSync(baseDir, { recursive: true, force: true }) }
 })
