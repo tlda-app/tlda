@@ -43,10 +43,15 @@ test('a changed rule is refused as unsupported, never read as the current one', 
     ['values built by name', edit(READY_VALUES, 'READY_VALUES = {TRUE_WORD}'), /READY_VALUES/],
     ['an empty set', edit(READY_VALUES, 'READY_VALUES = {}'), /READY_VALUES/],
     ['a set spread over lines', edit(READY_VALUES, 'READY_VALUES = {\n    "true",\n}'), /READY_VALUES/],
+    ['adjacent literals with no comma, which Python concatenates', edit(READY_VALUES, 'READY_VALUES = {"true""x"}'), /READY_VALUES/],
+    ['literals separated by a space only', edit(READY_VALUES, 'READY_VALUES = {"true" "x"}'), /READY_VALUES/],
+    ['a leading comma', edit(READY_VALUES, 'READY_VALUES = {, "true"}'), /READY_VALUES/],
     ['an escaped value', edit(READY_VALUES, 'READY_VALUES = {"tr\\u0075e"}'), /READY_VALUES/],
   ]) {
     assert.throws(() => readReleaseRule(changed), error => /unsupported release rule/.test(error.message) && pattern.test(error.message), label)
   }
+  // A single trailing comma is part of the same literal and is allowed.
+  assert.deepEqual([...readReleaseRule(edit(READY_VALUES, 'READY_VALUES = {"true", "yes",}')).values], ['true', 'yes'])
   // The values are taken as written: the course lowercases the document's value and not
   // its own set, so an uppercase entry can never match, here as in Python.
   const uppercase = readReleaseRule(edit(READY_VALUES, 'READY_VALUES = {"True"}'))

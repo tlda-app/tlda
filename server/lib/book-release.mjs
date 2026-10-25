@@ -34,7 +34,7 @@ const READY_LINE = /^ready\s*:\s*(\S+)/m
 // generate-index.py declares it. A generator that spells either differently has
 // changed the rule, and this module must not guess that its own copy still agrees.
 const READY_LINE_DECLARATION = 'READY_LINE = re.compile(r"^ready\\s*:\\s*(\\S+)", re.M)'
-const READY_VALUES_DECLARATION = /^READY_VALUES = \{((?:"[^"\\\n]*"(?:, )?)+)\}$/m
+const READY_VALUES_DECLARATION = /^READY_VALUES = \{("[^"\\\n]*"(?:, "[^"\\\n]*")*,?)\}$/m
 
 /**
  * The accepted `ready:` values, from the course's own generate-index.py.
