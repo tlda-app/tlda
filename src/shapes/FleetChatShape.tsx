@@ -2814,10 +2814,33 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     }
   }, [setScroller])
 
+  // One ResizeObserver per scroller element, kept across the effect below. The
+  // effect re-runs whenever tailTop()'s identity changes — after every row
+  // measurement — and used to re-measure the scroller with getComputedStyle and
+  // clientHeight and construct a fresh observer each time, whose first callback
+  // applied and rendered once more. In Skip's tab that path was a forced style
+  // and layout per arrival in every mounted panel. Between resizes the scroller's
+  // height is the one the observer last reported, so the re-run applies that.
+  const scrollerObservationRef = useRef<{
+    el: HTMLElement
+    observer: ResizeObserver
+    height: number
+    paddingBottom: number
+    paddingCache: AnchoredPaddingCache
+  } | null>(null)
+  const applyViewportRef = useRef<(nextHeight: number, paddingBottom: number) => void>(() => {})
+  useEffect(() => () => {
+    scrollerObservationRef.current?.observer.disconnect()
+    scrollerObservationRef.current = null
+  }, [])
+
   useLayoutEffect(() => {
     const el = scrollerRef.current
-    if (!el) return
-    let paddingCache: AnchoredPaddingCache = null
+    if (!el) {
+      scrollerObservationRef.current?.observer.disconnect()
+      scrollerObservationRef.current = null
+      return
+    }
     const apply = (nextHeight: number, paddingBottom: number) => {
       tailEpsRef.current = ANCHORED_BOTTOM_TOLERANCE_PX + paddingBottom
       departEpsRef.current = ANCHORED_FOLLOW_OFF_TOLERANCE_PX + paddingBottom
@@ -2826,7 +2849,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // whenever tailTop()'s identity changes — i.e. after any row measuring —
       // so it cannot tell the two apart from the fact that it ran. The height
       // it was handed can, and the ref carries it across the effect's many
-      // re-creations.
+      // re-runs.
       const previousHeight = appliedViewportHeightRef.current
       const viewportResized = Number.isFinite(previousHeight) && Math.abs(nextHeight - previousHeight) > 0.5
       appliedViewportHeightRef.current = nextHeight
@@ -2846,19 +2869,31 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       else modelTopRef.current = Math.max(0, Math.min(modelTopRef.current, nextTailTop))
       setGeometryVersion(version => version + 1)
     }
-    // The first pass has no entry to read, so it measures once.
-    const initial = anchoredViewportGeometry(el)
-    paddingCache = { total: initial.padding, bottom: initial.paddingBottom }
-    apply(initial.viewportHeight, initial.paddingBottom)
-    const observer = new ResizeObserver(entries => {
-      const entry = entries[entries.length - 1]
-      if (!entry) return
-      const next = anchoredGeometryFromEntry(el, entry, paddingCache)
-      paddingCache = next.cache
-      apply(next.viewportHeight, next.paddingBottom)
-    })
-    observer.observe(el)
-    return () => observer.disconnect()
+    applyViewportRef.current = apply
+    let observed = scrollerObservationRef.current
+    if (observed?.el !== el) {
+      observed?.observer.disconnect()
+      // A new scroller has no entry to read yet, so it measures once.
+      const initial = anchoredViewportGeometry(el)
+      const observation = {
+        el,
+        observer: new ResizeObserver(entries => {
+          const entry = entries[entries.length - 1]
+          if (!entry) return
+          const next = anchoredGeometryFromEntry(el, entry, observation.paddingCache)
+          observation.paddingCache = next.cache
+          observation.height = next.viewportHeight
+          observation.paddingBottom = next.paddingBottom
+          applyViewportRef.current(next.viewportHeight, next.paddingBottom)
+        }),
+        height: initial.viewportHeight,
+        paddingBottom: initial.paddingBottom,
+        paddingCache: { total: initial.padding, bottom: initial.paddingBottom } as AnchoredPaddingCache,
+      }
+      observation.observer.observe(el)
+      scrollerObservationRef.current = observed = observation
+    }
+    apply(observed.height, observed.paddingBottom)
   }, [tailTop])
 
   useLayoutEffect(() => {
