@@ -378,6 +378,11 @@ async function scanBookCollections(records, boundProjects, primaryOwner) {
   const names = [...records.keys()].filter(name => !records.get(name)?.archived)
   const survivors = []
   const errors = []
+  // A release-rule error belongs to a collection the book view presents. Carriers
+  // that coalesce into another (single-chapter projects, test copies) are not
+  // presented, so their errors are not reported; a manifest that cannot be read at
+  // all is still an error for its owner, since nothing presents it.
+  const releaseErrors = []
   for (let i = 0; i < names.length; i += SCAN_PARALLELISM) {
     const batch = await Promise.all(names.slice(i, i + SCAN_PARALLELISM).map(name => deriveOne(name, records, boundProjects, memberSources, primaryOwner)))
     for (const row of batch) {
@@ -386,13 +391,15 @@ async function scanBookCollections(records, boundProjects, primaryOwner) {
       // non-fatal errors (today: a release rule or a member document that could
       // not be read, so those members are held back and the reason is shown).
       if (row.collection) survivors.push(row.collection)
-      if (row.errors) errors.push(...row.errors)
+      if (row.errors) releaseErrors.push(...row.errors)
       else if (row.error) errors.push(row.error)
     }
   }
   const collections = coalesceRepeatedCarriers(survivors, primaryOwner)
     .map(collection => ({ ...collection, primary: Boolean(primaryOwner) && collection.owner === primaryOwner }))
   collections.sort((a, b) => a.owner.localeCompare(b.owner))
+  const presented = new Set(collections.map(collection => collection.owner))
+  errors.push(...releaseErrors.filter(error => presented.has(error.owner)))
   errors.sort((a, b) => a.owner.localeCompare(b.owner))
   return {
     collections, errors, primaryOwner: primaryOwner || null,

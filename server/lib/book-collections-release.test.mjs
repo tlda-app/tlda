@@ -27,7 +27,7 @@ async function accept(name, files) {
   lifecycle.recordRevisionAdmission(name, revision, 1)
 }
 
-async function withCourse(t, { generateIndex = course('bin/generate-index.py') } = {}) {
+async function withCourse(t, { generateIndex = course('bin/generate-index.py'), copies = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'book-release-'))
   const previous = process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH
   process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = join(root, 'no-bindings.json')
@@ -49,6 +49,13 @@ async function withCourse(t, { generateIndex = course('bin/generate-index.py') }
     { path: 'index.qmd', content: '---\ntitle: Book\n---\n' },
     ...(generateIndex === null ? [] : [{ path: 'bin/generate-index.py', content: generateIndex }]),
   ])
+  for (const copy of copies) {
+    createProject({ name: copy, mainFile: 'index.qmd', format: 'quarto' })
+    await accept(copy, [
+      { path: '_quarto.yml', content: course('_quarto.yml') },
+      { path: 'index.qmd', content: '---\ntitle: Book\n---\n' },
+    ])
+  }
   const { collections, errors } = await deriveBookCollections({ primary: CARRIER })
   return { book: collections.find(collection => collection.owner === CARRIER), errors }
 }
@@ -87,6 +94,14 @@ test('a rule that cannot be read releases nothing, structure included, and says 
       assert.match(errors[0].cause, pattern)
     })
   }
+})
+
+test('a release error is reported for a carrier the view presents, not for a copy that coalesces into it', async t => {
+  // Two carriers with the same manifest and members, neither with a readable rule:
+  // the view shows one book. Its error is reported; the copy's is not.
+  const { book, errors } = await withCourse(t, { generateIndex: null, copies: ['course-book-copy'] })
+  assert.ok(book)
+  assert.deepEqual(errors.map(error => error.owner), [CARRIER], 'one error, for the book that is presented')
 })
 
 test('with no primary named the collections still derive and the result says so', async t => {
