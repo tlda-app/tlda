@@ -7,7 +7,7 @@ import path from 'path'
 import { ledgerSessionId, tailLedgerSessionInput } from '../agent-runtime/ledger-session-tail.mjs'
 import { terminalChatFromShapes } from '../agent-runtime/terminal-chat-authorship.mjs'
 import { codexRolloutIsTopLevel } from '../agent-runtime/resolve-transcript.mjs'
-import { codexFactsToEnvelope } from '../agent-runtime/codex-activity.mjs'
+import { harnessFactsToEnvelope } from '../agent-runtime/codex-activity.mjs'
 import {
   ACTIVITY_HEALTH_BOUNDARIES,
   ACTIVITY_HEALTH_OK,
@@ -288,6 +288,7 @@ export function createJsonlIngesterMessageHandler({
     }
     const pw = msg?.watchId ? childWatchers.get(msg.watchId) : null
     if (msg?.type === 'warn') {
+      if (pw) pw.statusHealthy = false
       log.warn(`${msg.warning || 'JSONL ingester warning'}${msg.jsonlPath ? ` for ${path.basename(msg.jsonlPath)}` : ''}`)
       return
     }
@@ -1092,7 +1093,8 @@ export function createJsonlIngestor({
             throw e
           }
           const currentCursor = cursors[fileSessionId]
-          if ((currentCursor?.inode && currentCursor.inode !== currentStat.ino) ||
+          if ((pw.statusFileIdentity && (pw.statusFileIdentity.ino !== currentStat.ino || pw.statusFileIdentity.dev !== currentStat.dev)) ||
+              (currentCursor?.inode && currentCursor.inode !== currentStat.ino) ||
               (Number.isFinite(currentCursor?.offset) && currentCursor.offset > currentStat.size)) {
             retireJsonlTail(pw, `JSONL rotated: ${path.basename(resolvedPath)}`)
             cursors[fileSessionId] = {
@@ -1227,6 +1229,7 @@ export function createJsonlIngestor({
           harness,
           startOffset: offset,
           liveOffset: stat.size,
+          statusFileIdentity: { dev: stat.dev, ino: stat.ino },
           ownershipState: initialOwnership,
           nativeSubagent,
           desiredLive: !!agent && liveTmuxSessions.has(agent.tmux_session),
@@ -1347,6 +1350,7 @@ export function createJsonlIngestor({
     harness,
     startOffset,
     liveOffset,
+    statusFileIdentity,
     ownershipState = 'unknown',
     nativeSubagent = null,
     desiredLive = false,
@@ -1376,6 +1380,12 @@ export function createJsonlIngestor({
       terminalChat: terminalChatForTail(harness, nativeSubagent),
       backfillSearch: !!harness.backfillSearch,
       catchupUntilOffset,
+      // Display replay has a size threshold; destructive idle eligibility
+      // does not. Even a tiny unread history must drain before live turn edges.
+      statusLive: startOffset >= liveOffset,
+      statusLiveOffset: liveOffset,
+      statusHealthy: true,
+      statusFileIdentity,
       catchupSuppressed: {},
     }
     if (catchupUntilOffset != null) {
@@ -1558,16 +1568,18 @@ export function createJsonlIngestor({
           // Best-effort: a missed beat must never fail the batch.
           sendMsg({ type: 'heartbeat', agent: agentId })
         }
-      } else if (output.type === 'codexStatus') {
+      } else if (output.type === 'codexStatus' || output.type === 'claudeStatus') {
         // Turn/tool edges move the status machine only on the live tail.
         // Catchup replays old records; admitting them would rewrite today's
         // verdicts from yesterday's turns (record-ts staleness at admission
         // is the backstop, this skip is the gate).
-        if (pw.catchupUntilOffset != null) continue
+        if (pw.catchupUntilOffset != null || !pw.statusLive || pw.nativeSubagent) continue
         const admit = typeof getAdmit === 'function' ? getAdmit() : null
         if (typeof admit !== 'function') continue
-        const envelope = codexFactsToEnvelope(output.facts, agentId)
-        if (envelope) admit(envelope)
+        const envelope = harnessFactsToEnvelope(output.facts, agentId)
+        if (envelope && Number.isSafeInteger(output.recordKey)) admit({ ...envelope,
+          transcriptBinding: `${pw.watchId}\0${pw.sessionId}`, recordKey: output.recordKey })
+        else admit({ agentId, source: 'transcript', atMs: nowMs(), activity: 'unknown' })
       } else if (output.type === 'context') {
         if (!sendMsg({
           type: 'agent-context',
@@ -1637,6 +1649,7 @@ export function createJsonlIngestor({
   }
 
   function updateJsonlCursorFromTail(pw, offset) {
+    if (offset >= pw.statusLiveOffset) pw.statusLive = true
     const entry = cursors[pw.sessionId] || (cursors[pw.sessionId] = {})
     if (entry.offset === offset && entry.inode) return
     try {
@@ -1856,6 +1869,33 @@ export function createJsonlIngestor({
     return !!watchedPath && !!watcher && (!matchedKind || watcher.harnessKind === matchedKind)
   }
 
+  function inspectIdleEvidence(agentId) {
+    const hold = reason => ({ held: true, reason })
+    if (!isConnected() || !isServerReady() || !_jsonlIngester || _jsonlIngester.connected === false || _jsonlIngester.killed) {
+      return hold('transcript-transport-unavailable')
+    }
+    const watchedPath = agentPaths.get(agentId)
+    const pw = watchedPath ? pathWatchers.get(watchedPath) : null
+    if (!pw || pw.stopped || pw.primaryAgentId !== agentId || pw.ownershipState !== 'mine'
+      || pw.nativeSubagent || !pw.desiredLive || !pw.statusHealthy) return hold('transcript-binding-unavailable')
+    if (!pw.statusLive || pw.catchupUntilOffset != null || pw.pendingDeliveries > 0
+      || pw.pendingFlushOffset != null || !pw.lastDeliveryOk) return hold('transcript-not-caught-up')
+    try {
+      const stat = fs.statSync(pw.jsonlPath)
+      const cursor = cursors[pw.sessionId]
+      if (!stat.isFile() || stat.size === 0 || !pw.statusFileIdentity
+        || pw.statusFileIdentity.dev !== stat.dev || pw.statusFileIdentity.ino !== stat.ino
+        || !cursor?.inode || cursor.inode !== stat.ino
+        || (cursor.offset ?? pw.lastSavedOffset) !== stat.size) return hold('transcript-not-caught-up')
+      const file = fs.openSync(pw.jsonlPath, 'r')
+      try {
+        const last = Buffer.alloc(1)
+        if (fs.readSync(file, last, 0, 1, stat.size - 1) !== 1 || last[0] !== 10) return hold('transcript-record-incomplete')
+      } finally { fs.closeSync(file) }
+    } catch { return hold('transcript-unreadable') }
+    return { held: false, binding: `${pw.watchId}\0${pw.sessionId}` }
+  }
+
   function teardown() {
     for (const [, pw] of pathWatchers) stopJsonlTail(pw, 'daemon watcher teardown')
     pathWatchers.clear()
@@ -1919,6 +1959,7 @@ export function createJsonlIngestor({
     resolveEditor,
     recordEdit,
     hasWatcherForAgent,
+    inspectIdleEvidence,
     teardown,
     shutdown,
     saveCursors,

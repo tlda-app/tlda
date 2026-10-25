@@ -1,0 +1,84 @@
+// Status facts from the deployed Claude transcript, before activity rendering
+// drops its turn outcomes. No message text is used to establish completion.
+// Correlation is limited to the current turn and discarded at the next input.
+const MAX_TURN_RECORDS = 4096
+const id = value => typeof value === 'string' && value.length > 0 && value.length <= 256
+
+export function createClaudeStatusState() {
+  return { sessionId: null, turnId: null, records: new Set(), tools: new Set(), correlated: false,
+    ended: false, hookOK: true, queued: 0, queueUnknown: false }
+}
+
+export function extractClaudeStatusFacts(record, state, sessionId) {
+  if (!record || typeof record !== 'object' || record.isSidechain === true) return null
+  if (!id(sessionId)) return null
+  if (record.sessionId !== sessionId) return { ts: record.timestamp, turn: 'unknown' }
+  if (state.sessionId !== sessionId) Object.assign(state, createClaudeStatusState(), { sessionId })
+  const base = { ts: record.timestamp, turnId: state.turnId }
+  const unknown = () => {
+    state.correlated = false
+    return { ...base, turn: 'unknown' }
+  }
+  if (record.type === 'queue-operation') {
+    if (record.operation === 'enqueue') state.queued++
+    else if (record.operation === 'dequeue' || record.operation === 'remove') {
+      if (state.queued > 0) state.queued--
+      else state.queueUnknown = true
+    } else return unknown()
+    return { ...base, pendingInput: state.queued > 0 || state.queueUnknown, work: true }
+  }
+  const content = record.message?.content
+  const blocks = Array.isArray(content) ? content : typeof content === 'string' ? [{ type: 'text' }] : []
+  const results = blocks.filter(block => block?.type === 'tool_result')
+  if (record.type === 'user' && results.length === 0 && id(record.uuid)) {
+    state.turnId = record.uuid
+    state.records = new Set([record.uuid])
+    state.tools.clear()
+    state.correlated = true
+    state.ended = false
+    state.hookOK = true
+    if (state.queued === 0) state.queueUnknown = false
+    return { ts: record.timestamp, turnId: record.uuid, turn: 'open', pendingInput: state.queued > 0 || state.queueUnknown }
+  }
+  if (!state.turnId) {
+    return ['assistant', 'user', 'system', 'api-request'].includes(record.type) ? unknown() : null
+  }
+  if (record.uuid != null) {
+    if (!id(record.uuid) || !state.records.has(record.parentUuid) || state.records.size >= MAX_TURN_RECORDS) return unknown()
+    state.records.add(record.uuid)
+  }
+  if (record.isApiErrorMessage === true || record.is_error === true || record.error
+    || (record.type === 'system' && record.subtype === 'compact_boundary')) return unknown()
+  if (record.type === 'user' && results.length) {
+    const closed = results.map(block => block.tool_use_id)
+    if (!closed.every(id)) return unknown()
+    for (const call of closed) state.tools.delete(call)
+    return { ...base, closedToolIds: closed, work: true }
+  }
+  if (record.type === 'assistant') {
+    const opened = blocks.filter(block => block?.type === 'tool_use').map(block => block.id)
+    if (!opened.every(id)) return unknown()
+    for (const call of opened) state.tools.add(call)
+    const stop = record.message?.stop_reason
+    if (stop != null && stop !== 'tool_use' && stop !== 'end_turn') return unknown()
+    state.ended = stop === 'end_turn' && opened.length === 0
+    return { ...base, openedToolIds: opened, work: true }
+  }
+  if (record.type === 'system' && record.subtype === 'stop_hook_summary') {
+    state.hookOK = Array.isArray(record.hookErrors) && record.hookErrors.length === 0
+      && record.preventedContinuation === false && record.stopReason === ''
+    return state.hookOK ? null : unknown()
+  }
+  if (record.type === 'system' && record.subtype === 'turn_duration') {
+    const complete = state.correlated && state.ended && state.hookOK && state.tools.size === 0
+      && state.queued === 0 && !state.queueUnknown && id(record.uuid)
+    state.turnId = null
+    state.records.clear()
+    return { ...base, turn: complete ? 'close' : 'unknown' }
+  }
+  // These records carry transcript metadata, not an idle verdict. Their UUID
+  // ancestry still participates in correlation above.
+  if (['attachment', 'api-request', 'api-request-blob', 'api-request-shape', 'last-prompt',
+    'ai-title', 'mode', 'permission-mode', 'atis-latch'].includes(record.type)) return null
+  return unknown()
+}

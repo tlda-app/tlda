@@ -532,10 +532,11 @@ function bufferActivity(agentId, evts) {
   const toolActivity = [...stampedEvents].reverse().find(event =>
     event?.tool && !String(event.tool).startsWith('_'))
   if (activeBinding) {
+    const sourceTimes = stampedEvents.map(event => Date.parse(event.ts)).filter(Number.isFinite)
     admitEvidence({
       agentId,
       source: 'transcript',
-      atMs: daemonReceivedAtMs,
+      atMs: sourceTimes.length ? Math.max(...sourceTimes) : daemonReceivedAtMs,
       activity: 'active',
       ...(toolActivity && typeof toolActivity.tool === 'string' ? { tool: toolActivity.tool } : {}),
     })
@@ -1321,6 +1322,7 @@ const agentStatus = createAgentStatus({
   isConnected: () => _serverReady && _rws?.connected,
   statusScanMs: getStatusScanMs(),
   getAdmit: () => admitEvidence,
+  getTranscriptEvidence: agentId => jsonlIngestor.inspectIdleEvidence(agentId),
 })
 
 // Process liveness: the daemon decides, the server writes down. Every bound

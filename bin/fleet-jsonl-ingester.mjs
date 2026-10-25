@@ -13,6 +13,7 @@ import chokidar from 'chokidar'
 import Database from 'better-sqlite3'
 import { parser as jsonlParser } from 'stream-json/jsonl/parser.js'
 import { extractCodexStatusFacts, parseCodexRecord } from '../agent-runtime/codex-activity.mjs'
+import { createClaudeStatusState, extractClaudeStatusFacts } from '../agent-runtime/claude-status.mjs'
 import { createMuseRecordParser, museLoginMarkerFromRecord, parseMuseRecord } from '../agent-runtime/muse-activity.mjs'
 import {
   extractIdentityFromRecord,
@@ -317,17 +318,15 @@ export function museHistoryOperationStamper({ harnessKind, jsonlPath, recordKey 
   return { operationIdFor: index => `muse-history:${sessionId}:${recordKey}:${index}` }
 }
 
-export function extractRecordOutputs({ agentId, sessionId, harnessKind, terminalChat, backfillSearch, jsonlPath }, record) {
+export function extractRecordOutputs({ agentId, sessionId, harnessKind, terminalChat, backfillSearch, jsonlPath, claudeStatusState }, record) {
   const outputs = []
   const museMarker = harnessKind === 'muse' ? museLoginMarkerFromRecord(record) : null
   const identity = museMarker ? { marker: museMarker } : extractIdentityFromRecord(record)
   if (identity) outputs.push({ type: 'identity', identity })
   // Codex turn/tool edges for the daemon's status machine. Facts only — the
   // parent maps them to evidence envelopes (and skips them on catchup replay).
-  if (harnessKind === 'codex') {
-    const statusFacts = extractCodexStatusFacts(record)
-    if (statusFacts) outputs.push({ type: 'codexStatus', facts: statusFacts })
-  }
+  const statusFacts = harnessKind === 'codex' ? extractCodexStatusFacts(record)
+    : harnessKind === 'claude' && claudeStatusState ? extractClaudeStatusFacts(record, claudeStatusState, sessionId) : null
   const ev = parseRecordForHarness(harnessKind, record)
   if (ev) {
     const activity = defaultActivityExtractor.extractActivityEvents([ev],
@@ -340,6 +339,9 @@ export function extractRecordOutputs({ agentId, sessionId, harnessKind, terminal
     }
     outputs.push({ type: 'qualification', event: ev })
   }
+  // The final outcome follows activity from the SAME record, so rendered text
+  // cannot overwrite a harness-declared completion with a generic heartbeat.
+  if (statusFacts) outputs.push({ type: harnessKind === 'codex' ? 'codexStatus' : 'claudeStatus', facts: statusFacts })
 
   if (terminalChat) {
     const chat = terminalChatFromRecord(record, ev)
@@ -768,10 +770,11 @@ function sendNext(w) {
   })
 }
 
-function enqueueRecord(w, record) {
+function enqueueRecord(w, record, recordKey) {
   const daemonReceivedAtMs = Date.now()
   const outputs = extractRecordOutputsWithState(w, record, w.nativeTaskState)
   for (const output of outputs) {
+    if (output.type === 'codexStatus' || output.type === 'claudeStatus') output.recordKey = recordKey
     if (output.type !== 'activity') continue
     for (const event of output.events || []) {
       event.daemonReceivedAtMs = daemonReceivedAtMs
@@ -785,7 +788,8 @@ function enqueueRecord(w, record) {
 
 function startWatch(msg) {
   stopWatch(msg.watchId, 'replace')
-  const parser = jsonlParser.asStream({ ignoreErrors: true })
+  const invalidRecord = Symbol('invalid JSONL record')
+  const parser = jsonlParser.asStream({ errorIndicator: invalidRecord })
   const tail = new WatchReadTailFile(msg.jsonlPath, {
     startPos: msg.startOffset,
   })
@@ -804,14 +808,20 @@ function startWatch(msg) {
     inFlightSeq: null,
     pendingFlushOffset: null,
     nativeTaskState: createNativeTaskState(),
+    claudeStatusState: createClaudeStatusState(),
     drainRequests: [],
     paused: false,
     stopped: false,
   }
   parser.on('data', item => {
     if (w.stopped || !item || item.value === undefined) return
+    if (item.value === invalidRecord || !item.value || typeof item.value !== 'object') {
+      send({ type: 'warn', watchId: w.watchId, sessionId: w.sessionId, jsonlPath: w.jsonlPath,
+        warning: 'JSONL record is unreadable; automatic idle eligibility is unavailable for this tail' })
+      return
+    }
     try {
-      enqueueRecord(w, item.value)
+      enqueueRecord(w, item.value, item.key)
     } catch (e) {
       send({ type: 'error', watchId: w.watchId, sessionId: w.sessionId, jsonlPath: w.jsonlPath, error: e?.message || String(e) })
     }

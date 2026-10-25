@@ -1,0 +1,65 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createClaudeStatusState, extractClaudeStatusFacts } from './claude-status.mjs'
+
+const sessionId = 'session-a', timestamp = '2026-10-25T22:42:06.897Z'
+function harness() {
+  const state = createClaudeStatusState()
+  const read = record => extractClaudeStatusFacts({ timestamp, sessionId, isSidechain: false, ...record }, state, sessionId)
+  const start = () => read({ type: 'user', uuid: 'user-a', parentUuid: 'prior', message: { content: [{ type: 'text', text: 'work' }] } })
+  const end = (parentUuid = 'user-a', extra = {}) => read({ type: 'assistant', uuid: 'answer', parentUuid, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'finished' }] }, ...extra })
+  const duration = (parentUuid = 'answer') => read({ type: 'system', subtype: 'turn_duration', uuid: 'duration', parentUuid })
+  return { state, read, start, end, duration }
+}
+
+test('Claude final API outcome and correlated turn-duration close only the observed current turn', () => {
+  const h = harness()
+  assert.equal(h.start().turn, 'open')
+  h.end()
+  h.read({ type: 'attachment', uuid: 'attachment', parentUuid: 'answer' })
+  h.read({ type: 'system', subtype: 'stop_hook_summary', uuid: 'hook', parentUuid: 'attachment', hookErrors: [], preventedContinuation: false, stopReason: '' })
+  assert.equal(h.duration('hook').turn, 'close')
+})
+
+test('API end-turn alone, tool-use stop and elapsed duration alone never produce completion', () => {
+  const h = harness(); h.start()
+  assert.notEqual(h.end().turn, 'close')
+  const missing = harness(); missing.start()
+  assert.equal(missing.duration('user-a').turn, 'unknown')
+  const tool = harness(); tool.start()
+  tool.read({ type: 'assistant', uuid: 'tool', parentUuid: 'user-a', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'call-a', name: 'Bash' }] } })
+  assert.equal(tool.duration('tool').turn, 'unknown')
+})
+
+test('pending tools veto completion until their actual results arrive', () => {
+  const h = harness(); h.start()
+  const opened = h.read({ type: 'assistant', uuid: 'tool', parentUuid: 'user-a', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'call-a' }] } })
+  assert.deepEqual(opened.openedToolIds, ['call-a'])
+  const closed = h.read({ type: 'user', uuid: 'result', parentUuid: 'tool', message: { content: [{ type: 'tool_result', tool_use_id: 'call-a' }] } })
+  assert.deepEqual(closed.closedToolIds, ['call-a'])
+  h.end('result')
+  assert.equal(h.duration().turn, 'close')
+})
+
+test('quota/error, failed hooks, queued input and mismatched ancestry all hold', () => {
+  for (const kind of ['quota', 'hook', 'queue', 'old-turn']) {
+    const h = harness(); h.start()
+    h.end(kind === 'old-turn' ? 'some-previous-turn' : 'user-a', kind === 'quota' ? { isApiErrorMessage: true } : {})
+    let parent = 'answer'
+    if (kind === 'hook') {
+      h.read({ type: 'system', subtype: 'stop_hook_summary', uuid: 'hook', parentUuid: parent, hookErrors: ['failed'], preventedContinuation: false, stopReason: '' })
+      parent = 'hook'
+    }
+    if (kind === 'queue') h.read({ type: 'queue-operation', operation: 'enqueue' })
+    assert.equal(h.duration(parent).turn, 'unknown', kind)
+  }
+})
+
+test('another input supersedes an old completion and sidechains cannot close the parent', () => {
+  const h = harness(); h.start(); h.end()
+  h.read({ type: 'user', uuid: 'user-b', parentUuid: 'answer', message: { content: 'new work' } })
+  assert.equal(h.duration('answer').turn, 'unknown')
+  const child = harness(); child.start(); child.end()
+  assert.equal(child.read({ type: 'system', subtype: 'turn_duration', uuid: 'child', parentUuid: 'answer', isSidechain: true }), null)
+  assert.equal(child.read({ type: 'system', subtype: 'turn_duration', uuid: 'foreign', parentUuid: 'answer', sessionId: 'another-session' }).turn, 'unknown')
+})

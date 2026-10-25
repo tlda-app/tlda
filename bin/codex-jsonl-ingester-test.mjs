@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { extractRecordOutputs } from './fleet-jsonl-ingester.mjs'
+import { createClaudeStatusState } from '../agent-runtime/claude-status.mjs'
 
 const TS = '2026-09-28T04:00:25.907Z'
 const opts = {
@@ -45,8 +46,6 @@ test('a tool call emits one codexStatus tool-open; other records emit none', () 
   assert.equal(open[0].facts.tool, 'open')
 
   for (const record of [
-    { timestamp: TS, type: 'response_item', payload: { type: 'message', role: 'assistant', content: [] } },
-    { timestamp: TS, type: 'response_item', payload: { type: 'reasoning' } },
     { timestamp: TS, type: 'event_msg', payload: { type: 'token_count', info: {} } },
     { timestamp: TS, type: 'turn_context', payload: { turn_id: 'turn-1' } },
   ]) {
@@ -60,4 +59,16 @@ test('non-codex harnesses emit no codexStatus output', () => {
     payload: { type: 'task_started', turn_id: 'turn-1' },
   }
   assert.equal(codexStatusOutputs(record, { ...opts, harnessKind: 'claude' }).length, 0)
+})
+
+test('Claude facts follow same-record rendered activity and close only at the final correlated outcome', () => {
+  const options = { ...opts, harnessKind: 'claude', claudeStatusState: createClaudeStatusState() }
+  const read = record => extractRecordOutputs(options, { timestamp: TS, sessionId: opts.sessionId, ...record })
+  const opened = read({ type: 'user', uuid: 'input', message: { content: 'work' } })
+  assert.equal(opened.find(o => o.type === 'claudeStatus').facts.turn, 'open')
+  const final = read({ type: 'assistant', uuid: 'answer', parentUuid: 'input', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'done' }] } })
+  assert.ok(final.findIndex(o => o.type === 'activity') < final.findIndex(o => o.type === 'claudeStatus'))
+  assert.notEqual(final.find(o => o.type === 'claudeStatus').facts.turn, 'close')
+  const duration = read({ type: 'system', subtype: 'turn_duration', uuid: 'duration', parentUuid: 'answer' })
+  assert.equal(duration.find(o => o.type === 'claudeStatus').facts.turn, 'close')
 })

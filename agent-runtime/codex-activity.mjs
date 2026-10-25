@@ -326,8 +326,8 @@ const TOOL_CALL_TYPES = new Set(['custom_tool_call', 'function_call', 'tool_sear
 // Returns null when the record carries no status signal. Deliberate nulls:
 // turn_context (turn identity, not an edge — task_started is the open edge),
 // item_completed (turn_id + item echo; the response_item pairs already bracket
-// tools, so counting both would double-report), and all message/reasoning/
-// token/session/world/compacted records.
+// tools, so counting both would double-report), and known token/session/world
+// metadata. New work clears completion; compaction and unknown shapes hold.
 export function extractCodexStatusFacts(record) {
   let o = record
   if (typeof o === 'string') {
@@ -336,7 +336,9 @@ export function extractCodexStatusFacts(record) {
   if (!o || typeof o !== 'object') return null
   const ts = typeof o.timestamp === 'string' ? o.timestamp : null
   const p = o.payload && typeof o.payload === 'object' ? o.payload : null
-  if (!p) return null
+  if (o.type === 'compacted') return { ts, turn: 'unknown' }
+  if (!p) return ['session_meta', 'turn_context', 'world_state', 'token_usage_record'].includes(o.type)
+    ? null : { ts, turn: 'unknown' }
 
   if (o.type === 'event_msg') {
     if (p.type === 'task_started' && typeof p.turn_id === 'string') {
@@ -345,7 +347,10 @@ export function extractCodexStatusFacts(record) {
     if (p.type === 'task_complete' && typeof p.turn_id === 'string') {
       return { ts, turnId: p.turn_id, turn: 'close', tool: null, callId: null, toolName: null }
     }
-    return null
+    if (p.type === 'user_message') return { ts, work: true, pendingInput: true }
+    if (['turn_aborted', 'task_aborted', 'error'].includes(p.type)) return { ts, turn: 'unknown' }
+    if (['token_count', 'agent_message', 'item_completed', 'thread_settings_applied'].includes(p.type)) return null
+    return { ts, turn: 'unknown' }
   }
 
   if (o.type === 'response_item') {
@@ -365,10 +370,12 @@ export function extractCodexStatusFacts(record) {
     if (TOOL_OUTPUT_TYPES.has(p.type)) {
       return { ts, turnId: null, turn: null, tool: 'close', callId: p.call_id ?? null, toolName: null }
     }
-    return null
+    if (p.type === 'message' || p.type === 'reasoning') return { ts, work: true }
+    return { ts, turn: 'unknown' }
   }
 
-  return null
+  if (['session_meta', 'turn_context', 'world_state', 'token_usage_record'].includes(o.type)) return null
+  return { ts, turn: 'unknown' }
 }
 
 // Map status facts to a daemon evidence envelope (daemon/agent-evidence.mjs
@@ -384,26 +391,36 @@ export function extractCodexStatusFacts(record) {
 //     hysteresis resolves it on the next pane idle scan, ~one scan period.
 //   tool open  -> active + tool name. Arms promptly and attaches the acting
 //     tool to the reading without moving the verdict.
-//   tool close -> silence. The tool-output activity event already pings.
+//   tool close -> active + the closed call id, for pending-tool protection.
 //
 // atMs is the RECORD's timestamp, deliberately: live records admit, while
 // catchup/backfill replays of old records go stale (>EVIDENCE_STALE_MS) and
 // drop at admission instead of moving the machine. Missing/unparseable ts
 // omits rather than laundering with now().
-export function codexFactsToEnvelope(facts, agentId) {
+export function harnessFactsToEnvelope(facts, agentId) {
   if (!facts || typeof facts !== 'object') return null
   if (!agentId || typeof agentId !== 'string') return null
   const atMs = typeof facts.ts === 'string' ? Date.parse(facts.ts) : NaN
   if (!Number.isFinite(atMs)) return null
   if (facts.turn === 'open' && typeof facts.turnId === 'string') {
-    return { agentId, source: 'transcript', atMs, activity: 'thinking', turnId: facts.turnId }
+    return { agentId, source: 'transcript', atMs, activity: 'thinking', turnId: facts.turnId,
+      pendingInput: facts.pendingInput === true }
   }
   if (facts.turn === 'close' && typeof facts.turnId === 'string') {
-    return { agentId, source: 'transcript', atMs, activity: 'idle', turnId: facts.turnId }
+    return { agentId, source: 'transcript', atMs, activity: 'idle', turnId: facts.turnId, completed: true }
   }
   if (facts.tool === 'open' && typeof facts.toolName === 'string') {
-    return { agentId, source: 'transcript', atMs, activity: 'active', tool: facts.toolName }
+    return { agentId, source: 'transcript', atMs, activity: 'active', tool: facts.toolName,
+      ...(typeof facts.callId === 'string' ? { openedToolIds: [facts.callId] } : {}) }
   }
+  if (facts.tool === 'close' && typeof facts.callId === 'string') {
+    return { agentId, source: 'transcript', atMs, activity: 'active', closedToolIds: [facts.callId] }
+  }
+  if (facts.turn === 'unknown') return { agentId, source: 'transcript', atMs, activity: 'unknown' }
+  if (facts.work === true) return { agentId, source: 'transcript', atMs, activity: 'active',
+    ...(typeof facts.pendingInput === 'boolean' ? { pendingInput: facts.pendingInput } : {}),
+    ...(facts.openedToolIds ? { openedToolIds: facts.openedToolIds } : {}),
+    ...(facts.closedToolIds ? { closedToolIds: facts.closedToolIds } : {}) }
   return null
 }
 
