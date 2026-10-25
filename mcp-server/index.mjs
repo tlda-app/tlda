@@ -5,6 +5,7 @@
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { markMcpToolsListed } from '../shared/mcp-ready.mjs';
+import { NO_SOURCE_LOOKUP_MESSAGE } from '../shared/source-lookup.mjs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
@@ -3012,6 +3013,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // --- Full-line highlighting (original behavior) ---
       // Staging now lives in the shared lib (mcp-server/lib/annotate.mjs) so the
       // drill teacher stages line-range highlights through the same code path.
+      if (!(await loadLookupAsync(doc))?.lines) return { content: [{ type: 'text', text: NO_SOURCE_LOOKUP_MESSAGE }], isError: true };
       const r = await stageHighlight(doc, startLine, endLine, { color, file, server: TLDA_SYNC_SERVER });
       if (!r.ok) return { content: [{ type: 'text', text: r.error }], isError: true };
       return { content: [{ type: 'text', text: `Highlight drawn: lines ${startLine}–${endLine}, page ${r.page}, ${color} (${r.shapeId})` }] };
@@ -3027,6 +3029,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
 
     try {
+      if (!(await loadLookupAsync(doc))?.lines) return { content: [{ type: 'text', text: NO_SOURCE_LOOKUP_MESSAGE }], isError: true };
       const fromPos = lookupLine(doc, fromLine, file);
       const toPos = lookupLine(doc, toLine, toFile || file);
       if (!fromPos) return { content: [{ type: 'text', text: `Line ${fromLine} not found in lookup` }], isError: true };
