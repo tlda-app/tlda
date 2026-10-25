@@ -9,6 +9,9 @@ the release archive.
 - [Using tlda](using-tlda.md) — canonical user behavior: project linking and history,
   identity, Markdown, search, agents, permissions, and local configuration
 - [Hosting tlda](hosting.md) — serving privately and deploying
+- [Fleet agent guide](fleet-agents.md) — how agents log in, communicate, and work an obligation
+- [Reading history and marking up chat](agent-history-and-chat-tools.md) — `thread`, `search`,
+  `chat_mark`, `chat_plan`, `card`, and the daily conversation dump
 
 ## Operator reference
 
