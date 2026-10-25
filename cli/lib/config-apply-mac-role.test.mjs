@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import YAML from 'yaml'
-import { validateHostedRoleAddition, validateCloudRoleMigration, validateMacRoleConfigChange, transitionMacRoleConfig, brokerSettingsDrift } from './config-apply-mac-role.mjs'
+import { validateHostedRoleAddition, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, roleEnvironmentWithToken, transitionMacRoleConfig, brokerSettingsDrift } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
@@ -330,4 +330,42 @@ test('broker refusals and drift reports never repeat a value', () => {
   }
   assert.equal(brokerSettingsDrift(broker, structuredClone(broker)), null)
   assert.match(brokerSettingsDrift(broker, { ...broker, maxBytes: 1 }), /maxBytes/)
+})
+
+const launchBlock = { routineId: 'trig_launchowner', tokenEnv: 'TLDA_LAUNCH_TOKEN' }
+const withLaunch = (launch = launchBlock) => { const value = cloudDesired(); value.cloudMachines['claude-cloud-owner'].launch = structuredClone(launch); return value }
+
+test('launch apply admits adding, changing and removing an existing machine\'s launch routine only', () => {
+  assert.deepEqual(validateCloudLaunchChange(cloudDesired(), withLaunch()), { added: [], launchChanged: ['claude-cloud-owner'] })
+  assert.deepEqual(validateCloudLaunchChange(withLaunch(), withLaunch({ routineId: 'trig_other', tokenEnv: 'TLDA_LAUNCH_TOKEN' })), { added: [], launchChanged: ['claude-cloud-owner'] })
+  assert.deepEqual(validateCloudLaunchChange(withLaunch(), cloudDesired()), { added: [], launchChanged: ['claude-cloud-owner'] })
+  assert.deepEqual(validateMacRoleConfigChange(cloudDesired(), withLaunch()), validateCloudLaunchChange(cloudDesired(), withLaunch()), 'the dispatcher routes a launch-only change here')
+  assert.deepEqual(validateMacRoleConfigChange({ ...openaiDesired(), exposeHostedEndpoint: true }, cloudDesired()).addedMachines, ['claude-cloud-owner'], 'adding a machine is still the migration stage')
+})
+
+test('launch apply refuses any other change alongside it, and an invalid or role-reserved launch block', () => {
+  for (const mutate of [
+    value => { value.cloudMachines['claude-cloud-owner'].accountContext = '/srv/claude/other' },
+    value => { value.cloudMachines.second = { provider: 'claude', accountContext: '/srv/claude/second' } },
+    value => { value.hostedEvents.bindings.shift() },
+    value => { value.tokenGating = false },
+  ]) {
+    const next = withLaunch(); mutate(next)
+    assert.throws(() => validateCloudLaunchChange(cloudDesired(), next))
+    assert.throws(() => validateMacRoleConfigChange(cloudDesired(), next))
+  }
+  assert.throws(() => validateCloudLaunchChange(cloudDesired(), withLaunch({ routineId: 'routine_x', tokenEnv: 'T' })), /routineId/)
+  assert.throws(() => validateCloudLaunchChange(cloudDesired(), withLaunch({ routineId: 'trig_x', tokenEnv: 'sk-ant-oat01-raw' })), /tokenEnv/)
+  assert.throws(() => validateCloudLaunchChange(cloudDesired(), withLaunch({ routineId: 'trig_x', tokenEnv: 'IMAC_LAUNCH' })), /IMAC_ settings namespace/)
+})
+
+test('the role environment gains the one token line, keeps every other line, and never repeats a refused value', () => {
+  const token = 'sk-ant-oat01-' + 'x'.repeat(40)
+  const text = 'IMAC_QUARTO_R=/usr/local/bin/R\nexport TLDA_LAUNCH_TOKEN=stale\nOWNER_TOKEN=keep\n\n'
+  assert.equal(roleEnvironmentWithToken(text, 'TLDA_LAUNCH_TOKEN', token), `IMAC_QUARTO_R=/usr/local/bin/R\nOWNER_TOKEN=keep\nTLDA_LAUNCH_TOKEN=${token}\n`)
+  assert.equal(roleEnvironmentWithToken('IMAC_QUARTO_R=/r\n', 'TLDA_LAUNCH_TOKEN', token), `IMAC_QUARTO_R=/r\nTLDA_LAUNCH_TOKEN=${token}\n`)
+  for (const value of [undefined, '', 'not-a-token', 'sk-ant-oat01-short', `sk-ant-oat01-${'x'.repeat(30)}; rm -rf /`]) {
+    assert.throws(() => roleEnvironmentWithToken(text, 'TLDA_LAUNCH_TOKEN', value), error => /is not a routine fire token/.test(error.message) && (!value || !error.message.includes(value)))
+  }
+  assert.throws(() => roleEnvironmentWithToken(text, 'IMAC_QUARTO_R', token), /not a role credential variable name/)
 })

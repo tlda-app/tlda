@@ -72,6 +72,24 @@ export function validateCloudRoleMigration(before, after) {
   return { added: [], removed, addedMachines }
 }
 
+// A cloud machine's launch routine alone: its routine id and the name of the
+// server variable holding its fire token. Every other setting, every machine's
+// provider and account, and every binding stay exactly as declared.
+export function validateCloudLaunchChange(before, after) {
+  validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
+  const strip = machines => Object.fromEntries(Object.entries(machines || {}).map(([name, { launch: _launch, ...machine }]) => [name, machine]))
+  const { cloudMachines: oldMachines, ...oldRest } = before
+  const { cloudMachines: newMachines, ...newRest } = after
+  if (!oldMachines || !newMachines || !isDeepStrictEqual(oldRest, newRest) || !isDeepStrictEqual(strip(oldMachines), strip(newMachines))) {
+    throw new Error('Cloud launch apply changes only an existing cloud machine\'s launch routine and must preserve every other setting')
+  }
+  const launchChanged = Object.keys(newMachines).filter(name => !isDeepStrictEqual(oldMachines[name].launch, newMachines[name].launch))
+  for (const name of launchChanged) {
+    if (newMachines[name].launch?.tokenEnv?.startsWith('IMAC_')) throw new Error(`cloudMachines.${name}.launch.tokenEnv cannot use the role's IMAC_ settings namespace`)
+  }
+  return { added: [], launchChanged }
+}
+
 export function validateMacRoleConfigChange(before, after) {
   if (!isDeepStrictEqual(before.hostedEvents?.ownerLabelEnrollment, after.hostedEvents?.ownerLabelEnrollment)) {
     validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
@@ -101,11 +119,27 @@ export function validateMacRoleConfigChange(before, after) {
     if (!isDeepStrictEqual(oldRest, newRest)) throw new Error('Disk health apply must preserve every unrelated role setting')
     return { added: [], diskHealthChanged: true }
   }
+  const withoutLaunch = machines => machines && Object.fromEntries(Object.entries(machines).map(([name, { launch: _launch, ...machine }]) => [name, machine]))
+  if (before.cloudMachines && after.cloudMachines && !isDeepStrictEqual(before.cloudMachines, after.cloudMachines)
+    && isDeepStrictEqual(withoutLaunch(before.cloudMachines), withoutLaunch(after.cloudMachines))) {
+    return validateCloudLaunchChange(before, after)
+  }
   const cloudMigration = !isDeepStrictEqual(before.cloudMachines, after.cloudMachines)
     || before.hostedEvents?.bindings.some(binding => !after.hostedEvents?.bindings.some(row => row.recipientId === binding.recipientId))
   return cloudMigration
     ? validateCloudRoleMigration(before, after)
     : { added: validateHostedRoleAddition(before, after) }
+}
+
+// The role environment file with one variable set to a fire token, every other
+// line kept. The value is checked to be a plain token so the launcher can
+// source it; it is never printed.
+export function roleEnvironmentWithToken(text, name, value) {
+  if (!/^[A-Z_][A-Z0-9_]*$/.test(name) || name.startsWith('IMAC_')) throw new Error(`${name} is not a role credential variable name`)
+  if (typeof value !== 'string' || !/^sk-ant-oat01-[A-Za-z0-9_-]{20,}$/.test(value)) throw new Error(`${name} in this apply's environment is not a routine fire token (sk-ant-oat01-…)`)
+  const kept = text.split('\n').filter(line => !new RegExp(`^\\s*(?:export\\s+)?${name}=`).test(line))
+  while (kept.length && kept.at(-1) === '') kept.pop()
+  return [...kept, `${name}=${value}`, ''].join('\n')
 }
 
 // Why the declared and installed broker sections differ, by field name only:
@@ -235,7 +269,16 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   const installed = join(role, 'data/tlda-config/server.yaml')
   const before = readFileSync(source, 'utf8'), after = file ? readFileSync(file, 'utf8') : before
   const oldConfig = YAML.parse(before), newConfig = YAML.parse(after)
-  const { added, removed = [], addedMachines = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
+  const { added, removed = [], addedMachines = [], launchChanged = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
+  // A launch routine's fire token goes into the role environment the launcher
+  // sources, taken from this apply's own environment; nothing else is written there.
+  const envFile = join(role, 'config/imac.env')
+  const envBefore = launchChanged.length ? readFileSync(envFile, 'utf8') : null
+  let envAfter = envBefore
+  for (const name of launchChanged) {
+    const launch = newConfig.cloudMachines[name].launch
+    if (launch) envAfter = roleEnvironmentWithToken(envAfter, launch.tokenEnv, environment[launch.tokenEnv])
+  }
   const liveConfig = YAML.parse(readFileSync(installed, 'utf8'))
   if (!isDeepStrictEqual(liveConfig.hostedEvents, oldConfig.hostedEvents)) throw new Error('Declared and installed hosted bindings differ before apply')
   if (!isDeepStrictEqual(liveConfig.cloudMachines, oldConfig.cloudMachines)) throw new Error('Declared and installed cloud machines differ before apply')
@@ -248,6 +291,12 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
     if (typeof environment[binding.tokenEnv] !== 'string' || environment[binding.tokenEnv].length < 32) throw new Error(`Required role credential is absent: ${binding.tokenEnv}`)
   }
   const rows = !isDeepStrictEqual(oldConfig, newConfig) ? [{ source, installed, before, after }] : []
+  for (const name of launchChanged) {
+    const launch = newConfig.cloudMachines[name].launch
+    console.log(launch
+      ? `  Set cloud machine ${name} launch routine ${launch.routineId}; install ${launch.tokenEnv} from this apply's environment into ${envFile} (value not shown)`
+      : `  Remove cloud machine ${name} launch routine; launches through it are refused. Its token variable stays in ${envFile}.`)
+  }
   console.log(`Role: ${role}; revision: ${sha}; changed configuration files: ${rows.length}`)
   for (const row of rows) console.log(`  ${row.source} -> ${row.installed}`)
   if (diskHealthChanged) console.log('  Change disk health settings only; thresholds and recipients remain fixed by the installed schema.')
@@ -268,14 +317,17 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
     if (existsSync(join(role, 'run/deploy.json'))) throw new Error('A role deployment started before config apply acquired its lock')
     const previous = await verifyRole(role, sha, beforeConfigs, environment)
     if (!rows.length) return
+    // The prior role environment is held in memory for rollback, never in the
+    // apply log, because it carries credentials.
     const retained = join(applyLog.directory, `${applyLog.id}-role-prior.json`)
     writeFileSync(retained, JSON.stringify(rows), { mode: 0o600, flag: 'wx' })
     console.log(`Prior configuration retained: ${retained}`)
-    const publish = text => {
-      const pending = source + `.apply-${process.pid}`
+    const publishFile = (target, text) => {
+      const pending = target + `.apply-${process.pid}`
       writeFileSync(pending, text, { mode: 0o600, flag: 'wx' })
-      renameSync(pending, source)
+      renameSync(pending, target)
     }
+    const publish = text => publishFile(source, text)
     const verify = async rollback => {
       const deadline = Date.now() + 60000
       let last
@@ -289,11 +341,14 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
     await transitionMacRoleConfig({
       install: async () => {
         if (readFileSync(source, 'utf8') !== before || (file && readFileSync(file, 'utf8') !== after)) throw new Error('Role configuration changed after its plan was read')
+        if (envBefore !== null && readFileSync(envFile, 'utf8') !== envBefore) throw new Error(`${envFile} changed after its plan was read`)
+        if (envAfter !== envBefore) publishFile(envFile, envAfter)
         publish(after)
       },
       stop: () => runScript(role, 'role-stop.sh'), start: () => runScript(role, 'role-start.sh'), verify,
       restore: async () => {
         publish(before)
+        if (envAfter !== envBefore) publishFile(envFile, envBefore)
         console.error('Previous authority restored before restarting the role.')
       },
     })
