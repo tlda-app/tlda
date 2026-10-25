@@ -82,7 +82,7 @@ import {
 } from '../agent-launch/permission-ledger.mjs'
 import { createLocalAgentLedger } from '../agent-launch/local-agent-ledger.mjs'
 import { MintStore } from '../daemon/mint-store.mjs'
-import { restartMcpTarget, RESTART_MCP_MAX_ATTEMPTS } from './lib/restart-mcp-target.mjs'
+import { restartMcpTarget, RESTART_MCP_MAX_ATTEMPTS, RESTART_MCP_CALL_TIMEOUT_MS } from './lib/restart-mcp-target.mjs'
 import { sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { NO_CAP, agentCapCommandPlan, awakeLocalAgentBindings } from '../daemon/agent-cap.mjs'
 import { wsMintShell, wsReserveShell } from '../agent-launch/register.mjs'
@@ -7248,7 +7248,7 @@ async function restartMcpAgents(rest) {
         const name = pending[i]
         process.stdout.write(`restart-mcp ${name} … `)
         try {
-          const choice = restartMcpTarget(name, mintStore.get(name) || mintStore.getByFleetId(name), mintStore.getAllByFriendlyName(name))
+          const choice = restartMcpTarget(name, mintStore.get(name) || mintStore.getByFleetId(name), mintStore.getAllByFriendlyName(name), { envName: localDaemonEnvName() })
           if (choice.error) {
             const resolutionError = new Error(choice.error)
             resolutionError.permanent = true
@@ -7264,6 +7264,7 @@ async function restartMcpAgents(rest) {
             wait_until_complete: true,
           }, {
             socketPath: fleetDaemonSocketForConfig(stored.envName || localDaemonEnvName()),
+            timeoutMs: RESTART_MCP_CALL_TIMEOUT_MS,
             onEvent: printMintLifecycleEvent,
           })
           if (res?.ok === false) throw new Error(res?.woke?.error || res?.error || 'the wake did not complete')
@@ -7280,7 +7281,7 @@ async function restartMcpAgents(rest) {
           // This target remains pending and is retried after the other targets run,
           // up to the bound: a refusal that repeats is not going to clear itself.
           if (attempt >= RESTART_MCP_MAX_ATTEMPTS) {
-            console.log(`failed after ${attempt} attempts: ${e?.message || String(e)}`)
+            console.log(`failed after ${attempt} attempts (each waiting up to ${RESTART_MCP_CALL_TIMEOUT_MS / 60_000} min for the daemon): ${e?.message || String(e)}`)
             pending.splice(i, 1)
             failed++
             continue

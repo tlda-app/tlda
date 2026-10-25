@@ -26,11 +26,28 @@ test('an exact id for a mint that never joined is refused, naming it', () => {
 
 test('two joined rows under one name are ambiguous, never silently picked', () => {
   const second = { mintId: 'b1c2', fleetId: 'fleet:second', envName: 'testing' }
-  const choice = restartMcpTarget('deck-stability', null, [running, second, unjoinedNewest])
+  const choice = restartMcpTarget('deck-stability', null, [running, second, unjoinedNewest], { envName: 'testing' })
   assert.equal(choice.target, undefined)
-  assert.match(choice.error, /^2 joined local agents are named "deck-stability": 0055c396-19e9-4eb0-9a4b-0eaa5d3626a3 \(fleet:6c6d8ab9\), b1c2 \(fleet:second\); restart one by its mint id or fleet id$/)
-  const other = { ...second, envName: 'stable' }
-  assert.match(restartMcpTarget('deck-stability', null, [running, other]).error, /across environments testing, stable/)
+  assert.equal(choice.error, '2 joined local agents are named "deck-stability" in testing: 0055c396-19e9-4eb0-9a4b-0eaa5d3626a3 (fleet:6c6d8ab9), b1c2 (fleet:second); restart one by its mint id or fleet id')
+})
+
+test('only this environment\'s rows are candidates', () => {
+  // An unjoined testing name must not reach a joined row in another environment.
+  const stable = { mintId: 'st1', fleetId: 'fleet:stable-one', envName: 'stable' }
+  const choice = restartMcpTarget('deck-stability', null, [unjoinedNewest, stable], { envName: 'testing' })
+  assert.match(choice.error, /no local agent named "deck-stability" has joined/)
+  assert.doesNotMatch(choice.error, /stable-one/)
+  assert.deepEqual(restartMcpTarget('deck-stability', null, [running, stable], { envName: 'testing' }), { target: running })
+  assert.equal(restartMcpTarget('st1', stable, [], { envName: 'testing' }).error, 'local agent st1 belongs to environment stable, not testing')
+})
+
+test('a retired agent stays dead: restart refuses it, as the daemon\'s wake does', () => {
+  const dead = { ...running, friendlyName: 'deck-stability', processState: { retired: true } }
+  const byName = restartMcpTarget('deck-stability', null, [dead], { envName: 'testing' })
+  assert.match(byName.error, /^deck-stability is retired: the server marked this identity dead, so it does not get a process\. Reanimate it first/)
+  assert.match(restartMcpTarget(dead.mintId, dead, [], { envName: 'testing' }).error, /is retired/)
+  // A living agent of the same name is still found past a retired one.
+  assert.deepEqual(restartMcpTarget('deck-stability', null, [dead, { ...running, mintId: 'live', processState: {} }], { envName: 'testing' }).target.mintId, 'live')
 })
 
 test('no joined row is a permanent, specific refusal, not a retry', () => {
@@ -41,4 +58,5 @@ test('no joined row is a permanent, specific refusal, not a retry', () => {
 
 test('an unknown name says so', () => {
   assert.deepEqual(restartMcpTarget('nobody', null, []), { error: 'no local agent found for "nobody"' })
+  assert.deepEqual(restartMcpTarget('nobody', null, [], { envName: 'testing' }), { error: 'no local agent found for "nobody" in testing' })
 })

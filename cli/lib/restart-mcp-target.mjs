@@ -7,32 +7,50 @@
 // The agent that answers to the name is the row that joined, the one with a
 // fleet id.
 
+// A retired identity stays dead: Skip's rule is that agents he has killed do
+// not come back, and the daemon's wake refuses them for the same reason. A
+// restart is a hibernate and a wake, so it refuses them too.
+const retiredRefusal = row => `${row.friendlyName || row.mintId} is retired: the server marked this identity dead, so it does not get a process. ` +
+  'Reanimate it first (lifecycle action "reanimate"), which clears the retirement and lets a wake through.'
+
 /**
  * @param {string} name the identifier given on the command line
  * @param {object|null} exact the row whose mint id or fleet id is exactly `name`, or null
  * @param {object[]} sameName every row whose friendly name is `name`
+ * @param {{ envName?: string }} opts the environment this daemon serves; rows of other environments are never chosen
  * @returns {{ target: object } | { error: string }}
  */
-export function restartMcpTarget(name, exact, sameName = []) {
+export function restartMcpTarget(name, exact, sameName = [], { envName = null } = {}) {
   const describe = rows => rows.map(row => `${row.mintId}${row.fleetId ? ` (${row.fleetId})` : ' (never joined)'}`).join(', ')
-  // An exact mint or fleet id names one row and is used as given; it still has
-  // to have joined, since the daemon restarts by fleet id.
+  const inEnv = row => !envName || !row?.envName || row.envName === envName
+  // An exact mint or fleet id names one row and is used as given, within this
+  // environment; it still has to have joined, since the daemon restarts by fleet id.
   if (exact) {
+    if (!inEnv(exact)) return { error: `local agent ${exact.mintId} belongs to environment ${exact.envName}, not ${envName}` }
+    if (exact.processState?.retired) return { error: retiredRefusal(exact) }
     if (exact.fleetId) return { target: exact }
     return { error: `local agent ${exact.mintId} never joined, so there is no fleet id to restart` }
   }
-  // A friendly name is checked for ambiguity before anything is chosen.
-  const joined = sameName.filter(row => row?.fleetId)
-  if (joined.length === 1) return { target: joined[0] }
-  if (joined.length > 1) {
-    const environments = [...new Set(joined.map(row => row.envName || '(unset)'))]
-    return { error: `${joined.length} joined local agents are named "${name}"${environments.length > 1 ? ` across environments ${environments.join(', ')}` : ''}: ${describe(joined)}; restart one by its mint id or fleet id` }
+  // A friendly name is checked for ambiguity before anything is chosen, and only
+  // among this environment's rows.
+  const here = sameName.filter(inEnv)
+  const joined = here.filter(row => row?.fleetId)
+  const living = joined.filter(row => !row.processState?.retired)
+  if (living.length === 1) return { target: living[0] }
+  if (living.length > 1) {
+    return { error: `${living.length} joined local agents are named "${name}" in ${envName || 'this environment'}: ${describe(living)}; restart one by its mint id or fleet id` }
   }
-  if (sameName.length) {
-    return { error: `no local agent named "${name}" has joined, so there is no fleet id to restart: ${describe(sameName)}` }
+  if (joined.length) return { error: retiredRefusal(joined[0]) }
+  if (here.length) {
+    return { error: `no local agent named "${name}" has joined, so there is no fleet id to restart: ${describe(here)}` }
   }
-  return { error: `no local agent found for "${name}"` }
+  return { error: `no local agent found for "${name}"${envName ? ` in ${envName}` : ''}` }
 }
 
-/** The retry loop's bound: past this many rounds a restart that has not finished is reported as failed. */
+/**
+ * The retry loop's bounds: past this many rounds a restart that has not
+ * finished is reported as failed, and each round's daemon call is abandoned
+ * after RESTART_MCP_CALL_TIMEOUT_MS, since a wake waits for the agent to log in.
+ */
 export const RESTART_MCP_MAX_ATTEMPTS = 8
+export const RESTART_MCP_CALL_TIMEOUT_MS = 5 * 60_000
