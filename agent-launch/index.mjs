@@ -1998,7 +1998,11 @@ async function deliverClaudeKickoff(deps, { tmuxSession, paneId, friendlyName, f
     }
   }
   const report = {}
-  const delivered = await (deps.injectClaudePrompt || injectClaudePrompt)(tmuxSession, claude.kickoffPrompt(friendlyName), { tmuxSocket, mcpReadyFile, report, timeoutMs: CLAUDE_KICKOFF_TIMEOUT_MS })
+  // Every read and keystroke goes to the pane this launch started, so an
+  // unidentified runtime gets nothing typed.
+  let delivered = false
+  if (owned.paneId) delivered = await (deps.injectClaudePrompt || injectClaudePrompt)(tmuxSession, claude.kickoffPrompt(friendlyName), { tmuxSocket, mcpReadyFile, owned, report, timeoutMs: CLAUDE_KICKOFF_TIMEOUT_MS })
+  else report.stage = 'runtime-not-identified'
   discardMcpReady(mcpReadyFile)
   const stage = report.stage || 'prompt-not-seen'
   const detail = { name: friendlyName, fleet_id: fleetId, path: launchPath, stage, runtime: owned }
@@ -2018,8 +2022,12 @@ async function deliverClaudeKickoff(deps, { tmuxSession, paneId, friendlyName, f
   const why = stage === 'mcp-tools-not-listed'
     ? `Claude's prompt was up but its tlda MCP had not been asked for its tools after ${seconds}s`
     : stage === 'composer-occupied'
-      ? `Claude's composer still held ${JSON.stringify(report.composer)} after clearing, so nothing was typed for ${seconds}s`
-      : `no idle Claude prompt appeared within ${seconds}s`
+      ? `Claude's composer held ${report.composerChars} characters that are not startup residue (possibly a person's draft); they were left in place and nothing was typed for ${seconds}s`
+      : stage === 'runtime-not-owned'
+        ? `pane ${owned.paneId} no longer held the runtime this launch started when the kickoff was about to be typed, so nothing was typed`
+        : stage === 'runtime-not-identified'
+          ? `the runtime this launch started could not be identified (${owned.error}), so nothing was typed`
+          : `no idle Claude prompt appeared within ${seconds}s`
   let outcome
   if (stop.stopped) {
     // Other panes may keep the session; the mark was this pane's.

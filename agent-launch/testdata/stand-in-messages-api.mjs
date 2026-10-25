@@ -1,7 +1,8 @@
 // Stands in for the Messages API: appends one JSON line per request to
 // STAND_IN_API_LOG (whether it offered the slowtlda tools, whether it told the
 // model a server was unavailable, the text of the latest user message) and
-// answers every turn with STAND_IN_REPLY, or "ok".
+// answers every turn with STAND_IN_REPLY, or "ok". A turn whose user text
+// contains STAND_IN_SLOW_TEXT is answered STAND_IN_DELAY_MS late.
 import http from 'node:http'
 import { appendFileSync } from 'node:fs'
 
@@ -17,7 +18,7 @@ function lastUserText(request) {
 const server = http.createServer((req, res) => {
   let body = ''
   req.on('data', (chunk) => { body += chunk })
-  req.on('end', () => {
+  req.on('end', async () => {
     if (!req.url.startsWith('/v1/messages') || req.url.includes('count_tokens')) {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end('{}')
@@ -33,6 +34,9 @@ const server = http.createServer((req, res) => {
       asksLogin: body.includes('Call login()'),
       userText: lastUserText(request),
     })
+    if (process.env.STAND_IN_SLOW_TEXT && lastUserText(request)?.includes(process.env.STAND_IN_SLOW_TEXT)) {
+      await new Promise((resolve) => setTimeout(resolve, Number(process.env.STAND_IN_DELAY_MS || 0)))
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     const event = (name, data) => res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`)
     event('message_start', { type: 'message_start', message: { id: 'msg_stand_in', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } })

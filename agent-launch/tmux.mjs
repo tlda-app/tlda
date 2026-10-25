@@ -290,6 +290,21 @@ export async function captureSessionRuntime(session, paneId, {
   return { session, ...runtime }
 }
 
+// Whether the pane captureSessionRuntime named still holds that runtime: the
+// same session, pane process and start time. Unreadable is not ours.
+export async function runtimeStillOwned(owned, {
+  tmuxSocket = process.env.TMUX_SOCKET || null,
+  tmuxExec = tmux,
+  listProcesses = listProcessStarts,
+} = {}) {
+  try {
+    const now = await readRuntime(owned.paneId, { tmuxSocket, tmuxExec, listProcesses })
+    return now.sessionId === owned.sessionId && now.panePid === owned.panePid && now.panePidStart === owned.panePidStart
+  } catch {
+    return false
+  }
+}
+
 // The session's current pane, for reporting what holds a seat; ownership is
 // captureSessionRuntime's.
 export async function describeSessionRuntime(session, {
@@ -771,104 +786,137 @@ export async function injectCodexPrompt(session, prompt, {
   return await abandonAfterPaste()
 }
 
+// What the kickoff injector may clear from a composer: blank rows, and the
+// lone `1` a dev-channels dismissal leaves when it lands after the dialog has
+// closed. Anything else may be a person's draft and is never touched.
+function claudeStartupResidue(rows) {
+  const filled = rows.filter(Boolean)
+  return filled.length === 0 || (filled.length === 1 && filled[0] === '1')
+}
+
+// `owned` is the runtime the launch started (captureSessionRuntime). Given
+// it, every read and keystroke goes to that pane, and the pane must still
+// hold that process when the kickoff is about to be typed.
 export async function injectClaudePrompt(session, prompt, {
   timeoutMs = 60_000,
   tmuxSocket = process.env.TMUX_SOCKET || null,
   tmuxExec = tmux,
+  listProcesses = listProcessStarts,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   dialogGraceMs = null,
   // Typed before Claude has listed the tlda tools, the kickoff runs without
   // them (shared/mcp-ready.mjs); the prompt is drawn seconds earlier.
   mcpReadyFile = null,
+  owned = null,
   report = {},
 } = {}) {
   const deadline = Date.now() + timeoutMs
+  const target = exactTmuxTarget(owned ? owned.paneId : session)
   const promptMarker = kickoffMarker(prompt)
   const composerState = (pane = '') => paneComposerState('claude', pane, promptMarker)
+  const keys = (key) => tmuxExec(tmuxSocket, 'send-keys', '-t', target, key)
   report.stage = 'prompt-not-seen'
-  await dismissDevchannels(session, {
+  await dismissDevchannels(target, {
     timeoutMs: Math.min(15_000, timeoutMs),
     tmuxSocket,
     tmuxExec,
     sleep,
     ...(dialogGraceMs === null ? {} : { noDialogGraceMs: dialogGraceMs }),
   })
+  let blankRowsCleared = false
   while (Date.now() < deadline) {
     try {
-      const { stdout } = await tmuxExec(tmuxSocket, 'capture-pane', '-t', exactTmuxTarget(session), '-p')
+      const { stdout } = await tmuxExec(tmuxSocket, 'capture-pane', '-t', target, '-p')
       const action = claudeStartupDialogAction(stdout)
       if (action) {
-        await dismissClaudeStartupDialog(session, action, { tmuxSocket })
-        await new Promise((resolve) => setTimeout(resolve, 3000))
+        await dismissClaudeStartupDialog(target, action, { tmuxSocket, tmuxExec, sleep })
+        await sleep(3000)
         continue
       }
       const lower = stdout.toLowerCase()
       if (stdout.includes('Paste text') || lower.includes('paste mode')) {
-        await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'Enter')
+        await keys('Enter')
         await sleep(500)
         continue
       }
+      // Idle is read from the plain pane (the footer's `esc to interrupt` is
+      // dim); the input rows from an `-e` one, so a dim placeholder is not
+      // taken for input.
       const box = claudeComposerBox(stdout)
-      const promptReady = !!box && !box.busy
-      if (promptReady && mcpReadyFile && !mcpToolsListed(mcpReadyFile)) {
+      if (!box || box.busy) {
+        await sleep(1000)
+        continue
+      }
+      if (mcpReadyFile && !mcpToolsListed(mcpReadyFile)) {
         report.stage = 'mcp-tools-not-listed'
         await sleep(250)
         continue
       }
-      if (promptReady) {
-        // One C-u takes one row out of the box. Typing goes in only once the
-        // box reads empty: a kickoff appended to leftover input (a dialog's
-        // `1` that landed after the dialog closed) submits as that input.
-        for (const _row of box.rows) {
-          await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'C-u')
+      const { stdout: shown } = await tmuxExec(tmuxSocket, 'capture-pane', '-t', target, '-p', '-e')
+      const rows = claudeComposerBox(shown, { escapes: true })?.rows
+      if (!rows) {
+        await sleep(250)
+        continue
+      }
+      if (!claudeStartupResidue(rows)) {
+        report.stage = 'composer-occupied'
+        report.composerChars = rows.join('\n').trim().length
+        await sleep(500)
+        continue
+      }
+      // One C-u takes one row out of the box. After clearing, the loop reads
+      // the pane again from the top, so the reads just above are always the
+      // last look before typing: idle, tools listed, composer empty.
+      const filled = rows.some(Boolean)
+      if (filled || (rows.length > 1 && !blankRowsCleared)) {
+        if (!filled) blankRowsCleared = true
+        for (const _row of rows) {
+          await keys('C-u')
           await sleep(100)
         }
         await sleep(200)
-        const { stdout: clearedPane } = await tmuxExec(tmuxSocket, 'capture-pane', '-t', exactTmuxTarget(session), '-p', '-e')
-        const cleared = claudeComposerBox(clearedPane, { escapes: true })
-        if (!cleared || cleared.rows.some(Boolean)) {
-          report.stage = 'composer-occupied'
-          report.composer = cleared ? cleared.rows.join('\n') : null
-          await sleep(500)
-          continue
-        }
-        // From the first key of the prompt on, a failure cannot say how much
-        // reached the pane, so nothing here types again.
-        report.stage = 'submit-unconfirmed'
-        try {
-          await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), prompt)
-          await sleep(300)
-          await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'Enter')
-        } catch (error) {
-          report.error = `tmux send-keys failed: ${error.message}`
-          await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'C-u').catch(() => {})
-          return false
-        }
-        // Confirm the submission instead of assuming it. This used to `return
-        // true` here, having looked at nothing after the keypress -- so a
-        // kickoff parked in Claude's composer reported as delivered and every
-        // caller believed it. Codex at least knew when it had failed.
-        while (Date.now() < deadline) {
-          await sleep(500)
-          let submitted
-          try {
-            submitted = await tmuxExec(tmuxSocket, 'capture-pane', '-t', exactTmuxTarget(session), '-p')
-          } catch {
-            continue
-          }
-          const state = composerState(submitted.stdout)
-          if (state.busyAfter || (state.promptIndex >= 0 && !state.containsMarker)) {
-            report.stage = 'submitted'
-            return true
-          }
-          // A submitted prompt has already left the composer, so Enter on an
-          // empty one does nothing, which makes the retry safe to repeat.
-          await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'Enter').catch(() => {})
-        }
-        // Never abandon a loaded composer: see injectCodexPrompt.
-        await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'C-u').catch(() => {})
+        continue
+      }
+      if (owned && !(await runtimeStillOwned(owned, { tmuxSocket, tmuxExec, listProcesses }))) {
+        report.stage = 'runtime-not-owned'
         return false
       }
+      // From the first key of the prompt on, a failure cannot say how much
+      // reached the pane, so nothing here types again.
+      report.stage = 'submit-unconfirmed'
+      try {
+        await keys(prompt)
+        await sleep(300)
+        await keys('Enter')
+      } catch (error) {
+        report.error = `tmux send-keys failed: ${error.message}`
+        await keys('C-u').catch(() => {})
+        return false
+      }
+      // Confirm the submission instead of assuming it. This used to `return
+      // true` here, having looked at nothing after the keypress -- so a
+      // kickoff parked in Claude's composer reported as delivered and every
+      // caller believed it. Codex at least knew when it had failed.
+      while (Date.now() < deadline) {
+        await sleep(500)
+        let submitted
+        try {
+          submitted = await tmuxExec(tmuxSocket, 'capture-pane', '-t', target, '-p')
+        } catch {
+          continue
+        }
+        const state = composerState(submitted.stdout)
+        if (state.busyAfter || (state.promptIndex >= 0 && !state.containsMarker)) {
+          report.stage = 'submitted'
+          return true
+        }
+        // A submitted prompt has already left the composer, so Enter on an
+        // empty one does nothing, which makes the retry safe to repeat.
+        await keys('Enter').catch(() => {})
+      }
+      // Never abandon a loaded composer: see injectCodexPrompt.
+      await keys('C-u').catch(() => {})
+      return false
     } catch {
       // Prompt polling tolerates transient tmux capture failures until timeout.
     }

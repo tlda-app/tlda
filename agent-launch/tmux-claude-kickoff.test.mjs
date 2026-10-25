@@ -156,7 +156,7 @@ test('Claude prompt injection clears a stray multi-row composer before typing', 
   assert.equal(submitted, prompt)
 })
 
-test('Claude prompt injection types nothing into a composer that will not clear', async () => {
+test('Claude prompt injection leaves a draft alone and types nothing', async () => {
   const prompt = 'Call login() and check your inbox.'
   const typed = []
   const tmuxExec = async (_socket, command, ...args) => {
@@ -168,8 +168,49 @@ test('Claude prompt injection types nothing into a composer that will not clear'
   const delivered = await injectClaudePrompt('fleet-agent', prompt, { timeoutMs: 600, tmuxExec, dialogGraceMs: 0, report })
   assert.equal(delivered, false)
   assert.equal(report.stage, 'composer-occupied')
-  assert.equal(report.composer, 'draft a person is writing')
-  assert.deepEqual([...new Set(typed)], ['C-u'])
+  assert.equal(report.composerChars, 'draft a person is writing'.length)
+  assert.equal(JSON.stringify(report).includes('draft'), false, 'the draft text is not reported')
+  assert.deepEqual(typed, [], 'not even C-u went to a draft')
+})
+
+test('Claude prompt injection does not type when a turn starts while the residue is cleared', async () => {
+  const prompt = 'Call login() and check your inbox.'
+  let rows = ['1']
+  let busy = false
+  const typed = []
+  const tmuxExec = async (_socket, command, ...args) => {
+    if (command === 'capture-pane') return { stdout: busy ? runningTurn('something else') : `${RULE}\n❯ ${rows.join('\n')}\n${RULE}\n  ? for shortcuts\n` }
+    typed.push(args.at(-1))
+    if (args.at(-1) === 'C-u') {
+      rows = ['']
+      busy = true
+    }
+    return { stdout: '' }
+  }
+  const report = {}
+  const delivered = await injectClaudePrompt('fleet-agent', prompt, { timeoutMs: 600, tmuxExec, dialogGraceMs: 0, report })
+  assert.equal(delivered, false)
+  assert.deepEqual(typed, ['C-u'], 'nothing typed into a running turn')
+})
+
+test('Claude prompt injection types nothing once the owned pane holds another process', async () => {
+  const prompt = 'Call login() and check your inbox.'
+  const owned = { session: 'fleet-agent', sessionId: '$4', paneId: '%7', panePid: 900, panePidStart: 'start' }
+  const typed = []
+  const targets = new Set()
+  const tmuxExec = async (_socket, command, ...args) => {
+    targets.add(args[args.indexOf('-t') + 1])
+    if (command === 'display-message') return { stdout: '$4 %7 901\n' }
+    if (command === 'capture-pane') return { stdout: claudePane() }
+    typed.push(args.at(-1))
+    return { stdout: '' }
+  }
+  const report = {}
+  const delivered = await injectClaudePrompt('fleet-agent', prompt, { timeoutMs: 600, tmuxExec, dialogGraceMs: 0, sleep: async () => {}, owned, listProcesses: async () => '901 1 later\n', report })
+  assert.equal(delivered, false)
+  assert.equal(report.stage, 'runtime-not-owned')
+  assert.deepEqual(typed, [])
+  assert.deepEqual([...targets], ['%7'], 'every read went to the owned pane')
 })
 
 test('Claude prompt injection types into an idle resumed session whose history says Working', async () => {

@@ -73,7 +73,11 @@ function seat(t) {
       timeoutMs: 400,
       dialogGraceMs: 0,
       sleep: async () => {},
+      // The owned pane, as tmux and ps describe it while it is still this launch's.
+      listProcesses: async () => '900 1 start\n',
       tmuxExec: async (_socket, command, ...args) => {
+        assert.equal(args[args.indexOf('-t') + 1], options.owned.paneId, `${command} goes to the pane this launch started`)
+        if (command === 'display-message') return { stdout: `${options.owned.sessionId} ${options.owned.paneId} 900\n` }
         if (command === 'capture-pane') {
           state.polls += 1
           // The MCP lists its tools a few polls after the prompt is up.

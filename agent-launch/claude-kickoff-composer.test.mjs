@@ -12,6 +12,9 @@
  * - A composer holding `1` and two newlines, left by a dev-channels dismissal
  *   that landed after the dialog closed. The box grew to three rows, `❯` fell
  *   out of the five lines the injector read, and it never typed either.
+ *
+ * And what the injector must not do there: clear or type over a person's
+ * draft, or type into a turn that started while it was clearing.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -21,7 +24,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { injectClaudePrompt } from './tmux.mjs'
+import { promisify } from 'node:util'
+import { execFile } from 'node:child_process'
+import { captureSessionRuntime, injectClaudePrompt } from './tmux.mjs'
+import { exactTmuxTargets } from '../shared/tmux-target.mjs'
 import { loginPrompt } from './harness/claude.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -39,7 +45,7 @@ async function realClaude(t, name) {
   const apiLog = join(root, 'api.log')
   const socket = `kickoff-${name}-${process.pid}`
   const api = spawn(process.execPath, [join(HERE, 'testdata', 'stand-in-messages-api.mjs')], {
-    env: { ...process.env, STAND_IN_API_LOG: apiLog, STAND_IN_REPLY: 'Working on it. Thinking it over, all done.' },
+    env: { ...process.env, STAND_IN_API_LOG: apiLog, STAND_IN_REPLY: 'Working on it. Thinking it over, all done.', STAND_IN_SLOW_TEXT: 'take your time', STAND_IN_DELAY_MS: '30000' },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   const tmux = (...args) => execFileSync('tmux', ['-L', socket, ...args], { encoding: 'utf8', env: { ...process.env, TMUX: '' } })
@@ -61,10 +67,18 @@ async function realClaude(t, name) {
   const start = (session, args) => tmux('new-session', '-d', '-s', session, '-x', '120', '-y', '40',
     `cd ${sq(work)} && env -i ${Object.entries(env).map(([key, value]) => `${key}=${sq(value)}`).join(' ')} claude ${args} --model claude-sonnet-4-5`)
   const turns = () => (existsSync(apiLog) ? readFileSync(apiLog, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [])
-  const kickoff = async (session) => {
+  // As tmux.mjs runs tmux, so a test can watch the injector's keys.
+  const tmuxExec = async (_socket, ...args) => ({ stdout: (await promisify(execFile)('tmux', ['-L', socket, ...exactTmuxTargets(args)], { encoding: 'utf8', env: { ...process.env, TMUX: '' } })).stdout })
+  // As deliverClaudeKickoff: bound to the pane the launch started.
+  const inject = async (session, { timeoutMs = 60_000, exec = tmuxExec } = {}) => {
+    const paneId = tmux('display-message', '-p', '-t', `=${session}:`, '#{pane_id}').trim()
+    const owned = await captureSessionRuntime(session, paneId, { tmuxSocket: socket })
     const report = {}
-    const delivered = await injectClaudePrompt(session, loginPrompt(), { tmuxSocket: socket, timeoutMs: 60_000, mcpReadyFile: readyFile, report })
-    const pane = () => tmux('capture-pane', '-p', '-t', `=${session}:`)
+    const delivered = await injectClaudePrompt(session, loginPrompt(), { tmuxSocket: socket, tmuxExec: exec, timeoutMs, mcpReadyFile: readyFile, owned, report })
+    return { delivered, report, pane: () => tmux('capture-pane', '-p', '-t', paneId) }
+  }
+  const kickoff = async (session) => {
+    const { delivered, report, pane } = await inject(session)
     assert.equal(delivered, true, `kickoff not delivered (stage ${report.stage}); pane:\n${pane()}`)
     const deadline = Date.now() + 30_000
     while (Date.now() < deadline) {
@@ -75,7 +89,7 @@ async function realClaude(t, name) {
     }
     assert.fail(`no turn carrying the kickoff reached the stand-in API; pane:\n${pane()}`)
   }
-  return { tmux, start, kickoff, mcpConfig }
+  return { tmux, tmuxExec, start, inject, kickoff, turns, mcpConfig }
 }
 
 test('a resumed Claude whose last reply says Working and Thinking gets the kickoff', { skip, timeout: 150_000 }, async (t) => {
@@ -106,4 +120,43 @@ test('a composer holding a stray 1 and two newlines is cleared and gets only the
   const turn = await claude.kickoff('agent')
   assert.equal(turn.userText, loginPrompt())
   assert.equal(turn.offersSlowTools, true)
+})
+
+test('a person\'s draft in the composer survives and the kickoff is refused', { skip, timeout: 150_000 }, async (t) => {
+  const claude = await realClaude(t, 'draft')
+  claude.start('agent', `--mcp-config ${sq(claude.mcpConfig)}`)
+  await sleep(2500)
+  claude.tmux('send-keys', '-t', '=agent:', '-l', 'a draft a person is writing')
+  const { delivered, report, pane } = await claude.inject('agent', { timeoutMs: 12_000 })
+  assert.equal(delivered, false)
+  assert.equal(report.stage, 'composer-occupied')
+  assert.equal(report.composerChars, 'a draft a person is writing'.length)
+  assert.match(pane(), /❯\s+a draft a person is writing/, `the draft is still in the composer: ${JSON.stringify(pane().split('\n').slice(-8))}`)
+  assert.equal(claude.turns().some((turn) => turn.asksLogin), false, 'no kickoff reached the model')
+})
+
+test('a turn that starts while the residue is cleared does not get the kickoff', { skip, timeout: 150_000 }, async (t) => {
+  const claude = await realClaude(t, 'busy')
+  claude.start('agent', `--mcp-config ${sq(claude.mcpConfig)}`)
+  await sleep(2500)
+  claude.tmux('send-keys', '-t', '=agent:', '1')
+  await sleep(300)
+  // Something else submits a slow turn the moment the injector's C-u lands.
+  let started = false
+  const exec = async (socket, ...args) => {
+    const result = await claude.tmuxExec(socket, ...args)
+    if (!started && args[0] === 'send-keys' && args.at(-1) === 'C-u') {
+      started = true
+      claude.tmux('send-keys', '-t', '=agent:', '-l', 'take your time')
+      claude.tmux('send-keys', '-t', '=agent:', 'Enter')
+      await sleep(1500)
+    }
+    return result
+  }
+  const { delivered, pane } = await claude.inject('agent', { timeoutMs: 12_000, exec })
+  assert.equal(started, true, 'the injector did clear the residue')
+  assert.equal(delivered, false)
+  assert.match(pane(), /esc to interrupt/, 'the slow turn is still running')
+  assert.doesNotMatch(pane(), /Call login\(\)/, 'the kickoff was not typed into the running turn')
+  assert.equal(claude.turns().some((turn) => turn.asksLogin), false, 'no kickoff reached the model')
 })
