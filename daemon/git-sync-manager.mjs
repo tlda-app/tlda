@@ -756,30 +756,38 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   async function sync(projects = [], { prepareOnly = false } = {}) {
     const byName = new Map(projects.map(project => [project.name, project]))
     const failures = []
-    for (const item of records()) {
-      if (item.sourceOwner) continue
-      // Worlds ownership still gates: a checkout mapped to another environment
-      // is that daemon's, not ours. What no longer gates is presence in the
-      // server's project list: a loader GET failure must not silently unwatch
-      // a binding. Measured 2026-09-29: qtm285-book was omitted from every
-      // welcome's list for 28 minutes and this `continue` left it with no
-      // runtime, no watcher, and no line anywhere.
-      if (typeof ownsSourceDir === 'function' && !ownsSourceDir(item.sourceDir)) continue
-      const project = byName.get(item.project)
-      // The burst path (headChanged) already starts from the bindings file with
-      // no server-membership check; sync() does the same now. Server metadata
-      // only enriches: a binding without it starts from its local record, with
-      // the record's own mainFile (if any) standing in for the server's.
-      if (!project) {
-        log.warn(`${item.project}: no server metadata in the project list — starting from the local binding`)
-      }
-      try {
-        await start({ ...item, mainFile: project?.mainFile || item.mainFile || null }, { prepareOnly })
-      } catch (error) {
-        await reportSourceStartupWarning(item, `watcher initialization failed: ${error.message}`)
-        failures.push(new Error(`${item.project}: ${error.message}`, { cause: error }))
+    // Worlds ownership still gates: a checkout mapped to another environment
+    // is that daemon's, not ours. What no longer gates is presence in the
+    // server's project list: a loader GET failure must not silently unwatch
+    // a binding. Measured 2026-09-29: qtm285-book was omitted from every
+    // welcome's list for 28 minutes and this `continue` left it with no
+    // runtime, no watcher, and no line anywhere.
+    const items = records().filter(item => !item.sourceOwner
+      && (typeof ownsSourceDir !== 'function' || ownsSourceDir(item.sourceDir)))
+    let next = 0
+    // Recovery may wait on a remote push. Do not leave every later binding
+    // unwatched behind it, or launch one Git recovery per binding at once.
+    async function startNext() {
+      while (next < items.length) {
+        const item = items[next++]
+        const project = byName.get(item.project)
+        // The burst path (headChanged) already starts from the bindings file with
+        // no server-membership check; sync() does the same now. Server metadata
+        // only enriches: a binding without it starts from its local record, with
+        // the record's own mainFile (if any) standing in for the server's.
+        if (!project) {
+          log.warn(`${item.project}: no server metadata in the project list — starting from the local binding`)
+        }
+        try {
+          await (starts.get(item.project)
+            || start({ ...item, mainFile: project?.mainFile || item.mainFile || null }, { prepareOnly }))
+        } catch (error) {
+          await reportSourceStartupWarning(item, `watcher initialization failed: ${error.message}`)
+          failures.push(new Error(`${item.project}: ${error.message}`, { cause: error }))
+        }
       }
     }
+    await Promise.all(Array.from({ length: Math.min(4, items.length) }, () => startNext()))
     if (failures.length) {
       const summary = failures.map(failure => failure.message).join('; ')
       throw new AggregateError(failures, `${failures.length} project Git sync binding${failures.length === 1 ? '' : 's'} failed: ${summary}`)
