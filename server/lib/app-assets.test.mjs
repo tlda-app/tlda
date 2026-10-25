@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import express from 'express'
 import http from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { gunzipSync } from 'node:zlib'
+import { Transform } from 'node:stream'
+import { gunzipSync, gzipSync } from 'node:zlib'
 
 import { appAssetCacheControl, precompressedAssets } from './app-assets.mjs'
 import { precompressDist } from '../../scripts/precompress-dist.mjs'
@@ -73,6 +74,7 @@ test('a hashed asset goes out gzipped from the build copy and is cached forever'
     for (const headers of [{}, { 'accept-encoding': 'identity' }, { 'accept-encoding': 'gzip;q=0' }]) {
       const plain = await get(`${base}/assets/index-AbCd1234.js`, headers)
       assert.equal(plain.headers['content-encoding'], undefined, `no gzip for ${JSON.stringify(headers)}`)
+      assert.match(plain.headers.vary, /Accept-Encoding/i, 'the plain answer varies too, so a cache keeps the two apart')
       assert.equal(plain.body.toString(), BUNDLE)
     }
     const head = await get(`${base}/assets/index-AbCd1234.js`, { 'accept-encoding': 'gzip' }, 'HEAD')
@@ -88,6 +90,7 @@ test('a stale or missing copy falls back to the file as it is', async t => {
     utimesSync(bundle, later, later) // the original is newer than its copy
     const stale = await get(`${base}/assets/index-AbCd1234.js`, { 'accept-encoding': 'gzip' })
     assert.equal(stale.headers['content-encoding'], undefined)
+    assert.match(stale.headers.vary, /Accept-Encoding/i, 'a fallback for a path that has a copy still varies')
     assert.equal(stale.body.toString(), BUNDLE)
     const missing = await get(`${base}/assets/tiny-AbCd1234.js`, { 'accept-encoding': 'gzip' })
     assert.equal(missing.headers['content-encoding'], undefined)
@@ -124,5 +127,36 @@ test('images and event streams are left alone', async t => {
     })
     assert.equal(first.encoding, undefined)
     assert.equal(first.chunk, 'data: first\n\n')
+  })
+})
+
+test('an interrupted write leaves no copy, and a copy that is not whole is never sent', async t => {
+  await withApp(t, async (base, dist) => {
+    const bundle = join(dist, 'assets/index-AbCd1234.js')
+    const copy = `${bundle}.gz`
+    const good = readFileSync(copy)
+
+    // The write fails partway: the temporary file is removed and the name stays as it was.
+    const later = new Date(Date.now() + 60_000)
+    utimesSync(bundle, later, later) // the copy is now out of date, so the build rewrites it
+    let chunks = 0
+    const failing = () => new Transform({ transform(chunk, _encoding, done) { chunks++; done(chunks > 1 ? new Error('disk full') : null, chunk.subarray(0, 100)) } })
+    await assert.rejects(precompressDist(dist, { gzip: failing }), /disk full/)
+    assert.deepEqual(readdirSync(join(dist, 'assets')).filter(name => /\.tmp-/.test(name)), [], 'no temporary file is left')
+    assert.deepEqual(readFileSync(copy), good, 'the earlier copy is untouched')
+
+    // A copy that is newer than its original but not whole is not trusted.
+    const newer = new Date(Date.now() + 120_000)
+    for (const [label, bytes] of [
+      ['empty', Buffer.alloc(0)],
+      ['truncated', good.subarray(0, Math.floor(good.length / 2))],
+      ['a different file', gzipSync(Buffer.from('some other content that is not this bundle\n'.repeat(500)))],
+    ]) {
+      writeFileSync(copy, bytes)
+      utimesSync(copy, newer, newer)
+      const response = await get(`${base}/assets/index-AbCd1234.js`, { 'accept-encoding': 'gzip' })
+      assert.equal(response.headers['content-encoding'], undefined, `${label}: not sent as gzip`)
+      assert.equal(response.body.toString(), BUNDLE, `${label}: the plain file is sent`)
+    }
   })
 })
