@@ -33,7 +33,10 @@ test('with fleet authentication required, a mint with the operator credential ge
     TLDA_TLS_CERT: join(dir, 'no-cert.pem'),
     TLDA_TLS_KEY: join(dir, 'no-key.pem'),
   })
+  // The synthetic config defines only wire-test: an inherited environment name
+  // (an agent's TLDA_ENV) must reach neither the launcher nor the server.
   delete process.env.TLDA_TOKEN
+  delete process.env.TLDA_ENV
   const port = await unusedPort()
   const server = await startServer({ port, projectsDir: join(dir, 'projects'), fleetDb: join(dir, 'fleet.db') })
   t.after(async () => {
