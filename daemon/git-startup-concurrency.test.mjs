@@ -1,11 +1,32 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { execFile as execFileCallback } from 'node:child_process'
+import { promisify } from 'node:util'
+import { mkdtemp, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createGitSyncManager } from './git-sync-manager.mjs'
+
+const execFile = promisify(execFileCallback)
+
+async function startupScenario(t, options) {
+  const root = await mkdtemp(path.join(tmpdir(), 'tlda-startup-isolation-'))
+  const manager = createGitSyncManager({
+    bindingsFile: path.join(root, 'bindings.json'), daemonId: 'startup-check', server: 'http://unused.test',
+    remoteUrlFor: () => 'remote.git',
+    execFile: async (_command, args, options) => ({ stdout: args.includes('--git-common-dir') ? options.cwd : args[0] === 'remote' && args.length === 1 ? 'tlda\n' : 'remote.git\n' }),
+    watch: () => Object.assign(new EventEmitter(), { close() {} }),
+    log: { info() {}, warn() {}, error() {} },
+    ...options,
+  })
+  t.after(async () => { await manager.closeAll(); await rm(root, { recursive: true, force: true }) })
+  return { root, manager }
+}
+
+const projectSync = recover => ({ recover, members: async () => ['main.md'],
+  editClusterSettled: async () => ({ ok: true, status: 'equal-tree' }) })
 
 test('a stalled recovery does not prevent later watchers, while startup stays bounded', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'tlda-startup-concurrency-'))
@@ -16,7 +37,7 @@ test('a stalled recovery does not prevent later watchers, while startup stays bo
   const manager = createGitSyncManager({
     bindingsFile: path.join(root, 'bindings.json'), daemonId: 'startup-check', server: 'http://unused.test',
     remoteUrlFor: () => 'remote.git',
-    execFile: async (_command, args) => ({ stdout: args[0] === 'remote' && args.length === 1 ? 'tlda\n' : 'remote.git\n' }),
+    execFile: async (_command, args, options) => ({ stdout: args.includes('--git-common-dir') ? options.cwd : args[0] === 'remote' && args.length === 1 ? 'tlda\n' : 'remote.git\n' }),
     watch: () => Object.assign(new EventEmitter(), { close() {} }),
     createProjectSync: ({ project }) => ({
       recover: async () => {
@@ -58,4 +79,68 @@ test('a stalled recovery does not prevent later watchers, while startup stays bo
   assert.ok(error instanceof AggregateError)
   assert.equal(error.errors.length, 1)
   assert.match(error.message, /project-1: broken remote/)
+})
+
+test('overlapping sync calls share the four initialization slots', async t => {
+  let release
+  const stalled = new Promise(resolve => { release = resolve })
+  const started = []
+  let active = 0, peak = 0, allowed = new Set()
+  const { root, manager } = await startupScenario(t, {
+    ownsSourceDir: dir => allowed.has(dir),
+    createProjectSync: ({ project }) => projectSync(async () => {
+      started.push(project)
+      peak = Math.max(peak, ++active)
+      try { await stalled } finally { active-- }
+    }),
+  })
+  const dirs = Array.from({ length: 8 }, (_, i) => path.join(root, `project-${i}`))
+  dirs.forEach((dir, i) => manager.bindSource(`project-${i}`, dir))
+  allowed = new Set(dirs.slice(0, 4))
+  const first = manager.sync()
+  let second
+  try {
+    const deadline = Date.now() + 2000
+    while (started.length < 4 && Date.now() < deadline) await delay(10)
+    assert.equal(started.length, 4)
+    allowed = new Set(dirs.slice(4))
+    second = manager.sync()
+    await delay(100)
+    assert.equal(started.length, 4, 'the second sync must wait for the manager-wide slots')
+  } finally { release(); await Promise.all([first, second]) }
+  assert.equal(started.length, 8)
+  assert.equal(peak, 4)
+})
+
+test('linked worktrees and symlink aliases serialize by their real Git common directory', async t => {
+  let release
+  const stalled = new Promise(resolve => { release = resolve })
+  const started = []
+  let active = 0, peak = 0
+  const { root, manager } = await startupScenario(t, {
+    execFile,
+    createProjectSync: ({ project }) => projectSync(async () => {
+      started.push(project)
+      peak = Math.max(peak, ++active)
+      try { await stalled } finally { active-- }
+    }),
+  })
+  const repo = path.join(root, 'repo'), worktree = path.join(root, 'worktree'), alias = path.join(root, 'alias')
+  await execFile('git', ['init', '-b', 'main', repo])
+  await execFile('git', ['-c', 'user.name=Startup check', '-c', 'user.email=startup@example.test', 'commit', '--allow-empty', '-qm', 'base'], { cwd: repo })
+  await execFile('git', ['worktree', 'add', '--detach', worktree, 'HEAD'], { cwd: repo })
+  await symlink(repo, alias, 'dir')
+  manager.bindSource('original', repo)
+  manager.bindSource('worktree', worktree)
+  manager.bindSource('alias', alias)
+  const syncing = manager.sync()
+  try {
+    const deadline = Date.now() + 10000
+    while (!started.length && Date.now() < deadline) await delay(10)
+    assert.equal(started.length, 1)
+    await delay(500)
+    assert.equal(started.length, 1, 'all three paths share one repository initialization lock')
+  } finally { release(); await syncing }
+  assert.equal(started.length, 3)
+  assert.equal(peak, 1)
 })

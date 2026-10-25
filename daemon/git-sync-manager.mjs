@@ -28,6 +28,7 @@ function bindingId(project, sourceDir) {
 }
 
 const SYNC_REFUSAL_REMINDER_MS = 30 * 60 * 1000
+const STARTUP_CONCURRENCY = 4
 
 // Recovery-probe backoff for a project whose checkout cannot be read. The
 // first retry waits the base, each further failure doubles it, and the cap
@@ -99,6 +100,47 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
 
   const runtimes = new Map()
   const starts = new Map()
+  const repositoryStarts = new Map()
+  const startupWaiters = []
+  let activeStartups = 0
+
+  async function withStartupSlot(run) {
+    if (activeStartups >= STARTUP_CONCURRENCY) await new Promise(resolve => startupWaiters.push(resolve))
+    else activeStartups++
+    try { return await run() } finally {
+      const next = startupWaiters.shift()
+      if (next) next()
+      else activeStartups--
+    }
+  }
+
+  async function initializeRepository(item, options) {
+    const repository = await withStartupSlot(async () => {
+      await fs.promises.mkdir(item.sourceDir, { recursive: true })
+      const sourceDir = await fs.promises.realpath(item.sourceDir)
+      let commonDir
+      try {
+        const { stdout } = await execFile('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: sourceDir, encoding: 'utf8' })
+        commonDir = path.resolve(sourceDir, stdout.trim())
+      } catch (error) {
+        // An uninitialized checkout gets the same key its Git directory will
+        // have. A broken existing Git directory must remain a reported failure.
+        try { await fs.promises.lstat(path.join(sourceDir, '.git')) } catch (probeError) {
+          if (probeError.code === 'ENOENT') return path.join(sourceDir, '.git')
+          throw probeError
+        }
+        throw error
+      }
+      return fs.promises.realpath(commonDir)
+    })
+    const previous = repositoryStarts.get(repository) || Promise.resolve()
+    // A failed binding releases the repository for its other worktrees.
+    const starting = previous.catch(() => {}).then(() => withStartupSlot(() => initialize(item, options)))
+    repositoryStarts.set(repository, starting)
+    try { return await starting } finally {
+      if (repositoryStarts.get(repository) === starting) repositoryStarts.delete(repository)
+    }
+  }
 
   // Live-viewing predicate, mirroring isLiveViewingContext/isViewedFromViewing
   // (server/lib/build-dispatch.mjs) without importing the server's dispatcher
@@ -662,7 +704,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     }
     if (runtimes.has(item.project)) return Promise.resolve(runtimes.get(item.project))
     if (starts.has(item.project)) return starts.get(item.project)
-    const starting = Promise.resolve().then(() => initialize(item, { prepareOnly }))
+    const starting = Promise.resolve().then(() => initializeRepository(item, { prepareOnly }))
     starts.set(item.project, starting)
     starting.then(
       () => starts.delete(item.project),
@@ -787,7 +829,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         }
       }
     }
-    await Promise.all(Array.from({ length: Math.min(4, items.length) }, () => startNext()))
+    await Promise.all(Array.from({ length: Math.min(STARTUP_CONCURRENCY, items.length) }, () => startNext()))
     if (failures.length) {
       const summary = failures.map(failure => failure.message).join('; ')
       throw new AggregateError(failures, `${failures.length} project Git sync binding${failures.length === 1 ? '' : 's'} failed: ${summary}`)
