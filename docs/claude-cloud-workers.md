@@ -78,27 +78,42 @@ reservation, or a `register` that attaches a person's presence, is not a login)
 and records the caller as `metadata.launched_by`. A person's login is by name:
 it identifies a fleet person, and authenticates no account beyond the tailnet.
 
-The server runs `claude -p --cloud "tlda <name>" --output-format json` under the
-machine's account context, with the prompt on stdin, and claims the agent the
-new session will join as, under `<name>`. The tool returns the agent id and the
-session URL. The session joins as above when it starts, which needs an account
-default environment that sets `TLDA_CLOUD_MACHINE` and runs `setup.sh`.
+A launch fires the cloud machine's launch routine through the documented
+[routine fire API](https://platform.claude.com/docs/en/api/claude-code/routines-fire),
+with the prompt as the fire's `text`. The routine is created once in claude.ai with
+a new session per fire, in a cloud environment that sets `TLDA_FLEET_SERVER` and
+`TLDA_CLOUD_MACHINE` and runs `setup.sh`; its per-routine fire token can start
+that routine and nothing else. The deployment names both:
+
+```yaml
+cloudMachines:
+  claude-cloud-example:
+    provider: claude
+    accountContext: /path/to/claude-config-for-that-account
+    launch:
+      routineId: trig_…              # from the routine's API trigger
+      tokenEnv: TLDA_LAUNCH_TOKEN    # server environment variable holding its fire token
+```
+
+The fire answers with the new session's id at once; the server claims the agent
+that session will join as, under `<name>`, and the tool returns the agent id and
+the session URL. The session joins as above when it starts. A machine without
+`launch` refuses launches.
 
 A launch is one attempt and is never retried. Its failures are categorized, and
-none carries the CLI's output, which may echo the prompt:
+none carries the provider's message text or the prompt:
 
-- `refused`: nothing was started (unconfigured machine, a name held or being
-  launched, no logged-in caller);
-- `no-session`: the CLI answered in JSON and named no session;
-- `unknown-outcome`: the CLI or the connection gave no usable answer, or the
-  answer named a session alongside a failure; any named session and the agent
-  it would join as are included, and nothing is claimed;
+- `refused`: nothing was started (unconfigured machine or launch routine, a
+  name held or being launched, no logged-in caller, a missing fire token, or a
+  documented 400/401/403/404/429 answer from the fire API);
+- `unknown-outcome`: the fire API or the connection gave no usable answer (a
+  timeout, a 5xx, or a 200 without a session id); a session may exist, and the
+  fire API has no idempotency key, so nothing is retried;
 - `registration-incomplete`: a session was created, with its URL and agent id,
   but its claim or name failed.
 
-The server log records the exit code and the shape of the output (lengths,
-which of the fields launch reads were present, and a count of any others), not
-its contents or its other key names.
+The server log records the HTTP status and the API's error type, not the
+message or the prompt.
 
 Workers that were configured as `hostedEvents` bindings move once, when
 `cloudMachines` is added:

@@ -2478,7 +2478,7 @@ export function getFleetTools() {
     },
     {
       name: 'cloud_launch',
-      description: 'Start a new Claude cloud session under a server cloud machine (server.yaml cloudMachines), with prompt as its first turn. Returns the agent id it joins as, named name, and its session URL. One attempt, never retried; an unknown outcome says so.',
+      description: 'Start a new Claude cloud session by firing a server cloud machine\'s launch routine (server.yaml cloudMachines.<machine>.launch), with prompt as its first turn. Returns the agent id it joins as, named name, and its session URL. One attempt, never retried; an unknown outcome says so.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -6627,7 +6627,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     } catch (e) {
       // The server's answers carry their category. Anything else is the
       // transport: certain only when the request was never sent.
-      const text = /^(refused|no-session|unknown-outcome|registration-incomplete): /.test(e.message) || /the request was never sent/.test(e.message)
+      const text = /^(refused|unknown-outcome|registration-incomplete): /.test(e.message) || /the request was never sent/.test(e.message)
         ? e.message
         : `unknown-outcome: the connection failed after the launch request was sent (${e.message}); a session may have been created; not retried`;
       return { content: [{ type: 'text', text: `cloud_launch failed: ${text}` }], isError: true };

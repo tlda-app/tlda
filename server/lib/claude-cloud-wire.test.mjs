@@ -27,7 +27,7 @@ const parseCloudNotice = text => {
 }
 
 // One disposable deployment: config directory, stand-in CLI, fleet database.
-async function deployment({ mockDocumentView = false, preload = null } = {}) {
+async function deployment({ mockDocumentView = false, preload = null, routineMock = false } = {}) {
   const state = mkdtempSync(join(tmpdir(), 'tlda-claude-cloud-wire-'))
   const configDir = join(state, 'config'); mkdirSync(configDir)
   const account = join(state, 'account'); mkdirSync(account)
@@ -77,6 +77,28 @@ if (process.argv[1] === ${JSON.stringify(join(repo, 'server/unified-server.mjs')
     writeFileSync(file, preload)
     nodeArgs = [...nodeArgs, '--import=' + file]
   }
+  // The routine fire API, answered in the server process as documented: a new
+  // session per fire, or a 401 for a prompt containing FAIL. Fires are
+  // recorded; nothing leaves the machine.
+  const fires = join(state, 'fires.jsonl')
+  if (routineMock) {
+    env.TLDA_LAUNCH_TOKEN = 'sk-ant-oat01-wire-test'
+    const file = join(state, 'routine-mock.mjs')
+    writeFileSync(file, `import { appendFileSync } from 'node:fs'
+const real = globalThis.fetch
+let created = 0
+globalThis.fetch = async (url, init = {}) => {
+  if (!String(url).startsWith('https://api.anthropic.com/v1/claude_code/routines/')) return real(url, init)
+  const body = JSON.parse(init.body || '{}')
+  appendFileSync(${JSON.stringify(fires)}, JSON.stringify({ url: String(url), headers: init.headers, body }) + '\\n')
+  if (String(body.text).includes('FAIL')) return new Response(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'stand-in' } }), { status: 401 })
+  const session = 'session_launched' + ++created
+  return new Response(JSON.stringify({ type: 'routine_fire', claude_code_session_id: session, claude_code_session_url: 'https://claude.ai/code/' + session }), { status: 200 })
+}
+`)
+    nodeArgs = [...nodeArgs, '--import=' + file]
+  }
+  const routineFires = () => existsSync(fires) ? readFileSync(fires, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
   writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: cloud-wire\n  values:\n    cloud-wire:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n      runtimeRoot: ${JSON.stringify(resolve(repo))}\nterminalInputAllowed: false\n`)
   const configure = (bindings, extra = {}) => writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), ...(bindings ? { hostedEvents: { namespace: 'cloud-wire', callbackOrigins: [], bindings } } : {}), ...extra }))
   const binding = (recipientId, session = SESSION) => ({ recipientId, hostedThreadId: session, tokenEnv: 'CLOUD_WORKER_TOKEN', claudeCloud: { mode: 'cli', accountContext: account } })
@@ -138,7 +160,7 @@ if (process.argv[1] === ${JSON.stringify(join(repo, 'server/unified-server.mjs')
     }
   }
   const cleanup = async () => { await stop(); rmSync(state, { recursive: true, force: true }) }
-  return { state, env, base, account, configure, binding, recorded, waitForCalls, start, stop, seed, log, cleanup }
+  return { state, env, base, account, configure, binding, recorded, routineFires, waitForCalls, start, stop, seed, log, cleanup }
 }
 
 test('a chat to a Claude cloud binding queues one CLI notice into its session', { timeout: 60000 }, async () => {
@@ -332,7 +354,7 @@ test('hosted view completions notify by owner policy and return inline images', 
 })
 
 test('a logged-in agent launches a cloud session through cloud_launch; the session joins as the named agent it was given', { timeout: 120000 }, async () => {
-  const d = await deployment()
+  const d = await deployment({ routineMock: true })
   const { spawn } = await import('node:child_process')
   const { cloudSessionFleetId } = await import('../../shared/cloud-session-identity.mjs')
   const MACHINE = 'claude-cloud-wire', LAUNCHER = 'session_launcher', launcherId = cloudSessionFleetId(LAUNCHER)
@@ -363,7 +385,7 @@ test('a logged-in agent launches a cloud session through cloud_launch; the sessi
   }
   const joinedRow = id => d.seed(async store => { const route = await store.getAgentDaemonRoute(id); const agent = await store.getAgent(id); return route && agent && !agent.metadata.shell ? { route, agent } : null })
   try {
-    d.configure(undefined, { tokenGating: false, cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account } } })
+    d.configure(undefined, { tokenGating: false, cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account, launch: { routineId: 'trig_wirelaunch', tokenEnv: 'TLDA_LAUNCH_TOKEN' } } } })
     await d.seed(async store => {
       await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
       await store.upsertAgent({ id: 'fleet:holder', friendly_name: 'taken-name', human: false, dead: false })
@@ -377,21 +399,22 @@ test('a logged-in agent launches a cloud session through cloud_launch; the sessi
     await assert.rejects(rpc('cloud-launch', launchArgs), /refused: cloud-launch requires a connection logged in as a fleet agent or person/)
     await rpc('mint-shell', { agent_id: 'fleet:shell-only', kind: 'claude', shell: true })
     await assert.rejects(rpc('cloud-launch', launchArgs), /refused: cloud-launch requires a connection logged in/)
-    assert.equal(d.recorded().length, 0)
+    assert.equal(d.routineFires().length, 0)
     // Nor does attaching human presence by register(human) without a login.
     await rpc('register', { agent_id: 'fleet:test-sender', name: 'test-sender', human: true })
     await assert.rejects(rpc('cloud-launch', launchArgs), /refused: cloud-launch requires a connection logged in/)
-    assert.equal(d.recorded().length, 0)
+    assert.equal(d.routineFires().length, 0)
 
     const launcher = join_(LAUNCHER)
     await launcher.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'wire', version: '0' } })
     await until('the launcher joining', () => joinedRow(launcherId))
     const launched = await launcher.tool('cloud_launch', launchArgs)
     assert.equal(launched.isError, false, launched.text)
-    const [call] = d.recorded()
-    assert.deepEqual(call.argv, ['-p', '--cloud', 'tlda launched-worker', '--output-format', 'json'])
-    assert.equal(call.stdin, 'Your first task.')
-    assert.equal(call.env.CLAUDE_CONFIG_DIR, d.account)
+    const [fire] = d.routineFires()
+    assert.equal(fire.url, 'https://api.anthropic.com/v1/claude_code/routines/trig_wirelaunch/fire')
+    assert.equal(fire.headers.authorization, 'Bearer sk-ant-oat01-wire-test')
+    assert.deepEqual(fire.body, { text: 'Your first task.' })
+    assert.equal(d.recorded().length, 0, 'a launch runs no CLI')
     const session = 'session_launched1', id = cloudSessionFleetId(session)
     assert.match(launched.text, new RegExp(`^Launched launched-worker as ${id} in https://claude.ai/code/${session}\\.`))
     await d.seed(async store => {
@@ -410,11 +433,11 @@ test('a logged-in agent launches a cloud session through cloud_launch; the sessi
     assert.equal(joined.agent.friendly_name, 'launched-worker')
     assert.equal(joined.route.daemon_key, `${MACHINE}:cloud`)
     const chat = await rpc('chat', { from: 'fleet:test-sender', to: 'launched-worker', message: 'Second task.', _tempId: 'launched-chat' })
-    const calls = await d.waitForCalls(2)
-    assert.deepEqual(calls[1].argv, ['-p', '--cloud', session, '--output-format', 'json'])
-    assert.equal(parseCloudNotice(calls[1].stdin).eventId, chat.event_ids[0])
+    const [wake] = await d.waitForCalls(1)
+    assert.deepEqual(wake.argv, ['-p', '--cloud', session, '--output-format', 'json'])
+    assert.equal(parseCloudNotice(wake.stdin).eventId, chat.event_ids[0])
 
-    // Refusals start no session; a CLI answer without one claims no row.
+    // Refusals fire nothing; a refused fire claims no row.
     for (const [args, pattern] of [
       [{ ...launchArgs, name: 'other-worker', machine: 'claude-cloud-typo' }, /refused: "claude-cloud-typo" is not a configured cloud machine \(server.yaml cloudMachines: claude-cloud-wire\)/],
       [{ ...launchArgs, name: 'taken-name' }, /refused: name "taken-name" is unavailable/],
@@ -422,9 +445,9 @@ test('a logged-in agent launches a cloud session through cloud_launch; the sessi
       const refused = await launcher.tool('cloud_launch', args)
       assert.equal(refused.isError, true); assert.match(refused.text, pattern)
     }
-    assert.equal(d.recorded().length, 2, 'a refused launch never reaches the CLI')
+    assert.equal(d.routineFires().length, 1, 'a refused launch never fires')
     const failed = await launcher.tool('cloud_launch', { ...launchArgs, name: 'failed-worker', prompt: 'FAIL please' })
-    assert.match(failed.text, /no-session: claude -p --cloud tlda failed-worker --output-format json under claude-cloud-wire exited 1 answering ok=false and named no session$/)
+    assert.match(failed.text, /refused: routine trig_wirelaunch for claude-cloud-wire answered HTTP 401 authentication_error; no session was created$/)
     await d.seed(async store => assert.deepEqual(await store.getLiveAgentsByFriendlyName('failed-worker'), [], 'a failed launch claims no row'))
 
     // A person who logged in by name may launch, and is recorded as the launcher.
@@ -468,6 +491,7 @@ FleetStore.prototype.upsertAgent = async function (agent, ...rest) {
     await register
     await assert.rejects(rpc('cloud-launch', { machine: MACHINE, name: 'raced-worker', prompt: 'x' }), /refused: cloud-launch requires a connection logged in/)
     assert.equal(d.recorded().length, 0, 'no session was started')
+    assert.equal(d.routineFires().length, 0)
   } catch (error) {
     error.message += '\nDisposable unified-server log:\n' + d.log(); throw error
   } finally { await d.cleanup() }

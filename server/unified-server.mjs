@@ -114,7 +114,7 @@ import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, require
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
-import { createCliQueue } from './lib/claude-cloud-executors.mjs'
+import { createCliQueue, createRoutineFire } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
 import { createCloudJoin } from './lib/cloud-join.mjs'
 import { createCloudLaunch } from './lib/cloud-launch.mjs'
@@ -4117,7 +4117,7 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
 const cloudJoin = createCloudJoin({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore })
 const _cloudLaunchInflight = new Map()
-const cloudLaunch = createCloudLaunch({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore, queueCli: cloudCliQueue, cloudJoin, formatCollisions: formatNameCollisions })
+const cloudLaunch = createCloudLaunch({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore, fireRoutine: createRoutineFire(), cloudJoin, formatCollisions: formatNameCollisions })
 if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
 
 app.use(createGitHttpHandler({

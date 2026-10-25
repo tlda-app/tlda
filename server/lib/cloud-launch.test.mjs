@@ -6,91 +6,139 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { createCloudJoin } from './cloud-join.mjs'
 import { createCloudLaunch } from './cloud-launch.mjs'
-import { cloudSessionFleetId } from '../../shared/cloud-session-identity.mjs'
+import { createRoutineFire } from './claude-cloud-executors.mjs'
+import { cloudSessionFleetId, validateCloudMachinesConfig } from '../../shared/cloud-session-identity.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'tlda-cloud-launch-'))
 process.env.TLDA_CONFIG_DIR = root
 after(() => rmSync(root, { recursive: true, force: true }))
 const { FleetStore } = await import('./fleet-store.mjs')
-const machines = { 'claude-cloud-a': { provider: 'claude', accountContext: '/accounts/a' } }
+const machines = {
+  'claude-cloud-a': { provider: 'claude', accountContext: '/accounts/a', launch: { routineId: 'trig_launchA', tokenEnv: 'LAUNCH_A_TOKEN' } },
+  'claude-cloud-nolaunch': { provider: 'claude', accountContext: '/accounts/b' },
+}
+const SECRET = 'prompt-or-token-sk-should-never-appear'
+const BY = 'fleet:launcher'
 
-function fixture(t, queueCli) {
+function fixture(t, fire) {
   const store = new FleetStore(join(root, randomBytes(5).toString('hex') + '.db'), { taskDoc: false })
   t.after(() => store.close())
   const calls = [], logged = []
   const launch = createCloudLaunch({ machines, fleetStore: store, cloudJoin: createCloudJoin({ machines, fleetStore: store }), log: line => logged.push(line),
-    queueCli: async request => { calls.push(request); return queueCli(request, calls.length) } })
+    fireRoutine: async request => { calls.push(request); return fire(request, calls.length) } })
   return { store, calls, logged, launch }
 }
-const SECRET = 'prompt-or-token-sk-should-never-appear'
+const fired = session => async () => ({ status: 200, body: JSON.stringify({ type: 'routine_fire', claude_code_session_id: session, claude_code_session_url: `https://claude.ai/code/${session}` }) })
 const message = promise => promise.then(() => assert.fail('launch succeeded'), error => error.message)
-const created = session => async () => ({ stdout: JSON.stringify({ ok: true, session_id: session }), stderr: '', exitCode: 0 })
+const args = (name, extra = {}) => ({ launchedBy: BY, machine: 'claude-cloud-a', name, prompt: 'go', ...extra })
 
-test('two launches under one name start one session', async t => {
-  let release
-  const gate = new Promise(done => { release = done })
-  const { calls, launch } = fixture(t, async () => { await gate; return created('session_once')() })
-  const first = launch({ launchedBy: 'fleet:launcher', machine: 'claude-cloud-a', name: 'twin', prompt: 'go' })
-  await assert.rejects(launch({ launchedBy: 'fleet:launcher', machine: 'claude-cloud-a', name: 'twin', prompt: 'go' }), /^Error: refused: name "twin" is unavailable: another launch under it is in progress/)
-  release()
-  assert.equal((await first).agent_id, cloudSessionFleetId('session_once'))
-  assert.equal(calls.length, 1)
-  await assert.rejects(launch({ launchedBy: 'fleet:launcher', machine: 'claude-cloud-a', name: 'twin', prompt: 'go' }), /name "twin" is unavailable: .*"kind":"friendly_name"/)
-  assert.equal(calls.length, 1, 'a held name never reaches the CLI')
+test('a launch fires the machine routine once with the prompt, then claims, names and attributes the agent', async t => {
+  const { store, calls, launch } = fixture(t, fired('session_fired'))
+  const launched = await launch(args('fired', { prompt: 'Your first task.' }))
+  assert.deepEqual(calls, [{ routineId: 'trig_launchA', tokenEnv: 'LAUNCH_A_TOKEN', text: 'Your first task.' }])
+  const id = cloudSessionFleetId('session_fired')
+  assert.deepEqual(launched, { agent_id: id, name: 'fired', session_id: 'session_fired', session_url: 'https://claude.ai/code/session_fired', launched_by: BY })
+  const row = await store.getAgent(id)
+  assert.equal(row.friendly_name, 'fired')
+  assert.equal(row.metadata.cloud_session_id, 'session_fired')
+  assert.equal(row.metadata.cloud_machine, 'claude-cloud-a')
+  assert.equal(row.metadata.launched_by, BY)
 })
 
-test('a CLI that gives no answer is an unknown outcome, not retried', async t => {
-  const { calls, launch } = fixture(t, async () => { throw Object.assign(new Error('killed ' + SECRET), { signal: 'SIGTERM' }) })
-  const text = await message(launch({ launchedBy: 'fleet:launcher', machine: 'claude-cloud-a', name: 'lost', prompt: 'go' }))
-  assert.match(text, /^unknown-outcome: .* gave no answer \(SIGTERM\); a session may have been created; not retried$/)
-  assert.equal(calls.length, 1)
-})
-
-test('an answer naming a session is kept as a possible creation even when the CLI failed', async t => {
-  const { store, logged, launch } = fixture(t, async (request, n) => ({ stdout: JSON.stringify({ ok: n === 1, error: SECRET, session_id: 'session_maybe' + n, [SECRET]: 1 }), stderr: SECRET, exitCode: n === 1 ? 3 : 0 }))
-  for (const expected of [/exited 3 but named session session_maybe1/, /exited 0 answering ok=false but named session session_maybe2/]) {
-    const text = await message(launch({ launchedBy: 'fleet:launcher', machine: 'claude-cloud-a', name: 'maybe', prompt: SECRET }))
-    assert.match(text, /^unknown-outcome: /); assert.match(text, expected)
-    assert.match(text, new RegExp(`joins as ${cloudSessionFleetId(text.match(/session_maybe\d/)[0])}; not claimed, not retried$`))
-    assert.ok(!text.includes(SECRET), text)
-  }
-  assert.equal(await store.getAgent(cloudSessionFleetId('session_maybe1')), null, 'an uncertain session is not claimed')
-  assert.ok(logged.length === 2 && logged.every(line => !line.includes(SECRET)), logged.join('\n'))
-  assert.match(logged[0], /exit 3; stdout \d+ chars, JSON fields ok,session_id,error known, 1 other; stderr \d+ chars$/)
-})
-
-test('malformed output is an unknown outcome; a JSON answer without a session is no-session', async t => {
-  const { store, logged, launch } = fixture(t, async (request, n) => n === 1
-    ? { stdout: 'not json ' + SECRET, stderr: SECRET, exitCode: 0 }
-    : { stdout: JSON.stringify({ ok: false, error: SECRET }), stderr: SECRET, exitCode: 1 })
-  const malformed = await message(launch({ launchedBy: 'fleet:launcher', machine: 'claude-cloud-a', name: 'refused', prompt: 'go' }))
-  assert.match(malformed, /^unknown-outcome: .* exited 0 without a JSON answer; a session may have been created; not retried$/)
-  const refused = await message(launch({ launchedBy: 'fleet:launcher', machine: 'claude-cloud-a', name: 'refused', prompt: 'go' }))
-  assert.match(refused, /^no-session: .* exited 1 answering ok=false and named no session$/)
-  for (const text of [malformed, refused, ...logged]) assert.ok(!text.includes(SECRET), text)
-  assert.match(logged[0], /stdout \d+ chars, not JSON/)
-  assert.deepEqual(await store.getLiveAgentsByFriendlyName('refused'), [])
-})
-
-test('a created session whose registration fails is reported with its session and agent', async t => {
-  const { store, launch } = fixture(t, created('session_taken'))
-  await store.upsertAgent({ id: cloudSessionFleetId('session_taken'), friendly_name: 'unrelated', human: false, dead: false })
-  await assert.rejects(launch({ launchedBy: 'fleet:launcher', machine: 'claude-cloud-a', name: 'orphan', prompt: 'go' }),
-    new RegExp(`^Error: registration-incomplete: launched https://claude.ai/code/session_taken, but its registration as ${cloudSessionFleetId('session_taken')} named "orphan" failed: .*did not join from cloud session`))
-  // The name is free again once the failed launch has ended.
-  assert.deepEqual(await store.getLiveAgentsByFriendlyName('orphan'), [])
-})
-
-
-test('a launch without the identity that asked for it is refused before any CLI call', async t => {
-  const { calls, launch } = fixture(t, created('session_never'))
-  await assert.rejects(launch({ machine: 'claude-cloud-a', name: 'anon', prompt: 'go' }), /^Error: refused: a launch needs the logged-in identity that asked for it$/)
+test('refusals before any fire: no caller, no machine, no launch routine, no prompt, an oversized prompt', async t => {
+  const { calls, launch } = fixture(t, fired('session_never'))
+  for (const [request, pattern] of [
+    [{ ...args('anon'), launchedBy: undefined }, /^refused: a launch needs the logged-in identity that asked for it$/],
+    [args('x', { machine: 'claude-cloud-typo' }), /^refused: "claude-cloud-typo" is not a configured cloud machine/],
+    [args('x', { machine: 'claude-cloud-nolaunch' }), /^refused: cloud machine claude-cloud-nolaunch has no launch routine \(server.yaml cloudMachines.claude-cloud-nolaunch.launch\)$/],
+    [args('x', { prompt: ' ' }), /^refused: a first prompt is required/],
+    [args('x', { prompt: 'x'.repeat(65537) }), /^refused: the first prompt is 65537 characters; the routine fire API accepts at most 65536$/],
+  ]) assert.match(await message(launch(request)), pattern)
   assert.equal(calls.length, 0)
 })
 
-test('the launcher is recorded on the launched row', async t => {
-  const { store, launch } = fixture(t, created('session_recorded'))
-  const launched = await launch({ launchedBy: 'fleet:launcher', machine: 'claude-cloud-a', name: 'recorded', prompt: 'go' })
-  assert.equal(launched.launched_by, 'fleet:launcher')
-  assert.equal((await store.getAgent(launched.agent_id)).metadata.launched_by, 'fleet:launcher')
+test('two launches under one name fire once', async t => {
+  let release
+  const gate = new Promise(done => { release = done })
+  const { calls, launch } = fixture(t, async () => { await gate; return fired('session_once')() })
+  const first = launch(args('twin'))
+  assert.match(await message(launch(args('twin'))), /^refused: name "twin" is unavailable: another launch under it is in progress$/)
+  release()
+  assert.equal((await first).agent_id, cloudSessionFleetId('session_once'))
+  assert.match(await message(launch(args('twin'))), /^refused: name "twin" is unavailable: .*"kind":"friendly_name"/)
+  assert.equal(calls.length, 1, 'a held name never fires')
+})
+
+test('documented refusals create no session; their messages carry status and error type only', async t => {
+  const answers = [[400, 'invalid_request_error'], [401, 'authentication_error'], [403, 'permission_error'], [404, 'not_found_error']]
+  const { store, logged, launch } = fixture(t, async (request, n) => n <= answers.length
+    ? { status: answers[n - 1][0], body: JSON.stringify({ type: 'error', error: { type: answers[n - 1][1], message: SECRET } }) }
+    : { status: 429, body: JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: SECRET } }), retryAfter: 1200 })
+  for (const [status, type] of answers) {
+    const text = await message(launch(args('refused', { prompt: SECRET })))
+    assert.equal(text, `refused: routine trig_launchA for claude-cloud-a answered HTTP ${status} ${type}; no session was created`)
+  }
+  assert.equal(await message(launch(args('refused'))), 'refused: routine trig_launchA for claude-cloud-a answered HTTP 429 rate_limit_error; no session was created; the fire limit resets after 1200s')
+  for (const line of logged) assert.ok(!line.includes(SECRET), line)
+  assert.deepEqual(await store.getLiveAgentsByFriendlyName('refused'), [])
+})
+
+test('an answer without a session, a server error, or no answer is an unknown outcome, never retried', async t => {
+  const answers = [
+    async () => ({ status: 200, body: 'not json ' + SECRET }),
+    async () => ({ status: 200, body: JSON.stringify({ type: 'routine_fire', claude_code_session_id: 'not-a-session' }) }),
+    async () => ({ status: 500, body: JSON.stringify({ type: 'error', error: { type: 'api_error', message: SECRET } }) }),
+    async () => ({ status: 503, body: '' }),
+    async () => { throw Object.assign(new Error('timed out ' + SECRET), { name: 'TimeoutError' }) },
+  ]
+  const { calls, logged, launch } = fixture(t, (request, n) => answers[n - 1]())
+  const texts = []
+  for (let i = 0; i < answers.length; i++) texts.push(await message(launch(args(`lost${i}`))))
+  assert.match(texts[0], /^unknown-outcome: .* answered HTTP 200 without a session id; a session may have been created; not retried$/)
+  assert.match(texts[1], /answered HTTP 200 without a session id/)
+  assert.match(texts[2], /^unknown-outcome: .* answered HTTP 500 api_error; a session may have been created; not retried$/)
+  assert.match(texts[3], /answered HTTP 503;/)
+  assert.match(texts[4], /^unknown-outcome: .* gave no answer \(TimeoutError\); a session may have been created; not retried$/)
+  for (const text of [...texts, ...logged]) assert.ok(!text.includes(SECRET), text)
+  assert.equal(calls.length, answers.length, 'one fire per launch')
+})
+
+test('a missing fire token is a refusal: nothing was sent', async t => {
+  const fire = createRoutineFire({ environment: {}, fetchImpl: async () => assert.fail('fetched without a token') })
+  const store = new FleetStore(join(root, randomBytes(5).toString('hex') + '.db'), { taskDoc: false })
+  t.after(() => store.close())
+  const launch = createCloudLaunch({ machines, fleetStore: store, cloudJoin: createCloudJoin({ machines, fleetStore: store }), fireRoutine: fire, log: () => {} })
+  assert.equal(await message(launch(args('tokenless'))), 'refused: routine trig_launchA for claude-cloud-a was not fired: the server has no LAUNCH_A_TOKEN (the routine\'s fire token)')
+})
+
+test('the fire executor sends the documented request with the token from the named variable', async () => {
+  const requests = []
+  const fire = createRoutineFire({ environment: { LAUNCH_A_TOKEN: 'sk-ant-oat01-test' }, fetchImpl: async (url, init) => {
+    requests.push({ url, init })
+    return new Response(JSON.stringify({ type: 'routine_fire', claude_code_session_id: 'session_x' }), { status: 200, headers: { 'retry-after': 'x' } })
+  } })
+  const answer = await fire({ routineId: 'trig_launchA', tokenEnv: 'LAUNCH_A_TOKEN', text: 'hello' })
+  assert.equal(requests[0].url, 'https://api.anthropic.com/v1/claude_code/routines/trig_launchA/fire')
+  assert.equal(requests[0].init.method, 'POST')
+  assert.deepEqual(requests[0].init.headers, { authorization: 'Bearer sk-ant-oat01-test', 'anthropic-version': '2023-06-01', 'content-type': 'application/json' })
+  assert.equal(requests[0].init.body, '{"text":"hello"}')
+  assert.equal(requests[0].init.redirect, 'error')
+  assert.deepEqual(answer, { status: 200, body: JSON.stringify({ type: 'routine_fire', claude_code_session_id: 'session_x' }), retryAfter: null })
+})
+
+test('a created session whose registration fails is reported with its session and agent', async t => {
+  const { store, launch } = fixture(t, fired('session_taken'))
+  await store.upsertAgent({ id: cloudSessionFleetId('session_taken'), friendly_name: 'unrelated', human: false, dead: false })
+  assert.match(await message(launch(args('orphan'))),
+    new RegExp(`^registration-incomplete: launched https://claude.ai/code/session_taken, but its registration as ${cloudSessionFleetId('session_taken')} named "orphan" failed: .*did not join from cloud session`))
+  assert.deepEqual(await store.getLiveAgentsByFriendlyName('orphan'), [])
+})
+
+test('the launch block of a cloud machine is validated where server.yaml is read', () => {
+  const base = { provider: 'claude', accountContext: '/a' }
+  assert.doesNotThrow(() => validateCloudMachinesConfig({ m: base }))
+  assert.doesNotThrow(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'trig_abc', tokenEnv: 'TLDA_LAUNCH_TOKEN' } } }))
+  assert.throws(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'routine_abc', tokenEnv: 'T' } } }), /launch.routineId must be the routine's trig_… id/)
+  assert.throws(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'trig_abc', tokenEnv: 'sk-ant-oat01-raw' } } }), /launch.tokenEnv must name the server environment variable/)
+  assert.throws(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'trig_abc', tokenEnv: 'T', token: 'x' } } }), /launch supports only routineId and tokenEnv/)
 })

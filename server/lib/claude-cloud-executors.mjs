@@ -25,3 +25,24 @@ export function createCliQueue({ command = 'claude', run = execFile, environment
     child.stdin.end(stdin)
   })
 }
+
+// Fires a Claude Code routine (POST /v1/claude_code/routines/<trig>/fire) with
+// its per-routine bearer token, read from the named environment variable at
+// fire time. Resolves with the HTTP answer for the caller to judge. Rejects
+// with notSent when nothing was sent; any other rejection may have reached the
+// provider.
+export function createRoutineFire({ fetchImpl = globalThis.fetch, environment = process.env, timeoutMs = 30000 } = {}) {
+  return async ({ routineId, tokenEnv, text }) => {
+    const token = environment[tokenEnv]
+    if (!token) throw Object.assign(new Error(`the server has no ${tokenEnv} (the routine's fire token)`), { notSent: true })
+    const response = await fetchImpl(`https://api.anthropic.com/v1/claude_code/routines/${routineId}/fire`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      body: JSON.stringify({ text }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    const retryAfter = Number(response.headers.get('retry-after'))
+    return { status: response.status, body: await response.text(), retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null }
+  }
+}
