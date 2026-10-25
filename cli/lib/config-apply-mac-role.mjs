@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, openSync, closeSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, openSync, closeSync, realpathSync, mkdirSync, chmodSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { fileURLToPath } from 'node:url'
@@ -85,7 +85,8 @@ export function validateCloudLaunchChange(before, after) {
   }
   const launchChanged = Object.keys(newMachines).filter(name => !isDeepStrictEqual(oldMachines[name].launch, newMachines[name].launch))
   for (const name of launchChanged) {
-    if (newMachines[name].launch?.tokenEnv?.startsWith('IMAC_')) throw new Error(`cloudMachines.${name}.launch.tokenEnv cannot use the role's IMAC_ settings namespace`)
+    const tokenEnv = newMachines[name].launch?.tokenEnv
+    if (tokenEnv !== undefined && !LAUNCH_TOKEN_NAME.test(tokenEnv)) throw new Error(`cloudMachines.${name}.launch.tokenEnv must be TLDA_LAUNCH_TOKEN or TLDA_LAUNCH_TOKEN_<NAME>`)
   }
   return { added: [], launchChanged }
 }
@@ -131,15 +132,100 @@ export function validateMacRoleConfigChange(before, after) {
     : { added: validateHostedRoleAddition(before, after) }
 }
 
-// The role environment file with one variable set to a fire token, every other
-// line kept. The value is checked to be a plain token so the launcher can
-// source it; it is never printed.
-export function roleEnvironmentWithToken(text, name, value) {
-  if (!/^[A-Z_][A-Z0-9_]*$/.test(name) || name.startsWith('IMAC_')) throw new Error(`${name} is not a role credential variable name`)
+// A launch routine's fire token as the role holds it: one mode-600 file per
+// variable under config/secrets, which role-start.sh gives to the testing
+// server alone (not imac.env, which every role process inherits, the build
+// executor among them). Values are never printed; errors name the variable.
+const LAUNCH_TOKEN_NAME = /^TLDA_LAUNCH_TOKEN(?:_[A-Z0-9]+)*$/
+export function checkLaunchToken(name, value) {
+  if (typeof name !== 'string' || !LAUNCH_TOKEN_NAME.test(name)) throw new Error(`${name} is not a launch token variable (TLDA_LAUNCH_TOKEN or TLDA_LAUNCH_TOKEN_<NAME>)`)
   if (typeof value !== 'string' || !/^sk-ant-oat01-[A-Za-z0-9_-]{20,}$/.test(value)) throw new Error(`${name} in this apply's environment is not a routine fire token (sk-ant-oat01-…)`)
-  const kept = text.split('\n').filter(line => !new RegExp(`^\\s*(?:export\\s+)?${name}=`).test(line))
-  while (kept.length && kept.at(-1) === '') kept.pop()
-  return [...kept, `${name}=${value}`, ''].join('\n')
+  return value
+}
+
+function isSymlink(path) { try { return lstatSync(path).isSymbolicLink() } catch { return false } }
+
+// The secret files an apply will write, each with its prior content (null when
+// absent), after refusing a symlinked or foreign-owned directory or file and a
+// name the role environment already defines for another purpose.
+export function planRoleSecrets(secretsDir, wanted, roleEnvText = '', uid = process.getuid?.()) {
+  const owned = (path, stat) => { if (uid !== undefined && stat.uid !== uid) throw new Error(`${path} is not owned by this user`) }
+  if (existsSync(secretsDir) || isSymlink(secretsDir)) {
+    const stat = lstatSync(secretsDir)
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`${secretsDir} must be a real directory, not a symlink or file`)
+    owned(secretsDir, stat)
+  }
+  return wanted.map(({ name, value }) => {
+    checkLaunchToken(name, value)
+    if (new RegExp(`^\\s*(?:export\\s+)?${name}=`, 'm').test(roleEnvText)) throw new Error(`${name} is already set in the role environment (imac.env); it cannot also be a launch token file`)
+    const target = join(secretsDir, name)
+    let prior = null
+    if (existsSync(target) || isSymlink(target)) {
+      const stat = lstatSync(target)
+      if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`${target} must be a regular file, not a symlink`)
+      owned(target, stat)
+      prior = readFileSync(target, 'utf8')
+    }
+    return { target, name, value, prior }
+  })
+}
+
+function writePrivate(target, text) {
+  const pending = `${target}.apply-${process.pid}`
+  writeFileSync(pending, text, { mode: 0o600, flag: 'wx' })
+  try {
+    chmodSync(pending, 0o600)
+    renameSync(pending, target)
+  } finally { if (existsSync(pending)) unlinkSync(pending) }
+}
+
+// Every planned file written mode 600 (even when its bytes are unchanged) in a
+// mode-700 directory, then read back. A failure part way restores what was
+// written before it and reports by name.
+export function installRoleSecrets(secretsDir, plan) {
+  if (!plan.length) return
+  mkdirSync(secretsDir, { recursive: true, mode: 0o700 })
+  chmodSync(secretsDir, 0o700)
+  const written = []
+  try {
+    for (const secret of plan) {
+      const current = existsSync(secret.target) ? readFileSync(secret.target, 'utf8') : null
+      if (current !== secret.prior) throw new Error(`${secret.target} changed after its plan was read`)
+      writePrivate(secret.target, secret.value)
+      written.push(secret)
+      const stat = lstatSync(secret.target)
+      if (!stat.isFile() || (stat.mode & 0o777) !== 0o600 || readFileSync(secret.target, 'utf8') !== secret.value) throw new Error(`${secret.name} did not read back as written`)
+    }
+  } catch (error) {
+    try { restoreRoleSecrets(written) } catch (rollback) { throw new Error(`${error.message}; secret rollback failed: ${rollback.message}`) }
+    throw error
+  }
+  for (const secret of plan) console.log(`  Installed ${secret.name}: read back, mode 600`)
+}
+
+// The apply's install step: secrets and the configuration land together or not
+// at all. A failed configuration publish takes the secrets back before the
+// failure is reported.
+export function installRoleConfiguration(secretsDir, plan, publishConfiguration) {
+  installRoleSecrets(secretsDir, plan)
+  try { publishConfiguration() } catch (error) {
+    try { restoreRoleSecrets(plan) } catch (rollback) { throw new Error(`${error.message}; ${rollback.message}`) }
+    throw error
+  }
+}
+
+// Each file back to its prior content, or removed when it had none, but only
+// if it still holds what this apply wrote; a file changed since is left as it
+// is and named.
+export function restoreRoleSecrets(plan) {
+  const changed = []
+  for (const secret of plan) {
+    const current = existsSync(secret.target) && !isSymlink(secret.target) ? readFileSync(secret.target, 'utf8') : null
+    if (current !== secret.value) { changed.push(secret.name); continue }
+    if (secret.prior === null) unlinkSync(secret.target)
+    else writePrivate(secret.target, secret.prior)
+  }
+  if (changed.length) throw new Error(`not restored because they changed after this apply wrote them: ${changed.join(', ')}`)
 }
 
 // Why the declared and installed broker sections differ, by field name only:
@@ -270,15 +356,13 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   const before = readFileSync(source, 'utf8'), after = file ? readFileSync(file, 'utf8') : before
   const oldConfig = YAML.parse(before), newConfig = YAML.parse(after)
   const { added, removed = [], addedMachines = [], launchChanged = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
-  // A launch routine's fire token goes into the role environment the launcher
-  // sources, taken from this apply's own environment; nothing else is written there.
-  const envFile = join(role, 'config/imac.env')
-  const envBefore = launchChanged.length ? readFileSync(envFile, 'utf8') : null
-  let envAfter = envBefore
-  for (const name of launchChanged) {
-    const launch = newConfig.cloudMachines[name].launch
-    if (launch) envAfter = roleEnvironmentWithToken(envAfter, launch.tokenEnv, environment[launch.tokenEnv])
-  }
+  // A launch routine's fire token, taken from this apply's own environment, is
+  // written to its own secret file; each file's prior content (or absence) is
+  // held in memory for rollback.
+  const secretsDir = join(role, 'config/secrets')
+  const secrets = planRoleSecrets(secretsDir,
+    launchChanged.map(name => newConfig.cloudMachines[name].launch).filter(Boolean).map(launch => ({ name: launch.tokenEnv, value: environment[launch.tokenEnv] })),
+    launchChanged.length ? readFileSync(join(role, 'config/imac.env'), 'utf8') : '')
   const liveConfig = YAML.parse(readFileSync(installed, 'utf8'))
   if (!isDeepStrictEqual(liveConfig.hostedEvents, oldConfig.hostedEvents)) throw new Error('Declared and installed hosted bindings differ before apply')
   if (!isDeepStrictEqual(liveConfig.cloudMachines, oldConfig.cloudMachines)) throw new Error('Declared and installed cloud machines differ before apply')
@@ -294,8 +378,8 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   for (const name of launchChanged) {
     const launch = newConfig.cloudMachines[name].launch
     console.log(launch
-      ? `  Set cloud machine ${name} launch routine ${launch.routineId}; install ${launch.tokenEnv} from this apply's environment into ${envFile} (value not shown)`
-      : `  Remove cloud machine ${name} launch routine; launches through it are refused. Its token variable stays in ${envFile}.`)
+      ? `  Set cloud machine ${name} launch routine ${launch.routineId}; install ${launch.tokenEnv} from this apply's environment as ${join(secretsDir, launch.tokenEnv)}, given to the testing server only (value not shown)`
+      : `  Remove cloud machine ${name} launch routine; launches through it are refused. Its token file stays under ${secretsDir}.`)
   }
   console.log(`Role: ${role}; revision: ${sha}; changed configuration files: ${rows.length}`)
   for (const row of rows) console.log(`  ${row.source} -> ${row.installed}`)
@@ -317,8 +401,8 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
     if (existsSync(join(role, 'run/deploy.json'))) throw new Error('A role deployment started before config apply acquired its lock')
     const previous = await verifyRole(role, sha, beforeConfigs, environment)
     if (!rows.length) return
-    // The prior role environment is held in memory for rollback, never in the
-    // apply log, because it carries credentials.
+    // Prior secret files are held in memory for rollback, never in the apply
+    // log, because they are credentials.
     const retained = join(applyLog.directory, `${applyLog.id}-role-prior.json`)
     writeFileSync(retained, JSON.stringify(rows), { mode: 0o600, flag: 'wx' })
     console.log(`Prior configuration retained: ${retained}`)
@@ -341,14 +425,12 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
     await transitionMacRoleConfig({
       install: async () => {
         if (readFileSync(source, 'utf8') !== before || (file && readFileSync(file, 'utf8') !== after)) throw new Error('Role configuration changed after its plan was read')
-        if (envBefore !== null && readFileSync(envFile, 'utf8') !== envBefore) throw new Error(`${envFile} changed after its plan was read`)
-        if (envAfter !== envBefore) publishFile(envFile, envAfter)
-        publish(after)
+        installRoleConfiguration(secretsDir, secrets, () => publish(after))
       },
       stop: () => runScript(role, 'role-stop.sh'), start: () => runScript(role, 'role-start.sh'), verify,
       restore: async () => {
         publish(before)
-        if (envAfter !== envBefore) publishFile(envFile, envBefore)
+        restoreRoleSecrets(secrets)
         console.error('Previous authority restored before restarting the role.')
       },
     })

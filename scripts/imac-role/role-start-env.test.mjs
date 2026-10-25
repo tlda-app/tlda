@@ -13,7 +13,7 @@ import vm from 'node:vm'
 // role-stop.sh, whose pkill patterns are machine-wide.
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const start = join(checkout, 'scripts/imac-role/role-start.sh')
-const WATCHED = ['QUARTO_R', 'TLDA_PREVIEW_INTEGRATION', 'TLDA_PREVIEW_ARTIFACT_STORE', 'TLDA_PREVIEW_COURSE_PROJECT', 'TLDA_PREVIEW_PROJECT', 'TLDA_BUILD_UTILITY_SMALL']
+const WATCHED = ['QUARTO_R', 'TLDA_PREVIEW_INTEGRATION', 'TLDA_PREVIEW_ARTIFACT_STORE', 'TLDA_PREVIEW_COURSE_PROJECT', 'TLDA_PREVIEW_PROJECT', 'TLDA_BUILD_UTILITY_SMALL', 'TLDA_LAUNCH_TOKEN', 'IMAC_SNEAK']
 
 function scratchRole(t, imacEnv) {
   const home = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'role-start-env-')))
@@ -80,6 +80,24 @@ test('without the opt-in flags the launcher keeps the whole-book trigger and def
   assert.equal(value(lines.testing, 'TLDA_PREVIEW_INTEGRATION'), 'unset')
   assert.equal(value(lines.executor, 'TLDA_BUILD_UTILITY_SMALL'), 'unset')
   assert.equal(value(lines.watcher, 'TLDA_PREVIEW_COURSE_PROJECT'), 'index')
+})
+
+test('a credential in config/secrets reaches the testing server alone, and never a command line', async t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\n')
+  const token = 'sk-ant-oat01-' + 'w'.repeat(40)
+  fs.mkdirSync(join(h.role, 'config/secrets'), { mode: 0o700 })
+  fs.writeFileSync(join(h.role, 'config/secrets/TLDA_LAUNCH_TOKEN'), token, { mode: 0o600 })
+  // Names the apply never writes are skipped rather than exported.
+  fs.writeFileSync(join(h.role, 'config/secrets/IMAC_SNEAK'), 'x', { mode: 0o600 })
+  fs.writeFileSync(join(h.role, 'config/secrets/bad-name'), 'x', { mode: 0o600 })
+  const result = run(h)
+  assert.equal(result.status, 0, result.stderr)
+  const lines = await seen(h, PROCESSES)
+  assert.equal(value(lines.testing, 'TLDA_LAUNCH_TOKEN'), token)
+  assert.equal(value(lines.testing, 'IMAC_SNEAK'), 'unset')
+  for (const name of ['preview', 'executor', 'watcher']) assert.equal(value(lines[name], 'TLDA_LAUNCH_TOKEN'), 'unset', `the token does not reach ${name}`)
+  const commandLines = spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout
+  assert.ok(!commandLines.includes(token), 'no process command line carries the token')
 })
 
 test('a missing or unusable configuration stops the boot and names the setting', t => {

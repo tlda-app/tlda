@@ -14,7 +14,7 @@ process.env.TLDA_CONFIG_DIR = root
 after(() => rmSync(root, { recursive: true, force: true }))
 const { FleetStore } = await import('./fleet-store.mjs')
 const machines = {
-  'claude-cloud-a': { provider: 'claude', accountContext: '/accounts/a', launch: { routineId: 'trig_launchA', tokenEnv: 'LAUNCH_A_TOKEN' } },
+  'claude-cloud-a': { provider: 'claude', accountContext: '/accounts/a', launch: { routineId: 'trig_launchA', tokenEnv: 'TLDA_LAUNCH_TOKEN_A' } },
   'claude-cloud-nolaunch': { provider: 'claude', accountContext: '/accounts/b' },
 }
 const SECRET = 'prompt-or-token-sk-should-never-appear'
@@ -35,7 +35,7 @@ const args = (name, extra = {}) => ({ launchedBy: BY, machine: 'claude-cloud-a',
 test('a launch fires the machine routine once with the prompt, then claims, names and attributes the agent', async t => {
   const { store, calls, launch } = fixture(t, fired('session_fired'))
   const launched = await launch(args('fired', { prompt: 'Your first task.' }))
-  assert.deepEqual(calls, [{ routineId: 'trig_launchA', tokenEnv: 'LAUNCH_A_TOKEN', text: 'Your first task.' }])
+  assert.deepEqual(calls, [{ routineId: 'trig_launchA', tokenEnv: 'TLDA_LAUNCH_TOKEN_A', text: 'Your first task.' }])
   const id = cloudSessionFleetId('session_fired')
   assert.deepEqual(launched, { agent_id: id, name: 'fired', session_id: 'session_fired', session_url: 'https://claude.ai/code/session_fired', launched_by: BY })
   const row = await store.getAgent(id)
@@ -108,16 +108,16 @@ test('a missing fire token is a refusal: nothing was sent', async t => {
   const store = new FleetStore(join(root, randomBytes(5).toString('hex') + '.db'), { taskDoc: false })
   t.after(() => store.close())
   const launch = createCloudLaunch({ machines, fleetStore: store, cloudJoin: createCloudJoin({ machines, fleetStore: store }), fireRoutine: fire, log: () => {} })
-  assert.equal(await message(launch(args('tokenless'))), 'refused: routine trig_launchA for claude-cloud-a was not fired: the server has no LAUNCH_A_TOKEN (the routine\'s fire token)')
+  assert.equal(await message(launch(args('tokenless'))), 'refused: routine trig_launchA for claude-cloud-a was not fired: the server has no TLDA_LAUNCH_TOKEN_A (the routine\'s fire token)')
 })
 
 test('the fire executor sends the documented request with the token from the named variable', async () => {
   const requests = []
-  const fire = createRoutineFire({ environment: { LAUNCH_A_TOKEN: 'sk-ant-oat01-test' }, fetchImpl: async (url, init) => {
+  const fire = createRoutineFire({ environment: { TLDA_LAUNCH_TOKEN_A: 'sk-ant-oat01-test' }, fetchImpl: async (url, init) => {
     requests.push({ url, init })
     return new Response(JSON.stringify({ type: 'routine_fire', claude_code_session_id: 'session_x' }), { status: 200, headers: { 'retry-after': 'x' } })
   } })
-  const answer = await fire({ routineId: 'trig_launchA', tokenEnv: 'LAUNCH_A_TOKEN', text: 'hello' })
+  const answer = await fire({ routineId: 'trig_launchA', tokenEnv: 'TLDA_LAUNCH_TOKEN_A', text: 'hello' })
   assert.equal(requests[0].url, 'https://api.anthropic.com/v1/claude_code/routines/trig_launchA/fire')
   assert.equal(requests[0].init.method, 'POST')
   assert.deepEqual(requests[0].init.headers, { authorization: 'Bearer sk-ant-oat01-test', 'anthropic-version': '2023-06-01', 'content-type': 'application/json' })
@@ -161,6 +161,10 @@ test('the launch block of a cloud machine is validated where server.yaml is read
   assert.doesNotThrow(() => validateCloudMachinesConfig({ m: base }))
   assert.doesNotThrow(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'trig_abc', tokenEnv: 'TLDA_LAUNCH_TOKEN' } } }))
   assert.throws(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'routine_abc', tokenEnv: 'T' } } }), /launch.routineId must be the routine's trig_… id/)
-  assert.throws(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'trig_abc', tokenEnv: 'sk-ant-oat01-raw' } } }), /launch.tokenEnv must name the server environment variable/)
+  assert.throws(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'trig_abc', tokenEnv: 'sk-ant-oat01-raw' } } }), /launch.tokenEnv must be TLDA_LAUNCH_TOKEN or TLDA_LAUNCH_TOKEN_<NAME>/)
   assert.throws(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'trig_abc', tokenEnv: 'T', token: 'x' } } }), /launch supports only routineId and tokenEnv/)
+  for (const tokenEnv of ['OWNER_TOKEN', 'HOME', 'NODE_OPTIONS', 'TLDA_LAUNCH_TOKENX', 'TLDA_LAUNCH_TOKEN_']) {
+    assert.throws(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'trig_abc', tokenEnv } } }), /tokenEnv must be TLDA_LAUNCH_TOKEN/, tokenEnv)
+  }
+  assert.doesNotThrow(() => validateCloudMachinesConfig({ m: { ...base, launch: { routineId: 'trig_abc', tokenEnv: 'TLDA_LAUNCH_TOKEN_DAVID' } } }))
 })
