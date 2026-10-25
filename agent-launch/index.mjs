@@ -7,7 +7,7 @@ import { MintStore, resolveMintFacts } from '../daemon/mint-store.mjs'
 import os from 'node:os'
 import path from 'node:path'
 import { normalizeSpawnModelKwargs } from './models.mjs'
-import { CONFIG_DIR, getMachineId } from '../shared/config.mjs'
+import { getMachineId } from '../shared/config.mjs'
 import { checkFreshNameAvailable, ensureServer, findAgent, markAgentDead, resolveApi, wsMintShell, wsReserveShell } from './register.mjs'
 import { injectCodexPrompt, rendezvousAgyKickoff, sessionHasRuntime, sessionRuntimeState, spawnTmux, submitParkedKickoff, terminateTmuxSession, uniqueSessionName, privateLaunchCommand } from './tmux.mjs'
 import { wrapSandboxCmd } from './fence.mjs'
@@ -459,7 +459,6 @@ export async function launchMintProcess(params) {
   const api = (params._deps?.resolveApi || resolveApi)()
   const name = params.name || `agent-${Date.now().toString(36).slice(-4)}`
   const mintId = params.mintId || params.mint_id || newLocalAgentId()
-  const crashLogPath = params.crashLogPath || path.join(CONFIG_DIR, 'spawn-crashes', `${String(mintId).replace(/[^A-Za-z0-9_.:-]/g, '_')}.log`)
   const declaredLaunch = botLaunchFromDeclaration(mintId, { repoRoot: repoRoot() })
   const fleetId = params.fleetId || params.fleet_id || null
   const cwd = resolveSpawnCwd(params.cwd)
@@ -591,7 +590,7 @@ export async function launchMintProcess(params) {
       autoDismiss: requestedKind === 'claude',
       sendKeys,
       tmuxSocket: params.tmuxSocket,
-      crashLogPath,
+      crashLogPath: params.crashLogPath,
     },
   )
   if (!launched) {
@@ -608,7 +607,7 @@ export async function launchMintProcess(params) {
       { tmuxSocket: params.tmuxSocket },
     )
     assertCodexKickoffDelivered(delivered, tmuxSession, {
-      crashLogPath,
+      crashLogPath: params.crashLogPath,
       detail: { name, mint_id: mintId, fleet_id: fleetId, path: 'mint' },
     })
   }
@@ -619,7 +618,7 @@ export async function launchMintProcess(params) {
       { tmuxSocket: params.tmuxSocket, report: kickoffReport },
     )
     assertAgyKickoffDelivered(delivered, tmuxSession, {
-      crashLogPath,
+      crashLogPath: params.crashLogPath,
       detail: { name, mint_id: mintId, fleet_id: fleetId, path: 'mint', stage: kickoffReport.stage || null, paneTail: kickoffReport.pane || null },
     })
   }

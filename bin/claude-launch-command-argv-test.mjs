@@ -51,7 +51,7 @@ if(process.env.CONTROL_STAY==='1') setInterval(()=>{},1000);
       recordPreSpawnSession: async () => {},
       _deps: { resolveApi: () => 'https://example.invalid', resolveDnsAlias: async () => null,
         spawnTmux: async (_session, cwd, command, options) => {
-          assert.equal(path.basename(options.crashLogPath), 'mint-argv-control.log', 'normal mint assigns its diagnostic log without caller opt-in')
+          assert.equal(options.crashLogPath, undefined, 'normal mint keeps main\'s direct launch route; diagnostics must not opt it into a shell')
           assert.ok(!command.includes(marker), 'the launcher must not pass credential values in the command argument')
           scriptPath = command.match(/source '([^']+)'/)?.[1]
           assert.ok(scriptPath, 'the command references its private source script')
