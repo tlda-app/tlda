@@ -16,6 +16,7 @@ import { FLEET_SHAPE_TYPES } from '../shapes/fleet-utils'
 import { documentShapeUtils, frozenPlaybackStore, parseRecordingRef } from './docViewPlayback'
 import { syncNestedAudio, type PlaybackClock } from './nestedPlayback'
 import { segmentAt, splicePrelude, type AudioSegment } from './prelude'
+import { syncSegmentAudio } from './segmentAudio'
 import { privateCredentials } from '../classroom/privateTransport'
 import { ExportPlayback } from './exportPlayback'
 
@@ -101,6 +102,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   // which is the transport's `<audio>`. The earlier segments get elements of
   // their own here. See `prelude.ts`.
   const segmentsRef = useRef<AudioSegment[]>([])
+  const activeSegmentRef = useRef<AudioSegment | null>(null)
   const preludeAudioRef = useRef<HTMLAudioElement[]>([])
   const rafRef = useRef<number | null>(null)
   // Wall-clock origin: the moment that corresponds to t=0 of the recording.
@@ -158,6 +160,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
       for (const el of preludeAudioRef.current) el.pause()
       preludeAudioRef.current = []
       segmentsRef.current = []
+      activeSegmentRef.current = null
     }
   }, [projectName, recordingId, privateDraft, loadAttempt, exporting, restAtEnd])
 
@@ -166,15 +169,13 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
    * plays (or sits, when not playing) at its own offset, the others pause.
    * Seeking only on drift, since a seek every frame stutters.
    */
-  const syncAudioAt = useCallback((t: number, shouldPlay: boolean, mute?: boolean) => {
+  const syncAudioAt = useCallback((t: number, shouldPlay: boolean, mute?: boolean, seek = false) => {
     const segments = segmentsRef.current
     const active = segmentAt(segments, t)
+    const entering = active !== activeSegmentRef.current
+    activeSegmentRef.current = active
     const place = (el: HTMLAudioElement, segment: AudioSegment | undefined) => {
-      if (mute !== undefined) el.muted = mute
-      if (!segment || segment !== active) { el.pause(); return }
-      const want = (t - segment.fromMs) / 1000
-      if (Math.abs(el.currentTime - want) > 0.3) el.currentTime = want
-      if (shouldPlay) { if (el.paused) void el.play().catch(() => {}) } else el.pause()
+      syncSegmentAudio(el, segment === active ? segment : undefined, t, shouldPlay, mute, seek || entering)
     }
     preludeAudioRef.current.forEach((el, index) => place(el, segments[index]))
     if (audioRef.current) place(audioRef.current, segments[segments.length - 1] ?? { src: '', fromMs: 0, toMs: Number.MAX_SAFE_INTEGER })
@@ -202,12 +203,14 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   const controlledMuted = view.controlled?.muted ?? false
   useEffect(() => {
     const controlled = controlledTime === undefined ? undefined : { timeMs: controlledTime, playing: controlledPlaying, muted: controlledMuted }
+    const previous = controlledRef.current
     controlledRef.current = controlled
     if (!controlled || !meta) return
     stopClock()
     const next = Math.max(0, Math.min(duration, controlled.timeMs))
     engineRef.current?.seek(next)
-    if (segmentsRef.current.length > 1) syncAudioAt(next, controlled.playing && next < duration, controlled.muted)
+    const seek = !!previous && (controlled.timeMs < previous.timeMs || (controlled.playing && !previous.playing))
+    if (segmentsRef.current.length > 1) syncAudioAt(next, controlled.playing && next < duration, controlled.muted, seek)
     else if (audioRef.current) syncNestedAudio(audioRef.current, controlled, duration)
   }, [controlledTime, controlledPlaying, controlledMuted, meta, duration, stopClock, syncAudioAt])
 
@@ -223,7 +226,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
     const from = currentMs >= duration ? 0 : currentMs
     originRef.current = performance.now() - from
     // A refused or missing track is not a reason not to play the drawing.
-    syncAudioAt(from, true)
+    syncAudioAt(from, true, undefined, true)
     setPlaying(true)
     const tick = () => {
       // Audio IS the recorded timeline whenever it is actually running, so the
@@ -270,7 +273,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   const scrub = useCallback((ms: number) => {
     const clamped = Math.max(0, Math.min(duration, ms))
     originRef.current = performance.now() - clamped
-    syncAudioAt(clamped, rafRef.current !== null)
+    syncAudioAt(clamped, rafRef.current !== null, undefined, true)
     setCurrentMs(clamped)
     engineRef.current?.seek(clamped)
     // Moved, not played. A reply being recorded against this playhead has to
