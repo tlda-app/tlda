@@ -179,3 +179,26 @@ test('a pidfile with no recorded start time is not trusted, even for a process o
   assert.match(result.stderr, /records no start time/)
   assert.equal(alive(own), true)
 })
+
+test('role-port listeners whose pidfiles were refused stay running through the port step; a true orphan is still stopped', NEED_LSOF, async t => {
+  const [legacyPort, reusedPort, orphanPort, broker] = [await freePort(), await freePort(), await freePort(), await freePort()]
+  const r = role(t, { appPorts: [legacyPort, reusedPort, orphanPort], brokerPorts: [broker] })
+  const legacy = listener(t, { cwd: join(r.checkout, 'server'), port: legacyPort, label: 'legacy' })
+  const reused = listener(t, { cwd: join(r.checkout, 'server'), port: reusedPort, label: 'reused' })
+  const orphan = listener(t, { cwd: join(r.checkout, 'server'), port: orphanPort, label: 'orphan' })
+  await Promise.all([bound(legacyPort), bound(reusedPort), bound(orphanPort)])
+  fs.writeFileSync(join(r.root, 'run/testing.child.pid'), `${legacy}\n`)
+  fs.writeFileSync(join(r.root, 'run/preview.child.pid'), `${reused}\nSun Jan  1 00:00:00 2023\n`)
+
+  const result = stop(r)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(alive(legacy), true, 'the legacy-pidfile listener on a role port keeps running')
+  assert.equal(alive(reused), true, 'the mismatched-marker listener on a role port keeps running')
+  assert.equal(alive(orphan), false, 'a listener no pidfile names is stopped as an orphan')
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.match(result.stderr, new RegExp(`names pid ${legacy} but records no start time`))
+  assert.match(result.stderr, new RegExp(`names pid ${reused}, which started at .*a reused pid`))
+  const summary = result.stderr.split('\n').find(line => line.includes('left running, as refused above:'))
+  assert.deepEqual(summary.split('as refused above:')[1].trim().split(/\s+/).map(Number).sort(), [legacy, reused].sort())
+  assert.equal(result.stderr.split('\n').filter(line => line.includes(`names pid ${legacy}`)).length, 1, 'each pidfile is reported once')
+})

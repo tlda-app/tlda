@@ -31,6 +31,13 @@ if [ "${1:-}" = "--keep-broker" ]; then
 fi
 CHECKOUT_REAL=$(cd "$ROLE/checkout" 2>/dev/null && pwd -P || echo "$ROLE/checkout")
 REFUSED=""
+# Pids a pidfile names but that were refused below: never signalled by any
+# later step, whatever port they hold.
+REFUSED_PIDS=""
+is_refused() {
+  case " $REFUSED_PIDS " in *" $1 "*) return 0 ;; esac
+  return 1
+}
 
 # in_role PID -> exit 0 when the process's working directory is inside the
 # role or its checkout: every process role-start launches runs from there.
@@ -54,7 +61,8 @@ start_marker() {
 # line -- so a pid reused by any later process is never signalled. A pidfile
 # without that line (written before role-start recorded it) is not trusted.
 # Anything else is left alone and named, and the stop fails.
-for pidfile in "$ROLE"/run/*.pid "$ROLE"/run/*.child.pid; do
+# *.pid covers *.child.pid: each pidfile is visited once.
+for pidfile in "$ROLE"/run/*.pid; do
   [ -e "$pidfile" ] || continue
   case "$KEEP_BROKER:$pidfile" in 1:*/run/broker.pid|1:*/run/broker.child.pid) continue ;; esac
   pid=$(head -n 1 "$pidfile" | head -c 32 | tr -d ' ')
@@ -70,16 +78,16 @@ for pidfile in "$ROLE"/run/*.pid "$ROLE"/run/*.child.pid; do
   fi
   if [ -z "$stored" ]; then
     echo "role-stop: $pidfile names pid $pid but records no start time, so it cannot be told from a reused pid; it was left running and the pidfile kept" >&2
-    REFUSED=1; continue
+    REFUSED=1; REFUSED_PIDS="$REFUSED_PIDS $pid"; continue
   fi
   if ! in_role "$pid"; then
     echo "role-stop: $pidfile names pid $pid, which is not running from this role ($ROLE or $CHECKOUT_REAL); it was left running and the pidfile kept" >&2
-    REFUSED=1; continue
+    REFUSED=1; REFUSED_PIDS="$REFUSED_PIDS $pid"; continue
   fi
   live=$(start_marker "$pid")
   if [ "$live" != "$stored" ]; then
     echo "role-stop: $pidfile names pid $pid, which started at '$live', not at the recorded '$stored': a reused pid; it was left running and the pidfile kept" >&2
-    REFUSED=1; continue
+    REFUSED=1; REFUSED_PIDS="$REFUSED_PIDS $pid"; continue
   fi
   kill "$pid" 2>/dev/null || true
   rm -f "$pidfile"
@@ -91,6 +99,7 @@ sleep 1
 role_listeners() {
   for rs_port in "$@"; do
     for rs_pid in $(lsof -nP -t -iTCP:"$rs_port" -sTCP:LISTEN 2>/dev/null || true); do
+      is_refused "$rs_pid" && continue
       rs_cwd=$(lsof -a -p "$rs_pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
       case "$rs_cwd" in
         "$ROLE"|"$ROLE"/*|"$CHECKOUT_REAL"|"$CHECKOUT_REAL"/*) echo "$rs_pid" ;;
@@ -99,22 +108,31 @@ role_listeners() {
   done
 }
 
-# An orphan of this role (its pidfile lost) still holding a role port.
+# An orphan of this role (no pidfile names it) still holding a role port.
+# A port a refused pid holds is not waited on: that process stays.
+WAIT_PORTS=""
+for port in $ROLE_PORTS; do
+  held_by_refused=""
+  for holder in $(lsof -nP -t -iTCP:"$port" -sTCP:LISTEN 2>/dev/null || true); do
+    is_refused "$holder" && held_by_refused=1
+  done
+  [ -n "$held_by_refused" ] || WAIT_PORTS="$WAIT_PORTS $port"
+done
 # shellcheck disable=SC2086
-for pid in $(role_listeners $ROLE_PORTS); do kill "$pid" 2>/dev/null || true; done
+for pid in $(role_listeners $WAIT_PORTS); do kill "$pid" 2>/dev/null || true; done
 # shellcheck disable=SC2086
-if ! wait_for_ports_free 10 $ROLE_PORTS; then
+if ! wait_for_ports_free 10 $WAIT_PORTS; then
   echo "role-stop: TERM did not release every port; SIGKILLing this role's holders" >&2
   # shellcheck disable=SC2086
-  for pid in $(role_listeners $ROLE_PORTS); do kill -9 "$pid" 2>/dev/null || true; done
+  for pid in $(role_listeners $WAIT_PORTS); do kill -9 "$pid" 2>/dev/null || true; done
   # shellcheck disable=SC2086
-  if ! wait_for_ports_free 10 $ROLE_PORTS; then
+  if ! wait_for_ports_free 10 $WAIT_PORTS; then
     echo "role-stop: a port of this role ($ROLE) is held by a process it did not start (working directory outside $ROLE and $CHECKOUT_REAL); it was left running" >&2
     exit 1
   fi
 fi
 if [ -n "$REFUSED" ]; then
-  echo "role-stop: ports released ($ROLE_PORTS), but a pidfile above was not this role's process; see its line" >&2
+  echo "role-stop: released${WAIT_PORTS:+ ports$WAIT_PORTS}; left running, as refused above:${REFUSED_PIDS:- (no process; a pidfile held no pid)}" >&2
   exit 1
 fi
 echo "role-stop: stopped${KEEP_BROKER:+ (broker kept running)}; ports released ($ROLE_PORTS)"
