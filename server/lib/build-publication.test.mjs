@@ -467,12 +467,14 @@ test('per-unit partial publications progress one revision and refuse once supers
       project: name, parent: base, files: [{ path: 'main.md', content: 'queued' }], message: 'queued',
     })
     const growing = join(growingRoot, name)
-    // Unit one lands in the instance; the first partial publication serves it
-    // and advances the head to the queued revision.
+    // Unit one lands in the instance; the first partial publication serves it.
+    // It does not move the head: a sourceless publication is partial by
+    // construction, and the head advances only when a full publication lands
+    // (6acb4be21, 2026-10-02, replaced the old advance-on-first-unit).
     writeFileSync(join(growing, 'output', 'unit-one.html'), 'unit one')
     const first = await publishBuildInstance(name, queued, 2, growing, [], ['output', 'build.log'])
     assert.equal(first.published, true)
-    assert.equal(await git.head(name), queued)
+    assert.equal(await git.head(name), base, 'a partial publication leaves the head where it was')
     assert.equal(readFileSync(join(root, name, 'output', 'unit-one.html'), 'utf8'), 'unit one')
     assert.equal(readFileSync(join(root, name, 'source', 'main.md'), 'utf8'), 'base source',
       'a partial publication must not advance source mid-queue')
@@ -564,7 +566,7 @@ test('a unit publish without the marker still succeeds', async () => {
     unlinkSync(join(unit, 'output', 'page-info.json'))
     const first = await publishBuildInstance(name, queued, 2, unit, [], ['output', 'build.log'])
     assert.equal(first.published, true, 'units carry file bytes, not manifests; refusing them stops every queue at unit one')
-    assert.equal(await git.head(name), queued)
+    assert.equal(await git.head(name), base, 'a unit publication does not move the head')
   } finally {
     await closeProjectStore()
     for (const dir of [root, unitRoot]) rmSync(dir, { recursive: true, force: true })
@@ -598,7 +600,7 @@ test('a unit publish overlays its document and leaves live-only files standing',
     writeFileSync(join(unit, 'build.log'), 'unit log')
     const first = await publishBuildInstance(name, queued, 2, unit, [], ['output', 'build.log'])
     assert.equal(first.published, true)
-    assert.equal(await git.head(name), queued)
+    assert.equal(await git.head(name), base, 'a unit publication does not move the head')
     assert.equal(readFileSync(join(root, name, 'output', 'unit-new.html'), 'utf8'), 'unit new')
     assert.equal(readFileSync(join(root, name, 'output', 'artifact.txt'), 'utf8'), 'base',
       'a unit publish must not delete live files its tree does not hold')
