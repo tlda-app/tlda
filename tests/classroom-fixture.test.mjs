@@ -358,3 +358,41 @@ test('a symlinked include directory stages every name the build resolves an incl
     fs.rmSync(course, { recursive: true, force: true })
   }
 })
+
+test('a directory link beside a staged support file is staged with the target content it names', () => {
+  // The course's HW6 layout: `homework/data` is a symlink to `../data`, and
+  // `homework/turnout-starter.R` reads `data/x.csv` from its own directory. It runs from the
+  // course checkout and must run from the staged tree too, from `homework/`.
+  const course = tempDir('tlda-classroom-dirlink-course-')
+  const outside = tempDir('tlda-classroom-dirlink-outside-')
+  const dir = tempDir('tlda-classroom-dirlink-')
+  try {
+    const write = (file, text) => { fs.mkdirSync(path.dirname(path.join(course, file)), { recursive: true }); fs.writeFileSync(path.join(course, file), text) }
+    write('_quarto.yml', 'project:\n  type: book\nbook:\n  title: Linked\n  chapters:\n    - index.qmd\n    - homework/hw.qmd\n')
+    write('index.qmd', '# Index\n')
+    write('homework/hw.qmd', '# HW\n')
+    write('homework/starter.R', 'x = read.csv("data/numbers.csv")\nquit(status = if (nrow(x) == 2) 0 else 1)\n')
+    write('data/numbers.csv', 'a\n1\n2\n')
+    write('data/unrequested.csv', 'b\n1\n')
+    fs.writeFileSync(path.join(outside, 'secret.csv'), 'no\n')
+    fs.symlinkSync('../data', path.join(course, 'homework/data'))
+    fs.symlinkSync(outside, path.join(course, 'homework/escape'))
+    fs.symlinkSync('../nowhere', path.join(course, 'homework/dangling'))
+
+    const fixture = generateClassroomFixture({
+      sourceRoot: course, outDir: dir, homeworkPath: 'homework/hw.qmd',
+      supportFiles: ['homework/starter.R', 'data/numbers.csv'],
+    })
+    assert.ok(fs.existsSync(path.join(dir, 'homework/data/numbers.csv')), 'the file is staged under the link name')
+    assert.ok(fixture.copiedFiles.includes('homework/data/numbers.csv'))
+    assert.equal(fs.lstatSync(path.join(dir, 'homework/data')).isSymbolicLink(), false, 'bytes, not a link')
+    // Only what was already staged under the target, and nothing from outside the course.
+    assert.equal(fs.existsSync(path.join(dir, 'homework/data/unrequested.csv')), false)
+    assert.equal(fs.existsSync(path.join(dir, 'homework/escape')), false)
+    assert.equal(fs.existsSync(path.join(dir, 'homework/dangling')), false)
+    const ran = spawnSync('Rscript', ['starter.R'], { cwd: path.join(dir, 'homework'), encoding: 'utf8' })
+    if (!ran.error) assert.equal(ran.status, 0, `${ran.stdout}${ran.stderr}`)
+  } finally {
+    for (const d of [dir, course, outside]) fs.rmSync(d, { recursive: true, force: true })
+  }
+})

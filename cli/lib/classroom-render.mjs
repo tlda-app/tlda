@@ -120,6 +120,40 @@ function withLinkedNames(sourceRoot, files) {
   return [...names].sort()
 }
 
+// A directory beside a staged file may be a relative symlink to another directory
+// of the course: `homework/data` is `../data`, and a script in `homework/` reads
+// `data/x.csv` from its own directory. Staging copies bytes and never links, so a
+// staged file under the link's target is also staged under the link's name; without
+// that the script runs from the course checkout and fails from the extract. One pass
+// over the names already staged, links resolving outside the course root or
+// dangling are left alone, and nothing is staged that was not already staged.
+function withSiblingDirectoryLinks(sourceRoot, files) {
+  const root = fs.realpathSync(sourceRoot)
+  const within = absolute => absolute === root || absolute.startsWith(root + path.sep)
+  const names = new Set(files)
+  const directories = new Set(files.map(file => path.dirname(file)))
+  for (const directory of directories) {
+    let entries
+    try { entries = fs.readdirSync(path.join(sourceRoot, directory), { withFileTypes: true }) } catch { continue }
+    for (const entry of entries) {
+      if (!entry.isSymbolicLink()) continue
+      const absolute = path.join(sourceRoot, directory, entry.name)
+      let real
+      try {
+        if (!fs.statSync(absolute).isDirectory()) continue
+        real = fs.realpathSync(absolute)
+      } catch { continue }
+      if (!within(real)) continue
+      const target = path.relative(root, real)
+      if (!target) continue
+      for (const file of files) {
+        if (file.startsWith(target + path.sep)) names.add(path.join(directory, entry.name, file.slice(target.length + 1)))
+      }
+    }
+  }
+  return [...names].sort()
+}
+
 const MATH_HEADER_KEYS = ['html-math-method', 'include-in-header', 'header-includes']
 const HEADER_BLOCK = /^[ \t]*include-in-header\s*:\s*\r?\n((?:[ \t]+-[^\n]*\r?\n?)+)/m
 const HEADER_ITEM = /^[ \t]+-\s*(['"]?)([^'"\n]+)\1\s*$/
@@ -409,11 +443,11 @@ export function generateClassroomFixture({
   fs.writeFileSync(path.join(outDir, 'index.qmd'), `---\ntitle: ${JSON.stringify(bookTitle)}\n---\n`)
 
   const includes = withLinkedNames(sourceRoot, includeClosure(sourceRoot, selectedHomework))
-  for (const relativePath of [
+  for (const relativePath of withSiblingDirectoryLinks(sourceRoot, [
     ...scheduleResources,
     ...tooling.map(([, value]) => value),
     ...includes,
-  ]) {
+  ])) {
     copyFile(sourceRoot, outDir, relativePath)
     copiedFiles.add(relativePath)
   }
