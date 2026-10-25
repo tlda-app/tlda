@@ -1016,14 +1016,16 @@ export async function putShape(docName, shape) {
 export class UntypedRoomRecordError extends Error {
   constructor(record, where) {
     const id = record && typeof record === 'object' ? record.id : undefined
-    super(`refusing to write ${typeof id === 'string' ? id : 'a record with no id'} to ${where}: it has no typeName` +
-      (record && typeof record === 'object' && record.type ? ` (type "${record.type}"; a shape needs typeName "shape")` : ''))
+    const typed = record && typeof record === 'object' && typeof record.typeName === 'string' && record.typeName
+    const subject = typeof id === 'string' && id ? id : 'a record with no id'
+    super(`refusing to write ${subject} to ${where}: ${typed ? 'it has no id' : 'it has no typeName'}` +
+      (!typed && record && typeof record === 'object' && record.type ? ` (type "${record.type}"; a shape needs typeName "shape")` : ''))
     this.name = 'UntypedRoomRecordError'
   }
 }
 
 export function assertTypedRoomRecord(record, where) {
-  if (!record || typeof record !== 'object' || typeof record.id !== 'string' ||
+  if (!record || typeof record !== 'object' || typeof record.id !== 'string' || !record.id ||
       typeof record.typeName !== 'string' || !record.typeName) {
     throw new UntypedRoomRecordError(record, where)
   }

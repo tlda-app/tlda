@@ -54,6 +54,10 @@ test('the shape and snapshot routes refuse a record with no typeName and store a
     assert.throws(() => replaceRoomSnapshot(`doc-${PROJECT}`, { documents: [{ state: { id: 'shape:a', type: 'geo' } }] }), UntypedRoomRecordError)
     await assert.rejects(upsertShape(`doc-${PROJECT}`, 'shape:a', () => ({ id: 'shape:a', type: 'geo' })), UntypedRoomRecordError)
     assert.equal(await getRecord(`doc-${PROJECT}`, 'shape:a'), null)
+    // An empty id is no id: the record could never be addressed or deleted.
+    await assert.rejects(upsertShape(`doc-${PROJECT}`, '', () => ({ id: '', typeName: 'shape', type: 'geo' })), /^refusing to write a record with no id to doc-untyped-record-book: it has no id$/)
+    const noId = await post('snapshot', { documents: [{ state: { id: '', typeName: 'shape', type: 'geo' }, lastChangedClock: 1 }] })
+    assert.equal(noId.status, 400)
   } finally {
     server.closeAllConnections?.()
     if (server.listening) await new Promise((resolve) => server.close(resolve))
