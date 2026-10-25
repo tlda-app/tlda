@@ -462,6 +462,59 @@ test('a work branch that is really the revision chain is migrated, and its histo
   )
 })
 
+// Measured on testing, 22-25 October: 17 projects whose work branch tip is still
+// a chain commit (`tlda project revision`) failed one build per daemon restart,
+// 30 each, every one a fresh no-edit revision of an unchanged checkout. Each new
+// process re-ran the adoption, moved the chain BACK onto the branch tip, and so
+// the unchanged-closure gate compared against the wrong parent and minted a new
+// commit -- a new sha the queue had never seen, so it was built again.
+test('a restart does not rewind the revision chain onto a branch tip it has passed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-restart-chain-rewind-'))
+  const remote = join(root, 'server.git')
+  const checkout = join(root, 'checkout')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  await git(checkout, ['remote', 'add', 'tlda', remote])
+  writeFileSync(join(checkout, 'main.tex'), 'the document\n')
+  writeFileSync(join(checkout, 'notes.txt'), 'a build input no document names\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'base'])
+  const base = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
+  // The work branch stands on a full-tree commit carrying the chain subject,
+  // which is how the stale projects on testing sit.
+  const tree = (await git(checkout, ['rev-parse', `${base}^{tree}`])).stdout.trim()
+  const branchTip = (await git(checkout, ['commit-tree', tree, '-p', base, '-m', 'tlda project revision'])).stdout.trim()
+  await git(checkout, ['update-ref', 'refs/heads/tlda/paper', branchTip])
+  await git(checkout, ['checkout', '-q', 'tlda/paper'])
+
+  const start = () => {
+    const submitted = []
+    const sync = createGitProjectSync({
+      sourceDir: checkout, project: 'paper', daemonId: 'daemon-a', bindingId: 'binding-a',
+      documentRoots: ['main.tex'], log: { warn() {}, info() {}, error() {} },
+      onSubmitted: value => submitted.push(value),
+    })
+    return { sync, submitted }
+  }
+
+  const first = start()
+  const before = await first.sync.editClusterSettled()
+  assert.equal(before.ok, true, `first settle failed: ${before.reason || before.status}`)
+  assert.equal((await git(checkout, ['rev-parse', 'refs/tlda/project/paper'])).stdout.trim(), before.revision)
+
+  // A new daemon process, with nothing edited. A second later, because a commit
+  // made in the same second as the first one has the same sha and would pass
+  // without the fix.
+  await new Promise(resolve => setTimeout(resolve, 1100))
+  const second = start()
+  const after = await second.sync.editClusterSettled()
+  assert.equal(after.ok, true, `second settle failed: ${after.reason || after.status}`)
+  assert.equal(after.revision, before.revision, 'an unchanged checkout must settle to the revision already submitted, not a new one')
+  assert.equal((await git(checkout, ['rev-parse', 'refs/tlda/project/paper'])).stdout.trim(), before.revision)
+})
+
 async function actorStampCheckout(name) {
   const root = mkdtempSync(join(tmpdir(), name))
   const remote = join(root, 'server.git')

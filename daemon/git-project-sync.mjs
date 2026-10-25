@@ -414,7 +414,15 @@ export function createGitProjectSync({
           (Boolean(chainTip) && await isAncestor(chainTip, branchTip))
           || tipSubject === REVISION_COMMIT_SUBJECT
         )
-        if (branchIsChain) await git(['update-ref', revisionRef, branchTip])
+        // FORWARD ONLY. A branch whose tip is a chain commit and which no settle
+        // has moved (a clean checkout settles to HEAD) keeps that tip forever,
+        // while the chain advances past it. Re-adopting it in every new process
+        // moved the chain BACK, so the unchanged-closure gate missed and each
+        // daemon restart minted a fresh revision of an unchanged checkout.
+        // Measured on testing, 22-25 October: 17 projects, one failed build per
+        // restart each, 510 of the 581 failed builds.
+        const chainIsAhead = Boolean(chainTip) && chainTip !== branchTip && await isAncestor(branchTip, chainTip)
+        if (branchIsChain && !chainIsAhead) await git(['update-ref', revisionRef, branchTip])
         return { ok: true }
       } catch (error) {
         log.warn?.(`${project}: could not adopt the work branch ${workBranchRef}: ${error.message}`)
