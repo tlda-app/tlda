@@ -115,6 +115,7 @@ import { markdownResponseTiming } from './lib/markdown-response-timing.mjs'
 import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, requireClassroomDocumentAccess, requireClassroomDocumentReader } from './routes/classroom.mjs'
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
+import { mayUseFleetSocket, sendFleetPush } from './lib/fleet-socket-access.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
 import { createCliQueue, createRoutineFire } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
@@ -579,6 +580,7 @@ async function stampNames(rows) {
 
 // Fleet state: in-memory
 const wsFleetClients = new Set()            // active /ws/fleet connections
+const FLEET_FRAME_ACCESS_EPOCH = Symbol('fleet-frame-access-epoch')
 const agentFleetConnections = new Map()     // agent_id -> latest /ws/fleet connection
 
 // Daemon connections — keyed by machine_id:env_name. Each value is the live WS
@@ -1739,7 +1741,7 @@ async function pushFilteredEvent(data, { updateOnly = false } = {}) {
       // updateOnly rides the ENVELOPE, never publicData. It is a fact about this
       // delivery, not about the event, so it must not reach a panel's store or
       // travel anywhere a live row is compared against a fetched one.
-      if (conn.readyState === 1) conn.send(JSON.stringify({ event: 'filter-event', data: { subId, event: publicData, ...(updateOnly ? { updateOnly: true } : {}) } }))
+      sendFleetPush(conn, { event: 'filter-event', data: { subId, event: publicData, ...(updateOnly ? { updateOnly: true } : {}) } })
     } catch { /* the socket's own close path cleans up */ }
   }
   if (traceId) {
@@ -1763,7 +1765,7 @@ function broadcastFleet(msg) {
     ? { ...msg, fleet_operation: operation }
     : msg)
   for (const ws of wsFleetClients) {
-    try { if (ws.readyState === 1) ws.send(data) } catch { wsFleetClients.delete(ws) }
+    try { sendFleetPush(ws, data) } catch { wsFleetClients.delete(ws) }
   }
 }
 function broadcastEvent(type, data, options = {}) {
@@ -1799,7 +1801,7 @@ function broadcastEvent(type, data, options = {}) {
       if (directRecipients.has(observerId)) continue
       const ws = agentFleetConnections.get(observerId)
       try {
-        if (ws?.readyState === 1) ws.send(JSON.stringify({ event: 'fleet-event', data }))
+        if (ws) sendFleetPush(ws, { event: 'fleet-event', data })
       } catch { /* the socket's own close path cleans up */ }
     }
     return
@@ -1935,6 +1937,27 @@ async function handleFleetWsFrame(ws, raw) {
   let frameKey = null
   try {
     msg = JSON.parse(raw.toString())
+    const access = ws._fleetAccess
+    if (access?.required) {
+      if (!mayUseFleetSocket(access.request) || (!access.active && msg.type !== 'login')) {
+        ws.close(1008, 'Fleet authorization required')
+        return
+      }
+      if (['login', 'register', 'reserve-shell', 'mint-shell', 'logout'].includes(msg.type)) {
+        access.active = false
+        access.epoch++
+        filterSubscriptions.dropConnection(ws)
+        humanPresence.detach(ws)
+        if (agentFleetConnections.get(ws._tldaAgentId) === ws) agentFleetConnections.delete(ws._tldaAgentId)
+        ws._tldaAgentId = null
+        ws._tldaLaunchPrincipal = null
+        if (msg.type === 'logout') {
+          ws.close(1000, 'Logged out')
+          return
+        }
+      }
+      msg[FLEET_FRAME_ACCESS_EPOCH] = access.epoch
+    }
     // Only frames that expect a reply can be "unanswered".
     if (msg?.id) frameKey = fleetFrameStalls.note(ws, msg)
     await fleetOperationContext.run(msg.fleet_operation || null, () => handleFleetWsMessage(ws, msg))
@@ -4112,6 +4135,7 @@ initAuth()
 const app = express()
 const serverRuntimeConfig = loadServerConfig()
 const serveCourseContent = serverRuntimeConfig.serveCourseContent !== false
+const requireFleetAuthentication = serverRuntimeConfig.requireFleetAuthentication === true
 const dataDiskHealth = createDataDiskHealth({
   dbPath: fleetStore.resolvedDbPath,
   config: serverRuntimeConfig.diskHealth,
@@ -7485,6 +7509,11 @@ server.on('upgrade', async (req, socket, head) => {
 
   // /ws/fleet — direct fleet WebSocket (no proxy)
   if (url.pathname === '/ws/fleet') {
+    if (requireFleetAuthentication && !mayUseFleetSocket(req)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n')
+      socket.destroy()
+      return
+    }
     const remoteAddr = req.socket.remoteAddress
     const remotePort = req.socket.remotePort
     // Behind `tailscale serve` (Fly) the socket peer is 127.0.0.1; the client's
@@ -7492,6 +7521,7 @@ server.on('upgrade', async (req, socket, head) => {
     // message can be stamped with the sender's machine (resolveMachine).
     const fwdFor = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || null
     fleetWss.handleUpgrade(req, socket, head, (ws) => {
+      ws._fleetAccess = { required: requireFleetAuthentication, request: req, active: true, epoch: 0 }
       ws._fwdFor = fwdFor
       ws._remoteAddr = remoteAddr
       const agentFilter = url.searchParams.get('agent') || null
@@ -7793,7 +7823,7 @@ async function attemptMcpWakeNotification(agent, nudgeText, traceId, source = {}
   _pendingMcpWakeAcks.set(ackId, { agentId: agent.id, resolve: finish })
   for (const ws of sockets) {
     try {
-      ws.send(payload)
+      if (!sendFleetPush(ws, payload)) continue
       sentSockets.push(ws)
       ws.on?.('close', onClose)
       ws.on?.('error', onClose)
@@ -8140,6 +8170,15 @@ async function handleFleetWsMessage(ws, msg) {
 
 async function dispatchFleetWsMessage(ws, msg) {
   const { id, type } = msg
+  const access = ws._fleetAccess
+  const bindingEpoch = msg[FLEET_FRAME_ACCESS_EPOCH]
+  if (access?.required && (bindingEpoch !== access.epoch || !mayUseFleetSocket(access.request))) return
+  const acceptBinding = () => {
+    if (access?.required && access.epoch === bindingEpoch
+      && (type === 'login' || (type === 'register' && msg.human))) {
+      access.active = mayUseFleetSocket(access.request)
+    }
+  }
   const operationEnvelope = msg.fleet_operation || null
   if (operationEnvelope) {
     if (operationEnvelope.operation_type !== type) {
@@ -8151,6 +8190,7 @@ async function dispatchFleetWsMessage(ws, msg) {
   }
   const clientOperationId = msg.operation_id || operationEnvelope?.operation_id || null
   const reply = (result) => {
+    acceptBinding()
     if (clientOperationId && fleetStore) {
       // Still not awaited here -- the reply must not wait on the record write.
       // It is PARKED on the message so the coalescing wrapper above can await it
@@ -8245,6 +8285,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           // are bound in the login branch below, which a replay never reaches.
           ws._tldaClientKind = msg.kind || msg.metadata?.kind || null
         }
+        acceptBinding()
         sendFleetResponseFrame(ws, { id, result: previous.payload })
         msg._fleetReplied = true
         return
@@ -11229,19 +11270,19 @@ async function dispatchFleetWsMessage(ws, msg) {
           // index-driven queries — `idx_name_history_fleet` on
           // (fleet_id, from_ts), and the `agents` primary key.
           await stampNames(events)
-          ws.send(JSON.stringify({ event: 'filter-events', data: {
+          sendFleetPush(ws, { event: 'filter-events', data: {
             subId, events, reason: 'history',
             requestBefore: msg.before || null,
             hasMore: page.hasMore, nextCursor: page.nextCursor, truncated: page.truncated,
-          } }))
+          } })
         }).catch(e => {
           // A panel that silently gets no history is the failure being removed,
           // so this is reported to the client rather than only logged here.
           console.warn('[filter-subs] history failed:', e.message)
           try {
-            if (ws.readyState === 1) ws.send(JSON.stringify({ event: 'filter-events', data: {
+            sendFleetPush(ws, { event: 'filter-events', data: {
               subId, events: [], reason: 'history', requestBefore: msg.before || null, error: e.message,
-            } }))
+            } })
           } catch { /* socket already gone */ }
         })
       }
