@@ -640,7 +640,16 @@ export function staleDaemonVerdict(read, session = SESSION) {
   const out = String(read.stdout || '')
   if (!/^### Browsers\s*$/m.test(out)) return { stale: false, reason: '`playwright-cli list` printed no browser listing' }
   const listing = parseSessionListing(out, session)
-  if (!listing) return { stale: true, reason: 'the daemon listing has no such session' }
+  if (!listing) {
+    // Absent means no line under the header names the session at all. A line
+    // that names it without parsing as an entry is a malformed listing.
+    const below = out.slice(out.search(/^### Browsers\s*$/m)).split('\n').slice(1)
+    const names = new RegExp(`(?:^|\\s)${escapeRegex(session)}(?::|\\s|$)`)
+    if (below.some(line => names.test(line))) {
+      return { stale: false, reason: `the daemon listing names "${session}" but not as a complete entry` }
+    }
+    return { stale: true, reason: 'the daemon listing has no such session' }
+  }
   if (listing.status === 'open') return { stale: false, reason: `the daemon lists the session open (${listing.browserType || 'unknown browser'})` }
   if (listing.status === 'closed') return { stale: true, reason: 'the daemon lists the session closed' }
   return { stale: false, reason: `the daemon lists the session with status ${listing.status ? `"${listing.status}"` : 'missing'}` }

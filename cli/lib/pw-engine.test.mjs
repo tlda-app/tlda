@@ -156,6 +156,16 @@ test('only a validated listing showing the session absent or closed corroborates
   assert.match(open.reason, /lists the session open \(webkit\)/)
 })
 
+test('a listing that names the session without a complete entry kills nothing', () => {
+  // The reviewer's counterexample (9810451): exit 0, header, the entry line, no trailing newline.
+  const verdict = staleDaemonVerdict({ timedOut: false, status: 0, stdout: '### Browsers\n- shared-webkit:' }, 'shared-webkit')
+  assert.equal(verdict.stale, false)
+  assert.match(verdict.reason, /names "shared-webkit" but not as a complete entry/)
+  // Another session's entry is not this session's, in either direction.
+  assert.equal(staleDaemonVerdict({ timedOut: false, status: 0, stdout: '### Browsers\n- shared:\n  - status: open\n' }, 'shared-webkit').stale, true)
+  assert.equal(staleDaemonVerdict({ timedOut: false, status: 0, stdout: '### Browsers\n- shared-webkit:\n  - status: open\n' }, 'shared').stale, true)
+})
+
 test('a timeout, a failed run, malformed output or an unknown status kills nothing', () => {
   const timeout = staleDaemonVerdict({ timedOut: true, status: 124, stdout: '' }, 'shared-webkit')
   assert.deepEqual([timeout.stale, timeout.wedged], [false, true])
