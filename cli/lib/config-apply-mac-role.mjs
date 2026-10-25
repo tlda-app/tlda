@@ -182,13 +182,23 @@ function writePrivate(target, text) {
 // Every planned file written mode 600 (even when its bytes are unchanged) in a
 // mode-700 directory, then read back. A failure part way restores what was
 // written before it and reports by name.
-export function installRoleSecrets(secretsDir, plan) {
+export function installRoleSecrets(secretsDir, plan, uid = process.getuid?.()) {
   if (!plan.length) return
-  mkdirSync(secretsDir, { recursive: true, mode: 0o700 })
+  // Checked again here, not only at planning: a directory or file swapped for
+  // a symlink after the plan must not redirect the write or the chmod.
+  const realDirectory = () => {
+    const stat = lstatSync(secretsDir)
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`${secretsDir} must be a real directory, not a symlink or file`)
+    if (uid !== undefined && stat.uid !== uid) throw new Error(`${secretsDir} is not owned by this user`)
+  }
+  if (!isSymlink(secretsDir)) mkdirSync(secretsDir, { recursive: true, mode: 0o700 })
+  realDirectory()
   chmodSync(secretsDir, 0o700)
   const written = []
   try {
     for (const secret of plan) {
+      realDirectory()
+      if (isSymlink(secret.target)) throw new Error(`${secret.target} must be a regular file, not a symlink`)
       const current = existsSync(secret.target) ? readFileSync(secret.target, 'utf8') : null
       if (current !== secret.prior) throw new Error(`${secret.target} changed after its plan was read`)
       writePrivate(secret.target, secret.value)
@@ -260,9 +270,13 @@ export async function transitionMacRoleConfig({ install, stop, start, verify, re
   }
 }
 
-function runScript(role, name) {
+// A role script runs without any launch token the apply was given: the
+// launcher hands the testing server its token from the secrets file, and
+// nothing else in the role may inherit it from here.
+export function runScript(role, name, environment = process.env) {
+  const env = Object.fromEntries(Object.entries(environment).filter(([key]) => !key.startsWith('TLDA_LAUNCH_TOKEN')))
   return new Promise((accept, reject) => {
-    const child = spawn('/bin/sh', [join(role, 'bin', name)], { stdio: 'inherit' })
+    const child = spawn('/bin/sh', [join(role, 'bin', name)], { stdio: 'inherit', env })
     child.once('error', reject)
     child.once('exit', (code, signal) => code === 0 ? accept() : reject(new Error(`${name} exited ${code ?? signal}`)))
   })
@@ -427,7 +441,7 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
         if (readFileSync(source, 'utf8') !== before || (file && readFileSync(file, 'utf8') !== after)) throw new Error('Role configuration changed after its plan was read')
         installRoleConfiguration(secretsDir, secrets, () => publish(after))
       },
-      stop: () => runScript(role, 'role-stop.sh'), start: () => runScript(role, 'role-start.sh'), verify,
+      stop: () => runScript(role, 'role-stop.sh', environment), start: () => runScript(role, 'role-start.sh', environment), verify,
       restore: async () => {
         publish(before)
         restoreRoleSecrets(secrets)
