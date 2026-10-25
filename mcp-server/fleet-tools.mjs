@@ -5139,12 +5139,21 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         kill: 'kill-session',
         reanimate: 'reanimate',
       }[args.action];
-      const payload = args.action === 'wake' ? { agent: args.agent, fresh: false } : { agent: args.agent };
-      const data = await mcpFleetTransport.durable(transportType, payload);
+      // A wake waits for the daemon's own result: the relay otherwise acks
+      // before the wake has run, and the terminal read below would show the
+      // agent as it was before it.
+      const payload = args.action === 'wake' ? { agent: args.agent, fresh: false, await_ready: true } : { agent: args.agent };
+      const data = await mcpFleetTransport.durable(transportType, payload, args.action === 'wake' ? { deadlineMs: LIFECYCLE_WAKE_DEADLINE_MS } : {});
       const label = data.agent || data.agent_id || args.agent;
       if (data.queued) {
         return {
           content: [{ type: 'text', text: `Lifecycle ${args.action} for ${label} is queued; completion is unconfirmed as of ${new Date().toISOString()}.\noperation_id: ${data.operation_id}\nThe durable transport has not returned the handler's result. It will retry under this operation id and the action may execute later. Do not re-send.` }],
+          isError: true,
+        };
+      }
+      if (data.status === 'pending' && data.outcome_by_message) {
+        return {
+          content: [{ type: 'text', text: `Lifecycle wake for ${args.agent} is still running; completion is unconfirmed as of ${new Date().toISOString()}.\noperation_id: ${data.operation_id}\nfleet:tlda will message you the outcome (including the kickoff) when the wake settles. Do not re-send.` }],
           isError: true,
         };
       }
@@ -6770,6 +6779,10 @@ const FLEET_RESOLVE_DEADLINE_MS = 5_000;
 // what changes is that one which never would now says "queued" instead of
 // hanging until the host kills the tool call.
 const FLEET_DURABLE_SEND_DEADLINE_MS = Number(process.env.TLDA_FLEET_DURABLE_SEND_DEADLINE_MS || 15_000);
+// A lifecycle wake asks for the daemon's result (await_ready). The server waits
+// 20s for it and otherwise answers pending; this is kept under the 30s a client
+// gives one tools/call, so the caller always gets an answer it can read.
+const LIFECYCLE_WAKE_DEADLINE_MS = Number(process.env.TLDA_LIFECYCLE_WAKE_DEADLINE_MS || 25_000);
 
 const _reconnectBuffer = new WsReconnectBuffer({ isConnected: () => !!_channelRWS?.connected });
 
@@ -7145,7 +7158,7 @@ async function sendDurableFleet(type, params = {}, opts = {}) {
   const result = await flushFleetTransport({
     operationId,
     agentId: transportAgentId,
-    deadlineMs: FLEET_DURABLE_SEND_DEADLINE_MS,
+    deadlineMs: Number.isFinite(opts.deadlineMs) ? opts.deadlineMs : FLEET_DURABLE_SEND_DEADLINE_MS,
   });
   const latest = outbox.get(operationId);
   if (latest?.status === 'accepted') return latest.result || result || { ok: true, operation_id: operationId };

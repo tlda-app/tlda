@@ -2462,6 +2462,25 @@ function deliverSpawnLaunchFailure(entry, detail) {
   )).catch(e => console.error(`[spawn-mailbox] failed to deliver ${entry.id}: ${e.message}`))
 }
 
+// A wake that settled after its caller's reply window (performSpawnRelay
+// await_ready): the outcome the reply could not carry, to the caller only.
+const LIFECYCLE_WAKE_REPLY_WAIT_MS = Number(process.env.TLDA_LIFECYCLE_WAKE_REPLY_WAIT_MS || 20_000)
+
+function deliverWakeCompletion(entry, { operationId }) {
+  if (entry?.kind !== 'spawn' || !entry.ownerId || entry.status !== 'completed') return
+  const result = entry.result || {}
+  const label = result.label || entry.meta?.name || entry.meta?.agentId || 'agent'
+  const kickoff = result.kickoff
+    ? `kickoff: ${result.kickoff}${result.kickoffNote ? ` — ${result.kickoffNote}` : ''}`
+    : 'no kickoff outcome reported'
+  Promise.resolve(fleetStore.chat(
+    'fleet:tlda',
+    entry.ownerId,
+    `**wake completed** — \`${label}\`${result.alreadyAlive ? ' was already awake' : ''}.\n\n${kickoff}\n\noperation: \`${operationId}\` · mailbox: \`${entry.id}\``,
+    { type: 'wake_completed', operation_id: operationId, mailbox_id: entry.id, agent_id: result.agentId || entry.meta?.agentId || null, kickoff: result.kickoff || null },
+  )).catch(e => console.error(`[spawn-mailbox] failed to deliver wake completion ${entry.id}: ${e.message}`))
+}
+
 // The wake twin of the above. A wake failure reported as `mint failed`
 // asserts something untrue about what was attempted and sends the 3am reader
 // looking for a mint that never happened; the agent exists, it has history,
@@ -3344,7 +3363,33 @@ async function performSpawnRelay(caller, msg) {
     }
   })()
   if (msg.await_ready) {
-    await spawnOutcome
+    // A wake answers with the daemon's result if it has one inside the window
+    // a caller can wait (its client gives up a tools/call at 30s). Otherwise the
+    // reply says the outcome is unconfirmed, under its operation id, and the
+    // caller is told the outcome when the wake settles: a failure by
+    // deliverWakeLaunchFailure as before, a success by deliverWakeCompletion.
+    if (resolved.respawn) {
+      const finished = await Promise.race([
+        spawnOutcome.then(() => true),
+        new Promise(resolve => setTimeout(resolve, LIFECYCLE_WAKE_REPLY_WAIT_MS).unref?.()).then(() => false),
+      ])
+      if (!finished) {
+        const operationId = msg.operation_id || mailbox.id
+        void spawnOutcome.then(() => deliverWakeCompletion(mailboxLibrarian.get(mailbox.id), { operationId }))
+        return {
+          ok: true,
+          async: true,
+          status: 'pending',
+          mailbox_id: mailbox.id,
+          operation_id: operationId,
+          agent_id: targetAgentId,
+          name: spawnName,
+          outcome_by_message: true,
+        }
+      }
+    } else {
+      await spawnOutcome
+    }
     const settled = mailboxLibrarian.get(mailbox.id)
     if (settled?.status === 'completed') {
       return { ok: true, mailbox_id: mailbox.id, ...(settled.result || {}) }

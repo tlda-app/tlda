@@ -48,11 +48,13 @@ writeFileSync(join(CONFIG_DIR_FIXTURE, 'daemon.yaml'), [
 const { __setFleetTransportForTest, handleFleetTool } = await import('./fleet-tools.mjs')
 
 let lifecycleReply = { agent: 'agent-x' }
+let lastLifecycleSend = null
 __setFleetTransportForTest({
   // The wake RPC itself succeeds — the pane read is what fails.
-  durable: async (operation, payload) => {
+  durable: async (operation, payload, options = {}) => {
     assert.ok(['spawn', 'hibernate-session', 'kill-session', 'reanimate'].includes(operation))
     assert.equal(payload.agent, 'agent-x')
+    lastLifecycleSend = { operation, payload, options }
     return lifecycleReply
   },
   ephemeral: async (operation) => { throw new Error(`unexpected ephemeral operation ${operation}`) },
@@ -121,6 +123,34 @@ test('a wake reply carrying the kickoff says so after the label', async () => {
     text = result.content[0].text
     assert.equal(result.isError, undefined)
     assert.match(text, /^wake agent-x\.\nkickoff: submission-outcome-unknown — Submission of the kickoff was attempted in fleet-agent-x, outcome unknown: tmux send-keys failed: no server\. Claude was left running and nothing was typed again\.\n\nI, tlda, looked at/)
+  } finally {
+    lifecycleReply = { agent: 'agent-x' }
+  }
+})
+
+test('a wake waits for the daemon\'s own result, within what a client will wait', async () => {
+  captureMode = 'ok'
+  await handleFleetTool('lifecycle', { action: 'wake', agent: 'agent-x' })
+  assert.equal(lastLifecycleSend.operation, 'spawn')
+  assert.equal(lastLifecycleSend.payload.await_ready, true)
+  assert.equal(lastLifecycleSend.options.deadlineMs, 25_000, 'under the 30s a client gives a tools/call')
+  await handleFleetTool('lifecycle', { action: 'hibernate', agent: 'agent-x' })
+  assert.equal(lastLifecycleSend.payload.await_ready, undefined, 'other actions are unchanged')
+  assert.equal(lastLifecycleSend.options.deadlineMs, undefined)
+})
+
+test('a wake still running past the reply window is unconfirmed, with its operation id', async () => {
+  captureMode = 'ok'
+  lifecycleReply = { ok: true, async: true, status: 'pending', outcome_by_message: true, operation_id: 'op-wake-late', agent_id: 'fleet:agent-x', name: 'agent-x' }
+  try {
+    const result = await handleFleetTool('lifecycle', { action: 'wake', agent: 'agent-x' })
+    assert.equal(result.isError, true)
+    const text = result.content[0].text
+    assert.match(text, /^Lifecycle wake for agent-x is still running; completion is unconfirmed as of /)
+    assert.match(text, /operation_id: op-wake-late/)
+    assert.match(text, /fleet:tlda will message you the outcome \(including the kickoff\)/)
+    assert.doesNotMatch(text, /^wake agent-x\./m, 'not reported as woken')
+    assert.doesNotMatch(text, /looked at agent-x's terminal/, 'no terminal from before the wake')
   } finally {
     lifecycleReply = { agent: 'agent-x' }
   }
