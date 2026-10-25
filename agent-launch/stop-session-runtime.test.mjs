@@ -160,7 +160,9 @@ async function launchMarked(t, socket, { tmuxExec } = {}) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const seen = path.join(dir, 'seen')
   const report = {}
-  const launch = () => spawnTmux('agent', dir, `tmux show-options -qv @tlda-kickoff > '${seen}'; exec sleep 312`, { autoDismiss: false, tmuxSocket: socket, report, markPending: true, ...(tmuxExec ? { tmuxExec } : {}) })
+  // Written whole, then renamed into place: the file appears only with its
+  // content, so a reader never sees the redirection's empty file.
+  const launch = () => spawnTmux('agent', dir, `tmux show-options -qv @tlda-kickoff > '${seen}.tmp' && mv '${seen}.tmp' '${seen}'; exec sleep 312`, { autoDismiss: false, tmuxSocket: socket, report, markPending: true, ...(tmuxExec ? { tmuxExec } : {}) })
   return { seen, report, launch }
 }
 
@@ -205,7 +207,7 @@ test('a launch whose mark does not take starts nothing', { skip }, async (t) => 
   await assert.rejects(launch(), (error) => error.kickoffMarkFailed === true
     && /nothing was launched in agent: @tlda-kickoff=pending could not be set on \$\d+ \(server exited unexpectedly\)/.test(error.message))
   await new Promise((resolve) => setTimeout(resolve, 300))
-  assert.equal(existsSync(seen), false, 'the command never ran')
+  assert.equal(existsSync(seen) || existsSync(`${seen}.tmp`), false, 'the command never ran')
   assert.throws(() => tmux('has-session', '-t', '=agent'), 'the created session is gone')
 })
 
