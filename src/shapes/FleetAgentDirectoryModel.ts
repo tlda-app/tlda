@@ -1,3 +1,5 @@
+// @ts-ignore — vanilla JS module
+import { effectiveAgentMetadata } from '../fleet/daemon-capabilities.mjs'
 import {
   ACTIVITY_HEALTH_BOUNDARIES,
   activityHealthForProjection,
@@ -182,7 +184,7 @@ export function formatFleetAgentActivityHealth(meta: any): string {
 
 export function formatFleetAgentActivityHealthForAgent(agent: any): string {
   if (agent?.human) return ''
-  return formatFleetAgentUserActivityHealth(activityHealthForProjection(agent?.metadata || {}))
+  return formatFleetAgentUserActivityHealth(activityHealthForProjection(effectiveAgentMetadata(agent)))
 }
 
 export function fleetAgentDisplayLabel(agent: any): string {

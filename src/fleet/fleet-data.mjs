@@ -43,6 +43,8 @@ import { clearChromeCondition, setChromeCondition } from '../chrome/conditions.t
 import { noteProjection, recordFilterNameIds } from './chat-freeze-probe.mjs'
 import { dispatchFilterEvent, dispatchFilterEvents, setChatSubscriptionTransport, refreshChatSubscriptionIdentity, resubscribeAll } from './chat-subscription.mjs'
 import { probe } from '../perf-probe.ts'
+import { applyDaemonCapabilities, clearDaemonCapabilities, daemonsRecoveredBy } from './daemon-capabilities.mjs'
+import { createRecoveryRefresher } from './recovery-refresh.mjs'
 import { agentDeltaRowsToHold } from './agent-delta-held.mjs'
 import { createHeldAgentLookup } from './held-agent-lookup.mjs'
 import { DATABASE_HTTP, DATABASE_WS } from '../activeConfig.ts'
@@ -314,6 +316,18 @@ async function _fetchAgentLookupChunk(ids) {
   if (!outcome || !Array.isArray(outcome.agents)) throw new Error('agents-lookup malformed reply: agents is not an array')
   return outcome.agents
 }
+
+// When a daemon comes back up, its held agents' rows are fetched again; see
+// recovery-refresh.
+const RECOVERY_REFRESH_CONDITION = 'fleet-daemon-recovery-refresh-stale'
+const refreshHeldRowsOnDaemons = createRecoveryRefresher({
+  getAgents: () => _agents,
+  fetchChunk: ids => _fetchAgentLookupChunk(ids),
+  apply: rows => applyAgentDelta(rows, []),
+  setCondition: text => setChromeCondition({ id: RECOVERY_REFRESH_CONDITION, topic: 'fleet', severity: 'error', text }),
+  clearCondition: () => clearChromeCondition(RECOVERY_REFRESH_CONDITION),
+  chunkSize: _reconnectRefreshChunkSize,
+})
 
 async function _runLoadedVerdictsRefresh(gen) {
   const superseded = () => gen !== _refreshGeneration
@@ -1322,6 +1336,7 @@ export function connect() {
     resetWsRequestIdleTimers(_wsCallbacks)
     _ws = null
     _connected = false
+    if (clearDaemonCapabilities()) notify('agents', { type: 'agents', agents: _agents })
     // `||` so a burst of closes does not restart the clock mid-outage. It is
     // only correct because onopen clears this back to 0 — without that, this
     // line silently means "the first disconnect ever" and disconnectedFor()
@@ -1377,6 +1392,14 @@ export function connect() {
       data = msg.data
 
       // Incremental fleet state — changed/removed agents and bounded task deltas.
+      // A daemon's capability or transport change arrives once, not as a
+      // change to every agent row on it; readers re-derive from the map.
+      if (eventType === 'daemon-capabilities') {
+        const recovered = daemonsRecoveredBy(data)
+        if (applyDaemonCapabilities(data)) notify('agents', { type: 'agents', agents: _agents })
+        if (recovered.length) void refreshHeldRowsOnDaemons(recovered)
+        return
+      }
       if (eventType === 'agents-delta') {
         _lastAgentsDeltaAt = Date.now()
         const held = new Set(_agents.map(a => a.id))

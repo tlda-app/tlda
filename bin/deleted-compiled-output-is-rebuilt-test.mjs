@@ -255,7 +255,7 @@ test('a cross-branch reference to bytes that are gone refuses, and names why', a
   writeFileSync(join(from, 'page.html'), 'compiled on the chapter branch')
 
   const built = await retainArtifact({ project, root: ROOT, branch: 'chapter-x', storeRoot, fromDir: from, sourceRevision: REVISION_ONE })
-  referenceArtifactOnBranch({ project, root: ROOT, fromBranch: 'chapter-x', toBranch: 'main', storeRoot })
+  await referenceArtifactOnBranch({ project, root: ROOT, fromBranch: 'chapter-x', toBranch: 'main', storeRoot })
   assert.equal(readArtifact(project, ROOT, 'main', { storeRoot }).heldOn, 'chapter-x',
     'main resolves the artifact through the reference while the bytes are there')
 
@@ -269,7 +269,7 @@ test('a cross-branch reference to bytes that are gone refuses, and names why', a
 
   // Making a transfer of bytes that are gone is still refused: a selection
   // pointing at nothing would surface as a 404 at link time, far from here.
-  assert.throws(
+  await assert.rejects(
     () => referenceArtifactOnBranch({ project, root: ROOT, fromBranch: 'chapter-x', toBranch: 'other', storeRoot }),
     /cannot make chapter-x's build available to other.*has no compiled output \(output-missing/s,
   )

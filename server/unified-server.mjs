@@ -33,7 +33,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // First import: takes the broker password out of process.env before any other
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
-import { agentRowChanged, seedAgentKeys } from './lib/agent-broadcast-key.mjs'
+import { agentRowToSend, changedDaemonCapabilities, createOutageRowLedger, createRoutedDaemonKeys, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
 import { companionViewFormat } from './lib/reader-companion.mjs'
@@ -95,6 +95,7 @@ import { resolveServerIsolation } from '../shared/server-identity.mjs'
 import { initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore } from './lib/project-store.mjs'
 import { projectRevisionStatus } from './lib/source-lifecycle.mjs'
 import { createSourceGitStore } from './lib/source-git-store.mjs'
+import { sendDaemonHelloProjectHeads } from './lib/daemon-hello-project-heads.mjs'
 import { bookNeighboursForMember, deriveBookCollections } from './lib/book-collections.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, describeStuckEntry, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner, staleSourceSyncEntries } from './lib/source-sync-conflicts.mjs'
 import { createSourceRoomDaemon, sourceRoomDaemonKey } from './lib/source-room-daemon.mjs'
@@ -725,13 +726,14 @@ function daemonTerminalInputAllowed(daemonKey) {
 // out rather than written into every one of them.
 const daemonTransport = createDaemonTransport()
 
-function agentWithDaemonCapabilities(agent) {
+function agentWithTerminalCapability(agent) {
   if (!agent) return agent
   const daemonKey = agent.route_daemon_key
-  return daemonTransport.projectAgent({
-    ...agent,
-    terminalInputAllowed: daemonKey ? daemonTerminalInputAllowed(daemonKey) : false,
-  })
+  return { ...agent, terminalInputAllowed: daemonKey ? daemonTerminalInputAllowed(daemonKey) : false }
+}
+
+function agentWithDaemonCapabilities(agent) {
+  return agent && daemonTransport.projectAgent(agentWithTerminalCapability(agent))
 }
 
 // The agents panel renders an agent's subscriptions in its expanded row, so the
@@ -1284,6 +1286,7 @@ async function reanimateAgent(agentQuery) {
   // of the one flag only a request may set, and it undid what the caller had
   // just asked for.
   const revived = await fleetStore.markAlive(before.id)
+  noteDaemonCapabilitiesChanged({ routes: true })
   // Clearing `dead` is the reanimate; clearing the daemon's retirement is the
   // other half of it. Before the wake below, deliberately: `rpcWake` refuses a
   // retired row, so a wake sent first would be refused by the flag this request
@@ -2243,6 +2246,42 @@ async function getTrustedIdleSeconds() {
 const _pendingBroadcastAgentIds = new Set()
 // Last-sent comparison key per agent (stableAgentKey), not the raw row JSON.
 const _lastAgentJson = new Map()
+// Rows sent while their daemon was down, resent at its hello (see the ledger).
+const _outageRows = createOutageRowLedger()
+
+// The daemon-capabilities event: each daemon's terminal-input capability and
+// transport state, sent once per daemon rather than as a change to every agent
+// row on it. _lastDaemonCapabilities is what each daemon key last sent.
+const _lastDaemonCapabilities = new Map()
+// Entries change only at a daemon hello, close or error, so a broadcast looks at
+// them only after one of those (or a route change) and otherwise costs nothing.
+let _daemonCapabilitiesChanged = false
+// The daemons that route at least one live agent: every socket that receives
+// rows sees every live agent, so these are the daemons the map may name.
+const _routedDaemonKeys = createRoutedDaemonKeys(async () => await fleetStore?.getAliveAgents?.() || [])
+// `routes` when the set of daemons routing a live agent may have changed: a
+// route set, a death or a revival, a daemon transition.
+function noteDaemonCapabilitiesChanged({ routes = false } = {}) {
+  _daemonCapabilitiesChanged = true
+  if (routes) _routedDaemonKeys.invalidate()
+}
+// The whole map to one socket when it becomes eligible for fleet pushes (on
+// upgrade, and when a login rebinds it), so a client that missed a transition
+// replaces what it holds. It is one small entry per daemon.
+function sendDaemonCapabilitiesSnapshot(ws) {
+  void daemonCapabilitiesSnapshot()
+    .then(entries => sendDaemonCapabilities([ws], { snapshot: true, entries }, sendFleetPush))
+    .catch(error => console.warn(`[fleet] daemon-capabilities snapshot for ${ws._tldaAgentId || ws._tldaHumanId || 'socket'} failed: ${error?.message || error}`))
+}
+async function daemonCapabilitiesSnapshot() {
+  return daemonCapabilityEntries(await _routedDaemonKeys.get(), daemonKey => {
+    const transport = daemonTransport.get(daemonKey)
+    return {
+      terminalInputAllowed: daemonTerminalInputAllowed(daemonKey),
+      transport: transport ? { state: transport.state, boundary: transport.boundary, reason: transport.reason, ts: transport.ts, lastConnectedAt: transport.lastConnectedAt } : null,
+    }
+  })
+}
 
 // After a restart this map starts empty while the daemons re-declare every
 // agent they host, so every re-declared agent counted as changed and went to
@@ -2273,9 +2312,12 @@ function _queueBroadcastAgents(agentUpdates = null) {
   }
 }
 
+// The row as stored plus its ephemeral decorations, before daemon transport is
+// projected into it. The broadcast compares this, and projects only what it
+// sends: a daemon flip changes the projection, not the agent.
 function _agentWithEphemeralState(agent, subscriptionsByOwner) {
   if (!agent) return null
-  return agentWithSubscriptions(agentWithDaemonCapabilities(agent), subscriptionsByOwner)
+  return agentWithSubscriptions(agentWithTerminalCapability(agent), subscriptionsByOwner)
 }
 
 // async because building the delta reads each changed agent through the store.
@@ -2307,8 +2349,12 @@ async function _broadcastStateNow() {
     }
     const runtime = a.runtime_status || null
     const generation = runtime?.evidence?.liveness_generation || null
-    const changedRowBuilt = agentRowChanged(_lastAgentJson, a)
-    if (changedRowBuilt) changed.push(a)
+    const sent = agentRowToSend(_lastAgentJson, a, daemonTransport.projectAgent)
+    const changedRowBuilt = !!sent
+    if (sent) {
+      changed.push(sent)
+      _outageRows.noteSent(sent)
+    }
     if (generation) recordLivenessProjection(agentLivenessTrace, {
       agentId: id,
       generation,
@@ -2317,6 +2363,13 @@ async function _broadcastStateNow() {
     })
   }
 
+  if (_daemonCapabilitiesChanged) {
+    _daemonCapabilitiesChanged = false
+    const daemonCapabilities = changedDaemonCapabilities(_lastDaemonCapabilities, await daemonCapabilitiesSnapshot())
+    if (Object.keys(daemonCapabilities).length) {
+      sendDaemonCapabilities(wsFleetClients, { snapshot: false, entries: daemonCapabilities }, sendFleetPush)
+    }
+  }
   broadcastFleet({
     event: 'agents-delta',
     data: {
@@ -2717,6 +2770,7 @@ async function markAgentDeadAndRetire(agentId, reason = null) {
     console.warn(`[fleet] death notice owner for ${agentId} unresolved: ${e?.message || e}`)
   }
   await fleetStore.markDead?.(agentId)
+  noteDaemonCapabilitiesChanged({ routes: true })
   await fleetStore.recordRuntimeState(agentId, { kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.DEAD }, Date.now())
   if (noticeOwner) {
     await fleetStore.updateAgentMeta?.(agentId, { retiredNoticeOwner: { id: noticeOwner, reason: reason || null } })
@@ -7414,6 +7468,7 @@ server.on('upgrade', async (req, socket, head) => {
       const agentFilter = url.searchParams.get('agent') || null
       ws._agentFilter = agentFilter
       wsFleetClients.add(ws)
+      sendDaemonCapabilitiesSnapshot(ws)
       trackWs(ws, {
         kind: 'fleet',
         sessionId: `fleet-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -7907,6 +7962,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     if (access?.required && access.epoch === bindingEpoch
       && (type === 'login' || (type === 'register' && msg.human))) {
       access.active = mayUseFleetSocket(access.request)
+      if (access.active) sendDaemonCapabilitiesSnapshot(ws)
     }
   }
   const operationEnvelope = msg.fleet_operation || null
@@ -8596,6 +8652,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         agent.metadata = { ...(agent.metadata || {}), pendingReturnNotice: null }
       }
       await fleetStore.setAgentDaemonRoute(loginAgentId, routeProof.daemon_key)
+      noteDaemonCapabilitiesChanged({ routes: true })
       await fleetStore.upsertAgent(agent)
       agentFleetConnections.set(loginAgentId, ws)
       ws._tldaAgentId = loginAgentId
@@ -11447,6 +11504,7 @@ function handleDaemonGone(connection, reason) {
     reason: `daemon gone (${reason})`,
     ts: new Date().toISOString(),
   })
+  noteDaemonCapabilitiesChanged({ routes: true })
   broadcastState()
   console.log(`[fleet-daemon] gone: daemon=${daemonKey} (${reason})`)
 }
@@ -11602,30 +11660,18 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     } finally {
       projectListTimer?.({ project_count: projectRows?.length ?? null })
     }
-    const sourceBoundProjects = new Set(
-      (Array.isArray(source_bindings) ? source_bindings : [])
-        .map(binding => binding?.project)
-        .filter(project => typeof project === 'string'),
-    )
-    let projectIndex = 0
-    for (const projectRow of projectRows) {
-      const currentProjectIndex = projectIndex++
-      if (!sourceBoundProjects.has(projectRow.name)) continue
-      const git = createSourceGitStore({ gitDir: join(getProjectsDir(), projectRow.name, '.source-lifecycle', 'git') })
-      const headTimer = startHelloOperationTiming(projectHeadTrace, 'git.head', {
+    await sendDaemonHelloProjectHeads({
+      ws, daemonKey, daemonConnections, projectRows,
+      sourceBindings: source_bindings,
+      projectsDir: getProjectsDir(),
+      startTiming: (project, projectIndex) => startHelloOperationTiming(projectHeadTrace, 'git.head', {
         phase: 'project-heads',
-        project: projectRow.name,
-        project_index: currentProjectIndex,
+        project,
+        project_index: projectIndex,
         project_count: projectRows.length,
-      })
-      let revision
-      try {
-        revision = await git.head(projectRow.name)
-      } finally {
-        headTimer?.()
-      }
-      if (revision) ws.send(JSON.stringify({ type: 'head-changed', project: projectRow.name, revision }))
-    }
+      }),
+    })
+    if (ws.readyState !== 1 || daemonConnections.get(daemonKey) !== ws) return
     traceGate1('hello-project-heads-complete', {
       ...helloPhaseContext,
       elapsed_ms: performance.now() - projectHeadsStartedAt,
@@ -11648,6 +11694,12 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       reason: 'daemon connected',
       ts: new Date().toISOString(),
     })
+    noteDaemonCapabilitiesChanged({ routes: true })
+    // Rows sent during the outage showed it instead of the agent's own health;
+    // forget their keys so the broadcast sends them again, now projected up.
+    const resend = _outageRows.takeForHello(daemonKey)
+    for (const id of resend) _lastAgentJson.delete(id)
+    if (resend.length) broadcastState(resend)
     broadcastState()
     traceGate1('hello-transport-health-complete', {
       ...helloPhaseContext,
@@ -11900,6 +11952,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     if (!routeAgentId || !routeDaemonKey) return
     try {
       await fleetStore.setAgentDaemonRoute(routeAgentId, routeDaemonKey)
+      noteDaemonCapabilitiesChanged({ routes: true })
       broadcastState([routeAgentId])
     } catch (e) {
       await reportDaemonEventFailure(msg, 'agent-route-write', e)

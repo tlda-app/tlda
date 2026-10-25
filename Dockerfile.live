@@ -294,6 +294,9 @@ COPY cli/lib/ ./cli/lib/
 # (server/lib/build-dispatch.mjs spawns it as a subprocess). Without this file in
 # the image, every build crashes with ERR_MODULE_NOT_FOUND and produces 0 pages.
 COPY bin/build-worker.mjs ./bin/build-worker.mjs
+# The worker starts this after each completed build to reclaim that project's
+# retained artifacts (server/lib/reclaim-after-build.mjs).
+COPY bin/reclaim-build-caches.mjs ./bin/reclaim-build-caches.mjs
 COPY bin/git-proposal-hook.mjs ./bin/git-proposal-hook.mjs
 
 # Session-history index builder: unified-server spawns `node

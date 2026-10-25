@@ -1,6 +1,7 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { dirname, join } from 'node:path'
+import lockfile from 'proper-lockfile'
 import { getProjectsDir } from './project-store.mjs'
 import { cloneTree } from './tree-clone.mjs'
 
@@ -64,7 +65,7 @@ json.dump(results, sys.stdout)
  * its published output.
  */
 
-const slug = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '').replace(/[^A-Za-z0-9._-]+/g, '_')
+export const slug = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '').replace(/[^A-Za-z0-9._-]+/g, '_')
 
 // A retained build's own identity, distinct from the revision it was built
 // from. Two builds of the SAME revision are two builds -- a rebuild after a
@@ -97,6 +98,36 @@ export function rootStoreDir(project, root, branch = 'main', storeRoot = null) {
 export function artifactDir(project, root, branch, buildId, storeRoot = null) {
   if (!buildId) throw new Error('artifactDir requires the build id of the retained artifact')
   return join(rootStoreDir(project, root, branch, storeRoot), slug(buildId))
+}
+
+/**
+ * One lock per project's store, held by everything that writes a selection and
+ * by the reclaim (`bin/reclaim-build-caches.mjs`) around each removal. The
+ * reclaim re-reads every selection under it, so a build selected after its scan
+ * is never removed. Readers do not take it: a preview that prepared an exact
+ * build id reads it later without the lock.
+ *
+ * A file lock, because the reclaim is a separate process. It lives beside the
+ * store rather than in it, so no walk of the store ever meets it.
+ */
+export async function withArtifactSelectionLock(project, storeRoot, fn) {
+  const path = join(storeRoot || getProjectsDir(), '.build-artifact-locks', slug(project))
+  mkdirSync(dirname(path), { recursive: true })
+  let compromised = null
+  const release = await lockfile.lock(path, {
+    realpath: false,
+    stale: 120000,
+    update: 15000,
+    retries: { retries: 80, minTimeout: 50, maxTimeout: 2000 },
+    onCompromised: error => { compromised = error },
+  })
+  try {
+    const result = await fn()
+    if (compromised) throw compromised
+    return result
+  } finally {
+    await release().catch(error => console.error(`[artifact] ${project}: selection lock at ${path}.lock failed to release: ${error?.message || error}`))
+  }
 }
 
 const selectionPath = (project, root, branch, storeRoot = null) => join(rootStoreDir(project, root, branch, storeRoot), 'selected.json')
@@ -254,7 +285,9 @@ export async function retainArtifact({ project, root, branch = 'main', fromDir, 
     // folds `/` and every other path character to `_`. Additive: a selection
     // written before this simply has no `root`, and the lookup falls back to
     // provenance exactly as it did.
-    writeFileSync(selectionPath(project, root, branch, storeRoot), `${JSON.stringify({ buildId, root, sourceRevision, selectedAt: new Date().toISOString() }, null, 2)}\n`)
+    await withArtifactSelectionLock(project, storeRoot, () => {
+      writeFileSync(selectionPath(project, root, branch, storeRoot), `${JSON.stringify({ buildId, root, sourceRevision, selectedAt: new Date().toISOString() }, null, 2)}\n`)
+    })
     return { root, branch, buildId, sourceRevision, dir: target }
   } finally {
     rmSync(incoming, { recursive: true, force: true })
@@ -284,41 +317,45 @@ export async function retainArtifact({ project, root, branch = 'main', fromDir, 
  * onto a real branch rather than this. So the operation that invokes this is a
  * surface someone has to choose; this is the primitive it needs.
  */
-export function referenceArtifactOnBranch({ project, root, fromBranch, toBranch, buildId = null, storeRoot = null }) {
+export async function referenceArtifactOnBranch({ project, root, fromBranch, toBranch, buildId = null, storeRoot = null }) {
   if (!project || !root || !fromBranch || !toBranch) {
     throw new Error('referenceArtifactOnBranch requires project, root, fromBranch and toBranch')
   }
   if (fromBranch === toBranch) throw new Error(`[artifact] ${root}: cannot reference ${fromBranch} from itself`)
-  // Resolve against the SOURCE branch, so a transfer of something that is not
-  // there fails here rather than leaving a selection pointing at nothing.
-  const held = resolveArtifact(project, root, fromBranch, { buildId, storeRoot })
-  // A MISS IS STILL A REFUSAL HERE, and deliberately so: this writes a
-  // selection pointing at bytes on another branch, and bytes that are gone
-  // cannot be made available anywhere. Recompiling is the receiving branch's
-  // own build's business, not a transfer's. The cause travels with the
-  // refusal so the reader is not left to find out which of the two it was.
-  if (held?.miss) {
-    throw new Error(
-      `[artifact] ${root}: cannot make ${fromBranch}'s build available to ${toBranch}.`
-      + ` ${describeArtifactMiss(held)}`,
-    )
-  }
-  if (!held) {
-    throw new Error(
-      `[artifact] ${root}: nothing retained on ${fromBranch}${buildId ? ` as ${buildId}` : ''},`
-      + ' so there is no artifact to make available to ' + toBranch,
-    )
-  }
-  mkdirSync(rootStoreDir(project, root, toBranch, storeRoot), { recursive: true })
-  writeFileSync(selectionPath(project, root, toBranch, storeRoot), `${JSON.stringify({
-    buildId: held.buildId,
-    root,
-    sourceRevision: held.provenance.sourceRevision,
-    // The branch whose store holds the bytes. Absent means this branch's own.
-    fromBranch,
-    selectedAt: new Date().toISOString(),
-  }, null, 2)}\n`)
-  return { root, branch: toBranch, buildId: held.buildId, fromBranch }
+  // Resolved and selected under the selection lock, so the reclaim cannot
+  // remove the build between this check and the selection that keeps it.
+  return withArtifactSelectionLock(project, storeRoot, () => {
+    // Resolve against the SOURCE branch, so a transfer of something that is not
+    // there fails here rather than leaving a selection pointing at nothing.
+    const held = resolveArtifact(project, root, fromBranch, { buildId, storeRoot })
+    // A MISS IS STILL A REFUSAL HERE, and deliberately so: this writes a
+    // selection pointing at bytes on another branch, and bytes that are gone
+    // cannot be made available anywhere. Recompiling is the receiving branch's
+    // own build's business, not a transfer's. The cause travels with the
+    // refusal so the reader is not left to find out which of the two it was.
+    if (held?.miss) {
+      throw new Error(
+        `[artifact] ${root}: cannot make ${fromBranch}'s build available to ${toBranch}.`
+        + ` ${describeArtifactMiss(held)}`,
+      )
+    }
+    if (!held) {
+      throw new Error(
+        `[artifact] ${root}: nothing retained on ${fromBranch}${buildId ? ` as ${buildId}` : ''},`
+        + ' so there is no artifact to make available to ' + toBranch,
+      )
+    }
+    mkdirSync(rootStoreDir(project, root, toBranch, storeRoot), { recursive: true })
+    writeFileSync(selectionPath(project, root, toBranch, storeRoot), `${JSON.stringify({
+      buildId: held.buildId,
+      root,
+      sourceRevision: held.provenance.sourceRevision,
+      // The branch whose store holds the bytes. Absent means this branch's own.
+      fromBranch,
+      selectedAt: new Date().toISOString(),
+    }, null, 2)}\n`)
+    return { root, branch: toBranch, buildId: held.buildId, fromBranch }
+  })
 }
 
 /**

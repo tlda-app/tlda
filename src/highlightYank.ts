@@ -14,13 +14,17 @@
  * shows exactly what is in the register.
  */
 import type { Editor, TLShapeId } from 'tldraw'
-import { Vim } from '@replit/codemirror-vim'
+import { lazyModule } from './lazyModule'
 import { htmlSourceLineRangeInCanvasY } from './htmlSourceAnchors'
 import { blockEnd } from './sourceBlocks'
 import { renderedPageRef } from './renderedPageRef'
 import { log } from './logger'
 
 export const YANK_HIGHLIGHT_COLOR = 'black'
+
+// The vim register lives in codemirror-vim, which loads with the editors rather
+// than in the main chunk; the same module instance backs the editors' `p`.
+const vimModule = lazyModule(() => import('@replit/codemirror-vim'))
 
 
 async function readSource(project: string, version: string | null, file: string): Promise<string> {
@@ -79,7 +83,13 @@ export async function yankHighlightSource(editor: Editor, highlightId: TLShapeId
   while (taken.length && !taken[taken.length - 1].trim()) taken.pop()
   if (!taken.length) return null
   const text = taken.join('\n')
-  Vim.getRegisterController().pushText(null, 'yank', text, true, false)
+  try {
+    (await vimModule.load()).Vim.getRegisterController().pushText(null, 'yank', text, true, false)
+  } catch (e) {
+    log.warn('yank', 'the vim register did not load; the yank is on the clipboard only', {
+      error: e instanceof Error ? e.message : String(e),
+    })
+  }
   // And the clipboard, for everyone not in vim mode (Skip: "most people
   // probably don't want to be using Vim"). Paste with Cmd-V anywhere.
   navigator.clipboard?.writeText(text).catch((e: unknown) => {

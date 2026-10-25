@@ -60,7 +60,7 @@ test('a chapter merged from another branch is available without recompiling', as
     assert.equal(readArtifact(project, root, 'main', { storeRoot }), null,
       'before the transfer the receiving branch cannot see it')
 
-    referenceArtifactOnBranch({ project, root, fromBranch: 'chapter-sampling', toBranch: 'main', storeRoot })
+    await referenceArtifactOnBranch({ project, root, fromBranch: 'chapter-sampling', toBranch: 'main', storeRoot })
 
     const onMain = readArtifact(project, root, 'main', { storeRoot })
     assert.ok(onMain, 'after the transfer the receiving branch resolves the artifact')
@@ -87,7 +87,7 @@ test('a later build on the receiving branch supersedes the reference', async () 
   const root = 'chapters/chapter-sampling.qmd'
   try {
     await retainArtifact({ project, root, branch: 'chapter-sampling', storeRoot, fromDir: render('from the branch'), sourceRevision: 'rev-1' })
-    referenceArtifactOnBranch({ project, root, fromBranch: 'chapter-sampling', toBranch: 'main', storeRoot })
+    await referenceArtifactOnBranch({ project, root, fromBranch: 'chapter-sampling', toBranch: 'main', storeRoot })
     // Editing the chapter ON main must take over. A reference that outlived the
     // receiving branch's own build would serve stale bytes for the active root,
     // which is the one thing the authoring invariant forbids: *"TLDA should never
@@ -109,12 +109,12 @@ test('a transfer that cannot be satisfied refuses instead of pointing nowhere', 
   try {
     // A selection naming a build that was never retained would turn a merge into
     // a 404 at link time, far from the operation that caused it.
-    assert.throws(
+    await assert.rejects(
       () => referenceArtifactOnBranch({ project, root: 'chapters/never-built.qmd', fromBranch: 'chapter-a', toBranch: 'main', storeRoot }),
       /nothing retained on chapter-a/,
     )
     await retainArtifact({ project, root: 'chapters/a.qmd', branch: 'main', storeRoot, fromDir: render('on main'), sourceRevision: 'rev-1' })
-    assert.throws(
+    await assert.rejects(
       () => referenceArtifactOnBranch({ project, root: 'chapters/a.qmd', fromBranch: 'main', toBranch: 'main', storeRoot }),
       /cannot reference main from itself/,
     )
