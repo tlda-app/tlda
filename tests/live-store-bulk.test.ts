@@ -137,3 +137,20 @@ test('a view disposed in the middle of a bulk is not republished', () => {
   assert.deepEqual(view.get(), [])
   assert.equal(told, 0)
 })
+
+test('an older record whose key comes to equal a newer one moves ahead of it', () => {
+  const make = () => {
+    const store = createLiveStore<R>()
+    const view = store.view(() => true, { compare: (x, y) => x.n - y.n })
+    store.upsert({ id: 'a', n: 2, live: true })
+    store.upsert({ id: 'b', n: 1, live: true })
+    return { store, view }
+  }
+  const single = make()
+  assert.deepEqual(single.view.get().map(r => r.id), ['b', 'a'])
+  single.store.upsert({ id: 'a', n: 1, live: true })
+  assert.deepEqual(single.view.get().map(r => r.id), ['a', 'b'], 'a was inserted first')
+  const bulk = make()
+  bulk.store.bulk(s => { s.upsert({ id: 'a', n: 1, live: true }) })
+  assert.deepEqual(bulk.view.get().map(r => r.id), ['a', 'b'])
+})

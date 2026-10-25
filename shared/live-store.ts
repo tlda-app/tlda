@@ -68,20 +68,12 @@ function replaceById<T extends Rec>(list: readonly T[], rec: T): readonly T[] {
   return next
 }
 
-// Among records the comparator ranks equal, store insertion order decides, so
-// an update that leaves a record's sort key unchanged leaves it in place, and a
-// per-write insert agrees with the stable sort a bulk rebuild uses.
 function insertSorted<T extends Rec>(
   list: readonly T[],
   rec: T,
-  compare: (a: T, b: T) => number,
-  orderOf: (id: Id) => number
+  compare: (a: T, b: T) => number
 ): readonly T[] {
-  const recOrder = orderOf(rec.id)
-  const index = list.findIndex((item) => {
-    const c = compare(rec, item)
-    return c < 0 || (c === 0 && orderOf(item.id) > recOrder)
-  })
+  const index = list.findIndex((item) => compare(rec, item) < 0)
   if (index === -1) return [...list, rec]
   return [...list.slice(0, index), rec, ...list.slice(index)]
 }
@@ -269,8 +261,14 @@ class MaintainedView<T extends Rec> implements LiveView<T> {
     this.filter = filter
     this.onZeroRefs = onZeroRefs
     this.orderOf = orderOf
+    // One total order for every path that places a record — insert, the
+    // in-place fast path, and a bulk rebuild: the view's key, then store
+    // insertion order among records the key ranks equal. An update that leaves
+    // the key unchanged then leaves the record where it was.
     this.compare = compare
-    this.current = compare ? [...initial].sort(compare) : initial
+      ? (a: T, b: T) => compare(a, b) || (orderOf(a.id) - orderOf(b.id))
+      : undefined
+    this.current = this.compare ? [...initial].sort(this.compare) : initial
     this.viewKey = key ?? 'anon'
     this.atom = makeAtom(`live-view:${this.viewKey}`, this.current)
   }
@@ -350,7 +348,7 @@ class MaintainedView<T extends Rec> implements LiveView<T> {
 
   applyAdd(rec: T): boolean {
     if (!this.filter(rec)) return false
-    this.current = this.compare ? insertSorted(this.current, rec, this.compare, this.orderOf) : [...this.current, rec]
+    this.current = this.compare ? insertSorted(this.current, rec, this.compare) : [...this.current, rec]
     this.atom.set(this.current)
     return true
   }
@@ -360,7 +358,7 @@ class MaintainedView<T extends Rec> implements LiveView<T> {
     const now = this.filter(rec)
     if (!was && !now) return false
     if (!was && now) {
-      this.current = this.compare ? insertSorted(this.current, rec, this.compare, this.orderOf) : this.insertByOrder(rec)
+      this.current = this.compare ? insertSorted(this.current, rec, this.compare) : this.insertByOrder(rec)
     } else if (was && !now) {
       this.current = removeById(this.current, prev.id)
     } else {
@@ -378,7 +376,7 @@ class MaintainedView<T extends Rec> implements LiveView<T> {
           updated[index] = rec
           this.current = updated
         } else {
-          this.current = insertSorted(removeById(this.current, prev.id), rec, this.compare, this.orderOf)
+          this.current = insertSorted(removeById(this.current, prev.id), rec, this.compare)
         }
       } else {
         this.current = replaceById(this.current, rec)
