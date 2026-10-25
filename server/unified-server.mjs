@@ -33,6 +33,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // First import: takes the broker password out of process.env before any other
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
+import { agentRowChanged, seedAgentKeys } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
 import { companionViewFormat } from './lib/reader-companion.mjs'
@@ -2212,7 +2213,28 @@ async function getTrustedIdleSeconds() {
 // never rescan the full live roster; callers that know which agent changed pass
 // that agent/id, and no-arg calls only publish bounded ephemeral maps.
 const _pendingBroadcastAgentIds = new Set()
+// Last-sent comparison key per agent (stableAgentKey), not the raw row JSON.
 const _lastAgentJson = new Map()
+
+// After a restart this map starts empty while the daemons re-declare every
+// agent they host, so every re-declared agent counted as changed and went to
+// every browser. It is seeded once from the live roster before the first
+// broadcast, so a re-declare that changes nothing sends nothing.
+let _agentKeysSeeded = null
+function seedAgentBroadcastKeys(pendingIds) {
+  _agentKeysSeeded ??= (async () => {
+    const agents = await fleetStore.getAliveAgents() || []
+    const subscriptionsByOwner = await fleetStore.getSubscriptionsByOwners?.(agents.map(agent => agent.id)) || {}
+    // Never seed an agent with a change waiting, whether it was pending when
+    // this broadcast began or was queued while the store read was out.
+    seedAgentKeys(
+      _lastAgentJson,
+      agents.map(agent => _agentWithEphemeralState(agent, subscriptionsByOwner)),
+      id => pendingIds.has(id) || _pendingBroadcastAgentIds.has(id),
+    )
+  })().catch(e => console.error(`[broadcast] seeding agent keys failed: ${e?.message || e}`))
+  return _agentKeysSeeded
+}
 
 function _queueBroadcastAgents(agentUpdates = null) {
   if (!agentUpdates) return
@@ -2234,6 +2256,7 @@ async function _broadcastStateNow() {
   if (!fleetStore) return
   const pendingIds = [..._pendingBroadcastAgentIds]
   _pendingBroadcastAgentIds.clear()
+  await seedAgentBroadcastKeys(new Set(pendingIds))
 
   const changed = []
   const removed = []
@@ -2256,12 +2279,8 @@ async function _broadcastStateNow() {
     }
     const runtime = a.runtime_status || null
     const generation = runtime?.evidence?.liveness_generation || null
-    const json = JSON.stringify(a)
-    const changedRowBuilt = _lastAgentJson.get(a.id) !== json
-    if (changedRowBuilt) {
-      changed.push(a)
-      _lastAgentJson.set(a.id, json)
-    }
+    const changedRowBuilt = agentRowChanged(_lastAgentJson, a)
+    if (changedRowBuilt) changed.push(a)
     if (generation) recordLivenessProjection(agentLivenessTrace, {
       agentId: id,
       generation,
