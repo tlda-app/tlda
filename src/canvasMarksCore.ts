@@ -672,6 +672,14 @@ export const CANDY_FIGURE: FigureDescriptor = {
   ],
   lattice: { x: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], y: [0, 1] },
   annotate: false,
+  // The slide that carries the grid. Without a marker an exhausted wait
+  // is silent, because silence is the correct answer for the hundreds of
+  // pages that simply are not this exercise -- which would leave a dead
+  // Candy lab reporting nothing at all. This is deliberately the heading
+  // of the slide holding the figure rather than the deck's title: if the
+  // two ever part company, the figure is what matters. Renaming that
+  // slide costs the loud report, not the resolver.
+  pageMarker: 'Draw our population',
 }
 
 /** Every figure the resolver will attach to. Order is not significant. */

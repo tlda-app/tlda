@@ -267,6 +267,10 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
 // fraction of one.
 {
   equal(CANDY_FIGURE.selector, 'candy-lab-grid-1', 'candy selector')
+  // Without a marker an exhausted wait on the Candy page says nothing,
+  // so a dead lab would report nothing at all.
+  equal(CANDY_FIGURE.pageMarker, 'Draw our population', 'candy reports loudly on its own page')
+  equal(typeof BERKELEY_FIGURE.pageMarker, 'string', 'berkeley still has its marker')
   equal(CANDY_FIGURE.ojsName, 'candy', 'candy ojs name')
 
   // y=1 plots higher, so it is the SMALLER cy and pairs as the top row.
