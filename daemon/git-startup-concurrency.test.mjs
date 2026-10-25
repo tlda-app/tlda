@@ -301,6 +301,53 @@ test('an invalidated preparation cannot clear its replacement reservation', asyn
   } finally { release(); await Promise.allSettled([first, replacement]) }
 })
 
+for (const replace of [false, true, 'unchanged']) {
+  test(`a queued binding ${replace === 'unchanged' ? 'replaced with identical metadata' : replace ? 'replaced' : 'unbound'} before reservation cannot initialize`, async t => {
+    let release
+    const stalled = new Promise(resolve => { release = resolve })
+    const initialized = [], registered = [], recovered = []
+    let paused = 0, allowed = null
+    const { root, manager } = await startupScenario(t, {
+      ownsSourceDir: dir => !allowed || allowed.has(dir),
+      watch: dir => { registered.push(dir); return Object.assign(new EventEmitter(), { close() {} }) },
+      createProjectSync: ({ project, documentRoots }) => {
+        initialized.push({ project, documentRoots })
+        return {
+          ...projectSync(async () => { recovered.push(project) }),
+          members: async () => {
+            if (project !== 'project-4') { paused++; await stalled }
+            return ['main.md']
+          },
+        }
+      },
+    })
+    const dirs = Array.from({ length: 5 }, (_, i) => path.join(root, `project-${i}`))
+    dirs.forEach((dir, i) => manager.bindSource(`project-${i}`, dir, { documentRoots: ['old.md'] }))
+    const syncing = manager.sync()
+    try {
+      const deadline = Date.now() + 2000
+      while (paused < 4 && Date.now() < deadline) await delay(10)
+      assert.equal(paused, 4, 'four local preparation slots are held before the fifth reservation')
+      assert.ok(!initialized.some(item => item.project === 'project-4'))
+      manager.unbindSource('project-4')
+      const replacementRoots = [replace === 'unchanged' ? 'old.md' : 'new.md']
+      if (replace) manager.bindSource('project-4', dirs[4], { documentRoots: replacementRoots })
+      release()
+      await syncing
+      assert.ok(!initialized.some(item => item.project === 'project-4'), 'captured stale binding must not initialize')
+      assert.ok(!registered.includes(dirs[4]), 'captured stale binding must not register')
+      assert.ok(!recovered.includes('project-4'), 'captured stale binding must not recover')
+      assert.equal(recovered.length, 4, 'remaining live bindings still recover')
+      if (replace) {
+        allowed = new Set([dirs[4]])
+        await manager.sync()
+        assert.deepEqual(initialized.filter(item => item.project === 'project-4'), [{ project: 'project-4', documentRoots: replacementRoots }])
+        assert.ok(recovered.includes('project-4'), 'a fresh snapshot starts the replacement normally')
+      }
+    } finally { release(); await Promise.allSettled([syncing]) }
+  })
+}
+
 test('linked worktrees and symlink aliases serialize by their real Git common directory', async t => {
   let release
   const stalled = new Promise(resolve => { release = resolve })

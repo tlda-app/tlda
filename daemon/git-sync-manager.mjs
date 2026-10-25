@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFile as execFileCb } from 'node:child_process'
-import { promisify } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import { createEditClusterDebouncer } from './edit-cluster.mjs'
 import { createGitProjectSync, safeRefPart } from './git-project-sync.mjs'
 import { createRemoteGitBridge } from './remote-git-bridge.mjs'
@@ -106,12 +106,27 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   const starts = new Map()
   const repositoryStarts = new Map()
   const repositoryRecoveries = new Map()
+  // Lifetime tokens only; the bindings file remains the source of current data.
+  const bindingGenerations = new Map()
+  const bindingGeneration = Symbol('binding generation')
+  function observeBinding(project, value) {
+    let generation = bindingGenerations.get(project)
+    if (!generation || !isDeepStrictEqual(generation.value, value)) {
+      generation = { value: structuredClone(value) }
+      bindingGenerations.set(project, generation)
+    }
+    return generation
+  }
+  function bindingIsCurrent(item) {
+    const value = load()[item.project]
+    return value !== undefined && item[bindingGeneration] === observeBinding(item.project, value)
+  }
   let closed = false
   function cancelledStart(project) {
     return Object.assign(new Error(`${project}: source startup was cancelled by unbind or close`), { code: 'ERR_SOURCE_START_CANCELLED' })
   }
   function assertCurrentStart(item, reservation) {
-    if (closed || starts.get(item.project) !== reservation) throw cancelledStart(item.project)
+    if (closed || starts.get(item.project) !== reservation || !bindingIsCurrent(item)) throw cancelledStart(item.project)
   }
   function startupLimiter() {
     const waiters = []
@@ -336,7 +351,14 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     fs.renameSync(pending, bindingsFile)
   }
   function records() {
-    return Object.entries(load()).map(([project, value]) => ({ project, ...(typeof value === 'string' ? { sourceDir: value } : value) }))
+    const all = load()
+    for (const project of bindingGenerations.keys()) {
+      if (!Object.hasOwn(all, project)) bindingGenerations.delete(project)
+    }
+    return Object.entries(all).map(([project, value]) => ({
+      project, ...(typeof value === 'string' ? { sourceDir: value } : value),
+      [bindingGeneration]: observeBinding(project, value),
+    }))
   }
   function record(project) { return records().find(item => item.project === project) || null }
 
@@ -743,7 +765,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   function start(item, { prepareOnly = false, deferRemotePoll = false } = {}) {
-    if (closed) return Promise.reject(cancelledStart(item.project))
+    if (closed || !bindingIsCurrent(item)) return Promise.reject(cancelledStart(item.project))
     if (item.sourceOwner) {
       return Promise.reject(new Error(`projection ${item.project} has no runtime; source owner ${item.sourceOwner} is the sole watcher`))
     }
@@ -815,9 +837,13 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const value = { ...prior, sourceDir: absolute, bindingId: prior.bindingId || bindingId(project, absolute), ...definedMetadata }
     all[project] = value
     save(all)
+    const previousGeneration = bindingGenerations.get(project)
+    const generation = observeBinding(project, value)
+    if (previousGeneration !== generation) starts.delete(project)
     const runtime = runtimes.get(project)
     if (runtime) {
       Object.assign(runtime.item, value)
+      runtime.item[bindingGeneration] = generation
       runtime.sync.setDocumentRoots(value.documentRoots || [])
     }
     // A binding change resets the recovery-probe backoff timing, so the next
@@ -840,6 +866,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const existingDir = typeof existing === 'string' ? existing : existing.sourceDir
     if (sourceDir && path.resolve(sourceDir) !== path.resolve(existingDir)) throw new Error(`Project ${project} is bound to ${existingDir}`)
     const runtime = runtimes.get(project)
+    bindingGenerations.delete(project)
     starts.delete(project)
     runtimes.delete(project)
     runtime?.cluster.close()
@@ -1194,6 +1221,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   async function closeAll() {
     closed = true
     starts.clear()
+    bindingGenerations.clear()
     if (recoveryTimer) clearInterval(recoveryTimer)
     const closing = [...runtimes.values()]
     // Invalidate the entire batch before the first asynchronous watcher close.
