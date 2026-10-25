@@ -83,3 +83,46 @@ test('leaving while the module is still downloading returns to idle', () => {
   assert.deepEqual(liveRoomLoadingRuntime({ intent: false, status: 'connecting' }, null), { leave: false, runtime: { status: 'idle' } })
   assert.deepEqual(liveRoomLoadingRuntime({ intent: false, status: 'idle' }, null), { leave: false, runtime: null })
 })
+
+test('mounted voice controller: a failed download, then a rejoin that succeeds late', async () => {
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://tlda.test/' })
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
+  const React = await import('react')
+  Object.assign(globalThis, { React })
+  const { act, createElement } = React
+  const { createRoot } = await import('react-dom/client')
+  const { LiveRoomController } = await import('../src/livekit/LiveRoomController')
+  const live = await import('../src/livekit/liveSession')
+
+  let calls = 0
+  let mounted = 0
+  let finishSecond: (() => void) | null = null
+  const LiveRoomAudio = () => { mounted += 1; return null }
+  const module = lazyModule(() => {
+    calls += 1
+    if (calls === 1) return Promise.reject(new Error('chunk 404'))
+    return new Promise<{ LiveRoomAudio: typeof LiveRoomAudio }>(resolve => { finishSecond = () => resolve({ LiveRoomAudio }) })
+  })
+  const tick = () => act(async () => { await new Promise(r => setTimeout(r, 0)) })
+
+  const root = createRoot(dom.window.document.getElementById('root')!)
+  await act(async () => { root.render(createElement(LiveRoomController, { module, projectName: 'p', editor: {} as never })) })
+
+  await act(async () => { live.joinLiveSession() })
+  await tick(); await tick()
+  assert.equal(live.getLiveSession().status, 'error', 'the failed download is the join failure')
+  assert.equal(live.getLiveSession().intent, false, 'and the intent is cleared')
+
+  await act(async () => { live.joinLiveSession() })
+  await tick(); await tick()
+  assert.equal(live.getLiveSession().intent, true, 'the rejoin is not cancelled by the previous failure')
+  assert.equal(live.getLiveSession().status, 'connecting')
+  assert.equal(calls, 2, 'the rejoin imports again')
+  assert.equal(mounted, 0)
+
+  await act(async () => { finishSecond!() })
+  await tick()
+  assert.ok(mounted > 0, 'the late success mounts the room controller')
+  await act(async () => { root.unmount() })
+})

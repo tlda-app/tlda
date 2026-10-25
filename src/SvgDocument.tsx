@@ -79,8 +79,7 @@ import { ClusterTool } from './tools/ClusterTool'
 import { TerminalTool } from './tools/TerminalTool'
 import { PlaybackTool } from './tools/PlaybackTool'
 import { FleetVideoShapeUtil } from './shapes/FleetVideoShape'
-import { getLiveSession, leaveLiveSession, liveRoomLoadingRuntime, setLiveRuntime, subscribeLiveSession } from './livekit/liveSession'
-import { lazyModule, useLazyModule } from './lazyModule'
+import { LiveRoomController } from './livekit/LiveRoomController'
 import { RibbonEraserTool } from './tools/RibbonEraserTool'
 import { RibbonHighlightTool } from './tools/RibbonHighlightTool'
 import { initSignalConnection, teardownSignalConnection, dispatchSignalDirect, broadcastCamera, broadcastPresenter, onBuildStatusSignal, onCompareSignal, type BuildError, type BuildWarning } from './useYjsSync'
@@ -1830,25 +1829,4 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
     </ProjectContext.Provider>
     </>
   )
-}
-
-// livekit-client is 0.55 MB of the main chunk and only a live room uses it. The
-// controller renders nothing and owns the room, so it loads when someone joins,
-// and stays mounted until the call has wound down to idle. While it downloads
-// the session reads as connecting. A failed download is the join failure the
-// voice control already shows, with the intent cleared so joining again
-// retries the download.
-const liveRoomAudioModule = lazyModule(() => import('./livekit/LiveRoomAudio'))
-
-function LiveRoomController(props: { projectName: string, editor: Editor }) {
-  const session = useSyncExternalStore(subscribeLiveSession, getLiveSession)
-  const { mod, error } = useLazyModule(liveRoomAudioModule, session.intent)
-  useEffect(() => {
-    if (mod) return
-    const next = liveRoomLoadingRuntime(session, error)
-    if (next.leave) leaveLiveSession()
-    if (next.runtime) setLiveRuntime(next.runtime)
-  }, [mod, error, session])
-  if (!mod || (!session.intent && session.status === 'idle')) return null
-  return <mod.LiveRoomAudio {...props} />
 }

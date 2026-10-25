@@ -33,7 +33,11 @@ export function useLazyModule<T>(lazy: LazyModule<T>, wanted = true): { mod: T |
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
-    if (mod || !wanted) return
+    if (mod) return
+    // An error belongs to the attempt that wanted the module. Once nothing
+    // wants it, the error is cleared, so wanting it again starts clean instead
+    // of reading the previous failure in its first render.
+    if (!wanted) { setError(null); return }
     let live = true
     setError(null)
     lazy.load().then(
