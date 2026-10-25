@@ -147,12 +147,24 @@ test('with no canonical browser, a daemon is not killed on that absence alone', 
   assert.deepEqual(plan.unconfirmed.map(d => d.pid), [82773])
 })
 
-test('only the daemon listing corroborates that a browserless daemon is stale', () => {
-  assert.equal(staleDaemonVerdict({ status: 'open', browserType: 'webkit' }).stale, false)
-  assert.match(staleDaemonVerdict({ status: 'open', browserType: 'webkit' }).reason, /lists the session open \(webkit\)/)
-  assert.equal(staleDaemonVerdict(null).stale, true, 'unreachable')
-  assert.equal(staleDaemonVerdict(undefined).stale, true, 'no such session')
-  assert.equal(staleDaemonVerdict({ status: 'closed' }).stale, true)
+test('only a validated listing showing the session absent or closed corroborates staleness', () => {
+  const ok = stdout => ({ timedOut: false, status: 0, stdout })
+  assert.equal(staleDaemonVerdict(ok('### Browsers\n- shared-webkit:\n  - status: closed\n  - browser-type: webkit\n'), 'shared-webkit').stale, true)
+  assert.equal(staleDaemonVerdict(ok('### Browsers\n- shared:\n  - status: open\n'), 'shared-webkit').stale, true, 'absent')
+  const open = staleDaemonVerdict(ok('### Browsers\n- shared-webkit:\n  - status: open\n  - browser-type: webkit\n'), 'shared-webkit')
+  assert.equal(open.stale, false)
+  assert.match(open.reason, /lists the session open \(webkit\)/)
+})
+
+test('a timeout, a failed run, malformed output or an unknown status kills nothing', () => {
+  const timeout = staleDaemonVerdict({ timedOut: true, status: 124, stdout: '' }, 'shared-webkit')
+  assert.deepEqual([timeout.stale, timeout.wedged], [false, true])
+  assert.equal(staleDaemonVerdict({ timedOut: false, status: 1, stdout: '### Browsers\n' }, 'shared-webkit').stale, false, 'failed run')
+  assert.equal(staleDaemonVerdict({ timedOut: false, status: 0, stdout: 'Error: daemon socket refused' }, 'shared-webkit').stale, false, 'malformed')
+  const unknown = staleDaemonVerdict({ timedOut: false, status: 0, stdout: '### Browsers\n- shared-webkit:\n  - status: launching\n' }, 'shared-webkit')
+  assert.equal(unknown.stale, false)
+  assert.match(unknown.reason, /status "launching"/)
+  assert.equal(staleDaemonVerdict({ timedOut: false, status: 0, stdout: '### Browsers\n- shared-webkit:\n  - headed: true\n' }, 'shared-webkit').stale, false, 'missing status')
 })
 
 test('a kill goes ahead only when the pid has the snapshot\'s command and start time', () => {

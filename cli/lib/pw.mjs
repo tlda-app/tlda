@@ -626,16 +626,24 @@ export function planAlienReap({ ok, procs, parentOf }, canonicalHash = CANONICAL
 }
 
 /**
- * Whether the session's daemon listing corroborates that daemons found with no
- * canonical browser are stale. listing is the parsed `playwright-cli list`
- * entry for the session: null when the daemon did not answer within the budget
- * (unreachable), undefined when it lists no such session.
+ * Whether the daemon listing corroborates that daemons found with no canonical
+ * browser are stale. Only a successful, validated listing that shows the session
+ * absent, or present and not open, does. A timeout, a failed run, output that is
+ * not a listing, or a status this code does not know is an unknown state, and
+ * nothing is killed automatically.
+ *
+ * read is { timedOut, status, stdout } from `playwright-cli list`.
  */
-export function staleDaemonVerdict(listing) {
-  if (listing === null) return { stale: true, reason: 'its daemon did not answer `playwright-cli list`' }
-  if (listing === undefined) return { stale: true, reason: 'the daemon lists no such session' }
+export function staleDaemonVerdict(read, session = SESSION) {
+  if (read.timedOut) return { stale: false, wedged: true, reason: 'its daemon did not answer `playwright-cli list` within the verb budget' }
+  if (read.status !== 0) return { stale: false, reason: `\`playwright-cli list\` exited ${read.status}` }
+  const out = String(read.stdout || '')
+  if (!/^### Browsers\s*$/m.test(out)) return { stale: false, reason: '`playwright-cli list` printed no browser listing' }
+  const listing = parseSessionListing(out, session)
+  if (!listing) return { stale: true, reason: 'the daemon listing has no such session' }
   if (listing.status === 'open') return { stale: false, reason: `the daemon lists the session open (${listing.browserType || 'unknown browser'})` }
-  return { stale: true, reason: `the daemon lists the session ${listing.status || 'with no status'}` }
+  if (listing.status === 'closed') return { stale: true, reason: 'the daemon lists the session closed' }
+  return { stale: false, reason: `the daemon lists the session with status ${listing.status ? `"${listing.status}"` : 'missing'}` }
 }
 
 // A process's identity: its start time and command, or null when it is gone.
@@ -698,12 +706,18 @@ function reapAlienSessionProcesses() {
   }
   const targets = [...plan.kill]
   if (plan.unconfirmed.length) {
-    const verdict = staleDaemonVerdict(sessionListing())
+    const verdict = staleDaemonVerdict(runPlaywrightCli(['list']))
+    const pids = plan.unconfirmed.map(d => d.pid).join(' ')
     if (verdict.stale) {
-      console.error(`pw: reaping ${plan.unconfirmed.length} "${SESSION}" daemon(s) with no browser: ${verdict.reason}`)
+      console.error(`pw: reaping "${SESSION}" daemon(s) ${pids} with no browser: ${verdict.reason}`)
       targets.push(...plan.unconfirmed)
+    } else if (verdict.wedged) {
+      console.error(
+        `pw: not reaping "${SESSION}" daemon(s) ${pids} with no browser: ${verdict.reason} ` +
+        `(observed ${new Date().toISOString()}). If it is wedged, clear it on purpose: kill -9 ${pids}`
+      )
     } else {
-      console.error(`pw: not reaping ${plan.unconfirmed.length} "${SESSION}" daemon(s) with no browser row: ${verdict.reason}`)
+      console.error(`pw: not reaping "${SESSION}" daemon(s) ${pids} with no browser: ${verdict.reason}`)
     }
   }
   let killed = 0
