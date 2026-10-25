@@ -5,7 +5,7 @@
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { markMcpToolsListed } from '../shared/mcp-ready.mjs';
-import { NO_SOURCE_LOOKUP_MESSAGE } from '../shared/source-lookup.mjs';
+import { sourceLookupProblem } from '../shared/source-lookup.mjs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
@@ -89,6 +89,18 @@ async function serverFetch(urlPath, options = {}) {
     server: TLDA_SYNC_SERVER,
   });
 }
+
+// What sourceLookupProblem reads: the project record and its lookup.json, each
+// with its HTTP status kept, so a failure is reported as the failure it was.
+async function readWithStatus(url) {
+  const res = await fetch(url, { headers: TLDA_AUTH_HEADERS });
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : undefined };
+}
+const sourceLookupFetchers = {
+  fetchProject: (name) => readWithStatus(`${TLDA_SERVER}/api/projects/${encodeURIComponent(name)}`),
+  fetchLookup: (name) => readWithStatus(`${TLDA_SERVER}/docs/${encodeURIComponent(name)}/lookup.json`),
+};
 
 async function fetchShapes(projectName, typeFilter) {
   const qs = typeFilter ? `?type=${typeFilter}` : '';
@@ -3013,7 +3025,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // --- Full-line highlighting (original behavior) ---
       // Staging now lives in the shared lib (mcp-server/lib/annotate.mjs) so the
       // drill teacher stages line-range highlights through the same code path.
-      if (!(await loadLookupAsync(doc))?.lines) return { content: [{ type: 'text', text: NO_SOURCE_LOOKUP_MESSAGE }], isError: true };
+      const lookupProblem = await sourceLookupProblem(doc, sourceLookupFetchers);
+      if (lookupProblem) return { content: [{ type: 'text', text: lookupProblem }], isError: true };
       const r = await stageHighlight(doc, startLine, endLine, { color, file, server: TLDA_SYNC_SERVER });
       if (!r.ok) return { content: [{ type: 'text', text: r.error }], isError: true };
       return { content: [{ type: 'text', text: `Highlight drawn: lines ${startLine}–${endLine}, page ${r.page}, ${color} (${r.shapeId})` }] };
@@ -3029,7 +3042,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
 
     try {
-      if (!(await loadLookupAsync(doc))?.lines) return { content: [{ type: 'text', text: NO_SOURCE_LOOKUP_MESSAGE }], isError: true };
+      const lookupProblem = await sourceLookupProblem(doc, sourceLookupFetchers);
+      if (lookupProblem) return { content: [{ type: 'text', text: lookupProblem }], isError: true };
       const fromPos = lookupLine(doc, fromLine, file);
       const toPos = lookupLine(doc, toLine, toFile || file);
       if (!fromPos) return { content: [{ type: 'text', text: `Line ${fromLine} not found in lookup` }], isError: true };
