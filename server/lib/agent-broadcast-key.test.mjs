@@ -75,3 +75,23 @@ test('a change waiting to be broadcast when seeding happens is not recorded as s
   assert.equal(agentRowChanged(lastKeys, row('fleet:a1', { status: 'awake' })), true, 'the pending change still goes out')
   assert.equal(agentRowChanged(lastKeys, row('fleet:a0', { at: '2026-10-25T09:30:00Z' })), false, 'unchanged agents stay quiet')
 })
+
+test('a recovery from an uncleared incident broadcasts, though raw health stays ok', () => {
+  // Raw health ok at 09:00, with an uncleared incident raised at 09:01: the
+  // projection shows unavailable. The healthy stamp then moves to 09:02, which
+  // makes the projection ok again: that is a change the reader must see.
+  const withIncident = (at) => {
+    const r = row('fleet:a', { state: 'ok', at })
+    r.metadata.activityHealthIncidents = {
+      'fleet:a|watch': { state: 'unavailable', boundary: 'watch-stat-failed', raisedAt: '2026-10-25T09:01:00Z', clearedAt: null },
+    }
+    return r
+  }
+  const lastKeys = new Map()
+  assert.equal(agentRowChanged(lastKeys, withIncident('2026-10-25T09:00:00Z')), true)
+  assert.equal(agentRowChanged(lastKeys, withIncident('2026-10-25T09:02:00Z')), true, 'the recovery is broadcast')
+  // Without an uncleared incident, the same move is heartbeat noise.
+  const quiet = new Map()
+  agentRowChanged(quiet, row('fleet:b', { state: 'ok', at: '2026-10-25T09:00:00Z' }))
+  assert.equal(agentRowChanged(quiet, row('fleet:b', { state: 'ok', at: '2026-10-25T09:02:00Z' })), false)
+})

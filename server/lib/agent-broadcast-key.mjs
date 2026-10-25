@@ -9,16 +9,23 @@
 // agents (~9.3 MB) went to every browser. These fields are left out of the
 // comparison only, and the health stamps only while health is ok; a row that
 // is sent still carries them. A change of health state still sends the row.
-import { isActivityHealthOk } from '../../shared/activity-health.mjs'
+import { activityHealthForProjection, isActivityHealthOk } from '../../shared/activity-health.mjs'
 
 const VOLATILE_HEALTH_FIELDS = ['ts', 'lastKnownGoodAt']
 
 // Only a healthy agent's stamps are heartbeat noise. For unavailable or unknown
-// health the directory shows how long ago lastKnownGoodAt was, and the incident
-// logic compares ts with when the incident was raised, so there they stay in
+// health the directory shows how long ago lastKnownGoodAt was; and while an
+// incident is uncleared, the projection compares ts with when it was raised, so
+// a moving ts can turn the shown state back to ok. In either case they stay in
 // the key.
-function withoutHealthStamps(health) {
-  if (!health || typeof health !== 'object' || !isActivityHealthOk(health)) return health
+function hasUnclearedIncident(metadata) {
+  const incidents = metadata?.activityHealthIncidents
+  return !!incidents && typeof incidents === 'object' &&
+    Object.values(incidents).some(incident => incident && !incident.clearedAt)
+}
+
+function withoutHealthStamps(health, keepStamps) {
+  if (!health || typeof health !== 'object' || keepStamps || !isActivityHealthOk(health)) return health
   const out = { ...health }
   for (const field of VOLATILE_HEALTH_FIELDS) delete out[field]
   return out
@@ -27,19 +34,22 @@ function withoutHealthStamps(health) {
 export function stableAgentKey(agent) {
   const runtime = agent?.runtime_status
   const metadata = agent?.metadata
+  const keepStamps = hasUnclearedIncident(metadata)
   const stable = {
+    // What the directory will show, so a change in it always broadcasts.
+    projectedHealthState: activityHealthForProjection(metadata || {})?.state ?? null,
     ...agent,
     ...(runtime && typeof runtime === 'object' ? {
       runtime_status: {
         ...runtime,
         updated_at: undefined,
         ...(runtime.evidence && typeof runtime.evidence === 'object' ? {
-          evidence: { ...runtime.evidence, activity_health: withoutHealthStamps(runtime.evidence.activity_health) },
+          evidence: { ...runtime.evidence, activity_health: withoutHealthStamps(runtime.evidence.activity_health, keepStamps) },
         } : {}),
       },
     } : {}),
     ...(metadata && typeof metadata === 'object' ? {
-      metadata: { ...metadata, activityHealth: withoutHealthStamps(metadata.activityHealth) },
+      metadata: { ...metadata, activityHealth: withoutHealthStamps(metadata.activityHealth, keepStamps) },
     } : {}),
   }
   return JSON.stringify(stable)
