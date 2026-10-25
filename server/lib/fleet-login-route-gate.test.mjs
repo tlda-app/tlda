@@ -60,8 +60,8 @@ function request(ws, id, type, payload) {
 }
 
 async function openFleetWs(port, options = {}) {
-  const { query = '', ...socketOptions } = options
-  const ws = new WebSocket(`${serverOrigins.get(port).replace(/^http/, 'ws')}/ws/fleet${query}`, { rejectUnauthorized: false, ...socketOptions })
+  const { query = '', route = '/ws/fleet', ...socketOptions } = options
+  const ws = new WebSocket(`${serverOrigins.get(port).replace(/^http/, 'ws')}${route}${query}`, { rejectUnauthorized: false, ...socketOptions })
   await new Promise((resolve, reject) => {
     ws.once('open', resolve)
     ws.once('error', reject)
@@ -172,7 +172,7 @@ test('gated fleet sockets require operator credentials; rebind and logout stop p
     const timeout = setTimeout(() => { ws.off('message', listen); reject(new Error(`missing ${type} positive control`)) }, 5000)
     const listen = raw => {
       const frame = JSON.parse(String(raw))
-      if (frame.event !== type) return
+      if ((frame.event || frame.type) !== type) return
       clearTimeout(timeout); ws.off('message', listen); resolve(frame)
     }
     ws.on('message', listen)
@@ -185,6 +185,22 @@ test('gated fleet sockets require operator credentials; rebind and logout stop p
         sockets.push(unexpected)
         return unexpected
       }, /401/, 'anonymous/invalid/claimed-id upgrade never opens or receives RPC data')
+    }
+    await assert.rejects(async () => {
+      const anonymousDaemon = await openFleetWs(port, { route: '/ws/fleet-daemon' })
+      sockets.push(anonymousDaemon)
+      anonymousDaemon.send(JSON.stringify({ type: 'daemon-hello', machine_id: 'unverified-machine', env_name: 'testing', boot_id: 1 }))
+      return anonymousDaemon
+    }, /401/, 'an anonymous daemon cannot upgrade and attach with a claimed daemon-hello')
+    for (const options of [
+      { query: '?token=fleet-wire-operator' },
+      { headers: { Authorization: 'Bearer fleet-wire-operator' } },
+    ]) {
+      const daemon = await openFleetWs(port, { route: '/ws/fleet-daemon', ...options })
+      sockets.push(daemon)
+      const welcome = waitForEvent(daemon, 'daemon-welcome')
+      daemon.send(JSON.stringify({ type: 'daemon-hello', machine_id: options.query ? 'wire-query-daemon' : 'wire-header-daemon', env_name: 'testing', boot_id: 1, install_path: '/tmp/fleet-wire-daemon', source_bindings: [] }))
+      await welcome
     }
     const operator = await openFleetWs(port, { headers: { cookie: 'tlda_token=fleet-wire-operator' } })
     sockets.push(operator)
@@ -209,6 +225,7 @@ test('gated fleet sockets require operator credentials; rebind and logout stop p
     const studentCookie = `tlda_classroom_token=${registered.data.enrollmentToken}`
     assert.equal((await requestJson('/api/classroom/me', null, { cookie: studentCookie })).response.status, 200)
     await assert.rejects(openFleetWs(port, { headers: { cookie: studentCookie } }), /401/)
+    await assert.rejects(openFleetWs(port, { route: '/ws/fleet-daemon', headers: { cookie: studentCookie } }), /401/)
     await assert.rejects(openFleetWs(port, { headers: { cookie: `tlda_classroom_token=${course.data.token}` } }), /401/)
 
     let pushed = 0
@@ -231,6 +248,7 @@ test('gated fleet sockets require operator credentials; rebind and logout stop p
     assert.equal(node.readyState, WebSocket.CLOSED)
     operator.terminate()
     resilient.close()
+    for (const ws of sockets) ws.terminate()
     await stopChild(child)
     writeFileSync(join(config, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, requireFleetAuthentication: false }))
     child = startServer(dir, join(dir, 'fleet.db'), port, extraEnv)
@@ -241,6 +259,11 @@ test('gated fleet sockets require operator credentials; rebind and logout stop p
     const legacyPush = waitForEvent(legacy, 'agents-delta')
     await request(legacy, 'legacy-update', 'register', { agent_id: 'fleet:legacy-peer', name: 'legacypeer', human: true })
     await legacyPush
+    const legacyDaemon = await openFleetWs(port, { route: '/ws/fleet-daemon' })
+    sockets.push(legacyDaemon)
+    const legacyWelcome = waitForEvent(legacyDaemon, 'daemon-welcome')
+    legacyDaemon.send(JSON.stringify({ type: 'daemon-hello', machine_id: 'legacy-wire-daemon', env_name: 'testing', boot_id: 1, install_path: '/tmp/legacy-wire-daemon', source_bindings: [] }))
+    await legacyWelcome
   } finally {
     resilient?.close()
     for (const ws of sockets) ws.terminate()

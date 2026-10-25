@@ -7384,6 +7384,11 @@ server.on('upgrade', async (req, socket, head) => {
   // The daemon pushes activity-event / terminal-chat
   // messages and (Phase 2) handles RPC requests routed by machine_id.
   if (url.pathname === '/ws/fleet-daemon') {
+    if (requireFleetAuthentication && !mayUseFleetSocket(req)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n')
+      socket.destroy()
+      return
+    }
     const remoteAddr = req.socket.remoteAddress
     const remotePort = req.socket.remotePort
     fleetWss.handleUpgrade(req, socket, head, (ws) => {
