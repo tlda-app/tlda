@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import vm from 'node:vm'
 
 // The real role-start.sh runs against a scratch HOME (it takes its role root from
 // $HOME/apps/tlda) with a stub `node` that records what each launched process
@@ -117,21 +118,33 @@ test('inherited or exported role settings never reach a process that did not ask
   assert.equal(value(lines.watcher, 'TLDA_PREVIEW_COURSE_PROJECT'), 'index')
 })
 
-test('--check-config validates the configuration and starts nothing', t => {
-  const good = scratchRole(t, 'IMAC_QUARTO_R=$R\nIMAC_TESTING_PREVIEW_INTEGRATION=1\n')
-  const ok = run(good, {}, ['--check-config'])
-  assert.equal(ok.status, 0, ok.stderr)
-  assert.match(ok.stdout, /configuration ok/)
-  assert.equal(fs.existsSync(good.probe), false)
-  assert.equal(fs.existsSync(join(good.role, 'run')), false, 'no loop, pidfile or directory was created')
-  for (const [name, env, pattern] of [
-    ['no R', '', /IMAC_QUARTO_R .* must name the R/],
-    ['R that is not executable', 'IMAC_QUARTO_R=/etc/hosts\n', /IMAC_QUARTO_R .* must name the R.*\/etc\/hosts/],
-    ['bad flag', 'IMAC_QUARTO_R=$R\nIMAC_EXECUTOR_BUILD_UTILITY_SMALL=2\n', /IMAC_EXECUTOR_BUILD_UTILITY_SMALL .* must be 1 or unset/],
+test('the coordinator and the launcher judge the private configuration the same way', t => {
+  // The coordinator reads imac.env as text before it stops anything; the launcher
+  // checks again when it boots. They must agree on what is acceptable.
+  const source = fs.readFileSync(join(checkout, 'scripts/imac-role/role-deploy.mjs'), 'utf8')
+  const start = source.indexOf('function checkRoleConfiguration(')
+  let depth = 0, end = start
+  for (let i = source.indexOf('{', start); i < source.length; i++) {
+    if (source[i] === '{') depth++
+    if (source[i] === '}' && --depth === 0) { end = i + 1; break }
+  }
+  const judge = h => {
+    const context = vm.createContext({ ...fs, join, role: h.role })
+    vm.runInContext(source.slice(start, end), context)
+    try { context.checkRoleConfiguration(); return true } catch { return false }
+  }
+  for (const [name, env, accepted] of [
+    ['complete', 'IMAC_QUARTO_R=$R\nIMAC_EXECUTOR_BUILD_UTILITY_SMALL=1\nIMAC_TESTING_PREVIEW_INTEGRATION=1\nIMAC_PREVIEW_COURSE_PROJECT=index\n', true],
+    ['R only, quoted', 'export IMAC_QUARTO_R="$R"\n', true],
+    ['no R', '', false],
+    ['R that does not exist', 'IMAC_QUARTO_R=/nonexistent/R\n', false],
+    ['R that is not executable', 'IMAC_QUARTO_R=/etc/hosts\n', false],
+    ['flag that is not 1', 'IMAC_QUARTO_R=$R\nIMAC_EXECUTOR_BUILD_UTILITY_SMALL=2\n', false],
+    ['quote in a value', 'IMAC_QUARTO_R=$R\nIMAC_PREVIEW_COURSE_PROJECT="in\'dex"\n', false],
   ]) {
     const h = scratchRole(t, env)
-    const refused = run(h, {}, ['--check-config'])
-    assert.equal(refused.status, 1, name)
-    assert.match(refused.stderr, pattern, name)
+    assert.equal(judge(h), accepted, `coordinator: ${name}`)
+    const booted = run(h)
+    assert.equal(booted.status === 0, accepted, `launcher: ${name}: ${booted.stderr}`)
   }
 })

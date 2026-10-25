@@ -27,6 +27,7 @@ const INERT = {
   'role-status.sh': '# inert\n',
   'role-stop.sh': 'printf "stop\\n" >> "$TASK_TEST_ACTIONS"\nexit 0\n',
 }
+const INERT_HASHES = Object.fromEntries(Object.entries(INERT).map(([name, text]) => [name, createHash('sha256').update(text).digest('hex')]))
 
 function fixture(t, swapped = true) {
   const role = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'tlda-rollback-hold-')))
@@ -69,12 +70,14 @@ function fixture(t, swapped = true) {
   const actions = join(role, 'actions')
   // These are inert command markers, never application or machine-role scripts.
   for (const [name, text] of Object.entries(INERT)) fs.writeFileSync(join(role, 'bin', name), text)
+  fs.writeFileSync(join(role, 'R'), '#!/bin/sh\n', { mode: 0o755 })
+  fs.writeFileSync(join(role, 'config/imac.env'), `IMAC_QUARTO_R=${join(role, 'R')}\n`)
   fs.writeFileSync(join(role, 'config/overlays/receiver.patch'), patch)
   const config = { testingOrigin: 'https://testing.example.invalid', previewOrigin: 'https://preview.example.invalid', verifySeconds: 1,
     receiverOverlay: { name: 'receiver', file: 'config/overlays/receiver.patch', sha256: createHash('sha256').update(patch).digest('hex') },
     rollbackStartHold: { fromSha, candidateSha } }
   fs.writeFileSync(join(role, 'config/deploy.json'), JSON.stringify(config))
-  const attempt = { sha: candidateSha, before: { sha: fromSha, dirty: true }, phase: 'cutover',
+  const attempt = { sha: candidateSha, before: { sha: fromSha, dirty: true, scripts: INERT_HASHES }, phase: 'cutover',
     pid: 0, signature: null, parent: 0, parentSignature: null, previous, candidate,
     log: join(role, 'deploy.git/deploy-logs/attempt.log'), rollbackStartHold: config.rollbackStartHold }
   fs.writeFileSync(attempt.log, '')
@@ -94,7 +97,7 @@ function command(h, mode, ...args) {
 // are controlled here; recover/ref/post below also use the actual isolated CLI.
 function controls(h, { failCandidate = false, failStop = false, failRestore = false } = {}) {
   const events = []
-  const before = { sha: h.fromSha, dirty: true, scripts: Object.fromEntries(Object.entries(INERT).map(([name, text]) => [name, createHash('sha256').update(text).digest('hex')])) }
+  const before = { sha: h.fromSha, dirty: true, scripts: INERT_HASHES }
   const context = vm.createContext({ ...fs, join, dirname, resolve, createHash, execFileSync,
     role: h.role, repo: join(h.role, 'deploy.git'), checkout: h.checkout, lock: h.lock,
     configPath: join(h.role, 'config/deploy.json'), gitEnv: { ...process.env },

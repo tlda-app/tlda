@@ -161,7 +161,8 @@ again. Any mismatch fails the cutover and rolls back. After verification it chec
 the installed hashes once more. A rollback restores the kept scripts, verifies them
 against the hashes recorded before the deploy, and only then starts the prior role.
 Where nothing was kept yet, it still compares the installed scripts with the preflight
-hashes and refuses to start the old role if any differs.
+hashes and refuses to start the old role if any differs, or if the attempt (for example
+one recorded by an older coordinator) holds no preflight hashes to compare with.
 Post-receive discards the kept copies. Nothing is edited into the installed copies;
 change the script in the repository.
 
@@ -182,9 +183,10 @@ It is never committed. Each value reaches only the processes that use it:
 | `IMAC_PREVIEW_COURSE_PROJECT` | testing (with integration), preview-integration watcher | The assembled course's project; default `index`. |
 
 Values must be plain words or paths, and the flags must be `1` or unset; anything else
-stops the boot with the variable's name. The coordinator runs the candidate's
-`role-start.sh --check-config` before stopping anything, so a bad value, or an R that is
-missing or not executable, is found while the old role still serves. The launcher also
+stops the boot with the variable's name. The coordinator reads `imac.env` as text at the start of
+every attempt, before it builds or stops anything, and refuses a bad value or an R that is
+missing, relative or not executable while the old role still serves. It runs none of the
+candidate's code to do so; the launcher applies the same rules again when it boots. The launcher also
 unsets every role-scoped name (`TLDA_PREVIEW_*`, `TLDA_BUILD_*`, `PORT` and the rest)
 that it passes inline, so a stale export from whatever started it, or from `imac.env`,
 cannot reach a process that did not ask for it. `role-start.sh` never turns publication

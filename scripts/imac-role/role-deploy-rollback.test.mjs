@@ -118,7 +118,8 @@ function fixture(t, { pin } = {}) {
   git(checkout, 'apply', join(role, 'config/overlays/receiver.patch'))
   // Inert command markers, never the real role scripts.
   for (const [name, text] of Object.entries(INERT)) fs.writeFileSync(join(role, 'bin', name), text)
-  fs.writeFileSync(join(role, 'config/imac.env'), '')
+  fs.writeFileSync(join(role, 'R'), '#!/bin/sh\n', { mode: 0o755 })
+  fs.writeFileSync(join(role, 'config/imac.env'), `IMAC_QUARTO_R=${join(role, 'R')}\n`)
   // Some sandboxes refuse to create files with a .key suffix. The coordinator hashes this input, so
   // when it cannot exist the vm's readFileSync returns an empty buffer for exactly that path (see
   // controls); the coordinator's source is never edited, and the real read is used whenever the
@@ -208,9 +209,6 @@ function controls(h, from, to, { failCandidate = false, corruptStaged = null, dr
       context.stage = name
       events.push(name)
       if (name === 'start candidate role' && failCandidate) throw new Error('candidate control failed')
-      // The scratch role scripts are inert markers; the real configuration check runs
-      // against the real launcher in role-start-env.test.mjs.
-      if (name === 'check role configuration') return
       if (executable === 'git') execGuarded('git', args, { stdio: 'pipe' })
       else if (executable === 'sh') {
         execGuarded('sh', args, { stdio: 'pipe' })
@@ -490,6 +488,44 @@ test('a rollback that has nothing kept still refuses to start unverified scripts
   const lock = JSON.parse(fs.readFileSync(lockPath(h)))
   assert.equal(lock.phase, 'rollback-failed', 'the attempt is retained for the operator')
   assert.equal(JSON.parse(fs.readFileSync(lockPath(h))).scripts, undefined)
+})
+
+test('a rollback of an attempt with no recorded script hashes refuses to start, naming the attempt', async t => {
+  const h = fixture(t)
+  const { B, C } = h.shas
+  const c = controls(h, B, C)
+  try {
+    c.context.attempt = { sha: C, log: join(h.role, 'deploy.git/deploy-logs/legacy.log'), before: { sha: B, dirty: true } }
+    assert.throws(() => c.context.restoreRoleScripts(), new RegExp(`attempt ${C} .*legacy\\.log\\) recorded no preflight script hashes`))
+  } finally { c.close() }
+})
+
+test('a bad private configuration is refused before the build, with nothing stopped or written', async t => {
+  const h = fixture(t)
+  const { B, C } = h.shas
+  const envFile = join(h.role, 'config/imac.env')
+  const good = fs.readFileSync(envFile, 'utf8')
+  for (const [name, text, pattern] of [
+    ['no R configured', '', /IMAC_QUARTO_R .* absolute path to an executable file \(got ''\)/],
+    ['R that does not exist', 'IMAC_QUARTO_R=/nonexistent/R\n', /IMAC_QUARTO_R .* \(got '\/nonexistent\/R'\)/],
+    ['R that is not executable', `IMAC_QUARTO_R=${envFile}\n`, /IMAC_QUARTO_R .* executable file/],
+    ['relative R', 'IMAC_QUARTO_R=R\n', /absolute path/],
+    ['malformed value', `${good}IMAC_PREVIEW_COURSE_PROJECT="in'dex"\n`, /IMAC_PREVIEW_COURSE_PROJECT .* plain word or path/],
+    ['flag that is not 1', `${good}IMAC_TESTING_PREVIEW_INTEGRATION=yes\n`, /IMAC_TESTING_PREVIEW_INTEGRATION .* must be 1 or unset \(got 'yes'\)/],
+  ]) {
+    fs.writeFileSync(envFile, text)
+    const actionsBefore = actionsOf(h)
+    const c = controls(h, B, C)
+    try {
+      await assert.rejects(c.context.pre(), pattern, name)
+      assert.equal(c.events.includes('clone candidate'), false, `${name}: nothing was prepared`)
+      assert.equal(c.events.includes('stop role and release ports'), false, `${name}: nothing was stopped`)
+    } finally { c.close() }
+    assert.equal(actionsOf(h), actionsBefore)
+    assert.equal(fs.existsSync(lockPath(h)), false)
+    assert.deepEqual(leftovers(h), [])
+  }
+  fs.writeFileSync(envFile, good)
 })
 
 // Layer B: real git transport and hooks. The scratch pre-receive hook is an inert

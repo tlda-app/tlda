@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync, closeSync } from 'node:fs'
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, closeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -173,7 +173,7 @@ function restoreRoleScripts() {
   if (!attempt.scripts) {
     // Nothing was kept, so nothing was meant to change; the installed scripts must still be the verified ones.
     const expected = attempt.before?.scripts
-    if (!expected) { emit('rollback: no preflight script hashes were recorded for this attempt; installed scripts not compared'); return }
+    if (!expected) throw new Error(`rollback refuses to start: attempt ${attempt.sha} (${attempt.log}) recorded no preflight script hashes, so the installed scripts cannot be verified`)
     const found = scriptDigests(binDir)
     const changed = scriptNames().filter(name => found[name] !== expected[name])
     if (changed.length) throw new Error(`rollback refuses to start: installed ${changed.join(', ')} differ from the verified preflight scripts and nothing was kept to restore them from`)
@@ -194,6 +194,28 @@ function restoreRoleScripts() {
   const restored = scriptDigests(binDir)
   for (const name of scriptNames()) if (restored[name] !== before[name]) throw new Error(`restored ${name} is ${restored[name]}; the prior verified script was ${before[name]}`)
   emit('rollback: prior role scripts restored and verified')
+}
+// The settings the launcher will boot with, read as text and judged without running
+// anything: not the candidate's launcher, which an older candidate would run as a real
+// boot. The launcher checks the same rules again when it starts. A line the text cannot
+// show, such as a conditional assignment, is left to that second check.
+function checkRoleConfiguration() {
+  const file = join(role, 'config/imac.env')
+  const values = {}
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    const match = line.match(/^\s*(?:export\s+)?(IMAC_[A-Z0-9_]+)=(.*?)\s*$/)
+    if (match) values[match[1]] = match[2].replace(/^(["'])(.*)\1$/, '$2')
+  }
+  for (const name of ['IMAC_QUARTO_R', 'IMAC_EXECUTOR_BUILD_UTILITY_SMALL', 'IMAC_TESTING_PREVIEW_INTEGRATION', 'IMAC_PREVIEW_COURSE_PROJECT']) {
+    if (name in values && !/^[A-Za-z0-9_./-]*$/.test(values[name])) throw new Error(`${name} in ${file} must be a plain word or path`)
+  }
+  const r = values.IMAC_QUARTO_R || ''
+  let usable = r.startsWith('/')
+  try { if (usable) { accessSync(r, constants.X_OK); usable = statSync(r).isFile() } } catch { usable = false }
+  if (!usable) throw new Error(`IMAC_QUARTO_R in ${file} must name the R that carries the course packages as an absolute path to an executable file (got '${r}')`)
+  for (const name of ['IMAC_EXECUTOR_BUILD_UTILITY_SMALL', 'IMAC_TESTING_PREVIEW_INTEGRATION']) {
+    if (name in values && !['', '1'].includes(values[name])) throw new Error(`${name} in ${file} must be 1 or unset (got '${values[name]}')`)
+  }
 }
 function overlay(cfg = readJson(configPath)) {
   const item = cfg.receiverOverlay
@@ -419,6 +441,7 @@ async function pre() {
   try {
     stage = 'preflight'
     cfg = loadConfig()
+    checkRoleConfiguration()
     if (cfg.heldSourceRecovery && !attempt.recoveryOf) throw new Error('held recovery config requires its retained stopped attempt')
     attempt.before = snapshot()
     const hold = cfg.rollbackStartHold
@@ -483,10 +506,6 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
     if (builtStatus.split('\n').filter(Boolean).some(line => !receiverPaths.map(path => ` M ${path}`).includes(line))) throw new Error(`candidate build changed source outside receiver overlay:\n${builtStatus}`)
     checkOverlay(attempt.candidate, item)
     emit(`candidate role scripts: ${JSON.stringify(candidateScripts(attempt.candidate))}`)
-    // The candidate's own launcher validates the private configuration it will boot with,
-    // before anything is stopped (one implementation: it refuses, with the setting's name,
-    // on a missing or non-executable R and on a malformed value).
-    await run('check role configuration', 'sh', [join(attempt.candidate, 'scripts/imac-role/role-start.sh'), '--check-config'], { env: { ...gitEnv, HOME: dirname(dirname(role)) } })
     if (JSON.stringify(snapshot()) !== JSON.stringify(attempt.before)) throw new Error('current checkout or deployment inputs changed while preparing; refusing cutover')
     checkAbort()
     attempt.phase = 'cutover'; save()

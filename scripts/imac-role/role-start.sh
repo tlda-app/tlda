@@ -66,13 +66,6 @@ for name in PORT TLDA_CONFIG_DIR TLDA_FLEET_DB PROJECTS_DIR TLDA_STATIC_DIR TLDA
   unset "$name"
 done
 
-# Validation only: the deploy coordinator runs this on the candidate's launcher
-# before it stops the role, so a bad value is found while the old role still serves.
-if [ "${1:-}" = "--check-config" ]; then
-  echo "role-start: configuration ok (R: $IMAC_QUARTO_R)"
-  exit 0
-fi
-
 # WHICH R RENDERS A DOCUMENT IS A PROPERTY OF THIS BOX, NOT OF ONE PROCESS.
 # This machine has two R installations and only one of them carries the course's
 # packages: /usr/local/bin/R is R 4.1 with `gt` (and the rest); the Homebrew R
