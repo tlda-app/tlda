@@ -43,6 +43,7 @@ import { clearChromeCondition, setChromeCondition } from '../chrome/conditions.t
 import { noteProjection, recordFilterNameIds } from './chat-freeze-probe.mjs'
 import { dispatchFilterEvent, dispatchFilterEvents, setChatSubscriptionTransport, refreshChatSubscriptionIdentity, resubscribeAll } from './chat-subscription.mjs'
 import { probe } from '../perf-probe.ts'
+import { agentDeltaRowsToHold } from './agent-delta-held.mjs'
 import { DATABASE_HTTP, DATABASE_WS } from '../activeConfig.ts'
 import { completedLoginIdentity, completedRegistrationIdentity, isUsableIdentityName, sanitizeIdentityName, storedIdentityLoginFailureAction } from './identity-persistence.mjs'
 import { resetWsRequestIdleTimers, startWsRequest, WsReconnectBuffer } from '../../shared/fleet-browser-transport.mjs'
@@ -1362,7 +1363,8 @@ export function connect() {
       // Incremental fleet state — changed/removed agents and bounded task deltas.
       if (eventType === 'agents-delta') {
         _lastAgentsDeltaAt = Date.now()
-        applyAgentDelta(data.changed || [], data.removed || [], data.agentTotals)
+        const held = new Set(_agents.map(a => a.id))
+        applyAgentDelta(agentDeltaRowsToHold(data.changed, id => held.has(id)), data.removed || [], data.agentTotals)
         applyTaskDelta(data.task_delta)
         applyFleetEphemeral(data)
         return
