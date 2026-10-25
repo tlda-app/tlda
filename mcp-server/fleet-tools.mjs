@@ -5184,10 +5184,15 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
           isError: true,
         };
       }
+      // The launcher's own account of the kickoff, when the reply carries one
+      // (agent-launch/index.mjs deliverClaudeKickoff).
+      const kickoff = data.kickoff
+        ? `\nkickoff: ${data.kickoff}${data.kickoffNote ? ` — ${data.kickoffNote}` : ''}`
+        : '';
       return {
         content: [{
           type: 'text',
-          text: `wake ${label}.\n\n${observedTerminalReport(label, pane.text)}`,
+          text: `wake ${label}.${kickoff}\n\n${observedTerminalReport(label, pane.text)}`,
         }],
       };
     } catch (e) {

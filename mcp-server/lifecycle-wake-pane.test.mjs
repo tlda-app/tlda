@@ -108,3 +108,20 @@ test('a wake with a readable terminal keeps its exact success shape', async () =
   assert.equal(m[1], m[3])
   assert.equal(m[2], PANE_TEXT)
 })
+
+test('a wake reply carrying the kickoff says so after the label', async () => {
+  captureMode = 'ok'
+  try {
+    lifecycleReply = { agent: 'agent-x', kickoff: 'delivered' }
+    let text = (await handleFleetTool('lifecycle', { action: 'wake', agent: 'agent-x' })).content[0].text
+    assert.match(text, /^wake agent-x\.\nkickoff: delivered\n\nI, tlda, looked at agent-x's terminal/)
+
+    lifecycleReply = { agent: 'agent-x', kickoff: 'submission-outcome-unknown', kickoffNote: 'Submission of the kickoff was attempted in fleet-agent-x, outcome unknown: tmux send-keys failed: no server. Claude was left running and nothing was typed again.' }
+    const result = await handleFleetTool('lifecycle', { action: 'wake', agent: 'agent-x' })
+    text = result.content[0].text
+    assert.equal(result.isError, undefined)
+    assert.match(text, /^wake agent-x\.\nkickoff: submission-outcome-unknown — Submission of the kickoff was attempted in fleet-agent-x, outcome unknown: tmux send-keys failed: no server\. Claude was left running and nothing was typed again\.\n\nI, tlda, looked at/)
+  } finally {
+    lifecycleReply = { agent: 'agent-x' }
+  }
+})
