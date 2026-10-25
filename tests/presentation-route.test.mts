@@ -158,17 +158,21 @@ test('a mode switch keeps the classroom marker and nothing else', () => {
   )
 })
 
-test('both TocTab load branches derive pairing from page-info, not just the single-doc one', async () => {
+test('the TocTab load path derives pairing from page-info when it loads a toc.json', async () => {
   const { readFileSync } = await import('node:fs')
-  // The live defect on served `fcf884ccd`: the ordinary book path renders the
-  // book's toc.json, and the book branch called `setHtmlToc(toc)` directly —
-  // the `loadPageInfo`/`enrichTocWithPageInfo` fallback lived only in the
-  // single-document branch, so the ordinary ToC had zero chips. Both branches
-  // must derive. This fails on the parent (one call site) and passes after.
+  // The live defect on served `fcf884ccd`: the ordinary book path rendered the
+  // book's toc.json with zero deck chips because only one load branch derived the
+  // pairing from page-info. The book branch (`loadHtmlToc(book.bookName)`) was
+  // deleted with book-as-project (b1babe9cf, 2026-10-07: a book is derived from
+  // its members), so the single-document path is the one place a loaded toc.json
+  // becomes rows. It must pass through `enrichTocWithPageInfo`, and nothing that
+  // loads a toc.json for a non-deck may set the rows without it.
   const src = readFileSync(new URL('../src/panels/TocTab.tsx', import.meta.url), 'utf8')
-  const bookBranch = src.slice(src.indexOf('if (!book) return'), src.indexOf('}, [book?.bookName, reloadCount])'))
-  assert.ok(bookBranch.includes('loadHtmlToc(book.bookName)'), 'book branch loads the book toc')
-  assert.ok(bookBranch.includes('enrichTocWithPageInfo'), 'book branch derives pairing from page-info')
+  assert.equal(src.includes('loadHtmlToc(book.bookName)'), false, 'the deleted book branch must not come back unpaired')
   const callSites = src.match(/enrichTocWithPageInfo\(toc, pages\)/g) ?? []
-  assert.equal(callSites.length, 2, 'book branch and single-doc branch both derive')
+  assert.equal(callSites.length, 1, 'the one load path derives the pairing')
+  const lastLoad = src.lastIndexOf('await loadHtmlToc(')
+  const derivedAt = src.indexOf('enrichTocWithPageInfo(toc, pages)')
+  assert.ok(lastLoad < derivedAt, 'the derivation follows the load')
+  assert.equal(src.slice(lastLoad, derivedAt).includes('setHtmlToc('), false, 'the rows are not set from the raw toc.json before the derivation')
 })
