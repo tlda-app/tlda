@@ -4,7 +4,7 @@ import { chmodSync, existsSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import YAML from 'yaml'
-import { validateHostedRoleAddition, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, transitionMacRoleConfig, brokerSettingsDrift } from './config-apply-mac-role.mjs'
+import { validateHostedRoleAddition, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
@@ -463,4 +463,15 @@ test('install checks the directory and file again, so a symlink swapped in after
   symlinkSync(join(elsewhere, 'target'), join(dir, 'TLDA_LAUNCH_TOKEN'))
   assert.throws(() => installRoleSecrets(dir, filePlan), /must be a regular file, not a symlink/)
   assert.equal(existsSync(join(elsewhere, 'target')), false)
+})
+
+test('the apply runs role scripts without any launch token from its own environment', async t => {
+  const { role } = scratchSecrets(t)
+  mkdirSync(join(role, 'bin'))
+  const seenFile = join(role, 'env.txt')
+  writeFileSync(join(role, 'bin/print-env.sh'), `env > '${seenFile}'\n`)
+  await runScript(role, 'print-env.sh', { PATH: process.env.PATH, KEEP: 'kept', TLDA_LAUNCH_TOKEN: TOKEN, TLDA_LAUNCH_TOKEN_B: TOKEN })
+  const seen = readFileSync(seenFile, 'utf8')
+  assert.match(seen, /^KEEP=kept$/m)
+  assert.doesNotMatch(seen, /TLDA_LAUNCH_TOKEN/)
 })
