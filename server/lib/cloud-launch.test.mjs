@@ -77,7 +77,7 @@ test('documented refusals create no session; their messages carry status and err
     : { status: 429, body: JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: SECRET } }), retryAfter: 1200 })
   for (const [status, type] of answers) {
     const text = await message(launch(args('refused', { prompt: SECRET })))
-    assert.equal(text, `refused: routine trig_launchA for claude-cloud-a answered HTTP ${status} ${type}${status === 400 ? ' (cause: other)' : ''}; no session was created`)
+    assert.equal(text, `refused: routine trig_launchA for claude-cloud-a answered HTTP ${status} ${type}${status === 400 ? ' (likely cause: other)' : ''}; no session was created`)
   }
   assert.equal(await message(launch(args('refused'))), 'refused: routine trig_launchA for claude-cloud-a answered HTTP 429 rate_limit_error; no session was created; the fire limit resets after 1200s')
   for (const line of logged) assert.ok(!line.includes(SECRET), line)
@@ -130,7 +130,7 @@ test('the fire executor sends the documented request with the token from the nam
 test('an undocumented error type is reported as unknown_error, never as response text', async t => {
   const { logged, launch } = fixture(t, async () => ({ status: 400, body: JSON.stringify({ type: 'error', error: { type: 'prompt_or_token_sk_leak', message: SECRET } }) }))
   const text = await message(launch(args('odd')))
-  assert.equal(text, 'refused: routine trig_launchA for claude-cloud-a answered HTTP 400 unknown_error (cause: other); no session was created')
+  assert.equal(text, 'refused: routine trig_launchA for claude-cloud-a answered HTTP 400 unknown_error (likely cause: other); no session was created')
   assert.ok(logged.every(line => !line.includes('prompt_or_token')), logged.join('\n'))
 })
 
@@ -180,10 +180,19 @@ test('a refusal names the documented cause its message gives, and never the mess
   const { logged, launch } = fixture(t, async (request, n) => ({ status: 400, body: JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: said[n - 1][0] } }) }))
   for (const [message, cause] of said) {
     const text = await message_(launch(args(`cause-${cause}`)))
-    assert.equal(text, `refused: routine trig_launchA for claude-cloud-a answered HTTP 400 invalid_request_error (cause: ${cause}); no session was created`)
+    assert.equal(text, `refused: routine trig_launchA for claude-cloud-a answered HTTP 400 invalid_request_error (likely cause: ${cause}); no session was created`)
     assert.ok(!text.includes(message))
   }
   for (const line of logged) assert.ok(!line.includes(SECRET) && !line.includes('sk-ant-oat01-') && !line.includes('Routine is paused'), line)
+  // Messages that share a word with a cause but are not it.
+  for (const [text, cause] of [
+    ['Concurrent fire count exceeds limit', 'other'],
+    ['request id 1655367 invalid', 'other'],
+    ['Routine is not paused', 'other'],
+    ['Routine is unpaused but misconfigured', 'other'],
+    ['The text field must be at most 65,536 characters', 'text_too_long'],
+    ['text is too long', 'text_too_long'],
+  ]) assert.equal(providerCause({ error: { message: text } }), cause, text)
   assert.equal(providerCause({}), null)
   assert.equal(providerCause({ error: { type: 'x' } }), null)
 })

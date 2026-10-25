@@ -13,9 +13,12 @@ const ERROR_TYPES = new Set(['invalid_request_error', 'authentication_error', 'p
 export function providerCause(body) {
   const text = body?.error?.message
   if (typeof text !== 'string' || !text.trim()) return null
-  if (/\bpaused\b/i.test(text)) return 'routine_paused'
-  if (/anthropic-version/i.test(text)) return 'unsupported_version'
-  if (/65,?536|too long|exceeds?/i.test(text)) return 'text_too_long'
+  // Each cause needs its own context, so a message that merely shares a word
+  // ("not paused", a request id containing 65536, a count that "exceeds") is
+  // other. The category is an inference from wording, and is reported as one.
+  if (/\bpaused\b/i.test(text) && !/\b(?:not|isn't|is not|un)\s*paused\b/i.test(text)) return 'routine_paused'
+  if (/\banthropic-version\b/i.test(text)) return 'unsupported_version'
+  if (/\btext\b/i.test(text) && /\b65,?536\b|\btoo long\b/i.test(text)) return 'text_too_long'
   return 'other'
 }
 
@@ -67,7 +70,7 @@ export function createCloudLaunch({ machines = {}, fleetStore, fireRoutine, clou
       if (response.status !== 200 || body?.type !== 'routine_fire' || !named) {
         const errorType = body?.error === undefined ? null : ERROR_TYPES.has(body?.error?.type) ? body.error.type : 'unknown_error'
         const cause = response.status === 400 ? providerCause(body) : null
-        const answered = `${fire} answered HTTP ${response.status}${errorType ? ` ${errorType}` : ''}${cause ? ` (cause: ${cause})` : ''}`
+        const answered = `${fire} answered HTTP ${response.status}${errorType ? ` ${errorType}` : ''}${cause ? ` (likely cause: ${cause})` : ''}`
         log(`[cloud-launch] ${answered}${named ? ` naming ${named}` : ''}`)
         // A session it names may exist whatever the status. It joins as its
         // derived id by itself if it does; it is not claimed or named here.

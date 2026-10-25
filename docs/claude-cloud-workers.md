@@ -123,9 +123,9 @@ none carries the provider's message text or the prompt:
 
 The server log records the HTTP status and the API's error type (one of the
 documented types, else `unknown_error`), not the message or the prompt. A
-400 also carries its documented cause read from the message (`routine_paused`,
-`unsupported_version`, `text_too_long`, else `other`); the message text itself
-is never reported.
+400 also carries the documented cause its message likely names (`likely cause:`
+`routine_paused`, `unsupported_version`, `text_too_long`, else `other`), an
+inference from wording; the message text itself is never reported.
 
 Workers that were configured as `hostedEvents` bindings move once, when
 `cloudMachines` is added:
