@@ -66,4 +66,3 @@ test('the shape and snapshot routes refuse a record with no typeName and store a
     rmSync(root, { recursive: true, force: true })
   }
 })
-
