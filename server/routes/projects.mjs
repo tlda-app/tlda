@@ -73,7 +73,7 @@ import { clipRecordingData, readRecordingPublication, writeCandidateClip, writeO
 import { materializeRecordingAudioClip } from '../lib/recording-audio-clip.mjs'
 import { isManagedSourcePath, normalizeSourceManifest, referencedRootsFromPaths, sourceManifestContext } from '../../shared/source-manifest.mjs'
 import historyRoutes from './history.mjs'
-import { getRoomRecords, getRecord, putShape, updateShape, deleteShape, onShapeChange, getOrCreateRoom, broadcastSignal, getLastSignal, onSignal, replaceRoomSnapshot, getShapesAt, emitGlobalEvent, onGlobalEvent } from '../lib/sync-rooms.mjs'
+import { getRoomRecords, getRecord, putShape, updateShape, deleteShape, onShapeChange, getOrCreateRoom, broadcastSignal, getLastSignal, onSignal, replaceRoomSnapshot, getShapesAt, emitGlobalEvent, onGlobalEvent, UntypedRoomRecordError } from '../lib/sync-rooms.mjs'
 import { getActiveEnvName, getFleetServerUrl, getServerUrl } from '../../shared/config.mjs'
 import { FORMATS_WITH_OWN_PAGE_INFO } from '../../shared/document-formats.mjs'
 import { gitBlobId } from '../../shared/git-blob-id.mjs'
@@ -2014,7 +2014,7 @@ router.post('/:name/shapes', requireOperatorWrite, async (req, res) => {
     await putShape(syncRoomName(req.params.name), shape)
     res.json({ ok: true, id: shape.id })
   } catch (e) {
-    res.status(500).json({ error: e.message })
+    res.status(e instanceof UntypedRoomRecordError ? 400 : 500).json({ error: e.message })
   }
 })
 
@@ -2498,7 +2498,7 @@ router.post('/:name/snapshot', requireOperatorWrite, async (req, res) => {
     replaceRoomSnapshot(syncRoomName(req.params.name), snapshot)
     res.json({ ok: true })
   } catch (e) {
-    res.status(500).json({ error: e.message })
+    res.status(e instanceof UntypedRoomRecordError ? 400 : 500).json({ error: e.message })
   }
 })
 

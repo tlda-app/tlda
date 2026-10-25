@@ -122,7 +122,7 @@ import { hostedCompletionOwner, needsLocalAttachmentCopy } from './lib/hosted-co
 import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-events.mjs'
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
-import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot } from './lib/sync-rooms.mjs'
+import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot, assertTypedRoomRecord } from './lib/sync-rooms.mjs'
 import { classroomRoomAccess } from '../shared/classroom-rooms.mjs'
 import { roomAccessFor } from './lib/room-access.mjs'
 import * as tldaFeedback from './lib/tlda-feedback.mjs'
@@ -6601,6 +6601,7 @@ app.use('/api/classroom', createClassroomRouter({
   // not have yet (a layer nobody has opened) gets that page with it. Answers
   // with the ids it read back afterwards, not the ids it was asked to write.
   putRoomRecords: async (roomId, records) => {
+    for (const record of records) assertTypedRoomRecord(record, roomId)
     const room = await getOrCreateRoom(roomId)
     await room.updateStore(store => {
       for (const record of records) {
