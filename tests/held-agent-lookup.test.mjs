@@ -158,3 +158,25 @@ test('an ID removed before its request goes out is not stuck', async () => {
   await new Promise(r => setTimeout(r, 30))
   assert.deepEqual(calls, [['fleet:a']], 'and can be asked for again later')
 })
+
+test('an answer sent before a reset is dropped, and the agent asked for again', async () => {
+  const held = new Set()
+  const applied = []
+  const answers = []
+  const lookup = createHeldAgentLookup({
+    isHeld: id => held.has(id),
+    fetchAgents: ids => new Promise(resolve => answers.push(version => resolve(ids.map(id => ({ id, v: version }))))),
+    apply: rows => rows.forEach(r => { held.add(r.id); applied.push(`${r.id}:${r.v}`) }),
+    schedule: fn => { queueMicrotask(fn); return 1 }, delayMs: 0,
+  })
+  lookup(['fleet:a'])
+  await new Promise(r => setTimeout(r, 0))        // request 1 is out
+  lookup.reset()                                  // updateAgents replaced the store; fleet:a is not in it
+  answers[0]('pre-reset')                         // the old answer arrives
+  await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual(applied, [], 'the pre-reset row is not admitted')
+  assert.equal(answers.length, 2, 'fleet:a is asked for again in the new epoch')
+  answers[1]('current')
+  await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual(applied, ['fleet:a:current'])
+})

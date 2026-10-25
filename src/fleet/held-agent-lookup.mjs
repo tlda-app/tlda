@@ -30,6 +30,9 @@ export function createHeldAgentLookup({
   const outstanding = new Set()
   const changedMeanwhile = new Set()
   const removedMeanwhile = new Set()
+  // reset() replaces what the tab holds, so an answer to a request sent before
+  // it describes a store that no longer exists.
+  let epoch = 0
   let timer = null
 
   function arm() {
@@ -58,12 +61,25 @@ export function createHeldAgentLookup({
     for (let i = 0; i < ids.length; i += chunk) {
       const batch = ids.slice(i, i + chunk)
       for (const id of batch) outstanding.add(id)
+      const sentIn = epoch
       let agents
       try {
         agents = await fetchAgents(batch)
       } catch {
         for (const id of batch) outstanding.delete(id)
         failed(batch)
+        continue
+      }
+      if (sentIn !== epoch) {
+        // Sent before a reset: drop the answer, and ask again in this epoch for
+        // whatever the tab still does not hold.
+        for (const id of batch) {
+          outstanding.delete(id)
+          changedMeanwhile.delete(id)
+          removedMeanwhile.delete(id)
+          if (isHeld(id)) asked.delete(id)
+          else pending.add(id)
+        }
         continue
       }
       const fresh = []
@@ -118,6 +134,7 @@ export function createHeldAgentLookup({
   // On reconnect or a full agent reset: ask again for the IDs whose retries ran
   // out, and forget which IDs the server did not know.
   ensureHeld.reset = () => {
+    epoch += 1
     unknown.clear()
     for (const id of stopped) {
       attempts.delete(id)
