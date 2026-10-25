@@ -45,6 +45,7 @@ import { resolveRepoRoot, findFreePort } from './dev-vite.mjs'
 import { spawnDetachedServer } from './server-start.mjs'
 import { STARTUP_TRACE_FLAG } from '../../shared/startup-trace.mjs'
 import { findTailscaleIPv4 } from './share-url.mjs'
+import { pickReachableHost } from './preview-host.mjs'
 import { acquireLease, releaseLease, listLeases } from './resource-leases.mjs'
 import { natsServerBinary, startPreviewBroker, stopPreviewBroker } from './preview-broker.mjs'
 import YAML from 'yaml'
@@ -350,29 +351,9 @@ function magicDnsName() {
   }
 }
 
-/**
- * Best reachable host that the dev cert actually covers. MagicDNS name first
- * (resolves on every tailnet device, nicest URL), then the 100.x IP, both gated
- * on being present in the cert SANs so we never print a cert-mismatch URL.
- */
+// See pickReachableHost for the order, and why an http preview names the IP.
 export function resolveReachableHost() {
-  const scheme = hasTls ? 'https' : 'http'
-  const sans = certSans()
-  const magic = magicDnsName()
-  const ip = findTailscaleIPv4()
-
-  if (magic && (!hasTls || sans.dns.has(magic))) {
-    return { scheme, host: magic, shareable: true, kind: 'magicdns' }
-  }
-  if (ip && (!hasTls || sans.ips.has(ip))) {
-    return { scheme, host: ip, shareable: true, kind: 'tailscale-ip' }
-  }
-  if (ip) {
-    return { scheme, host: ip, shareable: true, kind: 'tailscale-ip-uncerted',
-      warn: `cert has no SAN for ${ip} — the browser will warn` }
-  }
-  return { scheme, host: 'localhost', shareable: false, kind: 'localhost',
-    reason: 'no Tailscale MagicDNS name or 100.x IP on this machine' }
+  return pickReachableHost({ hasTls, sans: certSans(), magic: magicDnsName(), ip: findTailscaleIPv4() })
 }
 
 // ---- throwaway config pointing the SPA back at the reachable host ----
