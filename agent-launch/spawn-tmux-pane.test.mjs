@@ -86,7 +86,7 @@ test('a workspace mismatch is logged by name and terminates only its launch pane
   const { dir, socket, tmux } = rig(t, 'workspace-mismatch')
   const log = join(dir, 'crash.log')
   // This is a terminal fixture, not another Claude agent or provider call.
-  const pane = 'Accessing workspace:\n\n/other/project\n\nQuick safety check: Is this a project you created or one you trust?\n❯ No, exit\n  Yes, I trust this folder\nEnter to confirm\n'
+  const pane = "Accessing workspace:\n\n/other/project\n\nQuick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.\n\nClaude Code'll be able to read, edit, and execute files here.\n\nSecurity guide\n\n❯ No, exit\n  Yes, I trust this folder\n\nEnter to confirm · Esc to cancel\n"
   const script = join(dir, 'dialog.txt')
   const { writeFileSync } = await import('node:fs')
   writeFileSync(script, pane)
