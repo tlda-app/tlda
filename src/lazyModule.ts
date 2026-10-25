@@ -22,6 +22,33 @@ export function lazyModule<T>(importer: () => Promise<T>): LazyModule<T> {
   }
 }
 
+// Starts loading `lazy` once the page has loaded and the browser is idle, so a
+// module needed on a user action is usually there before the action. A failed
+// prefetch is dropped like any failed load; the action's own load tries again.
+export function prefetchWhenIdle<T>(lazy: LazyModule<T>, win: Window = window) {
+  const idle = win.requestIdleCallback?.bind(win) ?? ((run: () => void) => win.setTimeout(run, 1))
+  const start = () => { idle(() => { void lazy.load().catch(() => {}) }) }
+  if (win.document.readyState === 'complete') start()
+  else win.addEventListener('load', start, { once: true })
+}
+
+// While a module an element needs is loading, keys and pastes aimed at that
+// element are refused: none reaches the canvas as a shortcut, and none is
+// applied in part once the module arrives. Returns the cleanup.
+export function refuseInputWhileLoading(el: HTMLElement) {
+  el.tabIndex = -1
+  el.focus()
+  const refuse = (e: Event) => {
+    e.preventDefault()
+    e.stopPropagation()
+  }
+  for (const type of ['keydown', 'keypress', 'beforeinput', 'paste']) el.addEventListener(type, refuse, true)
+  return () => {
+    for (const type of ['keydown', 'keypress', 'beforeinput', 'paste']) el.removeEventListener(type, refuse, true)
+    el.removeAttribute('tabindex')
+  }
+}
+
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }

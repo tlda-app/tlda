@@ -58,10 +58,12 @@ import { cancelWMDrop, currentWMDropPointer, finishWMDrop, updateWMDrop } from '
 
 // CodeMirror imports
 import type { EditorView } from '@codemirror/view'
-import { lazyModule, useLazyModule } from '../lazyModule'
+import { lazyModule, prefetchWhenIdle, refuseInputWhileLoading, useLazyModule } from '../lazyModule'
 
-// CodeMirror loads when a note is first edited; see mathNoteCodeMirror.
+// CodeMirror is not in the main chunk; see mathNoteCodeMirror. It is fetched
+// once the app is idle, so it is normally there before a note is edited.
 const mathNoteEditorModule = lazyModule(() => import('./mathNoteCodeMirror'))
+if (typeof window !== 'undefined') prefetchWhenIdle(mathNoteEditorModule)
 
 function currentManagedSurfaceOwner() {
   if (!isDeviceReady()) return { userId: '', deviceId: '' }
@@ -340,8 +342,6 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
     const isEditing = editor.getEditingShapeId() === shape.id
     const cmContainerRef = useRef<HTMLDivElement>(null)
     const cmViewRef = useRef<EditorView | null>(null)
-    // Keys typed while CodeMirror is loading, replayed into it once it has.
-    const pendingKeysRef = useRef<KeyboardEvent[]>([])
     const { mod: cm6, error: editorLoadError, retry: retryEditorLoad } = useLazyModule(mathNoteEditorModule, isEditing)
     const [localText, setLocalText] = useState(shape.props.text || '')
     const [previewHtml, setPreviewHtml] = useState('')
@@ -592,24 +592,12 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
       }
     }, [isEditing, shape.props.autoSize, shape.props.text, shape.props.w, shape.props.h, shape.props.collapsed])
 
-    // Until CodeMirror has loaded, keys typed into a note being edited are held
-    // and replayed into the editor, rather than reaching the canvas.
+    // If a note is edited before CodeMirror has loaded, the note says
+    // "Loading editor…" and refuses keys and pastes until it has.
     useEffect(() => {
       const host = cmContainerRef.current
       if (!isEditing || cm6 || !host) return
-      host.tabIndex = -1
-      host.focus()
-      const hold = (e: KeyboardEvent) => {
-        if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta' || e.key === 'CapsLock') return
-        e.preventDefault()
-        e.stopPropagation()
-        pendingKeysRef.current.push(e)
-      }
-      host.addEventListener('keydown', hold, true)
-      return () => {
-        host.removeEventListener('keydown', hold, true)
-        host.removeAttribute('tabindex')
-      }
+      return refuseInputWhileLoading(host)
     }, [isEditing, cm6])
 
     // Create/destroy CodeMirror when editing state changes
@@ -619,13 +607,12 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
           cmViewRef.current.destroy()
           cmViewRef.current = null
         }
-        pendingKeysRef.current = []
         setIsVimInsert(false)
         setVimMode('normal')
         return
       }
       if (!cm6) return
-      const { EditorView, EditorState, keymap, Prec, vim, getCM, Vim, CM5, latex, cmTheme, noKeyboardOnTouch, replayHeldKeys } = cm6
+      const { EditorView, EditorState, keymap, Prec, vim, getCM, Vim, CM5, latex, cmTheme, noKeyboardOnTouch } = cm6
 
       const exitEditing = () => {
         editor.setEditingShape(null)
@@ -803,11 +790,6 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
           Vim.handleKey(cm, ':', 'user')
         }
       }
-
-      // Keys typed while CodeMirror was loading go in now, in order.
-      const held = pendingKeysRef.current
-      pendingKeysRef.current = []
-      if (!replayHeldKeys(view, held, !!cm)) exitEditing()
 
       return () => {
         view.dom.removeEventListener('focus', onCmFocus, true)
