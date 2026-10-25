@@ -25,7 +25,8 @@ at the disk sink (`shared/client-profile-metadata.mjs`):
 - Performance time origin and monotonic start/end milliseconds.
 - The sampling interval the browser reported (`sampleIntervalMs`), the
   interval it delivered (`measuredCadenceMs`, the median gap between samples,
-  derived by the sink from the trace), sample count, configured buffer
+  derived by the sink from the client's converted sample timestamps rather than
+  measured independently), sample count, configured buffer
   capacity, longest observed task and long-task-observer availability. Read
   `measuredCadenceMs` before attributing time: a window delivered at ~200 ms
   credits each sample with gap it did not spend.

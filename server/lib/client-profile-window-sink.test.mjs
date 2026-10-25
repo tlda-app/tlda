@@ -260,3 +260,29 @@ test('a window records the cadence it was delivered at, not only the one reporte
     assert.equal(profile.tlda.measuredCadenceMs, 202)
   } finally { rmSync(baseDir, { recursive: true, force: true }) }
 })
+
+test('the delivered cadence is a true median and ignores unusable gaps', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'clientprof-cadence-median-'))
+  try {
+    const handler = createClientProfileWindowHandler({ baseDir, log: silent })
+    const tab = 'tabalpha'
+    const cases = [
+      // Two gaps, 10 and 100: the median is their mean, not the upper one.
+      { at: '2026-09-19T02:00:00.000Z', timestamps: [0, 10, 110], expected: 55 },
+      // A missing timestamp converts to NaN gaps, which are left out.
+      { at: '2026-09-19T02:00:10.000Z', timestamps: [0, 10, undefined, 30, 40], expected: 10 },
+      // Nothing finite to measure.
+      { at: '2026-09-19T02:00:20.000Z', timestamps: [0, undefined], expected: null },
+    ]
+    for (const { at, timestamps, expected } of cases) {
+      const body = windowCarrying('frame', at)
+      body.trace.samples = timestamps.map(timestamp => ({ timestamp, stackId: 0 }))
+      const metadata = { version: 1, tabId: tab, startedAtMs: 0, endedAtMs: 200, sampleIntervalMs: 10 }
+      await handler({ body: { ...body, tab, metadata } }, fakeRes())
+      const dir = clientProfileDirFor(baseDir)
+      const file = files(dir).find(name => name.includes(at.replace(/[:.]/g, '-')))
+      const profile = JSON.parse(readFileSync(join(dir, file), 'utf8'))
+      assert.equal(profile.tlda.measuredCadenceMs, expected, `timestamps ${JSON.stringify(timestamps)}`)
+    }
+  } finally { rmSync(baseDir, { recursive: true, force: true }) }
+})
