@@ -62,3 +62,18 @@ test('large batches are split, and a failed request can be asked again', async (
   await tick()
   assert.deepEqual(requests, [100, 100, 50, 1], 'an ID whose request failed is asked again')
 })
+
+test('an ID the server does not know is asked for once, not on every render', async () => {
+  const requests = []
+  const lookup = createHeldAgentLookup({
+    isHeld: () => false,
+    fetchAgents: async ids => { requests.push(ids); return [] },
+    apply: () => {},
+    delayMs: 1,
+  })
+  lookup(['fleet:gone'])
+  await tick()
+  lookup(['fleet:gone'])
+  await tick()
+  assert.deepEqual(requests, [['fleet:gone']])
+})
