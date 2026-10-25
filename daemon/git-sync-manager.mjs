@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFile as execFileCb } from 'node:child_process'
+import { recoverGitConfigLock } from './git-config-lock.mjs'
 import { promisify } from 'node:util'
 import { createEditClusterDebouncer } from './edit-cluster.mjs'
 import { createGitProjectSync, safeRefPart } from './git-project-sync.mjs'
@@ -81,7 +82,7 @@ export function describeRecoveryProbeFailure({ project, sourceDir, error, observ
     + `(recovery probe failed at ${when}): ${detail}`
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onWatcherStartFailed = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
 
   // The project remote carries this daemon's token as URL userinfo, and it is
@@ -304,8 +305,13 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
 
   async function configureProjectRemote(project, sourceDir, serverOverride = null, tokenOverride = undefined) {
     const remoteUrl = projectRemoteUrl(project, serverOverride, tokenOverride)
+    await recoverGitConfigLock({ sourceDir, execFile, log })
     const { stdout } = await execFile('git', ['remote'], { cwd: sourceDir, encoding: 'utf8' })
     const hasTransportRemote = stdout.split(/\r?\n/).includes('tlda')
+    if (hasTransportRemote) {
+      const current = await execFile('git', ['remote', 'get-url', 'tlda'], { cwd: sourceDir, encoding: 'utf8' })
+      if (current.stdout.trim() === remoteUrl) return remoteUrl
+    }
     await execFile('git', ['remote', hasTransportRemote ? 'set-url' : 'add', 'tlda', remoteUrl], { cwd: sourceDir })
     return remoteUrl
   }
@@ -732,6 +738,11 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       try {
         await start({ ...item, mainFile: project?.mainFile || item.mainFile || null }, { prepareOnly })
       } catch (error) {
+        const observedAt = new Date().toISOString()
+        const reason = `Project ${item.project} source watcher initialization failed at ${observedAt}: ${error.message}`
+        log.error?.(reason)
+        try { await onWatcherStartFailed({ project: item.project, sourceDir: item.sourceDir, reason, observedAt }) }
+        catch (reportError) { log.error?.(`${item.project}: watcher startup failure report failed: ${reportError.message}`) }
         failures.push(new Error(`${item.project}: ${error.message}`, { cause: error }))
       }
     }
