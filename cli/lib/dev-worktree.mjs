@@ -47,7 +47,7 @@ import { STARTUP_TRACE_FLAG } from '../../shared/startup-trace.mjs'
 import { findTailscaleIPv4 } from './share-url.mjs'
 import { pickReachableHost } from './preview-host.mjs'
 import { acquireLease, releaseLease, listLeases } from './resource-leases.mjs'
-import { preflightSandboxRoot, sandboxDaemonEnv, writeSandboxDaemonToken } from './sandbox-daemon-token.mjs'
+import { preflightSandboxRoot, sandboxDaemonEnv, writeFileReplacing, writeSandboxDaemonToken } from './sandbox-daemon-token.mjs'
 import { natsServerBinary, startPreviewBroker, stopPreviewBroker } from './preview-broker.mjs'
 import YAML from 'yaml'
 import { validateDaemonConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
@@ -402,8 +402,8 @@ function writePreviewConfig(branch, base, { realFleet = false, tokens = null, re
     if (requireFleetAuth) serverYaml.push('requireFleetAuthentication: true')
   }
   serverYaml.push(...brokerYaml)
-  writeFileSync(join(dir, 'server.yaml'), serverYaml.length ? `${serverYaml.join('\n')}\n` : '')
-  writeFileSync(join(dir, 'daemon.yaml'), [
+  writeFileReplacing(join(dir, 'server.yaml'), serverYaml.length ? `${serverYaml.join('\n')}\n` : '', 0o644)
+  writeFileReplacing(join(dir, 'daemon.yaml'), [
     'environments:',
     `  default: ${JSON.stringify(configName(branch))}`,
     '  values:',
@@ -412,7 +412,7 @@ function writePreviewConfig(branch, base, { realFleet = false, tokens = null, re
     `      store: ${JSON.stringify(base)}`,
     `      licenseKey: ${JSON.stringify(source.licenseKey ?? '')}`,
     '',
-  ].join('\n'))
+  ].join('\n'), 0o644)
 }
 
 function removePreviewConfig(branch) {
@@ -820,7 +820,11 @@ export async function cmdServeWorktree(args) {
   // its config dirs before the first write.
   if (flags.has('gated') && flags.has('sandbox')) {
     try {
-      preflightSandboxRoot({ root: stateDir(branch), configDirs: [previewConfigDir(branch), daemonConfigDir(branch)] })
+      preflightSandboxRoot({
+        root: stateDir(branch),
+        configDirs: [previewConfigDir(branch), daemonConfigDir(branch)],
+        files: [previewConfigDir(branch), daemonConfigDir(branch)].flatMap(dir => ['server.yaml', 'daemon.yaml', 'tokens.json'].map(file => join(dir, file))),
+      })
     } catch (error) {
       console.error(error.message)
       process.exit(1)
@@ -1000,8 +1004,8 @@ export async function cmdServeWorktree(args) {
     // machine_id = no eviction). TLDA_ENV selects the sandbox environment.
     const dcfg = daemonConfigDir(branch)
     mkdirSync(dcfg, { recursive: true })
-    writeFileSync(join(dcfg, 'server.yaml'), '')
-    writeFileSync(join(dcfg, 'daemon.yaml'), YAML.stringify(sandboxDaemonConfigFor(branch, base, sandboxDaemonConfig)))
+    writeFileReplacing(join(dcfg, 'server.yaml'), '', 0o644)
+    writeFileReplacing(join(dcfg, 'daemon.yaml'), YAML.stringify(sandboxDaemonConfigFor(branch, base, sandboxDaemonConfig)), 0o644)
     // A gated sandbox's daemon, and the agents it starts (they resolve their
     // token from this config dir too), carry the preview's own RW token; with
     // none, /nats refuses them and the sandbox has no fleet.

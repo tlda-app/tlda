@@ -7,7 +7,7 @@
 // a file left 0644 by anything earlier ends 0600.
 import { chmodSync, lstatSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 // Credentials a sandbox daemon must never inherit from the shell that started
 // it: an inherited TLDA_TOKEN outranks the sandbox's tokens.json, so a daemon
@@ -21,13 +21,35 @@ export function sandboxDaemonEnv(inherited, sandbox) {
   return { ...env, ...sandbox }
 }
 
+// Writes `content` to `target` without following a symlink there: an existing
+// target must be a regular file. The content goes to a fresh temp file in the
+// same dir (created exclusively, then chmod'ed to `mode`) that is renamed over
+// the target, so a file left with a wider mode ends at `mode`.
+export function writeFileReplacing(target, content, mode = 0o600) {
+  let existing = null
+  try { existing = lstatSync(target) } catch (error) { if (error.code !== 'ENOENT') throw error }
+  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+    throw new Error(`${target} exists and is ${existing.isSymbolicLink() ? 'a symlink' : 'not a regular file'}; it is not written over`)
+  }
+  const temp = join(dirname(target), `.${basename(target)}.${process.pid}.${randomBytes(6).toString('hex')}`)
+  writeFileSync(temp, content, { mode, flag: 'wx' })
+  try {
+    chmodSync(temp, mode)
+    renameSync(temp, target)
+  } catch (error) {
+    try { unlinkSync(temp) } catch { /* already gone */ }
+    throw error
+  }
+  return target
+}
+
 // Before a gated sandbox writes anything: every existing component from the
 // filesystem root down to the sandbox state root is a real directory, not a
 // symlink, owned by this user (or by root, above the state root), and each of
 // the config dirs below it that exists is too, owned by this user. A symlinked
 // root would otherwise send every config, log and token the sandbox writes to
 // wherever it points.
-export function preflightSandboxRoot({ root, configDirs = [], uid = process.getuid?.() }) {
+export function preflightSandboxRoot({ root, configDirs = [], files = [], uid = process.getuid?.() }) {
   const target = resolve(root)
   const components = []
   for (let path = target; ; path = dirname(path)) {
@@ -57,6 +79,13 @@ export function preflightSandboxRoot({ root, configDirs = [], uid = process.getu
       if (uid != null && stat.uid !== uid) throw new Error(`${path}, under the sandbox state root, is owned by uid ${stat.uid}, not this user (uid ${uid}); the gated sandbox writes nothing`)
     }
   }
+  // The exact files the sandbox will write: none may be a symlink or anything
+  // but a regular file, wherever it sits.
+  for (const file of files) {
+    let stat = null
+    try { stat = lstatSync(file) } catch (error) { if (error.code !== 'ENOENT') throw error }
+    if (stat && (stat.isSymbolicLink() || !stat.isFile())) throw new Error(`${file} is ${stat.isSymbolicLink() ? 'a symlink' : 'not a regular file'}; the gated sandbox writes nothing`)
+  }
 }
 
 export function writeSandboxDaemonToken({ root, configDir, token }) {
@@ -76,19 +105,6 @@ export function writeSandboxDaemonToken({ root, configDir, token }) {
     throw new Error(`sandbox daemon config dir ${configDir} is reached through a symlink (it resolves to ${dirReal}); the sandbox token is not written there`)
   }
   const target = join(dirReal, 'tokens.json')
-  let existing = null
-  try { existing = lstatSync(target) } catch (error) { if (error.code !== 'ENOENT') throw error }
-  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
-    throw new Error(`${target} exists and is ${existing.isSymbolicLink() ? 'a symlink' : 'not a regular file'}; the sandbox token is not written over it`)
-  }
-  const temp = join(dirReal, `.tokens.json.${process.pid}.${randomBytes(6).toString('hex')}`)
-  writeFileSync(temp, JSON.stringify({ tokenRw: token }), { mode: 0o600, flag: 'wx' })
-  try {
-    chmodSync(temp, 0o600)
-    renameSync(temp, target)
-  } catch (error) {
-    try { unlinkSync(temp) } catch { /* already gone */ }
-    throw error
-  }
+  writeFileReplacing(target, JSON.stringify({ tokenRw: token }), 0o600)
   return target
 }

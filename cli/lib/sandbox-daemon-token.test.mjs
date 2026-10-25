@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { preflightSandboxRoot, sandboxDaemonEnv, writeSandboxDaemonToken } from './sandbox-daemon-token.mjs'
+import { preflightSandboxRoot, sandboxDaemonEnv, writeFileReplacing, writeSandboxDaemonToken } from './sandbox-daemon-token.mjs'
 
 function sandbox(t) {
   const base = mkdtempSync(join(tmpdir(), 'sandbox-token-'))
@@ -139,4 +139,31 @@ test("a sandbox root owned by another user is refused", t => {
   mkdirSync(root)
   const owner = statSync(root).uid
   assert.throws(() => preflightSandboxRoot({ root, uid: owner + 1 }), new RegExp(`owned by uid ${owner}, not this user`))
+})
+
+for (const name of ['server.yaml', 'daemon.yaml']) {
+  test(`a symlink at ${name} is refused by the preflight, and the writer will not follow it`, t => {
+    const base = freshBase(t)
+    const root = join(base, 'state')
+    const configDir = join(root, 'config')
+    mkdirSync(configDir, { recursive: true })
+    const sentinel = join(base, `sentinel-${name}`)
+    writeFileSync(sentinel, 'sentinel content')
+    const target = join(configDir, name)
+    symlinkSync(sentinel, target)
+    assert.throws(() => preflightSandboxRoot({ root, configDirs: [configDir], files: [target] }), new RegExp(`${name.replace('.', '\\.')} is a symlink`))
+    assert.throws(() => writeFileReplacing(target, 'overwritten', 0o644), /is a symlink; it is not written over/)
+    assert.equal(readFileSync(sentinel, 'utf8'), 'sentinel content')
+  })
+}
+
+test('the replacing writer writes at the given mode over a wider existing file, leaving no temp file', t => {
+  const base = freshBase(t)
+  const target = join(base, 'server.yaml')
+  writeFileSync(target, 'old: 1\n')
+  chmodSync(target, 0o666)
+  writeFileReplacing(target, 'new: 2\n', 0o644)
+  assert.equal(readFileSync(target, 'utf8'), 'new: 2\n')
+  assert.equal(mode(target), 0o644)
+  assert.deepEqual(readdirSync(base), ['server.yaml'])
 })
