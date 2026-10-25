@@ -69,7 +69,7 @@ export function replayHeldKeys(view: EditorView, keys: KeyboardEvent[], useVim: 
   const cm = useVim ? getCM(view) : null
   for (const e of keys) {
     if (cm) {
-      const vimState = (cm as any).state.vim
+      const vimState = cm.state.vim ?? undefined
       const insertMode = !!vimState?.insertMode
       const key = Vim.vimKeyFromEvent(e, vimState)
       if (key === '<Esc>' && !insertMode) return false
