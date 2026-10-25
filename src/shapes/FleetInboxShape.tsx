@@ -19,7 +19,7 @@ import {
   useValue,
 } from 'tldraw'
 import { fleetInboxProps } from '../../shared/shapes/fleet-panel-schema.mjs'
-import { labelsForAgent } from '../../shared/fleet-labels.mjs'
+import { fleetParticipantResolver } from '../fleet/participant-resolver'
 // @ts-ignore — vanilla JS module
 import { agentDisplayLabel, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
@@ -137,20 +137,6 @@ function makeChatCtx(agents: any[], tasks: any[], preambleMacros: Record<string,
     langFromFilePath,
     preambleMacros,
   }
-}
-
-function canonicalFleetParticipantId(
-  value: unknown,
-  agents: any[],
-  myId: string | null,
-  myName: string,
-): string | null {
-  if (typeof value !== 'string' || !value) return null
-  if (myId && (value === myId || value === myName)) return myId
-  const direct = agents.find((agent: any) => agent.id === value || agent.friendly_name === value)
-  if (direct?.id) return direct.id
-  const labelMatches = agents.filter((agent: any) => labelsForAgent(agent).includes(value))
-  return labelMatches.length === 1 && labelMatches[0]?.id ? labelMatches[0].id : value
 }
 
 interface RibbonTask {
@@ -421,6 +407,7 @@ function FleetInboxInner({ shape }: { shape: any }) {
   const tasks = useFleetTasks()
   const preambleMacros = useProjectPreambleMacros(projectName)
   const ctx = useMemo(() => makeChatCtx(agents, tasks, preambleMacros), [agents, tasks, preambleMacros])
+  const resolveParticipant = useMemo(() => fleetParticipantResolver(agents, myId, myName), [agents, myId, myName])
   // Drag a partner name → spawn a filtered chat (same pill drag as the agents panel).
   const { startDrag } = usePillDrag()
 
@@ -474,11 +461,11 @@ function FleetInboxInner({ shape }: { shape: any }) {
     const byPartner = new Map<string, any[]>()
     for (const ev of events) {
       if (ev.type !== 'chat') continue
-      const from = canonicalFleetParticipantId(ev.from || ev.from_id || ev.agent, agents, myId, myName)
+      const from = resolveParticipant(ev.from || ev.from_id || ev.agent)
       // A recipient that resolves to no known agent is dropped, not threaded
       // under a null partner.
       const recipients = (Array.isArray(ev.recipients) ? ev.recipients : [])
-        .map((id: string) => canonicalFleetParticipantId(id, agents, myId, myName))
+        .map((id: string) => resolveParticipant(id))
         .filter((id: string | null): id is string => !!id)
       // Determine the non-me parties. A group message has several, and belongs
       // in the thread of each of them.
@@ -517,7 +504,7 @@ function FleetInboxInner({ shape }: { shape: any }) {
     // Newest thread on top (inbox order).
     out.sort((a, b) => (a.lastTs < b.lastTs ? 1 : -1))
     return out
-  }, [events, myId, myName, agents, ctx])
+  }, [events, myId, agents, ctx, resolveParticipant])
 
   const visibleThreads = threads
   const totalUnread = useMemo(() => visibleThreads.reduce((n, t) => n + t.unread, 0), [visibleThreads])
@@ -702,13 +689,13 @@ function FleetInboxInner({ shape }: { shape: any }) {
   const markThreadRead = useCallback((t: Thread) => {
     const unread = t.messages.filter(
       (e: any) => (Array.isArray(e.recipients) ? e.recipients : [])
-        .some((id: string) => canonicalFleetParticipantId(id, agents, myId, myName) === myId) &&
+        .some((id: string) => resolveParticipant(id) === myId) &&
         e.read !== true && (e._dbId || e.id),
     )
     for (const e of unread) {
       fleetDurable('mark-event-read', { event_id: e._dbId || e.id, agent: myId }).catch(() => {})
     }
-  }, [agents, myId, myName])
+  }, [myId, resolveParticipant])
 
   const openThread = useCallback((t: Thread) => {
     setOpenPartner(t.partnerId)
