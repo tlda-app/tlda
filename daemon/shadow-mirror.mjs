@@ -56,6 +56,13 @@ export function createShadowMirror({ getSourceDir, log, beforePreserveUpdateRef 
     return { ok: requested.every(hash => available.has(hash)), missing: requested.filter(hash => !available.has(hash)) }
   }
 
+  // The commit a ref names right now, so an audit can be held to the commit
+  // it checked rather than to a name that may move.
+  async function resolveCommit({ sourceDir, ref }) {
+    const { stdout } = await execFileP('git', ['rev-parse', '--verify', `${ref}^{commit}`], { cwd: sourceDir, timeout: 5000 })
+    return stdout.trim()
+  }
+
   async function mirrorShadowRef({ project, hash, bundleBase64, sourceScope, sourceRevision, acceptSeq, refusedRevision = null }) {
     if (!project) throw new Error('missing project')
     if (!/^[0-9a-f]{40}$/i.test(String(hash || ''))) throw new Error(`invalid shadow hash: ${hash}`)
@@ -153,7 +160,7 @@ export function createShadowMirror({ getSourceDir, log, beforePreserveUpdateRef 
     return { ok: true, empty: false, project, sourceDir, head, repositoryDir: sourceDir, cleanup: async () => {} }
   }
 
-  return { mirrorShadowRef, prepareHistorySeed, containsCommits, containsCommitsInHistory }
+  return { mirrorShadowRef, prepareHistorySeed, containsCommits, containsCommitsInHistory, resolveCommit }
 }
 
 // How many times to re-ask for a confirmation that never came. Each ask costs

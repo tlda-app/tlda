@@ -889,7 +889,7 @@ function assertLinkNamesThisDaemonsServer(project, named) {
     + `To link to ${named}, run under a daemon that serves it (set TLDA_ENV and TLDA_CONFIG_DIR for that environment).`)
 }
 
-async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, preflightOnly = false, server = null, token = null }) {
+async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, continueServerSourceHead = false, preflightOnly = false, server = null, token = null }) {
   if (!project || !sourceDir) throw new Error('project and sourceDir are required')
   assertLinkNamesThisDaemonsServer(project, server)
 
@@ -899,8 +899,55 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
     return { linked: false, alreadyLinked: status.alreadyLinked, sourceDir: status.sourceDir }
   }
 
+  let auditedHeads = null
   if (!status.alreadyLinked) {
     let serverHistoryContained = false
+    if (continueServerSourceHead && acceptContainedServerHistory) {
+      throw new Error(`${project} was not linked: continueServerSourceHead and acceptContainedServerHistory are different audits; name one`)
+    }
+    if (continueServerSourceHead) {
+      // The audit for a project whose server history is not in the checkout.
+      // `/history/shadow` lists build snapshots and whatever history the
+      // project was seeded with, never source revisions, so a checkout can
+      // continue the project's sources without containing any of it; a book
+      // item seeded with its whole course repository is the ordinary case.
+      // The continuity the first settle needs is the accepted source head:
+      // `publishBuildInstance` publishes only a revision that descends from
+      // it. When the link head does, no history is adopted; the binding still
+      // submits, and later builds add to the server's history as usual. Roots
+      // are required and must be the project's declared ones, because a link
+      // without them discovers every document in the tree.
+      //
+      // The audit is held to the two commits it checked. `--version` names a
+      // commit other than the checkout's, so it is refused rather than audited
+      // in place of what the binding will settle; and before binding, both the
+      // checkout head and the server head are read again and must not have moved.
+      if (seedBranch || seedRevision !== 'HEAD') {
+        throw new Error(`${project} was not linked: continuing the server's source head audits the checkout's own HEAD, and this link names ${seedBranch ? `${seedBranch}@` : ''}${seedRevision}`)
+      }
+      const declared = (projectMetadata.documentRoots || []).map(root => (typeof root === 'string' ? root : root?.path)).filter(Boolean)
+      const linking = (documentRoots || []).filter(Boolean)
+      if (!declared.length) {
+        throw new Error(`${project} was not linked: continuing the server's source head keeps the project's declared document roots, and the server declares none`)
+      }
+      if (declared.length !== linking.length || declared.some(root => !linking.includes(root))) {
+        throw new Error(`${project} was not linked: continuing the server's source head keeps the project's document roots (${declared.join(', ')}), and this link names ${linking.length ? linking.join(', ') : 'none'}`)
+      }
+      const readServerHead = async () => (await daemonApi('GET', `/api/projects/${encodeURIComponent(project)}/source-head`)).revision
+      const serverHead = await readServerHead()
+      if (!/^[0-9a-f]{40}$/i.test(String(serverHead || ''))) {
+        throw new Error(`${project} was not linked: the server reports no accepted source head to continue (source-head answered ${JSON.stringify(serverHead ?? null)})`)
+      }
+      const linkHead = await shadowMirror.resolveCommit({ sourceDir, ref: 'HEAD' })
+      const ancestry = await shadowMirror.containsCommitsInHistory({ sourceDir, ref: linkHead, hashes: [serverHead] })
+      if (!ancestry.ok) {
+        const present = (await shadowMirror.containsCommits({ sourceDir, hashes: [serverHead] })).ok
+        throw new Error(`${project} was not linked: the server's accepted source head ${serverHead} ${present ? `is present in ${sourceDir} but is not an ancestor of HEAD (${linkHead})` : `is not in ${sourceDir}`}`)
+      }
+      auditedHeads = { linkHead, serverHead, readServerHead }
+      serverHistoryContained = true
+      log.info(`${project}: HEAD ${linkHead} descends from the server's accepted source head ${serverHead}; relinking without adopting history (the binding still submits, and later builds add to the server's history)`)
+    }
     if (acceptContainedServerHistory) {
       const page = await daemonApi('GET', `/api/projects/${encodeURIComponent(project)}/history/shadow?limit=10000`)
       if (page.page_limited) throw new Error(`${project} was not linked: server history exceeds the containment audit page`)
@@ -971,6 +1018,13 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
   // pass the roots they are creating before the server knows them. After the
   // link the branch is the project, and nothing here re-reads a stored list.
   const effectiveRoots = Array.isArray(documentRoots) ? documentRoots : null
+  if (auditedHeads) {
+    const serverHead = await auditedHeads.readServerHead()
+    const linkHead = await shadowMirror.resolveCommit({ sourceDir, ref: 'HEAD' })
+    if (linkHead !== auditedHeads.linkHead || serverHead !== auditedHeads.serverHead) {
+      throw new Error(`${project} was not linked: ${linkHead !== auditedHeads.linkHead ? `the checkout's HEAD moved from ${auditedHeads.linkHead} to ${linkHead}` : `the server's accepted source head moved from ${auditedHeads.serverHead} to ${serverHead}`} after the audit; link again to audit the new state`)
+    }
+  }
   const result = sourceSync.bindSource(project, sourceDir, {
     kind,
     remote,

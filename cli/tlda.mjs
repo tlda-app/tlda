@@ -1361,6 +1361,7 @@ async function cmdCreate() {
   const title = getFlag('title') || name
   const version = getFlag('version')
   const acceptContainedServerHistory = hasFlag('accept-contained-server-history')
+  const continueServerSourceHead = hasFlag('continue-server-source-head')
   const sourceOwner = getFlag('source-owner') || null
   let seedBranch = null
   let seedRevision = 'HEAD'
@@ -1392,6 +1393,7 @@ async function cmdCreate() {
       project: name,
       sourceDir: dir,
       acceptContainedServerHistory,
+      continueServerSourceHead,
       preflightOnly: true,
       server: getFlag('server') || null,
       sourceOwner,
@@ -1414,6 +1416,7 @@ async function cmdCreate() {
       documentRoots: documentRoots.length ? documentRoots : defaultRoots,
       forceRebuild,
       acceptContainedServerHistory,
+      continueServerSourceHead,
       // THE CALL THAT ACTUALLY PUSHES. `bindLocalSource` above sends `server`
       // and this one did not, so `--server` governed the API calls and the
       // preflight while the history-seed push -- which happens on THIS call --
