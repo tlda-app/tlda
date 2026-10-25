@@ -346,6 +346,9 @@ function checkClaudeWorkspace(pane, cwd) {
 
 export function claudeStartupDialogAction(pane = '', { cwd } = {}) {
   if (checkClaudeWorkspace(pane, cwd)) return 'workspace-trust'
+  // An incomplete or stale workspace block must not let phrases elsewhere
+  // on the screen classify it as another dialog and send unrelated keys.
+  if (pane.split('\n').some(line => line.trim() === 'Accessing workspace:')) return null
   // The dev-channels dialog has two measured wordings: one carrying
   // 'Enter to confirm', one showing only the numbered choice
   // ('I am using this for local development' / 'Exit') with no footer.

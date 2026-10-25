@@ -96,6 +96,7 @@ test('only the last contiguous live dialog supplies its workspace path', () => {
   assert.equal(claudeStartupDialogAction(dialog() + '\nClaude ready\n❯ ', { cwd }), null, 'an old dialog above a live composer is not current')
   assert.equal(claudeStartupDialogAction('Accessing workspace:\n/other/project\n\n' + dialog(), { cwd }), 'workspace-trust')
   assert.equal(claudeStartupDialogAction('Accessing workspace:\n/other/project\n\nSome unrelated question\nNo, exit\nYes, I trust this folder\nEnter to confirm', { cwd }), null)
+  assert.equal(claudeStartupDialogAction('Loading development-channels\nI am using this for local development\nAccessing workspace:\n/other/project\nEnter to confirm', { cwd }), null, 'an incomplete workspace question never borrows an old dialog action')
 })
 
 test('switching the session current pane cannot redirect trust captures or keys', async () => {
