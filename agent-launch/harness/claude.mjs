@@ -299,7 +299,3 @@ export async function resolveLiveSessionIdentity({ agent, tmuxSession, tmuxArgs 
   if (!observedRecord) return null
   return { sessionId, jsonlPath, model, cwd }
 }
-
-export function kickoffPrompt(name) {
-  return loginPrompt()
-}

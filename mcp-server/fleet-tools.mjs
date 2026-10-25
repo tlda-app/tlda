@@ -7294,10 +7294,13 @@ let _flushPendingOnClient = false;
 let _flushFallbackTimer = null;
 const FLUSH_FALLBACK_MS = 60000;
 // Claude asking for this MCP's tools has finished its handshake: the earliest
-// a woken Claude, which has no prompt of its own, can hear the backlog notice.
-// It is still not proof its channel listener is registered, so the notice is
-// repeated (FLUSH_RETRY_DELAYS_MS) until the agent calls a tool, which only a
-// running turn does. That notice is what starts a woken Claude's first turn.
+// a woken Claude, which has no prompt of its own, can hear the backlog notice,
+// so for Claude nothing is announced before it (no fallback: a Claude that
+// never lists the tools cannot use them either). It is still not proof its
+// channel listener is registered, so the notice is repeated
+// (FLUSH_RETRY_DELAYS_MS), through failed reads too, until the agent calls a
+// tool, which only a running turn does. That notice is what starts a woken
+// Claude's first turn. The 60s fallback is for the other harnesses.
 let _clientListedTools = false;
 const FLUSH_RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 120_000, 240_000];
 let _flushRetryTimer = null;
@@ -7339,7 +7342,7 @@ function armOrFlushUnread() {
     return;
   }
   _flushPendingOnClient = true;
-  if (_flushFallbackTimer) return;
+  if (_flushFallbackTimer || claudeHarness()) return;
   _flushFallbackTimer = setTimeout(() => {
     _flushFallbackTimer = null;
     if (!_flushPendingOnClient) return;
@@ -7522,6 +7525,7 @@ async function _flushUnread() {
     scheduleFlushRetry();
   } catch (e) {
     process.stderr.write(`[fleet-channel] unread flush notification failed: ${e.message}\n`);
+    if (_channelRWS?.connected) scheduleFlushRetry();
   }
 }
 

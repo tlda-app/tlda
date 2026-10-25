@@ -18,7 +18,7 @@ test('a late wake outcome is messaged to the caller alone', async () => {
   const [from, to, text, metadata] = sent[0]
   assert.equal(from, 'fleet:tlda')
   assert.equal(to, 'fleet:caller')
-  assert.match(text, /^\*\*wake completed\*\* — `sleeper`\.\n\nprocess started\. sleeper hears about its unread mail through its channel; each message shows `delivered` once it has\.\n\noperation: `op-1`/)
+  assert.match(text, /^\*\*wake completed\*\* — `sleeper`\.\n\nprocess started\. sleeper's MCP announces its unread mail on its channel once Claude has listed the tools; this does not confirm that sleeper takes a turn \(a message shows read once sleeper has fetched it\)\.\n\noperation: `op-1`/)
   assert.equal(metadata.already_alive, false)
   assert.equal(metadata.operation_id, 'op-1')
 })

@@ -1113,7 +1113,9 @@ async function spawnRespawn(params) {
   // composer has a live process, a live tmux session, and has never produced a
   // turn. So before claiming the agent is already awake, look at the composer --
   // and if our own kickoff is sitting in it, press Enter, because that is the
-  // whole remedy and there is nothing for a human to decide.
+  // whole remedy and there is nothing for a human to decide. A Claude is never
+  // typed a kickoff (its first turn comes from its channel), so its adapter has
+  // none and nothing is sent to it.
   const recoverParkedKickoff = async () => {
     const adapterForKind = ADAPTERS[requestedKind]
     const kickoff = adapterForKind?.kickoffPrompt?.(friendlyName)

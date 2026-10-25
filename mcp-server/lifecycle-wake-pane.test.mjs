@@ -118,7 +118,7 @@ test('a wake with a readable terminal keeps its exact success shape', async () =
   const result = await handleFleetTool('lifecycle', { action: 'wake', agent: 'agent-x' })
   assert.equal(result.isError, undefined)
   const text = result.content[0].text
-  const m = text.match(/^wake agent-x\.\nprocess started\. agent-x hears about its unread mail through its channel; each message shows `delivered` once it has\.\n\nI, tlda, looked at agent-x's terminal at (\S+) and it looked like this:\n\n```\n([\s\S]*)\n```\n\nThat is what the terminal held at (\S+)\. It could have changed since\.\nTo look again, say: terminal\(agent: "agent-x"\)$/)
+  const m = text.match(/^wake agent-x\.\nprocess started\. agent-x's MCP announces its unread mail on its channel once Claude has listed the tools; this does not confirm that agent-x takes a turn \(a message shows read once agent-x has fetched it\)\.\n\nI, tlda, looked at agent-x's terminal at (\S+) and it looked like this:\n\n```\n([\s\S]*)\n```\n\nThat is what the terminal held at (\S+)\. It could have changed since\.\nTo look again, say: terminal\(agent: "agent-x"\)$/)
   assert.ok(m, `success shape changed:\n${text}`)
   assert.equal(m[1], m[3])
   assert.equal(m[2], PANE_TEXT)
@@ -129,7 +129,7 @@ test('a wake says it started the process, or that it was already running', async
   try {
     lifecycleReply = { agent: 'agent-x', resumed: true }
     let text = (await handleFleetTool('lifecycle', { action: 'wake', agent: 'agent-x' })).content[0].text
-    assert.match(text, /^wake agent-x\.\nprocess started\. agent-x hears about its unread mail through its channel; each message shows `delivered` once it has\.\n\nI, tlda, looked at agent-x's terminal/)
+    assert.match(text, /^wake agent-x\.\nprocess started\. agent-x's MCP announces its unread mail on its channel once Claude has listed the tools; this does not confirm that agent-x takes a turn \(a message shows read once agent-x has fetched it\)\.\n\nI, tlda, looked at agent-x's terminal/)
     lifecycleReply = { agent: 'agent-x', alreadyAlive: true }
     text = (await handleFleetTool('lifecycle', { action: 'wake', agent: 'agent-x' })).content[0].text
     assert.match(text, /^wake agent-x\.\nagent-x was already running; nothing was started\.\n\nI, tlda, looked at/)
@@ -177,7 +177,7 @@ test('a wake whose reply used up the budget is answered without reading the term
     const result = await handleFleetTool('lifecycle', { action: 'wake', agent: 'agent-x' })
     const elapsed = Date.now() - startedAt
     const text = result.content[0].text
-    assert.match(text, /^wake agent-x\.\nprocess started\. agent-x hears about its unread mail through its channel; each message shows `delivered` once it has\.\n\nterminal not read: time budget \(\d+s of 3s used\)\. To look, say: terminal\(agent: "agent-x"\)$/)
+    assert.match(text, /^wake agent-x\.\nprocess started\. agent-x's MCP announces its unread mail on its channel once Claude has listed the tools; this does not confirm that agent-x takes a turn \(a message shows read once agent-x has fetched it\)\.\n\nterminal not read: time budget \(\d+s of 3s used\)\. To look, say: terminal\(agent: "agent-x"\)$/)
     assert.equal(captureRequests, before, 'no terminal read was started')
     assert.ok(elapsed < 3000, `answered within the budget (${elapsed}ms)`)
   } finally {

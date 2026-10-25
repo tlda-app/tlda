@@ -14,7 +14,7 @@ import { WebSocketServer } from 'ws'
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const fleetId = 'fleet:flush-on-tools-listed'
 
-test('the unread notice waits for the tool listing, repeats, and stops at the first tool call', { timeout: 120_000 }, async (t) => {
+test('the unread notice waits for the tool listing, repeats, and stops at the first tool call', { timeout: 180_000 }, async (t) => {
   const configDir = mkdtempSync(path.join(os.tmpdir(), 'tlda-flush-on-tools-listed-'))
   mkdirSync(path.join(configDir, '.claude'), { recursive: true })
   const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
@@ -50,7 +50,8 @@ test('the unread notice waits for the tool listing, repeats, and stops at the fi
   for (const deadline = Date.now() + 5000; !logins && Date.now() < deadline;) await sleep(20)
   assert.equal(logins, 1, 'the MCP logged its channel in on its own')
 
-  await sleep(2000)
+  // Past the 60s fallback other harnesses get: a Claude hears nothing before it lists.
+  await sleep(62_000)
   assert.deepEqual(notices, [], 'nothing is announced before Claude has listed the tools')
 
   const listedAt = Date.now()

@@ -135,5 +135,5 @@ test('a wake settled after the window replies pending under its operation id, an
   assert.deepEqual(JSON.parse(notice.to_json), [CALLER], 'to the caller only')
   assert.equal(notice.metadata.operation_id, operationId)
   assert.equal(notice.metadata.already_alive, false)
-  assert.match(notice.text, /^\*\*wake completed\*\* — `.*`\.\n\nprocess started\. .* hears about its unread mail through its channel; each message shows `delivered` once it has\.\n\noperation: `/)
+  assert.match(notice.text, /^\*\*wake completed\*\* — `.*`\.\n\nprocess started\. .*'s MCP announces its unread mail on its channel once Claude has listed the tools; this does not confirm that .* takes a turn \(a message shows read once .* has fetched it\)\.\n\noperation: `/)
 })

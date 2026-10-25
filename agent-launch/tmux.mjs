@@ -240,27 +240,40 @@ export async function terminateTmuxSession(session, { tmuxSocket = process.env.T
   }
 }
 
-export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKeys = false, tmuxSocket = process.env.TMUX_SOCKET || null, crashLogPath = null } = {}) {
+// `report.paneId` is the pane the launch ran in: the dead seat respawned, or
+// the pane tmux created with the session. The launch script is typed into that
+// pane by id, so a pane or window made current meanwhile cannot receive it.
+export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKeys = false, tmuxSocket = process.env.TMUX_SOCKET || null, crashLogPath = null, report = {}, tmuxExec = tmux } = {}) {
   const launchViaShell = sendKeys || !!crashLogPath
   const launchCommand = nicedAgentCommand(cmd)
+  let seat = null
   try {
-    const args = ['respawn-pane', '-t', exactTmuxTarget(session), '-c', cwd]
-    if (!launchViaShell) args.push(launchCommand)
-    await tmux(tmuxSocket, ...args)
+    const { stdout } = await tmuxExec(tmuxSocket, 'display-message', '-p', '-t', exactTmuxTarget(session), '#{pane_id} #{pane_dead}')
+    const [paneId, dead] = stdout.trim().split(/\s+/)
+    if (/^%\d+$/.test(paneId || '')) seat = { paneId, dead: dead === '1' }
   } catch {
-    if (await sessionHasRuntime(session, { tmuxSocket })) return false
-    try {
-      await tmux(tmuxSocket, 'has-session', '-t', exactTmuxTarget(session))
-      // A generic launch operation never deletes an existing session, even a
-      // shell-only or otherwise unusable one. Its owner must decide whether an
-      // explicitly destructive lifecycle operation is appropriate.
-      return false
-    } catch {
-      // No existing session: safe to create a new one.
-    }
-    const args = ['new-session', '-d', '-s', session, '-c', cwd]
+    // No such session.
+  }
+  if (seat) {
+    // A generic launch operation never replaces or deletes a live pane, even a
+    // shell-only or otherwise unusable one. Its owner must decide whether an
+    // explicitly destructive lifecycle operation is appropriate.
+    if (!seat.dead) return false
+    const args = ['respawn-pane', '-t', seat.paneId, '-c', cwd]
     if (!launchViaShell) args.push(launchCommand)
-    await tmux(tmuxSocket, ...args)
+    try {
+      await tmuxExec(tmuxSocket, ...args)
+    } catch {
+      return false
+    }
+    report.paneId = seat.paneId
+  } else {
+    const args = ['new-session', '-d', '-P', '-F', '#{pane_id}', '-s', session, '-c', cwd]
+    if (!launchViaShell) args.push(launchCommand)
+    const { stdout } = await tmuxExec(tmuxSocket, ...args)
+    const paneId = stdout.trim()
+    if (!/^%\d+$/.test(paneId)) throw new Error(`tmux did not name the pane it created for ${session}: ${JSON.stringify(paneId)}`)
+    report.paneId = paneId
   }
   await enableCrashCapture(session, crashLogPath, { tmuxSocket })
   await tmux(tmuxSocket, 'set-option', '-t', exactTmuxTarget(session), 'window-size', 'manual')
@@ -268,8 +281,8 @@ export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKey
   if (launchViaShell) {
     const script = path.join(os.tmpdir(), `tlda-launch-${process.pid}-${Date.now()}.sh`)
     fs.writeFileSync(script, `${launchCommand}\n`, { mode: 0o600 })
-    await tmux(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), '--', `source ${script}`)
-    await tmux(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'Enter')
+    await tmuxExec(tmuxSocket, 'send-keys', '-t', report.paneId, '--', `source ${script}`)
+    await tmuxExec(tmuxSocket, 'send-keys', '-t', report.paneId, 'Enter')
   }
   if (autoDismiss) dismissDevchannels(session, { tmuxSocket }).catch(() => {})
   return true
