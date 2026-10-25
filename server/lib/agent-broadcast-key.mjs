@@ -9,7 +9,37 @@
 // agents (~9.3 MB) went to every browser. These fields are left out of the
 // comparison only, and the health stamps only while health is ok; a row that
 // is sent still carries them. A change of health state still sends the row.
-import { activityHealthForProjection, isActivityHealthOk } from '../../shared/activity-health.mjs'
+import { ACTIVITY_HEALTH_BOUNDARIES, activityHealthForProjection, isActivityHealthOk } from '../../shared/activity-health.mjs'
+
+// Daemon-derived parts of a row. A daemon disconnect or hello writes transport
+// health into every agent on that daemon, raises or clears a transport
+// incident for each, and flips terminalInputAllowed, so one daemon event used
+// to change all ~3,327 rows on mini:testing and send ~10 MB to every browser
+// three times per restart (2026-10-25, P21). That fact now travels once per
+// daemon in agents-delta's daemonCapabilities map; the row keeps the fields
+// for old clients, but they are left out of the comparison.
+const TRANSPORT_BOUNDARIES = new Set([
+  ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_CONNECTED,
+  ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED,
+])
+
+export function isTransportHealth(health) {
+  return !!health && typeof health === 'object' && TRANSPORT_BOUNDARIES.has(health.boundary)
+}
+
+function withoutTransport(metadata) {
+  if (!metadata || typeof metadata !== 'object') return metadata
+  const incidents = metadata.activityHealthIncidents
+  const ownIncidents = incidents && typeof incidents === 'object'
+    ? Object.entries(incidents).filter(([, incident]) => !isTransportHealth(incident))
+    : []
+  return {
+    ...metadata,
+    activityHealth: isTransportHealth(metadata.activityHealth) ? null : metadata.activityHealth,
+    // No incidents and only transport incidents key the same.
+    activityHealthIncidents: ownIncidents.length ? Object.fromEntries(ownIncidents) : undefined,
+  }
+}
 
 const VOLATILE_HEALTH_FIELDS = ['ts', 'lastKnownGoodAt']
 
@@ -33,18 +63,24 @@ function withoutHealthStamps(health, keepStamps) {
 
 export function stableAgentKey(agent) {
   const runtime = agent?.runtime_status
-  const metadata = agent?.metadata
+  const metadata = withoutTransport(agent?.metadata)
   const keepStamps = hasUnclearedIncident(metadata)
+  const evidenceHealth = runtime?.evidence?.activity_health
   const stable = {
-    // What the directory will show, so a change in it always broadcasts.
+    // What the directory will show from the agent's own state, so a change in
+    // it always broadcasts; daemon transport is in daemonCapabilities.
     projectedHealthState: activityHealthForProjection(metadata || {})?.state ?? null,
     ...agent,
+    terminalInputAllowed: undefined,
     ...(runtime && typeof runtime === 'object' ? {
       runtime_status: {
         ...runtime,
         updated_at: undefined,
         ...(runtime.evidence && typeof runtime.evidence === 'object' ? {
-          evidence: { ...runtime.evidence, activity_health: withoutHealthStamps(runtime.evidence.activity_health, keepStamps) },
+          evidence: {
+            ...runtime.evidence,
+            activity_health: isTransportHealth(evidenceHealth) ? null : withoutHealthStamps(evidenceHealth, keepStamps),
+          },
         } : {}),
       },
     } : {}),
@@ -72,4 +108,46 @@ export function agentRowChanged(lastKeys, row) {
   if (lastKeys.get(row.id) === key) return false
   lastKeys.set(row.id, key)
   return true
+}
+
+// One entry per daemon that routes at least one live agent. A daemon with no
+// agents is left out, so the map names no machine that the agent rows don't.
+export function daemonCapabilityEntries(agentRows, entryFor) {
+  const entries = {}
+  for (const agent of agentRows || []) {
+    const daemonKey = agent?.route_daemon_key
+    if (daemonKey && !Object.hasOwn(entries, daemonKey)) entries[daemonKey] = entryFor(daemonKey)
+  }
+  return entries
+}
+
+// The entries of the daemon-capabilities event that changed since the last
+// broadcast. `snapshot` maps daemon key to its current entry; `lastSent`
+// remembers what each key last sent. A key that has left the snapshot is sent
+// as null, which tells clients to drop it.
+export function changedDaemonCapabilities(lastSent, snapshot) {
+  const changed = {}
+  for (const [daemonKey, entry] of Object.entries(snapshot || {})) {
+    const json = JSON.stringify(entry)
+    if (lastSent.get(daemonKey) === json) continue
+    lastSent.set(daemonKey, json)
+    changed[daemonKey] = entry
+  }
+  for (const daemonKey of [...lastSent.keys()]) {
+    if (Object.hasOwn(snapshot || {}, daemonKey)) continue
+    lastSent.delete(daemonKey)
+    changed[daemonKey] = null
+  }
+  return changed
+}
+
+// Sent to the same sockets as agent rows through the same push gate (the
+// server's sendFleetPush): when fleet authentication is required, only sockets
+// that passed the verified upgrade and are currently bound; otherwise every
+// fleet socket.
+export function sendDaemonCapabilities(sockets, data, push) {
+  const frame = JSON.stringify({ event: 'daemon-capabilities', data })
+  for (const ws of sockets) {
+    try { push(ws, frame) } catch { /* a closing socket is dropped by its close handler */ }
+  }
 }

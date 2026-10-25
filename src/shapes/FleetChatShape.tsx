@@ -109,6 +109,8 @@ import { fetchProofInfo, fetchTheoremMap } from '../docInfoCache'
 import { PDF_HEIGHT } from '../layoutConstants'
 import type { Terminal } from 'xterm'
 import { useXterm } from './lazyXterm'
+// @ts-ignore — vanilla JS module
+import { effectiveTerminalInputAllowed } from '../fleet/daemon-capabilities.mjs'
 import { FleetHudRenderGate } from './useIsInViewport'
 import {
   dispatchManagedAnnotationViewerHide,
@@ -8076,7 +8078,7 @@ function FleetChatInner({ shape }: { shape: any }) {
               agentId={activeTerminalHoverId}
               agentName={agentNames[activeTerminalHoverId] || activeTerminalHoverId.replace('fleet:', '')}
               pinned={termHoverPinned}
-              terminalInputAllowed={selectedTerminalHoverAgent.terminalInputAllowed === true}
+              terminalInputAllowed={effectiveTerminalInputAllowed(selectedTerminalHoverAgent)}
               anchorRef={inputAreaRef}
               onDismiss={() => dismissTerminalNotification(activeTerminalHoverId)}
               onMouseEnter={() => {

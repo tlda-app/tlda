@@ -43,6 +43,7 @@ import { clearChromeCondition, setChromeCondition } from '../chrome/conditions.t
 import { noteProjection, recordFilterNameIds } from './chat-freeze-probe.mjs'
 import { dispatchFilterEvent, dispatchFilterEvents, setChatSubscriptionTransport, refreshChatSubscriptionIdentity, resubscribeAll } from './chat-subscription.mjs'
 import { probe } from '../perf-probe.ts'
+import { applyDaemonCapabilities, clearDaemonCapabilities } from './daemon-capabilities.mjs'
 import { agentDeltaRowsToHold } from './agent-delta-held.mjs'
 import { createHeldAgentLookup } from './held-agent-lookup.mjs'
 import { DATABASE_HTTP, DATABASE_WS } from '../activeConfig.ts'
@@ -1322,6 +1323,7 @@ export function connect() {
     resetWsRequestIdleTimers(_wsCallbacks)
     _ws = null
     _connected = false
+    if (clearDaemonCapabilities()) notify('agents', { type: 'agents', agents: _agents })
     // `||` so a burst of closes does not restart the clock mid-outage. It is
     // only correct because onopen clears this back to 0 — without that, this
     // line silently means "the first disconnect ever" and disconnectedFor()
@@ -1377,6 +1379,12 @@ export function connect() {
       data = msg.data
 
       // Incremental fleet state — changed/removed agents and bounded task deltas.
+      // A daemon's capability or transport change arrives once, not as a
+      // change to every agent row on it; readers re-derive from the map.
+      if (eventType === 'daemon-capabilities') {
+        if (applyDaemonCapabilities(data)) notify('agents', { type: 'agents', agents: _agents })
+        return
+      }
       if (eventType === 'agents-delta') {
         _lastAgentsDeltaAt = Date.now()
         const held = new Set(_agents.map(a => a.id))

@@ -30,7 +30,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
   process.exit(1)
 }
 
-import { agentRowChanged, seedAgentKeys } from './lib/agent-broadcast-key.mjs'
+import { agentRowChanged, changedDaemonCapabilities, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
 import { companionViewFormat } from './lib/reader-companion.mjs'
@@ -2285,6 +2285,30 @@ const _pendingBroadcastAgentIds = new Set()
 // Last-sent comparison key per agent (stableAgentKey), not the raw row JSON.
 const _lastAgentJson = new Map()
 
+// The daemon-capabilities event: each daemon's terminal-input capability and
+// transport state, sent once per daemon rather than as a change to every agent
+// row on it. _lastDaemonCapabilities is what each daemon key last sent.
+const _lastDaemonCapabilities = new Map()
+// The whole map to one socket when it becomes eligible for fleet pushes (on
+// upgrade, and when a login rebinds it), so a client that missed a transition
+// replaces what it holds. It is one small entry per daemon.
+function sendDaemonCapabilitiesSnapshot(ws) {
+  void daemonCapabilitiesSnapshot()
+    .then(entries => sendDaemonCapabilities([ws], { snapshot: true, entries }, sendFleetPush))
+    .catch(error => console.warn(`[fleet] daemon-capabilities snapshot for ${ws._tldaAgentId || ws._tldaHumanId || 'socket'} failed: ${error?.message || error}`))
+}
+// Every socket that receives agent rows sees every live agent, so the map names
+// the daemons that route at least one of them.
+async function daemonCapabilitiesSnapshot() {
+  return daemonCapabilityEntries(await fleetStore?.getAliveAgents?.() || [], daemonKey => {
+    const transport = daemonTransport.get(daemonKey)
+    return {
+      terminalInputAllowed: daemonTerminalInputAllowed(daemonKey),
+      transport: transport ? { state: transport.state, boundary: transport.boundary, reason: transport.reason, ts: transport.ts, lastKnownGoodAt: transport.lastConnectedAt } : null,
+    }
+  })
+}
+
 // After a restart this map starts empty while the daemons re-declare every
 // agent they host, so every re-declared agent counted as changed and went to
 // every browser. It is seeded once from the live roster before the first
@@ -2358,6 +2382,10 @@ async function _broadcastStateNow() {
     })
   }
 
+  const daemonCapabilities = changedDaemonCapabilities(_lastDaemonCapabilities, await daemonCapabilitiesSnapshot())
+  if (Object.keys(daemonCapabilities).length) {
+    sendDaemonCapabilities(wsFleetClients, { snapshot: false, entries: daemonCapabilities }, sendFleetPush)
+  }
   broadcastFleet({
     event: 'agents-delta',
     data: {
@@ -7518,6 +7546,7 @@ server.on('upgrade', async (req, socket, head) => {
       const agentFilter = url.searchParams.get('agent') || null
       ws._agentFilter = agentFilter
       wsFleetClients.add(ws)
+      sendDaemonCapabilitiesSnapshot(ws)
       trackWs(ws, {
         kind: 'fleet',
         sessionId: `fleet-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -8168,6 +8197,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     if (access?.required && access.epoch === bindingEpoch
       && (type === 'login' || (type === 'register' && msg.human))) {
       access.active = mayUseFleetSocket(access.request)
+      if (access.active) sendDaemonCapabilitiesSnapshot(ws)
     }
   }
   const operationEnvelope = msg.fleet_operation || null
