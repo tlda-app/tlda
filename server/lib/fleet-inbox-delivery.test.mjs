@@ -16,6 +16,7 @@ import {
   resolveMarkdownImagesForMcp,
 } from '../../mcp-server/fleet-tools.mjs'
 import { FleetStore } from './fleet-store.mjs'
+import { NEED_NATS, startTestBroker } from './test-support/broker.mjs'
 
 async function unusedPort() {
   const server = createServer()
@@ -289,7 +290,7 @@ test('my-task delivers unread messages and ack-inbox clears only returned ids', 
   }
 })
 
-test('timer fire crosses the server wake wire', async () => {
+test('timer fire crosses the server wake wire', NEED_NATS, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-timer-wake-wire-'))
   const dbPath = join(dir, 'fleet.db')
   const store = new FleetStore(dbPath, { taskDoc: false })
@@ -298,6 +299,7 @@ test('timer fire crosses the server wake wire', async () => {
   await store.upsertAgent({ id: 'fleet:recipient', friendly_name: 'recipient', labels: [], registered_at: now, last_seen: now })
   await store.close()
 
+  const broker = await startTestBroker(dir)
   const port = await unusedPort()
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: join(import.meta.dirname, '..', '..'),
@@ -309,6 +311,7 @@ test('timer fire crosses the server wake wire', async () => {
       TLDA_FLEET_DB: dbPath,
       TLDA_DEV_SERVER: '1',
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      ...broker.serverEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -330,12 +333,16 @@ test('timer fire crosses the server wake wire', async () => {
     })
     assert.equal(fired.ok, true)
     assert.equal(fired.to, 'fleet:recipient')
-    assert.equal(fired.notified, false)
+    // Notified is the broker's acknowledgment of the published notice.
+    assert.equal(fired.notified, true)
 
-    const wakeStatuses = await waitForWakeStatuses(port, 'timer-wake-wire-proof', ['wake.request', 'wake.defer'], 2)
+    // Nobody reads the recipient's notifications, so the server reports
+    // no-channel for its daemon to remedy; it has no daemon route, so the
+    // report stops there and nothing is woken.
+    const wakeStatuses = await waitForWakeStatuses(port, 'timer-wake-wire-proof', ['wake.request', 'notification.symptom'], 2)
     assert.deepEqual(wakeStatuses, [
-      'wake.request:queued',
-      'wake.defer:no-daemon',
+      'wake.request:symptom-reported',
+      'notification.symptom:no-daemon-route',
     ])
     const inbox = await request(ws, 3, 'my-task', { agent: 'fleet:recipient', peek: true })
     assert.deepEqual(inbox.messages.map(message => message.id), [Number(timer.id)])
@@ -343,6 +350,7 @@ test('timer fire crosses the server wake wire', async () => {
   } finally {
     child.kill('SIGTERM')
     await new Promise(resolve => child.once('exit', resolve))
+    broker.stop()
     removeTempDir(dir)
   }
 })
