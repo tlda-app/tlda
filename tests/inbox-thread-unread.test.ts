@@ -37,3 +37,15 @@ test('a message counts as read once its row says so', () => {
   assert.equal(before.unreadByPartner.get('fleet:chief'), 1)
   assert.equal(after.unreadByPartner.get('fleet:chief') || 0, 0)
 })
+
+test('a group message I have read clears my badge even while others have not read it', () => {
+  // The update pushed after a read receipt is resolved without a reader, so
+  // `read` there means "everyone has read it". My own read is in `readers`.
+  const group = { id: 7, type: 'chat', from: 'fleet:chief', recipients: ['fleet:skip', 'fleet:writer'], timestamp: '2026-10-25T05:00:07Z' }
+  const unreadByAll = inboxThreadBuckets([{ ...group, read: false, readers: [] }], resolve, 'fleet:skip')
+  const readByMeOnly = inboxThreadBuckets([{ ...group, read: false, readers: ['fleet:skip'] }], resolve, 'fleet:skip')
+  const readByOtherOnly = inboxThreadBuckets([{ ...group, read: false, readers: ['fleet:writer'] }], resolve, 'fleet:skip')
+  assert.equal(unreadByAll.unreadByPartner.get('fleet:chief'), 1)
+  assert.equal(readByMeOnly.unreadByPartner.get('fleet:chief') || 0, 0)
+  assert.equal(readByOtherOnly.unreadByPartner.get('fleet:chief'), 1, "someone else's read does not clear mine")
+})

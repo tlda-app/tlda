@@ -20,7 +20,7 @@ import {
 } from 'tldraw'
 import { fleetInboxProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { fleetParticipantResolver } from '../fleet/participant-resolver'
-import { inboxThreadBuckets } from '../fleet/inbox-threads'
+import { inboxThreadBuckets, isUnreadForMe } from '../fleet/inbox-threads'
 // @ts-ignore — vanilla JS module
 import { agentDisplayLabel, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
@@ -671,7 +671,7 @@ function FleetInboxInner({ shape }: { shape: any }) {
     const unread = t.messages.filter(
       (e: any) => (Array.isArray(e.recipients) ? e.recipients : [])
         .some((id: string) => resolveParticipant(id) === myId) &&
-        e.read !== true && (e._dbId || e.id),
+        isUnreadForMe(e, myId!) && (e._dbId || e.id),
     )
     for (const e of unread) {
       fleetDurable('mark-event-read', { event_id: e._dbId || e.id, agent: myId }).catch(() => {})

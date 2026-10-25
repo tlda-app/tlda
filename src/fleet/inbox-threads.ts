@@ -1,9 +1,18 @@
 import type { ParticipantResolver } from './participant-resolver'
 
+// Whether a message to me is unread BY ME. `read` is my own state on history
+// rows, but on the update the server pushes after a read receipt it means
+// "every recipient has read it", so a group message would stay unread for me
+// until everyone had read it. `readers` lists who has read the row on every
+// row the server resolves, so my own read shows there either way.
+export function isUnreadForMe(ev: any, myId: string): boolean {
+  if (ev.read === true) return false
+  return !(Array.isArray(ev.readers) && ev.readers.includes(myId))
+}
+
 // Groups the inbox's chat events into one thread per correspondent, and counts
-// each thread's unread messages: messages to me with `read` not true, the same
-// test markThreadRead uses to decide what opening the thread marks read. `read`
-// is this reader's own state on history rows and false on a live arrival.
+// each thread's unread messages to me, by the same test markThreadRead uses to
+// decide what opening the thread marks read.
 export function inboxThreadBuckets(events: any[], resolveParticipant: ParticipantResolver, myId: string) {
   const byPartner = new Map<string, any[]>()
   const unreadByPartner = new Map<string, number>()
@@ -26,7 +35,7 @@ export function inboxThreadBuckets(events: any[], resolveParticipant: Participan
       if (!partner || partner === myId) continue
       if (!byPartner.has(partner)) byPartner.set(partner, [])
       byPartner.get(partner)!.push(ev)
-      if (toMe && ev.read !== true) unreadByPartner.set(partner, (unreadByPartner.get(partner) || 0) + 1)
+      if (toMe && isUnreadForMe(ev, myId)) unreadByPartner.set(partner, (unreadByPartner.get(partner) || 0) + 1)
     }
   }
   return { byPartner, unreadByPartner }
