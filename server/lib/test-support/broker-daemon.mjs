@@ -23,6 +23,7 @@ export async function openDaemonSocket({ brokerHttpUrl, token = null, dir, machi
     log: quiet,
     bootId,
     onFrame: msg => socket.emit('message', JSON.stringify(msg)),
+    onConnected: ({ reconnect }) => { if (reconnect) socket.emit('reconnected') },
   })
   socket.transport = transport
   socket.send = data => transport.send(typeof data === 'string' ? JSON.parse(data) : data)
@@ -51,8 +52,9 @@ export function helloAndWelcome(socket, { machineId, envName, timeoutMs = 30_000
     boot_id: Date.now(), install_path: process.cwd(), hostname: `${machineId}.local`, version: 'test', ...extra,
   }
   // As the real daemon does: a server that missed the hello (it started after
-  // it) asks for another.
+  // it) asks for another, and every reconnect says it again.
   socket.on('message', raw => { if (JSON.parse(String(raw)).type === 'daemon-hello-please') socket.send(hello) })
+  socket.on('reconnected', () => socket.send(hello))
   socket.send(hello)
   return welcome
 }

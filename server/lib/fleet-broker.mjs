@@ -55,6 +55,13 @@ export async function ensureStream(jsm, wanted) {
   return (await jsm.streams.update(wanted.name, wanted)).config
 }
 
+export class BrokerUnavailableError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'BrokerUnavailableError'
+  }
+}
+
 export function brokerCredentials(config, environment = process.env) {
   if (!config.user) return {}
   const pass = environment[config.passwordEnv]
@@ -79,9 +86,11 @@ export function readerSymptom(info) {
 }
 
 /**
- * Connects once at startup and keeps reconnecting. A publish made while the
- * broker is unreachable fails after the client's own timeout and is reported
- * to the caller; nothing is retried here.
+ * Connects once at startup and keeps reconnecting. `connected()` is the live
+ * connection, from the client's own disconnect/reconnect events. A publish
+ * while disconnected fails at once with `BrokerUnavailableError` rather than
+ * after the client's timeout; nothing is retried here (the server holds what
+ * it could not publish: see `onReconnect`).
  */
 export async function createFleetBroker(config, { connectImpl = connect, log = console, environment = process.env } = {}) {
   const nc = await connectImpl({
@@ -95,6 +104,25 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
   for (const stream of notifyStreamConfigs(config)) await ensureStream(jsm, stream)
   const js = jetstream(nc)
   const ensured = new Set()
+  let connected = true
+  let disconnectedAt = null
+  const reconnectListeners = new Set()
+  ;(async () => {
+    for await (const status of nc.status()) {
+      if (status.type === 'disconnect') {
+        connected = false
+        disconnectedAt = disconnectedAt || new Date().toISOString()
+        log.warn?.(`[broker] disconnected from ${config.url}`)
+      } else if (status.type === 'reconnect') {
+        connected = true
+        log.log?.(`[broker] reconnected to ${config.url} (down since ${disconnectedAt})`)
+        disconnectedAt = null
+        for (const listener of reconnectListeners) {
+          try { listener() } catch (error) { log.error?.(`[broker] reconnect listener failed: ${error?.message || error}`) }
+        }
+      }
+    }
+  })().catch(error => log.error?.(`[broker] status watch ended: ${error?.message || error}`))
   log.log?.(`[broker] connected to ${config.url}; ${Object.values(NOTIFY_STREAM).join(', ')} max_bytes=${config.maxBytes} max_age=${config.maxAge} duplicate_window=${config.duplicateWindow} ack_wait=${config.ackWait}`)
 
   async function ensureConsumers(agentId) {
@@ -106,11 +134,18 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
   return {
     // The same connection, for the daemon link (server/lib/daemon-broker-link.mjs).
     transport: { nc, js, jsm },
+    connected: () => connected && !nc.isClosed(),
+    disconnectedSince: () => disconnectedAt,
+    onReconnect(listener) {
+      reconnectListeners.add(listener)
+      return () => reconnectListeners.delete(listener)
+    },
     /**
      * Publish one notification to one agent and wait for the PubAck. `msgId`
      * makes a repeat of the same notification (a retried send) a duplicate.
      */
     async publishNotification({ agentId, text, priority, unread, eventIds = [], traceId = null, msgId = null }) {
+      if (!connected || nc.isClosed()) throw new BrokerUnavailableError(`broker ${config.url} unreachable since ${disconnectedAt || 'its connection closed'}`)
       await ensureConsumers(agentId)
       const cls = notifyClass(priority)
       const payload = {

@@ -4038,7 +4038,8 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
 }) : null
 // The message broker: how agents are notified (docs/messaging-broker.md).
 // Not awaited: an unreachable broker must not hold up startup. Until it
-// connects, each notification reports `broker-not-connected` in its trace.
+// connects, a notification is held (holdNotification) and released once it
+// does, and again after each reconnect.
 let fleetBroker = null
 // Daemons are reached only through the broker too; see startDaemonBrokerLink.
 let daemonBrokerLink = null
@@ -4046,6 +4047,8 @@ if (serverRuntimeConfig.broker) {
   createFleetBroker(serverRuntimeConfig.broker).then(
     async broker => {
       fleetBroker = broker
+      broker.onReconnect(() => { void releaseHeldNotifications('reconnect') })
+      void releaseHeldNotifications('connected')
       daemonBrokerLink = await startDaemonBrokerLink({
         ...broker.transport,
         handle: (connection, msg) => dispatchDaemonMessage(connection, msg),
@@ -6583,7 +6586,7 @@ const fleetRouter = createFleetRouter({
   diskHealth: dataDiskHealth.snapshot,
   // `up` once the broker accepted this server and the daemon link started;
   // the client reconnects on its own after that.
-  brokerHealth: () => !serverRuntimeConfig.broker ? 'off' : (fleetBroker && daemonBrokerLink ? 'up' : 'connecting'),
+  brokerHealth: () => !serverRuntimeConfig.broker ? 'off' : (fleetBroker?.connected() && daemonBrokerLink ? 'up' : 'connecting'),
   fleetStore, broadcastEvent, broadcastState, clearEphemeralState, markAgentDeadAndRetire,
   suppressEchoFor: () => {},
   sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget,
@@ -7517,6 +7520,69 @@ async function publishAgentNotification(agent, text, traceId, source = {}) {
   }
 }
 
+// A notification the broker did not take is held here, in memory, and sent
+// again through requestWake once the broker is back (its reconnect, or the
+// retry tick), so a sleeping recipient is still woken. Bounded: at most
+// HELD_NOTIFICATION_MAX at once, each for HELD_NOTIFICATION_MAX_AGE_MS. A
+// notification given up, or lost with a server restart, leaves its message
+// accepted and unread in the inbox, and the event's delivery record says so;
+// `notified` is recorded only once the broker has acknowledged the publish.
+const HELD_NOTIFICATION_MAX = 10_000
+const HELD_NOTIFICATION_MAX_AGE_MS = 6 * 60 * 60 * 1000
+const HELD_NOTIFICATION_RETRY_MS = 15_000
+const heldNotifications = new Map()
+let releasingHeldNotifications = false
+
+function holdNotification({ agentId, text, asker, traceId, source, reason }) {
+  const key = notificationMsgId(agentId, source) || `held:${agentId}:${randomUUID()}`
+  const existing = heldNotifications.get(key)
+  if (!existing && heldNotifications.size >= HELD_NOTIFICATION_MAX) {
+    return { held: false, refused: `${heldNotifications.size} notifications already held, the most this server keeps` }
+  }
+  const heldAt = existing?.heldAt || new Date().toISOString()
+  heldNotifications.set(key, { agentId, text, asker, traceId, source, heldAt, reason })
+  return { held: true, heldAt }
+}
+
+// Rewrites this recipient's entries in a chat event's delivery record.
+async function recordNotificationOutcome(item, change) {
+  const eventId = item.source?.sourceEventId
+  if (!eventId) return
+  const rewrite = entries => Array.isArray(entries)
+    ? entries.map(entry => entry?.recipient === item.agentId ? { ...entry, ...change } : entry)
+    : entries
+  await patchEventMetadata(eventId, metadata => ({
+    ...metadata,
+    ...(metadata.recipient_delivery ? { recipient_delivery: rewrite(metadata.recipient_delivery) } : {}),
+    ...(metadata.subscription_deliveries ? { subscription_deliveries: rewrite(metadata.subscription_deliveries) } : {}),
+  }))
+}
+
+async function releaseHeldNotifications(trigger) {
+  if (releasingHeldNotifications || !heldNotifications.size || !fleetBroker?.connected()) return
+  releasingHeldNotifications = true
+  try {
+    for (const [key, item] of [...heldNotifications]) {
+      if (!fleetBroker.connected()) break
+      heldNotifications.delete(key)
+      const ageMs = Date.now() - Date.parse(item.heldAt)
+      if (ageMs > HELD_NOTIFICATION_MAX_AGE_MS) {
+        if (item.traceId) controlPlaneTraces.append({ trace_id: item.traceId, component: 'server', operation: 'notify.held', status: 'given-up', detail: { agent: item.agentId, held_since: item.heldAt, reason: item.reason } })
+        await recordNotificationOutcome(item, { delivery: 'accepted', reason: `notification not delivered: the broker did not take it from ${item.heldAt} for ${Math.round(ageMs / 60000)} minutes (${item.reason})` }).catch(() => {})
+        continue
+      }
+      const result = await requestWake(item.agentId, item.text, item.asker, item.traceId, item.source)
+      if (result?.status === 'notification-held') break
+      if (item.traceId) controlPlaneTraces.append({ trace_id: item.traceId, component: 'server', operation: 'notify.held', status: result?.ok ? 'released' : 'not-released', detail: { agent: item.agentId, held_since: item.heldAt, trigger, status: result?.status || null, reason: result?.reason || null } })
+      if (result?.ok) await recordNotificationOutcome(item, { delivery: 'notified', notified_at: new Date().toISOString(), held_since: item.heldAt, reason: undefined }).catch(() => {})
+    }
+  } finally {
+    releasingHeldNotifications = false
+  }
+}
+
+setInterval(() => { void releaseHeldNotifications('retry') }, HELD_NOTIFICATION_RETRY_MS).unref()
+
 // The symptoms a daemon acts on, observed on the broker rather than guessed
 // from a socket timeout: `no-channel` (nobody is pulling this agent's
 // notifications: no process, or no MCP) and `channel-silent` (its MCP pulls
@@ -7686,8 +7752,10 @@ async function requestWake(agentId, nudgeText = null, asker = null, traceId = nu
   if (!nudgeText) return { ok: false, delivered: false, skipped: true, reason: 'no-notification-text' }
   const notification = await publishAgentNotification(agent, nudgeText, traceId, source)
   if (!notification.ok) {
-    if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'wake.request', status: 'notification-not-published', detail: { agent: agentId, reason: notification.reason, error: notification.error || null } })
-    return { ok: false, delivered: false, status: 'notification-not-published', reason: notification.reason }
+    const held = serverRuntimeConfig.broker ? holdNotification({ agentId, text: nudgeText, asker, traceId, source, reason: notification.error || notification.reason }) : null
+    const status = held?.held ? 'notification-held' : 'notification-not-published'
+    if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'wake.request', status, detail: { agent: agentId, reason: notification.reason, error: notification.error || null, ...(held ? { held_since: held.heldAt, held_refused: held.refused || null } : {}) } })
+    return { ok: false, delivered: false, status, reason: notification.reason, ...(notification.error ? { error: notification.error } : {}), ...(held?.held ? { heldSince: held.heldAt } : {}), ...(held?.refused ? { heldRefused: held.refused } : {}) }
   }
   // Delivered means the agent's MCP acknowledged it, which happens on the
   // broker and is not waited for here. What the server reports is whether
@@ -9707,7 +9775,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       if (!r.deliveryDecision) continue
       if (r.deliveryDecision.delivery === 'notified') {
         if (!r.nativeNeedsParent) {
-          wakeRequests.push({ to: r.to, text: await chatWakeText(text, r.to, from), asker: from, traceId, source: { sourceEventId: eventId, priority: basePriority } })
+          wakeRequests.push({ to: r.to, addressed: true, offBroker: r.hostedConfigured || r.cloudRouted, text: await chatWakeText(text, r.to, from), asker: from, traceId, source: { sourceEventId: eventId, priority: basePriority } })
         }
       } else if (r.deliveryDecision.delivery === 'batched' && !r.nativeNeedsParent) {
         queueDirectSubscriptionBatchWake({
@@ -9734,10 +9802,42 @@ async function dispatchFleetWsMessage(ws, msg) {
       if (!observer || observer.dead || observer.human) continue
       observersNotified.add(observed.recipient)
       if (observed.delivery === 'notified') {
-        wakeRequests.push({ to: observed.recipient, text: await chatWakeText(text, observed.recipient, from), asker: from, traceId, source: { sourceEventId: eventId, priority: basePriority } })
+        const offBroker = !!hostedEvents?.configured(observed.recipient) || !!(await cloudMachineWake?.route(observed.recipient))
+        wakeRequests.push({ to: observed.recipient, addressed: false, offBroker, text: await chatWakeText(text, observed.recipient, from), asker: from, traceId, source: { sourceEventId: eventId, priority: basePriority } })
       } else {
         queueDirectSubscriptionBatchWake({ delivery: reserveSubscriptionBatch(observed), eventId, text, from, traceId, priority: basePriority, unreadCheck: false })
       }
+    }
+    // Broker notifications are published before the reply, so `notified` in
+    // the receipt and the stored record means the broker took it. One it did
+    // not take is held (holdNotification) and recorded as accepted until then.
+    const heldOutcomes = new Map()
+    for (const wake of wakeRequests.filter(w => !w.offBroker)) {
+      const result = await requestWake(wake.to, wake.text, wake.asker, wake.traceId, wake.source)
+      if (result?.status !== 'notification-held' && result?.status !== 'notification-not-published') continue
+      heldOutcomes.set(wake.to, {
+        delivery: 'accepted',
+        reason: result.status === 'notification-held'
+          ? `notification held since ${result.heldSince}: the broker did not take it (${result.error || result.reason}); it is sent when the broker is back`
+          : `notification not published: ${result.heldRefused || result.error || result.reason}`,
+      })
+    }
+    if (heldOutcomes.size) {
+      for (const r of perRecipient) if (heldOutcomes.has(r.to)) Object.assign(r.entry, heldOutcomes.get(r.to))
+      for (const observed of subscriptionDeliveriesAll) if (heldOutcomes.has(observed.recipient)) Object.assign(observed, heldOutcomes.get(observed.recipient))
+      for (const receipt of receipts) {
+        const change = heldOutcomes.get(receipt.recipient)
+        if (change) Object.assign(receipt, { delivery: change.delivery, wokeRecipient: 'no', reason: change.reason })
+      }
+      // A release may already have recorded `notified` for an entry; keep it.
+      const apply = entries => Array.isArray(entries)
+        ? entries.map(entry => heldOutcomes.has(entry?.recipient) && !entry.notified_at ? { ...entry, ...heldOutcomes.get(entry.recipient) } : entry)
+        : entries
+      await patchEventMetadata(eventId, metadata => ({
+        ...metadata,
+        ...(metadata.recipient_delivery ? { recipient_delivery: apply(metadata.recipient_delivery) } : {}),
+        ...(metadata.subscription_deliveries ? { subscription_deliveries: apply(metadata.subscription_deliveries) } : {}),
+      }), { broadcast: false })
     }
     // Cache _tempId for idempotent retries
     if (msg._tempId) _chatTempIds.set(msg._tempId, { eventIds, recipients, receipts, ts: Date.now() })
@@ -9765,7 +9865,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     }
     // Awaited in sequence, which is exactly what the synchronous version did:
     // each wake ran to completion before the next began.
-    for (const wake of wakeRequests) await requestWake(wake.to, wake.text, wake.asker, wake.traceId, wake.source)
+    for (const wake of wakeRequests.filter(w => w.offBroker)) await requestWake(wake.to, wake.text, wake.asker, wake.traceId, wake.source)
 
     // Plan mode approval routing: if Skip sends an affirmative/negative and
     // there's a pending plan approval for the targeted agent (or any agent),

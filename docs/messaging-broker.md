@@ -98,8 +98,18 @@ never acknowledges them (`channel-silent`). Either symptom is reported to the
 agent's daemon, which chooses the remedy — start the agent's process, or
 suggest a restart (see [notifications and liveness](notifications-and-liveness.md)).
 The notice itself waits on the broker, so a woken agent receives it when its
-MCP binds. Nothing is retried by the server, and nothing is delivered by the
-daemon.
+MCP binds. Nothing is delivered by the daemon.
+
+**`notified` means the broker took it.** A chat's notifications are published
+before the sender gets its receipt, and a recipient is recorded `notified` only
+once the broker has acknowledged the publish. While the broker is unreachable
+the server says so (`/api/health` reports `broker: connecting`), records the
+recipient as `accepted` with the reason, and holds the notification in memory.
+It sends it again on the broker's reconnect and every 15 seconds, through the
+same path, so a sleeping recipient is still reported to its daemon; then the
+record becomes `notified` with `held_since`. At most 10,000 are held, each for
+at most six hours. One given up, or lost with a server restart, leaves its
+message accepted and unread in the inbox, and its record says why.
 
 ## The daemon link
 
@@ -111,6 +121,10 @@ daemon.
 | server → daemon | `daemon-down.<daemon>` | none | — |
 
 `<daemon>` is `<machine>:<env>`, escaped by `shared/fleet-daemon-subjects.mjs`.
+Frames to a daemon are plain publishes, so the server sends one only to a daemon
+it has heard from: when the server's own broker connection drops, every daemon
+is gone until it says hello again, and requests wait for that rather than
+publishing into a subscription the daemon has not yet restored.
 A message's identity comes from its subject, so a record replayed after a
 server restart still names the daemon that sent it.
 

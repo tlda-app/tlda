@@ -225,6 +225,18 @@ export async function startDaemonBrokerLink({ nc, js, jsm, handle, onGone, onHea
   for (const cls of DAEMON_UP_CLASSES) void consumeLoop(DAEMON_STREAMS.up, `server_up_${cls}`, 'up.'.length)
   void consumeLoop(DAEMON_STREAMS.status, 'server_status', 'status.'.length)
 
+  // While this server's own connection to the broker is down, no daemon can be
+  // reached, and the first frames after it is back would be published before a
+  // daemon has reconnected and subscribed again -- a plain publish nobody gets,
+  // which an RPC then waits out for its whole attempt. So every daemon is gone
+  // until it is heard again: its reconnect says hello.
+  void (async () => {
+    for await (const status of nc.status()) {
+      if (status.type !== 'disconnect') continue
+      for (const connection of connections.values()) gone(connection, 'broker-disconnected')
+    }
+  })().catch(error => log.error?.(`[daemon-link] broker status watch ended: ${error?.message || error}`))
+
   const sweep = setInterval(() => {
     const cutoff = now() - heartbeatTimeoutMs
     for (const connection of connections.values()) {
