@@ -44,23 +44,20 @@ test('one lookup per batch, not one per row, and never twice for one ID', async 
   assert.equal(h.requests.length, 1, 'already-fetched IDs are not asked again')
 })
 
-test('large batches are split, and a failed request can be asked again', async () => {
+test('large batches are split, and a failed request is retried', async () => {
   const requests = []
   let fail = true
   const lookup = createHeldAgentLookup({
     isHeld: () => false,
-    fetchAgents: async ids => { requests.push(ids.length); if (fail) throw new Error('down'); return [] },
+    fetchAgents: async ids => { requests.push(ids.length); if (fail) { fail = false; throw new Error('down') } return [] },
     apply: () => {},
     delayMs: 1,
     chunk: 100,
+    backoffMs: [5],
   })
   lookup(Array.from({ length: 250 }, (_, i) => `fleet:x${i}`))
-  await tick()
-  assert.deepEqual(requests, [100, 100, 50])
-  fail = false
-  lookup(['fleet:x1'])
-  await tick()
-  assert.deepEqual(requests, [100, 100, 50, 1], 'an ID whose request failed is asked again')
+  await new Promise(r => setTimeout(r, 40))
+  assert.deepEqual(requests, [100, 100, 50, 100], 'the failed batch of 100 is retried after its backoff')
 })
 
 test('an ID the server does not know is asked for once, not on every render', async () => {
@@ -76,4 +73,88 @@ test('an ID the server does not know is asked for once, not on every render', as
   lookup(['fleet:gone'])
   await tick()
   assert.deepEqual(requests, [['fleet:gone']])
+})
+
+// A scheduler the test runs by hand, recording each delay.
+function manual() {
+  const queue = []
+  const schedule = (fn, ms) => { queue.push({ fn, ms }); return queue.length }
+  const runNext = async () => { const job = queue.shift(); await job.fn(); return job.ms }
+  return { queue, schedule, runNext }
+}
+
+test('a failed lookup is retried with backoff, stops, and retries again on reset', async () => {
+  const clock = manual()
+  let failures = 4
+  const calls = []
+  const applied = []
+  const lookup = createHeldAgentLookup({
+    isHeld: () => false,
+    fetchAgents: async ids => { calls.push(ids); if (failures-- > 0) throw new Error('down'); return ids.map(id => ({ id })) },
+    apply: rows => applied.push(...rows.map(r => r.id)),
+    schedule: clock.schedule, delayMs: 1,
+  })
+  lookup(['fleet:a'])
+  const delays = []
+  while (clock.queue.length) delays.push(await clock.runNext())
+  assert.deepEqual(delays, [1, 2000, 1, 10000, 1, 30000, 1], 'first try, then 2 s, 10 s and 30 s, then it stops')
+  assert.equal(calls.length, 4)
+  assert.deepEqual(applied, [])
+  lookup(['fleet:a'])
+  assert.equal(clock.queue.length, 0, 'a stopped ID is not re-asked by a render')
+  lookup.reset()                       // reconnect
+  while (clock.queue.length) await clock.runNext()
+  assert.deepEqual(applied, ['fleet:a'])
+})
+
+test('a lookup answer never overwrites what the socket said while it was out', async () => {
+  const held = new Set()
+  const applied = []
+  let release
+  const lookup = createHeldAgentLookup({
+    isHeld: id => held.has(id),
+    fetchAgents: ids => new Promise(resolve => { release = () => resolve(ids.map(id => ({ id, v: 'lookup' }))) }),
+    apply: rows => { for (const r of rows) { held.add(r.id); applied.push(`${r.id}:${r.v}`) } },
+    schedule: (fn) => { queueMicrotask(fn); return 1 }, delayMs: 0,
+  })
+  lookup(['fleet:changed', 'fleet:removed', 'fleet:now-held', 'fleet:plain'])
+  await new Promise(r => setTimeout(r, 0))   // request is out
+  lookup.noteDelta(['fleet:changed', 'fleet:now-held'], ['fleet:removed'])
+  held.add('fleet:now-held')                  // the socket's newer row landed
+  release()
+  await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual(applied, ['fleet:plain:lookup'], 'only the untouched, unheld agent takes the lookup row')
+  // The changed one is asked again for its current state; the removed one is not.
+  release()
+  await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual(applied, ['fleet:plain:lookup', 'fleet:changed:lookup'])
+})
+
+test('an agent that leaves the store after a lookup is looked up again', async () => {
+  const held = new Set()
+  const calls = []
+  const lookup = createHeldAgentLookup({
+    isHeld: id => held.has(id),
+    fetchAgents: async ids => { calls.push(ids); return ids.map(id => ({ id })) },
+    apply: rows => rows.forEach(r => held.add(r.id)),
+    delayMs: 1,
+  })
+  lookup(['fleet:a'])
+  await tick()
+  held.delete('fleet:a')            // e.g. a full agent reset replaced the store
+  lookup(['fleet:a'])
+  await tick()
+  assert.deepEqual(calls, [['fleet:a'], ['fleet:a']])
+})
+
+test('an ID removed before its request goes out is not stuck', async () => {
+  const calls = []
+  const lookup = createHeldAgentLookup({ isHeld: () => false, fetchAgents: async ids => { calls.push(ids); return ids.map(id => ({ id })) }, apply: () => {}, delayMs: 20 })
+  lookup(['fleet:a'])
+  lookup.noteDelta([], ['fleet:a'])     // removed while still pending
+  await new Promise(r => setTimeout(r, 30))
+  assert.deepEqual(calls, [], 'a removed agent is not fetched')
+  lookup(['fleet:a'])
+  await new Promise(r => setTimeout(r, 30))
+  assert.deepEqual(calls, [['fleet:a']], 'and can be asked for again later')
 })

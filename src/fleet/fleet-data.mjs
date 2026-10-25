@@ -1248,6 +1248,7 @@ export function connect() {
     // Roster verdicts have no subscription to resubscribe: re-read the rows
     // this tab holds so a reconnect cannot strand stale statuses. Single
     // attempt, no retries; failures reject rather than resolving false.
+    ensureFleetAgentsHeld.reset()
     void refreshLoadedAgentVerdicts().then(
       summary => log.metric('fleet-data', 'reconnect agent refresh settled', reconnectRefreshLogRow(summary)),
       error => {
@@ -1379,6 +1380,7 @@ export function connect() {
       if (eventType === 'agents-delta') {
         _lastAgentsDeltaAt = Date.now()
         const held = new Set(_agents.map(a => a.id))
+        ensureFleetAgentsHeld.noteDelta((data.changed || []).map(a => a?.id), data.removed)
         applyAgentDelta(agentDeltaRowsToHold(data.changed, id => held.has(id)), data.removed || [], data.agentTotals)
         applyTaskDelta(data.task_delta)
         applyFleetEphemeral(data)
@@ -1513,6 +1515,7 @@ export async function init() {
 function updateAgents(agents) {
   _agents = agents
   replaceFleetAgents(agents)
+  ensureFleetAgentsHeld.reset()
   notify('agents', { type: 'agents', agents })
 }
 
