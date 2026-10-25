@@ -491,6 +491,9 @@ function FleetInboxInner({ shape }: { shape: any }) {
   // A partner the tab does not hold would show as a bare ID; fetch it.
   useEffect(() => { ensureFleetAgentsHeld(threads.map(t => t.partnerId)) }, [threads])
   const totalUnread = useMemo(() => visibleThreads.reduce((n, t) => n + t.unread, 0), [visibleThreads])
+  // Unread is counted over the loaded page of the inbox, not all of it. When the
+  // page is full, older unread messages may exist, so the total is a floor.
+  const unreadIsFloor = events.length >= INBOX_PAGE
 
   const ownedFleetTasks = useMemo<OwnedFleetTask[]>(() => {
     return projectOwnedFleetTasks(tasks, myId)
@@ -834,7 +837,14 @@ function FleetInboxInner({ shape }: { shape: any }) {
               {docNotes.length > 0 && (
                 <span className="fleet-inbox-note-total" title="Open notes">{docNotes.length}</span>
               )}
-              {totalUnread > 0 && <span className="fleet-inbox-unread-total">{totalUnread}</span>}
+              {totalUnread > 0 && (
+                <span
+                  className="fleet-inbox-unread-total"
+                  title={unreadIsFloor ? `At least ${totalUnread} unread: counted over the latest ${INBOX_PAGE} messages` : `${totalUnread} unread`}
+                >
+                  {unreadIsFloor ? `${totalUnread}+` : totalUnread}
+                </span>
+              )}
             </span>
           )}
         </div>
