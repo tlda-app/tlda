@@ -6,7 +6,8 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-import { classifyPlaywrightProcessLine, engineForSession } from './pw.mjs'
+import { readFileSync } from 'node:fs'
+import { classifyPlaywrightProcessLine, engineForSession, parseSessionListing, sessionUserDataDirDeterministic } from './pw.mjs'
 
 const daemonDir = '/Users/u/Library/Caches/ms-playwright/daemon/e9044018ee20ff1b'
 // The pool Chrome's main process as ps printed it on the Mini (2026-10-25).
@@ -57,4 +58,33 @@ test('pw refuses a session forced onto the other engine', () => {
     assert.notEqual(r.status, 0)
     assert.match(r.stderr, /a session never switches engines/)
   }
+})
+
+// `playwright-cli list` as it printed on the Mini (2026-10-25), plus a WebKit entry.
+const listing = `### Browsers
+- shared:
+  - status: open
+  - browser-type: chrome-for-testing
+  - user-data-dir: /Users/u/Library/Caches/ms-playwright/daemon/e9044018ee20ff1b/ud-shared-chrome-for-testing
+  - headed: true
+- shared-webkit:
+  - status: closed
+  - browser-type: webkit
+- shared-2:
+  - status: open
+  - browser-type: webkit
+`
+
+test('the daemon listing gives each session its status and engine', () => {
+  assert.deepEqual(parseSessionListing(listing, 'shared'), { status: 'open', browserType: 'chrome-for-testing', engine: 'chromium' })
+  assert.deepEqual(parseSessionListing(listing, 'shared-webkit'), { status: 'closed', browserType: 'webkit', engine: 'webkit' })
+  assert.equal(parseSessionListing(listing, 'shared-3'), null)
+  // shared-2 listed open on WebKit is exactly the reuse ensureOpen refuses.
+  assert.notEqual(parseSessionListing(listing, 'shared-2').engine, engineForSession('shared-2'))
+})
+
+test('cold open: the profile dir is looked up by session name, never by an options object', () => {
+  assert.doesNotThrow(() => sessionUserDataDirDeterministic('shared-webkit', { clobberLive: true }))
+  const src = readFileSync(fileURLToPath(new URL('./pw.mjs', import.meta.url)), 'utf8')
+  assert.doesNotMatch(src, /sessionUserDataDirDeterministic\(\s*\{/)
 })

@@ -693,6 +693,17 @@ export function lockWithWait(repoRoot, me, timeoutMs = 20000, lockPath = lockFil
 
 // ---- session + tabs ----
 
+// One session's entry in `playwright-cli list`: its status and the engine its
+// browser-type names (chrome-for-testing and other channels are Chromium).
+export function parseSessionListing(out, session) {
+  const block = String(out || '').match(new RegExp(`^- ${escapeRegex(session)}:\\s*\\n((?:[ \\t]+- .*\\n?)*)`, 'm'))
+  if (!block) return null
+  const status = block[1].match(/- status: (\w+)/)?.[1] || null
+  const browserType = block[1].match(/- browser-type: (\S+)/)?.[1] || null
+  const engine = !browserType ? null : browserType === 'webkit' ? 'webkit' : browserType === 'firefox' ? 'firefox' : 'chromium'
+  return { status, browserType, engine }
+}
+
 // TRI-STATE, and the third state is the point: true = open, false = not open,
 // null = COULD NOT TELL because the probe itself timed out.
 //
@@ -705,11 +716,16 @@ export function lockWithWait(repoRoot, me, timeoutMs = 20000, lockPath = lockFil
 // skips the graceful `close` it can't deliver anyway and goes straight to killing
 // the processes, which is exactly right when the daemon is not answering.
 function sessionOpen() {
+  const listed = sessionListing()
+  return listed === null ? null : listed?.status === 'open'
+}
+
+// The daemon's listing of this session: undefined when it has none, null when
+// the probe timed out.
+function sessionListing() {
   const result = runPlaywrightCli(['list'])
   if (result.timedOut) return null
-  const out = result.stdout || ''
-  const m = out.match(new RegExp(`- ${SESSION}:\\s*\\n\\s*- status: (\\w+)`, 'm'))
-  return m ? m[1] === 'open' : false
+  return parseSessionListing(result.stdout, SESSION) || undefined
 }
 
 // Locate the playwright-cli implementation that owns tab-select. Older
@@ -820,7 +836,7 @@ export function clearCrashFlag(userDataDir, { warn = () => {} } = {}) {
 // process is alive, and the caller falls back to the daemon's own `list`.
 // recoverStaleSharedBrowser passes clobberLive because it just killed that
 // zombie and owns the profile.
-function sessionUserDataDirDeterministic(session = SESSION, { clobberLive = false } = {}) {
+export function sessionUserDataDirDeterministic(session = SESSION, { clobberLive = false } = {}) {
   if (!clobberLive) {
     try {
       const ps = spawnSync('pgrep', ['-f', profileDirName(session)], { encoding: 'utf8' })
@@ -920,7 +936,13 @@ function ensureOpen(repoRoot) {
   // requested tab-list/verb establish responsiveness. This avoids a redundant
   // daemon RPC without weakening the duplicate-browser guard.
   if (canonicalSessionProcessesAreLive()) { renewSessionLease(); return false }
-  const open = sessionOpen()
+  const listed = sessionListing()
+  const open = listed === null ? null : listed?.status === 'open'
+  // Reuse only a browser of this session's engine. The process check above
+  // already refuses a wrong-engine browser; this is the daemon's own account.
+  if (open && listed.engine && listed.engine !== engineForSession(SESSION)) {
+    throw new Error(`session "${SESSION}" runs ${engineForSession(SESSION)}, but its open browser is ${listed.browserType}; refusing to reuse it. \`tlda-dev pw reap\` closes it`)
+  }
   if (open) { renewSessionLease(); return false }
   // Undetermined is NOT "closed". Launching here on a timed-out probe is how one
   // wedged daemon becomes two browsers on a box already short of memory — the
@@ -955,7 +977,7 @@ function ensureOpen(repoRoot) {
   // and rewriting Preferences blind then risks clobbering a live browser's
   // file. recoverStaleSharedBrowser below clears the flag on its own path,
   // after it has killed the zombie holding the profile.
-  const preDir = sessionUserDataDir() || sessionUserDataDirDeterministic({ clobberLive: false })
+  const preDir = sessionUserDataDir() || sessionUserDataDirDeterministic(SESSION, { clobberLive: false })
   if (preDir) clearCrashFlag(preDir, { warn: (m) => console.error(m) })
   if (pw(openArgs(repoRoot), { stdio: 'inherit' }).status === 0) { renewSessionLease(); return true }
   recoverStaleSharedBrowser()
