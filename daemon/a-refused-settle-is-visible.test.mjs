@@ -183,6 +183,76 @@ test('a failed branch query is an error, not evidence of a detached HEAD', async
   await assert.rejects(sync.workBranchStatus(), error => error.code === 128)
 })
 
+test('a raised branch condition clears on clean branch restoration without another settle', async () => {
+  const { root, dir, remote, project } = await checkoutOn('main', 'paper')
+  await git(dir, ['branch', 'tlda/paper'])
+  const refused = [], recovered = []
+  let settles = 0
+  const manager = managerOver(root, remote, event => { refused.push(event) }, event => { recovered.push(event) }, {
+    branchRefusalAfterMs: 50,
+    log: { ...quiet, info: message => { if (message.includes(': settle via ')) settles++ } },
+  })
+  try {
+    await startDaemon(manager, project, dir)
+    await until(() => refused.length, count => count === 1, 'the sustained condition to be raised')
+    const before = settles
+    await git(dir, ['checkout', '-q', 'tlda/paper'])
+    await until(() => recovered.length, count => count === 1, 'the condition to clear without an edit')
+    assert.equal(recovered[0].project, project)
+    assert.equal(settles, before, 'the read-only check clears the condition without a new settle')
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.equal(recovered.length, 1)
+  } finally { await manager.closeAll() }
+})
+
+test('branch recovery never clears a newer unrelated refusal', async () => {
+  const { root, dir, remote, project } = await checkoutOn('main', 'paper')
+  await git(dir, ['branch', 'tlda/paper'])
+  const refused = [], recovered = []
+  let viewing = {}
+  let entered, release, readComplete, sourceSync
+  const reading = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  const checked = new Promise(resolve => { readComplete = resolve })
+  let reads = 0
+  const manager = managerOver(root, remote, event => { refused.push(event) }, event => { recovered.push(event) }, {
+    branchRefusalAfterMs: 50,
+    recoverySweepMs: 250,
+    fetchViewing: async () => viewing,
+    createProjectSync: options => {
+      const sync = createGitProjectSync(options)
+      sourceSync = sync
+      return {
+        ...sync,
+        workBranchStatus: async () => {
+          const currentRead = ++reads
+          if (currentRead === 2) { entered(); await gate }
+          const result = await sync.workBranchStatus()
+          if (currentRead === 2) readComplete()
+          return result
+        },
+        dirtyTrackedMembers: async () => { throw new Error('newer checkout probe failure') },
+      }
+    },
+  })
+  try {
+    await startDaemon(manager, project, dir)
+    await until(() => refused.length, count => count === 1, 'the branch condition')
+    await reading
+    viewing = { reader: { doc: project, updatedAt: Date.now() } }
+    await until(() => refused.at(-1)?.status, status => status === 'broken-binding', 'the newer unrelated refusal')
+    viewing = {}
+    release()
+    await checked
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(refused.at(-1).status, 'broken-binding', 'the older branch read cannot replace the newer condition')
+    await git(dir, ['checkout', '-q', 'tlda/paper'])
+    assert.equal((await sourceSync.workBranchStatus()).ok, true)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(recovered, [], 'the newer probe failure is not the branch condition to clear')
+  } finally { release(); await manager.closeAll() }
+})
+
 test('CONTROL: a checkout on its own work branch is not refused at all', async () => {
   // THE LINE THAT MUST NOT MOVE. A warning that fires on correct setups gets
   // muted, and then catches nothing.

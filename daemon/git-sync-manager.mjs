@@ -552,7 +552,11 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           // Read only: a warning must not itself settle or change the checkout.
           const result = await sync.workBranchStatus()
           if (!runtimeIsActive(runtime) || branchRefusalPending !== pending) return
-          if (result.ok) { cancelBranchRefusal(); return }
+          if (result.ok) {
+            if (reportedRefusal?.startsWith('not-on-work-branch\n')) await clearSyncRefusal()
+            if (branchRefusalPending === pending) cancelBranchRefusal()
+            return
+          }
           await reportSyncRefusal(result)
         } catch (error) {
           // Keep the source watcher alive: this read-only warning probe retries
@@ -560,7 +564,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           log.warn(`${item.project}: sustained branch refusal could not be reported: ${error.message}`)
         }
         if (runtimeIsActive(runtime) && branchRefusalPending === pending) {
-          branchRefusalTimer = setTimeout(() => { void check() }, Math.max(branchRefusalAfterMs, syncRefusalReminderMs))
+          branchRefusalTimer = setTimeout(() => { void check() }, branchRefusalAfterMs)
           branchRefusalTimer.unref?.()
         }
       }
@@ -583,6 +587,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
      * rather than inventing prose for it.
      */
     async function reportSyncRefusal(result) {
+      // A newer refusal owns the condition now; an older branch probe must
+      // neither overwrite it nor clear it when that branch later recovers.
+      if (result.status !== 'not-on-work-branch') cancelBranchRefusal()
       const signature = `${result.status || 'unknown'}\n${result.head || ''}\n${result.reason || ''}`
       // Deduplicated, but not forever. The same refusal, unchanged for half
       // an hour, is a person still losing every save; one message at the
