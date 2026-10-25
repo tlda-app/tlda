@@ -49,9 +49,24 @@ async function realClaude(t, name) {
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   const tmux = (...args) => execFileSync('tmux', ['-L', socket, ...args], { encoding: 'utf8', env: { ...process.env, TMUX: '' } })
-  t.after(() => {
+  // A Claude killed mid-turn keeps writing its config dir for a while, so the
+  // directory goes only once the panes' processes have.
+  t.after(async () => {
     api.kill()
+    let panePids = []
+    try { panePids = tmux('list-panes', '-a', '-F', '#{pane_pid}').split('\n').filter(Boolean).map(Number) } catch { /* no server */ }
     try { tmux('kill-server') } catch { /* already gone */ }
+    const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
+    const tree = () => {
+      const rows = execFileSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number))
+      const out = [...panePids]
+      for (let i = 0; i < out.length; i += 1) for (const [pid, ppid] of rows) if (ppid === out[i] && !out.includes(pid)) out.push(pid)
+      return out.filter(alive)
+    }
+    const pids = tree()
+    for (const pid of pids) { try { process.kill(pid, 'SIGTERM') } catch { /* gone */ } }
+    for (let waited = 0; pids.some(alive) && waited < 10_000; waited += 250) await sleep(250)
+    for (const pid of pids.filter(alive)) { try { process.kill(pid, 'SIGKILL') } catch { /* gone */ } }
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   })
   const port = await new Promise((resolve, reject) => {

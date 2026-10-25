@@ -795,8 +795,10 @@ function claudeStartupResidue(rows) {
 }
 
 // `owned` is the runtime the launch started (captureSessionRuntime). Given
-// it, every read and keystroke goes to that pane, and the pane must still
-// hold that process when the kickoff is about to be typed.
+// it, every read and keystroke goes to that pane, and every keystroke of any
+// kind (a dialog answer, a C-u, the kickoff) waits on a check that the pane
+// still holds that process; the first failed check ends the injection with
+// nothing sent. A lone `1` is cleared only on that verified runtime.
 export async function injectClaudePrompt(session, prompt, {
   timeoutMs = 60_000,
   tmuxSocket = process.env.TMUX_SOCKET || null,
@@ -814,22 +816,37 @@ export async function injectClaudePrompt(session, prompt, {
   const target = exactTmuxTarget(owned ? owned.paneId : session)
   const promptMarker = kickoffMarker(prompt)
   const composerState = (pane = '') => paneComposerState('claude', pane, promptMarker)
-  const keys = (key) => tmuxExec(tmuxSocket, 'send-keys', '-t', target, key)
+  let lostOwnership = false
+  const exec = owned
+    ? async (socket, command, ...args) => {
+      if (command === 'send-keys' && (lostOwnership || !(await runtimeStillOwned(owned, { tmuxSocket, tmuxExec, listProcesses })))) {
+        lostOwnership = true
+        throw new Error(`pane ${owned.paneId} no longer holds the runtime this launch started`)
+      }
+      return tmuxExec(socket, command, ...args)
+    }
+    : tmuxExec
+  const keys = (key) => exec(tmuxSocket, 'send-keys', '-t', target, key)
+  const notOwned = () => {
+    report.stage = 'runtime-not-owned'
+    return false
+  }
   report.stage = 'prompt-not-seen'
   await dismissDevchannels(target, {
     timeoutMs: Math.min(15_000, timeoutMs),
     tmuxSocket,
-    tmuxExec,
+    tmuxExec: exec,
     sleep,
     ...(dialogGraceMs === null ? {} : { noDialogGraceMs: dialogGraceMs }),
   })
   let blankRowsCleared = false
   while (Date.now() < deadline) {
+    if (lostOwnership) return notOwned()
     try {
       const { stdout } = await tmuxExec(tmuxSocket, 'capture-pane', '-t', target, '-p')
       const action = claudeStartupDialogAction(stdout)
       if (action) {
-        await dismissClaudeStartupDialog(target, action, { tmuxSocket, tmuxExec, sleep })
+        await dismissClaudeStartupDialog(target, action, { tmuxSocket, tmuxExec: exec, sleep })
         await sleep(3000)
         continue
       }
@@ -877,18 +894,18 @@ export async function injectClaudePrompt(session, prompt, {
         await sleep(200)
         continue
       }
-      if (owned && !(await runtimeStillOwned(owned, { tmuxSocket, tmuxExec, listProcesses }))) {
-        report.stage = 'runtime-not-owned'
-        return false
-      }
       // From the first key of the prompt on, a failure cannot say how much
       // reached the pane, so nothing here types again.
       report.stage = 'submit-unconfirmed'
+      let promptSent = false
       try {
         await keys(prompt)
+        promptSent = true
         await sleep(300)
         await keys('Enter')
       } catch (error) {
+        // Refused before the first key: nothing was typed.
+        if (lostOwnership && !promptSent) return notOwned()
         report.error = `tmux send-keys failed: ${error.message}`
         await keys('C-u').catch(() => {})
         return false
@@ -922,7 +939,7 @@ export async function injectClaudePrompt(session, prompt, {
     }
     await sleep(1000)
   }
-  return false
+  return lostOwnership ? notOwned() : false
 }
 
 // agy shows a workspace trust dialog on first launch per cwd ("Do you trust

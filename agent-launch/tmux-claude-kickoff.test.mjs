@@ -213,6 +213,42 @@ test('Claude prompt injection types nothing once the owned pane holds another pr
   assert.deepEqual([...targets], ['%7'], 'every read went to the owned pane')
 })
 
+// The pane's process was replaced and the new one shows a lone `1` -- the
+// residue a launch would clear on its own runtime. On another it is input.
+test('Claude prompt injection sends no key of any kind to a replacement process', async () => {
+  const prompt = 'Call login() and check your inbox.'
+  const owned = { session: 'fleet-agent', sessionId: '$4', paneId: '%7', panePid: 900, panePidStart: 'start' }
+  const typed = []
+  const tmuxExec = async (_socket, command, ...args) => {
+    if (command === 'display-message') return { stdout: '$4 %7 901\n' }
+    if (command === 'capture-pane') return { stdout: `${RULE}\n❯ 1\n\n${RULE}\n  ? for shortcuts\n` }
+    typed.push(args.at(-1))
+    return { stdout: '' }
+  }
+  const report = {}
+  const delivered = await injectClaudePrompt('fleet-agent', prompt, { timeoutMs: 600, tmuxExec, dialogGraceMs: 0, sleep: async () => {}, owned, listProcesses: async () => '901 1 later\n', report })
+  assert.equal(delivered, false)
+  assert.equal(report.stage, 'runtime-not-owned')
+  assert.deepEqual(typed, [], 'not even C-u')
+})
+
+test('Claude prompt injection answers no dialog on a replacement process', async () => {
+  const prompt = 'Call login() and check your inbox.'
+  const owned = { session: 'fleet-agent', sessionId: '$4', paneId: '%7', panePid: 900, panePidStart: 'start' }
+  const typed = []
+  const tmuxExec = async (_socket, command, ...args) => {
+    if (command === 'display-message') return { stdout: '$4 %7 901\n' }
+    if (command === 'capture-pane') return { stdout: 'WARNING: Loading development channels\n❯ 1. I am using this for local development\n  2. Exit\nEnter to confirm\n' }
+    typed.push(args.at(-1))
+    return { stdout: '' }
+  }
+  const report = {}
+  const delivered = await injectClaudePrompt('fleet-agent', prompt, { timeoutMs: 600, tmuxExec, dialogGraceMs: 0, sleep: async () => {}, owned, listProcesses: async () => '901 1 later\n', report })
+  assert.equal(delivered, false)
+  assert.equal(report.stage, 'runtime-not-owned')
+  assert.deepEqual(typed, [])
+})
+
 test('Claude prompt injection types into an idle resumed session whose history says Working', async () => {
   const prompt = 'Call login() and check your inbox.'
   let submitted = false

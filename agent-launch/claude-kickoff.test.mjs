@@ -199,6 +199,31 @@ test('tools never listed: the runtime is stopped, the wake fails, and the next w
   assert.equal(typedKickoffs(seat), 1)
 })
 
+test('input that is not startup residue fails the wake but leaves the runtime and its mark alone', async (t) => {
+  const fx = fixture(t)
+  const box = machine(t)
+  const sessionId = '99999999-9999-4999-8999-999999999999'
+  writeSession(fx.projectsBase, sessionId, fx.root)
+  const seat = box.socket('a')
+  const draft = 'a draft a person is writing'
+  seat.onCapture = () => {
+    markMcpToolsListed(seat.launches[0].readyFile)
+    seat.composer = draft
+  }
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
+    (error) => error.detail?.stage === 'composer-occupied' && error.detail.stopped === false && error.kickoffNotDelivered === true
+      && /held 27 characters that are not startup residue/.test(error.message) && !error.message.includes(draft))
+  assert.deepEqual(seat.stops, [], 'the runtime holding the input was not stopped')
+  assert.equal(seat.mark, 'pending', 'its session still says the kickoff is undelivered')
+  assert.deepEqual(seat.typed, [], 'nothing at all was sent to the pane')
+
+  // A later wake finds that runtime still there and refuses it, truthfully.
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
+    (error) => error.detail?.kickoff === 'pending' && /has not delivered its kickoff/.test(error.message))
+  assert.deepEqual(seat.typed, [])
+  assert.equal(seat.launches.length, 1, 'no second launch over it')
+})
+
 test('a stop that leaves processes behind fails the wake naming them', async (t) => {
   const fx = fixture(t)
   const box = machine(t)

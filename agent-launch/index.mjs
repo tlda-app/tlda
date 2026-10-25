@@ -2017,17 +2017,23 @@ async function deliverClaudeKickoff(deps, { tmuxSession, paneId, friendlyName, f
       ...markNote,
     }
   }
+  if (stage === 'composer-occupied') {
+    // The input may be a person's, so the runtime holding it is not stopped.
+    // It stays marked as awaiting its kickoff, and later wakes refuse it.
+    recordKickoffFailure(tmuxSession, params.crashLogPath, detail, 'claude-kickoff-not-delivered')
+    const error = new SpawnError('launch-failed', `Claude kickoff not delivered to ${friendlyName} (${fleetId}) in ${tmuxSession}: Claude's composer held ${report.composerChars} characters that are not startup residue (possibly a person's draft), so nothing was typed and the input was left in place. The runtime was left running in pane ${owned.paneId}, and its session stays marked as awaiting the kickoff, so later wakes refuse it.`, { fleetId, tmuxSession, stage, stopped: false, runtime: owned })
+    error.kickoffNotDelivered = true
+    throw error
+  }
   const stop = await (deps.stopSessionRuntime || stopSessionRuntime)(owned, { tmuxSocket })
   recordKickoffFailure(tmuxSession, params.crashLogPath, { ...detail, stop }, 'claude-kickoff-not-delivered')
   const why = stage === 'mcp-tools-not-listed'
     ? `Claude's prompt was up but its tlda MCP had not been asked for its tools after ${seconds}s`
-    : stage === 'composer-occupied'
-      ? `Claude's composer held ${report.composerChars} characters that are not startup residue (possibly a person's draft); they were left in place and nothing was typed for ${seconds}s`
-      : stage === 'runtime-not-owned'
-        ? `pane ${owned.paneId} no longer held the runtime this launch started when the kickoff was about to be typed, so nothing was typed`
-        : stage === 'runtime-not-identified'
-          ? `the runtime this launch started could not be identified (${owned.error}), so nothing was typed`
-          : `no idle Claude prompt appeared within ${seconds}s`
+    : stage === 'runtime-not-owned'
+      ? `pane ${owned.paneId} no longer held the runtime this launch started, so nothing more was sent to it`
+      : stage === 'runtime-not-identified'
+        ? `the runtime this launch started could not be identified (${owned.error}), so nothing was typed`
+        : `no idle Claude prompt appeared within ${seconds}s`
   let outcome
   if (stop.stopped) {
     // Other panes may keep the session; the mark was this pane's.
