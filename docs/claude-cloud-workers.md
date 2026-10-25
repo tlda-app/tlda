@@ -95,6 +95,13 @@ cloudMachines:
       tokenEnv: TLDA_LAUNCH_TOKEN    # server environment variable holding its fire token
 ```
 
+`tokenEnv` must be `TLDA_LAUNCH_TOKEN` or `TLDA_LAUNCH_TOKEN_<NAME>`. On a role
+host managed by the role config apply, the apply takes the token from its own
+environment and writes it to `config/secrets/<tokenEnv>` (mode 600, directory
+mode 700, read back, restored with the configuration on rollback), and the role
+launcher exports it to the testing server alone, never on a command line and
+never to the build executor or other role processes.
+
 The fire answers with the new session's id at once; the server claims the agent
 that session will join as, under `<name>`, and the tool returns the agent id and
 the session URL. The session joins as above when it starts. A machine without
