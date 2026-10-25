@@ -8,6 +8,27 @@ import { projectAgentActivityHealth } from '../../shared/activity-health.mjs'
 
 const _byDaemon = new Map()
 
+// The daemons an incoming daemon-capabilities event brings back up: an entry
+// that was down here and arrives up. A row fetched over HTTP while one of them
+// was down carries the outage in place of the agent's own health, and nothing
+// resends it, so the caller fetches those rows again.
+export function daemonsRecoveredBy(data) {
+  const entries = data?.entries
+  if (!entries || typeof entries !== 'object') return []
+  return Object.entries(entries)
+    .filter(([daemonKey, entry]) => {
+      const before = _byDaemon.get(daemonKey)?.transport
+      return before && before.state !== 'ok' && entry?.transport?.state === 'ok'
+    })
+    .map(([daemonKey]) => daemonKey)
+}
+
+// Held agents routed to any of these daemons.
+export function heldIdsOnDaemons(agents, daemonKeys) {
+  const keys = new Set(daemonKeys)
+  return [...new Set((agents || []).filter(a => a?.id && keys.has(a.route_daemon_key)).map(a => a.id))]
+}
+
 // A snapshot (sent at login) replaces the whole map; a delta sets entries and
 // drops those sent as null. Returns whether anything a reader sees changed.
 export function applyDaemonCapabilities(data) {

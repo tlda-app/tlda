@@ -43,7 +43,7 @@ import { clearChromeCondition, setChromeCondition } from '../chrome/conditions.t
 import { noteProjection, recordFilterNameIds } from './chat-freeze-probe.mjs'
 import { dispatchFilterEvent, dispatchFilterEvents, setChatSubscriptionTransport, refreshChatSubscriptionIdentity, resubscribeAll } from './chat-subscription.mjs'
 import { probe } from '../perf-probe.ts'
-import { applyDaemonCapabilities, clearDaemonCapabilities } from './daemon-capabilities.mjs'
+import { applyDaemonCapabilities, clearDaemonCapabilities, daemonsRecoveredBy, heldIdsOnDaemons } from './daemon-capabilities.mjs'
 import { agentDeltaRowsToHold } from './agent-delta-held.mjs'
 import { createHeldAgentLookup } from './held-agent-lookup.mjs'
 import { DATABASE_HTTP, DATABASE_WS } from '../activeConfig.ts'
@@ -314,6 +314,43 @@ async function _fetchAgentLookupChunk(ids) {
   const outcome = await r.json()
   if (!outcome || !Array.isArray(outcome.agents)) throw new Error('agents-lookup malformed reply: agents is not an array')
   return outcome.agents
+}
+
+// When a daemon comes back up, its held agents' rows are fetched again: one
+// fetched over HTTP during the outage shows the outage instead of the agent's
+// own health, and nothing else resends it. Only those agents, through the
+// lookup; a row a delta replaced while the request was out is kept.
+const RECOVERY_REFRESH_CONDITION = 'fleet-daemon-recovery-refresh-stale'
+async function refreshHeldRowsOnDaemons(daemonKeys) {
+  const ids = heldIdsOnDaemons(_agents, daemonKeys)
+  const baseline = new Map(_agents.filter(a => ids.includes(a.id)).map(a => [a.id, a]))
+  let unrefreshed = 0
+  let lastError = null
+  for (let i = 0; i < ids.length; i += _reconnectRefreshChunkSize) {
+    const chunk = ids.slice(i, i + _reconnectRefreshChunkSize)
+    let rows
+    try {
+      rows = await _fetchAgentLookupChunk(chunk)
+    } catch (e) {
+      // Recovered here, not rethrown: the other chunks still go, and the rows
+      // this chunk could not refresh are named in the condition below.
+      unrefreshed += chunk.length
+      lastError = e?.message || String(e)
+      continue
+    }
+    const fresh = rows.filter(row => row?.id && _agents.find(a => a.id === row.id) === baseline.get(row.id))
+    if (fresh.length) applyAgentDelta(fresh, [])
+  }
+  if (unrefreshed) {
+    setChromeCondition({
+      id: RECOVERY_REFRESH_CONDITION,
+      topic: 'fleet',
+      severity: 'error',
+      text: `Agent health may still show ${daemonKeys.join(', ')} as down for ${unrefreshed} agent${unrefreshed === 1 ? '' : 's'}: refetch after its reconnect failed (${lastError})`,
+    })
+  } else {
+    clearChromeCondition(RECOVERY_REFRESH_CONDITION)
+  }
 }
 
 async function _runLoadedVerdictsRefresh(gen) {
@@ -1382,7 +1419,9 @@ export function connect() {
       // A daemon's capability or transport change arrives once, not as a
       // change to every agent row on it; readers re-derive from the map.
       if (eventType === 'daemon-capabilities') {
+        const recovered = daemonsRecoveredBy(data)
         if (applyDaemonCapabilities(data)) notify('agents', { type: 'agents', agents: _agents })
+        if (recovered.length) void refreshHeldRowsOnDaemons(recovered)
         return
       }
       if (eventType === 'agents-delta') {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { applyDaemonCapabilities, clearDaemonCapabilities, effectiveAgentMetadata, effectiveTerminalInputAllowed } from '../src/fleet/daemon-capabilities.mjs'
+import { applyDaemonCapabilities, clearDaemonCapabilities, daemonsRecoveredBy, effectiveAgentMetadata, effectiveTerminalInputAllowed, heldIdsOnDaemons } from '../src/fleet/daemon-capabilities.mjs'
 import { formatFleetAgentActivityHealthForAgent } from '../src/shapes/FleetAgentDirectoryModel'
 
 // An agent row as the server last sent it, before its daemon went down: the row
@@ -130,4 +130,39 @@ test("an agent's own health change during an outage reaches the client after the
   assert.equal(effectiveAgentMetadata(clientRow).activityHealth.boundary, 'watch-stat-failed')
   assert.match(formatFleetAgentActivityHealthForAgent(clientRow), /activity unavailable/, "the client shows the agent's own failure")
   assert.deepEqual(ledger.takeForHello('mini:testing'), [], 'and only once')
+})
+
+test('a row loaded over HTTP during an outage is fetched again when its daemon comes back', async () => {
+  const { createDaemonTransport } = await import('../server/lib/daemon-transport.mjs')
+  const transport = createDaemonTransport()
+  const entry = () => {
+    const t = transport.get('mini:testing')!
+    return { terminalInputAllowed: t.state === 'ok', transport: { state: t.state, boundary: t.boundary, reason: t.reason, ts: t.ts, lastConnectedAt: t.lastConnectedAt } }
+  }
+  // Stored: the agent's own watch has failed. The daemon is down when this tab loads.
+  const stored = { id: 'fleet:a', route_daemon_key: 'mini:testing', metadata: { activityHealth: { state: 'unavailable', boundary: 'watch-stat-failed', ts: '2026-10-25T09:40:00Z', lastKnownGoodAt: '2026-10-25T09:30:00Z' } } }
+  const other = { id: 'fleet:b', route_daemon_key: 'air:testing', metadata: {} }
+  transport.record('mini:testing', { state: 'ok', boundary: 'transport-connected', ts: '2026-10-25T09:00:00Z' })
+  transport.record('mini:testing', { state: 'unavailable', boundary: 'transport-disconnected', ts: '2026-10-25T09:44:28Z' })
+
+  clearDaemonCapabilities()
+  applyDaemonCapabilities({ snapshot: true, entries: { 'mini:testing': entry() } })
+  let held = [transport.projectAgent(stored), other] // what /api/agents/lookup returned during the outage
+  assert.equal(held[0].metadata.activityHealth.boundary, 'transport-disconnected', 'the loaded row carries the outage, not the own failure')
+
+  transport.record('mini:testing', { state: 'ok', boundary: 'transport-connected', ts: '2026-10-25T09:45:10Z' })
+  const hello = { snapshot: false, entries: { 'mini:testing': entry() } }
+  const recovered = daemonsRecoveredBy(hello)
+  assert.deepEqual(recovered, ['mini:testing'])
+  applyDaemonCapabilities(hello)
+  assert.equal(formatFleetAgentActivityHealthForAgent(held[0]), '', 'without a refetch the own failure is lost')
+
+  const ids = heldIdsOnDaemons(held, recovered)
+  assert.deepEqual(ids, ['fleet:a'], 'only held agents on the recovered daemon are fetched')
+  held = held.map(a => (ids.includes(a.id) ? transport.projectAgent(stored) : a)) // the lookup, after the hello
+  assert.equal(effectiveAgentMetadata(held[0]).activityHealth.boundary, 'watch-stat-failed')
+  assert.match(formatFleetAgentActivityHealthForAgent(held[0]), /activity unavailable/)
+
+  assert.deepEqual(daemonsRecoveredBy({ snapshot: false, entries: { 'mini:testing': entry() } }), [], 'an up entry arriving while up is not a recovery')
+  assert.deepEqual(daemonsRecoveredBy({ snapshot: false, entries: { 'air:testing': entry() } }), [], 'nor is a first entry for a daemon this tab knew nothing of')
 })
