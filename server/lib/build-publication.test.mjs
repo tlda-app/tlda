@@ -654,3 +654,100 @@ test('a publish preserves live _assets trees newer than its own seed', async () 
     for (const dir of [root, aRoot, bRoot]) rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// Which live _assets trees a publish carries (2026-10-25). A tree is carried
+// when a page the live output serves names it, or when it is newer than every
+// build the staged tree names; anything else is superseded and dropped, as the
+// link phase intends. Build ids are `<Date.now() base36>-<n>`.
+const idAt = ms => `${ms.toString(36)}-1`
+function servedInstance(root, label, pages) {
+  const project = instance(root, label, `${label} artifact`)
+  writeFileSync(join(project, 'output', 'page-info.json'), JSON.stringify(pages.map(([file, buildId]) => ({ file, build: { buildId } }))))
+  for (const [, buildId] of pages) {
+    mkdirSync(join(project, 'output', '_assets', buildId), { recursive: true })
+    writeFileSync(join(project, 'output', '_assets', buildId, 'tippy.css'), `${buildId} css`)
+  }
+  return project
+}
+async function carryFixture(t, label) {
+  const root = mkdtempSync(join(tmpdir(), `tlda-publish-carry-${label}-`))
+  const instances = mkdtempSync(join(tmpdir(), `tlda-publish-carry-${label}-inst-`))
+  t.after(async () => {
+    await closeProjectStore()
+    for (const dir of [root, instances]) rmSync(dir, { recursive: true, force: true })
+  })
+  const name = 'deck'
+  await initProjectStore(root)
+  createProject({ name, mainFile: 'main.md', format: 'markdown' })
+  const git = await (await sourceLifecycleStore(name)).gitRepository()
+  let parent = null
+  const publish = async (label, pages) => {
+    const revision = await git.acceptRevision({ project: name, ...(parent ? { parent } : {}), files: [{ path: 'main.md', content: label }], message: label })
+    if (!parent) await git.advanceHead(name, revision, null)
+    const result = await publishBuildInstance(name, revision, null, servedInstance(instances, label, pages), [])
+    assert.equal(result.published, true, `${label} must publish`)
+    parent = revision
+  }
+  const live = join(root, name, 'output', '_assets')
+  const has = id => existsSync(join(live, id, 'tippy.css'))
+  const plant = id => { mkdirSync(join(live, id), { recursive: true }); writeFileSync(join(live, id, 'tippy.css'), `${id} css`) }
+  return { publish, has, plant, root: join(root, name) }
+}
+
+test('a publish keeps the tree the live page serves and drops an older superseded one', async t => {
+  const { publish, has, plant } = await carryFixture(t, 'served')
+  const t0 = Date.parse('2026-10-20T00:00:00Z')
+  await publish('first', [['decks/deck.html', idAt(t0 + 1000)]])
+  plant(idAt(t0))                                  // an older build nobody serves
+  await publish('second', [['decks/deck.html', idAt(t0 + 2000)]])
+  assert.equal(has(idAt(t0 + 2000)), true, 'the new build installs its own tree')
+  assert.equal(has(idAt(t0 + 1000)), true, 'the previously served tree stays for tabs still open on it')
+  assert.equal(has(idAt(t0)), false, 'a superseded tree is dropped')
+})
+
+test('a publish keeps a live tree newer than its own build: a concurrent publish', async t => {
+  const { publish, has, plant } = await carryFixture(t, 'newer')
+  const t0 = Date.parse('2026-10-20T00:00:00Z')
+  await publish('first', [['decks/deck.html', idAt(t0)]])
+  plant(idAt(t0 + 5000))                           // published while this build rendered
+  await publish('second', [['decks/deck.html', idAt(t0 + 2000)]])
+  assert.equal(has(idAt(t0 + 5000)), true, 'a tree newer than this build is not superseded by it')
+})
+
+test('in a multi-document project, an older tree another live page serves is kept', async t => {
+  const { publish, has } = await carryFixture(t, 'multi')
+  const t0 = Date.parse('2026-10-20T00:00:00Z')
+  // Chapter two's build started first and published last: it is served with
+  // an id older than the build that publishes next and does not name it.
+  await publish('first', [['one.html', idAt(t0)], ['two.html', idAt(t0 + 1000)]])
+  await publish('second', [['one.html', idAt(t0 + 2000)]])
+  assert.equal(has(idAt(t0 + 1000)), true, 'chapter two still loads from its tree')
+  assert.equal(has(idAt(t0)), true, "chapter one's previously served tree stays for tabs still open on it")
+})
+
+test('a publish carries every live tree when the live page-info cannot be read', async t => {
+  const { publish, has, plant, root } = await carryFixture(t, 'unreadable')
+  const t0 = Date.parse('2026-10-20T00:00:00Z')
+  await publish('first', [['decks/deck.html', idAt(t0 + 1000)]])
+  plant(idAt(t0))
+  writeFileSync(join(root, 'output', 'page-info.json'), 'not json')
+  await publish('second', [['decks/deck.html', idAt(t0 + 2000)]])
+  assert.equal(has(idAt(t0)), true, 'without page-info nothing can be judged superseded, so nothing is dropped')
+})
+
+// Old versions are not served from output/: a pinned history page and its
+// assets live in history/shadow-<hash>/, which a publication never touches.
+test('a publish that drops superseded trees leaves historical pages and their assets alone', async t => {
+  const { publish, plant, root } = await carryFixture(t, 'history')
+  const t0 = Date.parse('2026-10-20T00:00:00Z')
+  await publish('first', [['decks/deck.html', idAt(t0 + 1000)]])
+  plant(idAt(t0))
+  const historical = join(root, 'history', 'shadow-abc1234', 'quarto')
+  mkdirSync(join(historical, 'decks'), { recursive: true })
+  mkdirSync(join(historical, '_assets', 'shadow-abc1234'), { recursive: true })
+  writeFileSync(join(historical, 'decks', 'deck.html'), '<link href="../_assets/shadow-abc1234/a.css">')
+  writeFileSync(join(historical, '_assets', 'shadow-abc1234', 'a.css'), 'old css')
+  await publish('second', [['decks/deck.html', idAt(t0 + 2000)]])
+  assert.equal(readFileSync(join(historical, 'decks', 'deck.html'), 'utf8'), '<link href="../_assets/shadow-abc1234/a.css">')
+  assert.equal(readFileSync(join(historical, '_assets', 'shadow-abc1234', 'a.css'), 'utf8'), 'old css')
+})

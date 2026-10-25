@@ -352,19 +352,56 @@ function restoreAside(live, held) {
 // overwrites — a live entry the staged tree already holds is left alone, so
 // this cannot regress the new build's own bytes — and the merge lands in the
 // staged slot inside this transaction, so a rollback discards it with the rest.
+//
+// ONLY THE TREES THAT CAN STILL BE ASKED FOR. This used to carry every live
+// entry the staged tree lacked, and the link phase assembles output without
+// superseded trees (book-link.mjs), so nothing was ever dropped: measured on
+// testing 22-25 October, Skip's deck carried 305 trees, one clone each, and
+// its publish grew about 18 ms per tree, 1.4 s at under 50 and 6.8 s at 300.
+// A live tree is carried when a page the live output serves names it (that
+// page's open tabs still load from it, and a concurrent build that started
+// earlier but published first is served from it) or when it is newer than
+// every build this staged tree names (a concurrent publish). Any other tree is
+// superseded, and its immutable copy stays in the retained-artifact store.
+// When either page-info cannot be read, every tree is carried, as before.
+const buildIdTime = id => {
+  const match = /^([0-9a-z]+)-[0-9a-z]+$/.exec(id)
+  const time = match ? parseInt(match[1], 36) : NaN
+  return Number.isFinite(time) ? time : null
+}
+
+function pageBuildIds(output) {
+  try {
+    const pages = JSON.parse(readFileSync(join(output, 'page-info.json'), 'utf8'))
+    if (!Array.isArray(pages)) return null
+    return new Set(pages.map(page => page?.build?.buildId).filter(id => typeof id === 'string'))
+  } catch {
+    return null
+  }
+}
+
 async function preserveLiveAssetTrees(liveOutput, stagedOutput) {
-  if (!existsSync(stagedOutput)) return 0
+  if (!existsSync(stagedOutput)) return { preserved: 0, superseded: 0 }
   const liveAssets = join(liveOutput, '_assets')
-  if (!existsSync(liveAssets)) return 0
+  if (!existsSync(liveAssets)) return { preserved: 0, superseded: 0 }
+  const served = pageBuildIds(liveOutput)
+  const stagedTimes = [...(pageBuildIds(stagedOutput) || [])].map(buildIdTime).filter(time => time !== null)
+  const newestStaged = served && stagedTimes.length ? Math.max(...stagedTimes) : null
   let preserved = 0
+  let superseded = 0
   for (const entry of readdirSync(liveAssets)) {
     const target = join(stagedOutput, '_assets', entry)
     if (existsSync(target)) continue
+    const time = buildIdTime(entry)
+    if (newestStaged !== null && time !== null && time <= newestStaged && !served.has(entry)) {
+      superseded += 1
+      continue
+    }
     mkdirSync(join(stagedOutput, '_assets'), { recursive: true })
     await cloneTree(join(liveAssets, entry), target)
     preserved += 1
   }
-  return preserved
+  return { preserved, superseded }
 }
 
 // The only files a FAILED build is allowed to move into the live project.
@@ -923,8 +960,10 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       // never remove, so they need nothing.
       if (staging.includes('output') && !scopedApply.has('output')) {
         const stagedOutput = join(transaction, `new-${transactionSlot('output')}`)
-        const preserved = await preserveLiveAssetTrees(join(liveProject, 'output'), stagedOutput)
-        if (preserved > 0) console.log(`[build:${name}] publish preserved ${preserved} live _assets tree(s) newer than the seed`)
+        const { preserved, superseded } = await preserveLiveAssetTrees(join(liveProject, 'output'), stagedOutput)
+        if (preserved > 0 || superseded > 0) {
+          console.log(`[build:${name}] publish preserved ${preserved} live _assets tree(s) still served or newer than this build, and dropped ${superseded} superseded`)
+        }
       }
       // Per-file items land here: the staleness check passed, and this try
       // is the one whose catch rolls the apply back. A stale return above
