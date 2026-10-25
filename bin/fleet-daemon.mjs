@@ -2528,6 +2528,7 @@ const brokerLink = createDaemonBrokerTransport({
   onConnected: ({ reconnect }) => onBrokerConnected(reconnect),
   onDisconnected: reason => onBrokerDisconnected(reason),
   bootId: BOOT_ID,
+  installPath: INSTALL_PATH,
   log,
 })
 

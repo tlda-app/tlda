@@ -69,6 +69,16 @@ export function serverConsumerConfigs({ maxDeliver = UP_MAX_DELIVER } = {}) {
   ]
 }
 
+// A goodbye takes an address offline only from the daemon accepted on it: the
+// same boot and, once one was accepted, the same install. A refused daemon
+// says goodbye as it exits, and one that copied the accepted boot from another
+// install is not that daemon.
+export function byeFromAccepted(connection, msg) {
+  if (connection._bootId == null) return true
+  if (String(msg?.boot_id) !== String(connection._bootId)) return false
+  return !connection._installPath || msg?.install_path === connection._installPath
+}
+
 export function createDaemonConnection(daemonKey, publishDown, { now = Date.now, heartbeatTimeoutMs = 45_000 } = {}) {
   const [machineId, ...envParts] = String(daemonKey).split(':')
   // Every daemon on an address publishes on the same subjects. Which of them is
@@ -153,7 +163,7 @@ export async function startDaemonBrokerLink({ nc, js, jsm, handle, onGone, onHea
       // A goodbye takes the address offline only from the daemon that holds it:
       // a refused daemon on the same address says goodbye as it exits too.
       if (msg?.type === 'daemon-bye') {
-        if (connection._bootId == null || String(msg.boot_id) === String(connection._bootId)) gone(connection, 'daemon-bye')
+        if (byeFromAccepted(connection, msg)) gone(connection, 'daemon-bye')
         continue
       }
       connection._heardFrom(msg?.boot_id)

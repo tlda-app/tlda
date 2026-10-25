@@ -225,7 +225,7 @@ done
 # inside the testing loop, so a value never appears on a command line and never
 # reaches another process, least of all the build executor, which runs document
 # code. The server takes the broker password out of its own environment as it
-# starts, so what it spawns does not inherit it either (takeBrokerPassword).
+# starts, so what it spawns does not inherit it either (server/lib/broker-password.mjs).
 TESTING_SECRETS="for f in '$ROLE/config/secrets'/TLDA_LAUNCH_TOKEN* '$ROLE/config/secrets/TLDA_BROKER_PASSWORD'; do [ -f \"\$f\" ] && [ ! -L \"\$f\" ] || continue; case \"\${f##*/}\" in *[!A-Z0-9_]*) continue ;; TLDA_LAUNCH_TOKEN|TLDA_LAUNCH_TOKEN_?*|TLDA_BROKER_PASSWORD) export \"\${f##*/}=\$(cat \"\$f\")\" ;; esac; done;"
 
 launch testing "unified-server.mjs --i-am-tlda-cli (testing)" \

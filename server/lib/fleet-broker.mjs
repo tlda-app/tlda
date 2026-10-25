@@ -62,18 +62,6 @@ export class BrokerUnavailableError extends Error {
   }
 }
 
-// The server's broker password, taken out of `environment` and returned as the
-// environment brokerCredentials reads. The server calls this as it starts, so
-// nothing it spawns afterwards (a build, a project's script, git) inherits the
-// password: role-start.sh hands it to the testing server alone, and the server
-// keeps it for the broker connection alone.
-export function takeBrokerPassword(config, environment = process.env) {
-  if (!config?.passwordEnv || environment[config.passwordEnv] === undefined) return {}
-  const value = environment[config.passwordEnv]
-  delete environment[config.passwordEnv]
-  return { [config.passwordEnv]: value }
-}
-
 export function brokerCredentials(config, environment = process.env) {
   if (!config.user) return {}
   const pass = environment[config.passwordEnv]

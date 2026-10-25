@@ -30,6 +30,9 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
   process.exit(1)
 }
 
+// First import: takes the broker password out of process.env before any other
+// module runs or any worker or child is created. See broker-password.mjs.
+import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
 import { companionViewFormat } from './lib/reader-companion.mjs'
@@ -114,7 +117,7 @@ import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, require
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
-import { createFleetBroker, proxyBrokerUpgrade, takeBrokerPassword } from './lib/fleet-broker.mjs'
+import { createFleetBroker, proxyBrokerUpgrade } from './lib/fleet-broker.mjs'
 import { createHeldNotifications } from './lib/held-notifications.mjs'
 import { startDaemonBrokerLink } from './lib/daemon-broker-link.mjs'
 import { createCliQueue, createRoutineFire } from './lib/claude-cloud-executors.mjs'
@@ -4049,8 +4052,6 @@ initAuth()
 // Express app
 const app = express()
 const serverRuntimeConfig = loadServerConfig()
-// Out of the environment before anything is spawned: see takeBrokerPassword.
-const brokerPasswordEnvironment = takeBrokerPassword(serverRuntimeConfig.broker)
 const serveCourseContent = serverRuntimeConfig.serveCourseContent !== false
 const dataDiskHealth = createDataDiskHealth({
   dbPath: fleetStore.resolvedDbPath,

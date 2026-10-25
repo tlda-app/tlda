@@ -153,11 +153,18 @@ test('with the broker gone, a publish rejects rather than hanging', NEED_NATS, a
 })
 
 test('the server takes its broker password out of the environment it would hand to children', async () => {
-  const { takeBrokerPassword, brokerCredentials } = await import('./fleet-broker.mjs')
+  const { brokerCredentials } = await import('./fleet-broker.mjs')
+  const { takeBrokerPassword } = await import('./broker-password.mjs')
   const environment = { TLDA_BROKER_PASSWORD: 'sentinel-pw', PATH: '/bin' }
   const config = { user: 'tlda-server', passwordEnv: 'TLDA_BROKER_PASSWORD' }
   const kept = takeBrokerPassword(config, environment)
   assert.deepEqual(environment, { PATH: '/bin' }, 'gone from the environment children inherit')
   assert.deepEqual(brokerCredentials(config, kept), { user: 'tlda-server', pass: 'sentinel-pw' }, 'and still there for the broker connection')
   assert.deepEqual(takeBrokerPassword({}, { X: '1' }), {}, 'no broker password configured: nothing taken')
+  const unconfigured = { TLDA_BROKER_PASSWORD: 'sentinel-pw', X: '1' }
+  takeBrokerPassword(undefined, unconfigured)
+  assert.deepEqual(unconfigured, { X: '1' }, 'the standard variable is taken with no broker section')
+  const custom = { TLDA_BROKER_PASSWORD: 'sentinel-a', OTHER_PW: 'sentinel-b', X: '1' }
+  assert.deepEqual(takeBrokerPassword({ passwordEnv: 'OTHER_PW' }, custom), { TLDA_BROKER_PASSWORD: 'sentinel-a', OTHER_PW: 'sentinel-b' })
+  assert.deepEqual(custom, { X: '1' }, 'both the configured and the standard variable are taken')
 })

@@ -67,6 +67,9 @@ export function createDaemonBrokerTransport({
   // Named in every heartbeat: every daemon on an address shares its subjects,
   // so the server tells them apart by boot.
   bootId = null,
+  // Named in the goodbye with the boot: another install can carry the same
+  // boot, and its goodbye must not take this daemon off the address.
+  installPath = null,
 }) {
   const buffer = new BrokerBuffer(bufferFile)
   const url = brokerUrlForServer(serverUrl, token)
@@ -216,7 +219,7 @@ export function createDaemonBrokerTransport({
       clearInterval(heartbeat)
       clearTimeout(retryTimer)
       if (nc && connected) {
-        nc.publish(liveSubject(daemonKey), JSON.stringify({ type: 'daemon-bye', ...(bootId != null ? { boot_id: bootId } : {}) }))
+        nc.publish(liveSubject(daemonKey), JSON.stringify({ type: 'daemon-bye', ...(bootId != null ? { boot_id: bootId } : {}), ...(installPath ? { install_path: installPath } : {}) }))
         // At most a second: a broker that has gone away never confirms.
         await Promise.race([nc.flush().catch(() => {}), new Promise(resolve => setTimeout(resolve, 1000))])
       }
