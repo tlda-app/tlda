@@ -1,0 +1,585 @@
+project:
+  type: tlda
+  # Rebuild every student handout zip from its master before anything renders,
+  # so the page and the file a student downloads off that page are made from the
+  # same source in the same pass. Without this the page tracks the .qmd and the
+  # zip tracks whenever somebody last ran the script by hand, and they drift ---
+  # which is how a correction Skip dictated reached the page and not the
+  # template. Pure Python, no rendering: it runs on a single-file render too.
+  pre-render:
+    - python3 bin/generate-shared-code.py
+    - bin/build-handouts.py
+    # Stop an undefined macro at the render rather than on the page: it renders
+    # as literal text with a clean console, so no error count moves. Runs after
+    # build-handouts so it reads the generated handouts as they will ship.
+    #
+    # --book scopes it to the chapter list in this file. The lectures, midterms
+    # and final carry LaTeX the masker cannot read, and failing a book render
+    # over a file the book does not contain is how a gate gets deleted.
+    #
+    # Through `node` because Quarto spawns a .mjs directly (unlike a .py, which
+    # it runs through python), so a bare path needs an executable bit that a
+    # clone or a zip can drop. Anything this hook loads must live in the source
+    # tree; a build renders from a synced copy, not from this checkout.
+    - node bin/check-macros-defined.mjs --book
+
+filters:
+  - image-toggle
+  - linetype-text
+
+sidebar: false
+
+book: 
+  title: "Prediction, Inference, and Causality" 
+  author: "David A. Hirshberg" 
+  cover-image: shared-assets/images/example-plot.svg
+  cover-image-alt: "Scatterplot with red and green point clouds."
+  chapters:
+    - part: index.qmd
+      chapters:
+        - chapters/chapter-social-pressure-experiment.qmd
+        - homework/homework-setup.qmd
+        - homework/homework-descriptive.qmd
+    - part: part1-one-sample.qmd
+      chapters:
+        - chapters/chapter-sampling.qmd
+        - chapters/chapter-point-and-interval-estimates.qmd
+        - homework/homework-calibration.qmd
+        - chapters/chapter-calibration-binary.qmd
+        - chapters/chapter-sampling-with-replacement.qmd
+        - homework/homework-calibration-binary.qmd
+        - chapters/chapter-sampling-without-replacement.qmd
+        - chapters/chapter-joint-distributions-and-independence.qmd
+        - chapters/chapter-mean-and-variance-of-an-average.qmd
+        - chapters/chapter-calibration-with-the-binomial.qmd
+        - chapters/chapter-bootstrap.qmd
+        - homework/homework-bootstrap.qmd
+    - part: part1-moments.qmd
+      chapters:
+        # chapters/chapter-random-variables-and-moments.qmd   # superseded by C, D and concentration, 2026-10-06
+        # NOTE: the public landing page (qtm285.github.io build-site.py) assigns HW numbers to
+        # homework/ entries POSITIONALLY, in this list's order, against the schedule's
+        # "HW N out" markers. The numbered sequence through the first exam must be:
+        # setup (−1), descriptive (0), calibration (1), calibration-binary (2),
+        # bootstrap (3), sample-size-coverage (4). Un-numbered stubs (like the RV/moments
+        # homework below) must sit AFTER the numbered ones or the mapping shifts.
+        # - chapters/chapter-standard-deviation.qmd   # folded into chapter-concentration (Chebyshev intervals are optional), 2026-10-08
+        - homework/homework-random-variables-and-moments.qmd
+        - chapters/chapter-normal-approximation.qmd
+        # - chapters/chapter-bias-and-coverage.qmd   # out of the book, 2026-10-10
+        # - homework/homework-markov-chebyshev.qmd
+        # - chapters/chapter-probability-review.qmd
+        # - chapters/chapter-variance-and-sample-size.qmd
+        # - homework/homework-comparing-estimators.qmd
+        - chapters/chapter-concentration.qmd
+        - exams/practice-midterm-1.qmd
+    # - part: part-breather.qmd
+      # chapters:
+        # - chapters/chapter-stein-normal.qmd
+        # - chapters/chapter-poisson-approximation.qmd
+        # - chapters/chapter-stein-poisson.qmd
+    # - part: part2-two-sample.qmd
+      # chapters:
+        # - chapters/chapter-comparing-two-groups.qmd
+        # - homework/homework-bias-two-groups.qmd
+        # - homework/homework-sample-size-two-sample.qmd
+        # - chapters/chapter-potential-outcomes-randomization.qmd
+        # - homework/homework-causality.qmd
+        # - chapters/chapter-sampling-and-randomization.qmd
+        # - chapters/chapter-observational-confounding.qmd
+        # - chapters/chapter-models.qmd
+        # - exams/practice-midterm-2.qmd
+    - chapters/chapter-programming-reference.qmd
+    - references.qmd
+
+format: 
+  live-html:
+    theme: ["class.scss"]
+    code-annotations: hover
+    number-depth: 0
+    toc-expand: false
+    filters: 
+      - image-toggle
+      - homework/solution-callout.lua
+    callout-appearance: simple
+    callout-icon: false
+    highlight-style: haddock
+    df-print: paged
+    embed-resources: false
+    fig-format: svg
+    html-math-method:
+      method: katex
+      url: katex-assets/dist/
+    favicon: assets/favicon.ico
+    include-in-header:
+      text: |
+        <script>
+        // GENERATED by bin/generate-katex-macros.mjs from the tlda repo's
+        // shared/katex-base-macros.mjs. Do not edit here -- edit the source and
+        // re-run the generator, or the two copies drift and the book renders
+        // different mathematics from the app.
+        //
+        // Course-side entries below are NOT generated and NOT in the tlda
+        // source: \rmse, \MSE, \class, \texttip, \mathtip, \unicode. Edit them here.
+
+        // Universal KaTeX base macros — given to everybody, superseded by a paper's own
+        // extracted definitions.
+        //
+        // KaTeX has NO `\usepackage` mechanism and ships only a fixed built-in macro set
+        // (plus the mhchem contrib). So commands provided by the LaTeX `physics` package
+        // — \qty, \norm, \abs, \grad, the \q… text helpers, etc. — are unknown to KaTeX
+        // unless we define them. This file is that physics.sty → KaTeX port.
+        //
+        // It contains ONLY commands that live in a package (nothing a paper writes in its
+        // own preamble). Paper-specific macros (\chis, \hgamma, \dzetase, …) come from the
+        // build's `*-macros.json` extraction and override anything here via merge order:
+        //   { ...baseMacros, ...extractedPaperMacros }
+        //
+        // Single source of truth: imported by the browser renderer (src/katexMacros.ts)
+        // and the server-side chat linter (mcp-server/fleet-tools.mjs).
+
+        // Bare is fixed, starred stretches. KaTeX has no \DeclarePairedDelimiter and no
+        // \@ifstar, so the star is read here by peeking at the next token.
+        function pairedDelimiter(open, close) {
+          return (ctx) => {
+            const next = ctx.future()
+            if (next && next.text === "*") {
+              ctx.popToken()
+              return `\\left${open}#1\\right${close}`
+            }
+            return `${open}#1${close}`
+          }
+        }
+
+        // TeX source of a consumed group, spaces intact. Token texts alone lose
+        // whitespace (the lexer skips it); the token offsets recover it exactly.
+        // Falls back to joined texts if the lexer internals ever move.
+        function groupSource(toks) {
+          const first = toks[toks.length - 1];
+          const last = toks[0];
+          const input = first && first.loc && first.loc.lexer && first.loc.lexer.input;
+          if (typeof input === 'string' && first.loc.start != null && last.loc.end != null) {
+            return input.slice(first.loc.start, last.loc.end);
+          }
+          return toks.map((t) => t.text).reverse().join('');
+        }
+
+        // Tip payload encoding for the hover script below. The tip TeX travels
+        // in an htmlData attribute, whose values split on commas and take no
+        // escapes, so raw TeX cannot ride there. Unpadded base64url carries
+        // arbitrary TeX (dollars, commas, braces, backslashes) in [A-Za-z0-9-_].
+        function tipEncode(str) {
+          const bytes = new TextEncoder().encode(str)
+          let bin = ''
+          bytes.forEach((b) => { bin += String.fromCharCode(b) })
+          return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+        }
+
+        // The one trust rule for course math. KaTeX gates its html extension
+        // (\htmlClass, \htmlData, \htmlId, \htmlStyle, \href, \url,
+        // \includegraphics) on this callback; anything it rejects renders as
+        // an unsupported-command error rather than HTML. Only the commands
+        // our own macros emit are admitted, and only in the shapes they emit:
+        // fragment classes, lone data-tip attributes, and data-tip plus a
+        // data-mode of math (the mathtip marker). Strict is untouched.
+        function tldaTrust(ctx) {
+          if (ctx.command === '\\htmlClass') {
+            return typeof ctx.class === 'string' &&
+              ctx.class.split(/\s+/).every((c) => c === 'fragment')
+          }
+          if (ctx.command === '\\htmlData') {
+            const attrs = ctx.attributes || {}
+            const keys = Object.keys(attrs)
+            // Numeric fragment grouping only: exactly that one attribute, digits
+            // only. Deliberately not a general data-* admission.
+            if (keys.length === 1 && keys[0] === 'data-fragment-index') {
+              return /^\d+$/.test(String(attrs['data-fragment-index']))
+            }
+            return keys.length <= 2 &&
+              ('data-tip' in attrs) &&
+              keys.every((k) => k === 'data-tip' || k === 'data-mode') &&
+              (!('data-mode' in attrs) || attrs['data-mode'] === 'math')
+          }
+          return false
+        }
+        window.__tldaKatexMacros = {
+          // physics: text spacers (\q… family)
+          "\\qq": "\\quad\\text{#1}\\quad",
+          // physics spells this one both ways and the long form is the one the course
+          // actually writes -- 358 uses against \qq's handful. It was absent here, so a
+          // course moving to KaTeX would have lost all 358 SILENTLY: an undefined macro
+          // renders as literal text with a clean console. Same expansion as \qq; they
+          // are the same command in physics.
+          "\\qqtext": "\\quad\\text{#1}\\quad",
+          "\\qwhere": "\\quad\\text{where}\\quad",
+          "\\qfor": "\\quad\\text{for}\\quad",
+          "\\qand": "\\quad\\text{and}\\quad",
+          "\\qor": "\\quad\\text{or}\\quad",
+          "\\qthen": "\\quad\\text{then}\\quad",
+          "\\qif": "\\quad\\text{if}\\quad",
+          "\\qelse": "\\quad\\text{else}\\quad",
+          "\\qotherwise": "\\quad\\text{otherwise}\\quad",
+          "\\qgiven": "\\quad\\text{given}\\quad",
+          "\\qall": "\\quad\\text{for all}\\quad",
+          "\\qsince": "\\quad\\text{since}\\quad",
+          "\\qlet": "\\quad\\text{let}\\quad",
+          "\\qimplies": "\\quad\\Rightarrow\\quad",
+          "\\qas": "\\quad\\text{as}\\quad",
+          "\\qc": ",",
+
+          // physics: delimiters & operators
+          // \qty dispatches on its delimiter: \qty(x) → (x), \qty[x] → [x], and
+          // \qty{x} keeps visible braces. The old "" no-op was exact for parens and
+          // brackets but dropped the curlies — 288 such sites in the course, rendering
+          // bare content where physics puts braces. KaTeX binds the following group to
+          // #1 once the expansion names it, so only the curly branch needs one.
+          "\\qty": (ctx) => {
+            const next = ctx.future();
+            if (next && next.text === '{') {
+              return '\\left\\{#1\\right\\}';
+            }
+            return '';
+          },
+          "\\abs": "\\left|#1\\right|",
+          "\\norm": "\\left\\|#1\\right\\|",
+          "\\eval": "\\left.#1\\right|",
+          "\\order": "\\mathcal{O}\\left(#1\\right)",
+          "\\dv": "\\frac{d#1}{d#2}",
+          "\\pdv": "\\frac{\\partial #1}{\\partial #2}",
+          "\\fdv": "\\frac{\\delta #1}{\\delta #2}",
+          "\\bra": "\\left\\langle #1\\right|",
+          "\\ket": "\\left|#1\\right\\rangle",
+          "\\braket": "\\left\\langle #1\\middle|#2\\right\\rangle",
+          "\\expval": "\\left\\langle #1\\right\\rangle",
+          "\\ev": "\\left\\langle #1\\right\\rangle",
+          "\\comm": "\\left[#1,\\,#2\\right]",
+          "\\acomm": "\\left\\{#1,\\,#2\\right\\}",
+          "\\vb": "\\mathbf{#1}",
+          "\\vbu": "\\hat{#1}",
+          "\\grad": "\\nabla",
+          "\\curl": "\\nabla\\times",
+          // physics defines \cross and this port had omitted it, so it would have gone
+          // silently literal at the renderer switch. Found by the used-minus-defined
+          // gate rather than by anyone noticing a formula.
+          "\\cross": "\\times",
+          // Course shorthands that arrive undefined: single-use spellings, each with one
+          // meaning in the tree. Defined here (not edited at the call sites) per the
+          // course owner's call — the call sites render literal-or-red without them,
+          // and these restore the evidently intended mathematics.
+          "\\rmse": "\\operatorname{rmse}",
+          "\\MSE": "\\operatorname{MSE}",
+          // reveal.js fragment wrapper. Emits a real fragment class so reveal
+          // steps the content on decks; in the book the span is inert (no
+          // reveal runtime, no fragment styling) and the content reads as
+          // before. Any other class name falls back to bare content.
+          "\\class": (ctx) => {
+            const args = ctx.consumeArgs(2);
+            const cls = groupSource(args[0]).trim();
+            if (cls === 'fragment') {
+              return '\\htmlClass{fragment}{' + groupSource(args[1]) + '}';
+            }
+            // fragment=N puts both cells of an aligned row in one reveal step:
+            // reveal groups fragments sharing a data-fragment-index. KaTeX emits
+            // htmlClass and htmlData on separate nested spans, so the index is
+            // carried here and the fragment class is added after render, below.
+            const grouped = cls.match(/^fragment=(\d+)$/);
+            if (grouped) {
+              return '\\htmlData{fragment-index=' + grouped[1] + '}{' + groupSource(args[1]) + '}';
+            }
+            ctx.pushTokens(args[1]);
+            return '';
+          },
+          "\\tr": "\\operatorname{Tr}",
+          "\\Tr": "\\operatorname{Tr}",
+          "\\rank": "\\operatorname{rank}",
+          "\\diag": "\\operatorname{diag}",
+          "\\sgn": "\\operatorname{sgn}",
+
+          // The course's \DeclareMathOperator declarations, as plain entries. KaTeX has
+          // no \DeclareMathOperator and fails silently on it -- literal text, no console
+          // error -- so the operators have to live here instead.
+          //
+          // Skip, 2026-09-12: "um just define \E to be \operatorname{E} no? ... like
+          // it's not that hard?" It is not. The alarming 2,577-call-site number came
+          // from costing a TeX-level rewrite, where \newcommand vs \renewcommand is
+          // fragile -- one line changed there killed eight working operators while the
+          // error count went from 1 to 0. Here each declaration is one string and no
+          // call site changes at all.
+          //
+          // \argmin is defined by stock KaTeX; a later key wins, which is what makes
+          // redefining it safe here and was NOT safe in the TeX route.
+          "\\E": "\\operatorname{E}",
+          "\\P": "\\operatorname{P}",
+          "\\V": "\\operatorname{V}",
+          "\\Var": "\\operatorname{V}",
+          "\\Cov": "\\operatorname{Cov}",
+          "\\CATE": "\\operatorname{CATE}",
+          "\\RMSE": "\\operatorname{RMSE}",
+          "\\sd": "\\operatorname{sd}",
+          "\\bias": "\\operatorname{bias}",
+          "\\argmin": "\\operatorname{argmin}",
+          "\\invlogit": "\\operatorname{logit}^{-1}",
+          "\\hVar": "\\widehat{\\operatorname{V}}",
+
+          // Course annotations: \explain{X}{tip} is \overset{\texttip{marker}{tip}}{X}
+          // (and \mathexplain the math-mode twin). The marker renders; the tip
+          // rides encoded in a data-tip attribute (plus a data-mode marker on the
+          // math-mode twin) for the hover script below,
+          // which typesets it with this same KaTeX. Encoding (not parsing)
+          // carries dollars, commas and braces through the attribute intact.
+          "\\texttip": (ctx) => {
+            const args = ctx.consumeArgs(2);
+            return '\\htmlData{tip=' + tipEncode(groupSource(args[1])) + '}{' + groupSource(args[0]) + '}';
+          },
+          "\\mathtip": (ctx) => {
+            const args = ctx.consumeArgs(2);
+            return '\\htmlData{tip=' + tipEncode(groupSource(args[1])) + ',mode=math}{' + groupSource(args[0]) + '}';
+          },
+          // MathJax's [tex]/unicode package. KaTeX has no
+          // \unicode: hex or decimal becomes the character, anything else renders as
+          // text rather than literal backslash-soup. (The course's `r square` /
+          // `r triangle` / `r circle` shapes are not valid \unicode args —
+          // decimal-or-hex only — and the real glyph mapping is a content call, not this.)
+          "\\unicode": (ctx) => {
+            const raw = groupSource(ctx.consumeArgs(1)[0]);
+            const m = raw.match(/^x([0-9a-fA-F]{1,6})$/) || raw.match(/^([0-9]{1,7})$/);
+            if (m) {
+              const cp = parseInt(m[1], m[0][0] === 'x' ? 16 : 10);
+              if (cp <= 0x10ffff) {
+                return String.fromCodePoint(cp);
+              }
+            }
+            return `\\text{${raw}}`;
+          },
+
+          // Paired delimiters. Skip, 2026-09-12: "i said \p \cb \sb".
+          //
+          // Bare is fixed, starred stretches -- he uses * for tacit \left\right
+          // consistently. KaTeX has no \DeclarePairedDelimiter and no \@ifstar, so the
+          // star is read by a function macro peeking at the next token. Verified
+          // against KaTeX 0.16.47, including the counterfactual that a BARE macro on
+          // tall content stays fixed, so the check is not merely detecting \frac.
+          "\\p": pairedDelimiter("(", ")"),
+          "\\sb": pairedDelimiter("[", "]"),
+          "\\cb": pairedDelimiter("\\{", "\\}"),
+        }
+        </script>
+        <script>
+        // Give KaTeX the course's macro set.
+        //
+        // pandoc emits its own render loop and hardcodes `var macros = []` inside it --
+        // function-scoped, unreachable from config, and there is no Quarto option that
+        // reaches it either. Quarto's own re-render helper (window.Quarto.typesetMath)
+        // hardcodes the same empty array. So the macros cannot be delivered by
+        // configuration on the plain-HTML path; the only seam is katex.render itself,
+        // which both of those call.
+        //
+        // This wraps it. The capture listener below fires before pandoc's
+        // document-level bubble listener even when registered later; katex.min.js
+        // is deferred, so by DOMContentLoaded it has executed and window.katex exists.
+        //
+        // Deliberately does NOT override a caller that supplied its own non-empty macros
+        // object -- that is somebody meaning something specific, and this is a default.
+        // Trust gets the same treatment: a supplied value wins, otherwise
+        // the course allowlist above. Strict is untouched.
+        (function () {
+          function install() {
+            if (!window.katex || !window.katex.render || window.__tldaKatexShimmed) return
+            var base = window.__tldaKatexMacros
+            if (!base) { console.error('[tlda] katex macro set missing; math will render without it'); return }
+            var inner = window.katex.render.bind(window.katex)
+            // One shared object, because KaTeX writes \def definitions back into it and
+            // they are expected to persist across calls within a page.
+            var shared = {}
+            for (var k in base) shared[k] = base[k]
+            window.katex.render = function (tex, el, opts) {
+              opts = opts || {}
+              if (!opts.macros || Object.keys(opts.macros).length === 0) opts.macros = shared
+              if (opts.globalGroup === undefined) opts.globalGroup = true
+              if (opts.trust == null) opts.trust = tldaTrust
+              const out = inner(tex, el, opts)
+              // Reveal reads data-fragment-index from the .fragment node itself,
+              // and KaTeX cannot put the class and the index on one span, so the
+              // class is added here -- scoped to the element just rendered.
+              if (el && el.querySelectorAll) {
+                el.querySelectorAll('[data-fragment-index]').forEach(function (n) {
+                  if (/^\d+$/.test(n.getAttribute('data-fragment-index') || '')) n.classList.add('fragment')
+                })
+              }
+              return out
+            }
+            window.__tldaKatexShimmed = true
+          }
+          // Capture fires before pandoc's document-level bubble listener;
+          // immediate call if the document is already parsed.
+          if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install, true)
+          else install()
+        })()
+        </script>
+        <style>
+        /* Explanation hover tips (see the script below). No visual change to
+           the equation itself besides the help cursor on the marker. */
+        [data-tip] { cursor: help; position: relative; z-index: 1; }
+        #tlda-tip {
+          position: fixed; z-index: 60; display: none; max-width: min(34em, 90vw);
+          background: #fff; color: #222; border: 1px solid #888; border-radius: 6px;
+          padding: .5em .7em; box-shadow: 0 4px 18px rgba(0,0,0,.25);
+          font-size: .85rem; line-height: 1.35; pointer-events: none;
+        }
+        #tlda-tip.on { display: block; }
+        .tlda-tip-err { color: #c00; font-weight: bold; }
+        </style>
+        <script>
+        // Explanation hovers. Marker spans carry the tip as encoded TeX in
+        // data-tip (see \texttip above); this typesets it with the page KaTeX
+        // on hover. Delegated listeners: no per-element binding, survives math
+        // re-renders. Markers inside unrevealed fragments are skipped.
+        (function () {
+          function markerOf(node) {
+            while (node && node !== document) {
+              if (node.getAttribute && node.getAttribute('data-tip') != null) return node
+              node = node.parentNode
+            }
+            return null
+          }
+          // Hidden markers never open: display:none ancestors (non-current slides)
+          // anywhere, plus any unrevealed ancestor fragment up to the reveal root —
+          // a visible inner fragment beneath a hidden outer stays hidden. The
+          // fragment walk runs only inside a reveal deck (book fragment spans never
+          // gain .visible, so it is deck-only there).
+          function isHidden(marker) {
+            if (marker.getClientRects().length === 0) return true
+            if (marker.closest && marker.closest('.reveal')) {
+              let node = marker.parentNode
+              while (node && node !== document) {
+                if (node.classList && node.classList.contains('reveal')) break
+                if (node.classList && node.classList.contains('fragment') && !node.classList.contains('visible')) return true
+                node = node.parentNode
+              }
+            }
+            return false
+          }
+          function tipDecode(s) {
+            const b64 = s.replace(/-/g, '+').replace(/_/g, '/')
+            const bin = atob(b64)
+            const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0))
+            return new TextDecoder().decode(bytes)
+          }
+          function errSpan(text, detail) {
+            const err = document.createElement('span')
+            err.className = 'tlda-tip-err'
+            err.textContent = text
+            err.title = String(detail)
+            return err
+          }
+          // Mixed mode (texttip): text with $...$ math. Math mode (mathtip): the
+          // whole tip is math. Failed math shows an explicit error naming the
+          // failure; it never substitutes raw TeX silently.
+          function renderTip(tex, mode, box) {
+            box.textContent = ''
+            if (mode === 'math') {
+              const s = document.createElement('span')
+              box.appendChild(s)
+              try { window.katex.render(tex, s, {}) }
+              catch (e) { s.appendChild(errSpan('(math error)', (e && e.message) || e)) }
+              return
+            }
+            const parts = tex.split(/(?<!\\)\$/)
+            parts.forEach((seg, i) => {
+              if (seg === '') return
+              if (i % 2 === 1) {
+                const s = document.createElement('span')
+                box.appendChild(s)
+                try { window.katex.render(seg, s, {}) }
+                catch (e) { s.appendChild(errSpan('(math error)', (e && e.message) || e)) }
+              } else {
+                box.appendChild(document.createTextNode(seg))
+              }
+            })
+          }
+          var box = null
+          var current = null
+          function open(marker) {
+            if (!window.katex) return
+            if (isHidden(marker)) { close(); return }
+            const payload = marker.getAttribute('data-tip')
+            if (!payload) return
+            if (box && box.classList.contains('on') && current === marker) return
+            if (!box) {
+              box = document.createElement('div')
+              box.id = 'tlda-tip'
+              document.body.appendChild(box)
+            }
+            current = marker
+            try {
+              renderTip(tipDecode(payload), marker.getAttribute('data-mode'), box)
+            } catch (e) {
+              box.textContent = ''
+              box.appendChild(errSpan('(tip error)', (e && e.message) || e))
+            }
+            var r = marker.getBoundingClientRect()
+            box.classList.add('on')
+            var bw = box.offsetWidth, bh = box.offsetHeight
+            var x = Math.min(Math.max(8, r.left + r.width / 2 - bw / 2), window.innerWidth - bw - 8)
+            var y = r.top - bh - 10
+            if (y < 8) y = r.bottom + 10
+            box.style.left = x + 'px'
+            box.style.top = y + 'px'
+          }
+          function close() {
+            current = null
+            if (box) box.classList.remove('on')
+          }
+          document.addEventListener('mouseover', (e) => {
+            const m = markerOf(e.target)
+            if (m) open(m); else close()
+          })
+          document.addEventListener('mouseout', (e) => {
+            const m = markerOf(e.target)
+            if (m && !(e.relatedTarget && m.contains(e.relatedTarget))) close()
+          })
+          // Touch: a tap opens (and stays until tap elsewhere, scroll, or slide).
+          document.addEventListener('click', (e) => {
+            const m = markerOf(e.target)
+            if (m) open(m); else close()
+          })
+          document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close() })
+          window.addEventListener('scroll', close, true)
+          window.addEventListener('resize', close)
+          // Reveal (a body-end synchronous script) exists by DOMContentLoaded, so
+          // the slide/fragment dismissal binds there rather than at parse time.
+          function bindReveal() {
+            if (!window.Reveal || !Reveal.on) return
+            Reveal.on('slidechanged', close)
+            Reveal.on('fragmenthidden', () => { if (current && isHidden(current)) close() })
+          }
+          if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindReveal)
+          else bindReveal()
+        })()
+
+        </script>
+
+knitr:
+  opts_chunk:
+    dev: svglite
+    dev.args:
+      bg: transparent
+webr:
+  cell-options:
+    autorun: true
+    fig-retina: true
+  packages:
+    - "ggplot2"
+    - "purrr"
+    - "dplyr"
+    - "tidyr"
+    - "scales"
+
+execute: 
+  echo: false
+  message: false
+  warning: false
+  freeze: auto
+  cache: true
+
+# restore touch 2026-09-29: forces whole-book scope after a narrow build stubbed the chapters

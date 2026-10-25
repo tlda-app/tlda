@@ -1,0 +1,373 @@
+{
+  "_comment": "The term schedule. Dates and content are two separate lists, zipped: the Nth session or cancellation takes the Nth date. To cancel a class, insert a cancellation in the content list. A session names what it was presented from (primary) and carries its row text; nothing here is derived. Edit this file, then run: python3 bin/generate-index.py",
+  "dates": [
+    "Th Aug 27",
+    "F Aug 28",
+    "T Sep 1",
+    "Th Sep 3",
+    "F Sep 4",
+    "T Sep 8",
+    "Th Sep 10",
+    "F Sep 11",
+    "T Sep 15",
+    "Th Sep 17",
+    "F Sep 18",
+    "T Sep 22",
+    "Th Sep 24",
+    "F Sep 25",
+    "T Sep 29",
+    "Th Oct 1",
+    "F Oct 2",
+    "T Oct 6",
+    "Th Oct 8",
+    "F Oct 9",
+    "T Oct 13",
+    "Th Oct 15",
+    "F Oct 16",
+    "T Oct 20",
+    "Th Oct 22",
+    "F Oct 23",
+    "T Oct 27",
+    "Th Oct 29",
+    "F Oct 30",
+    "T Nov 3",
+    "Th Nov 5",
+    "F Nov 6",
+    "T Nov 10",
+    "Th Nov 12",
+    "F Nov 13",
+    "T Nov 17",
+    "Th Nov 19",
+    "F Nov 20",
+    "T Nov 24",
+    "Th Nov 26",
+    "F Nov 27",
+    "T Dec 1",
+    "Th Dec 3",
+    "F Dec 4",
+    "T Dec 8",
+    "Dec 10–19"
+  ],
+  "content": [
+    [
+      "section",
+      "Part 1: One-Sample Inference"
+    ],
+    [
+      "note",
+      "* A starred chapter is less complete than its slides. \\*\\* A chapter with two stars is a work in progress."
+    ],
+    [
+      "session",
+      {
+        "primary": "decks/chapter-social-pressure-experiment-slides.qmd",
+        "text": "[Introduction: The Social Pressure Experiment](chapters/chapter-social-pressure-experiment.qmd) · [slides](decks/chapter-social-pressure-experiment-slides.html) · *[HW −1](homework/homework-setup.html) out \\[[download zip](homework/handouts/homework-setup-handout.zip)\\]* · *[HW 0](homework/homework-descriptive.html) out \\[[download zip](homework/handouts/homework-descriptive-handout.zip)\\]*"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "HW 0 questions and prerequisite review"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "decks/chapter-sampling-slides.qmd",
+        "text": "[Sampling](chapters/chapter-sampling.qmd) · [slides](decks/chapter-sampling-slides.html)"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "decks/chapter-point-and-interval-estimates-slides.qmd",
+        "text": "[Point and Interval Estimates](chapters/chapter-point-and-interval-estimates.qmd) · [slides](decks/chapter-point-and-interval-estimates-slides.html) · *HW 0 due \\[[solutions](homework/homework-descriptive-solutions.html)\\] · [HW 1](homework/homework-calibration.html) out \\[[download zip](homework/handouts/homework-calibration-handout.zip)\\]*"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Review HW 0; questions on HW 1"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "decks/chapter-calibration-binary-slides.qmd",
+        "text": "[Calibrating Interval Estimates*](chapters/chapter-calibration-binary.qmd) · [slides](decks/chapter-calibration-binary-slides.html)"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "chapters/chapter-sampling-with-replacement.qmd",
+        "text": "[Sampling with Replacement and the Binomial Distribution](chapters/chapter-sampling-with-replacement.qmd) · *HW 1 due \\[[solutions](homework/homework-calibration-solutions.html)\\] · [HW 2](homework/homework-calibration-binary.html) out \\[[download zip](homework/handouts/homework-calibration-binary-handout.zip)\\]*"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Review HW 1; questions on HW 2"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "chapters/chapter-sampling-without-replacement.qmd",
+        "text": "[Sampling without Replacement and the Hypergeometric Distribution](chapters/chapter-sampling-without-replacement.qmd)"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "decks/chapter-bootstrap-slides.qmd",
+        "text": "[Bootstrap*](chapters/chapter-bootstrap.qmd) · [slides](decks/chapter-bootstrap-slides.html) · *HW 2 due \\[[solutions](homework/homework-calibration-binary-solutions.html)\\] · [HW 3](homework/homework-bootstrap.html) out \\[[download zip](homework/handouts/homework-bootstrap-handout.zip)\\]*"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Review HW 2; questions on HW 3"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Random Variables and Moments* (take 1)"
+      }
+    ],
+    [
+      "cancellation",
+      "*No class (cancelled)*"
+    ],
+    [
+      "cancellation",
+      "*No class (cancelled)*"
+    ],
+    [
+      "session",
+      {
+        "primary": "decks/chapter-random-variables-and-moments-slides.qmd",
+        "text": "[What's Common and What Isn't](chapters/chapter-joint-distributions-and-independence.qmd) · [Means, Variances, and Sample Averages](chapters/chapter-mean-and-variance-of-an-average.qmd) · [slides](decks/chapter-random-variables-and-moments-slides.html) · *supplemental reading:* [Getting Away from Bespoke Sampling Distributions\\*\\*](chapters/chapter-getting-away-from-bespoke-sampling-distributions.html) · [Understanding Sampling Designs Beyond Independence\\*\\*](chapters/chapter-understanding-sampling-designs-beyond-independence.html)"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "decks/chapter-standard-deviation-slides.qmd",
+        "text": "[Standard Deviation, Markov, and Chebyshev](chapters/chapter-concentration.qmd) · [slides](decks/chapter-standard-deviation-slides.html) · *HW 3 due \\[[solutions](homework/homework-bootstrap-solutions.html)\\] · [HW 4](homework/homework-random-variables-and-moments.html) out \\[[download zip](homework/handouts/homework-random-variables-and-moments-handout.zip)\\]*"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Review HW 3; questions on HW 4"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "decks/chapter-normal-approximation-slides.qmd",
+        "text": "[Normal Approximation and Sample Size Calculation](chapters/chapter-normal-approximation.qmd) · [slides](decks/chapter-normal-approximation-slides.html)"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "decks/chapter-bias-and-coverage-slides.qmd",
+        "text": "Bias, Power, and Coverage · [slides](decks/chapter-bias-and-coverage-slides.html) · *HW 4 due \\[[solutions](homework/homework-random-variables-and-moments-solutions.html)\\] · [HW 5](homework/homework-comparing-estimators.html) out \\[[download zip](homework/handouts/homework-comparing-estimators-handout.zip)\\]*"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Review HW 4 · *[Practice Exam 1 out](exams/practice-midterm-1.html)*"
+      }
+    ],
+    [
+      "cancellation",
+      "*No class (Fall Break)*"
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Practice Exam 1 Review \\[[solutions](exams/practice-midterm-1-solutions.html)\\] · **[Exam 1](exams/handouts/midterm-1.pdf) out** · *HW 5 due*"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Review HW 5"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Quality Assurance and Poisson Approximation · [slides](decks/chapter-quality-assurance-slides.html)"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Normal Approximation: the Proof · [slides](decks/chapter-normal-approximation-proof-slides.html) · **Exam 1 due**"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Exam discussion · *supplemental reading:* [Final Project Topics](https://qtm285.github.io/static/book/supplemental/final-project-topics.html)"
+      }
+    ],
+    [
+      "note",
+      "**About the Midterm**\n\nThe exam is open-book and untimed, and is designed to take approximately 75 minutes. You'll have one week to complete and submit it. The longer window is intended to give you flexibility in scheduling, not because the exam is expected to take a week.\n\nYou may consult the course book, your notes, and other course materials, but you must complete the exam independently. No collaboration with other students or AI assistants, and no discussion of exam questions or answers until the submission deadline has passed."
+    ],
+    [
+      "section",
+      "Part 2: Two-Sample Problems, Randomization, and Models"
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Block Sampling and the Difference in Group Means"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "chapters/chapter-potential-outcomes-randomization.qmd",
+        "text": "[Randomization and Causality](chapters/chapter-potential-outcomes-randomization.qmd) · *HW 6 out*"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Questions on HW 6"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "chapters/chapter-potential-outcomes-randomization.qmd",
+        "text": "[Why Randomization Works](chapters/chapter-potential-outcomes-randomization.qmd)"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "chapters/chapter-sampling-and-randomization.qmd",
+        "text": "[Combining Sampling and Randomization](chapters/chapter-sampling-and-randomization.qmd) · *HW 6 due · HW 7 out*"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Review HW 6; questions on HW 7"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "chapters/chapter-comparing-two-groups.qmd",
+        "text": "[Conditioning I: Conditional Probability, Expectation, and Variance](chapters/chapter-comparing-two-groups.qmd)"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "chapters/chapter-comparing-two-groups.qmd",
+        "text": "[Conditioning II: Iterated Expectation, Indicators, and Conditional Differences in Group Means](chapters/chapter-comparing-two-groups.qmd) · *HW 7 due · HW 8 out*"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Review HW 7; questions on HW 8"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "chapters/chapter-observational-confounding.qmd",
+        "text": "[Observational Studies and Confounding](chapters/chapter-observational-confounding.qmd)"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": "chapters/chapter-models.qmd",
+        "text": "[Models](chapters/chapter-models.qmd) · *HW 8 due*"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Review HW 8"
+      }
+    ],
+    [
+      "cancellation",
+      "*No class (Thanksgiving break week)*"
+    ],
+    [
+      "cancellation",
+      "*No class (Thanksgiving)*"
+    ],
+    [
+      "cancellation",
+      "*No class (Thanksgiving recess)*"
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "TBD"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Review · *Practice Exam 2 out*"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Practice Exam 2 questions"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "Practice Exam Review"
+      }
+    ],
+    [
+      "session",
+      {
+        "primary": null,
+        "text": "**Exam 2**"
+      }
+    ]
+  ]
+}

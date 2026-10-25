@@ -1,0 +1,4 @@
+---
+title: "Means, Variances, and Sample Averages"
+ready: true
+---
