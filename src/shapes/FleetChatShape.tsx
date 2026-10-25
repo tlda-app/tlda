@@ -77,7 +77,7 @@ import { labelsForAgent } from '../../shared/fleet-labels.mjs'
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 import { ACTIVITY_DELIVERY_STAGES } from '../../shared/activity-delivery-counters.mjs'
 import { formatFleetAgentModel, formatFleetAgentSpawnOptions } from './FleetAgentDirectoryModel'
-import { useFleetAgents, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
 import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequest, threadWindow } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
@@ -3705,6 +3705,15 @@ function FleetChatInner({ shape }: { shape: any }) {
   // The chat owns its subscription-fed event buffer.
   const chatEventBufferKey = dnfFilter ? `chat:${shape.id}` : null
   const liveEvents = useFleetEvents(dnfFilter, frameId, chatEventBufferKey)
+  // A sender or recipient the tab does not hold would show as a bare ID; fetch it.
+  useEffect(() => {
+    const ids: string[] = []
+    for (const ev of liveEvents) {
+      if (typeof ev.from === 'string') ids.push(ev.from)
+      if (Array.isArray(ev.recipients)) ids.push(...ev.recipients)
+    }
+    ensureFleetAgentsHeld(ids)
+  }, [liveEvents])
   const tasks = useFleetTasks(frameId)
   const thinkingAgents = useFleetThinking(dnfFilter, frameId)
   const compactingAgents = useFleetCompacting(dnfFilter, frameId)

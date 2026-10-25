@@ -44,6 +44,7 @@ import { noteProjection, recordFilterNameIds } from './chat-freeze-probe.mjs'
 import { dispatchFilterEvent, dispatchFilterEvents, setChatSubscriptionTransport, refreshChatSubscriptionIdentity, resubscribeAll } from './chat-subscription.mjs'
 import { probe } from '../perf-probe.ts'
 import { agentDeltaRowsToHold } from './agent-delta-held.mjs'
+import { createHeldAgentLookup } from './held-agent-lookup.mjs'
 import { DATABASE_HTTP, DATABASE_WS } from '../activeConfig.ts'
 import { completedLoginIdentity, completedRegistrationIdentity, isUsableIdentityName, sanitizeIdentityName, storedIdentityLoginFailureAction } from './identity-persistence.mjs'
 import { resetWsRequestIdleTimers, startWsRequest, WsReconnectBuffer } from '../../shared/fleet-browser-transport.mjs'
@@ -213,6 +214,20 @@ export function loadNextAgentsPage() {
     .finally(() => { _agentsPageLoading = null })
   return _agentsPageLoading
 }
+
+// Agents a panel shows that this tab does not hold: the inbox's thread
+// partners and the participants of loaded chat rows. Looked up through the same
+// route as filter IDs, batched, so their names resolve.
+export const ensureFleetAgentsHeld = createHeldAgentLookup({
+  isHeld: id => _agents.some(a => a.id === id),
+  fetchAgents: async ids => {
+    const r = await fetch(`${FLEET}/api/agents/lookup?ids=${encodeURIComponent(ids.join(','))}`)
+    if (!r.ok) throw new Error(`agents-lookup http-${r.status}`)
+    const body = await r.json()
+    return Array.isArray(body?.agents) ? body.agents : []
+  },
+  apply: agents => applyAgentDelta(agents, []),
+})
 
 const _agentLookupPromises = new Map()
 

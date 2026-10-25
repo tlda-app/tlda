@@ -36,7 +36,7 @@ import { StandaloneChatPanel } from '../fleet/StandaloneChatPanel'
 import { buildFleetDmFilter } from '../../shared/filter-semantics.mjs'
 import type { VoiceTargetHandle } from './ChatComposer'
 import { useState, useCallback, useRef, useMemo, useEffect, useContext, memo } from 'react'
-import { useFleetAgents, useFleetTasks, useFleetEvents, useFleetIdentity, fleetEphemeral, receiveFilterEvents } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetTasks, useFleetEvents, useFleetIdentity, fleetEphemeral, receiveFilterEvents, ensureFleetAgentsHeld } from '../fleet-data-adapter'
 import { subscribeChat } from '../fleet/chat-subscription.mjs'
 import { ProjectContext } from '../PanelContext'
 import { fetchProofInfo } from '../docInfoCache'
@@ -488,6 +488,8 @@ function FleetInboxInner({ shape }: { shape: any }) {
   }, [events, myId, agents, ctx, resolveParticipant])
 
   const visibleThreads = threads
+  // A partner the tab does not hold would show as a bare ID; fetch it.
+  useEffect(() => { ensureFleetAgentsHeld(threads.map(t => t.partnerId)) }, [threads])
   const totalUnread = useMemo(() => visibleThreads.reduce((n, t) => n + t.unread, 0), [visibleThreads])
 
   const ownedFleetTasks = useMemo<OwnedFleetTask[]>(() => {

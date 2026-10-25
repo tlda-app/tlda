@@ -18,6 +18,7 @@ import {
   isIdentityResolved,
   loadNextAgentsPage,
   hydrateFleetAgentsForFilter,
+  ensureFleetAgentsHeld,
   needsIdentity as _needsIdentity,
   login as _login,
   registerHuman as _registerHuman,
@@ -210,7 +211,7 @@ export function useFleetAgentTotals(frameId?: string): { awake: number; hibernat
   return totals
 }
 
-export { loadNextAgentsPage }
+export { loadNextAgentsPage, ensureFleetAgentsHeld }
 
 export function useFleetChatAgents(frameId?: string): any[] {
   const [agents, setAgents] = useState<any[]>([])
