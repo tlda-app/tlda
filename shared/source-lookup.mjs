@@ -15,42 +15,55 @@ export function projectHasSourceLookup(project) {
 }
 
 /**
- * Why a line- or text-anchored mark cannot be placed in `name`, or null when
- * its source lookup is usable. The format answer comes only from the project's
- * renderer; a LaTeX project whose lookup is missing, empty or unreadable is
- * reported as what was observed, never as "not LaTeX-rendered".
+ * Read `name`'s source lookup for a line- or text-anchored mark. Returns
+ * { problem, lookup }: problem is null and lookup the parsed lookup.json when it
+ * is usable, otherwise problem says why and lookup is null. The format answer
+ * comes only from the project's renderer; a LaTeX project whose lookup is
+ * missing, empty or unreadable is reported as what was observed, never as
+ * "not LaTeX-rendered".
  *
  * fetchProject(name) and fetchLookup(name) each resolve to
- * { status, body } (body: parsed JSON, or undefined when there was none) or
- * reject with the transport error.
+ * { status, body, parseError }: status is the HTTP status whatever the body was;
+ * body is the parsed JSON, or undefined when there was no body or it was not
+ * JSON, in which case parseError holds why. They reject with a transport error.
  */
-export async function sourceLookupProblem(name, { fetchProject, fetchLookup }) {
+export async function readSourceLookup(name, { fetchProject, fetchLookup }) {
+  const refuse = problem => ({ problem, lookup: null })
   let project
   try {
     project = await fetchProject(name)
   } catch (error) {
-    return `could not read project "${name}" to place the mark: ${error?.message || error}`
+    return refuse(`could not read project "${name}" to place the mark: ${error?.message || error}`)
   }
-  if (project.status !== 200 || !project.body) {
-    return `could not read project "${name}" to place the mark: HTTP ${project.status}`
-  }
-  if (!projectHasSourceLookup(project.body)) return NO_SOURCE_LOOKUP_MESSAGE
+  if (project.status !== 200) return refuse(`could not read project "${name}" to place the mark: HTTP ${project.status}`)
+  if (!project.body) return refuse(`could not read project "${name}" to place the mark: HTTP 200 but ${project.parseError ? `the body is not JSON (${project.parseError})` : 'no body'}`)
+  if (!projectHasSourceLookup(project.body)) return refuse(NO_SOURCE_LOOKUP_MESSAGE)
 
   let lookup
   try {
     lookup = await fetchLookup(name)
   } catch (error) {
-    return `could not read the source lookup of "${name}": ${error?.message || error}`
+    return refuse(`could not read the source lookup of "${name}": ${error?.message || error}`)
   }
   const build = project.body.lastBuild
     ? `last build ${project.body.buildStatus || 'of unknown status'} at ${project.body.lastBuild}`
     : 'it has no recorded build'
-  if (lookup.status === 204 || lookup.status === 404 || (lookup.status === 200 && lookup.body === undefined)) {
-    return `"${name}" is LaTeX-rendered but has no source lookup yet (HTTP ${lookup.status}; ${build})`
+  if (lookup.status === 204 || lookup.status === 404 || (lookup.status === 200 && lookup.body === undefined && !lookup.parseError)) {
+    return refuse(`"${name}" is LaTeX-rendered but has no source lookup yet (HTTP ${lookup.status}; ${build})`)
   }
-  if (lookup.status !== 200) return `could not read the source lookup of "${name}": HTTP ${lookup.status}`
+  if (lookup.status !== 200) return refuse(`could not read the source lookup of "${name}": HTTP ${lookup.status}`)
+  if (lookup.parseError) return refuse(`could not read the source lookup of "${name}": HTTP 200 but the body is not JSON (${lookup.parseError})`)
   const lines = lookup.body?.lines
-  if (!lines || typeof lines !== 'object') return `the source lookup of "${name}" is not a lookup: it has no lines (${build})`
-  if (Object.keys(lines).length === 0) return `"${name}" is LaTeX-rendered but its source lookup is empty (${build})`
-  return null
+  if (!lines || typeof lines !== 'object') return refuse(`the source lookup of "${name}" is not a lookup: it has no lines (${build})`)
+  if (Object.keys(lines).length === 0) return refuse(`"${name}" is LaTeX-rendered but its source lookup is empty (${build})`)
+  return { problem: null, lookup: lookup.body }
+}
+
+/** A source line's position in a lookup, keyed `file:line` for a named file, else by line. */
+export function lineInLookup(lookup, lineNum, file) {
+  let entry = null
+  if (file) entry = lookup.lines[`${String(file).split('/').pop()}:${lineNum}`]
+  if (!entry) entry = lookup.lines[lineNum.toString()]
+  if (!entry) return null
+  return { page: entry.page, x: entry.x, y: entry.y, content: entry.content, texFile: lookup.meta?.texFile }
 }

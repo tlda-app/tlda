@@ -5,7 +5,7 @@
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { markMcpToolsListed } from '../shared/mcp-ready.mjs';
-import { sourceLookupProblem } from '../shared/source-lookup.mjs';
+import { readSourceLookup, lineInLookup } from '../shared/source-lookup.mjs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
@@ -90,12 +90,17 @@ async function serverFetch(urlPath, options = {}) {
   });
 }
 
-// What sourceLookupProblem reads: the project record and its lookup.json, each
+// What readSourceLookup reads: the project record and its lookup.json, each
 // with its HTTP status kept, so a failure is reported as the failure it was.
 async function readWithStatus(url) {
   const res = await fetch(url, { headers: TLDA_AUTH_HEADERS });
   const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : undefined };
+  if (!text) return { status: res.status, body: undefined };
+  try {
+    return { status: res.status, body: JSON.parse(text) };
+  } catch (error) {
+    return { status: res.status, body: undefined, parseError: error.message };
+  }
 }
 const sourceLookupFetchers = {
   fetchProject: (name) => readWithStatus(`${TLDA_SERVER}/api/projects/${encodeURIComponent(name)}`),
@@ -422,25 +427,15 @@ async function loadLookupAsync(projectName) {
 function lookupLine(projectName, lineNum, file) {
   const lookup = loadLookup(projectName);
   if (!lookup?.lines) return null;
-  return _lookupLineInData(lookup, lineNum, file);
+  return lineInLookup(lookup, lineNum, file);
 }
 
 async function lookupLineAsync(projectName, lineNum, file) {
   const lookup = await loadLookupAsync(projectName);
   if (!lookup?.lines) return null;
-  return _lookupLineInData(lookup, lineNum, file);
+  return lineInLookup(lookup, lineNum, file);
 }
 
-function _lookupLineInData(lookup, lineNum, file) {
-  let entry = null;
-  if (file) {
-    const fname = path.basename(file);
-    entry = lookup.lines[`${fname}:${lineNum}`];
-  }
-  if (!entry) entry = lookup.lines[lineNum.toString()];
-  if (!entry) return null;
-  return { page: entry.page, x: entry.x, y: entry.y, content: entry.content, texFile: lookup.meta?.texFile };
-}
 
 // Find the source (file, 1-based line) where `\label{label}` is written. The
 // .aux-derived source map has the label's page/number but not its line; the
@@ -3025,7 +3020,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // --- Full-line highlighting (original behavior) ---
       // Staging now lives in the shared lib (mcp-server/lib/annotate.mjs) so the
       // drill teacher stages line-range highlights through the same code path.
-      const lookupProblem = await sourceLookupProblem(doc, sourceLookupFetchers);
+      const { problem: lookupProblem } = await readSourceLookup(doc, sourceLookupFetchers);
       if (lookupProblem) return { content: [{ type: 'text', text: lookupProblem }], isError: true };
       const r = await stageHighlight(doc, startLine, endLine, { color, file, server: TLDA_SYNC_SERVER });
       if (!r.ok) return { content: [{ type: 'text', text: r.error }], isError: true };
@@ -3042,10 +3037,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
 
     try {
-      const lookupProblem = await sourceLookupProblem(doc, sourceLookupFetchers);
+      // The coordinates come from the lookup just read, not from the cache the
+      // synchronous lookupLine reads, which a cold or expired cache leaves empty.
+      const { problem: lookupProblem, lookup } = await readSourceLookup(doc, sourceLookupFetchers);
       if (lookupProblem) return { content: [{ type: 'text', text: lookupProblem }], isError: true };
-      const fromPos = lookupLine(doc, fromLine, file);
-      const toPos = lookupLine(doc, toLine, toFile || file);
+      const fromPos = lineInLookup(lookup, fromLine, file);
+      const toPos = lineInLookup(lookup, toLine, toFile || file);
       if (!fromPos) return { content: [{ type: 'text', text: `Line ${fromLine} not found in lookup` }], isError: true };
       if (!toPos) return { content: [{ type: 'text', text: `Line ${toLine} not found in lookup` }], isError: true };
 
