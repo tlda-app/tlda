@@ -73,3 +73,16 @@ test('a null entry drops the daemon', () => {
   applyDaemonCapabilities({ snapshot: false, entries: { 'mini:testing': null } })
   assert.equal(effectiveTerminalInputAllowed(agent()), true)
 })
+
+test("a daemon-down entry shows the outage over an agent's own healthy row", () => {
+  // The server no longer resends a healthy row for a daemon flip, so the row
+  // still holds the agent's own watch-attached health while its daemon is down.
+  clearDaemonCapabilities()
+  const healthy = agent({ metadata: { activityHealth: { state: 'ok', boundary: 'watch-attached', ts: '2026-10-25T09:40:00Z', lastKnownGoodAt: '2026-10-25T09:40:00Z' } } })
+  assert.equal(formatFleetAgentActivityHealthForAgent(healthy), '', 'healthy before the outage')
+  applyDaemonCapabilities({ snapshot: false, entries: { 'mini:testing': { terminalInputAllowed: false, transport: { state: 'unavailable', boundary: 'transport-disconnected', ts: '2026-10-25T09:44:28Z', lastConnectedAt: '2026-10-25T09:00:00Z' } } } })
+  assert.match(formatFleetAgentActivityHealthForAgent(healthy), /activity unavailable/)
+  assert.equal(effectiveAgentMetadata(healthy).activityHealth.lastKnownGoodAt, '2026-10-25T09:00:00Z', 'aged from the daemon\'s last connection')
+  applyDaemonCapabilities({ snapshot: false, entries: { 'mini:testing': { terminalInputAllowed: true, transport: { state: 'ok', boundary: 'transport-connected', ts: '2026-10-25T09:45:10Z', lastConnectedAt: '2026-10-25T09:45:10Z' } } } })
+  assert.equal(effectiveAgentMetadata(healthy).activityHealth.boundary, 'watch-attached', 'own health again after the hello')
+})

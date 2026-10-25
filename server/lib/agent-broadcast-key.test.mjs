@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { sendFleetPush } from './fleet-socket-access.mjs'
-import { agentRowChanged, agentRowToSend, changedDaemonCapabilities, daemonCapabilityEntries, routedDaemonKeySet, seedAgentKeys, sendDaemonCapabilities, stableAgentKey } from './agent-broadcast-key.mjs'
+import { agentRowChanged, agentRowToSend, changedDaemonCapabilities, createRoutedDaemonKeys, daemonCapabilityEntries, routedDaemonKeySet, seedAgentKeys, sendDaemonCapabilities, stableAgentKey } from './agent-broadcast-key.mjs'
 import { createDaemonTransport } from './daemon-transport.mjs'
 
 // A row in the broadcast's shape: the volatile stamps are the projection time
@@ -185,4 +185,25 @@ test("a daemon flip through the server's real transport projection resends no ro
   const sent = agentRowToSend(lastKeys, changed, transport.projectAgent)
   assert.equal(sent?.id, 'fleet:w3')
   assert.equal(sent.metadata.activityHealth.boundary, 'transport-disconnected', 'and carries the current projection')
+})
+
+test("a daemon whose last agent is retired leaves the map once the death invalidates the cache", async () => {
+  let alive = [{ id: 'fleet:only', route_daemon_key: 'air:testing' }, { id: 'fleet:m', route_daemon_key: 'mini:testing' }]
+  let reads = 0
+  const routed = createRoutedDaemonKeys(async () => { reads += 1; return alive })
+  const entry = () => ({ terminalInputAllowed: true, transport: null })
+  const lastCaps = new Map()
+  changedDaemonCapabilities(lastCaps, daemonCapabilityEntries(await routed.get(), entry))
+  await routed.get()
+  assert.equal(reads, 1, 'the roster is read once and then served from memory')
+
+  alive = alive.filter(agent => agent.id !== 'fleet:only') // retired: markDead
+  assert.deepEqual(changedDaemonCapabilities(lastCaps, daemonCapabilityEntries(await routed.get(), entry)), {}, 'until invalidated, the cached set still names it')
+  routed.invalidate() // what the server does at markDead and markAlive
+  assert.deepEqual(changedDaemonCapabilities(lastCaps, daemonCapabilityEntries(await routed.get(), entry)), { 'air:testing': null }, 'after the death it is sent as a removal')
+  assert.equal(reads, 2)
+
+  alive = [...alive, { id: 'fleet:only', route_daemon_key: 'air:testing' }] // reanimated: markAlive
+  routed.invalidate()
+  assert.deepEqual(Object.keys(changedDaemonCapabilities(lastCaps, daemonCapabilityEntries(await routed.get(), entry))), ['air:testing'], 'a revival names it again')
 })

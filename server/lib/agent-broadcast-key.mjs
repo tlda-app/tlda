@@ -126,6 +126,20 @@ export function routedDaemonKeySet(agentRows) {
   return keys
 }
 
+// The routed-daemon set, read from the roster once and kept until something
+// that can change it (a route set, a death, a revival, a daemon transition)
+// invalidates it, so building the map does not re-read the roster each time.
+export function createRoutedDaemonKeys(readAgents) {
+  let keys = null
+  return {
+    async get() {
+      keys ??= routedDaemonKeySet(await readAgents())
+      return keys
+    },
+    invalidate() { keys = null },
+  }
+}
+
 // One entry per daemon key given. A daemon with no live agents is left out of
 // the keys, so the map names no machine that the agent rows don't.
 export function daemonCapabilityEntries(daemonKeys, entryFor) {

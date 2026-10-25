@@ -30,7 +30,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
   process.exit(1)
 }
 
-import { agentRowToSend, changedDaemonCapabilities, daemonCapabilityEntries, routedDaemonKeySet, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
+import { agentRowToSend, changedDaemonCapabilities, createRoutedDaemonKeys, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
 import { companionViewFormat } from './lib/reader-companion.mjs'
@@ -1284,6 +1284,7 @@ async function reanimateAgent(agentQuery) {
   // of the one flag only a request may set, and it undid what the caller had
   // just asked for.
   const revived = await fleetStore.markAlive(before.id)
+  noteDaemonCapabilitiesChanged({ routes: true })
   // Clearing `dead` is the reanimate; clearing the daemon's retirement is the
   // other half of it. Before the wake below, deliberately: `rpcWake` refuses a
   // retired row, so a wake sent first would be refused by the flag this request
@@ -2294,16 +2295,13 @@ const _lastDaemonCapabilities = new Map()
 // them only after one of those (or a route change) and otherwise costs nothing.
 let _daemonCapabilitiesChanged = false
 // The daemons that route at least one live agent: every socket that receives
-// rows sees every live agent, so these are the daemons the map may name. Read
-// from the roster only when routes may have changed; null means re-read.
-let _routedDaemonKeys = null
+// rows sees every live agent, so these are the daemons the map may name.
+const _routedDaemonKeys = createRoutedDaemonKeys(async () => await fleetStore?.getAliveAgents?.() || [])
+// `routes` when the set of daemons routing a live agent may have changed: a
+// route set, a death or a revival, a daemon transition.
 function noteDaemonCapabilitiesChanged({ routes = false } = {}) {
   _daemonCapabilitiesChanged = true
-  if (routes) _routedDaemonKeys = null
-}
-async function routedDaemonKeys() {
-  _routedDaemonKeys ??= routedDaemonKeySet(await fleetStore?.getAliveAgents?.() || [])
-  return _routedDaemonKeys
+  if (routes) _routedDaemonKeys.invalidate()
 }
 // The whole map to one socket when it becomes eligible for fleet pushes (on
 // upgrade, and when a login rebinds it), so a client that missed a transition
@@ -2314,11 +2312,11 @@ function sendDaemonCapabilitiesSnapshot(ws) {
     .catch(error => console.warn(`[fleet] daemon-capabilities snapshot for ${ws._tldaAgentId || ws._tldaHumanId || 'socket'} failed: ${error?.message || error}`))
 }
 async function daemonCapabilitiesSnapshot() {
-  return daemonCapabilityEntries(await routedDaemonKeys(), daemonKey => {
+  return daemonCapabilityEntries(await _routedDaemonKeys.get(), daemonKey => {
     const transport = daemonTransport.get(daemonKey)
     return {
       terminalInputAllowed: daemonTerminalInputAllowed(daemonKey),
-      transport: transport ? { state: transport.state, boundary: transport.boundary, reason: transport.reason, ts: transport.ts, lastKnownGoodAt: transport.lastConnectedAt } : null,
+      transport: transport ? { state: transport.state, boundary: transport.boundary, reason: transport.reason, ts: transport.ts, lastConnectedAt: transport.lastConnectedAt } : null,
     }
   })
 }
@@ -2807,6 +2805,7 @@ async function markAgentDeadAndRetire(agentId, reason = null) {
     console.warn(`[fleet] death notice owner for ${agentId} unresolved: ${e?.message || e}`)
   }
   await fleetStore.markDead?.(agentId)
+  noteDaemonCapabilitiesChanged({ routes: true })
   await fleetStore.recordRuntimeState(agentId, { kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.DEAD }, Date.now())
   if (noticeOwner) {
     await fleetStore.updateAgentMeta?.(agentId, { retiredNoticeOwner: { id: noticeOwner, reason: reason || null } })

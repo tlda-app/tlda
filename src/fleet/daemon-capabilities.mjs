@@ -4,7 +4,8 @@
 // ~10 MB per event); it now sends this map instead and keeps the row fields
 // only for older clients. Readers derive an agent's values from its daemon,
 // falling back to the row when the map has no entry for that daemon yet.
-const TRANSPORT_BOUNDARIES = new Set(['transport-connected', 'transport-disconnected'])
+import { projectAgentActivityHealth } from '../../shared/activity-health.mjs'
+
 const _byDaemon = new Map()
 
 // A snapshot (sent at login) replaces the whole map; a delta sets entries and
@@ -41,17 +42,12 @@ export function effectiveTerminalInputAllowed(agent) {
   return agent?.terminalInputAllowed === true
 }
 
-// The agent's metadata with its daemon's current transport health in place of
-// a transport copy the row may hold from before the daemon last changed. An
-// agent's own health (any other boundary) is left as it is.
+// The agent's metadata as the server projects it, with its daemon's current
+// transport: while the daemon is down the outage is shown, over the agent's own
+// health; while it is up the agent's own health is, and a transport copy left
+// in the row counts as none. The same shared projection as the server's
+// daemonTransport.projectAgent, so a row that was not resent for a daemon flip
+// still shows the flip.
 export function effectiveAgentMetadata(agent) {
-  const metadata = agent?.metadata || {}
-  const transport = daemonCapabilityFor(agent)?.transport
-  if (!transport) return metadata
-  const own = metadata.activityHealth
-  if (own && !TRANSPORT_BOUNDARIES.has(own.boundary)) return metadata
-  const incidents = metadata.activityHealthIncidents && typeof metadata.activityHealthIncidents === 'object'
-    ? Object.fromEntries(Object.entries(metadata.activityHealthIncidents).filter(([, i]) => !TRANSPORT_BOUNDARIES.has(i?.boundary)))
-    : metadata.activityHealthIncidents
-  return { ...metadata, activityHealth: { ...(own || {}), ...transport }, activityHealthIncidents: incidents }
+  return projectAgentActivityHealth(agent?.metadata || {}, daemonCapabilityFor(agent)?.transport || null)
 }
