@@ -776,8 +776,8 @@ const sourceSync = createGitSyncManager({
       ...(status === 'not-on-work-branch' || status === 'WrongHead' || status === 'conflicted' || status === 'unrelated-histories' ? { severity: 'critical' } : {}),
     })
   },
-  onWatcherStartFailed: ({ project, sourceDir, reason, observedAt }) => {
-    sendMsg({ type: 'daemon-warning', project, warning: 'source-watcher-start-failed',
+  onSourceStartupWarning: ({ project, sourceDir, reason, observedAt }) => {
+    sendMsg({ type: 'daemon-warning', project, warning: 'source-startup-warning',
       message: reason, sourceDir, observedAt })
   },
   // And the all-clear, without which the badge above could only ever be raised.
