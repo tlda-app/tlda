@@ -693,14 +693,21 @@ export function lockWithWait(repoRoot, me, timeoutMs = 20000, lockPath = lockFil
 
 // ---- session + tabs ----
 
+// The browser-types `playwright-cli list` reports for each engine. A type not
+// listed here leaves the engine unknown, and an unknown engine is never reused.
+const LISTED_BROWSER_ENGINES = {
+  chromium: 'chromium', chrome: 'chromium', 'chrome-for-testing': 'chromium', 'chromium-headless-shell': 'chromium',
+  webkit: 'webkit',
+}
+
 // One session's entry in `playwright-cli list`: its status and the engine its
-// browser-type names (chrome-for-testing and other channels are Chromium).
+// browser-type names, or engine null when the type is missing or unknown.
 export function parseSessionListing(out, session) {
   const block = String(out || '').match(new RegExp(`^- ${escapeRegex(session)}:\\s*\\n((?:[ \\t]+- .*\\n?)*)`, 'm'))
   if (!block) return null
   const status = block[1].match(/- status: (\w+)/)?.[1] || null
   const browserType = block[1].match(/- browser-type: (\S+)/)?.[1] || null
-  const engine = !browserType ? null : browserType === 'webkit' ? 'webkit' : browserType === 'firefox' ? 'firefox' : 'chromium'
+  const engine = (browserType && LISTED_BROWSER_ENGINES[browserType]) || null
   return { status, browserType, engine }
 }
 
@@ -940,8 +947,9 @@ function ensureOpen(repoRoot) {
   const open = listed === null ? null : listed?.status === 'open'
   // Reuse only a browser of this session's engine. The process check above
   // already refuses a wrong-engine browser; this is the daemon's own account.
-  if (open && listed.engine && listed.engine !== engineForSession(SESSION)) {
-    throw new Error(`session "${SESSION}" runs ${engineForSession(SESSION)}, but its open browser is ${listed.browserType}; refusing to reuse it. \`tlda-dev pw reap\` closes it`)
+  if (open && listed.engine !== engineForSession(SESSION)) {
+    const found = listed.browserType ? `its open browser is ${listed.browserType}${listed.engine ? '' : ', which is no engine pw knows'}` : 'the daemon lists its open browser with no browser-type'
+    throw new Error(`session "${SESSION}" runs ${engineForSession(SESSION)}, but ${found}; refusing to reuse it. \`tlda-dev pw reap\` closes it`)
   }
   if (open) { renewSessionLease(); return false }
   // Undetermined is NOT "closed". Launching here on a timed-out probe is how one

@@ -88,3 +88,14 @@ test('cold open: the profile dir is looked up by session name, never by an optio
   const src = readFileSync(fileURLToPath(new URL('./pw.mjs', import.meta.url)), 'utf8')
   assert.doesNotMatch(src, /sessionUserDataDirDeterministic\(\s*\{/)
 })
+
+test('a listing with a missing or unknown browser-type has no engine, so it never matches a session', () => {
+  const missing = parseSessionListing('- shared:\n  - status: open\n  - headed: true\n', 'shared')
+  assert.deepEqual(missing, { status: 'open', browserType: null, engine: null })
+  const unknown = parseSessionListing('- shared:\n  - status: open\n  - browser-type: firefox\n', 'shared')
+  assert.deepEqual(unknown, { status: 'open', browserType: 'firefox', engine: null })
+  for (const listed of [missing, unknown]) assert.notEqual(listed.engine, engineForSession('shared'))
+  for (const type of ['chromium', 'chrome', 'chrome-for-testing', 'chromium-headless-shell']) {
+    assert.equal(parseSessionListing(`- shared:\n  - status: open\n  - browser-type: ${type}\n`, 'shared').engine, 'chromium')
+  }
+})
