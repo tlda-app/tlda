@@ -11,8 +11,8 @@
  * On the Mini the injector typed at the first idle prompt, right after
  * dismissing the development-channels dialog, and the tlda MCP connected 2-6s
  * later. Claude shows that dialog only to subscription logins, so here the
- * injector's dialog step runs to its 15s limit before typing; the MCP takes
- * 20s, which puts the kickoff ahead of the tools the same way.
+ * injector's dialog step waits out its 8s no-dialog grace before typing; the
+ * MCP takes 20s, which puts the kickoff ahead of the tools the same way.
  *
  * Without the wait the first turn is sent without the tools: the second test
  * is that counterfactual, and shows the first one can fail.

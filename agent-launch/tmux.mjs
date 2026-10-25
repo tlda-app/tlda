@@ -5,7 +5,7 @@ import path from 'path'
 import { promisify } from 'util'
 import { randomUUID } from 'node:crypto'
 import { exactTmuxTarget, exactTmuxTargets, exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
-import { AGY_APPROVAL_RE, AGY_TRUST_DIALOG_RE, composerState as paneComposerState, dialogAwaitingKeypress, kickoffMarker } from '../agent-runtime/status-classifier.mjs'
+import { AGY_APPROVAL_RE, AGY_TRUST_DIALOG_RE, claudeComposerBox, composerState as paneComposerState, dialogAwaitingKeypress, kickoffMarker } from '../agent-runtime/status-classifier.mjs'
 import { AGY_STANDBY_MARKER, AGY_WAKE_LOGIN_TEXT } from './harness/agy.mjs'
 import { parseProcessTree, walkSubtree } from './process-tree.mjs'
 import { mcpToolsListed } from '../shared/mcp-ready.mjs'
@@ -552,8 +552,7 @@ export async function dismissDevchannels(session, {
         }
         continue
       }
-      const promptReady = stdout.split('\n').slice(-3).some((line) => line.includes('❯'))
-      if (Date.now() > noDialogOkAt && promptReady && !stdout.includes('Enter to confirm')) return false
+      if (Date.now() > noDialogOkAt && claudeComposerBox(stdout) && !stdout.includes('Enter to confirm')) return false
     } catch {
       // Dialog polling tolerates transient tmux capture failures until timeout.
     }
@@ -809,16 +808,30 @@ export async function injectClaudePrompt(session, prompt, {
         await sleep(500)
         continue
       }
-      const promptReady = stdout.split('\n').slice(-5).some((line) => line.includes('❯'))
-      const busy = ['Thinking', 'Working', 'ESC to interrupt'].some((marker) => stdout.includes(marker))
-      if (promptReady && !busy && mcpReadyFile && !mcpToolsListed(mcpReadyFile)) {
+      const box = claudeComposerBox(stdout)
+      const promptReady = !!box && !box.busy
+      if (promptReady && mcpReadyFile && !mcpToolsListed(mcpReadyFile)) {
         report.stage = 'mcp-tools-not-listed'
         await sleep(250)
         continue
       }
-      if (promptReady && !busy) {
-        await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'C-u')
+      if (promptReady) {
+        // One C-u takes one row out of the box. Typing goes in only once the
+        // box reads empty: a kickoff appended to leftover input (a dialog's
+        // `1` that landed after the dialog closed) submits as that input.
+        for (const _row of box.rows) {
+          await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'C-u')
+          await sleep(100)
+        }
         await sleep(200)
+        const { stdout: clearedPane } = await tmuxExec(tmuxSocket, 'capture-pane', '-t', exactTmuxTarget(session), '-p', '-e')
+        const cleared = claudeComposerBox(clearedPane, { escapes: true })
+        if (!cleared || cleared.rows.some(Boolean)) {
+          report.stage = 'composer-occupied'
+          report.composer = cleared ? cleared.rows.join('\n') : null
+          await sleep(500)
+          continue
+        }
         // From the first key of the prompt on, a failure cannot say how much
         // reached the pane, so nothing here types again.
         report.stage = 'submit-unconfirmed'

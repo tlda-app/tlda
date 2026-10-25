@@ -10,6 +10,10 @@ import { launchMintProcess } from '../agent-launch/index.mjs'
 import { injectClaudePrompt } from '../agent-launch/tmux.mjs'
 import { markMcpToolsListed } from '../shared/mcp-ready.mjs'
 
+// Claude's composer as Claude draws it: a box of rules with the footer below.
+const RULE = '─'.repeat(40)
+const claudePane = (composer = '') => `${RULE}\n❯ ${composer}\n${RULE}\n  ? for shortcuts\n`
+
 // The lifecycle wake of a hibernating Claude agent: rpcWake -> the daemon wake
 // core -> resumeSession -> launchMintProcess. The kickoff is typed only once
 // the resumed session's own MCP has listed its tools; it is not on the command
@@ -46,7 +50,7 @@ function seat(t) {
       const script = /^source '([^']+)'$/.exec(cmd)?.[1]
       const text = script && existsSync(script) ? readFileSync(script, 'utf8') : cmd
       if (script) rmSync(script, { force: true })
-      state.launches.push({ tmuxSession, text, markPending: options.markPending === true, readyFile: /FLEET_MCP_READY_FILE='([^']+)'/.exec(text)?.[1] || null })
+      state.launches.push({ tmuxSession, text, markPending: options.markPending === true, autoDismiss: options.autoDismiss, readyFile: /FLEET_MCP_READY_FILE='([^']+)'/.exec(text)?.[1] || null })
       if (options.report) options.report.paneId = `%${state.launches.length}`
       state.live = true
       state.mark = options.markPending ? 'pending' : null
@@ -77,7 +81,7 @@ function seat(t) {
             assert.equal(state.typed.some(keys => KICKOFF.test(keys)), false, 'nothing typed before the tools were listed')
             markMcpToolsListed(state.launches.at(-1).readyFile)
           }
-          return { stdout: `❯ ${state.composer}` }
+          return { stdout: claudePane(state.composer) }
         }
         const keys = args.at(-1)
         state.typed.push(keys)
@@ -125,6 +129,7 @@ test('a lifecycle wake types the kickoff once the resumed MCP has listed its too
   assert.equal(woken.kickoff, 'delivered')
   assert.match(launch.text, new RegExp(`--resume\\s+'?${SESSION}`))
   assert.equal(launch.markPending, true, 'the wake asks for the mark before Claude starts')
+  assert.equal(launch.autoDismiss, false, 'the kickoff injector is the only thing answering startup dialogs')
   assert.equal(state.typed.filter(keys => KICKOFF.test(keys)).length, 1)
   assert.equal(state.mark, null, 'the mark is cleared once delivered')
 })

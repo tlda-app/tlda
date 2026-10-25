@@ -8,6 +8,10 @@ import { spawn } from './index.mjs'
 import { injectClaudePrompt } from './tmux.mjs'
 import { markMcpToolsListed } from '../shared/mcp-ready.mjs'
 
+// Claude's composer as Claude draws it: a box of rules with the footer below.
+const RULE = '─'.repeat(40)
+const claudePane = (composer = '') => `${RULE}\n❯ ${composer}\n${RULE}\n  ? for shortcuts\n`
+
 // The kickoff of a resumed Claude waits for this launch's own MCP to list its
 // tools (shared/mcp-ready.mjs). A kickoff definitely not typed stops the
 // runtime the launch started and fails the wake; one typed but unconfirmed is
@@ -79,6 +83,7 @@ function machine(t) {
         },
         spawnTmux: async (tmuxSession, cwd, cmd, options) => {
           assert.equal(options.markPending, true, 'a Claude kickoff launch asks for the mark first')
+          assert.equal(options.autoDismiss, false, 'the kickoff injector is the only thing answering startup dialogs')
           // As spawnTmux: the mark is set before the command starts, or
           // nothing starts.
           if (state.markFails) {
@@ -108,7 +113,7 @@ function machine(t) {
             if (command === 'capture-pane') {
               state.onCapture?.()
               if (state.captureFailsAfterEnter && state.entered) throw new Error('capture failed')
-              return { stdout: `❯ ${state.composer}` }
+              return { stdout: claudePane(state.composer) }
             }
             const keys = args.at(-1)
             if (state.sendFails && keys !== 'C-u') throw new Error('server exited unexpectedly')

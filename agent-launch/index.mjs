@@ -586,12 +586,15 @@ export async function launchMintProcess(params) {
     botEnv: params.botEnv || params.bot_env || declaredLaunch?.botEnv || null,
   })
   const spawnReport = {}
+  // When the kickoff is typed, its injector answers Claude's startup dialogs.
+  // A second dismissal loop racing it pressed `1` after the dialog had closed,
+  // and the `1` sat in the composer the kickoff was to go into.
   const launched = await spawnPreparedCommand(params._deps?.spawnTmux || spawnTmux, cleanupCommand,
     tmuxSession,
     cwd,
     cmd,
     {
-      autoDismiss: requestedKind === 'claude',
+      autoDismiss: requestedKind === 'claude' && !claudeKickoffTyped,
       sendKeys,
       tmuxSocket: params.tmuxSocket,
       crashLogPath: params.crashLogPath,
@@ -1329,7 +1332,8 @@ async function spawnRespawn(params) {
     ...(botLaunch || {}),
   })
   const spawnReport = {}
-  const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: requestedKind === 'claude', sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath, report: spawnReport, markPending: !!claudeReadyFile })
+  // The kickoff injector answers the startup dialogs (see launchMintProcess).
+  const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: requestedKind === 'claude' && !claudeReadyFile, sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath, report: spawnReport, markPending: !!claudeReadyFile })
     .catch((error) => { throw claudeLaunchRefused(error, { tmuxSession, friendlyName, fleetId }) })
   if (!launched) {
     const occupiedRuntimeState = await readRuntimeState()
@@ -1951,7 +1955,8 @@ async function spawnClaudeSession(params, { api, sessionId, identity, deps = {} 
     env: spawnEnv(params, config, 'claude', { resume: true }),
   })
   const spawnReport = {}
-  const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: true, sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath, report: spawnReport, markPending: true })
+  // The kickoff injector answers the startup dialogs (see launchMintProcess).
+  const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: false, sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath, report: spawnReport, markPending: true })
     .catch((error) => { throw claudeLaunchRefused(error, { tmuxSession, friendlyName, fleetId }) })
   if (!launched) {
     await refuseUndeliveredClaudeRuntime(deps, { tmuxSession, friendlyName, fleetId, params })
@@ -2012,7 +2017,9 @@ async function deliverClaudeKickoff(deps, { tmuxSession, paneId, friendlyName, f
   recordKickoffFailure(tmuxSession, params.crashLogPath, { ...detail, stop }, 'claude-kickoff-not-delivered')
   const why = stage === 'mcp-tools-not-listed'
     ? `Claude's prompt was up but its tlda MCP had not been asked for its tools after ${seconds}s`
-    : `no idle Claude prompt appeared within ${seconds}s`
+    : stage === 'composer-occupied'
+      ? `Claude's composer still held ${JSON.stringify(report.composer)} after clearing, so nothing was typed for ${seconds}s`
+      : `no idle Claude prompt appeared within ${seconds}s`
   let outcome
   if (stop.stopped) {
     // Other panes may keep the session; the mark was this pane's.

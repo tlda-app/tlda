@@ -279,3 +279,34 @@ test('restart recovery replays only exact C-End and shares duplicate execution',
   assert.equal(safeExecutions, 1)
   assert.match(sent.at(-1).error, /different operation or payload/)
 })
+
+test('a same-id re-send while the first is still running joins it, with persistence on', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-rpc-inflight-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const sent = []
+  const gate = deferred()
+  let executions = 0
+  const rpc = createMachineRpc({ sendMsg: message => sent.push(message), executionDbPath: join(dir, 'executions.sqlite') })
+  rpc.register({
+    wake: async () => {
+      executions++
+      await gate.promise
+      return { ok: true, kickoff: 'delivered' }
+    },
+  })
+  // The server's launch attempt ends at 60s and re-sends under the same id
+  // while a slow wake is still running.
+  const request = { type: 'rpc', id: 'wake-1', op: 'wake', agent_id: 'fleet:x' }
+  const first = rpc.handleRpc(request)
+  await new Promise(resolve => setImmediate(resolve))
+  const resend = rpc.handleRpc(request)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(sent, [], 'the re-send must not be answered before the execution settles')
+  gate.resolve()
+  await Promise.all([first, resend])
+  assert.equal(executions, 1)
+  assert.deepEqual(sent.map(reply => [reply.id, reply.result, reply.reason]), [
+    ['wake-1', { ok: true, kickoff: 'delivered' }, undefined],
+    ['wake-1', { ok: true, kickoff: 'delivered' }, undefined],
+  ])
+})
