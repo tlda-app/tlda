@@ -549,16 +549,25 @@ function listSessionProcesses(session = SESSION) {
 
 // The session's processes plus every process's parent, read from one `ps`.
 // ok is false when ps failed or printed nothing, and no decision may kill on it.
+// Each classified process carries its start time, the identity a kill rechecks.
 function sessionProcessTable(session = SESSION) {
-  const r = spawnSync('ps', ['-eo', 'pid,ppid,command'], { encoding: 'utf8' })
-  const out = r.stdout || ''
-  const ok = r.status === 0 && /^\s*\d+\s+\d+\s/m.test(out)
+  const r = spawnSync('ps', ['-eo', 'pid,ppid,lstart,command'], { encoding: 'utf8' })
+  return parseProcessTable(r.status === 0 ? r.stdout || '' : '', session)
+}
+
+const PS_LSTART = String.raw`\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4}`
+
+export function parseProcessTable(out, session = SESSION) {
   const parentOf = new Map()
+  const procs = []
   for (const line of out.split('\n')) {
-    const m = line.match(/^\s*(\d+)\s+(\d+)\s/)
-    if (m) parentOf.set(Number(m[1]), Number(m[2]))
+    const m = line.match(new RegExp(String.raw`^\s*(\d+)\s+(\d+)\s+(${PS_LSTART})\s+(.*)$`))
+    if (!m) continue
+    parentOf.set(Number(m[1]), Number(m[2]))
+    const proc = classifyPlaywrightProcessLine(`${m[1]} ${m[2]} ${m[4]}`, session)
+    if (proc) procs.push({ ...proc, start: m[3].replace(/\s+/g, ' ') })
   }
-  return { ok, procs: out.split('\n').map(line => classifyPlaywrightProcessLine(line, session)).filter(Boolean), parentOf }
+  return { ok: parentOf.size > 0, procs, parentOf }
 }
 
 // The daemon that owns a browser. Chromium's main process is the daemon's
@@ -568,9 +577,9 @@ export function browserDaemonPid(browser, daemonPids, parentOf, maxDepth = 3) {
   return browserDaemonAncestry(browser, daemonPids, parentOf, maxDepth).pid
 }
 
-// The walk behind browserDaemonPid, saying why it found no daemon: the chain
-// reached launchd or the depth bound (no daemon owns it), or a parent's ps row
-// was missing (unresolved: the snapshot cannot say who owns it).
+// The walk behind browserDaemonPid, saying why it found no daemon. Only reaching
+// launchd with no daemon on the chain means no daemon owns it; a missing parent
+// row or running out of the depth bound is unresolved, and nothing may be killed.
 export function browserDaemonAncestry(browser, daemonPids, parentOf, maxDepth = 3) {
   const chain = [browser.pid]
   let pid = browser.ppid
@@ -582,15 +591,17 @@ export function browserDaemonAncestry(browser, daemonPids, parentOf, maxDepth = 
     if (parent === undefined) return { pid: null, chain, unresolved: `no ps row for pid ${pid}` }
     pid = parent
   }
-  return { pid: null, chain, unresolved: null }
+  // The owner may sit beyond the bound; that is not evidence there is none.
+  return { pid: null, chain, unresolved: `no daemon within ${maxDepth} parents` }
 }
 
 /**
  * Which of a session's processes the alien reaper may kill. Fail-safe: a failed
  * or empty ps snapshot, or a canonical browser whose owning daemon cannot be
  * resolved, kills nothing, because killing then could take the live owner.
- * Returns { kill: [{ pid, command }], keep, refused } where refused names why
- * nothing was killed.
+ * Returns { kill: [{ pid, command, start }], keep, refused, unconfirmed } where
+ * refused names why nothing was killed and unconfirmed lists daemons whose only
+ * sign of staleness is a missing browser.
  */
 export function planAlienReap({ ok, procs, parentOf }, canonicalHash = CANONICAL_HASH) {
   if (!ok) return { kill: [], keep: null, refused: 'the ps snapshot failed or was empty' }
@@ -605,11 +616,26 @@ export function planAlienReap({ ok, procs, parentOf }, canonicalHash = CANONICAL
     }
     keepDaemonPid = walk.pid
   }
-  const kill = [
-    ...browsers.filter(b => !keepBrowser || b.pid !== keepBrowser.pid),
-    ...daemons.filter(d => !keepDaemonPid || d.pid !== keepDaemonPid),
-  ].map(p => ({ pid: p.pid, command: p.command }))
-  return { kill, keep: keepBrowser, refused: null }
+  const target = p => ({ pid: p.pid, command: p.command, start: p.start })
+  const kill = browsers.filter(b => !keepBrowser || b.pid !== keepBrowser.pid).map(target)
+  // With an owner resolved, the other daemons are strays. With no canonical
+  // browser at all, a daemon's staleness is only inferred from that absence; it
+  // is killed only once something else corroborates it (staleDaemonVerdict).
+  if (keepBrowser) kill.push(...daemons.filter(d => d.pid !== keepDaemonPid).map(target))
+  return { kill, keep: keepBrowser, refused: null, unconfirmed: keepBrowser ? [] : daemons.map(target) }
+}
+
+/**
+ * Whether the session's daemon listing corroborates that daemons found with no
+ * canonical browser are stale. listing is the parsed `playwright-cli list`
+ * entry for the session: null when the daemon did not answer within the budget
+ * (unreachable), undefined when it lists no such session.
+ */
+export function staleDaemonVerdict(listing) {
+  if (listing === null) return { stale: true, reason: 'its daemon did not answer `playwright-cli list`' }
+  if (listing === undefined) return { stale: true, reason: 'the daemon lists no such session' }
+  if (listing.status === 'open') return { stale: false, reason: `the daemon lists the session open (${listing.browserType || 'unknown browser'})` }
+  return { stale: true, reason: `the daemon lists the session ${listing.status || 'with no status'}` }
 }
 
 // A process's identity: its start time and command, or null when it is gone.
@@ -617,15 +643,15 @@ function processIdentity(pid) {
   const r = spawnSync('ps', ['-o', 'lstart=,command=', '-p', String(pid)], { encoding: 'utf8' })
   const line = (r.stdout || '').trim()
   if (r.status !== 0 || !line) return null
-  const m = line.match(/^(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/)
-  return m ? { start: m[1], command: m[2] } : { start: null, command: line }
+  const m = line.match(new RegExp(String.raw`^(${PS_LSTART})\s+(.*)$`))
+  return m ? { start: m[1].replace(/\s+/g, ' '), command: m[2] } : { start: null, command: line }
 }
 
-// Whether a pid still is the process the plan saw: same command, and, across
-// the two reads at kill time, the same start time.
-export function sameProcess(expectedCommand, before, now) {
-  return !!before && !!now && before.command === expectedCommand && now.command === expectedCommand &&
-    !!before.start && before.start === now.start
+// Whether a pid still is the process the plan saw in its snapshot: the same
+// command and the same start time, read once immediately before the kill. A
+// pid reused by a process with the same command has a different start time.
+export function sameProcess(target, now) {
+  return !!now && !!target.start && now.start === target.start && now.command === target.command
 }
 
 function killProcess(pid) {
@@ -670,13 +696,21 @@ function reapAlienSessionProcesses() {
     console.error(`pw: not reaping "${SESSION}": ${plan.refused}`)
     return false
   }
+  const targets = [...plan.kill]
+  if (plan.unconfirmed.length) {
+    const verdict = staleDaemonVerdict(sessionListing())
+    if (verdict.stale) {
+      console.error(`pw: reaping ${plan.unconfirmed.length} "${SESSION}" daemon(s) with no browser: ${verdict.reason}`)
+      targets.push(...plan.unconfirmed)
+    } else {
+      console.error(`pw: not reaping ${plan.unconfirmed.length} "${SESSION}" daemon(s) with no browser row: ${verdict.reason}`)
+    }
+  }
   let killed = 0
-  for (const target of plan.kill) {
+  for (const target of targets) {
     // Recheck identity right before the kill: the pid may have exited and been
     // reused since the snapshot.
-    const before = processIdentity(target.pid)
-    const now = before && processIdentity(target.pid)
-    if (!sameProcess(target.command, before, now)) {
+    if (!sameProcess(target, processIdentity(target.pid))) {
       console.error(`pw: not reaping pid ${target.pid}: it is no longer the process the snapshot saw`)
       continue
     }

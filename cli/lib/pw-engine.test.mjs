@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 import { readFileSync } from 'node:fs'
-import { classifyPlaywrightProcessLine, engineForSession, parseSessionListing, sessionUserDataDirDeterministic, browserDaemonPid, planAlienReap, sameProcess } from './pw.mjs'
+import { classifyPlaywrightProcessLine, engineForSession, parseSessionListing, sessionUserDataDirDeterministic, browserDaemonPid, planAlienReap, sameProcess, parseProcessTable, staleDaemonVerdict } from './pw.mjs'
 
 const daemonDir = '/Users/u/Library/Caches/ms-playwright/daemon/e9044018ee20ff1b'
 // The pool Chrome's main process as ps printed it on the Mini (2026-10-25).
@@ -117,9 +117,9 @@ test('a Chromium browser\'s daemon is its parent, and an unrelated daemon owns n
 
 // The reaper is fail-safe: it kills only what a complete snapshot attributes.
 const HASH = 'e9044018ee20ff1b'
-const wkBrowser = { kind: 'browser', pid: 82863, ppid: 82857, hash: HASH, engine: 'webkit', sessionEngine: 'webkit', command: 'Playwright' }
-const wkDaemon = { kind: 'daemon', pid: 82773, ppid: 1, command: 'node cliDaemon.js shared-webkit' }
-const strayDaemon = { kind: 'daemon', pid: 70000, ppid: 1, command: 'node cliDaemon.js shared-webkit (stale)' }
+const wkBrowser = { kind: 'browser', pid: 82863, ppid: 82857, hash: HASH, engine: 'webkit', sessionEngine: 'webkit', command: 'Playwright', start: 'Sun Oct 25 06:17:02 2026' }
+const wkDaemon = { kind: 'daemon', pid: 82773, ppid: 1, command: 'node cliDaemon.js shared-webkit', start: 'Sun Oct 25 06:17:00 2026' }
+const strayDaemon = { kind: 'daemon', pid: 70000, ppid: 1, command: 'node cliDaemon.js shared-webkit (stale)', start: 'Sun Oct 25 05:00:00 2026' }
 
 test('a complete snapshot keeps the WebKit owner through pw_run.sh and kills only the stray', () => {
   const parentOf = new Map([[82773, 1], [82857, 82773], [82863, 82857], [70000, 1]])
@@ -141,16 +141,57 @@ test('a failed or empty ps snapshot kills nothing', () => {
   assert.equal(plan.refused, 'the ps snapshot failed or was empty')
 })
 
-test('with no canonical browser, the session\'s daemons are strays, as before', () => {
+test('with no canonical browser, a daemon is not killed on that absence alone', () => {
   const plan = planAlienReap({ ok: true, procs: [wkDaemon], parentOf: new Map([[82773, 1]]) }, HASH)
-  assert.deepEqual(plan.kill.map(k => k.pid), [82773])
+  assert.deepEqual(plan.kill, [])
+  assert.deepEqual(plan.unconfirmed.map(d => d.pid), [82773])
 })
 
-test('a kill goes ahead only on the same command and start time', () => {
-  const id = { start: 'Sun Oct 25 06:17:01 2026', command: 'node cliDaemon.js shared-webkit (stale)' }
-  assert.equal(sameProcess(id.command, id, { ...id }), true)
-  assert.equal(sameProcess(id.command, id, { ...id, start: 'Sun Oct 25 06:30:00 2026' }), false, 'pid reused')
-  assert.equal(sameProcess(id.command, id, { ...id, command: 'something else' }), false)
-  assert.equal(sameProcess(id.command, null, id), false, 'gone')
-  assert.equal(sameProcess(id.command, { start: null, command: id.command }, { start: null, command: id.command }), false, 'no start time, no kill')
+test('only the daemon listing corroborates that a browserless daemon is stale', () => {
+  assert.equal(staleDaemonVerdict({ status: 'open', browserType: 'webkit' }).stale, false)
+  assert.match(staleDaemonVerdict({ status: 'open', browserType: 'webkit' }).reason, /lists the session open \(webkit\)/)
+  assert.equal(staleDaemonVerdict(null).stale, true, 'unreachable')
+  assert.equal(staleDaemonVerdict(undefined).stale, true, 'no such session')
+  assert.equal(staleDaemonVerdict({ status: 'closed' }).stale, true)
+})
+
+test('a kill goes ahead only when the pid has the snapshot\'s command and start time', () => {
+  const target = { pid: 70000, command: strayDaemon.command, start: strayDaemon.start }
+  assert.equal(sameProcess(target, { start: target.start, command: target.command }), true)
+  // The pid was reused by a process with the same command, started later.
+  assert.equal(sameProcess(target, { start: 'Sun Oct 25 06:30:00 2026', command: target.command }), false)
+  assert.equal(sameProcess(target, { start: target.start, command: 'something else' }), false)
+  assert.equal(sameProcess(target, null), false, 'gone')
+  assert.equal(sameProcess({ ...target, start: null }, { start: null, command: target.command }), false, 'no start time, no kill')
+})
+
+test('running out of the depth bound is unresolved, so nothing is killed', () => {
+  // daemon <- wrapper <- wrapper <- wrapper <- browser: the owner is 4 parents up.
+  const deep = { ...wkBrowser, pid: 5, ppid: 4 }
+  const parentOf = new Map([[5, 4], [4, 3], [3, 2], [2, 82773], [82773, 1], [70000, 1]])
+  const plan = planAlienReap({ ok: true, procs: [deep, wkDaemon, strayDaemon], parentOf }, HASH)
+  assert.deepEqual(plan.kill, [])
+  assert.match(plan.refused, /no daemon within 3 parents \(chain 5 <- 4 <- 3 <- 2\)/)
+})
+
+test('only reaching launchd with no daemon means no owner', () => {
+  const orphan = { ...wkBrowser, pid: 9, ppid: 1 }
+  const plan = planAlienReap({ ok: true, procs: [orphan, strayDaemon], parentOf: new Map([[9, 1], [70000, 1]]) }, HASH)
+  assert.equal(plan.refused, null)
+  assert.deepEqual(plan.kill.map(k => k.pid), [70000])
+})
+
+test('the planning snapshot carries each process\'s start time', () => {
+  const out = [
+    '  PID  PPID STARTED                          COMMAND',
+    `82773     1 Sun Oct 25 06:17:00 2026     node /x/cliDaemon.js shared-webkit`,
+    `82857 82773 Sun Oct 25 06:17:01 2026     bash /c/webkit-2327/pw_run.sh --user-data-dir=/c/daemon/${HASH}/ud-shared-webkit-webkit`,
+    `82863 82857 Sun Oct  5 06:17:02 2026     /c/webkit-2327/Playwright.app/Contents/MacOS/Playwright --inspector-pipe --user-data-dir=/c/daemon/${HASH}/ud-shared-webkit-webkit`,
+  ].join('\n')
+  const table = parseProcessTable(out, 'shared-webkit')
+  assert.equal(table.ok, true)
+  assert.equal(table.parentOf.get(82863), 82857)
+  const browser = table.procs.find(p => p.kind === 'browser')
+  assert.equal(browser.start, 'Sun Oct 5 06:17:02 2026')
+  assert.equal(parseProcessTable('', 'shared-webkit').ok, false)
 })
