@@ -28,6 +28,39 @@ async function startupScenario(t, options) {
 const projectSync = recover => ({ recover, members: async () => ['main.md'],
   editClusterSettled: async () => ({ ok: true, status: 'equal-tree' }) })
 
+test('every local watcher and its member filter are ready before all four recovery slots stall', async t => {
+  let release
+  const stalled = new Promise(resolve => { release = resolve })
+  const callbacks = new Map(), started = [], edits = [], registrationCounts = []
+  const { root, manager } = await startupScenario(t, {
+    watch: (dir, callback) => {
+      callbacks.set(dir, callback)
+      return Object.assign(new EventEmitter(), { close() {} })
+    },
+    createProjectSync: ({ project }) => ({
+      ...projectSync(async () => { registrationCounts.push(manager.watchedProjects().length); started.push(project); await stalled }),
+      members: async () => project === 'project-11' ? [] : ['main.md'],
+      editClusterSettled: async () => { edits.push(project); return { ok: true, status: 'equal-tree' } },
+    }),
+  })
+  for (let i = 0; i < 12; i++) manager.bindSource(`project-${i}`, path.join(root, `project-${i}`))
+  const syncing = manager.sync()
+  try {
+    const deadline = Date.now() + 2000
+    while (started.length < 4 && Date.now() < deadline) await delay(10)
+    assert.equal(started.length, 4)
+    assert.deepEqual(registrationCounts, [12, 12, 12, 12], 'no recovery may begin before the last local watcher')
+    assert.equal(manager.watchedProjects().length, 12, 'network recovery must not gate any later watcher')
+    callbacks.get(path.join(root, 'project-11'))('change', '.git/index')
+    await delay(300)
+    assert.ok(!edits.includes('project-11'), 'Git writes must not trigger an uninitialized membership filter')
+    callbacks.get(path.join(root, 'project-11'))('change', 'main.md')
+    const editDeadline = Date.now() + 2000
+    while (!edits.includes('project-11') && Date.now() < editDeadline) await delay(10)
+    assert.ok(edits.includes('project-11'), 'the last watcher must capture a member edit while recovery waits')
+  } finally { release(); await syncing }
+})
+
 test('a stalled recovery does not prevent later watchers, while startup stays bounded', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'tlda-startup-concurrency-'))
   let release
@@ -107,10 +140,213 @@ test('overlapping sync calls share the four initialization slots', async t => {
     second = manager.sync()
     await delay(100)
     assert.equal(started.length, 4, 'the second sync must wait for the manager-wide slots')
+    assert.equal(manager.watchedProjects().length, 8, 'a later registration batch must not wait for network slots')
   } finally { release(); await Promise.all([first, second]) }
   assert.equal(started.length, 8)
   assert.equal(peak, 4)
 })
+
+for (const teardown of ['unbind and replace', 'close']) {
+  test(`${teardown} invalidates recovery waiting for a network slot`, async t => {
+    let release, releaseClose
+    const stalled = new Promise(resolve => { release = resolve })
+    const closeStalled = new Promise(resolve => { releaseClose = resolve })
+    const recovered = [], settled = [], remoteTimers = []
+    const generations = new Map()
+    let allowed = new Set(), blockClose = false
+    const realSetInterval = globalThis.setInterval
+    t.mock.method(globalThis, 'setInterval', (...args) => {
+      const timer = realSetInterval(...args)
+      if (args[1] >= 15000) remoteTimers.push(timer)
+      return timer
+    })
+    const { root, manager } = await startupScenario(t, {
+      ownsSourceDir: dir => allowed.has(dir),
+      watch: () => Object.assign(new EventEmitter(), { close: () => blockClose ? closeStalled : undefined }),
+      createProjectSync: ({ project }) => {
+        const generation = (generations.get(project) || 0) + 1
+        generations.set(project, generation)
+        const id = `${project}:${generation}`
+        return {
+          ...projectSync(async () => { recovered.push(id); await stalled }),
+          editClusterSettled: async () => { settled.push(id); return { ok: true, status: 'equal-tree' } },
+        }
+      },
+    })
+    const dirs = Array.from({ length: 8 }, (_, i) => path.join(root, `project-${i}`))
+    dirs.forEach((dir, i) => manager.bindSource(`project-${i}`, dir, i === 4 ? { remote: 'origin' } : {}))
+    const waitFor = async predicate => {
+      const deadline = Date.now() + 2000
+      while (!predicate() && Date.now() < deadline) await delay(10)
+      assert.ok(predicate())
+    }
+    allowed = new Set(dirs.slice(0, 4))
+    const first = manager.sync()
+    let second, closing
+    try {
+      await waitFor(() => recovered.length === 4)
+      allowed = new Set(dirs.slice(4))
+      second = manager.sync()
+      await waitFor(() => manager.watchedProjects().length === 8)
+      await delay(30)
+      assert.equal(recovered.length, 4, 'the second batch is waiting for network slots')
+      if (teardown === 'close') {
+        blockClose = true
+        closing = manager.closeAll()
+      } else {
+        manager.unbindSource('project-4')
+        manager.bindSource('project-4', dirs[4])
+        allowed = new Set([dirs[4]])
+        await manager.sync([], { prepareOnly: true })
+        assert.equal(generations.get('project-4'), 2, 'a replacement generation is registered')
+      }
+      release()
+      const results = await Promise.allSettled([first, second])
+      assert.ok(!recovered.includes('project-4:1'), 'removed generation must never recover')
+      assert.ok(!settled.includes('project-4:1'), 'removed generation must never settle')
+      assert.equal(remoteTimers.length, 0, 'removed generation must not recreate remote polling')
+      assert.ok(results.every(result => result.status === 'fulfilled'))
+      if (teardown === 'close') {
+        assert.equal(settled.length, 0, 'in-flight recoveries cannot continue to settle after close begins')
+        assert.equal(recovered.length, 4, 'all queued runtimes are invalid before the first watcher closes')
+      } else {
+        assert.ok(recovered.includes('project-7:1'), 'other queued runtimes still recover')
+        await manager.sync()
+        assert.ok(recovered.includes('project-4:2'), 'the replacement generation still recovers normally')
+      }
+    } finally {
+      release(); releaseClose(); blockClose = false
+      await Promise.allSettled([first, second, closing])
+      remoteTimers.forEach(clearInterval)
+    }
+  })
+}
+
+for (const stage of ['ensureRepo', 'members']) {
+  for (const teardown of ['unbind', 'close']) {
+    test(`${teardown} invalidates preparation paused in ${stage}`, async t => {
+      let release, entered, paused = false
+      const stalled = new Promise(resolve => { release = resolve })
+      const reached = new Promise(resolve => { entered = resolve })
+      const registered = [], recovered = []
+      const pause = async () => { paused = true; entered(); await stalled }
+      const { root, manager } = await startupScenario(t, {
+        execFile: async (_command, args, options) => {
+          if (stage === 'ensureRepo' && !paused && args[0] === 'rev-parse' && args[1] === '--git-dir') await pause()
+          return { stdout: args.includes('--git-common-dir') ? options.cwd : args[0] === 'remote' && args.length === 1 ? 'tlda\n' : 'remote.git\n' }
+        },
+        watch: dir => {
+          registered.push(dir)
+          return Object.assign(new EventEmitter(), { close() {} })
+        },
+        createProjectSync: ({ project }) => ({
+          ...projectSync(async () => { recovered.push(project) }),
+          members: async () => { if (stage === 'members' && !paused) await pause(); return ['main.md'] },
+        }),
+      })
+      const dir = path.join(root, 'project')
+      manager.bindSource('project', dir)
+      const syncing = manager.sync()
+      try {
+        await reached
+        if (teardown === 'unbind') manager.unbindSource('project')
+        else await manager.closeAll()
+        release()
+        await Promise.allSettled([syncing])
+        assert.deepEqual(registered, [], 'stale preparation must not register after teardown')
+        assert.deepEqual(recovered, [], 'stale preparation must not recover after teardown')
+        assert.deepEqual(manager.watchedProjects(), [])
+        if (teardown === 'unbind') {
+          manager.bindSource('project', dir)
+          await manager.sync()
+          assert.deepEqual(recovered, ['project'], 'a new reservation must still start normally')
+        } else {
+          await manager.sync()
+          assert.deepEqual(registered, [], 'a closed manager cannot create another start reservation')
+        }
+      } finally { release(); await Promise.allSettled([syncing]) }
+    })
+  }
+}
+
+test('an invalidated preparation cannot clear its replacement reservation', async t => {
+  let release, entered, generation = 0
+  const stalled = new Promise(resolve => { release = resolve })
+  const reached = new Promise(resolve => { entered = resolve })
+  const registered = [], recovered = []
+  const { root, manager } = await startupScenario(t, {
+    watch: dir => { registered.push(dir); return Object.assign(new EventEmitter(), { close() {} }) },
+    createProjectSync: () => {
+      const id = ++generation
+      return {
+        ...projectSync(async () => { recovered.push(id) }),
+        members: async () => { if (id === 1) { entered(); await stalled }; return ['main.md'] },
+      }
+    },
+  })
+  const dir = path.join(root, 'project')
+  manager.bindSource('project', dir)
+  const first = manager.sync()
+  let replacement
+  try {
+    await reached
+    manager.unbindSource('project')
+    manager.bindSource('project', dir)
+    replacement = manager.sync()
+    await delay(30)
+    release()
+    await Promise.all([first, replacement])
+    assert.equal(registered.length, 1, 'only the replacement may register')
+    assert.deepEqual(recovered, [2], 'only the replacement may recover')
+  } finally { release(); await Promise.allSettled([first, replacement]) }
+})
+
+for (const replace of [false, true, 'unchanged']) {
+  test(`a queued binding ${replace === 'unchanged' ? 'replaced with identical metadata' : replace ? 'replaced' : 'unbound'} before reservation cannot initialize`, async t => {
+    let release
+    const stalled = new Promise(resolve => { release = resolve })
+    const initialized = [], registered = [], recovered = []
+    let paused = 0, allowed = null
+    const { root, manager } = await startupScenario(t, {
+      ownsSourceDir: dir => !allowed || allowed.has(dir),
+      watch: dir => { registered.push(dir); return Object.assign(new EventEmitter(), { close() {} }) },
+      createProjectSync: ({ project, documentRoots }) => {
+        initialized.push({ project, documentRoots })
+        return {
+          ...projectSync(async () => { recovered.push(project) }),
+          members: async () => {
+            if (project !== 'project-4') { paused++; await stalled }
+            return ['main.md']
+          },
+        }
+      },
+    })
+    const dirs = Array.from({ length: 5 }, (_, i) => path.join(root, `project-${i}`))
+    dirs.forEach((dir, i) => manager.bindSource(`project-${i}`, dir, { documentRoots: ['old.md'] }))
+    const syncing = manager.sync()
+    try {
+      const deadline = Date.now() + 2000
+      while (paused < 4 && Date.now() < deadline) await delay(10)
+      assert.equal(paused, 4, 'four local preparation slots are held before the fifth reservation')
+      assert.ok(!initialized.some(item => item.project === 'project-4'))
+      manager.unbindSource('project-4')
+      const replacementRoots = [replace === 'unchanged' ? 'old.md' : 'new.md']
+      if (replace) manager.bindSource('project-4', dirs[4], { documentRoots: replacementRoots })
+      release()
+      await syncing
+      assert.ok(!initialized.some(item => item.project === 'project-4'), 'captured stale binding must not initialize')
+      assert.ok(!registered.includes(dirs[4]), 'captured stale binding must not register')
+      assert.ok(!recovered.includes('project-4'), 'captured stale binding must not recover')
+      assert.equal(recovered.length, 4, 'remaining live bindings still recover')
+      if (replace) {
+        allowed = new Set([dirs[4]])
+        await manager.sync()
+        assert.deepEqual(initialized.filter(item => item.project === 'project-4'), [{ project: 'project-4', documentRoots: replacementRoots }])
+        assert.ok(recovered.includes('project-4'), 'a fresh snapshot starts the replacement normally')
+      }
+    } finally { release(); await Promise.allSettled([syncing]) }
+  })
+}
 
 test('linked worktrees and symlink aliases serialize by their real Git common directory', async t => {
   let release
@@ -138,6 +374,7 @@ test('linked worktrees and symlink aliases serialize by their real Git common di
     const deadline = Date.now() + 10000
     while (!started.length && Date.now() < deadline) await delay(10)
     assert.equal(started.length, 1)
+    assert.equal(manager.watchedProjects().length, 3, 'shared-repository watchers must register before network recovery')
     await delay(500)
     assert.equal(started.length, 1, 'all three paths share one repository initialization lock')
   } finally { release(); await syncing }

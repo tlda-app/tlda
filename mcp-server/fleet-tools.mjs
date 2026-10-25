@@ -2,6 +2,7 @@
  * Fleet tools module — imported by the unified MCP server (index.mjs).
  * Exports: getFleetTools(), handleFleetTool(), initFleet()
  */
+import { wakeStartedLine } from '../shared/wake-started.mjs';
 import { describeFetchError } from '../shared/fetch-error.mjs';
 import { execSync, execFileSync, exec, execFile } from 'child_process';
 import { CHAT_MARK_COLORS, formatChatMarks, formatChatPlan, slideLabel } from '../shared/chat-marks.mjs';
@@ -2474,6 +2475,19 @@ export function getFleetTools() {
           message: { type: 'string', description: 'Reminder message delivered when timer fires (e.g. "check build status")' },
           to: { type: 'string', description: 'Optional agent target for the timer event. Defaults to the requesting agent.' },
         },
+      },
+    },
+    {
+      name: 'cloud_launch',
+      description: 'Start a new Claude cloud session by firing a server cloud machine\'s launch routine (server.yaml cloudMachines.<machine>.launch), with prompt as its first turn. Returns the agent id it joins as, named name, and its session URL. One attempt, never retried; an unknown outcome says so.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          machine: { type: 'string', description: 'Cloud machine name, e.g. claude-cloud-example.' },
+          name: { type: 'string', description: 'Friendly name for the new agent.' },
+          prompt: { type: 'string', description: "The session's first turn." },
+        },
+        required: ['machine', 'name', 'prompt'],
       },
     },
     // ---- Playback ----
@@ -5162,14 +5176,13 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       }
       if (data.status === 'pending' && data.outcome_by_message) {
         return {
-          content: [{ type: 'text', text: `Lifecycle wake for ${args.agent} is still running; completion is unconfirmed as of ${new Date().toISOString()}.\noperation_id: ${data.operation_id} · mailbox: ${data.mailbox_id}\nWhen the wake settles, fleet:tlda will try to message you the outcome (including the kickoff). That message is best effort: it is lost if the server restarts first, or if writing it fails (logged on the server, not retried). Do not re-send.` }],
+          content: [{ type: 'text', text: `Lifecycle wake for ${args.agent} is still running; completion is unconfirmed as of ${new Date().toISOString()}.\noperation_id: ${data.operation_id} · mailbox: ${data.mailbox_id}\nWhen the wake settles, fleet:tlda will try to message you the outcome. That message is best effort: it is lost if the server restarts first, or if writing it fails (logged on the server, not retried). Do not re-send.` }],
           isError: true,
         };
       }
       if (data.error) {
-        // A wake that did not work is where the parked-kickoff failure surfaces,
-        // so this is exactly where the reader must be shown the terminal rather
-        // than handed a symptom name and left to go looking.
+        // A wake that did not work is where the reader must be shown the
+        // terminal rather than handed a symptom name and left to go looking.
         const failedPane = args.action === 'wake' ? await readWakePane() : await capturePaneText(args.agent, 60);
         return {
           content: [{
@@ -5190,13 +5203,14 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         const absent = data.already_unavailable ? ' The daemon confirmed the session was already absent.' : '';
         return { content: [{ type: 'text', text: `${args.action} ${label}.${absent}` }] };
       }
-      // The kickoff line is the launcher's own account of the wake.
-      const kickoff = data.kickoff
-        ? `\nkickoff: ${data.kickoff}${data.kickoffNote ? ` — ${data.kickoffNote}` : ''}`
-        : '';
+      // A wake starts the process and carries no mail: the agent's MCP tells it
+      // about its unread mail once Claude has listed the tools, and each
+      // message's own delivery state says when it was heard
+      // (docs/notifications-and-liveness.md).
+      const started = `\n${wakeStartedLine(label, data)}`;
       const pane = await readWakePane();
       if (pane.budget) {
-        return { content: [{ type: 'text', text: `wake ${label}.${kickoff}\n\n${budgetNote()}` }] };
+        return { content: [{ type: 'text', text: `wake ${label}.${started}\n\n${budgetNote()}` }] };
       }
       if (!pane.ok) {
         // The wake RPC answered, but without the terminal there is no evidence
@@ -5214,7 +5228,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       return {
         content: [{
           type: 'text',
-          text: `wake ${label}.${kickoff}\n\n${observedTerminalReport(label, pane.text)}`,
+          text: `wake ${label}.${started}\n\n${observedTerminalReport(label, pane.text)}`,
         }],
       };
     } catch (e) {
@@ -6599,6 +6613,26 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
   }
 
   // ---- timer (non-blocking) ----
+  // Over this agent's own logged-in socket, which is the identity the server
+  // records as the launcher. Ephemeral, not durable: a launch is one attempt.
+  if (name === 'cloud_launch') {
+    const deadlineMs = 90_000;
+    try {
+      const launched = await mcpFleetTransport.ephemeral('cloud-launch', { machine: args.machine, name: args.name, prompt: args.prompt }, {
+        deadlineMs,
+        makeDeadlineError: () => new Error(`unknown-outcome: no answer within ${deadlineMs / 1000}s after the launch request; a session may have been created; not retried`),
+      });
+      return { content: [{ type: 'text', text: `Launched ${launched.name} as ${launched.agent_id} in ${launched.session_url}. It joins the fleet when the session starts.` }] };
+    } catch (e) {
+      // The server's answers carry their category. Anything else is the
+      // transport: certain only when the request was never sent.
+      const text = /^(refused|unknown-outcome|registration-incomplete): /.test(e.message) || /the request was never sent/.test(e.message)
+        ? e.message
+        : `unknown-outcome: the connection failed after the launch request was sent (${e.message}); a session may have been created; not retried`;
+      return { content: [{ type: 'text', text: `cloud_launch failed: ${text}` }], isError: true };
+    }
+  }
+
   if (name === 'timer') {
     if (args.cancel != null) {
       try {
@@ -7255,14 +7289,29 @@ let _brokerPendingOnClient = false;
 // it replaces.
 let _brokerFallbackTimer = null;
 const BROKER_START_FALLBACK_MS = 60000;
+// Claude asking for this MCP's tools has finished its handshake: the earliest
+// a woken Claude, which has no prompt of its own, can hear a notice, so for
+// Claude the consumer starts then and not before (no fallback: a Claude that
+// never lists the tools cannot use them either). It is still not proof its
+// channel listener is registered, so until the agent calls a tool, which only a
+// running turn does, a notice shown is handed back to be shown again
+// (broker-inbox `heard`). That notice is what starts a woken Claude's first
+// turn. The 60s fallback is for the other harnesses.
+let _clientListedTools = false;
+// Read without harnessKindFromEnv, which throws when FLEET_HARNESS is unset:
+// this runs inside the channel's onOpen.
+const claudeHarness = () => process.env.FLEET_HARNESS === 'claude';
+function clientCanHear() {
+  return _clientHasRequested || (_clientListedTools && claudeHarness());
+}
 function armBrokerInbox() {
   if (!activeAgentId() || !_channelRWS?.connected) return;
-  if (_clientHasRequested) {
+  if (clientCanHear()) {
     void ensureBrokerInbox();
     return;
   }
   _brokerPendingOnClient = true;
-  if (_brokerFallbackTimer) return;
+  if (_brokerFallbackTimer || claudeHarness()) return;
   _brokerFallbackTimer = setTimeout(() => {
     _brokerFallbackTimer = null;
     if (!_brokerPendingOnClient) return;
@@ -7314,6 +7363,9 @@ async function ensureBrokerInbox() {
     url: brokerSocketUrl(TLDA_FLEET_WS_SERVER, _tldaToken),
     agentId,
     surface: payload => deliverChannelNotice(payload.text, { event_type: 'notification', priority: payload.priority }),
+    // Until a Claude has called a tool, a notice shown may have reached no
+    // listener; it is handed back and shown again (see `_clientListedTools`).
+    heard: () => _clientHasRequested || !claudeHarness(),
     log: line => process.stderr.write(line + '\n'),
   });
   _brokerInbox = inbox;
@@ -7470,5 +7522,13 @@ export function noteClientRequest() {
     clearTimeout(_brokerFallbackTimer);
     _brokerFallbackTimer = null;
   }
+  void ensureBrokerInbox();
+}
+
+/** Claude listed this MCP's tools: see `_clientListedTools`. */
+export function noteClientListedTools() {
+  _clientListedTools = true;
+  if (!claudeHarness() || !_brokerPendingOnClient) return;
+  _brokerPendingOnClient = false;
   void ensureBrokerInbox();
 }

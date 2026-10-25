@@ -65,39 +65,6 @@ export function htmlPageReloadUrl(url: string, timestamp: number) {
   return hash ? `${next}#${hash}` : next
 }
 
-/** What the Retry write needs of an editor: the store, which is the same door the reloader writes through. */
-export type RetryEditorLike = {
-  store: {
-    get(id: never): unknown
-    put(records: never[]): void
-  }
-}
-
-/**
- * Re-request a failed page's document: the same URL swap the reloader makes, written the way the
- * reloader writes it, through the store.
- *
- * NOT through `editor.updateShape`. A page shape is locked, and `updateShape` silently drops a
- * write to a locked shape; the earlier unlock-then-write did not unlock it either (measured on a
- * served page: `updateShape({ isLocked: false })` left `isLocked` true, so the Retry button ran its
- * handler and nothing happened). The store write has no shape lock to refuse it, and leaves the
- * lock as it was.
- *
- * Returns `{ wrote: true }`, or `{ wrote: false, reason }` where the reason is what this function saw:
- * a click that does nothing must say so, so the caller shows it.
- */
-export function retryHtmlPageLoad(editor: RetryEditorLike, shapeId: string, fallbackUrl: string, now: number): { wrote: true } | { wrote: false; reason: string } {
-  const current = editor.store.get(shapeId as never) as { typeName?: string; type?: string; props?: { url?: string } } | undefined
-  if (!current) return { wrote: false, reason: `the store holds no shape ${shapeId}` }
-  if (current.typeName !== 'shape' || current.type !== 'html-page' || !current.props) {
-    return { wrote: false, reason: `${shapeId} is a ${current.type || current.typeName || 'record'} in the store, not an html-page` }
-  }
-  const url = current.props.url || fallbackUrl
-  if (!url) return { wrote: false, reason: `the page ${shapeId} has no URL to request again` }
-  editor.store.put([{ ...current, props: { ...current.props, url: htmlPageReloadUrl(url, now) } } as never])
-  return { wrote: true }
-}
-
 /**
  * The URL with the reload token removed, for comparing a shape's served URL
  * against the loader's canonical page src. The token is a cache-busting

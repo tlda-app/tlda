@@ -1,0 +1,7 @@
+---
+title: "Homework: Comparing Estimators"
+tlda-classroom-server: "https://pic.cormorant-matrix.ts.net"
+tlda-classroom-assignment: "week5-homework"
+withhold-solutions: true
+ready: true
+---

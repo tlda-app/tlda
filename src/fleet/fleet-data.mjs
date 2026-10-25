@@ -43,6 +43,8 @@ import { clearChromeCondition, setChromeCondition } from '../chrome/conditions.t
 import { noteProjection, recordFilterNameIds } from './chat-freeze-probe.mjs'
 import { dispatchFilterEvent, dispatchFilterEvents, setChatSubscriptionTransport, refreshChatSubscriptionIdentity, resubscribeAll } from './chat-subscription.mjs'
 import { probe } from '../perf-probe.ts'
+import { agentDeltaRowsToHold } from './agent-delta-held.mjs'
+import { createHeldAgentLookup } from './held-agent-lookup.mjs'
 import { DATABASE_HTTP, DATABASE_WS } from '../activeConfig.ts'
 import { completedLoginIdentity, completedRegistrationIdentity, isUsableIdentityName, sanitizeIdentityName, storedIdentityLoginFailureAction } from './identity-persistence.mjs'
 import { resetWsRequestIdleTimers, startWsRequest, WsReconnectBuffer } from '../../shared/fleet-browser-transport.mjs'
@@ -213,6 +215,20 @@ export function loadNextAgentsPage() {
   return _agentsPageLoading
 }
 
+// Agents a panel shows that this tab does not hold: the inbox's thread
+// partners and the participants of loaded chat rows. Looked up through the same
+// route as filter IDs, batched, so their names resolve.
+export const ensureFleetAgentsHeld = createHeldAgentLookup({
+  isHeld: id => _agents.some(a => a.id === id),
+  fetchAgents: async ids => {
+    const r = await fetch(`${FLEET}/api/agents/lookup?ids=${encodeURIComponent(ids.join(','))}`)
+    if (!r.ok) throw new Error(`agents-lookup http-${r.status}`)
+    const body = await r.json()
+    return Array.isArray(body?.agents) ? body.agents : []
+  },
+  apply: agents => applyAgentDelta(agents, []),
+})
+
 const _agentLookupPromises = new Map()
 
 export async function hydrateFleetAgentsForFilter(filter) {
@@ -311,6 +327,9 @@ async function _runLoadedVerdictsRefresh(gen) {
     if (row?.id && !baseline.has(row.id)) baseline.set(row.id, row)
   }
   const refreshed = []
+  // Membership for `refreshed`, which holds every loaded agent (3,442 on
+  // 2026-10-24): an `includes` per row made each reconnect quadratic.
+  const refreshedIds = new Set()
   const unverified = []
   const preserved = []
   const mergeCurrent = (rows, requested, route, totals = null) => {
@@ -330,14 +349,14 @@ async function _runLoadedVerdictsRefresh(gen) {
       current.push(row)
     }
     for (const id of requested) {
-      if (returned.has(id) || refreshed.includes(id)) continue
+      if (returned.has(id) || refreshedIds.has(id)) continue
       if (held.has(id)) unverified.push(id)
       // Else removed mid-read: the delta stands, nothing to report.
     }
     if (current.length || totals) applyAgentDelta(current, [], totals || null)
     for (const row of current) {
       baseline.set(row.id, row)
-      if (!refreshed.includes(row.id)) refreshed.push(row.id)
+      if (!refreshedIds.has(row.id)) { refreshedIds.add(row.id); refreshed.push(row.id) }
     }
   }
   for (let i = 0; i < ids.length; i += _reconnectRefreshChunkSize) {
@@ -374,6 +393,22 @@ async function _runLoadedVerdictsRefresh(gen) {
     clearChromeCondition(ROSTER_REFRESH_CONDITION)
   }
   return { refreshed, unverified, preserved }
+}
+
+// Counts, and a bounded sample of the IDs that need attention. The full
+// summary listed every refreshed agent: 3,442 IDs, 61 KB in one log row, which
+// is over the 64 KiB keepalive limit with its batch and stopped the tab's
+// logger (2026-10-24).
+const RECONNECT_LOG_ID_SAMPLE = 20
+function reconnectRefreshLogRow(summary) {
+  return {
+    refreshed: summary.refreshed.length,
+    unverified: summary.unverified.length,
+    preserved: summary.preserved.length,
+    unverifiedIds: summary.unverified.slice(0, RECONNECT_LOG_ID_SAMPLE),
+    preservedIds: summary.preserved.slice(0, RECONNECT_LOG_ID_SAMPLE),
+    ...(summary.superseded ? { superseded: true } : {}),
+  }
 }
 
 export function refreshLoadedAgentVerdicts() {
@@ -1213,8 +1248,9 @@ export function connect() {
     // Roster verdicts have no subscription to resubscribe: re-read the rows
     // this tab holds so a reconnect cannot strand stale statuses. Single
     // attempt, no retries; failures reject rather than resolving false.
+    ensureFleetAgentsHeld.reset()
     void refreshLoadedAgentVerdicts().then(
-      summary => log.metric('fleet-data', 'reconnect agent refresh settled', summary),
+      summary => log.metric('fleet-data', 'reconnect agent refresh settled', reconnectRefreshLogRow(summary)),
       error => {
         // Latest-generation protection AT the write: a failure that went
         // stale behind a newer reconnect must not set the condition.
@@ -1343,7 +1379,9 @@ export function connect() {
       // Incremental fleet state — changed/removed agents and bounded task deltas.
       if (eventType === 'agents-delta') {
         _lastAgentsDeltaAt = Date.now()
-        applyAgentDelta(data.changed || [], data.removed || [], data.agentTotals)
+        const held = new Set(_agents.map(a => a.id))
+        ensureFleetAgentsHeld.noteDelta((data.changed || []).map(a => a?.id), data.removed)
+        applyAgentDelta(agentDeltaRowsToHold(data.changed, id => held.has(id)), data.removed || [], data.agentTotals)
         applyTaskDelta(data.task_delta)
         applyFleetEphemeral(data)
         return
@@ -1477,6 +1515,7 @@ export async function init() {
 function updateAgents(agents) {
   _agents = agents
   replaceFleetAgents(agents)
+  ensureFleetAgentsHeld.reset()
   notify('agents', { type: 'agents', agents })
 }
 

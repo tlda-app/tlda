@@ -197,8 +197,21 @@ fi
 EXECUTOR_UTILITY=""
 [ "${IMAC_EXECUTOR_BUILD_UTILITY_SMALL:-}" = 1 ] && EXECUTOR_UTILITY="TLDA_BUILD_UTILITY_SMALL=1"
 
+# No launch token reaches a role process from the environment this script was
+# started in, or from imac.env; the testing loop alone re-exports one, below.
+for name in $(env | sed -n 's/^\(TLDA_LAUNCH_TOKEN[A-Za-z0-9_]*\)=.*/\1/p'); do
+  unset "$name"
+done
+
+# Credentials the testing server alone holds (a cloud machine's launch-routine
+# fire token): one mode-600 file per variable under $ROLE/config/secrets,
+# written by the role config apply. Each is exported inside the testing loop,
+# so a value never appears on a command line and never reaches another process,
+# least of all the build executor, which runs document code.
+TESTING_SECRETS="for f in '$ROLE/config/secrets'/TLDA_LAUNCH_TOKEN*; do [ -f \"\$f\" ] && [ ! -L \"\$f\" ] || continue; case \"\${f##*/}\" in *[!A-Z0-9_]*) continue ;; TLDA_LAUNCH_TOKEN|TLDA_LAUNCH_TOKEN_?*) export \"\${f##*/}=\$(cat \"\$f\")\" ;; esac; done;"
+
 launch testing "unified-server.mjs --i-am-tlda-cli (testing)" \
-  "cd '$CHECKOUT/server' && PORT=5176 TLDA_CONFIG_DIR='$DATA/tlda-config' TLDA_FLEET_DB='$DATA/tlda-config/fleet.db' PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_COPY_RECEIVE=1 TLDA_PREVIEW_COPY_PORT=5181 TLDA_PREVIEW_COPY_HOST=127.0.0.1 TLDA_STATIC_DIR='$DATA/static-site' $TESTING_PREVIEW TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
+  "$TESTING_SECRETS cd '$CHECKOUT/server' && PORT=5176 TLDA_CONFIG_DIR='$DATA/tlda-config' TLDA_FLEET_DB='$DATA/tlda-config/fleet.db' PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_COPY_RECEIVE=1 TLDA_PREVIEW_COPY_PORT=5181 TLDA_PREVIEW_COPY_HOST=127.0.0.1 TLDA_STATIC_DIR='$DATA/static-site' $TESTING_PREVIEW TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
   5176
 launch preview "unified-server.mjs --i-am-tlda-cli (preview)" \
   "cd '$CHECKOUT/server' && PORT=5179 TLDA_CONFIG_DIR='$DATA/preview-store/config' TLDA_FLEET_DB='$DATA/preview-store/config/fleet.db' PROJECTS_DIR='$DATA/preview-store/projects' TLDA_STATIC_DIR='$DATA/preview-store/static-site' TLDA_LIVE_STORE_URL=http://127.0.0.1:5176 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \

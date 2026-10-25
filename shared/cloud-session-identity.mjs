@@ -19,9 +19,17 @@ export function validateCloudMachinesConfig(config, label = 'server.yaml') {
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`${label}: cloudMachines must be a map of machine name to { provider, accountContext }`)
   for (const [machine, entry] of Object.entries(config)) {
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(machine)) throw new Error(`${label}: cloudMachines key ${JSON.stringify(machine)} must be a daemon machine name (lowercase letters, digits, -)`)
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).some(key => !['provider', 'accountContext'].includes(key))) throw new Error(`${label}: cloudMachines.${machine} supports only provider and accountContext`)
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).some(key => !['provider', 'accountContext', 'launch'].includes(key))) throw new Error(`${label}: cloudMachines.${machine} supports only provider, accountContext and launch`)
     if (entry.provider !== 'claude') throw new Error(`${label}: cloudMachines.${machine}.provider must be "claude"; no other provider can queue a turn into an existing session`)
     if (typeof entry.accountContext !== 'string' || !entry.accountContext.startsWith('/')) throw new Error(`${label}: cloudMachines.${machine}.accountContext must be the absolute path of a Claude Code config directory logged in as that account`)
+    // Optional: the routine a launch fires to start a new session, and the
+    // server environment variable holding its per-routine fire token.
+    if (entry.launch !== undefined) {
+      const launch = entry.launch
+      if (!launch || typeof launch !== 'object' || Array.isArray(launch) || Object.keys(launch).some(key => !['routineId', 'tokenEnv'].includes(key))) throw new Error(`${label}: cloudMachines.${machine}.launch supports only routineId and tokenEnv`)
+      if (typeof launch.routineId !== 'string' || !/^trig_[A-Za-z0-9]+$/.test(launch.routineId)) throw new Error(`${label}: cloudMachines.${machine}.launch.routineId must be the routine's trig_… id`)
+      if (typeof launch.tokenEnv !== 'string' || !/^TLDA_LAUNCH_TOKEN(?:_[A-Z0-9]+)*$/.test(launch.tokenEnv)) throw new Error(`${label}: cloudMachines.${machine}.launch.tokenEnv must be TLDA_LAUNCH_TOKEN or TLDA_LAUNCH_TOKEN_<NAME>, the server environment variable holding the routine's fire token`)
+    }
   }
   return config
 }

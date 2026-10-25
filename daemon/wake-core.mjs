@@ -19,16 +19,8 @@ export function createDaemonWakeCore({
   resumeSession,
   retryPolicy = null,
   recoverExistingRuntime = null,
-  // Throws when the live runtime is one whose launch never delivered its
-  // kickoff (a Claude seat still marked @tlda-kickoff=pending): it is running
-  // and has never been told to log in, so it is not an awake agent.
-  assertKickoffDelivered = null,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
 }) {
-  const alreadyAlive = async (facts, extra = {}) => {
-    if (assertKickoffDelivered) await assertKickoffDelivered(facts)
-    return { ok: true, alreadyAlive: true, ...extra, ...facts }
-  }
   return async function wake(input) {
     const params = input && typeof input === 'object' ? input : { fleet_id: input }
     const identifier = params.mint_id || params.mintId || params.fleet_id || params.fleetId || params.name
@@ -90,7 +82,7 @@ export function createDaemonWakeCore({
           )
         }
         facts = rebound
-        return await alreadyAlive(facts, { rebound: true, ...(recovery.action === 'enriched' ? { enriched: true } : {}) })
+        return { ok: true, alreadyAlive: true, rebound: true, ...(recovery.action === 'enriched' ? { enriched: true } : {}), ...facts }
       }
     }
     // A mint with facts but no session is not unresumable — it is the partially
@@ -164,14 +156,14 @@ export function createDaemonWakeCore({
             + 'It cannot be addressed until it logs in; wake cannot complete a join.',
           )
         }
-        return await alreadyAlive(facts)
+        return { ok: true, alreadyAlive: true, ...facts }
       }
       if (!targetDaemonKey || !processDaemonKey || !replaceProcess) {
         throw new Error(`mint ${facts.mintId} takeover is not configured on this daemon`)
       }
       const liveDaemonKey = await processDaemonKey(facts)
       if (liveDaemonKey === targetDaemonKey) {
-        return await alreadyAlive(facts)
+        return { ok: true, alreadyAlive: true, ...facts }
       }
       if (!liveDaemonKey) {
         throw new Error(`mint ${facts.mintId} takeover refused: live process has no daemon ownership`)
@@ -216,7 +208,7 @@ export function createDaemonWakeCore({
       // pointless: report what it said and let the caller decide. The launch
       // layer marks the first `.permanent`, the daemon the second
       // `cap-refused`; anything else keeps the existing retry behavior.
-      if (resumeError?.permanent || resumeError?.code === 'cap-refused' || resumeError?.kickoffNotDelivered) break
+      if (resumeError?.permanent || resumeError?.code === 'cap-refused') break
       runtimeConfirmed = await processAlive(latestProcess === facts.processState ? facts : { ...facts, processState: latestProcess })
       if (runtimeConfirmed) break
       if (attempt + 1 < attempts) {
@@ -236,12 +228,12 @@ export function createDaemonWakeCore({
       // bases searched, and a cap refusal already names its count and
       // ceiling; wrapping either in the generic runtime sentence would bury
       // the diagnosis it carries. Re-raise it as the wake's verdict.
-      if (resumeError?.permanent || resumeError?.code === 'cap-refused' || resumeError?.kickoffNotDelivered) throw resumeError
+      if (resumeError?.permanent || resumeError?.code === 'cap-refused') throw resumeError
       const detail = resumeError?.message ? `: ${resumeError.message}` : ''
       throw new Error(`wake did not produce a live runtime for ${facts.mintId}${detail}`)
     }
     if (!resumed) {
-      return await alreadyAlive(facts)
+      return { ok: true, alreadyAlive: true, ...facts }
     }
     const current = store.updateProcessState(facts.mintId, resumed)
     return {

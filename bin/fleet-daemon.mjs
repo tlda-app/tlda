@@ -52,6 +52,8 @@
  * Spec: scratch/fleet-daemon-spec.md (Phase 1).
  */
 
+import { retiredRefusal } from '../daemon/retired-refusal.mjs'
+import { createRestart } from '../daemon/restart-core.mjs'
 import { WebSocket } from 'ws'
 import { describeDropped } from '../shared/dropped-documents.mjs'
 import { createDaemonBrokerTransport } from '../daemon/broker-transport.mjs'
@@ -126,9 +128,8 @@ import { BUFFER_BACKPRESSURE_PAUSE_AT } from '../daemon/broker-transport.mjs'
 import { EditOperationStore } from '../daemon/edit-operation-store.mjs'
 import { reconcileDaemonRoster } from '../daemon/roster-reconcile.mjs'
 import { createAgentLauncher } from '../agent-launch/agent-launch.mjs'
-import { createAssertKickoffDelivered } from '../daemon/kickoff-delivered.mjs'
 import { launchMintProcess } from '../agent-launch/index.mjs'
-import { listRunningSessionNames, listSessionNames, readKickoffMark, sessionConfirmedDead, sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
+import { listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { sanitizeSessionName } from '../agent-launch/identity.mjs'
 import { resolvePartialMintRuntime } from '../daemon/partial-mint-runtime-recovery.mjs'
 import { resolvePartialMintPermissionAuthority } from '../daemon/partial-mint-permission-authority.mjs'
@@ -874,7 +875,7 @@ function assertLinkNamesThisDaemonsServer(project, named) {
     + `To link to ${named}, run under a daemon that serves it (set TLDA_ENV and TLDA_CONFIG_DIR for that environment).`)
 }
 
-async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, preflightOnly = false, server = null, token = null }) {
+async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, continueServerSourceHead = false, preflightOnly = false, server = null, token = null }) {
   if (!project || !sourceDir) throw new Error('project and sourceDir are required')
   assertLinkNamesThisDaemonsServer(project, server)
 
@@ -884,8 +885,55 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
     return { linked: false, alreadyLinked: status.alreadyLinked, sourceDir: status.sourceDir }
   }
 
+  let auditedHeads = null
   if (!status.alreadyLinked) {
     let serverHistoryContained = false
+    if (continueServerSourceHead && acceptContainedServerHistory) {
+      throw new Error(`${project} was not linked: continueServerSourceHead and acceptContainedServerHistory are different audits; name one`)
+    }
+    if (continueServerSourceHead) {
+      // The audit for a project whose server history is not in the checkout.
+      // `/history/shadow` lists build snapshots and whatever history the
+      // project was seeded with, never source revisions, so a checkout can
+      // continue the project's sources without containing any of it; a book
+      // item seeded with its whole course repository is the ordinary case.
+      // The continuity the first settle needs is the accepted source head:
+      // `publishBuildInstance` publishes only a revision that descends from
+      // it. When the link head does, no history is adopted; the binding still
+      // submits, and later builds add to the server's history as usual. Roots
+      // are required and must be the project's declared ones, because a link
+      // without them discovers every document in the tree.
+      //
+      // The audit is held to the two commits it checked. `--version` names a
+      // commit other than the checkout's, so it is refused rather than audited
+      // in place of what the binding will settle; and before binding, both the
+      // checkout head and the server head are read again and must not have moved.
+      if (seedBranch || seedRevision !== 'HEAD') {
+        throw new Error(`${project} was not linked: continuing the server's source head audits the checkout's own HEAD, and this link names ${seedBranch ? `${seedBranch}@` : ''}${seedRevision}`)
+      }
+      const declared = (projectMetadata.documentRoots || []).map(root => (typeof root === 'string' ? root : root?.path)).filter(Boolean)
+      const linking = (documentRoots || []).filter(Boolean)
+      if (!declared.length) {
+        throw new Error(`${project} was not linked: continuing the server's source head keeps the project's declared document roots, and the server declares none`)
+      }
+      if (declared.length !== linking.length || declared.some(root => !linking.includes(root))) {
+        throw new Error(`${project} was not linked: continuing the server's source head keeps the project's document roots (${declared.join(', ')}), and this link names ${linking.length ? linking.join(', ') : 'none'}`)
+      }
+      const readServerHead = async () => (await daemonApi('GET', `/api/projects/${encodeURIComponent(project)}/source-head`)).revision
+      const serverHead = await readServerHead()
+      if (!/^[0-9a-f]{40}$/i.test(String(serverHead || ''))) {
+        throw new Error(`${project} was not linked: the server reports no accepted source head to continue (source-head answered ${JSON.stringify(serverHead ?? null)})`)
+      }
+      const linkHead = await shadowMirror.resolveCommit({ sourceDir, ref: 'HEAD' })
+      const ancestry = await shadowMirror.containsCommitsInHistory({ sourceDir, ref: linkHead, hashes: [serverHead] })
+      if (!ancestry.ok) {
+        const present = (await shadowMirror.containsCommits({ sourceDir, hashes: [serverHead] })).ok
+        throw new Error(`${project} was not linked: the server's accepted source head ${serverHead} ${present ? `is present in ${sourceDir} but is not an ancestor of HEAD (${linkHead})` : `is not in ${sourceDir}`}`)
+      }
+      auditedHeads = { linkHead, serverHead, readServerHead }
+      serverHistoryContained = true
+      log.info(`${project}: HEAD ${linkHead} descends from the server's accepted source head ${serverHead}; relinking without adopting history (the binding still submits, and later builds add to the server's history)`)
+    }
     if (acceptContainedServerHistory) {
       const page = await daemonApi('GET', `/api/projects/${encodeURIComponent(project)}/history/shadow?limit=10000`)
       if (page.page_limited) throw new Error(`${project} was not linked: server history exceeds the containment audit page`)
@@ -956,6 +1004,13 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
   // pass the roots they are creating before the server knows them. After the
   // link the branch is the project, and nothing here re-reads a stored list.
   const effectiveRoots = Array.isArray(documentRoots) ? documentRoots : null
+  if (auditedHeads) {
+    const serverHead = await auditedHeads.readServerHead()
+    const linkHead = await shadowMirror.resolveCommit({ sourceDir, ref: 'HEAD' })
+    if (linkHead !== auditedHeads.linkHead || serverHead !== auditedHeads.serverHead) {
+      throw new Error(`${project} was not linked: ${linkHead !== auditedHeads.linkHead ? `the checkout's HEAD moved from ${auditedHeads.linkHead} to ${linkHead}` : `the server's accepted source head moved from ${auditedHeads.serverHead} to ${serverHead}`} after the audit; link again to audit the new state`)
+    }
+  }
   const result = sourceSync.bindSource(project, sourceDir, {
     kind,
     remote,
@@ -1917,7 +1972,6 @@ daemonMintCore = createDaemonMintCore({
 })
 
 const wakeMint = createDaemonWakeCore({
-  assertKickoffDelivered: createAssertKickoffDelivered({ readKickoffMark, tmuxSocket: TMUX_SOCKET }),
   store: mintStore,
   targetDaemonKey: `${MACHINE_ID}:${ACTIVE_ENV}`,
   recoverExistingRuntime: recoverPartialMintRuntime,
@@ -2206,12 +2260,8 @@ async function rpcWake(params = {}) {
   // Named with the verb that resolves it, because the caller cannot see the
   // mint row: a wake refusal that said only "retired" would send the reader
   // looking for a flag they have no way to read.
-  if (facts?.processState?.retired) {
-    throw new Error(
-      `${facts.friendlyName || identifier} is retired: the server marked this identity dead, so it does not get a process. `
-      + `Reanimate it first (lifecycle action "reanimate"), which clears the retirement and lets a wake through.`
-    )
-  }
+  const retired = retiredRefusal(facts, identifier)
+  if (retired) throw retired
   // Recovery for an agent that never joined. Was codex-only, which meant a
   // muse agent that missed discovery at mint time could never get it back --
   // waking it did not repair the route. Every muse agent minted before this
@@ -2354,47 +2404,13 @@ async function rpcAgentRetired(params = {}) {
 //
 // Both halves already exist here; this only composes them, so there is no second
 // mechanism to keep in step with hibernate or wake.
-async function rpcRestart(params = {}) {
-  const agentId = params.agent_id || params.agentId
-  const mintId = params.mint_id || params.mintId
-  if (!agentId && !mintId) throw new Error('restart requires agent_id or mint_id')
-  const killed = await terminalRpc.handlers['kill-session']({
-    agent_id: agentId,
-    mint_id: mintId,
-  }).catch(e => ({ ok: false, error: e?.message || String(e) }))
-  // BOTH HALVES DECIDE, and the kill is the one that was silently optional.
-  // A restart exists to replace the process, so if the kill did not happen there
-  // is nothing to wake: `wakeMint` finds the session already alive, returns ok,
-  // and the caller is told the restart succeeded. That is not a hypothetical —
-  // `really-able-to-do-stuff` was reported restarted twice while its codex
-  // process ran unbroken from 17:18:41, and its missing tlda MCP survived both
-  // because no process ever ended. Stop before the wake so the kill's own error
-  // is what the caller sees.
-  if (killed?.ok === false) {
-    throw new Error(`restart did not kill the session: ${killed.error || 'kill-session refused'}`)
-  }
-  // And `ok` is not enough, because kill-session answers `{ ok: true,
-  // already_unavailable: true }` whenever resolveTerminalEndpoint cannot place
-  // the agent — correct for a hibernate, whose goal is "not running", and wrong
-  // here, whose goal is a replaced process. That is the path that reported
-  // really-able-to-do-stuff restarted while tmux still held its session. So ask
-  // tmux, rather than believing the handler: if the session is still listed,
-  // nothing was killed and there is nothing to wake.
-  // The caller supplies the session name because the daemon cannot derive it
-  // here: resolveTerminalEndpoint reads it off the agent row, and a row missing
-  // it is exactly the `already_unavailable` case this check exists to catch.
-  const sessionName = params.tmux_session || params.tmuxSession
-  if (sessionName) {
-    const listed = await terminalRpc.handlers['list-sessions']().catch(() => null)
-    if (listed?.sessions?.includes(sessionName)) {
-      throw new Error(`restart did not kill the session: tmux still lists "${sessionName}"${killed?.already_unavailable ? ' (the daemon could not place this agent, so kill-session was a no-op)' : ''}`)
-    }
-  }
-  const woke = await wakeMint(params)
-  await announceWakeBaseResolution(woke)
-  // And a restart that killed and did not wake is a hibernate.
-  return { ok: woke?.ok !== false, killed, woke }
-}
+const rpcRestart = createRestart({
+  store: mintStore,
+  killSession: args => terminalRpc.handlers['kill-session'](args),
+  listSessions: () => terminalRpc.handlers['list-sessions'](),
+  wakeMint: params => wakeMint(params),
+  announceWake: woke => announceWakeBaseResolution(woke),
+})
 
 const machineRpc = createMachineRpc({
   sendMsg,

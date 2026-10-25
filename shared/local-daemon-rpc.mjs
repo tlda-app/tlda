@@ -6,23 +6,28 @@ export async function callLocalDaemonRpc(op, params = {}, { socketPath, timeoutM
     const socket = createConnection(socketPath)
     let buffer = ''
     let settled = false
-    const fail = error => {
+    // Whether the request reached the daemon. A failure before the send is safe
+    // to retry; one after it is not, since the daemon may still be acting on it.
+    let sent = false
+    const fail = (error, { answered = false } = {}) => {
       if (settled) return
       settled = true
       socket.destroy()
+      error.requestSent = sent
+      error.daemonAnswered = answered
       reject(error)
     }
     const timer = timeoutMs == null ? null : setTimeout(() => {
       fail(new Error(`local daemon ${op} timed out after ${timeoutMs}ms`))
     }, timeoutMs)
     socket.setEncoding('utf8')
-    socket.on('connect', () => socket.end(JSON.stringify({ op, params })))
+    socket.on('connect', () => { sent = true; socket.end(JSON.stringify({ op, params })) })
     const handlePayload = payload => {
       if (payload.event) {
         onEvent?.(payload.event, payload.data || {})
         return
       }
-      if (!payload.ok) throw new Error(payload.error || `local daemon ${op} failed`)
+      if (!payload.ok) throw Object.assign(new Error(payload.error || `local daemon ${op} failed`), { daemonAnswered: true })
       settled = true
       if (timer) clearTimeout(timer)
       resolve(payload.result)
@@ -35,7 +40,7 @@ export async function callLocalDaemonRpc(op, params = {}, { socketPath, timeoutM
         const line = buffer.slice(0, nl).trim()
         buffer = buffer.slice(nl + 1)
         if (!line) continue
-        try { handlePayload(JSON.parse(line)) } catch (error) { fail(error); break }
+        try { handlePayload(JSON.parse(line)) } catch (error) { fail(error, { answered: !!error.daemonAnswered }); break }
       }
     })
     socket.on('error', error => {
@@ -54,7 +59,7 @@ export async function callLocalDaemonRpc(op, params = {}, { socketPath, timeoutM
         const line = buffer.trim()
         if (!line) throw new Error(`local daemon ${op} ended without a result`)
         handlePayload(JSON.parse(line))
-      } catch (error) { fail(error) }
+      } catch (error) { fail(error, { answered: !!error.daemonAnswered }) }
     })
   })
 }

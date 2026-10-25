@@ -71,6 +71,7 @@ import { viewFormat, hasSourceMapping } from '../shared/document-formats.mjs'
 import { resolveContainedPath } from './lib/path-containment.mjs'
 import { resolvePublishedAssetPath } from './lib/site-lib-asset.mjs'
 import { canonicalizeDocsRequest, createClassroomOutputAssetGate, isPublicFrameworkAsset } from './lib/classroom-doc-assets.mjs'
+import { restrictCourseContent } from './lib/course-content-serving.mjs'
 import { servePublishRawApp } from './lib/publish-raw-app.mjs'
 import { collectHtmlArtifactPaths } from '../cli/lib/html-artifact-files.mjs'
 import { solutionsVariantFileFor } from './lib/classroom-solution-variant.mjs'
@@ -115,15 +116,16 @@ import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireR
 import { createHostedEvents } from './lib/hosted-events.mjs'
 import { createFleetBroker, proxyBrokerUpgrade } from './lib/fleet-broker.mjs'
 import { startDaemonBrokerLink } from './lib/daemon-broker-link.mjs'
-import { createCliQueue } from './lib/claude-cloud-executors.mjs'
+import { createCliQueue, createRoutineFire } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
 import { createCloudJoin } from './lib/cloud-join.mjs'
+import { createCloudLaunch } from './lib/cloud-launch.mjs'
 import { createHostedDocuments } from './lib/hosted-documents.mjs'
 import { hostedCompletionOwner, needsLocalAttachmentCopy } from './lib/hosted-completion-delivery.mjs'
 import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-events.mjs'
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
-import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot } from './lib/sync-rooms.mjs'
+import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot, assertTypedRoomRecord } from './lib/sync-rooms.mjs'
 import { classroomRoomAccess } from '../shared/classroom-rooms.mjs'
 import { roomAccessFor } from './lib/room-access.mjs'
 import * as tldaFeedback from './lib/tlda-feedback.mjs'
@@ -4046,6 +4048,7 @@ initAuth()
 // Express app
 const app = express()
 const serverRuntimeConfig = loadServerConfig()
+const serveCourseContent = serverRuntimeConfig.serveCourseContent !== false
 const dataDiskHealth = createDataDiskHealth({
   dbPath: fleetStore.resolvedDbPath,
   config: serverRuntimeConfig.diskHealth,
@@ -4106,6 +4109,8 @@ if (serverRuntimeConfig.broker) {
 }
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
 const cloudJoin = createCloudJoin({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore })
+const _cloudLaunchInflight = new Map()
+const cloudLaunch = createCloudLaunch({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore, fireRoutine: createRoutineFire(), cloudJoin, formatCollisions: formatNameCollisions })
 if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
 
 app.use(createGitHttpHandler({
@@ -5476,7 +5481,9 @@ app.post('/api/prompt-respond', requireRead, async (req, res) => {
 // ---------- Doc asset serving ----------
 // Serves from server/projects/{name}/output/ at /docs/{name}/*
 
-app.use('/docs', canonicalizeDocsRequest, createClassroomOutputAssetGate({
+app.use('/docs', canonicalizeDocsRequest)
+restrictCourseContent(app, { serveCourseContent, store: classroomStore, projectsDir: PROJECTS_DIR })
+app.use('/docs', createClassroomOutputAssetGate({
   store: classroomStore, projectsDir: PROJECTS_DIR, resolvePrincipal: classroomPrincipal,
 }))
 
@@ -5593,7 +5600,7 @@ async function runSolutionPageAccessCheck(req, res, name, filePath) {
   return 'sent'
 }
 
-app.get('/docs/manifest.json', requireRead, async (req, res) => {
+if (serveCourseContent) app.get('/docs/manifest.json', requireRead, async (req, res) => {
   const manifest = await generateManifest()
   // The manifest is built by walking the projects directory, so it names every
   // submission on the box. Measured with the shared class read token while the
@@ -5668,7 +5675,7 @@ function docsProjectName(segment) {
  * prefix would leave every stylesheet and script resolving against the wrong
  * directory. The redirect lands the reader on the real path, where they already work.
  */
-app.get('/static/:project{/*sourcePath}', requireRead, async (req, res) => {
+if (serveCourseContent) app.get('/static/:project{/*sourcePath}', requireRead, async (req, res) => {
   const name = docsProjectName(req.params.project)
   // Both params are read BEFORE the access check, which reassigns `req.params`
   // to carry the name the `/docs` gate expects. It spreads the old value, so
@@ -5747,6 +5754,7 @@ app.get('/static/:project{/*sourcePath}', requireRead, async (req, res) => {
  */
 function configForRequest(req) {
   const cfg = resolveConfig()
+  if (!serveCourseContent) cfg.classroomCourseUrl = serverRuntimeConfig.classroomCourseUrl
   try {
     const first = v => String(v || '').split(',')[0].trim()
     const host = first(req.get('x-forwarded-host')) || first(req.get('host'))
@@ -5846,6 +5854,7 @@ async function classroomSolutionOutputPages(req, name, filePath) {
 }
 
 app.get('/docs/:project/app{/*coursePath}', async (req, res, next) => {
+  if (req.classroomPrivateEmbeddedHtml) return next('route')
   // Person admission is only for the assignment's actual solution door.
   // A rendered iframe continues through the same person gate as its assets;
   // raw publishing and unrelated project routes retain operator admission.
@@ -5855,7 +5864,7 @@ app.get('/docs/:project/app{/*coursePath}', async (req, res, next) => {
   const isShell = req.query?._tldaShape == null && req.query?._tldaPublishRaw !== '1'
     && (!req.params.coursePath?.length || req.path.endsWith('/') || req.path.endsWith('.html'))
   if (!isShell) {
-    const solutionPages = await classroomSolutionOutputPages(req, name, `app/${page}`)
+    const solutionPages = req.classroomPrivateOutputPages || await classroomSolutionOutputPages(req, name, `app/${page}`)
     if (solutionPages.length) {
       return requireClassroomDocumentReader(req, res, next, name, { solutionPages })
     }
@@ -5989,7 +5998,7 @@ app.use('/docs', async (req, res, next) => {
   const parts = req.path.slice(1).split('/')
   const name = docsProjectName(parts[0])
   requireClassroomDocumentReader(req, res, next, name, {
-    solutionPages: await classroomSolutionOutputPages(req, name, req.docsAsset?.filePath || parts.slice(1).join('/')),
+    solutionPages: req.classroomPrivateOutputPages || await classroomSolutionOutputPages(req, name, req.docsAsset?.filePath || parts.slice(1).join('/')),
     metadata: Boolean(req.classroomSolutionMetadata),
   })
 }, async (req, res, next) => {
@@ -6420,7 +6429,7 @@ app.use('/docs', async (req, res, next) => {
     return res.status(404).json({ error: 'Not found' })
   }
   if (projectPath) {
-    res.set('Cache-Control', 'no-cache')
+    res.set('Cache-Control', req.classroomPrivateOutputPages ? 'private, no-store' : 'no-cache')
     if (req.query?._tldaPublishRaw === '1') {
       return res.sendFile(resolve(projectPath), { dotfiles: 'allow' })
     }
@@ -6592,6 +6601,7 @@ app.use('/api/classroom', createClassroomRouter({
   // not have yet (a layer nobody has opened) gets that page with it. Answers
   // with the ids it read back afterwards, not the ids it was asked to write.
   putRoomRecords: async (roomId, records) => {
+    for (const record of records) assertTypedRoomRecord(record, roomId)
     const room = await getOrCreateRoom(roomId)
     await room.updateStore(store => {
       for (const record of records) {
@@ -6653,7 +6663,7 @@ if (existsSync(katexDir)) {
 // ---------- Viewer SPA ----------
 // Only the configured file-reading role wraps its existing publication here.
 // The authoring store retains its project routes and classroom boundary.
-if (resolveConfig().pages === 'files' && process.env.TLDA_STATIC_DIR) {
+if (serveCourseContent && resolveConfig().pages === 'files' && process.env.TLDA_STATIC_DIR) {
   app.locals.classroomPublicationBase = '/publication/'
   app.locals.classroomPublicationDir = process.env.TLDA_STATIC_DIR
   app.use('/publication', createStaticPublicationRouter({
@@ -7959,6 +7969,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           }
           agentFleetConnections.set(msg.agent_id, ws)
           ws._tldaAgentId = msg.agent_id
+          ws._tldaLaunchPrincipal = msg.agent_id
         }
         sendFleetResponseFrame(ws, { id, result: previous.payload })
         msg._fleetReplied = true
@@ -8236,6 +8247,21 @@ async function dispatchFleetWsMessage(ws, msg) {
     return
   }
 
+  // A new cloud session started under a configured cloud machine's account,
+  // and the agent it joins as; see createCloudLaunch.
+  // The caller is the identity this connection logged in as, never one the
+  // message names: a launch spends an account's sessions and records who asked.
+  if (type === 'cloud-launch') {
+    const launchedBy = ws._tldaLaunchPrincipal || null
+    if (!launchedBy) { error('refused: cloud-launch requires a connection logged in as a fleet agent or person; this one is not'); return }
+    let launched
+    try {
+      launched = await coalesceInflight(_cloudLaunchInflight, clientOperationId, () => cloudLaunch({ machine: msg.machine, name: msg.name, prompt: msg.prompt, launchedBy }))
+    } catch (e) { error(e.message); return }
+    reply({ ok: true, ...launched })
+    return
+  }
+
   if (type === 'register' || type === 'reserve-shell' || type === 'mint-shell') {
     // Prefer agent_id over id: the transport adapter stamps a correlation `id`
     // onto every message, so the real fleet id arrives as agent_id. Falling
@@ -8270,6 +8296,9 @@ async function dispatchFleetWsMessage(ws, msg) {
       // tlda-feedback subscriptions on close.
       ws._tldaAgentId = agentId
     }
+    // Whatever this socket logged in as before, it now speaks for a reserved
+    // or registered identity nobody logged in as.
+    ws._tldaLaunchPrincipal = null
     const now = new Date().toISOString()
     const existing = await fleetStore.getAgent?.(agentId)
     // The friendly name is set once (first identity creation) and is thereafter owned
@@ -8360,6 +8389,10 @@ async function dispatchFleetWsMessage(ws, msg) {
       await fleetStore.upsertAgent(agent)
       if (agent.human) {
         ws._tldaAgentId = null
+        // Cleared again at the rebinding itself: a login that ran while the
+        // store write above was pending set a principal this socket no longer
+        // speaks for.
+        ws._tldaLaunchPrincipal = null
         humanPresence.attach(ws, agent.id)
       }
     } catch (e) {
@@ -8533,6 +8566,10 @@ async function dispatchFleetWsMessage(ws, msg) {
       await fleetStore.upsertAgent(agent)
       agentFleetConnections.set(loginAgentId, ws)
       ws._tldaAgentId = loginAgentId
+      // The one identity this socket logged in as, which a launch is
+      // attributed to. A shell reservation or register binds an identity to
+      // the socket too, without a login, and clears this.
+      ws._tldaLaunchPrincipal = loginAgentId
       const stored = await fleetStore.getAgent?.(loginAgentId) || agent
       const storedAgent = await fleetStore.projectAgentDaemonRoute?.(stored) || stored
       reply({ ok: true, agent: storedAgent, assigned_name: storedAgent.friendly_name || null, ...(returnNotice ? { return_notice: returnNotice } : {}) })
@@ -8554,6 +8591,8 @@ async function dispatchFleetWsMessage(ws, msg) {
     await fleetStore.upsertAgent({ ...agent, last_seen: new Date().toISOString() })
     ws._tldaAgentId = null
     humanPresence.attach(ws, agent.id)
+    // A name login names a fleet person; it authenticates no account.
+    ws._tldaLaunchPrincipal = agent.id
     broadcastState(agent.id)
     reply({ id: agent.id, name: agent.friendly_name, human: !!agent.human })
     return

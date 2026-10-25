@@ -61,6 +61,11 @@ test('solution assets are entitled, public chapter figures and framework assets 
   assert.deepEqual(await classroomOutputAssetAccess({ store, name: 'book', principal: null,
     filePath: 'chapters/public_files/figure.png', outputRoot: join(root, 'book', 'output') }), { restricted: true, allowed: true, public: true })
   app.use('/docs', canonicalizeDocsRequest, createClassroomOutputAssetGate({ store, projectsDir: root, resolvePrincipal: classroomPrincipal }))
+  // Existing html-format output serving stays public for ordinary dependencies.
+  app.use('/docs/:name', (req, res, next) => {
+    if (/\.html$/i.test(req.docsAsset.filePath)) return next()
+    return express.static(join(root, req.params.name, 'output'))(req, res, next)
+  })
   // The existing downstream operator boundary must see the canonical path;
   // a site_libs segment that disappeared cannot confer its public exemption.
   app.use('/docs', (req, res) => res.status(isPublicFrameworkAsset(req.docsAsset?.filePath || '') ? 404 : 401).end())

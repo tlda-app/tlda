@@ -120,8 +120,15 @@ version is the design**:
 So the sequence after a wake is:
 
 1. Daemon starts the process. It says nothing about messages.
-2. The agent comes up and calls `login()`.
-3. **The server** hands over the notifications.
+2. The agent comes up. Its MCP logs in on its own as it starts: the launch
+   put the agent's identity in its environment. Nothing is typed into it, and
+   a resumed Claude is given no prompt.
+3. **The server** hands over the notifications: they wait on the broker for
+   the agent's consumer, which a Claude's MCP binds once Claude has listed the
+   MCP's tools, showing each notice again until the agent calls a tool
+   (`mcp-server/fleet-tools.mjs` `noteClientListedTools`,
+   `mcp-server/lib/broker-inbox.mjs`; see [the message broker](messaging-broker.md)).
+   That notice is what starts a woken Claude's first turn.
 
 The atomicity rule from 14:05 survives as the thing this construction makes
 unrepresentable: **the daemon never tells an agent it has messages, because it

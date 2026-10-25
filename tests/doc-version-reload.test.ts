@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createDocVersionReloadObserver, previewShapeUrl } from '../src/hooks/docVersionReload'
-import { retryHtmlPageLoad } from '../src/html-page-navigation-helpers'
 
 function viewer(initial: string | null = 'A') {
   let hash = initial
@@ -99,15 +98,6 @@ test('local reload URLs do not mask a different document or change shared URLs',
   assert.equal(shared, '/deck.html?_tldaReload=1')
   assert.equal(previewShapeUrl('deck', '/renamed.html', null, local), '/renamed.html')
   assert.equal(previewShapeUrl('deck', shared, new Map([['deck', shared]]), local), shared)
-})
-
-test('failed-page Retry supersedes an existing local override', () => {
-  let shape = { id: 'deck', typeName: 'shape', type: 'html-page', props: { url: '/deck.html?_tldaReload=1' } }
-  const local = new Map([['deck', { sourceUrl: shape.props.url, url: '/deck.html?_tldaReload=2' }]])
-  const editor = { store: { get: () => shape, put: (records: never[]) => { shape = records[0] } } }
-  assert.equal(previewShapeUrl('deck', shape.props.url, null, local), '/deck.html?_tldaReload=2')
-  assert.deepEqual(retryHtmlPageLoad(editor, 'deck', shape.props.url, 3), { wrote: true })
-  assert.equal(previewShapeUrl('deck', shape.props.url, null, local), '/deck.html?_tldaReload=3')
 })
 
 test('a source-only Markdown publication URL supersedes a local override without a sentinel', () => {

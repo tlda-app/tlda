@@ -437,9 +437,11 @@ An agent lineage includes its successive holders:
 - `chief~2..4` and `chief:2..4` select a range.
 - `chief..4` selects through a position.
 
-Adjacent scoped filters are combined. Keep boolean composition inside a scoped
-agent value; the browser’s top-level boolean parser is not yet the same as the
-MCP search grammar.
+In the browser search box adjacent scoped filters are combined. The MCP `search`
+tool is stricter: it rejects adjacent terms ("juxtaposition is not valid syntax"),
+so join them with `&`, as in `from:alice & since:2d & "compactness"`. Keep boolean
+composition inside a scoped agent value; the browser’s top-level boolean parser is
+not yet the same as the MCP search grammar.
 
 ## Recording and playback
 

@@ -144,7 +144,7 @@ export interface BookCollection {
   manifestRev: string
   title: string | null
   members: BookCollectionMember[]
-  // True for the server's PRIMARY_BOOK_OWNER collection. Optional so a
+  // True for the collection the deployment names as its primary book (`primaryBook`). Optional so a
   // collection served from before the marking reads as non-primary.
   primary?: boolean
 }

@@ -1000,10 +1000,35 @@ export async function getRoomRecords(docName, typeFilter) {
  * @param {object} shape - Full shape record to put
  */
 export async function putShape(docName, shape) {
+  assertTypedRoomRecord(shape, docName)
   const room = await getOrCreateRoom(docName)
   room.storage.transaction((txn) => {
     txn.set(shape.id, shape)
   })
+}
+
+/**
+ * Server-side writers go straight to room storage, past the schema a client's
+ * store applies. A record with no typeName stored there can never load: every
+ * client refuses the whole room with "Missing definition for record type
+ * undefined". So every server write refuses such a record here.
+ */
+export class UntypedRoomRecordError extends Error {
+  constructor(record, where) {
+    const id = record && typeof record === 'object' ? record.id : undefined
+    const typed = record && typeof record === 'object' && typeof record.typeName === 'string' && record.typeName
+    const subject = typeof id === 'string' && id ? id : 'a record with no id'
+    super(`refusing to write ${subject} to ${where}: ${typed ? 'it has no id' : 'it has no typeName'}` +
+      (!typed && record && typeof record === 'object' && record.type ? ` (type "${record.type}"; a shape needs typeName "shape")` : ''))
+    this.name = 'UntypedRoomRecordError'
+  }
+}
+
+export function assertTypedRoomRecord(record, where) {
+  if (!record || typeof record !== 'object' || typeof record.id !== 'string' || !record.id ||
+      typeof record.typeName !== 'string' || !record.typeName) {
+    throw new UntypedRoomRecordError(record, where)
+  }
 }
 
 /**
@@ -1018,6 +1043,7 @@ export async function updateShape(docName, shapeId, updater) {
     const current = txn.get(shapeId)
     if (!current) throw new Error(`Shape not found: ${shapeId}`)
     const updated = updater(current)
+    assertTypedRoomRecord(updated, docName)
     txn.set(shapeId, updated)
   })
 }
@@ -1026,7 +1052,9 @@ export async function updateShape(docName, shapeId, updater) {
 export async function upsertShape(docName, shapeId, updater) {
   const room = await getOrCreateRoom(docName)
   room.storage.transaction((txn) => {
-    txn.set(shapeId, updater(txn.get(shapeId) || null))
+    const next = updater(txn.get(shapeId) || null)
+    assertTypedRoomRecord(next, docName)
+    txn.set(shapeId, next)
   })
 }
 
@@ -1286,6 +1314,7 @@ export function flushAllRooms() {
  * to disk, and lets it reload on next access. Connected clients will reconnect.
  */
 export function replaceRoomSnapshot(docName, snapshot) {
+  for (const doc of snapshot?.documents || []) assertTypedRoomRecord(doc?.state, docName)
   const existing = rooms.get(docName)
   if (existing) {
     existing.close()

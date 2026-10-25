@@ -12,6 +12,9 @@ import { brokerWebSocketFactory } from '../../shared/broker-websocket.mjs'
 
 export const REDELIVER_AFTER_FAILURE_MS = 30_000
 export const BIND_RETRY_MS = 30_000
+// A notice shown before the harness is known to be listening is handed back
+// and shown again after each of these, then acknowledged.
+export const UNHEARD_RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 120_000, 240_000]
 
 async function loadNatsClient() {
   const [{ wsconnect }, { jetstream }] = await Promise.all([import('@nats-io/nats-core'), import('@nats-io/jetstream')])
@@ -38,6 +41,11 @@ export function createBrokerInbox({
   loadClient = loadNatsClient,
   bindRetryMs = BIND_RETRY_MS,
   redeliverAfterFailureMs = REDELIVER_AFTER_FAILURE_MS,
+  // Whether a notice shown now is known to reach a listener. A Claude's channel
+  // handler may register after the MCP shows a notice, and the notice is then
+  // gone with no error; its first tool call is the proof it listens.
+  heard = () => true,
+  unheardRetryDelaysMs = UNHEARD_RETRY_DELAYS_MS,
 }) {
   let nc = null
   let stopped = false
@@ -60,6 +68,16 @@ export function createBrokerInbox({
     }
     // After stop() the connection is closed and the broker will redeliver
     // whatever was not acknowledged; there is nothing to report.
+    if (surfaced && !heard()) {
+      const attempt = m.info?.deliveryCount || 1
+      if (attempt <= unheardRetryDelaysMs.length) {
+        const delayMs = unheardRetryDelaysMs[attempt - 1]
+        log(`[broker-inbox] showed a notification (subject ${m.subject}) before any tool call; showing it again in ${Math.round(delayMs / 1000)}s (attempt ${attempt})`)
+        try { m.nak(delayMs) } catch (error) { if (!stopped) log(`[broker-inbox] could not hand back a notification (subject ${m.subject}): ${error.message}`) }
+        return
+      }
+      log(`[broker-inbox] showed a notification (subject ${m.subject}) ${attempt} times and no tool was called; not showing it again`)
+    }
     try {
       if (surfaced) m.ack()
       else m.nak(redeliverAfterFailureMs)

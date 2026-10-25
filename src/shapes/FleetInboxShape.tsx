@@ -19,7 +19,8 @@ import {
   useValue,
 } from 'tldraw'
 import { fleetInboxProps } from '../../shared/shapes/fleet-panel-schema.mjs'
-import { labelsForAgent } from '../../shared/fleet-labels.mjs'
+import { fleetParticipantResolver } from '../fleet/participant-resolver'
+import { inboxThreadBuckets, isUnreadForMe, olderHistoryUnloaded } from '../fleet/inbox-threads'
 // @ts-ignore — vanilla JS module
 import { agentDisplayLabel, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
@@ -35,7 +36,7 @@ import { StandaloneChatPanel } from '../fleet/StandaloneChatPanel'
 import { buildFleetDmFilter } from '../../shared/filter-semantics.mjs'
 import type { VoiceTargetHandle } from './ChatComposer'
 import { useState, useCallback, useRef, useMemo, useEffect, useContext, memo } from 'react'
-import { useFleetAgents, useFleetTasks, useFleetEvents, useFleetIdentity, fleetEphemeral, receiveFilterEvents } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetTasks, useFleetEvents, useFleetIdentity, fleetEphemeral, receiveFilterEvents, ensureFleetAgentsHeld } from '../fleet-data-adapter'
 import { subscribeChat } from '../fleet/chat-subscription.mjs'
 import { ProjectContext } from '../PanelContext'
 import { fetchProofInfo } from '../docInfoCache'
@@ -137,20 +138,6 @@ function makeChatCtx(agents: any[], tasks: any[], preambleMacros: Record<string,
     langFromFilePath,
     preambleMacros,
   }
-}
-
-function canonicalFleetParticipantId(
-  value: unknown,
-  agents: any[],
-  myId: string | null,
-  myName: string,
-): string | null {
-  if (typeof value !== 'string' || !value) return null
-  if (myId && (value === myId || value === myName)) return myId
-  const direct = agents.find((agent: any) => agent.id === value || agent.friendly_name === value)
-  if (direct?.id) return direct.id
-  const labelMatches = agents.filter((agent: any) => labelsForAgent(agent).includes(value))
-  return labelMatches.length === 1 && labelMatches[0]?.id ? labelMatches[0].id : value
 }
 
 interface RibbonTask {
@@ -421,6 +408,7 @@ function FleetInboxInner({ shape }: { shape: any }) {
   const tasks = useFleetTasks()
   const preambleMacros = useProjectPreambleMacros(projectName)
   const ctx = useMemo(() => makeChatCtx(agents, tasks, preambleMacros), [agents, tasks, preambleMacros])
+  const resolveParticipant = useMemo(() => fleetParticipantResolver(agents, myId, myName), [agents, myId, myName])
   // Drag a partner name → spawn a filtered chat (same pill drag as the agents panel).
   const { startDrag } = usePillDrag()
 
@@ -442,12 +430,16 @@ function FleetInboxInner({ shape }: { shape: any }) {
   // nothing. Same convention as unreadRailBufferKey.
   const bufferKey = filter ? `chat:inbox:${shape.id}` : null
   const events = useFleetEvents(filter, undefined, bufferKey)
+  const [olderUnloaded, setOlderUnloaded] = useState(false)
   useEffect(() => {
     if (!filter || !bufferKey) return
     return subscribeChat(
       filter,
       INBOX_PAGE,
-      (rows, meta) => { receiveFilterEvents(bufferKey, rows, meta) },
+      (rows, meta) => {
+        receiveFilterEvents(bufferKey, rows, meta)
+        setOlderUnloaded(previous => olderHistoryUnloaded(previous, meta))
+      },
       { humanId: myId, humanName: myName, correlationKey: bufferKey },
     )
   }, [filter, bufferKey, myId, myName])
@@ -471,27 +463,7 @@ function FleetInboxInner({ shape }: { shape: any }) {
   // Group chat messages into per-correspondent threads.
   const threads = useMemo<Thread[]>(() => {
     if (!myId) return []
-    const byPartner = new Map<string, any[]>()
-    for (const ev of events) {
-      if (ev.type !== 'chat') continue
-      const from = canonicalFleetParticipantId(ev.from || ev.from_id || ev.agent, agents, myId, myName)
-      // A recipient that resolves to no known agent is dropped, not threaded
-      // under a null partner.
-      const recipients = (Array.isArray(ev.recipients) ? ev.recipients : [])
-        .map((id: string) => canonicalFleetParticipantId(id, agents, myId, myName))
-        .filter((id: string | null): id is string => !!id)
-      // Determine the non-me parties. A group message has several, and belongs
-      // in the thread of each of them.
-      let partners: string[] = []
-      if (recipients.includes(myId)) partners = from ? [from] : []
-      else if (from === myId) partners = recipients
-      else continue // no side is me (shouldn't happen given the filter)
-      for (const partner of partners) {
-        if (!partner || partner === myId) continue
-        if (!byPartner.has(partner)) byPartner.set(partner, [])
-        byPartner.get(partner)!.push(ev)
-      }
-    }
+    const { byPartner, unreadByPartner } = inboxThreadBuckets(events, resolveParticipant, myId)
     const out: Thread[] = []
     for (const [partnerId, msgs] of byPartner) {
       msgs.sort((a, b) => ((a.timestamp || '') < (b.timestamp || '') ? -1 : 1))
@@ -509,7 +481,7 @@ function FleetInboxInner({ shape }: { shape: any }) {
         messages: msgs,
         last,
         lastTs: last?.timestamp || '',
-        unread: 0,
+        unread: unreadByPartner.get(partnerId) || 0,
         preview: previewText(last?.text || ''),
         markdownTag: markdownTagForThread(msgs),
       })
@@ -517,10 +489,16 @@ function FleetInboxInner({ shape }: { shape: any }) {
     // Newest thread on top (inbox order).
     out.sort((a, b) => (a.lastTs < b.lastTs ? 1 : -1))
     return out
-  }, [events, myId, myName, agents, ctx])
+  }, [events, myId, agents, ctx, resolveParticipant])
 
   const visibleThreads = threads
+  // A partner the tab does not hold would show as a bare ID; fetch it.
+  useEffect(() => { ensureFleetAgentsHeld(threads.map(t => t.partnerId)) }, [threads])
   const totalUnread = useMemo(() => visibleThreads.reduce((n, t) => n + t.unread, 0), [visibleThreads])
+  // Unread is counted over the messages loaded so far: the first page plus live
+  // arrivals. While the server says older history exists, older unread
+  // messages may too, so the total is a floor.
+  const unreadIsFloor = olderUnloaded
 
   const ownedFleetTasks = useMemo<OwnedFleetTask[]>(() => {
     return projectOwnedFleetTasks(tasks, myId)
@@ -702,13 +680,13 @@ function FleetInboxInner({ shape }: { shape: any }) {
   const markThreadRead = useCallback((t: Thread) => {
     const unread = t.messages.filter(
       (e: any) => (Array.isArray(e.recipients) ? e.recipients : [])
-        .some((id: string) => canonicalFleetParticipantId(id, agents, myId, myName) === myId) &&
-        e.read !== true && (e._dbId || e.id),
+        .some((id: string) => resolveParticipant(id) === myId) &&
+        isUnreadForMe(e, myId!) && (e._dbId || e.id),
     )
     for (const e of unread) {
       fleetDurable('mark-event-read', { event_id: e._dbId || e.id, agent: myId }).catch(() => {})
     }
-  }, [agents, myId, myName])
+  }, [myId, resolveParticipant])
 
   const openThread = useCallback((t: Thread) => {
     setOpenPartner(t.partnerId)
@@ -864,7 +842,14 @@ function FleetInboxInner({ shape }: { shape: any }) {
               {docNotes.length > 0 && (
                 <span className="fleet-inbox-note-total" title="Open notes">{docNotes.length}</span>
               )}
-              {totalUnread > 0 && <span className="fleet-inbox-unread-total">{totalUnread}</span>}
+              {totalUnread > 0 && (
+                <span
+                  className="fleet-inbox-unread-total"
+                  title={unreadIsFloor ? `At least ${totalUnread} unread among the messages loaded so far` : `${totalUnread} unread`}
+                >
+                  {unreadIsFloor ? `${totalUnread}+` : totalUnread}
+                </span>
+              )}
             </span>
           )}
         </div>

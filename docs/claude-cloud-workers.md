@@ -70,6 +70,63 @@ session sits between turns. A cloud route whose row carries no session, or whose
 route names a machine other than the one it joined under, fails with that
 reason.
 
+To start a new worker from tlda instead of from claude.ai, a logged-in agent
+calls the `cloud_launch` MCP tool with `machine`, `name` and `prompt`. The
+request travels on that agent's own logged-in fleet socket; the server refuses a
+connection that has not logged in as a fleet agent or person (a shell
+reservation, or a `register` that attaches a person's presence, is not a login)
+and records the caller as `metadata.launched_by`. A person's login is by name:
+it identifies a fleet person, and authenticates no account beyond the tailnet.
+
+A launch fires the cloud machine's launch routine through the documented
+[routine fire API](https://platform.claude.com/docs/en/api/claude-code/routines-fire),
+with the prompt as the fire's `text`. The routine is created once in claude.ai with
+a new session per fire, in a cloud environment that sets `TLDA_FLEET_SERVER` and
+`TLDA_CLOUD_MACHINE` and runs `setup.sh`; its per-routine fire token can start
+that routine and nothing else. The deployment names both:
+
+```yaml
+cloudMachines:
+  claude-cloud-example:
+    provider: claude
+    accountContext: /path/to/claude-config-for-that-account
+    launch:
+      routineId: trig_…              # from the routine's API trigger
+      tokenEnv: TLDA_LAUNCH_TOKEN    # server environment variable holding its fire token
+```
+
+`tokenEnv` must be `TLDA_LAUNCH_TOKEN` or `TLDA_LAUNCH_TOKEN_<NAME>`. On a role
+host managed by the role config apply, the apply takes the token from its own
+environment and writes it to `config/secrets/<tokenEnv>` (mode 600, directory
+mode 700, read back, restored with the configuration on rollback), and the role
+launcher exports it to the testing server alone, never on a command line and
+never to the build executor or other role processes.
+
+The fire answers with the new session's id at once; the server claims the agent
+that session will join as, under `<name>`, and the tool returns the agent id and
+the session URL. The session joins as above when it starts. A machine without
+`launch` refuses launches.
+
+A launch is one attempt and is never retried. Its failures are categorized, and
+none carries the provider's message text or the prompt:
+
+- `refused`: nothing was started (unconfigured machine or launch routine, a
+  name held or being launched, no logged-in caller, a missing fire token, or a
+  documented 400/401/403/404/429 answer from the fire API);
+- `unknown-outcome`: the fire API or the connection gave no usable answer (a
+  timeout, a 5xx, or a 200 without a session id), or any answer other than a
+  clean success named a session; that session and the agent it would join as
+  are included and nothing is claimed. A session may exist, and the fire API
+  has no idempotency key, so nothing is retried;
+- `registration-incomplete`: a session was created, with its URL and agent id,
+  but its claim or name failed.
+
+The server log records the HTTP status and the API's error type (one of the
+documented types, else `unknown_error`), not the message or the prompt. A
+400 also carries the documented cause its message likely names (`likely cause:`
+`routine_paused`, `unsupported_version`, `text_too_long`, else `other`), an
+inference from wording; the message text itself is never reported.
+
 Workers that were configured as `hostedEvents` bindings move once, when
 `cloudMachines` is added:
 
@@ -91,19 +148,8 @@ are not on the tailnet, such as ChatGPT conversations.
 
 ## Configuration
 
-Create the worker's identity first, from a machine with the operator's tlda
-configuration:
-
-```sh
-tlda agent mint-cloud <name> --session <cloud session id>
-```
-
-It mints an ordinary `claude`-kind agent with the mint subscriptions, as a
-reserved shell with no daemon route and no process, and prints the binding
-below with the new fleet id filled in. Until that binding is in place nothing
-can wake it. The worker's first authenticated request to `/mcp/hosted`, which
-its bridge makes at startup, claims the shell the way `login` claims a daemon
-agent's.
+This section describes the binding route that existing hosted workers still
+use until they migrate. A new worker joins as above and needs none of it.
 
 A Claude cloud worker is an ordinary `hostedEvents` binding in deployment-owned
 `server.yaml` with a `claudeCloud` route. Its `hostedThreadId` is the cloud
@@ -270,8 +316,8 @@ token and the tailnet enrollment before starting.
    ```
 
    The probe appears in the worker session as a message.
-2. **Identity.** `tlda agent mint-cloud <name> --session <session id>`; keep the
-   printed binding.
+2. **Identity.** The worker's existing agent row; a binding is not used for a
+   new worker, which joins under its session (see above).
 3. **Token.** Generate at least 32 random bytes (`openssl rand -hex 32`) and give
    the server process the value under the binding's `tokenEnv`, through the
    deployment's secret mechanism.

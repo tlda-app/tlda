@@ -654,3 +654,189 @@ test('a publish preserves live _assets trees newer than its own seed', async () 
     for (const dir of [root, aRoot, bRoot]) rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// Which live _assets trees a publish carries (2026-10-25). A tree the new
+// output does not serve is carried for 24 h from the first publish that found
+// it unserved (recorded in output/_assets-retention.json), a tree newer than
+// every staged build is always carried, and nothing is dropped unless both
+// page-infos name a time-keyed build id on every page. Ids are
+// `<Date.now() base36>-<n>`.
+const idAt = ms => `${ms.toString(36)}-1`
+const DAY = 24 * 60 * 60 * 1000
+function servedInstance(root, label, pages, { omit = [] } = {}) {
+  const project = instance(root, label, `${label} artifact`)
+  writeFileSync(join(project, 'output', 'page-info.json'), JSON.stringify(pages.map(([file, buildId]) => ({ file, build: { buildId } }))))
+  for (const [, buildId] of pages) {
+    if (omit.includes(buildId)) continue
+    mkdirSync(join(project, 'output', '_assets', buildId), { recursive: true })
+    writeFileSync(join(project, 'output', '_assets', buildId, 'tippy.css'), `${buildId} css`)
+  }
+  return project
+}
+async function carryFixture(t, label) {
+  const root = mkdtempSync(join(tmpdir(), `tlda-publish-carry-${label}-`))
+  const instances = mkdtempSync(join(tmpdir(), `tlda-publish-carry-${label}-inst-`))
+  t.after(async () => {
+    await closeProjectStore()
+    for (const dir of [root, instances]) rmSync(dir, { recursive: true, force: true })
+  })
+  const name = 'deck'
+  await initProjectStore(root)
+  createProject({ name, mainFile: 'main.md', format: 'markdown' })
+  const git = await (await sourceLifecycleStore(name)).gitRepository()
+  let parent = null
+  let count = 0
+  const publish = async (pages, options = {}) => {
+    const label = `build${count += 1}`
+    const revision = await git.acceptRevision({ project: name, ...(parent ? { parent } : {}), files: [{ path: 'main.md', content: label }], message: label })
+    if (!parent) await git.advanceHead(name, revision, null)
+    const result = await publishBuildInstance(name, revision, null, servedInstance(instances, label, pages, options), [])
+    assert.equal(result.published, true, `${label} must publish`)
+    parent = revision
+  }
+  const output = join(root, name, 'output')
+  const has = id => existsSync(join(output, '_assets', id, 'tippy.css'))
+  const plant = id => { mkdirSync(join(output, '_assets', id), { recursive: true }); writeFileSync(join(output, '_assets', id, 'tippy.css'), `${id} css`) }
+  // Back-date when a tree was first found unserved, instead of waiting a day.
+  const age = (id, ms = DAY + 60_000) => {
+    const file = join(output, '_assets-retention.json')
+    const record = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { version: 1, superseded: {} }
+    record.superseded[id] = Date.now() - ms
+    writeFileSync(file, JSON.stringify(record))
+  }
+  return { publish, has, plant, age, output }
+}
+// Recent enough for every id to read as a build time.
+const T0 = Date.parse('2026-10-20T00:00:00Z')
+
+test('an old tab keeps loading: after A, B and C publish, A is still served from output', async t => {
+  const { publish, has } = await carryFixture(t, 'abc')
+  const [a, b, c] = [idAt(T0), idAt(T0 + 1000), idAt(T0 + 2000)]
+  await publish([['decks/deck.html', a]])
+  await publish([['decks/deck.html', b]])
+  await publish([['decks/deck.html', c]])
+  assert.equal(has(a), true, 'a tab still open on A can lazy-load from it')
+  assert.equal(has(b), true)
+  assert.equal(has(c), true)
+})
+
+test('a tree superseded for more than a day is dropped, and one superseded less is kept', async t => {
+  const { publish, has, age } = await carryFixture(t, 'aged')
+  const [a, b, c] = [idAt(T0), idAt(T0 + 1000), idAt(T0 + 2000)]
+  await publish([['decks/deck.html', a]])
+  await publish([['decks/deck.html', b]])
+  age(a)
+  age(b, DAY - 60_000)
+  await publish([['decks/deck.html', c]])
+  assert.equal(has(a), false, 'unserved for over a day: superseded')
+  assert.equal(has(b), true, 'unserved for under a day: still carried')
+})
+
+test('a publish keeps a live tree newer than its own build: a concurrent publish', async t => {
+  const { publish, has, plant, age } = await carryFixture(t, 'newer')
+  await publish([['decks/deck.html', idAt(T0)]])
+  plant(idAt(T0 + 5000))                           // published while this build rendered
+  age(idAt(T0 + 5000))
+  await publish([['decks/deck.html', idAt(T0 + 2000)]])
+  assert.equal(has(idAt(T0 + 5000)), true, 'a tree newer than this build is not superseded by it')
+})
+
+test('in a multi-document project, a tree another live page served is kept', async t => {
+  const { publish, has } = await carryFixture(t, 'multi')
+  // Chapter two's build started first and published last: it is served with
+  // an id older than the build that publishes next and does not name it.
+  await publish([['one.html', idAt(T0)], ['two.html', idAt(T0 + 1000)]])
+  await publish([['one.html', idAt(T0 + 2000)]])
+  assert.equal(has(idAt(T0 + 1000)), true, 'chapter two still loads from its tree')
+  assert.equal(has(idAt(T0)), true, "chapter one's previous tree stays for tabs open on it")
+})
+
+for (const [label, spoil] of [
+  ['the live page-info cannot be read', ({ output }) => writeFileSync(join(output, 'page-info.json'), 'not json')],
+  ['a live page names no build', ({ output }) => writeFileSync(join(output, 'page-info.json'), JSON.stringify([
+    { file: 'decks/deck.html', build: { buildId: idAt(T0 + 1000) } }, { file: 'decks/other.html' },
+  ]))],
+]) {
+  test(`a publish carries every live tree when ${label}`, async t => {
+    const fixture = await carryFixture(t, 'spoiled')
+    await fixture.publish([['decks/deck.html', idAt(T0 + 1000)]])
+    fixture.plant(idAt(T0))
+    fixture.age(idAt(T0))
+    spoil(fixture)
+    await fixture.publish([['decks/deck.html', idAt(T0 + 2000)]])
+    assert.equal(fixture.has(idAt(T0)), true, 'without full provenance nothing may be judged superseded')
+  })
+}
+
+test('a publish carries every live tree when the staged ids mix readable and unreadable', async t => {
+  const { publish, has, plant, age } = await carryFixture(t, 'mixed')
+  await publish([['one.html', idAt(T0 + 1000)]])
+  plant(idAt(T0))
+  age(idAt(T0))
+  await publish([['one.html', idAt(T0 + 2000)], ['two.html', 'build-legacy']])
+  assert.equal(has(idAt(T0)), true, 'an unreadable staged id leaves no basis for calling a tree superseded')
+})
+
+// Old versions are not served from output/: a pinned history page and its
+// assets live in history/shadow-<hash>/, which a publication never touches.
+test('a publish that drops superseded trees leaves historical pages and their assets alone', async t => {
+  const { publish, has, plant, age, output } = await carryFixture(t, 'history')
+  await publish([['decks/deck.html', idAt(T0 + 1000)]])
+  plant(idAt(T0))
+  age(idAt(T0))
+  const historical = join(output, '..', 'history', 'shadow-abc1234', 'quarto')
+  mkdirSync(join(historical, 'decks'), { recursive: true })
+  mkdirSync(join(historical, '_assets', 'shadow-abc1234'), { recursive: true })
+  writeFileSync(join(historical, 'decks', 'deck.html'), '<link href="../_assets/shadow-abc1234/a.css">')
+  writeFileSync(join(historical, '_assets', 'shadow-abc1234', 'a.css'), 'old css')
+  await publish([['decks/deck.html', idAt(T0 + 2000)]])
+  assert.equal(has(idAt(T0)), false, 'the superseded tree was dropped')
+  assert.equal(readFileSync(join(historical, 'decks', 'deck.html'), 'utf8'), '<link href="../_assets/shadow-abc1234/a.css">')
+  assert.equal(readFileSync(join(historical, '_assets', 'shadow-abc1234', 'a.css'), 'utf8'), 'old css')
+})
+
+// A retention record can delay a drop, never cause one (re-review, 2026-10-25).
+for (const [label, write] of [
+  ['an unknown version', (id, at) => ({ version: 2, superseded: { [id]: at } })],
+  ['a map that is an array', () => ({ version: 1, superseded: [] })],
+  ['a time that is not a number', id => ({ version: 1, superseded: { [id]: 'yesterday' } })],
+  ['a time before the tree was built', id => ({ version: 1, superseded: { [id]: T0 - DAY } })],
+  ['a time in the future', id => ({ version: 1, superseded: { [id]: Date.now() + DAY } })],
+]) {
+  test(`a retention record with ${label} drops nothing and restarts the clock`, async t => {
+    const { publish, has, plant, output } = await carryFixture(t, 'record')
+    await publish([['decks/deck.html', idAt(T0 + 1000)]])
+    plant(idAt(T0))
+    writeFileSync(join(output, '_assets-retention.json'), JSON.stringify(write(idAt(T0), Date.now() - 2 * DAY)))
+    const before = Date.now()
+    await publish([['decks/deck.html', idAt(T0 + 2000)]])
+    assert.equal(has(idAt(T0)), true, 'an untrusted record must not expire a tree')
+    const since = JSON.parse(readFileSync(join(output, '_assets-retention.json'), 'utf8')).superseded[idAt(T0)]
+    assert.ok(since >= before && since <= Date.now(), 'its clock restarted at this publish')
+  })
+}
+
+test('carrying everything for incomplete metadata clears the clocks it could not judge', async t => {
+  const { publish, has, plant, age, output } = await carryFixture(t, 'reset')
+  await publish([['decks/deck.html', idAt(T0 + 1000)]])
+  plant(idAt(T0))
+  age(idAt(T0))
+  writeFileSync(join(output, 'page-info.json'), 'not json')
+  await publish([['decks/deck.html', idAt(T0 + 2000)]])
+  assert.deepEqual(JSON.parse(readFileSync(join(output, '_assets-retention.json'), 'utf8')).superseded, {},
+    'no stale clock survives a publish that could not judge')
+  await publish([['decks/deck.html', idAt(T0 + 3000)]])
+  assert.equal(has(idAt(T0)), true, 'so the next publish starts its clock again instead of expiring it')
+})
+
+test('a tree a staged page names is never dropped, even when only the live output holds it', async t => {
+  const { publish, has, plant, age } = await carryFixture(t, 'named')
+  await publish([['one.html', idAt(T0 + 1000)]])
+  plant(idAt(T0))
+  age(idAt(T0))
+  // The staged page-info names idAt(T0) for two.html, but the staged output
+  // has no directory for it: only the live output does.
+  const pages = [['one.html', idAt(T0 + 2000)], ['two.html', idAt(T0)]]
+  await publish(pages, { omit: [idAt(T0)] })
+  assert.equal(has(idAt(T0)), true, 'a page of the new output loads from it')
+})

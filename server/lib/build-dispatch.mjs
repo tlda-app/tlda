@@ -352,19 +352,110 @@ function restoreAside(live, held) {
 // overwrites — a live entry the staged tree already holds is left alone, so
 // this cannot regress the new build's own bytes — and the merge lands in the
 // staged slot inside this transaction, so a rollback discards it with the rest.
-async function preserveLiveAssetTrees(liveOutput, stagedOutput) {
-  if (!existsSync(stagedOutput)) return 0
+//
+// ONLY THE TREES THAT CAN STILL BE ASKED FOR, FOR A DAY. This used to carry
+// every live entry the staged tree lacked, and the link phase assembles output
+// without superseded trees (book-link.mjs), so nothing was ever dropped:
+// measured on testing 22-25 October, Skip's deck carried 305 trees, one clone
+// each, and its publish grew about 18 ms per tree, 1.4 s at under 50 and 6.8 s
+// at 300.
+//
+// A live tree the new output does not serve is carried for 24 hours, by the
+// server's wall clock, from the first publish that found it unserved, so a tab still open on an old build
+// can keep lazy-loading from it; ordinary serving reads only `output/`. A tree
+// newer than every build the staged tree names is a concurrent publish and is
+// always carried. When those 24 hours start is recorded in RETENTION_FILE,
+// carried forward by each publish; a tree with no record starts its clock now,
+// so a missing or unreadable record drops nothing. And nothing is dropped
+// unless both page-infos name a time-keyed build id on every page.
+const RETENTION_FILE = '_assets-retention.json'
+const SUPERSEDED_RETENTION_MS = 24 * 60 * 60 * 1000
+// Build ids are `<Date.now() base36>-<n>`. A name that parses as base36 but
+// reads as a time before any build was made (`build-legacy`) is not one.
+const EARLIEST_BUILD_ID_MS = Date.parse('2020-01-01T00:00:00Z')
+const buildIdTime = id => {
+  const match = /^([0-9a-z]+)-[0-9a-z]+$/.exec(id)
+  const time = match ? parseInt(match[1], 36) : NaN
+  return Number.isFinite(time) && time >= EARLIEST_BUILD_ID_MS ? time : null
+}
+
+// Null unless EVERY page names a build id in the time-keyed form: a page with
+// no id, or an id whose age cannot be read, means the tree it loads from
+// cannot be told apart from a superseded one, so nothing may be dropped.
+function pageBuildIds(output) {
+  try {
+    const pages = JSON.parse(readFileSync(join(output, 'page-info.json'), 'utf8'))
+    if (!Array.isArray(pages) || !pages.length) return null
+    const ids = pages.map(page => page?.build?.buildId)
+    if (!ids.every(id => typeof id === 'string' && buildIdTime(id) !== null)) return null
+    return new Set(ids)
+  } catch {
+    return null
+  }
+}
+
+// When each tree was first found unserved, from RETENTION_FILE, keeping only
+// well-formed entries: version 1, a finite time no earlier than the tree's own
+// build and not in the future by the server's clock. A malformed entry is
+// absent, so its tree's clock restarts now and it is carried. The record is
+// trusted local metadata, written only by this publish transaction, not
+// authenticated provenance: a well-formed entry back-dated by more than a day
+// does expire its tree. That is acceptable because only the server writes
+// `output/`, and the interval is measured on the server's wall clock.
+function supersededSince(output, now) {
+  let recorded
+  try {
+    const record = JSON.parse(readFileSync(join(output, RETENTION_FILE), 'utf8'))
+    if (record?.version !== 1 || !record.superseded || typeof record.superseded !== 'object' || Array.isArray(record.superseded)) return {}
+    recorded = record.superseded
+  } catch {
+    return {}
+  }
+  const trusted = {}
+  for (const [entry, at] of Object.entries(recorded)) {
+    const built = buildIdTime(entry)
+    if (built !== null && Number.isFinite(at) && at >= built && at <= now) trusted[entry] = at
+  }
+  return trusted
+}
+
+async function preserveLiveAssetTrees(liveOutput, stagedOutput, now = Date.now()) {
+  if (!existsSync(stagedOutput)) return { preserved: 0, superseded: 0 }
   const liveAssets = join(liveOutput, '_assets')
-  if (!existsSync(liveAssets)) return 0
+  if (!existsSync(liveAssets)) {
+    // Nothing to carry; a record the staged tree brought from its seed is stale.
+    if (existsSync(join(stagedOutput, RETENTION_FILE))) writeFileSync(join(stagedOutput, RETENTION_FILE), `${JSON.stringify({ version: 1, superseded: {} }, null, 2)}\n`)
+    return { preserved: 0, superseded: 0 }
+  }
+  const judged = pageBuildIds(liveOutput) !== null ? pageBuildIds(stagedOutput) : null
+  const newestStaged = judged ? Math.max(...[...judged].map(buildIdTime)) : null
+  const since = judged ? supersededSince(liveOutput, now) : {}
+  const stillCarried = {}
   let preserved = 0
+  let superseded = 0
   for (const entry of readdirSync(liveAssets)) {
     const target = join(stagedOutput, '_assets', entry)
     if (existsSync(target)) continue
+    const time = buildIdTime(entry)
+    // A tree a staged page names is never superseded, whether or not the
+    // staged output holds a directory for it.
+    if (judged && time !== null && time <= newestStaged && !judged.has(entry)) {
+      const unservedSince = Number.isFinite(since[entry]) ? since[entry] : now
+      if (now - unservedSince >= SUPERSEDED_RETENTION_MS) {
+        superseded += 1
+        continue
+      }
+      stillCarried[entry] = unservedSince
+    }
     mkdirSync(join(stagedOutput, '_assets'), { recursive: true })
     await cloneTree(join(liveAssets, entry), target)
     preserved += 1
   }
-  return preserved
+  // Rewritten on every wholesale publish, judged or not: when provenance is
+  // incomplete everything is carried and every clock is cleared, so a stale
+  // clock cannot survive into the next publish.
+  writeFileSync(join(stagedOutput, RETENTION_FILE), `${JSON.stringify({ version: 1, superseded: stillCarried }, null, 2)}\n`)
+  return { preserved, superseded }
 }
 
 // The only files a FAILED build is allowed to move into the live project.
@@ -923,8 +1014,10 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       // never remove, so they need nothing.
       if (staging.includes('output') && !scopedApply.has('output')) {
         const stagedOutput = join(transaction, `new-${transactionSlot('output')}`)
-        const preserved = await preserveLiveAssetTrees(join(liveProject, 'output'), stagedOutput)
-        if (preserved > 0) console.log(`[build:${name}] publish preserved ${preserved} live _assets tree(s) newer than the seed`)
+        const { preserved, superseded } = await preserveLiveAssetTrees(join(liveProject, 'output'), stagedOutput)
+        if (preserved > 0 || superseded > 0) {
+          console.log(`[build:${name}] publish preserved ${preserved} live _assets tree(s) still served, newer than this build or superseded under a day ago, and dropped ${superseded} superseded for a day`)
+        }
       }
       // Per-file items land here: the staleness check passed, and this try
       // is the one whose catch rolls the apply back. A stale return above

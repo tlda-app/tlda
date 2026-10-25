@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { chmodSync, existsSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import YAML from 'yaml'
-import { validateHostedRoleAddition, validateCloudRoleMigration, validateMacRoleConfigChange, transitionMacRoleConfig, brokerSettingsDrift, brokerHealthProblem } from './config-apply-mac-role.mjs'
+import { validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
@@ -338,4 +340,146 @@ test('after an apply the testing server must have the broker its config names', 
   assert.equal(brokerHealthProblem({}, { broker: 'off' }), null)
   for (const health of [{ broker: 'connecting' }, { broker: 'off' }, {}, null]) assert.match(brokerHealthProblem({ broker }, health), /wanted "up"/)
   assert.match(brokerHealthProblem({}, { broker: 'up' }), /wanted "off"/)
+})
+
+const launchBlock = { routineId: 'trig_launchowner', tokenEnv: 'TLDA_LAUNCH_TOKEN' }
+const withLaunch = (launch = launchBlock) => { const value = cloudDesired(); value.cloudMachines['claude-cloud-owner'].launch = structuredClone(launch); return value }
+
+test('launch apply admits adding, changing and removing an existing machine\'s launch routine only', () => {
+  assert.deepEqual(validateCloudLaunchChange(cloudDesired(), withLaunch()), { added: [], launchChanged: ['claude-cloud-owner'] })
+  assert.deepEqual(validateCloudLaunchChange(withLaunch(), withLaunch({ routineId: 'trig_other', tokenEnv: 'TLDA_LAUNCH_TOKEN' })), { added: [], launchChanged: ['claude-cloud-owner'] })
+  assert.deepEqual(validateCloudLaunchChange(withLaunch(), cloudDesired()), { added: [], launchChanged: ['claude-cloud-owner'] })
+  assert.deepEqual(validateMacRoleConfigChange(cloudDesired(), withLaunch()), validateCloudLaunchChange(cloudDesired(), withLaunch()), 'the dispatcher routes a launch-only change here')
+  assert.deepEqual(validateMacRoleConfigChange({ ...openaiDesired(), exposeHostedEndpoint: true }, cloudDesired()).addedMachines, ['claude-cloud-owner'], 'adding a machine is still the migration stage')
+})
+
+test('launch apply refuses any other change alongside it, and an invalid or role-reserved launch block', () => {
+  for (const mutate of [
+    value => { value.cloudMachines['claude-cloud-owner'].accountContext = '/srv/claude/other' },
+    value => { value.cloudMachines.second = { provider: 'claude', accountContext: '/srv/claude/second' } },
+    value => { value.hostedEvents.bindings.shift() },
+    value => { value.tokenGating = false },
+  ]) {
+    const next = withLaunch(); mutate(next)
+    assert.throws(() => validateCloudLaunchChange(cloudDesired(), next))
+    assert.throws(() => validateMacRoleConfigChange(cloudDesired(), next))
+  }
+  assert.throws(() => validateCloudLaunchChange(cloudDesired(), withLaunch({ routineId: 'routine_x', tokenEnv: 'T' })), /routineId/)
+  assert.throws(() => validateCloudLaunchChange(cloudDesired(), withLaunch({ routineId: 'trig_x', tokenEnv: 'sk-ant-oat01-raw' })), /tokenEnv/)
+  for (const tokenEnv of ['IMAC_LAUNCH', 'OWNER_TOKEN', 'HOME', 'NODE_OPTIONS']) {
+    assert.throws(() => validateCloudLaunchChange(cloudDesired(), withLaunch({ routineId: 'trig_x', tokenEnv })), /tokenEnv must be TLDA_LAUNCH_TOKEN/, tokenEnv)
+  }
+})
+
+test('a launch token is accepted only as a plain fire token under a launch-token name, and a refusal never repeats it', () => {
+  const token = 'sk-ant-oat01-' + 'x'.repeat(40)
+  assert.equal(checkLaunchToken('TLDA_LAUNCH_TOKEN', token), token)
+  assert.equal(checkLaunchToken('TLDA_LAUNCH_TOKEN_DAVID', token), token)
+  for (const value of [undefined, '', 'not-a-token', 'sk-ant-oat01-short', `sk-ant-oat01-${'x'.repeat(30)}; rm -rf /`]) {
+    assert.throws(() => checkLaunchToken('TLDA_LAUNCH_TOKEN', value), error => /is not a routine fire token/.test(error.message) && (!value || !error.message.includes(value)))
+  }
+  for (const name of ['IMAC_QUARTO_R', 'OWNER_TOKEN', 'HOME', 'NODE_OPTIONS', 'TLDA_LAUNCH_TOKENX']) assert.throws(() => checkLaunchToken(name, token), /is not a launch token variable/, name)
+})
+
+// The secret install and rollback against a scratch role directory on disk.
+function scratchSecrets(t) {
+  const role = mkdtempSync(join(tmpdir(), 'role-secrets-'))
+  t.after(() => rmSync(role, { recursive: true, force: true }))
+  mkdirSync(join(role, 'config'))
+  return { role, dir: join(role, 'config/secrets') }
+}
+const TOKEN = 'sk-ant-oat01-' + 'n'.repeat(40), OLD = 'sk-ant-oat01-' + 'o'.repeat(40)
+const mode = path => statSync(path).mode & 0o777
+
+test('a launch token is installed mode 600 in a mode-700 directory and read back; an unchanged file still has its mode enforced', t => {
+  const { dir } = scratchSecrets(t)
+  const plan = planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }])
+  assert.equal(plan[0].prior, null)
+  installRoleSecrets(dir, plan)
+  assert.equal(readFileSync(join(dir, 'TLDA_LAUNCH_TOKEN'), 'utf8'), TOKEN)
+  assert.equal(mode(join(dir, 'TLDA_LAUNCH_TOKEN')), 0o600)
+  assert.equal(mode(dir), 0o700)
+  chmodSync(join(dir, 'TLDA_LAUNCH_TOKEN'), 0o644); chmodSync(dir, 0o755)
+  installRoleSecrets(dir, planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }]))
+  assert.equal(mode(join(dir, 'TLDA_LAUNCH_TOKEN')), 0o600, 'byte-identical, but the mode is enforced')
+  assert.equal(mode(dir), 0o700)
+})
+
+test('the plan refuses a symlinked directory or file and a name imac.env already sets', t => {
+  const { role, dir } = scratchSecrets(t)
+  const elsewhere = join(role, 'elsewhere'); mkdirSync(elsewhere)
+  symlinkSync(elsewhere, dir)
+  assert.throws(() => planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }]), /must be a real directory, not a symlink/)
+  rmSync(dir); mkdirSync(dir, { mode: 0o700 })
+  symlinkSync(join(elsewhere, 'target'), join(dir, 'TLDA_LAUNCH_TOKEN'))
+  assert.throws(() => planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }]), /must be a regular file, not a symlink/)
+  assert.equal(existsSync(join(elsewhere, 'target')), false, 'nothing was written through the link')
+  rmSync(join(dir, 'TLDA_LAUNCH_TOKEN'))
+  assert.throws(() => planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }], 'IMAC_QUARTO_R=/r\nexport TLDA_LAUNCH_TOKEN=x\n'), /already set in the role environment/)
+  assert.throws(() => planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }], '', 12345), /not owned by this user/)
+})
+
+test('a partial install restores what it wrote, and a failed configuration publish takes the secret back', t => {
+  const { dir } = scratchSecrets(t)
+  mkdirSync(dir, { mode: 0o700 })
+  writeFileSync(join(dir, 'TLDA_LAUNCH_TOKEN'), OLD, { mode: 0o600 })
+  // The second target cannot be written: a directory occupies its place after the plan.
+  const plan = planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }, { name: 'TLDA_LAUNCH_TOKEN_B', value: TOKEN }])
+  mkdirSync(join(dir, 'TLDA_LAUNCH_TOKEN_B'))
+  assert.throws(() => installRoleSecrets(dir, plan))
+  assert.equal(readFileSync(join(dir, 'TLDA_LAUNCH_TOKEN'), 'utf8'), OLD, 'the first secret was restored')
+  rmSync(join(dir, 'TLDA_LAUNCH_TOKEN_B'), { recursive: true })
+  assert.deepEqual(readdirSync(dir), ['TLDA_LAUNCH_TOKEN'], 'no pending file is left behind')
+
+  // The apply's install step: secrets, then the configuration publish, which fails here.
+  const next = planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }])
+  assert.throws(() => installRoleConfiguration(dir, next, () => { throw new Error('server.yaml publish failed') }), /server.yaml publish failed/)
+  assert.equal(readFileSync(join(dir, 'TLDA_LAUNCH_TOKEN'), 'utf8'), OLD)
+  assert.equal(mode(join(dir, 'TLDA_LAUNCH_TOKEN')), 0o600)
+})
+
+test('rollback restores the prior file or removes a new one, and leaves a file changed since alone', t => {
+  const { dir } = scratchSecrets(t)
+  const fresh = planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }])
+  installRoleSecrets(dir, fresh)
+  restoreRoleSecrets(fresh)
+  assert.equal(existsSync(join(dir, 'TLDA_LAUNCH_TOKEN')), false, 'a file the apply created is removed')
+  writeFileSync(join(dir, 'TLDA_LAUNCH_TOKEN'), OLD, { mode: 0o600 })
+  const replace = planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }])
+  installRoleSecrets(dir, replace)
+  restoreRoleSecrets(replace)
+  assert.equal(readFileSync(join(dir, 'TLDA_LAUNCH_TOKEN'), 'utf8'), OLD)
+  const again = planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }])
+  installRoleSecrets(dir, again)
+  const someoneElse = 'sk-ant-oat01-' + 's'.repeat(40)
+  writeFileSync(join(dir, 'TLDA_LAUNCH_TOKEN'), someoneElse)
+  assert.throws(() => restoreRoleSecrets(again), error => /not restored because they changed after this apply wrote them: TLDA_LAUNCH_TOKEN/.test(error.message) && !error.message.includes(someoneElse) && !error.message.includes(TOKEN))
+  assert.equal(readFileSync(join(dir, 'TLDA_LAUNCH_TOKEN'), 'utf8'), someoneElse, 'an intervening change is not overwritten')
+})
+
+test('install checks the directory and file again, so a symlink swapped in after the plan redirects nothing', t => {
+  const { role, dir } = scratchSecrets(t)
+  mkdirSync(dir, { mode: 0o700 })
+  const plan = planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }])
+  const elsewhere = join(role, 'elsewhere'); mkdirSync(elsewhere, { mode: 0o755 })
+  rmSync(dir, { recursive: true }); symlinkSync(elsewhere, dir)
+  assert.throws(() => installRoleSecrets(dir, plan), /must be a real directory, not a symlink/)
+  assert.deepEqual(readdirSync(elsewhere), [], 'nothing was written through the swapped directory')
+  assert.equal(statSync(elsewhere).mode & 0o777, 0o755, 'and its mode was not changed')
+  rmSync(dir); mkdirSync(dir, { mode: 0o700 })
+  const filePlan = planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: TOKEN }])
+  symlinkSync(join(elsewhere, 'target'), join(dir, 'TLDA_LAUNCH_TOKEN'))
+  assert.throws(() => installRoleSecrets(dir, filePlan), /must be a regular file, not a symlink/)
+  assert.equal(existsSync(join(elsewhere, 'target')), false)
+})
+
+test('the apply runs role scripts without any launch token from its own environment', async t => {
+  const { role } = scratchSecrets(t)
+  mkdirSync(join(role, 'bin'))
+  const seenFile = join(role, 'env.txt')
+  writeFileSync(join(role, 'bin/print-env.sh'), `env > '${seenFile}'\n`)
+  await runScript(role, 'print-env.sh', { PATH: process.env.PATH, KEEP: 'kept', TLDA_LAUNCH_TOKEN: TOKEN, TLDA_LAUNCH_TOKEN_B: TOKEN })
+  const seen = readFileSync(seenFile, 'utf8')
+  assert.match(seen, /^KEEP=kept$/m)
+  assert.doesNotMatch(seen, /TLDA_LAUNCH_TOKEN/)
 })

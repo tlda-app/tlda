@@ -20,6 +20,15 @@ export function previewShapeUrl(shapeId: string, url: string | undefined, heldUr
   return heldUrls?.get(shapeId) ?? (local?.sourceUrl === url ? local?.url : url)
 }
 
+/**
+ * A failed page's Retry belongs to the viewer who clicked it, like a reload.
+ * The retried URL applies while the shared URL is still the one that failed;
+ * any later shared advance (a rebuild, a publication) supersedes it.
+ */
+export function retriedPreviewUrl(url: string | undefined, retried: PreviewUrl | null) {
+  return retried && retried.sourceUrl === url ? retried.url : url
+}
+
 export function docVersionHashFromRecord(record: unknown): string | null {
   const hash = (record as { props?: { commitHash?: unknown } } | null)?.props?.commitHash
   return typeof hash === 'string' && hash !== 'unknown' && hash.length > 0 ? hash : null

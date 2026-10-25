@@ -131,3 +131,16 @@ test('a found config elsewhere is not shadowed by a newly written one', () => {
   assert.equal(argv[argv.indexOf('--config') + 1], join(repoRoot, '.playwright', 'cli.config.json'))
   assert.equal(existsSync(join(workspace, '.playwright', 'cli.config.json')), false)
 })
+
+// WebKit refuses Chromium's switches (--no-sandbox and the rest), so a WebKit
+// open must not carry the Chromium config, and Chromium must stay the default.
+test('openArgs with browser webkit opens WebKit with a config that has no Chromium args', () => {
+  const { workspace, repoRoot } = layOut({ workspaceHas: true, repoHas: false })
+  const argv = openArgs(repoRoot, { workspace, cwd: workspace, browser: 'webkit' })
+  assert.deepEqual(argv.slice(0, 4), ['open', '--browser', 'webkit', '--headed'])
+  const cfg = argv[argv.indexOf('--config') + 1]
+  assert.equal(cfg, join(workspace, '.playwright', 'cli.webkit.config.json'))
+  const body = JSON.parse(readFileSync(cfg, 'utf8'))
+  assert.equal(body.browser.launchOptions, undefined)
+  assert.equal(body.browser.contextOptions.ignoreHTTPSErrors, true)
+})

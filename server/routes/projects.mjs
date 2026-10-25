@@ -68,12 +68,13 @@ import { inventoryPublicationHalves, inventoryRenderedDocuments } from '../lib/p
 import { TASK_DOC_FILENAME, TASK_DOC_PROJECT_ID, STATUS_TASK_DOC_ROW_LIMIT, materializeTaskDocs } from '../lib/task-doc-materializer.mjs'
 import { clearCompilerCache } from '../lib/clear-compiler-cache.mjs'
 import { isCacheFailure } from '../../shared/cache-failure.mjs'
+import { NO_SOURCE_LOOKUP_MESSAGE, projectHasSourceLookup } from '../../shared/source-lookup.mjs'
 import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } from '../lib/document-columns.mjs'
 import { clipRecordingData, readRecordingPublication, writeCandidateClip, writeOwnerInterval, writePublishedRecording } from '../lib/recording-publication.mjs'
 import { materializeRecordingAudioClip } from '../lib/recording-audio-clip.mjs'
 import { isManagedSourcePath, normalizeSourceManifest, referencedRootsFromPaths, sourceManifestContext } from '../../shared/source-manifest.mjs'
 import historyRoutes from './history.mjs'
-import { getRoomRecords, getRecord, putShape, updateShape, deleteShape, onShapeChange, getOrCreateRoom, broadcastSignal, getLastSignal, onSignal, replaceRoomSnapshot, getShapesAt, emitGlobalEvent, onGlobalEvent } from '../lib/sync-rooms.mjs'
+import { getRoomRecords, getRecord, putShape, updateShape, deleteShape, onShapeChange, getOrCreateRoom, broadcastSignal, getLastSignal, onSignal, replaceRoomSnapshot, getShapesAt, emitGlobalEvent, onGlobalEvent, UntypedRoomRecordError } from '../lib/sync-rooms.mjs'
 import { getActiveEnvName, getFleetServerUrl, getServerUrl } from '../../shared/config.mjs'
 import { FORMATS_WITH_OWN_PAGE_INFO } from '../../shared/document-formats.mjs'
 import { gitBlobId } from '../../shared/git-blob-id.mjs'
@@ -2014,7 +2015,7 @@ router.post('/:name/shapes', requireOperatorWrite, async (req, res) => {
     await putShape(syncRoomName(req.params.name), shape)
     res.json({ ok: true, id: shape.id })
   } catch (e) {
-    res.status(500).json({ error: e.message })
+    res.status(e instanceof UntypedRoomRecordError ? 400 : 500).json({ error: e.message })
   }
 })
 
@@ -2498,7 +2499,7 @@ router.post('/:name/snapshot', requireOperatorWrite, async (req, res) => {
     replaceRoomSnapshot(syncRoomName(req.params.name), snapshot)
     res.json({ ok: true })
   } catch (e) {
-    res.status(500).json({ error: e.message })
+    res.status(e instanceof UntypedRoomRecordError ? 400 : 500).json({ error: e.message })
   }
 })
 
@@ -2877,6 +2878,7 @@ router.post('/:name/highlight', requireRead, async (req, res) => {
   if (!text || startLine == null) {
     return res.status(400).json({ error: 'Missing required parameters: text, startLine' })
   }
+  if (!projectHasSourceLookup(project)) return res.status(422).json({ error: NO_SOURCE_LOOKUP_MESSAGE })
 
   try {
     // 1. Read the source file

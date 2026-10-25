@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHook } from 'node:async_hooks'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { initProjectStore, closeProjectStore, createProject, updateProject, sourceLifecycleStore } from './project-store.mjs'
 import { deriveBookCollections, bookNeighboursForMember } from './book-collections.mjs'
+
+// The course's own release rule, copied from its repository at 39883d731.
+const GENERATE_INDEX = readFileSync(new URL('./fixtures/course-release/bin/generate-index.py', import.meta.url), 'utf8')
 
 test('real collection reads reuse scans and invalidate navigation inputs', async t => {
   const root = mkdtempSync(join(tmpdir(), 'book-navigation-cache-'))
@@ -38,7 +41,7 @@ test('real collection reads reuse scans and invalidate navigation inputs', async
       const revision = await git.acceptRevision({ project: name, files: [
         { path: '_quarto.yml', content: 'book:\n  chapters:\n    - chapters/a.qmd\n    - chapters/b.qmd\n' },
         { path: 'index.qmd', content: '---\nsubtitle: Fall 2099\n---\n' },
-        { path: 'bin/generate-index.py', content: "SCHEDULE_DATES = ['Th Aug 27']\nSCHEDULE_CONTENT = [('session', '[B](chapters/b.qmd)')]\n" },
+        { path: 'bin/generate-index.py', content: GENERATE_INDEX },
       ] })
       lifecycle.recordRevisionAdmission(name, revision, 1)
       owners.push({ name, lifecycle, git, revision })
@@ -82,19 +85,25 @@ test('real collection reads reuse scans and invalidate navigation inputs', async
     assert.equal(changed.result.collections[0].members.find(member => member.name === 'b').title, 'Published B')
 
     // A new accepted source revision changes both order and release state.
-    // Release evaluation itself remains the existing schedule policy.
+    // Release is the course's rule: a member is released when its own document is ready.
     for (const owner of owners) {
       const revision = await owner.git.acceptRevision({ project: owner.name, parent: owner.revision, files: [
         { path: '_quarto.yml', content: 'book:\n  chapters:\n    - chapters/b.qmd\n    - chapters/a.qmd\n' },
-        { path: 'index.qmd', content: '---\nsubtitle: Fall 2000\n---\nready: true\n' },
-        { path: 'bin/generate-index.py', content: "SCHEDULE_DATES = ['Th Aug 27']\nSCHEDULE_CONTENT = [('session', '[B](chapters/b.qmd)')]\n" },
+        { path: 'bin/generate-index.py', content: GENERATE_INDEX },
       ] })
       owner.lifecycle.recordRevisionAdmission(owner.name, revision, 2)
     }
+    // Release now follows the member's own document: b is marked ready.
+    const b = await sourceLifecycleStore('b')
+    const bRevision = await (await b.gitRepository()).acceptRevision({ project: 'b', files: [
+      { path: 'chapters/b.qmd', content: '---\ntitle: B\nready: true\n---\nBody.\n' },
+    ] })
+    b.recordRevisionAdmission('b', bRevision, 1)
     // Concurrent identical cold reads share one scan and have isolated results.
     spawns = 0
     const concurrent = await Promise.all([deriveBookCollections(), deriveBookCollections()])
-    assert.equal(spawns, cold.spawns)
+    // The first read had no member revision to open; b now has one, and it is opened once (two git processes) for all 12 carriers, not once per carrier.
+    assert.equal(spawns, cold.spawns + 2)
     assert.deepEqual(concurrent[0], concurrent[1])
     assert.notEqual(concurrent[0], concurrent[1])
     assert.deepEqual(bookNeighboursForMember('a', concurrent[0].collections), { prev: 'b', next: null })

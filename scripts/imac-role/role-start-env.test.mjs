@@ -13,7 +13,7 @@ import vm from 'node:vm'
 // role-stop.sh, whose pkill patterns are machine-wide.
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const start = join(checkout, 'scripts/imac-role/role-start.sh')
-const WATCHED = ['QUARTO_R', 'TLDA_PREVIEW_INTEGRATION', 'TLDA_PREVIEW_ARTIFACT_STORE', 'TLDA_PREVIEW_COURSE_PROJECT', 'TLDA_PREVIEW_PROJECT', 'TLDA_BUILD_UTILITY_SMALL']
+const WATCHED = ['QUARTO_R', 'TLDA_PREVIEW_INTEGRATION', 'TLDA_PREVIEW_ARTIFACT_STORE', 'TLDA_PREVIEW_COURSE_PROJECT', 'TLDA_PREVIEW_PROJECT', 'TLDA_BUILD_UTILITY_SMALL', 'TLDA_LAUNCH_TOKEN', 'TLDA_LAUNCH_TOKEN_X', 'IMAC_SNEAK', 'OWNER_TOKEN']
 
 function scratchRole(t, imacEnv) {
   const home = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'role-start-env-')))
@@ -80,6 +80,43 @@ test('without the opt-in flags the launcher keeps the whole-book trigger and def
   assert.equal(value(lines.testing, 'TLDA_PREVIEW_INTEGRATION'), 'unset')
   assert.equal(value(lines.executor, 'TLDA_BUILD_UTILITY_SMALL'), 'unset')
   assert.equal(value(lines.watcher, 'TLDA_PREVIEW_COURSE_PROJECT'), 'index')
+})
+
+test('a credential in config/secrets reaches the testing server alone, and never a command line', async t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\n')
+  const token = 'sk-ant-oat01-' + 'w'.repeat(40)
+  fs.mkdirSync(join(h.role, 'config/secrets'), { mode: 0o700 })
+  fs.writeFileSync(join(h.role, 'config/secrets/TLDA_LAUNCH_TOKEN'), token, { mode: 0o600 })
+  // Only launch-token names are exported; anything else in the directory is not.
+  for (const name of ['IMAC_SNEAK', 'OWNER_TOKEN', 'bad-name']) fs.writeFileSync(join(h.role, 'config/secrets', name), 'x', { mode: 0o600 })
+  const result = run(h)
+  assert.equal(result.status, 0, result.stderr)
+  const lines = await seen(h, PROCESSES)
+  assert.equal(value(lines.testing, 'TLDA_LAUNCH_TOKEN'), token)
+  assert.equal(value(lines.testing, 'IMAC_SNEAK'), 'unset')
+  assert.equal(value(lines.testing, 'OWNER_TOKEN'), 'unset')
+  for (const name of ['preview', 'executor', 'watcher']) assert.equal(value(lines[name], 'TLDA_LAUNCH_TOKEN'), 'unset', `the token does not reach ${name}`)
+  const commandLines = spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout
+  assert.ok(!commandLines.includes(token), 'no process command line carries the token')
+})
+
+test('the apply flow: a token installed by the apply and also present in its environment reaches the testing server alone', async t => {
+  const { planRoleSecrets, installRoleSecrets, runScript } = await import('../../cli/lib/config-apply-mac-role.mjs')
+  // imac.env exports a stray launch-token name too; neither it nor the apply's own variable may leak.
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\nexport TLDA_LAUNCH_TOKEN_X=from-imac-env\n')
+  fs.mkdirSync(join(h.role, 'bin'), { recursive: true })
+  fs.copyFileSync(start, join(h.role, 'bin/role-start.sh'))
+  const installed = 'sk-ant-oat01-' + 'i'.repeat(40)
+  const dir = join(h.role, 'config/secrets')
+  installRoleSecrets(dir, planRoleSecrets(dir, [{ name: 'TLDA_LAUNCH_TOKEN', value: installed }]))
+  const applyEnvironment = { PATH: process.env.PATH, HOME: h.home, TLDA_LAUNCH_TOKEN: installed, TLDA_LAUNCH_TOKEN_X: 'from-apply' }
+  await runScript(h.role, 'role-start.sh', applyEnvironment)
+  const lines = await seen(h, PROCESSES)
+  assert.equal(value(lines.testing, 'TLDA_LAUNCH_TOKEN'), installed, 'testing has the installed token')
+  for (const [name, line] of Object.entries(lines)) {
+    assert.equal(value(line, 'TLDA_LAUNCH_TOKEN_X'), 'unset', `${name}: no inherited or imac.env launch token`)
+    if (name !== 'testing') assert.equal(value(line, 'TLDA_LAUNCH_TOKEN'), 'unset', `${name}: the token does not reach it`)
+  }
 })
 
 test('a missing or unusable configuration stops the boot and names the setting', t => {

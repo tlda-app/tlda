@@ -39,7 +39,7 @@ import { fileURLToPath } from 'url'
 import { createHash } from 'crypto'
 import { getServerUrl } from '../../shared/config.mjs'
 import { acquireLease, releaseLease, releaseLeases, PW_RUNTIME_DIR } from './resource-leases.mjs'
-import { materializePoolBrowserConfig } from './pw-browser-config.mjs'
+import { materializePoolBrowserConfig, materializeWebkitBrowserConfig } from './pw-browser-config.mjs'
 
 const REPO_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 
@@ -96,9 +96,34 @@ const PW_OPEN_TIMEOUT_MS = parsePositiveInt(process.env.TLDA_PW_OPEN_TIMEOUT_MS,
 // loaded box, so the close itself is under ~18 s. 30 s is that with headroom.
 const PW_REAP_CLOSE_TIMEOUT_MS = parsePositiveInt(process.env.TLDA_PW_REAP_CLOSE_TIMEOUT_MS, 30_000)
 
+// The pool is Chromium. TLDA_PW_BROWSER=webkit selects one WebKit session
+// beside it, for behavior that differs in Safari; every verb run with that
+// variable goes to the WebKit session, so acquire, goto and release all need it.
+export const PW_BROWSERS = ['chromium', 'webkit']
+const PW_BROWSER = process.env.TLDA_PW_BROWSER || 'chromium'
+if (!PW_BROWSERS.includes(PW_BROWSER)) {
+  throw new Error(`TLDA_PW_BROWSER=${PW_BROWSER} is not a pool browser; use one of ${PW_BROWSERS.join(', ')}`)
+}
+const WEBKIT_SESSION = `${SESSION_BASE}-webkit`
+
+// Each managed session runs one engine: the Chromium pool slots run Chromium and
+// shared-webkit runs WebKit. An isolated session runs whatever TLDA_PW_BROWSER says.
+export function engineForSession(session, { isolatedEngine = PW_BROWSER } = {}) {
+  if (session === WEBKIT_SESSION) return 'webkit'
+  if (session === SESSION_BASE || session.startsWith(`${SESSION_BASE}-`)) return 'chromium'
+  return isolatedEngine
+}
+// playwright-cli names a persistent profile ud-<session>-<channel or browser name>.
+function profileDirName(session) {
+  return `ud-${session}-${engineForSession(session) === 'webkit' ? 'webkit' : 'chrome'}`
+}
+
 // Agents are deterministically sharded over a bounded session pool. Explicit
 // TLDA_PW_SESSION remains available for isolated/manual testing.
-const SESSION = process.env.TLDA_PW_SESSION || sessionForAgent()
+const SESSION = process.env.TLDA_PW_SESSION || (PW_BROWSER === 'webkit' ? WEBKIT_SESSION : sessionForAgent())
+if (engineForSession(SESSION) !== PW_BROWSER) {
+  throw new Error(`session "${SESSION}" runs ${engineForSession(SESSION)}, but TLDA_PW_BROWSER selects ${PW_BROWSER}; a session never switches engines`)
+}
 const CANONICAL_SESSION = SESSION_BASE
 const ALLOW_ISOLATED_SESSION = process.env.TLDA_PW_ALLOW_ISOLATED_SESSION === '1'
 
@@ -176,7 +201,7 @@ function sessionForSlot(slot) {
 }
 
 function managedPoolSessions() {
-  return Array.from({ length: PW_CAPACITY }, (_, i) => sessionForSlot(i))
+  return [...Array.from({ length: PW_CAPACITY }, (_, i) => sessionForSlot(i)), WEBKIT_SESSION]
 }
 
 function sessionForAgent() {
@@ -474,7 +499,7 @@ function pw(args, opts = {}) {
   return runPlaywrightCli([`-s=${SESSION}`, ...args], opts)
 }
 
-export function classifyPlaywrightProcessLine(line, session = CANONICAL_SESSION) {
+export function classifyPlaywrightProcessLine(line, session = CANONICAL_SESSION, engine = engineForSession(session)) {
   const m = String(line || '').match(/^\s*(\d+)\s+(\d+)\s+(.+)$/)
   if (!m) return null
   const pid = Number(m[1])
@@ -486,13 +511,24 @@ export function classifyPlaywrightProcessLine(line, session = CANONICAL_SESSION)
   if (isNode && command.includes('/cliDaemon.js') && new RegExp(`(?:^|\\s)${escapeRegex(session)}(?:\\s|$)`).test(command)) {
     return { kind: 'daemon', pid, ppid, command }
   }
-  const isChromeBrowser = command.includes('Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing')
-  if (isChromeBrowser && command.includes(`ud-${session}-chrome`) && !command.includes('--type=')) {
+  // A browser process is recognized by its engine's main executable and the
+  // session's profile. Chromium helpers carry --type=; WebKit's run as XPC
+  // services under other executables, so only the main process matches.
+  const browserEngine =
+    command.includes('Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing') && !command.includes('--type=') ? 'chromium'
+    : command.includes('Playwright.app/Contents/MacOS/Playwright') ? 'webkit'
+    : null
+  // Chromium's profile carries its channel (ud-shared-2-chrome-for-testing);
+  // WebKit's carries the bare browser name (ud-shared-webkit-webkit).
+  const profile = browserEngine && command.match(new RegExp(`ud-${escapeRegex(session)}-(chrome[\\w-]*|webkit)(?:[/\\s]|$)`))
+  if (profile) {
     // The browser's --user-data-dir lives under .../daemon/<workspaceHash>/ud-…,
     // so the hash tells us which workspace daemon owns this browser — the reaper
     // uses it to spare the canonical pooled browser and kill only interlopers.
     const hm = command.match(/\/daemon\/([0-9a-f]{16})\/ud-/)
-    return { kind: 'browser', pid, ppid, command, hash: hm ? hm[1] : null }
+    // engine is what is actually running; a browser of the other engine in this
+    // session is an interloper, never the session's canonical browser.
+    return { kind: 'browser', pid, ppid, command, hash: hm ? hm[1] : null, engine: browserEngine, sessionEngine: engine }
   }
   // A forwarded verb's own `playwright-cli -s=<session> …` process. These are
   // normally short-lived, so the ones worth knowing about are the ORPHANS: a
@@ -508,8 +544,131 @@ export function classifyPlaywrightProcessLine(line, session = CANONICAL_SESSION)
 }
 
 function listSessionProcesses(session = SESSION) {
-  const out = spawnSync('ps', ['-eo', 'pid,ppid,command'], { encoding: 'utf8' }).stdout || ''
-  return out.split('\n').map(line => classifyPlaywrightProcessLine(line, session)).filter(Boolean)
+  return sessionProcessTable(session).procs
+}
+
+// The session's processes plus every process's parent, read from one `ps`.
+// ok is false when ps failed or printed nothing, and no decision may kill on it.
+// Each classified process carries its start time, the identity a kill rechecks.
+function sessionProcessTable(session = SESSION) {
+  const r = spawnSync('ps', ['-eo', 'pid,ppid,lstart,command'], { encoding: 'utf8' })
+  return parseProcessTable(r.status === 0 ? r.stdout || '' : '', session)
+}
+
+const PS_LSTART = String.raw`\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4}`
+
+export function parseProcessTable(out, session = SESSION) {
+  const parentOf = new Map()
+  const procs = []
+  for (const line of out.split('\n')) {
+    const m = line.match(new RegExp(String.raw`^\s*(\d+)\s+(\d+)\s+(${PS_LSTART})\s+(.*)$`))
+    if (!m) continue
+    parentOf.set(Number(m[1]), Number(m[2]))
+    const proc = classifyPlaywrightProcessLine(`${m[1]} ${m[2]} ${m[4]}`, session)
+    if (proc) procs.push({ ...proc, start: m[3].replace(/\s+/g, ' ') })
+  }
+  return { ok: parentOf.size > 0, procs, parentOf }
+}
+
+// The daemon that owns a browser. Chromium's main process is the daemon's
+// child; Playwright launches WebKit through its pw_run.sh shell script, so the
+// WebKit main process is the daemon's grandchild. Walk a few parents up.
+export function browserDaemonPid(browser, daemonPids, parentOf, maxDepth = 3) {
+  return browserDaemonAncestry(browser, daemonPids, parentOf, maxDepth).pid
+}
+
+// The walk behind browserDaemonPid, saying why it found no daemon. Only reaching
+// launchd with no daemon on the chain means no daemon owns it; a missing parent
+// row or running out of the depth bound is unresolved, and nothing may be killed.
+export function browserDaemonAncestry(browser, daemonPids, parentOf, maxDepth = 3) {
+  const chain = [browser.pid]
+  let pid = browser.ppid
+  for (let depth = 0; depth < maxDepth; depth++) {
+    if (!pid || pid === 1) return { pid: null, chain, unresolved: null }
+    chain.push(pid)
+    if (daemonPids.has(pid)) return { pid, chain, unresolved: null }
+    const parent = parentOf.get(pid)
+    if (parent === undefined) return { pid: null, chain, unresolved: `no ps row for pid ${pid}` }
+    pid = parent
+  }
+  // The owner may sit beyond the bound; that is not evidence there is none.
+  return { pid: null, chain, unresolved: `no daemon within ${maxDepth} parents` }
+}
+
+/**
+ * Which of a session's processes the alien reaper may kill. Fail-safe: a failed
+ * or empty ps snapshot, or a canonical browser whose owning daemon cannot be
+ * resolved, kills nothing, because killing then could take the live owner.
+ * Returns { kill: [{ pid, command, start }], keep, refused, unconfirmed } where
+ * refused names why nothing was killed and unconfirmed lists daemons whose only
+ * sign of staleness is a missing browser.
+ */
+export function planAlienReap({ ok, procs, parentOf }, canonicalHash = CANONICAL_HASH) {
+  if (!ok) return { kill: [], keep: null, refused: 'the ps snapshot failed or was empty' }
+  const browsers = procs.filter(p => p.kind === 'browser')
+  const daemons = procs.filter(p => p.kind === 'daemon')
+  const keepBrowser = browsers.find(b => b.hash === canonicalHash && b.engine === b.sessionEngine) || null
+  let keepDaemonPid = null
+  if (keepBrowser) {
+    const walk = browserDaemonAncestry(keepBrowser, new Set(daemons.map(d => d.pid)), parentOf)
+    if (walk.unresolved) {
+      return { kill: [], keep: keepBrowser, refused: `the canonical browser ${keepBrowser.pid}'s daemon is unresolved: ${walk.unresolved} (chain ${walk.chain.join(' <- ')})` }
+    }
+    keepDaemonPid = walk.pid
+  }
+  const target = p => ({ pid: p.pid, command: p.command, start: p.start })
+  const kill = browsers.filter(b => !keepBrowser || b.pid !== keepBrowser.pid).map(target)
+  // With an owner resolved, the other daemons are strays. With no canonical
+  // browser at all, a daemon's staleness is only inferred from that absence; it
+  // is killed only once something else corroborates it (staleDaemonVerdict).
+  if (keepBrowser) kill.push(...daemons.filter(d => d.pid !== keepDaemonPid).map(target))
+  return { kill, keep: keepBrowser, refused: null, unconfirmed: keepBrowser ? [] : daemons.map(target) }
+}
+
+/**
+ * Whether the daemon listing corroborates that daemons found with no canonical
+ * browser are stale. Only a successful, validated listing that shows the session
+ * absent, or present and not open, does. A timeout, a failed run, output that is
+ * not a listing, or a status this code does not know is an unknown state, and
+ * nothing is killed automatically.
+ *
+ * read is { timedOut, status, stdout } from `playwright-cli list`.
+ */
+export function staleDaemonVerdict(read, session = SESSION) {
+  if (read.timedOut) return { stale: false, wedged: true, reason: 'its daemon did not answer `playwright-cli list` within the verb budget' }
+  if (read.status !== 0) return { stale: false, reason: `\`playwright-cli list\` exited ${read.status}` }
+  const out = String(read.stdout || '')
+  if (!/^### Browsers\s*$/m.test(out)) return { stale: false, reason: '`playwright-cli list` printed no browser listing' }
+  const listing = parseSessionListing(out, session)
+  if (!listing) {
+    // Absent means no line under the header names the session at all. A line
+    // that names it without parsing as an entry is a malformed listing.
+    const below = out.slice(out.search(/^### Browsers\s*$/m)).split('\n').slice(1)
+    const names = new RegExp(`(?:^|\\s)${escapeRegex(session)}(?::|\\s|$)`)
+    if (below.some(line => names.test(line))) {
+      return { stale: false, reason: `the daemon listing names "${session}" but not as a complete entry` }
+    }
+    return { stale: true, reason: 'the daemon listing has no such session' }
+  }
+  if (listing.status === 'open') return { stale: false, reason: `the daemon lists the session open (${listing.browserType || 'unknown browser'})` }
+  if (listing.status === 'closed') return { stale: true, reason: 'the daemon lists the session closed' }
+  return { stale: false, reason: `the daemon lists the session with status ${listing.status ? `"${listing.status}"` : 'missing'}` }
+}
+
+// A process's identity: its start time and command, or null when it is gone.
+function processIdentity(pid) {
+  const r = spawnSync('ps', ['-o', 'lstart=,command=', '-p', String(pid)], { encoding: 'utf8' })
+  const line = (r.stdout || '').trim()
+  if (r.status !== 0 || !line) return null
+  const m = line.match(new RegExp(String.raw`^(${PS_LSTART})\s+(.*)$`))
+  return m ? { start: m[1].replace(/\s+/g, ' '), command: m[2] } : { start: null, command: line }
+}
+
+// Whether a pid still is the process the plan saw in its snapshot: the same
+// command and the same start time, read once immediately before the kill. A
+// pid reused by a process with the same command has a different start time.
+export function sameProcess(target, now) {
+  return !!now && !!target.start && now.start === target.start && now.command === target.command
 }
 
 function killProcess(pid) {
@@ -549,23 +708,39 @@ function enforceCanonicalSession() {
 // wrapper-spawned daemon is canonical, so this only cleans up interlopers started
 // outside the wrapper or before the cwd pin. Returns true if anything was killed.
 function reapAlienSessionProcesses() {
-  const procs = listSessionProcesses(SESSION)
-  const browsers = procs.filter(p => p.kind === 'browser')
-  const daemons = procs.filter(p => p.kind === 'daemon')
-  // Keep the first canonical browser and the daemon that parents it.
-  const keepBrowser = browsers.find(b => b.hash === CANONICAL_HASH) || null
-  const keepDaemonPid = keepBrowser ? keepBrowser.ppid : null
-  let killed = 0
-  for (const b of browsers) {
-    if (keepBrowser && b.pid === keepBrowser.pid) continue
-    killProcess(b.pid); killed++
+  const plan = planAlienReap(sessionProcessTable(SESSION))
+  if (plan.refused) {
+    console.error(`pw: not reaping "${SESSION}": ${plan.refused}`)
+    return false
   }
-  for (const d of daemons) {
-    if (keepDaemonPid && d.pid === keepDaemonPid) continue
-    killProcess(d.pid); killed++
+  const targets = [...plan.kill]
+  if (plan.unconfirmed.length) {
+    const verdict = staleDaemonVerdict(runPlaywrightCli(['list']))
+    const pids = plan.unconfirmed.map(d => d.pid).join(' ')
+    if (verdict.stale) {
+      console.error(`pw: reaping "${SESSION}" daemon(s) ${pids} with no browser: ${verdict.reason}`)
+      targets.push(...plan.unconfirmed)
+    } else if (verdict.wedged) {
+      console.error(
+        `pw: not reaping "${SESSION}" daemon(s) ${pids} with no browser: ${verdict.reason} ` +
+        `(observed ${new Date().toISOString()}). If it is wedged, clear it on purpose: kill -9 ${pids}`
+      )
+    } else {
+      console.error(`pw: not reaping "${SESSION}" daemon(s) ${pids} with no browser: ${verdict.reason}`)
+    }
+  }
+  let killed = 0
+  for (const target of targets) {
+    // Recheck identity right before the kill: the pid may have exited and been
+    // reused since the snapshot.
+    if (!sameProcess(target, processIdentity(target.pid))) {
+      console.error(`pw: not reaping pid ${target.pid}: it is no longer the process the snapshot saw`)
+      continue
+    }
+    killProcess(target.pid); killed++
   }
   if (killed) {
-    console.error(`pw: reaped ${killed} non-canonical "${SESSION}" process(es)${keepBrowser ? ' (kept the canonical pooled browser)' : ''}`)
+    console.error(`pw: reaped ${killed} non-canonical "${SESSION}" process(es)${plan.keep ? ' (kept the canonical pooled browser)' : ''}`)
     spawnSync('sleep', ['0.3'])
   }
   return killed > 0
@@ -579,10 +754,10 @@ function reapAlienSessionProcesses() {
 // the following tab-list/verb budget; process liveness is deliberately NOT
 // reported as browser health.
 function canonicalSessionProcessesAreLive() {
-  const procs = listSessionProcesses(SESSION)
+  const { procs, parentOf } = sessionProcessTable(SESSION)
   const browsers = procs.filter(p => p.kind === 'browser')
   const daemons = new Set(procs.filter(p => p.kind === 'daemon').map(p => p.pid))
-  return browsers.some(browser => browser.hash === CANONICAL_HASH && daemons.has(browser.ppid))
+  return browsers.some(browser => browser.hash === CANONICAL_HASH && browser.engine === browser.sessionEngine && browserDaemonPid(browser, daemons, parentOf) !== null)
 }
 
 // ---- lock (short, per-verb) ----
@@ -657,6 +832,24 @@ export function lockWithWait(repoRoot, me, timeoutMs = 20000, lockPath = lockFil
 
 // ---- session + tabs ----
 
+// The browser-types `playwright-cli list` reports for each engine. A type not
+// listed here leaves the engine unknown, and an unknown engine is never reused.
+const LISTED_BROWSER_ENGINES = {
+  chromium: 'chromium', chrome: 'chromium', 'chrome-for-testing': 'chromium', 'chromium-headless-shell': 'chromium',
+  webkit: 'webkit',
+}
+
+// One session's entry in `playwright-cli list`: its status and the engine its
+// browser-type names, or engine null when the type is missing or unknown.
+export function parseSessionListing(out, session) {
+  const block = String(out || '').match(new RegExp(`^- ${escapeRegex(session)}:\\s*\\n((?:[ \\t]+- .*\\n?)*)`, 'm'))
+  if (!block) return null
+  const status = block[1].match(/- status: (\w+)/)?.[1] || null
+  const browserType = block[1].match(/- browser-type: (\S+)/)?.[1] || null
+  const engine = (browserType && LISTED_BROWSER_ENGINES[browserType]) || null
+  return { status, browserType, engine }
+}
+
 // TRI-STATE, and the third state is the point: true = open, false = not open,
 // null = COULD NOT TELL because the probe itself timed out.
 //
@@ -669,11 +862,16 @@ export function lockWithWait(repoRoot, me, timeoutMs = 20000, lockPath = lockFil
 // skips the graceful `close` it can't deliver anyway and goes straight to killing
 // the processes, which is exactly right when the daemon is not answering.
 function sessionOpen() {
+  const listed = sessionListing()
+  return listed === null ? null : listed?.status === 'open'
+}
+
+// The daemon's listing of this session: undefined when it has none, null when
+// the probe timed out.
+function sessionListing() {
   const result = runPlaywrightCli(['list'])
   if (result.timedOut) return null
-  const out = result.stdout || ''
-  const m = out.match(new RegExp(`- ${SESSION}:\\s*\\n\\s*- status: (\\w+)`, 'm'))
-  return m ? m[1] === 'open' : false
+  return parseSessionListing(result.stdout, SESSION) || undefined
 }
 
 // Locate the playwright-cli implementation that owns tab-select. Older
@@ -784,15 +982,15 @@ export function clearCrashFlag(userDataDir, { warn = () => {} } = {}) {
 // process is alive, and the caller falls back to the daemon's own `list`.
 // recoverStaleSharedBrowser passes clobberLive because it just killed that
 // zombie and owns the profile.
-function sessionUserDataDirDeterministic(session = SESSION, { clobberLive = false } = {}) {
+export function sessionUserDataDirDeterministic(session = SESSION, { clobberLive = false } = {}) {
   if (!clobberLive) {
     try {
-      const ps = spawnSync('pgrep', ['-f', `ud-${session}-chrome`], { encoding: 'utf8' })
+      const ps = spawnSync('pgrep', ['-f', profileDirName(session)], { encoding: 'utf8' })
       if (ps.status === 0 && (ps.stdout || '').trim()) return null
     } catch { /* pgrep unavailable — fall through to the path check */ }
   }
   const hash = createHash('sha1').update(PW_CWD).digest('hex').slice(0, 16)
-  const dir = join(homedir(), 'Library', 'Caches', 'ms-playwright', 'daemon', hash, `ud-${session}-chrome`)
+  const dir = join(homedir(), 'Library', 'Caches', 'ms-playwright', 'daemon', hash, profileDirName(session))
   return existsSync(dir) ? dir : null
 }
 
@@ -803,7 +1001,7 @@ function sessionUserDataDirDeterministic(session = SESSION, { clobberLive = fals
 // live daemon owns this session, so any surviving ud-<session>-chrome is an
 // orphan that's safe to kill. Kills it and clears the stale singleton locks.
 function recoverStaleSharedBrowser() {
-  const udir = `ud-${SESSION}-chrome`
+  const udir = profileDirName(SESSION)
   const dir = sessionUserDataDir() || sessionUserDataDirDeterministic(SESSION, { clobberLive: true })
   console.error(`pw: launch failed — clearing orphaned "${udir}" (zombie holding the profile lock)`)
   spawnSync('pkill', ['-9', '-f', udir], { encoding: 'utf8' })
@@ -858,11 +1056,15 @@ export function poolBrowserConfigPath(repoRoot, { workspace = PW_CWD, cwd = proc
 // does, write one from the tracked options in pw-browser-config.mjs rather than
 // launching bare. An existing config is found above and never touched.
 export function openArgs(repoRoot, opts = {}) {
-  const args = ['open', '--browser', 'chromium', '--headed', '--persistent']
+  const browser = opts.browser || PW_BROWSER
+  const args = ['open', '--browser', browser, '--headed', '--persistent']
   const warn = opts.warn || ((m) => console.error(m))
   const workspace = opts.workspace === undefined ? PW_CWD : opts.workspace
-  const cfg = poolBrowserConfigPath(repoRoot, opts)
-    || materializePoolBrowserConfig(workspace || repoRoot, { repoRoot, warn })
+  // WebKit refuses Chromium's launch args, so it gets its own config file.
+  const cfg = browser === 'webkit'
+    ? materializeWebkitBrowserConfig(workspace || repoRoot, { warn })
+    : poolBrowserConfigPath(repoRoot, opts)
+      || materializePoolBrowserConfig(workspace || repoRoot, { repoRoot, warn })
   if (cfg) args.push('--config', cfg)
   else {
     warn(
@@ -880,7 +1082,14 @@ function ensureOpen(repoRoot) {
   // requested tab-list/verb establish responsiveness. This avoids a redundant
   // daemon RPC without weakening the duplicate-browser guard.
   if (canonicalSessionProcessesAreLive()) { renewSessionLease(); return false }
-  const open = sessionOpen()
+  const listed = sessionListing()
+  const open = listed === null ? null : listed?.status === 'open'
+  // Reuse only a browser of this session's engine. The process check above
+  // already refuses a wrong-engine browser; this is the daemon's own account.
+  if (open && listed.engine !== engineForSession(SESSION)) {
+    const found = listed.browserType ? `its open browser is ${listed.browserType}${listed.engine ? '' : ', which is no engine pw knows'}` : 'the daemon lists its open browser with no browser-type'
+    throw new Error(`session "${SESSION}" runs ${engineForSession(SESSION)}, but ${found}; refusing to reuse it. \`tlda-dev pw reap\` closes it`)
+  }
   if (open) { renewSessionLease(); return false }
   // Undetermined is NOT "closed". Launching here on a timed-out probe is how one
   // wedged daemon becomes two browsers on a box already short of memory — the
@@ -915,7 +1124,7 @@ function ensureOpen(repoRoot) {
   // and rewriting Preferences blind then risks clobbering a live browser's
   // file. recoverStaleSharedBrowser below clears the flag on its own path,
   // after it has killed the zombie holding the profile.
-  const preDir = sessionUserDataDir() || sessionUserDataDirDeterministic({ clobberLive: false })
+  const preDir = sessionUserDataDir() || sessionUserDataDirDeterministic(SESSION, { clobberLive: false })
   if (preDir) clearCrashFlag(preDir, { warn: (m) => console.error(m) })
   if (pw(openArgs(repoRoot), { stdio: 'inherit' }).status === 0) { renewSessionLease(); return true }
   recoverStaleSharedBrowser()
@@ -1458,6 +1667,7 @@ export async function cmdPw(args, repoRoot) {
         '',
         `  my tab key: ${myTabKey()}   session: ${SESSION}   capacity: ${PW_CAPACITY}`,
         '  override identity with TLDA_PW_AS; override pool size with TLDA_PW_CAPACITY',
+        '  TLDA_PW_BROWSER=webkit sends every verb to the one WebKit session (shared-webkit)',
       ].join('\n')
     )
     return
@@ -1573,7 +1783,7 @@ export async function cmdPw(args, repoRoot) {
       const info = disableInfo()
       console.log(`DISABLED: playwright is LOCKED by ${info.by || 'Skip'}${info.reason ? ` — "${info.reason}"` : ''} (unlock: tlda-dev pw unlock)`)
     }
-    console.log(`pool:    ${PW_CAPACITY} session${PW_CAPACITY === 1 ? '' : 's'} (${managedPoolSessions().join(', ')}); mine "${SESSION}"`)
+    console.log(`pool:    ${PW_CAPACITY} Chromium session${PW_CAPACITY === 1 ? '' : 's'} and one WebKit (${managedPoolSessions().join(', ')}); mine "${SESSION}"`)
     console.log(`limits:  ${PW_MAX_TABS_PER_SESSION} tab cap/session; open blocked at ${formatPressure(PW_BLOCK_OPEN_PRESSURE)} memory pressure`)
     console.log(`memory:  ${formatPressure(pressure)} pressure${Number.isFinite(pressure) && pressure >= PW_BLOCK_OPEN_PRESSURE ? ' (new load blocked)' : ''}`)
     console.log(`lock:    ${formatLockStatus(lk)}`)

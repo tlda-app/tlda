@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFile as execFileCb } from 'node:child_process'
-import { promisify } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import { createEditClusterDebouncer } from './edit-cluster.mjs'
 import { createGitProjectSync, safeRefPart } from './git-project-sync.mjs'
 import { createRemoteGitBridge } from './remote-git-bridge.mjs'
@@ -12,14 +12,18 @@ import { redactProcessError } from '../shared/redact-url-credentials.mjs'
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
 
-export function createRuntimeSourceWatcher({ sourceDir, watchedMembers, note, watch = watchSourceTree }) {
+export function createRuntimeSourceWatcher({ sourceDir, watchedMembers, membersReady = () => true, note, watch = watchSourceTree }) {
   return watch(sourceDir, (_eventType, filename) => {
     if (filename == null) {
       note(watchedMembers.values().next().value || path.join(sourceDir, '__tlda_ambiguous_source_event__'))
       return
     }
     const file = path.resolve(sourceDir, String(filename))
-    if (watchedMembers.has(file)) note(file)
+    // A new binding may not yet have a local revision naming its closure.
+    // Retain its edits until recovery derives that membership; Git's own
+    // writes must never feed the edit cluster back into itself.
+    const relative = path.relative(sourceDir, file).split(path.sep)
+    if (watchedMembers.has(file) || (!membersReady() && !relative.includes('.git'))) note(file)
   })
 }
 
@@ -101,22 +105,64 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   const runtimes = new Map()
   const starts = new Map()
   const repositoryStarts = new Map()
-  const startupWaiters = []
-  let activeStartups = 0
+  const repositoryRecoveries = new Map()
+  // Lifetime tokens only; the bindings file remains the source of current data.
+  const bindingGenerations = new Map()
+  const bindingGeneration = Symbol('binding generation')
+  function observeBinding(project, value) {
+    let generation = bindingGenerations.get(project)
+    if (!generation || !isDeepStrictEqual(generation.value, value)) {
+      generation = { value: structuredClone(value) }
+      bindingGenerations.set(project, generation)
+    }
+    return generation
+  }
+  function bindingIsCurrent(item) {
+    const value = load()[item.project]
+    return value !== undefined && item[bindingGeneration] === observeBinding(item.project, value)
+  }
+  let closed = false
+  function cancelledStart(project) {
+    return Object.assign(new Error(`${project}: source startup was cancelled by unbind or close`), { code: 'ERR_SOURCE_START_CANCELLED' })
+  }
+  function assertCurrentStart(item, reservation) {
+    if (closed || starts.get(item.project) !== reservation || !bindingIsCurrent(item)) throw cancelledStart(item.project)
+  }
+  function startupLimiter() {
+    const waiters = []
+    let active = 0
+    return async run => {
+      if (active >= STARTUP_CONCURRENCY) await new Promise(resolve => waiters.push(resolve))
+      else active++
+      try { return await run() } finally {
+        const next = waiters.shift()
+        if (next) next()
+        else active--
+      }
+    }
+  }
+  // Local preparation cannot borrow a slot held by network recovery. A later
+  // welcome can add bindings while all four recovery operations are waiting.
+  const withStartupSlot = startupLimiter()
+  const withRecoverySlot = startupLimiter()
+  // Object identity is the runtime generation: rebinding the same project
+  // cannot make work captured from its removed runtime current again.
+  const runtimeIsActive = runtime => runtimes.get(runtime.item.project) === runtime
 
-  async function withStartupSlot(run) {
-    if (activeStartups >= STARTUP_CONCURRENCY) await new Promise(resolve => startupWaiters.push(resolve))
-    else activeStartups++
-    try { return await run() } finally {
-      const next = startupWaiters.shift()
-      if (next) next()
-      else activeStartups--
+  async function serializeRepository(pending, repository, run, withSlot) {
+    const previous = pending.get(repository) || Promise.resolve()
+    const starting = previous.catch(() => {}).then(() => withSlot(run))
+    pending.set(repository, starting)
+    try { return await starting } finally {
+      if (pending.get(repository) === starting) pending.delete(repository)
     }
   }
 
-  async function initializeRepository(item, options) {
+  async function initializeRepository(item, reservation) {
     const repository = await withStartupSlot(async () => {
+      assertCurrentStart(item, reservation)
       await fs.promises.mkdir(item.sourceDir, { recursive: true })
+      assertCurrentStart(item, reservation)
       const sourceDir = await fs.promises.realpath(item.sourceDir)
       let commonDir
       try {
@@ -133,13 +179,27 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       }
       return fs.promises.realpath(commonDir)
     })
-    const previous = repositoryStarts.get(repository) || Promise.resolve()
-    // A failed binding releases the repository for its other worktrees.
-    const starting = previous.catch(() => {}).then(() => withStartupSlot(() => initialize(item, options)))
-    repositoryStarts.set(repository, starting)
-    try { return await starting } finally {
-      if (repositoryStarts.get(repository) === starting) repositoryStarts.delete(repository)
-    }
+    return serializeRepository(repositoryStarts, repository, async () => {
+      assertCurrentStart(item, reservation)
+      const runtime = await initialize(item, reservation)
+      runtime.repository = repository
+      return runtime
+    }, withStartupSlot)
+  }
+
+  function finishStartup(runtime) {
+    if (!runtimeIsActive(runtime)) return Promise.resolve(runtime)
+    if (runtime.startupRecovery) return runtime.startupRecovery
+    if (runtime.startupStarted) return Promise.resolve(runtime)
+    runtime.startupStarted = true
+    const recovering = serializeRepository(repositoryRecoveries, runtime.repository,
+      () => runtimeIsActive(runtime) ? runtime.recoverStartup() : runtime, withRecoverySlot)
+    runtime.startupRecovery = recovering
+    recovering.then(
+      () => { runtime.startupRecovery = null },
+      () => { runtime.startupRecovery = null },
+    )
+    return recovering
   }
 
   // Live-viewing predicate, mirroring isLiveViewingContext/isViewedFromViewing
@@ -291,7 +351,14 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     fs.renameSync(pending, bindingsFile)
   }
   function records() {
-    return Object.entries(load()).map(([project, value]) => ({ project, ...(typeof value === 'string' ? { sourceDir: value } : value) }))
+    const all = load()
+    for (const project of bindingGenerations.keys()) {
+      if (!Object.hasOwn(all, project)) bindingGenerations.delete(project)
+    }
+    return Object.entries(all).map(([project, value]) => ({
+      project, ...(typeof value === 'string' ? { sourceDir: value } : value),
+      [bindingGeneration]: observeBinding(project, value),
+    }))
   }
   function record(project) { return records().find(item => item.project === project) || null }
 
@@ -432,8 +499,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     return { project, ref, revision }
   }
 
-  async function initialize(item, { prepareOnly = false } = {}) {
+  async function initialize(item, reservation) {
     await ensureRepo(item)
+    assertCurrentStart(item, reservation)
     let runtime
     const sync = createProjectSync({
       sourceDir: item.sourceDir,
@@ -547,6 +615,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // path sets it; the startup sweep does not, and that distinction is the
     // difference between a useful warning and a flood.
     const settleEditCluster = async ({ fromEdit = false, trigger = 'watch', triggerFile = null } = {}) => {
+      if (!runtimeIsActive(runtime)) return
       const rel = triggerFile ? path.relative(item.sourceDir, triggerFile).split(path.sep).join('/') : null
       log.info(`${item.project}: settle via ${trigger}${rel && !rel.startsWith('..') ? ` (${rel})` : ''}`)
       // Coalesce with the recovery sweep: while this settle runs, the tree is
@@ -563,6 +632,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         // and leave no trace anywhere -- no log, no retry, no state change. That
         // silence is what made "in-app editing does nothing" cost hours to find.
         const result = await sync.editClusterSettled()
+        if (!runtimeIsActive(runtime)) return
         if (result && result.ok === false) {
           log.warn(`${item.project}: proposal not accepted: ${result.status || 'unknown'}`)
           // AND SAY IT WHERE A PERSON IS. The log line above is on the machine
@@ -644,73 +714,80 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       onPublishFailed: onRemotePublishFailed,
       log,
     }) : null
+    // The filter must be populated locally before the watcher is advertised:
+    // an installed watcher with an empty filter would silently drop edits.
+    await refreshWatchedMembers()
+    // No await separates this check from watcher creation and insertion.
+    // A removed reservation therefore cannot publish a runtime after teardown.
+    try { assertCurrentStart(item, reservation) } catch (error) { cluster.close(); throw error }
     watcher = createRuntimeSourceWatcher({
       sourceDir: item.sourceDir,
       watchedMembers,
+      membersReady: () => watchedMembers.size > 0,
       note: file => cluster.note(file),
       watch,
     })
     watcher.on('error', error => log.warn(`${item.project}: source watcher failed: ${error.message}`))
-    const remoteTimer = remoteBridge ? setInterval(
-      () => remoteBridge.poll().catch(error => log.warn(`${item.project}: remote Git poll failed: ${error.message}`)),
-      Math.max(15, Number(item.pollSeconds) || 60) * 1000,
-    ) : null
-    remoteTimer?.unref?.()
+    function startRemotePolling() {
+      if (!runtimeIsActive(runtime) || !remoteBridge || runtime.remoteTimer) return
+      runtime.remoteTimer = setInterval(
+        () => {
+          if (runtimeIsActive(runtime)) void remoteBridge.poll().catch(error => log.warn(`${item.project}: remote Git poll failed: ${error.message}`))
+        },
+        Math.max(15, Number(item.pollSeconds) || 60) * 1000,
+      )
+      runtime.remoteTimer.unref?.()
+    }
     // The refusal reporters ride on the runtime so the recovery sweep can use
     // the same path a refused settle does. `recoveryProbeRefused` says the
     // visible refusal is the probe's, so only the probe clears it.
-    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, clearSyncRefusal, recoveryProbeRefused: false }
+    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer: null, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, clearSyncRefusal, recoveryProbeRefused: false, startRemotePolling, recoverStartup }
     runtimes.set(item.project, runtime)
-    // Prepare-only startup for explicit room transactions: the runtime exists
-    // (binding, watcher, cluster) but neither recover() nor the startup settle
-    // runs, so a cold room cannot publish its stale tree ahead of the
-    // requested edit. Ordinary daemon startup passes no options and keeps
-    // both. A runtime that already exists is returned as-is either way.
-    if (!prepareOnly) {
+    // Explicit room transactions can use the local runtime without publishing
+    // its retained tree first. Ordinary startup runs this only after every
+    // eligible binding has completed local registration.
+    async function recoverStartup() {
+      if (!runtimeIsActive(runtime)) return runtime
+      startRemotePolling()
       await sync.recover()
-    }
-    await refreshWatchedMembers()
-    // Re-derive what the working tree says, once, at startup.
-    //
-    // An edit made while this daemon was down reaches nothing otherwise. The
-    // The watcher starts after the edit, so no event fires and recover() cannot
-    // help: it only re-pushes a revision already at `localRef`, and the missed
-    // edit never became one. The debouncer is pure memory, so anything pending
-    // when the process died is gone too.
-    //
-    // The file therefore only reached the server when the author happened to
-    // edit again — the settle stages the whole tree, so a later edit swept it
-    // in. That is convergence by coincidence: one edit inside the window
-    // followed by a pause was never submitted at all, silently and forever.
-    //
-    // This is a re-derivation, not a queue: nothing remembers the missed edit
-    // because the working tree already does. It is also idempotent — `settle()`
-    // compares its tree against the shared one and returns `equal-tree` without
-    // pushing when they match, so a startup with nothing outstanding costs a
-    // comparison and submits nothing.
-    //
-    // Skipped for prepare-only startup (see above): the explicit transaction
-    // that follows captures the current tree as its own baseline instead.
-    if (!prepareOnly) {
+      if (!runtimeIsActive(runtime)) return runtime
+      await refreshWatchedMembers()
+      if (!runtimeIsActive(runtime)) return runtime
+      // Re-derive edits made while the daemon was down: they emitted no event
+      // to this watcher and were never captured at localRef for recover(). The
+      // ordinary settle compares trees and captures any outstanding edit.
       await settleEditCluster({ trigger: 'startup' })
+      if (!runtimeIsActive(runtime)) return runtime
+      if (remoteBridge) await remoteBridge.poll()
+      return runtime
     }
-    if (remoteBridge) await remoteBridge.poll()
     return runtime
   }
 
-  function start(item, { prepareOnly = false } = {}) {
+  function start(item, { prepareOnly = false, deferRemotePoll = false } = {}) {
+    if (closed || !bindingIsCurrent(item)) return Promise.reject(cancelledStart(item.project))
     if (item.sourceOwner) {
       return Promise.reject(new Error(`projection ${item.project} has no runtime; source owner ${item.sourceOwner} is the sole watcher`))
     }
     if (runtimes.has(item.project)) return Promise.resolve(runtimes.get(item.project))
-    if (starts.has(item.project)) return starts.get(item.project)
-    const starting = Promise.resolve().then(() => initializeRepository(item, { prepareOnly }))
-    starts.set(item.project, starting)
-    starting.then(
-      () => starts.delete(item.project),
-      () => starts.delete(item.project),
-    )
-    return starting
+    let reservation = starts.get(item.project)
+    if (!reservation) {
+      reservation = {}
+      starts.set(item.project, reservation)
+      reservation.promise = Promise.resolve().then(() => initializeRepository(item, reservation))
+      // An old completion must not remove a replacement project's reservation.
+      const clear = () => { if (starts.get(item.project) === reservation) starts.delete(item.project) }
+      reservation.promise.then(clear, clear)
+    }
+    return reservation.promise.then(async runtime => {
+      if (!runtimeIsActive(runtime)) throw cancelledStart(item.project)
+      if (!prepareOnly) return finishStartup(runtime)
+      if (!deferRemotePoll) {
+        runtime.startRemotePolling()
+        if (runtime.remoteBridge) await runtime.remoteBridge.poll()
+      }
+      return runtime
+    })
   }
 
   function bindSource(project, sourceDir, metadata = {}) {
@@ -760,9 +837,13 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const value = { ...prior, sourceDir: absolute, bindingId: prior.bindingId || bindingId(project, absolute), ...definedMetadata }
     all[project] = value
     save(all)
+    const previousGeneration = bindingGenerations.get(project)
+    const generation = observeBinding(project, value)
+    if (previousGeneration !== generation) starts.delete(project)
     const runtime = runtimes.get(project)
     if (runtime) {
       Object.assign(runtime.item, value)
+      runtime.item[bindingGeneration] = generation
       runtime.sync.setDocumentRoots(value.documentRoots || [])
     }
     // A binding change resets the recovery-probe backoff timing, so the next
@@ -785,10 +866,12 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const existingDir = typeof existing === 'string' ? existing : existing.sourceDir
     if (sourceDir && path.resolve(sourceDir) !== path.resolve(existingDir)) throw new Error(`Project ${project} is bound to ${existingDir}`)
     const runtime = runtimes.get(project)
+    bindingGenerations.delete(project)
+    starts.delete(project)
+    runtimes.delete(project)
     runtime?.cluster.close()
     runtime?.watcher.close()
     if (runtime?.remoteTimer) clearInterval(runtime.remoteTimer)
-    runtimes.delete(project)
     recoveryProbeFailures.delete(project)
     delete all[project]
     save(all)
@@ -796,6 +879,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   async function sync(projects = [], { prepareOnly = false } = {}) {
+    const startedAt = Date.now()
     const byName = new Map(projects.map(project => [project.name, project]))
     const failures = []
     // Worlds ownership still gates: a checkout mapped to another environment
@@ -806,6 +890,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // runtime, no watcher, and no line anywhere.
     const items = records().filter(item => !item.sourceOwner
       && (typeof ownsSourceDir !== 'function' || ownsSourceDir(item.sourceDir)))
+    const prepared = []
     let next = 0
     // Recovery may wait on a remote push. Do not leave every later binding
     // unwatched behind it, or launch one Git recovery per binding at once.
@@ -821,15 +906,33 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           log.warn(`${item.project}: no server metadata in the project list — starting from the local binding`)
         }
         try {
-          await (starts.get(item.project)
-            || start({ ...item, mainFile: project?.mainFile || item.mainFile || null }, { prepareOnly }))
+          prepared.push(await start({ ...item, mainFile: project?.mainFile || item.mainFile || null }, { prepareOnly: true, deferRemotePoll: !prepareOnly }))
         } catch (error) {
+          if (error.code === 'ERR_SOURCE_START_CANCELLED') continue
           await reportSourceStartupWarning(item, `watcher initialization failed: ${error.message}`)
           failures.push(new Error(`${item.project}: ${error.message}`, { cause: error }))
         }
       }
     }
     await Promise.all(Array.from({ length: Math.min(STARTUP_CONCURRENCY, items.length) }, () => startNext()))
+    log.info(`source watcher registration completed: ${prepared.length}/${items.length} eligible bindings in ${Date.now() - startedAt}ms`)
+    // No recovery, proposal admission or initial remote poll belongs ahead of
+    // another binding's local watcher. The daemon already runs sync() in the
+    // background; its promise still covers recovery failures and completion.
+    if (!prepareOnly) {
+      let recoveryNext = 0
+      async function recoverNext() {
+        while (recoveryNext < prepared.length) {
+          const runtime = prepared[recoveryNext++]
+          try { await finishStartup(runtime) } catch (error) {
+            await reportSourceStartupWarning(runtime.item, `startup recovery failed: ${error.message}`)
+            failures.push(new Error(`${runtime.item.project}: ${error.message}`, { cause: error }))
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(STARTUP_CONCURRENCY, prepared.length) }, () => recoverNext()))
+      log.info(`source startup recovery completed: ${prepared.length} bindings, ${failures.length} failures, ${Date.now() - startedAt}ms since registration began`)
+    }
     if (failures.length) {
       const summary = failures.map(failure => failure.message).join('; ')
       throw new AggregateError(failures, `${failures.length} project Git sync binding${failures.length === 1 ? '' : 's'} failed: ${summary}`)
@@ -1116,13 +1219,18 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   async function closeAll() {
+    closed = true
+    starts.clear()
+    bindingGenerations.clear()
     if (recoveryTimer) clearInterval(recoveryTimer)
-    for (const runtime of runtimes.values()) {
+    const closing = [...runtimes.values()]
+    // Invalidate the entire batch before the first asynchronous watcher close.
+    runtimes.clear()
+    for (const runtime of closing) {
       runtime.cluster.close()
       if (runtime.remoteTimer) clearInterval(runtime.remoteTimer)
       await runtime.watcher.close()
     }
-    runtimes.clear()
   }
 
   return {

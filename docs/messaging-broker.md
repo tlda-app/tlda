@@ -84,9 +84,13 @@ count, not a backlog. `NOTIFY_CTL` keeps every notice. The publish carries a
 message id, so a retried publish inside `duplicateWindow` is stored once.
 
 **The MCP consumes, shows and acknowledges.** `mcp-server/lib/broker-inbox.mjs`
-binds the agent's two consumers after the harness's first request (or 60s
-after start, whichever is first), reads `ctl` ahead of `msg`, surfaces each
-notice through the harness channel, and acknowledges it. A notice the harness
+binds the agent's two consumers once the harness can hear a notice: for
+Claude when it has listed the MCP's tools, for the other harnesses at their
+first request or 60s after start. It reads `ctl` ahead of `msg`, surfaces each
+notice through the harness channel, and acknowledges it. Until a Claude has
+called a tool, a notice shown may have reached no listener, so it is handed
+back and shown again after 15, 30, 60, 120 and 240s, then acknowledged; a
+woken Claude has no prompt, and this notice starts its first turn. A notice the harness
 could not surface is negatively acknowledged with a delay and comes back; a
 malformed one is terminated. A notice taken and never answered (the process
 died holding it) is redelivered after `ackWait`.

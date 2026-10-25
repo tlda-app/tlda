@@ -32,6 +32,7 @@ src
 # Only the server's shared reader/history modules enter this build context.
 !mcp-server
 mcp-server/*
+!mcp-server/format-annotation.mjs
 !mcp-server/lib
 mcp-server/lib/*
 !mcp-server/lib/document-reader.mjs
@@ -40,6 +41,7 @@ mcp-server/lib/*
 !mcp-server/lib/deck-capture.mjs
 !mcp-server/lib/document-view.mjs
 !mcp-server/lib/thread-filter-normalize.mjs
+!mcp-server/lib/capture-failure.mjs
 !src
 src/*
 !src/fleet

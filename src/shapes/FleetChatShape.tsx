@@ -77,7 +77,7 @@ import { labelsForAgent } from '../../shared/fleet-labels.mjs'
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 import { ACTIVITY_DELIVERY_STAGES } from '../../shared/activity-delivery-counters.mjs'
 import { formatFleetAgentModel, formatFleetAgentSpawnOptions } from './FleetAgentDirectoryModel'
-import { useFleetAgents, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
 import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequest, threadWindow } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
@@ -107,7 +107,8 @@ import { linkifyDocRefs, linkifyArrowRefs, linkifyAtRefs, linkifyLabelRefs, link
 import { prettyFoldKey } from './fleet-chat-fold-key.mjs'
 import { fetchProofInfo, fetchTheoremMap } from '../docInfoCache'
 import { PDF_HEIGHT } from '../layoutConstants'
-import { Terminal } from 'xterm'
+import type { Terminal } from 'xterm'
+import { useXterm } from './lazyXterm'
 import { FleetHudRenderGate } from './useIsInViewport'
 import {
   dispatchManagedAnnotationViewerHide,
@@ -579,7 +580,7 @@ type TerminalOutputFrame = {
 
 // Hover mode: read-only snapshot that resets on each server push.
 // Pinned mode: stays open, shows input bar for sending commands, resizable.
-function TerminalHoverPane({ agentId, agentName, pinned, terminalInputAllowed: advertisedTerminalInputAllowed, anchorRef, onDismiss, onMouseEnter, onMouseLeave }: {
+type TerminalHoverPaneProps = {
   agentId: string
   agentName: string
   pinned: boolean
@@ -588,7 +589,31 @@ function TerminalHoverPane({ agentId, agentName, pinned, terminalInputAllowed: a
   onDismiss: () => void
   onMouseEnter: () => void
   onMouseLeave: () => void
-}) {
+}
+
+// The pane appears once xterm has loaded; until then there is nothing to show.
+// A failed load is shown where the pane would open, with a retry.
+function TerminalHoverPane(props: TerminalHoverPaneProps) {
+  const { xterm, error, retry } = useXterm()
+  if (xterm) return <TerminalHoverPaneLoaded {...props} Terminal={xterm.Terminal} />
+  if (!error) return null
+  const rect = props.anchorRef.current?.getBoundingClientRect()
+  return createPortal(
+    <div
+      className="fleet-terminal-load-failed"
+      role="alert"
+      style={{ position: 'fixed', left: rect?.left ?? 16, top: rect ? rect.bottom + 4 : 16, zIndex: 100000, background: '#1a1a1a', color: '#ddd', font: "12px 'SF Mono', Menlo, monospace", padding: '6px 10px', borderRadius: 4, display: 'flex', gap: 8, alignItems: 'center' }}
+      onMouseEnter={props.onMouseEnter}
+      onMouseLeave={props.onMouseLeave}
+    >
+      <span>Terminal failed to load: {error}</span>
+      <button type="button" onClick={retry}>Retry</button>
+    </div>,
+    document.body,
+  )
+}
+
+function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllowed: advertisedTerminalInputAllowed, anchorRef, onDismiss, onMouseEnter, onMouseLeave, Terminal }: TerminalHoverPaneProps & { Terminal: typeof import('xterm').Terminal }) {
   // The pane is portaled to <body> so it's OUTSIDE the chat shape's opacity group
   // (the chat sits at a semi-transparent resting opacity; a child can't be more
   // opaque than its parent). Rendered fixed, anchored to the chat input's bottom
@@ -2814,10 +2839,33 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     }
   }, [setScroller])
 
+  // One ResizeObserver per scroller element, kept across the effect below. The
+  // effect re-runs whenever tailTop()'s identity changes — after every row
+  // measurement — and used to re-measure the scroller with getComputedStyle and
+  // clientHeight and construct a fresh observer each time, whose first callback
+  // applied and rendered once more. In Skip's tab that path was a forced style
+  // and layout per arrival in every mounted panel. Between resizes the scroller's
+  // height is the one the observer last reported, so the re-run applies that.
+  const scrollerObservationRef = useRef<{
+    el: HTMLElement
+    observer: ResizeObserver
+    height: number
+    paddingBottom: number
+    paddingCache: AnchoredPaddingCache
+  } | null>(null)
+  const applyViewportRef = useRef<(nextHeight: number, paddingBottom: number) => void>(() => {})
+  useEffect(() => () => {
+    scrollerObservationRef.current?.observer.disconnect()
+    scrollerObservationRef.current = null
+  }, [])
+
   useLayoutEffect(() => {
     const el = scrollerRef.current
-    if (!el) return
-    let paddingCache: AnchoredPaddingCache = null
+    if (!el) {
+      scrollerObservationRef.current?.observer.disconnect()
+      scrollerObservationRef.current = null
+      return
+    }
     const apply = (nextHeight: number, paddingBottom: number) => {
       tailEpsRef.current = ANCHORED_BOTTOM_TOLERANCE_PX + paddingBottom
       departEpsRef.current = ANCHORED_FOLLOW_OFF_TOLERANCE_PX + paddingBottom
@@ -2826,7 +2874,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // whenever tailTop()'s identity changes — i.e. after any row measuring —
       // so it cannot tell the two apart from the fact that it ran. The height
       // it was handed can, and the ref carries it across the effect's many
-      // re-creations.
+      // re-runs.
       const previousHeight = appliedViewportHeightRef.current
       const viewportResized = Number.isFinite(previousHeight) && Math.abs(nextHeight - previousHeight) > 0.5
       appliedViewportHeightRef.current = nextHeight
@@ -2846,19 +2894,31 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       else modelTopRef.current = Math.max(0, Math.min(modelTopRef.current, nextTailTop))
       setGeometryVersion(version => version + 1)
     }
-    // The first pass has no entry to read, so it measures once.
-    const initial = anchoredViewportGeometry(el)
-    paddingCache = { total: initial.padding, bottom: initial.paddingBottom }
-    apply(initial.viewportHeight, initial.paddingBottom)
-    const observer = new ResizeObserver(entries => {
-      const entry = entries[entries.length - 1]
-      if (!entry) return
-      const next = anchoredGeometryFromEntry(el, entry, paddingCache)
-      paddingCache = next.cache
-      apply(next.viewportHeight, next.paddingBottom)
-    })
-    observer.observe(el)
-    return () => observer.disconnect()
+    applyViewportRef.current = apply
+    let observed = scrollerObservationRef.current
+    if (observed?.el !== el) {
+      observed?.observer.disconnect()
+      // A new scroller has no entry to read yet, so it measures once.
+      const initial = anchoredViewportGeometry(el)
+      const observation = {
+        el,
+        observer: new ResizeObserver(entries => {
+          const entry = entries[entries.length - 1]
+          if (!entry) return
+          const next = anchoredGeometryFromEntry(el, entry, observation.paddingCache)
+          observation.paddingCache = next.cache
+          observation.height = next.viewportHeight
+          observation.paddingBottom = next.paddingBottom
+          applyViewportRef.current(next.viewportHeight, next.paddingBottom)
+        }),
+        height: initial.viewportHeight,
+        paddingBottom: initial.paddingBottom,
+        paddingCache: { total: initial.padding, bottom: initial.paddingBottom } as AnchoredPaddingCache,
+      }
+      observation.observer.observe(el)
+      scrollerObservationRef.current = observed = observation
+    }
+    apply(observed.height, observed.paddingBottom)
   }, [tailTop])
 
   useLayoutEffect(() => {
@@ -3645,6 +3705,15 @@ function FleetChatInner({ shape }: { shape: any }) {
   // The chat owns its subscription-fed event buffer.
   const chatEventBufferKey = dnfFilter ? `chat:${shape.id}` : null
   const liveEvents = useFleetEvents(dnfFilter, frameId, chatEventBufferKey)
+  // A sender or recipient the tab does not hold would show as a bare ID; fetch it.
+  useEffect(() => {
+    const ids: string[] = []
+    for (const ev of liveEvents) {
+      if (typeof ev.from === 'string') ids.push(ev.from)
+      if (Array.isArray(ev.recipients)) ids.push(...ev.recipients)
+    }
+    ensureFleetAgentsHeld(ids)
+  }, [liveEvents])
   const tasks = useFleetTasks(frameId)
   const thinkingAgents = useFleetThinking(dnfFilter, frameId)
   const compactingAgents = useFleetCompacting(dnfFilter, frameId)

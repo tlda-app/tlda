@@ -52,6 +52,8 @@ versioned. The tool schema describes the currently supported selector syntax.
 
 Use `thread()` to read a complete conversation or task history. Results may be
 paginated; fetch every page before drawing a conclusion from the thread.
+See [Reading history and marking up chat](agent-history-and-chat-tools.md) for
+`search`, `chat_mark`, `chat_plan` and `card`.
 
 ## Work an obligation
 

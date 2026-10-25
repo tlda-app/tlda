@@ -79,7 +79,7 @@ import { ClusterTool } from './tools/ClusterTool'
 import { TerminalTool } from './tools/TerminalTool'
 import { PlaybackTool } from './tools/PlaybackTool'
 import { FleetVideoShapeUtil } from './shapes/FleetVideoShape'
-import { LiveRoomAudio } from './livekit/LiveRoomAudio'
+import { LiveRoomController } from './livekit/LiveRoomController'
 import { RibbonEraserTool } from './tools/RibbonEraserTool'
 import { RibbonHighlightTool } from './tools/RibbonHighlightTool'
 import { initSignalConnection, teardownSignalConnection, dispatchSignalDirect, broadcastCamera, broadcastPresenter, onBuildStatusSignal, onCompareSignal, type BuildError, type BuildWarning } from './useYjsSync'
@@ -673,7 +673,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
   usePanMode(editorRef)
 
   // Sample pan-gesture frame-health into the client log (no UI; sink-only metric)
-  usePanPerfLog(editorRef, editorMounted)
+  usePanPerfLog(editorRef, editorMounted, document.name)
 
   // Capture a JS self-profile whenever the main thread stalls, so a real stack
   // names what is eating it instead of it being inferred (no UI; capped + rate-limited)
@@ -1321,7 +1321,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
         <FollowingBadge />
         <PlaybackPill state={playbackState} />
         {editorRef.current && (
-          <LiveRoomAudio
+          <LiveRoomController
             projectName={document.name}
             editor={editorRef.current}
           />

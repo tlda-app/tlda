@@ -1,114 +1,107 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-import {
-  annotateReleased,
-  linkTargetSource,
-  parseScheduleData,
-  releasedSources,
-  scheduleYear,
-  sessionDateIso,
-} from './book-release.mjs'
+import { annotateReleased, documentReady, readReleaseRule } from './book-release.mjs'
 
-// A schedule in the real file's syntax: escaped brackets, a double-quoted
-// payload, a unicode minus, a date range, a spring row. Small enough to
-// assert by hand, shaped exactly like SCHEDULE_CONTENT.
-const PY = `SCHEDULE_DATES = [
-    'Th Aug 27',
-    'T Sep 1',
-    'Th Sep 3',
-    'T Jan 5',
-    'Dec 10-19',
-]
+// The course's current files, copied from qtm285-1 at 39883d731: its real
+// bin/generate-index.py and the real front matter of chapters (bodies omitted;
+// the rule reads only the front matter).
+const COURSE = new URL('./fixtures/course-release/', import.meta.url)
+const course = path => readFileSync(new URL(path, COURSE), 'utf8')
 
-SCHEDULE_CONTENT = [
-    ('section', 'Part 1: One-Sample Inference'),
-    ('session', '[Intro](chapters/chapter-social-pressure-experiment.qmd) \\u00b7 *[HW \\u22121](homework/homework-setup.html) out \\\\[[download zip](homework/handouts/homework-setup-handout.zip)\\\\]*'),
-    ('session', "[Sampling](chapters/chapter-sampling.qmd)"),
-    ('session', '[Estimates](chapters/chapter-point-and-interval-estimates.qmd) \\u00b7 *HW 0 due \\\\[[solutions](homework/homework-descriptive-solutions.html)\\\\] \\u00b7 [HW 1](homework/homework-calibration.html) out \\\\[[download zip](homework/handouts/homework-calibration-handout.zip)\\\\]*'),
-    ('session', '[Spring Chapter](chapters/chapter-spring.qmd)'),
-    ('session', '**Exam 1**'),
-]
+test('the accepted ready values come from the course file, not from this module', () => {
+  assert.deepEqual([...readReleaseRule(course('bin/generate-index.py')).values].sort(), ['1', 'on', 'true', 'yes'])
+  // A course that widened or narrowed the rule changes the answer here with no edit in tlda.
+  const changed = course('bin/generate-index.py').replace('READY_VALUES = {"true", "yes", "on", "1"}', 'READY_VALUES = {"released"}')
+  assert.deepEqual([...readReleaseRule(changed).values], ['released'])
+  assert.equal(documentReady('---\nready: released\n---\n', readReleaseRule(changed)), true)
+  assert.equal(documentReady('---\nready: true\n---\n', readReleaseRule(changed)), false)
+})
+
+test('a rule that cannot be read throws, naming why, instead of defaulting', () => {
+  assert.throws(() => readReleaseRule(''), /is empty/)
+  assert.throws(() => readReleaseRule(null), /is empty/)
+  assert.throws(() => readReleaseRule('SCHEDULE_DATES = []\n'), /unsupported release rule.*READY_LINE/)
+  assert.throws(() => readReleaseRule('READY_LINE = re.compile(r"^ready\\s*:\\s*(\\S+)", re.M)\n'), /unsupported release rule.*READY_VALUES/)
+})
+
+// A generator that spells the rule any other way has changed the rule. tlda refuses it
+// rather than interpreting it as if its own copy still agreed.
+test('a changed rule is refused as unsupported, never read as the current one', () => {
+  const real = course('bin/generate-index.py')
+  const edit = (from, to) => { assert.ok(real.includes(from), `the course file still contains ${from}`); return real.replace(from, to) }
+  const READY_LINE = 'READY_LINE = re.compile(r"^ready\\s*:\\s*(\\S+)", re.M)'
+  const READY_VALUES = 'READY_VALUES = {"true", "yes", "on", "1"}'
+  for (const [label, changed, pattern] of [
+    ['a different key (approved)', edit(READY_LINE, 'READY_LINE = re.compile(r"^approved\\s*:\\s*(\\S+)", re.M)'), /READY_LINE/],
+    ['a different flag on the pattern', edit(READY_LINE, 'READY_LINE = re.compile(r"^ready\\s*:\\s*(\\S+)")'), /READY_LINE/],
+    ['single-quoted values', edit(READY_VALUES, "READY_VALUES = {'true', 'yes'}"), /READY_VALUES/],
+    ['a list, not a set', edit(READY_VALUES, 'READY_VALUES = ["true", "yes"]'), /READY_VALUES/],
+    ['a set() call', edit(READY_VALUES, 'READY_VALUES = set(["true"])'), /READY_VALUES/],
+    ['values built by name', edit(READY_VALUES, 'READY_VALUES = {TRUE_WORD}'), /READY_VALUES/],
+    ['an empty set', edit(READY_VALUES, 'READY_VALUES = {}'), /READY_VALUES/],
+    ['a set spread over lines', edit(READY_VALUES, 'READY_VALUES = {\n    "true",\n}'), /READY_VALUES/],
+    ['adjacent literals with no comma, which Python concatenates', edit(READY_VALUES, 'READY_VALUES = {"true""x"}'), /READY_VALUES/],
+    ['literals separated by a space only', edit(READY_VALUES, 'READY_VALUES = {"true" "x"}'), /READY_VALUES/],
+    ['a leading comma', edit(READY_VALUES, 'READY_VALUES = {, "true"}'), /READY_VALUES/],
+    ['an escaped value', edit(READY_VALUES, 'READY_VALUES = {"tr\\u0075e"}'), /READY_VALUES/],
+  ]) {
+    assert.throws(() => readReleaseRule(changed), error => /unsupported release rule/.test(error.message) && pattern.test(error.message), label)
+  }
+  // A single trailing comma is part of the same literal and is allowed.
+  assert.deepEqual([...readReleaseRule(edit(READY_VALUES, 'READY_VALUES = {"true", "yes",}')).values], ['true', 'yes'])
+  // The values are taken as written: the course lowercases the document's value and not
+  // its own set, so an uppercase entry can never match, here as in Python.
+  const uppercase = readReleaseRule(edit(READY_VALUES, 'READY_VALUES = {"True"}'))
+  assert.deepEqual([...uppercase.values], ['True'])
+  assert.equal(documentReady('---\nready: true\n---\n', uppercase), false)
+})
+
+test("real course documents: ready is the document's own front matter, absent is not ready", () => {
+  const rule = readReleaseRule(course('bin/generate-index.py'))
+  assert.equal(documentReady(course('chapters/chapter-concentration.qmd'), rule), true)
+  assert.equal(documentReady(course('chapters/chapter-mean-and-variance-of-an-average.qmd'), rule), true)
+  assert.equal(documentReady(course('homework/homework-comparing-estimators.qmd'), rule), true)
+  assert.equal(documentReady(course('chapters/chapter-bootstrap.qmd'), rule), false, 'no ready line')
+  assert.equal(documentReady(course('chapters/chapter-sampling.qmd'), rule), false, 'no ready line')
+})
+
+test('document_ready edge cases, as the course reads them', () => {
+  const rule = readReleaseRule(course('bin/generate-index.py'))
+  const doc = frontMatter => `---\n${frontMatter}\n---\nbody\n`
+  assert.equal(documentReady(doc('ready: "True"'), rule), true, 'quotes and case are ignored')
+  assert.equal(documentReady(doc("ready: 'yes'"), rule), true)
+  assert.equal(documentReady(doc('ready: false'), rule), false)
+  assert.equal(documentReady(doc('ready: later'), rule), false)
+  assert.equal(documentReady(doc('title: x'), rule), false)
+  assert.equal(documentReady('ready: true\nno front matter delimiters\n', rule), false)
+  assert.equal(documentReady('---\nready: true\n(never closed)\n', rule), false)
+  assert.equal(documentReady('# ready: true\n', rule), false)
+  assert.equal(documentReady(null, rule), false)
+  assert.equal(documentReady(undefined, rule), false)
+  // The word in the body is not the front matter.
+  assert.equal(documentReady('---\ntitle: x\n---\nready: true\n', rule), false)
+})
+
+test("agrees with the course's own document_ready on every case", () => {
+  const rule = readReleaseRule(course('bin/generate-index.py'))
+  const cases = [
+    course('chapters/chapter-concentration.qmd'), course('chapters/chapter-bootstrap.qmd'), course('homework/homework-comparing-estimators.qmd'),
+    '---\nready: "True"\n---\n', "---\nready: 'yes'\n---\n", '---\nready: false\n---\n', '---\nready: on\n---\n', '---\nready:1\n---\n',
+    '---\ntitle: x\nready:   true  \n---\n', '---\nready: true\n', 'ready: true\n', '---\nx: 1\n---\nready: true\n', '', '---\n---\n',
+  ]
+  const script = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("generate_index", sys.argv[1])
+module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+cases = json.load(sys.stdin)
+print(json.dumps([module.document_ready("doc", lambda source: text) for text in cases]))
 `
-
-const INDEX = `---
-title: "Prediction, Inference, and Causality I"
-subtitle: "DATASCI 285 \\u00b7 Fall 2026"
----
-
-## Schedule
-`
-
-test('parses the real syntax: escapes, double quotes, unicode', () => {
-  const { dates, entries } = parseScheduleData(PY)
-  assert.deepEqual(dates, ['Th Aug 27', 'T Sep 1', 'Th Sep 3', 'T Jan 5', 'Dec 10-19'])
-  const kinds = entries.map(entry => entry.kind)
-  assert.deepEqual(kinds, ['section', 'session', 'session', 'session', 'session', 'session'])
-  // Escapes decoded the way Python decodes them: \\[ is a visible bracket.
-  assert.match(entries[1].payload, /\[download zip\]\(homework\/handouts\/homework-setup-handout\.zip\)/)
-})
-
-test('refuses rather than parses halfway', () => {
-  assert.throws(() => parseScheduleData('SCHEDULE_DATES = []\nSCHEDULE_CONTENT = []\n'), /empty/)
-  assert.throws(() => parseScheduleData('no schedules here'), /not found/)
-  assert.throws(
-    () => parseScheduleData('SCHEDULE_DATES = [\n]\nSCHEDULE_CONTENT = [\n]\n'),
-    /empty/,
-  )
-  assert.throws(() => scheduleYear('no subtitle here'), /no term year/)
-  assert.throws(() => sessionDateIso('someday', 2026), /unreadable meeting date/)
-})
-
-test('dates: ranges start, spring rolls the year', () => {
-  assert.equal(sessionDateIso('Th Aug 27', 2026), '2026-08-27')
-  assert.equal(sessionDateIso('Dec 10-19', 2026), '2026-12-10')
-  assert.equal(sessionDateIso('T Jan 5', 2026), '2027-01-05')
-  assert.equal(scheduleYear(INDEX), 2026)
-})
-
-test('link targets resolve to sources the way rolling_book_spec does', () => {
-  assert.equal(linkTargetSource('chapters/chapter-sampling.qmd'), 'chapters/chapter-sampling.qmd')
-  assert.equal(linkTargetSource('homework/homework-setup.html'), 'homework/homework-setup.qmd')
-  assert.equal(
-    linkTargetSource('homework/homework-descriptive-solutions.html'),
-    'homework/homework-descriptive.solutions.qmd',
-  )
-  assert.equal(linkTargetSource('chapters/chapter-x.qmd#section'), 'chapters/chapter-x.qmd')
-  assert.equal(linkTargetSource('https://example.com/x.html'), null)
-  assert.equal(linkTargetSource('/absolute/path.html'), null)
-  assert.equal(linkTargetSource('homework/handouts/hw.zip'), null)
-})
-
-test('today is included, future is not, unscheduled never is', () => {
-  const { dates, entries } = parseScheduleData(PY)
-  const year = scheduleYear(INDEX)
-  // The last day of the fall block: everything dated is out.
-  const released = releasedSources({ dates, entries, year, today: '2026-09-03' })
-  assert.deepEqual([...released].sort(), [
-    'chapters/chapter-point-and-interval-estimates.qmd',
-    'chapters/chapter-sampling.qmd',
-    'chapters/chapter-social-pressure-experiment.qmd',
-    'homework/homework-calibration.qmd',
-    'homework/homework-descriptive.solutions.qmd',
-    'homework/homework-setup.qmd',
-  ])
-  // One day earlier: Sep 3's session (estimates, HW1) has not happened.
-  const before = releasedSources({ dates, entries, year, today: '2026-09-02' })
-  assert.ok(!before.has('chapters/chapter-point-and-interval-estimates.qmd'))
-  assert.ok(!before.has('homework/homework-calibration.qmd'))
-  assert.ok(before.has('chapters/chapter-sampling.qmd'))
-  // The spring row and the exam row name sources only past their dates.
-  assert.ok(!released.has('chapters/chapter-spring.qmd'))
-  const spring = releasedSources({ dates, entries, year, today: '2027-01-05' })
-  assert.ok(spring.has('chapters/chapter-spring.qmd'))
-})
-
-test('sessions and dates must align, or nothing is released', () => {
-  const { entries } = parseScheduleData(PY)
-  assert.throws(
-    () => releasedSources({ dates: ['Th Aug 27'], entries, year: 2026, today: '2026-09-03' }),
-    /session entries but .* meeting dates/,
-  )
+  const run = spawnSync('python3', ['-c', script, new URL('bin/generate-index.py', COURSE).pathname], { input: JSON.stringify(cases), encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(cases.map(text => documentReady(text, rule)), JSON.parse(run.stdout))
 })
 
 test('annotation: data by the set, structure by rule', () => {
