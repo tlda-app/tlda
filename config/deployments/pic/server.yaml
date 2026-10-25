@@ -4,6 +4,11 @@
 # takes the same name from dist-overrides/manifest.webmanifest.
 appName: PIC
 
+# Public course files live on Pages. Keep the app shell until its Pages
+# classroom entry is available; private submitted/solution documents stay here.
+serveCourseContent: false
+classroomCourseUrl: https://qtm285.github.io/static/
+
 # Server settings for this deployment. Installed to ~/.config/tlda/server.yaml
 # by scripts/fly-entrypoint-live.sh. These were fly.*.toml [env] variables until
 # an unset one presented as a missing feature instead of an error.

@@ -72,6 +72,7 @@ import { viewFormat, hasSourceMapping } from '../shared/document-formats.mjs'
 import { resolveContainedPath } from './lib/path-containment.mjs'
 import { resolvePublishedAssetPath } from './lib/site-lib-asset.mjs'
 import { canonicalizeDocsRequest, createClassroomOutputAssetGate, isPublicFrameworkAsset } from './lib/classroom-doc-assets.mjs'
+import { restrictCourseContent } from './lib/course-content-serving.mjs'
 import { servePublishRawApp } from './lib/publish-raw-app.mjs'
 import { collectHtmlArtifactPaths } from '../cli/lib/html-artifact-files.mjs'
 import { solutionsVariantFileFor } from './lib/classroom-solution-variant.mjs'
@@ -4091,6 +4092,7 @@ initAuth()
 // Express app
 const app = express()
 const serverRuntimeConfig = loadServerConfig()
+const serveCourseContent = serverRuntimeConfig.serveCourseContent !== false
 const dataDiskHealth = createDataDiskHealth({
   dbPath: fleetStore.resolvedDbPath,
   config: serverRuntimeConfig.diskHealth,
@@ -5488,7 +5490,9 @@ app.post('/api/prompt-respond', requireRead, async (req, res) => {
 // ---------- Doc asset serving ----------
 // Serves from server/projects/{name}/output/ at /docs/{name}/*
 
-app.use('/docs', canonicalizeDocsRequest, createClassroomOutputAssetGate({
+app.use('/docs', canonicalizeDocsRequest)
+restrictCourseContent(app, { serveCourseContent, store: classroomStore, projectsDir: PROJECTS_DIR })
+app.use('/docs', createClassroomOutputAssetGate({
   store: classroomStore, projectsDir: PROJECTS_DIR, resolvePrincipal: classroomPrincipal,
 }))
 
@@ -5605,7 +5609,7 @@ async function runSolutionPageAccessCheck(req, res, name, filePath) {
   return 'sent'
 }
 
-app.get('/docs/manifest.json', requireRead, async (req, res) => {
+if (serveCourseContent) app.get('/docs/manifest.json', requireRead, async (req, res) => {
   const manifest = await generateManifest()
   // The manifest is built by walking the projects directory, so it names every
   // submission on the box. Measured with the shared class read token while the
@@ -5680,7 +5684,7 @@ function docsProjectName(segment) {
  * prefix would leave every stylesheet and script resolving against the wrong
  * directory. The redirect lands the reader on the real path, where they already work.
  */
-app.get('/static/:project{/*sourcePath}', requireRead, async (req, res) => {
+if (serveCourseContent) app.get('/static/:project{/*sourcePath}', requireRead, async (req, res) => {
   const name = docsProjectName(req.params.project)
   // Both params are read BEFORE the access check, which reassigns `req.params`
   // to carry the name the `/docs` gate expects. It spreads the old value, so
@@ -5759,6 +5763,7 @@ app.get('/static/:project{/*sourcePath}', requireRead, async (req, res) => {
  */
 function configForRequest(req) {
   const cfg = resolveConfig()
+  if (!serveCourseContent) cfg.classroomCourseUrl = serverRuntimeConfig.classroomCourseUrl
   try {
     const first = v => String(v || '').split(',')[0].trim()
     const host = first(req.get('x-forwarded-host')) || first(req.get('host'))
@@ -5858,6 +5863,7 @@ async function classroomSolutionOutputPages(req, name, filePath) {
 }
 
 app.get('/docs/:project/app{/*coursePath}', async (req, res, next) => {
+  if (req.classroomPrivateEmbeddedHtml) return next('route')
   // Person admission is only for the assignment's actual solution door.
   // A rendered iframe continues through the same person gate as its assets;
   // raw publishing and unrelated project routes retain operator admission.
@@ -5867,7 +5873,7 @@ app.get('/docs/:project/app{/*coursePath}', async (req, res, next) => {
   const isShell = req.query?._tldaShape == null && req.query?._tldaPublishRaw !== '1'
     && (!req.params.coursePath?.length || req.path.endsWith('/') || req.path.endsWith('.html'))
   if (!isShell) {
-    const solutionPages = await classroomSolutionOutputPages(req, name, `app/${page}`)
+    const solutionPages = req.classroomPrivateOutputPages || await classroomSolutionOutputPages(req, name, `app/${page}`)
     if (solutionPages.length) {
       return requireClassroomDocumentReader(req, res, next, name, { solutionPages })
     }
@@ -6001,7 +6007,7 @@ app.use('/docs', async (req, res, next) => {
   const parts = req.path.slice(1).split('/')
   const name = docsProjectName(parts[0])
   requireClassroomDocumentReader(req, res, next, name, {
-    solutionPages: await classroomSolutionOutputPages(req, name, req.docsAsset?.filePath || parts.slice(1).join('/')),
+    solutionPages: req.classroomPrivateOutputPages || await classroomSolutionOutputPages(req, name, req.docsAsset?.filePath || parts.slice(1).join('/')),
     metadata: Boolean(req.classroomSolutionMetadata),
   })
 }, async (req, res, next) => {
@@ -6432,7 +6438,7 @@ app.use('/docs', async (req, res, next) => {
     return res.status(404).json({ error: 'Not found' })
   }
   if (projectPath) {
-    res.set('Cache-Control', 'no-cache')
+    res.set('Cache-Control', req.classroomPrivateOutputPages ? 'private, no-store' : 'no-cache')
     if (req.query?._tldaPublishRaw === '1') {
       return res.sendFile(resolve(projectPath), { dotfiles: 'allow' })
     }
@@ -6664,7 +6670,7 @@ if (existsSync(katexDir)) {
 // ---------- Viewer SPA ----------
 // Only the configured file-reading role wraps its existing publication here.
 // The authoring store retains its project routes and classroom boundary.
-if (resolveConfig().pages === 'files' && process.env.TLDA_STATIC_DIR) {
+if (serveCourseContent && resolveConfig().pages === 'files' && process.env.TLDA_STATIC_DIR) {
   app.locals.classroomPublicationBase = '/publication/'
   app.locals.classroomPublicationDir = process.env.TLDA_STATIC_DIR
   app.use('/publication', createStaticPublicationRouter({

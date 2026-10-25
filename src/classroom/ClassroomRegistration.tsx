@@ -1,15 +1,13 @@
 import { useEffect, useState } from 'react'
 import { classroomApi, type RegisteredStudent } from './api'
 import { classroomCourseId, positronConnectUrl, readClassroomToken, rememberClassroomToken } from './classroomToken'
+import { ACTIVE_CONFIG } from '../activeConfig'
+import { classroomRegistrationHref } from './classroomRegistrationLink'
 import './ClassroomWorkspace.css'
 
 /** The class itself: the registration workspace dropped, the token carried. */
 function classUrl(project: string, enrollmentToken: string): string {
-  const next = new URL(window.location.href)
-  next.searchParams.delete('workspace')
-  next.searchParams.set('project', project)
-  next.searchParams.set('classroomToken', enrollmentToken)
-  return next.toString()
+  return classroomRegistrationHref(window.location.href, project, enrollmentToken, ACTIVE_CONFIG.classroomCourseUrl)
 }
 
 export function ClassroomRegistration() {

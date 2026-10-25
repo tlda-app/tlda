@@ -74,6 +74,9 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // app, and is a static file in that deployment's dist-overrides/ — two copies
   // of one name, which is worth knowing when you change either.
   'appName',
+  // Omit public course files while retaining private classroom document reads.
+  'serveCourseContent',
+  'classroomCourseUrl',
   // The project the index pins first and opens by default as the deployment's book.
   // Absent means this deployment names none, and no project is guessed to be one.
   'primaryBook',
@@ -333,6 +336,16 @@ export function diskHealthConfig(value = {}) {
 export function validateServerConfigTopLevel(root, label = 'server config') {
   const config = validateTopLevelKeys(root, SERVER_CONFIG_TOP_LEVEL_KEYS, label)
   diskHealthConfig(config.diskHealth)
+  if (config.serveCourseContent !== undefined && typeof config.serveCourseContent !== 'boolean') {
+    throw new Error(`${label}: serveCourseContent must be a boolean`)
+  }
+  if (config.classroomCourseUrl !== undefined || config.serveCourseContent === false) {
+    let url
+    try { url = new URL(config.classroomCourseUrl) } catch { throw new Error(`${label}: classroomCourseUrl must name the published HTTPS course when course content serving is off`) }
+    if (typeof config.classroomCourseUrl !== 'string' || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+      throw new Error(`${label}: classroomCourseUrl must be an HTTPS URL without credentials, query or fragment`)
+    }
+  }
   validateHostedEventsConfig(config.hostedEvents)
   validateCloudMachinesConfig(config.cloudMachines, label)
   if (config.classroomReaderUrls !== undefined) {

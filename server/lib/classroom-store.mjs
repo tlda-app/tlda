@@ -525,6 +525,11 @@ export class ClassroomStore {
       FROM assignments WHERE solutions_doc_key=? OR source_doc_key=? ORDER BY due_at`).all(docKey, docKey)
   }
 
+  assignmentsForHandoutDoc(docKey) {
+    if (!docKey) return []
+    return this.db.prepare('SELECT id,course_id AS courseId,template_file AS templateFile FROM assignments WHERE handout_doc_key=?').all(docKey)
+  }
+
   /**
    * The assignment a book page IS, if it is one.
    *
