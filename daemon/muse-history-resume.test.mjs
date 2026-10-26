@@ -138,3 +138,39 @@ test('without recorded progress, a restart walks all history again (the cost thi
   const restart = await daemonStart(home)
   assert.equal(restart.historical.length, 3)
 })
+
+test('a file whose already-read bytes were rewritten past the first 4 KiB is walked again in full', { timeout: 60_000 }, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'muse-history-rewrite-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const path = join(home, 'muse', 'sessions', '2026', '10', '26', '01900000-0000-7000-8000-00000000000f', 'session.jsonl')
+  mkdirSync(join(path, '..'), { recursive: true })
+  writeFileSync(path, lines('fleet:rewrite', 'w', 0, 40))
+  assert.ok(statSync(path).size > 3 * 4096, 'the rewrite below lands well past the first 4 KiB')
+  const first = await daemonStart(home)
+  assert.equal(first.historical.length, 40)
+
+  // The last emitted call's command changes (same length), then two calls are
+  // appended: the same inode, the same first 4 KiB, a larger file.
+  const inode = statSync(path).ino
+  writeFileSync(path, lines('fleet:rewrite', 'w', 0, 40).replace('echo w 39', 'echo W 39') + lines('fleet:rewrite', 'w', 40, 42))
+  assert.equal(statSync(path).ino, inode)
+  const second = await daemonStart(home)
+  const args = second.historical.map(event => event.arg)
+  assert.equal(args.length, 42, 'walked again from record 1')
+  assert.equal(args[39], 'echo W 39')
+})
+
+test('a record half-written during a walk is emitted once, when it is complete', { timeout: 60_000 }, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'muse-history-partial-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const path = join(home, 'muse', 'sessions', '2026', '10', '26', '01900000-0000-7000-8000-000000000010', 'session.jsonl')
+  mkdirSync(join(path, '..'), { recursive: true })
+  const whole = lines('fleet:partial', 'p', 0, 3)
+  const cut = whole.lastIndexOf('{') + 20
+  writeFileSync(path, whole.slice(0, cut))
+  const first = await daemonStart(home)
+  assert.deepEqual(first.historical.map(event => event.arg), ['echo p 0', 'echo p 1'])
+  appendFileSync(path, whole.slice(cut))
+  const second = await daemonStart(home)
+  assert.deepEqual(second.historical.map(event => event.arg), ['echo p 2'])
+})

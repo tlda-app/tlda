@@ -448,8 +448,12 @@ const yieldToEventLoop = () => new Promise(resolve => setImmediate(resolve))
 // split every session log, so a 303MB log sat in memory twice (string plus
 // split array) to yield kilobyte summaries, and RSS grew ~440MB/min across a
 // full walk. Both passes below hold one line plus one event chunk.
-export async function *readMuseJsonlRecords(filePath) {
-  const input = fs.createReadStream(filePath, { encoding: 'utf8' })
+// `end`, when given, is the number of bytes to read: the history walk reads a
+// file only up to the size it recorded, so its record count matches the
+// bytes it will check on the next walk.
+export async function *readMuseJsonlRecords(filePath, { end = null } = {}) {
+  if (end === 0) return
+  const input = fs.createReadStream(filePath, { encoding: 'utf8', ...(end != null ? { end: end - 1 } : {}) })
   const rl = createInterface({ input, crlfDelay: Infinity })
   // readline's async iterator ends when its input is destroyed; without this
   // the open/read failure it ends on would be silent, and an 'error' with no
@@ -472,12 +476,12 @@ export async function *readMuseJsonlRecords(filePath) {
   if (inputError) throw inputError
 }
 
-async function collectMuseSessionAttribution(jsonlPath) {
+async function collectMuseSessionAttribution(jsonlPath, { end = null } = {}) {
   let marker = null
   let observedPromptCount = 0
   let observedFirstPrompt = ''
   let records = 0
-  for await (const record of readMuseJsonlRecords(jsonlPath)) {
+  for await (const record of readMuseJsonlRecords(jsonlPath, { end })) {
     marker ||= museLoginMarkerFromRecord(record)
     // Attribution decided: prompt counts only classify the unattributed, so
     // this pass has nothing left to learn. The event pass re-reads the file,
@@ -507,12 +511,12 @@ export const MUSE_HISTORY_EVENT_CHUNK = 100
 // `emitAfter` records are parsed but not emitted: they went out on an earlier
 // walk. They are still parsed so the parser holds the same state, and the
 // records after them keep the same ordinals. `read.records` ends as the number
-// of records in the file.
-export async function *streamMuseSessionEvents(jsonlPath, { emitAfter = 0, read = {} } = {}) {
+// of records in the bytes read.
+export async function *streamMuseSessionEvents(jsonlPath, { emitAfter = 0, read = {}, end = null } = {}) {
   const parse = createMuseRecordParser()
   let recordOrdinal = 0
   let chunk = []
-  for await (const record of readMuseJsonlRecords(jsonlPath)) {
+  for await (const record of readMuseJsonlRecords(jsonlPath, { end })) {
     recordOrdinal += 1
     read.records = recordOrdinal
     const parsed = parse(record)
@@ -534,15 +538,18 @@ export async function *streamMuseSessionEvents(jsonlPath, { emitAfter = 0, read 
   if (chunk.length > 0) yield chunk
 }
 
-// The bytes a file's identity is checked on: a file that only grew still
-// starts with them, and a replacement (even on a reused inode) does not.
-export const MUSE_HISTORY_HEAD_BYTES = 4096
+// A Muse session.jsonl is an append-only log: records are added at the end
+// and never rewritten. The resume below relies on that, and checks it where it
+// is cheap: the first and the last MUSE_HISTORY_ANCHOR_BYTES of the bytes
+// already read must be unchanged, or the file is walked again from the start.
+// A rewrite strictly between those two anchors is not detected.
+export const MUSE_HISTORY_ANCHOR_BYTES = 4096
 
-function museFileHead(jsonlPath, length) {
+function museFileRangeHash(jsonlPath, start, length) {
   const fd = fs.openSync(jsonlPath, 'r')
   try {
     const buffer = Buffer.alloc(length)
-    const n = fs.readSync(fd, buffer, 0, length, 0)
+    const n = fs.readSync(fd, buffer, 0, length, start)
     return createHash('sha256').update(buffer.subarray(0, n)).digest('hex')
   } finally {
     fs.closeSync(fd)
@@ -551,23 +558,36 @@ function museFileHead(jsonlPath, length) {
 
 // How much of a file an earlier walk already emitted. `previous` is what that
 // walk recorded when it finished the file: unchanged means nothing to do;
-// grown, with the same inode and the same first bytes, means only the records
-// after `emittedThrough`; anything else (replaced, shrunk, rewritten in place)
-// is walked again from the start.
+// grown, with the same inode and both anchors of the bytes it read unchanged,
+// means only the records after `emittedThrough`; anything else (replaced,
+// shrunk, rewritten) is walked again from the start.
 export function museHistoryResumePoint(jsonlPath, previous, stat) {
-  if (!previous || previous.ino !== stat.ino) return { unchanged: false, emittedThrough: 0 }
+  const fromStart = { unchanged: false, emittedThrough: 0 }
+  if (!previous || previous.ino !== stat.ino) return fromStart
   if (previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) return { unchanged: true }
-  if (!(stat.size > previous.size) || !previous.head) return { unchanged: false, emittedThrough: 0 }
-  if (museFileHead(jsonlPath, previous.headLength) !== previous.head) return { unchanged: false, emittedThrough: 0 }
+  if (!(stat.size > previous.size) || !previous.head || !previous.tail) return fromStart
+  if (museFileRangeHash(jsonlPath, 0, previous.headLength) !== previous.head) return fromStart
+  if (museFileRangeHash(jsonlPath, previous.tailStart, previous.size - previous.tailStart) !== previous.tail) return fromStart
   return { unchanged: false, emittedThrough: previous.emittedThrough || 0 }
 }
 
-// What the next walk compares against, taken before the file is read: a write
-// during the read leaves the file larger than this, so the next walk reads it
-// again from `emittedThrough`.
+// What the next walk compares against. `stat` is taken before the file is
+// read, and the walk reads only `stat.size` bytes, so `emittedThrough` counts
+// the records in exactly the bytes the anchors cover; anything written during
+// the walk is read by the next one.
 function museFileProgress(jsonlPath, stat, emittedThrough) {
-  const headLength = Math.min(stat.size, MUSE_HISTORY_HEAD_BYTES)
-  return { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, headLength, head: museFileHead(jsonlPath, headLength), emittedThrough }
+  const headLength = Math.min(stat.size, MUSE_HISTORY_ANCHOR_BYTES)
+  const tailStart = Math.max(0, stat.size - MUSE_HISTORY_ANCHOR_BYTES)
+  return {
+    ino: stat.ino,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    headLength,
+    head: museFileRangeHash(jsonlPath, 0, headLength),
+    tailStart,
+    tail: museFileRangeHash(jsonlPath, tailStart, stat.size - tailStart),
+    emittedThrough,
+  }
 }
 
 // With `progress` (path -> what an earlier walk recorded), files that have not
@@ -593,14 +613,15 @@ export async function *walkMuseHistoricalSessions({ sessionsRoot, sessionIndexPa
     // Attribution first: most sessions are unattributed probes, and they cost
     // one cheap scan instead of a full parse-and-extract that would be thrown
     // away. Only attributed sessions pay for the event pass.
-    const found = await collectMuseSessionAttribution(jsonlPath)
+    const end = stat ? stat.size : null
+    const found = await collectMuseSessionAttribution(jsonlPath, { end })
     if (found.marker?.fleet_id) {
       // An attributed session with no activity still yields one empty batch:
       // ingested counts sessions, and the old per-file item existed even when
       // its events array was empty.
       let yielded = false
       const read = { records: 0 }
-      for await (const events of streamMuseSessionEvents(jsonlPath, { emitAfter: resume.emittedThrough, read })) {
+      for await (const events of streamMuseSessionEvents(jsonlPath, { emitAfter: resume.emittedThrough, read, end })) {
         yielded = true
         yield { type: 'batch', agentId: found.marker.fleet_id, sessionId, jsonlPath, events }
       }

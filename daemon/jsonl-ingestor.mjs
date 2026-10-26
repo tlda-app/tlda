@@ -448,7 +448,7 @@ export function createJsonlIngestor({
   }
   let cursors = loadCursors() // { sessionId: { inode, offset } }
 
-  // { jsonlPath: { ino, size, mtimeMs, headLength, head, emittedThrough } }
+  // { jsonlPath: { ino, size, mtimeMs, headLength, head, tailStart, tail, emittedThrough } }
   function loadMuseHistory() {
     if (!fs.existsSync(museHistoryFile)) return {}
     try { return JSON.parse(fs.readFileSync(museHistoryFile, 'utf8')) }
@@ -458,7 +458,16 @@ export function createJsonlIngestor({
     const tmp = `${museHistoryFile}.tmp`
     try {
       fs.mkdirSync(path.dirname(museHistoryFile), { recursive: true })
-      fs.writeFileSync(tmp, JSON.stringify(museHistory))
+      // Synced before the rename, so the file is never a truncated or empty
+      // one after a crash: either the old progress or the new, both of which
+      // only name records already handed to the outbox.
+      const fd = fs.openSync(tmp, 'w')
+      try {
+        fs.writeSync(fd, JSON.stringify(museHistory))
+        fs.fsyncSync(fd)
+      } finally {
+        fs.closeSync(fd)
+      }
       fs.renameSync(tmp, museHistoryFile)
     } catch (e) {
       // Lost progress costs a longer walk at the next start, nothing more.
