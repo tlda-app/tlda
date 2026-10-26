@@ -6,6 +6,7 @@ import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import ts from 'typescript'
 import { returnedHomeworkHref } from '../src/classroom/returnedHomeworkLink.ts'
+import * as publicationPage from '../shared/classroom-publication-page.mjs'
 
 // Execute the real TOC component and metadata hook. The canvas TOC itself is a
 // boundary: this test proves entry/link wiring, not rendered canvas navigation.
@@ -20,19 +21,22 @@ function load(relative, imports) {
   return module.exports
 }
 
-test('StudentWork TOC links returned work to its recorded store solution without root publication metadata', async () => {
-  const dom = new JSDOM('<div id="root"></div>', { url: 'https://preview.example.test/?workspace=classroom-work&assignment=hw&course=course' })
+async function checkStudentWorkDestination(context) {
+  const dom = new JSDOM('<div id="root"></div>', { url: `${context.entry}?workspace=classroom-work&assignment=hw&course=course` })
   const saved = Object.fromEntries(['window', 'document', 'IS_REACT_ACT_ENVIRONMENT', 'fetch'].map(key => [key, globalThis[key]]))
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
   const requests = []
   globalThis.fetch = async url => { requests.push(url); return new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } }) }
   const jsx = await import('react/jsx-runtime')
-  const { usePublicationPageInfo } = load('../src/classroom/usePublicationPageInfo.ts', { react: React, '../pageSource': { FILES_BASE: '/' } })
+  const { usePublicationPageInfo } = load('../src/classroom/usePublicationPageInfo.ts', {
+    react: React, '../pageSource': { FILES_BASE: '/' },
+    '../../shared/classroom-publication-page.mjs': publicationPage,
+  })
   const { ClassroomTocTab } = load('../src/classroom/ClassroomTocTab.tsx', {
     react: React, 'react/jsx-runtime': jsx,
     '../PanelContext': { ProjectContext: React.createContext({ projectName: 'submission-a' }) },
     '../panels/TocTab': { TocTab: () => React.createElement('div', null, 'Document outline') },
-    '../activeConfig': { PAGES_FROM: 'files', STORE_HTTP: 'https://store.example.test' },
+    '../activeConfig': { PAGES_FROM: context.pages, STORE_HTTP: 'https://store.example.test' },
     '../pageSource': { FILES_BASE: '/' },
     './api': { classroomApi: { assignments: () => { throw new Error('StudentWork already has the assignment') } } },
     './classroomSurface': { isClassroomSurface: () => true },
@@ -49,8 +53,10 @@ test('StudentWork TOC links returned work to its recorded store solution without
     const link = document.querySelector('a[aria-label="Open your returned homework"]')
     assert.ok(link)
     const url = new URL(link.href)
-    assert.equal(url.origin, 'https://store.example.test')
-    assert.equal(url.pathname, '/docs/solutions/app/homework.html')
+    assert.equal(url.origin, context.origin)
+    assert.equal(url.pathname, context.pathname)
+    assert.equal(url.searchParams.get('privateProject'), context.pages === 'files' ? assignment.solutionsDocKey : null)
+    assert.equal(url.searchParams.get('location'), context.pages === 'files' ? assignment.bookPageFile : null)
     assert.equal(url.searchParams.get('course'), 'course')
     assert.equal(url.searchParams.has('workspace'), false)
     assert.equal(url.searchParams.has('student'), false)
@@ -71,7 +77,12 @@ test('StudentWork TOC links returned work to its recorded store solution without
     dom.window.close()
     Object.assign(globalThis, saved)
   }
-})
+}
+
+for (const context of [
+  { name: 'file frontend', pages: 'files', entry: 'https://preview.example.test/site/app.html', origin: 'https://preview.example.test', pathname: '/site/app.html' },
+  { name: 'store frontend', pages: 'store', entry: 'https://preview.example.test/', origin: 'https://store.example.test', pathname: '/docs/solutions/app/homework.html' },
+]) test(`StudentWork TOC keeps the ${context.name} destination without root publication metadata`, () => checkStudentWorkDestination(context))
 
 test('root shell selects store metadata only for StudentWork; publication and permissions stay unchanged', () => {
   const source = readFileSync(new URL('../server/unified-server.mjs', import.meta.url), 'utf8')

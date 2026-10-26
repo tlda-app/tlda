@@ -7,8 +7,10 @@ async page => {
     course: new URLSearchParams(location.search).get('course'),
     key: new URLSearchParams(location.search).get('pwtab'),
     workspace: new URLSearchParams(location.search).get('workspace'),
+    pages: window.__TLDA_CONFIG__?.pages,
+    storeOrigin: window.__TLDA_CONFIG__?.store?.http ? new URL(window.__TLDA_CONFIG__.store.http).origin : null,
   }));
-  if (!original.key || !original.pathname.endsWith('/app.html') || original.workspace !== 'classroom-work') throw Error('Start through the pooled browser on the file-host StudentWork entry');
+  if (!original.key || !original.pathname.endsWith('/app.html') || original.workspace !== 'classroom-work' || original.pages !== 'files' || !original.storeOrigin || original.storeOrigin === original.origin) throw Error('Start through the pooled browser on a files-mode StudentWork entry with a distinct store origin');
   try {
     await page.getByRole('button', { name: 'Open table of contents', exact: true }).waitFor({ timeout: 60000 });
     await page.getByRole('button', { name: 'Open table of contents', exact: true }).click();
@@ -21,7 +23,12 @@ async page => {
     if (destination.origin !== original.origin || destination.pathname !== original.pathname || destination.course !== original.course || !destination.privateProject || !destination.page) throw Error('Returned homework leaves the file frontend: ' + JSON.stringify({ original, destination }));
     await link.click({ timeout: 15000 });
     await page.waitForURL(url => url.origin === original.origin && url.searchParams.get('privateProject') === destination.privateProject);
-    return { original, destination, actual: page.url() };
+    const actual = await page.evaluate(() => {
+      const params = new URLSearchParams(location.search);
+      return { origin: location.origin, pathname: location.pathname, course: params.get('course'), privateProject: params.get('privateProject'), page: params.get('location') };
+    });
+    if (JSON.stringify(actual) !== JSON.stringify(destination)) throw Error('Returned homework did not keep its recorded frontend coordinates');
+    return { original, destination, actual };
   } finally {
     await page.evaluate(key => { document.title = 'pwtab=' + key; }, original.key);
   }
