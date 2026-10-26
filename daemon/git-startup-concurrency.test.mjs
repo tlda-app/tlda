@@ -32,7 +32,9 @@ test('every local watcher and its member filter are ready before all four recove
   let release
   const stalled = new Promise(resolve => { release = resolve })
   const callbacks = new Map(), started = [], edits = [], registrationCounts = []
+  const trace = []
   const { root, manager } = await startupScenario(t, {
+    log: { info(line) { if (line.startsWith('[source-startup-recovery] ')) trace.push(JSON.parse(line.slice('[source-startup-recovery] '.length))) }, warn() {}, error() {} },
     watch: (dir, callback) => {
       callbacks.set(dir, callback)
       return Object.assign(new EventEmitter(), { close() {} })
@@ -49,6 +51,8 @@ test('every local watcher and its member filter are ready before all four recove
     const deadline = Date.now() + 2000
     while (started.length < 4 && Date.now() < deadline) await delay(10)
     assert.equal(started.length, 4)
+    assert.equal(trace.filter(event => event.phase === 'start').length, 4, 'recovery starts must be recorded before the network wait')
+    assert.equal(trace.filter(event => event.phase === 'end').length, 0, 'a stalled recovery must not look complete')
     assert.deepEqual(registrationCounts, [12, 12, 12, 12], 'no recovery may begin before the last local watcher')
     assert.equal(manager.watchedProjects().length, 12, 'network recovery must not gate any later watcher')
     callbacks.get(path.join(root, 'project-11'))('change', '.git/index')
@@ -59,6 +63,16 @@ test('every local watcher and its member filter are ready before all four recove
     while (!edits.includes('project-11') && Date.now() < editDeadline) await delay(10)
     assert.ok(edits.includes('project-11'), 'the last watcher must capture a member edit while recovery waits')
   } finally { release(); await syncing }
+  const begins = trace.filter(event => event.phase === 'start')
+  const ends = trace.filter(event => event.phase === 'end')
+  assert.equal(begins.length, 12)
+  assert.equal(ends.length, 12)
+  for (const end of ends) {
+    assert.ok(begins.some(begin => begin.bindingId === end.bindingId && begin.project === end.project && begin.startedAt === end.startedAt))
+    assert.equal(end.outcome, 'returned')
+    assert.ok(end.durationMs >= 0)
+    assert.ok(Date.parse(end.endedAt) >= Date.parse(end.startedAt))
+  }
 })
 
 test('a stalled recovery does not prevent later watchers, while startup stays bounded', async t => {
@@ -66,7 +80,7 @@ test('a stalled recovery does not prevent later watchers, while startup stays bo
   let release
   const stalled = new Promise(resolve => { release = resolve })
   let active = 0, peak = 0
-  const started = [], warnings = []
+  const started = [], warnings = [], trace = []
   const manager = createGitSyncManager({
     bindingsFile: path.join(root, 'bindings.json'), daemonId: 'startup-check', server: 'http://unused.test',
     remoteUrlFor: () => 'remote.git',
@@ -86,7 +100,7 @@ test('a stalled recovery does not prevent later watchers, while startup stays bo
       editClusterSettled: async () => ({ ok: true, status: 'equal-tree' }),
     }),
     onSourceStartupWarning: warning => warnings.push(warning),
-    log: { info() {}, warn() {}, error() {} },
+    log: { info(line) { if (line.startsWith('[source-startup-recovery] ')) trace.push(JSON.parse(line.slice('[source-startup-recovery] '.length))) }, warn() {}, error() {} },
   })
   t.after(async () => { release(); await manager.closeAll(); await rm(root, { recursive: true, force: true }) })
   for (let i = 0; i < 12; i++) manager.bindSource(`project-${i}`, path.join(root, `project-${i}`))
@@ -112,6 +126,9 @@ test('a stalled recovery does not prevent later watchers, while startup stays bo
   assert.ok(error instanceof AggregateError)
   assert.equal(error.errors.length, 1)
   assert.match(error.message, /project-1: broken remote/)
+  const failed = trace.find(event => event.phase === 'end' && event.project === 'project-1')
+  assert.equal(failed.outcome, 'error')
+  assert.match(failed.error, /broken remote/)
 })
 
 test('overlapping sync calls share the four initialization slots', async t => {
@@ -151,7 +168,7 @@ for (const teardown of ['unbind and replace', 'close']) {
     let release, releaseClose
     const stalled = new Promise(resolve => { release = resolve })
     const closeStalled = new Promise(resolve => { releaseClose = resolve })
-    const recovered = [], settled = [], remoteTimers = []
+    const recovered = [], settled = [], remoteTimers = [], trace = []
     const generations = new Map()
     let allowed = new Set(), blockClose = false
     const realSetInterval = globalThis.setInterval
@@ -161,6 +178,7 @@ for (const teardown of ['unbind and replace', 'close']) {
       return timer
     })
     const { root, manager } = await startupScenario(t, {
+      log: { info(line) { if (line.startsWith('[source-startup-recovery] ')) trace.push(JSON.parse(line.slice('[source-startup-recovery] '.length))) }, warn() {}, error() {} },
       ownsSourceDir: dir => allowed.has(dir),
       watch: () => Object.assign(new EventEmitter(), { close: () => blockClose ? closeStalled : undefined }),
       createProjectSync: ({ project }) => {
@@ -209,6 +227,9 @@ for (const teardown of ['unbind and replace', 'close']) {
       if (teardown === 'close') {
         assert.equal(settled.length, 0, 'in-flight recoveries cannot continue to settle after close begins')
         assert.equal(recovered.length, 4, 'all queued runtimes are invalid before the first watcher closes')
+        const cancelled = trace.filter(event => event.phase === 'end')
+        assert.equal(cancelled.length, 4)
+        assert.ok(cancelled.every(event => event.outcome === 'cancelled'))
       } else {
         assert.ok(recovered.includes('project-7:1'), 'other queued runtimes still recover')
         await manager.sync()

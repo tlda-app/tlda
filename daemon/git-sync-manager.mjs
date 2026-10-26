@@ -7,7 +7,7 @@ import { createGitProjectSync, safeRefPart } from './git-project-sync.mjs'
 import { createRemoteGitBridge } from './remote-git-bridge.mjs'
 import { historySeedRef } from '../shared/history-seed-ref.mjs'
 import { createGitRemotes } from '../shared/git-remotes.mjs'
-import { redactProcessError } from '../shared/redact-url-credentials.mjs'
+import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
@@ -790,19 +790,35 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // its retained tree first. Ordinary startup runs this only after every
     // eligible binding has completed local registration.
     async function recoverStartup() {
-      if (!runtimeIsActive(runtime)) return runtime
-      startRemotePolling()
-      await sync.recover()
-      if (!runtimeIsActive(runtime)) return runtime
-      await refreshWatchedMembers()
-      if (!runtimeIsActive(runtime)) return runtime
-      // Re-derive edits made while the daemon was down: they emitted no event
-      // to this watcher and were never captured at localRef for recover(). The
-      // ordinary settle compares trees and captures any outstanding edit.
-      await settleEditCluster({ trigger: 'startup' })
-      if (!runtimeIsActive(runtime)) return runtime
-      if (remoteBridge) await remoteBridge.poll()
-      return runtime
+      const startedAt = new Date().toISOString()
+      const startedMono = performance.now()
+      let revision = null
+      let outcome = 'cancelled'
+      let errorText = null
+      log.info(`[source-startup-recovery] ${JSON.stringify({ phase: 'start', project: item.project, bindingId: item.bindingId, revision, startedAt })}`)
+      try {
+        if (!runtimeIsActive(runtime)) return runtime
+        startRemotePolling()
+        const recovered = await sync.recover()
+        revision = recovered?.revision || null
+        if (!runtimeIsActive(runtime)) return runtime
+        await refreshWatchedMembers()
+        if (!runtimeIsActive(runtime)) return runtime
+        // Re-derive edits made while the daemon was down: they emitted no event
+        // to this watcher and were never captured at localRef for recover(). The
+        // ordinary settle compares trees and captures any outstanding edit.
+        await settleEditCluster({ trigger: 'startup' })
+        if (!runtimeIsActive(runtime)) return runtime
+        if (remoteBridge) await remoteBridge.poll()
+        outcome = 'returned'
+        return runtime
+      } catch (error) {
+        outcome = error?.name === 'AbortError' || error?.code === 'ABORT_ERR' || error?.code === 'ERR_SOURCE_START_CANCELLED' ? 'cancelled' : 'error'
+        errorText = redactUrlCredentials(error?.message || String(error))
+        throw error
+      } finally {
+        log.info(`[source-startup-recovery] ${JSON.stringify({ phase: 'end', project: item.project, bindingId: item.bindingId, revision, startedAt, endedAt: new Date().toISOString(), durationMs: performance.now() - startedMono, outcome, error: errorText })}`)
+      }
     }
     return runtime
   }

@@ -58,6 +58,7 @@ import { WebSocket } from 'ws'
 import { describeDropped } from '../shared/dropped-documents.mjs'
 import { createDaemonBrokerTransport } from '../daemon/broker-transport.mjs'
 import { createTransportProgress } from '../daemon/transport-progress.mjs'
+import { redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs'
 import fs from 'fs'
 import path from 'path'
@@ -689,9 +690,23 @@ const sourceSync = createGitSyncManager({
     // for a minute or more while a build finishes. A deadline inside that
     // lateness turns an admitted save into a reported failure. This bound is
     // for a server that never answers, not one that answers late.
-    const admitted = await sendMsgWithReply({ type: 'source-proposal-admit', project, revision, ref: proposalRef, retry_terminal: forceRebuild, ...(editedBy ? { editedBy } : {}) }, { timeoutMs: PROPOSAL_ADMIT_CONFIRM_TIMEOUT_MS })
-    if (!admitted?.ok) throw new Error(`${project}: server did not confirm proposal admission`)
-    log.info(`${project}: proposal admission confirmed id=${admitted.submissionId} state=${admitted.state} started_once=${admitted.startedOnce} lifecycle_present=${admitted.lifecyclePresent} reason=${admitted.terminalReason || 'none'}`)
+    const startedAt = new Date().toISOString()
+    const startedMono = performance.now()
+    let outcome = 'error'
+    let errorText = null
+    log.info(`[source-proposal-confirmation] ${JSON.stringify({ phase: 'start', project, revision, proposalRef, startedAt })}`)
+    try {
+      const admitted = await sendMsgWithReply({ type: 'source-proposal-admit', project, revision, ref: proposalRef, retry_terminal: forceRebuild, ...(editedBy ? { editedBy } : {}) }, { timeoutMs: PROPOSAL_ADMIT_CONFIRM_TIMEOUT_MS })
+      if (!admitted?.ok) throw new Error(`${project}: server did not confirm proposal admission`)
+      log.info(`${project}: proposal admission confirmed id=${admitted.submissionId} state=${admitted.state} started_once=${admitted.startedOnce} lifecycle_present=${admitted.lifecyclePresent} reason=${admitted.terminalReason || 'none'}`)
+      outcome = 'confirmed'
+    } catch (error) {
+      outcome = error?.name === 'AbortError' || error?.code === 'ABORT_ERR' || error?.code === 'ERR_SOURCE_START_CANCELLED' ? 'cancelled' : 'error'
+      errorText = redactUrlCredentials(error?.message || String(error))
+      throw error
+    } finally {
+      log.info(`[source-proposal-confirmation] ${JSON.stringify({ phase: 'end', project, revision, proposalRef, startedAt, endedAt: new Date().toISOString(), durationMs: performance.now() - startedMono, outcome, error: errorText })}`)
+    }
   },
   // A settle that leaves a tracked document out of the revision still reports
   // success, and on the watcher path there is no command output for it to
