@@ -34,12 +34,8 @@ export function awakeLocalAgentBindings({ processBindings = [], sessionNames = [
   return [...occupant.values()]
 }
 
-// What the box is carrying: one per running session.
-//
-// The cap bounds processes on the box rather than rows in the ledger, and a
-// bound agent occupies exactly one session, so the count is the number of
-// running sessions -- including the ones no binding accounts for, which are
-// running all the same. `tlda agent list` prints this same number.
+// Callers supply sessions whose runtime was verified, including unjoined or
+// unbound runtimes. A live pane alone can be a bare diagnostic shell.
 //
 // `probed: false` means the tmux probe failed. Returning 0 there would read as
 // an empty box and let every launch through, so it returns null and the caller
@@ -85,16 +81,114 @@ export function agentCapCommandPlan(positional) {
   return { action: 'set', cap: Number(raw) }
 }
 
-export function agentCapRefusal(operation, { cap = NO_CAP, awake = null, daemonKey = null, probeError = null } = {}) {
+export function agentCapRefusal(operation, {
+  cap = NO_CAP, awake = null, daemonKey = null, probeError = null,
+  runtimeSessions = [], launches = [], uncertain = [], observedAt = null,
+} = {}) {
   if (cap === NO_CAP) return null
   const where = daemonKey || 'this daemon'
+  const evidence = ` Runtime sessions: ${runtimeSessions.join(', ') || '(none)'}. `
+    + `In-flight launches: ${launches.join(', ') || '(none)'}. `
+    + `Uncertain probes: ${uncertain.join('; ') || probeError || '(none)'}.`
+    + (observedAt ? ` Observed at ${observedAt}.` : '')
   if (awake === null) {
-    return `${operation} refused: agent cap is ${cap} and the tmux probe for ${where} failed, `
+    return `${operation} refused: agent cap is ${cap} and the runtime/tmux probe for ${where} failed, `
       + 'so the number of awake agents is unknown. An unknown count is refused rather than '
-      + `read as an empty box. tmux reported: ${probeError || '(no error text captured)'}`
+      + `read as an empty box.${evidence}`
   }
   if (awake < cap) return null
-  return `${operation} refused: ${awake} agent${awake === 1 ? '' : 's'} awake on ${where}, cap is ${cap}. `
+  return `${operation} refused: ${awake} slot${awake === 1 ? '' : 's'} occupied on ${where}, cap is ${cap}. `
     + 'Nothing was queued — this launch is declined, not deferred. '
-    + `Hibernate one, or raise the ceiling with \`tlda agent cap ${awake + 1}\`.`
+    + `Hibernate one, or raise the ceiling with \`tlda agent cap ${awake + 1}\`.${evidence}`
+}
+
+// Reservations exist only while actual launch calls are in progress. They are
+// not mint rows, and have no durable or timeout-based afterlife. Serialize the
+// probe and reservation together, never the process launch itself.
+export function createAgentCapGate({
+  readCap, probe, daemonKey,
+  runtimeTimeoutMs = 5 * 60_000,
+  runtimePollMs = 500,
+  now = Date.now,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+}) {
+  const inFlight = new Set()
+  let checking = Promise.resolve()
+  async function observeRuntimes() {
+    const state = await probe()
+    const names = new Set(state.names || [])
+    for (const slot of inFlight) {
+      if (slot.session && names.has(slot.session)) {
+        slot.observed = true
+        inFlight.delete(slot)
+      }
+    }
+    return state
+  }
+  function takeSlot(operation, launch) {
+    const timeoutMs = typeof runtimeTimeoutMs === 'function' ? runtimeTimeoutMs() : runtimeTimeoutMs
+    const slot = { operation, name: launch.name || null, session: null, observed: false, deadline: now() + timeoutMs }
+    inFlight.add(slot)
+    return {
+      setSession: session => { slot.session = session },
+      release: () => { inFlight.delete(slot) },
+      async waitForRuntime() {
+        if (readCap() === NO_CAP) return // Unlimited launches retain their existing return behavior.
+        if (!slot.session) return // No process was created (for example an already-live legacy spawn).
+        while (!slot.observed) {
+          const state = await observeRuntimes()
+          if (slot.observed) return
+          const remaining = slot.deadline - now()
+          if (remaining <= 0) {
+            throw Object.assign(new Error(
+              `${operation} gave up waiting for a verified harness runtime in ${slot.session} after ${timeoutMs}ms. `
+              + `Runtime sessions: ${(state.names || []).join(', ') || '(none)'}. `
+              + `Uncertain probes: ${(state.uncertain || []).join('; ') || '(none)'}. `
+              + `Observed at ${state.observedAt || new Date(now()).toISOString()}.`,
+            ), { code: 'launch-runtime-unobserved' })
+          }
+          await sleep(Math.min(runtimePollMs, remaining))
+        }
+      },
+    }
+  }
+  function reserve(operation, launch = {}) {
+    // Continuity bots must not wait behind probes for ordinary launches.
+    const currentCap = readCap()
+    if (currentCap === NO_CAP || isBotLaunch(launch)) return Promise.resolve(takeSlot(operation, launch))
+    const attempt = checking.then(async () => {
+      const cap = readCap()
+      if (cap !== NO_CAP && !isBotLaunch(launch)) {
+        // Keep calls that were in flight at the start of this snapshot in the
+        // count even if they finish while ps is being read.
+        const duringProbe = new Set(inFlight)
+        const state = await observeRuntimes()
+        for (const slot of inFlight) duringProbe.add(slot)
+        const runtimes = new Set(state.names || [])
+        const pending = [...duringProbe].filter(slot => !slot.session || !runtimes.has(slot.session))
+        const refusal = agentCapRefusal(operation, {
+          cap,
+          awake: state.probed ? runtimes.size + pending.length : null,
+          daemonKey,
+          runtimeSessions: [...runtimes],
+          launches: pending.map(slot => `${slot.operation} ${slot.name || '(unnamed)'}${slot.session ? ` [${slot.session}]` : ' [session not assigned]'}`),
+          uncertain: state.uncertain || [],
+          observedAt: state.observedAt,
+        })
+        if (refusal) throw Object.assign(new Error(refusal), { code: 'cap-refused' })
+      }
+      return takeSlot(operation, launch)
+    })
+    checking = attempt.catch(() => {}) // A refusal must not block later admission checks.
+    return attempt
+  }
+  async function run(operation, launch, execute) {
+    const slot = await reserve(operation, launch)
+    try {
+      const result = await execute(slot)
+      await slot.waitForRuntime()
+      return result
+    } finally { slot.release() }
+  }
+  return { reserve, run }
 }

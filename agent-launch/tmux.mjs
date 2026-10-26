@@ -217,6 +217,56 @@ export async function listRunningSessionNames({ tmuxSocket = process.env.TMUX_SO
   }
 }
 
+// A live pane can be only a shell left behind by a failed launch. For cap
+// admission, verify a runtime beneath it, using one process snapshot for the
+// whole box. Never return process arguments: they can contain credentials.
+export function runtimeSessionsFromProcessList(paneText, psText) {
+  const panes = new Map()
+  for (const line of String(paneText || '').split('\n')) {
+    const [name, dead, pid] = line.split('\t')
+    if (!name || dead === '1') continue
+    if (!panes.has(name)) panes.set(name, [])
+    panes.get(name).push(pid)
+  }
+  const { children, argsByPid } = parseProcessTree(psText)
+  const names = []
+  const uncertain = []
+  for (const [session, pids] of panes) {
+    // Match the executable, not a harness name mentioned in a shell command.
+    const runtime = walkSubtree(pids, children).some(pid => {
+      const args = argsByPid.get(pid) || ''
+      return /^(?:[^\s]*[/\\])?(agy|claude|codex|goose|muse(?:-bin-[\w.-]+)?)(?:\.exe)?(?:\s|$)/.test(args)
+        || /^(?:[^\s]*[/\\])?node(?:\.exe)?(?:\s|$).*?\.mjs\b/.test(args)
+    })
+    if (runtime) names.push(session)
+    else if (pids.some(pid => !argsByPid.has(pid))) {
+      uncertain.push(`${session}: pane process absent from ps snapshot`)
+    }
+  }
+  return { names, uncertain, probed: uncertain.length === 0 }
+}
+
+export async function listRuntimeSessionNames({ tmuxSocket = process.env.TMUX_SOCKET || null } = {}) {
+  let paneText
+  try {
+    const panes = await tmux(tmuxSocket, 'list-panes', '-a', '-F', '#{session_name}\t#{pane_dead}\t#{pane_pid}')
+    paneText = panes.stdout
+  } catch (error) {
+    const detail = `${error?.stderr || ''} ${error?.message || ''}`.trim()
+    if (/no server running|no sessions/i.test(detail)) {
+      return { probed: true, names: [], uncertain: [], observedAt: new Date().toISOString() }
+    }
+    return { probed: false, names: [], uncertain: [`tmux: ${detail}`], observedAt: new Date().toISOString() }
+  }
+  try {
+    const ps = await execFileP('ps', ['-eo', 'pid,ppid,args'], { timeout: 5000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+    return { ...runtimeSessionsFromProcessList(paneText, ps.stdout), observedAt: new Date().toISOString() }
+  } catch (error) {
+    const sessions = [...new Set(paneText.split('\n').map(line => line.split('\t')).filter(([, dead]) => dead !== '1').map(([name]) => name).filter(Boolean))]
+    return { probed: false, names: [], uncertain: [`ps: ${error.message}; unverified sessions: ${sessions.join(', ') || '(none)'}`], observedAt: new Date().toISOString() }
+  }
+}
+
 // Did we observe that nothing is running, as opposed to failing to observe?
 // Only a completed probe can answer yes. Callers about to do something
 // irreversible -- retiring an identity, marking a seat dead -- must ask this

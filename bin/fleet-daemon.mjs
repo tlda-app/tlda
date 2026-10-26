@@ -130,7 +130,7 @@ import { reconcileDaemonRoster } from '../daemon/roster-reconcile.mjs'
 import { createAgentLauncher } from '../agent-launch/agent-launch.mjs'
 import { evictNoticeFor } from '../daemon/evict-notice.mjs'
 import { launchMintProcess } from '../agent-launch/index.mjs'
-import { listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
+import { listRuntimeSessionNames, listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { sanitizeSessionName } from '../agent-launch/identity.mjs'
 import { resolvePartialMintRuntime } from '../daemon/partial-mint-runtime-recovery.mjs'
 import { resolvePartialMintPermissionAuthority } from '../daemon/partial-mint-permission-authority.mjs'
@@ -163,41 +163,10 @@ import {
   projectWorldsPath,
   readProjectWorlds as readProjectSourceEnvironmentOwners,
 } from '../shared/project-worlds.mjs'
-import { NO_CAP, agentCapFromConfig, agentCapRefusal, countAwakeLocalAgents, isBotLaunch } from '../daemon/agent-cap.mjs'
+import { agentCapFromConfig, createAgentCapGate } from '../daemon/agent-cap.mjs'
 import { loadLocallyBoundProjects as loadBoundProjectMetadata } from '../daemon/locally-bound-projects.mjs'
 const log = createLogger('daemon')
 
-// Refuse a launch that would put this box over its awake-agent cap.
-//
-// Called where a process is actually about to start, not at the RPC door: a
-// wake for an agent whose process is already alive is a no-op, and a restart
-// frees its own slot before it takes one. Refusing either at the door would
-// break the common `no-channel` path, which is a live socket loss and not a
-// launch at all.
-async function requireLaunchSlot(operation, launch = {}) {
-  const cap = agentCapFromConfig(readDaemonConfig(DAEMON_CONFIG_FILE))
-  if (cap === NO_CAP) return
-  if (isBotLaunch(launch)) {
-    log.info(`[agent-cap] ${operation} for a bot is admitted past the cap; bots are not capped out of existence`)
-    return
-  }
-  // Running sessions, not existing ones: a dead pane holds its session name and
-  // carries no process, so counting names would spend cap slots on nothing.
-  const probe = await listRunningSessionNames({ tmuxSocket: TMUX_SOCKET })
-  const daemonKey = `${MACHINE_ID}:${ACTIVE_ENV}`
-  const awake = countAwakeLocalAgents({ sessionNames: probe.names, probed: probe.probed })
-  const refusal = agentCapRefusal(operation, { cap, awake, daemonKey, probeError: probe.error || null })
-  if (refusal) {
-    log.warn(`[agent-cap] ${refusal}`)
-    const error = new Error(refusal)
-    // A refusal names its reason (count and ceiling) for the caller to act
-    // on; it is information, not a condition to hammer. wake-core attempts it
-    // once and reports what it said. Transient, deliberately not permanent: a
-    // slot can free a second later.
-    error.code = 'cap-refused'
-    throw error
-  }
-}
 // CONFIG_DIR holds daemon configuration, cursors, PID and log files. Defaults to
 // ~/.config/tlda. TLDA_CONFIG_DIR plus PROJECTS_DIR lets tests/dev rigs
 // start a second daemon without clobbering the live daemon's PID file or JSONL
@@ -401,6 +370,14 @@ if (process.env.TLDA_DEV_DAEMON) {
 
 const TOKEN = getRwToken()
 const TMUX_SOCKET = config.tmuxSocket || null
+// Reserve where a new process is needed, after existing-runtime recovery.
+// A wake for a still-running process must not be refused at the RPC door.
+const launchCap = createAgentCapGate({
+  readCap: () => agentCapFromConfig(readDaemonConfig(DAEMON_CONFIG_FILE)),
+  probe: () => listRuntimeSessionNames({ tmuxSocket: TMUX_SOCKET }),
+  daemonKey: `${MACHINE_ID}:${ACTIVE_ENV}`,
+  runtimeTimeoutMs: () => getMintRegistrationDeadlineMs(),
+})
 const TMUX_ARGS = TMUX_SOCKET ? ['-L', TMUX_SOCKET] : []
 
 // boot_id — monotonic per process start. Used by the server to break ties
@@ -1472,7 +1449,7 @@ agySupervisor = createAgySupervisor({
 })
 
 const agentLauncher = createAgentLauncher({
-  onBeforeLaunch: launch => requireLaunchSlot('spawn', { kind: launch?.kind, harness: launch?.harness }),
+  onBeforeLaunch: launch => launchCap.reserve('spawn', launch),
   activeEnvName: ACTIVE_ENV,
   configDir: CONFIG_DIR,
   loadDaemonLaunchConfig,
@@ -1892,6 +1869,7 @@ async function recoverPartialMintRuntime(facts) {
 
 daemonMintCore = createDaemonMintCore({
   store: mintStore,
+  onBeforeLaunch: launch => launchCap.reserve('mint', launch),
   envName: ACTIVE_ENV,
   recoverExistingRuntime: recoverPartialMintRuntime,
   registrationDeadlineMs: getMintRegistrationDeadlineMs(),
@@ -2003,8 +1981,11 @@ const wakeMint = createDaemonWakeCore({
     if (!tmuxSession) return false
     return terminateTmuxSession(tmuxSession, { tmuxSocket: TMUX_SOCKET })
   },
-  resumeSession: async (facts, wakeParams = {}) => {
-    await requireLaunchSlot('wake', { harness: facts?.launchRecipe?.modelSpec?.harness })
+  resumeSession: (facts, wakeParams = {}) => launchCap.run('wake', {
+    name: facts.friendlyName,
+    kind: facts.launchRecipe?.kind,
+    harness: facts.launchRecipe?.modelSpec?.harness,
+  }, async slot => {
     const wakePermission = compileWakePermissionProfile({
       facts,
       wakeParams,
@@ -2035,15 +2016,17 @@ const wakeMint = createDaemonWakeCore({
       exactTmuxSession: true,
       // F2 record-at-creation, same invariant as mint: a relaunched process
       // names its session before spawning (no-op when unchanged).
-      recordPreSpawnSession: ({ tmuxSession, daemonKey }) => mintStore.recordPreSpawnSession(facts.mintId, tmuxSession, daemonKey),
+      recordPreSpawnSession: ({ tmuxSession, daemonKey }) => {
+        slot.setSession(tmuxSession)
+        return mintStore.recordPreSpawnSession(facts.mintId, tmuxSession, daemonKey)
+      },
     })
     await bindMintSeatAndPublishRoute({ ...facts, processState: processFact }, processFact, 'daemon-wake')
     return processFact
-  },
+  }),
 })
 
 async function rpcMint(params = {}) {
-  await requireLaunchSlot('mint', { kind: params.kind })
   const cwd = resolveMintCwd({
     cwd: params.cwd,
     project: params.project,

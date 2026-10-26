@@ -52,11 +52,19 @@ test('enlisting a Codex session builds and launches its resume command', async (
   writeFileSync(path.join(sessionsBase, `rollout-2026-10-24T00-00-00-${SESSION}.jsonl`),
     `${JSON.stringify({ type: 'session_meta', payload: { id: SESSION, cwd: root } })}\n`)
   const launched = []
+  let reservedSession = null
+  const deps = launchDeps(launched)
+  const spawnTmux = deps.spawnTmux
+  deps.spawnTmux = async (...args) => {
+    assert.equal(reservedSession, args[0], 'the cap reservation names the session before process creation')
+    return spawnTmux(...args)
+  }
   const result = await spawn({
     spawnMode: 'session', kind: 'codex', session: SESSION, enroll: true, agentId: 'fleet:enlisted',
     name: 'enlisted-codex', model: 'codex', cwd: root, config: CONFIG, codexSessionsBase: path.join(root, 'sessions'),
     permissionGrant: 'test', permissionSet: PERMISSION_SET,
-    tmuxSocket: 'unused', _deps: launchDeps(launched),
+    tmuxSocket: 'unused', _deps: deps,
+    onBeforeProcessStart: ({ tmuxSession }) => { reservedSession = tmuxSession },
   })
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.equal(launched.length, 1)
@@ -71,11 +79,19 @@ test('enlisting a Claude session builds and launches its resume command', async 
   writeFileSync(path.join(projectsBase, '-work', `${SESSION}.jsonl`),
     `${JSON.stringify({ type: 'user', sessionId: SESSION, cwd: root, message: { role: 'user', content: 'hi' } })}\n`)
   const launched = []
+  let reservedSession = null
+  const deps = launchDeps(launched)
+  const spawnTmux = deps.spawnTmux
+  deps.spawnTmux = async (...args) => {
+    assert.equal(reservedSession, args[0], 'the cap reservation names the session before process creation')
+    return spawnTmux(...args)
+  }
   const result = await spawn({
     spawnMode: 'session', kind: 'claude', session: SESSION, enroll: true, agentId: 'fleet:enlisted',
     name: 'enlisted-claude', model: 'sonnet', cwd: root, config: CONFIG, claudeProjectsBase: projectsBase,
     permissionGrant: 'test', permissionSet: PERMISSION_SET,
-    tmuxSocket: 'unused', _deps: launchDeps(launched),
+    tmuxSocket: 'unused', _deps: deps,
+    onBeforeProcessStart: ({ tmuxSession }) => { reservedSession = tmuxSession },
   })
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.equal(launched.length, 1)

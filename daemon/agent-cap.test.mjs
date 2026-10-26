@@ -8,7 +8,9 @@ import {
   agentCapRefusal,
   awakeLocalAgentBindings,
   countAwakeLocalAgents,
+  createAgentCapGate,
 } from './agent-cap.mjs'
+import { runtimeSessionsFromProcessList } from '../agent-launch/tmux.mjs'
 
 // Shaped after the live mini ledger: `fleet-dev` is a stable bot seat that seven
 // bindings have held, six of them last seen weeks ago. One process is running in
@@ -63,12 +65,10 @@ test('another daemon on the same ledger does not occupy this box', () => {
   assert.deepEqual(awake.map(row => row.id), ['fleet:a'])
 })
 
-// The cap bounds the box, so a running session counts whether or not the ledger
-// knows about it. On the mini, six running sessions had no binding -- four fleet
-// bots and two leftovers -- and a ledger-only count missed every one.
-test('a running session with no binding still counts against the cap', () => {
+// Verified runtimes count whether or not they joined the ledger.
+test('a verified runtime with no binding still counts against the cap', () => {
   assert.equal(countAwakeLocalAgents({
-    sessionNames: ['fleet-launch-control', 'fleet-chat-lint-95', 'picpreview-logs'],
+    sessionNames: ['fleet-launch-control', 'fleet-chat-lint-95', 'fleet-unjoined'],
   }), 3)
 })
 
@@ -101,7 +101,7 @@ test('no cap never refuses, however many are awake', () => {
 
 test('a launch under the cap is not refused, and the boundary is at the cap', () => {
   assert.equal(agentCapRefusal('mint', { cap: 50, awake: 49 }), null)
-  assert.match(agentCapRefusal('mint', { cap: 50, awake: 50 }), /50 agents awake/)
+  assert.match(agentCapRefusal('mint', { cap: 50, awake: 50 }), /50 slots occupied/)
 })
 
 test('the refusal says nothing was queued and names the cap that would admit it', () => {
@@ -255,4 +255,143 @@ test('the launch gate is told what kind of launch it is deciding about', async (
   assert.equal(seen.length, 1)
   assert.equal(seen[0].kind, 'bot', 'the gate can see this is a bot and admit it')
   assert.equal(seen[0].name, 'grammar')
+})
+
+test('a bare shell does not consume a slot; an unjoined harness and bot do', () => {
+  const state = runtimeSessionsFromProcessList([
+    'bare\t0\t10', 'starting-shell\t0\t20', 'unjoined\t0\t30',
+    'bot\t0\t40', 'exited\t1\t50',
+  ].join('\n'), [
+    '10 1 /bin/zsh',
+    '20 1 /bin/zsh -lc codex --model example',
+    '30 1 /bin/zsh', '31 30 /usr/local/bin/codex --model example',
+    '40 1 /usr/local/bin/node /workspace/bot.mjs',
+  ].join('\n'))
+  assert.equal(state.probed, true)
+  assert.deepEqual(state.names, ['unjoined', 'bot'])
+  assert.deepEqual(state.uncertain, [])
+})
+
+test('a pane missing from ps is uncertain and the refusal names it', async () => {
+  const state = runtimeSessionsFromProcessList('unknown\t0\t99\nknown\t0\t10', '10 1 codex')
+  const gate = createAgentCapGate({ readCap: () => 33, probe: async () => state, daemonKey: 'example:testing' })
+  await assert.rejects(gate.reserve('mint'), error => {
+    assert.equal(error.code, 'cap-refused')
+    assert.match(error.message, /unknown: pane process absent/)
+    assert.match(error.message, /Runtime sessions: known/)
+    return true
+  })
+})
+
+test('simultaneous admission reserves the last slot before either process starts', async () => {
+  const gate = createAgentCapGate({ readCap: () => 1, probe: async () => ({ probed: true, names: [] }) })
+  const results = await Promise.allSettled([
+    gate.reserve('mint', { name: 'first' }), gate.reserve('wake', { name: 'second' }),
+  ])
+  assert.equal(results[0].status, 'fulfilled')
+  assert.equal(results[1].status, 'rejected')
+  assert.match(results[1].reason.message, /In-flight launches: mint first \[session not assigned\]/)
+  results[0].value.release()
+  const next = await gate.reserve('wake', { name: 'after-release' })
+  next.release()
+})
+
+test('a reservation becomes one observed runtime, never two occupied slots', async () => {
+  let names = []
+  const gate = createAgentCapGate({ readCap: () => 1, probe: async () => ({ probed: true, names }) })
+  const slot = await gate.reserve('mint', { name: 'joining' })
+  slot.setSession('fleet-joining')
+  names = ['fleet-joining']
+  await assert.rejects(gate.reserve('spawn'), error => {
+    assert.match(error.message, /1 slot occupied/)
+    assert.match(error.message, /Runtime sessions: fleet-joining/)
+    assert.match(error.message, /In-flight launches: \(none\)/)
+    return true
+  })
+  slot.release()
+  await assert.rejects(gate.reserve('spawn'), /1 slot occupied/, 'a joined runtime still counts after reservation release')
+})
+
+test('a bot is admitted past a full cap but its in-flight launch still counts', async () => {
+  const gate = createAgentCapGate({ readCap: () => 0, probe: async () => ({ probed: true, names: [] }) })
+  const bot = await gate.reserve('wake', { harness: 'bot', name: 'continuity' })
+  await assert.rejects(gate.reserve('mint'), /In-flight launches: wake continuity/)
+  bot.release()
+})
+
+test('a bot does not wait behind an ordinary admission probe', async () => {
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const gate = createAgentCapGate({ readCap: () => 1, probe: async () => {
+    started.resolve()
+    await finish.promise
+    return { probed: true, names: [] }
+  } })
+  const ordinary = gate.reserve('mint').then(() => 'admitted', error => error)
+  await started.promise
+  let bot = null
+  const admitted = gate.reserve('wake', { harness: 'bot', name: 'continuity' }).then(slot => { bot = slot })
+  await Promise.resolve()
+  assert.ok(bot, 'bot admission completes while the ordinary probe is still held')
+  finish.resolve()
+  await admitted
+  assert.equal((await ordinary).code, 'cap-refused', 'the ordinary admission includes the bot that started during its probe')
+  bot.release()
+})
+
+test('a failed launch releases its reservation and a changed cap is read on the next call', async () => {
+  let cap = 1
+  const gate = createAgentCapGate({ readCap: () => cap, probe: async () => ({ probed: true, names: [] }) })
+  await assert.rejects(gate.run('wake', {}, async () => { throw new Error('launch failed') }), /launch failed/)
+  await gate.run('mint', {}, async () => {})
+  cap = 0
+  await assert.rejects(gate.reserve('mint'), /cap is 0/)
+  assert.equal(cap, 0, 'admission never changes the configured cap')
+})
+
+test('an uncapped launch does not wait for a runtime census', async () => {
+  const gate = createAgentCapGate({ readCap: () => NO_CAP, probe: async () => { throw new Error('must not probe') } })
+  const result = await gate.run('mint', {}, async slot => {
+    slot.setSession('fleet-uncapped')
+    return { pending: true }
+  })
+  assert.equal(result.pending, true)
+})
+
+test('giving up before exec releases the slot and reports the missing runtime inline', async () => {
+  let clock = 0
+  const gate = createAgentCapGate({
+    readCap: () => 1, runtimeTimeoutMs: 10, runtimePollMs: 5,
+    now: () => clock,
+    sleep: async ms => { clock += ms },
+    probe: async () => ({ probed: true, names: [], uncertain: [], observedAt: '2026-01-01T00:00:00Z' }),
+  })
+  await assert.rejects(gate.run('mint', { name: 'never-exec' }, async slot => {
+    slot.setSession('fleet-never-exec')
+    return { pending: true }
+  }), error => {
+    assert.equal(error.code, 'launch-runtime-unobserved')
+    assert.match(error.message, /gave up.*fleet-never-exec after 10ms/)
+    assert.match(error.message, /Runtime sessions: \(none\)/)
+    return true
+  })
+  const after = await gate.reserve('wake')
+  after.release()
+})
+
+test('the legacy spawn hook releases on an early validation return or exception', async () => {
+  const { createAgentLauncher } = await import('../agent-launch/agent-launch.mjs')
+  let released = 0
+  let throwProjects = false
+  const launcher = createAgentLauncher({
+    onBeforeLaunch: () => ({ release: () => { released++ } }),
+    getProjects: () => { if (throwProjects) throw new Error('project read failed'); return [] },
+    configDir: '/tmp/tlda-agent-cap-gate-test',
+    log: { info() {}, warn() {} },
+  })
+  assert.equal((await launcher.handlers.spawn({ name: 'invalid' })).ok, false)
+  assert.equal(released, 1)
+  throwProjects = true
+  await assert.rejects(launcher.handlers.spawn({ name: 'throwing' }), /project read failed/)
+  assert.equal(released, 2)
 })

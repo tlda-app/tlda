@@ -25,8 +25,7 @@ function readFileTail(file, max = 6000) {
 export function createAgentLauncher({
   activeEnvName,
   configDir,
-  // Throws to refuse the launch. The daemon uses it for the awake-agent cap;
-  // absent, every launch proceeds as before.
+  // Throws to refuse, or returns a slot released when this launch call ends.
   onBeforeLaunch = null,
   loadDaemonLaunchConfig,
   loadDaemonConfigForCwd = readDaemonConfigForCwd,
@@ -218,7 +217,16 @@ export function createAgentLauncher({
     }
   }
 
-  async function spawn({
+  async function spawn(params) {
+    const slot = await onBeforeLaunch?.(params)
+    try {
+      const result = await spawnWithSlot(params, slot)
+      if (result?.ok) await slot?.waitForRuntime?.()
+      return result
+    } finally { slot?.release() }
+  }
+
+  async function spawnWithSlot({
     agent_id,
     agentId,
     name,
@@ -238,8 +246,7 @@ export function createAgentLauncher({
     callerRung,
     requester,
     onLifecycleEvent,
-  }) {
-    if (onBeforeLaunch) await onBeforeLaunch({ kind, model, name })
+  }, slot) {
     const projects = getProjects()
     const sessionId = session || session_id
     const requestedAgentId = agent_id || agentId || null
@@ -439,6 +446,7 @@ export function createAgentLauncher({
           identityConfigDir: configDir,
           shellReservationTimeoutMs: reservationTimeoutMs(),
           onLifecycleEvent,
+          onBeforeProcessStart: ({ tmuxSession }) => slot?.setSession(tmuxSession),
         })
       } catch (e) {
         if (shouldWriteLedgerRow) await permissionLedger.markDead(preallocatedAgentId).catch(() => {})

@@ -83,8 +83,8 @@ import {
 import { createLocalAgentLedger } from '../agent-launch/local-agent-ledger.mjs'
 import { MintStore } from '../daemon/mint-store.mjs'
 import { restartMcpTarget, restartMcpErrorDisposition, RESTART_MCP_MAX_ATTEMPTS, RESTART_MCP_CALL_TIMEOUT_MS } from './lib/restart-mcp-target.mjs'
-import { sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
-import { NO_CAP, agentCapCommandPlan, awakeLocalAgentBindings } from '../daemon/agent-cap.mjs'
+import { listRuntimeSessionNames, sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
+import { NO_CAP, agentCapCommandPlan, awakeLocalAgentBindings, countAwakeLocalAgents } from '../daemon/agent-cap.mjs'
 import { wsMintShell, wsReserveShell } from '../agent-launch/register.mjs'
 import { resolveRuntimeRootForEnv } from '../shared/runtime-root.mjs'
 import { projectWorldsPath, readProjectWorlds, writeProjectWorld } from '../shared/project-worlds.mjs'
@@ -6498,21 +6498,14 @@ Default behavior:
   else console.error(out)
 }
 
-// Awake agents on this box, by the same rule `tlda agent list` prints and the
-// daemon's cap enforces. Returns null when tmux could not be asked.
-function countAwakeAgentsHere() {
-  // A dead pane keeps its session name, so sessions are counted by whether any
-  // pane in them is still running.
-  const probe = spawnSync('tmux', [...tmuxBase(), 'list-panes', '-a', '-F', '#{session_name}\t#{pane_dead}'], { encoding: 'utf8' })
-  const failed = probe.status !== 0 && !/no server running|no sessions/i.test(`${probe.stderr || ''}`)
-  if (failed) return { awake: null, probeError: `${probe.stderr || probe.error?.message || 'tmux exited non-zero'}`.trim() }
-  const running = new Set()
-  for (const line of (probe.stdout || '').split('\n')) {
-    const [name, deadRaw] = line.split('\t')
-    const session = (name || '').trim()
-    if (session && deadRaw?.trim() !== '1') running.add(session)
+// Observed runtimes, excluding bare shells. The daemon also reserves launches
+// while their calls are in progress; those are not yet awake runtimes.
+async function countAwakeAgentsHere() {
+  const probe = await listRuntimeSessionNames({ tmuxSocket: readDaemonConfig().tmuxSocket || null })
+  return {
+    awake: countAwakeLocalAgents({ sessionNames: probe.names, probed: probe.probed }),
+    probeError: probe.uncertain.join('; '),
   }
-  return { awake: running.size, probeError: null }
 }
 
 async function cmdAgentCap() {
@@ -6521,11 +6514,11 @@ async function cmdAgentCap() {
 
   if (plan.action === 'read') {
     const cap = readAgentCap()
-    const { awake, probeError } = countAwakeAgentsHere()
-    const count = awake === null ? `unknown (tmux: ${probeError})` : String(awake)
+    const { awake, probeError } = await countAwakeAgentsHere()
+    const count = awake === null ? `unknown (runtime probe: ${probeError})` : String(awake)
     console.log(cap === NO_CAP
-      ? `No agent cap on ${where}. ${count} awake now; launches are not limited.`
-      : `Agent cap on ${where}: ${cap}. ${count} awake now.`)
+      ? `No agent cap on ${where}. ${count} verified runtime sessions awake now; launches are not limited.`
+      : `Agent cap on ${where}: ${cap}. ${count} verified runtime sessions awake now. In-flight launches also reserve cap slots.`)
     if (cap !== NO_CAP && awake !== null && awake >= cap) {
       console.log('At or over the cap — the daemon is refusing new launches until something hibernates.')
     }
@@ -6538,7 +6531,7 @@ async function cmdAgentCap() {
     return
   }
 
-  const { awake } = countAwakeAgentsHere()
+  const { awake } = await countAwakeAgentsHere()
   saveAgentCap(plan.cap)
   console.log(`Agent cap on ${where}: ${plan.cap}.`)
   if (awake !== null && awake > plan.cap) {

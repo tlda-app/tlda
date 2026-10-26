@@ -86,6 +86,7 @@ export function createDaemonMintCore({
   // to read it as the second, spawn a duplicate harness beside the live one,
   // and take a rotated session name for it. See partial-mint-runtime-recovery.
   recoverExistingRuntime = null,
+  onBeforeLaunch = null,
 }) {
   if (!store || !launchProcess || !bindSeat) throw new Error('mint core dependencies are required')
   const joins = new Map()
@@ -203,7 +204,25 @@ export function createDaemonMintCore({
     return store.get(mintIdValue)
   }
 
-  async function mint({
+  async function mint(params = {}) {
+    let slot = null
+    try {
+      const facts = await mintWithSlot(params, async launch => {
+        slot = await onBeforeLaunch?.(launch)
+        return slot
+      })
+      // tmux accepting Enter is earlier than the harness executing. Keep the
+      // slot across that gap, without waiting for a transcript/identity join.
+      if (facts?.processState && !facts.registrationError) await slot?.waitForRuntime?.()
+      return facts
+    } finally {
+      // The census now counts a successful launch. Failed/given-up calls leave
+      // no reservation attached to their pending database rows.
+      slot?.release()
+    }
+  }
+
+  async function mintWithSlot({
     mint_id: suppliedMintId = null,
     fleet_id: suppliedFleetId = null,
     name = null,
@@ -213,7 +232,7 @@ export function createDaemonMintCore({
     fail_if_not_fresh = false,
     onLifecycleEvent = null,
     on_lifecycle_event = null,
-  } = {}) {
+  } = {}, acquireSlot) {
     const lifecycle = onLifecycleEvent || on_lifecycle_event
     const id = suppliedMintId || mintId()
     // Whether this row is one this call is creating or one it is picking up.
@@ -265,6 +284,9 @@ export function createDaemonMintCore({
     }
     const existing = store.get(id)
     const reuseExistingProcess = !!existing?.processState && (!processAlive || await processAlive(existing))
+    // Admit before starting either parallel action: a cap refusal must not
+    // launch a process or send a seat request that continues after refusal.
+    const slot = reuseExistingProcess ? null : await acquireSlot({ ...launch, name })
     const processPromise = reuseExistingProcess
       ? Promise.resolve(existing)
       : Promise.resolve().then(() => launchProcess({
@@ -275,7 +297,10 @@ export function createDaemonMintCore({
         // F2 record-at-creation, bound to this core's own store (no second
         // connection): the launcher calls it once the session name is final
         // and before anything spawns.
-        recordPreSpawnSession: ({ tmuxSession, daemonKey }) => store.recordPreSpawnSession(id, tmuxSession, daemonKey),
+        recordPreSpawnSession: ({ tmuxSession, daemonKey }) => {
+          slot?.setSession(tmuxSession)
+          return store.recordPreSpawnSession(id, tmuxSession, daemonKey)
+        },
       }))
       .then(async process => {
         // recordProcess joins through recordSession as soon as both facts exist.
