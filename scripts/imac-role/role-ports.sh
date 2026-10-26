@@ -18,6 +18,14 @@
 ROLE_BROKER_PORTS="4222 4223"
 ROLE_APP_PORTS="5176 5179 5180 5181 7711 8180"
 
+# Every check below asks lsof. Without it each one silently answers "nothing
+# listens": a port held by the old role reads free, and a listener that came up
+# never reads bound. Refuse instead, naming the PATH that was searched.
+if ! command -v lsof >/dev/null 2>&1; then
+  echo "role-ports.sh: FATAL: lsof is not on PATH ($PATH), so no port check can see a listener; macOS keeps it in /usr/sbin" >&2
+  return 1 2>/dev/null || exit 1
+fi
+
 # port_is_bound PORT -> exit 0 when something listens on 127.0.0.1:PORT.
 port_is_bound() {
   lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1

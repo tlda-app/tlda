@@ -13,9 +13,14 @@
 # Versioned at scripts/imac-role/role-stop.sh; installed to ~/apps/tlda/bin/
 # by copying. Edit in the repo and reinstall, never fork on the box.
 set -u
+# Its own PATH, not the caller's: a receiver or a shell that leaves out
+# /usr/sbin (where macOS keeps lsof) would otherwise blind every port and
+# ownership check. The same PATH as role-start and role-broker-drain.
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 # The role this copy is installed in: $ROLE/bin/role-stop.sh.
 ROLE=$(cd "$(dirname "$0")/.." && pwd -P) || { echo "role-stop: FATAL: cannot resolve the role directory above $0" >&2; exit 1; }
-. "$ROLE/bin/role-ports.sh" || { echo "role-stop: FATAL: $ROLE/bin/role-ports.sh is missing" >&2; exit 1; }
+export PATH="$ROLE/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+. "$ROLE/bin/role-ports.sh" || { echo "role-stop: FATAL: $ROLE/bin/role-ports.sh is missing or refused (above)" >&2; exit 1; }
 if [ -z "${ROLE_APP_PORTS:-}" ] || [ -z "${ROLE_BROKER_PORTS:-}" ]; then
   echo "role-stop: FATAL: $ROLE/bin/role-ports.sh does not define ROLE_APP_PORTS and ROLE_BROKER_PORTS; install role-ports.sh from the same checkout as this script" >&2
   exit 1

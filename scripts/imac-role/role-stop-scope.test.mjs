@@ -12,7 +12,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 
 const here = import.meta.dirname
@@ -55,7 +55,10 @@ function role(t, { appPorts, brokerPorts }) {
   return { home, root, checkout: join(root, 'checkout') }
 }
 
-const stop = (r, args = []) => spawnSync('sh', [join(r.root, 'bin/role-stop.sh'), ...args], { encoding: 'utf8', timeout: 60_000, env: { PATH: process.env.PATH, HOME: join(r.home, 'elsewhere') } })
+// Called with a PATH that holds nothing, as a receiver or shell without
+// /usr/sbin would be on macOS: role-stop must set its own, or lsof is not found
+// and every port and ownership check is blind.
+const stop = (r, args = []) => spawnSync('/bin/sh', [join(r.root, 'bin/role-stop.sh'), ...args], { encoding: 'utf8', timeout: 60_000, env: { PATH: '/nonexistent', HOME: join(r.home, 'elsewhere') } })
 
 test('role-stop stops its own orphan and nothing else', NEED_LSOF, async t => {
   const [app, broker, other] = [await freePort(), await freePort(), await freePort()]
@@ -201,4 +204,25 @@ test('role-port listeners whose pidfiles were refused stay running through the p
   const summary = result.stderr.split('\n').find(line => line.includes('left running, as refused above:'))
   assert.deepEqual(summary.split('as refused above:')[1].trim().split(/\s+/).map(Number).sort(), [legacy, reused].sort())
   assert.equal(result.stderr.split('\n').filter(line => line.includes(`names pid ${legacy}`)).length, 1, 'each pidfile is reported once')
+})
+
+// The PATH each role script runs its port checks under. macOS keeps lsof in
+// /usr/sbin, so a PATH without it blinds every check while reading clean.
+const rolePath = name => [...fs.readFileSync(join(here, name), 'utf8').matchAll(/^export PATH="(\$ROLE[^"]*)"$/gm)].map(m => m[1])
+
+test('role-start, role-stop and role-broker-drain run under one PATH, and it includes /usr/sbin', () => {
+  const paths = ['role-start.sh', 'role-stop.sh', 'role-broker-drain.sh'].map(name => [name, rolePath(name)])
+  for (const [name, found] of paths) assert.equal(found.length, 1, `${name} exports exactly one role PATH: ${JSON.stringify(found)}`)
+  assert.equal(new Set(paths.map(([, [p]]) => p)).size, 1, `one PATH: ${JSON.stringify(paths)}`)
+  assert.ok(paths[0][1][0].split(':').includes('/usr/sbin'), paths[0][1][0])
+})
+
+test('role-ports.sh refuses, naming lsof and the PATH it searched, when lsof is not on PATH', () => {
+  const source = PATH => spawnSync('/bin/sh', ['-c', `. "${join(here, 'role-ports.sh')}"; echo "sourced rc=$?"`], { encoding: 'utf8', env: { PATH } })
+  const blind = source('/nonexistent')
+  assert.match(blind.stderr, /lsof is not on PATH \(\/nonexistent\)/)
+  assert.doesNotMatch(blind.stdout, /sourced rc=0/)
+  // Positive control: with lsof on PATH the same file sources cleanly.
+  const seeing = source(dirname(spawnSync('/bin/sh', ['-c', 'command -v lsof'], { encoding: 'utf8' }).stdout.trim()) + ':/usr/bin:/bin')
+  assert.match(seeing.stdout, /sourced rc=0/, seeing.stderr)
 })

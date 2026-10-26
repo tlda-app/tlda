@@ -20,7 +20,9 @@ set -a
 # shellcheck disable=SC1091
 . "$ROLE/config/imac.env"
 set +a
-export PATH="$ROLE/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+# /usr/sbin and /sbin: macOS keeps lsof there, and every port check reads it
+# (role-ports.sh). The same PATH in role-start, role-stop and role-broker-drain.
+export PATH="$ROLE/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 unset TLDA_BROKER_PASSWORD
 cd "$CHECKOUT" || exit 1
 # The check logs in as the server; its password is read from its own file

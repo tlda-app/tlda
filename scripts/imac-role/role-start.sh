@@ -29,7 +29,9 @@ if [ -n "${TLDA_BROKER_PASSWORD+set}" ]; then
   echo "role-start: FATAL: $ROLE/config/imac.env sets TLDA_BROKER_PASSWORD, which would reach every role process; it belongs in $ROLE/config/secrets/TLDA_BROKER_PASSWORD (mode 600) instead. Move it there and remove it from imac.env." >&2
   exit 1
 fi
-export PATH="$ROLE/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+# /usr/sbin and /sbin: macOS keeps lsof there, and every port check reads it
+# (role-ports.sh). The same PATH in role-start, role-stop and role-broker-drain.
+export PATH="$ROLE/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 # Deployment values come from the private $ROLE/config/imac.env, never from this
 # file: the script is installed from the candidate checkout at every deploy, so
@@ -93,7 +95,7 @@ export HOST=127.0.0.1
 export TLDA_PROMOTION_SOURCE_URL="https://pic-preview.cormorant-matrix.ts.net"
 export TLDA_COURSE_PUBLICATION_GENERATORS='{"qtm285-book":{"repository":"https://github.com/qtm285/qtm285.github.io.git","revision":"12875b508729cb96be2628b84be709b24b100008"}}'
 
-. "$ROLE/bin/role-ports.sh" || { echo "role-start: FATAL: $ROLE/bin/role-ports.sh is missing" >&2; exit 1; }
+. "$ROLE/bin/role-ports.sh" || { echo "role-start: FATAL: $ROLE/bin/role-ports.sh is missing or refused (above)" >&2; exit 1; }
 
 for d in tlda-config preview-store/config preview-store/projects preview-store/uploads \
     uploads static-site executor-cache fleet-task-doc broker; do
