@@ -28,6 +28,32 @@ async function startupScenario(t, options) {
 const projectSync = recover => ({ recover, members: async () => ['main.md'],
   editClusterSettled: async () => ({ ok: true, status: 'equal-tree' }) })
 
+for (const failure of [false, true]) {
+  test(`throwing timing logs preserve recovery ${failure ? 'failure' : 'success'}`, async t => {
+    const original = new Error('original recovery failure')
+    let settled = 0, logFailures = 0
+    const { root, manager } = await startupScenario(t, {
+      log: { info(line) { if (line.startsWith('[source-startup-recovery] ')) { logFailures++; throw new Error('diagnostic logging failed') } }, warn() {}, error() {} },
+      createProjectSync: () => ({
+        ...projectSync(async () => { if (failure) throw original; return { revision: 'observed-revision' } }),
+        editClusterSettled: async () => { settled++; return { ok: true, status: 'equal-tree' } },
+      }),
+    })
+    manager.bindSource('project', path.join(root, 'project'))
+    if (failure) {
+      await assert.rejects(manager.sync(), error => {
+        assert.equal(error.errors[0].cause, original, 'the original recovery error must survive both logging failures')
+        return true
+      })
+      assert.equal(settled, 0)
+    } else {
+      await manager.sync()
+      assert.equal(settled, 1)
+    }
+    assert.equal(logFailures, 2, 'both start and end emission failures were exercised')
+  })
+}
+
 test('every local watcher and its member filter are ready before all four recovery slots stall', async t => {
   let release
   const stalled = new Promise(resolve => { release = resolve })

@@ -59,6 +59,7 @@ import { describeDropped } from '../shared/dropped-documents.mjs'
 import { createDaemonBrokerTransport } from '../daemon/broker-transport.mjs'
 import { createTransportProgress } from '../daemon/transport-progress.mjs'
 import { redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
+import { createSourceTimingLog } from '../shared/source-timing-log.mjs'
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs'
 import fs from 'fs'
 import path from 'path'
@@ -167,6 +168,7 @@ import {
 import { agentCapFromConfig, createAgentCapGate } from '../daemon/agent-cap.mjs'
 import { loadLocallyBoundProjects as loadBoundProjectMetadata } from '../daemon/locally-bound-projects.mjs'
 const log = createLogger('daemon')
+const recordSourceTiming = createSourceTimingLog(log)
 
 // CONFIG_DIR holds daemon configuration, cursors, PID and log files. Defaults to
 // ~/.config/tlda. TLDA_CONFIG_DIR plus PROJECTS_DIR lets tests/dev rigs
@@ -694,8 +696,8 @@ const sourceSync = createGitSyncManager({
     const startedMono = performance.now()
     let outcome = 'error'
     let errorText = null
-    log.info(`[source-proposal-confirmation] ${JSON.stringify({ phase: 'start', project, revision, proposalRef, startedAt })}`)
     try {
+      recordSourceTiming('source-proposal-confirmation', { phase: 'start', project, revision, proposalRef, startedAt })
       const admitted = await sendMsgWithReply({ type: 'source-proposal-admit', project, revision, ref: proposalRef, retry_terminal: forceRebuild, ...(editedBy ? { editedBy } : {}) }, { timeoutMs: PROPOSAL_ADMIT_CONFIRM_TIMEOUT_MS })
       if (!admitted?.ok) throw new Error(`${project}: server did not confirm proposal admission`)
       log.info(`${project}: proposal admission confirmed id=${admitted.submissionId} state=${admitted.state} started_once=${admitted.startedOnce} lifecycle_present=${admitted.lifecyclePresent} reason=${admitted.terminalReason || 'none'}`)
@@ -705,7 +707,7 @@ const sourceSync = createGitSyncManager({
       errorText = redactUrlCredentials(error?.message || String(error))
       throw error
     } finally {
-      log.info(`[source-proposal-confirmation] ${JSON.stringify({ phase: 'end', project, revision, proposalRef, startedAt, endedAt: new Date().toISOString(), durationMs: performance.now() - startedMono, outcome, error: errorText })}`)
+      recordSourceTiming('source-proposal-confirmation', { phase: 'end', project, revision, proposalRef, startedAt, endedAt: new Date().toISOString(), durationMs: performance.now() - startedMono, outcome, error: errorText })
     }
   },
   // A settle that leaves a tracked document out of the revision still reports

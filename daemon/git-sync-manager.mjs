@@ -8,6 +8,7 @@ import { createRemoteGitBridge } from './remote-git-bridge.mjs'
 import { historySeedRef } from '../shared/history-seed-ref.mjs'
 import { createGitRemotes } from '../shared/git-remotes.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
+import { createSourceTimingLog } from '../shared/source-timing-log.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
@@ -88,6 +89,7 @@ export function describeRecoveryProbeFailure({ project, sourceDir, error, observ
 
 export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
+  const recordSourceTiming = createSourceTimingLog(log)
 
   // The project remote carries this daemon's token as URL userinfo, and it is
   // passed to git as an ordinary argument -- so every failing git call here
@@ -795,8 +797,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       let revision = null
       let outcome = 'cancelled'
       let errorText = null
-      log.info(`[source-startup-recovery] ${JSON.stringify({ phase: 'start', project: item.project, bindingId: item.bindingId, revision, startedAt })}`)
       try {
+        recordSourceTiming('source-startup-recovery', { phase: 'start', project: item.project, bindingId: item.bindingId, revision, startedAt })
         if (!runtimeIsActive(runtime)) return runtime
         startRemotePolling()
         const recovered = await sync.recover()
@@ -817,7 +819,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         errorText = redactUrlCredentials(error?.message || String(error))
         throw error
       } finally {
-        log.info(`[source-startup-recovery] ${JSON.stringify({ phase: 'end', project: item.project, bindingId: item.bindingId, revision, startedAt, endedAt: new Date().toISOString(), durationMs: performance.now() - startedMono, outcome, error: errorText })}`)
+        recordSourceTiming('source-startup-recovery', { phase: 'end', project: item.project, bindingId: item.bindingId, revision, startedAt, endedAt: new Date().toISOString(), durationMs: performance.now() - startedMono, outcome, error: errorText })
       }
     }
     return runtime
