@@ -3574,8 +3574,10 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     // channel is up but registered under a different id, register it now.
     if (!nativeBinding && _channelRWS?.connected && _channelLoginId !== loggedInAgentId) {
       sendChannelLogin();
-      // The open ran anonymous, so nothing above armed the backlog flush for
-      // this identity. Arm it now or the wake-triggering mail sits silent.
+      // The open ran anonymous, so nothing above started this identity's
+      // broker consumer. Start it now, or its notices wait on a consumer no
+      // one pulls and the agent is never told.
+      armBrokerInbox();
     }
     await flushFleetTransport({ limit: 100 }).catch(e => {
       process.stderr.write(`[fleet-transport] login flush failed: ${e.message}\n`);
