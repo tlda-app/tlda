@@ -15,6 +15,11 @@ import { startServer, stopServer, unusedPort } from './unified-server-test-harne
 
 test('a mint leaves exactly one row per subscription it asked for', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'mint-subscriptions-'))
+  // The synthetic config defines only wire-test: an inherited environment name
+  // (an agent's TLDA_ENV) must reach neither the launcher nor the server.
+  const inheritedEnv = process.env.TLDA_ENV
+  delete process.env.TLDA_ENV
+  t.after(() => { if (inheritedEnv !== undefined) process.env.TLDA_ENV = inheritedEnv })
   // Plain HTTP, whatever certificate this machine has: the test speaks ws://.
   process.env.TLDA_TLS_CERT = join(dir, 'no-cert.pem')
   process.env.TLDA_TLS_KEY = join(dir, 'no-key.pem')

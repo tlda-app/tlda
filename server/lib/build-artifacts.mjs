@@ -3,22 +3,30 @@ import { execFile } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import lockfile from 'proper-lockfile'
 import { getProjectsDir } from './project-store.mjs'
-import { cloneTree } from './tree-clone.mjs'
 
-// Darwin copyfile.h: metadata = ACL | STAT | XATTR, excluding DATA. Copy the
-// new staged file's metadata onto the COW clone without rewriting its data.
-// This also removes prior-only xattrs and restores nanosecond timestamps.
-const COPY_STAGED_METADATA = String.raw`
+// One process for every unchanged file: clone the previous build's file with
+// clonefile(2), then copy the new staged file's metadata onto the clone
+// without rewriting its data. Darwin copyfile.h: metadata = ACL | STAT |
+// XATTR, excluding DATA; this also removes prior-only xattrs and restores
+// nanosecond timestamps. A `cp -c` per file cost 1.6 s on a 185-file deck.
+const CLONE_WITH_STAGED_METADATA = String.raw`
 import ctypes, json, os, sys
 lib = ctypes.CDLL(None, use_errno=True)
+lib.clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+lib.clonefile.restype = ctypes.c_int
 lib.copyfile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32]
 lib.copyfile.restype = ctypes.c_int
+CLONE_NOFOLLOW = 1 << 0
+CLONE_NOOWNERCOPY = 1 << 1
 COPYFILE_METADATA = (1 << 0) | (1 << 1) | (1 << 2)
 COPYFILE_NOFOLLOW = (1 << 18) | (1 << 19)
 results = []
-for pair in json.load(sys.stdin):
+for previous, staged, clone in json.load(sys.stdin):
     try:
-        source, target = map(os.fsencode, pair)
+        previous, source, target = map(os.fsencode, (previous, staged, clone))
+        if lib.clonefile(previous, target, CLONE_NOFOLLOW | CLONE_NOOWNERCOPY) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, 'clonefile: ' + os.strerror(error))
         if lib.copyfile(source, target, None, COPYFILE_METADATA | COPYFILE_NOFOLLOW) != 0:
             error = ctypes.get_errno()
             raise OSError(error, os.strerror(error))
@@ -152,17 +160,8 @@ async function collectUnchangedOutput(staged, previous, buildId, previousBuildId
       const current = lstatSync(from)
       if (!held?.isFile() || held.mode !== current.mode || held.size !== current.size) continue
       if (!readFileSync(from).equals(readFileSync(candidate))) continue
-      const temporary = join(mkdtempSync(join(temporaryDir, 'file-')), 'clone')
-      try {
-        const result = await cloneTree(candidate, temporary)
-        copies.push({ from, temporary })
-        if (result.method !== 'clone') {
-          console.warn(`[artifact] retained independent copy at ${from}; COW unavailable: ${result.fallbackReason}`)
-        }
-      } catch (error) {
-        // The complete independent copy is still at from if sharing fails.
-        console.warn(`[artifact] retained copy at ${from}; could not share ${candidate}: ${error.message}`)
-      }
+      // Cloned by the one helper process in shareUnchangedOutput.
+      copies.push({ from, candidate, temporary: join(temporaryDir, String(copies.length)) })
     }
   }
 }
@@ -175,19 +174,19 @@ async function shareUnchangedOutput(staged, previous, buildId, previousBuildId, 
   try {
     await collectUnchangedOutput(staged, previous, buildId, previousBuildId, copies, temporaryDir)
     if (!copies.length) return
-    // One native metadata invocation per retention, rather than a Python
-    // startup for every file. Failed entries keep their original staged copy.
+    // One native invocation per retention, rather than a process for every
+    // file. A failed entry keeps its complete staged copy.
     const results = JSON.parse(await new Promise((resolve, reject) => {
-      const child = execFile('python3', ['-c', COPY_STAGED_METADATA], { encoding: 'utf8' }, (error, stdout) => {
+      const child = execFile('python3', ['-c', CLONE_WITH_STAGED_METADATA], { encoding: 'utf8' }, (error, stdout) => {
         if (error) reject(error)
         else resolve(stdout)
       })
       child.stdin.on('error', reject)
-      child.stdin.end(JSON.stringify(copies.map(({ from, temporary }) => [from, temporary])))
+      child.stdin.end(JSON.stringify(copies.map(({ from, candidate, temporary }) => [candidate, from, temporary])))
     }))
-    for (const [index, { from, temporary }] of copies.entries()) {
+    for (const [index, { from, candidate, temporary }] of copies.entries()) {
       if (results[index] !== null) {
-        console.warn(`[artifact] retained copy at ${from}; could not restore COW metadata: ${results[index] || 'no result'}`)
+        console.warn(`[artifact] retained copy at ${from}; could not share ${candidate}: ${results[index] || 'no result'}`)
         continue
       }
       renameSync(temporary, from)

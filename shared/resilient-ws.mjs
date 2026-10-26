@@ -11,8 +11,8 @@ import https from 'node:https'
 import { WebSocket } from 'ws'
 import { sendWithTransportDiagnostics } from './ws-transport-diagnostics.mjs'
 
-// A wss:// URL to this machine, whose dev certificate is not verified. The
-// host is compared exactly: a prefix test also exempted wss://localhost.example.
+// Exactly this machine, by parsed hostname: a prefix test also matched
+// wss://localhost.example and wss://127.0.0.1.example.
 export function isLocalWss(url) {
   let parsed
   try { parsed = new URL(url) } catch { return false }
@@ -24,6 +24,7 @@ export class ResilientWS {
    * @param {object} options
    * @param {() => string}  options.url          — called on each connect (URL may change)
    * @param {() => object}  [options.headers]    — handshake headers, resolved on each connect
+   * @param {() => object}  [options.socketOptions] — further socket options (e.g. a TLS `ca`), resolved on each connect
    * @param {string}        options.label        — log prefix (e.g. 'daemon', 'fleet-channel')
    * @param {number}        [options.initialBackoffMs=1000]
    * @param {number}        [options.maxBackoffMs=30000]
@@ -58,6 +59,7 @@ export class ResilientWS {
   constructor(options) {
     this._getUrl = options.url
     this._getHeaders = options.headers
+    this._getSocketOptions = options.socketOptions
     this._label = options.label
     this._initialBackoff = options.initialBackoffMs ?? 1000
     // A reconnect that opens briefly and immediately drops is still a failed
@@ -149,14 +151,15 @@ export class ResilientWS {
     this._lastAttemptId = attemptId
 
     try {
-      // For wss:// with self-signed certs (local dev), skip cert validation.
-      // External wss:// (production) should validate normally.
+      // A wss:// socket to this machine (local dev's self-signed cert) skips
+      // certificate verification; every other host is verified, and a caller's
+      // socketOptions (its own CA) take precedence.
       this._log(`[${this._label}] connecting to ${url.replace(/token=[^&]+/, 'token=***')} (attempt ${attemptId})`)
       // ws dials its own socket unless given an agent, which skips the proxy
       // Node applies to its global agents under NODE_USE_ENV_PROXY. Without
       // that variable the global agent connects directly, as ws would.
       const agent = url.startsWith('wss:') ? https.globalAgent : http.globalAgent
-      const ws = new this._WebSocketImpl(url, { agent, ...(isLocalWss(url) ? { rejectUnauthorized: false } : {}), ...(this._getHeaders ? { headers: this._getHeaders() } : {}) })
+      const ws = new this._WebSocketImpl(url, { agent, ...(isLocalWss(url) ? { rejectUnauthorized: false } : {}), ...(this._getSocketOptions ? this._getSocketOptions() : {}), ...(this._getHeaders ? { headers: this._getHeaders() } : {}) })
       this._ws = ws
       this._resetConnectAttemptTimer(ws, attemptId)
 

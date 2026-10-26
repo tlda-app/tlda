@@ -17,15 +17,10 @@
  * not anybody touched anything, so one restart put **42 messages into root's
  * chat in 90 seconds** — and every deploy restarts the daemon.
  *
- * **What the narrowing does NOT yet buy, stated so nobody reads more into it.**
- * Reporting is now limited to the watcher path, where a person's edit is what
- * arrived. But a checkout that has never settled successfully has **no watched
- * members** — `members()` resolves through `localRef`/`fetchedRef`, none of
- * which exist for it — so the watcher observes none of its files and an edit
- * there never reaches a settle at all. **For the population this warning is
- * aimed at, it is therefore still silent.** That is a deliberate intermediate:
- * silent is strictly better than 42 messages per restart, and the remaining
- * gap is named rather than papered over.
+ * Edited-save refusals report immediately. A startup branch refusal stays
+ * quiet during a short branch excursion; after 60 seconds the manager reads
+ * the actual branch again and raises the same condition if it is still wrong.
+ * This does not depend on a second edit or on having watched members.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -59,7 +54,7 @@ async function checkoutOn(branch, project) {
   return { root, dir, remote, project }
 }
 
-function managerOver(root, remote, onSyncRefused, onSyncRecovered = async () => {}) {
+function managerOver(root, remote, onSyncRefused, onSyncRecovered = async () => {}, options = {}) {
   return createGitSyncManager({
     bindingsFile: join(root, 'bindings.json'),
     daemonId: 'daemon-a',
@@ -69,6 +64,7 @@ function managerOver(root, remote, onSyncRefused, onSyncRecovered = async () => 
     quietMs: 10,
     onSyncRefused,
     onSyncRecovered,
+    ...options,
   })
 }
 
@@ -89,7 +85,7 @@ async function startDaemon(manager, project, dir) {
   await manager.sync([{ name: project, mainFile: 'main.md' }]).catch(() => {})
 }
 
-test('THE FLOOD REGRESSION: a daemon startup sweep reports nothing', async () => {
+test('a daemon startup sweep reports no immediate branch warning', async () => {
   // 42 messages in 90 seconds from one restart, before this narrowing. Every
   // deploy restarts the daemon, so this is the test that keeps it quiet.
   const { root, dir, remote, project } = await checkoutOn('main', 'paper')
@@ -100,6 +96,161 @@ test('THE FLOOD REGRESSION: a daemon startup sweep reports nothing', async () =>
   assert.deepEqual(seen, [],
     `startup must say nothing — nobody edited anything: ${JSON.stringify(seen)}`)
   await manager.closeAll()
+})
+
+test('a sustained startup branch refusal reaches the existing warning channel without an edit', async () => {
+  const { root, dir, remote, project } = await checkoutOn('main', 'paper')
+  const seen = []
+  const manager = managerOver(root, remote, event => { seen.push(event) }, undefined, { branchRefusalAfterMs: 250 })
+  try {
+    await startDaemon(manager, project, dir)
+    assert.deepEqual(seen, [], 'startup itself remains quiet')
+    await git(dir, ['checkout', '-q', '-b', 'actual-other-branch'])
+    await until(() => seen, rows => rows.length === 1, 'a sustained branch warning')
+    assert.equal(seen[0].status, 'not-on-work-branch')
+    assert.equal(seen[0].head, 'refs/heads/actual-other-branch')
+    assert.match(seen[0].reason, /paper.*actual-other-branch.*tlda\/paper/)
+    assert.equal((await git(dir, ['symbolic-ref', 'HEAD'])).stdout.trim(), 'refs/heads/actual-other-branch', 'reporting never switches the checkout')
+  } finally { await manager.closeAll() }
+})
+
+test('a branch restored before the delayed re-read does not raise a stale condition', async () => {
+  const { root, dir, remote, project } = await checkoutOn('main', 'paper')
+  const seen = []
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let readComplete
+  const checked = new Promise(resolve => { readComplete = resolve })
+  const manager = managerOver(root, remote, event => { seen.push(event) }, undefined, {
+    branchRefusalAfterMs: 25,
+    createProjectSync: options => {
+      const sync = createGitProjectSync(options)
+      return { ...sync, workBranchStatus: async () => { await gate; const result = await sync.workBranchStatus(); readComplete(); return result } }
+    },
+  })
+  try {
+    await startDaemon(manager, project, dir)
+    await git(dir, ['checkout', '-q', '-b', 'tlda/paper'])
+    release()
+    await checked
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.deepEqual(seen, [])
+  } finally { release(); await manager.closeAll() }
+})
+
+for (const teardown of ['unbind', 'close']) {
+  test(`a pending branch condition is cancelled on ${teardown}`, async () => {
+    const { root, dir, remote, project } = await checkoutOn('main', 'paper')
+    const seen = []
+    const manager = managerOver(root, remote, event => { seen.push(event) }, undefined, { branchRefusalAfterMs: 250 })
+    try {
+      await startDaemon(manager, project, dir)
+      if (teardown === 'unbind') manager.unbindSource(project)
+      else await manager.closeAll()
+      await new Promise(resolve => setTimeout(resolve, 450))
+      assert.deepEqual(seen, [])
+    } finally { await manager.closeAll() }
+  })
+}
+
+test('an in-flight branch read cannot report after the binding is removed', async () => {
+  const { root, dir, remote, project } = await checkoutOn('main', 'paper')
+  const seen = []
+  let entered
+  const reading = new Promise(resolve => { entered = resolve })
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const manager = managerOver(root, remote, event => { seen.push(event) }, undefined, {
+    branchRefusalAfterMs: 25,
+    createProjectSync: options => {
+      const sync = createGitProjectSync(options)
+      return { ...sync, workBranchStatus: async () => { entered(); await gate; return sync.workBranchStatus() } }
+    },
+  })
+  try {
+    await startDaemon(manager, project, dir)
+    await reading
+    manager.unbindSource(project)
+    release()
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.deepEqual(seen, [])
+  } finally { release(); await manager.closeAll() }
+})
+
+test('a failed branch query is an error, not evidence of a detached HEAD', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-unreadable-branch-'))
+  const sync = createGitProjectSync({ sourceDir: root, project: 'paper', daemonId: 'daemon-a', bindingId: 'paper', log: quiet })
+  await assert.rejects(sync.workBranchStatus(), error => error.code === 128)
+})
+
+test('a raised branch condition clears on clean branch restoration without another settle', async () => {
+  const { root, dir, remote, project } = await checkoutOn('main', 'paper')
+  await git(dir, ['branch', 'tlda/paper'])
+  const refused = [], recovered = []
+  let settles = 0
+  const manager = managerOver(root, remote, event => { refused.push(event) }, event => { recovered.push(event) }, {
+    branchRefusalAfterMs: 50,
+    log: { ...quiet, info: message => { if (message.includes(': settle via ')) settles++ } },
+  })
+  try {
+    await startDaemon(manager, project, dir)
+    await until(() => refused.length, count => count === 1, 'the sustained condition to be raised')
+    const before = settles
+    await git(dir, ['checkout', '-q', 'tlda/paper'])
+    await until(() => recovered.length, count => count === 1, 'the condition to clear without an edit')
+    assert.equal(recovered[0].project, project)
+    assert.equal(settles, before, 'the read-only check clears the condition without a new settle')
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.equal(recovered.length, 1)
+  } finally { await manager.closeAll() }
+})
+
+test('branch recovery never clears a newer unrelated refusal', async () => {
+  const { root, dir, remote, project } = await checkoutOn('main', 'paper')
+  await git(dir, ['branch', 'tlda/paper'])
+  const refused = [], recovered = []
+  let viewing = {}
+  let entered, release, readComplete, sourceSync
+  const reading = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  const checked = new Promise(resolve => { readComplete = resolve })
+  let reads = 0
+  const manager = managerOver(root, remote, event => { refused.push(event) }, event => { recovered.push(event) }, {
+    branchRefusalAfterMs: 50,
+    recoverySweepMs: 250,
+    fetchViewing: async () => viewing,
+    createProjectSync: options => {
+      const sync = createGitProjectSync(options)
+      sourceSync = sync
+      return {
+        ...sync,
+        workBranchStatus: async () => {
+          const currentRead = ++reads
+          if (currentRead === 2) { entered(); await gate }
+          const result = await sync.workBranchStatus()
+          if (currentRead === 2) readComplete()
+          return result
+        },
+        dirtyTrackedMembers: async () => { throw new Error('newer checkout probe failure') },
+      }
+    },
+  })
+  try {
+    await startDaemon(manager, project, dir)
+    await until(() => refused.length, count => count === 1, 'the branch condition')
+    await reading
+    viewing = { reader: { doc: project, updatedAt: Date.now() } }
+    await until(() => refused.at(-1)?.status, status => status === 'broken-binding', 'the newer unrelated refusal')
+    viewing = {}
+    release()
+    await checked
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(refused.at(-1).status, 'broken-binding', 'the older branch read cannot replace the newer condition')
+    await git(dir, ['checkout', '-q', 'tlda/paper'])
+    assert.equal((await sourceSync.workBranchStatus()).ok, true)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(recovered, [], 'the newer probe failure is not the branch condition to clear')
+  } finally { release(); await manager.closeAll() }
 })
 
 test('CONTROL: a checkout on its own work branch is not refused at all', async () => {

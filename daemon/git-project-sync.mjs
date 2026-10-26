@@ -351,8 +351,11 @@ export function createGitProjectSync({
   }
 
   /** The full ref HEAD is on, or null when HEAD is detached. */
-  async function currentBranchRef() {
-    try { return (await git(['symbolic-ref', '-q', 'HEAD'])).stdout.trim() || null } catch { return null }
+  async function currentBranchRef({ strict = false } = {}) {
+    try { return (await git(['symbolic-ref', '-q', 'HEAD'])).stdout.trim() || null } catch (error) {
+      if (strict && error.code !== 1) throw error
+      return null
+    }
   }
 
   // TWO ways a work branch turns out to be the revision chain wearing a
@@ -1481,6 +1484,18 @@ export function createGitProjectSync({
     }
   }
 
+  async function workBranchStatus() {
+    const head = await currentBranchRef({ strict: true })
+    if (head === workBranchRef) return { ok: true }
+    return {
+      ok: false,
+      status: 'not-on-work-branch',
+      head,
+      workBranch: workBranchRef,
+      reason: `${project} is not syncing because this checkout is on ${head || 'a detached HEAD'} rather than its work branch tlda/${projectPart}. Run \`git checkout tlda/${projectPart}\` to sync.`,
+    }
+  }
+
   async function settle() {
     await adoptWorkBranch()
     // Skip, 2026-08-25: "if you have a daemon-managed branch checked out — it
@@ -1499,16 +1514,8 @@ export function createGitProjectSync({
     // by ensureRepo with nobody standing in it, so there is no author to commit
     // under and nothing to be dirty against. Gating it would stop the browser
     // source editor's path outright, which is the opposite of the repair.
-    const head = await currentBranchRef()
-    if (head !== workBranchRef) {
-      return {
-        ok: false,
-        status: 'not-on-work-branch',
-        head,
-        workBranch: workBranchRef,
-        reason: `${project} is not syncing because this checkout is on ${head || 'a detached HEAD'} rather than its work branch tlda/${projectPart}. Run \`git checkout tlda/${projectPart}\` to sync.`,
-      }
-    }
+    const branchStatus = await workBranchStatus()
+    if (!branchStatus.ok) return branchStatus
     const previousProposal = await rev(localRef)
     const committed = await commitSettledTree()
     if (!committed.ok) return committed
@@ -2497,6 +2504,7 @@ export function createGitProjectSync({
     // branch without rebuilding the string.
     get refs() { return { localRef, revisionRef, workBranchRef, sharedRef, fetchedRef } },
     editClusterSettled: () => serialized(settle),
+    workBranchStatus,
     standOnWorkBranch: options => serialized(() => standOnWorkBranch(options)),
     submitCurrent: options => serialized(() => submitCurrent(options)),
     submitRoomFiles: options => serialized(() => submitRoomFiles(options)),

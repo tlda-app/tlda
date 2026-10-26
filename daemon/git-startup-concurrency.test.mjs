@@ -362,10 +362,12 @@ test('linked worktrees and symlink aliases serialize by their real Git common di
     }),
   })
   const repo = path.join(root, 'repo'), worktree = path.join(root, 'worktree'), alias = path.join(root, 'alias')
+  const otherWorktree = path.join(root, 'other-worktree')
   await execFile('git', ['init', '-b', 'main', repo])
   await execFile('git', ['-c', 'user.name=Startup check', '-c', 'user.email=startup@example.test', 'commit', '--allow-empty', '-qm', 'base'], { cwd: repo })
   await execFile('git', ['worktree', 'add', '--detach', worktree, 'HEAD'], { cwd: repo })
-  await symlink(repo, alias, 'dir')
+  await execFile('git', ['worktree', 'add', '--detach', otherWorktree, 'HEAD'], { cwd: repo })
+  await symlink(otherWorktree, alias, 'dir')
   manager.bindSource('original', repo)
   manager.bindSource('worktree', worktree)
   manager.bindSource('alias', alias)

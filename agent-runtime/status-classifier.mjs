@@ -266,6 +266,26 @@ export function paneReadyForInput(harnessKind, pane = '') {
   return false
 }
 
+// A correlated, positively completed turn may leave its conversation visible.
+// This is only a veto scan: it cannot establish idle without that completion.
+export function paneAllowsCompletedTurn(harnessKind, pane = '') {
+  if (harnessKind !== 'claude' && harnessKind !== 'codex') return false
+  const classified = classifyPane(harnessKind, pane)
+  if (classified.thinking || classified.compacting || classified.approval || dialogAwaitingKeypress(pane)) return false
+  const lines = String(pane).split('\n').map(stripGhostSpans).join('\n').replace(ANSI_RE, '')
+    .split('\n').map(line => line.trim()).filter(line => line && !/^─+$/.test(line))
+  const prompt = COMPOSER_PROMPT[harnessKind]
+  const at = lines.findLastIndex(line => line.startsWith(prompt))
+  if (at < 0 || lines[at] !== prompt) return false // Real queued/draft input stays nonempty.
+  const footer = lines.slice(at + 1)
+  if (harnessKind === 'claude') return footer.length === 1
+    && /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on)(?: \(shift\+tab to cycle\))?$/i.test(footer[0])
+  return footer.length > 0 && footer.length <= 2 && footer.every(line =>
+    /^GPT-[\w.:-]+\s+(?:low|medium|high|xhigh|max|ultra)\s+·/.test(line)
+    || /^\d+% context left(?:\s+·\s+\? for shortcuts)?$/.test(line)
+    || line === '? for shortcuts')
+}
+
 // agy keeps submitted prompts in scrollback as `> text` lines, so "the last
 // `>` line holds our text" is true both parked AND submitted. The difference
 // is what follows it: a parked kickoff sits in the live composer (only the

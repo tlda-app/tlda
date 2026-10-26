@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,6 +41,7 @@ function createHarness() {
   const children = []
   const dirWatchers = []
   const bufferedActivity = []
+  const admitted = []
   let rows = []
 
   function forkProcess(script, args = []) {
@@ -71,6 +72,7 @@ function createHarness() {
     jsonlTranscriptRoots: [projectsDir],
     permissionLedger: null,
     bufferActivity(agentId, activity) { bufferedActivity.push({ agentId, activity }) },
+    getAdmit: () => envelope => admitted.push(envelope),
     extractActivityEvents() { return [] },
     machineId: 'mini',
     envName: 'default',
@@ -92,6 +94,7 @@ function createHarness() {
     sentToServer,
     children,
     bufferedActivity,
+    admitted,
     setRows(next) { rows = next },
     sync: async () => ingestor.sync(projectJsonlAgentsFromProcessBindings(rows, { daemonKey: 'mini:default' })),
     cleanup() {
@@ -166,4 +169,35 @@ test('empty activity batch sends no heartbeat', async () => {
   } finally {
     harness.cleanup()
   }
+})
+
+test('even tiny startup history cannot supply completion; fresh edges require an owned caught-up healthy tail', async () => {
+  const h = createHarness()
+  try {
+    const watch = await bindOwner(h)
+    const child = h.children[0].child
+    const identity = { type: 'identity', identity: { marker: {
+      daemon_key: 'mini:default', fleet_id: 'fleet:jsonl-owner', mint_id: 'mint-jsonl-owner',
+      session_id: 'rollout-jsonl-owner', harness_kind: 'codex', model: 'gpt-test', cwd: '/Users/you/work/tlda',
+    } } }
+    const edge = (turn, recordKey) => ({ type: 'codexStatus', recordKey,
+      facts: { ts: new Date().toISOString(), turn, turnId: 'turn-a' } })
+    child.emit('message', { type: 'batch', watchId: watch.watchId, seq: 1,
+      outputs: [identity, edge('open', 0), edge('close', 1)] })
+    assert.equal(h.admitted.length, 0, 'small historical replay must be gated independently of display replay size')
+    child.emit('message', { type: 'flush', watchId: watch.watchId, offset: statSync(h.jsonlPath).size })
+    child.emit('message', { type: 'batch', watchId: watch.watchId, seq: 2,
+      outputs: [edge('open', 2), edge('close', 3)] })
+    assert.deepEqual(h.admitted.map(e => e.activity), ['thinking', 'idle'])
+    assert.equal(h.admitted[1].completed, true)
+    assert.equal(h.admitted[1].recordKey, 3)
+    assert.ok(h.admitted[1].transcriptBinding.startsWith(watch.watchId + '\0'))
+    assert.equal(h.ingestor.inspectIdleEvidence('fleet:jsonl-owner').held, false)
+    appendFileSync(h.jsonlPath, '{}\n')
+    assert.equal(h.ingestor.inspectIdleEvidence('fleet:jsonl-owner').reason, 'transcript-not-caught-up')
+    child.emit('message', { type: 'flush', watchId: watch.watchId, offset: statSync(h.jsonlPath).size })
+    assert.equal(h.ingestor.inspectIdleEvidence('fleet:jsonl-owner').held, false)
+    child.emit('message', { type: 'warn', watchId: watch.watchId, warning: 'JSONL parser error' })
+    assert.equal(h.ingestor.inspectIdleEvidence('fleet:jsonl-owner').held, true)
+  } finally { h.cleanup() }
 })

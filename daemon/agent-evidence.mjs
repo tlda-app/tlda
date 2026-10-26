@@ -89,13 +89,30 @@ export function createEvidenceAdmission({ liveness, activity, log, now = () => D
       process = undefined
     }
     if (tool !== undefined && typeof tool !== 'string') return drop('bad tool', envelope)
+    for (const key of ['openedToolIds', 'closedToolIds']) {
+      if (envelope[key] !== undefined && (!Array.isArray(envelope[key]) || envelope[key].length > 64
+        || envelope[key].some(id => typeof id !== 'string' || !id || id.length > 256))) {
+        activity?.invalidateIdle?.(agentId)
+        return drop('bad tool edges', envelope)
+      }
+    }
     const meta = {
       source, atMs, tool: tool ?? null,
       ...(source === EVIDENCE_SOURCE.PANE_SCRAPE && typeof envelope.ready === 'boolean' ? { ready: envelope.ready } : {}),
       ...(source === EVIDENCE_SOURCE.TRANSCRIPT && typeof envelope.turnId === 'string' ? { turnId: envelope.turnId } : {}),
+      ...(source === EVIDENCE_SOURCE.TRANSCRIPT ? {
+        completed: envelope.completed === true,
+        ...(typeof envelope.pendingInput === 'boolean' ? { pendingInput: envelope.pendingInput } : {}),
+        openedToolIds: envelope.openedToolIds || [], closedToolIds: envelope.closedToolIds || [],
+        ...(typeof envelope.transcriptBinding === 'string' && Number.isSafeInteger(envelope.recordKey)
+          ? { transcriptBinding: envelope.transcriptBinding, recordKey: envelope.recordKey } : {}),
+      } : {}),
     }
     const processResult = process !== undefined ? liveness?.consumeProcess?.(agentId, process, meta) : undefined
-    if (process === 'dead' && processResult === BINDING_STATE.HIBERNATING) activity?.closeTurn?.(agentId)
+    if (process === 'dead' && processResult === BINDING_STATE.HIBERNATING) {
+      activity?.invalidateIdle?.(agentId)
+      activity?.closeTurn?.(agentId)
+    }
     return {
       process: processResult,
       activity: activityValue !== undefined ? activity?.consumeActivity?.(agentId, activityValue, meta) : undefined,

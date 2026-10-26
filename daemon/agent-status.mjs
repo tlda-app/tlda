@@ -1,7 +1,7 @@
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
-import { classifyPane, paneReadyForInput, shouldDisarm, stripGhostSpans, THINKING_SCAN_LINES } from '../agent-runtime/status-classifier.mjs'
+import { classifyPane, paneReadyForInput, paneAllowsCompletedTurn, shouldDisarm, stripGhostSpans, THINKING_SCAN_LINES } from '../agent-runtime/status-classifier.mjs'
 import { isObservableDaemonProcessBinding } from '../agent-runtime/daemon-process-binding.mjs'
 
 const execFileP = promisify(execFile)
@@ -39,6 +39,7 @@ export function createAgentStatus({
   log,
   getAgents,
   getAdmit,
+  getTranscriptEvidence = null,
   harnessForAgent,
   isConnected,
   statusScanMs,
@@ -65,8 +66,8 @@ export function createAgentStatus({
   const latestTool = new Map()
   // Transcript-declared open turns, one per agent. A turn opens on
   // transcript+thinking and closes on transcript+idle; those pairs are
-  // exactly codex turn edges (codexFactsToEnvelope is their only
-  // producer — the generic transcript admission only ever says 'active').
+  // exactly harness turn edges; the generic transcript admission only says
+  // 'active' and cannot establish completion.
   // While a turn is open, pane non-busy readings are held, not voted:
   // reasoning phases show no pane spinner at all, so the pane would
   // otherwise flip a mid-turn verdict idle within two scans.
@@ -82,7 +83,8 @@ export function createAgentStatus({
     let facts = local.get(agentId)
     if (facts?.binding !== binding) {
       openTurn.delete(agentId)
-      facts = { binding, activity: STATUS.UNKNOWN, atMs: 0, evidenceAtMs: 0, idleSince: null, lastWorkAt: null, confirmedIdle: false, revision: 0 }
+      facts = { binding, activity: STATUS.UNKNOWN, atMs: 0, evidenceAtMs: 0, idleSince: null, lastWorkAt: null, confirmedIdle: false, revision: 0,
+        transcriptBinding: null, recordKey: -1, turnCanComplete: false, completed: null, pendingInput: false, pendingTools: new Set() }
       local.set(agentId, facts)
     }
     return facts
@@ -135,6 +137,8 @@ export function createAgentStatus({
       facts.idleSince = null
       facts.confirmedIdle = false
       facts.activity = STATUS.UNKNOWN
+      facts.completed = null
+      facts.turnCanComplete = false
       facts.revision++
     }
   }
@@ -170,17 +174,48 @@ export function createAgentStatus({
     if (!agentId) return false
     const facts = factsFor(agentId)
     const atMs = Number.isFinite(meta.atMs) ? meta.atMs : now()
+    if (facts && meta.transcriptBinding) {
+      if (facts.transcriptBinding !== meta.transcriptBinding) {
+        facts.transcriptBinding = meta.transcriptBinding
+        facts.recordKey = -1
+        facts.completed = null
+        facts.turnCanComplete = false
+        facts.pendingTools.clear()
+        openTurn.delete(agentId)
+      }
+      if (meta.recordKey <= facts.recordKey) return LIVE.has(facts.activity) || openTurn.has(agentId)
+      facts.recordKey = meta.recordKey
+    }
     // A delayed harness edge may precede a newer pane observation. Order it
     // against other harness evidence, not against the scanner's clock.
     if (facts && atMs < (meta.source === 'pane-scrape' ? facts.lastWorkAt ?? 0 : facts.evidenceAtMs)) {
       return LIVE.has(facts.activity) || openTurn.has(agentId)
     }
-    if (meta.source === 'transcript' && activity === STATUS.IDLE && !closeTurn(agentId, meta.turnId)) return true
+    if (facts && meta.source === 'transcript') {
+      if (activity === STATUS.THINKING) {
+        facts.pendingTools.clear()
+        facts.pendingInput = false
+        facts.turnCanComplete = !!meta.transcriptBinding && typeof meta.turnId === 'string'
+      }
+      for (const call of meta.openedToolIds || []) facts.pendingTools.add(call)
+      for (const call of meta.closedToolIds || []) facts.pendingTools.delete(call)
+      if (typeof meta.pendingInput === 'boolean') facts.pendingInput = meta.pendingInput
+    }
+    if (meta.source === 'transcript' && activity === STATUS.IDLE) {
+      if (meta.completed && (!facts?.turnCanComplete || openTurn.get(agentId) !== meta.turnId
+        || facts.pendingInput || facts.pendingTools.size > 0)) {
+        if (facts) { facts.completed = null; facts.confirmedIdle = false; facts.idleSince = null; facts.revision++ }
+        return true
+      }
+      if (!closeTurn(agentId, meta.turnId)) return true
+      if (facts && meta.completed) facts.completed = { transcriptBinding: meta.transcriptBinding, turnId: meta.turnId, recordKey: meta.recordKey }
+    }
     if (facts) {
       facts.atMs = Math.max(facts.atMs, atMs)
       if (meta.source !== 'pane-scrape') facts.evidenceAtMs = atMs
       facts.revision++
       if (activity === 'active' || LIVE.has(activity)) {
+        facts.completed = null
         facts.lastWorkAt = atMs
         facts.idleSince = null
         facts.confirmedIdle = false
@@ -190,6 +225,8 @@ export function createAgentStatus({
         facts.idleSince ??= atMs
         facts.activity = STATUS.IDLE
       } else {
+        facts.completed = null
+        if (meta.source !== 'pane-scrape') facts.turnCanComplete = false
         facts.activity = STATUS.UNKNOWN
         facts.idleSince = null
         facts.confirmedIdle = false
@@ -232,7 +269,12 @@ export function createAgentStatus({
     )
     if (classified.state) classifierState.set(agent.id, classified.state)
     else classifierState.delete(agent.id)
-    const ready = paneReadyForInput(harnessForAgent(agent).kind, pane)
+    const facts = factsFor(agent.id)
+    const proof = facts?.completed ? getTranscriptEvidence?.(agent.id) : null
+    const completedQuiet = facts?.completed && !openTurn.has(agent.id)
+      && proof?.held === false && proof.binding === facts.completed.transcriptBinding
+      && paneAllowsCompletedTurn(harnessForAgent(agent).kind, pane)
+    const ready = paneReadyForInput(harnessForAgent(agent).kind, pane) || !!completedQuiet
     const admitted = getAdmit()({
       agentId: agent.id,
       source: 'pane-scrape',
@@ -295,10 +337,20 @@ export function createAgentStatus({
       idleSinceMs: facts?.idleSince ?? null,
     })
     if (!facts || agent.tmux_session !== tmuxSession) return hold('activity-binding-unknown')
+    const proof = getTranscriptEvidence?.(agentId)
+    if (getTranscriptEvidence && (!proof || proof.held !== false)) {
+      invalidateIdle(agentId)
+      return hold(proof?.reason || 'transcript-evidence-unavailable')
+    }
     const revision = facts.revision
     await scanAgent(agent)
     if (factsFor(agentId) !== facts) return hold('activity-binding-changed')
     if (facts.revision > revision + 1) return hold('activity-changed-during-probe')
+    const latestProof = getTranscriptEvidence?.(agentId)
+    if (getTranscriptEvidence && (!latestProof || latestProof.held !== false || latestProof.binding !== proof.binding)) {
+      invalidateIdle(agentId)
+      return hold(latestProof?.reason || 'transcript-binding-changed')
+    }
     if (openTurn.has(agentId)) return hold('harness-turn-open')
     if (facts.activity !== STATUS.IDLE || !facts.confirmedIdle || facts.idleSince == null) return hold('local-idle-unconfirmed')
     const idleSeconds = Math.max(0, Math.floor((now() - Math.max(facts.idleSince, facts.lastWorkAt ?? 0)) / 1000))

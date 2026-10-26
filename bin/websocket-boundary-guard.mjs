@@ -378,13 +378,6 @@ const ALLOWED = {
       'MCP fleet channel. The same file already imports shared/fleet-transport.mjs for ' +
       'the outbox, so this is a partial adoption with the socket left behind.',
   },
-  'agent-launch/register.mjs': {
-    count: 1,
-    category: 'product',
-    reason:
-      'Agent registration at launch. One-shot connect with no reconnect at all, which ' +
-      'is why it looks unlike the others; it still speaks the fleet wire.',
-  },
 
   // --- tooling: test and script clients that speak the wire on purpose -----
   'bin/delegate-spawn-shell-e2e-test.mjs': {

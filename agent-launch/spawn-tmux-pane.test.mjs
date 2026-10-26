@@ -71,3 +71,39 @@ test('a live pane is never replaced', { skip, timeout: 30_000 }, async (t) => {
   await sleep(1000)
   assert.equal(existsSync(out), false)
 })
+
+test('a failed shell launch retains terminal output in its crash log', { skip, timeout: 30_000 }, async (t) => {
+  const { dir, socket } = rig(t, 'capture')
+  const log = join(dir, 'crash.log')
+  await spawnTmux('agent', dir, 'echo retained-launch-failure; exit 1', { autoDismiss: false, tmuxSocket: socket, crashLogPath: log })
+  for (const deadline = Date.now() + 5000; Date.now() < deadline; await sleep(50)) {
+    if (existsSync(log) && readFileSync(log, 'utf8').includes('retained-launch-failure')) return
+  }
+  assert.fail('the failed launch left no captured pane text')
+})
+
+test('a workspace mismatch is logged by name and terminates only its launch pane', { skip, timeout: 30_000 }, async (t) => {
+  const { dir, socket, tmux } = rig(t, 'workspace-mismatch')
+  const log = join(dir, 'crash.log')
+  // This is a terminal fixture, not another Claude agent or provider call.
+  const pane = "Accessing workspace:\n\n/other/project\n\nQuick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.\n\nClaude Code'll be able to read, edit, and execute files here.\n\nSecurity guide\n\n❯ No, exit\n  Yes, I trust this folder\n\nEnter to confirm · Esc to cancel\n"
+  const script = join(dir, 'dialog.txt')
+  const { writeFileSync } = await import('node:fs')
+  writeFileSync(script, pane)
+  tmux('new-session', '-d', '-s', 'unrelated', 'sleep 600')
+  const report = {}
+  await spawnTmux('agent', dir, `cat '${script}'; sleep 600`, { tmuxSocket: socket, crashLogPath: log, report })
+  for (const deadline = Date.now() + 5000; Date.now() < deadline; await sleep(50)) {
+    if (existsSync(log) && readFileSync(log, 'utf8').includes('claude-startup-refused')) {
+      assert.match(readFileSync(log, 'utf8'), /displayed \\\"\/other\/project\\\"/)
+      for (let i = 0; i < 20; i++) {
+        if (!tmux('list-panes', '-a', '-F', '#{pane_id}').split('\n').includes(report.paneId)) break
+        await sleep(50)
+      }
+      assert.ok(!tmux('list-panes', '-a', '-F', '#{pane_id}').split('\n').includes(report.paneId), 'the refused launch pane is gone')
+      assert.equal(tmux('has-session', '-t', '=unrelated:'), '')
+      return
+    }
+  }
+  assert.fail('the mismatched workspace left no named refusal')
+})

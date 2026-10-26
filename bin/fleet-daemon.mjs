@@ -520,10 +520,11 @@ function bufferActivity(agentId, evts) {
   const toolActivity = [...stampedEvents].reverse().find(event =>
     event?.tool && !String(event.tool).startsWith('_'))
   if (activeBinding) {
+    const sourceTimes = stampedEvents.map(event => Date.parse(event.ts)).filter(Number.isFinite)
     admitEvidence({
       agentId,
       source: 'transcript',
-      atMs: daemonReceivedAtMs,
+      atMs: sourceTimes.length ? Math.max(...sourceTimes) : daemonReceivedAtMs,
       activity: 'active',
       ...(toolActivity && typeof toolActivity.tool === 'string' ? { tool: toolActivity.tool } : {}),
     })
@@ -879,6 +880,7 @@ function assertLinkNamesThisDaemonsServer(project, named) {
 async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, continueServerSourceHead = false, preflightOnly = false, server = null, token = null }) {
   if (!project || !sourceDir) throw new Error('project and sourceDir are required')
   assertLinkNamesThisDaemonsServer(project, server)
+  sourceSync.assertCanBindSource(project, sourceDir, { sourceOwner, documentRoots })
 
   const status = sourceSync.bindingStatus(project, sourceDir)
   if (preflightOnly || projectMetadata?.name !== project) {
@@ -1308,6 +1310,7 @@ const agentStatus = createAgentStatus({
   isConnected: () => _serverReady && brokerLink.connected,
   statusScanMs: getStatusScanMs(),
   getAdmit: () => admitEvidence,
+  getTranscriptEvidence: agentId => jsonlIngestor.inspectIdleEvidence(agentId),
 })
 
 // Process liveness: the daemon decides, the server writes down. Every bound

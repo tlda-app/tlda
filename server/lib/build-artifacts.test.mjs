@@ -195,6 +195,36 @@ test('a COW file takes exact staged timestamps, xattrs and ACL rather than prior
   assert.equal(execFileSync('/usr/bin/xattr', ['-p', 'com.tlda.prior', old], { encoding: 'utf8' }).trim(), 'prior only')
 })
 
+test('a clone that fails keeps the complete staged copy and says which file', { skip: process.platform !== 'darwin' }, async t => {
+  const base = mkdtempSync(join(tmpdir(), 'tlda-retained-clone-failure-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const input = join(base, 'input')
+  mkdirSync(input)
+  writeFileSync(join(input, 'page.html'), 'equal retained bytes')
+  writeFileSync(join(input, 'other.html'), 'also equal')
+  const options = { project: 'clone-failure', root: 'chapter.qmd', fromDir: input, storeRoot: join(base, 'store'), sourceRevision: 'revision' }
+  const first = await retainArtifact({ ...options, buildId: 'first' })
+  const warn = console.warn
+  const warnings = []
+  console.warn = message => warnings.push(message)
+  try {
+    const pending = retainArtifact({ ...options, buildId: 'second' })
+    // Compared equal already; gone before the helper clones it.
+    rmSync(join(first.dir, 'output/page.html'))
+    const incoming = readdirSync(dirname(first.dir)).find(name => name.startsWith('second.incoming-'))
+    const stagedInode = statSync(join(dirname(first.dir), incoming, 'build/output/page.html')).ino
+    const otherInode = statSync(join(dirname(first.dir), incoming, 'build/output/other.html')).ino
+    const second = await pending
+    assert.equal(readFileSync(join(second.dir, 'output/page.html'), 'utf8'), 'equal retained bytes')
+    assert.equal(statSync(join(second.dir, 'output/page.html')).ino, stagedInode, 'the staged copy is what was retained')
+    assert.notEqual(statSync(join(second.dir, 'output/other.html')).ino, otherInode, 'the other file was still shared')
+    assert.equal(warnings.length, 1, warnings.join('\n'))
+    assert.match(warnings[0], /retained copy at .*page\.html; could not share .*first\/output\/page\.html: .*clonefile: No such file/)
+  } finally {
+    console.warn = warn
+  }
+})
+
 test('async retention hides unfinished output and cannot replace a concurrent same-id artifact', async t => {
   const base = mkdtempSync(join(tmpdir(), 'tlda-retained-concurrent-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
