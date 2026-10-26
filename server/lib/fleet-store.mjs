@@ -7571,7 +7571,7 @@ export class FleetStore {
     }
   }
 
-  _searchAllOnce(query, { limit = 50, agent, agentSpans = null, role, type, types, since, before, agentOnly, historyOnly, eventOnly, fromOnly, between = null, messageFilterAst = null, excludeToolActivity = false } = {}) {
+  _searchAllOnce(query, { limit = 50, agent, taskId, agentSpans = null, role, type, types, since, before, agentOnly, historyOnly, eventOnly, fromOnly, between = null, messageFilterAst = null, excludeToolActivity = false } = {}) {
     const messageFilterSql = messageFilterAst
       ? messageFilterSqlCompiler(messageFilterAst, node => node.spans || [])
       : null;
@@ -7759,7 +7759,7 @@ export class FleetStore {
     let eventRows = [];
     if (includeEvents) {
       const pairRead = between?.a?.length && between?.b?.length;
-      if (effectiveHistoryMode && (pairRead || hasAgent)) {
+      if (effectiveHistoryMode && !taskId && (pairRead || hasAgent)) {
         // A pair read is the whole result set, so it is one bounded query rather
         // than a union of each participant's traffic that something downstream
         // has to narrow. See _queryPairEventsForSearch for what that cost.
@@ -7820,6 +7820,9 @@ export class FleetStore {
       } else {
         const eClauses = [];
         const eParams = [];
+        // Task identity, independent of current or previous owners, must bound
+        // the query before LIMIT. The relation is recorded on task events.
+        if (taskId) { eClauses.push('e.task_id = ?'); eParams.push(taskId); }
         if (hasAgent) {
           const ac = agentClause('e.from_id', 'e.id', 'e.agent_id', 'e.timestamp');
           eClauses.push(ac.clause);
@@ -7835,8 +7838,8 @@ export class FleetStore {
         if (excludeToolActivity) {
           eClauses.push(`(e.type != 'activity' OR json_extract(e.metadata, '$.tool') = '_text')`);
         }
-        if (since) { eClauses.push('e.timestamp >= ?'); eParams.push(since); }
-        if (before) { eClauses.push('e.timestamp < ?'); eParams.push(before); }
+        if (since) { eClauses.push(`e.timestamp ${taskId ? '>' : '>='} ?`); eParams.push(since); }
+        if (before) { eClauses.push(`e.timestamp ${taskId ? '<=' : '<'} ?`); eParams.push(before); }
         // Before the LIMIT, for the same reason the type and time bounds are.
         const eFilter = messageFilterSql?.events('e');
         if (eFilter) { eClauses.push(`(${eFilter.sql})`); eParams.push(...eFilter.params); }
@@ -7846,7 +7849,10 @@ export class FleetStore {
         // SQLite choose a full scan + sort on the live corpus (61.1s for 20
         // rows) instead of walking the existing recency index. Agent-scoped
         // reads retain their dedicated sender/recipient plans.
-        const eventHistoryIndex = effectiveHistoryMode && !hasAgent && !eFilter ? 'INDEXED BY idx_events_ts' : '';
+        const eventHistoryIndex = taskId ? 'INDEXED BY idx_events_task' : effectiveHistoryMode && !hasAgent && !eFilter ? 'INDEXED BY idx_events_ts' : '';
+        // Task reads page forward, including the initial unbounded page, so
+        // ownership transfers cannot strand the earlier part of the history.
+        const eventHistoryOrder = taskId ? 'ASC' : 'DESC';
         const searchTable = explicitActivitySearch ? 'activity_events_fts' : 'events_fts';
         // Text-mode candidates carry no snippet: snippet() over the trigram
         // index per candidate row was the single biggest per-row cost, and the
@@ -7900,12 +7906,12 @@ export class FleetStore {
         const eventPoolOrder = textExpression ? `${searchTable}.rank` : `${eventBonusOrder}, ${searchTable}.rank`;
         const eventPreWhere = [...eClauses, ...eRowidClauses].join(' AND ');
         const eventSql = effectiveHistoryMode ? `
-        SELECT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id,
+        SELECT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id, e.task_id,
                (SELECT json_group_array(agent_id) FROM recipients WHERE event_id = e.id) as "to_json",
                ${snippetCol}, 0 as fts_rank
         FROM events e ${eventHistoryIndex}
         ${eventWhere}
-        ORDER BY e.timestamp DESC LIMIT ?
+        ORDER BY e.timestamp ${eventHistoryOrder}${taskId ? `, e.id ${eventHistoryOrder}` : ''} LIMIT ?
       ` : hasEventPreFilter ? `
         SELECT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id,
                (SELECT json_group_array(agent_id) FROM recipients WHERE event_id = e.id) as "to_json",
@@ -7944,6 +7950,7 @@ export class FleetStore {
           recipients: FleetStore.hydrateEvent(r).recipients,
           text: r.text,
           agentId: r.agent_id,
+          ...(taskId ? { task_id: r.task_id } : {}),
           metadata: r.metadata ? JSON.parse(r.metadata) : null,
           snippet: r.snippet?.replace(/<<(.*?)>>/g, '⟨⟨$1⟩⟩'),
           ftsRank: r.fts_rank ?? 0,

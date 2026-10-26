@@ -8901,6 +8901,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           limit: msg.limit || null,
           filterExpression: msg.filterExpression || null,
           agent: msg.agent || null,
+          task_id: msg.task_id || null,
           agentQuery: msg.agentQuery || null,
           eventType: msg.eventType || null,
           eventTypes: msg.eventTypes || null,
@@ -9122,6 +9123,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       }
       const hasText = (msg.query || '').trim().length > 0;
       let results = await fleetSearchStore.searchAll(msg.query || '', {
+        taskId: msg.task_id,
         limit: msg.limit, agent: searchAgent, agentSpans: searchAgentSpans, role: msg.role, type: msg.eventType, types: msg.eventTypes, since: msg.since, before: msg.before,
         // No keyword + an agent filter → return that agent's whole history
         // instead of FTS-matching the literal query text.
@@ -9276,7 +9278,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         await stampNames(ctx.before); await stampNames(ctx.after)
         context[ts] = ctx
       }
-      reply({ results, context, unresolvedNames: [...unresolvedNames] })
+      reply({ results, context, unresolvedNames: [...unresolvedNames], ...(msg.task_id ? { task_id: msg.task_id } : {}) })
     } catch (e) { error(e.message) }
     return
   }

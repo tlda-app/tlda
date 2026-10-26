@@ -5709,6 +5709,9 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     const task = args.task_id
       ? (await mcpFleetTransport.ephemeral('task-by-id', { task_id: args.task_id }))?.task || null
       : null;
+    const taskHeading = task && !args.message_id
+      ? `# Task ${task.id}\n\n## Current brief\n\n${task.message || task.description || '(No stored brief.)'}\n\n## Recorded task events\n\n`
+      : '';
     const resolvedAgents = new Map();
     let filtered = [];
     let overflow = false;
@@ -5820,13 +5823,12 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       + `A thread with BOTH since and until set is bounded and reads up to 10,000 rows in one go, which is the shape that most often expires.`,
     );
 
-    const fetchEventsForAgent = async (agentId) => {
+    const fetchEventsForTask = async (taskId) => {
       // Fetch one extra row so we can detect "there's more" without a COUNT.
       const params = {
         query: '',
         me: activeAgentId(),
-        agent: agentId,
-        agentOnly: true,
+        task_id: taskId,
         historyOnly: true,
         eventOnly: true,
         limit: pageSize + 1,
@@ -5835,7 +5837,9 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       if (resolvedUntil) params.before = resolvedUntil;
       applyThreadTypeFilter(params, args.types);
       const data = await mcpFleetTransport.ephemeral('fleet-search', params, { makeDeadlineError: threadReadDeadlineError });
-      if (!data) return;
+      // Server and MCP roll independently. An older receiver ignores task_id;
+      // never render its global history as though it confirmed this task scope.
+      if (data?.task_id !== taskId) throw new Error(`Task history scope was not confirmed: requested ${taskId}, server response task_id ${JSON.stringify(data?.task_id ?? null)}.`);
       for (const e of (data.results || []).filter(r => r.source === 'fleet')) {
         filtered.push(toThreadMessage(e));
       }
@@ -5922,8 +5926,9 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       }
       if (taskAgent) resolvedAgents.set(taskAgent.id, taskAgent);
       primaryId = taskAgent?.id || task.agent;
-      try { await fetchEventsForAgent(task.agent); } catch (e) {
+      try { await fetchEventsForTask(args.task_id); } catch (e) {
         process.stderr.write(`[fleet] thread DB fetch failed: ${e.message}\n`);
+        return { content: [{ type: 'text', text: `Thread read failed: ${e.message}` }], isError: true };
       }
     } else if (args.agent || args.filter) {
       // Reject Claude Code session UUIDs (8-4-4-4-12 hex). These are an
@@ -6070,7 +6075,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         }
         return { content: [{ type: 'text', text: `No messages between you and "${pairName}"${resolvedTo} in environment "${activeEnvName()}". This is the two-party conversation, so an empty result means you two have not exchanged messages — it is not a statement about ${pairName}'s history, which may be extensive. For everything ${pairName} said to the whole fleet, ask for \`filter: "from:${pairName}"\`. Pass env explicitly to read another environment.` }] };
       }
-      return { content: [{ type: 'text', text: `No messages found for the given criteria in environment "${activeEnvName()}". Pass env explicitly to read another environment.` }] };
+      return { content: [{ type: 'text', text: `${taskHeading}No messages found for the given criteria in environment "${activeEnvName()}". Pass env explicitly to read another environment.` }] };
     }
 
     // We fetched pageSize+1 — if we got more than a page, there's another page.
@@ -6108,7 +6113,9 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     // Continue with the argument the caller actually used. Filter reads used to
     // be handed `agent: ""` here, which is not a call anyone can make.
     const nextPageArg = args.task_id
-      ? `task_id: "${args.task_id}"`
+      ? [`task_id: ${JSON.stringify(args.task_id)}`, ...['types', 'page_size', 'limit']
+          .filter(key => args[key] !== undefined)
+          .map(key => `${key}: ${JSON.stringify(args[key])}`)].join(', ')
       : args.agent
       ? `agent: "${args.agent}"`
       : `filter: ${JSON.stringify(args.filter || '')}`;
@@ -6355,7 +6362,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     } else if (threadUnhydratedImages > 0) {
       hydrateNote = `\n${SEP}🖼 ${threadUnhydratedImages} attached image(s) described but not delivered (cap ${THREAD_HYDRATE_MAX_IMAGES} per call) — read one \`message_id\` for the rest.`;
     }
-    const content = [{ type: 'text', text: `${header}${provenanceNote}\n\n${lines.join(SEP)}${tail}${hydrateNote}` }];
+    const content = [{ type: 'text', text: `${taskHeading}${header}${provenanceNote}\n\n${lines.join(SEP)}${tail}${hydrateNote}` }];
     for (const b of threadImageBlocks) content.push({ type: 'image', data: b.data, mimeType: b.mimeType });
     return { content };
   }
