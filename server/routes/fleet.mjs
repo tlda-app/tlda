@@ -47,6 +47,8 @@ const SERVER_OWNER_HOST = os.hostname()
 // request is never killed first (see unquoteSpan in FleetChatShape.tsx).
 const RECHAT_ATTEMPT_TIMEOUT_MS = Number(process.env.TLDA_RECHAT_ATTEMPT_TIMEOUT_MS) || 60000
 const RECHAT_TOTAL_DEADLINE_MS = Number(process.env.TLDA_RECHAT_TOTAL_DEADLINE_MS) || 180000
+// One capture-pane attempt: below the MCP's 10s tool-call budget (see the route).
+export const CAPTURE_PANE_RPC_TIMEOUT_MS = 8000
 const rechatRpcOptions = () => ({
   attemptTimeoutMs: RECHAT_ATTEMPT_TIMEOUT_MS,
   totalDeadlineMs: RECHAT_TOTAL_DEADLINE_MS,
@@ -939,6 +941,9 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
   // --- POST /api/capture-pane ---
   // One-shot capture for terminal cards. Live-watching is the separate
   // start/stop-terminal-watch RPC pair.
+  // Under the 10s an MCP tool call allows (mcp-server/fleet-tools.mjs
+  // fleetFetch): a reply that has not come by then fails here, saying what the
+  // server knows, instead of as the caller's bare abort.
   router.post('/api/capture-pane', async (req, res) => {
     const { agent: agentQuery, lines } = req.body || {}
     const agent = await fleetStore?.findAgent(agentQuery)
@@ -948,7 +953,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     try {
       const result = await sendDaemonEphemeral(seat.daemon_key, 'capture-pane', {
         agent_id: agent.id, lines: lines || 50,
-      })
+      }, { timeoutMs: CAPTURE_PANE_RPC_TIMEOUT_MS })
       res.json(result)
     } catch (e) {
       const code = e.code === 'NO_DAEMON' ? 503 : 502

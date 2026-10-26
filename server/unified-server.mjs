@@ -144,7 +144,7 @@ import { FleetSearchClient } from './lib/fleet-search-client.mjs'
 import { agentsForTerminalWatchResume } from './lib/terminal-watch-resume.mjs'
 import { applyNativeTaskEvents } from './lib/native-task-wrapper.mjs'
 import { resolveMachine } from './lib/tailscale-peers.mjs'
-import { createFleetRouter, RESOLVED_UPLOAD_DIR } from './routes/fleet.mjs'
+import { CAPTURE_PANE_RPC_TIMEOUT_MS, createFleetRouter, RESOLVED_UPLOAD_DIR } from './routes/fleet.mjs'
 import { createDaemonTransport } from './lib/daemon-transport.mjs'
 import { previewCopyReceiverConfig, startPreviewCopyReceiver } from './routes/preview-copy.mjs'
 import { createStaticPublicationRouter } from './lib/static-publication-router.mjs'
@@ -10743,7 +10743,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     const route = resolveRpc('capture-pane', agent)
     if (route.via === 'none') { error(route.error); return }
     try {
-      const result = await sendDaemonEphemeral(route.machine_id, 'capture-pane', { agent_id: agent.id, lines: lines || 50 })
+      const result = await sendDaemonEphemeral(route.machine_id, 'capture-pane', { agent_id: agent.id, lines: lines || 50 }, { timeoutMs: CAPTURE_PANE_RPC_TIMEOUT_MS })
       reply(result)
     } catch (e) { error(e.message) }
     return

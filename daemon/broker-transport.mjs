@@ -18,6 +18,13 @@ export const HEARTBEAT_INTERVAL_MS = 15_000
 // unreachable, or the UP stream is full), and resumes below the second number.
 export const BUFFER_BACKPRESSURE_PAUSE_AT = 5000
 export const BUFFER_BACKPRESSURE_RESUME_AT = 1000
+// Publishes in flight at once. Each publish waits for the broker's ack, a
+// round trip that from another machine goes through the server's /nats. A
+// strictly sequential flush paid that once per record, so a reply to the
+// server waited out every record ahead of it: at the 6.6 records/s drain
+// observed on 2026-10-26 (Mini daemon, iMac broker), 100 records ahead is 15s,
+// past the 10s a tool call allows.
+export const PUBLISH_WINDOW = 32
 
 async function loadNatsClient() {
   const [{ wsconnect }, { jetstream }] = await Promise.all([import('@nats-io/nats-core'), import('@nats-io/jetstream')])
@@ -42,7 +49,7 @@ export class BrokerBuffer {
       created_at INTEGER NOT NULL
     )`)
     this._insert = this.db.prepare('INSERT INTO broker_buffer (subject, msg_id, payload, created_at) VALUES (?, ?, ?, ?)')
-    this._head = this.db.prepare('SELECT id, subject, msg_id, payload FROM broker_buffer ORDER BY id LIMIT ?')
+    this._head = this.db.prepare('SELECT id, subject, msg_id, payload, created_at FROM broker_buffer ORDER BY id LIMIT ?')
     this._delete = this.db.prepare('DELETE FROM broker_buffer WHERE id = ?')
     this._count = this.db.prepare('SELECT COUNT(*) AS c FROM broker_buffer')
   }
@@ -70,6 +77,7 @@ export function createDaemonBrokerTransport({
   // Named in the goodbye with the boot: another install can carry the same
   // boot, and its goodbye must not take this daemon off the address.
   installPath = null,
+  publishWindow = PUBLISH_WINDOW,
 }) {
   const buffer = new BrokerBuffer(bufferFile)
   const url = brokerUrlForServer(serverUrl, token)
@@ -93,8 +101,25 @@ export function createDaemonBrokerTransport({
     return { durable: false, subject: liveSubject(daemonKey) }
   }
 
+  // The broker's duplicate check id for a row. A record with an operation id
+  // keeps it; any other is named by its row, which is fixed once written. A row
+  // the broker stored but whose ack never came is published again on retry
+  // with the same id, and stored once.
+  function dedupeId(row) {
+    return row.msg_id || `${daemonKey}:${row.created_at}:${row.id}`
+  }
+
   // Publish the buffer in order; stop at the first failure and leave the rest
   // for the next attempt (reconnect, or the next record).
+  //
+  // Up to `publishWindow` publishes are in flight at once, on the one
+  // connection, so the broker receives them in buffer order. Rows leave the
+  // buffer strictly in that order as their acks come back. On a failure nothing
+  // more is issued: that row and every later one stay, and the later ones that
+  // were in flight and stored are deduplicated by the broker when they are
+  // published again. One limit: if the stream refuses a row as full and frees
+  // space before a later row in the same window arrives, the later row is
+  // stored first.
   function flush() {
     if (flushing || !connected) return flushing
     // Started on the next tick, so `flushing` is set before the body can finish
@@ -104,11 +129,15 @@ export function createDaemonBrokerTransport({
     flushing = Promise.resolve().then(async () => {
       try {
         for (;;) {
-          const rows = buffer.head(100)
+          const rows = buffer.head(publishWindow)
           if (!rows.length || !connected) return
-          for (const row of rows) {
-            await js.publish(row.subject, row.payload, row.msg_id ? { msgID: row.msg_id } : undefined)
-            buffer.remove(row.id)
+          const acks = rows.map(row => js.publish(row.subject, row.payload, { msgID: dedupeId(row) }))
+          // Settled either way, so a rejection after the first failure is not
+          // left unhandled.
+          for (const ack of acks) ack.catch(() => {})
+          for (let i = 0; i < rows.length; i++) {
+            await acks[i]
+            buffer.remove(rows[i].id)
             retryDelayMs = 1000
             lastPublishError = null
           }

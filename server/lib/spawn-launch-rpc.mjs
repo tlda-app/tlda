@@ -136,7 +136,12 @@ export function createDaemonRpcSender({
       id,
       type: `rpc:${op}`,
       deadlineMs: timeoutMs,
-      makeDeadlineError: () => new Error(`RPC timeout after ${timeoutMs}ms (op=${op}, daemon=${key})`),
+      // What the server knows when it gives up: a daemon heard from moments ago
+      // is up and slow to answer; one not heard from for a while is gone.
+      makeDeadlineError: () => {
+        const heardMs = Number.isFinite(dws?._lastSeenMs) && dws._lastSeenMs > 0 ? now() - dws._lastSeenMs : null
+        return new Error(`RPC timeout after ${timeoutMs}ms (op=${op}, daemon=${key}${heardMs == null ? '' : `, daemon last heard ${heardMs}ms ago`})`)
+      },
       send: () => {
         try {
           dws.send(JSON.stringify({ type: 'rpc', id, op, ...params }))
