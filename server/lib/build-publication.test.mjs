@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -839,4 +839,140 @@ test('a tree a staged page names is never dropped, even when only the live outpu
   const pages = [['one.html', idAt(T0 + 2000)], ['two.html', idAt(T0)]]
   await publish(pages, { omit: [idAt(T0)] })
   assert.equal(has(idAt(T0)), true, 'a page of the new output loads from it')
+})
+
+// Held trees move into the new output instead of being copied (2026-10-26).
+// Cloning each one cost 4.3 s at Skip's deck's 309 trees; the move is one
+// rename whatever is held, so it must also come back on a rollback and on
+// recovery from a crash at any point of the swap.
+async function heldFixture(t, label, held) {
+  const fixture = await carryFixture(t, label)
+  await fixture.publish([['decks/deck.html', idAt(T0)]])
+  // Superseded under a day ago, so every one is carried.
+  const trees = Array.from({ length: held }, (_, i) => idAt(T0 + 1000 + i))
+  for (const id of trees) fixture.plant(id)
+  return { ...fixture, trees, next: idAt(T0 + 1000 + held + 1) }
+}
+
+test('held trees are carried by moving them, in time that does not grow with how many are held', async t => {
+  const timed = async (label, held) => {
+    const { publish, has, trees, next, output } = await heldFixture(t, label, held)
+    const started = performance.now()
+    await publish([['decks/deck.html', next]])
+    const ms = performance.now() - started
+    assert.ok(trees.every(has), `all ${held} held trees are still served`)
+    assert.equal(has(next), true)
+    assert.equal(existsSync(join(output, '_assets', idAt(T0), 'tippy.css')), true, 'the previous build is still carried')
+    return ms
+  }
+  const few = await timed('held10', 10)
+  const many = await timed('held300', 300)
+  assert.ok(many < few + 500, `300 held trees took ${Math.round(many)} ms against ${Math.round(few)} ms for 10`)
+})
+
+test('a publish that fails after the move puts every held tree back into the live output', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-publish-move-rollback-'))
+  const instances = mkdtempSync(join(tmpdir(), 'tlda-publish-move-rollback-inst-'))
+  t.after(async () => {
+    await closeProjectStore()
+    for (const dir of [root, instances]) rmSync(dir, { recursive: true, force: true })
+  })
+  const name = 'deck'
+  await initProjectStore(root)
+  createProject({ name, mainFile: 'main.md', format: 'markdown' })
+  const git = await (await sourceLifecycleStore(name)).gitRepository()
+  const first = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'one' }], message: 'one' })
+  await git.advanceHead(name, first, null)
+  assert.equal((await publishBuildInstance(name, first, null, servedInstance(instances, 'one', [['decks/deck.html', idAt(T0)]]), [])).published, true)
+  const output = join(root, name, 'output')
+  const held = [idAt(T0 + 1000), idAt(T0 + 2000)]
+  for (const id of held) { mkdirSync(join(output, '_assets', id), { recursive: true }); writeFileSync(join(output, '_assets', id, 'tippy.css'), `${id} css`) }
+  const second = await git.acceptRevision({ project: name, parent: first, files: [{ path: 'main.md', content: 'two' }], message: 'two' })
+  // `.quarto/xref` swaps after `output`, and cannot land under a `.quarto`
+  // that is a file: the swap fails with the new output already renamed live.
+  writeFileSync(join(root, name, '.quarto'), 'not a directory')
+  const failing = servedInstance(instances, 'two', [['decks/deck.html', idAt(T0 + 3000)]])
+  mkdirSync(join(failing, '.quarto', 'xref'), { recursive: true })
+  await assert.rejects(publishBuildInstance(name, second, null, failing, []), /EEXIST|ENOTDIR/)
+  rmSync(join(root, name, '.quarto'))
+  for (const id of [idAt(T0), ...held]) assert.equal(readFileSync(join(output, '_assets', id, 'tippy.css'), 'utf8'), `${id} css`, `${id} is back`)
+  assert.equal(existsSync(join(output, '_assets', idAt(T0 + 3000))), false, 'the failed build\'s own tree is not left behind')
+  assert.equal(readFileSync(join(output, 'artifact.txt'), 'utf8'), 'one artifact', 'the previous output is restored')
+  assert.deepEqual(readdirSync(join(root, name)).filter(entry => entry.startsWith('.build-publish-')), [])
+})
+
+// A crash leaves the transaction directory; recovery runs at the next start.
+// Each case lays out what the swap leaves at one point, as the swap names it.
+test('recovery after a crash at any point of the move restores the old output with every held tree', async t => {
+  const { recoverBuildPublications } = await import('./build-dispatch.mjs')
+  const root = mkdtempSync(join(tmpdir(), 'tlda-publish-move-recover-'))
+  t.after(async () => {
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const name = 'deck'
+  await initProjectStore(root)
+  createProject({ name, mainFile: 'main.md', format: 'markdown' })
+  const git = await (await sourceLifecycleStore(name)).gitRepository()
+  const head = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'one' }], message: 'one' })
+  await git.advanceHead(name, head, null)
+  const unpublished = await git.acceptRevision({ project: name, parent: head, files: [{ path: 'main.md', content: 'two' }], message: 'two' })
+  const project = join(root, name)
+  const held = ['held-a', 'held-b']
+  const tree = (dir, ids, text) => { for (const id of ids) { mkdirSync(join(dir, id), { recursive: true }); writeFileSync(join(dir, id, 'tippy.css'), `${id} ${text}`) } }
+  const transaction = () => {
+    const dir = join(project, '.build-publish-crash')
+    rmSync(dir, { recursive: true, force: true })
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'publication.json'), JSON.stringify({ version: 1, project: name, expectedHead: head, sourceRevision: unpublished }))
+    writeFileSync(join(dir, 'assets-moved.json'), JSON.stringify({ version: 1, movedIn: ['new-build'] }))
+    return dir
+  }
+  const oldOutput = dir => { mkdirSync(join(dir, 'old-output'), { recursive: true }); writeFileSync(join(dir, 'old-output', 'artifact.txt'), 'old'); return join(dir, 'old-output') }
+  const newOutput = dir => { mkdirSync(join(dir, 'new-output'), { recursive: true }); writeFileSync(join(dir, 'new-output', 'artifact.txt'), 'new'); return join(dir, 'new-output') }
+  const check = async label => {
+    await recoverBuildPublications()
+    const output = join(project, 'output')
+    assert.equal(readFileSync(join(output, 'artifact.txt'), 'utf8'), 'old', `${label}: the old output is restored`)
+    for (const id of held) assert.equal(readFileSync(join(output, '_assets', id, 'tippy.css'), 'utf8'), `${id} live`, `${label}: ${id} is back`)
+    assert.equal(existsSync(join(output, '_assets', 'new-build')), false, `${label}: the unpublished build's tree is not left behind`)
+    assert.equal(existsSync(join(project, '.build-publish-crash')), false, `${label}: the transaction is cleaned up`)
+    rmSync(output, { recursive: true, force: true })
+  }
+
+  // Mid-move: the new tree already joined the old _assets, still in the old output.
+  let dir = transaction()
+  tree(join(oldOutput(dir), '_assets'), [...held], 'live')
+  tree(join(dir, 'old-output', '_assets'), ['new-build'], 'new')
+  newOutput(dir)
+  await check('mid-move')
+
+  // Moved into the staged output, not yet renamed live.
+  dir = transaction()
+  oldOutput(dir)
+  tree(join(newOutput(dir), '_assets'), [...held], 'live')
+  tree(join(dir, 'new-output', '_assets'), ['new-build'], 'new')
+  await check('in the staged output')
+
+  // Renamed live, head not yet advanced.
+  dir = transaction()
+  oldOutput(dir)
+  mkdirSync(join(project, 'output'), { recursive: true })
+  writeFileSync(join(project, 'output', 'artifact.txt'), 'new')
+  tree(join(project, 'output', '_assets'), [...held], 'live')
+  tree(join(project, 'output', '_assets'), ['new-build'], 'new')
+  await check('swapped, head not advanced')
+
+  // After the head advanced: the new output stands, with every tree.
+  dir = transaction()
+  writeFileSync(join(dir, 'publication.json'), JSON.stringify({ version: 1, project: name, expectedHead: head, sourceRevision: head }))
+  oldOutput(dir)
+  mkdirSync(join(project, 'output'), { recursive: true })
+  writeFileSync(join(project, 'output', 'artifact.txt'), 'new')
+  tree(join(project, 'output', '_assets'), [...held], 'live')
+  tree(join(project, 'output', '_assets'), ['new-build'], 'new')
+  await recoverBuildPublications()
+  assert.equal(readFileSync(join(project, 'output', 'artifact.txt'), 'utf8'), 'new')
+  for (const id of [...held, 'new-build']) assert.equal(existsSync(join(project, 'output', '_assets', id, 'tippy.css')), true, `after the head: ${id} stays`)
+  assert.equal(existsSync(dir), false)
 })
