@@ -380,10 +380,11 @@ function PresentationModeSwitch({ document }: { document: SvgDocument }) {
   }
 
   return (
-    <div style={{ position: 'fixed', top: 12, left: 12, zIndex: 10000, display: 'flex', alignItems: 'center', gap: 8 }}>
+    <div style={{ position: 'fixed', top: 12, left: 12, zIndex: 10000, display: 'flex', alignItems: 'center', gap: 8, pointerEvents: 'auto' }}>
       <a
         href={presentationPathWithCourse(presentationPath('static', route.project, location, route.prefix, route.basePath), window.location.search)}
         className="presentation-mode-switch"
+        style={{ pointerEvents: 'auto' }}
       >
         Static
       </a>
