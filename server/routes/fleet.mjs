@@ -869,7 +869,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
       }
     }
     await fleetStore?.renameAgentFriendlyName(agent.id, newName, { actorId: SERVER_OWNER_ID, reason: 'api-rename' })
-    broadcastState()
+    broadcastState(agent.id)
     res.json({ ok: true, agent: agent.id, name: newName || null })
   })
 
@@ -890,7 +890,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
       actorId: SERVER_OWNER_ID,
       singleton: singleton == null ? null : !!singleton,
     })
-    broadcastState()
+    broadcastState(agent.id)
     res.json({ ok: true, ...result })
   })
 
@@ -913,7 +913,8 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
         transfer,
         batchPolicy: 'batch(default)',
       })
-      broadcastState()
+      // The seat's previous holders lose the label, so their rows change too.
+      broadcastState([agent.id, ...(result.previous_holders || []).map(holder => holder.id)])
       res.json({ ok: true, ...result })
     } catch (error) {
       const conflict = /held by|already defined/.test(error?.message || '')
@@ -931,7 +932,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     const meta = { ...(agent.metadata || {}), ...fields }
     agent.metadata = meta
     if (fleetStore) await fleetStore.upsertAgent(agent)
-    broadcastState()
+    broadcastState(agent.id)
     res.json({ ok: true, agent: agent.id, metadata: meta })
   })
 
@@ -988,7 +989,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
 
       // Store permission mode in agent metadata so UI can show persistent badge
       await fleetStore?.updateAgentMeta(agent.id, { permission_mode: finalMode === 'default' ? null : finalMode })
-      broadcastState()
+      broadcastState(agent.id)
 
       res.json({ ok: true, mode: finalMode, was: currentMode })
     } catch (e) {
