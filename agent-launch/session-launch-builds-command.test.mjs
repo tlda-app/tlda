@@ -59,16 +59,28 @@ test('enlisting a Codex session builds and launches its resume command', async (
     assert.equal(reservedSession, args[0], 'the cap reservation names the session before process creation')
     return spawnTmux(...args)
   }
-  const result = await spawn({
+  const params = {
     spawnMode: 'session', kind: 'codex', session: SESSION, enroll: true, agentId: 'fleet:enlisted',
     name: 'enlisted-codex', model: 'codex', cwd: root, config: CONFIG, codexSessionsBase: path.join(root, 'sessions'),
     permissionGrant: 'test', permissionSet: PERMISSION_SET,
     tmuxSocket: 'unused', _deps: deps,
     onBeforeProcessStart: ({ tmuxSession }) => { reservedSession = tmuxSession },
-  })
+  }
+  const result = await spawn(params)
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.equal(launched.length, 1)
   assert.match(launched[0].cmd, new RegExp(SESSION), 'the command resumes the enlisted session')
+  let ownedPane = null
+  await assert.rejects(spawn({
+    ...params,
+    _deps: { ...deps, spawnTmux: async (_session, _cwd, _cmd, options) => {
+      options.report.paneId = '%99'
+      throw new Error('setup failed after pane creation')
+    } },
+    onProcessCreated: ownership => { ownedPane = ownership },
+  }), /setup failed after pane creation/)
+  assert.equal(ownedPane.paneId, '%99', 'a later setup error must not lose ownership of the created pane')
+  assert.equal(ownedPane.tmuxSession, reservedSession)
 })
 
 test('enlisting a Claude session builds and launches its resume command', async (t) => {

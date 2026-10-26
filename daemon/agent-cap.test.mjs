@@ -360,14 +360,18 @@ test('an uncapped launch does not wait for a runtime census', async () => {
 
 test('giving up before exec releases the slot and reports the missing runtime inline', async () => {
   let clock = 0
+  const stopped = []
   const gate = createAgentCapGate({
     readCap: () => 1, runtimeTimeoutMs: 10, runtimePollMs: 5,
     now: () => clock,
     sleep: async ms => { clock += ms },
     probe: async () => ({ probed: true, names: [], uncertain: [], observedAt: '2026-01-01T00:00:00Z' }),
+    terminate: async ownership => { stopped.push(ownership); return { confirmedGone: true } },
   })
   await assert.rejects(gate.run('mint', { name: 'never-exec' }, async slot => {
     slot.setSession('fleet-never-exec')
+    slot.markStarting('fleet-never-exec')
+    slot.setPane('%42')
     return { pending: true }
   }), error => {
     assert.equal(error.code, 'launch-runtime-unobserved')
@@ -375,7 +379,34 @@ test('giving up before exec releases the slot and reports the missing runtime in
     assert.match(error.message, /Runtime sessions: \(none\)/)
     return true
   })
+  assert.deepEqual(stopped, [{ session: 'fleet-never-exec', paneId: '%42' }])
   const after = await gate.reserve('wake')
+  after.release()
+})
+
+test('unverified termination retains capacity until a later census verifies that owned pane is gone', async () => {
+  let clock = 0
+  let state = { probed: true, names: [], uncertain: [] }
+  const gate = createAgentCapGate({
+    readCap: () => 1, runtimeTimeoutMs: 1, now: () => clock,
+    sleep: async ms => { clock += ms }, probe: async () => state,
+    terminate: async () => ({ confirmedGone: false, reason: 'tmux verification timed out' }),
+  })
+  await assert.rejects(gate.run('mint', { name: 'uncertain' }, async slot => {
+    slot.markStarting('fleet-uncertain')
+    slot.setPane('%43')
+  }), error => {
+    assert.equal(error.reservationRetained, true)
+    assert.match(error.message, /cap reservation is retained/)
+    return true
+  })
+  await assert.rejects(gate.reserve('mint', { name: 'B' }), error => {
+    assert.match(error.message, /In-flight launches: mint uncertain/)
+    assert.match(error.message, /termination unverified \(tmux verification timed out\)/)
+    return true
+  })
+  state = { ...state, panesProbed: true, paneIds: [], sessionNames: [] }
+  const after = await gate.reserve('mint', { name: 'verified-gone' })
   after.release()
 })
 

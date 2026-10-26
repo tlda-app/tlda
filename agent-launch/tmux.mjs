@@ -222,8 +222,12 @@ export async function listRunningSessionNames({ tmuxSocket = process.env.TMUX_SO
 // whole box. Never return process arguments: they can contain credentials.
 export function runtimeSessionsFromProcessList(paneText, psText) {
   const panes = new Map()
+  const sessionNames = new Set()
+  const paneIds = []
   for (const line of String(paneText || '').split('\n')) {
-    const [name, dead, pid] = line.split('\t')
+    const [name, dead, pid, paneId] = line.split('\t')
+    if (name) sessionNames.add(name)
+    if (paneId) paneIds.push(paneId)
     if (!name || dead === '1') continue
     if (!panes.has(name)) panes.set(name, [])
     panes.get(name).push(pid)
@@ -243,28 +247,60 @@ export function runtimeSessionsFromProcessList(paneText, psText) {
       uncertain.push(`${session}: pane process absent from ps snapshot`)
     }
   }
-  return { names, uncertain, probed: uncertain.length === 0 }
+  return { names, uncertain, probed: uncertain.length === 0, sessionNames: [...sessionNames], paneIds, panesProbed: true }
 }
 
 export async function listRuntimeSessionNames({ tmuxSocket = process.env.TMUX_SOCKET || null } = {}) {
   let paneText
   try {
-    const panes = await tmux(tmuxSocket, 'list-panes', '-a', '-F', '#{session_name}\t#{pane_dead}\t#{pane_pid}')
+    const panes = await tmux(tmuxSocket, 'list-panes', '-a', '-F', '#{session_name}\t#{pane_dead}\t#{pane_pid}\t#{pane_id}')
     paneText = panes.stdout
   } catch (error) {
     const detail = `${error?.stderr || ''} ${error?.message || ''}`.trim()
     if (/no server running|no sessions/i.test(detail)) {
-      return { probed: true, names: [], uncertain: [], observedAt: new Date().toISOString() }
+      return { probed: true, names: [], uncertain: [], sessionNames: [], paneIds: [], panesProbed: true, observedAt: new Date().toISOString() }
     }
-    return { probed: false, names: [], uncertain: [`tmux: ${detail}`], observedAt: new Date().toISOString() }
+    return { probed: false, names: [], uncertain: [`tmux: ${detail}`], panesProbed: false, observedAt: new Date().toISOString() }
   }
   try {
     const ps = await execFileP('ps', ['-eo', 'pid,ppid,args'], { timeout: 5000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
     return { ...runtimeSessionsFromProcessList(paneText, ps.stdout), observedAt: new Date().toISOString() }
   } catch (error) {
     const sessions = [...new Set(paneText.split('\n').map(line => line.split('\t')).filter(([, dead]) => dead !== '1').map(([name]) => name).filter(Boolean))]
-    return { probed: false, names: [], uncertain: [`ps: ${error.message}; unverified sessions: ${sessions.join(', ') || '(none)'}`], observedAt: new Date().toISOString() }
+    return { ...runtimeSessionsFromProcessList(paneText, ''), probed: false, names: [], uncertain: [`ps: ${error.message}; unverified sessions: ${sessions.join(', ') || '(none)'}`], observedAt: new Date().toISOString() }
   }
+}
+
+// A launch may stop only the pane spawnTmux actually reported creating. A
+// successful kill command is insufficient: confirm that exact pane is gone.
+export async function terminateOwnedTmuxPane({ session, paneId }, { tmuxSocket = process.env.TMUX_SOCKET || null, tmuxExec = tmux } = {}) {
+  async function inspect() {
+    try {
+      const { stdout } = await tmuxExec(tmuxSocket, 'list-panes', '-a', '-F', '#{pane_id}\t#{session_name}')
+      return { probed: true, rows: stdout.trim().split('\n').filter(Boolean).map(line => line.split('\t')) }
+    } catch (error) {
+      const reason = `${error.stderr || ''} ${error.message || ''}`.trim()
+      if (/no server running|no sessions/i.test(reason)) return { probed: true, rows: [] }
+      return { probed: false, rows: [], reason }
+    }
+  }
+  const before = await inspect()
+  if (!before.probed) return { confirmedGone: false, reason: before.reason }
+  if (!paneId) {
+    return before.rows.some(([, name]) => name === session)
+      ? { confirmedGone: false, reason: `${session} exists but this launch did not report an owned pane` }
+      : { confirmedGone: true }
+  }
+  const owned = before.rows.find(([id]) => id === paneId)
+  if (!owned) return { confirmedGone: true }
+  if (owned[1] !== session || !/^%\d+$/.test(paneId)) {
+    return { confirmedGone: false, reason: `pane ${paneId} is not owned by launch session ${session}` }
+  }
+  let stopError = null
+  try { await tmuxExec(tmuxSocket, 'kill-pane', '-t', paneId) } catch (error) { stopError = error.message }
+  const after = await inspect()
+  if (after.probed && !after.rows.some(([id]) => id === paneId)) return { confirmedGone: true }
+  return { confirmedGone: false, reason: after.reason || stopError || `pane ${paneId} remains after kill-pane` }
 }
 
 // Did we observe that nothing is running, as opposed to failing to observe?

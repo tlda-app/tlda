@@ -444,11 +444,16 @@ async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmu
 
 async function spawnPreparedCommand(params, spawnFn, cleanupCommand, ...args) {
   let launched = false
+  const options = args[3] || (args[3] = {})
+  const report = options.report || (options.report = {})
   try {
     await params.onBeforeProcessStart?.({ tmuxSession: args[0] })
     launched = await spawnFn(...args)
     return launched
   } finally {
+    // spawnTmux records the pane as soon as it creates/respawns it, including
+    // when later setup throws. Cleanup may target only that observed pane.
+    if (report.paneId) params.onProcessCreated?.({ tmuxSession: args[0], paneId: report.paneId })
     if (!launched) cleanupCommand?.()
   }
 }

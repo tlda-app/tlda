@@ -130,7 +130,7 @@ import { reconcileDaemonRoster } from '../daemon/roster-reconcile.mjs'
 import { createAgentLauncher } from '../agent-launch/agent-launch.mjs'
 import { evictNoticeFor } from '../daemon/evict-notice.mjs'
 import { launchMintProcess } from '../agent-launch/index.mjs'
-import { listRuntimeSessionNames, listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
+import { listRuntimeSessionNames, listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateOwnedTmuxPane, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { sanitizeSessionName } from '../agent-launch/identity.mjs'
 import { resolvePartialMintRuntime } from '../daemon/partial-mint-runtime-recovery.mjs'
 import { resolvePartialMintPermissionAuthority } from '../daemon/partial-mint-permission-authority.mjs'
@@ -377,6 +377,7 @@ const launchCap = createAgentCapGate({
   probe: () => listRuntimeSessionNames({ tmuxSocket: TMUX_SOCKET }),
   daemonKey: `${MACHINE_ID}:${ACTIVE_ENV}`,
   runtimeTimeoutMs: () => getMintRegistrationDeadlineMs(),
+  terminate: ownership => terminateOwnedTmuxPane(ownership, { tmuxSocket: TMUX_SOCKET }),
 })
 const TMUX_ARGS = TMUX_SOCKET ? ['-L', TMUX_SOCKET] : []
 
@@ -2020,6 +2021,8 @@ const wakeMint = createDaemonWakeCore({
         slot.setSession(tmuxSession)
         return mintStore.recordPreSpawnSession(facts.mintId, tmuxSession, daemonKey)
       },
+      onBeforeProcessStart: ({ tmuxSession }) => slot.markStarting(tmuxSession),
+      onProcessCreated: ({ paneId }) => slot.setPane(paneId),
     })
     await bindMintSeatAndPublishRoute({ ...facts, processState: processFact }, processFact, 'daemon-wake')
     return processFact

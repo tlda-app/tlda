@@ -129,3 +129,52 @@ test('mint failure and a terminal pending-identity result both release; runtime 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('seat rejection cannot release a delayed launch; a surviving runtime must be counted', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-mint-cap-seat-error-'))
+  const store = new MintStore(join(dir, 'mint.sqlite'), { defaultEnvName: 'testing' })
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  let names = []
+  let returned = false
+  const gate = createAgentCapGate({
+    readCap: () => 1, probe: async () => ({ probed: true, names }),
+    // Before delayed creation completes, a pane probe can truthfully see
+    // nothing. That must not authorize release while the launch is still live.
+    terminate: async () => ({ confirmedGone: true }),
+  })
+  const core = createDaemonMintCore({
+    store,
+    onBeforeLaunch: launch => gate.reserve('mint', launch),
+    launchProcess: async params => {
+      await params.recordPreSpawnSession({ tmuxSession: 'fleet-late', daemonKey: 'example:testing' })
+      params.onBeforeProcessStart({ tmuxSession: 'fleet-late' })
+      started.resolve()
+      await finish.promise
+      names = ['fleet-late']
+      return { tmux_session: 'fleet-late' }
+    },
+    requestSeat: async () => { throw new Error('name is unavailable') },
+    bindSeat: async () => {},
+  })
+  const first = core.mint({ mint_id: 'late', name: 'late', fail_if_not_fresh: true })
+    .then(() => { returned = true; return null }, error => { returned = true; return error })
+  try {
+    await started.promise
+    await new Promise(resolve => setImmediate(resolve))
+    await assert.rejects(gate.reserve('mint', { name: 'B' }), /In-flight launches: mint late \[fleet-late\]/)
+    assert.equal(returned, false, 'seat failure cannot finish the mint while launch A is executing')
+    finish.resolve()
+    assert.match((await first).message, /name is unavailable/)
+    await assert.rejects(gate.reserve('mint', { name: 'B' }), /Runtime sessions: fleet-late/)
+    names = []
+    const next = await gate.reserve('mint', { name: 'after-A-exits' })
+    next.release()
+  } finally {
+    finish.resolve()
+    await first
+    await new Promise(resolve => setImmediate(resolve))
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -107,6 +107,7 @@ export function agentCapRefusal(operation, {
 // probe and reservation together, never the process launch itself.
 export function createAgentCapGate({
   readCap, probe, daemonKey,
+  terminate = null,
   runtimeTimeoutMs = 5 * 60_000,
   runtimePollMs = 500,
   now = Date.now,
@@ -118,8 +119,15 @@ export function createAgentCapGate({
     const state = await probe()
     const names = new Set(state.names || [])
     for (const slot of inFlight) {
-      if (slot.session && names.has(slot.session)) {
+      if (!slot.stopping && slot.session && names.has(slot.session)) {
         slot.observed = true
+        inFlight.delete(slot)
+      } else if (slot.retained && state.panesProbed && (slot.paneId
+        ? !(state.paneIds || []).includes(slot.paneId)
+        : !(state.sessionNames || []).includes(slot.session))) {
+        // A later successful census can establish the absence that a failed
+        // cleanup probe could not. Never substitute a failed probe for this.
+        slot.terminated = true
         inFlight.delete(slot)
       }
     }
@@ -127,11 +135,52 @@ export function createAgentCapGate({
   }
   function takeSlot(operation, launch) {
     const timeoutMs = typeof runtimeTimeoutMs === 'function' ? runtimeTimeoutMs() : runtimeTimeoutMs
-    const slot = { operation, name: launch.name || null, session: null, observed: false, deadline: now() + timeoutMs }
+    const slot = { operation, name: launch.name || null, session: null, paneId: null, starting: false, observed: false, retained: false, terminated: false, deadline: now() + timeoutMs }
     inFlight.add(slot)
+    async function stopAndVerify(reason) {
+      if (slot.terminated || !slot.starting) return
+      slot.stopping = true
+      let outcome
+      try {
+        outcome = await terminate?.({ session: slot.session, paneId: slot.paneId })
+      } catch (error) {
+        outcome = { confirmedGone: false, reason: error.message }
+      }
+      if (!outcome?.confirmedGone) {
+        slot.retained = true
+        slot.retainedReason = outcome?.reason || 'no verified termination result'
+        throw Object.assign(new Error(
+          `${reason} Termination of this launch's pane ${slot.paneId || '(unobserved)'} in ${slot.session} could not be verified: `
+          + `${outcome?.reason || 'no verified termination result'}. Its cap reservation is retained.`,
+        ), { code: 'launch-termination-unverified', reservationRetained: true })
+      }
+      slot.terminated = true
+      slot.retained = false
+      inFlight.delete(slot)
+    }
+    async function accountForFailure() {
+      if (slot.observed || slot.terminated || !slot.starting) return
+      let probeError = null
+      try { await observeRuntimes() } catch (error) { probeError = error.message }
+      if (!slot.observed && !slot.terminated) {
+        await stopAndVerify(`${operation} failed before its harness was observed.${probeError ? ` Census failed: ${probeError}.` : ''}`)
+      }
+    }
     return {
       setSession: session => { slot.session = session },
-      release: () => { inFlight.delete(slot) },
+      markStarting: session => { slot.session = session; slot.starting = true },
+      setPane: paneId => { slot.paneId = paneId; slot.starting = true },
+      release: () => { if (!slot.retained) inFlight.delete(slot) },
+      accountForFailure,
+      async fail(error) {
+        if (error?.reservationRetained) throw error
+        try { await accountForFailure() } catch (cleanupError) {
+          cleanupError.message = `${error.message} ${cleanupError.message}`
+          cleanupError.cause = error
+          throw cleanupError
+        }
+        throw error
+      },
       async waitForRuntime() {
         if (readCap() === NO_CAP) return // Unlimited launches retain their existing return behavior.
         if (!slot.session) return // No process was created (for example an already-live legacy spawn).
@@ -140,6 +189,7 @@ export function createAgentCapGate({
           if (slot.observed) return
           const remaining = slot.deadline - now()
           if (remaining <= 0) {
+            await stopAndVerify(`${operation} exceeded its ${timeoutMs}ms runtime-observation deadline.`)
             throw Object.assign(new Error(
               `${operation} gave up waiting for a verified harness runtime in ${slot.session} after ${timeoutMs}ms. `
               + `Runtime sessions: ${(state.names || []).join(', ') || '(none)'}. `
@@ -165,14 +215,14 @@ export function createAgentCapGate({
         const state = await observeRuntimes()
         for (const slot of inFlight) duringProbe.add(slot)
         const runtimes = new Set(state.names || [])
-        const pending = [...duringProbe].filter(slot => !slot.session || !runtimes.has(slot.session))
+        const pending = [...duringProbe].filter(slot => !slot.observed && !slot.terminated && (!slot.session || !runtimes.has(slot.session)))
         const refusal = agentCapRefusal(operation, {
           cap,
           awake: state.probed ? runtimes.size + pending.length : null,
           daemonKey,
           runtimeSessions: [...runtimes],
           launches: pending.map(slot => `${slot.operation} ${slot.name || '(unnamed)'}${slot.session ? ` [${slot.session}]` : ' [session not assigned]'}`),
-          uncertain: state.uncertain || [],
+          uncertain: [...(state.uncertain || []), ...pending.filter(slot => slot.retained).map(slot => `${slot.session}: termination unverified (${slot.retainedReason})`)],
           observedAt: state.observedAt,
         })
         if (refusal) throw Object.assign(new Error(refusal), { code: 'cap-refused' })
@@ -188,6 +238,8 @@ export function createAgentCapGate({
       const result = await execute(slot)
       await slot.waitForRuntime()
       return result
+    } catch (error) {
+      return await slot.fail(error)
     } finally { slot.release() }
   }
   return { reserve, run }

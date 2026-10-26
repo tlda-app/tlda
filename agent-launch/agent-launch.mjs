@@ -222,7 +222,11 @@ export function createAgentLauncher({
     try {
       const result = await spawnWithSlot(params, slot)
       if (result?.ok) await slot?.waitForRuntime?.()
+      else await slot?.accountForFailure?.()
       return result
+    } catch (error) {
+      if (slot?.fail) return await slot.fail(error)
+      throw error
     } finally { slot?.release() }
   }
 
@@ -446,7 +450,11 @@ export function createAgentLauncher({
           identityConfigDir: configDir,
           shellReservationTimeoutMs: reservationTimeoutMs(),
           onLifecycleEvent,
-          onBeforeProcessStart: ({ tmuxSession }) => slot?.setSession(tmuxSession),
+          onBeforeProcessStart: ({ tmuxSession }) => {
+            slot?.setSession(tmuxSession)
+            slot?.markStarting?.(tmuxSession)
+          },
+          onProcessCreated: ({ paneId }) => slot?.setPane?.(paneId),
         })
       } catch (e) {
         if (shouldWriteLedgerRow) await permissionLedger.markDead(preallocatedAgentId).catch(() => {})

@@ -206,18 +206,26 @@ export function createDaemonMintCore({
 
   async function mint(params = {}) {
     let slot = null
+    let launchOutcome = null
     try {
       const facts = await mintWithSlot(params, async launch => {
         slot = await onBeforeLaunch?.(launch)
         return slot
-      })
+      }, promise => { launchOutcome = promise })
       // tmux accepting Enter is earlier than the harness executing. Keep the
       // slot across that gap, without waiting for a transcript/identity join.
-      if (facts?.processState && !facts.registrationError) await slot?.waitForRuntime?.()
+      if (!facts?.registrationError) await slot?.waitForRuntime?.()
+      else if (facts?.registrationError) await slot?.accountForFailure?.()
       return facts
+    } catch (error) {
+      // A seat rejection can win Promise.all while launchProcess is still
+      // running. Its outcome must settle before capacity can be released.
+      if (slot && launchOutcome) await launchOutcome.catch(() => {})
+      if (slot?.fail) return await slot.fail(error)
+      throw error
     } finally {
-      // The census now counts a successful launch. Failed/given-up calls leave
-      // no reservation attached to their pending database rows.
+      // Release only an accounted-for launch. An unverified termination keeps
+      // its reservation, with the reason carried in the reported error.
       slot?.release()
     }
   }
@@ -232,7 +240,7 @@ export function createDaemonMintCore({
     fail_if_not_fresh = false,
     onLifecycleEvent = null,
     on_lifecycle_event = null,
-  } = {}, acquireSlot) {
+  } = {}, acquireSlot, trackLaunch) {
     const lifecycle = onLifecycleEvent || on_lifecycle_event
     const id = suppliedMintId || mintId()
     // Whether this row is one this call is creating or one it is picking up.
@@ -301,6 +309,8 @@ export function createDaemonMintCore({
           slot?.setSession(tmuxSession)
           return store.recordPreSpawnSession(id, tmuxSession, daemonKey)
         },
+        onBeforeProcessStart: ({ tmuxSession }) => slot?.markStarting?.(tmuxSession),
+        onProcessCreated: ({ paneId }) => slot?.setPane?.(paneId),
       }))
       .then(async process => {
         // recordProcess joins through recordSession as soon as both facts exist.
@@ -331,6 +341,7 @@ export function createDaemonMintCore({
         // `joinedAt`, which is why it appears twice in the same shape below.
         return facts
       })
+    trackLaunch(processPromise)
     const registrationStartedAt = monotonicNow()
     const registrationExpired = () => monotonicNow() - registrationStartedAt >= registrationDeadlineMs
     let registrationError = null
