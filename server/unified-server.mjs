@@ -2771,6 +2771,9 @@ async function markAgentDeadAndRetire(agentId, reason = null) {
   }
   await fleetStore.markDead?.(agentId)
   noteDaemonCapabilitiesChanged({ routes: true })
+  // Every death path comes through here; the dead row leaves open tabs only if
+  // it is broadcast.
+  broadcastState(agentId)
   await fleetStore.recordRuntimeState(agentId, { kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.DEAD }, Date.now())
   if (noticeOwner) {
     await fleetStore.updateAgentMeta?.(agentId, { retiredNoticeOwner: { id: noticeOwner, reason: reason || null } })
@@ -10348,7 +10351,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     if (!agent) { error('missing agent'); return }
     if (!INBOX_STATUSES.includes(status)) { error(`bad inbox status: ${status}`); return }
     await fleetStore.updateAgentMeta?.(agent, { inboxStatus: status, inboxStatusTag: tag || null })
-    broadcastState()
+    broadcastState(agent)
     reply({ ok: true, agent, status, tag: tag || null })
     return
   }
@@ -10378,7 +10381,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       }
     }
     await fleetStore.updateAgentMeta?.(row.id, { deliveryChannel: channel })
-    broadcastState()
+    broadcastState(row.id)
     reply({ ok: true, agent: row.id, target_label: targetLabel, caller: caller.id, channel, self })
     return
   }
@@ -10439,7 +10442,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     }
     try {
       await fleetStore.renameAgentFriendlyName(agent.id, newName, { actorId: agent.id, reason: 'ws-rename' })
-      broadcastState()
+      broadcastState(agent.id)
       reply({ ok: true, agent: agent.id, name: newName || null })
     } catch (e) {
       error(e.message)
@@ -10531,7 +10534,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       actorId: msg.caller || agent.id,
       singleton: singleton == null ? null : !!singleton,
     })
-    broadcastState()
+    broadcastState(agent.id)
     reply({ ok: true, ...result })
     return
   }
@@ -10784,7 +10787,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         } catch {}
         pendingPlanApprovals.delete(agent.id)
       }
-      broadcastState()
+      broadcastState(agent.id)
       reply(result)
     } catch (e) { error(e.message) }
     return
@@ -10809,7 +10812,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       const cap2 = await sendDaemonEphemeral(seat.daemon_key, 'capture-pane', terminalRpcPayload(agent, seat, { lines: 5 }))
       const finalMode = parsePermissionMode(cap2?.pane)
       await fleetStore.updateAgentMeta?.(agent.id, { permission_mode: finalMode === 'default' ? null : finalMode })
-      broadcastState()
+      broadcastState(agent.id)
       reply({ ok: true, mode: finalMode, was: currentMode })
     } catch (e) { error(e.message) }
     return
@@ -12174,7 +12177,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       const existing = await fleetStore.getAgent(agent_id)
       const planModeType = existing?.metadata?.planModeType || 'plan'
       await fleetStore.updateAgentMeta?.(agent_id, { inPlanMode: true, planModeType })
-      broadcastState()
+      broadcastState(agent_id)
     } catch (e) {
       console.error(`[fleet-daemon] plan-mode-prompt write: ${e.message}`)
     }

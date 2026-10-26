@@ -174,6 +174,7 @@ export function createAgentStatus({
     if (!agentId) return false
     const facts = factsFor(agentId)
     const atMs = Number.isFinite(meta.atMs) ? meta.atMs : now()
+    let orderedTranscript = false
     if (facts && meta.transcriptBinding) {
       if (facts.transcriptBinding !== meta.transcriptBinding) {
         facts.transcriptBinding = meta.transcriptBinding
@@ -185,10 +186,14 @@ export function createAgentStatus({
       }
       if (meta.recordKey <= facts.recordKey) return LIVE.has(facts.activity) || openTurn.has(agentId)
       facts.recordKey = meta.recordKey
+      orderedTranscript = meta.source === 'transcript'
     }
     // A delayed harness edge may precede a newer pane observation. Order it
-    // against other harness evidence, not against the scanner's clock.
-    if (facts && atMs < (meta.source === 'pane-scrape' ? facts.lastWorkAt ?? 0 : facts.evidenceAtMs)) {
+    // against other harness evidence, not against the scanner's clock. Within
+    // a bound transcript, increasing ordinals establish order: an input can
+    // be appended after API metadata with a slightly earlier source timestamp.
+    // Admission still checks source freshness before this method is called.
+    if (facts && !orderedTranscript && atMs < (meta.source === 'pane-scrape' ? facts.lastWorkAt ?? 0 : facts.evidenceAtMs)) {
       return LIVE.has(facts.activity) || openTurn.has(agentId)
     }
     if (facts && meta.source === 'transcript') {
@@ -212,17 +217,17 @@ export function createAgentStatus({
     }
     if (facts) {
       facts.atMs = Math.max(facts.atMs, atMs)
-      if (meta.source !== 'pane-scrape') facts.evidenceAtMs = atMs
+      if (meta.source !== 'pane-scrape') facts.evidenceAtMs = Math.max(facts.evidenceAtMs, atMs)
       facts.revision++
       if (activity === 'active' || LIVE.has(activity)) {
         facts.completed = null
-        facts.lastWorkAt = atMs
+        facts.lastWorkAt = Math.max(facts.lastWorkAt ?? 0, atMs)
         facts.idleSince = null
         facts.confirmedIdle = false
         facts.activity = activity
       } else if (activity === STATUS.IDLE && (meta.ready === true || meta.source === 'transcript' || meta.source === 'hook')) {
         facts.confirmedIdle = true
-        facts.idleSince ??= atMs
+        facts.idleSince ??= Math.max(atMs, facts.lastWorkAt ?? 0)
         facts.activity = STATUS.IDLE
       } else {
         facts.completed = null

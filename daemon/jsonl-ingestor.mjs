@@ -369,6 +369,10 @@ export function createJsonlIngesterMessageHandler({
 export function createJsonlIngestor({
   configDir,
   cursorsFile,
+  // What the Muse history walk has already emitted, per session file, so a
+  // restart walks only files that are new or grew (see bin/fleet-jsonl-ingester.mjs
+  // museHistoryResumePoint).
+  museHistoryFile = path.join(path.dirname(cursorsFile), 'daemon-muse-history.json'),
   projectsDir,
   daemonDir,
   log,
@@ -443,6 +447,39 @@ export function createJsonlIngestor({
     }
   }
   let cursors = loadCursors() // { sessionId: { inode, offset } }
+
+  // { jsonlPath: { ino, size, mtimeMs, headLength, head, tailStart, tail, emittedThrough } }
+  function loadMuseHistory() {
+    if (!fs.existsSync(museHistoryFile)) return {}
+    try { return JSON.parse(fs.readFileSync(museHistoryFile, 'utf8')) }
+    catch (e) { log.warn(`corrupt Muse history progress file ${museHistoryFile}, walking all history again: ${e.message}`); return {} }
+  }
+  function saveMuseHistory() {
+    const tmp = `${museHistoryFile}.tmp`
+    try {
+      fs.mkdirSync(path.dirname(museHistoryFile), { recursive: true })
+      // Synced before the rename, so the file is never a truncated or empty
+      // one after a crash: either the old progress or the new, both of which
+      // only name records already handed to the outbox.
+      const fd = fs.openSync(tmp, 'w')
+      try {
+        fs.writeSync(fd, JSON.stringify(museHistory))
+        fs.fsyncSync(fd)
+      } finally {
+        fs.closeSync(fd)
+      }
+      fs.renameSync(tmp, museHistoryFile)
+    } catch (e) {
+      // Lost progress costs a longer walk at the next start, nothing more.
+      log.error(`Muse history progress save to ${museHistoryFile} failed: ${e.message}`)
+    }
+  }
+  let museHistory = loadMuseHistory()
+  let _museHistorySaveTimer = null
+  function scheduleMuseHistorySave() {
+    if (_museHistorySaveTimer) return
+    _museHistorySaveTimer = setTimeout(() => { _museHistorySaveTimer = null; saveMuseHistory() }, 2000)
+  }
   const nativeSubagentDescriptors = new Map()
   const pendingNativeSubagentPaths = new Set()
 
@@ -1493,6 +1530,10 @@ export function createJsonlIngestor({
     if ((msg.activities?.length || 0) > 0) {
       await waitForOutboxCapacity(msg.jobId)
     }
+    if (delivered && msg.museHistoryFile?.path) {
+      museHistory[msg.museHistoryFile.path] = msg.museHistoryFile.progress
+      scheduleMuseHistorySave()
+    }
     try {
       sendJsonlIngesterMessage({ type: 'job-ack', jobId: msg.jobId, seq: msg.seq, ok: delivered })
     } catch (e) {
@@ -1524,7 +1565,12 @@ export function createJsonlIngestor({
       }
       if (job?.jobKind === 'muse-history') {
         const c = msg.result || {}
-        log.info(`Muse history backfill: walked=${c.sessionsWalked || 0} ingested=${c.ingested || 0} activity_events=${c.activityEvents || 0} skipped_subagent=${c.skippedSubagent || 0} skipped_probe=${c.skippedProbe || 0} skipped_no_prompt=${c.skippedNoPrompt || 0} skipped_agent_launch_without_identity=${c.skippedAgentLaunchWithoutIdentity || 0}`)
+        // Files gone since an earlier walk have nothing left to resume.
+        for (const jsonlPath of Object.keys(museHistory)) {
+          if (!fs.existsSync(jsonlPath)) delete museHistory[jsonlPath]
+        }
+        saveMuseHistory()
+        log.info(`Muse history backfill: walked=${c.sessionsWalked || 0} unchanged=${c.unchanged || 0} ingested=${c.ingested || 0} activity_events=${c.activityEvents || 0} skipped_subagent=${c.skippedSubagent || 0} skipped_probe=${c.skippedProbe || 0} skipped_no_prompt=${c.skippedNoPrompt || 0} skipped_agent_launch_without_identity=${c.skippedAgentLaunchWithoutIdentity || 0}`)
       } else {
         log.info(`JSONL ${job?.kind || 'backfill'} job complete: ${msg.jobId}`)
       }
@@ -1802,7 +1848,8 @@ export function createJsonlIngestor({
     startJsonlIngester()
     const nextJob = { ...job, attempts: (job.attempts || 0) + 1 }
     searchBackfillJobs.set(nextJob.jobId, nextJob)
-    sendJsonlIngesterMessage({ type: 'job', ...nextJob })
+    // The progress as it stands now, so a retried walk resumes too.
+    sendJsonlIngesterMessage({ type: 'job', ...nextJob, ...(nextJob.jobKind === 'muse-history' ? { progress: museHistory } : {}) })
     refreshIngestionCaughtUp()
   }
 
@@ -1918,6 +1965,11 @@ export function createJsonlIngestor({
   function shutdown() {
     _shuttingDown = true
     saveCursors()
+    if (_museHistorySaveTimer) {
+      clearTimeout(_museHistorySaveTimer)
+      _museHistorySaveTimer = null
+      saveMuseHistory()
+    }
     teardown()
     try { _jsonlIngester?.send?.({ type: 'shutdown' }) } catch {
       // IPC may already be closed during shutdown; killing below is the fallback.

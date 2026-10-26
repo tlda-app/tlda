@@ -46,16 +46,84 @@ function harness(kind = 'codex') {
     },
   })
   const admit = createEvidenceAdmission({ activity: status, now: () => time })
-  const edge = facts => admit({ ...harnessFactsToEnvelope({ ts: new Date(time).toISOString(), ...facts }, 'fleet:a'),
-    transcriptBinding: 'watch-a\0session-a', recordKey: key++ })
+  const edge = (facts, recordKey = key++) => admit({ ...harnessFactsToEnvelope({ ts: new Date(time).toISOString(), ...facts }, 'fleet:a'),
+    transcriptBinding: 'watch-a\0session-a', recordKey })
   return { status, agents, edge, timestamp: () => new Date(time).toISOString(),
     start: () => edge({ turn: 'open', turnId: 'turn-a' }),
     complete: () => edge({ turn: 'close', turnId: 'turn-a' }),
     advance: ms => { time += ms }, pane: text => { pane = text }, fail: () => { fail = true },
+    advanceTo: timestamp => { time = Math.max(time, Date.parse(timestamp)) },
     during: fn => { during = fn }, proof: value => { proof = value },
     inspect: () => status.inspectIdle('fleet:a', 1200, 'fleet-a'),
   }
 }
+
+test('native Claude ordinal order retains the earlier-stamped fresh open after watch catch-up', async () => {
+  // Native record order and times, with prose/tool payloads omitted. The watch
+  // has drained startup history before this fresh input. API metadata was
+  // appended first even though the input carries an earlier source timestamp.
+  const sessionId = 'bfd23de7-1dea-4467-ace7-4856b648bbdc'
+  const records = [
+    [136, { type: 'queue-operation', timestamp: '2026-10-26T00:55:53.265Z', operation: 'enqueue' }],
+    [137, { type: 'queue-operation', timestamp: '2026-10-26T00:55:53.379Z', operation: 'dequeue' }],
+    [138, { type: 'api-request-blob', message: { content: [{ type: 'text' }] } }],
+    [139, { type: 'api-request', timestamp: '2026-10-26T00:55:54.823Z' }],
+    [140, { type: 'user', timestamp: '2026-10-26T00:55:53.526Z', uuid: 'b42180d9-bcd6-4542-87b3-1a5ac54ee2c1', parentUuid: '81f3d134-dd09-461c-8ef2-be3fcfbcf1b6', message: { content: 'input' } }],
+    [141, { type: 'assistant', timestamp: '2026-10-26T00:55:56.705Z', uuid: 'bb8b59ce-0d4f-4195-9073-26271ddea2e1', parentUuid: 'b42180d9-bcd6-4542-87b3-1a5ac54ee2c1', message: { stop_reason: 'tool_use', content: [{ type: 'thinking' }] } }],
+    [142, { type: 'assistant', timestamp: '2026-10-26T00:55:56.713Z', uuid: '4f57cfb1-9726-4db1-aba1-a162def9aa71', parentUuid: 'bb8b59ce-0d4f-4195-9073-26271ddea2e1', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'toolu_01NurJyGd8hd9FvMpg2Gejz7' }] } }],
+    [143, { type: 'api-request-blob', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_01NurJyGd8hd9FvMpg2Gejz7' }] } }],
+    [144, { type: 'api-request-blob', message: { content: [{ type: 'text' }] } }],
+    [145, { type: 'api-request', timestamp: '2026-10-26T00:56:01.555Z' }],
+    [146, { type: 'attachment', timestamp: '2026-10-26T00:56:00.820Z', uuid: 'bd72bb14-e519-4134-9256-90bddc928e30', parentUuid: '4f57cfb1-9726-4db1-aba1-a162def9aa71' }],
+    [147, { type: 'user', timestamp: '2026-10-26T00:56:01.497Z', uuid: '8b9214af-c927-4427-9849-a85c93eb9645', parentUuid: '4f57cfb1-9726-4db1-aba1-a162def9aa71', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_01NurJyGd8hd9FvMpg2Gejz7' }] } }],
+    [148, { type: 'attachment', timestamp: '2026-10-26T00:56:01.516Z', uuid: 'd9aefc5b-cc0a-4048-a940-9bc772eb021b', parentUuid: '8b9214af-c927-4427-9849-a85c93eb9645' }],
+    [149, { type: 'assistant', timestamp: '2026-10-26T00:56:03.193Z', uuid: 'a415d567-22ee-442d-a2d6-8c4da317ce7e', parentUuid: 'd9aefc5b-cc0a-4048-a940-9bc772eb021b', message: { stop_reason: 'end_turn', content: [{ type: 'text' }] } }],
+    ...['last-prompt', 'ai-title', 'mode', 'permission-mode', 'atis-latch'].map((type, i) => [150 + i, { type }]),
+    [155, { type: 'attachment', timestamp: '2026-10-26T00:56:06.887Z', uuid: '31f4f9ca-21bc-4367-9b4f-676ca7b3754f', parentUuid: 'a415d567-22ee-442d-a2d6-8c4da317ce7e' }],
+    [156, { type: 'system', subtype: 'stop_hook_summary', timestamp: '2026-10-26T00:56:06.902Z', uuid: '61b1bc7f-637b-411e-80cc-5586d6644bed', parentUuid: '31f4f9ca-21bc-4367-9b4f-676ca7b3754f', hookErrors: [], preventedContinuation: false, stopReason: '' }],
+    [157, { type: 'system', subtype: 'turn_duration', timestamp: '2026-10-26T00:56:06.917Z', uuid: '8ab8a63d-e497-48dd-abb4-08f280fc72b1', parentUuid: '61b1bc7f-637b-411e-80cc-5586d6644bed' }],
+  ]
+  const h = harness('claude'), state = createClaudeStatusState()
+  for (const [key, record] of records) {
+    if (record.timestamp) h.advanceTo(record.timestamp)
+    const facts = extractClaudeStatusFacts({ sessionId, isSidechain: false, ...record }, state, sessionId)
+    if (facts) h.edge(facts, key)
+  }
+  h.advanceTo('2026-10-26T01:00:32.101Z')
+  const observed = await h.inspect()
+  assert.equal(observed.reason, 'local-idle-threshold')
+  assert.equal(observed.idleSinceMs, Date.parse('2026-10-26T00:56:06.917Z'))
+  h.advanceTo('2026-10-26T01:16:06.916Z')
+  assert.equal((await h.inspect()).held, true)
+  h.advance(1)
+  assert.equal((await h.inspect()).held, false)
+})
+
+test('increasing transcript ordinals do not move work or idle clocks backwards', async () => {
+  const h = harness()
+  h.edge({ work: true }, 10)
+  h.edge({ turn: 'open', turnId: 'turn-a', ts: new Date(999_000).toISOString() }, 11)
+  h.edge({ turn: 'close', turnId: 'turn-a', ts: new Date(998_000).toISOString() }, 12)
+  const early = await h.inspect()
+  assert.equal(early.reason, 'local-idle-threshold')
+  assert.equal(early.lastWorkAtMs, 1_000_000)
+  assert.equal(early.idleSinceMs, 1_000_000)
+  h.advance(1_199_999)
+  assert.equal((await h.inspect()).held, true)
+  h.advance(1)
+  assert.equal((await h.inspect()).held, false)
+})
+
+test('a duplicate or older ordinal cannot complete a newer turn even with a newer timestamp', async () => {
+  const h = harness()
+  h.edge({ turn: 'open', turnId: 'turn-a' }, 20)
+  h.edge({ turn: 'open', turnId: 'turn-b' }, 21)
+  h.advance(1000)
+  h.edge({ turn: 'close', turnId: 'turn-b' }, 21)
+  h.edge({ turn: 'close', turnId: 'turn-b' }, 19)
+  h.advance(25 * 60_000)
+  assert.equal((await h.inspect()).reason, 'harness-turn-open')
+})
 
 test('malformed Codex function_call then completion stays held until a fresh turn', async () => {
   const h = harness()

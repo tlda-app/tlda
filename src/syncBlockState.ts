@@ -24,3 +24,9 @@ export function syncBlockView(status: string, elapsedMs: number): SyncBlockView 
   if (elapsedMs < SYNC_BLOCK_BLOCKED_MS) return 'waiting'
   return 'blocked'
 }
+
+// Synced and error are owned elsewhere at every elapsed time, so the overlay's
+// clock runs only for the statuses whose view depends on it.
+export function syncBlockClockRuns(status: string): boolean {
+  return status !== 'synced-remote' && status !== 'error'
+}

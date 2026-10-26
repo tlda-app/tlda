@@ -43,6 +43,7 @@ import { clearChromeCondition, setChromeCondition } from '../chrome/conditions.t
 import { noteProjection, recordFilterNameIds } from './chat-freeze-probe.mjs'
 import { dispatchFilterEvent, dispatchFilterEvents, setChatSubscriptionTransport, refreshChatSubscriptionIdentity, resubscribeAll } from './chat-subscription.mjs'
 import { probe } from '../perf-probe.ts'
+import { sameAgentTotals } from './agent-totals.mjs'
 import { applyDaemonCapabilities, clearDaemonCapabilities, daemonsRecoveredBy } from './daemon-capabilities.mjs'
 import { createRecoveryRefresher } from './recovery-refresh.mjs'
 import { agentDeltaRowsToHold } from './agent-delta-held.mjs'
@@ -1545,9 +1546,12 @@ function updateAgents(agents) {
 // Merge an incremental agent delta into the current list, then notify with the
 // full merged list (same contract subscribers already rely on for 'agents').
 function applyAgentDelta(changed, removed, totals = null) {
-  if (totals) _agentTotals = totals
+  // Totals arrive with most deltas; unchanged ones keep their identity and,
+  // with no row change, notify no one.
+  const totalsChanged = !!totals && !sameAgentTotals(totals, _agentTotals)
+  if (totalsChanged) _agentTotals = totals
   if (!(changed?.length || removed?.length)) {
-    if (totals) notify('agents', { type: 'agents', agents: _agents })
+    if (totalsChanged) notify('agents', { type: 'agents', agents: _agents })
     return
   }
   upsertFleetAgents(changed || [])

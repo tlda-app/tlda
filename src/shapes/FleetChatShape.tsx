@@ -77,7 +77,7 @@ import { labelsForAgent } from '../../shared/fleet-labels.mjs'
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 import { ACTIVITY_DELIVERY_STAGES } from '../../shared/activity-delivery-counters.mjs'
 import { formatFleetAgentModel, formatFleetAgentSpawnOptions } from './FleetAgentDirectoryModel'
-import { useFleetAgents, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetAgentsSelection, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
 import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequest, threadWindow } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
@@ -8667,10 +8667,14 @@ function FleetUnreadAgentRail({
     color: string,
   ) => void
 }) {
-  const agents = useFleetAgents()
+  // Only agents with unread messages become rows, so only they are watched.
+  const unreadAgents = useFleetAgentsSelection(
+    agents => agents.filter((agent: any) => (unreadCounts[agent.id] || 0) > 0 && !displayedUnreadSenderIds.has(agent.id)),
+    [unreadCounts, displayedUnreadSenderIds],
+  )
   const unreadRows = useMemo(
-    () => getUnreadAgentRailRows(agents, unreadCounts, displayedUnreadSenderIds),
-    [agents, unreadCounts, displayedUnreadSenderIds],
+    () => getUnreadAgentRailRows(unreadAgents, unreadCounts, displayedUnreadSenderIds),
+    [unreadAgents, unreadCounts, displayedUnreadSenderIds],
   )
 
   if (unreadRows.length === 0) return null
