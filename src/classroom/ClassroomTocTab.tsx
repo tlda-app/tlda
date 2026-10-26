@@ -86,7 +86,9 @@ export function ClassroomTocTab({ query = '', studentWorkAssignment }: { query?:
   const returnedPath = ownReturnedWork && studentWorkAssignment
     ? returnedHomeworkHref(window.location.href, studentWorkAssignment, studentWorkAssignment.courseId)
     : null
-  const returnedLink = returnedPath ? new URL(returnedPath, STORE_HTTP || window.location.origin).href : null
+  // The file frontend keeps its shell; only the private document reads use the store.
+  const returnedBase = PAGES_FROM === 'files' ? window.location.origin : STORE_HTTP || window.location.origin
+  const returnedLink = returnedPath ? new URL(returnedPath, returnedBase).href : null
 
   return <>
     {ownReturnedWork && (returnedLink
