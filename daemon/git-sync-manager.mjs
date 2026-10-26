@@ -9,6 +9,7 @@ import { historySeedRef } from '../shared/history-seed-ref.mjs'
 import { createGitRemotes } from '../shared/git-remotes.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { createSourceTimingLog } from '../shared/source-timing-log.mjs'
+import { createStagedIndexWatcher } from './staged-index-watcher.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
@@ -527,6 +528,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     })
     const watchedMembers = new Set()
     let watcher
+    let indexWatcher
     // A settle driven by the file watcher has nobody at a terminal reading its
     // return value, so the documents it left out are said out loud instead. Only
     // when the set CHANGES: the same settle runs on every save, and a warning
@@ -762,17 +764,53 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // The filter must be populated locally before the watcher is advertised:
     // an installed watcher with an empty filter would silently drop edits.
     await refreshWatchedMembers()
+    let indexPath
+    try {
+      const resolved = await execFile('git', ['rev-parse', '--git-path', 'index'], { cwd: item.sourceDir, encoding: 'utf8', timeout: 10000 })
+      if (!resolved.stdout.trim()) throw new Error(`${item.project}: Git returned no index path`)
+      indexPath = path.resolve(item.sourceDir, resolved.stdout.trim())
+    } catch (error) {
+      cluster.close()
+      throw error
+    }
     // No await separates this check from watcher creation and insertion.
     // A removed reservation therefore cannot publish a runtime after teardown.
     try { assertCurrentStart(item, reservation) } catch (error) { cluster.close(); throw error }
-    watcher = createRuntimeSourceWatcher({
-      sourceDir: item.sourceDir,
-      watchedMembers,
-      membersReady: () => watchedMembers.size > 0,
-      note: file => cluster.note(file),
-      watch,
-    })
-    watcher.on('error', error => log.warn(`${item.project}: source watcher failed: ${error.message}`))
+    try {
+      watcher = createRuntimeSourceWatcher({
+        sourceDir: item.sourceDir,
+        watchedMembers,
+        membersReady: () => watchedMembers.size > 0,
+        note: file => cluster.note(file),
+        watch,
+      })
+      watcher.on('error', error => log.warn(`${item.project}: source watcher failed: ${error.message}`))
+      indexWatcher = createStagedIndexWatcher({
+        indexPath,
+        hasStagedChanges: async () => {
+          try {
+            await execFile('git', ['diff', '--cached', '--quiet', '--exit-code'], { cwd: item.sourceDir, encoding: 'utf8', timeout: 10000 })
+            return false
+          } catch (error) {
+            if (error.code === 1) return true
+            throw error
+          }
+        },
+        onStaged: () => {
+          if (runtimeIsActive(runtime)) cluster.note(watchedMembers.values().next().value
+            || path.join(item.sourceDir, item.documentRoots?.[0] || '__tlda_staged_index__'), 'index')
+        },
+      })
+      indexWatcher.on('error', error => {
+        if (!runtimeIsActive(runtime)) return
+        log.warn(`${item.project}: staged source changes cannot be read or watched: ${error.message}`)
+      })
+    } catch (error) {
+      cluster.close()
+      watcher?.close()
+      indexWatcher?.close()
+      throw error
+    }
     function startRemotePolling() {
       if (!runtimeIsActive(runtime) || !remoteBridge || runtime.remoteTimer) return
       runtime.remoteTimer = setInterval(
@@ -786,7 +824,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // The refusal reporters ride on the runtime so the recovery sweep can use
     // the same path a refused settle does. `recoveryProbeRefused` says the
     // visible refusal is the probe's, so only the probe clears it.
-    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer: null, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, clearSyncRefusal, cancelBranchRefusal, recoveryProbeRefused: false, startRemotePolling, recoverStartup }
+    runtime = { item, sync, cluster, watcher, indexWatcher, remoteBridge, remoteTimer: null, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, clearSyncRefusal, cancelBranchRefusal, recoveryProbeRefused: false, startRemotePolling, recoverStartup }
     runtimes.set(item.project, runtime)
     // Explicit room transactions can use the local runtime without publishing
     // its retained tree first. Ordinary startup runs this only after every
@@ -952,6 +990,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     runtimes.delete(project)
     runtime?.cancelBranchRefusal()
     runtime?.cluster.close()
+    runtime?.indexWatcher.close()
     runtime?.watcher.close()
     if (runtime?.remoteTimer) clearInterval(runtime.remoteTimer)
     recoveryProbeFailures.delete(project)
@@ -1308,6 +1347,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const closing = [...runtimes.values()]
     // Invalidate the entire batch before the first asynchronous watcher close.
     runtimes.clear()
+    for (const runtime of closing) runtime.indexWatcher.close()
     for (const runtime of closing) {
       runtime.cancelBranchRefusal()
       runtime.cluster.close()
