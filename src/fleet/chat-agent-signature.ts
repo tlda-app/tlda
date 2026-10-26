@@ -9,6 +9,10 @@ export function chatAgentSignature(agents: any[]): string {
     !!a.dead,
     a.is_manager,
     a.labels || [],
+    // The participant resolver matches status labels (awake, hibernating, ...)
+    // through labelsForAgent, which reads these.
+    a.runtime_status?.kind,
+    a.runtime_status?.status,
     a.metadata?.inPlanMode,
     a.metadata?.permission_mode,
     a.metadata?.planModeType,

@@ -9,7 +9,7 @@ import { fleetParticipantResolver } from '../src/fleet/participant-resolver'
 // chatAgentSignature changes. Whatever those consumers show from an agent must
 // therefore change the signature when it changes.
 
-const base = { id: 'fleet:a1', friendly_name: 'writer', pretty_name: 'Writer', human: false, labels: ['team'] }
+const base = { id: 'fleet:a1', friendly_name: 'writer', pretty_name: 'Writer', human: false, labels: ['team'], runtime_status: { kind: 'ai', status: 'awake' } }
 const shown = (agent: any) => ({
   label: agentDisplayLabel(agent),
   // A name typed after an agent key offers the agent's friendly names.
@@ -17,6 +17,8 @@ const shown = (agent: any) => ({
   // Thread partners resolve by friendly name or by a unique label.
   byName: fleetParticipantResolver([agent], 'fleet:me', 'me')('writer'),
   byLabel: fleetParticipantResolver([agent], 'fleet:me', 'me')('docs'),
+  // Status labels resolve too: a unique awake agent answers to 'awake'.
+  byStatus: fleetParticipantResolver([agent], 'fleet:me', 'me')('awake'),
   human: !!agent.human,
 })
 
@@ -25,6 +27,7 @@ for (const [field, value] of [
   ['friendly_name', 'writer-2'],
   ['labels', ['team', 'docs']],
   ['human', true],
+  ['runtime_status', { kind: 'ai', status: 'hibernating' }],
 ] as const) {
   test(`a change to ${field} that changes what is shown changes the signature`, () => {
     const changed = { ...base, [field]: value }
