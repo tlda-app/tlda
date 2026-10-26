@@ -3,7 +3,6 @@ import { createShapeId, resizeBox } from 'tldraw'
 // @ts-ignore — vanilla JS module
 import { getHumanId, getHumanName, getDeviceId, whenDeviceReady } from '../fleet/fleet-data.mjs'
 // @ts-ignore — vanilla JS module
-import { pretty_name_plain_text } from '../../shared/pretty_name.mjs'
 import { isDocumentPageShape } from './document-pages'
 import { setFleetNudgeGuides, clearFleetNudgeGuides } from './fleet-nudge-guides'
 import {
@@ -420,10 +419,7 @@ export function nudgeFleetPanelResize<T extends TLBaseBoxShape>(
 }
 
 /** Display-only label. Do not use this as a filter or routing value. */
-export function agentDisplayLabel(agent: any, _allAgents?: any[]): string {
-  if (!agent) return '[unknown]'
-  return (pretty_name_plain_text(agent.pretty_name ?? agent.friendly_name) || agent.id || '').replace(/^fleet:/, '')
-}
+export { agentDisplayLabel } from './agent-display-label'
 
 /** Exact current name for filters, DMs, and routing. */
 export function agentExactName(agent: any): string {

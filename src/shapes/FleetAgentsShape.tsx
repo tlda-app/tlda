@@ -18,6 +18,9 @@ import {
 } from 'tldraw'
 import { fleetAgentsProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { useState, useCallback, useMemo, useRef, useEffect, memo, forwardRef, useContext, type CSSProperties } from 'react'
+import { sameListItemProps } from './fleet-agent-list-item'
+// @ts-ignore — vanilla JS module
+import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
 import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjects, useFleetIdentity, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
 import { dropPillOnTarget } from './FleetPillShape'
@@ -232,12 +235,12 @@ function useFleetStyleVars() {
 
 // --- Shape definition ---
 
-import { sameListItemProps } from './fleet-agent-list-item'
 
 const ROW_CLOCK_MS = 10_000
 
 type FleetAgentListItemProps = {
   agent: any
+  capability: unknown
   spawnModels: any
   tasks: any[]
   contextPct: number | undefined
@@ -253,10 +256,11 @@ type FleetAgentListItemProps = {
 // One agent's row, re-rendered only when its agent, its tasks, its expand state
 // or the row clock changes, not on every agents update.
 const FleetAgentListItem = memo(function FleetAgentListItem({
-  agent, spawnModels, tasks, contextPct, expanded, childCount, childrenFolded, knownProjects, clock, onCycle, startDrag,
+  agent, capability, spawnModels, tasks, contextPct, expanded, childCount, childrenFolded, knownProjects, clock, onCycle, startDrag,
 }: FleetAgentListItemProps) {
-  // The clock is a dependency so relative times are formatted afresh on its tick.
-  const row = useMemo(() => toFleetAgentDirectoryRow(agent, { spawnModels }), [agent, spawnModels, clock])
+  // The clock is a dependency so relative times are formatted afresh on its
+  // tick, and the daemon entry so a daemon going down shows at once.
+  const row = useMemo(() => toFleetAgentDirectoryRow(agent, { spawnModels }), [agent, capability, spawnModels, clock])
   const taskText = tasks[0]?.title || tasks[0]?.description || ''
   const cycle = useCallback(() => onCycle(agent.id, expanded, childCount, childrenFolded), [onCycle, agent.id, expanded, childCount, childrenFolded])
   return (
@@ -960,6 +964,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               ) : (
                 <FleetAgentListItem
                   agent={item.agent}
+                  capability={daemonCapabilityFor(item.agent)}
                   spawnModels={spawnModelInfo.models}
                   tasks={getTasksForAgent(item.agent.id)}
                   contextPct={contextPercent.get(item.agent.id)}
