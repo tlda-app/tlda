@@ -1,7 +1,9 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { assertManagedMcpEntry, managedMcpCommand } from '../../shared/managed-mcp.mjs'
 
 const TOML_STRING = String.raw`(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*')`
 
@@ -70,26 +72,77 @@ export function reconcileCodexMcpText(text, mcp, location = 'Codex config') {
   return text.slice(0, start) + (header.header.endsWith('\n') ? '' : '\n') + body + text.slice(end)
 }
 
-export function reconcileJsonMcpText(text, mcp, { create = false, entries = [] } = {}) {
+function portableMcp(entry) {
+  return entry?.command === 'tlda' && isDeepStrictEqual(entry.args, ['mcp']) && !entry.url
+    && (!entry.type || entry.type === 'stdio')
+}
+
+function managedProjectMcp(project, mcp, env) {
+  if (!isAbsolute(project)) return null
+  const file = join(project, '.mcp.json')
+  if (!existsSync(file)) return null
+  const entry = JSON.parse(readFileSync(file, 'utf8')).mcpServers?.tlda
+  if (!entry) return null
+  if (entry.type && entry.type !== 'stdio') return { file, reason: 'project tlda is not a stdio command' }
+  if (portableMcp(entry)) {
+    const context = { ...env, ...entry.env }
+    // The resolver needs configuration context, never a fleet identity or credentials.
+    const probeEnv = Object.fromEntries(['PATH', 'HOME', 'TLDA_CONFIG_DIR', 'TLDA_ENV', 'XDG_CONFIG_HOME'].filter(key => context[key] !== undefined).map(key => [key, context[key]]))
+    const launcher = String(probeEnv.PATH || '').split(delimiter).map(dir => resolve(project, dir, 'tlda')).find(file => {
+      try { accessSync(file, constants.X_OK); return true } catch { return false }
+    })
+    if (!launcher) return { file, reason: 'project launcher tlda is absent from PATH' }
+    try {
+      // Older launchers ignore --dry-run and start the MCP. Check help first.
+      const help = execFileSync(launcher, ['mcp', '--help'], { cwd: project, env: probeEnv, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] })
+      if (!help.startsWith('tlda mcp [--dry-run]\n')) return { file, reason: 'project launcher does not advertise read-only MCP resolution' }
+      const resolved = JSON.parse(execFileSync(launcher, ['mcp', '--dry-run'], { cwd: project, env: probeEnv, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] }))
+      assertManagedMcpEntry(resolved, mcp, file)
+    } catch (error) {
+      return { file, reason: `project launcher cannot resolve the selected managed runtime (${error.code || error.message.split('\n')[0]})` }
+    }
+  } else {
+    try { assertManagedMcpEntry(entry, mcp, file) }
+    catch { return { file, reason: 'project command does not resolve to the selected managed runtime' } }
+  }
+  return { file, entry }
+}
+
+export function reconcileJsonMcpText(text, mcp, { create = false, entries = [], preservePortable = false, projectMcp = () => null } = {}) {
   const config = JSON.parse(text)
-  const reconcileScope = (scope, create, path) => {
+  const reconcileScope = (scope, create, path, retained = null) => {
     const servers = scope.mcpServers
     const deadFleet = servers?.fleet?.args?.some(arg => /(?:^|\/)mcp-server\/fleet\.mjs$/.test(arg))
+    const duplicate = retained?.entry && Object.hasOwn(servers || {}, 'tlda')
     if (create || Object.hasOwn(servers || {}, 'tlda') || deadFleet) {
       if (servers?.tlda?.url) throw new Error(`Refusing MCP apply: ${path}mcpServers.tlda declares a remote URL, not a stdio command.`)
-      scope.mcpServers = { ...servers, tlda: { ...(servers?.tlda || { type: 'stdio' }), ...mcp } }
+      if (duplicate) {
+        const differing = [...new Set([...Object.keys(servers.tlda || {}), ...Object.keys(retained.entry)])].filter(key => {
+          if (key === 'command' || key === 'args') return false
+          if (key === 'type') return (servers.tlda?.type || 'stdio') !== (retained.entry.type || 'stdio')
+          if (key === 'env') return !isDeepStrictEqual(servers.tlda?.env || {}, retained.entry.env || {})
+          return !isDeepStrictEqual(servers.tlda?.[key], retained.entry[key])
+        })
+        if (differing.length) throw new Error(`Refusing MCP apply: ${path}mcpServers.tlda has settings absent or different in ${retained.file}: ${differing.join(', ')}; duplicate retained to preserve those settings.`)
+        scope.mcpServers = { ...servers }
+        delete scope.mcpServers.tlda
+      } else {
+        const command = preservePortable && portableMcp(servers?.tlda) ? {} : mcp
+        scope.mcpServers = { ...servers, tlda: { ...(servers?.tlda || { type: 'stdio' }), ...command } }
+      }
       if (deadFleet) delete scope.mcpServers.fleet
     }
     for (const name of new Set([...Object.keys(servers || {}), ...Object.keys(scope.mcpServers || {})])) {
       const entry = `${path}mcpServers[${JSON.stringify(name)}]`
       if (name === 'fleet' && deadFleet) entries.push({ path: entry, action: 'remove', reason: 'deleted fleet script' })
-      else if (name === 'tlda') entries.push({ path: entry, action: JSON.stringify(servers?.tlda) === JSON.stringify(scope.mcpServers.tlda) ? 'left' : 'update', reason: 'managed runtime' })
+      else if (name === 'tlda') entries.push({ path: entry, action: duplicate ? 'remove' : JSON.stringify(servers?.tlda) === JSON.stringify(scope.mcpServers.tlda) ? 'left' : 'update', reason: duplicate ? `duplicate; retained ${retained.file}#mcpServers["tlda"]` : retained?.reason ? `managed runtime; local retained: ${retained.reason} (${retained.file})` : 'managed runtime' })
       else entries.push({ path: entry, action: 'left', reason: 'unrelated MCP' })
     }
   }
   reconcileScope(config, create, '')
   for (const [project, scope] of Object.entries(config.projects || {})) {
-    reconcileScope(scope, false, `projects[${JSON.stringify(project)}].`)
+    const retained = Object.hasOwn(scope.mcpServers || {}, 'tlda') ? projectMcp(project) : null
+    reconcileScope(scope, false, `projects[${JSON.stringify(project)}].`, retained)
   }
   return JSON.stringify(config) === JSON.stringify(JSON.parse(text)) ? text : `${JSON.stringify(config, null, 2)}\n`
 }
@@ -124,7 +177,9 @@ export function planMcpConfigApply({ envName, home = homedir(), env = process.en
       const entries = []
       try {
         after = kind === 'codex' ? reconcileCodexMcpText(before || '', mcp, file)
-          : reconcileJsonMcpText(before, mcp, { create: requested === join(cwd, '.mcp.json'), entries })
+          : reconcileJsonMcpText(before, mcp, { create: requested === join(cwd, '.mcp.json'), entries,
+            preservePortable: basename(requested) === '.mcp.json',
+            projectMcp: basename(requested) === '.claude.json' ? project => managedProjectMcp(project, mcp, { ...env, HOME: env.HOME || home, TLDA_ENV: envName || env.TLDA_ENV }) : undefined })
       } catch (error) { throw new Error(`MCP configuration ${file}: ${error.message}`) }
       if (kind === 'codex') entries.push({ path: 'mcp_servers.tlda', action: before === after ? 'left' : 'update', reason: 'managed runtime' })
       plan.push({ file, before, after, entries, mode: before === null ? 0o600 : statSync(file).mode & 0o777 })

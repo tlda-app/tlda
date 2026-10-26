@@ -101,3 +101,104 @@ test('apply deduplicates real configs, preserves symlinks, supports dry run and 
   assert.throws(() => applyMcpConfigPlan(stale, { log() {} }), /changed concurrently/)
   assert.equal(readFileSync(canonical, 'utf8'), 'changed by operator\n')
 })
+
+test('apply removes only redundant Claude local entries and preserves the project declaration across repeated applies', t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-mcp-scopes-')))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const project = join(home, 'project'), neutral = join(home, 'neutral')
+  mkdirSync(project); mkdirSync(neutral)
+  const projectFile = join(project, '.mcp.json')
+  const declaration = JSON.stringify({ mcpServers: { tlda: { type: 'stdio', ...mcp } } })
+  writeFileSync(projectFile, declaration)
+  const settings = join(home, '.claude.json')
+  const before = { setting: 'keep', projects: {
+    [project]: { trust: true, mcpServers: { tlda: { type: 'stdio', ...mcp, env: {} }, other: { command: 'keep' } } },
+    [neutral]: { trust: true, mcpServers: { tlda: mcp } },
+    '/opt/example/unrelated': { trust: true },
+  } }
+  writeFileSync(settings, JSON.stringify(before))
+  mkdirSync(join(home, '.claude'))
+  symlinkSync(settings, join(home, '.claude', '.claude.json'))
+  const env = { CLAUDE_CONFIG_DIR: join(home, '.claude') }
+  const plans = [home, project, neutral].map(cwd => planMcpConfigApply({ home, cwd, env, mcp }))
+  const rows = plans.map(plan => plan.files.find(row => row.file === settings))
+  assert.deepEqual(rows[0], rows[1]); assert.deepEqual(rows[0], rows[2])
+  assert.ok(rows[0].entries.some(entry => entry.action === 'remove' && entry.path === `projects[${JSON.stringify(project)}].mcpServers["tlda"]` && entry.reason.includes(projectFile)))
+  const expected = structuredClone(before); delete expected.projects[project].mcpServers.tlda
+  applyMcpConfigPlan(plans[0], { log() {} })
+  assert.deepEqual(JSON.parse(readFileSync(settings)), expected)
+  assert.equal(readFileSync(projectFile, 'utf8'), declaration)
+  assert.ok(lstatSync(join(home, '.claude', '.claude.json')).isSymbolicLink())
+  applyMcpConfigPlan(planMcpConfigApply({ home, cwd: project, env, mcp }), { log() {} })
+  assert.deepEqual(JSON.parse(readFileSync(settings)), expected)
+  assert.equal(readFileSync(projectFile, 'utf8'), declaration)
+  const portable = JSON.stringify({ mcpServers: { tlda: { type: 'stdio', command: 'tlda', args: ['mcp'] } } })
+  writeFileSync(projectFile, portable)
+  assert.equal(planMcpConfigApply({ home, cwd: project, env, mcp }).files.find(row => row.file === projectFile).after, portable)
+})
+
+test('unusable project declarations keep the local managed entry and report why; private settings refuse deletion', t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-mcp-unusable-')))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const project = join(home, 'project'); mkdirSync(project)
+  const projectFile = join(project, '.mcp.json'), settings = join(home, '.claude.json')
+  const before = { projects: { [project]: { mcpServers: { tlda: mcp } } } }
+  writeFileSync(settings, JSON.stringify(before))
+  for (const declaration of [{ command: 'tlda', args: ['mcp'] }, { command: mcp.command, args: ['/source/mcp-server/index.mjs'] }]) {
+    writeFileSync(projectFile, JSON.stringify({ mcpServers: { tlda: declaration } }))
+    const plan = planMcpConfigApply({ home, cwd: home, env: { PATH: join(home, 'absent') }, mcp })
+    const row = plan.files.find(row => row.file === settings)
+    assert.deepEqual(JSON.parse(row.after), before)
+    assert.ok(row.entries.some(entry => entry.action === 'left' && entry.reason.includes('local retained: project')))
+  }
+  writeFileSync(projectFile, JSON.stringify({ mcpServers: { tlda: mcp } }))
+  before.projects[project].mcpServers.tlda = { ...mcp, env: { PRIVATE_SETTING: 'do-not-publish' } }
+  writeFileSync(settings, JSON.stringify(before))
+  assert.throws(() => planMcpConfigApply({ home, cwd: home, env: {}, mcp }), error => error.message.includes('env') && error.message.includes('duplicate retained') && !error.message.includes('do-not-publish'))
+  assert.deepEqual(JSON.parse(readFileSync(settings)), before)
+})
+
+test('launcher validation checks help before dry-run, excludes session credentials, and refuses mismatched resolution', t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-mcp-probe-')))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const project = join(home, 'project'), bin = join(home, 'bin')
+  mkdirSync(project); mkdirSync(bin)
+  writeFileSync(join(project, '.mcp.json'), JSON.stringify({ mcpServers: { tlda: { command: 'tlda', args: ['mcp'] } } }))
+  const settings = join(home, '.claude.json')
+  writeFileSync(settings, JSON.stringify({ projects: { [project]: { mcpServers: { tlda: mcp } } } }))
+  const calls = join(home, 'calls'), credentials = join(home, 'credentials'), launcher = join(bin, 'tlda')
+  const env = { PATH: bin, FLEET_ID: 'must-not-inherit', TMUX: 'must-not-inherit', ANTHROPIC_API_KEY: 'must-not-inherit' }
+  const script = help => `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nprintf '%s|%s|%s\\n' "\${FLEET_ID-unset}" "\${TMUX-unset}" "\${ANTHROPIC_API_KEY-unset}" >> '${credentials}'\nif [ "$2" = '--help' ]; then printf '%s\\n' '${help}'; else printf '%s\\n' '${JSON.stringify({ command: mcp.command, args: ['/source/mcp-server/index.mjs'] })}'; fi\n`
+  writeFileSync(launcher, script('tlda mcp'), { mode: 0o755 })
+  const unsupported = planMcpConfigApply({ home, cwd: home, env, mcp }).files.find(row => row.file === settings)
+  assert.equal(readFileSync(calls, 'utf8'), 'mcp --help\n')
+  assert.match(unsupported.entries[0].reason, /does not advertise read-only/)
+  assert.equal(unsupported.entries[0].action, 'left')
+  assert.equal(readFileSync(credentials, 'utf8'), 'unset|unset|unset\n')
+  writeFileSync(calls, ''); writeFileSync(credentials, '')
+  writeFileSync(launcher, script('tlda mcp [--dry-run]'))
+  const mismatched = planMcpConfigApply({ home, cwd: home, env, mcp }).files.find(row => row.file === settings)
+  assert.match(mismatched.entries[0].reason, /cannot resolve the selected managed runtime/)
+  assert.equal(mismatched.entries[0].action, 'left')
+  assert.equal(readFileSync(calls, 'utf8'), 'mcp --help\nmcp --dry-run\n')
+  assert.equal(readFileSync(credentials, 'utf8'), 'unset|unset|unset\nunset|unset|unset\n')
+})
+
+test('project-only MCP settings refuse duplicate removal without changing either file', t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-mcp-project-settings-')))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const project = join(home, 'project'); mkdirSync(project)
+  const projectFile = join(project, '.mcp.json'), settings = join(home, '.claude.json')
+  for (const [local, extra, field] of [
+    [{ type: 'stdio', ...mcp }, { env: { PROJECT_ONLY: 'private-project-value' } }, 'env'],
+    [{ type: 'stdio', ...mcp, env: {} }, { timeout: 30 }, 'timeout'],
+  ]) {
+    const localText = JSON.stringify({ projects: { [project]: { trust: true, mcpServers: { tlda: local, other: { command: 'keep' } } } } })
+    const projectText = JSON.stringify({ mcpServers: { tlda: { type: 'stdio', ...mcp, ...extra } } })
+    writeFileSync(settings, localText); writeFileSync(projectFile, projectText)
+    assert.throws(() => planMcpConfigApply({ home, cwd: home, env: {}, mcp }), error => error.message.includes(`: ${field}; duplicate retained`)
+      && !error.message.includes('private-project-value') && !error.message.includes('timeout: 30'))
+    assert.equal(readFileSync(settings, 'utf8'), localText)
+    assert.equal(readFileSync(projectFile, 'utf8'), projectText)
+  }
+})
