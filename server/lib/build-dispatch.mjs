@@ -28,7 +28,8 @@ import { broadcastSignal, putShape, updateShape, emitGlobalEvent, getOrCreateRoo
 import { parse as parseYaml } from 'yaml'
 import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
 import { listArtifactCacheMisses } from './build-artifacts.mjs'
-import { writeSentinel } from './sentinel.mjs'
+import { DOC_VERSION_SENTINEL_ID, writeSentinel } from './sentinel.mjs'
+import { atomicWrite } from '../../shared/atomic-write.mjs'
 import { finalizeBuildVersion } from './build-runner.mjs'
 import { currentVersion, ensureShadowRepo } from './shadow-repo.mjs'
 import { loadServerConfig } from '../../shared/config.mjs'
@@ -462,19 +463,29 @@ function planLiveAssetTrees(liveOutput, stagedOutput, now = Date.now()) {
   return { carried, drop }
 }
 
-// Written before the move, so recovery knows `_assets` may have left the old
-// output, and which of its trees came from the staged output.
+// Published atomically before anything moves, so it is either absent (nothing
+// moved) or complete: recovery knows `_assets` may have left the old output,
+// and which of its trees came from the staged output.
 const TRANSACTION_ASSETS = 'assets-moved.json'
+
+// Under the lock, before the swap: which of the staged output's trees the
+// live `_assets` lacks. Null when there is no live `_assets` to move.
+function markLiveAssetsMove(transaction, liveOutput, stagedOutput) {
+  const live = join(liveOutput, '_assets')
+  if (!existsSync(live)) return null
+  const stagedAssets = join(stagedOutput, '_assets')
+  const movedIn = existsSync(stagedAssets) ? readdirSync(stagedAssets).filter(entry => !existsSync(join(live, entry))) : []
+  atomicWrite(join(transaction, TRANSACTION_ASSETS), JSON.stringify({ version: 1, movedIn }))
+  return movedIn
+}
 
 // Inside the swap, with the live output already moved aside to `oldOutput`:
 // this build's new trees join the old `_assets`, and that whole `_assets`
 // replaces the staged one, whose entries are seed copies of the same trees.
-function moveLiveAssetsIntoStaged(transaction, oldOutput, stagedOutput) {
+function moveLiveAssetsIntoStaged(transaction, oldOutput, stagedOutput, movedIn) {
   const held = join(oldOutput, '_assets')
   if (!existsSync(held)) return
   const stagedAssets = join(stagedOutput, '_assets')
-  const movedIn = existsSync(stagedAssets) ? readdirSync(stagedAssets).filter(entry => !existsSync(join(held, entry))) : []
-  writeFileSync(join(transaction, TRANSACTION_ASSETS), JSON.stringify({ version: 1, movedIn }))
   for (const entry of movedIn) renameSync(join(stagedAssets, entry), join(held, entry))
   if (existsSync(stagedAssets)) renameSync(stagedAssets, join(transaction, 'seed-assets'))
   renameSync(held, stagedAssets)
@@ -487,7 +498,17 @@ function returnLiveAssets(transaction, liveProject) {
   const marker = join(transaction, TRANSACTION_ASSETS)
   const oldOutput = join(transaction, `old-${transactionSlot('output')}`)
   if (!existsSync(marker) || !existsSync(oldOutput)) return
-  const { movedIn = [] } = JSON.parse(readFileSync(marker, 'utf8'))
+  // The marker is written atomically, so a malformed one is damage, not a
+  // half-write. `_assets` still goes back; this build's trees, unknown,
+  // stay in it, where they are carried and later dropped like any tree.
+  let movedIn = []
+  try {
+    const parsed = JSON.parse(readFileSync(marker, 'utf8'))
+    if (Array.isArray(parsed?.movedIn)) movedIn = parsed.movedIn.filter(entry => typeof entry === 'string' && entry && !entry.includes('/'))
+    else console.error(`[publish] ${marker} names no moved trees; returning _assets with every tree it holds`)
+  } catch (error) {
+    console.error(`[publish] ${marker} is unreadable (${error.message}); returning _assets with every tree it holds`)
+  }
   const oldAssets = join(oldOutput, '_assets')
   // Still in the old output when the crash came mid-move; otherwise in the
   // staged slot, or live once the swap renamed the staged output in.
@@ -499,6 +520,28 @@ function returnLiveAssets(transaction, liveProject) {
     if (existsSync(join(moved, entry))) renameSync(join(moved, entry), join(transaction, 'returned', entry))
   }
   if (moved !== oldAssets) renameSync(moved, oldAssets)
+}
+
+// Called with the transaction directory as a rollback begins. Tests only:
+// it is how a test damages the marker or makes the rollback itself fail.
+let rollbackFaultForTest = null
+export function setPublicationRollbackFaultForTest(fault) { rollbackFaultForTest = fault }
+
+// A rollback or recovery that could not finish keeps its transaction, which
+// may hold the only copy of the previous output, and says so where the
+// project's owner sees it: the sentinel's sync-error badge, as a critical
+// daemon warning raises it.
+async function raiseUnrestoredPublication(name, transaction, error) {
+  const message = `publication transaction ${transaction} could not be restored (${error?.message || error}); it is kept on disk and may hold the previous output`
+  console.error(`[publish:${name}] CRITICAL ${message}`)
+  try {
+    await updateShape(`doc-${name}`, DOC_VERSION_SENTINEL_ID, cur => ({ ...cur, props: { ...cur.props, syncErrorJson: JSON.stringify([{ message }]) } }))
+  } catch (sentinelError) {
+    // Reported, not rethrown: this runs while a restore failure is being
+    // reported, the CRITICAL line above already names it, and a badge that
+    // cannot be written must not replace that failure with its own.
+    console.error(`[publish:${name}] the sync-error badge could not be raised: ${sentinelError.message}`)
+  }
 }
 
 // After the publication succeeded: trees unserved for a day leave the live
@@ -1040,6 +1083,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     }))
 
     const old = {}
+    let keepTransaction = false
     try {
       const currentHead = await git.head(name)
       // A guarded head that moved during staging refuses visibly, like
@@ -1075,6 +1119,9 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       const assetPlan = wholesaleOutput
         ? planLiveAssetTrees(join(liveProject, 'output'), join(transaction, `new-${transactionSlot('output')}`))
         : { carried: 0, drop: [] }
+      const movedIn = wholesaleOutput
+        ? markLiveAssetsMove(transaction, join(liveProject, 'output'), join(transaction, `new-${transactionSlot('output')}`))
+        : null
       // Per-file items land here: the staleness check passed, and this try
       // is the one whose catch rolls the apply back. A stale return above
       // writes nothing, so refused bytes never go live.
@@ -1097,7 +1144,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
         if (scopedApply.has(item)) continue
         old[item] = moveAside(join(liveProject, item), transaction, item)
         const staged = join(transaction, `new-${transactionSlot(item)}`)
-        if (item === 'output' && wholesaleOutput && existsSync(staged)) moveLiveAssetsIntoStaged(transaction, old[item], staged)
+        if (item === 'output' && movedIn && existsSync(staged)) moveLiveAssetsIntoStaged(transaction, old[item], staged, movedIn)
         if (existsSync(staged)) {
           // A pathed item (`.quarto/xref`) needs its parent to exist in the live
           // project: the whole point is that `.quarto` did NOT survive.
@@ -1183,9 +1230,16 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       return { published: true, sourceRevision, previousHead: expectedHead }
     } catch (error) {
       if (!headMoved) {
-        returnLiveAssets(transaction, liveProject)
-        for (const item of PUBLISH_REPLACED_ITEMS) {
-          restoreAside(join(liveProject, item), old[item])
+        try {
+          if (rollbackFaultForTest) await rollbackFaultForTest(transaction)
+          returnLiveAssets(transaction, liveProject)
+          for (const item of PUBLISH_REPLACED_ITEMS) {
+            restoreAside(join(liveProject, item), old[item])
+          }
+        } catch (restoreError) {
+          // The previous output may now exist only in the transaction.
+          keepTransaction = true
+          await raiseUnrestoredPublication(name, transaction, restoreError)
         }
         // Per-file output application rolls back in reverse: restored
         // backups first, then created files removed. Directories the apply
@@ -1226,7 +1280,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       // aside by `moveAside`. Deleting a 936 MB tree synchronously blocks the
       // loop exactly as copying one does, so fixing only the copy would have
       // left half the stall in place.
-      await rm(transaction, { recursive: true, force: true })
+      if (!keepTransaction) await rm(transaction, { recursive: true, force: true })
     }
     } catch (error) {
       // `headMoved` is the stage, and it is the one thing a reader needs:
@@ -1257,16 +1311,21 @@ export async function recoverBuildPublications() {
       const transaction = join(liveProject, entry.name)
       const markerPath = join(transaction, 'publication.json')
       if (!existsSync(markerPath)) continue
-      const marker = JSON.parse(readFileSync(markerPath, 'utf8'))
-      const git = await (await sourceLifecycleStore(project.name)).gitRepository()
-      const head = await git.head(project.name)
-      if (head !== marker.sourceRevision) {
-        returnLiveAssets(transaction, liveProject)
-        for (const item of PUBLISH_REPLACED_ITEMS) {
-          restoreAside(join(liveProject, item), join(transaction, `old-${transactionSlot(item)}`))
+      try {
+        const marker = JSON.parse(readFileSync(markerPath, 'utf8'))
+        const git = await (await sourceLifecycleStore(project.name)).gitRepository()
+        const head = await git.head(project.name)
+        if (head !== marker.sourceRevision) {
+          returnLiveAssets(transaction, liveProject)
+          for (const item of PUBLISH_REPLACED_ITEMS) {
+            restoreAside(join(liveProject, item), join(transaction, `old-${transactionSlot(item)}`))
+          }
         }
+        rmSync(transaction, { recursive: true, force: true })
+      } catch (error) {
+        // Kept: it may hold the only copy of the previous output.
+        await raiseUnrestoredPublication(project.name, transaction, error)
       }
-      rmSync(transaction, { recursive: true, force: true })
     }
   }
 }

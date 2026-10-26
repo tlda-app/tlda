@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -899,6 +899,115 @@ test('a publish that fails after the move puts every held tree back into the liv
   assert.equal(existsSync(join(output, '_assets', idAt(T0 + 3000))), false, 'the failed build\'s own tree is not left behind')
   assert.equal(readFileSync(join(output, 'artifact.txt'), 'utf8'), 'one artifact', 'the previous output is restored')
   assert.deepEqual(readdirSync(join(root, name)).filter(entry => entry.startsWith('.build-publish-')), [])
+})
+
+// A rollback that cannot finish must never delete the transaction holding the
+// previous output: it keeps it, raises the sync-error badge, and recovery at
+// the next start restores from it.
+async function failingAfterMove(t, label) {
+  const root = mkdtempSync(join(tmpdir(), `tlda-publish-${label}-`))
+  const instances = mkdtempSync(join(tmpdir(), `tlda-publish-${label}-inst-`))
+  t.after(async () => {
+    const { setPublicationRollbackFaultForTest } = await import('./build-dispatch.mjs')
+    setPublicationRollbackFaultForTest(null)
+    closeAllRooms()
+    await closeProjectStore()
+    for (const dir of [root, instances]) {
+      for (const entry of existsSync(join(dir, 'deck')) ? readdirSync(join(dir, 'deck')) : []) chmodSync(join(dir, 'deck', entry), 0o755)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  const name = 'deck'
+  // The critical badge is the sentinel's sync error, so the room is real.
+  initSyncRooms(root, { evictIdleRooms: false })
+  await writeSentinel(`doc-${name}`, { commitHash: 'one', acceptSeq: 1 })
+  await initProjectStore(root)
+  createProject({ name, mainFile: 'main.md', format: 'markdown' })
+  const git = await (await sourceLifecycleStore(name)).gitRepository()
+  const first = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'one' }], message: 'one' })
+  await git.advanceHead(name, first, null)
+  assert.equal((await publishBuildInstance(name, first, null, servedInstance(instances, 'one', [['decks/deck.html', idAt(T0)]]), [])).published, true)
+  const project = join(root, name)
+  const output = join(project, 'output')
+  const held = [idAt(T0), idAt(T0 + 1000), idAt(T0 + 2000)]
+  for (const id of held.slice(1)) { mkdirSync(join(output, '_assets', id), { recursive: true }); writeFileSync(join(output, '_assets', id, 'tippy.css'), `${id} css`) }
+  const second = await git.acceptRevision({ project: name, parent: first, files: [{ path: 'main.md', content: 'two' }], message: 'two' })
+  writeFileSync(join(project, '.quarto'), 'not a directory')
+  const failing = servedInstance(instances, 'two', [['decks/deck.html', idAt(T0 + 3000)]])
+  mkdirSync(join(failing, '.quarto', 'xref'), { recursive: true })
+  const publish = () => publishBuildInstance(name, second, null, failing, [])
+  const transactions = () => readdirSync(project).filter(entry => entry.startsWith('.build-publish-'))
+  const restored = label => {
+    for (const id of held) assert.equal(readFileSync(join(output, '_assets', id, 'tippy.css'), 'utf8'), `${id} css`, `${label}: ${id} is served`)
+    assert.equal(readFileSync(join(output, 'artifact.txt'), 'utf8'), 'one artifact', `${label}: the previous output is served`)
+  }
+  return { project, output, held, publish, transactions, restored, clear: () => rmSync(join(project, '.quarto')) }
+}
+
+test('a damaged marker still returns every held tree on rollback', async t => {
+  const { setPublicationRollbackFaultForTest } = await import('./build-dispatch.mjs')
+  const { publish, transactions, restored, clear } = await failingAfterMove(t, 'damaged-marker')
+  for (const damage of ['{"version":1,"movedIn":["', 'null']) {
+    setPublicationRollbackFaultForTest(transaction => writeFileSync(join(transaction, 'assets-moved.json'), damage))
+    await assert.rejects(publish(), /EEXIST|ENOTDIR/)
+    restored(`marker ${damage}`)
+    assert.deepEqual(transactions(), [], 'a rollback that finished removes its transaction')
+  }
+  setPublicationRollbackFaultForTest(null)
+  clear()
+})
+
+test('a rollback that fails keeps the transaction with the previous output, and recovery restores it', async t => {
+  const { recoverBuildPublications, setPublicationRollbackFaultForTest } = await import('./build-dispatch.mjs')
+  const { project, held, publish, transactions, restored, clear } = await failingAfterMove(t, 'failed-rollback')
+  setPublicationRollbackFaultForTest(() => { throw new Error('injected rollback failure') })
+  const errors = []
+  const error = console.error
+  console.error = (...args) => errors.push(args.join(' '))
+  try {
+    await assert.rejects(publish(), /EEXIST|ENOTDIR/, 'the publish error is still the one reported')
+  } finally {
+    console.error = error
+    setPublicationRollbackFaultForTest(null)
+  }
+  const [kept] = transactions()
+  assert.ok(kept, 'the transaction is kept')
+  assert.match(errors.join('\n'), /CRITICAL publication transaction .* could not be restored \(injected rollback failure\)/)
+  const badge = JSON.parse((await getRecord('doc-deck', DOC_VERSION_SENTINEL_ID)).props.syncErrorJson)
+  assert.match(badge[0].message, /could not be restored \(injected rollback failure\); it is kept on disk/, 'the sync-error badge is raised')
+  // The previous output is on disk, its held trees moved into the new one.
+  assert.equal(readFileSync(join(project, kept, 'old-output', 'artifact.txt'), 'utf8'), 'one artifact')
+  for (const id of held) assert.ok(existsSync(join(project, 'output', '_assets', id, 'tippy.css')), `${id} is on disk`)
+  clear()
+  await recoverBuildPublications()
+  restored('after recovery')
+  assert.deepEqual(transactions(), [])
+})
+
+test('a recovery that fails keeps the transaction and says so', async t => {
+  const { recoverBuildPublications, setPublicationRollbackFaultForTest } = await import('./build-dispatch.mjs')
+  const { project, output, held, publish, transactions, clear } = await failingAfterMove(t, 'failed-recovery')
+  setPublicationRollbackFaultForTest(() => { throw new Error('injected rollback failure') })
+  const quiet = console.error
+  console.error = () => {}
+  try { await assert.rejects(publish()) } finally { console.error = quiet; setPublicationRollbackFaultForTest(null) }
+  clear()
+  const [kept] = transactions()
+  // `_assets` cannot go back into an old output that refuses writes.
+  chmodSync(join(project, kept, 'old-output'), 0o555)
+  const errors = []
+  console.error = (...args) => errors.push(args.join(' '))
+  try { await recoverBuildPublications() } finally { console.error = quiet }
+  chmodSync(join(project, kept, 'old-output'), 0o755)
+  assert.deepEqual(transactions(), [kept], 'the transaction is kept')
+  assert.match(errors.join('\n'), /CRITICAL publication transaction .* could not be restored/)
+  assert.equal(readFileSync(join(project, kept, 'old-output', 'artifact.txt'), 'utf8'), 'one artifact', 'the previous output is still on disk')
+  for (const id of held) assert.ok(existsSync(join(output, '_assets', id, 'tippy.css')), `${id} is still on disk`)
+  // A publication marker that cannot be read is kept as well.
+  writeFileSync(join(project, kept, 'publication.json'), '{ truncated')
+  console.error = () => {}
+  try { await recoverBuildPublications() } finally { console.error = quiet }
+  assert.deepEqual(transactions(), [kept], 'an unreadable publication marker is kept too')
 })
 
 // A crash leaves the transaction directory; recovery runs at the next start.
