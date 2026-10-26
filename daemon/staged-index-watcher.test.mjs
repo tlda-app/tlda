@@ -91,6 +91,32 @@ test('an index replacement arriving during a check is checked afterwards', async
   assert.equal(checks, 2)
 })
 
+test('an empty revision with object document roots captures its first staged document', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'tlda-object-root-index-'))
+  let manager
+  t.after(async () => { await manager?.closeAll(); await rm(directory, { recursive: true, force: true }) })
+  const checkout = path.join(directory, 'item'), remote = path.join(directory, 'project.git')
+  await git(directory, ['init', '--bare', remote])
+  await git(directory, ['init', '-b', 'tlda/item', checkout])
+  await git(checkout, ['config', 'user.name', 'Index test'])
+  await git(checkout, ['config', 'user.email', 'index@example.test'])
+  await writeFile(path.join(checkout, 'main.md'), 'First document\n')
+  const submissions = [], warnings = []
+  manager = createGitSyncManager({
+    bindingsFile: path.join(directory, 'bindings.json'), daemonId: 'object-root', server: 'http://unused.test',
+    remoteUrlFor: () => remote, onProposalSubmitted: value => submissions.push(value),
+    log: { info() {}, warn: value => warnings.push(value), error: value => warnings.push(value) },
+  })
+  manager.bindSource('item', checkout, { documentRoots: [{ path: 'main.md', format: 'markdown' }] })
+  await manager.sync([{ name: 'item', mainFile: 'main.md' }])
+  assert.equal(await git(checkout, ['for-each-ref', '--format=%(objectname)', 'refs/tlda/project/item']), '', 'control: initial revision and membership are empty')
+  await git(checkout, ['add', 'main.md'])
+  await until(() => submissions.length > 0 || warnings.some(value => value.includes('Received an instance of Object')))
+  assert.ok(submissions.length > 0, warnings.join('\n'))
+  const revision = await git(checkout, ['rev-parse', 'refs/tlda/project/item'])
+  assert.equal(await git(checkout, ['show', `${revision}:main.md`]), 'First document')
+})
+
 for (const linked of [false, true]) {
   test(`native ${linked ? 'linked worktree' : 'checkout'} captures a staged asset without a root edit or repeat settle`, async t => {
     const directory = await mkdtemp(path.join(tmpdir(), 'tlda-staged-index-'))

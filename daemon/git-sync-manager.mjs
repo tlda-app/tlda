@@ -798,7 +798,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         },
         onStaged: () => {
           if (runtimeIsActive(runtime)) cluster.note(watchedMembers.values().next().value
-            || path.join(item.sourceDir, item.documentRoots?.[0] || '__tlda_staged_index__'), 'index')
+            || path.join(item.sourceDir, '__tlda_staged_index__'), 'index')
         },
       })
       indexWatcher.on('error', error => {
