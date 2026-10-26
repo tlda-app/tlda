@@ -16,6 +16,7 @@ import { resolveCodexModel, resolveCodexModelSelection } from '../models.mjs'
 import { loginPrompt } from './claude.mjs'
 import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
+import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
 
 const CODEX_CONFIG_FILE = path.join(os.homedir(), '.codex', 'config.toml')
 const execFileP = promisify(execFile)
@@ -288,6 +289,9 @@ export function buildCmd({
   // appended here. Containment is whatever the config specifies (fence and/or a
   // harness sandbox flag); the code only passes it through.
   appendLaunchFlags(parts, harnessOptions)
+  const mcp = managedMcpCommand({ envName: configName })
+  parts.push(`-c ${sq(`mcp_servers.tlda.command=${tomlBasicString(mcp.command)}`)}`)
+  parts.push(`-c ${sq(`mcp_servers.tlda.args=${JSON.stringify(mcp.args)}`)}`)
   return parts.join(' ')
 }
 

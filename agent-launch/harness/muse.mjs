@@ -10,6 +10,7 @@ import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { SYSTEM_MARKER } from '../../shared/terminal-system-markers.mjs'
 import { museSessionIdFromPath, museTranscriptPathForSession, resolveTranscript } from '../../agent-runtime/resolve-transcript.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
+import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
 
 const execFileP = promisify(execFile)
 
@@ -181,8 +182,7 @@ export function prepareFleetConfig({ fleetId, localAgentId, tmuxSession, name, e
     ...(settings.mcpServers || {}),
     tlda: {
       transport: 'stdio',
-      command: process.execPath,
-      args: [path.join(repoRoot(), 'mcp-server', 'index.mjs')],
+      ...managedMcpCommand({ envName: mcpEnv.TLDA_ENV }),
       env: mcpEnv,
       framing: 'line_delimited_json',
     },

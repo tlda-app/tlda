@@ -1,1 +1,9 @@
-/Users/skip/.claude/.mcp.json
+{
+  "mcpServers": {
+    "tlda": {
+      "type": "stdio",
+      "command": "tlda",
+      "args": ["mcp"]
+    }
+  }
+}

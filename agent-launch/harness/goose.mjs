@@ -4,6 +4,7 @@ import path from 'path'
 import { activeEnvName, gitAuthorEnv, repoRoot } from '../identity.mjs'
 import { gooseModelVerified, resolveGooseModel, resolveGooseModelSelection } from '../models.mjs'
 import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
+import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
 
 const GOOSE_BIN = '/opt/homebrew/bin/goose'
 const GOOSE_STATE_ROOT = '/tmp/tlda-goose-state'
@@ -109,7 +110,8 @@ export function buildCmd({
   parts.push('--no-profile')
   parts.push(`--recipe ${sq(recipe)}`)
   parts.push('--with-builtin developer,summon')
-  parts.push(`--with-extension ${sq(`/opt/homebrew/bin/node ${path.join(repoRoot(), 'mcp-server', 'index.mjs')}`)}`)
+  const mcp = managedMcpCommand({ envName: configName })
+  parts.push(`--with-extension ${sq([mcp.command, ...mcp.args].map(sq).join(' '))}`)
   parts.push(`--params provider=${sq(provider)}`)
   parts.push(`--params model=${sq(providerModel)}`)
   parts.push(`--name ${sq(`fleet-${String(fleetId).split(':').pop()}`)}`)

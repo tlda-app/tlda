@@ -37,6 +37,8 @@ import { planLaunchdApply } from './lib/config-apply-plan.mjs'
 import { assertOwnerCapableLaunchdManager, transitionLaunchdJob } from './lib/config-apply-transition.mjs'
 import { appliedJobState, plistValue, restoredDaemonRuntimeText } from './lib/config-apply-verification.mjs'
 import { beginConfigApplyLog } from './lib/config-apply-log.mjs'
+import { applyMcpConfigPlan, planMcpConfigApply, reconcileJsonMcpText } from './lib/config-apply-mcp.mjs'
+import { managedMcpCommand } from '../shared/managed-mcp.mjs'
 import { declaredLaunchdEnvNames, formatMissingLaunchdEnvWarning, renderEnvironmentPlist, resolveLaunchdEnv } from './lib/config-apply-env.mjs'
 import { botServicePaths as declaredBotServicePaths, parseBotMintId, resolveBotScript } from '../shared/bot-declaration.mjs'
 import { formatSystemStatus } from './lib/system-status.mjs'
@@ -121,6 +123,7 @@ const TOP_LEVEL_COMMANDS = [
   ['agent', 'fleet agents on this machine'],
   ['env', 'show configured environments'],
   ['config', 'configure tlda'],
+  ['mcp', 'run the deployed MCP over stdio'],
   ['system', 'show server, daemon, deploy stamp, and fleet runtime identity'],
   ['build', 'rebuild a project from its published source revision'],
   ['doctor', 'health check'],
@@ -275,7 +278,8 @@ const COMMAND_HELP = {
   daemon:  'tlda daemon [start|restart|stop|status|log|run|install|uninstall]\n\n  Control the per-machine fleet daemon.\n  It watches project source directories and agent session activity,\n  then pushes events to the tlda server over WebSocket. Restart operates only on an already-loaded launchd service. Stop refuses because unloading the job from an agent shell strands it; use restart or uninstall.',
   doctor:  'tlda doctor [--fix]\ntlda doctor yolo [--name yolo] [--model <provider-model>] [--kind codex] [--cwd /path] [--no-attach] [--dry-run]\n\n  Run a health check for local tools, server, SPA bundle, daemon, MCP setup,\n  project builds, and doc sync stores.\n\n  --fix  Apply the limited automatic repairs that doctor explicitly offers.\n\n  yolo   Break-glass: locally launch an unrestricted repair agent outside the\n         normal daemon/server/grant path. Deliberately shallow so it works when\n         the normal spawn path is broken.\n\n         With no model or kind, uses the configured default model. --model names\n         a provider model directly; --kind then defaults to codex. Run in a\n         terminal and it attaches you into the agent session when it comes up\n         (--no-attach to skip). Non-interactive calls report the local tmux\n         session and local mint id; they do not claim a fleet-recipient binding.',
   'repo-doctor': 'tlda project repo-doctor <project> [--rescue|--apply|--rollback|--cleanup]\n\n  Diagnose a project source repo for tlda-induced damage.\n  No flag: diagnose only (read-only).\n  --rescue   Compute a rescue plan (dry run).\n  --apply    Execute the rescue plan.\n  --rollback Roll back a previous rescue apply.\n  --cleanup  Clean rescue apply state.',
-  config:  'tlda config [init | apply | mcp-setup | setup | auth | set <key> <value> | get [key]]\n\n  init       Create the config files a fresh install needs (daemon.yaml, server.yaml)\n             pointing at this machine. Only writes files that are missing; an\n             existing config is never merged into or overwritten.\n  apply      Reconcile launchd jobs to daemon.yaml, bots.yaml, and the installed server job.\n             --dry-run       show the plan without writing plists or running launchctl.\n             --only <label>  apply only jobs whose label contains <label>, to stage one at a time.\n             File changes take effect through unload/load (`tlda config apply`);\n             `launchctl kickstart` only restarts the loaded definition and never reloads the file.\n  mcp-setup  Write .mcp.json in the current directory for tlda and fleet tools.\n  setup      Run one-time local setup tasks, such as editor URL handlers.\n  auth       Manage access tokens.\n  set        Manage CLI preferences.\n  get        Show CLI preferences.',
+  config:  'tlda config [init | apply | mcp-setup | setup | auth | set <key> <value> | get [key]]\n\n  init       Create missing daemon.yaml and server.yaml for this machine.\n             Existing configuration is never overwritten.\n  apply      Reconcile MCP configuration and launchd jobs.\n             MCP commands use the selected environment runtimeRoot; installed\n             package runtimes also work without a declaration. Source checkouts are refused.\n             --dry-run       show the plan without changing configuration or processes.\n             --only mcp      reconcile MCP files only; running sessions stay unchanged.\n             --only <label>  reconcile only matching launchd jobs, without changing MCP files.\n             Launchd changes take effect through unload/load; kickstart restarts\n             the loaded definition without reloading its file.\n  mcp-setup  Write a managed tlda entry in the current directory .mcp.json.\n             Remove the obsolete fleet script entry; retain other servers and settings.\n  setup      Run one-time local setup tasks, such as editor URL handlers.\n  auth       Manage access tokens.\n  set        Manage CLI preferences.\n  get        Show CLI preferences.',
+  mcp: 'tlda mcp\n\n  Run the selected environment deployed MCP over stdio, preserving signals\n  and exit status. Refuse source checkout runtimes. Used by portable project MCP configuration.',
 }
 
 COMMAND_HELP.classroom += '\n\n  Identity options:\n    --instructor-preferred-name  Required. Course-owned classroom display name.\n    --instructor-pronouns        Optional free-text pronouns; pass an empty value to clear.\n    --instructor-login           Required. University login the first instructor row is minted under.'
@@ -2782,14 +2786,19 @@ function verifyDeclaredLaunchdJobsRunning(jobs) {
 
 async function cmdConfigApply() {
   const applyLog = beginConfigApplyLog(CONFIG_DIR)
+  const dryRun = hasFlag('dry-run')
+  const only = getFlag('only')
+  if (!only || only === 'mcp') {
+    const plan = planMcpConfigApply({ envName: getActiveEnvName(), agentConfigDir: readDaemonConfigForCwd(process.cwd()).agentConfigDir })
+    applyMcpConfigPlan(plan, { dryRun })
+    if (only === 'mcp') return
+  }
   if (getFlag('only') === 'imac-role') {
     const { applyMacRoleConfig } = await import('./lib/config-apply-mac-role.mjs')
     await applyMacRoleConfig({ role: join(homedir(), 'apps/tlda'), file: getFlag('from'), dryRun: hasFlag('dry-run'), applyLog })
     return
   }
   requireLaunchd()
-  const dryRun = hasFlag('dry-run')
-  const only = getFlag('only')
   const desired = desiredLaunchdJobs()
   // Declared-but-missing vars warn visibly (one line each, names only) and the
   // apply continues: the plist simply omits them, so a half-configured
@@ -4665,40 +4674,27 @@ async function cmdMoveProject() {
 }
 
 async function cmdMcpSetup() {
-  const tldaRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
-  const nodePath = process.execPath
   const configName = getActiveEnvName()
+  const mcp = managedMcpCommand({ envName: configName })
   const outPath = join(process.cwd(), '.mcp.json')
-
-  let existing = {}
-  try { existing = JSON.parse(readFileSync(outPath, 'utf8')) } catch {}
-
-  const config = {
-    ...existing,
-    mcpServers: {
-      ...(existing.mcpServers || {}),
-      tlda: {
-        type: 'stdio',
-        command: nodePath,
-        args: [join(tldaRoot, 'mcp-server', 'index.mjs')],
-        env: { TLDA_ENV: configName }
-      },
-      fleet: {
-        type: 'stdio',
-        command: nodePath,
-        args: [join(tldaRoot, 'mcp-server', 'fleet.mjs')],
-        cwd: tldaRoot
-      }
-    }
-  }
-
-  writeFileSync(outPath, JSON.stringify(config, null, 2) + '\n')
+  const before = existsSync(outPath) ? readFileSync(outPath, 'utf8') : '{}'
+  const existing = JSON.parse(before)
+  writeFileSync(outPath, reconcileJsonMcpText(before, {
+    ...mcp, env: { ...existing.mcpServers?.tlda?.env, TLDA_ENV: configName },
+  }, { create: true }))
   console.log(`Wrote ${outPath}`)
-  console.log(`  tlda MCP:  ${join(tldaRoot, 'mcp-server', 'index.mjs')}`)
-  console.log(`  fleet MCP: ${join(tldaRoot, 'mcp-server', 'fleet.mjs')}`)
+  console.log(`  tlda MCP:  ${mcp.args[0]}`)
   console.log(`  config:    ${configName}`)
   console.log()
-  console.log(`Open Claude Code in this directory and the tlda + fleet tools will be available.`)
+  console.log('Open a new harness session in this directory to load the tlda tools.')
+}
+
+function cmdMcp() {
+  const envName = getActiveEnvName()
+  const mcp = managedMcpCommand({ envName })
+  // Replace this CLI process: stdio, signals and exit status belong directly
+  // to the deployed MCP, even when tlda on PATH comes from a source install.
+  process.execve(mcp.command, [mcp.command, ...mcp.args], { ...process.env, TLDA_ENV: envName })
 }
 
 function printEnvironments() {
@@ -8554,6 +8550,7 @@ async function main() {
       case 'move':    await finishCliOperation('project move', cmdMoveProject); break
       case 'auth': await cmdAuth(); break
       case 'mcp-setup': await cmdMcpSetup(); break
+      case 'mcp': cmdMcp(); break
       case 'config': await cmdConfig(); break
       case 'setup': await cmdSetup(); break
       case 'agent': await cmdAgent(); break

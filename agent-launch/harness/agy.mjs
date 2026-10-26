@@ -9,6 +9,7 @@ import { kickoffPrompt as codexKickoffPrompt } from './codex.mjs'
 import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
+import { assertManagedMcpEntry, managedMcpCommand } from '../../shared/managed-mcp.mjs'
 
 const execFileP = promisify(execFile)
 
@@ -187,6 +188,12 @@ export function buildCmd({
   }
   const childPath = harnessOptions?.env?.PATH ?? env?.PATH ?? process.env.PATH ?? ''
   parts.push(sq(resolveAgyBinary({ pathValue: childPath })))
+  const mcpFile = path.join(harnessOptions.env?.HOME || env.HOME || os.homedir(), '.gemini', 'config', 'mcp_config.json')
+  const mcp = managedMcpCommand({ envName: activeEnvName(config, env) })
+  let configured
+  try { configured = JSON.parse(fs.readFileSync(mcpFile, 'utf8')).mcpServers?.tlda }
+  catch (error) { throw new Error(`Refusing agy MCP launch: cannot read ${mcpFile}: ${error.message}; expected ${mcp.args[0]}.`) }
+  assertManagedMcpEntry(configured, mcp, mcpFile)
   if (model) parts.push(`--model ${sq(model)}`)
   if (effort) parts.push(`--effort ${sq(effort)}`)
   if (cwd) parts.push(`--add-dir ${sq(fs.realpathSync(cwd))}`)

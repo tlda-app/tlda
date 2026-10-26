@@ -15,6 +15,7 @@ import { claudeJsonlPathAcrossCenters } from '../resume.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { SYSTEM_MARKER } from '../../shared/terminal-system-markers.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
+import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
 
 // Marked as a system message: the daemon types this into the terminal at spawn,
 // and an unmarked line there reads back as something Skip typed — 328 rows of
@@ -45,8 +46,7 @@ function mcpConfig({ env = process.env, permissionGrant = null } = {}) {
     mcpServers: {
       tlda: {
         type: 'stdio',
-        command: process.execPath,
-        args: [path.join(repoRoot(), 'mcp-server', 'index.mjs')],
+        ...managedMcpCommand({ envName: activeEnvName(null, env) }),
       },
       // Browser flags from the shared resolver (same list muse spawns
       // with): bare the server defaults to the `chrome` channel and
@@ -211,7 +211,7 @@ export function buildCmd({
     },
   }))}`)
   appendLaunchFlags(parts, effectiveHarnessOptions)
-  parts.push(`--mcp-config ${sq(JSON.stringify(mcpConfig({ env: { ...env, ...launchEnv }, permissionGrant })))}`)
+  parts.push(`--mcp-config ${sq(JSON.stringify(mcpConfig({ env: { ...env, ...launchEnv, TLDA_ENV: configName }, permissionGrant })))}`)
   if (resumeId) parts.push(`--resume ${sq(resumeId)}`)
   else if (freshSessionId) parts.push(`--session-id ${sq(freshSessionId)}`)
   parts.push(`--model ${sq(model)}`)

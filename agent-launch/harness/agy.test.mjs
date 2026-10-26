@@ -4,12 +4,30 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { AGY_STANDBY_MARKER, AGY_WAKE_LOGIN_TEXT, buildCmd, ensureAgyProjectTrusted, kickoffPrompt, resolveLiveSessionIdentity, resolveModelSelection, resumeId, standbyKickoffPrompt } from './agy.mjs'
+import { AGY_STANDBY_MARKER, AGY_WAKE_LOGIN_TEXT, buildCmd as nativeBuildCmd, ensureAgyProjectTrusted, kickoffPrompt, resolveLiveSessionIdentity, resolveModelSelection, resumeId, standbyKickoffPrompt } from './agy.mjs'
+import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
 import { injectAgyPrompt, rendezvousAgyKickoff } from '../tmux.mjs'
 import { composerState } from '../../agent-runtime/status-classifier.mjs'
 import { probeSpawnAvailability } from '../availability.mjs'
 
 const AGY_MODEL = 'gemini-3.8-flash-medium'
+const mcpHome = mkdtempSync(path.join(tmpdir(), 'agy-managed-mcp-'))
+const mcpFile = path.join(mcpHome, '.gemini', 'config', 'mcp_config.json')
+mkdirSync(path.dirname(mcpFile), { recursive: true })
+writeFileSync(mcpFile, JSON.stringify({ mcpServers: { tlda: managedMcpCommand() } }))
+test.after(() => rmSync(mcpHome, { recursive: true, force: true }))
+
+function buildCmd(options) {
+  return nativeBuildCmd({ ...options, env: { ...process.env, ...options?.env, HOME: mcpHome } })
+}
+
+test('agy refuses a source MCP command before launching', () => {
+  const managed = readFileSync(mcpFile, 'utf8')
+  try {
+    writeFileSync(mcpFile, JSON.stringify({ mcpServers: { tlda: { command: process.execPath, args: ['/opt/example/source/mcp-server/index.mjs'] } } }))
+    assert.throws(() => buildCmd({ model: AGY_MODEL }), /Refusing.*source\/mcp-server\/index.mjs.*expected/s)
+  } finally { writeFileSync(mcpFile, managed) }
+})
 
 function config() {
   return { modelSpecs: { agy: { alias: 'agy', id: AGY_MODEL, harness: 'agy', provider: 'google' } } }
