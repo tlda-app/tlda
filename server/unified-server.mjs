@@ -2811,6 +2811,9 @@ async function markAgentDeadAndRetire(agentId, reason = null) {
   }
   await fleetStore.markDead?.(agentId)
   noteDaemonCapabilitiesChanged({ routes: true })
+  // Every death path comes through here; the dead row leaves open tabs only if
+  // it is broadcast.
+  broadcastState(agentId)
   await fleetStore.recordRuntimeState(agentId, { kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.DEAD }, Date.now())
   if (noticeOwner) {
     await fleetStore.updateAgentMeta?.(agentId, { retiredNoticeOwner: { id: noticeOwner, reason: reason || null } })

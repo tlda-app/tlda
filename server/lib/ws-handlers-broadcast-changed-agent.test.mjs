@@ -31,3 +31,11 @@ for (const [type, write] of [
     assert.match(block, /broadcastState\([^)]/, `${type} broadcasts with the agent`)
   })
 }
+
+test('the death helper every death path uses broadcasts the dead agent', () => {
+  const start = source.indexOf('async function markAgentDeadAndRetire(')
+  assert.ok(start >= 0)
+  const block = source.slice(start, source.indexOf('\n}\n', start))
+  assert.ok(block.includes('fleetStore.markDead'))
+  assert.match(block, /broadcastState\(agentId\)/)
+})

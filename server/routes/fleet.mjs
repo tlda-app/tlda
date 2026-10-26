@@ -420,7 +420,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
         serverOwnerId: SERVER_OWNER_ID,
       })
       clearEphemeralState?.(req.params.id)
-      broadcastState()
+      broadcastState(req.params.id)
       res.json({ ok: true })
     } catch (e) { res.status(500).json({ error: e.message }) }
   })

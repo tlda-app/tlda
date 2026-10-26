@@ -9,7 +9,7 @@ import { createFleetRouter } from './fleet.mjs'
 
 const writer = { id: 'fleet:w1', friendly_name: 'writer', labels: [], metadata: {} }
 
-async function withRouter(fleetStore, fn) {
+async function withRouter(fleetStore, fn, extra = {}) {
   const broadcasts = []
   const app = express()
   app.use(express.json())
@@ -20,6 +20,7 @@ async function withRouter(fleetStore, fn) {
     resolveRpc: () => { throw new Error('unexpected RPC') },
     daemonConnections: new Map(), resolveSpawnTarget: null, enqueueDaemonMessage: () => {},
     requireOperationRead: () => true,
+    ...extra,
   }))
   const server = http.createServer(app)
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -67,4 +68,12 @@ test('a metadata change broadcasts the agent', async () => {
     assert.equal(r.status, 200, JSON.stringify(r.body))
     assert.deepEqual(broadcasts, ['fleet:w1'])
   })
+})
+
+test('marking an agent dead broadcasts it', async () => {
+  await withRouter(store({ share: async () => {} }), async (post, broadcasts) => {
+    const r = await post('/api/agents/fleet:w1/mark-dead', { reason: 'test' })
+    assert.equal(r.status, 200, JSON.stringify(r.body))
+    assert.deepEqual(broadcasts, ['fleet:w1'])
+  }, { markAgentDeadAndRetire: async () => {} })
 })
