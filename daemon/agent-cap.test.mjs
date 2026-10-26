@@ -319,7 +319,7 @@ test('a bot is admitted past a full cap but its in-flight launch still counts', 
   bot.release()
 })
 
-test('a bot does not wait behind an ordinary admission probe', async () => {
+test('a bot shares the admission mutex but is admitted even when the ordinary launch fills the cap', async () => {
   const started = Promise.withResolvers()
   const finish = Promise.withResolvers()
   const gate = createAgentCapGate({ readCap: () => 1, probe: async () => {
@@ -327,16 +327,18 @@ test('a bot does not wait behind an ordinary admission probe', async () => {
     await finish.promise
     return { probed: true, names: [] }
   } })
-  const ordinary = gate.reserve('mint').then(() => 'admitted', error => error)
+  const ordinary = gate.reserve('mint')
   await started.promise
   let bot = null
   const admitted = gate.reserve('wake', { harness: 'bot', name: 'continuity' }).then(slot => { bot = slot })
   await Promise.resolve()
-  assert.ok(bot, 'bot admission completes while the ordinary probe is still held')
+  assert.equal(bot, null, 'all capped admissions use the same mutex')
   finish.resolve()
   await admitted
-  assert.equal((await ordinary).code, 'cap-refused', 'the ordinary admission includes the bot that started during its probe')
-  bot.release()
+  const first = await ordinary
+  assert.ok(bot, 'the bot is still admitted after the ordinary launch fills the cap')
+  await first.release()
+  await bot.release()
 })
 
 test('a failed launch releases its reservation and a changed cap is read on the next call', async () => {
@@ -352,10 +354,35 @@ test('a failed launch releases its reservation and a changed cap is read on the 
 test('an uncapped launch does not wait for a runtime census', async () => {
   const gate = createAgentCapGate({ readCap: () => NO_CAP, probe: async () => { throw new Error('must not probe') } })
   const result = await gate.run('mint', {}, async slot => {
-    slot.setSession('fleet-uncapped')
+    assert.equal(slot, null)
     return { pending: true }
   })
   assert.equal(result.pending, true)
+})
+
+test('an older empty admission census cannot lose a reservation to a newer runtime census', async () => {
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  let names = []
+  let probes = 0
+  const gate = createAgentCapGate({ readCap: () => 1, probe: async () => {
+    const snapshot = names.slice()
+    if (++probes === 2) { started.resolve(); await finish.promise }
+    return { probed: true, names: snapshot }
+  } })
+  const a = await gate.reserve('mint', { name: 'A' })
+  a.setSession('fleet-A')
+  const b = gate.reserve('mint', { name: 'B' }).then(slot => slot, error => error)
+  await started.promise
+  names = ['fleet-A']
+  const observing = a.waitForRuntime()
+  await new Promise(resolve => setImmediate(resolve))
+  finish.resolve()
+  const outcome = await b
+  if (outcome.release) await outcome.release()
+  await observing
+  assert.equal(outcome.code, 'cap-refused', 'B must count A even though its own census started empty')
+  await a.release()
 })
 
 test('giving up before exec releases the slot and reports the missing runtime inline', async () => {

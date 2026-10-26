@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createAgentCapGate } from './agent-cap.mjs'
+import { createAgentCapGate, NO_CAP } from './agent-cap.mjs'
 import { createDaemonMintCore } from './mint-core.mjs'
 import { MintStore } from './mint-store.mjs'
 
@@ -173,6 +173,45 @@ test('seat rejection cannot release a delayed launch; a surviving runtime must b
   } finally {
     finish.resolve()
     await first
+    await new Promise(resolve => setImmediate(resolve))
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('an uncapped seat failure keeps its original return behavior and never invokes termination', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-mint-no-cap-error-'))
+  const store = new MintStore(join(dir, 'mint.sqlite'), { defaultEnvName: 'testing' })
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  let probes = 0, terminations = 0
+  const gate = createAgentCapGate({
+    readCap: () => NO_CAP,
+    probe: async () => { probes++; return { probed: true, names: [] } },
+    terminate: async () => { terminations++; return { confirmedGone: true } },
+  })
+  const core = createDaemonMintCore({
+    store,
+    onBeforeLaunch: launch => gate.reserve('mint', launch),
+    launchProcess: async params => {
+      params.onBeforeProcessStart({ tmuxSession: 'fleet-uncapped' })
+      started.resolve()
+      await finish.promise
+      return { tmux_session: 'fleet-uncapped' }
+    },
+    requestSeat: async () => { throw new Error('original uncapped seat failure') },
+    bindSeat: async () => {},
+  })
+  const mint = core.mint({ mint_id: 'uncapped', fail_if_not_fresh: true }).then(() => null, error => error)
+  try {
+    await started.promise
+    const outcome = await Promise.race([mint, new Promise(resolve => setImmediate(() => resolve(null)))])
+    assert.match(outcome?.message || '', /original uncapped seat failure/, 'uncapped errors do not wait for the launch outcome')
+    assert.equal(probes, 0)
+    assert.equal(terminations, 0)
+  } finally {
+    finish.resolve()
+    await mint
     await new Promise(resolve => setImmediate(resolve))
     store.close()
     rmSync(dir, { recursive: true, force: true })

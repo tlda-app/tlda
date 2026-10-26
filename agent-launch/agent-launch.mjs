@@ -227,7 +227,7 @@ export function createAgentLauncher({
     } catch (error) {
       if (slot?.fail) return await slot.fail(error)
       throw error
-    } finally { slot?.release() }
+    } finally { await slot?.release() }
   }
 
   async function spawnWithSlot({

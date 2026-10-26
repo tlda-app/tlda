@@ -226,7 +226,7 @@ export function createDaemonMintCore({
     } finally {
       // Release only an accounted-for launch. An unverified termination keeps
       // its reservation, with the reason carried in the reported error.
-      slot?.release()
+      await slot?.release()
     }
   }
 

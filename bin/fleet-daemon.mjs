@@ -2018,11 +2018,11 @@ const wakeMint = createDaemonWakeCore({
       // F2 record-at-creation, same invariant as mint: a relaunched process
       // names its session before spawning (no-op when unchanged).
       recordPreSpawnSession: ({ tmuxSession, daemonKey }) => {
-        slot.setSession(tmuxSession)
+        slot?.setSession(tmuxSession)
         return mintStore.recordPreSpawnSession(facts.mintId, tmuxSession, daemonKey)
       },
-      onBeforeProcessStart: ({ tmuxSession }) => slot.markStarting(tmuxSession),
-      onProcessCreated: ({ paneId }) => slot.setPane(paneId),
+      onBeforeProcessStart: ({ tmuxSession }) => slot?.markStarting(tmuxSession),
+      onProcessCreated: ({ paneId }) => slot?.setPane(paneId),
     })
     await bindMintSeatAndPublishRoute({ ...facts, processState: processFact }, processFact, 'daemon-wake')
     return processFact

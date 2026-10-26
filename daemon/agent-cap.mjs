@@ -115,7 +115,14 @@ export function createAgentCapGate({
 }) {
   const inFlight = new Set()
   let checking = Promise.resolve()
-  async function observeRuntimes() {
+  function underAdmissionLock(execute) {
+    const attempt = checking.then(execute)
+    checking = attempt.catch(() => {}) // A refusal must not poison later admission.
+    return attempt
+  }
+  // Called only while holding the admission mutex. A census and all removals
+  // based on it must precede the next admission's census as one operation.
+  async function observeRuntimesLocked() {
     const state = await probe()
     const names = new Set(state.names || [])
     for (const slot of inFlight) {
@@ -133,13 +140,20 @@ export function createAgentCapGate({
     }
     return state
   }
+  const observeRuntimes = () => underAdmissionLock(observeRuntimesLocked)
   function takeSlot(operation, launch) {
     const timeoutMs = typeof runtimeTimeoutMs === 'function' ? runtimeTimeoutMs() : runtimeTimeoutMs
     const slot = { operation, name: launch.name || null, session: null, paneId: null, starting: false, observed: false, retained: false, terminated: false, deadline: now() + timeoutMs }
     inFlight.add(slot)
-    async function stopAndVerify(reason) {
-      if (slot.terminated || !slot.starting) return
-      slot.stopping = true
+    async function stopAndVerify(reason, force = false) {
+      const stopping = await underAdmissionLock(() => {
+        if (slot.terminated || !slot.starting || (!force && slot.observed)) return false
+        slot.stopping = true
+        slot.observed = false
+        inFlight.add(slot)
+        return true
+      })
+      if (!stopping) return
       let outcome
       try {
         outcome = await terminate?.({ session: slot.session, paneId: slot.paneId })
@@ -147,16 +161,20 @@ export function createAgentCapGate({
         outcome = { confirmedGone: false, reason: error.message }
       }
       if (!outcome?.confirmedGone) {
-        slot.retained = true
-        slot.retainedReason = outcome?.reason || 'no verified termination result'
+        await underAdmissionLock(() => {
+          slot.retained = true
+          slot.retainedReason = outcome?.reason || 'no verified termination result'
+        })
         throw Object.assign(new Error(
           `${reason} Termination of this launch's pane ${slot.paneId || '(unobserved)'} in ${slot.session} could not be verified: `
           + `${outcome?.reason || 'no verified termination result'}. Its cap reservation is retained.`,
         ), { code: 'launch-termination-unverified', reservationRetained: true })
       }
-      slot.terminated = true
-      slot.retained = false
-      inFlight.delete(slot)
+      await underAdmissionLock(() => {
+        slot.terminated = true
+        slot.retained = false
+        inFlight.delete(slot)
+      })
     }
     async function accountForFailure() {
       if (slot.observed || slot.terminated || !slot.starting) return
@@ -170,7 +188,7 @@ export function createAgentCapGate({
       setSession: session => { slot.session = session },
       markStarting: session => { slot.session = session; slot.starting = true },
       setPane: paneId => { slot.paneId = paneId; slot.starting = true },
-      release: () => { if (!slot.retained) inFlight.delete(slot) },
+      release: () => underAdmissionLock(() => { if (!slot.retained) inFlight.delete(slot) }),
       accountForFailure,
       async fail(error) {
         if (error?.reservationRetained) throw error
@@ -189,7 +207,7 @@ export function createAgentCapGate({
           if (slot.observed) return
           const remaining = slot.deadline - now()
           if (remaining <= 0) {
-            await stopAndVerify(`${operation} exceeded its ${timeoutMs}ms runtime-observation deadline.`)
+            await stopAndVerify(`${operation} exceeded its ${timeoutMs}ms runtime-observation deadline.`, true)
             throw Object.assign(new Error(
               `${operation} gave up waiting for a verified harness runtime in ${slot.session} after ${timeoutMs}ms. `
               + `Runtime sessions: ${(state.names || []).join(', ') || '(none)'}. `
@@ -203,19 +221,17 @@ export function createAgentCapGate({
     }
   }
   function reserve(operation, launch = {}) {
-    // Continuity bots must not wait behind probes for ordinary launches.
-    const currentCap = readCap()
-    if (currentCap === NO_CAP || isBotLaunch(launch)) return Promise.resolve(takeSlot(operation, launch))
-    const attempt = checking.then(async () => {
+    // No cap means no reservation, observation wait, or launch cleanup added
+    // by this gate. Preserve the uncapped path, including its errors.
+    if (readCap() === NO_CAP) return Promise.resolve(null)
+    return underAdmissionLock(async () => {
       const cap = readCap()
-      if (cap !== NO_CAP && !isBotLaunch(launch)) {
-        // Keep calls that were in flight at the start of this snapshot in the
-        // count even if they finish while ps is being read.
-        const duringProbe = new Set(inFlight)
-        const state = await observeRuntimes()
-        for (const slot of inFlight) duringProbe.add(slot)
+      if (cap === NO_CAP) return null
+      // Bots share the mutex but bypass refusal; they remain exempt at a full cap.
+      if (!isBotLaunch(launch)) {
+        const state = await observeRuntimesLocked()
         const runtimes = new Set(state.names || [])
-        const pending = [...duringProbe].filter(slot => !slot.observed && !slot.terminated && (!slot.session || !runtimes.has(slot.session)))
+        const pending = [...inFlight].filter(slot => !slot.session || !runtimes.has(slot.session))
         const refusal = agentCapRefusal(operation, {
           cap,
           awake: state.probed ? runtimes.size + pending.length : null,
@@ -229,18 +245,17 @@ export function createAgentCapGate({
       }
       return takeSlot(operation, launch)
     })
-    checking = attempt.catch(() => {}) // A refusal must not block later admission checks.
-    return attempt
   }
   async function run(operation, launch, execute) {
     const slot = await reserve(operation, launch)
+    if (!slot) return execute(null)
     try {
       const result = await execute(slot)
       await slot.waitForRuntime()
       return result
     } catch (error) {
       return await slot.fail(error)
-    } finally { slot.release() }
+    } finally { await slot.release() }
   }
   return { reserve, run }
 }
