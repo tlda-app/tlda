@@ -8,14 +8,25 @@ export function returnedHomeworkHref(currentHref: string, assignment: Assignment
 
   const url = new URL(currentHref)
   const page = assignment.bookPageFile.replace(/^_book\//, '')
+  const fileShell = publicationBase || (url.pathname.endsWith('/app.html') ? url.pathname.slice(0, -'app.html'.length) : null)
   if (publicationBase) {
     const solution = publishedSolutionForAssignment(publicationPages, assignment)
-    if (!solution?.file) return null
-    url.pathname = `${publicationBase}app.html`
-    url.searchParams.set('location', solution.file)
+    url.pathname = `${fileShell}app.html`
+    if (solution?.file) {
+      url.searchParams.set('location', solution.file)
+      url.searchParams.delete('privateProject')
+    } else {
+      url.searchParams.set('privateProject', assignment.solutionsDocKey)
+      url.searchParams.set('location', assignment.bookPageFile)
+    }
+  } else if (fileShell) {
+    url.pathname = `${fileShell}app.html`
+    url.searchParams.set('privateProject', assignment.solutionsDocKey)
+    url.searchParams.set('location', assignment.bookPageFile)
   } else {
     url.pathname = presentationPath('app', assignment.solutionsDocKey, page, 'docs')
   }
+  if (fileShell) for (const key of ['token', 'classroomToken', 'name']) url.searchParams.delete(key)
   url.searchParams.delete('project')
   url.searchParams.delete('workspace')
   url.searchParams.delete('assignment')

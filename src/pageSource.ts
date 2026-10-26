@@ -66,6 +66,13 @@ export function joinServedBase(servedBase: string | undefined, path: string): st
 }
 export const FILES_BASE = filesBasePath(ACTIVE_CONFIG.basePath)
 
+/** Only an explicitly named private document uses the backend in a file shell. */
+function selectedPrivateDocument(name: string): boolean {
+  const params = new URLSearchParams(window.location.search)
+  return window.location.pathname.endsWith('/app.html')
+    && !!params.get('location') && params.get('privateProject') === name
+}
+
 /**
  * Where one document's bytes live.
  *
@@ -73,7 +80,7 @@ export const FILES_BASE = filesBasePath(ACTIVE_CONFIG.basePath)
  * carried, which is the rule both callers below already followed separately.
  */
 export function documentBase(name: string): string {
-  return PAGES_FROM === 'files' ? FILES_BASE : `${ASSET_BASE}/docs/${name}/`
+  return PAGES_FROM === 'files' && !selectedPrivateDocument(name) ? FILES_BASE : `${ASSET_BASE}/docs/${encodeURIComponent(name)}/`
 }
 
 // Fetch a single document config from the API — fast path for ?project=X
@@ -89,7 +96,7 @@ export async function fetchDocConfig(projectName: string, includePageInfo = fals
   // step wrote already carries every document on this copy, so the entry IS the
   // config — and `page-info.json` is fetched from the base path by whichever
   // loader needs it, exactly as it is in the store case.
-  if (PAGES_FROM === 'files') {
+  if (PAGES_FROM === 'files' && !selectedPrivateDocument(projectName)) {
     const documents = await fetchManifest()
     return documents[projectName] || null
   }
@@ -99,6 +106,10 @@ export async function fetchDocConfig(projectName: string, includePageInfo = fals
     const url = appendToken(`${ASSET_BASE}/api/projects/${projectName}${includePageInfo ? '?include=page-info' : ''}`)
     const resp = await fetch(url, { signal: controller.signal })
     if (resp.status === 401 || resp.status === 403) {
+      if (PAGES_FROM === 'files' && selectedPrivateDocument(projectName)) {
+        const detail = await resp.json().catch(() => null)
+        throw new Error(detail?.error || `Your classroom sign-in cannot read this private document (HTTP ${resp.status}).`)
+      }
       if (!getToken()) {
         throw new Error('Authentication required. Add ?token=TOKEN to the URL.')
       }

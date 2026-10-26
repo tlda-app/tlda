@@ -82,6 +82,21 @@ test('a files route selects the exact declared file under its serving base', () 
   assert.equal(presentationLocationMatchesPage(route, 'homework/homework-bootstrap.qmd', '/other/static/book/render-17.html'), false)
 })
 
+test('a file-host Static link returns to the actual file without adding another static directory', () => {
+  const route = presentationRoute('/site/app.html', '?location=static%2Fbook%2Fsampling.html')!
+  assert.equal(presentationPath('static', '', route.location, route.prefix, route.basePath), '/site/static/book/sampling.html')
+  assert.equal(presentationPath('static', '', 'handout.html', 'files', '/site/'), '/site/handout.html')
+})
+
+test('an explicit private file-shell route selects only the backend project and page it names', () => {
+  const route = presentationRoute('/site/app.html', '?privateProject=private-solutions&location=_book%2Fhomework.html')!
+  assert.equal(route.project, 'private-solutions')
+  assert.equal(presentationLocationMatchesPage(route, undefined, 'https://api.example.test/docs/private-solutions/_book/homework.html'), true)
+  assert.equal(presentationLocationMatchesPage(route, undefined, 'https://api.example.test/docs/another-student/_book/homework.html'), false)
+  assert.equal(presentationLocationMatchesPage(route, undefined, 'https://pages.example.test/site/_book/homework.html'), false)
+  assert.notEqual(route, presentationRoute('/site/app.html', '?privateProject=another-student&location=_book%2Fhomework.html'))
+})
+
 test('a deck location resolves to the deck page number, not its chapter', async () => {
   const { routedAppPageNumber } = await import('../src/routedAppPageNumber.ts')
   const route = presentationRoute('/docs/qtm285-book/app/book/decks/chapter-random-variables-and-moments-slides.html')!

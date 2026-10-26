@@ -448,6 +448,10 @@ function DocumentApp() {
 
       const manifest = await fetchDocumentManifest(fullBasePath, signal)
       const route = presentationRoute(window.location.pathname, window.location.search)
+      if (PAGES_FROM === 'files' && route?.project === projectName && route.prefix === 'files'
+        && !manifest.pages.some(page => presentationLocationMatchesPage(route, page.source?.file, `${fullBasePath}${page.file}`))) {
+        throw new Error('This private document does not contain the requested page or your classroom sign-in cannot read it.')
+      }
       if (PAGES_FROM !== 'files' && route?.mode === 'app' && route.project === projectName && route.location
         && !manifest.pages.some(page => presentationLocationMatchesPage(route, page.source?.file, `${fullBasePath}${page.file}`))) {
         const response = await fetch(`${ASSET_BASE}/api/projects/${encodeURIComponent(projectName)}/markdown-preview?page=${encodeURIComponent(route.location)}`, { signal })

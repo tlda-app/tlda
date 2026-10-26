@@ -21,11 +21,13 @@ export interface PresentationRoute {
 const routeCache = new Map<string, PresentationRoute | null>()
 
 export function presentationRoute(pathname: string, search = ''): PresentationRoute | null {
-  const location = pathname.endsWith('/app.html') ? new URLSearchParams(search).get('location') || '' : ''
-  const key = `${pathname}\0${location}`
+  const params = new URLSearchParams(search)
+  const location = pathname.endsWith('/app.html') ? params.get('location') || '' : ''
+  const privateProject = pathname.endsWith('/app.html') ? params.get('privateProject') || '' : ''
+  const key = `${pathname}\0${location}\0${privateProject}`
   if (routeCache.has(key)) return routeCache.get(key) ?? null
   const route = location
-    ? { mode: 'app' as const, project: '', location, prefix: 'files' as const, basePath: pathname.slice(0, -'app.html'.length) }
+    ? { mode: 'app' as const, project: privateProject, location, prefix: 'files' as const, basePath: pathname.slice(0, -'app.html'.length) }
     : parsePresentationRoute(pathname)
   routeCache.set(key, route)
   return route
@@ -53,7 +55,7 @@ export function presentationPath(mode: PresentationRoute['mode'], project: strin
   if (prefix === 'files') {
     return mode === 'app'
       ? `${basePath}app.html?location=${encodeURIComponent(location)}`
-      : `${basePath}static/${location.split('/').map(encodeURIComponent).join('/')}`
+      : `${basePath}${location.split('/').map(encodeURIComponent).join('/')}`
   }
   const parts = prefix === 'docs'
     ? ['docs', project, mode, ...location.split('/').filter(Boolean)]
@@ -84,6 +86,7 @@ export function presentationLocationMatchesPage(routeOrLocation: PresentationRou
   }
   if (routeOrLocation.prefix === 'files') {
     const path = routeOrLocation.location.split('/').map(encodeURIComponent).join('/')
+    if (routeOrLocation.project) return new URL(pageUrl, 'https://tlda.invalid').pathname === `/docs/${encodeURIComponent(routeOrLocation.project)}/${path}`
     return new URL(pageUrl, 'https://tlda.invalid').pathname === `${routeOrLocation.basePath}${path}`
   }
   const legacyLocation = routeOrLocation.location.replace(/^book\//, '')

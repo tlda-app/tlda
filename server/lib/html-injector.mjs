@@ -3184,6 +3184,23 @@ export function hasDocumentBridge(html) {
     html.includes(script) || html.includes(publicationScript(script, true)))
 }
 
+/** Add only gated scripts to an existing publication; keep every native byte. */
+export function injectPublicationBridge(html) {
+  if (hasDocumentBridge(html)) return html
+  const source = html.replace(/<!--tlda-publication-(head|body)-->[\s\S]*?<!--\/tlda-publication-\1-->/g, '')
+  const slides = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(source)
+  const head = publicationScript(FAULT_BEACON_SCRIPT, true)
+    + (slides ? publicationScript(SLIDES_HEAD_SCRIPT, true) : '')
+  const body = publicationScript(slides ? SLIDES_BRIDGE_SCRIPT : BRIDGE_SCRIPT, true)
+  const headBlock = `<!--tlda-publication-head-->${head}<!--/tlda-publication-head-->`
+  const bodyBlock = `<!--tlda-publication-body-->${body}<!--/tlda-publication-body-->`
+  const open = /<head\b[^>]*>/i.exec(source)
+  let result = open ? source.slice(0, open.index + open[0].length) + headBlock + source.slice(open.index + open[0].length) : headBlock + source
+  const at = result.toLowerCase().lastIndexOf('</body>')
+  result = at < 0 ? result + bodyBlock : result.slice(0, at) + bodyBlock + result.slice(at)
+  return result
+}
+
 export function injectSlidesBridge(html, { publication = false } = {}) {
   // Escape </body> and </html> that appear inside inline scripts to prevent Safari's strict
   // HTML parser from terminating the document early when these sequences appear in JS strings.

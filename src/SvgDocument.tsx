@@ -344,7 +344,8 @@ function PresentationModeSwitch({ document }: { document: SvgDocument }) {
     return () => { cancelled = true }
   }, [document.name, isAppRoute])
 
-  if (!route || route.mode !== 'app') return null
+  // Private returned work has no public static-site twin to link to.
+  if (!route || route.mode !== 'app' || (route.prefix === 'files' && route.project)) return null
   // The route names the presented document. A book chapter and its deck share
   // one TLDraw page, so deriving this from the first shape on that page sends a
   // deck's Static link to its chapter instead.

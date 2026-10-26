@@ -73,14 +73,29 @@ test('publication marking and returned work use the same book page under the ser
   assert.equal(rehearsal.searchParams.get('location'), 'static/book/homework/homework-calibration-solutions.html')
 })
 
-test('publication links refuse absent or ambiguous metadata and never rename the assignment', () => {
+test('unpublished private solutions use explicit backend coordinates without guessing public metadata', () => {
   const assignment = { id: 'homework', courseId: 'course', title: 'Homework', dueAt: '', solutionsDocKey: 'course-book', bookPageFile: 'homework/original.html' }
   const pages = [{ file: 'static/book/render-17.html', source: { file: 'homework/original.qmd' }, variant: 'solutions' }]
   const current = 'https://example.com/site/app.html?workspace=classroom-gradebook'
   const before = JSON.stringify(assignment)
-  assert.equal(returnedHomeworkHref(current, assignment, 'course', '/site/'), null)
-  assert.equal(returnedHomeworkHref(current, assignment, 'course', '/site/', [pages[0], pages[0]]), null)
+  for (const metadata of [undefined, [pages[0], pages[0]]]) {
+    const href = returnedHomeworkHref(current, assignment, 'course', '/site/', metadata)!
+    const url = new URL(href, current)
+    assert.equal(url.pathname, '/site/app.html')
+    assert.equal(url.searchParams.get('privateProject'), assignment.solutionsDocKey)
+    assert.equal(url.searchParams.get('location'), assignment.bookPageFile)
+  }
   const href = markingHomeworkHref(current, assignment, 'course', '/site/', pages)!
   assert.equal(new URL(href, current).searchParams.get('location'), pages[0].file)
   assert.equal(JSON.stringify(assignment), before)
+})
+
+test('returned work from a file-host student workspace stays in that shell and carries no identity token', () => {
+  const assignment = { id: 'homework', courseId: 'course', title: 'Homework', dueAt: '', solutionsDocKey: 'private-solutions', bookPageFile: '_book/homework/original.html' }
+  const current = 'https://pages.example.test/site/app.html?workspace=classroom-work&assignment=homework&token=operator&classroomToken=student&name=identity'
+  const result = new URL(returnedHomeworkHref(current, assignment, 'course')!, current)
+  assert.equal(result.pathname, '/site/app.html')
+  assert.equal(result.searchParams.get('privateProject'), 'private-solutions')
+  assert.equal(result.searchParams.get('location'), assignment.bookPageFile)
+  for (const key of ['workspace', 'assignment', 'token', 'classroomToken', 'name']) assert.equal(result.searchParams.has(key), false)
 })
