@@ -175,6 +175,42 @@ test('handled records leave UP, so a full stream takes new records once the serv
   await waitUntil(() => server.handled.some(h => h.msg.n === 1001), 'the record after the server caught up')
 })
 
+// The daemon keeps many publishes in flight. With UP nearly full and the server
+// freeing space as it handles records, the broker refuses one row and has room
+// again for the next a moment later; with another machine's daemon publishing
+// to UP at the same time, the stream's last record is not always the daemon's.
+// Neither may store a record ahead of an earlier one.
+test('a backlog published into a stream that keeps filling and freeing arrives in buffer order, once each', NEED_NATS, async t => {
+  const broker = await startBroker(t)
+  const server = await startServerSide(t, broker, {
+    config: { ...CONFIG, maxBytes: 8 * 1024 },
+    handle: () => sleep(2),
+  })
+  const daemon = daemonSide(broker)
+  t.after(() => daemon.close())
+  const total = 300
+  for (let n = 0; n < total; n++) daemon.send({ type: 'activity-event', n, pad: 'x'.repeat(300) })
+  const nc = await connect({ servers: broker.url, user: 'tlda-server', pass: broker.password })
+  t.after(() => nc.close())
+  const js = jetstream(nc)
+  let other = 0
+  let stop = false
+  const otherDaemon = (async () => {
+    while (!stop) {
+      await js.publish(upSubject('imac:testing', 'other'), JSON.stringify({ type: 'activity-event', n: other }), { msgID: `imac-${other}` }).then(() => other++, () => {})
+      await sleep(5)
+    }
+  })()
+  t.after(async () => { stop = true; await otherDaemon })
+  await daemon.start()
+  const mine = () => server.handled.filter(h => h.daemonKey === 'mini:testing' && h.msg.type === 'activity-event').map(h => h.msg.n)
+  await waitUntil(() => mine().length >= total && daemon.bufferDepth() === 0, () => `all ${total} records handled (handled ${mine().length}, buffered ${daemon.bufferDepth()})`, 60_000)
+  stop = true
+  await otherDaemon
+  assert.ok(other > 0, 'the other daemon published alongside')
+  assert.deepEqual(mine(), [...Array(total).keys()])
+})
+
 // A record the server cannot handle is not lost when it gives up: UP is a work
 // queue, so the record is kept in UP_FAILED, with its error, before it leaves.
 test('a record the server gives up on is kept, with its error, and the class moves on', NEED_NATS, async t => {

@@ -26,6 +26,15 @@ export const BUFFER_BACKPRESSURE_RESUME_AT = 1000
 // past the 10s a tool call allows.
 export const PUBLISH_WINDOW = 32
 
+// JetStream's refusal of a publish whose expected last message id is not the
+// stream's last (nats-server JSStreamWrongLastMsgIDErr).
+const WRONG_LAST_MSG_ID = 10070
+
+// The stream a subject is stored in: up.* in UP, status.* in STATUS.
+function streamOf(subject) {
+  return subject.slice(0, subject.indexOf('.'))
+}
+
 async function loadNatsClient() {
   const [{ wsconnect }, { jetstream }] = await Promise.all([import('@nats-io/nats-core'), import('@nats-io/jetstream')])
   return { wsconnect, jetstream }
@@ -113,13 +122,20 @@ export function createDaemonBrokerTransport({
   // for the next attempt (reconnect, or the next record).
   //
   // Up to `publishWindow` publishes are in flight at once, on the one
-  // connection, so the broker receives them in buffer order. Rows leave the
-  // buffer strictly in that order as their acks come back. On a failure nothing
-  // more is issued: that row and every later one stay, and the later ones that
-  // were in flight and stored are deduplicated by the broker when they are
-  // published again. One limit: if the stream refuses a row as full and frees
-  // space before a later row in the same window arrives, the later row is
-  // stored first.
+  // connection, so the broker receives them in buffer order. A window holds
+  // consecutive rows bound for one stream. Every row after the first is stored
+  // only if the stream's last stored record is the row before it, so a row the
+  // broker refuses (UP full, say, with space freed a moment later) takes every
+  // later row in the window down with it, and nothing is stored ahead of an
+  // earlier row. The first row needs no condition: everything before it is
+  // acknowledged. Rows leave the buffer strictly in order as their acks come
+  // back; on a failure that row and every later one stay. A row the broker
+  // already holds, its ack lost, is answered as a duplicate before the
+  // condition is checked, so the retry goes through.
+  //
+  // A record another publisher (another machine's daemon) stores between two
+  // rows fails the condition too. That costs a window, not order: a new
+  // window starts at the refused row at once.
   function flush() {
     if (flushing || !connected) return flushing
     // Started on the next tick, so `flushing` is set before the body can finish
@@ -129,14 +145,25 @@ export function createDaemonBrokerTransport({
     flushing = Promise.resolve().then(async () => {
       try {
         for (;;) {
-          const rows = buffer.head(publishWindow)
-          if (!rows.length || !connected) return
-          const acks = rows.map(row => js.publish(row.subject, row.payload, { msgID: dedupeId(row) }))
+          const head = buffer.head(publishWindow)
+          if (!head.length || !connected) return
+          const stream = streamOf(head[0].subject)
+          const end = head.findIndex(row => streamOf(row.subject) !== stream)
+          const rows = end === -1 ? head : head.slice(0, end)
+          const acks = rows.map((row, i) => js.publish(row.subject, row.payload, {
+            msgID: dedupeId(row),
+            ...(i > 0 ? { expect: { lastMsgID: dedupeId(rows[i - 1]) } } : {}),
+          }))
           // Settled either way, so a rejection after the first failure is not
           // left unhandled.
           for (const ack of acks) ack.catch(() => {})
           for (let i = 0; i < rows.length; i++) {
-            await acks[i]
+            try {
+              await acks[i]
+            } catch (error) {
+              if (i > 0 && error?.code === WRONG_LAST_MSG_ID) break
+              throw error
+            }
             buffer.remove(rows[i].id)
             retryDelayMs = 1000
             lastPublishError = null

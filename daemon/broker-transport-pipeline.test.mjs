@@ -25,7 +25,11 @@ function idle() {
   }
 }
 
-function slowBroker({ refuse = () => false } = {}) {
+// Stores as nats-server 2.11 does: a message id already stored is answered as
+// a duplicate first, then a publish expecting a last message id other than the
+// stream's last is refused (10070), then `refuse` may refuse it (a full stream).
+// `interpose` stores another publisher's record after the given one.
+function slowBroker({ refuse = () => false, interpose = () => false } = {}) {
   const published = []
   const stored = []
   const subscription = idle()
@@ -42,8 +46,14 @@ function slowBroker({ refuse = () => false } = {}) {
       const record = { subject, n: JSON.parse(payload).n, msgID: options?.msgID }
       published.push(record)
       return sleep(ROUND_TRIP_MS).then(() => {
+        const stream = subject.split('.')[0]
+        const inStream = stored.filter(r => r.subject.split('.')[0] === stream)
+        if (inStream.some(r => r.msgID === record.msgID)) return { duplicate: true }
+        const expected = options?.expect?.lastMsgID
+        if (expected !== undefined && inStream.at(-1)?.msgID !== expected) throw Object.assign(new Error(`wrong last msg ID: ${inStream.at(-1)?.msgID}`), { code: 10070 })
         if (refuse(record, published.length)) throw new Error(`refused ${record.n}`)
         stored.push(record)
+        if (interpose(record)) stored.push({ subject: 'up.imac:testing.other', n: 'other', msgID: `other-${record.n}` })
         return { seq: stored.length }
       })
     },
@@ -79,25 +89,52 @@ test('a backlog drains at the round trip, not one round trip per record, and in 
   assert.equal(broker.stored.at(-1).subject, 'up.mini:testing.control')
 })
 
-test('a refused publish keeps that record and every later one, and the retry carries the same ids', async t => {
+test('a refused publish stores nothing after it: the later rows wait and are stored after it, in order', async t => {
   let refusedOnce = false
-  // The broker refuses record 5 once; records after it in the same window are stored.
+  // The broker refuses record 5 once (UP full) and has room again for 6.
   const broker = slowBroker({ refuse: record => { if (record.n === 5 && !refusedOnce) { refusedOnce = true; return true } return false } })
   const daemon = transport(t, broker)
   for (let n = 0; n < 10; n++) daemon.send({ type: 'activity-event', n })
-  const firstIds = new Map()
   await daemon.start()
   const started = Date.now()
   while (daemon.bufferDepth() > 0 && Date.now() - started < 10_000) await sleep(5)
   assert.equal(daemon.bufferDepth(), 0, 'the retry delivers the rest')
+  assert.ok(refusedOnce)
+  assert.deepEqual(broker.stored.map(r => r.n), [...Array(10).keys()], 'stored in buffer order, once each')
+  const ids = new Map()
   for (const record of broker.published) {
-    if (!firstIds.has(record.n)) firstIds.set(record.n, record.msgID)
-    assert.equal(record.msgID, firstIds.get(record.n), `record ${record.n} is republished under the id it was first sent with`)
+    if (!ids.has(record.n)) ids.set(record.n, record.msgID)
+    assert.equal(record.msgID, ids.get(record.n), `record ${record.n} is republished under the id it was first sent with`)
   }
-  // Every record has an id, so the broker can drop a second copy of 6..9.
-  assert.ok([...firstIds.values()].every(id => typeof id === 'string' && id.length > 0))
-  assert.equal(new Set(firstIds.values()).size, 10, 'ids are distinct per record')
-  // 0..4 were removed before the failure and never sent again.
+  assert.equal(new Set(ids.values()).size, 10, 'ids are distinct per record')
   for (let n = 0; n < 5; n++) assert.equal(broker.published.filter(r => r.n === n).length, 1, `record ${n} sent once`)
-  assert.ok(broker.published.filter(r => r.n === 5).length >= 2, 'the refused record is sent again')
+})
+
+test('a record another publisher stores between two rows costs a window, not order or a retry delay', async t => {
+  const broker = slowBroker({ interpose: record => record.n === 3 })
+  const daemon = transport(t, broker)
+  for (let n = 0; n < 10; n++) daemon.send({ type: 'activity-event', n })
+  const started = Date.now()
+  await daemon.start()
+  while (daemon.bufferDepth() > 0 && Date.now() - started < 10_000) await sleep(5)
+  const elapsed = Date.now() - started
+  assert.equal(daemon.bufferDepth(), 0)
+  assert.deepEqual(broker.stored.map(r => r.n), [0, 1, 2, 3, 'other', 4, 5, 6, 7, 8, 9])
+  // Two windows' round trips, not the 1s a failed publish waits before retrying.
+  assert.ok(elapsed < 500, `drained in ${elapsed}ms`)
+})
+
+test('a window stops where the stream changes, and the next one starts unconditioned', async t => {
+  const broker = slowBroker()
+  const daemon = transport(t, broker)
+  daemon.send({ type: 'activity-event', n: 0 })
+  daemon.send({ type: 'activity-event', n: 1 })
+  daemon.send({ type: 'process-liveness', agent_id: 'fleet:a', n: 2 })
+  daemon.send({ type: 'activity-event', n: 3 })
+  const started = Date.now()
+  await daemon.start()
+  while (daemon.bufferDepth() > 0 && Date.now() - started < 10_000) await sleep(5)
+  assert.equal(daemon.bufferDepth(), 0)
+  assert.deepEqual(broker.stored.map(r => r.n), [0, 1, 2, 3])
+  assert.ok(broker.published.every(r => broker.published.filter(p => p.n === r.n).length === 1), 'nothing refused or sent twice')
 })
