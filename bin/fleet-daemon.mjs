@@ -260,6 +260,7 @@ if (!MACHINE_ID) {
 }
 const DAEMON_STATE_SUFFIX = daemonStateSuffix(ACTIVE_ENV)
 const CURSORS_FILE = path.join(CONFIG_DIR, `daemon-cursors${DAEMON_STATE_SUFFIX}.json`)
+const MUSE_HISTORY_FILE = path.join(CONFIG_DIR, `daemon-muse-history${DAEMON_STATE_SUFFIX}.json`)
 const PID_FILE = path.join(CONFIG_DIR, `fleet-daemon${DAEMON_STATE_SUFFIX}.pid`)
 const SOURCE_BINDINGS_FILE = path.join(CONFIG_DIR, `source-bindings${DAEMON_STATE_SUFFIX}.json`)
 const PERMISSION_LEDGER_FILE = permissionLedgerPathFromDaemonConfig(daemonSpawnConfig, CONFIG_DIR)
@@ -575,6 +576,7 @@ const editOperationStore = new EditOperationStore(EDIT_OPERATION_STORE_FILE)
 jsonlIngestor = createJsonlIngestor({
   configDir: CONFIG_DIR,
   cursorsFile: CURSORS_FILE,
+  museHistoryFile: MUSE_HISTORY_FILE,
   projectsDir: PROJECTS_DIR,
   jsonlTranscriptRoots: daemonSpawnConfig.jsonlTranscriptRoots,
   daemonDir: path.dirname(fileURLToPath(import.meta.url)),

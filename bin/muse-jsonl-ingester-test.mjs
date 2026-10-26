@@ -304,6 +304,7 @@ test('Muse history imports only self-identifying parents and reports every skipp
       skippedNoPrompt: 1,
       skippedAgentLaunchWithoutIdentity: 1,
       activityEvents: 1,
+      unchanged: 0,
     })
     assert.equal(first.batches[0].agentId, 'fleet:historical')
     assert.equal(first.batches[0].events[0].operationId, 'muse-history:identified:answer-record:0')

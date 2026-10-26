@@ -6,6 +6,7 @@
 import os from 'os'
 import path from 'path'
 import fs from 'fs'
+import { createHash } from 'crypto'
 import { PassThrough } from 'stream'
 import { createInterface } from 'readline'
 import { pathToFileURL } from 'url'
@@ -503,14 +504,19 @@ async function collectMuseSessionAttribution(jsonlPath) {
 // items keep the walk's live set to one line plus one chunk.
 export const MUSE_HISTORY_EVENT_CHUNK = 100
 
-export async function *streamMuseSessionEvents(jsonlPath) {
+// `emitAfter` records are parsed but not emitted: they went out on an earlier
+// walk. They are still parsed so the parser holds the same state, and the
+// records after them keep the same ordinals. `read.records` ends as the number
+// of records in the file.
+export async function *streamMuseSessionEvents(jsonlPath, { emitAfter = 0, read = {} } = {}) {
   const parse = createMuseRecordParser()
   let recordOrdinal = 0
   let chunk = []
   for await (const record of readMuseJsonlRecords(jsonlPath)) {
     recordOrdinal += 1
+    read.records = recordOrdinal
     const parsed = parse(record)
-    if (parsed) {
+    if (parsed && recordOrdinal > emitAfter) {
       const extracted = defaultActivityExtractor.extractActivityEvents([parsed],
         museHistoryOperationStamper({
           harnessKind: 'muse',
@@ -528,13 +534,59 @@ export async function *streamMuseSessionEvents(jsonlPath) {
   if (chunk.length > 0) yield chunk
 }
 
-export async function *walkMuseHistoricalSessions({ sessionsRoot, sessionIndexPath, indexRows = null } = {}) {
+// The bytes a file's identity is checked on: a file that only grew still
+// starts with them, and a replacement (even on a reused inode) does not.
+export const MUSE_HISTORY_HEAD_BYTES = 4096
+
+function museFileHead(jsonlPath, length) {
+  const fd = fs.openSync(jsonlPath, 'r')
+  try {
+    const buffer = Buffer.alloc(length)
+    const n = fs.readSync(fd, buffer, 0, length, 0)
+    return createHash('sha256').update(buffer.subarray(0, n)).digest('hex')
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+// How much of a file an earlier walk already emitted. `previous` is what that
+// walk recorded when it finished the file: unchanged means nothing to do;
+// grown, with the same inode and the same first bytes, means only the records
+// after `emittedThrough`; anything else (replaced, shrunk, rewritten in place)
+// is walked again from the start.
+export function museHistoryResumePoint(jsonlPath, previous, stat) {
+  if (!previous || previous.ino !== stat.ino) return { unchanged: false, emittedThrough: 0 }
+  if (previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) return { unchanged: true }
+  if (!(stat.size > previous.size) || !previous.head) return { unchanged: false, emittedThrough: 0 }
+  if (museFileHead(jsonlPath, previous.headLength) !== previous.head) return { unchanged: false, emittedThrough: 0 }
+  return { unchanged: false, emittedThrough: previous.emittedThrough || 0 }
+}
+
+// What the next walk compares against, taken before the file is read: a write
+// during the read leaves the file larger than this, so the next walk reads it
+// again from `emittedThrough`.
+function museFileProgress(jsonlPath, stat, emittedThrough) {
+  const headLength = Math.min(stat.size, MUSE_HISTORY_HEAD_BYTES)
+  return { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, headLength, head: museFileHead(jsonlPath, headLength), emittedThrough }
+}
+
+// With `progress` (path -> what an earlier walk recorded), files that have not
+// changed are skipped and files that grew emit only their new records; each
+// file the walk finishes is reported as a `file-done` item for the caller to
+// record once its batches are delivered.
+export async function *walkMuseHistoricalSessions({ sessionsRoot, sessionIndexPath, indexRows = null, progress = null } = {}) {
   const files = museSessionFiles(sessionsRoot)
   const indexed = new Map((indexRows || museIndexRows(sessionIndexPath)).map(row => [row.session_id, row]))
   yield { type: 'walked', count: files.length }
   for (const jsonlPath of files) {
     if (jsonlPath.includes(`${path.sep}subagent${path.sep}`)) {
       yield { type: 'skipped', reason: 'subagent' }
+      continue
+    }
+    const stat = progress ? fs.statSync(jsonlPath) : null
+    const resume = progress ? museHistoryResumePoint(jsonlPath, progress[jsonlPath], stat) : { emittedThrough: 0 }
+    if (resume.unchanged) {
+      yield { type: 'unchanged' }
       continue
     }
     const sessionId = path.basename(path.dirname(jsonlPath))
@@ -547,11 +599,13 @@ export async function *walkMuseHistoricalSessions({ sessionsRoot, sessionIndexPa
       // ingested counts sessions, and the old per-file item existed even when
       // its events array was empty.
       let yielded = false
-      for await (const events of streamMuseSessionEvents(jsonlPath)) {
+      const read = { records: 0 }
+      for await (const events of streamMuseSessionEvents(jsonlPath, { emitAfter: resume.emittedThrough, read })) {
         yielded = true
         yield { type: 'batch', agentId: found.marker.fleet_id, sessionId, jsonlPath, events }
       }
       if (!yielded) yield { type: 'batch', agentId: found.marker.fleet_id, sessionId, jsonlPath, events: [] }
+      if (progress) yield { type: 'file-done', jsonlPath, progress: museFileProgress(jsonlPath, stat, read.records) }
       continue
     }
     const indexRow = indexed.get(sessionId)
@@ -562,6 +616,9 @@ export async function *walkMuseHistoricalSessions({ sessionsRoot, sessionIndexPa
         firstPrompt: indexRow?.first_user_prompt || found.observedFirstPrompt,
       }),
     }
+    // Nothing of an unattributed file was emitted: if it later gains a login
+    // marker, all of it goes out.
+    if (progress) yield { type: 'file-done', jsonlPath, progress: museFileProgress(jsonlPath, stat, 0) }
   }
 }
 
@@ -574,6 +631,7 @@ function emptyMuseHistoryCensus() {
     skippedNoPrompt: 0,
     skippedAgentLaunchWithoutIdentity: 0,
     activityEvents: 0,
+    unchanged: 0,
   }
 }
 
@@ -589,6 +647,8 @@ export async function collectMuseHistoricalSessions(opts = {}) {
   const census = emptyMuseHistoryCensus()
   for await (const item of walkMuseHistoricalSessions(opts)) {
     if (item.type === 'walked') census.sessionsWalked = item.count
+    else if (item.type === 'unchanged') census.unchanged += 1
+    else if (item.type === 'file-done') continue
     else if (item.type === 'batch') {
       census.activityEvents += item.events.length
       // The walk streams one session as consecutive chunk items; collect
@@ -611,6 +671,10 @@ export async function runMuseHistoryBackfillJob(job) {
   for await (const item of walkMuseHistoricalSessions(job)) {
     if (item.type === 'walked') census.sessionsWalked = item.count
     else if (item.type === 'skipped') countMuseHistorySkipped(census, item.reason)
+    else if (item.type === 'unchanged') census.unchanged += 1
+    // After the file's batches, each acknowledged once delivered, so the
+    // parent records a file only when everything it emitted is on its way.
+    else if (item.type === 'file-done') await sendJobBatch(job, { museHistoryFile: { path: item.jsonlPath, progress: item.progress } })
     else {
       if (!ingestedSessions.has(item.sessionId)) {
         ingestedSessions.add(item.sessionId)
