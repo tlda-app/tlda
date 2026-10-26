@@ -6362,7 +6362,9 @@ export class FleetStore {
   _agentIdentityById(agentId) {
     if (!agentId) return [];
     this._ensureAgentRegistryLoaded();
-    const agent = this._agentRegistry.get(agentId);
+    // Cold registry loading selects roster rows, which exclude reserved shells.
+    // Their held subscriptions still match both their id and their name.
+    const agent = this._agentRegistry.get(agentId) || this._getAgent.get(agentId);
     return [agentId, agent?.friendly_name].filter(Boolean);
   }
 

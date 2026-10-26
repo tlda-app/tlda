@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { FleetStore } from './fleet-store.mjs'
 import { decideSubscriptionDelivery, promptestSubscriptionDelivery } from '../../shared/inbox-attention.mjs'
 import { DEFAULT_SUBSCRIPTION_QUERY } from '../../shared/subscriptions.mjs'
+import { parseFilter } from '../../shared/fleet-labels.mjs'
 
 async function withStore(testFn) {
   const dir = await mkdtemp(join(tmpdir(), 'tlda-subscription-restart-'))
@@ -17,6 +18,30 @@ async function withStore(testFn) {
     await rm(dir, { recursive: true, force: true })
   }
 }
+
+test('a reserved shell retains its named direct subscription after store restart', async () => {
+  await withStore(async dbPath => {
+    let store = new FleetStore(dbPath, { taskDoc: false })
+    try {
+      store.upsertAgent({ id: 'fleet:sender', friendly_name: 'sender' })
+      store.upsertAgent({ id: 'fleet:reserved', friendly_name: 'reserved', metadata: { shell: true } })
+      const subscription = store.ensureSubscription({ owner: 'fleet:reserved', query: 'to:me', notificationPolicy: 'immediate' })
+      store.close()
+      store = new FleetStore(dbPath, { taskDoc: false })
+
+      assert.equal(store.getSubscription(subscription.subscription_id)?.query, 'to:me', 'the persisted subscription is present')
+      assert.equal(store.getAliveAgents().some(agent => agent.id === 'fleet:reserved'), false, 'the shell stays outside the roster')
+      for (const address of ['fleet:reserved', 'reserved']) {
+        const ast = parseFilter(address)
+        assert.deepEqual(store.resolveChatRecipients(ast, { from: 'fleet:sender', filter: address }), ['fleet:reserved'])
+        const matches = store.resolveSubscriptionDeliveries('fleet:sender', 'fleet:reserved', 'chat', ast)
+        assert.equal(matches.find(match => match.direct)?.subscription_id, subscription.subscription_id, `${address} matches the same held subscription`)
+      }
+      store.endSubscription(subscription.subscription_id)
+      assert.deepEqual(store.resolveSubscriptionDeliveries('fleet:sender', 'fleet:reserved', 'chat', parseFilter('reserved')), [], 'removing the slot still silences delivery')
+    } finally { store.close() }
+  })
+})
 
 test('explicit self-subscription survives store restart', async () => {
   await withStore(async dbPath => {
