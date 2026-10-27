@@ -1,10 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, access, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, access, lstat, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { unzipSync, zipSync, strFromU8 } from 'fflate'
 import { createHash } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { createSourceLifecycleStore } from '../server/lib/source-lifecycle.mjs'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
 import { deriveClassroomHandout, frozenClassroomTemplate, frozenClassroomArchiveTemplate } from '../server/lib/classroom-handout.mjs'
@@ -13,6 +15,7 @@ import { classroomTemplateSource, classroomTemplateVersion } from '../server/rou
 const MASTER = 'homework/master.qmd'
 const TEMPLATE = 'homework/handouts/master/master.qmd'
 const GENERATOR = 'bin/handout.py'
+const exec = promisify(execFile)
 const generator = `import pathlib, sys
 source, output = map(pathlib.Path, sys.argv[1:])
 output.write_text(source.read_text().replace('SOLUTION', 'ANSWER'))
@@ -29,6 +32,16 @@ async function sourceStore(t) {
   })
   const loadLifecycle = async () => lifecycle
   return { lifecycle, git, commit, loadLifecycle }
+}
+
+async function treeWithLinks(git, base, links) {
+  const env = { ...process.env, GIT_INDEX_FILE: join(git.gitDir, 'alias-test-index') }
+  await exec('git', ['--git-dir', git.gitDir, 'read-tree', base], { env })
+  for (const [path, target] of Object.entries(links)) {
+    const blob = await git.writeBlob(Buffer.from(target))
+    await exec('git', ['--git-dir', git.gitDir, 'update-index', '--add', '--cacheinfo', `120000,${blob},${path}`], { env })
+  }
+  return (await exec('git', ['--git-dir', git.gitDir, 'write-tree'], { env })).stdout.trim()
 }
 
 test('comparison and archive remain on the frozen tree after current source and build advance', async t => {
@@ -283,6 +296,56 @@ test('resource realpath cannot follow a checkout link outside the project', asyn
   }
   await assert.rejects(deriveClassroomHandout({ sourceDocKey: 'assignment-source', sourceVersion: revision,
     handoutFilter: GENERATOR, templateSourceFile: MASTER }, { loadLifecycle, assemble }), /resource escapes the assignment source/)
+})
+
+for (const [target, linkPath, linkTarget, resource, reason] of [
+  [MASTER, 'homework/starter.R', 'master.qmd', 'homework/starter.R', /authored master or solution/],
+  ['homework/answers.solutions.qmd', 'homework/starter.R', 'answers.solutions.qmd', 'homework/starter.R', /authored master or solution/],
+  ['homework/notes.qmd', 'homework/starter.R', 'notes.qmd', 'homework/starter.R', /contains solution blocks/],
+  ['private/master.qmd', 'homework/assets', '../private', 'homework/assets/master.qmd', /contains solution blocks/],
+  ['private/solutions/starter.R', 'homework/assets', '../private/solutions', 'homework/assets/starter.R', /authored master or solution/],
+]) {
+  test(`frozen resource alias ${resource} cannot leak ${target} after link materialization`, async t => {
+    const { git, commit, loadLifecycle } = await sourceStore(t)
+    const files = { [MASTER]: 'SOLUTION', [GENERATOR]: generator,
+      '_quarto.yml': `project:\n  resources: [${JSON.stringify(resource)}]\n`,
+      ...(target === MASTER ? {} : { [target]: '::: {.callout-solution}\nprivate answer\n:::\n' }),
+    }
+    const base = await commit(files)
+    const tree = await treeWithLinks(git, base, { [linkPath]: linkTarget })
+    const revision = await commit({ [MASTER]: files[MASTER] }, `source\n\nTlda-Build-Tree: ${tree}`)
+    let sawMaterializedAlias = false
+    const assemble = async options => {
+      const instance = await materializeBuildInstance(options)
+      // The regression depends on the real materializer copying the target:
+      // a test that leaves a symlink would only exercise the old realpath gate.
+      assert.equal((await lstat(join(instance.source, resource))).isSymbolicLink(), false)
+      assert.equal((await readFile(join(instance.source, resource), 'utf8')), files[target])
+      sawMaterializedAlias = true
+      return instance
+    }
+    await assert.rejects(deriveClassroomHandout({ sourceDocKey: 'assignment-source', sourceVersion: revision,
+      handoutFilter: GENERATOR, templateSourceFile: MASTER }, { loadLifecycle, assemble }), reason)
+    assert.equal(sawMaterializedAlias, true)
+  })
+}
+
+test('safe frozen resource aliases and directory links retain declared placement and bytes', async t => {
+  const { git, commit, loadLifecycle } = await sourceStore(t)
+  const files = { [MASTER]: 'SOLUTION', [GENERATOR]: generator,
+    '_quarto.yml': 'project:\n  resources: [homework/starter.R, homework/data/input.csv]\n',
+    'assets/student.R': 'print("student starter")\n', 'data/input.csv': 'x\n1\n',
+  }
+  const base = await commit(files)
+  const tree = await treeWithLinks(git, base, {
+    'homework/starter.R': '../assets/intermediate.R',
+    'assets/intermediate.R': 'student.R', 'homework/data': '../data',
+  })
+  const revision = await commit({ [MASTER]: files[MASTER] }, `source\n\nTlda-Build-Tree: ${tree}`)
+  const archive = unzipSync(await deriveClassroomHandout({ sourceDocKey: 'assignment-source', sourceVersion: revision,
+    handoutFilter: GENERATOR, templateSourceFile: MASTER }, { loadLifecycle }))
+  assert.equal(strFromU8(archive['master/starter.R']), files['assets/student.R'])
+  assert.equal(strFromU8(archive['master/data/input.csv']), files['data/input.csv'])
 })
 
 for (const [path, reason] of [['data/missing.csv', /absent from the assignment source/], ['../../../outside.csv', /escapes the assignment source/]]) {

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, posix, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { zipSync, unzipSync } from 'fflate'
 import YAML from 'yaml'
@@ -12,6 +12,7 @@ import { findQuartoProjectConfigSync, QUARTO_NAMES, BOOK_NAMES } from '../../sha
 import { promotionExportHeaders, validatePromotionSourceOrigin } from './promotion-source.mjs'
 import { sourceLifecycleStore } from './project-store.mjs'
 import { materializeBuildInstance } from './build-instance.mjs'
+import { resolveRevisionLinkTarget } from './revision-tree-materializer.mjs'
 import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
 import { parseQmdReferences } from './classroom-submission.mjs'
 
@@ -372,12 +373,33 @@ async function copyHandoutReferences({ source, output, checkout, handoutRoot }) 
 // Resources are declared from the project root. Like the flattened master,
 // resources under its directory move beside the handout; other project paths
 // keep their root-relative location. Copy only explicitly named files.
-async function copyHandoutResources({ source, checkout, handoutRoot }) {
+async function copyHandoutResources({ source, checkout, handoutRoot, lifecycle, buildTree }) {
   const config = findQuartoProjectConfigSync(checkout, { fallback: true })
   const resources = config?.parsed?.project?.resources
   if (resources == null) return
   const entries = typeof resources === 'string' ? [resources] : resources
   if (!Array.isArray(entries)) throw new Error('handout project.resources must name literal files')
+  // materializeLinks may replace a Git link with a regular copy. Resolve the
+  // frozen tree, including directory links, before classifying that copy.
+  const frozen = await lifecycle.readRevision(buildTree)
+  if (!frozen) throw new Error(`handout resources cannot read frozen build tree ${buildTree}`)
+  const links = frozen.files.filter(entry => entry.mode === '120000').map(entry => entry.path)
+  const linkSet = new Set(links)
+  const blobs = links.length ? await lifecycle.readRevisionFiles(buildTree, links) : new Map()
+  const provenance = file => {
+    let current = posix.normalize(file.split(sep).join('/'))
+    const paths = []
+    for (;;) {
+      if (paths.includes(current)) throw new Error(`handout resource link cycle: ${paths.join(' -> ')} -> ${current}`)
+      paths.push(current)
+      const parts = current.split('/')
+      const index = parts.findIndex((_, i) => linkSet.has(parts.slice(0, i + 1).join('/')))
+      if (index < 0) return { file: current, paths }
+      const link = parts.slice(0, index + 1).join('/')
+      current = posix.join(resolveRevisionLinkTarget(link, blobs.get(link)), ...parts.slice(index + 1))
+    }
+  }
+  const masterProvenance = provenance(relative(checkout, source)).file
   const projectRoot = await realpath(checkout)
   const master = await realpath(source)
   const masterDir = dirname(source)
@@ -392,11 +414,13 @@ async function copyHandoutResources({ source, checkout, handoutRoot }) {
     const actual = await realpath(from)
     if (!within(projectRoot, actual)) throw new Error(`handout resource escapes the assignment source: ${ref}`)
     if (!(await stat(actual)).isFile()) throw new Error(`handout resource must name a literal project file: ${ref}`)
-    if (actual === master || /(?:^|[/. _-])solutions?(?:[/. _-]|$)/i.test(ref)) {
+    const origin = provenance(relative(checkout, from))
+    if (actual === master || origin.file === masterProvenance
+      || origin.paths.some(file => /(?:^|[/. _-])solutions?(?:[/. _-]|$)/i.test(file))) {
       throw new Error(`handout resource names an authored master or solution: ${ref}`)
     }
     const bytes = await readFile(actual)
-    if (/\.(?:qmd|md|rmd|html?)$/i.test(ref)
+    if ([ref, ...origin.paths].some(file => /\.(?:qmd|md|rmd|html?)$/i.test(file))
       && /(?:^\s*:::+[^\n]*\b(?:callout-solution|solution)\b|\bclass\s*=\s*["'][^"']*\b(?:callout-solution|solution)\b)/mi.test(bytes.toString('utf8'))) {
       throw new Error(`handout resource contains solution blocks: ${ref}`)
     }
@@ -503,7 +527,7 @@ export async function deriveClassroomHandout(
     await execFileAsync('python3', [generator, source, output], { cwd: checkout, timeout: 30000, maxBuffer: 10 * 1024 * 1024 })
     await copyHandoutReferences({ source, output, checkout, handoutRoot })
     await carryDeclaredEchoDefault({ checkout, handoutRoot })
-    await copyHandoutResources({ source, checkout, handoutRoot })
+    await copyHandoutResources({ source, checkout, handoutRoot, lifecycle, buildTree })
     if (assignmentId) {
       await bindHandoutRouting({
         output, handoutRoot,
