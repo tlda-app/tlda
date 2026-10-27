@@ -12,7 +12,9 @@ const originalProcess = `  const process = async (context, inputs) => {
 const prelude = `webROjs = {\n  const ensureWebR = () => {};\n${originalProcess}\n  return { process };\n}`
 const data = { contents: [{cellName:'webr-prelude',source:prelude}, {cellName:'another-cell',source:'untouched = "π"'}] }
 const encoded = value => Buffer.from(JSON.stringify(value)).toString('base64')
-const html = `<html><head></head><body class="reveal"><h1>Unchanged deck</h1><script type="ojs-module-contents">${encoded(data)}</script></body></html>`
+const block = attr => `<script type="webr-8-contents">${encoded({code:'1+1',attr})}</script>`
+const baseHtml = `<html><head></head><body class="reveal"><h1>Unchanged deck</h1><script type="ojs-module-contents">${encoded(data)}</script></body></html>`
+const html = baseHtml.replace('</body>',block({edit:true,autorun:true})+'</body>')
 const decode = value => JSON.parse(Buffer.from(value.match(/type="ojs-module-contents">\s*([^<]+)/)[1].trim(),'base64').toString())
 
 test('only the recognized shared-R prelude changes; publication and ordinary HTML stay unchanged', () => {
@@ -23,6 +25,11 @@ test('only the recognized shared-R prelude changes; publication and ordinary HTM
   assert.ok(changed.includes('<h1>Unchanged deck</h1>'))
   assert.equal(deferLiveRUntilRun(changed),changed)
   assert.equal(deferLiveRUntilRun('<p>No live R</p>'),'<p>No live R</p>')
+  assert.equal(deferLiveRUntilRun(baseHtml),baseHtml)
+  for (const attr of [{edit:false,autorun:true},{edit:true,runbutton:false},{edit:true,eval:false}]) {
+    const withoutRun=baseHtml.replace('</body>',block(attr)+'</body>')
+    assert.equal(deferLiveRUntilRun(withoutRun),withoutRun)
+  }
   assert.equal(decode(injectSlidesBridge(html,{publication:true})).contents[0].source,prelude)
   assert.match(decode(injectSlidesBridge(html)).contents[0].source,/tlda-live-r-on-demand/)
 })
@@ -34,17 +41,17 @@ function harness(source) {
   const indicatorContainer={classList:{add(){},remove(){}}}
   class WebREvaluator {
     constructor(r,context){ assert.equal(r,runtime); this.context=context; this.container={context} }
-    async process(){calls.push(this.context.code);runtime.values.push(this.context.code)}
+    async process(inputs){calls.push({code:this.context.code,inputs});runtime.values.push(inputs.value ?? this.context.code);if(inputs.wait) await inputs.wait}
   }
-  const process = new Function('document','indicatorContainer','ensureWebR','WebREvaluator',source+'\nreturn process;')(
+  const process = new Function('document','indicatorContainer','ensureWebR','WebREvaluator',source.replace('TLDA_RUN_CELL_IDS','["webr-8-contents"]')+'\nreturn process;')(
     document,indicatorContainer,async()=>{bootCount++;return runtime},WebREvaluator)
   const first={code:'setup-one',options:{}},second={code:'setup-two',options:{}}
-  const visible={code:'before-edit',options:{},indicator:{finished(){finished++}}}
+  const visible={code:'before-edit',options:{id:'webr-8-contents'},indicator:{finished(){finished++}}}
   return {process,first,second,visible,calls,runtime,get bootCount(){return bootCount},get finished(){return finished},
     commit(context,commit=true){listeners.get('input')?.({target:{value:context},detail:{commit}})}}
 }
 
-test('startup and unrelated input do not boot R; first Run preserves setup order and executes the clicked cell once',async()=>{
+test('startup and typing do not boot R; first Run preserves setup and every evaluation input',async()=>{
   const h=harness(LIVE_R_PROCESS)
   const jobs=[h.process(h.first,{}),h.process(h.second,{}),h.process(h.visible,{})]
   await Promise.resolve()
@@ -56,18 +63,32 @@ test('startup and unrelated input do not boot R; first Run preserves setup order
   assert.equal(h.bootCount,0)
   h.commit(h.visible)
   h.visible.code='edited-first-run'
-  // OJS sees the same input event: it must reuse the queued evaluation.
-  assert.equal(h.process(h.visible,{}),jobs[2])
-  await Promise.all(jobs)
-  assert.deepEqual(h.calls,['setup-one','setup-two','edited-first-run'])
+  const clicked=h.process(h.visible,{value:21})
+  assert.notEqual(clicked,jobs[2])
+  await Promise.all([...jobs,clicked])
+  assert.deepEqual(h.calls.map(x=>x.code),['setup-one','setup-two','edited-first-run','edited-first-run'])
+  assert.equal(h.calls[3].inputs.value,21)
   h.visible.code='later-slide'
-  await h.process(h.visible,{})
-  assert.deepEqual(h.runtime.values,['setup-one','setup-two','edited-first-run','later-slide'])
+  let release
+  const wait=new Promise(r=>{release=r})
+  const old=h.process(h.visible,{value:41,wait})
+  await Promise.resolve()
+  const latest=h.process(h.visible,{value:42})
+  await latest
+  release();await old
+  assert.deepEqual(h.runtime.values,['setup-one','setup-two','edited-first-run',21,41,42])
+})
+
+test('a manual Run before its process registration opens the same boot gate',async()=>{
+  const h=harness(LIVE_R_PROCESS)
+  h.commit(h.visible)
+  await h.process(h.visible,{value:7})
+  assert.equal(h.calls[0].inputs.value,7)
 })
 
 test('counterfactual: the original prelude starts R during startup with no Run event',async()=>{
   const h=harness(originalProcess)
   await Promise.all([h.process(h.first,{}),h.process(h.visible,{})])
   assert.equal(h.bootCount,2)
-  assert.deepEqual(h.calls,['setup-one','before-edit'])
+  assert.deepEqual(h.calls.map(x=>x.code),['setup-one','before-edit'])
 })
