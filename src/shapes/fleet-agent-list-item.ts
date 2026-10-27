@@ -23,3 +23,14 @@ export function sameListItemProps(a: ListItemProps, b: ListItemProps) {
     && a.knownProjects === b.knownProjects && a.clock === b.clock && a.onCycle === b.onCycle && a.startDrag === b.startDrag
     && a.tasks.length === b.tasks.length && a.tasks.every((task, i) => task === b.tasks[i])
 }
+
+// An agent's copy carrying its sort keys, reused while its row object and time
+// bucket are the same. A fresh copy on every recompute gave every row a new
+// `agent` on every agents update anywhere in the fleet, so every row rendered.
+export function sortableAgent<T extends object>(cache: WeakMap<object, any>, agent: T, ts: number, band: string, enteredAt: number) {
+  const kept = cache.get(agent)
+  if (kept && kept._band === band && kept._bandEnteredAt === enteredAt) return kept as T & { _ts: number; _band: string; _bandEnteredAt: number }
+  const sortable = { ...agent, _ts: ts, _band: band, _bandEnteredAt: enteredAt }
+  cache.set(agent, sortable)
+  return sortable
+}

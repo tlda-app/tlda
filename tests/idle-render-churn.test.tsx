@@ -64,3 +64,14 @@ test("a daemon going down re-renders its agents' rows at once, showing the outag
   assert.match(toFleetAgentDirectoryRow(agent).activityHealth, /activity unavailable/, 'and the re-rendered row shows the outage')
   clearDaemonCapabilities()
 })
+
+test("an agents update elsewhere in the fleet leaves a row's agent the same object", async () => {
+  const { sortableAgent } = await import('../src/shapes/fleet-agent-list-item')
+  const cache = new WeakMap()
+  const row = { id: 'fleet:a', last_active: '2026-10-26T19:00:00Z' }
+  const first = sortableAgent(cache, row, 1, 'now', 100)
+  assert.equal(sortableAgent(cache, row, 1, 'now', 100), first, 'same row object, same bucket: the same copy, so the row memo holds')
+  assert.notEqual(sortableAgent(cache, row, 1, '1m', 200), first, 'its bucket ticking over is a change')
+  const replaced = { ...row }
+  assert.notEqual(sortableAgent(cache, replaced, 1, '1m', 200), sortableAgent(cache, row, 1, '1m', 200), 'a replaced row object is a change')
+})

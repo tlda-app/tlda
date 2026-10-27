@@ -18,7 +18,7 @@ import {
 } from 'tldraw'
 import { fleetAgentsProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { useState, useCallback, useMemo, useRef, useEffect, memo, forwardRef, useContext, type CSSProperties } from 'react'
-import { sameListItemProps } from './fleet-agent-list-item'
+import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
@@ -736,6 +736,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // when its displayed value actually ticks over, jumping to the TOP of the new
   // bucket.
   const bandStateRef = useRef<Map<string, { band: string; enteredAt: number }>>(new Map())
+  // Each agent's sortable copy, kept while its row object and bucket are the same.
+  const sortableRef = useRef<WeakMap<object, any>>(new WeakMap())
 
   const sortedAgents = useMemo(() => {
     const now = Date.now()
@@ -750,7 +752,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       const prev = bandStateRef.current.get(a.id)
       if (!prev || prev.band !== band) bandStateRef.current.set(a.id, { band, enteredAt: now })
       const enteredAt = bandStateRef.current.get(a.id)!.enteredAt
-      list.push({ ...a, _ts: ts, _band: band, _bandEnteredAt: enteredAt })
+      list.push(sortableAgent(sortableRef.current, a, ts, band, enteredAt))
     }
     // Drop state for agents that have left the list so the map doesn't grow.
     for (const id of bandStateRef.current.keys()) if (!liveIds.has(id)) bandStateRef.current.delete(id)
