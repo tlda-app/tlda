@@ -100,6 +100,7 @@ import { sendDaemonHelloProjectHeads } from './lib/daemon-hello-project-heads.mj
 import { bookNeighboursForMember, deriveBookCollections } from './lib/book-collections.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, describeStuckEntry, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner, staleSourceSyncEntries } from './lib/source-sync-conflicts.mjs'
 import { createSourceRoomDaemon, sourceRoomDaemonKey } from './lib/source-room-daemon.mjs'
+import { requireTeachingOperation } from '../shared/teaching-guard.mjs'
 import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { clearSourceEditsForAgent, recordSourceEditActivity, recordSourceEditTurnEnded } from './lib/source-edit-activity.mjs'
 import { killAllBuilds, setShadowMirrorHandler, adoptShadowHistoryRef, setCacheFailureNotifier } from './lib/build-runner.mjs'
@@ -314,6 +315,9 @@ function sourceRoomGitManager(project) {
     bindingsFile: join(getProjectDir(project), '.source-room', 'git-bindings.json'),
     daemonId: sourceRoomDaemonKey(project),
     preserveAcceptedBuildTree: true,
+    // This manager owns only persisted source-room edit transactions. Machine
+    // daemon recovery has no such origin evidence and stays unknown.
+    recoveryOperation: 'edit',
     // The browser leg has no observed identity in this pipeline, so its
     // commits stamp the gap explicitly rather than inventing an actor.
     // Held work, not unrecorded history.
@@ -12306,6 +12310,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
   if (type === 'adopt-shadow-history-ref') {
     const { project, ref, head } = msg
     try {
+      await requireTeachingOperation('relink', { ...(msg.teaching || {}), target: project })
       const parsed = parseHistorySeedRef(ref, ws._daemonKey)
       if (!parsed || parsed.revision !== head) throw new Error(`invalid history seed ref for ${ws._daemonKey || 'unknown daemon'}`)
       const git = await (await sourceLifecycleStore(project)).gitRepository()

@@ -97,6 +97,7 @@ import { mergeAbort, mergeContinue, mergeReplay, mergeStatus } from '../server/l
 import { resolveMainDaemonScript } from '../shared/daemon-identity.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
 import { rebuildAcceptedRevisionAndWait } from '../shared/accepted-revision-rebuild.mjs'
+import { requireTeachingOperation } from '../shared/teaching-guard.mjs'
 import { bookSourceBindings, resolveBookProject, bookMainDirectory } from './lib/book-path.mjs'
 
 // --- Argument parsing ---
@@ -298,7 +299,7 @@ const VALUE_FLAGS = new Set([
   'source', 'handout', 'solutions', 'solutions-version', 'handout-filter', 'solution-filter',
   'homework-root', 'homework', 'project-prefix', 'quarto-bin',
   'handout-generator', 'support-file', 'extension', 'work-dir',
-  'to', 'subdir', 'url', 'accepted-revision', 'tree',
+  'to', 'subdir', 'url', 'accepted-revision', 'tree', 'teaching-message-id',
   // The preview destination's. A flag that is not here returns `true` rather
   // than its value, silently -- `--to-preview tlda-pic` gave `previewApp ===
   // true` and the first thing to actually USE the value threw
@@ -505,7 +506,7 @@ export async function finishCliOperation(label, operation, {
 
 async function api(method, path, body = null, { timeoutMs = 30000, token = getToken(), headers = {} } = {}) {
   return tldaFetch(path, {
-    method, body, timeoutMs, headers,
+    method, body, timeoutMs, headers: { ...cliTeachingHeaders(), ...headers },
     server: getServer(),
     environmentName: getActiveEnvName(),
     token,
@@ -1140,6 +1141,7 @@ async function cmdBookPath() {
  * attaches to that branch rather than refusing, which is the same rule one level down.
  */
 async function cmdBookLinkManifest() {
+  await requireTeachingOperation('base-propagation', cliTeachingOverride())
   const dirArg = getPositional(1) || '.'
   let dir
   try {
@@ -1255,6 +1257,7 @@ function runGitForBookLink(cwd, args) {
 }
 
 async function cmdScratch() {
+  await requireTeachingOperation('relink', cliTeachingOverride())
   const filePath = getPositional(0)
   if (!filePath) {
     console.error('Usage: tlda project scratch <file.md> [--title "Title"]')
@@ -1312,6 +1315,7 @@ async function cmdScratch() {
 }
 
 async function cmdCreate() {
+  await requireTeachingOperation('relink', cliTeachingOverride())
   const name = getPositional(0)
   const rootArgs = getPositionals().slice(1)
   // RELINKING AN EXISTING PROJECT DOES NOT REQUIRE RESTATING ITS DOCUMENTS.
@@ -1745,6 +1749,7 @@ async function cmdCreate() {
 }
 
 async function cmdPush() {
+  await requireTeachingOperation('relink', cliTeachingOverride())
   const name = getPositional(0) || await inferProjectName()
   if (!name) exitNotLinkedHere('tlda project push <name>')
 
@@ -1850,6 +1855,7 @@ async function cmdUnlink() {
  * whose tree already equals the branch's submits nothing.
  */
 async function cmdProjectAdd() {
+  await requireTeachingOperation('relink', cliTeachingOverride())
   const files = getPositionals()
   if (!files.length) {
     console.error('Usage: tlda project add <file> [file ...] [--project <name>] [--from <branch>]')
@@ -2785,6 +2791,7 @@ function verifyDeclaredLaunchdJobsRunning(jobs) {
 }
 
 async function cmdConfigApply() {
+  if (!hasFlag('dry-run')) await requireTeachingOperation('config-apply', cliTeachingOverride())
   const applyLog = beginConfigApplyLog(CONFIG_DIR)
   const dryRun = hasFlag('dry-run')
   const only = getFlag('only')
@@ -2795,7 +2802,7 @@ async function cmdConfigApply() {
   }
   if (getFlag('only') === 'imac-role') {
     const { applyMacRoleConfig } = await import('./lib/config-apply-mac-role.mjs')
-    await applyMacRoleConfig({ role: join(homedir(), 'apps/tlda'), file: getFlag('from'), dryRun: hasFlag('dry-run'), applyLog })
+    await applyMacRoleConfig({ role: join(homedir(), 'apps/tlda'), file: getFlag('from'), dryRun: hasFlag('dry-run'), applyLog, teaching: cliTeachingOverride() })
     return
   }
   requireLaunchd()
@@ -4006,6 +4013,7 @@ async function cmdStatus() {
 }
 
 async function cmdBuild() {
+  await requireTeachingOperation('rebuild', cliTeachingOverride())
   const name = getPositional(0) || await inferProjectName()
   if (!name) exitNotLinkedHere('tlda build <name>')
   if (hasFlag('accepted-revision')) {
@@ -4185,6 +4193,7 @@ async function cmdClassroomSetup() {
     console.log(COMMAND_HELP.classroom)
     return
   }
+  await requireTeachingOperation('relink', cliTeachingOverride())
   const courseId = requiredClassroomSetupFlag('course')
   const courseTitle = requiredClassroomSetupFlag('course-title')
   const instructorPreferredName = requiredClassroomSetupFlag('instructor-preferred-name')
@@ -4587,6 +4596,7 @@ async function fetchAgentsByExactCwd(cwd, { apiImpl = api } = {}) {
 }
 
 async function cmdMoveProject() {
+  if (!hasFlag('dry-run')) await requireTeachingOperation('relink', cliTeachingOverride())
   const name = getPositional(0) || await inferProjectName()
   const targetConfig = getPositional(1)
   if (!name || !targetConfig) {
@@ -5369,7 +5379,18 @@ export async function messageLocalAgent(name, text, {
 }
 
 async function callLocalDaemonLifecycle(op, params = {}, { socketPath = FLEET_DAEMON_SOCKET, timeoutMs = null, onEvent = null } = {}) {
-  return callLocalDaemonRpc(op, params, { socketPath, timeoutMs, onEvent })
+  const guarded = ['project-source-link', 'project-rebuild', 'project-publish-revision'].includes(op)
+  return callLocalDaemonRpc(op, guarded ? { ...params, teaching: cliTeachingOverride() } : params, { socketPath, timeoutMs, onEvent })
+}
+
+function cliTeachingOverride() {
+  for (const flag of ['teaching-override', 'teaching-message-id']) if (args.filter(value => value === `--${flag}`).length > 1) throw new Error(`duplicate --${flag}`)
+  return { override: hasFlag('teaching-override'), ...(hasFlag('teaching-message-id') ? { messageId: getFlag('teaching-message-id') } : {}) }
+}
+
+function cliTeachingHeaders() {
+  const teaching = cliTeachingOverride()
+  return { ...(teaching.override ? { 'X-Tlda-Teaching-Override': 'true' } : {}), ...(teaching.messageId !== undefined ? { 'X-Tlda-Teaching-Message-Id': teaching.messageId } : {}) }
 }
 
 function printMintLifecycleEvent(event, data = {}) {

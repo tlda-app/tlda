@@ -1,4 +1,4 @@
-export async function rebuildLinkedProject(sourceSync, project) {
+export async function rebuildLinkedProject(sourceSync, project, teaching = {}) {
   if (!project) throw new Error('project is required')
   if (!sourceSync.getSourceDir(project)) {
     // Name what IS buildable here, because the obvious way to find a project
@@ -18,5 +18,5 @@ export async function rebuildLinkedProject(sourceSync, project) {
         : `Nothing is bound here; \`tlda project link\` binds a checkout.`),
     )
   }
-  return sourceSync.submit(project, { forceRebuild: true })
+  return sourceSync.submit(project, { forceRebuild: true, explicitOperation: 'rebuild', teaching })
 }

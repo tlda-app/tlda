@@ -24,6 +24,7 @@ set -u
 
 ROLE="$HOME/apps/tlda"
 DATA="$ROLE/data"
+node "$ROLE/checkout/shared/teaching-guard.mjs" config-apply "$@" || exit 1
 
 for f in server.yaml daemon.yaml; do
   src="$ROLE/config/deployments/imac-preview/$f"

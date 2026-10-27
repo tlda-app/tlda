@@ -69,6 +69,7 @@ import { SOURCE_TOOL, VIEW_TOOL } from './lib/document-tools.mjs'
 import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
 import { rebuildAcceptedRevisionAndWait } from '../shared/accepted-revision-rebuild.mjs'
+import { requireTeachingOperation } from '../shared/teaching-guard.mjs'
 
 const TLDA_TOKEN = resolveToken();
 const TLDA_AUTH_HEADERS = TLDA_TOKEN ? { 'Authorization': `Bearer ${TLDA_TOKEN}` } : {};
@@ -2257,6 +2258,8 @@ const listTools = () => ({
         properties: {
           project: { type: 'string', description: 'Project name in tlda' },
           revision: { type: 'string', description: 'Full exact accepted source revision hash' },
+          teachingOverride: { type: 'boolean', description: 'ONLY when Skip is actively talking to this agent and requested this operation; requires teachingMessageId.' },
+          teachingMessageId: { type: 'string', description: 'Canonical Skip requesting message ID for the teaching override.' },
         },
         required: ['project', 'revision'],
       },
@@ -2268,6 +2271,8 @@ const listTools = () => ({
         type: 'object',
         properties: {
           project: { type: 'string', description: 'Project name in tlda' },
+          teachingOverride: { type: 'boolean', description: 'ONLY when Skip is actively talking to this agent and requested this operation; requires teachingMessageId.' },
+          teachingMessageId: { type: 'string', description: 'Canonical Skip requesting message ID for the teaching override.' },
         },
         required: ['project'],
       },
@@ -3256,8 +3261,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
   if (name === 'rebuild_accepted_revision') {
     try {
+      const teaching = { override: args?.teachingOverride ?? false, ...(args?.teachingMessageId !== undefined ? { messageId: args.teachingMessageId } : {}) }
+      await requireTeachingOperation('rebuild', { ...teaching, target: args?.project })
       const result = await rebuildAcceptedRevisionAndWait(
-        (method, path, body) => _tldaFetch(path, { method, body, server: TLDA_SERVER, token: TLDA_TOKEN }),
+        (method, path, body) => _tldaFetch(path, { method, body, server: TLDA_SERVER, token: TLDA_TOKEN,
+          headers: { ...(teaching.override ? { 'X-Tlda-Teaching-Override': 'true' } : {}), ...(teaching.messageId !== undefined ? { 'X-Tlda-Teaching-Message-Id': teaching.messageId } : {}) } }),
         args?.project, args?.revision,
       );
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
@@ -3276,7 +3284,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       // If not already building (and not just a status check), trigger a new build
       if (!isBuilding && name !== 'build_status') {
-        await callLocalDaemonRpc('project-rebuild', { project: doc }, { socketPath: TLDA_DAEMON_SOCKET });
+        const teaching = { override: args?.teachingOverride ?? false, ...(args?.teachingMessageId !== undefined ? { messageId: args.teachingMessageId } : {}) }
+        await requireTeachingOperation('rebuild', { ...teaching, target: doc })
+        await callLocalDaemonRpc('project-rebuild', { project: doc, teaching }, { socketPath: TLDA_DAEMON_SOCKET });
       }
 
       // Poll until build completes (or if already building, wait for it)

@@ -100,6 +100,7 @@ import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { createGitProjectSync } from '../daemon/git-project-sync.mjs'
 import { createDaemonGitExecutor } from '../daemon/git-executor.mjs'
 import { rebuildLinkedProject } from '../daemon/project-rebuild.mjs'
+import { requireTeachingOperation } from '../shared/teaching-guard.mjs'
 import { resolveMintCwd } from '../daemon/mint-cwd.mjs'
 import { createJsonlIngestor } from '../daemon/jsonl-ingestor.mjs'
 import { actionForSymptom, notificationIsStale, performNotificationSymptomAction, suggestRestartDue } from '../daemon/notification-symptom-action.mjs'
@@ -683,7 +684,7 @@ const sourceSync = createGitSyncManager({
     const agent = resolveProposalEditor(sourceDir, members)
     return agent ? { actor: agent } : { unknown: 'no-observed-edit' }
   },
-  onProposalSubmitted: async ({ project, sourceDir, revision, proposalRef, members = null, forceRebuild = false }) => {
+  onProposalSubmitted: async ({ project, sourceDir, revision, proposalRef, members = null, forceRebuild = false, explicitOperation, teaching }) => {
     const editedBy = resolveProposalEditor(sourceDir, members)
     // Measured on Skip's deck, 2026-10-20/21, 144 confirmations that timed out
     // at the 15 s default: 136 were processed by the server AFTER the deadline
@@ -698,7 +699,7 @@ const sourceSync = createGitSyncManager({
     let errorText = null
     try {
       recordSourceTiming('source-proposal-confirmation', { phase: 'start', project, revision, proposalRef, startedAt })
-      const admitted = await sendMsgWithReply({ type: 'source-proposal-admit', project, revision, ref: proposalRef, retry_terminal: forceRebuild, ...(editedBy ? { editedBy } : {}) }, { timeoutMs: PROPOSAL_ADMIT_CONFIRM_TIMEOUT_MS })
+      const admitted = await sendMsgWithReply({ type: 'source-proposal-admit', project, revision, ref: proposalRef, retry_terminal: forceRebuild, ...(editedBy ? { editedBy } : {}), ...(explicitOperation ? { explicitOperation, teaching } : {}) }, { timeoutMs: PROPOSAL_ADMIT_CONFIRM_TIMEOUT_MS })
       if (!admitted?.ok) throw new Error(`${project}: server did not confirm proposal admission`)
       log.info(`${project}: proposal admission confirmed id=${admitted.submissionId} state=${admitted.state} started_once=${admitted.startedOnce} lifecycle_present=${admitted.lifecyclePresent} reason=${admitted.terminalReason || 'none'}`)
       outcome = 'confirmed'
@@ -874,7 +875,8 @@ function assertLinkNamesThisDaemonsServer(project, named) {
     + `To link to ${named}, run under a daemon that serves it (set TLDA_ENV and TLDA_CONFIG_DIR for that environment).`)
 }
 
-async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, continueServerSourceHead = false, preflightOnly = false, server = null, token = null }) {
+async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, continueServerSourceHead = false, preflightOnly = false, server = null, token = null, teaching = {} }) {
+  if (!preflightOnly && projectMetadata?.name === project) await requireTeachingOperation('relink', { ...teaching, target: project })
   if (!project || !sourceDir) throw new Error('project and sourceDir are required')
   assertLinkNamesThisDaemonsServer(project, server)
   sourceSync.assertCanBindSource(project, sourceDir, { sourceOwner, documentRoots })
@@ -960,7 +962,7 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
       }
     }
     if (!serverHistoryContained && sourceOwner) {
-      const settled = await sourceSync.settleSourceOwner(sourceOwner)
+      const settled = await sourceSync.settleSourceOwner(sourceOwner, { explicitOperation: 'relink', teaching })
       if (!settled?.ok || !settled.revision) {
         throw new Error(`${project} was not linked: source owner ${sourceOwner} did not settle (${settled?.status || 'unknown'})`)
       }
@@ -968,8 +970,8 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
         project,
         log,
         prepareSeed: async () => ({ repositoryDir: sourceDir, head: settled.revision }),
-        pushSeed: history => sourceSync.pushHistorySeed(project, history.repositoryDir, history.head, server, token || undefined, true),
-        confirmAdoption: ({ head, ref }, attempt) => sendMsgWithReply({ type: 'adopt-shadow-history-ref', project, head, ref }, { linkTiming: { kind: 'source-link-adoption', project, revision: head, ref, ...attempt } }),
+        pushSeed: history => sourceSync.pushHistorySeed(project, history.repositoryDir, history.head, server, token || undefined, true, 'filtered', teaching),
+        confirmAdoption: ({ head, ref }, attempt) => sendMsgWithReply({ type: 'adopt-shadow-history-ref', project, head, ref, teaching }, { linkTiming: { kind: 'source-link-adoption', project, revision: head, ref, ...attempt } }),
       })
     } else if (!serverHistoryContained) {
       await seedAndConfirmHistory({
@@ -989,12 +991,12 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
         pushSeed: async history => {
           let first = null
           for (const [index, spec] of historySeedPushSpecs(history).entries()) {
-            const pushed = await sourceSync.pushHistorySeed(project, spec.repositoryDir, spec.revision, server, token || undefined, false, index === 0 ? 'filtered' : 'prime')
+            const pushed = await sourceSync.pushHistorySeed(project, spec.repositoryDir, spec.revision, server, token || undefined, false, index === 0 ? 'filtered' : 'prime', teaching)
             first ??= pushed
           }
           return first
         },
-        confirmAdoption: ({ head, ref }, attempt) => sendMsgWithReply({ type: 'adopt-shadow-history-ref', project, head, ref }, { linkTiming: { kind: 'source-link-adoption', project, revision: head, ref, ...attempt } }),
+        confirmAdoption: ({ head, ref }, attempt) => sendMsgWithReply({ type: 'adopt-shadow-history-ref', project, head, ref, teaching }, { linkTiming: { kind: 'source-link-adoption', project, revision: head, ref, ...attempt } }),
       })
     }
   }
@@ -1069,6 +1071,7 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
   // names nothing the daemon's values still govern.
   const submission = await sourceSync.submit(project, {
     forceRebuild,
+    explicitOperation: 'relink', teaching,
     ...(server ? { serverOverride: server } : {}),
     ...(token ? { tokenOverride: token } : {}),
   })
@@ -1088,18 +1091,20 @@ async function rpcUnlinkProjectSource({ project, sourceDir }) {
   return result
 }
 
-async function rpcRebuildProject({ project }) {
-  return rebuildLinkedProject(sourceSync, project)
+async function rpcRebuildProject({ project, teaching = {} }) {
+  await requireTeachingOperation('rebuild', { ...teaching, target: project })
+  return rebuildLinkedProject(sourceSync, project, teaching)
 }
 
 // Republish a revision the project's repository already holds. `project-rebuild`
 // publishes the working tree, so it cannot be used on a checkout somebody else
 // is editing; this one reads the commit from the object database and leaves the
 // tree, the branch and the binding alone.
-async function rpcPublishProjectRevision({ project, revision }) {
+async function rpcPublishProjectRevision({ project, revision, teaching = {} }) {
+  await requireTeachingOperation('base-propagation', { ...teaching, target: project })
   if (!project) throw new Error('project is required')
   if (!revision) throw new Error('revision is required')
-  return sourceSync.publishRevision(project, revision)
+  return sourceSync.publishRevision(project, revision, teaching)
 }
 
 fs.watchFile(PROJECT_WORLDS_FILE, { interval: 500 }, () => applyProjectWorldOwnership('registry-change'))

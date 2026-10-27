@@ -13,6 +13,26 @@ export function credentialFreeGitUrl(value) {
   return url.href
 }
 
+export function sourceOperationGitOptions(target, operation, teaching = {}, options = {}) {
+  const url = httpUrl(credentialFreeGitUrl(target))
+  if (!url) return options
+  const env = { ...(options.env || process.env) }
+  let count = Number(env.GIT_CONFIG_COUNT || 0)
+  if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid Git environment configuration count')
+  const headers = [`X-Tlda-Source-Operation: ${operation || 'unknown'}`]
+  if (teaching.override === true) headers.push('X-Tlda-Teaching-Override: true')
+  if (teaching.messageId !== undefined) {
+    if (typeof teaching.messageId !== 'string' || !/^[1-9]\d*$/.test(teaching.messageId)) throw new Error('invalid teaching message ID for source push')
+    headers.push(`X-Tlda-Teaching-Message-Id: ${teaching.messageId}`)
+  }
+  for (const header of headers) {
+    env[`GIT_CONFIG_KEY_${count}`] = `http.${url.href}.extraHeader`
+    env[`GIT_CONFIG_VALUE_${count++}`] = header
+  }
+  env.GIT_CONFIG_COUNT = String(count)
+  return { ...options, env }
+}
+
 /** Keep transport credentials in this Git child's environment, never its argv. */
 export function gitHttpInvocation(args, options = {}) {
   const headers = new Map()

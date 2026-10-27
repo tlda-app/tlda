@@ -21,8 +21,9 @@ The guarded receive hooks read one deployment-owned schedule at
 `<deploy-root>/config/teaching-windows.json`. The evaluator and shell adapter
 are versioned in the deployment root's `_utils` repository. Missing or malformed
 configuration refuses deployment, including when an override was supplied.
-The schedule declares an IANA `timeZone`, `leadMinutes`, and nonempty `windows`
-with `days` (`Sun` through `Sat`), `start`, and `end` in `HH:MM`. The protected
+The schedule declares an IANA `timeZone`, `leadMinutes`, nonempty `windows`,
+and the operation durations and measurements shown below. Windows have `days`
+(`Sun` through `Sat`), `start`, and `end` in `HH:MM`. The protected
 interval includes its start minus the lead and excludes its end. Windows and
 their lead must stay within one local day. For example, this generic schedule
 protects Monday 08:30 through 10:00 in the configured timezone:
@@ -31,13 +32,37 @@ protects Monday 08:30 through 10:00 in the configured timezone:
 {
   "timeZone": "America/New_York",
   "leadMinutes": 30,
-  "windows": [{ "days": ["Mon"], "start": "09:00", "end": "10:00" }]
+  "windows": [{ "days": ["Mon"], "start": "09:00", "end": "10:00" }],
+  "expectedSeconds": {
+    "deploy": 900, "relink": 900, "base-propagation": 900,
+    "rebuild": 600, "config-apply": 300
+  },
+  "measurements": {
+    "deploy": { "longestSeconds": 120, "source": "EXAMPLE: retained deploy receipt and seven-day observation window" },
+    "relink": { "longestSeconds": 60, "source": "EXAMPLE: retained relink receipt and seven-day observation window" },
+    "base-propagation": { "longestSeconds": null, "source": "EXAMPLE: no retained sample; explicit 900-second floor only" },
+    "rebuild": { "longestSeconds": 90, "source": "EXAMPLE: request-through-terminal build receipt and seven-day observation window" },
+    "config-apply": { "longestSeconds": 30, "source": "EXAMPLE: actual apply receipt and seven-day observation window" }
+  }
 }
 ```
 
+For each operation, the maintainer records the longest measured duration in
+retained logs from the preceding seven days, doubles it, rounds up to a whole
+minute, and takes the greater of that value and its floor. Floors are 900 seconds
+for deploy, relink and base propagation, 600 for rebuild and 300 for config apply.
+The evaluator verifies that arithmetic for all five entries. Only base propagation
+permits a null measurement, explicitly recording no retained sample and using its
+900-second floor. A source must identify the receipts, observation window and
+coverage limits; the evaluator cannot establish the completeness of retained logs.
+Use the generic deploy maximum across targets with the current single deploy
+operation. Callers cannot lower these deployment-owned values.
+
 During a protected interval, a push is refused before validation, building,
 forwarding, or runtime changes. The refusal says Skip is teaching and gives the
-exact local window end, timezone and UTC offset. Receive logs record the
+exact local window end, timezone and UTC offset. An operation also refuses before
+the window if its expected completion reaches or crosses protected time. Receipts
+record the operation, expected seconds, expected end, measurement source,
 observed time and schedule hash. Git may transfer quarantined objects before
 the hook runs; refusal does not change the deployment ref.
 
@@ -68,7 +93,7 @@ SHA-256 hashes in the existing private `config/deploy.json`:
 }
 ```
 
-The receiver verifies both pins at admission and immediately before stopping the
+The receiver requires evaluator protocol version 2 and verifies both pins at admission and immediately before stopping the
 role. Its existing input snapshot also prevents the declared pins changing during
 a build. This is one schedule authority with installed copies, not independently
 maintained schedules. Record the source commit, schedule hash, destination hashes
@@ -84,12 +109,68 @@ Late refusal can leave an earlier coupled target or the server already changed;
 a post-receive runtime refusal cannot unaccept Git's ref. Its message reports that
 partial state. Recovery and rollback keep their existing semantics.
 
-This protects the receive path, including `local-runtime-only` and
-`preview-content`. Configuration apply, direct role start/stop, client refresh,
-and document rebuilds use separate paths and are not enforced by these hooks.
-They remain subject to the teaching-time operating rule. Hook installation and
-isolated tests are not evidence of live enforcement; verify the installed path
-with an attended receive rejection and inspect its push log.
+### Explicit source and configuration operations
+
+The app uses the same evaluator and schedule for explicit rebuild, relink,
+base-propagation and config-apply entrypoints. Ordinary edit-triggered builds
+remain unguarded for every actor. No human identity exception is inferred.
+The CLI, MCP rebuild tools, daemon lifecycle RPCs, HTTP rebuild and source-owner
+routes, source proposal admission, and preview configuration apply enforce the
+appropriate operation before their first effect. Read-only preflights and dry
+runs remain available. Direct role start/stop, recovery and client refresh retain
+their existing semantics; these are not newly guarded entrypoints.
+
+Each CLI, server and daemon process must load deployment-owned absolute paths
+and the evaluator hash:
+
+```bash
+TLDA_TEACHING_GUARD_HELPER=<absolute-installed-evaluator>
+TLDA_TEACHING_SCHEDULE=<absolute-installed-authoritative-schedule>
+TLDA_TEACHING_HELPER_SHA256=<reviewed-evaluator-sha256>
+```
+
+These are process configuration, never request-supplied paths. Missing wiring,
+a hash mismatch, an evaluator older than protocol version 2, or invalid schedule
+data refuses explicit operations. Ordinary source edits do not require that
+configuration. CLI overrides use the same conversation rule and paired
+`--teaching-override --teaching-message-id <Skip-message-id>` options. MCP rebuild
+arguments are `teachingOverride` and `teachingMessageId`; HTTP uses paired
+`X-Tlda-Teaching-Override: true` and `X-Tlda-Teaching-Message-Id` headers. The ID is
+logged, not independently authenticated as a conversation.
+
+The existing source transport carries `explicitOperation` and `teaching` in the
+admission message. Git HTTP carries `X-Tlda-Source-Operation` (`edit`, `rebuild`,
+`relink` or `base-propagation`) and any paired teaching headers in URL-scoped Git
+configuration. The server checks receive discovery and POST before repository
+effects, the proposal pre-receive hook checks before ref publication, and the
+server rechecks before the first automatic queue admission. The later control
+message rechecks too. Fetch/upload-pack remains unchanged.
+
+Missing or unknown source operation metadata is an explicit refusal, including
+outside teaching time. This rollout deliberately requires coordinated senders:
+there is no legacy fallback that guesses an edit. Before installing the receiver,
+inventory every loaded writer (machine daemons, server source-room writer, CLI
+and MCP runtime) and arrange the bounded refusal interval while they are upgraded.
+Install the reviewed helper and expanded private schedule together, update both
+iMac pins and every process environment, then install/reload the reviewed sender
+and receiver code. A version-2 helper rejects the old schedule; new app code rejects
+the old helper. Record those possible refusal intervals and recover using the
+same original operation after consistent configuration is loaded.
+
+Keep queued proposals and on-disk edits intact during sender refusal. Do not
+relabel an old explicit operation or an unclassified startup retry as `edit`.
+Machine startup recovery without operation provenance refuses; a subsequent real
+edit has its own edit provenance, while source-room recovery retains its typed
+edit transaction. Check retained source and retry the original explicit command
+when allowed, with the paired override only when requested in conversation.
+
+After installation, verify build-info, health and loaded revision stamps on all
+writers, then demonstrate a real ordinary edit from each loaded writer during a
+controlled protected window. Check explicit refusal before queue/source/config
+effects, outside-window and override controls, and expected-duration refusal.
+Hook installation and isolated checks establish source behavior, not live
+enforcement or loaded-writer acceptance. No unattended job may wait and deploy
+when the window ends.
 
 ## What the hook does, in order
 

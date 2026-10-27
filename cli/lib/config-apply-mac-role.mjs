@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { execFileSync, spawn } from 'node:child_process'
 import { createConnection } from 'node:net'
 import YAML from 'yaml'
+import { requireTeachingOperation } from '../../shared/teaching-guard.mjs'
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 
 const loops = ['testing', 'preview', 'static', 'executor', 'preview-integration', 'voice']
@@ -377,7 +378,8 @@ async function verifyRole(role, sha, configs, environment, priorPids = null) {
   return current
 }
 
-export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environment = process.env }) {
+export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environment = process.env, teaching = {} }) {
+  if (!dryRun) await requireTeachingOperation('config-apply', teaching)
   const checkout = realpathSync(join(role, 'checkout'))
   const runningRoot = realpathSync(fileURLToPath(new URL('../..', import.meta.url)))
   if (runningRoot !== checkout) throw new Error(`Role configuration must run from its canonical checkout ${checkout}; this CLI runs from ${runningRoot}`)

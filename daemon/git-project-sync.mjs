@@ -19,7 +19,7 @@ import { readClosureConfig } from '../shared/closure-config.mjs'
 import { formatActorTrailers } from '../shared/revision-actor-trailers.mjs'
 import { formatGuardedSourcePinTrailer, parseGuardedSourcePinTrailer } from '../shared/guarded-source-pin-trailers.mjs'
 import { atomicWrite } from '../shared/atomic-write.mjs'
-import { gitHttpInvocation } from '../shared/git-http-credentials.mjs'
+import { gitHttpInvocation, sourceOperationGitOptions } from '../shared/git-http-credentials.mjs'
 
 const execFile = promisify(execFileCb)
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
@@ -202,11 +202,12 @@ export function createGitProjectSync({
   // it arrives and reports it when the bound fires. Under a test runner there
   // is no child to watch, so a timeout there reports post-exit output with
   // the capture gap named rather than guessed.
-  async function runProposalPush(args, { revision, proposalRef, timeoutMs }) {
+  async function runProposalPush(args, { revision, proposalRef, timeoutMs, target, sourceOperation, teaching }) {
+    const sourceOptions = sourceOperationGitOptions(target, sourceOperation, teaching)
     const startedAt = Date.now()
     if (runGit) {
       try {
-        return await git(args, { timeout: timeoutMs })
+        return await git(args, { ...sourceOptions, timeout: timeoutMs })
       } catch (error) {
         const elapsedMs = Date.now() - startedAt
         if (error && typeof error === 'object' && elapsedMs >= timeoutMs && (error.killed === true || error.signal != null)) {
@@ -242,7 +243,7 @@ export function createGitProjectSync({
       }
       let child
       try {
-        const invocation = gitHttpInvocation(args, { cwd: sourceDir })
+        const invocation = gitHttpInvocation(args, { ...sourceOptions, cwd: sourceDir })
         child = spawn('git', invocation.args, invocation.options)
       } catch (spawnError) {
         reject(redactProcessError(spawnError))
@@ -1340,7 +1341,7 @@ export function createGitProjectSync({
    * `commit-tree`, no recursion. The caller learns the named revision is not
    * publishable and decides what to do, which is not this function's call.
    */
-  async function pushRevision(revision, { forceRebuild = false, members = null, exact = false, pushTarget = null, buildTree = null, afterHead = false } = {}) {
+  async function pushRevision(revision, { forceRebuild = false, members = null, exact = false, pushTarget = null, buildTree = null, afterHead = false, explicitOperation = undefined, teaching = undefined } = {}) {
     // A per-call push target is one-shot: the proposal push carries it as the
     // remote argument, never as a stored remote. The boundary is that the
     // sync's `remote` is fixed at `initialize` from the daemon's values, so
@@ -1356,7 +1357,7 @@ export function createGitProjectSync({
         const startedAt = Date.now()
         log.info?.(`${project}: proposal push binding ${bindingPart} revision ${revision} attempt ${attempt}/${PROPOSAL_PUSH_ATTEMPTS} started`)
         try {
-          const result = await runProposalPush(['push', '--porcelain', target, `${revision}:${proposalRef}`], { revision, proposalRef, timeoutMs: PROPOSAL_PUSH_TIMEOUT_MS })
+          const result = await runProposalPush(['push', '--porcelain', target, `${revision}:${proposalRef}`], { revision, proposalRef, timeoutMs: PROPOSAL_PUSH_TIMEOUT_MS, target, sourceOperation: explicitOperation || (forceRebuild ? 'rebuild' : 'unknown'), teaching })
           log.info?.(`${project}: proposal push binding ${bindingPart} revision ${revision} attempt ${attempt}/${PROPOSAL_PUSH_ATTEMPTS} completed in ${Date.now() - startedAt}ms`)
           return result
         } catch (attemptError) {
@@ -1399,7 +1400,7 @@ export function createGitProjectSync({
       // object git already delivered — and `git-proposals.mjs` would have rejected it, because
       // a proposal push may only write the authenticated daemon namespace.
       const submitted = { status: 'SubmittedToBuildQueue', revision, proposalRef, buildTree, output: `${result.stdout || ''}${result.stderr || ''}` }
-      if (onSubmitted) await onSubmitted({ ...submitted, forceRebuild, members })
+      if (onSubmitted) await onSubmitted({ ...submitted, forceRebuild, members, ...(explicitOperation ? { explicitOperation, teaching } : {}) })
       return { ok: true, ...submitted }
     } catch (error) {
       const output = `${error.stdout || ''}\n${error.stderr || ''}\n${error.message || ''}`
@@ -1414,7 +1415,7 @@ export function createGitProjectSync({
         // unproven queued success.
         try {
           if (!onSubmitted) throw new Error(`${project}: proposal push failed and no admission confirmation callback is wired`)
-          await onSubmitted({ status: 'SubmittedToBuildQueue', revision, proposalRef, output, forceRebuild, members })
+          await onSubmitted({ status: 'SubmittedToBuildQueue', revision, proposalRef, output, forceRebuild, members, ...(explicitOperation ? { explicitOperation, teaching } : {}) })
           log.warn?.(`${project}: proposal push reported failure but revision ${revision.slice(0, 12)} is admitted; continuing`)
           return { ok: true, status: 'SubmittedToBuildQueue', revision, proposalRef, output }
         } catch (reconcileError) {
@@ -1454,7 +1455,7 @@ export function createGitProjectSync({
         // refusals on a deck.
         const resettled = await commitSettledTree()
         if (resettled.ok) {
-          return pushRevision(resettled.revision, { forceRebuild, members: resettled.members, pushTarget, buildTree: resettled.buildTree, afterHead: true })
+          return pushRevision(resettled.revision, { forceRebuild, members: resettled.members, pushTarget, buildTree: resettled.buildTree, afterHead: true, explicitOperation, teaching })
         }
         return { ...resettled, head: match[1] }
       }
@@ -1491,7 +1492,7 @@ export function createGitProjectSync({
     }
   }
 
-  async function settle() {
+  async function settle({ explicitOperation = 'unknown' } = {}) {
     await adoptWorkBranch()
     // Skip, 2026-08-25: "if you have a daemon-managed branch checked out — it
     // commits, and pushes, and all that shit. otherwise it doesn't."
@@ -1542,7 +1543,7 @@ export function createGitProjectSync({
     }
     // A push that reports success has to report what it left out in the same
     // breath, so `dropped` rides every settle result a caller can reach.
-    const submitted = await pushRevision(committed.revision, { members: committed.members, buildTree: committed.buildTree })
+    const submitted = await pushRevision(committed.revision, { members: committed.members, buildTree: committed.buildTree, explicitOperation })
     // The revision that was PUSHED. Normally the settled one; on the WrongHead
     // path it is the re-settle of the merged tree, and that is also what the
     // next settle of this unchanged checkout yields (filteredProjectCommit
@@ -2086,7 +2087,7 @@ export function createGitProjectSync({
         // would name a commit the caller never submitted.
         return { ok: true, status: 'already-submitted', revision: roomRevision.commit, dropped: [] }
       }
-      const submitted = await pushRevision(roomRevision.commit, { members: [...files.map(file => file.path), ...deletedFiles], exact: hasExpectedRevision, buildTree: buildTreeCommit || candidate })
+      const submitted = await pushRevision(roomRevision.commit, { members: [...files.map(file => file.path), ...deletedFiles], exact: hasExpectedRevision, buildTree: buildTreeCommit || candidate, explicitOperation: 'edit' })
       if (submitted?.ok) lastSubmittedRevision = roomRevision.commit
       return { ...submitted, dropped: [] }
     } finally {
@@ -2324,13 +2325,13 @@ export function createGitProjectSync({
     return chain
   }
 
-  async function recover() {
+  async function recover({ explicitOperation = 'unknown' } = {}) {
     await adoptWorkBranch()
     const conflicts = await unresolved()
     if (conflicts.length) return { ok: false, status: 'conflicted', conflicted: conflicts }
     const fetched = await rev(fetchedRef)
     const local = await rev(localRef)
-    if (local && (!fetched || !(await isAncestor(local, fetched)))) return pushRevision(local)
+    if (local && (!fetched || !(await isAncestor(local, fetched)))) return pushRevision(local, { explicitOperation })
     // Not `applied || fetched || local`. Every write to refs/tlda/applied/<binding>
     // was inside the accept path, so it never advances again — reporting it as the
     // current revision would report a fossil. Existing values are left alone on
@@ -2498,13 +2499,13 @@ export function createGitProjectSync({
     // reads the same; `workBranchRef` joins it so a caller can name the person's
     // branch without rebuilding the string.
     get refs() { return { localRef, revisionRef, workBranchRef, sharedRef, fetchedRef } },
-    editClusterSettled: () => serialized(settle),
+    editClusterSettled: options => serialized(() => settle(options)),
     workBranchStatus,
     standOnWorkBranch: options => serialized(() => standOnWorkBranch(options)),
     submitCurrent: options => serialized(() => submitCurrent(options)),
     submitRoomFiles: options => serialized(() => submitRoomFiles(options)),
     headChanged: revision => serialized(() => headChanged(revision)),
-    recover: () => serialized(recover),
+    recover: options => serialized(() => recover(options)),
     members: () => serialized(members),
     dirtyTrackedMembers: () => serialized(dirtyTrackedMembers),
     setDocumentRoots,

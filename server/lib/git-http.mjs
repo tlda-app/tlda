@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { createGunzip, createInflate } from 'node:zlib'
 import { installProposalHooks, listProposalRefs } from './git-proposals.mjs'
+import { requireSourceOperation, teachingOverrideFromRequest } from '../../shared/teaching-guard.mjs'
 
 // git compresses the upload-pack request body and says so, but not the
 // receive-pack one. Piping the raw stream therefore fed gzip bytes to
@@ -88,6 +89,9 @@ function runService({ service, gitDir, project, req = null, daemonId = null, adv
         TLDA_GIT_PROJECT: project || '',
         TLDA_GIT_PROPOSAL_HOOK: hookScript,
         TLDA_NODE: process.execPath,
+        TLDA_GIT_SOURCE_OPERATION: req?.headers?.['x-tlda-source-operation'] || '',
+        TLDA_GIT_TEACHING_OVERRIDE: req?.headers?.['x-tlda-teaching-override'] || '',
+        TLDA_GIT_TEACHING_MESSAGE_ID: req?.headers?.['x-tlda-teaching-message-id'] || '',
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
@@ -163,6 +167,26 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
       return
     }
     const project = decodeURIComponent(match[1])
+    const endpoint = match[2]
+    const requestedService = url.searchParams.get('service')
+    const service = endpoint === 'info/refs' ? requestedService : endpoint
+    const operation = req.headers['x-tlda-source-operation']
+    let teaching
+    if (service === 'git-receive-pack') {
+      try {
+        teaching = teachingOverrideFromRequest(req)
+        await requireSourceOperation(operation, teaching, project)
+      } catch (error) {
+        if (endpoint === 'info/refs') {
+          // Git's smart discovery displays ERR packets, but hides the body of
+          // an HTTP 423 behind a bare status. Carry the actual refusal on its
+          // normal protocol so the pushing command reports the known reason.
+          res.setHeader('Content-Type', `application/x-${service}-advertisement`)
+          res.end(Buffer.from(pktLine(`# service=${service}\n`) + '0000' + pktLine(`ERR ${error.message}\n`)))
+        } else res.status(error.status || 423).end(error.message)
+        return
+      }
+    }
     let repository
     try {
       repository = await repositoryForProject(project)
@@ -172,9 +196,6 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
     }
     const gitDir = repository.gitDir
     installProposalHooks(gitDir, hookScript)
-    const endpoint = match[2]
-    const requestedService = url.searchParams.get('service')
-    const service = endpoint === 'info/refs' ? requestedService : endpoint
     if (!['git-receive-pack', 'git-upload-pack'].includes(service)) {
       res.status(400).end('unsupported git service')
       return
@@ -215,6 +236,7 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
       }
       for (const proposal of proposals) {
         try {
+          await requireSourceOperation(operation, teaching, project)
           await admitProposal({ project, ...proposal })
           await deliverAdmissionOutcome(reportAdmissionOutcome, { project, ref: proposal.ref, revision: proposal.revision, error: null })
         } catch (error) {

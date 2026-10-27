@@ -18,6 +18,7 @@ function fixture(overrides = {}) {
     log: message => logs.push(message),
     performanceNow: () => ++clock,
     nowMs: () => 123,
+    checkExplicitOperation: async () => {},
     ...overrides,
   }
   return { handler: createSourceProposalAdmissionHandler(deps), ws: { _daemonKey: 'daemon', send: value => sent.push(JSON.parse(value)) }, sent, events, calls, logs }
@@ -36,7 +37,9 @@ test('preserves success response, retry flag, attribution, and five timings', as
   assert.equal(detail.proposalCount, 1)
   assert.equal(detail.proposalFound, true)
   assert.equal(detail.hasCurrentLifecycle, true)
-  assert.deepEqual(f.logs, [])
+  assert.equal(f.logs.length, 1)
+  assert.match(f.logs[0], /"requestId":1/)
+  assert.match(f.logs[0], /"submissionId":"job"/)
 })
 
 test('omits attribution timing without editedBy and preserves error reply at every await', async () => {

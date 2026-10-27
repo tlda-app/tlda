@@ -22,6 +22,11 @@ function git(cwd, args) {
     encoding: 'utf8',
     env: {
       ...process.env,
+      // This transport test submits ordinary source edits. Explicit-operation
+      // refusal and override controls run through the real admission driver.
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'http.extraHeader',
+      GIT_CONFIG_VALUE_0: 'X-Tlda-Source-Operation: edit',
       GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com',
       GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com',
     },

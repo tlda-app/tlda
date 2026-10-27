@@ -1,7 +1,10 @@
+import { requireSourceOperation } from '../../shared/teaching-guard.mjs'
+
 export function createSourceProposalAdmissionHandler({
   parseDaemonProposalRef, sourceLifecycleStore, listProposalRefs, admitProposal,
   updateProject, recordServerPerfEvent, performanceNow = () => performance.now(), nowMs = () => Date.now(),
   log = message => console.warn(message), slowThresholdMs = 50,
+  checkExplicitOperation = requireSourceOperation,
 }) {
   return async function handleSourceProposalAdmission(ws, msg, context = {}) {
     const { project, ref, revision } = msg
@@ -21,6 +24,8 @@ export function createSourceProposalAdmissionHandler({
     let error = null
     let submissionId = null
     try {
+      const operation = msg.explicitOperation && msg.explicitOperation !== 'edit' ? msg.explicitOperation : msg.retry_terminal === true ? 'rebuild' : msg.explicitOperation
+      await checkExplicitOperation(operation, msg.teaching || {}, project)
       const parsed = parseDaemonProposalRef(ref, ws._daemonKey)
       if (!parsed || parsed.revision !== revision) throw new Error(`invalid proposal ref for ${ws._daemonKey || 'unknown daemon'}`)
       const lifecycle = await timed('lifecycle-store', () => sourceLifecycleStore(project))

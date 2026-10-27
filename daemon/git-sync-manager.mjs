@@ -10,7 +10,7 @@ import { createGitRemotes } from '../shared/git-remotes.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { createSourceTimingLog } from '../shared/source-timing-log.mjs'
 import { createStagedIndexWatcher } from './staged-index-watcher.mjs'
-import { credentialFreeGitUrl, gitHttpInvocation } from '../shared/git-http-credentials.mjs'
+import { credentialFreeGitUrl, gitHttpInvocation, sourceOperationGitOptions } from '../shared/git-http-credentials.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
@@ -89,7 +89,7 @@ export function describeRecoveryProbeFailure({ project, sourceDir, error, observ
     + `(recovery probe failed at ${when}): ${detail}`
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, recoveryOperation = 'unknown', syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
   const recordSourceTiming = createSourceTimingLog(log)
 
@@ -472,7 +472,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     catch (reportError) { log.error?.(`${item.project}: source startup warning report failed: ${reportError.message}`) }
   }
 
-  async function pushHistorySeed(project, repositoryDir, revision, serverOverride = null, tokenOverride = undefined, preserveRemote = false, pushKind = 'filtered') {
+  async function pushHistorySeed(project, repositoryDir, revision, serverOverride = null, tokenOverride = undefined, preserveRemote = false, pushKind = 'filtered', teaching = {}) {
     const ref = historySeedRef({ daemonId, revision })
     const startedAt = new Date().toISOString()
     const startedMono = performance.now()
@@ -485,7 +485,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       // Ordinary seed pushes still reconcile the stored transport URL.
       if (tokenOverride === undefined && !preserveRemote) {
         await configureProjectRemote(project, repositoryDir, serverOverride)
-        await execFile('git', ['push', projectRemoteUrl(project, serverOverride), `${revision}:${ref}`], { cwd: repositoryDir, encoding: 'utf8', timeout: 180000 })
+        const target = projectRemoteUrl(project, serverOverride)
+        await execFile('git', ['push', target, `${revision}:${ref}`], sourceOperationGitOptions(target, 'relink', teaching, { cwd: repositoryDir, encoding: 'utf8', timeout: 180000 }))
         outcome = 'pushed'
         return { project, ref, revision }
       }
@@ -493,11 +494,11 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       const pushArgs = preserveRemote
         ? ['-c', 'pack.threads=1', 'push', oneShotUrl, `${revision}:${ref}`]
         : ['push', oneShotUrl, `${revision}:${ref}`]
-      await execFile('git', pushArgs, {
+      await execFile('git', pushArgs, sourceOperationGitOptions(oneShotUrl, 'relink', teaching, {
         cwd: repositoryDir,
         encoding: 'utf8',
         timeout: preserveRemote ? 900000 : 180000,
-      })
+      }))
       outcome = 'pushed'
       return { project, ref, revision }
     } catch (error) {
@@ -667,7 +668,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const settleEditCluster = async ({ fromEdit = false, trigger = 'watch', triggerFile = null } = {}) => {
       if (!runtimeIsActive(runtime)) return
       const rel = triggerFile ? path.relative(item.sourceDir, triggerFile).split(path.sep).join('/') : null
-      log.info(`${item.project}: settle via ${trigger}${rel && !rel.startsWith('..') ? ` (${rel})` : ''}`)
+      log.info?.(`${item.project}: settle via ${trigger}${rel && !rel.startsWith('..') ? ` (${rel})` : ''}`)
       // Coalesce with the recovery sweep: while this settle runs, the tree is
       // still dirty, so a sweep that checked now would note the same content
       // and submit the same revision a second time. The sweep skips projects
@@ -681,7 +682,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         // take the second path, so a proposal could be rejected on every attempt
         // and leave no trace anywhere -- no log, no retry, no state change. That
         // silence is what made "in-app editing does nothing" cost hours to find.
-        const result = await sync.editClusterSettled()
+        const result = await sync.editClusterSettled({ explicitOperation: fromEdit ? 'edit' : recoveryOperation })
         if (!runtimeIsActive(runtime)) return
         if (result && result.ok === false) {
           if (result.status === 'not-on-work-branch') watchBranchRefusal()
@@ -720,7 +721,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         }
         if (result?.ok) {
           cancelBranchRefusal()
-          if (result.revision) await publishProjections(item.project, result.revision)
+          if (result.revision) await publishProjections(item.project, result.revision, { explicitOperation: fromEdit ? 'edit' : recoveryOperation })
           await clearSyncRefusal()
           await reportDroppedDocuments(result.dropped || [])
         }
@@ -845,7 +846,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         recordSourceTiming('source-startup-recovery', { phase: 'start', project: item.project, bindingId: item.bindingId, revision, startedAt })
         if (!runtimeIsActive(runtime)) return runtime
         startRemotePolling()
-        const recovered = await sync.recover()
+        const recovered = await sync.recover({ explicitOperation: recoveryOperation })
         revision = recovered?.revision || null
         if (!runtimeIsActive(runtime)) return runtime
         await refreshWatchedMembers()
@@ -1042,7 +1043,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       }
     }
     await Promise.all(Array.from({ length: Math.min(STARTUP_CONCURRENCY, items.length) }, () => startNext()))
-    log.info(`source watcher registration completed: ${prepared.length}/${items.length} eligible bindings in ${Date.now() - startedAt}ms`)
+    log.info?.(`source watcher registration completed: ${prepared.length}/${items.length} eligible bindings in ${Date.now() - startedAt}ms`)
     // No recovery, proposal admission or initial remote poll belongs ahead of
     // another binding's local watcher. The daemon already runs sync() in the
     // background; its promise still covers recovery failures and completion.
@@ -1058,7 +1059,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         }
       }
       await Promise.all(Array.from({ length: Math.min(STARTUP_CONCURRENCY, prepared.length) }, () => recoverNext()))
-      log.info(`source startup recovery completed: ${prepared.length} bindings, ${failures.length} failures, ${Date.now() - startedAt}ms since registration began`)
+      log.info?.(`source startup recovery completed: ${prepared.length} bindings, ${failures.length} failures, ${Date.now() - startedAt}ms since registration began`)
     }
     if (failures.length) {
       const summary = failures.map(failure => failure.message).join('; ')
@@ -1113,7 +1114,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       const settled = await ownerRuntime.sync.submitCurrent(submitOptions)
       if (!settled?.ok || !settled.revision) return settled
       const results = await publishProjections(item.sourceOwner, settled.revision, {
-        only: project, serverOverride, tokenOverride,
+        only: project, serverOverride, tokenOverride, explicitOperation: submitOptions.explicitOperation, teaching: submitOptions.teaching,
       })
       return results[project]
     }
@@ -1131,7 +1132,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const result = await runtime.sync.submitCurrent({ ...submitOptions, pushTarget })
     await runtime.refreshWatchedMembers()
     if (result?.ok && result.revision) {
-      await publishProjections(project, result.revision, { serverOverride, tokenOverride })
+      await publishProjections(project, result.revision, { serverOverride, tokenOverride, explicitOperation: submitOptions.explicitOperation, teaching: submitOptions.teaching })
     }
     return result
   }
@@ -1156,7 +1157,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     return result
   }
 
-  async function publishProjections(sourceOwner, revision, { only = null, serverOverride = null, tokenOverride = undefined } = {}) {
+  async function publishProjections(sourceOwner, revision, { only = null, serverOverride = null, tokenOverride = undefined, explicitOperation = 'unknown', teaching = {} } = {}) {
     const projections = records().filter(item => item.sourceOwner === sourceOwner && (!only || item.project === only))
     const results = {}
     for (const item of projections) {
@@ -1186,7 +1187,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       // commit on both histories before publishing it.
       const acceptedParent = await projection.fetchHead(null, pushTarget)
       const projected = await projection.projectRevision(revision, { acceptedParent })
-      const result = await projection.pushRevision(projected.commit, { exact: true, pushTarget })
+      const result = await projection.pushRevision(projected.commit, { exact: true, pushTarget, explicitOperation, teaching })
       if (!result?.ok) {
         throw new Error(`${item.project}: projection refused revision ${projected.commit}: ${result?.status || 'unknown'}`)
       }
@@ -1195,11 +1196,11 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     return results
   }
 
-  async function settleSourceOwner(project) {
+  async function settleSourceOwner(project, options = {}) {
     const item = record(project)
     if (!item || item.sourceOwner) throw new Error(`${project} is not a source-owner binding`)
     const runtime = await start(item)
-    return runtime.sync.submitCurrent()
+    return runtime.sync.submitCurrent(options)
   }
 
   /**
@@ -1217,7 +1218,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
    * checkout is not an obstacle. `pushRevision` is the same call `submit` ends
    * at; the difference is only which revision it is handed.
    */
-  async function publishRevision(project, revision) {
+  async function publishRevision(project, revision, teaching = {}) {
     if (!revision) throw new Error('publishRevision requires a revision')
     const item = record(project)
     if (!item) throw new Error(`project ${project} is not bound on this daemon`)
@@ -1237,7 +1238,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // combined with the named revision, published as a commit nobody asked
     // for and authored as the checkout's owner. Measured on a real project
     // before this option existed.
-    const result = await runtime.sync.pushRevision(revision, { forceRebuild: true, exact: true })
+    const result = await runtime.sync.pushRevision(revision, { forceRebuild: true, exact: true, explicitOperation: 'base-propagation', teaching })
     if (result?.status === 'WrongHead') {
       throw new Error(
         `refusing to publish ${revision.slice(0, 12)} for ${project}: the server's accepted head is ` +

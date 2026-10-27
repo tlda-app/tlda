@@ -14,7 +14,7 @@ test('the daemon rebuilds an unchanged linked project through forced source subm
   }
 
   const result = await rebuildLinkedProject(sourceSync, 'disposable')
-  assert.deepEqual(calls, [{ project: 'disposable', options: { forceRebuild: true } }])
+  assert.deepEqual(calls, [{ project: 'disposable', options: { forceRebuild: true, explicitOperation: 'rebuild', teaching: {} } }])
   assert.deepEqual(result, { revision: 'same-revision', forceRebuild: true })
 })
 

@@ -23,6 +23,7 @@ import { existsSync, readFileSync, readdirSync, mkdirSync, statSync, writeFileSy
 import { join, basename, dirname, resolve, sep } from 'path'
 import { promisify } from 'util'
 import { configuredReadToken, requireRead, requireOperatorWrite } from '../lib/auth.mjs'
+import { requireTeachingOperation, teachingOverrideFromRequest } from '../../shared/teaching-guard.mjs'
 import { RESOLVED_UPLOAD_DIR } from './fleet.mjs'
 import { answerThreadAccess } from '../../shared/classroom-rooms.mjs'
 import { roomAccessFor } from '../lib/room-access.mjs'
@@ -90,6 +91,11 @@ import { CopySubmissionTreeError, copySubmissionTree } from '../lib/copy-submiss
 
 const router = Router()
 const execFileAsync = promisify(execFile)
+
+const teachingGate = operation => async (req, res, next) => {
+  try { await requireTeachingOperation(operation, { ...teachingOverrideFromRequest(req), target: req.params.name }); next() }
+  catch (error) { res.status(error.status || 423).json({ ok: false, error: error.message }) }
+}
 
 function execFileWithInput(file, args, input, options) {
   const execution = execFileAsync(file, args, options)
@@ -1070,7 +1076,7 @@ router.get('/:name/document-roots', requireRead, async (req, res) => {
   }
 })
 
-router.patch('/:name/source-owner', requireOperatorWrite, async (req, res) => {
+router.patch('/:name/source-owner', requireOperatorWrite, teachingGate('relink'), async (req, res) => {
   const project = await readProject(req.params.name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
   const raw = req.body?.sourceOwner
@@ -1838,6 +1844,7 @@ router.get('/:name/toc-marks', requireRead, async (req, res) => {
 // Build status + log
 router.post('/:name/build/accepted-revision', requireOperatorWrite, async (req, res) => {
   try {
+    await requireTeachingOperation('rebuild', { ...teachingOverrideFromRequest(req), target: req.params.name })
     if (!await readProject(req.params.name)) return res.status(404).json({ error: 'Project not found' })
     const revision = req.body?.revision
     if (typeof revision !== 'string') return res.status(400).json({ error: `${req.params.name}: a full accepted source revision is required` })
@@ -1867,6 +1874,7 @@ router.post('/:name/build/accepted-revision', requireOperatorWrite, async (req, 
 // through the same queue and returns that submission's identifiers.
 router.post('/:name/build/missing-artifacts', requireOperatorWrite, async (req, res) => {
   try {
+    await requireTeachingOperation('rebuild', { ...teachingOverrideFromRequest(req), target: req.params.name })
     if (!await readProject(req.params.name)) return res.status(404).json({ error: 'Project not found' })
     const branch = typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : 'main'
     const result = await rebuildMissingArtifacts(req.params.name, { branch })

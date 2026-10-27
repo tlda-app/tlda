@@ -261,8 +261,9 @@ function teachingInputs() {
 }
 async function checkTeaching(phase, sha) {
   const { helper, schedule } = teachingInputs()
-  const { checkTeachingWindow } = await import(pathToFileURL(helper).href)
-  emit(`teaching guard phase=${phase} sha=${sha}: ${checkTeachingWindow(schedule)}`)
+  const { checkTeachingWindow, TEACHING_GUARD_VERSION } = await import(pathToFileURL(helper).href)
+  if (TEACHING_GUARD_VERSION !== 2) throw new Error('installed teaching evaluator must implement operation/duration protocol version 2')
+  emit(`teaching guard phase=${phase} sha=${sha}: ${checkTeachingWindow(schedule, process.env, new Date(), 'deploy')}`)
 }
 function snapshot() {
   const status = git(checkout, ['status', '--porcelain', '--untracked-files=all'])
