@@ -24,6 +24,7 @@ const {
   DOT_MAX_EXTENT_VB,
   BERKELEY_FIGURE,
   CANDY_FIGURE,
+  CANDY_ROLE_FIGURES,
   FIGURE_DESCRIPTORS,
   GUIDE_DATA_ROWS,
   dotOwner,
@@ -299,13 +300,45 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
   equal(snapToLattice(9.6, CANDY_FIGURE.lattice.x), 10, 'person 10 is reachable')
 }
 
-// The registry holds both, and nothing collides.
+// Each Candy role has its own dataset; the legacy registration stays intact.
 {
-  equal(FIGURE_DESCRIPTORS.length, 2, 'two figures registered')
+  const expected = [
+    ['candy-notation-grid-1', 'candy_notation'],
+    ['candy-survey-grid-1', 'candy_survey'],
+    ['candy-experiment-grid-1', 'candy_experiment'],
+    ['candy-potential-grid-1', 'candy_potential'],
+  ]
+  for (const [selector, base] of expected) {
+    const figure = FIGURE_DESCRIPTORS.find(f => f.selector === selector)
+    equal(figure?.ojsName, base, `${selector} publishes its own OJS base`)
+    equal(figure?.key, base, `${selector} owns its own stored rows and labels`)
+    equal(figure?.annotate, false, `${selector} does not draw Berkeley means`)
+    equal(figure?.pageMarker, undefined, `${selector} does not alarm on the legacy slide`)
+    const fit = fitAffine(pairGuideDots([
+      { cx: 10, cy: 100, r: 8 }, { cx: 20, cy: 100, r: 8 }, { cx: 30, cy: 100, r: 8 },
+      { cx: 40, cy: 10, r: 8 }, { cx: 50, cy: 10, r: 8 }, { cx: 60, cy: 10, r: 8 },
+    ], figure!.guideRows))
+    close(viewBoxToData(fit, 50, 10).x, 5, 1e-9, `${selector} calibrates person 5`)
+    equal(snapToLattice(9.6, figure!.lattice.x), 10, `${selector} reaches person 10`)
+    equal(snapToLattice(0.6, figure!.lattice.y), 1, `${selector} keeps binary responses`)
+  }
+  equal(CANDY_ROLE_FIGURES.length, expected.length, 'four independent Candy roles')
+  const ownedRows = expected.map(([, base], i) => ({ f: base, x: i + 1, y: 1, w: 0 }))
+  for (const [, base] of expected) {
+    equal(ownedRows.filter(row => dotOwner(row) === base).length, 1, `${base} sees only its own row`)
+    equal(ownedRows.filter(row => dotOwner(row) === 'candy').length, 0, 'legacy Candy does not consume new role rows')
+  }
+}
+
+// The registry holds all six figures, and nothing collides.
+{
+  equal(FIGURE_DESCRIPTORS.length, 6, 'six figures registered')
   const sels = FIGURE_DESCRIPTORS.map((f: { selector: string }) => f.selector)
   const names = FIGURE_DESCRIPTORS.map((f: { ojsName: string }) => f.ojsName)
+  const keys = FIGURE_DESCRIPTORS.map(f => f.key)
   equal(new Set(sels).size, sels.length, 'selectors are distinct')
   equal(new Set(names).size, names.length, 'ojs names are distinct')
+  equal(new Set(keys).size, keys.length, 'stored-row owners are distinct')
 }
 
 

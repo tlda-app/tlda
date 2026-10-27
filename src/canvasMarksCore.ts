@@ -682,5 +682,22 @@ export const CANDY_FIGURE: FigureDescriptor = {
   pageMarker: 'Draw our population',
 }
 
+/** Separate teaching roles share calibration, never their observations. */
+export const CANDY_ROLE_FIGURES: FigureDescriptor[] = [
+  ['candy-notation-grid-1', 'candy_notation'],
+  ['candy-survey-grid-1', 'candy_survey'],
+  ['candy-experiment-grid-1', 'candy_experiment'],
+  ['candy-potential-grid-1', 'candy_potential'],
+].map(([selector, ojsName]) => ({
+  ...CANDY_FIGURE,
+  key: ojsName,
+  selector,
+  ojsName,
+  // The legacy slide marker does not identify these separate role grids.
+  pageMarker: undefined,
+}))
+
 /** Every figure the resolver will attach to. Order is not significant. */
-export const FIGURE_DESCRIPTORS: FigureDescriptor[] = [BERKELEY_FIGURE, CANDY_FIGURE]
+export const FIGURE_DESCRIPTORS: FigureDescriptor[] = [
+  BERKELEY_FIGURE, CANDY_FIGURE, ...CANDY_ROLE_FIGURES,
+]
