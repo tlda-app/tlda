@@ -97,6 +97,24 @@ function runService({ service, gitDir, project, req = null, daemonId = null, adv
     })
     const stdout = []
     const stderr = []
+    const updatedRefs = new Set()
+    let commands = Buffer.alloc(0), commandsDone = false
+    // Operation metadata belongs only to this receive's commands. Applying it
+    // to every retained ref would relabel an unrelated old explicit operation
+    // as an edit whenever the next ordinary edit arrived.
+    const observeCommands = chunk => {
+      if (commandsDone || service !== 'git-receive-pack') return
+      commands = Buffer.concat([commands, chunk])
+      while (commands.length >= 4) {
+        const length = Number.parseInt(commands.subarray(0, 4).toString('ascii'), 16)
+        if (!Number.isInteger(length) || length === 0 || length < 4) { commandsDone = true; commands = Buffer.alloc(0); return }
+        if (commands.length < length) return
+        const line = commands.subarray(4, length).toString('utf8').split('\0', 1)[0]
+        const update = line.match(/^[0-9a-f]{40} ([0-9a-f]{40}) (refs\/\S+)$/)
+        if (update) updatedRefs.add(`${update[1]} ${update[2]}`)
+        commands = commands.subarray(length)
+      }
+    }
     let settled = false
     const settle = value => { if (!settled) { settled = true; resolve(value) } }
     child.stdout.on('data', chunk => stdout.push(chunk))
@@ -106,6 +124,7 @@ function runService({ service, gitDir, project, req = null, daemonId = null, adv
       code,
       stdout: Buffer.concat(stdout),
       stderr: Buffer.concat(stderr).toString('utf8'),
+      updatedRefs,
     }))
     if (req) {
       // A body that is not the encoding it claims makes the decoder emit
@@ -119,6 +138,7 @@ function runService({ service, gitDir, project, req = null, daemonId = null, adv
         settle({ code: 1, stdout: Buffer.alloc(0), stderr: `request body: ${error.message}` })
       }
       input.on('error', fail)
+      input.on('data', observeCommands)
       if (input !== req) req.on('error', fail)
       child.stdin.on('error', fail)
       input.pipe(child.stdin)
@@ -235,6 +255,7 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
         proposals = []
       }
       for (const proposal of proposals) {
+        if (!result.updatedRefs.has(`${proposal.revision} ${proposal.ref}`)) continue
         try {
           await requireSourceOperation(operation, teaching, project)
           await admitProposal({ project, ...proposal })

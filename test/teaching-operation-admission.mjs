@@ -147,6 +147,11 @@ try {
   const made = await fetch(origin + '/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: httpProject, mainFile: sourceRoot, format: 'qmd' }) })
   assert.equal(made.status, 201)
   const receiver = await (await store.sourceLifecycleStore(httpProject)).gitRepository()
+  // Retained immutable bytes from an earlier explicit operation with no queue
+  // admission. A later edit must not lend its operation label to this ref.
+  const retainedRevision = execFileSync('git', ['-C', sourceCheckout, 'rev-parse', `${revision}^`], { encoding: 'utf8' }).trim()
+  const retainedRef = proposalRef({ daemonId: daemon, branch: 'retained-explicit', revision: retainedRevision })
+  execFileSync('git', ['--git-dir', receiver.gitDir, 'fetch', '--no-tags', sourceCheckout, `${retainedRevision}:${retainedRef}`], { stdio: 'pipe' })
   const httpRef = proposalRef({ daemonId: daemon, branch: 'main', revision })
   const gitPush = async (operation, teaching = {}, destination = httpProject) => {
     const remote = new URL(`/git/${destination}`, origin)
@@ -166,7 +171,7 @@ try {
     const r = await gitPush(operation)
     assert.notEqual(r.code, 0, r.text)
     assert.match(r.text, /Skip is teaching/)
-    assert.deepEqual(await listProposalRefs(receiver.gitDir), [])
+    assert.deepEqual((await listProposalRefs(receiver.gitDir)).map(x => x.ref), [retainedRef])
     assert.equal(queue.store.get(httpProject, revision), null)
     record(`PASS REAL Git HTTP ${operation}: refused before receive/ref publication/first automatic queue admission`)
   }
@@ -177,7 +182,21 @@ try {
   const edit = await gitPush('edit')
   assert.equal(edit.code, 0, edit.text)
   assert(queue.store.get(httpProject, revision))
+  assert.equal(queue.store.get(httpProject, retainedRevision), null)
   record('PASS REAL Git HTTP ordinary edit in SAME protected window reaches first automatic build admission from actual receive route')
+  record('PASS retained explicit proposal stays unadmitted when a DIFFERENT ordinary edit push is admitted in the same protected window')
+  await queue.killAllDispatchedBuilds()
+  const admittedId = queue.store.get(httpProject, revision).id
+  const recoveryOutcomes = []
+  builds.setAdmissionOutcomeNotifier(detail => recoveryOutcomes.push({ ...detail, error: detail.error?.message || null }))
+  await builds.recoverProposalBuilds()
+  assert.equal(queue.store.get(httpProject, retainedRevision), null)
+  assert.equal(queue.store.get(httpProject, revision).id, admittedId)
+  assert(recoveryOutcomes.some(x => x.project === httpProject && x.revision === retainedRevision && /missing or unknown operation/.test(x.error || '')))
+  assert(recoveryOutcomes.some(x => x.project === httpProject && x.revision === revision && !x.error))
+  writeFileSync(join(evidence, 'startup-recovery-outcomes.json'), JSON.stringify({ retainedRevision, retainedRef, editRevision: revision, admittedId, outcomes: recoveryOutcomes }, null, 2))
+  record('PASS actual startup recovery refuses unknown first admission, retaining its ref; already-admitted queue row recovers with its original ID')
+  builds.setAdmissionOutcomeNotifier(null)
   await queue.killAllDispatchedBuilds()
   for (const [name, teaching, outside] of [['teaching-override-copy', { override: true, messageId: '12345' }, false], ['teaching-outside-copy', {}, true]]) {
     if (outside) put({ ...config, windows: [{ ...config.windows[0], days: [local.weekday === 'Mon' ? 'Tue' : 'Mon'] }] })

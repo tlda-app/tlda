@@ -143,7 +143,9 @@ admission message. Git HTTP carries `X-Tlda-Source-Operation` (`edit`, `rebuild`
 `relink` or `base-propagation`) and any paired teaching headers in URL-scoped Git
 configuration. The server checks receive discovery and POST before repository
 effects, the proposal pre-receive hook checks before ref publication, and the
-server rechecks before the first automatic queue admission. The later control
+server rechecks before the first automatic queue admission. Only refs named in
+that receive's command packets receive its operation metadata; an unrelated
+retained ref cannot borrow a subsequent edit's exemption. The later control
 message rechecks too. Fetch/upload-pack remains unchanged.
 
 Missing or unknown source operation metadata is an explicit refusal, including
@@ -159,7 +161,9 @@ same original operation after consistent configuration is loaded.
 
 Keep queued proposals and on-disk edits intact during sender refusal. Do not
 relabel an old explicit operation or an unclassified startup retry as `edit`.
-Machine startup recovery without operation provenance refuses; a subsequent real
+Machine startup recovery without operation provenance refuses. Server startup
+continues already-admitted queue recovery but refuses first admission of a bare
+retained ref without operation provenance. A subsequent real
 edit has its own edit provenance, while source-room recovery retains its typed
 edit transaction. Check retained source and retry the original explicit command
 when allowed, with the paired override only when requested in conversation.

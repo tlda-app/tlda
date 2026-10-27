@@ -42,6 +42,7 @@ import { readBuildInfo } from './build-info.mjs'
 import { createBuildQueue } from './build-queue.mjs'
 import { BuildQueueStore } from './build-queue-store.mjs'
 import { listProposalRefs } from './git-proposals.mjs'
+import { requireSourceOperation } from '../../shared/teaching-guard.mjs'
 import { fileURLToPath } from 'node:url'
 import { assemblePreviewCopy, copyBuildOutputToPreview, sendPreviewCopy } from './publish-copy.mjs'
 import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
@@ -2399,6 +2400,10 @@ export async function recoverProposalBuilds() {
         const git = await (await sourceLifecycleStore(project.name)).gitRepository()
         for (const proposal of await listProposalRefs(git.gitDir)) {
           try {
+            // Already-admitted work keeps its existing recovery semantics.
+            // A bare retained ref has no operation provenance: startup must
+            // not infer an edit exemption for a new queue admission.
+            if (!queue.store.get(project.name, proposal.revision)) await requireSourceOperation('unknown', {}, project.name)
             // Through the same expansion live proposals take, so a qmd revision
             // admitted before the restart comes back with its chapter rows rather
             // than a lone scope row that would settle without rendering.
