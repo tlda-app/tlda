@@ -101,6 +101,7 @@ import { ProjectContext, PanelContext } from '../PanelContext'
 import { getPageRenderHash, getBuiltPageCount } from '../stores'
 import { loadLookup, type LookupData } from '../synctexLookup'
 import { getSourceAnchor } from '../synctexAnchor'
+import { hasSourceMapping } from '../../shared/document-formats.mjs'
 import { log } from '../logger'
 import { allowNativeLinkContextMenu } from '../nativeLinkContextMenu'
 import { linkifyDocRefs, linkifyArrowRefs, linkifyAtRefs, linkifyLabelRefs, linkifyRefCommands, buildRefResolver, refToCanvas, type DocRef, type ResolvedRef, type LabelRegionInfo, type TheoremMapEntry } from '../docLinks'
@@ -1406,7 +1407,7 @@ function gatherViewerContext(editor: any, doc: any, chatShapeId?: string, versio
     camera: { x: Math.round(camera.x), y: Math.round(camera.y), z: Math.round(camera.z * 100) / 100 },
     chatShapeId: chatShapeId || undefined,
     browser: /Chrome/.test(navigator.userAgent) ? 'chrome' : /Safari/.test(navigator.userAgent) ? 'safari' : /Firefox/.test(navigator.userAgent) ? 'firefox' : 'unknown',
-    _viewportEdges: viewportEdges,
+    _viewportEdges: hasSourceMapping(doc) ? viewportEdges : [],
   }
   // A deck is one page, so the page number cannot tell slides apart: name
   // the slide in view from the deck's layout.
