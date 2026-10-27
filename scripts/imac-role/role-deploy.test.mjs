@@ -112,6 +112,9 @@ function controls(h, { failCandidate = false, failStop = false, failRestore = fa
     emit: message => events.push(message), identity: () => 'test identity', alive: () => false,
     stdin: async () => [[h.fromSha, h.candidateSha, 'refs/heads/main']],
     snapshot: () => before,
+    // This suite controls admission/build/health to exercise rollback. The
+    // teaching guard is exercised through real receive-pack in deployment _utils.
+    checkTeaching: async () => events.push('teaching-boundary'),
     verifyOnce: async () => events.push('verify-before'),
     verify: async () => events.push('verify-running'),
     startChild: () => ({ stdin: { end() {} }, stdout: { pipe() {} }, result: Promise.resolve() }),

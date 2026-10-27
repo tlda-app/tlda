@@ -15,6 +15,82 @@ Push `main` by name, not `HEAD`: the shared checkout is often on a feature
 branch, and `HEAD` would deploy that branch's tip. The hook refuses any sha that
 is not canonical `main`.
 
+## Teaching-time refusal
+
+The guarded receive hooks read one deployment-owned schedule at
+`<deploy-root>/config/teaching-windows.json`. The evaluator and shell adapter
+are versioned in the deployment root's `_utils` repository. Missing or malformed
+configuration refuses deployment, including when an override was supplied.
+The schedule declares an IANA `timeZone`, `leadMinutes`, and nonempty `windows`
+with `days` (`Sun` through `Sat`), `start`, and `end` in `HH:MM`. The protected
+interval includes its start minus the lead and excludes its end. Windows and
+their lead must stay within one local day. For example, this generic schedule
+protects Monday 08:30 through 10:00 in the configured timezone:
+
+```json
+{
+  "timeZone": "America/New_York",
+  "leadMinutes": 30,
+  "windows": [{ "days": ["Mon"], "start": "09:00", "end": "10:00" }]
+}
+```
+
+During a protected interval, a push is refused before validation, building,
+forwarding, or runtime changes. The refusal says Skip is teaching and gives the
+exact local window end, timezone and UTC offset. Receive logs record the
+observed time and schedule hash. Git may transfer quarantined objects before
+the hook runs; refusal does not change the deployment ref.
+
+The explicit override is:
+
+```bash
+git push -o teaching-override -o teaching-message-id=<Skip-message-id> <deploy-root>/testing main:refs/heads/main
+```
+
+Use these options **only when Skip is actively talking to the agent and has
+asked for that deploy**. Record his requesting canonical message ID, as a positive
+integer; the hook records it in the push log and forwards the same options to
+the iMac. The flag alone, ID alone, malformed IDs, and duplicate teaching options
+are refused. The hook validates and records the assertion; it does not prove a
+conversation occurred or grant permission. The override does not lift a separate
+deployment freeze.
+
+Installation is an attended operation owned by the deployment maintainer. Install
+the reviewed `_utils` evaluator and adapter in their canonical location. Distribute
+byte-identical copies of the evaluator and authoritative private schedule to the
+iMac's `bin/teaching-window.mjs` and `config/teaching-windows.json`. Record their
+SHA-256 hashes in the existing private `config/deploy.json`:
+
+```json
+"teachingGuard": {
+  "helperSha256": "<SHA-256 of authoritative _utils/teaching-window.mjs>",
+  "scheduleSha256": "<SHA-256 of authoritative deployment-owned schedule>"
+}
+```
+
+The receiver verifies both pins at admission and immediately before stopping the
+role. Its existing input snapshot also prevents the declared pins changing during
+a build. This is one schedule authority with installed copies, not independently
+maintained schedules. Record the source commit, schedule hash, destination hashes
+and installation time together. Enable `receive.advertisePushOptions` on the
+iMac bare deployment repository as well as the outer deployment repositories.
+
+The same check runs before forwarding, each Fly deploy, the preview-content
+swap, and the local runtime symlink/restart. A build admitted before the protected
+interval is refused at a later boundary if that boundary falls inside it. These
+checks do not cancel a mutation command already running when the interval starts.
+A Fly command can span the boundary; stopping and starting a role takes time too.
+Late refusal can leave an earlier coupled target or the server already changed;
+a post-receive runtime refusal cannot unaccept Git's ref. Its message reports that
+partial state. Recovery and rollback keep their existing semantics.
+
+This protects the receive path, including `local-runtime-only` and
+`preview-content`. Configuration apply, direct role start/stop, client refresh,
+and document rebuilds use separate paths and are not enforced by these hooks.
+They remain subject to the teaching-time operating rule. Hook installation and
+isolated tests are not evidence of live enforcement; verify the installed path
+with an attended receive rejection and inspect its push log.
+
 ## What the hook does, in order
 
 1. Refuses every ref except `refs/heads/main` (and the `daemon` ref, below).

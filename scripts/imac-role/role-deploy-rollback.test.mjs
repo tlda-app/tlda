@@ -203,6 +203,9 @@ function controls(h, from, to, { failCandidate = false, corruptStaged = null, dr
   })
   vm.runInContext(functions, context)
   Object.assign(context, {
+    // Rollback controls keep admission inert; deployment _utils exercises the
+    // actual teaching evaluator and receiver through real Git pushes.
+    checkTeaching: async () => events.push('teaching-boundary'),
     emit: message => events.push(message), identity: () => 'test identity', alive: () => false,
     stdin: async () => [[from, to, 'refs/heads/main']],
     verifyOnce: async () => events.push('verify-before'),

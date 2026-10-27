@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, closeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createConnection } from 'node:net'
 
 const [mode, roleArg] = process.argv.slice(2)
@@ -246,6 +246,24 @@ function inputFiles() {
     .concat(['role-start.sh', 'role-stop.sh', 'role-ports.sh'].map(file => join(role, 'bin', file)),
       [join(role, 'config/imac.env'), join(role, 'config/deepgram.key'), overlay().path, configPath])
 }
+// The outer deployment owns one schedule and evaluator. The installer distributes
+// byte-identical copies here and pins both in the existing private deploy config.
+// Neither is read from the candidate being pushed or replaced at app cutover.
+function teachingInputs() {
+  const cfg = readJson(configPath).teachingGuard
+  if (!cfg || Object.keys(cfg).sort().join(',') !== 'helperSha256,scheduleSha256'
+    || !/^[a-f0-9]{64}$/.test(cfg.helperSha256 || '') || !/^[a-f0-9]{64}$/.test(cfg.scheduleSha256 || '')) {
+    throw new Error('deploy.json teachingGuard requires helperSha256 and scheduleSha256 from the authoritative deployment schedule installation')
+  }
+  const helper = join(role, 'bin/teaching-window.mjs'), schedule = join(role, 'config/teaching-windows.json')
+  if (digest(helper) !== cfg.helperSha256 || digest(schedule) !== cfg.scheduleSha256) throw new Error('installed teaching evaluator or schedule differs from deployment-owned pinned bytes; deployment refused')
+  return { helper, schedule }
+}
+async function checkTeaching(phase, sha) {
+  const { helper, schedule } = teachingInputs()
+  const { checkTeachingWindow } = await import(pathToFileURL(helper).href)
+  emit(`teaching guard phase=${phase} sha=${sha}: ${checkTeachingWindow(schedule)}`)
+}
 function snapshot() {
   const status = git(checkout, ['status', '--porcelain', '--untracked-files=all'])
   const item = overlay()
@@ -470,7 +488,12 @@ async function pre() {
   emit(`receive: ${JSON.stringify(updates)}`)
   checkAbort()
   if (updates.length !== 1 || updates[0].length !== 3 || updates[0][2] !== 'refs/heads/main' || sha === zero) throw new Error('only one non-deletion update to refs/heads/main is deployable')
-  if (Number(process.env.GIT_PUSH_OPTION_COUNT || 0) !== 0) throw new Error('push options are not supported by the iMac role deploy')
+  await checkTeaching('admission', sha)
+  const count = Number(process.env.GIT_PUSH_OPTION_COUNT || 0)
+  for (let i = 0; i < count; i++) {
+    const option = process.env[`GIT_PUSH_OPTION_${i}`]
+    if (option !== 'teaching-override' && !option.startsWith('teaching-message-id=')) throw new Error('iMac role deploy supports only teaching-override and teaching-message-id push options')
+  }
   mkdirSync(join(role, 'run'), { recursive: true })
   attempt = { sha, log, pid: process.pid, signature: identity(process.pid), parent: process.ppid,
     parentSignature: identity(process.ppid), phase: 'preparing', candidate: join(role, `.deploy-${sha}-${process.pid}`), previous: join(role, `.previous-${sha}-${process.pid}`) }
@@ -568,6 +591,7 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
     emit(`candidate role scripts: ${JSON.stringify(candidateScripts(attempt.candidate))}`)
     if (JSON.stringify(snapshot()) !== JSON.stringify(attempt.before)) throw new Error('current checkout or deployment inputs changed while preparing; refusing cutover')
     checkAbort()
+    await checkTeaching('role-cutover', sha)
     attempt.phase = 'cutover'; save()
     // Leaving the broker (a rollback to a release without one): stop every
     // writer first, keeping the broker, so nothing can reach it after the drain
@@ -723,6 +747,7 @@ async function install() {
     if (digest(source) !== digest(target)) throw new Error(`private config copy verification failed: ${target}`)
   }
   await run('seed bare deployment repository', 'git', ['clone', '--bare', '--local', checkout, repo])
+  git(repo, ['config', 'receive.advertisePushOptions', 'true'])
   for (const ref of git(repo, ['for-each-ref', '--format=%(refname)']).split('\n').filter(Boolean)) git(repo, ['update-ref', '-d', ref])
   git(repo, ['update-ref', 'refs/deploy/base', git(checkout, ['rev-parse', 'HEAD'])])
   const installed = join(role, 'bin/role-deploy.mjs')
