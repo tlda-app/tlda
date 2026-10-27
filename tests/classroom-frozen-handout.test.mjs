@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, access } from 'node:fs/promises'
+import { mkdtemp, rm, access, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { unzipSync, zipSync, strFromU8 } from 'fflate'
@@ -214,6 +214,75 @@ test('archive carries frozen literal CSV inputs for the student to render', asyn
   const laterTree = await commit({ ...files, 'homework/data/EMdata.csv': 'changed after issue' })
   await commit({ [MASTER]: master }, `source\n\nTlda-Build-Tree: ${laterTree}`, revision)
   assert.deepEqual(unzipSync(await deriveClassroomHandout(input, { loadLifecycle })), archive)
+})
+
+test('declared resources follow master flattening, keep other project paths, and stay frozen', async t => {
+  const { commit, loadLifecycle } = await sourceStore(t)
+  const files = {
+    [MASTER]: '---\ntitle: Resources\n---\nSOLUTION\n', [GENERATOR]: generator,
+    '_quarto.yml': 'project:\n  resources: [homework/starter.R, data/input.csv, homework/assets/photo.png]\n',
+    'homework/starter.R': 'student starter', 'data/input.csv': 'x\n1\n',
+    'homework/assets/photo.png': Buffer.from([137, 80, 78, 71]),
+    'data/unrelated.csv': 'not declared', 'homework/answers.solutions.qmd': 'SOLUTION',
+  }
+  const tree = await commit(files)
+  const revision = await commit({ [MASTER]: files[MASTER] }, `source\n\nTlda-Build-Tree: ${tree}`)
+  const input = { sourceDocKey: 'assignment-source', sourceVersion: revision, handoutFilter: GENERATOR, templateSourceFile: MASTER }
+  const before = unzipSync(await deriveClassroomHandout(input, { loadLifecycle }))
+  assert.equal(strFromU8(before['master/starter.R']), files['homework/starter.R'])
+  assert.equal(strFromU8(before['master/data/input.csv']), files['data/input.csv'])
+  assert.deepEqual(Buffer.from(before['master/assets/photo.png']), files['homework/assets/photo.png'])
+  assert.equal(before['master/data/unrelated.csv'], undefined)
+  assert.equal(before['master/answers.solutions.qmd'], undefined)
+  const laterTree = await commit({ ...files, 'homework/starter.R': 'advanced' })
+  await commit({ [MASTER]: files[MASTER] }, `source\n\nTlda-Build-Tree: ${laterTree}`, revision)
+  assert.deepEqual(unzipSync(await deriveClassroomHandout(input, { loadLifecycle })), before)
+})
+
+for (const [resource, reason] of [
+  ['../outside.csv', /escapes the assignment source/],
+  ['/outside.csv', /literal project file/],
+  ['data/*.csv', /literal project file/],
+  ['data', /literal project file/],
+  ['missing.csv', /absent from the assignment source/],
+  [MASTER, /authored master or solution/],
+  ['homework/answers.solutions.qmd', /authored master or solution/],
+  ['homework/notes.qmd', /contains solution blocks/],
+  ['homework/master.css', /collides with a generated handout file/],
+  ['homework/data/input.csv', /collides with a generated handout file/],
+]) {
+  test(`resource declaration refuses ${resource} without issuing an unsafe or incomplete ZIP`, async t => {
+    const { commit, loadLifecycle } = await sourceStore(t)
+    const files = {
+      [MASTER]: 'SOLUTION', [GENERATOR]: generator,
+      '_quarto.yml': `project:\n  resources: [data/input.csv, ${JSON.stringify(resource)}]\n`,
+      'data/input.csv': 'root data', 'homework/data/input.csv': 'different document data',
+      'homework/answers.solutions.qmd': 'SOLUTION',
+      'homework/notes.qmd': '::: {.callout-solution}\nprivate answer\n:::\n',
+      'homework/master.css': 'must not replace generated style',
+    }
+    const tree = await commit(files)
+    const revision = await commit({ [MASTER]: files[MASTER] }, `source\n\nTlda-Build-Tree: ${tree}`)
+    await assert.rejects(deriveClassroomHandout({ sourceDocKey: 'assignment-source', sourceVersion: revision,
+      handoutFilter: GENERATOR, templateSourceFile: MASTER }, { loadLifecycle }), reason)
+  })
+}
+
+test('resource realpath cannot follow a checkout link outside the project', async t => {
+  const { commit, loadLifecycle } = await sourceStore(t)
+  const tree = await commit({ [MASTER]: 'SOLUTION', [GENERATOR]: generator,
+    '_quarto.yml': 'project:\n  resources: [homework/linked.csv]\n' })
+  const revision = await commit({ [MASTER]: 'SOLUTION' }, `source\n\nTlda-Build-Tree: ${tree}`)
+  const outside = await mkdtemp(join(tmpdir(), 'handout-outside-'))
+  t.after(() => rm(outside, { recursive: true, force: true }))
+  await writeFile(join(outside, 'private.csv'), 'must not enter the ZIP')
+  const assemble = async options => {
+    const instance = await materializeBuildInstance(options)
+    await symlink(join(outside, 'private.csv'), join(instance.source, 'homework', 'linked.csv'))
+    return instance
+  }
+  await assert.rejects(deriveClassroomHandout({ sourceDocKey: 'assignment-source', sourceVersion: revision,
+    handoutFilter: GENERATOR, templateSourceFile: MASTER }, { loadLifecycle, assemble }), /resource escapes the assignment source/)
 })
 
 for (const [path, reason] of [['data/missing.csv', /absent from the assignment source/], ['../../../outside.csv', /escapes the assignment source/]]) {

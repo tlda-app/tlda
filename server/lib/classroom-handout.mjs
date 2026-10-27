@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { zipSync, unzipSync } from 'fflate'
@@ -369,6 +369,50 @@ async function copyHandoutReferences({ source, output, checkout, handoutRoot }) 
   }
 }
 
+// Resources are declared from the project root. Like the flattened master,
+// resources under its directory move beside the handout; other project paths
+// keep their root-relative location. Copy only explicitly named files.
+async function copyHandoutResources({ source, checkout, handoutRoot }) {
+  const config = findQuartoProjectConfigSync(checkout, { fallback: true })
+  const resources = config?.parsed?.project?.resources
+  if (resources == null) return
+  const entries = typeof resources === 'string' ? [resources] : resources
+  if (!Array.isArray(entries)) throw new Error('handout project.resources must name literal files')
+  const projectRoot = await realpath(checkout)
+  const master = await realpath(source)
+  const masterDir = dirname(source)
+  for (const ref of new Set(entries)) {
+    if (typeof ref !== 'string' || !ref || ref.startsWith('/') || ref.includes('\\')
+      || ref.includes('\0') || /^[a-z][a-z0-9+.-]*:/i.test(ref) || /[*?\[\]{}!]/.test(ref)) {
+      throw new Error(`handout resource must name a literal project file: ${ref}`)
+    }
+    const from = resolve(checkout, ref)
+    if (!within(checkout, from)) throw new Error(`handout resource escapes the assignment source: ${ref}`)
+    if (!existsSync(from)) throw new Error(`handout resource is absent from the assignment source: ${ref}`)
+    const actual = await realpath(from)
+    if (!within(projectRoot, actual)) throw new Error(`handout resource escapes the assignment source: ${ref}`)
+    if (!(await stat(actual)).isFile()) throw new Error(`handout resource must name a literal project file: ${ref}`)
+    if (actual === master || /(?:^|[/. _-])solutions?(?:[/. _-]|$)/i.test(ref)) {
+      throw new Error(`handout resource names an authored master or solution: ${ref}`)
+    }
+    const bytes = await readFile(actual)
+    if (/\.(?:qmd|md|rmd|html?)$/i.test(ref)
+      && /(?:^\s*:::+[^\n]*\b(?:callout-solution|solution)\b|\bclass\s*=\s*["'][^"']*\b(?:callout-solution|solution)\b)/mi.test(bytes.toString('utf8'))) {
+      throw new Error(`handout resource contains solution blocks: ${ref}`)
+    }
+    const to = resolve(handoutRoot, relative(within(masterDir, from) ? masterDir : checkout, from))
+    if (!within(handoutRoot, to)) throw new Error(`handout resource escapes the handout directory: ${ref}`)
+    if (existsSync(to)) {
+      if (!(await stat(to)).isFile() || !(await readFile(to)).equals(bytes)) {
+        throw new Error(`handout resource collides with a generated handout file: ${ref}`)
+      }
+      continue
+    }
+    await mkdir(dirname(to), { recursive: true })
+    await writeFile(to, bytes)
+  }
+}
+
 // Bind the portable routing the generated handout declares to the
 // assignment this archive is generated for. The baseline the document
 // names stays byte-identical to the handout it mirrors.
@@ -459,6 +503,7 @@ export async function deriveClassroomHandout(
     await execFileAsync('python3', [generator, source, output], { cwd: checkout, timeout: 30000, maxBuffer: 10 * 1024 * 1024 })
     await copyHandoutReferences({ source, output, checkout, handoutRoot })
     await carryDeclaredEchoDefault({ checkout, handoutRoot })
+    await copyHandoutResources({ source, checkout, handoutRoot })
     if (assignmentId) {
       await bindHandoutRouting({
         output, handoutRoot,
