@@ -12,7 +12,7 @@ import { homeworkKeyForTocRow } from '../homeworkTocKey'
 import { pdfToCanvas } from '../synctexAnchor'
 import { ProjectContext, PanelContext } from '../PanelContext'
 import { presentationPath } from '../presentationRoute'
-import { PAGES_FROM } from '../activeConfig'
+import { PAGES_FROM, STORE_HTTP } from '../activeConfig'
 import { documentBase, fetchDocConfig } from '../pageSource'
 import { getHtmlHeadingOutline, subscribeHtmlHeadingOutline } from '../htmlHeadingOutline'
 import { onReloadSignal, onBuildProgressSignal } from '../useYjsSync'
@@ -216,7 +216,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     if (!tocProjectName || pageFilesOverride) return
     let cancelled = false
     const project = tocProjectName
-    fetch(`/api/projects/${encodeURIComponent(project)}`)
+    fetch(`${STORE_HTTP}/api/projects/${encodeURIComponent(project)}`)
       .then(response => response.ok ? response.json() : null)
       .then((record: { pageFiles?: string[] } | null) => {
         if (!cancelled) setFetchedPageFiles({ project, files: record?.pageFiles ?? EMPTY_PAGE_FILES })
@@ -251,7 +251,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     const wanted = workshopEffects && tocProjectName ? [tocProjectName] : []
     let cancelled = false
     for (const project of wanted) {
-      fetch(`/api/projects/${encodeURIComponent(project)}/toc-marks`)
+      fetch(`${STORE_HTTP}/api/projects/${encodeURIComponent(project)}/toc-marks`)
         .then(response => response.ok ? response.json() : null)
         .then((body: { marks?: Array<{ page: number | null; source: string | null; stage: TocStage; error: string | null; why: string; currency?: PageCurrency | null; sourceEditedAt?: number | null; renderedAt?: number | null; behindMs?: number | null; flipMs?: number | null }>; build?: TocBuildState } | null) => {
           if (cancelled) return
@@ -323,15 +323,17 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
             }))
             setHtmlToc(local)
             setCollapsed(computeRealLevelFolded(local))
-            return
           }
+          // The current iframe supplies this outline. Until it reports one,
+          // wait for outlineVersion rather than probing unrelated project assets.
+          return
         }
 
         const targets = doc.targets
         if (targets && targets.length > 1) {
           let pageOffset = 0
           const results = await Promise.all(targets.map(async (target) => {
-            const resp = await fetch(appendToken(`/docs/${doc.projectName}/${target.name}-lookup.json`)).catch(() => null)
+            const resp = await fetch(appendToken(`${documentBase(doc.projectName)}${target.name}-lookup.json`)).catch(() => null)
             if (!resp?.ok) return { target, headings: [] as TocEntry[], pageOffset }
             const data = await resp.json()
             const targetHeadings = parseHeadings(data.lines, data.meta, { skipAppendixDivider: true })
@@ -356,7 +358,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
           return
         }
 
-        const data = await loadLookup(doc.projectName)
+        const data = hasSourceMapping(doc) ? await loadLookup(doc.projectName) : null
         if (cancelled) return
         if (data) {
           const parsed = parseHeadings(data.lines, data.meta)

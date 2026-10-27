@@ -42,6 +42,8 @@ import { FleetPanelButtonGroup } from './FleetPanelChrome'
 import { createFleetDocviewSurface, type FleetDocviewSurfaceState } from '../wm/fleet-docview-layer'
 import { getEditorWMCore } from '../wm/editor-wm'
 import { optionalJson } from '../optionalJson'
+import { hasSourceMapping } from '../../shared/document-formats.mjs'
+import { documentBase } from '../pageSource'
 import { FleetHudRenderGate } from './useIsInViewport'
 import { resolveDocViewTargetShapeId } from './docViewTarget'
 import { isFleetDocviewContentShape } from './fleet-docview-shape-predicate'
@@ -275,12 +277,12 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
   // --- Proof info ---
   const [proofInfo, setProofInfo] = useState<any>(null)
   useEffect(() => {
-    if (!doc?.projectName) return
-    fetch(`/docs/${doc.projectName}/proof-info.json?t=${Date.now()}`)
+    if (!doc?.projectName || !hasSourceMapping(doc)) return
+    fetch(`${documentBase(doc.projectName)}proof-info.json?t=${Date.now()}`)
       .then(optionalJson)
       .then(setProofInfo)
       .catch(e => console.warn('[doc-view] proof-info fetch failed:', e.message))
-  }, [doc?.projectName])
+  }, [doc?.projectName, doc?.format])
 
   // Track main editor viewport for proof source — useValue can't track cross-editor
   // reactive reads, so poll the main editor's viewport on camera changes.

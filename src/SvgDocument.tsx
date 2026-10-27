@@ -86,7 +86,7 @@ import { initSignalConnection, teardownSignalConnection, dispatchSignalDirect, b
 import { useRuntimeErrorProbe } from './runtimeErrorProbe'
 import { useSync } from '@tldraw/sync'
 import { SYNC_BLOCK_WAIT_MS } from './syncBlockState'
-import { appendToken } from './authToken'
+import { appendToken, canPublishRecording, subscribeCanPresent } from './authToken'
 import { PenHelperButtons, DarkModeSync } from './toolbar/ToolbarComponents'
 import { FormatToolbar } from './toolbar/FormatToolbar'
 import { ProjectContext, PanelContext, BottomPanelsContext, AgentPillContext } from './PanelContext'
@@ -123,6 +123,7 @@ import { getCameraLinked } from './cameraLink'
 import { useProofToggle } from './hooks/useProofToggle'
 import { useYjsSignals } from './hooks/useYjsSignals'
 import { useSyncedPlayback } from './hooks/useSyncedPlayback'
+import { useWorkshopEffects } from './workshopEffects'
 import { getStoredScheme } from './hooks/useFleetTheme'
 import { useTimelineOverlay } from './hooks/useTimelineOverlay'
 import { useDocAutoOpen } from './hooks/useDocAutoOpen'
@@ -328,6 +329,8 @@ export interface SvgDocumentEditorProps {
 
 
 function PresentationModeSwitch({ document }: { document: SvgDocument }) {
+  const workshopEffects = useWorkshopEffects()
+  const canCopy = useSyncExternalStore(subscribeCanPresent, canPublishRecording)
   const route = presentationRoute(window.location.pathname, window.location.search)
   const isAppRoute = route?.mode === 'app'
   const [copyAvailable, setCopyAvailable] = useState(false)
@@ -335,14 +338,14 @@ function PresentationModeSwitch({ document }: { document: SvgDocument }) {
   const [copyStatus, setCopyStatus] = useState('')
 
   useEffect(() => {
-    if (!isAppRoute) return
+    if (!isAppRoute || !workshopEffects || !canCopy || (route.prefix === 'files' && route.project)) return
     let cancelled = false
     fetch(`${STORE_HTTP}/api/projects/${encodeURIComponent(document.name)}/copy-live`)
       .then(response => response.ok ? response.json() : null)
       .then(result => { if (!cancelled) setCopyAvailable(result?.available === true) })
       .catch(() => {})
     return () => { cancelled = true }
-  }, [document.name, isAppRoute])
+  }, [document.name, isAppRoute, route?.prefix, route?.project, workshopEffects, canCopy])
 
   // Private returned work has no public static-site twin to link to.
   if (!route || route.mode !== 'app' || (route.prefix === 'files' && route.project)) return null

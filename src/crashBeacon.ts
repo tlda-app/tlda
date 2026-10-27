@@ -33,6 +33,14 @@ export function setCrashSessionId(id: string) {
   sessionId = id
 }
 
+// Read lazily so the first-import crash handler still has no dependencies and
+// survives a failure while the rest of the application graph is loading.
+export function clientLogUrl(): string {
+  const config = typeof window === 'undefined' ? undefined
+    : (window as Window & { __TLDA_CONFIG__?: { pages: string; database: { http: string } } }).__TLDA_CONFIG__
+  return `${config?.pages === 'files' ? config.database.http : ''}/api/log`
+}
+
 // A beacon is capped by the browser (~64KB) and this is a crash report, not a
 // transcript. The cap is also the reason a runaway message cannot carry a
 // document's worth of anything off the page.
@@ -73,13 +81,14 @@ function beacon(report: CrashReport) {
   }
   try {
     const body = JSON.stringify(payload)
+    const url = clientLogUrl()
     if (navigator.sendBeacon) {
-      const ok = navigator.sendBeacon('/api/log', new Blob([body], { type: 'application/json' }))
+      const ok = navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))
       if (ok) return
     }
     // sendBeacon refuses over its queue limit; keepalive is the same promise on
     // the fetch path and survives unload too.
-    void fetch('/api/log', {
+    void fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body,

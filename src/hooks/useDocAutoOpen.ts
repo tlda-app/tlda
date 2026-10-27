@@ -18,6 +18,8 @@ import { TARGET_WIDTH } from '../layoutConstants'
 import { setSvgText } from '../stores/svgTextStore'
 import { svgViewBoxStore } from '../stores'
 import { appendToken } from '../authToken'
+import { STORE_HTTP } from '../activeConfig'
+import { privateCredentials } from '../classroom/privateTransport'
 import { fetchDocumentManifest, loadDocumentByFormat } from '../loaders/documentFormatLoader'
 
 const INBOX_GAP = 120  // gap between current doc and auto-opened docs
@@ -65,14 +67,14 @@ export function useDocAutoOpen(
     // Fetch project info to get page count and format
     let projectInfo: any
     try {
-      const res = await fetch(`/api/projects/${event.name}`)
+      const res = await fetch(`${STORE_HTTP}/api/projects/${event.name}`)
       if (!res.ok) return
       projectInfo = await res.json()
     } catch {
       return
     }
 
-    const basePath = `/docs/${event.name}/`
+    const basePath = `${STORE_HTTP}/docs/${event.name}/`
     let manifest
     try {
       manifest = await fetchDocumentManifest(basePath)
@@ -181,12 +183,12 @@ export function useDocAutoOpen(
   // SSE connection
   useEffect(() => {
     if (!workshopEffects) return
-    const url = appendToken('/api/projects/events/stream')
+    const url = appendToken(`${STORE_HTTP}/api/projects/events/stream`)
     let es: EventSource | null = null
     let retryTimer: ReturnType<typeof setTimeout> | null = null
 
     function connect() {
-      es = new EventSource(url)
+      es = new EventSource(url, { withCredentials: privateCredentials(url) === 'include' })
 
       es.onmessage = (event) => {
         try {

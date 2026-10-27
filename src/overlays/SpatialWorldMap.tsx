@@ -1,4 +1,5 @@
 import { useWorkshopEffects } from '../workshopEffects'
+import { STORE_HTTP } from '../activeConfig'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useEditor, useValue } from 'tldraw'
 import { recordPlaceDeparture } from '../placeStack'
@@ -39,7 +40,7 @@ export function SpatialWorldMap({ projectName, projectTitle }: { projectName: st
   useEffect(() => {
     if (!workshopEffects) { setAssociations([]); return }
     const controller = new AbortController()
-    fetch(`/api/projects/${encodeURIComponent(projectName)}/document-associations`, {
+    fetch(`${STORE_HTTP}/api/projects/${encodeURIComponent(projectName)}/document-associations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ documents: documentRefs }),

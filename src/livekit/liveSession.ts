@@ -14,6 +14,8 @@
  * the user joins, and mic status folds into the dictation speech HUD.
  */
 
+import { DATABASE_HTTP } from '../activeConfig'
+
 export type LiveStatus = 'idle' | 'connecting' | 'connected' | 'error'
 
 export interface LiveSessionState {
@@ -117,7 +119,7 @@ export async function probeLiveSessionConfig(): Promise<void> {
   if (probed) return
   probed = true
   try {
-    const resp = await fetch('/api/livekit/config')
+    const resp = await fetch(`${DATABASE_HTTP}/api/livekit/config`)
     if (!resp.ok) { setLiveConfigured(false); return }
     const body = await resp.json().catch(() => ({}))
     setLiveConfigured(!!body.configured)

@@ -11,6 +11,8 @@ import { useState, useEffect, useRef, useContext } from 'react'
 import { useEditor } from 'tldraw'
 import type { TLShapeId } from 'tldraw'
 import { ProjectContext } from '../PanelContext'
+import { useWorkshopEffects } from '../workshopEffects'
+import { STORE_HTTP } from '../activeConfig'
 import { isMyFleetShape } from '../shapes/fleet-utils'
 import { dispatchFleetHudReset, dispatchFleetHudToggle } from '../wm/editor-host-bridge'
 import { writeFleetHudExpanded } from '../wm/fleet-hud-state'
@@ -54,6 +56,7 @@ function conflictHolder(conflict: { source?: string; owner?: any }): string | nu
 }
 
 export function SyncErrorPill() {
+  const workshopEffects = useWorkshopEffects()
   const editor = useEditor()
   const [sentinelErrors, setSentinelErrors] = useState<SyncError[]>([])
   const [projectErrors, setProjectErrors] = useState<SyncError[]>([])
@@ -80,11 +83,11 @@ export function SyncErrorPill() {
   }, [editor])
 
   useEffect(() => {
-    if (!doc?.projectName) return
+    if (!workshopEffects || !doc?.projectName) return
     let cancelled = false
     const read = async () => {
       try {
-        const res = await fetch(`/api/projects/${encodeURIComponent(doc.projectName)}`)
+        const res = await fetch(`${STORE_HTTP}/api/projects/${encodeURIComponent(doc.projectName)}`)
         if (!res.ok) throw new Error(`project ${res.status}`)
         const info = await res.json()
         if (cancelled) return
@@ -111,7 +114,7 @@ export function SyncErrorPill() {
       cancelled = true
       window.clearInterval(interval)
     }
-  }, [doc?.projectName])
+  }, [doc?.projectName, workshopEffects])
 
   const openConflictInSourceEditor = (file?: string) => {
     if (!file) return

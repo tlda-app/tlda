@@ -1,4 +1,5 @@
 import { useWorkshopEffects } from '../workshopEffects'
+import { STORE_HTTP } from '../activeConfig'
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useEditor } from 'tldraw'
 import { onBuildProgressSignal, onBuildQueueSignal } from '../useYjsSync'
@@ -108,7 +109,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
     // `optional=1`: a document that has never built has no cached signal, which
     // is an ordinary answer (204) and not a missing resource (404) — the latter
     // is a console error on every load of a document nobody has built lately.
-    fetch(`/api/projects/${document.name}/signal/${encodeURIComponent('signal:build-queue')}?optional=1`)
+    fetch(`${STORE_HTTP}/api/projects/${document.name}/signal/${encodeURIComponent('signal:build-queue')}?optional=1`)
       .then(response => (response.status === 200 ? response.json() : null))
       .then(cached => {
         if (cached) setQueue(previous => applyQueueSeed(previous, cached, getSignalReplayMs('signal:build-queue') ?? 0))

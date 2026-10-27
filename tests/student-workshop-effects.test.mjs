@@ -47,6 +47,7 @@ test('mounted workshop effects stay inert for student/pending identity; default 
     const calls = [], channels = [], timers = new Map()
     const env = {
       window: dom.window, AbortController, projectName: 'submitted-fixture', document: { name: 'submitted-fixture' },
+      STORE_HTTP: 'https://store.example.test', DATABASE_HTTP: 'https://database.example.test', privateCredentials: () => 'include',
       documentRefs: [], markProjectsKey: 'submitted-fixture', tocProjectName: 'submitted-fixture',
       setAssociations() {}, setMarksByProject() {}, setQueue() {}, setTimeBounds() {},
       handleDocArrived() {}, handlePlaybackMessage() {}, restoreLive() {}, appendToken: x => x,
@@ -88,7 +89,7 @@ test('mounted workshop effects stay inert for student/pending identity; default 
   }
 })
 
-test('only the student-work boundary supplies role-based activation; classroom recording controls remain', () => {
+test('classroom boundaries supply role-based activation; classroom recording controls remain', () => {
   const student = read('classroom/StudentWork.tsx')
   assert.match(student, /classroomApi\.me\(\)/)
   assert.match(student, /useState<ClassroomIdentity\['role'\] \| null>\(null\)/)
@@ -138,6 +139,75 @@ test('mounted StudentWork keeps activation off while identity resolves and prese
     assert.equal(document.getElementById('activation')?.textContent, String(role === 'instructor'), role)
     assert.match(document.body.textContent, /Returned|returned/)
     assert.match(document.body.textContent, /PDF/)
+    await act(async () => root.render(null))
+  }
+})
+
+test('returned DocumentApp boundaries start no workshop effects for students and retain instructor effects', async t => {
+  const source = read('App.tsx')
+  const ast = ts.createSourceFile('App.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const boundaries = []
+  const visit = node => {
+    if (ts.isJsxElement(node) && node.openingElement.tagName.getText(ast) === 'WorkshopEffectsContext.Provider') {
+      // Keep the production provider, its exact value expression, and the
+      // document it encloses. Substitute only the heavy canvas child.
+      const child = node.children.find(child => ts.isJsxSelfClosingElement(child))
+      assert.ok(child)
+      boundaries.push({ name: child.tagName.getText(ast), jsx: node.openingElement.getText(ast) + '<Probe />' + node.closingElement.getText(ast) })
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(ast)
+  assert.deepEqual(boundaries.map(x => x.name).sort(), ['BookViewer', 'DocumentWithLayers'])
+  const dom = new JSDOM('<div id="root"></div>', { url: 'https://reader.example/app.html?course=course&privateProject=returned&location=homework.html' })
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
+  const root = createRoot(document.getElementById('root'))
+  t.after(async () => { await act(async () => root.unmount()); dom.window.close() })
+  for (const boundary of boundaries) {
+    const calls = []
+    const env = {
+      window: dom.window, AbortController, STORE_HTTP: 'https://store.example.test', DATABASE_HTTP: 'https://database.example.test',
+      privateCredentials: () => 'include', projectName: 'returned', document: { name: 'returned' }, documentRefs: [],
+      markProjectsKey: 'returned', tocProjectName: 'returned', setAssociations() {}, setMarksByProject() {}, setQueue() {}, setTimeBounds() {},
+      handleDocArrived() {}, handlePlaybackMessage() {}, restoreLive() {}, appendToken: x => x,
+      fetch: async url => { calls.push(url); return { ok: true, json: async () => null } },
+      fetchShadowTimeBounds: async () => { calls.push('bounds'); return null },
+      onBuildQueueSignal: () => { calls.push('queue'); return () => {} }, getSignalReplayMs: () => 0,
+      EventSource: class { constructor(url) { calls.push(url) } close() {} },
+      BroadcastChannel: class { constructor(name) { calls.push(name) } close() {} },
+      setTimeout: () => 1, clearTimeout() {},
+    }
+    function Probe() {
+      const workshopEffects = policy.useWorkshopEffects()
+      for (const [file, hook, marker] of effects) {
+        const out = {}
+        runInNewContext(callback(file, hook, marker), { ...env, workshopEffects, exports: out })
+        useEffect(() => {
+          const cleanup = out.selected()
+          return typeof cleanup === 'function' ? cleanup : undefined
+        }, [workshopEffects])
+      }
+      return null
+    }
+    const out = {}
+    let classroom = true
+    runInNewContext(transpile(`exports.Boundary = ({ classroomRole }) => ${boundary.jsx}`), {
+      exports: out, React, WorkshopEffectsContext: policy.WorkshopEffectsContext, Probe,
+      isClassroomSurface: () => classroom,
+    })
+    for (const role of [null, 'student']) {
+      await act(async () => root.render(React.createElement(out.Boundary, { classroomRole: role })))
+      assert.deepEqual(calls, [], `${boundary.name}: ${role ?? 'pending'}`)
+    }
+    await act(async () => root.render(React.createElement(out.Boundary, { classroomRole: 'instructor' })))
+    assert.ok(calls.some(url => url.includes('/api/projects/events/stream')), boundary.name)
+    assert.ok(calls.some(url => url.includes('/api/playback/stream')), boundary.name)
+    assert.ok(calls.includes('bounds'), boundary.name)
+    await act(async () => root.render(null))
+    calls.length = 0
+    classroom = false
+    await act(async () => root.render(React.createElement(out.Boundary, { classroomRole: null })))
+    assert.ok(calls.some(url => url.includes('/api/projects/events/stream')), `${boundary.name}: ordinary editor`)
     await act(async () => root.render(null))
   }
 })

@@ -6,6 +6,7 @@ import { clearDocumentStores } from './stores'
 import { initToken, fetchAuthLevel, canPublishRecording, isPresentPermissionKnown, subscribeCanPresent } from './authToken'
 import { attachAppRecordingEditor, isAppRecordingOn, recordsByDefault, setAppRecording } from './recording/recorder'
 import { isClassroomSurface } from './classroom/classroomSurface'
+import { WorkshopEffectsContext } from './workshopEffects'
 import { buildFailureReason, emptyDocumentNotice } from './documentBuildNotice'
 import ClearCacheButton from './ClearCacheButton'
 import { log } from './logger'
@@ -668,7 +669,9 @@ function DocumentApp() {
         <div className="App">
           <IdentityPicker />
           <ErrorBoundary>
-            <BookViewer bookName={state.bookName} members={state.members} collection={state.collection} manifestRev={state.manifestRev} onEditorMount={attachAppRecordingEditor} />
+            <WorkshopEffectsContext.Provider value={!isClassroomSurface() || classroomRole === 'instructor'}>
+              <BookViewer bookName={state.bookName} members={state.members} collection={state.collection} manifestRev={state.manifestRev} onEditorMount={attachAppRecordingEditor} />
+            </WorkshopEffectsContext.Provider>
           </ErrorBoundary>
         </div>
       )
@@ -678,7 +681,9 @@ function DocumentApp() {
           <IdentityPicker />
           <DocumentRadio />
           <ErrorBoundary>
-            <DocumentWithLayers document={state.document} roomId={state.roomId} initialCamera={initialCamera} onEditorMount={attachAppRecordingEditor} />
+            <WorkshopEffectsContext.Provider value={!isClassroomSurface() || classroomRole === 'instructor'}>
+              <DocumentWithLayers document={state.document} roomId={state.roomId} initialCamera={initialCamera} onEditorMount={attachAppRecordingEditor} />
+            </WorkshopEffectsContext.Provider>
           </ErrorBoundary>
         </div>
       )

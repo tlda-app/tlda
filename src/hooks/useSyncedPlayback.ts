@@ -16,6 +16,9 @@ import { useWorkshopEffects } from '../workshopEffects'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { b64Vecs } from 'tldraw'
 import type { Editor, TLRecord, TLShapeId } from 'tldraw'
+import { DATABASE_HTTP, STORE_HTTP } from '../activeConfig'
+import { appendToken } from '../authToken'
+import { privateCredentials } from '../classroom/privateTransport'
 
 interface PlaybackMessage {
   ts: number
@@ -89,7 +92,7 @@ export function useSyncedPlayback(
     lastFetchedTs.current = ts
 
     try {
-      const res = await fetch(`/api/projects/${projectName}/shapes/at/${ts}`)
+      const res = await fetch(`${STORE_HTTP}/api/projects/${projectName}/shapes/at/${ts}`)
       if (!res.ok) {
         console.warn(`[playback] shapes/at/${ts} failed: ${res.status}`)
         return
@@ -192,14 +195,14 @@ export function useSyncedPlayback(
   // Primary: SSE from fleet server (cross-origin)
   useEffect(() => {
     if (!workshopEffects) return
-    const FLEET_URL = `${window.location.origin}/api/playback/stream`
+    const FLEET_URL = appendToken(`${DATABASE_HTTP}/api/playback/stream`)
     let es: EventSource | null = null
     let retryTimer: ReturnType<typeof setTimeout> | null = null
 
     let failCount = 0
     function connect() {
       if (failCount >= 2) return // stop retrying after 2 failures
-      es = new EventSource(FLEET_URL)
+      es = new EventSource(FLEET_URL, { withCredentials: privateCredentials(FLEET_URL) === 'include' })
       es.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data)

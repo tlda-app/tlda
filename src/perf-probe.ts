@@ -25,6 +25,8 @@
  *   5. Copy the output — it tells you which surface is hot
  */
 
+import { clientLogUrl } from './crashBeacon'
+
 type ProbeName = 'svg' | 'chat' | 'reconnect' | 'frame' | 'startup' | 'hud'
 
 interface Measurement {
@@ -218,10 +220,10 @@ class PerfProbe {
     try {
       const body = JSON.stringify(payload)
       if (navigator.sendBeacon) {
-        const ok = navigator.sendBeacon('/api/log', new Blob([body], { type: 'application/json' }))
+        const ok = navigator.sendBeacon(clientLogUrl(), new Blob([body], { type: 'application/json' }))
         if (ok) return
       }
-      void fetch('/api/log', {
+      void fetch(clientLogUrl(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body,

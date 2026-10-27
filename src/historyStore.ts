@@ -3,10 +3,9 @@
  */
 
 import { getPageFilename } from './stores/pageUrlStore'
+import { STORE_HTTP } from './activeConfig'
 
-// API base: in dev mode (Vite on 5173), proxy goes to 5176
-// In production, API is on same origin
-const serverBase = ''  // relative URLs work because Vite proxies /api
+const serverBase = STORE_HTTP
 
 /**
  * Shadow version entry — one build commit in the shadow repo.

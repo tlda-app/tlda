@@ -1,4 +1,5 @@
 import { log } from './logger.ts'
+import { DATABASE_HTTP, PAGES_FROM } from './activeConfig'
 
 type BuildInfo = {
   gitSha?: string | null
@@ -114,7 +115,7 @@ export async function checkAppShellFreshness(reason = 'manual', options: Install
   if (inFlight) return inFlight
 
   const fetcher = options.fetcher || fetch
-  const endpoint = options.endpoint || '/api/build-info'
+  const endpoint = options.endpoint || `${PAGES_FROM === 'files' ? DATABASE_HTTP : ''}/api/build-info`
 
   inFlight = (async () => {
     state = {

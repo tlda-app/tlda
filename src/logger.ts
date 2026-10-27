@@ -50,7 +50,7 @@
  * ---------------------------------------------------------------------------
  */
 
-import { setCrashSessionId } from './crashBeacon.ts'
+import { clientLogUrl, setCrashSessionId } from './crashBeacon.ts'
 
 type Level = 'debug' | 'info' | 'warn' | 'error' | 'off'
 
@@ -119,13 +119,6 @@ const _session = (() => {
 // throws in a sandboxed iframe or with cookies blocked. See `crashBeacon.ts`.
 setCrashSessionId(_session)
 
-// Logs go to the server that served this SPA (same-origin, relative). That's the
-// instance you're actually debugging, and every tlda server has /api/log — so
-// this is a deterministic fact, not a guess. (Empty string = same-origin.)
-function logBase(): string {
-  return ''
-}
-
 // Drop oldest if the queue grows unbounded (e.g. server unreachable for a long
 // time). This cap is the backpressure and applies to retried lines too.
 function trimQueue() {
@@ -171,7 +164,7 @@ async function post(batch: InFlightBatch) {
   _sending = true
   try {
     const body = JSON.stringify(batch)
-    const response = await fetch(logBase() + '/api/log', {
+    const response = await fetch(clientLogUrl(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body,
