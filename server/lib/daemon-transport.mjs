@@ -7,10 +7,22 @@
 // memory: it describes a live connection, and after a server restart no daemon
 // is connected until its hello. Agent rows get it on the way out through
 // projectAgent.
-import { isActivityHealthOk, projectAgentActivityHealth } from '../../shared/activity-health.mjs'
+import { ACTIVITY_HEALTH_BOUNDARIES, ACTIVITY_HEALTH_UNAVAILABLE, isActivityHealthOk, projectAgentActivityHealth } from '../../shared/activity-health.mjs'
 
-export function createDaemonTransport() {
+// A daemon with no hello since the server started is not connected, whatever
+// its agents' stored health says. `helloless` names routes that never send a
+// hello (a configured cloud machine has no daemon process); their agents keep
+// their stored health.
+export function createDaemonTransport({ startedAt = new Date().toISOString(), helloless = () => false } = {}) {
   const byDaemon = new Map()
+  const notSeen = {
+    state: ACTIVITY_HEALTH_UNAVAILABLE,
+    boundary: ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_NOT_SEEN,
+    reason: 'no daemon hello since the server started',
+    ts: startedAt,
+    lastConnectedAt: null,
+    incident: null,
+  }
 
   // `incident` is the daemon's transport incident: raised when it disconnects,
   // cleared at its next hello.
@@ -34,7 +46,8 @@ export function createDaemonTransport() {
   }
 
   function get(daemonKey) {
-    return daemonKey ? byDaemon.get(daemonKey) || null : null
+    if (!daemonKey) return null
+    return byDaemon.get(daemonKey) || (helloless(daemonKey) ? null : notSeen)
   }
 
   // The agent row with its daemon's transport projected into both copies of

@@ -21,6 +21,7 @@ import { ACTIVITY_HEALTH_BOUNDARIES, activityHealthForProjection, isActivityHeal
 const TRANSPORT_BOUNDARIES = new Set([
   ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_CONNECTED,
   ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED,
+  ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_NOT_SEEN,
 ])
 
 export function isTransportHealth(health) {
@@ -115,12 +116,17 @@ export function agentRowToSend(lastKeys, storedRow, project = row => row) {
 // change made during the outage never reached clients; at the daemon's hello
 // these rows are sent again, projected with the current own health. Only
 // agents that changed during the outage are recorded.
+const OUTAGE_BOUNDARIES = new Set([
+  ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED,
+  ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_NOT_SEEN,
+])
+
 export function createOutageRowLedger() {
   const byDaemon = new Map()
   return {
     noteSent(row) {
       const daemonKey = row?.route_daemon_key
-      if (!daemonKey || row?.metadata?.activityHealth?.boundary !== 'transport-disconnected') return
+      if (!daemonKey || !OUTAGE_BOUNDARIES.has(row?.metadata?.activityHealth?.boundary)) return
       if (!byDaemon.has(daemonKey)) byDaemon.set(daemonKey, new Set())
       byDaemon.get(daemonKey).add(row.id)
     },

@@ -725,7 +725,9 @@ function daemonTerminalInputAllowed(daemonKey) {
 
 // Each daemon's transport state, projected into its agents' rows on the way
 // out rather than written into every one of them.
-const daemonTransport = createDaemonTransport()
+const daemonTransport = createDaemonTransport({
+  helloless: daemonKey => Object.hasOwn(serverRuntimeConfig.cloudMachines || {}, daemonKey.split(':')[0]),
+})
 
 function agentWithTerminalCapability(agent) {
   if (!agent) return agent

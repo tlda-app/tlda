@@ -16,6 +16,7 @@ export const ACTIVITY_HEALTH_BOUNDARIES = {
   LAST_ACTIVITY: 'last-activity',
   TRANSPORT_DISCONNECTED: 'transport-disconnected',
   TRANSPORT_CONNECTED: 'transport-connected',
+  TRANSPORT_NOT_SEEN: 'transport-not-seen',
 }
 
 const BOUNDARY_LABELS = {
@@ -32,6 +33,7 @@ const BOUNDARY_LABELS = {
   [ACTIVITY_HEALTH_BOUNDARIES.LAST_ACTIVITY]: 'activity ok',
   [ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED]: 'daemon down',
   [ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_CONNECTED]: 'daemon up',
+  [ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_NOT_SEEN]: 'not connected since restart',
 }
 
 const WATCHER_FAILURE_BOUNDARIES = new Set([
@@ -51,7 +53,7 @@ export function activityHealthClearedBoundaries(recoveryBoundary) {
     return WATCHER_FAILURE_BOUNDARIES
   }
   if (recoveryBoundary === ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_CONNECTED) {
-    return new Set([ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED])
+    return new Set([ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED, ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_NOT_SEEN])
   }
   return new Set([recoveryBoundary])
 }
@@ -183,6 +185,7 @@ export function activityHealthForProjection(metadata = {}) {
 const TRANSPORT_BOUNDARIES = new Set([
   ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_CONNECTED,
   ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED,
+  ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_NOT_SEEN,
 ])
 
 export function isTransportActivityHealth(health) {
@@ -194,8 +197,8 @@ export function isTransportActivityHealth(health) {
 // than written into each of its agents. While the daemon is disconnected the
 // outage is shown; while it is connected the agent's own health is, and a
 // transport copy left in the stored slot by an earlier write counts as none.
-// Without a record (no hello since the server started) the stored metadata
-// is shown as it is.
+// Without a record (an agent on no daemon, or on one that has none) the
+// stored metadata is shown as it is.
 export function projectAgentActivityHealth(metadata = {}, daemonTransport = null) {
   if (!daemonTransport) return metadata
   const stored = metadata?.activityHealth || null

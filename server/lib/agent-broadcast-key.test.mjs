@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { sendFleetPush } from './fleet-socket-access.mjs'
-import { agentRowChanged, agentRowToSend, changedDaemonCapabilities, createRoutedDaemonKeys, daemonCapabilityEntries, routedDaemonKeySet, seedAgentKeys, sendDaemonCapabilities, stableAgentKey } from './agent-broadcast-key.mjs'
+import { agentRowChanged, agentRowToSend, changedDaemonCapabilities, createOutageRowLedger, createRoutedDaemonKeys, daemonCapabilityEntries, routedDaemonKeySet, seedAgentKeys, sendDaemonCapabilities, stableAgentKey } from './agent-broadcast-key.mjs'
 import { createDaemonTransport } from './daemon-transport.mjs'
 
 // A row in the broadcast's shape: the volatile stamps are the projection time
@@ -206,4 +206,12 @@ test("a daemon whose last agent is retired leaves the map once the death invalid
   alive = [...alive, { id: 'fleet:only', route_daemon_key: 'air:testing' }] // reanimated: markAlive
   routed.invalidate()
   assert.deepEqual(Object.keys(changedDaemonCapabilities(lastCaps, daemonCapabilityEntries(await routed.get(), entry))), ['air:testing'], 'a revival names it again')
+})
+
+test('a row sent before its daemon\'s first hello is sent again at that hello', () => {
+  const transport = createDaemonTransport()
+  const ledger = createOutageRowLedger()
+  const row = { id: 'fleet:n1', route_daemon_key: 'mini:testing', metadata: { activityHealth: { state: 'ok', boundary: 'watch-attached' } } }
+  ledger.noteSent(transport.projectAgent(row))
+  assert.deepEqual(ledger.takeForHello('mini:testing'), ['fleet:n1'], 'it showed "not connected since restart" and must be replaced')
 })

@@ -29,9 +29,24 @@ const down = (transport, ts = '2026-10-25T09:44:28.000Z') => transport.record('m
 const up = (transport, ts = '2026-10-25T09:45:10.000Z') => transport.record('mini:testing', { state: 'ok', boundary: 'transport-connected', reason: 'daemon websocket connected', ts })
 const shown = agent => activityHealthForProjection(agent.metadata)
 
-test('without a record since the server started, the stored health is shown', () => {
-  const transport = createDaemonTransport()
-  assert.deepEqual(transport.projectAgent(legacyRow('fleet:a')), legacyRow('fleet:a'))
+test('a daemon with no hello since the server started shows not connected, over its stored health', () => {
+  const transport = createDaemonTransport({ startedAt: '2026-10-25T09:40:00.000Z' })
+  for (const row of [legacyRow('fleet:a'), ownRow('fleet:b')]) {
+    const agent = transport.projectAgent(row)
+    assert.equal(shown(agent).state, 'unavailable', 'stored "connected" health from before the restart is not current')
+    assert.equal(shown(agent).boundary, 'transport-not-seen')
+    assert.equal(agent.runtime_status.evidence.activity_health.boundary, 'transport-not-seen')
+  }
+  assert.equal(transport.get('mini:testing').boundary, 'transport-not-seen', 'the capabilities snapshot carries it too')
+  up(transport)
+  assert.equal(shown(transport.projectAgent(ownRow('fleet:b'))).boundary, 'watch-stat-failed', 'the hello shows own health')
+})
+
+test('a route that never sends a hello keeps the stored health', () => {
+  const transport = createDaemonTransport({ helloless: key => key.startsWith('cloud-box:') })
+  const row = { ...legacyRow('fleet:c'), route_daemon_key: 'cloud-box:cloud' }
+  assert.deepEqual(transport.projectAgent(row), row)
+  assert.equal(transport.get('cloud-box:cloud'), null)
 })
 
 test('a disconnected daemon shows unavailable, aged from its last connection, in both copies', () => {
@@ -71,11 +86,12 @@ test('the transport incident is raised once per outage and cleared at the hello'
 
 test('humans and agents on another daemon are left alone', () => {
   const transport = createDaemonTransport()
+  transport.record('air:testing', { state: 'ok', boundary: 'transport-connected', reason: 'daemon websocket connected', ts: seen })
   down(transport)
   const human = { ...legacyRow('fleet:h'), human: true }
   assert.equal(transport.projectAgent(human), human)
-  const other = { ...legacyRow('fleet:o'), route_daemon_key: 'air:testing' }
-  assert.equal(transport.projectAgent(other), other)
+  const other = transport.projectAgent({ ...legacyRow('fleet:o'), route_daemon_key: 'air:testing' })
+  assert.equal(shown(other), null, "mini:testing's outage is not shown on air:testing")
 })
 
 test('every HTTP path that serves agent rows shows the daemon transport', async () => {
