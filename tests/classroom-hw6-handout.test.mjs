@@ -2,13 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { unzipSync, strFromU8 } from 'fflate'
 import { createSourceLifecycleStore } from '../server/lib/source-lifecycle.mjs'
 import { deriveClassroomHandout } from '../server/lib/classroom-handout.mjs'
 import { inspectSubmissionArchive, strayAnswers, missingAnswers, missingExercises } from '../server/lib/classroom-submission.mjs'
+import { generateClassroomFixture } from '../cli/lib/classroom-render.mjs'
+import YAML from 'yaml'
 
 const exec = promisify(execFile)
 
@@ -71,4 +73,24 @@ test('HW6 frozen handout carries its linked starter and runnable data without so
   assert.match(result.stdout, /0\.4924511/)
   assert.match(result.stdout, /\[1\] 0/)
   t.diagnostic(`HW6 tree ${sourceRevision}; 8 members; linked starter ran; validator accepted; 3 answer/exercise pairs, no solution blocks`)
+})
+
+test('HW6 setup staging preserves declared resources for the frozen source and handout deriver', {
+  skip: !process.env.TLDA_HW6_SOURCE_DIR,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'classroom-hw6-staging-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const sourceDir = process.env.TLDA_HW6_SOURCE_DIR
+  const actualRevision = (await exec('git', ['-C', sourceDir, 'rev-parse', 'HEAD'])).stdout.trim()
+  if (process.env.TLDA_HW6_SOURCE_REVISION) assert.equal(actualRevision, process.env.TLDA_HW6_SOURCE_REVISION)
+  const fixture = generateClassroomFixture({ sourceRoot: sourceDir, outDir: root,
+    homeworkPath: 'homework/homework-06.qmd', handoutGenerator: 'bin/make-handout.py',
+    solutionFilter: 'homework/solution-callout.lua', supportFiles: ['class.scss', 'bin/answer-placement-warning.lua'] })
+  const declared = ['homework/turnout-starter.R', 'data/ga_turnout_2024_county_race.csv']
+  const config = YAML.parse(await readFile(join(root, '_quarto.yml'), 'utf8'))
+  assert.deepEqual(config.project.resources, declared)
+  for (const file of declared) {
+    assert.ok(fixture.copiedFiles.includes(file), `setup must link declared resource ${file}`)
+    assert.deepEqual(await readFile(join(root, file)), await readFile(join(sourceDir, file)))
+  }
 })

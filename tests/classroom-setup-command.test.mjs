@@ -28,7 +28,7 @@ function runCli(args, { cwd = process.cwd(), env = {} } = {}) {
   })
 }
 
-function classroomServer({ withInstructorToken = true } = {}) {
+function classroomServer({ withInstructorToken = true, existingRole = 'instructor', existingCourse = 'qtm285' } = {}) {
   const requests = []
   const projects = new Map()
   const server = createServer((req, res) => {
@@ -60,6 +60,13 @@ function classroomServer({ withInstructorToken = true } = {}) {
           res.end(JSON.stringify({ error: 'Project not found' }))
         } else {
           res.end(JSON.stringify({ name: project.name, title: project.title, mainFile: project.mainFile, format: project.format }))
+        }
+      } else if (req.method === 'GET' && req.url === '/api/classroom/me?course=qtm285') {
+        if (req.headers['x-tlda-student-token'] !== 'existing-instructor-token') {
+          res.statusCode = 401
+          res.end(JSON.stringify({ error: 'Unauthorized' }))
+        } else {
+          res.end(JSON.stringify({ role: existingRole, courseId: existingCourse, instructorId: 'existing-instructor' }))
         }
       } else if (req.method === 'POST' && req.url === '/api/classroom/courses') {
         // First run mints: the course response carries the per-person token
@@ -168,15 +175,16 @@ test('classroom setup posts course, assignment, and frozen handout through exist
     assert.match(result.stderr, /Linking project 3 of 3: hw1-solutions/)
     // The frozen template is read as source text: strayAnswers diffs the
     // student's upload against it and missingAnswers reads the answer-block ids
-    // out of it. So it names the generated handout QMD inside the handout
+    // out of it. So it names the generated handout QMD inside the source
     // project -- not the master, which carries no answer blocks and left
     // missingAnswers unable to fire.
-    assert.match(result.stdout, /Template frozen: hw1-handout\/hw1\.qmd@handout-rev/)
+    assert.match(result.stdout, /Template frozen: hw1-source\/homework\/handouts\/hw1\/hw1\.qmd@handout-rev/)
     assert.match(result.stdout, /Handout: hw1-handout/)
     // The generator writes its dependencies beside the handout, so the handout
     // gets a directory of its own rather than sitting next to the master — where
-    // it would make the generator copy --solution-filter onto itself.
-    assert.match(result.stderr, /Rendering handout: homework\/handouts\/hw1\/hw1\.qmd/)
+    // it would make the generator copy --solution-filter onto itself. The web
+    // companion is rendered beside the master; the ZIP source stays nested.
+    assert.match(result.stderr, /Rendering handout: homework\/hw1\.handout\.qmd/)
     assert.match(result.stdout, /Source: hw1-source/)
     assert.match(result.stdout, /Generated from: homework\/hw1\.qmd/)
     assert.match(result.stdout, /Filters: handout=bin\/make-handout\.py; solution=homework\/solution-callout\.lua/)
@@ -206,23 +214,25 @@ test('classroom setup posts course, assignment, and frozen handout through exist
     assert.deepEqual(fixture.requests[0].body, { name: 'hw1-source', title: 'Homework 1 source', mainFile: 'homework/hw1.qmd', format: 'qmd' })
     assert.deepEqual(fixture.requests[2].body, { name: 'hw1-handout', title: 'Homework 1 handout', mainFile: 'hw1-handout.html', format: 'html' })
     assert.deepEqual(fixture.requests[4].body, { name: 'hw1-solutions', title: 'Homework 1 solutions', mainFile: 'hw1-solution.html', format: 'html' })
-    assert.equal(daemon.calls.length, 3)
-    assert.deepEqual(daemon.calls.map(call => call.op), ['project-source-link', 'project-source-link', 'project-source-link'])
-    assert.deepEqual(daemon.calls.map(call => call.params.project), ['hw1-source', 'hw1-handout', 'hw1-solutions'])
+    assert.equal(daemon.calls[0].params.preflightOnly, true)
+    const links = daemon.calls.filter(call => !call.params.preflightOnly)
+    assert.equal(links.length, 3)
+    assert.deepEqual(links.map(call => call.op), ['project-source-link', 'project-source-link', 'project-source-link'])
+    assert.deepEqual(links.map(call => call.params.project), ['hw1-source', 'hw1-handout', 'hw1-solutions'])
     // The gated-box proof: every link carries the caller's server AND the
     // caller's RW token to the daemon's seed push. Without both, the daemon
     // builds the push from its own (empty, in the gated sandbox) values and
     // the push prompts and dies with `could not read Password`.
-    assert.deepEqual(daemon.calls.map(call => call.params.server), [fixture.url, fixture.url, fixture.url])
-    assert.deepEqual(daemon.calls.map(call => call.params.token), ['rw-token', 'rw-token', 'rw-token'])
-    assert.deepEqual(daemon.calls.map(call => call.params.documentRoots), [
+    assert.deepEqual(links.map(call => call.params.server), [fixture.url, fixture.url, fixture.url])
+    assert.deepEqual(links.map(call => call.params.token), ['rw-token', 'rw-token', 'rw-token'])
+    assert.deepEqual(links.map(call => call.params.documentRoots), [
       ['homework/hw1.qmd'],
       ['hw1-handout.html'],
       ['hw1-solution.html'],
     ])
-    const handoutDir = daemon.calls[1].params.sourceDir
-    const solutionDir = daemon.calls[2].params.sourceDir
-    const sourceDir = daemon.calls[0].params.sourceDir
+    const handoutDir = links[1].params.sourceDir
+    const solutionDir = links[2].params.sourceDir
+    const sourceDir = links[0].params.sourceDir
     assert.match(fs.readFileSync(join(handoutDir, '.git/HEAD'), 'utf8'), /refs\/heads/)
     assert.match(fs.readFileSync(join(solutionDir, '.git/HEAD'), 'utf8'), /refs\/heads/)
     // The generated fixture's _quarto.yml names this chapter. Omitting it lets
@@ -350,4 +360,75 @@ test('classroom setup help documents the required instructor procedure', async (
   assert.match(result.stdout, /--instructor-preferred-name\s+Required/)
   assert.match(result.stdout, /--instructor-pronouns\s+Optional/)
   assert.match(result.stdout, /--instructor-login\s+Required/)
+  assert.match(result.stdout, /--instructor-token-file <path>/)
+  assert.match(result.stdout, /No instructor is created and no token is rotated/)
 })
+
+test('setup adds to an existing course using its instructor token file without bootstrap or rotation', async () => {
+  const fixture = await classroomServer({ withInstructorToken: false })
+  const configDir = fs.mkdtempSync(join(os.tmpdir(), 'tlda-classroom-existing-config-'))
+  fs.writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: testing\n  values:\n    testing:\n      database: ${fixture.url}\n      store: ${fixture.url}\n      licenseKey: ""\n`)
+  const tokenFile = join(configDir, 'instructor.token')
+  fs.writeFileSync(tokenFile, 'existing-instructor-token\n', { mode: 0o600 })
+  const daemon = await daemonServer(configDir)
+  try {
+    const result = await runCli([
+      '--env', 'testing', 'classroom', 'setup', '--server', fixture.url,
+      '--token', 'rw-token', '--instructor-token-file', tokenFile,
+      '--course', 'qtm285', '--course-title', 'Sample Course',
+      '--assignment', 'hw1', '--assignment-title', 'Second assignment', '--due', '2026-11-05T23:59:00-05:00',
+      '--homework-root', COURSE, '--homework', 'homework/hw1.qmd',
+      '--handout-generator', 'bin/make-handout.py', '--solution-filter', 'homework/solution-callout.lua',
+      '--project-prefix', 'second-assignment', '--work-dir', join(configDir, 'rendered'),
+    ], { env: { TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'testing' } })
+    assert.equal(result.code, 0, result.stderr)
+    assert.match(result.stdout, /Classroom setup complete/)
+    assert.doesNotMatch(result.stdout + result.stderr, /existing-instructor-token/)
+    assert.equal(fs.readFileSync(tokenFile, 'utf8'), 'existing-instructor-token\n')
+    const classroom = fixture.requests.filter(req => req.url.startsWith('/api/classroom/'))
+    assert.deepEqual(classroom.map(req => `${req.method} ${req.url}`), [
+      'GET /api/classroom/me?course=qtm285',
+      'POST /api/classroom/courses/qtm285/assignments',
+      'PUT /api/classroom/assignments/hw1/template',
+      'POST /api/classroom/courses/qtm285/instructor-handoff',
+    ])
+    assert.ok(classroom.every(req => req.classroomToken === 'existing-instructor-token'))
+    assert.equal(fixture.requests[0].url, '/api/classroom/me?course=qtm285', 'identity is checked before project mutations')
+    assert.equal(daemon.calls.filter(call => !call.params.preflightOnly).length, 3)
+  } finally {
+    await daemon.close()
+    fs.rmSync(configDir, { recursive: true, force: true })
+    await fixture.close()
+  }
+})
+
+for (const [label, token, existingRole, existingCourse] of [
+  ['empty file', '', 'instructor', 'qtm285'],
+  ['missing file', null, 'instructor', 'qtm285'],
+  ['invalid token', 'invalid-instructor-token', 'instructor', 'qtm285'],
+  ['student token', 'existing-instructor-token', 'student', 'qtm285'],
+  ['other course', 'existing-instructor-token', 'instructor', 'other-course'],
+]) {
+  test(`existing-course setup refuses ${label} before rendering or project/course mutations`, async () => {
+    const fixture = await classroomServer({ withInstructorToken: false, existingRole, existingCourse })
+    const root = fs.mkdtempSync(join(os.tmpdir(), 'tlda-existing-refusal-'))
+    const tokenFile = join(root, 'instructor.token')
+    if (token !== null) fs.writeFileSync(tokenFile, token, { mode: 0o600 })
+    try {
+      const result = await runCli([
+        'classroom', 'setup', '--server', fixture.url, '--token', 'rw-token',
+        '--instructor-token-file', tokenFile, '--course', 'qtm285', '--course-title', 'Course',
+        '--assignment', 'hw1', '--assignment-title', 'HW', '--due', '2026-11-05T23:59:00-05:00',
+        '--homework-root', COURSE, '--homework', 'homework/hw1.qmd', '--handout-generator', 'bin/make-handout.py',
+        '--work-dir', join(root, 'render-must-not-exist'),
+      ])
+      assert.notEqual(result.code, 0)
+      assert.equal(fs.existsSync(join(root, 'render-must-not-exist')), false)
+      assert.ok(fixture.requests.every(req => req.method === 'GET' && req.url === '/api/classroom/me?course=qtm285'))
+      if (token) assert.equal((result.stdout + result.stderr).includes(token), false)
+    } finally {
+      await fixture.close()
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+}

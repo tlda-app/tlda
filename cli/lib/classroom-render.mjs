@@ -367,7 +367,7 @@ function writeRenderConfig(outDir, fixture, { filter = null, chapterPath = fixtu
   const config = {
     project: {
       type: 'book',
-      resources: fixture.scheduleResources,
+      resources: fixture.projectResources,
     },
     book: {
       title: fixture.title,
@@ -436,15 +436,39 @@ export function generateClassroomFixture({
   fs.mkdirSync(outDir, { recursive: true })
 
   const bookTitle = title || sourceQuarto.book?.title || path.basename(sourceRoot)
-  const scheduleResources = (sourceQuarto.project?.resources || [])
-    .filter(resource => /schedule/i.test(resource))
-    .sort()
+  const declaredResources = sourceQuarto.project?.resources ?? []
+  const projectResources = typeof declaredResources === 'string' ? [declaredResources] : declaredResources
+  if (!Array.isArray(projectResources)) throw new Error('project.resources must name literal files')
+  const realSourceRoot = fs.realpathSync(sourceRoot)
+  for (const resource of projectResources) {
+    if (typeof resource !== 'string' || !resource || path.isAbsolute(resource) || resource.includes('\\')
+      || resource.includes('\0') || /^[a-z][a-z0-9+.-]*:/i.test(resource) || /[*?\[\]{}!]/.test(resource)) {
+      throw new Error(`project resource must name a literal project file: ${resource}`)
+    }
+    const from = path.resolve(sourceRoot, resource)
+    if (!from.startsWith(`${path.resolve(sourceRoot)}${path.sep}`)) throw new Error(`project resource escapes the source root: ${resource}`)
+    if (!fs.existsSync(from)) throw new Error(`project resource is absent: ${resource}`)
+    const actual = fs.realpathSync(from)
+    if (!actual.startsWith(`${realSourceRoot}${path.sep}`)) throw new Error(`project resource escapes the source root: ${resource}`)
+    if (!fs.statSync(actual).isFile()) throw new Error(`project resource must name a literal project file: ${resource}`)
+    // Staging copies links as regular files. Classify the original target
+    // before that provenance is lost from the source project we will freeze.
+    const original = path.relative(realSourceRoot, actual)
+    if (actual === fs.realpathSync(path.join(sourceRoot, selectedHomework))
+      || [resource, original].some(file => /(?:^|[/. _-])solutions?(?:[/. _-]|$)/i.test(file))) {
+      throw new Error(`project resource names an authored master or solution: ${resource}`)
+    }
+    if ([resource, original].some(file => /\.(?:qmd|md|rmd|html?)$/i.test(file))
+      && /(?:^\s*:::+[^\n]*\b(?:callout-solution|solution)\b|\bclass\s*=\s*["'][^"']*\b(?:callout-solution|solution)\b)/mi.test(readText(actual))) {
+      throw new Error(`project resource contains solution blocks: ${resource}`)
+    }
+  }
   const copiedFiles = new Set(['_quarto.yml', 'index.qmd'])
   fs.writeFileSync(path.join(outDir, 'index.qmd'), `---\ntitle: ${JSON.stringify(bookTitle)}\n---\n`)
 
   const includes = withLinkedNames(sourceRoot, includeClosure(sourceRoot, selectedHomework))
   for (const relativePath of withSiblingDirectoryLinks(sourceRoot, [
-    ...scheduleResources,
+    ...projectResources,
     ...tooling.map(([, value]) => value),
     ...includes,
   ])) {
@@ -502,7 +526,7 @@ export function generateClassroomFixture({
     outDir,
     title: bookTitle,
     bookConfig: '_quarto.yml',
-    scheduleResources,
+    projectResources,
     homeworkPath: selectedHomework,
     includeClosure: includes,
     handoutGenerator,
@@ -773,7 +797,7 @@ export async function renderHomeworkVariants({
   // into the handout's directory at the same relative path, the way includes
   // do: the nested handout resolves them against its own directory. Files
   // outside the master's directory stay where the fixture put them.
-  for (const supportFile of fixture.supportFiles) {
+  for (const supportFile of new Set([...fixture.supportFiles, ...fixture.projectResources])) {
     const relativeToMaster = path.relative(masterDir, supportFile)
     if (relativeToMaster.startsWith('..') || path.isAbsolute(relativeToMaster)) continue
     const destination = path.join(outDir, handoutDir, relativeToMaster)

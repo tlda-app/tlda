@@ -105,6 +105,36 @@ test('a course with no tooling at all still produces a fixture', () => {
   }
 })
 
+for (const [resource, target, reason] of [
+  ['data', null, /literal project file/],
+  ['data/*.csv', null, /literal project file/],
+  ['../outside.csv', null, /escapes the source root/],
+  ['linked.csv', 'outside', /escapes the source root/],
+  ['homework/starter.R', 'master', /authored master or solution/],
+  ['homework/starter.R', 'solution', /contains solution blocks/],
+]) {
+  test(`setup resource staging refuses ${resource}${target ? ` (${target} alias)` : ''}`, () => {
+    const root = tempDir('tlda-resource-staging-')
+    const source = path.join(root, 'source'), out = path.join(root, 'out')
+    try {
+      fs.cpSync(COURSE, source, { recursive: true })
+      const config = YAML.parse(fs.readFileSync(path.join(source, '_quarto.yml'), 'utf8'))
+      config.project.resources = [resource]
+      fs.writeFileSync(path.join(source, '_quarto.yml'), YAML.stringify(config))
+      fs.mkdirSync(path.join(source, 'data'), { recursive: true })
+      if (target) {
+        const actual = target === 'outside' ? path.join(root, 'outside.csv')
+          : target === 'master' ? path.join(source, 'homework/hw1.qmd') : path.join(source, 'data/private.qmd')
+        if (target !== 'master') fs.writeFileSync(actual, '::: {.callout-solution}\nprivate answer\n:::\n')
+        fs.symlinkSync(actual, path.join(source, resource))
+      }
+      assert.throws(() => generateClassroomFixture({ sourceRoot: source, outDir: out, ...TOOLING }), reason)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+}
+
 test('declared book filters carry once even when the solution filter is also supplied explicitly', () => {
   const source = tempDir('tlda-classroom-carry-source-')
   const dir = tempDir('tlda-classroom-carry-')

@@ -284,6 +284,7 @@ const COMMAND_HELP = {
 }
 
 COMMAND_HELP.classroom += '\n\n  Identity options:\n    --instructor-preferred-name  Required. Course-owned classroom display name.\n    --instructor-pronouns        Optional free-text pronouns; pass an empty value to clear.\n    --instructor-login           Required. University login the first instructor row is minted under.'
+COMMAND_HELP.classroom += '\n\n  Add an assignment to an existing course:\n    tlda classroom setup --instructor-token-file <path> --course <id> --course-title "Title" <assignment and tooling options above>\n    Reads the existing instructor credential privately, checks membership before rendering, and skips course bootstrap.\n    No instructor is created and no token is rotated. Bootstrap identity options are not required in this mode.'
 COMMAND_HELP.classroom += '\n\n  Return to marking:\n    tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>]\n    Omit --assignment only when the course has one assignment with a solution book destination.'
 COMMAND_HELP.config += '\n\n  On the installed iMac role, --only imac-role --from <reviewed-server.yaml>\n  applies additional Claude hosted bindings with the existing owner credential.\n  --dry-run shows the plan. Applying restarts all six installed role loops.'
 
@@ -294,7 +295,7 @@ const VALUE_FLAGS = new Set([
   'model', 'cwd', 'effort', 'mode', 'name', 'kind',
   'agent-id', 'policy', 'permissions', 'machine', 'limit', 'poll', 'config',
   'label', 'plist', 'only', 'version', 'project', 'repo', 'into', 'from', 'source-owner',
-  'course', 'course-title', 'instructor-preferred-name', 'instructor-pronouns', 'instructor-login', 'assignment', 'assignment-title', 'due',
+  'course', 'course-title', 'instructor-preferred-name', 'instructor-pronouns', 'instructor-login', 'instructor-token-file', 'assignment', 'assignment-title', 'due',
   'login', 'student', 'page',
   'source', 'handout', 'solutions', 'solutions-version', 'handout-filter', 'solution-filter',
   'homework-root', 'homework', 'project-prefix', 'quarto-bin',
@@ -4197,9 +4198,11 @@ async function cmdClassroomSetup() {
   await requireTeachingOperation('relink', cliTeachingOverride())
   const courseId = requiredClassroomSetupFlag('course')
   const courseTitle = requiredClassroomSetupFlag('course-title')
-  const instructorPreferredName = requiredClassroomSetupFlag('instructor-preferred-name')
+  const instructorTokenFile = getFlag('instructor-token-file')
+  if (hasFlag('instructor-token-file') && !instructorTokenFile) throw new Error('Missing required value for --instructor-token-file <path>')
+  const instructorPreferredName = instructorTokenFile ? null : requiredClassroomSetupFlag('instructor-preferred-name')
   const instructorPronouns = getFlag('instructor-pronouns')
-  const instructorLogin = requiredClassroomSetupFlag('instructor-login')
+  const instructorLogin = instructorTokenFile ? null : requiredClassroomSetupFlag('instructor-login')
   const assignmentId = requiredClassroomSetupFlag('assignment')
   const assignmentTitle = requiredClassroomSetupFlag('assignment-title')
   const dueAt = requiredClassroomSetupFlag('due')
@@ -4212,6 +4215,23 @@ async function cmdClassroomSetup() {
   const solutionsVersion = getFlag('solutions-version')
   const quartoBin = getFlag('quarto-bin') || 'quarto'
   const handoutGenerator = requiredClassroomSetupFlag('handout-generator')
+  let classroomToken = null
+  if (instructorTokenFile) {
+    const tokenPath = resolve(instructorTokenFile)
+    try {
+      classroomToken = readFileSync(tokenPath, 'utf8').trim()
+    } catch (error) {
+      throw new Error(`Cannot read instructor token file ${tokenPath}: ${error.code || 'read failed'}`)
+    }
+    if (!classroomToken || /\s/.test(classroomToken)) throw new Error(`Instructor token file ${tokenPath} must contain one nonempty token`)
+    // Membership is checked before rendering or linking anything. A bad,
+    // student, or other-course credential never falls back to bootstrap.
+    const principal = await api('GET', `/api/classroom/me?course=${encodeURIComponent(courseId)}`, null,
+      { headers: { 'x-tlda-student-token': classroomToken } })
+    if (principal?.role !== 'instructor' || principal.courseId !== courseId) {
+      throw new Error(`Course ${courseId} requires its existing instructor credential; resolved role: ${principal?.role || 'none'}`)
+    }
+  }
   const outDir = getFlag('work-dir')
     ? resolve(getFlag('work-dir'))
     : mkdtempSync(join(tmpdir(), 'tlda-classroom-'))
@@ -4301,7 +4321,7 @@ async function cmdClassroomSetup() {
   await publishClassroomAssignment({
     rendered, courseId, courseTitle, instructorPreferredName, instructorPronouns, instructorLogin, assignmentId, assignmentTitle, dueAt,
     sourceDocKey, handoutDocKey, solutionsDocKey, solutionsVersion,
-    handoutFilter, solutionFilter, sourceDir, handoutDir, solutionDir, onProgress,
+    handoutFilter, solutionFilter, sourceDir, handoutDir, solutionDir, classroomToken, onProgress,
   })
 }
 
@@ -4310,7 +4330,7 @@ async function cmdClassroomSetup() {
 async function publishClassroomAssignment({
   rendered, courseId, courseTitle, instructorPreferredName, instructorPronouns, instructorLogin, assignmentId, assignmentTitle, dueAt,
   sourceDocKey, handoutDocKey, solutionsDocKey, solutionsVersion,
-  handoutFilter, solutionFilter, sourceDir, handoutDir, solutionDir, onProgress,
+  handoutFilter, solutionFilter, sourceDir, handoutDir, solutionDir, classroomToken = null, onProgress,
 }) {
   onProgress({ message: `Linking project 1 of 3: ${sourceDocKey}` })
   await finishCliOperation('classroom source link', () => linkClassroomGitProject({
@@ -4341,7 +4361,7 @@ async function publishClassroomAssignment({
   }))
 
   onProgress({ message: `Recording course, assignment, and frozen handout` })
-  const course = await api('POST', '/api/classroom/courses', {
+  const course = classroomToken ? { id: courseId, title: courseTitle } : await api('POST', '/api/classroom/courses', {
     id: courseId,
     title: courseTitle,
     preferredName: instructorPreferredName,
@@ -4356,19 +4376,14 @@ async function publishClassroomAssignment({
   // memory for this run only: it is never printed, never stored, never placed
   // anywhere by this command.
   //
-  // A re-run against a bootstrapped course returns course-only, with no token
-  // — and there is no supported identity source this command can reach for to
-  // continue one. No supported store, flag, or route supplies an instructor
-  // identity a second run can present, so setup stops here rather than
-  // drifting back to the bearer and 401ing on the instructor-gated calls
-  // below. Re-running setup past the first mint is an explicitly unsupported
-  // boundary, not a quieter failure.
-  const classroomToken = course?.token || null
+  // Existing-course runs carry the privately read and preflighted instructor
+  // credential instead. They do not POST a course or mint/rotate an identity.
+  classroomToken ||= course?.token || null
   if (!classroomToken) {
     throw new Error(
       `Course ${courseId} is already bootstrapped: the course response carried no instructor token, ` +
-      `and setup has no supported identity source for a second run. ` +
-      `Re-running setup past the first mint is unsupported.`,
+      `and setup without --instructor-token-file is unsupported for a second run. ` +
+      `Use --instructor-token-file <path> with that course's existing instructor credential.`,
     )
   }
   const classroomHeaders = { 'x-tlda-student-token': classroomToken }
