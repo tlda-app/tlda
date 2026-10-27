@@ -20,6 +20,7 @@
 // Transport and envelope copy src/crashBeacon.ts; keep them in step.
 import { privatePageCaptureScript } from './private-page-capture.mjs'
 import { EMBEDDED_PAGE_CHROME_CSS } from '../../shared/html-snapshot-resources.mjs'
+import { deferLiveRUntilRun } from './live-r-on-demand.mjs'
 
 const FAULT_BEACON_SCRIPT = `
 <script>
@@ -3202,6 +3203,9 @@ export function injectPublicationBridge(html) {
 }
 
 export function injectSlidesBridge(html, { publication = false } = {}) {
+  // App reading/navigation must not allocate a full R runtime. Publications
+  // keep their own bytes and behavior; this is the app's served deck path.
+  if (!publication) html = deferLiveRUntilRun(html)
   // Escape </body> and </html> that appear inside inline scripts to prevent Safari's strict
   // HTML parser from terminating the document early when these sequences appear in JS strings.
   // Keep the last occurrence of each (the real structural tag); escape all earlier ones.

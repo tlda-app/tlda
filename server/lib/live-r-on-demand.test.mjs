@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { LIVE_R_PROCESS, deferLiveRUntilRun } from './live-r-on-demand.mjs'
+import { injectSlidesBridge } from './html-injector.mjs'
+
+const originalProcess = `  const process = async (context, inputs) => {
+    const webR = await ensureWebR();
+    const evaluator = new WebREvaluator(webR, context)
+    await evaluator.process(inputs);
+    return evaluator.container;
+  }`
+const prelude = `webROjs = {\n  const ensureWebR = () => {};\n${originalProcess}\n  return { process };\n}`
+const data = { contents: [{cellName:'webr-prelude',source:prelude}, {cellName:'another-cell',source:'untouched = "π"'}] }
+const encoded = value => Buffer.from(JSON.stringify(value)).toString('base64')
+const html = `<html><head></head><body class="reveal"><h1>Unchanged deck</h1><script type="ojs-module-contents">${encoded(data)}</script></body></html>`
+const decode = value => JSON.parse(Buffer.from(value.match(/type="ojs-module-contents">\s*([^<]+)/)[1].trim(),'base64').toString())
+
+test('only the recognized shared-R prelude changes; publication and ordinary HTML stay unchanged', () => {
+  const changed = deferLiveRUntilRun(html)
+  const contents = decode(changed).contents
+  assert.match(contents[0].source,/tlda-live-r-on-demand/)
+  assert.deepEqual(contents[1],data.contents[1])
+  assert.ok(changed.includes('<h1>Unchanged deck</h1>'))
+  assert.equal(deferLiveRUntilRun(changed),changed)
+  assert.equal(deferLiveRUntilRun('<p>No live R</p>'),'<p>No live R</p>')
+  assert.equal(decode(injectSlidesBridge(html,{publication:true})).contents[0].source,prelude)
+  assert.match(decode(injectSlidesBridge(html)).contents[0].source,/tlda-live-r-on-demand/)
+})
+
+function harness(source) {
+  const listeners = new Map(), calls = [], runtime = { values: [] }
+  let bootCount=0,finished=0
+  const document={addEventListener:(type,fn)=>listeners.set(type,fn),removeEventListener:(type)=>listeners.delete(type)}
+  const indicatorContainer={classList:{add(){},remove(){}}}
+  class WebREvaluator {
+    constructor(r,context){ assert.equal(r,runtime); this.context=context; this.container={context} }
+    async process(){calls.push(this.context.code);runtime.values.push(this.context.code)}
+  }
+  const process = new Function('document','indicatorContainer','ensureWebR','WebREvaluator',source+'\nreturn process;')(
+    document,indicatorContainer,async()=>{bootCount++;return runtime},WebREvaluator)
+  const first={code:'setup-one',options:{}},second={code:'setup-two',options:{}}
+  const visible={code:'before-edit',options:{},indicator:{finished(){finished++}}}
+  return {process,first,second,visible,calls,runtime,get bootCount(){return bootCount},get finished(){return finished},
+    commit(context,commit=true){listeners.get('input')?.({target:{value:context},detail:{commit}})}}
+}
+
+test('startup and unrelated input do not boot R; first Run preserves setup order and executes the clicked cell once',async()=>{
+  const h=harness(LIVE_R_PROCESS)
+  const jobs=[h.process(h.first,{}),h.process(h.second,{}),h.process(h.visible,{})]
+  await Promise.resolve()
+  assert.equal(h.bootCount,0)
+  assert.equal(h.finished,1)
+  h.commit(h.visible,false)
+  h.commit({code:'not-an-R-cell'})
+  await Promise.resolve()
+  assert.equal(h.bootCount,0)
+  h.commit(h.visible)
+  h.visible.code='edited-first-run'
+  // OJS sees the same input event: it must reuse the queued evaluation.
+  assert.equal(h.process(h.visible,{}),jobs[2])
+  await Promise.all(jobs)
+  assert.deepEqual(h.calls,['setup-one','setup-two','edited-first-run'])
+  h.visible.code='later-slide'
+  await h.process(h.visible,{})
+  assert.deepEqual(h.runtime.values,['setup-one','setup-two','edited-first-run','later-slide'])
+})
+
+test('counterfactual: the original prelude starts R during startup with no Run event',async()=>{
+  const h=harness(originalProcess)
+  await Promise.all([h.process(h.first,{}),h.process(h.visible,{})])
+  assert.equal(h.bootCount,2)
+  assert.deepEqual(h.calls,['setup-one','before-edit'])
+})
