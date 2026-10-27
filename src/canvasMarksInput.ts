@@ -70,6 +70,7 @@ import {
   publishOjsValue,
   waitForValue,
   FIGURE_DESCRIPTORS,
+  findFigureImage,
   type FigureDescriptor,
   GROUP_COLORS,
   assignJ,
@@ -310,18 +311,13 @@ function attachFigure(
   const doc = iframe.contentDocument
   if (!doc?.body) return () => {}
 
-  const probeFigure = (): HTMLImageElement | null => {
-    const el = doc.querySelector(`img[src*="${fig.selector}"]`)
-    if (!el || el.tagName !== 'IMG') return null
-    const img = el as HTMLImageElement
-    return img.src ? img : null
-  }
+  const probeFigure = () => findFigureImage(doc, fig.selector)
 
   let inner: (() => void) | null = null
   const cancel = waitForValue(
     probeFigure,
-    img => {
-      inner = attachResolvedFigure(editor, shapeId, iframe, fig, img)
+    ({ image, source }) => {
+      inner = attachResolvedFigure(editor, shapeId, iframe, fig, image, source)
     },
     () => {
       // Two-tier silence, unchanged: a page that never held the exercise
@@ -357,6 +353,7 @@ function attachResolvedFigure(
   iframe: HTMLIFrameElement,
   fig: FigureDescriptor,
   figureImg: HTMLImageElement,
+  figureSource: string,
 ) {
   // The outer attachCanvasMarksInput owns the per-iframe map entry; this
   // returns only its own teardown.
@@ -411,7 +408,7 @@ function attachResolvedFigure(
   const ensureFigure = (): Promise<void> => {
     if (figurePromise) return figurePromise
     figurePromise = (async () => {
-      const res = await fetch(figureImg.src)
+      const res = await fetch(figureSource)
       if (!res.ok) throw new Error(`figure SVG fetch failed: HTTP ${res.status}`)
       const parsed = parseFigureSvg(await res.text())
       fit = fitAffine(pairGuideDots(parsed.circles, fig.guideRows))

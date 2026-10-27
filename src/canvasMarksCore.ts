@@ -631,6 +631,20 @@ export type FigureDescriptor = {
   annotate: boolean
 }
 
+/** Reveal leaves later slides' images in data-src until navigation. */
+export function findFigureImage(
+  doc: Pick<Document, 'querySelector' | 'baseURI'>,
+  selector: string,
+): { image: HTMLImageElement; source: string } | null {
+  const image = doc.querySelector<HTMLImageElement>(
+    `img[src*="${selector}"], img[data-src*="${selector}"]`,
+  )
+  if (!image) return null
+  const source = image.getAttribute('src') || image.getAttribute('data-src')
+  // Read the SVG for calibration without eagerly loading later-slide images.
+  return source ? { image, source: new URL(source, doc.baseURI).href } : null
+}
+
 export const BERKELEY_FIGURE: FigureDescriptor = {
   key: 'berkeley',
   selector: 'exercise-grid-no-solution-1',
