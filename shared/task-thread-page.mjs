@@ -24,18 +24,19 @@ function briefRecovery(taskId, env) {
   // A literal client invocation of the existing record operation, using the
   // same configured environment/credential route as the MCP. No secret is
   // interpolated into this command, its arguments or its URL.
-  return `Full stored brief: run from the canonical tlda checkout (configured bearer is sent only in a request header):\n\n\`\`\`sh
-node --input-type=module <<'TLDA_BRIEF'
-import WebSocket from 'ws';
-import { getFleetServerUrl, getRwToken } from './shared/config.mjs';
-const credential = process.env.TLDA_TOKEN_AGENT || process.env.TLDA_TOKEN_RW || getRwToken();
-const ws = new WebSocket(getFleetServerUrl(${JSON.stringify(env)}).replace(/^http/, 'ws') + '/ws/fleet', { headers: credential ? { Authorization: 'Bearer ' + credential } : {} });
-const timer = setTimeout(() => { console.error('task-by-id did not reply within 15 seconds'); ws.terminate(); process.exitCode = 1; }, 15000);
-ws.on('error', error => { clearTimeout(timer); console.error(error.message); process.exitCode = 1; });
-ws.on('open', () => ws.send(JSON.stringify({ type: 'task-by-id', id: 'full-brief', task_id: ${JSON.stringify(taskId)} })));
-ws.on('message', raw => { const reply = JSON.parse(String(raw)); if (reply.id !== 'full-brief') return; clearTimeout(timer); ws.close(); if (reply.error || !reply.result?.task) { console.error(reply.error || 'Task not found'); process.exitCode = 1; } else process.stdout.write(reply.result.task.message || reply.result.task.description || ''); });
-TLDA_BRIEF
-\`\`\``
+  const command = [
+    "node --input-type=module <<'TLDA_BRIEF'",
+    "import WebSocket from 'ws';",
+    "import { getFleetServerUrl, getRwToken } from './shared/config.mjs';",
+    'const credential = process.env.TLDA_TOKEN_AGENT || process.env.TLDA_TOKEN_RW || getRwToken();',
+    `const ws = new WebSocket(getFleetServerUrl(${JSON.stringify(env)}).replace(/^http/, 'ws') + '/ws/fleet', { headers: credential ? { Authorization: 'Bearer ' + credential } : {} });`,
+    "const timer = setTimeout(() => { console.error('task-by-id did not reply within 15 seconds'); ws.terminate(); process.exitCode = 1; }, 15000);",
+    "ws.on('error', error => { clearTimeout(timer); console.error(error.message); process.exitCode = 1; });",
+    `ws.on('open', () => ws.send(JSON.stringify({ type: 'task-by-id', id: 'full-brief', task_id: ${JSON.stringify(taskId)} })));`,
+    "ws.on('message', raw => { const reply = JSON.parse(String(raw)); if (reply.id !== 'full-brief') return; clearTimeout(timer); ws.close(); if (reply.error || !reply.result?.task) { console.error(reply.error || 'Task not found'); process.exitCode = 1; } else process.stdout.write(reply.result.task.message || reply.result.task.description || ''); });",
+    'TLDA_BRIEF',
+  ].join('\n')
+  return `Full stored brief: run from the canonical tlda checkout (configured bearer is sent only in a request header):\n\n\`\`\`sh\n${command}\n\`\`\``
 }
 
 export function formatTaskThreadPage({ task, args, rows, overflow = false, env, since, until,
