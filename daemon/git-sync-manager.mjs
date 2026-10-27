@@ -10,6 +10,7 @@ import { createGitRemotes } from '../shared/git-remotes.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { createSourceTimingLog } from '../shared/source-timing-log.mjs'
 import { createStagedIndexWatcher } from './staged-index-watcher.mjs'
+import { credentialFreeGitUrl, gitHttpInvocation } from '../shared/git-http-credentials.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
@@ -92,17 +93,12 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
   const recordSourceTiming = createSourceTimingLog(log)
 
-  // The project remote carries this daemon's token as URL userinfo, and it is
-  // passed to git as an ordinary argument -- so every failing git call here
-  // produces an error naming the command, token included, and those messages
-  // are logged.
-  //
-  // Wrapped at this seam rather than at the one call site that was found,
-  // because which git command fails is not the point: any of them that is
-  // handed the remote leaks the same way, and a per-call-site fix is a list
-  // that the next call site is not on.
-  const execFile = async (...args) => {
-    try { return await rawExecFile(...args) } catch (error) { throw redactProcessError(error) }
+  // URL userinfo is only an internal transport input. Strip it before any
+  // child invocation, including remote add/set-url, so Git cannot persist or
+  // print it. Network commands receive their header through the environment.
+  const execFile = async (file, args, options = {}) => {
+    const invocation = file === 'git' ? gitHttpInvocation(args, options) : { args, options }
+    try { return await rawExecFile(file, invocation.args, invocation.options) } catch (error) { throw redactProcessError(error) }
   }
 
   const runtimes = new Map()
@@ -420,7 +416,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const hasTransportRemote = stdout.split(/\r?\n/).includes('tlda')
     if (hasTransportRemote) {
       const current = await execFile('git', ['remote', 'get-url', 'tlda'], { cwd: sourceDir, encoding: 'utf8' })
-      if (current.stdout.trim() === remoteUrl) return remoteUrl
+      if (current.stdout.trim() === credentialFreeGitUrl(remoteUrl)) return remoteUrl
     }
     await writeGitConfiguration(sourceDir, ['remote', hasTransportRemote ? 'set-url' : 'add', 'tlda', remoteUrl])
     return remoteUrl
@@ -478,16 +474,12 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
 
   async function pushHistorySeed(project, repositoryDir, revision, serverOverride = null, tokenOverride = undefined, preserveRemote = false) {
     const ref = historySeedRef({ daemonId, revision })
-    // A per-call token is one-shot: the push carries it as a URL argument,
-    // never as a stored remote. `configureProjectRemote` writes `.git/config`,
-    // so routing the caller's RW token through it would persist the
-    // credential in the linked checkout — and the seed push is one of three
-    // links in a single setup run, each of which would leave a live copy.
-    // With no override this is the ordinary daemon-owned push through the
-    // `tlda` remote, unchanged.
+    // The caller's token is one-shot. The execution boundary moves it into
+    // this child's environment; no caller credential reaches remote config.
+    // Ordinary seed pushes still reconcile the stored transport URL.
     if (tokenOverride === undefined && !preserveRemote) {
       await configureProjectRemote(project, repositoryDir, serverOverride)
-      await execFile('git', ['push', 'tlda', `${revision}:${ref}`], { cwd: repositoryDir, encoding: 'utf8', timeout: 180000 })
+      await execFile('git', ['push', projectRemoteUrl(project, serverOverride), `${revision}:${ref}`], { cwd: repositoryDir, encoding: 'utf8', timeout: 180000 })
       return { project, ref, revision }
     }
     const oneShotUrl = projectRemoteUrl(project, serverOverride, tokenOverride)
@@ -1244,7 +1236,20 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   async function remoteOperation(project, operation, params = {}) {
     const item = record(project)
     if (!item) throw new Error(`project ${project} is not bound on this daemon`)
-    const remotes = createGitRemotes({ sourceDir: item.sourceDir })
+    const remotes = createGitRemotes({
+      sourceDir: item.sourceDir,
+      run: (file, args, options) => {
+        const network = args.some(arg => ['push', 'fetch', 'ls-remote'].includes(arg))
+        if (network && args.includes('tlda')) {
+          const authenticated = gitHttpInvocation(['fetch', projectRemoteUrl(project)], options)
+          // Keep the remote name: fetching a URL instead would stop Git
+          // updating this remote's tracking refs and applying its refspecs.
+          return execFile(file, args, authenticated.options)
+        }
+        // User-managed remotes retain their own authentication and settings.
+        return rawExecFile(file, args, options)
+      },
+    })
     if (operation === 'list') {
       const listed = (await remotes.list({ fetch: params.fetch === true })).filter(remote => remote.name !== 'tlda')
       const projectPart = safeRefPart(project)

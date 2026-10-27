@@ -19,6 +19,7 @@ import { readClosureConfig } from '../shared/closure-config.mjs'
 import { formatActorTrailers } from '../shared/revision-actor-trailers.mjs'
 import { formatGuardedSourcePinTrailer, parseGuardedSourcePinTrailer } from '../shared/guarded-source-pin-trailers.mjs'
 import { atomicWrite } from '../shared/atomic-write.mjs'
+import { gitHttpInvocation } from '../shared/git-http-credentials.mjs'
 
 const execFile = promisify(execFileCb)
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
@@ -183,21 +184,14 @@ export function createGitProjectSync({
   }
   setDocumentRoots(documentRoots)
 
-  // `remote` is a URL, not the name `tlda`: the sync manager passes the project
-  // remote it built, and that carries the daemon's token as URL userinfo. So
-  // `push` and `fetch` below take a credential as an ordinary argument, and a
-  // failing child process names the command it ran -- in `message`, `cmd` and
-  // `stack` alike. `fetchHead` rethrows such an error and the manager logs it.
-  //
-  // The manager wraps its own `execFile`; this module has a different one, so
-  // that wrapper does not reach here. Redacting at this helper rather than at
-  // `push` and `fetch` for the same reason it was done there: whichever git
-  // call is handed the remote leaks identically, and a per-call-site fix is a
-  // list the next call site is not on.
+  // The manager's internal target may carry credentials. Both child-process
+  // seams strip URL userinfo and pass the header in this invocation's env.
+  // Retain error redaction for legacy configuration and server output.
   async function git(args, options = {}) {
     try {
-      if (runGit) return await runGit(args, options)
-      return await execFileImpl('git', args, { cwd: sourceDir, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024, ...options })
+      const invocation = gitHttpInvocation(args, { cwd: sourceDir, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024, ...options })
+      if (runGit) return await runGit(invocation.args, invocation.options)
+      return await execFileImpl('git', invocation.args, invocation.options)
     } catch (error) {
       throw redactProcessError(error)
     }
@@ -248,7 +242,8 @@ export function createGitProjectSync({
       }
       let child
       try {
-        child = spawn('git', args, { cwd: sourceDir })
+        const invocation = gitHttpInvocation(args, { cwd: sourceDir })
+        child = spawn('git', invocation.args, invocation.options)
       } catch (spawnError) {
         reject(redactProcessError(spawnError))
         return

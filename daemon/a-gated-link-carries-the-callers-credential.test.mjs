@@ -13,7 +13,8 @@
  * The repair threads the caller's server AND token through the existing
  * per-call override seam (`project-source-link` → `pushHistorySeed` →
  * `projectRemoteUrl`), the same seam the earlier `--server` repair used —
- * but as a ONE-SHOT push URL argument, never as a stored remote.
+ * as a one-shot transport input, never as a stored remote. The child-process
+ * boundary now moves its credential into Git's environment header.
  * `configureProjectRemote` writes `.git/config`, so routing the caller's RW
  * token through it would persist the credential in the linked checkout.
  * This test proves both halves: the override reaches the push, and after a
@@ -36,10 +37,8 @@ function git(cwd, ...args) {
 }
 
 // The manager's `execFile` seam, with real git behind it: every git call
-// runs for real except the seed push itself, whose URL argument is recorded
-// and then redirected at a local bare repo. So the test observes the exact
-// URL the one-shot push would hand git on the gated box — credential and
-// all — while the push lands locally.
+// runs for real except the seed push itself, whose public URL and authentication
+// environment are recorded before redirecting at a local bare repository.
 function pushRecorder(bare, { failPush = false } = {}) {
   // `defaultExecFile` is promisified `child_process.execFile`: it resolves
   // `{ stdout, stderr }` and attaches `cmd` to failures. The recorder keeps
@@ -47,9 +46,11 @@ function pushRecorder(bare, { failPush = false } = {}) {
   // URL argument is recorded (the proof) and redirected at a local bare repo
   // (or refused, for the failure half).
   const pushUrls = []
+  const pushAuthorizations = []
   const execFile = async (cmd, args = [], opts = {}) => {
     if (cmd === 'git' && args[0] === 'push' && typeof args[1] === 'string' && args[1].includes('/git/')) {
       pushUrls.push(args[1])
+      pushAuthorizations.push(Object.entries(opts.env || {}).filter(([key]) => key.startsWith('GIT_CONFIG_VALUE_')).map(([, value]) => value).find(value => value.startsWith('Authorization: Basic ')))
       if (failPush) {
         const error = new Error(`git push ${args[1]} ${args[2]}: simulated refusal (fixture has no live server)`)
         error.cmd = `git push ${args[1]} ${args[2]}`
@@ -66,7 +67,7 @@ function pushRecorder(bare, { failPush = false } = {}) {
       throw error
     }
   }
-  return { pushUrls, execFile }
+  return { pushUrls, pushAuthorizations, execFile }
 }
 
 function seedRepo(root) {
@@ -92,10 +93,9 @@ const gatedManagerOver = (root, remoteUrlFor = null) => createGitSyncManager({
   log: { info() {}, warn() {}, error() {} },
 })
 
-test('a tokenless manager builds the passwordless URL that prompts and dies', () => {
-  // THE DEFECT, pinned: no per-call override and no daemon token means the
-  // push URL carries a username and no password, so git prompts for one and
-  // the headless push fails with `could not read Password`.
+test('a tokenless internal target retains the daemon identity with an empty token', () => {
+  // The child boundary must preserve this identity in a Basic header even
+  // when no token exists. A gated server still refuses the empty token.
   const root = mkdtempSync(join(tmpdir(), 'tlda-link-credential-'))
   const url = new URL(gatedManagerOver(root).projectRemoteUrl('paper'))
   assert.equal(url.hostname, 'daemon-default.example.test')
@@ -119,14 +119,15 @@ test('a one-shot override push writes no credential to the repository', async ()
   // it: `git remote set-url/add tlda <URL-with-token>` writes `.git/config`,
   // which is exactly where the first version of this repair leaked. So the
   // push goes out as a one-shot URL argument with no `tlda` remote created
-  // at all — after it, the checkout holds no remote and no caller token.
+  // at all, with authentication in the environment — after it, the checkout
+  // holds no remote and no caller token.
   const root = mkdtempSync(join(tmpdir(), 'tlda-link-credential-'))
   const bare = join(root, 'paper.git')
   git(root, 'init', '--bare', bare)
   const checkout = seedRepo(root)
   git(checkout, 'commit', '--allow-empty', '-m', 'seed')
   const head = git(checkout, 'rev-parse', 'HEAD')
-  const { pushUrls, execFile } = pushRecorder(bare)
+  const { pushUrls, pushAuthorizations, execFile } = pushRecorder(bare)
   const manager = createGitSyncManager({
     bindingsFile: join(root, 'bindings.json'),
     daemonId: 'mini-testing',
@@ -136,13 +137,14 @@ test('a one-shot override push writes no credential to the repository', async ()
   })
   const seed = await manager.pushHistorySeed('paper', checkout, head, 'https://gated-preview.example.test', 'caller-rw-token')
   assert.equal(git(bare, 'rev-parse', seed.ref), head, 'the seed still lands')
-  // The push carried the caller's credential to the caller's server — this
-  // is the URL the gated box would hand git, observed here instead of
-  // inferred from `projectRemoteUrl`.
+  // Observe both the caller's server and the environment credential at the
+  // actual child-process boundary, rather than only the internal target URL.
   assert.equal(pushUrls.length, 1, 'exactly one one-shot push, no remote setup')
   const pushed = new URL(pushUrls[0])
   assert.equal(pushed.hostname, 'gated-preview.example.test', `pushed to the caller server: ${pushUrls[0]}`)
-  assert.equal(pushed.password, 'caller-rw-token', `the push carried the caller credential: ${pushed.username}@...`)
+  assert.equal(pushed.username, '')
+  assert.equal(pushed.password, '', 'no credential is passed in argv')
+  assert.equal(pushAuthorizations[0], `Authorization: Basic ${Buffer.from('mini-testing:caller-rw-token').toString('base64')}`, 'the caller credential reaches Git through its environment')
   assert.doesNotMatch(
     git(checkout, 'remote'),
     /tlda/,
@@ -157,14 +159,13 @@ test('a one-shot override push writes no credential to the repository', async ()
 
 test('a FAILED one-shot override push still writes no credential', async () => {
   // The failure half of the gate: a refused push must not leave the token
-  // behind either. There is no remote to restore and no `finally` that can
-  // be skipped — the token traveled as a push argument, so nothing on disk
-  // can hold it.
+  // behind either. The token travels only in the child environment, so there
+  // is no stored remote or cleanup-dependent credential file to restore.
   const root = mkdtempSync(join(tmpdir(), 'tlda-link-credential-'))
   const checkout = seedRepo(root)
   git(checkout, 'commit', '--allow-empty', '-m', 'seed')
   const head = git(checkout, 'rev-parse', 'HEAD')
-  const { pushUrls, execFile } = pushRecorder(join(root, 'unused.git'), { failPush: true })
+  const { pushUrls, pushAuthorizations, execFile } = pushRecorder(join(root, 'unused.git'), { failPush: true })
   const manager = createGitSyncManager({
     bindingsFile: join(root, 'bindings.json'),
     daemonId: 'mini-testing',
@@ -176,7 +177,8 @@ test('a FAILED one-shot override push still writes no credential', async () => {
     .then(() => null, error => error)
   assert.ok(rejected, 'the push against a missing remote fails')
   assert.equal(pushUrls.length, 1, 'the one-shot push was attempted once')
-  assert.match(String(pushUrls[0]), /caller-rw-token/, 'the attempted push carried the credential')
+  assert.doesNotMatch(String(pushUrls[0]), /caller-rw-token/, 'the attempted push URL carries no credential')
+  assert.equal(pushAuthorizations[0], `Authorization: Basic ${Buffer.from('mini-testing:caller-rw-token').toString('base64')}`, 'the attempted push still uses the caller credential')
   // The failure must never name the token either: the git layer redacts URL
   // userinfo from the thrown error before it reaches any log.
   assert.doesNotMatch(String(rejected.message || ''), /caller-rw-token/,

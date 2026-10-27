@@ -18,7 +18,7 @@
  * `runGit` seam: every git call runs for real except the proposal push
  * itself, whose remote argument is recorded (the proof) and redirected at a
  * local bare repo. So the test observes the exact remote the one-shot push
- * would hand git — credential and all — while the proposal lands locally,
+ * would hand git, plus its separate authentication environment, while the proposal lands locally,
  * and nothing touches the network. The manager half (override options map
  * to the one-shot target; absent options leave the daemon values alone) is
  * pinned against `projectRemoteUrl`, which is the same function the seed
@@ -83,6 +83,7 @@ function pushRecorder(remote, pushTargets) {
     const refspecIndex = args.findIndex(arg => typeof arg === 'string' && arg.includes('refs/tlda/proposals/'))
     if (args[0] === 'push' && refspecIndex > 1) {
       pushTargets.push(args[refspecIndex - 1])
+      pushTargets.authHeaders.push(Object.entries(options.env || {}).filter(([key]) => key.startsWith('GIT_CONFIG_VALUE_')).map(([, value]) => value).find(value => value.startsWith('Authorization: Basic ')))
       await git(options.cwd || process.cwd(), ['push', remote, args[refspecIndex]])
       return { stdout: '', stderr: '' }
     }
@@ -91,7 +92,7 @@ function pushRecorder(remote, pushTargets) {
 }
 
 async function syncOver({ dir, bare, remote }) {
-  const pushTargets = Object.assign([], { bare })
+  const pushTargets = Object.assign([], { bare, authHeaders: [] })
   const submitted = []
   const sync = createGitProjectSync({
     sourceDir: dir,
@@ -126,7 +127,7 @@ test('without a push target the proposal push uses the daemon-built remote', asy
 
 test('a per-call push target reaches the proposal push and persists nothing', async () => {
   // The repair: the caller-named server and credential win for this push
-  // only, as the remote argument — no stored remote is touched.
+  // only, through the URL and child environment — no stored remote is touched.
   const { dir, remote: bare } = await checkoutWithProposal('paper')
   const { sync, pushTargets, submitted } = await syncOver({ dir, bare, remote: 'https://daemon-default.example.test/git/paper' })
   const before = readFileSync(join(dir, '.git/config'), 'utf8')
@@ -136,8 +137,9 @@ test('a per-call push target reaches the proposal push and persists nothing', as
   const pushed = new URL(pushTargets[0])
   assert.equal(pushed.hostname, 'gated-preview.example.test',
     `pushed to the caller server: ${pushTargets[0]}`)
-  assert.equal(pushed.password, 'caller-rw-token',
-    `the push carried the caller credential: ${pushed.username}@...`)
+  assert.equal(pushed.username, '')
+  assert.equal(pushed.password, '', 'the proposal argv contains no credential')
+  assert.equal(pushTargets.authHeaders[0], `Authorization: Basic ${Buffer.from('mini-testing:caller-rw-token').toString('base64')}`, 'the caller credential reaches Git through its environment')
   assert.match(proposal.proposalRef, /^refs\/tlda\/proposals\//, 'still a proposal ref')
   assert.equal((await git(bare, ['rev-parse', proposal.proposalRef])).stdout.trim(), proposal.revision,
     'the proposal still lands')
