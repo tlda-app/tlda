@@ -6135,7 +6135,7 @@ app.use('/docs', async (req, res, next) => {
       res.set('Cache-Control', 'public, max-age=86400')
       // Choose from this historical render, never the latest deck's metadata.
       const isDeck = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(html)
-      return res.type('html').send(isDeck ? injectSlidesBridge(html, { deferLiveR: loadServerConfig().deferLiveRProjects?.includes(name) === true }) : injectBridge(html, `/docs/${name}/`))
+      return res.type('html').send(isDeck ? injectSlidesBridge(html) : injectBridge(html, `/docs/${name}/`))
     }
     // A CACHED MARKDOWN PAGE IS NOT SERVED STRAIGHT FROM DISK, because the
     // file on disk may be the other renderer's: a page Quarto wrote before
