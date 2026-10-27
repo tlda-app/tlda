@@ -2516,6 +2516,18 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       return;
     }
 
+    // MathJax can lay out the scroll-view deck after navigation has settled.
+    // Reveal collapses stretch figures during that pass; restore them before
+    // it returns so a capture cannot paint between layout and a later timer.
+    if (deckMode && typeof Reveal.layout === 'function') {
+      var revealLayout = Reveal.layout;
+      Reveal.layout = function() {
+        var result = revealLayout.apply(this, arguments);
+        restoreStretchFigures();
+        return result;
+      };
+    }
+
     bindXrefHovers();
     bindSplitXrefNavigation();
 
