@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,9 +19,12 @@ writeFileSync(join(dir, 'daemon.yaml'), `environments:
       store: http://127.0.0.1:1
       licenseKey: ""
 `)
+writeFileSync(join(dir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true }))
+process.env.TLDA_TOKEN_AGENT = 'thread-task-admission-control'
 const { __setFleetTransportForTest, handleFleetTool } = await import('./fleet-tools.mjs')
 const { FleetStore } = await import('../server/lib/fleet-store.mjs')
 const { appendTaskLifecycle } = await import('../server/lib/task-lifecycle.mjs')
+const { normalizeTaskThreadCursor } = await import('../shared/task-thread-page.mjs')
 after(() => rmSync(dir, { recursive: true, force: true }))
 
 // Execute the actual search dispatch with its store/reply boundaries supplied.
@@ -30,7 +35,7 @@ const start = source.indexOf("  if (type === 'fleet-search') {")
 const end = source.indexOf('  const previewForWake = ', start)
 assert.ok(start > 0 && end > start)
 const dispatchSearch = new (Object.getPrototypeOf(async function () {}).constructor)(
-  'type', 'msg', 'fleetSearchStore', 'reply', 'error', 'stampNames', 'randomUUID', source.slice(start, end),
+  'type', 'msg', 'fleetSearchStore', 'reply', 'error', 'stampNames', 'randomUUID', 'normalizeTaskThreadCursor', source.slice(start, end),
 )
 
 async function setup(t) {
@@ -41,7 +46,7 @@ async function setup(t) {
   const taskA = 'task:requested'
   const taskB = 'task:other'
   for (const id of [oldOwner, owner, 'fleet:reader']) await store.upsertAgent({ id })
-  await store.upsertTask({ id: taskA, agent: oldOwner, description: 'requested task', delegated_by: 'fleet:reader' })
+  await store.upsertTask({ id: taskA, agent: oldOwner, description: 'requested task', delegated_by: 'fleet:delegator' })
   await store.upsertTask({ id: taskB, agent: owner, description: 'other task', delegated_by: 'fleet:reader' })
   const base = Date.now() - 60_000
   const at = n => new Date(base + n * 1000).toISOString()
@@ -66,7 +71,8 @@ async function setup(t) {
   const calls = []
   let failSearch = null
   let searchResponse = null
-  __setFleetTransportForTest({
+  let hasSearchResponse = false
+  const transport = {
     ephemeral: async (operation, payload) => {
       calls.push({ operation, payload })
       if (operation === 'task-by-id') return { task: store.getTask(payload.task_id) }
@@ -74,23 +80,25 @@ async function setup(t) {
       if (operation === 'store-agents-by-ids') return store.getAgentsByIds(payload.ids)
       if (operation === 'fleet-search') {
         if (failSearch) throw new Error(failSearch)
-        if (searchResponse) return searchResponse
+        if (hasSearchResponse) return searchResponse
         let result
         await dispatchSearch('fleet-search', payload, store,
           value => { result = value }, message => { throw new Error(message) },
-          async rows => rows, randomUUID)
+          async rows => rows, randomUUID, normalizeTaskThreadCursor)
         return result
       }
       throw new Error(`unexpected operation ${operation}`)
     },
     durable: async () => { throw new Error('thread must be read-only') },
-  })
+  }
+  __setFleetTransportForTest(transport)
   return { store, taskA, taskB, at, initial, prior, transfer, current, calls,
-    fail: message => { failSearch = message }, respond: value => { searchResponse = value } }
+    transport, fail: message => { failSearch = message }, respond: value => { hasSearchResponse = true; searchResponse = value } }
 }
 
 const textOf = result => result.content.map(c => c.text || '').join('\n')
 const idsOf = result => [...textOf(result).matchAll(/(?:delegate|report|task_update|activity)#(\d+)/g)].map(m => Number(m[1]))
+const nextOf = result => JSON.parse(/thread\((\{[^\n]*"cursor"[^\n]*\})\)/.exec(textOf(result))?.[1] || 'null')
 
 test('two same-owner tasks stay distinct and requested history survives a transfer', async t => {
   const f = await setup(t)
@@ -110,13 +118,14 @@ test('two same-owner tasks stay distinct and requested history survives a transf
 
 test('task identity, type and time predicates precede the page limit, with forward continuation', async t => {
   const f = await setup(t)
-  const args = { task_id: f.taskA, types: ['report'], since: f.at(0), until: f.at(4), page_size: 1 }
+  const args = { task_id: f.taskA, types: ['report'], since: f.at(0), until: f.at(5), page_size: 1 }
   const first = await handleFleetTool('thread', args)
   assert.deepEqual(idsOf(first), [f.prior.id], textOf(first))
   assert.match(textOf(first), /More messages exist/)
-  assert.match(textOf(first), new RegExp(`task_id: "${f.taskA}"`))
-  assert.match(textOf(first), /types: \["report"\], page_size: 1/)
-  const next = await handleFleetTool('thread', { ...args, since: f.at(2) })
+  assert.equal(nextOf(first)?.task_id, f.taskA)
+  assert.deepEqual(nextOf(first)?.types, ['report'])
+  assert.equal(nextOf(first)?.page_size, 1)
+  const next = await handleFleetTool('thread', nextOf(first))
   assert.deepEqual(idsOf(next), [f.current.id], textOf(next))
   assert.doesNotMatch(textOf(next), /More messages exist/)
   const request = f.calls.find(c => c.operation === 'fleet-search').payload
@@ -147,9 +156,8 @@ test('an unbounded task read starts at its oldest events and pages forward throu
   const first = await handleFleetTool('thread', args)
   assert.deepEqual(idsOf(first), [f.initial.id, f.prior.id], textOf(first))
   assert.match(textOf(first), /More messages exist/)
-  const since = /since: "([^"]+)"/.exec(textOf(first))?.[1]
-  assert.equal(since, f.at(2))
-  const next = await handleFleetTool('thread', { ...args, since })
+  assert.deepEqual(nextOf(first)?.cursor, { timestamp: f.at(2), id: f.prior.id })
+  const next = await handleFleetTool('thread', nextOf(first))
   assert.deepEqual(idsOf(next), [f.transfer.id, f.current.id], textOf(next))
   assert.doesNotMatch(textOf(first) + textOf(next), /OTHER TASK|UNRELATED OWNER CHAT/)
   assert.doesNotMatch(textOf(next), /More messages exist/)
@@ -181,7 +189,7 @@ test('the current brief includes task_append without inventing a history event',
   const f = await setup(t)
   const before = f.store.getEventsForTask(f.taskA).map(e => e.id)
   await appendTaskLifecycle({ fleetStore: f.store, task: f.store.getTask(f.taskA),
-    caller: { id: 'fleet:reader' }, message: 'Appended follow-up only in the current brief.' })
+    caller: { id: 'fleet:delegator' }, message: 'Appended follow-up only in the current brief.' })
   assert.deepEqual(f.store.getEventsForTask(f.taskA).map(e => e.id), before)
   const result = await handleFleetTool('thread', { task_id: f.taskA, since: f.at(0) })
   assert.equal(result.isError, undefined, textOf(result))
@@ -193,4 +201,147 @@ test('the current brief includes task_append without inventing a history event',
   const empty = await handleFleetTool('thread', { task_id: f.taskA, since: '2099-01-01T00:00:00Z' })
   assert.match(textOf(empty), /Appended follow-up only in the current brief\./)
   assert.match(textOf(empty), /No messages found/)
+})
+
+test('task cursor retains events tied at a one-row page boundary and keeps explicit inputs', async t => {
+  const f = await setup(t)
+  f.store.db.prepare('UPDATE events SET timestamp = ? WHERE id = ?').run(f.at(2), f.current.id)
+  const args = { task_id: f.taskA, types: ['report'], since: f.at(1), until: f.at(5), page_size: 1, limit: 9, env: 'thread-task-test' }
+  const first = await handleFleetTool('thread', args)
+  assert.deepEqual(idsOf(first), [f.prior.id])
+  const continuation = nextOf(first)
+  const next = await handleFleetTool('thread', continuation || { ...args, since: /since: "([^"]+)"/.exec(textOf(first))?.[1] })
+  assert.deepEqual(idsOf(next), [f.current.id], textOf(next))
+  assert.deepEqual(continuation?.cursor, { timestamp: f.at(2), id: f.prior.id })
+  for (const key of ['task_id', 'types', 'since', 'until', 'page_size', 'limit', 'env']) assert.deepEqual(continuation[key], args[key])
+  assert.doesNotMatch(textOf(next), /## Current brief|More messages exist/)
+})
+
+test('task since includes its boundary and until excludes its boundary', async t => {
+  const f = await setup(t)
+  const result = await handleFleetTool('thread', { task_id: f.taskA, types: ['report'], since: f.at(2), until: f.at(4) })
+  assert.deepEqual(idsOf(result), [f.prior.id], textOf(result))
+  assert.match(textOf(result), /since inclusive; until exclusive/)
+  assert.match(textOf(result), /handshake.*receiver.*not row/i)
+})
+
+test('huge multibyte brief fits the whole reply budget even with empty bounded history', async t => {
+  const f = await setup(t)
+  const brief = '🦆漢é'.repeat(25000)
+  await f.store.upsertTask({ ...f.store.getTask(f.taskA), message: brief })
+  const result = await handleFleetTool('thread', { task_id: f.taskA, since: '2099-01-01T00:00:00Z', env: 'thread-task-test' })
+  assert.ok(Buffer.byteLength(textOf(result)) <= 25000, `${Buffer.byteLength(textOf(result))} bytes`)
+  assert.match(textOf(result), /## Current brief/)
+  assert.match(textOf(result), /brief truncated/i)
+  assert.match(textOf(result), /task-by-id/)
+  assert.match(textOf(result), /No messages found/)
+  assert.doesNotMatch(textOf(result), /�/)
+  const record = await f.transport.ephemeral('task-by-id', { task_id: f.taskA })
+  assert.equal(record.task.message, brief, 'the named existing record operation recovers the full stored brief')
+})
+
+test('byte-limited event page uses timestamp and id and does not repeat a huge brief', async t => {
+  const f = await setup(t)
+  await f.store.upsertTask({ ...f.store.getTask(f.taskA), message: 'huge brief '.repeat(8000) })
+  f.store.db.prepare('UPDATE events SET timestamp = ?, text = ? WHERE id IN (?, ?)')
+    .run(f.at(2), 'large event body '.repeat(900), f.prior.id, f.current.id)
+  const first = await handleFleetTool('thread', { task_id: f.taskA, types: ['report'], page_size: 20 })
+  assert.ok(Buffer.byteLength(textOf(first)) <= 25000)
+  assert.deepEqual(idsOf(first), [f.prior.id], textOf(first).slice(-1000))
+  const next = await handleFleetTool('thread', nextOf(first))
+  assert.ok(Buffer.byteLength(textOf(next)) <= 25000)
+  assert.deepEqual(idsOf(next), [f.current.id])
+  assert.doesNotMatch(textOf(next), /## Current brief|huge brief/)
+})
+
+test('an oversized single event is bounded and explicitly recoverable by message id', async t => {
+  const f = await setup(t)
+  f.store.db.prepare('UPDATE events SET text = ? WHERE id = ?').run('🦆'.repeat(10000), f.prior.id)
+  const result = await handleFleetTool('thread', { task_id: f.taskA, types: ['report'], page_size: 1 })
+  assert.ok(Buffer.byteLength(textOf(result)) <= 25000)
+  assert.deepEqual(idsOf(result), [f.prior.id])
+  assert.match(textOf(result), /event truncated/i)
+  assert.match(textOf(result), /message_id/)
+  assert.doesNotMatch(textOf(result), /�/)
+})
+
+test('null search response reports absence of a reply, not receiver version or empty history', async t => {
+  const f = await setup(t)
+  f.respond(null)
+  const result = await handleFleetTool('thread', { task_id: f.taskA })
+  assert.equal(result.isError, true)
+  assert.match(textOf(result), /no.*reply|null.*reply/i)
+  assert.doesNotMatch(textOf(result), /scope was not confirmed|No messages found/)
+})
+
+test('invalid task cursor and a receiver without cursor support fail without claiming empty history', async t => {
+  const f = await setup(t)
+  const invalid = await handleFleetTool('thread', { task_id: f.taskA, cursor: { timestamp: '1', id: 1 } })
+  assert.equal(invalid.isError, true)
+  assert.match(textOf(invalid), /cursor requires/)
+  assert.equal(f.calls.some(c => c.operation === 'fleet-search'), false)
+  f.respond({ task_id: f.taskA, results: [] })
+  const unsupported = await handleFleetTool('thread', { task_id: f.taskA, cursor: { timestamp: f.at(2), id: f.prior.id } })
+  assert.equal(unsupported.isError, true)
+  assert.match(textOf(unsupported), /did not confirm support.*cursor/)
+  assert.doesNotMatch(textOf(unsupported), /No messages found/)
+})
+
+test('agent and filter continuation also preserve the active environment', async t => {
+  await setup(t)
+  for (const selector of [{ agent: 'fleet:current' }, { filter: 'from:fleet:current' }]) {
+    // These selector paths are covered independently; return an overflowing
+    // ordinary history page here to measure only its emitted environment.
+    __setFleetTransportForTest({ ephemeral: async operation => operation === 'fleet-search'
+      ? { results: [1, 2].map(id => ({ source: 'fleet', id, type: 'chat', text: `event${id}`, timestamp: `2026-01-01T00:00:0${id}.000Z` })) }
+      : operation === 'store-agents-by-ids' ? [] : {} })
+    const result = await handleFleetTool('thread', { ...selector, page_size: 1, env: 'thread-task-test' })
+    assert.match(textOf(result), /env: "thread-task-test"/)
+  }
+})
+
+test('the unchanged gated socket boundary refuses unadmitted calls before lookup; admitted nonparticipants retain task access', async t => {
+  const f = await setup(t)
+  const { initAuth, isTokenGatingEnabled } = await import('../server/lib/auth.mjs')
+  const { mayUseFleetSocket } = await import('../server/lib/fleet-socket-access.mjs')
+  initAuth()
+  assert.equal(isTokenGatingEnabled(), true)
+  const frameStart = source.indexOf('async function handleFleetWsFrame(')
+  const frameEnd = source.indexOf('function hasOpenFleetSocketForAgent', frameStart)
+  const dispatchStart = source.indexOf('async function dispatchFleetWsMessage(')
+  const guardEnd = source.indexOf('  const operationEnvelope = ', dispatchStart)
+  const baseline = execFileSync('git', ['show', '538f93879:server/unified-server.mjs'], { cwd: new URL('..', import.meta.url), encoding: 'utf8' })
+  assert.equal(source.slice(frameStart, frameEnd), baseline.slice(baseline.indexOf('async function handleFleetWsFrame('), baseline.indexOf('function hasOpenFleetSocketForAgent')))
+  assert.equal(source.slice(dispatchStart, guardEnd), baseline.slice(baseline.indexOf('async function dispatchFleetWsMessage('), baseline.indexOf('  const operationEnvelope = ', baseline.indexOf('async function dispatchFleetWsMessage('))))
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+  const frame = new AsyncFunction('ws', 'raw', 'mayUseFleetSocket', 'FLEET_FRAME_ACCESS_EPOCH', 'fleetFrameStalls', 'fleetOperationContext', 'handleFleetWsMessage', 'surfaceFleetWsError',
+    source.slice(frameStart, frameEnd) + '\nreturn await handleFleetWsFrame(ws, raw)')
+  const dispatchGuard = new AsyncFunction('ws', 'msg', 'mayUseFleetSocket', 'FLEET_FRAME_ACCESS_EPOCH', 'invoke',
+    source.slice(dispatchStart, guardEnd) + '\nreturn await invoke()\n}\nreturn await dispatchFleetWsMessage(ws, msg)')
+  const epoch = Symbol('access-epoch')
+  const tracker = { note() {}, settle() {} }
+  const context = new AsyncLocalStorage()
+  let closed = null
+  const ws = { _tldaAgentId: 'fleet:reader', _fleetAccess: { required: true, active: true, epoch: 0, request: { url: '/ws/fleet', headers: {} } }, close: (code, reason) => { closed = { code, reason } } }
+  __setFleetTransportForTest({ ephemeral: async (operation, payload) => {
+    let response
+    await frame(ws, JSON.stringify({ type: operation, ...payload }), mayUseFleetSocket, epoch, tracker, context,
+      async (_, msg) => { response = await dispatchGuard(ws, msg, mayUseFleetSocket, epoch, () => f.transport.ephemeral(operation, payload)) },
+      async (_, __, error) => { throw error })
+    if (closed) throw new Error(closed.reason)
+    return response
+  } })
+  const refused = await handleFleetTool('thread', { task_id: f.taskA })
+  assert.equal(refused.isError, true, textOf(refused))
+  assert.deepEqual(closed, { code: 1008, reason: 'Fleet authorization required' })
+  assert.equal(f.calls.length, 0, 'admission must refuse before task-by-id or search')
+  closed = null
+  ws._fleetAccess.request.headers.authorization = 'Bearer thread-task-admission-control'
+  const task = f.store.getTask(f.taskA)
+  assert.notEqual(task.agent, 'fleet:reader')
+  assert.notEqual(task.delegated_by, 'fleet:reader')
+  const allowed = await handleFleetTool('thread', { task_id: f.taskA, types: ['report'] })
+  assert.equal(allowed.isError, undefined, textOf(allowed))
+  assert.deepEqual(idsOf(allowed), [f.prior.id, f.current.id])
+  assert.equal(closed, null)
 })

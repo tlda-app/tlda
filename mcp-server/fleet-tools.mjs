@@ -33,6 +33,7 @@ import { observedTerminalReport } from '../shared/observed-terminal.mjs';
 import { canonicalEventReference, parseCanonicalEventReference } from '../shared/canonical-references.mjs';
 import { chatCardMarkdown } from '../src/fleet/chat-card-markdown.mjs';
 import { eventBodyMarkdown } from '../src/fleet/thread-markdown.mjs';
+import { formatTaskThreadPage, normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs';
 
 // What a thread read is FOR, when the caller did not say otherwise.
 //
@@ -2399,14 +2400,15 @@ export function getFleetTools() {
         properties: {
           agent: { type: 'string', description: 'The other party — name, friendly name, or fleet: id. Returns the conversation between you and them: everything either of you said to the other, both directions (shorthand for filter="me <> <agent>"). Try this first; it is what you want unless you specifically want someone else\'s wider traffic. Required unless task_id or filter is given.' },
           filter: { type: 'string', description: 'Explicit unified message filter, for reads that are NOT between you and one other agent. What the shapes mean: "me <> skip" is the conversation between you and Skip, which is what agent: "skip" already gives you; "from:skip" is Skip talking to EVERYONE, most of it to other agents and not to you; "skip <> tabby" is someone else\'s two-party conversation; "from:(chief | tabby) & type:chat" combines terms. If what you want is what someone said to you, use agent instead.' },
-          task_id: { type: 'string', description: 'Task ID — returns all messages related to this task.' },
+          task_id: { type: 'string', description: 'Task ID — reads the current brief on the first page, then recorded task events oldest first across ownership transfers. Task bounds are since inclusive and until exclusive. Scope confirmation is a receiver-version handshake, not proof about individual rows. Brief/event excerpts share the 25,000-byte text budget; truncation names the existing full-record route.' },
+          cursor: { type: 'object', description: 'Task-only continuation returned by thread. Pass it unchanged with the same task, bounds, types, limit and environment; it advances after timestamp plus event id and suppresses the already-shown current brief.', properties: { timestamp: { type: 'string', format: 'date-time' }, id: { type: 'integer', minimum: 1 } }, required: ['timestamp', 'id'], additionalProperties: false },
           message_id: { type: ['number', 'string'], description: 'Read ONE message by the id the system already gave you — the number in inbox()\'s `id:2923649`, the id chat() returns, the id approval_id and amend_id take. Accepts the bare number or its canonical form ("chat#2923649"). Use it whenever you have an id and want the message it names; the other arguments read conversations, this one dereferences a single id.' },
           hydrate: { type: 'boolean', description: 'Deliver attached images as image content alongside the text (default false — history reads describe images without loading pixels). A single message_id read hydrates by default.' },
           since: { type: 'string', description: 'ISO timestamp or relative shorthand — "30s", "20m", "2h", "1d". Only messages after this time. An unreadable value is an error, not an unbounded read; weeks and months are query-only, so write 7d or 90d here.' },
           until: { type: 'string', description: 'ISO timestamp, relative shorthand ("30s", "20m", "2h", "1d"), or the literal "now" — only messages before this time.' },
           include_delegations: { type: 'boolean', description: 'Include task delegations (default true).' },
           types: { type: 'array', items: { type: 'string' }, description: 'Filter to specific event types. Valid values: chat, amend, delegate, task_done, task_update, report, activity, login, register, lifecycle. OMIT for the default, which is the conversation plus what agents said in their own terminal — chat, amend, delegations, reports, task transitions, and the prose half of activity — with tool calls and their results left out. Naming types yourself replaces that default entirely, so types: ["activity"] is how you ask for the tool calls and an empty array means every type, and reading one `message_id` always returns exactly that event whatever its type.' },
-          page_size: { type: 'number', description: 'Max messages per page (default 200; when both since and until are set, the default is the whole window). To get the next page, call again with `since` set to the last returned timestamp. Always honoured when you pass it — a bounded read will not flood you with the whole window if you asked for less.' },
+          page_size: { type: 'number', description: 'Max messages per page (default 200; when both since and until are set, the default is the whole window). For task reads use the emitted timestamp-plus-id cursor; other reads continue with since set to the last timestamp. Always honoured when explicitly supplied.' },
           limit: { type: 'number', description: 'Alias of page_size — the fleet-wide spelling (search and roster both use limit). page_size wins when both are given.' },
           project: { type: 'string', description: 'Project name — when provided, each message is annotated with the shadow repo version hash active at that time.' },
         },
@@ -5709,9 +5711,8 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     const task = args.task_id
       ? (await mcpFleetTransport.ephemeral('task-by-id', { task_id: args.task_id }))?.task || null
       : null;
-    const taskHeading = task && !args.message_id
-      ? `# Task ${task.id}\n\n## Current brief\n\n${task.message || task.description || '(No stored brief.)'}\n\n## Recorded task events\n\n`
-      : '';
+    const isTaskRead = !!(task && !args.message_id);
+    const taskBudget = 25000 - (_activeToolEnv ? Buffer.byteLength(`Environment: ${activeEnvName()}\n`, 'utf8') : 0);
     const resolvedAgents = new Map();
     let filtered = [];
     let overflow = false;
@@ -5725,12 +5726,13 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     // about the caller and X and not about X's history.
     let pairName = null;
 
-    let resolvedSince, resolvedUntil;
+    let resolvedSince, resolvedUntil, taskCursor;
     try {
+      taskCursor = normalizeTaskThreadCursor(args.cursor);
+      if (taskCursor && (!args.task_id || args.message_id)) throw new Error('A task continuation cursor requires task_id only.');
       resolvedSince = parseTimestamp(args.since);
       resolvedUntil = parseTimestamp(args.until);
     } catch (e) {
-      if (e.name !== 'TimeBoundError') throw e;
       return { content: [{ type: 'text', text: `Thread failed: ${e.message}` }], isError: true };
     }
     // When both bounds are set the caller committed to a finite range, so the
@@ -5829,6 +5831,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         query: '',
         me: activeAgentId(),
         task_id: taskId,
+        ...(taskCursor ? { task_cursor: taskCursor } : {}),
         historyOnly: true,
         eventOnly: true,
         limit: pageSize + 1,
@@ -5837,9 +5840,11 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       if (resolvedUntil) params.before = resolvedUntil;
       applyThreadTypeFilter(params, args.types);
       const data = await mcpFleetTransport.ephemeral('fleet-search', params, { makeDeadlineError: threadReadDeadlineError });
+      if (data == null) throw new Error(`No search reply was returned for task ${taskId}.`);
       // Server and MCP roll independently. An older receiver ignores task_id;
       // never render its global history as though it confirmed this task scope.
       if (data?.task_id !== taskId) throw new Error(`Task history scope was not confirmed: requested ${taskId}, server response task_id ${JSON.stringify(data?.task_id ?? null)}.`);
+      if (taskCursor && JSON.stringify(data.task_cursor) !== JSON.stringify(taskCursor)) throw new Error('The receiving server did not confirm support for the task continuation cursor.');
       for (const e of (data.results || []).filter(r => r.source === 'fleet')) {
         filtered.push(toThreadMessage(e));
       }
@@ -6009,7 +6014,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     }
 
     // Sort by time and deduplicate (server already filters by since/until)
-    filtered.sort((a, b) => (a.timestamp ?? '').localeCompare(b.timestamp ?? ''));
+    filtered.sort((a, b) => (a.timestamp ?? '').localeCompare(b.timestamp ?? '') || (isTaskRead ? a.id - b.id : 0));
     const seen = new Set();
     filtered = filtered.filter(m => {
       const key = m.id != null ? `id:${m.id}` : `${m.timestamp}|${m.from}|${m.type || ''}|${(m.text ?? '')}`;
@@ -6031,6 +6036,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     }
 
     if (filtered.length === 0) {
+      if (isTaskRead) return { content: [{ type: 'text', text: formatTaskThreadPage({ task, args, rows: [], env: activeEnvName(), since: resolvedSince, until: resolvedUntil, budget: taskBudget }) }] };
       // Same rule as search: a name nothing answers to must not read as an
       // empty history.
       if (threadUnresolvedNames.length) {
@@ -6075,7 +6081,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         }
         return { content: [{ type: 'text', text: `No messages between you and "${pairName}"${resolvedTo} in environment "${activeEnvName()}". This is the two-party conversation, so an empty result means you two have not exchanged messages — it is not a statement about ${pairName}'s history, which may be extensive. For everything ${pairName} said to the whole fleet, ask for \`filter: "from:${pairName}"\`. Pass env explicitly to read another environment.` }] };
       }
-      return { content: [{ type: 'text', text: `${taskHeading}No messages found for the given criteria in environment "${activeEnvName()}". Pass env explicitly to read another environment.` }] };
+      return { content: [{ type: 'text', text: `No messages found for the given criteria in environment "${activeEnvName()}". Pass env explicitly to read another environment.` }] };
     }
 
     // We fetched pageSize+1 — if we got more than a page, there's another page.
@@ -6119,13 +6125,14 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       : args.agent
       ? `agent: "${args.agent}"`
       : `filter: ${JSON.stringify(args.filter || '')}`;
+    const envHint = `, env: ${JSON.stringify(activeEnvName())}`;
     const untilHint = resolvedUntil ? `, until: "${args.until}"` : '';
 
     let header;
     if (overflow) {
       header = `Showing the first ${filtered.length} message(s)${rangeStr}\n` +
         `⚠️ More messages exist after this page. Continue with ` +
-        `\`thread(${nextPageArg}, since: "${newest}"${untilHint})\``;
+        `\`thread(${nextPageArg}, since: "${newest}"${untilHint}${envHint})\``;
     } else {
       header = `${filtered.length} messages${rangeStr}`;
     }
@@ -6161,6 +6168,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     const MAX_BYTES = 25_000;
     const SEP = '\n\n---\n\n';
     const lines = [];
+    const taskRows = [];
     let totalBytes = 0;
     let truncatedAt = null; // timestamp where we stopped
 
@@ -6307,6 +6315,10 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         ? (card.textIsRedundant ? card.markdown : `${card.markdown}\n\n${markedText}`)
         : markedText;
       const line = `[${ts}${verStr}${refMark}] ${from} → ${to}${amendMark}${taskMark}\n${body}`;
+      if (isTaskRead) {
+        taskRows.push({ id: m.id, timestamp: m.timestamp, text: line });
+        continue;
+      }
       const lineBytes = Buffer.byteLength(line + SEP, 'utf8');
 
       // `lines.length > 0` exempts the first message, so MAX_BYTES cannot bind
@@ -6336,7 +6348,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       const lastShownTs = filtered[shown - 1]?.timestamp;
       header = `Showing messages 1–${shown} of ${filtered.length}${overflow ? '+' : ''}${rangeStr}\n` +
         `⚠️ ${remaining}+ more — get the next page:\n` +
-        `\`thread(${nextPageArg}, since: "${lastShownTs}"${untilHint})\``;
+        `\`thread(${nextPageArg}, since: "${lastShownTs}"${untilHint}${envHint})\``;
     }
 
     // The continuation goes after the messages as well as before them. A reader
@@ -6351,10 +6363,10 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     // which is the case this comment's own reasoning argues against.
     const tail = truncatedAt
       ? `\n${SEP}⚠️ END OF PAGE, NOT END OF RANGE — ${filtered.length - lines.length}+ messages after this one are unread.\n` +
-        `\`thread(${nextPageArg}, since: "${filtered[lines.length - 1]?.timestamp}"${untilHint})\``
+        `\`thread(${nextPageArg}, since: "${filtered[lines.length - 1]?.timestamp}"${untilHint}${envHint})\``
       : overflow
       ? `\n${SEP}⚠️ END OF PAGE, NOT END OF RANGE — more messages exist after this one.\n` +
-        `\`thread(${nextPageArg}, since: "${newest}"${untilHint})\``
+        `\`thread(${nextPageArg}, since: "${newest}"${untilHint}${envHint})\``
       : '';
     let hydrateNote = '';
     if (!hydrateThreadImages && threadDescribedImages > 0) {
@@ -6362,7 +6374,10 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     } else if (threadUnhydratedImages > 0) {
       hydrateNote = `\n${SEP}🖼 ${threadUnhydratedImages} attached image(s) described but not delivered (cap ${THREAD_HYDRATE_MAX_IMAGES} per call) — read one \`message_id\` for the rest.`;
     }
-    const content = [{ type: 'text', text: `${taskHeading}${header}${provenanceNote}\n\n${lines.join(SEP)}${tail}${hydrateNote}` }];
+    const text = isTaskRead
+      ? formatTaskThreadPage({ task, args, rows: taskRows, overflow, env: activeEnvName(), since: resolvedSince, until: resolvedUntil, imageNote: hydrateNote, budget: taskBudget })
+      : `${header}${provenanceNote}\n\n${lines.join(SEP)}${tail}${hydrateNote}`;
+    const content = [{ type: 'text', text }];
     for (const b of threadImageBlocks) content.push({ type: 'image', data: b.data, mimeType: b.mimeType });
     return { content };
   }

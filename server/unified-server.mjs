@@ -33,6 +33,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // First import: takes the broker password out of process.env before any other
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
+import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
 import { agentRowToSend, changedDaemonCapabilities, createOutageRowLedger, createRoutedDaemonKeys, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
@@ -8892,6 +8893,8 @@ async function dispatchFleetWsMessage(ws, msg) {
   // ---- fleet-search: unified search across fleet events + session JSONL text ----
   if (type === 'fleet-search') {
     try {
+      const taskCursor = normalizeTaskThreadCursor(msg.task_cursor)
+      if (taskCursor && !msg.task_id) throw new Error('A task continuation cursor requires task_id.')
       const searchRequestContext = {
         requestId: `search:${randomUUID()}`,
         caller: String(msg.me || msg.agent || 'unknown'),
@@ -8902,6 +8905,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           filterExpression: msg.filterExpression || null,
           agent: msg.agent || null,
           task_id: msg.task_id || null,
+          task_cursor: taskCursor,
           agentQuery: msg.agentQuery || null,
           eventType: msg.eventType || null,
           eventTypes: msg.eventTypes || null,
@@ -9124,6 +9128,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       const hasText = (msg.query || '').trim().length > 0;
       let results = await fleetSearchStore.searchAll(msg.query || '', {
         taskId: msg.task_id,
+        taskCursor,
         limit: msg.limit, agent: searchAgent, agentSpans: searchAgentSpans, role: msg.role, type: msg.eventType, types: msg.eventTypes, since: msg.since, before: msg.before,
         // No keyword + an agent filter → return that agent's whole history
         // instead of FTS-matching the literal query text.
@@ -9278,7 +9283,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         await stampNames(ctx.before); await stampNames(ctx.after)
         context[ts] = ctx
       }
-      reply({ results, context, unresolvedNames: [...unresolvedNames], ...(msg.task_id ? { task_id: msg.task_id } : {}) })
+      reply({ results, context, unresolvedNames: [...unresolvedNames], ...(msg.task_id ? { task_id: msg.task_id, ...(taskCursor ? { task_cursor: taskCursor } : {}) } : {}) })
     } catch (e) { error(e.message) }
     return
   }

@@ -7571,7 +7571,7 @@ export class FleetStore {
     }
   }
 
-  _searchAllOnce(query, { limit = 50, agent, taskId, agentSpans = null, role, type, types, since, before, agentOnly, historyOnly, eventOnly, fromOnly, between = null, messageFilterAst = null, excludeToolActivity = false } = {}) {
+  _searchAllOnce(query, { limit = 50, agent, taskId, taskCursor = null, agentSpans = null, role, type, types, since, before, agentOnly, historyOnly, eventOnly, fromOnly, between = null, messageFilterAst = null, excludeToolActivity = false } = {}) {
     const messageFilterSql = messageFilterAst
       ? messageFilterSqlCompiler(messageFilterAst, node => node.spans || [])
       : null;
@@ -7823,6 +7823,10 @@ export class FleetStore {
         // Task identity, independent of current or previous owners, must bound
         // the query before LIMIT. The relation is recorded on task events.
         if (taskId) { eClauses.push('e.task_id = ?'); eParams.push(taskId); }
+        if (taskId && taskCursor) {
+          eClauses.push('(e.timestamp > ? OR (e.timestamp = ? AND e.id > ?))');
+          eParams.push(taskCursor.timestamp, taskCursor.timestamp, taskCursor.id);
+        }
         if (hasAgent) {
           const ac = agentClause('e.from_id', 'e.id', 'e.agent_id', 'e.timestamp');
           eClauses.push(ac.clause);
@@ -7838,8 +7842,8 @@ export class FleetStore {
         if (excludeToolActivity) {
           eClauses.push(`(e.type != 'activity' OR json_extract(e.metadata, '$.tool') = '_text')`);
         }
-        if (since) { eClauses.push(`e.timestamp ${taskId ? '>' : '>='} ?`); eParams.push(since); }
-        if (before) { eClauses.push(`e.timestamp ${taskId ? '<=' : '<'} ?`); eParams.push(before); }
+        if (since) { eClauses.push('e.timestamp >= ?'); eParams.push(since); }
+        if (before) { eClauses.push('e.timestamp < ?'); eParams.push(before); }
         // Before the LIMIT, for the same reason the type and time bounds are.
         const eFilter = messageFilterSql?.events('e');
         if (eFilter) { eClauses.push(`(${eFilter.sql})`); eParams.push(...eFilter.params); }
