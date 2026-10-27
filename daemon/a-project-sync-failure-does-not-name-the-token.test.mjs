@@ -69,7 +69,8 @@ test('a failing fetch through the sync module names no token', async () => {
 
   // Redaction that ate the message would satisfy every assertion above.
   assert.match(error.message, /git fetch/, 'the failing command is no longer named')
-  assert.match(error.message, /mini-pic-dev/, 'the identity that was refused is no longer named')
+  assert.doesNotMatch(error.message, /mini-pic-dev/, 'the cleaned command must not restore URL userinfo')
+  assert.match(error.message, /http:\/\/127\.0\.0\.1:1\/git\/qtm285/, 'the clean endpoint is no longer named')
   assert.match(error.message, /127\.0\.0\.1:1/, 'the remote is no longer named')
 })
 

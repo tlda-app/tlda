@@ -2,6 +2,7 @@ import { execFile as execFileCb } from 'node:child_process'
 import { promisify } from 'node:util'
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
+import { credentialFreeGitUrl } from './git-http-credentials.mjs'
 
 const execFile = promisify(execFileCb)
 
@@ -83,7 +84,7 @@ export function createGitRemotes({ sourceDir, run = execFile } = {}) {
           selected: branch === currentBranch && commit === currentCommit,
         }] : []
       })
-      remotes.push({ name, url, branches })
+      remotes.push({ name, url: credentialFreeGitUrl(url), branches })
     }
     return remotes
   }
@@ -91,7 +92,7 @@ export function createGitRemotes({ sourceDir, run = execFile } = {}) {
   async function add(name, url) {
     if (!name || !url) throw new Error('remote name and URL are required')
     await git(['remote', 'add', '--', name, url])
-    return { name, url }
+    return { name, url: credentialFreeGitUrl(url) }
   }
 
   async function deleteRemote(name) {

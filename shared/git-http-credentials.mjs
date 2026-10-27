@@ -4,8 +4,10 @@ function httpUrl(value) {
 }
 
 export function credentialFreeGitUrl(value) {
-  const url = httpUrl(value)
-  if (!url || (!url.username && !url.password)) return value
+  if (typeof value !== 'string') return value
+  let url
+  try { url = new URL(value) } catch { return value }
+  if (!url.username && !url.password) return value
   url.username = ''
   url.password = ''
   return url.href
@@ -25,12 +27,22 @@ export function gitHttpInvocation(args, options = {}) {
   })
   if (!headers.size) return { args: cleanArgs, options }
   const env = { ...(options.env || process.env) }
+  // Curl tracing can print the Basic header even though the URL is clean.
+  // This applies only to children receiving this invocation's credentials.
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('GIT_TRACE') || key === 'GIT_CURL_VERBOSE') delete env[key]
+  }
   let count = Number(env.GIT_CONFIG_COUNT || 0)
   if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid Git environment configuration count')
   for (const [url, header] of headers) {
     // Git matches this URL scope to the project and its HTTP service paths.
     env[`GIT_CONFIG_KEY_${count}`] = `http.${url}.extraHeader`
     env[`GIT_CONFIG_VALUE_${count}`] = header
+    count++
+    // A discovery redirect can change the base used by the later RPC while
+    // Git reapplies this original URL's custom header to that new endpoint.
+    env[`GIT_CONFIG_KEY_${count}`] = `http.${url}.followRedirects`
+    env[`GIT_CONFIG_VALUE_${count}`] = 'false'
     count++
   }
   env.GIT_CONFIG_COUNT = String(count)
