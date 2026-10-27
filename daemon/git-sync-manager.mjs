@@ -472,26 +472,40 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     catch (reportError) { log.error?.(`${item.project}: source startup warning report failed: ${reportError.message}`) }
   }
 
-  async function pushHistorySeed(project, repositoryDir, revision, serverOverride = null, tokenOverride = undefined, preserveRemote = false) {
+  async function pushHistorySeed(project, repositoryDir, revision, serverOverride = null, tokenOverride = undefined, preserveRemote = false, pushKind = 'filtered') {
     const ref = historySeedRef({ daemonId, revision })
-    // The caller's token is one-shot. The execution boundary moves it into
-    // this child's environment; no caller credential reaches remote config.
-    // Ordinary seed pushes still reconcile the stored transport URL.
-    if (tokenOverride === undefined && !preserveRemote) {
-      await configureProjectRemote(project, repositoryDir, serverOverride)
-      await execFile('git', ['push', projectRemoteUrl(project, serverOverride), `${revision}:${ref}`], { cwd: repositoryDir, encoding: 'utf8', timeout: 180000 })
+    const startedAt = new Date().toISOString()
+    const startedMono = performance.now()
+    let outcome = 'error'
+    let errorText = null
+    recordSourceTiming('source-link-seed-push', { phase: 'start', project, revision, ref, pushKind, startedAt })
+    try {
+      // The caller's token is one-shot. The execution boundary moves it into
+      // this child's environment; no caller credential reaches remote config.
+      // Ordinary seed pushes still reconcile the stored transport URL.
+      if (tokenOverride === undefined && !preserveRemote) {
+        await configureProjectRemote(project, repositoryDir, serverOverride)
+        await execFile('git', ['push', projectRemoteUrl(project, serverOverride), `${revision}:${ref}`], { cwd: repositoryDir, encoding: 'utf8', timeout: 180000 })
+        outcome = 'pushed'
+        return { project, ref, revision }
+      }
+      const oneShotUrl = projectRemoteUrl(project, serverOverride, tokenOverride)
+      const pushArgs = preserveRemote
+        ? ['-c', 'pack.threads=1', 'push', oneShotUrl, `${revision}:${ref}`]
+        : ['push', oneShotUrl, `${revision}:${ref}`]
+      await execFile('git', pushArgs, {
+        cwd: repositoryDir,
+        encoding: 'utf8',
+        timeout: preserveRemote ? 900000 : 180000,
+      })
+      outcome = 'pushed'
       return { project, ref, revision }
+    } catch (error) {
+      errorText = redactUrlCredentials(error?.message || String(error))
+      throw error
+    } finally {
+      recordSourceTiming('source-link-seed-push', { phase: 'end', project, revision, ref, pushKind, startedAt, endedAt: new Date().toISOString(), durationMs: performance.now() - startedMono, outcome, error: errorText })
     }
-    const oneShotUrl = projectRemoteUrl(project, serverOverride, tokenOverride)
-    const pushArgs = preserveRemote
-      ? ['-c', 'pack.threads=1', 'push', oneShotUrl, `${revision}:${ref}`]
-      : ['push', oneShotUrl, `${revision}:${ref}`]
-    await execFile('git', pushArgs, {
-      cwd: repositoryDir,
-      encoding: 'utf8',
-      timeout: preserveRemote ? 900000 : 180000,
-    })
-    return { project, ref, revision }
   }
 
   async function initialize(item, reservation) {

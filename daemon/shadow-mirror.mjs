@@ -208,7 +208,7 @@ export async function seedAndConfirmHistory({
     for (let attempt = 1; attempt <= attempts; attempt++) {
       let adopted
       try {
-        adopted = await confirmAdoption({ head: history.head, ref: pushed.ref })
+        adopted = await confirmAdoption({ head: history.head, ref: pushed.ref }, { attempt, attempts })
       } catch (error) {
         unanswered = error
         log.warn?.(`${project}: history adoption unconfirmed (ask ${attempt}/${attempts}): ${error.message}; asking again for the ref already pushed`)

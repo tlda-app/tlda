@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { rejectWsRequests, startWsRequest } from '../shared/fleet-transport.mjs'
+import { createSourceTimingLog } from '../shared/source-timing-log.mjs'
+import { redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 
 function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
@@ -30,8 +32,10 @@ export function createMachineRpc({
   replayTtlMs = 2 * 60_000,
   replayLimit = 500,
   executionDbPath = null,
+  log = console,
 } = {}) {
   if (typeof sendMsg !== 'function') throw new Error('createMachineRpc requires sendMsg')
+  const recordSourceTiming = createSourceTimingLog(log)
 
   let requestSeq = 0
   let lastMatchedReplyAt = null
@@ -186,11 +190,31 @@ export function createMachineRpc({
     return true
   }
 
-  function requestWithReply(obj, { timeoutMs = 15000 } = {}) {
+  function requestWithReply(obj, { timeoutMs = 15000, linkTiming = null } = {}) {
     const id = `daemon:${getPid()}:${++requestSeq}`
     const type = obj?.type || 'unknown'
     const deadlineAtUtc = new Date(Date.now() + timeoutMs).toISOString()
-    return startWsRequest({
+    const startedAt = linkTiming ? new Date().toISOString() : null
+    const startedMono = linkTiming ? performance.now() : null
+    // Keep diagnostics off the wire and out of request settlement. In
+    // particular, return the original promise and never let emission throw.
+    function record(phase, result, error, failed = false) {
+      if (!linkTiming) return
+      try {
+        recordSourceTiming(linkTiming.kind, {
+          phase, project: linkTiming.project, revision: linkTiming.revision,
+          ref: linkTiming.ref, attempt: linkTiming.attempt, attempts: linkTiming.attempts,
+          requestId: id, type, timeoutMs, deadlineAtUtc, startedAt,
+          ...(phase === 'end' ? {
+            endedAt: new Date().toISOString(), durationMs: performance.now() - startedMono,
+            outcome: failed ? 'error' : result?.ok ? 'confirmed' : 'unconfirmed',
+            ...(failed ? { error: redactUrlCredentials(error?.message || String(error)) } : {}),
+          } : {}),
+        })
+      } catch { /* Timing cannot change the request's result or error. */ }
+    }
+    record('start')
+    const request = startWsRequest({
       pending: pendingReplies,
       id,
       type,
@@ -199,6 +223,8 @@ export function createMachineRpc({
       makeSendError: () => new Error('daemon websocket is not connected'),
       send: () => sendMsg({ ...obj, id }),
     })
+    if (linkTiming) request.then(result => record('end', result), error => record('end', undefined, error, true))
+    return request
   }
 
   function clearPending(reason = 'machine RPC closed') {

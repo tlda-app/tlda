@@ -969,7 +969,7 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
         log,
         prepareSeed: async () => ({ repositoryDir: sourceDir, head: settled.revision }),
         pushSeed: history => sourceSync.pushHistorySeed(project, history.repositoryDir, history.head, server, token || undefined, true),
-        confirmAdoption: ({ head, ref }) => sendMsgWithReply({ type: 'adopt-shadow-history-ref', project, head, ref }),
+        confirmAdoption: ({ head, ref }, attempt) => sendMsgWithReply({ type: 'adopt-shadow-history-ref', project, head, ref }, { linkTiming: { kind: 'source-link-adoption', project, revision: head, ref, ...attempt } }),
       })
     } else if (!serverHistoryContained) {
       await seedAndConfirmHistory({
@@ -988,13 +988,13 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
         // the filtered head. A second spec is the negotiation prime.
         pushSeed: async history => {
           let first = null
-          for (const spec of historySeedPushSpecs(history)) {
-            const pushed = await sourceSync.pushHistorySeed(project, spec.repositoryDir, spec.revision, server, token || undefined)
+          for (const [index, spec] of historySeedPushSpecs(history).entries()) {
+            const pushed = await sourceSync.pushHistorySeed(project, spec.repositoryDir, spec.revision, server, token || undefined, false, index === 0 ? 'filtered' : 'prime')
             first ??= pushed
           }
           return first
         },
-        confirmAdoption: ({ head, ref }) => sendMsgWithReply({ type: 'adopt-shadow-history-ref', project, head, ref }),
+        confirmAdoption: ({ head, ref }, attempt) => sendMsgWithReply({ type: 'adopt-shadow-history-ref', project, head, ref }, { linkTiming: { kind: 'source-link-adoption', project, revision: head, ref, ...attempt } }),
       })
     }
   }
@@ -1025,7 +1025,7 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
     const registration = await sendMsgWithReply({
       type: 'source-bindings-set',
       source_bindings: sourceSync.bindingRecords(),
-    })
+    }, { linkTiming: { kind: 'source-link-binding-registration', project } })
     if (!registration?.ok) throw new Error('server did not confirm source binding registration')
   } catch (error) {
     if (result.linked) sourceSync.unbindSource(project, sourceDir)
@@ -2423,6 +2423,7 @@ const rpcRestart = createRestart({
 
 const machineRpc = createMachineRpc({
   sendMsg,
+  log,
   getPid: () => process.pid,
   executionDbPath: path.join(CONFIG_DIR, 'daemon-rpc-executions.sqlite'),
 })
@@ -2588,8 +2589,8 @@ function sendMsg(obj) {
 
 const PROPOSAL_ADMIT_CONFIRM_TIMEOUT_MS = 120_000
 
-function sendMsgWithReply(obj, { timeoutMs = 15000 } = {}) {
-  return machineRpc.requestWithReply(obj, { timeoutMs })
+function sendMsgWithReply(obj, { timeoutMs = 15000, linkTiming = null } = {}) {
+  return machineRpc.requestWithReply(obj, { timeoutMs, linkTiming })
 }
 
 async function daemonApi(method, route, body = null, { signal = null } = {}) {
