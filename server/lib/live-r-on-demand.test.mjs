@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { LIVE_R_PROCESS, deferLiveRUntilRun } from './live-r-on-demand.mjs'
 import { injectSlidesBridge } from './html-injector.mjs'
+import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 
 const originalProcess = `  const process = async (context, inputs) => {
     const webR = await ensureWebR();
@@ -25,19 +26,27 @@ test('only the recognized shared-R prelude changes; publication and ordinary HTM
   assert.ok(changed.includes('<h1>Unchanged deck</h1>'))
   assert.equal(deferLiveRUntilRun(changed),changed)
   assert.equal(deferLiveRUntilRun('<p>No live R</p>'),'<p>No live R</p>')
-  assert.equal(deferLiveRUntilRun(baseHtml),baseHtml)
+  assert.equal(decode(injectSlidesBridge(baseHtml)).contents[0].source,prelude)
   for (const attr of [{edit:false,autorun:true},{edit:true,runbutton:false},{edit:true,eval:false}]) {
     const withoutRun=baseHtml.replace('</body>',block(attr)+'</body>')
-    assert.equal(deferLiveRUntilRun(withoutRun),withoutRun)
+    assert.equal(decode(injectSlidesBridge(withoutRun)).contents[0].source,prelude)
   }
+  const mixed=html.replace('</body>',block({edit:false,autorun:true})+'</body>')
+  assert.equal(decode(injectSlidesBridge(mixed)).contents[0].source,prelude)
+  // A deployment can explicitly opt in a setup-only deck with no Run control.
+  assert.match(decode(injectSlidesBridge(baseHtml,{deferLiveR:true})).contents[0].source,/new Set\(\[\]\)/)
   assert.equal(decode(injectSlidesBridge(html,{publication:true})).contents[0].source,prelude)
-  assert.match(decode(injectSlidesBridge(html)).contents[0].source,/tlda-live-r-on-demand/)
+  assert.equal(decode(injectSlidesBridge(html)).contents[0].source,prelude)
+  assert.match(decode(injectSlidesBridge(html,{deferLiveR:true})).contents[0].source,/tlda-live-r-on-demand/)
+  assert.equal(decode(injectSlidesBridge(html,{publication:true,deferLiveR:true})).contents[0].source,prelude)
+  assert.deepEqual(validateServerConfigTopLevel({deferLiveRProjects:['example-deck']}).deferLiveRProjects,['example-deck'])
+  assert.throws(()=>validateServerConfigTopLevel({deferLiveRProjects:true}),/array/)
 })
 
 function harness(source) {
   const listeners = new Map(), calls = [], runtime = { values: [] }
   let bootCount=0,finished=0
-  const document={addEventListener:(type,fn)=>listeners.set(type,fn),removeEventListener:(type)=>listeners.delete(type)}
+  const document={createElement:tag=>({tag}),addEventListener:(type,fn)=>listeners.set(type,fn),removeEventListener:(type)=>listeners.delete(type)}
   const indicatorContainer={classList:{add(){},remove(){}}}
   class WebREvaluator {
     constructor(r,context){ assert.equal(r,runtime); this.context=context; this.container={context} }
@@ -64,10 +73,10 @@ test('startup and typing do not boot R; first Run preserves setup and every eval
   h.commit(h.visible)
   h.visible.code='edited-first-run'
   const clicked=h.process(h.visible,{value:21})
-  assert.notEqual(clicked,jobs[2])
+  assert.equal(clicked,jobs[2])
   await Promise.all([...jobs,clicked])
-  assert.deepEqual(h.calls.map(x=>x.code),['setup-one','setup-two','edited-first-run','edited-first-run'])
-  assert.equal(h.calls[3].inputs.value,21)
+  assert.deepEqual(h.calls.map(x=>x.code),['setup-one','setup-two','edited-first-run'])
+  assert.equal(h.calls[2].inputs.value,21)
   h.visible.code='later-slide'
   let release
   const wait=new Promise(r=>{release=r})
@@ -76,7 +85,7 @@ test('startup and typing do not boot R; first Run preserves setup and every eval
   const latest=h.process(h.visible,{value:42})
   await latest
   release();await old
-  assert.deepEqual(h.runtime.values,['setup-one','setup-two','edited-first-run',21,41,42])
+  assert.deepEqual(h.runtime.values,['setup-one','setup-two',21,41,42])
 })
 
 test('a manual Run before its process registration opens the same boot gate',async()=>{

@@ -45,6 +45,13 @@ inferring anything from `ps`.
 
 ## Verify
 
+`server.yaml` may opt specific app-served deck projects into deferred WebR with
+`deferLiveRProjects: [example-deck]`. Their setup and autorun work waits for an
+existing Run Code action; a setup-only deck without one never boots R. Select
+only projects whose R output is unnecessary before that interaction, and check
+that condition again after content changes. Other projects and published static
+HTML keep their original behavior. The setting is read when serving each deck.
+
 ```bash
 curl -fsS <testing-origin>/api/build-info   # gitSha must equal the pushed sha
 curl -fsS <testing-origin>/api/health       # ok, store up

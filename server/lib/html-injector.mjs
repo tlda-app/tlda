@@ -3202,10 +3202,10 @@ export function injectPublicationBridge(html) {
   return result
 }
 
-export function injectSlidesBridge(html, { publication = false } = {}) {
+export function injectSlidesBridge(html, { publication = false, deferLiveR = false } = {}) {
   // App reading/navigation must not allocate a full R runtime. Publications
   // keep their own bytes and behavior; this is the app's served deck path.
-  if (!publication) html = deferLiveRUntilRun(html)
+  if (!publication && deferLiveR) html = deferLiveRUntilRun(html)
   // Escape </body> and </html> that appear inside inline scripts to prevent Safari's strict
   // HTML parser from terminating the document early when these sequences appear in JS strings.
   // Keep the last occurrence of each (the real structural tag); escape all earlier ones.

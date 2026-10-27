@@ -76,6 +76,8 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   'appName',
   // Omit public course files while retaining private classroom document reads.
   'serveCourseContent',
+  // Explicit app-served deck projects whose R startup waits for Run Code.
+  'deferLiveRProjects',
   'classroomCourseUrl',
   'requireFleetAuthentication',
   // The project the index pins first and opens by default as the deployment's book.
@@ -326,6 +328,10 @@ export function diskHealthConfig(value = {}) {
 export function validateServerConfigTopLevel(root, label = 'server config') {
   const config = validateTopLevelKeys(root, SERVER_CONFIG_TOP_LEVEL_KEYS, label)
   diskHealthConfig(config.diskHealth)
+  if (config.deferLiveRProjects !== undefined && (!Array.isArray(config.deferLiveRProjects)
+    || config.deferLiveRProjects.some(name => typeof name !== 'string' || !name.trim()))) {
+    throw new Error(`${label}: deferLiveRProjects must be an array of nonempty project names`)
+  }
   if (config.requireFleetAuthentication !== undefined && typeof config.requireFleetAuthentication !== 'boolean') {
     throw new Error(`${label}: requireFleetAuthentication must be a boolean`)
   }
