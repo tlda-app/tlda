@@ -611,6 +611,7 @@ process.on('message', async (msg) => {
           name: msg.name,
           sourceRevision: msg.sourceRevision,
           acceptSeq: msg.acceptSeq,
+          readBookRenderMetadata: paths => callParent('readLinkedBookRenderMetadata', [msg.name, msg.sourceRevision, paths]),
           changedFiles: relevance?.changedFiles,
           scopeChangedFiles: relevance?.scopeChangedFiles ?? null,
           // The instance's own paths, so a format that needs to know where the

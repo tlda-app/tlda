@@ -49,6 +49,7 @@ import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
 import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
 import { parseGuardedSourcePinTrailer } from '../../shared/guarded-source-pin-trailers.mjs'
 import { markdownColumnFileForSource } from './document-columns.mjs'
+import { readLinkedBookRenderMetadata } from './book-render-metadata.mjs'
 
 // Lazy Markdown has no compiled build to advance the doc-version sentinel.
 // After its source publishes, reload only existing live columns for that diff.
@@ -225,6 +226,7 @@ const SINKS = { broadcastSignal, putShape, patchShape, writeSentinel, emitGlobal
  * though it were a project would be a check that cannot do what it says.
  */
 const JOB_BOUND_RPC_ARGUMENTS = Object.freeze({
+  readLinkedBookRenderMetadata: { name: 0, revision: 1 },
   publishBuildInstance: { name: 0, revision: 1 },
   publishBuildDiagnostics: { name: 0 },
   recordBuildResult: { name: 0, revision: 1 },
@@ -1525,6 +1527,9 @@ export function createDispatcherWithOptions(transport, options = {}) {
       // Before any of them, so one check covers the methods below rather than
       // each of them carrying its own half of it.
       assertRpcBelongsToJob(message, job)
+      if (message.m === 'readLinkedBookRenderMetadata') {
+        return readLinkedBookRenderMetadata(...(message.a || []))
+      }
       if (message.m === 'recordRevisionPhase') return null
       if (message.m === 'recordBuildResult') {
         const [name, sourceRevision, _acceptSeq, state, result] = message.a || []

@@ -32,6 +32,7 @@ const adapters = [
     project: context.project ?? null,
     branch: context.branch ?? 'main',
     sourceRevision: context.sourceRevision ?? null,
+    readBookRenderMetadata: context.readBookRenderMetadata ?? null,
   }) },
   { id: 'native-pdf', renderer: 'identity', sourceFormat: 'pdf', build: (context) => buildPdfDocument(context.name, context.log) },
   { id: 'identity-slides', renderer: 'identity', documentFormat: 'slides', build: (context) => buildSlidesDocument(context.name, context.log) },

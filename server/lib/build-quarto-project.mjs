@@ -13,6 +13,8 @@ import { copyReaderInputs } from './reader-inputs.mjs'
 import { injectQuartoSourceLines, stampQuartoSourceLines } from './quarto-source-lines.mjs'
 import { linkBook } from './book-link.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
+import { qmdDeckRenderRoots } from '../../shared/qmd-deck-roots.mjs'
+import { withBookRenderMetadata } from './book-render-metadata.mjs'
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml, parseDocument } from 'yaml'
 import { promisify } from 'node:util'
@@ -335,6 +337,7 @@ export async function buildQuartoProject(name, log = console.log, {
   libraryRevision = null,
   storeRoot = null,
   project = null,
+  readBookRenderMetadata = null,
 } = {}) {
   if (!projectDir || !outputDir) throw new Error(`[qmd] ${name}: a build requires projectDir and outputDir`)
   if (!sourceRevision) throw new Error(`[qmd] ${name}: a build requires its source revision, which the artifact records`)
@@ -418,6 +421,27 @@ export async function buildQuartoProject(name, log = console.log, {
 
   if (toCompile.length > 0) await generateSharedCode(projectDir, name, log)
 
+  // Quarto indexes the whole native book even for a one-root render. Absent
+  // independently linked siblings supply metadata only, from exact accepted
+  // revisions read by the server; they never enter the compile or declared set.
+  const protectedRoots = [...new Set([...declared, ...toCompile])]
+  const deckRoots = qmdDeckRenderRoots(projectDir, log)
+  const nativeBookRender = ['book', 'tlda'].includes(readQuartoConfig(projectDir)?.project?.type)
+    && toCompile.some(root => !deckRoots.includes(root))
+  const missingMembers = nativeBookRender ? declaredRootsOfRevision(projectDir)
+    .filter(root => !protectedRoots.includes(root) && !existsSync(join(projectDir, root))) : []
+  if (missingMembers.length && !readBookRenderMetadata) {
+    throw new Error(`[qmd] ${name}: native book metadata reader unavailable for absent member(s): ${missingMembers.join(', ')}`)
+  }
+  const bookMetadata = missingMembers.length ? await readBookRenderMetadata(missingMembers) : []
+  if (bookMetadata.length !== missingMembers.length || missingMembers.some(path => !bookMetadata.some(input => input.path === path))) {
+    throw new Error(`[qmd] ${name}: native book metadata response does not match the absent members`)
+  }
+  const referencedSources = bookMetadata.map(({ project, path, sourceRevision }) => ({ project, path, sourceRevision }))
+  for (const input of referencedSources) log(`[qmd] native book metadata: ${input.project} ${input.path} at ${input.sourceRevision}`)
+  const renderRoot = options => withBookRenderMetadata(projectDir, [...protectedRoots, options.root],
+    deckRoots.includes(options.root) ? [] : bookMetadata, () => compileQuartoRoot(options))
+
   const compiled = []
   // A submission renders error-tolerantly — one broken chunk must not blank
   // the whole page. See prepareErrorTolerantQuartoRoot for the mechanism and
@@ -447,7 +471,7 @@ export async function buildQuartoProject(name, log = console.log, {
         const isHomeworkMaster = /^homework\/[^/]+\.qmd$/i.test(root)
           && !/\.(?:handout|solutions)\.qmd$/i.test(root)
         const stem = root.replace(/\.qmd$/i, '')
-        const masterResult = await compileQuartoRoot({
+        const masterResult = await renderRoot({
           projectDir, root, name, log,
           ...(isHomeworkMaster ? {
             outputFile: `${basename(stem)}-solutions.html`,
@@ -462,7 +486,7 @@ export async function buildQuartoProject(name, log = console.log, {
             throw new Error(`[qmd] ${root}: pre-render did not generate ${handoutRoot}`)
           }
           const templateResult = await withProjectPreRenderDisabled(projectDir, () =>
-            compileQuartoRoot({ projectDir, root: handoutRoot, name, log }))
+            renderRoot({ projectDir, root: handoutRoot, name, log }))
           results = [masterResult, templateResult]
         }
       } finally {
@@ -504,6 +528,7 @@ export async function buildQuartoProject(name, log = console.log, {
         }
         retained = await retainArtifact({
           project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
+          referencedSources,
           // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
           // Retaining `_book` wholesale gave every root an artifact containing
           // every other root's pages, so the linker would assemble each chapter

@@ -158,6 +158,7 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
         buildId: held.buildId,
         sourceRevision: held.provenance.sourceRevision,
         retainedAt: held.provenance.retainedAt,
+        ...(held.provenance.referencedSources?.length ? { referencedSources: held.provenance.referencedSources } : {}),
       },
     })
     entries.push({
@@ -172,6 +173,7 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
       sourceRevision: held.provenance.sourceRevision,
       libraryRevision: held.provenance.libraryRevision ?? null,
       retainedAt: held.provenance.retainedAt,
+      ...(held.provenance.referencedSources?.length ? { referencedSources: held.provenance.referencedSources } : {}),
     })
   }
 

@@ -44,13 +44,13 @@ function instanceTree(root, name, text) {
  * the whole point: this is the message a compromised or confused executor is
  * able to put on the wire.
  */
-function publishAttempt(args) {
+function publishAttempt(args, method = 'publishBuildInstance') {
   let settle
   const answered = new Promise(resolve => { settle = resolve })
   const transport = {
     start(_job, { onMessage, onExit }) {
       setImmediate(() => {
-        onMessage({ t: 'rpc', id: 1, m: 'publishBuildInstance', a: args }, {
+        onMessage({ t: 'rpc', id: 1, m: method, a: args }, {
           // Answered on a LATER TICK, which is not a detail. The queue relays on
           // a serialized promise chain and `onExit` awaits that chain, so a
           // transport that finishes the build from inside the reply deadlocks:
@@ -155,6 +155,18 @@ test('an RPC that simply omits its project is refused, not skipped', async t => 
   assert.equal(await git.head('paper'), base, 'the head must not have moved')
   assert.equal(existsSync(join(root, 'paper', 'output', 'artifact.txt')), false, 'nothing may have been published')
   assert.ok(instances)
+})
+
+test('book metadata reads are bound to the build project and exact revision', async t => {
+  const { base, next } = await fixture(t)
+  for (const args of [['other', next, []], ['paper', base, []]]) {
+    const { transport, answered } = publishAttempt(args, 'readLinkedBookRenderMetadata')
+    const dispatcher = createDispatcherWithOptions(transport, { store: new BuildQueueStore(':memory:') })
+    await dispatcher.admitBuild('paper', { revision: next, daemonId: 'd1', branch: 'main' })
+    const reply = await answered
+    assert.equal(reply.ok, false)
+    assert.match(reply.error, /sent readLinkedBookRenderMetadata/)
+  }
 })
 
 test('a revision the head does not descend to never reaches the publish path at all', async t => {
