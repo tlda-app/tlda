@@ -3,7 +3,7 @@
 import { describeFetchError } from './fetch-error.mjs'
 import fs from 'fs'
 import path from 'path'
-import { guessMimeType, resolveFilePath, uploadBufferToServer, uploadFileToServer } from './chat-file-processing.mjs'
+import { assertChatAttachmentPathAllowed, guessMimeType, resolveFilePath, uploadBufferToServer, uploadFileToServer } from './chat-file-processing.mjs'
 import { sha256Buffer } from './inbox-reference-materialization.mjs'
 import { rewriteMarkdownDepsToUrls } from './markdown-deps.mjs'
 
@@ -172,6 +172,7 @@ export async function uploadAttachments(inlineAttachments, serverBaseUrl) {
   for (const att of inlineAttachments) {
     if (att.path && fs.existsSync(att.path)) {
       try {
+        assertChatAttachmentPathAllowed(att.path)
         // A shared markdown file goes up REWRITTEN, not byte-for-byte: its local
         // image/link refs are replaced with uploaded URLs, and those images are
         // uploaded too.

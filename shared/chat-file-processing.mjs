@@ -14,6 +14,31 @@ export function guessMimeType(fileName) {
   return MIME_MAP[ext] || 'application/octet-stream'
 }
 
+// Chat path mentions are not permission to disclose credential stores. Inspect
+// names and symlink metadata only; never open a protected file to classify it.
+export function assertChatAttachmentPathAllowed(filePath) {
+  const protectedPath = candidate => {
+    const normalized = path.resolve(candidate).replace(/\\/g, '/').toLowerCase()
+    const name = path.posix.basename(normalized)
+    return ['tokens.json', 'credentials.json', '.credentials.json', '.netrc', '.npmrc',
+      '.pypirc', '.git-credentials', '.tailscale_key', '.envrc'].includes(name)
+      || /^\.env(?:\.|$)/.test(name) || /\.env$/.test(name)
+      || /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.azure)(?:\/|$)/.test(normalized)
+      || /(?:^|\/)\.config\/gcloud(?:\/|$)/.test(normalized)
+      || /^id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?$/.test(name)
+      || /(?:\.key|\.p12|\.pfx|(?:^|-)key\.pem)$/.test(name)
+  }
+  const refuse = () => { throw new Error('Protected credential or secret path: file not read or uploaded') }
+  if (protectedPath(filePath)) refuse()
+  let real
+  try { real = fs.realpathSync(filePath) }
+  catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return
+    throw error
+  }
+  if (protectedPath(real)) refuse()
+}
+
 // The directories tlda knows about, from the source bindings the daemon owns.
 // Read fresh and cheaply; a miss returns [] rather than throwing, because a
 // message must never fail to send because a binding file is absent.
@@ -82,5 +107,6 @@ export async function uploadBufferToServer(buf, fileName, serverBaseUrl, timeout
 // Upload a local file to the fleet server's /api/upload endpoint.
 // Returns { url, fileName, mimeType } or throws on failure.
 export async function uploadFileToServer(absPath, serverBaseUrl, timeoutMs = 10000) {
+  assertChatAttachmentPathAllowed(absPath)
   return uploadBufferToServer(fs.readFileSync(absPath), path.basename(absPath), serverBaseUrl, timeoutMs)
 }
