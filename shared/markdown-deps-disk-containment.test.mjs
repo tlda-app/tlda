@@ -40,3 +40,15 @@ test('disk capture watches a missing canonical target through contained symlinks
   const present = scanMarkdownDependencyClosure('main.qmd', root, { diskCapture: true })
   assert.deepEqual(present.captureFiles, ['entry.qmd', 'inputs/sub/later.qmd', 'main.qmd', 'safe'])
 })
+
+test('disk capture admits an absolute directory alias to the canonical project root', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-disk-root-alias-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(root, 'inputs'))
+  fs.writeFileSync(path.join(root, 'main.qmd'), '{{< include root-alias/inputs/part.qmd >}}\n')
+  fs.writeFileSync(path.join(root, 'inputs/part.qmd'), 'Contained source\n')
+  fs.symlinkSync(fs.realpathSync.native(root), path.join(root, 'root-alias'))
+  const closure = scanMarkdownDependencyClosure('main.qmd', root, { diskCapture: true })
+  assert.deepEqual(closure.captureFiles, ['inputs/part.qmd', 'main.qmd', 'root-alias'])
+  assert.deepEqual(closure.missing, [])
+})

@@ -427,9 +427,9 @@ function diskMemberPaths(member, root, excluded) {
       let target = fs.readlinkSync(next)
       if (path.isAbsolute(target)) {
         // Preserve target components, especially '..', rather than resolving
-        // them lexically. Absolute aliases must begin inside this real root.
-        if (!target.startsWith(root + path.sep)) return null
-        target = target.slice(root.length + 1)
+        // them lexically. The real root itself is contained, as are its children.
+        if (target !== root && !target.startsWith(root + path.sep)) return null
+        target = target === root ? '' : target.slice(root.length + 1)
         current = root
       }
       pending = [...target.split('/'), ...pending]
