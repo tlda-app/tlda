@@ -12,6 +12,12 @@ const loops = ['testing', 'preview', 'static', 'executor', 'preview-integration'
 const delay = ms => new Promise(done => setTimeout(done, ms))
 const json = file => JSON.parse(readFileSync(file, 'utf8'))
 
+export function macRoleConfigTarget(role, envName = 'testing') {
+  if (envName === 'testing') return { name: 'testing', source: join(role, 'config/deployments/imac-testing/server.yaml'), installed: join(role, 'data/tlda-config/server.yaml'), origin: 'http://127.0.0.1:5176' }
+  if (envName === 'preview-store') return { name: 'preview', source: join(role, 'config/deployments/imac-preview/server.yaml'), installed: join(role, 'data/preview-store/config/server.yaml'), origin: 'http://127.0.0.1:5179' }
+  throw new Error('imac-role config apply supports only the testing and preview-store environments')
+}
+
 export function validateHostedRoleAddition(before, after) {
   validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
   const { hostedEvents: oldHosted, ...oldRest } = before
@@ -93,6 +99,7 @@ export function validateCloudLaunchChange(before, after) {
 }
 
 export function validateMacRoleConfigChange(before, after) {
+  if (isDeepStrictEqual(before, after)) { validateServerConfigTopLevel(after); return { added: [] } }
   if (!isDeepStrictEqual(before.deepgramDirectUrl, after.deepgramDirectUrl)) {
     validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
     const { deepgramDirectUrl: previousDirect, ...oldRest } = before
@@ -251,12 +258,12 @@ export function restoreRoleSecrets(plan) {
 
 // Why the declared and installed broker sections differ, by field name only:
 // a value may be anything, including a misplaced secret. Null when equal.
-// What is wrong with the testing server's broker after an apply, or null. A
+// What is wrong with the selected server's broker after an apply, or null. A
 // configured broker must be `up` in its health: the server logged in and
 // started the daemon link. Without a broker section the server reports `off`.
-export function brokerHealthProblem(config, health) {
+export function brokerHealthProblem(config, health, name = 'testing') {
   const wanted = config?.broker ? 'up' : 'off'
-  return health?.broker === wanted ? null : `testing server reports broker=${JSON.stringify(health?.broker ?? null)}; wanted "${wanted}"`
+  return health?.broker === wanted ? null : `${name} server reports broker=${JSON.stringify(health?.broker ?? null)}; wanted "${wanted}"`
 }
 
 export function brokerSettingsDrift(declared, installed) {
@@ -270,19 +277,51 @@ export function brokerSettingsDrift(declared, installed) {
   return `Declared and installed broker settings differ before apply: ${[...named, ...(unknown ? [`${unknown} unknown field(s)`] : [])].join(', ')}`
 }
 
-export async function transitionMacRoleConfig({ install, stop, start, verify, restore }) {
+class RoleBrokerDrainRefused extends Error {}
+
+export async function transitionMacRoleConfig({ install, stop, start, verify, restore, losesBroker = () => false, drain = async () => {} }) {
+  const stopForTransition = async rollback => {
+    if (losesBroker(rollback)) {
+      try {
+        await stop({ keepBroker: true })
+        await drain()
+      }
+      catch (error) { throw new RoleBrokerDrainRefused(error.message) }
+    }
+    await stop()
+  }
+  const resumeKeepingBrokers = async rollback => {
+    await start({ keepBroker: true })
+    await verify(rollback, { keepBroker: true })
+  }
   await install()
   try {
-    await stop()
+    await stopForTransition(false)
     await start()
     await verify(false)
   } catch (error) {
+    if (error instanceof RoleBrokerDrainRefused) {
+      try {
+        await restore()
+        await resumeKeepingBrokers(true)
+      } catch (recovery) {
+        throw new Error(`Broker removal refused: ${error.message}; brokers kept running; previous configuration recovery failed: ${recovery.message}`)
+      }
+      throw new Error(`Broker removal refused: ${error.message}; previous role configuration restored and verified with brokers kept running`)
+    }
     try {
-      await stop()
+      await stopForTransition(true)
       await restore()
       await start()
       await verify(true)
     } catch (rollback) {
+      if (rollback instanceof RoleBrokerDrainRefused) {
+        try { await resumeKeepingBrokers(false) }
+        catch (recovery) {
+          throw new Error(`${error.message}; role configuration rollback refused: ${rollback.message}; candidate configuration and brokers retained; candidate writers could not be verified: ${recovery.message}`)
+        }
+        throw new Error(`${error.message}; role configuration rollback refused: ${rollback.message}; candidate configuration retained, writers verified and brokers kept running`)
+      }
       throw new Error(`${error.message}; role configuration rollback failed: ${rollback.message}`)
     }
     throw new Error(`${error.message}; previous role configuration restored and verified`)
@@ -292,17 +331,21 @@ export async function transitionMacRoleConfig({ install, stop, start, verify, re
 // A role script runs without any launch token the apply was given: the
 // launcher hands the testing server its token from the secrets file, and
 // nothing else in the role may inherit it from here.
-export function runScript(role, name, environment = process.env) {
+export function runScript(role, name, environment = process.env, args = []) {
   const env = Object.fromEntries(Object.entries(environment).filter(([key]) => !key.startsWith('TLDA_LAUNCH_TOKEN')))
   return new Promise((accept, reject) => {
-    const child = spawn('/bin/sh', [join(role, 'bin', name)], { stdio: 'inherit', env })
+    const child = spawn('/bin/sh', [join(role, 'bin', name), ...args], { stdio: 'inherit', env })
     child.once('error', reject)
     child.once('exit', (code, signal) => code === 0 ? accept() : reject(new Error(`${name} exited ${code ?? signal}`)))
   })
 }
 
 function pids(role) {
-  return Object.fromEntries(loops.flatMap(name => ['', '.child'].map(suffix => {
+  const brokerLoops = ['testing', 'preview-store'].flatMap(envName => {
+    const target = macRoleConfigTarget(role, envName)
+    return YAML.parse(readFileSync(target.source, 'utf8'))?.broker ? [envName === 'testing' ? 'broker' : 'preview-broker'] : []
+  })
+  return Object.fromEntries([...loops, ...brokerLoops].flatMap(name => ['', '.child'].map(suffix => {
     const file = join(role, 'run', `${name}${suffix}.pid`)
     const pid = existsSync(file) ? Number(readFileSync(file, 'utf8').split('\n')[0]) : null
     if (!Number.isInteger(pid) || pid <= 1) throw new Error(`${name}${suffix}: no valid pid in ${file}`)
@@ -337,15 +380,19 @@ async function verifyBindings(origin, config, environment) {
   }
 }
 
-async function verifyRole(role, sha, configs, environment, priorPids = null) {
+async function verifyRole(role, sha, configs, environment, priorPids = null, { keepBroker = false } = {}) {
   const current = pids(role)
   for (const [name, pid] of Object.entries(current)) {
-    if (priorPids?.[name] === pid) throw new Error(`${name} still has old pid ${pid}`)
+    if (priorPids?.[name] === pid && !(keepBroker && /^(?:preview-)?broker(?:\.|$)/.test(name))) throw new Error(`${name} still has old pid ${pid}`)
     const command = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).trim()
-    const expected = name.startsWith('testing') || name.startsWith('preview.') || name === 'preview'
+    const expected = /^(?:preview-)?broker(?:\.|$)/.test(name) ? 'nats-server'
+      : name.startsWith('testing') || name.startsWith('preview.') || name === 'preview'
       ? 'unified-server.mjs' : name.startsWith('preview-integration') ? 'preview-integration-watch.mjs'
       : name.startsWith('static') ? 'serve-static-dir.mjs' : name.startsWith('executor') ? 'build-executor.mjs' : 'deepgram-sdk-bridge.mjs'
     if (!command.includes(expected)) throw new Error(`${name} pid ${pid} runs an unexpected command: ${command}`)
+    if (expected === 'nats-server' && !command.includes(join(role, 'data', name.replace(/\.child$/, ''), 'nats-server.conf'))) {
+      throw new Error(`${name} pid ${pid} does not name its own broker configuration`)
+    }
   }
   const cfg = json(join(role, 'config/deploy.json'))
   for (const origin of ['http://127.0.0.1:5176', 'http://127.0.0.1:5179', cfg.testingOrigin, cfg.previewOrigin]) {
@@ -353,9 +400,10 @@ async function verifyRole(role, sha, configs, environment, priorPids = null) {
     if (info.gitSha !== sha || info.branch !== 'main') throw new Error(`${origin} serves ${info.gitSha} on ${info.branch}; expected main ${sha}`)
     const health = await fetchJSON(origin + '/api/health')
     if (health.ok !== true || health.store !== 'up') throw new Error(`${origin} store is not healthy`)
-    const testing = configs.find(([configured]) => configured === 'http://127.0.0.1:5176')?.[1]
-    if (testing && (origin === 'http://127.0.0.1:5176' || origin === cfg.testingOrigin)) {
-      const problem = brokerHealthProblem(testing, health)
+    const configured = configs.find(([localOrigin]) => origin === localOrigin ||
+      origin === (localOrigin === 'http://127.0.0.1:5176' ? cfg.testingOrigin : cfg.previewOrigin))
+    if (configured) {
+      const problem = brokerHealthProblem(configured[1], health, configured[0] === 'http://127.0.0.1:5176' ? 'testing' : 'preview')
       if (problem) throw new Error(`${origin}: ${problem}`)
     }
   }
@@ -371,14 +419,16 @@ async function verifyRole(role, sha, configs, environment, priorPids = null) {
     socket.once('connect', () => { socket.destroy(); accept() })
   })
   for (const [origin, config] of configs) {
-    if (origin === 'http://127.0.0.1:5176' && !isDeepStrictEqual(YAML.parse(readFileSync(join(role, 'data/tlda-config/server.yaml'), 'utf8')), config)) throw new Error('Installed testing role configuration differs from the requested configuration')
+    const target = macRoleConfigTarget(role, origin === 'http://127.0.0.1:5176' ? 'testing' : 'preview-store')
+    if (!isDeepStrictEqual(YAML.parse(readFileSync(target.installed, 'utf8')), config)) throw new Error(`Installed ${target.name} role configuration differs from the requested configuration`)
     await verifyBindings(origin, config, environment)
   }
-  console.log(`Verified all six role loops, stores, executor, static reader, voice listener and configured hosted bindings at ${sha}`)
+  console.log(`Verified all six role loops, declared brokers, stores, executor, static reader, voice listener and configured hosted bindings at ${sha}`)
   return current
 }
 
-export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environment = process.env, teaching = {} }) {
+export async function applyMacRoleConfig({ role, envName = 'testing', file, dryRun, applyLog, environment = process.env, teaching = {} }) {
+  const target = macRoleConfigTarget(role, envName)
   if (!dryRun) await requireTeachingOperation('config-apply', teaching)
   const checkout = realpathSync(join(role, 'checkout'))
   const runningRoot = realpathSync(fileURLToPath(new URL('../..', import.meta.url)))
@@ -390,8 +440,7 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   for (const script of ['role-stop.sh', 'role-start.sh', 'role-ports.sh']) {
     if (!existsSync(join(role, 'bin', script))) throw new Error(`Installed role script is missing: ${script}`)
   }
-  const source = join(role, 'config/deployments/imac-testing/server.yaml')
-  const installed = join(role, 'data/tlda-config/server.yaml')
+  const { source, installed } = target
   const before = readFileSync(source, 'utf8'), after = file ? readFileSync(file, 'utf8') : before
   const oldConfig = YAML.parse(before), newConfig = YAML.parse(after)
   const { added, removed = [], addedMachines = [], launchChanged = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false, voiceDirectCleared = false } = validateMacRoleConfigChange(oldConfig, newConfig)
@@ -411,9 +460,9 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   }
   const brokerDrift = brokerSettingsDrift(oldConfig.broker, liveConfig.broker)
   if (brokerDrift) throw new Error(brokerDrift)
-  const beforeConfigs = [['http://127.0.0.1:5176', oldConfig]]
-  const afterConfigs = [['http://127.0.0.1:5176', newConfig]]
-  for (const binding of newConfig.hostedEvents.bindings) {
+  const beforeConfigs = [[target.origin, oldConfig]]
+  const afterConfigs = [[target.origin, newConfig]]
+  for (const binding of newConfig.hostedEvents?.bindings || []) {
     if (typeof environment[binding.tokenEnv] !== 'string' || environment[binding.tokenEnv].length < 32) throw new Error(`Required role credential is absent: ${binding.tokenEnv}`)
   }
   const rows = !isDeepStrictEqual(oldConfig, newConfig) ? [{ source, installed, before, after }] : []
@@ -423,19 +472,19 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
       ? `  Set cloud machine ${name} launch routine ${launch.routineId}; install ${launch.tokenEnv} from this apply's environment as ${join(secretsDir, launch.tokenEnv)}, given to the testing server only (value not shown)`
       : `  Remove cloud machine ${name} launch routine; launches through it are refused. Its token file stays under ${secretsDir}.`)
   }
-  console.log(`Role: ${role}; revision: ${sha}; changed configuration files: ${rows.length}`)
+  console.log(`Role: ${role}; environment: ${envName}; revision: ${sha}; changed configuration files: ${rows.length}`)
   for (const row of rows) console.log(`  ${row.source} -> ${row.installed}`)
   if (diskHealthChanged) console.log('  Change disk health settings only; thresholds and recipients remain fixed by the installed schema.')
-  if (brokerChanged) console.log(`  Change broker settings only (${newConfig.broker ? 'set' : 'removed'}). A server that reads them needs the broker running and its password in config/secrets/${newConfig.broker?.passwordEnv || 'TLDA_BROKER_PASSWORD'}; neither is changed here.`)
+  if (brokerChanged) console.log(`  Change broker settings only (${newConfig.broker ? 'set' : 'removed'}). Restart and verify the declared broker and server using the existing password in config/secrets/${newConfig.broker?.passwordEnv || 'TLDA_BROKER_PASSWORD'}; no password is changed.`)
   if (ownerLabelEnrollmentChanged) console.log('  Change owner-controlled label policy only. Labels are unverified: the same bearer can select other labels or use a fresh label after revocation while capacity remains.')
   if (voiceDirectCleared) console.log('  Remove the browser direct voice URL only; retain the configured bridge and use the authenticated same-origin relay. An app restart interrupts that relay.')
-  for (const binding of newConfig.hostedEvents.bindings) {
-    if (binding.openaiCloud && !oldConfig.hostedEvents.bindings.find(row => row.recipientId === binding.recipientId)?.openaiCloud) console.log(`  Configure OpenAI conversation for ${binding.recipientId}`)
+  for (const binding of newConfig.hostedEvents?.bindings || []) {
+    if (binding.openaiCloud && !oldConfig.hostedEvents?.bindings.find(row => row.recipientId === binding.recipientId)?.openaiCloud) console.log(`  Configure OpenAI conversation for ${binding.recipientId}`)
   }
   for (const binding of added) console.log(`  Add hosted binding ${binding.recipientId} / ${binding.hostedThreadId}; credential variable ${binding.tokenEnv}`)
   for (const name of addedMachines) console.log(`  Add cloud machine ${name} for an existing Claude account`)
   for (const binding of removed) console.log(`  Remove hosted binding ${binding.recipientId} / ${binding.hostedThreadId}; its native cloud join must already be verified`)
-  console.log('Restart scope: testing, preview, static, executor, preview-integration, voice. No launchd or network changes.')
+  console.log('Restart scope: testing, preview, static, executor, preview-integration, voice and declared brokers. No launchd or network changes.')
   if (dryRun) { console.log('Dry run: no configuration files or processes changed.'); return }
   const lock = join(role, 'run/config-apply.lock')
   const fd = openSync(lock, 'wx', 0o600)
@@ -455,11 +504,11 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
       renameSync(pending, target)
     }
     const publish = text => publishFile(source, text)
-    const verify = async rollback => {
+    const verify = async (rollback, options) => {
       const deadline = Date.now() + 60000
       let last
       do {
-        try { await verifyRole(role, sha, rollback ? beforeConfigs : afterConfigs, environment, previous); return }
+        try { await verifyRole(role, sha, rollback ? beforeConfigs : afterConfigs, environment, previous, options); return }
         catch (error) { last = error; console.error(`Role verification: ${error.message}`) }
         await delay(500)
       } while (Date.now() < deadline)
@@ -470,7 +519,10 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
         if (readFileSync(source, 'utf8') !== before || (file && readFileSync(file, 'utf8') !== after)) throw new Error('Role configuration changed after its plan was read')
         installRoleConfiguration(secretsDir, secrets, () => publish(after))
       },
-      stop: () => runScript(role, 'role-stop.sh', environment), start: () => runScript(role, 'role-start.sh', environment), verify,
+      stop: ({ keepBroker = false } = {}) => runScript(role, 'role-stop.sh', environment, keepBroker ? ['--keep-broker'] : []),
+      start: ({ keepBroker = false } = {}) => runScript(role, 'role-start.sh', environment, keepBroker ? ['--keep-broker'] : []),
+      losesBroker: rollback => Boolean(rollback ? newConfig.broker && !oldConfig.broker : oldConfig.broker && !newConfig.broker),
+      drain: () => runScript(role, 'role-broker-drain.sh', environment), verify,
       restore: async () => {
         publish(before)
         restoreRoleSecrets(secrets)

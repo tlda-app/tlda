@@ -91,18 +91,25 @@ test('a role port held by a process the role did not start is left running, and 
   assert.equal(alive(foreign), true)
 })
 
-test('--keep-broker leaves the role broker port held', NEED_LSOF, async t => {
-  const [app, broker] = [await freePort(), await freePort()]
-  const r = role(t, { appPorts: [app], brokerPorts: [broker] })
+test('--keep-broker leaves both role brokers and their pidfiles held', NEED_LSOF, async t => {
+  const [app, broker, previewBroker] = [await freePort(), await freePort(), await freePort()]
+  const r = role(t, { appPorts: [app], brokerPorts: [broker, previewBroker] })
   const appOrphan = listener(t, { cwd: r.checkout, port: app, label: 'app' })
   const brokerProcess = listener(t, { cwd: r.checkout, port: broker, label: 'broker' })
+  const previewProcess = listener(t, { cwd: r.checkout, port: previewBroker, label: 'preview-broker' })
   await bound(app)
   await bound(broker)
+  await bound(previewBroker)
+  for (const [name, pid] of [['broker', brokerProcess], ['preview-broker', previewProcess]]) {
+    fs.writeFileSync(join(r.root, 'run', `${name}.child.pid`), `${pid}\n${marker(pid)}\n`)
+  }
   const result = stop(r, ['--keep-broker'])
   assert.equal(result.status, 0, result.stdout + result.stderr)
   await new Promise(resolve => setTimeout(resolve, 300))
   assert.equal(alive(appOrphan), false)
   assert.equal(alive(brokerProcess), true, 'the broker keeps running')
+  assert.equal(alive(previewProcess), true, 'the preview broker keeps running')
+  assert.equal(fs.existsSync(join(r.root, 'run/preview-broker.child.pid')), true)
 })
 
 // A process that is not listening, running from `cwd`.

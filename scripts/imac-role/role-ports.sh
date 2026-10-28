@@ -15,7 +15,7 @@
 # The role's ports, read by its lifecycle scripts from the copy installed in the
 # role: the broker's two listeners, and the app's (5181 is the copy receiver
 # inside testing).
-ROLE_BROKER_PORTS="4222 4223"
+ROLE_BROKER_PORTS="4222 4223 4224 4225"
 ROLE_APP_PORTS="5176 5179 5180 5181 7711 8180"
 
 # Every check below asks lsof. Without it each one silently answers "nothing

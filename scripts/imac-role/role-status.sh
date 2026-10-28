@@ -5,7 +5,16 @@
 # by copying. Edit in the repo and reinstall, never fork on the box.
 set -u
 ROLE="$HOME/apps/tlda"
-for name in broker testing preview static executor voice; do
+export PATH="$ROLE/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+PREVIEW_BROKER=$(cd "$ROLE/checkout" && TLDA_CONFIG_DIR="$ROLE/data/preview-store/config" node --input-type=module <<'NODE'
+import { loadServerConfig } from './shared/config.mjs'
+try { console.log(loadServerConfig().broker ? '1' : '0') }
+catch { console.error('role-status: preview server configuration could not be read'); process.exit(1) }
+NODE
+) || exit 1
+NAMES="broker testing preview static executor voice"
+if [ "$PREVIEW_BROKER" = 1 ]; then NAMES="$NAMES preview-broker"; fi
+for name in $NAMES; do
   if [ -f "$ROLE/run/$name.pid" ] && kill -0 "$(head -n 1 "$ROLE/run/$name.pid")" 2>/dev/null; then
     loop="loop live"
   else
@@ -33,6 +42,13 @@ if nc -z -G 3 127.0.0.1 4222 2>/dev/null && nc -z -G 3 127.0.0.1 4223 2>/dev/nul
   echo "broker : listening on 127.0.0.1:4222 and :4223"
 else
   echo "broker : DOWN (not listening on both 127.0.0.1:4222 and :4223)"
+fi
+if [ "$PREVIEW_BROKER" = 1 ]; then
+  if nc -z -G 3 127.0.0.1 4224 2>/dev/null && nc -z -G 3 127.0.0.1 4225 2>/dev/null; then
+    echo "preview-broker : listening on 127.0.0.1:4224 and :4225"
+  else
+    echo "preview-broker : DOWN (not listening on both 127.0.0.1:4224 and :4225)"
+  fi
 fi
 if nc -z -G 3 127.0.0.1 8180 2>/dev/null; then
   echo "voice : listening on 127.0.0.1:8180"

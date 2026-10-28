@@ -386,7 +386,7 @@ test('rolling back from a broker release drains the broker with every writer sto
   })
 })
 
-test('a broker that still holds something refuses the rollback before the swap, and the broker release comes back', async t => {
+test('a forward drain refusal resumes outgoing writers without stopping the kept brokers', async t => {
   const h = fixture(t, { brokerAtC: true })
   const { B, C, X } = h.shas
   await receive(h, B, C)
@@ -400,7 +400,7 @@ test('a broker that still holds something refuses the rollback before the swap, 
       assert.equal(c.events.includes('stop role and release ports'), false, 'the full stop never ran')
       assert.equal(c.events.includes('start candidate role'), false)
     } finally { c.close() }
-    assert.equal(actionsOf(h).slice(before.length), 'stop --keep-broker\ndrain\nstop\nstart\n')
+    assert.equal(actionsOf(h).slice(before.length), 'stop --keep-broker\ndrain\nstop --keep-broker\nstart\n')
     assert.equal(fs.existsSync(lockPath(h)), false)
     assertState(h, C)
   })
@@ -503,7 +503,7 @@ test('a failed cutover whose broker still holds work is held, not restored, unti
       assert.equal(c.events.includes('rollback stop'), false, 'the broker is not stopped')
       assert.equal(c.events.includes('rollback start'), false, 'the release without a broker is not started')
     } finally { c.close() }
-    assert.equal(actionsOf(h).slice(before.length), 'stop\nstop --keep-broker\ndrain\n')
+    assert.equal(actionsOf(h).slice(before.length), 'stop\nstop --keep-broker\ndrain\nstart\n')
     const held = JSON.parse(fs.readFileSync(lockPath(h)))
     assert.equal(held.phase, 'rollback-drain-held')
     assert.equal(head(h), C, 'the broker release stays in place')

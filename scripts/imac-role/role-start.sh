@@ -12,6 +12,8 @@ set -u
 ROLE="$HOME/apps/tlda"
 CHECKOUT="$ROLE/checkout"
 DATA="$ROLE/data"
+KEEP_BROKER="${1:-}"
+case "$KEEP_BROKER" in ''|--keep-broker) ;; *) echo "role-start: unsupported argument" >&2; exit 1 ;; esac
 
 if [ ! -f "$ROLE/config/imac.env" ]; then
   echo "role-start: $ROLE/config/imac.env is missing" >&2
@@ -19,7 +21,7 @@ if [ ! -f "$ROLE/config/imac.env" ]; then
 fi
 # The broker password is never taken from the environment this script was
 # started in, nor from imac.env: it is read from its own file below and handed
-# to the broker's config and the testing server alone.
+# to each broker's config and its owning server alone.
 unset TLDA_BROKER_PASSWORD
 # shellcheck disable=SC1091
 set -a
@@ -119,9 +121,36 @@ cd "$CHECKOUT" || exit 1
 node scripts/install-private-environment-url.mjs \
   "$DATA/tlda-config/daemon.yaml" "$DATA/tlda-config/server.yaml" || exit 1
 
+# Preview owns a separate database and must not compete for testing's streams.
+# Its broker is enabled by the existing private preview server declaration.
+PREVIEW_BROKER=$(TLDA_CONFIG_DIR="$DATA/preview-store/config" node --input-type=module <<'NODE'
+import { loadServerConfig } from './shared/config.mjs'
+let broker
+try { broker = loadServerConfig().broker }
+catch { console.error('role-start: preview server configuration could not be read and validated'); process.exit(1) }
+if (broker && (broker.url !== 'nats://127.0.0.1:4224' || broker.clientWebsocketUrl !== 'ws://127.0.0.1:4225'
+  || broker.user !== 'tlda-server' || broker.passwordEnv !== 'TLDA_BROKER_PASSWORD')) {
+  console.error('preview broker must use the role-owned loopback ports 4224/4225 and the existing server credential file'); process.exit(1)
+}
+console.log(broker ? '1' : '0')
+NODE
+) || exit 1
+case "$PREVIEW_BROKER" in 0|1) ;; *) echo "role-start: FATAL: could not determine preview broker declaration" >&2; exit 1 ;; esac
+
 for pidfile in "$ROLE"/run/*.pid; do
   [ -e "$pidfile" ] || continue
   if kill -0 "$(head -n 1 "$pidfile")" 2>/dev/null; then
+    case "$KEEP_BROKER:$pidfile" in
+      --keep-broker:*/run/broker.pid|--keep-broker:*/run/broker.child.pid|--keep-broker:*/run/preview-broker.pid|--keep-broker:*/run/preview-broker.child.pid)
+        pid=$(head -n 1 "$pidfile")
+        stored=$(sed -n 2p "$pidfile" | tr -s ' ' | sed 's/^ //; s/ $//')
+        live=$(ps -o lstart= -p "$pid" | tr -s ' ' | sed 's/^ //; s/ $//')
+        broker_name=${pidfile##*/}; broker_name=${broker_name%%.*}
+        command=$(ps -o command= -p "$pid")
+        case "$command" in *"$DATA/$broker_name/nats-server.conf"*) ;; *) echo "role-start: FATAL: $pidfile does not name its broker configuration" >&2; exit 1 ;; esac
+        if [ -z "$stored" ] || [ "$stored" != "$live" ]; then echo "role-start: FATAL: $pidfile start identity changed" >&2; exit 1; fi
+        continue ;;
+    esac
     echo "role-start: $pidfile is live; run role-stop.sh first" >&2
     exit 1
   fi
@@ -132,7 +161,10 @@ done
 # onto an occupied port crash-loops EADDRINUSE: refuse to boot at all unless
 # every role port is free (5181 is the copy receiver inside testing).
 # shellcheck disable=SC2086
-require_ports_free $ROLE_BROKER_PORTS $ROLE_APP_PORTS || exit 1
+START_BROKER_PORTS="4222 4223"
+[ "$PREVIEW_BROKER" = 1 ] && START_BROKER_PORTS="$ROLE_BROKER_PORTS"
+[ "$KEEP_BROKER" = --keep-broker ] && START_BROKER_PORTS=""
+require_ports_free $START_BROKER_PORTS $ROLE_APP_PORTS || exit 1
 
 launch() {
   name="$1"; child="$2"; cmd="$3"; port="$4"
@@ -176,34 +208,52 @@ if [ -f "$BROKER_TEMPLATE" ]; then
     "") echo "role-start: FATAL: $BROKER_PASSWORD_FILE is empty" >&2; exit 1 ;;
     *[!A-Za-z0-9_-]*) echo "role-start: FATAL: $BROKER_PASSWORD_FILE has characters other than letters, digits, - and _" >&2; exit 1 ;;
   esac
-  BROKER_CONF="$DATA/broker/nats-server.conf"
+  start_broker() {
+  broker_name="$1"; broker_port="$2"; broker_ws_port="$3"
+  if [ "$KEEP_BROKER" = --keep-broker ]; then
+    for suffix in pid child.pid; do
+      pidfile="$ROLE/run/$broker_name.$suffix"
+      if [ ! -f "$pidfile" ] || ! kill -0 "$(head -n 1 "$pidfile")" 2>/dev/null; then
+        echo "role-start: FATAL: cannot retain missing $pidfile" >&2; return 1
+      fi
+    done
+    wait_for_ports_bound 10 "$broker_port" "$broker_ws_port" || return 1
+    return 0
+  fi
+  mkdir -p "$DATA/$broker_name"
+  BROKER_CONF="$DATA/$broker_name/nats-server.conf"
   # awk reads the password from its own environment, so it is on no command
   # line and is not exported to anything else.
   (
     umask 077
-    TLDA_BROKER_PASSWORD="$broker_password" BROKER_STORE="$DATA/broker/jetstream" awk '{
-      gsub(/@PORT@/, "4222"); gsub(/@WEBSOCKET_PORT@/, "4223")
+    TLDA_BROKER_PASSWORD="$broker_password" BROKER_STORE="$DATA/$broker_name/jetstream" BROKER_PORT="$broker_port" BROKER_WEBSOCKET_PORT="$broker_ws_port" awk '{
+      gsub(/@PORT@/, ENVIRON["BROKER_PORT"]); gsub(/@WEBSOCKET_PORT@/, ENVIRON["BROKER_WEBSOCKET_PORT"])
       gsub(/@STORE_DIR@/, ENVIRON["BROKER_STORE"]); gsub(/@SERVER_PASSWORD@/, ENVIRON["TLDA_BROKER_PASSWORD"])
       print
     }' "$BROKER_TEMPLATE" >"$BROKER_CONF.tmp"
   ) || { echo "role-start: FATAL: could not render $BROKER_CONF from $BROKER_TEMPLATE" >&2; exit 1; }
-  unset broker_password
   chmod 600 "$BROKER_CONF.tmp" && mv "$BROKER_CONF.tmp" "$BROKER_CONF" || exit 1
   if grep -q '@[A-Z_]*@' "$BROKER_CONF"; then
     echo "role-start: FATAL: $BROKER_CONF still has placeholders: $(grep -o '@[A-Z_]*@' "$BROKER_CONF" | sort -u | tr '\n' ' ')" >&2
     exit 1
   fi
-  launch broker "nats-server (loopback :4222, websocket :4223)" \
+  launch "$broker_name" "nats-server (loopback :$broker_port, websocket :$broker_ws_port)" \
     "exec '$NATS_SERVER' -c '$BROKER_CONF'" \
-    4222
+    "$broker_port"
   # The testing server waits for the broker on its own, but starting it onto a
   # listening broker keeps its log free of a first-connect failure.
-  if ! wait_for_ports_bound 10 4222 4223; then
-    echo "role-start: broker is not listening on 4222/4223 after 10s; the last lines of $ROLE/log/broker.log:" >&2
-    tail -5 "$ROLE/log/broker.log" >&2 2>/dev/null || echo "  (no broker log yet)" >&2
+  if ! wait_for_ports_bound 10 "$broker_port" "$broker_ws_port"; then
+    echo "role-start: $broker_name is not listening on $broker_port/$broker_ws_port after 10s; the last lines of $ROLE/log/$broker_name.log:" >&2
+    tail -5 "$ROLE/log/$broker_name.log" >&2 2>/dev/null || echo "  (no broker log yet)" >&2
+    return 1
   fi
+  }
+  start_broker broker 4222 4223 || exit 1
+  if [ "$PREVIEW_BROKER" = 1 ]; then start_broker preview-broker 4224 4225 || exit 1; fi
+  unset broker_password
   BROKER_STATE="broker running"
 else
+  if [ "$PREVIEW_BROKER" = 1 ]; then echo "role-start: FATAL: preview declares a broker but this checkout has no broker template" >&2; exit 1; fi
   BROKER_STATE="no broker (this checkout has no $BROKER_TEMPLATE)"
 fi
 # Which trigger refreshes the preview copy after a build is decided by the one
@@ -234,11 +284,16 @@ done
 # starts, so what it spawns does not inherit it either (server/lib/broker-password.mjs).
 TESTING_SECRETS="for f in '$ROLE/config/secrets'/TLDA_LAUNCH_TOKEN* '$ROLE/config/secrets/TLDA_BROKER_PASSWORD'; do [ -f \"\$f\" ] && [ ! -L \"\$f\" ] || continue; case \"\${f##*/}\" in *[!A-Z0-9_]*) continue ;; TLDA_LAUNCH_TOKEN|TLDA_LAUNCH_TOKEN_?*|TLDA_BROKER_PASSWORD) export \"\${f##*/}=\$(cat \"\$f\")\" ;; esac; done;"
 
+PREVIEW_SECRETS=""
+if [ "$PREVIEW_BROKER" = 1 ]; then
+  PREVIEW_SECRETS="export TLDA_BROKER_PASSWORD=\$(cat '$ROLE/config/secrets/TLDA_BROKER_PASSWORD');"
+fi
+
 launch testing "unified-server.mjs --i-am-tlda-cli (testing)" \
   "$TESTING_SECRETS cd '$CHECKOUT/server' && PORT=5176 TLDA_CONFIG_DIR='$DATA/tlda-config' TLDA_FLEET_DB='$DATA/tlda-config/fleet.db' PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_COPY_RECEIVE=1 TLDA_PREVIEW_COPY_PORT=5181 TLDA_PREVIEW_COPY_HOST=127.0.0.1 TLDA_STATIC_DIR='$DATA/static-site' $TESTING_PREVIEW TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
   5176
 launch preview "unified-server.mjs --i-am-tlda-cli (preview)" \
-  "cd '$CHECKOUT/server' && PORT=5179 TLDA_CONFIG_DIR='$DATA/preview-store/config' TLDA_FLEET_DB='$DATA/preview-store/config/fleet.db' PROJECTS_DIR='$DATA/preview-store/projects' TLDA_STATIC_DIR='$DATA/preview-store/static-site' TLDA_LIVE_STORE_URL=http://127.0.0.1:5176 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
+  "$PREVIEW_SECRETS cd '$CHECKOUT/server' && PORT=5179 TLDA_CONFIG_DIR='$DATA/preview-store/config' TLDA_FLEET_DB='$DATA/preview-store/config/fleet.db' PROJECTS_DIR='$DATA/preview-store/projects' TLDA_STATIC_DIR='$DATA/preview-store/static-site' TLDA_LIVE_STORE_URL=http://127.0.0.1:5176 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
   5179
 launch static "serve-static-dir.mjs" \
   "cd '$CHECKOUT/server' && PORT=5180 TLDA_STATIC_DIR='$DATA/static-site' exec node serve-static-dir.mjs" \

@@ -4,10 +4,36 @@ import { chmodSync, existsSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import YAML from 'yaml'
-import { validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift } from './config-apply-mac-role.mjs'
+import { macRoleConfigTarget, validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
+
+test('role apply selects only the declared testing or preview configuration', () => {
+  const role = '/srv/tlda'
+  assert.deepEqual(macRoleConfigTarget(role), macRoleConfigTarget(role, 'testing'))
+  assert.deepEqual(macRoleConfigTarget(role, 'testing'), {
+    name: 'testing', source: '/srv/tlda/config/deployments/imac-testing/server.yaml',
+    installed: '/srv/tlda/data/tlda-config/server.yaml', origin: 'http://127.0.0.1:5176',
+  })
+  assert.deepEqual(macRoleConfigTarget(role, 'preview-store'), {
+    name: 'preview', source: '/srv/tlda/config/deployments/imac-preview/server.yaml',
+    installed: '/srv/tlda/data/preview-store/config/server.yaml', origin: 'http://127.0.0.1:5179',
+  })
+  for (const name of ['preview', 'other', '../testing', '']) assert.throws(() => macRoleConfigTarget(role, name), /supports only/)
+})
+
+test('preview broker addition, unchanged apply and removal need no hosted bindings', () => {
+  const preview = { tokenGating: true }
+  const broker = { ...documentedBroker(), url: 'nats://127.0.0.1:4224', clientWebsocketUrl: 'ws://127.0.0.1:4225' }
+  const next = { ...preview, broker }
+  assert.deepEqual(validateMacRoleConfigChange(preview, next), { added: [], brokerChanged: true })
+  assert.deepEqual(validateMacRoleConfigChange(next, structuredClone(next)), { added: [] })
+  assert.deepEqual(validateMacRoleConfigChange(next, preview), { added: [], brokerChanged: true })
+  assert.match(brokerHealthProblem(next, { broker: 'off' }, 'preview'), /^preview server reports.*wanted "up"/)
+  assert.equal(brokerHealthProblem(next, { broker: 'up' }, 'preview'), null)
+  assert.throws(() => validateMacRoleConfigChange(preview, { ...next, tokenGating: false }), /preserve every unrelated/)
+})
 
 test('role voice apply can remove only the direct endpoint and keeps the local bridge', () => {
   const current = { ...structuredClone(before), deepgramBridgeUrl: 'ws://127.0.0.1:8180', deepgramDirectUrl: 'wss://voice.example.test' }
@@ -274,6 +300,84 @@ test('a failed install precondition neither stops services nor overwrites a chan
   await assert.rejects(transitionMacRoleConfig({ install: async () => { throw new Error('authority changed') }, stop: unexpected, start: unexpected, restore: unexpected, verify: unexpected }), /authority changed/)
 })
 
+function brokerTransition(calls, overrides = {}) {
+  return {
+    install: async () => { calls.push('install') },
+    stop: async options => { calls.push(options?.keepBroker ? 'stop-writers' : 'stop-all') },
+    start: async options => { calls.push(options?.keepBroker ? 'start-writers' : 'start-all') },
+    restore: async () => { calls.push('restore') },
+    verify: async (rollback, options) => { calls.push(`verify:${rollback}:${Boolean(options?.keepBroker)}`) },
+    losesBroker: rollback => !rollback,
+    drain: async () => { calls.push('drain') },
+    ...overrides,
+  }
+}
+
+test('broker removal stops writers and drains before the broker can be stopped', async () => {
+  const calls = []
+  await transitionMacRoleConfig(brokerTransition(calls))
+  assert.deepEqual(calls, ['install', 'stop-writers', 'drain', 'stop-all', 'start-all', 'verify:false:false'])
+})
+
+test('a refused removal preserves the broker and restores prior writers without a full stop', async () => {
+  const calls = []
+  await assert.rejects(transitionMacRoleConfig(brokerTransition(calls, {
+    drain: async () => { calls.push('drain'); throw new Error('UP has 3 pending records') },
+  })), /Broker removal refused: UP has 3 pending records; previous role configuration restored and verified with brokers kept running/)
+  assert.deepEqual(calls, ['install', 'stop-writers', 'drain', 'restore', 'start-writers', 'verify:true:true'])
+})
+
+test('a failed writer stop cannot reach a full broker stop without a drain', async () => {
+  const calls = []
+  await assert.rejects(transitionMacRoleConfig(brokerTransition(calls, {
+    stop: async options => { calls.push(options?.keepBroker ? 'stop-writers' : 'stop-all'); throw new Error('writer still running') },
+    start: async () => { calls.push('start-writers'); throw new Error('live writer pidfile retained') },
+  })), /brokers kept running; previous configuration recovery failed: live writer pidfile retained/)
+  assert.deepEqual(calls, ['install', 'stop-writers', 'restore', 'start-writers'])
+})
+
+test('rollback drains a newly added broker before restoring a configuration without it', async () => {
+  const calls = []
+  await assert.rejects(transitionMacRoleConfig(brokerTransition(calls, {
+    losesBroker: rollback => rollback,
+    verify: async (rollback, options) => {
+      calls.push(`verify:${rollback}:${Boolean(options?.keepBroker)}`)
+      if (!rollback) throw new Error('candidate failed')
+    },
+  })), /candidate failed; previous role configuration restored and verified/)
+  assert.deepEqual(calls, ['install', 'stop-all', 'start-all', 'verify:false:false', 'stop-writers', 'drain', 'stop-all', 'restore', 'start-all', 'verify:true:false'])
+})
+
+test('a refused rollback retains the candidate configuration and resumes its writers with the broker kept', async () => {
+  const calls = []
+  await assert.rejects(transitionMacRoleConfig(brokerTransition(calls, {
+    losesBroker: rollback => rollback,
+    verify: async (rollback, options) => {
+      calls.push(`verify:${rollback}:${Boolean(options?.keepBroker)}`)
+      if (!options?.keepBroker) throw new Error('candidate failed')
+    },
+    drain: async () => { calls.push('drain'); throw new Error('urgent notice unacknowledged') },
+  })), /candidate failed; role configuration rollback refused: urgent notice unacknowledged; candidate configuration retained, writers verified and brokers kept running/)
+  assert.deepEqual(calls, ['install', 'stop-all', 'start-all', 'verify:false:false', 'stop-writers', 'drain', 'start-writers', 'verify:false:true'])
+})
+
+test('a drain refusal with failed writer recovery never claims restored or verified service', async () => {
+  for (const rollbackRefusal of [false, true]) {
+    const calls = []
+    await assert.rejects(transitionMacRoleConfig(brokerTransition(calls, {
+      losesBroker: rollback => rollback === rollbackRefusal,
+      drain: async () => { throw new Error('pending work') },
+      verify: async () => { throw new Error('writers unhealthy') },
+    })), error => {
+      assert.match(error.message, /pending work/)
+      assert.match(error.message, rollbackRefusal ? /candidate writers could not be verified/ : /previous configuration recovery failed/)
+      assert.doesNotMatch(error.message, /restored and verified|writers verified/)
+      return true
+    })
+    assert.equal(calls.filter(call => call === 'stop-all').length, rollbackRefusal ? 1 : 0)
+  }
+})
+
 // The broker section exactly as the role README documents it.
 const documentedBroker = () => {
   const readme = readFileSync(new URL('../../scripts/imac-role/README.md', import.meta.url), 'utf8')
@@ -495,9 +599,11 @@ test('the apply runs role scripts without any launch token from its own environm
   const { role } = scratchSecrets(t)
   mkdirSync(join(role, 'bin'))
   const seenFile = join(role, 'env.txt')
-  writeFileSync(join(role, 'bin/print-env.sh'), `env > '${seenFile}'\n`)
-  await runScript(role, 'print-env.sh', { PATH: process.env.PATH, KEEP: 'kept', TLDA_LAUNCH_TOKEN: TOKEN, TLDA_LAUNCH_TOKEN_B: TOKEN })
+  const seenArgs = join(role, 'args.txt')
+  writeFileSync(join(role, 'bin/print-env.sh'), `env > '${seenFile}'\nprintf '%s' "$1" > '${seenArgs}'\n`)
+  await runScript(role, 'print-env.sh', { PATH: process.env.PATH, KEEP: 'kept', TLDA_LAUNCH_TOKEN: TOKEN, TLDA_LAUNCH_TOKEN_B: TOKEN }, ['--keep-broker'])
   const seen = readFileSync(seenFile, 'utf8')
   assert.match(seen, /^KEEP=kept$/m)
   assert.doesNotMatch(seen, /TLDA_LAUNCH_TOKEN/)
+  assert.equal(readFileSync(seenArgs, 'utf8'), '--keep-broker')
 })

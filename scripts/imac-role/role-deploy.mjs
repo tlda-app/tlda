@@ -6,6 +6,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createConnection } from 'node:net'
+import { createRequire } from 'node:module'
 
 const [mode, roleArg] = process.argv.slice(2)
 const role = resolve(roleArg || join(homedir(), 'apps/tlda'))
@@ -19,8 +20,6 @@ gitEnv.PATH = `${role}/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$
 const zero = '0'.repeat(40)
 const receiverPaths = ['server/routes/preview-copy.mjs', 'server/routes/preview-copy.test.mjs']
 const listeners = ['testing', 'preview', 'static', 'executor', 'voice']
-const brokerPort = 4222
-const testingHealthUrl = 'http://127.0.0.1:5176/api/health'
 let logFd, attempt, abortReason, rollingBack = false, stage = 'receive', childGroups = new Set()
 let recentOutput = ''
 
@@ -316,7 +315,7 @@ function stoppedRole() {
   const markers = ['unified-server.mjs', 'serve-static-dir.mjs', 'build-executor.mjs', 'preview-integration-watch.mjs', 'deepgram-sdk-bridge.mjs', 'nats-server']
   const commands = execFileSync('ps', ['-axo', 'command='], { encoding: 'utf8' })
   if (markers.some(marker => commands.includes(marker))) throw new Error('held recovery requires all role processes and writer descendants stopped')
-  for (const port of [4222, 4223, 5176, 5179, 5180, 5181, 7711, 7712, 8180]) {
+  for (const port of [4222, 4223, 4224, 4225, 5176, 5179, 5180, 5181, 7711, 7712, 8180]) {
     try {
       execFileSync('/usr/sbin/lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
       throw new Error(`held recovery port ${port} is occupied`)
@@ -379,7 +378,7 @@ async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty =
     socket.once('error', reject)
     socket.once('connect', () => { socket.destroy(); accept() })
   })
-  if (brokerExpected()) await verifyBroker(requireNewProcesses)
+  for (const broker of brokersAt(checkout)) await verifyBroker(requireNewProcesses, broker)
   const html = await (await response(`${cfg.testingOrigin}/`)).text()
   const scripts = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/g)].map(match => match[1])
   const modules = scripts.filter(path => /\/assets\/.+\.js(?:\?|$)/.test(path))
@@ -396,17 +395,39 @@ async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty =
 // (role-start.sh renders it); an older checkout runs none.
 function brokerAt(tree) { return existsSync(join(tree, 'config/examples/nats-server.conf')) }
 function brokerExpected() { return brokerAt(checkout) }
-function brokerPidFile() { return join(role, 'run', 'broker.child.pid') }
+function brokersAt(tree) {
+  if (!brokerAt(tree)) return []
+  const brokers = [{ name: 'broker', port: 4222, server: 'testing', healthUrl: 'http://127.0.0.1:5176/api/health' }]
+  // Older releases cannot start the second instance. Moving back to one must
+  // drain it even though those releases still support the testing broker.
+  if (readFileSync(join(tree, 'scripts/imac-role/role-start.sh'), 'utf8').includes('start_broker preview-broker')) {
+    const file = join(role, 'config/deployments/imac-preview/server.yaml')
+    const require = createRequire(join(tree, 'package.json'))
+    let declared
+    try { declared = require('yaml').parse(readFileSync(file, 'utf8'))?.broker }
+    catch { throw new Error('preview broker declaration could not be read; refusing lifecycle transition') }
+    if (declared) {
+      brokers.push({ name: 'preview-broker', port: 4224, server: 'preview', healthUrl: 'http://127.0.0.1:5179/api/health' })
+    }
+  }
+  return brokers
+}
+function losingBroker(from, to) {
+  const kept = new Set(brokersAt(to).map(broker => broker.name))
+  return brokersAt(from).some(broker => !kept.has(broker.name))
+}
+function brokerPidFile(name = 'broker') { return join(role, 'run', `${name}.child.pid`) }
 // A role pidfile's pid is its first line; a second line, when present, is the
 // process's start time (role-start.sh), which role-stop.sh checks.
 function pidFromFile(path) { return Number(readFileSync(path, 'utf8').split('\n')[0]) }
 // The broker's own greeting: a NATS server sends `INFO {json}` on connect.
-async function verifyBroker(requireNewProcesses) {
-  const pid = pidFromFile(brokerPidFile())
-  if (!identity(pid)) throw new Error(`broker listener pid ${pid} is absent`)
-  if (requireNewProcesses && attempt.oldPids.broker === pid) throw new Error(`broker kept its old listener pid ${pid}`)
+async function verifyBroker(requireNewProcesses, broker = { name: 'broker', port: 4222, server: 'testing', healthUrl: 'http://127.0.0.1:5176/api/health' }) {
+  const { name, port: brokerPort, server, healthUrl } = broker
+  const pid = pidFromFile(brokerPidFile(name))
+  if (!identity(pid)) throw new Error(`${name} listener pid ${pid} is absent`)
+  if (requireNewProcesses && attempt.oldPids[name] === pid) throw new Error(`${name} kept its old listener pid ${pid}`)
   const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim()
-  if (!command.includes('nats-server')) throw new Error(`broker pid ${pid} runs ${command}, wanted nats-server`)
+  if (!command.includes('nats-server') || !command.includes(join(role, 'data', name, 'nats-server.conf'))) throw new Error(`${name} pid ${pid} does not run nats-server with its own role configuration`)
   const info = await new Promise((accept, reject) => {
     const socket = createConnection({ host: '127.0.0.1', port: brokerPort })
     let text = ''
@@ -423,8 +444,8 @@ async function verifyBroker(requireNewProcesses) {
   if (info.jetstream !== true || info.auth_required !== true) throw new Error(`broker at 127.0.0.1:${brokerPort} reports jetstream=${info.jetstream}, auth_required=${info.auth_required}, version=${info.version}; wanted both true`)
   // A listening broker is not the server having it: `up` means the testing
   // server logged in with its configured password and started the daemon link.
-  const health = await json(testingHealthUrl)
-  if (health.broker !== 'up') throw new Error(`testing server reports broker=${JSON.stringify(health.broker ?? null)} at ${testingHealthUrl}; wanted "up" (its server.yaml broker section and TLDA_BROKER_PASSWORD must match this broker)`)
+  const health = await json(healthUrl)
+  if (health.broker !== 'up') throw new Error(`${server} server reports broker=${JSON.stringify(health.broker ?? null)} at ${healthUrl}; wanted "up" (its server.yaml broker section and TLDA_BROKER_PASSWORD must match this broker)`)
 }
 async function verify(sha, cfg, requireNewProcesses = false, expectedDirty = true) {
   const deadline = Date.now() + cfg.verifySeconds * 1000
@@ -440,18 +461,29 @@ async function verify(sha, cfg, requireNewProcesses = false, expectedDirty = tru
 async function rollback(cfg) {
   rollingBack = true
   emit(`rollback: restoring ${attempt.before.sha}`)
+  if (attempt.brokerDrainHeld) {
+    // Forward refusal before any swap: restore writers against the untouched
+    // broker, so the server can consume the very work that refused its removal.
+    await run('rollback: stop writers keeping brokers', 'sh', [join(role, 'bin/role-stop.sh'), '--keep-broker'])
+    await run('rollback: resume writers keeping brokers', 'sh', [join(role, 'bin/role-start.sh'), '--keep-broker'])
+    await verify(attempt.before.sha, cfg, false, attempt.before.dirty)
+    attempt.brokerDrainHeld = false
+    return
+  }
   // Restoring a release without a broker over one that ran with it: the broker
   // may hold work the release took in while it served. Stop every writer with
   // the broker kept, and restore only if it holds nothing undelivered;
   // otherwise hold, with the broker running and both checkouts kept.
-  if (existsSync(attempt.previous) && existsSync(checkout) && brokerAt(checkout) && !brokerAt(attempt.previous)) {
+  if (existsSync(attempt.previous) && existsSync(checkout) && losingBroker(checkout, attempt.previous)) {
     await run('rollback: stop the app, keeping the broker', 'sh', [join(role, 'bin/role-stop.sh'), '--keep-broker'])
     try {
       await run('rollback: broker drain check', 'sh', [join(role, 'bin/role-broker-drain.sh')])
     } catch (error) {
       attempt.phase = 'rollback-drain-held'
       save()
-      throw new Error(`ROLLBACK DRAIN HELD: the broker release at ${checkout} ran, and its broker still holds undelivered work (${error.message}). The app is stopped with the broker running; the original checkout ${attempt.before.sha} is kept at ${attempt.previous}; ${lock} is retained. When bin/broker-drain-check.mjs passes, run role-deploy.mjs recover.`)
+      await run('rollback: resume candidate writers keeping brokers', 'sh', [join(role, 'bin/role-start.sh'), '--keep-broker'])
+      await verify(attempt.sha, cfg)
+      throw new Error(`ROLLBACK DRAIN HELD: the broker release at ${checkout} holds undelivered work (${error.message}). Its writers resumed against the kept brokers; original checkout ${attempt.before.sha} remains at ${attempt.previous}; ${lock} is retained. Existing role-deploy.mjs recover retries the drain before rollback.`)
     }
   }
   await run('rollback stop', 'sh', [join(role, 'bin/role-stop.sh')])
@@ -535,7 +567,7 @@ async function pre() {
     attempt.oldPids = attempt.recoveryOf
       ? readJson(attempt.recoveryOf.retainAt).oldPids || {}
       : Object.fromEntries(listeners.map(name => [name, pidFromFile(join(role, 'run', `${name}.child.pid`))])
-        .concat(existsSync(brokerPidFile()) ? [['broker', pidFromFile(brokerPidFile())]] : []))
+        .concat(['broker', 'preview-broker'].filter(name => existsSync(brokerPidFile(name))).map(name => [name, pidFromFile(brokerPidFile(name))])))
     save()
     if (attempt.recoveryOf) stoppedRole()
     else await verifyOnce(attempt.before.sha, cfg, false, attempt.before.dirty)
@@ -598,9 +630,15 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
     // writer first, keeping the broker, so nothing can reach it after the drain
     // check; then require it to hold nothing undelivered. A refusal fails the
     // cutover before the swap, and the failure path restarts this release.
-    if (brokerAt(checkout) && !brokerAt(attempt.candidate)) {
+    if (losingBroker(checkout, attempt.candidate)) {
       await run('stop the app, keeping the broker', 'sh', [join(role, 'bin/role-stop.sh'), '--keep-broker'])
-      await run('broker drain check', 'sh', [join(role, 'bin/role-broker-drain.sh')])
+      try { await run('broker drain check', 'sh', [join(role, 'bin/role-broker-drain.sh')]) }
+      catch (error) {
+        attempt.brokerDrainHeld = true
+        attempt.phase = 'cutover'
+        save()
+        throw error
+      }
     }
     await run('stop role and release ports', 'sh', [join(role, 'bin/role-stop.sh')])
     renameSync(checkout, attempt.previous)

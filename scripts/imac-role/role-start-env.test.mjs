@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -28,7 +28,7 @@ function scratchRole(t, imacEnv) {
   write(join(role, 'bin/role-ports.sh'), 'ROLE_BROKER_PORTS="4222 4223"\nROLE_APP_PORTS="5176 5179 5180 5181 7711 8180"\nrequire_ports_free() { return 0; }\nwait_for_ports_free() { return 0; }\nwait_for_ports_bound() { return 0; }\n')
   const probe = join(home, 'probe.log')
   const report = WATCHED.map(name => `${name}=\${${name}-unset}`).join(' ')
-  write(join(role, 'venv/bin/node'), `#!/bin/sh\necho "port=\${PORT-none} args=$* ${report}" >> '${probe}'\nexit 0\n`, 0o755)
+  write(join(role, 'venv/bin/node'), `#!/bin/sh\nif [ "\${1-}" = --input-type=module ]; then if grep -q '^broker:' "$TLDA_CONFIG_DIR/server.yaml"; then echo 1; else echo 0; fi; exit 0; fi\necho "port=\${PORT-none} args=$* ${report}" >> '${probe}'\nexit 0\n`, 0o755)
   t.after(() => {
     for (const file of fs.existsSync(join(role, 'run')) ? fs.readdirSync(join(role, 'run')) : []) {
       if (!file.endsWith('.pid')) continue
@@ -52,6 +52,29 @@ async function seen(h, wanted) {
 }
 const PROCESSES = { testing: 'port=5176', preview: 'port=5179', executor: 'build-executor.mjs', watcher: 'preview-integration-watch.mjs' }
 const value = (line, name) => line.match(new RegExp(`${name}=(\\S+)`))[1]
+
+test('the actual preview declaration reader distinguishes absent, valid and incorrectly shared brokers', t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\n')
+  const source = fs.readFileSync(start, 'utf8').match(/PREVIEW_BROKER=\$\([\s\S]*?<<'NODE'\n([\s\S]*?)\nNODE/)?.[1]
+  assert.ok(source)
+  const file = join(h.role, 'config/deployments/imac-preview/server.yaml')
+  const read = text => {
+    fs.writeFileSync(file, text)
+    return spawnSync(process.execPath, ['--input-type=module'], { input: source, cwd: checkout,
+      encoding: 'utf8', env: { ...process.env, TLDA_CONFIG_DIR: dirname(file) } })
+  }
+  assert.equal(read('tokenGating: true\n').stdout.trim(), '0')
+  const broker = { url: 'nats://127.0.0.1:4224', clientWebsocketUrl: 'ws://127.0.0.1:4225', user: 'tlda-server', passwordEnv: 'TLDA_BROKER_PASSWORD', maxBytes: 268435456, maxAge: '168h', duplicateWindow: '2m', ackWait: '30s' }
+  const good = read(JSON.stringify({ broker }))
+  assert.equal(good.status, 0, good.stderr)
+  assert.equal(good.stdout.trim(), '1')
+  const shared = read(JSON.stringify({ broker: { ...broker, url: 'nats://127.0.0.1:4222' } }))
+  assert.equal(shared.status, 1)
+  assert.match(shared.stderr, /role-owned loopback ports/)
+  const invalid = read('broker: [ secret-sentinel')
+  assert.equal(invalid.status, 1)
+  assert.doesNotMatch(invalid.stderr, /secret-sentinel/)
+})
 
 test('settings from imac.env reach only the processes that own them', async t => {
   const h = scratchRole(t, 'IMAC_QUARTO_R=$R\nIMAC_EXECUTOR_BUILD_UTILITY_SMALL=1\nIMAC_TESTING_PREVIEW_INTEGRATION=1\nIMAC_PREVIEW_COURSE_PROJECT=index\n')
@@ -147,6 +170,66 @@ test('the broker password reaches the broker config and the testing server alone
   const commandLines = spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout
   assert.ok(!commandLines.includes(sentinel), 'no process command line carries the password')
   assert.ok(!fs.readFileSync(h.probe, 'utf8').includes('inherited_value'), 'an inherited password reaches nothing')
+})
+
+test('declared preview owns a separate broker config and receives only the broker credential', async t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\n')
+  withBroker(h)
+  fs.writeFileSync(join(h.role, 'config/deployments/imac-preview/server.yaml'), 'broker: {}\n')
+  const sentinel = `previewSentinel_${process.pid}_${Date.now()}`
+  brokerPassword(h, sentinel)
+  fs.writeFileSync(join(h.role, 'config/secrets/TLDA_LAUNCH_TOKEN'), 'launch-token', { mode: 0o600 })
+  const result = run(h)
+  assert.equal(result.status, 0, result.stderr)
+  const lines = await seen(h, { ...PROCESSES, previewBroker: 'data/preview-broker/nats-server.conf' })
+  assert.equal(value(lines.preview, 'TLDA_BROKER_PASSWORD'), sentinel)
+  assert.equal(value(lines.preview, 'TLDA_LAUNCH_TOKEN'), 'unset')
+  for (const name of ['executor', 'watcher', 'previewBroker']) assert.equal(value(lines[name], 'TLDA_BROKER_PASSWORD'), 'unset')
+  for (const [name, port, ws] of [['broker', 4222, 4223], ['preview-broker', 4224, 4225]]) {
+    const conf = join(h.role, 'data', name, 'nats-server.conf')
+    const text = fs.readFileSync(conf, 'utf8')
+    assert.match(text, new RegExp(`listen: 127.0.0.1:${port}`))
+    assert.match(text, new RegExp(`ws: ${ws}`))
+    assert.ok(text.includes(join(h.role, 'data', name, 'jetstream')))
+    assert.equal(fs.statSync(conf).mode & 0o777, 0o600)
+  }
+})
+
+test('writer recovery keeps both existing brokers and refuses a changed process identity', async t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\n')
+  withBroker(h)
+  brokerPassword(h, 'kept-broker-password')
+  fs.writeFileSync(join(h.role, 'config/deployments/imac-preview/server.yaml'), 'broker: {}\n')
+  fs.mkdirSync(join(h.role, 'run'))
+  const records = []
+  for (const name of ['broker', 'preview-broker']) {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)', '--', join(h.role, 'data', name, 'nats-server.conf')], { stdio: 'ignore' })
+    t.after(() => child.kill('SIGKILL'))
+    const marker = spawnSync('ps', ['-o', 'lstart=', '-p', String(child.pid)], { encoding: 'utf8' }).stdout.trim()
+    for (const suffix of ['pid', 'child.pid']) {
+      const file = join(h.role, 'run', `${name}.${suffix}`)
+      const bytes = `${child.pid}\n${marker}\n`
+      fs.writeFileSync(file, bytes)
+      records.push([file, bytes])
+    }
+  }
+  const result = run(h, {}, ['--keep-broker'])
+  assert.equal(result.status, 0, result.stderr)
+  await seen(h, PROCESSES)
+  for (const [file, bytes] of records) assert.equal(fs.readFileSync(file, 'utf8'), bytes)
+  assert.doesNotMatch(fs.readFileSync(h.probe, 'utf8'), /nats-server args=/, 'recovery did not launch a replacement broker')
+  // Remove only this test's writer loops, keeping the two named test brokers.
+  for (const file of fs.readdirSync(join(h.role, 'run'))) {
+    if (/^(?:preview-)?broker\./.test(file)) continue
+    try { process.kill(Number(fs.readFileSync(join(h.role, 'run', file), 'utf8').split('\n')[0]), 'SIGKILL') }
+    catch (error) { if (error.code !== 'ESRCH') throw error }
+    fs.rmSync(join(h.role, 'run', file))
+  }
+  const [file, bytes] = records[0]
+  fs.writeFileSync(file, bytes.replace(/\n.*\n$/, '\nwrong start time\n'))
+  const rejected = run(h, {}, ['--keep-broker'])
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /start identity changed/)
 })
 
 test('a broker password in imac.env, or none in its file, stops the boot before anything starts', t => {

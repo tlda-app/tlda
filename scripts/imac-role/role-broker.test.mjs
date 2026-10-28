@@ -10,6 +10,7 @@ import { createConnection, createServer } from 'node:net'
 import http from 'node:http'
 import vm from 'node:vm'
 import ts from 'typescript'
+import { createRequire } from 'node:module'
 import { NATS_SERVER, NEED_NATS } from '../../server/lib/test-support/broker.mjs'
 
 const repoRoot = new URL('../../', import.meta.url).pathname
@@ -42,7 +43,7 @@ function renderConfig(dir, password) {
   fs.mkdirSync(join(data, 'broker'), { recursive: true })
   const conf = join(data, 'broker', 'nats-server.conf')
   execFileSync('sh', ['-c', `${render} && chmod 600 "$BROKER_CONF.tmp" && mv "$BROKER_CONF.tmp" "$BROKER_CONF"`], {
-    env: { PATH: process.env.PATH, DATA: data, BROKER_TEMPLATE: join(repoRoot, 'config/examples/nats-server.conf'), BROKER_CONF: conf, broker_password: password },
+    env: { PATH: process.env.PATH, DATA: data, BROKER_TEMPLATE: join(repoRoot, 'config/examples/nats-server.conf'), BROKER_CONF: conf, broker_password: password, broker_name: 'broker', broker_port: '4222', broker_ws_port: '4223' },
   })
   return conf
 }
@@ -73,7 +74,7 @@ async function testingHealth(t, state) {
 
 function verifier(role, port, healthUrl) {
   const context = vm.createContext({
-    readFileSync: fs.readFileSync, existsSync: fs.existsSync, execFileSync, createConnection, join, fetch, AbortSignal,
+    readFileSync: fs.readFileSync, existsSync: fs.existsSync, execFileSync, createConnection, createRequire, join, fetch, AbortSignal,
     role, checkout: repoRoot, brokerPort: port, testingHealthUrl: healthUrl, attempt: { oldPids: {} }, abortReason: undefined, console,
   })
   vm.runInContext(functions, context)
@@ -81,7 +82,7 @@ function verifier(role, port, healthUrl) {
   return context
 }
 
-test('role-start renders the broker config the role runs', { ...NEED_NATS }, async t => {
+test('role-start renders the broker config the role runs', async t => {
   assert.ok(render, 'role-start.sh has no render block')
   const dir = fs.mkdtempSync(join(tmpdir(), 'role-broker-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
@@ -94,41 +95,63 @@ test('role-start renders the broker config the role runs', { ...NEED_NATS }, asy
   assert.match(text, /password: "role-broker-test_password-1"/)
   assert.ok(text.includes(`store_dir: "${join(dir, 'data', 'broker', 'jetstream')}"`))
 
+  await t.test('verifies the real NATS listener and rejects incorrect server health', NEED_NATS, async t => {
   // The same file on free ports, so the test does not need 4222 here.
   const port = await unusedPort()
   const wsPort = await unusedPort()
-  const runConf = join(dir, 'run.conf')
+  const runConf = conf
   fs.writeFileSync(runConf, text.replace('127.0.0.1:4222', `127.0.0.1:${port}`).replace('127.0.0.1:4223', `127.0.0.1:${wsPort}`))
   const broker = await startBroker(t, runConf)
   await waitListening(port, broker)
 
-  const role = join(dir, 'role')
+  const role = dir
   fs.mkdirSync(join(role, 'run'), { recursive: true })
   fs.writeFileSync(join(role, 'run', 'broker.child.pid'), String(broker.proc.pid))
   const state = { health: { broker: 'up' } }
   const healthUrl = await testingHealth(t, state)
   const context = verifier(role, port, healthUrl)
   assert.equal(context.brokerExpected(), true)
-  await context.verifyBroker(false)
+  const target = { name: 'broker', port, server: 'testing', healthUrl }
+  await context.verifyBroker(false, target)
 
   // A healthy broker the testing server has not reached is not a broker
   // cutover: a missing section or a wrong password leaves it connecting.
   for (const health of [{ broker: 'connecting' }, { broker: 'off' }, {}]) {
     state.health = health
-    await assert.rejects(context.verifyBroker(false), /testing server reports broker=/)
+    await assert.rejects(context.verifyBroker(false, target), /testing server reports broker=/)
   }
   state.health = { broker: 'up' }
 
   // Controls: the check fails for a listener that is not nats-server, and for
   // a nats-server without JetStream.
   fs.writeFileSync(join(role, 'run', 'broker.child.pid'), String(process.pid))
-  await assert.rejects(context.verifyBroker(false), /wanted nats-server/)
+  await assert.rejects(context.verifyBroker(false, target), /does not run nats-server/)
 
   const plainPort = await unusedPort()
-  const plainConf = join(dir, 'plain.conf')
+  const plainConf = conf
   fs.writeFileSync(plainConf, `listen: 127.0.0.1:${plainPort}\n`)
   const plain = await startBroker(t, plainConf)
   await waitListening(plainPort, plain)
   fs.writeFileSync(join(role, 'run', 'broker.child.pid'), String(plain.proc.pid))
-  await assert.rejects(verifier(role, plainPort, healthUrl).verifyBroker(false), /jetstream=undefined/)
+  await assert.rejects(verifier(role, plainPort, healthUrl).verifyBroker(false, { ...target, port: plainPort }), /jetstream=undefined/)
+  })
+})
+
+test('preview declaration adds a distinct broker and older-code rollback must drain it', t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'preview-broker-plan-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'config/deployments/imac-preview/server.yaml')
+  fs.mkdirSync(join(dir, 'config/deployments/imac-preview'), { recursive: true })
+  fs.writeFileSync(file, 'tokenGating: true\n')
+  const context = verifier(dir)
+  assert.deepEqual(Array.from(context.brokersAt(repoRoot), row => row.name), ['broker'])
+  fs.writeFileSync(file, 'broker:\n  url: nats://127.0.0.1:4224\n')
+  assert.deepEqual(Array.from(context.brokersAt(repoRoot), row => [row.name, row.port]), [['broker', 4222], ['preview-broker', 4224]])
+  const old = join(dir, 'old')
+  fs.mkdirSync(join(old, 'config/examples'), { recursive: true })
+  fs.mkdirSync(join(old, 'scripts/imac-role'), { recursive: true })
+  fs.writeFileSync(join(old, 'config/examples/nats-server.conf'), '')
+  fs.writeFileSync(join(old, 'scripts/imac-role/role-start.sh'), '# old single-broker release\n')
+  assert.equal(context.losingBroker(repoRoot, old), true)
+  assert.equal(context.losingBroker(old, repoRoot), false)
 })

@@ -32,4 +32,9 @@ if [ ! -f "$BROKER_PASSWORD_FILE" ] || [ -L "$BROKER_PASSWORD_FILE" ]; then
   echo "role-broker-drain: FATAL: $BROKER_PASSWORD_FILE is missing or not a regular file, so the broker cannot be checked" >&2
   exit 1
 fi
-TLDA_BROKER_PASSWORD=$(cat "$BROKER_PASSWORD_FILE") TLDA_CONFIG_DIR="$DATA/tlda-config" exec node bin/broker-drain-check.mjs
+TLDA_BROKER_PASSWORD=$(cat "$BROKER_PASSWORD_FILE") TLDA_CONFIG_DIR="$DATA/tlda-config" node bin/broker-drain-check.mjs || exit 1
+# The kept pidfile identifies the outgoing preview broker, including a rollback
+# to code that does not know how to start it. Do not discard its pending work.
+if [ -f "$ROLE/run/preview-broker.child.pid" ]; then
+  TLDA_BROKER_PASSWORD=$(cat "$BROKER_PASSWORD_FILE") TLDA_CONFIG_DIR="$DATA/preview-store/config" node bin/broker-drain-check.mjs || exit 1
+fi

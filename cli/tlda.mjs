@@ -2804,7 +2804,7 @@ async function cmdConfigApply() {
   }
   if (getFlag('only') === 'imac-role') {
     const { applyMacRoleConfig } = await import('./lib/config-apply-mac-role.mjs')
-    await applyMacRoleConfig({ role: join(homedir(), 'apps/tlda'), file: getFlag('from'), dryRun: hasFlag('dry-run'), applyLog, teaching: cliTeachingOverride() })
+    await applyMacRoleConfig({ role: join(homedir(), 'apps/tlda'), envName: getActiveEnvName(), file: getFlag('from'), dryRun: hasFlag('dry-run'), applyLog, teaching: cliTeachingOverride() })
     return
   }
   requireLaunchd()

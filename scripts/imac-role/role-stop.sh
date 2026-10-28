@@ -69,7 +69,7 @@ start_marker() {
 # *.pid covers *.child.pid: each pidfile is visited once.
 for pidfile in "$ROLE"/run/*.pid; do
   [ -e "$pidfile" ] || continue
-  case "$KEEP_BROKER:$pidfile" in 1:*/run/broker.pid|1:*/run/broker.child.pid) continue ;; esac
+  case "$KEEP_BROKER:$pidfile" in 1:*/run/broker.pid|1:*/run/broker.child.pid|1:*/run/preview-broker.pid|1:*/run/preview-broker.child.pid) continue ;; esac
   pid=$(head -n 1 "$pidfile" | head -c 32 | tr -d ' ')
   stored=$(sed -n 2p "$pidfile" | tr -s ' ' | sed 's/^ //; s/ $//')
   case "$pid" in
