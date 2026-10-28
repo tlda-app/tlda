@@ -278,7 +278,8 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
   // An EXCLUDED target is not admitted: the project said it is not content, and that
   // statement wins. The resulting dangling link is the build-provisioning gap reported
   // separately for `_extensions`, not something to paper over here.
-  const realRoot = (() => { try { return fs.realpathSync(root) } catch { return root } })()
+  const realpath = diskCapture ? fs.realpathSync.native : fs.realpathSync
+  const realRoot = (() => { try { return realpath(root) } catch { return root } })()
   const captureFiles = new Set()
   const watchFiles = new Set()
   // A disk capture must carry Git's symlink entries and canonical targets,
@@ -298,7 +299,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
     let real
     try {
       if (!fs.lstatSync(abs).isSymbolicLink()) return
-      real = fs.realpathSync(abs)
+      real = realpath(abs)
     } catch {
       return
     }
@@ -327,7 +328,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
     }
     if (rSource) {
       scannedR.add(rel)
-      if (!rSourceTarget(realRoot, fs.realpathSync(abs), excluded)) continue
+      if (!rSourceTarget(realRoot, realpath(abs), excluded)) continue
       assets.add(rel)
     } else markdown.add(rel)
     admitLinkTarget(rel)
@@ -378,25 +379,67 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
   }
 }
 
-function diskMemberPaths(member, root, excluded, seen = new Set()) {
-  const relative = path.relative(root, path.resolve(root, member)).replace(/\\/g, '/')
-  if (!relative || relative === '..' || relative.startsWith('../') || path.isAbsolute(relative) || excluded(relative) || seen.has(relative)) return null
-  seen.add(relative)
-  const parts = relative.split('/')
-  for (let i = 1; i <= parts.length; i++) {
-    const prefix = parts.slice(0, i).join('/')
-    if (excluded(prefix)) return null
+function diskMemberPaths(member, root, excluded) {
+  const allowed = absolute => {
+    const rel = path.relative(root, absolute).replace(/\\/g, '/')
+    return !rel || (rel !== '..' && !rel.startsWith('../') && !path.isAbsolute(rel) && !excluded(rel))
+  }
+  const paths = new Set()
+  let current = root
+  let pending = member.split('/')
+  let links = 0
+  // Resolve one physical component at a time. Collapsing `link/..` with
+  // path.resolve before following link can select a different file from the
+  // kernel. native realpath is also required: the JS implementation can make
+  // the same lexical collapse in a symlink's target.
+  while (pending.length) {
+    const part = pending.shift()
+    if (!part || part === '.') continue
+    if (part === '..') {
+      current = path.dirname(current)
+      if (!allowed(current)) return null
+      continue
+    }
+    const next = path.join(current, part)
+    if (!allowed(next)) return null
     let entry
-    try { entry = fs.lstatSync(path.join(root, prefix)) } catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') break
+    try { entry = fs.lstatSync(next) } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+        // No target bytes exist yet. Watch both the first absent component
+        // and the leaf; re-resolve from scratch when either is created.
+        const leaf = path.resolve(next, ...pending)
+        if (!allowed(leaf)) return null
+        paths.add(path.relative(root, next).replace(/\\/g, '/'))
+        paths.add(path.relative(root, leaf).replace(/\\/g, '/'))
+        return [...paths]
+      }
       throw error
     }
-    if (!entry.isSymbolicLink()) continue
-    const target = path.resolve(root, path.dirname(prefix), fs.readlinkSync(path.join(root, prefix)), ...parts.slice(i))
-    const paths = diskMemberPaths(path.relative(root, target).replace(/\\/g, '/'), root, excluded, seen)
-    return paths && [prefix, ...paths]
+    let real
+    try { real = fs.realpathSync.native(next) } catch (error) {
+      if (error.code === 'ELOOP') return null
+      if (!entry.isSymbolicLink() || (error.code !== 'ENOENT' && error.code !== 'ENOTDIR')) throw error
+    }
+    if (real && !allowed(real)) return null
+    if (entry.isSymbolicLink()) {
+      if (++links > 40) return null
+      paths.add(path.relative(root, next).replace(/\\/g, '/'))
+      let target = fs.readlinkSync(next)
+      if (path.isAbsolute(target)) {
+        // Preserve target components, especially '..', rather than resolving
+        // them lexically. Absolute aliases must begin inside this real root.
+        if (!target.startsWith(root + path.sep)) return null
+        target = target.slice(root.length + 1)
+        current = root
+      }
+      pending = [...target.split('/'), ...pending]
+    } else {
+      if (pending.length && !entry.isDirectory()) return null
+      current = real
+    }
   }
-  return [relative]
+  paths.add(path.relative(root, current).replace(/\\/g, '/'))
+  return [...paths]
 }
 
 async function isFile(path) {
