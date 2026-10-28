@@ -198,7 +198,7 @@ export function DeckWalkthrough({ shape }: { shape: { id: string; props: { url?:
       return text ? <div key={rect.index} data-tlda-walkthrough-for={rect.id} data-walkthrough-index={rect.index} data-walkthrough-clearance={clearance} style={{
         position: 'absolute', left: rect.x, top: rect.y - clearance, width: rect.width,
         transform: 'translateY(-100%)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
-        fontSize: 20, lineHeight: 1.4, color: 'var(--color-text, #333)',
+        fontSize: 20, lineHeight: 1.4, color: 'var(--tl-color-text)',
       }}>{text}</div> : null
     })}
     </div>
