@@ -11,8 +11,6 @@ import { deckLayout, deckArrangementOptions, withMeasuredHeights, type DeckSlide
 import type { SvgDocument } from './loaders/types'
 import { effectiveDepth, bindWalkthroughs, slideSources, sourceAtDepth, sourceSlideOrder } from '../shared/deck-workflow.mjs'
 import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice, depthSelections, depthSequenceNotices, type DeckDepthChoice, type Depth, type DepthSelection } from './deck-display-depth'
-import './classroom/BookLayersControl.css'
-import './DeckWorkflow.css'
 
 function useDeckSource(project: string, file: string, reload: unknown, revision?: string) {
   const [state, setState] = useState({ source: '', revision: '', error: '', loaded: false })
@@ -36,19 +34,9 @@ function useDeckSource(project: string, file: string, reload: unknown, revision?
   return state
 }
 
-export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrangementControl }: {
-  document: SvgDocument; slideCorners: Array<{ index: number; x: number; y: number }>; deckLoads: number; arrangementControl?: React.ReactNode
+export function DeckWorkflowControls({ document, currentSlide, deckLoads }: {
+  document: SvgDocument; currentSlide: number; deckLoads: number
 }) {
-  const controlsRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const dismiss = (event: PointerEvent) => {
-      controlsRef.current?.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(menu => {
-        if (!menu.contains(event.target as Node)) menu.open = false
-      })
-    }
-    window.document.addEventListener('pointerdown', dismiss, true)
-    return () => window.document.removeEventListener('pointerdown', dismiss, true)
-  }, [])
   const page = document.pages[0]
   const slides = document.slideInfo?.[0]?.slides || []
   const [sourceReload, setSourceReload] = useState(0)
@@ -110,6 +98,7 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
     return () => frames.forEach(clearDeckDepths)
   }, [choice, page?.shapeId, deckLoads])
 
+  const id = slides[currentSlide]?.id || ''
   const sources = source.loaded ? slideSources(source.source, slides) as Record<string, string | null> : {}
   const shownSources = rendered.loaded ? slideSources(rendered.source, slides) as Record<string, string | null> : {}
   const selection = (depth: Depth): DepthSelection => ({
@@ -138,52 +127,28 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
   else if (!revision) disabledReasons.push('The rendered deck does not identify its source revision.')
   else if (!rendered.loaded) disabledReasons.push(rendered.error || 'Loading the rendered source for your depth selection.')
   const disabled = disabledReasons.length > 0
-  const notices = [
-    ...(changes.length ? [`Content changed at or above your selected depth: slide ${changes.join(', ')}.`] : []),
-    ...sequenceNotices,
-    ...(dependencyNotice ? [dependencyNotice] : []),
-  ]
-  const status = [...notices, ...disabledReasons, ...(source.error ? [`${source.error}; depth comparison unavailable.`] : [])]
-  return <div ref={controlsRef} className="deck-workflow-controls" onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation} onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation} onKeyDown={stopEventPropagation}>
-    <div className="deck-options-toolbar">
-      {arrangementControl}
-      <details className="bookLayersControl deck-options" data-notices={notices.length > 0}>
-        <summary className="bookLayersBadge" aria-label="Deck options" title={notices.length ? notices.join('\n') : 'Deck options'}>
-          Deck <span aria-hidden="true">⌄</span>
-          {notices.length ? <span className="deck-notice-marker" aria-label="Slide notices available">•</span> : null}
-        </summary>
-        <div className="bookLayersPopup deck-options-popup">
-          <label className="bookLayersOption">Deck depth <select aria-label="Deck display depth" value={choice.global?.depth || 4} disabled={disabled}
-            onChange={event => { if (event.nativeEvent.isTrusted) save({ ...choice, global: selection(Number(event.target.value) as Depth) }) }}>
-            <option value="2">2 · title + figure</option><option value="3">3 · main bullets</option><option value="4">4 · show all</option>
-          </select></label>
-          {status.map((text, index) => <span key={index} role="status">{text}</span>)}
-        </div>
-      </details>
-    </div>
-    {slideCorners.map(corner => {
-      const id = slides[corner.index]?.id || ''
-      return <details key={corner.index} className="bookLayersControl deck-slide-depth" data-slide-index={corner.index}
-        style={{ left: corner.x - 4, top: corner.y + 4 }}>
-        <summary className="bookLayersBadge" aria-label={`Slide ${corner.index + 1} depth options`} title={`Slide ${corner.index + 1} depth`}>
-          <span>{effectiveDepth(choice, id)}</span><span aria-hidden="true">⌄</span>
-        </summary>
-        <div className="bookLayersPopup deck-slide-depth-popup">
-          <label className="bookLayersOption">Slide depth <select aria-label={`Slide ${corner.index + 1} display depth`} value={choice.slides?.[id]?.depth || 'inherit'} disabled={disabled || !id}
-            onChange={event => {
-              if (!event.nativeEvent.isTrusted) return
-              const next = { ...choice.slides }
-              if (event.target.value === 'inherit') delete next[id]
-              else next[id] = selection(Number(event.target.value) as Depth)
-              save({ ...choice, slides: next })
-            }}>
-            <option value="inherit">Inherit deck ({effectiveDepth({ global: choice.global }, id)})</option>
-            <option value="2">2 · title + figure</option><option value="3">3 · main bullets</option><option value="4">4 · show all</option>
-          </select></label>
-          {disabledReasons.map(reason => <span key={reason} role="status">{reason}</span>)}
-        </div>
-      </details>
-    })}
+  return <div className="deck-workflow-controls" onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}>
+    <label>Deck depth <select aria-label="Deck display depth" value={choice.global?.depth || 4} disabled={disabled}
+      onChange={event => { if (event.nativeEvent.isTrusted) save({ ...choice, global: selection(Number(event.target.value) as Depth) }) }}>
+      <option value="2">2 · title + figure</option><option value="3">3 · main bullets</option><option value="4">4 · show all</option>
+    </select></label>
+    <label>Slide depth <select aria-label="Slide display depth" value={choice.slides?.[id]?.depth || 'inherit'} disabled={disabled || !id}
+      onChange={event => {
+        if (!event.nativeEvent.isTrusted) return
+        const next = { ...choice.slides }
+        if (event.target.value === 'inherit') delete next[id]
+        else next[id] = selection(Number(event.target.value) as Depth)
+        save({ ...choice, slides: next })
+      }}>
+      <option value="inherit">Inherit deck ({effectiveDepth({ global: choice.global }, id)})</option>
+      <option value="2">2 · title + figure</option><option value="3">3 · main bullets</option><option value="4">4 · show all</option>
+    </select></label>
+    {changes.length ? <span role="status">Content changed at or above your selected depth: slide {changes.join(', ')}.</span> : null}
+    {sequenceNotices.map(notice => <span key={notice} role="status">{notice}</span>)}
+    {dependencyNotice ? <span role="status">{dependencyNotice}</span> : null}
+    {disabledReasons.map(reason => <span key={reason} role="status">{reason}</span>)}
+    {source.error ? <span role="status">{source.error}; depth comparison unavailable.</span> : null}
+    <style>{`.deck-workflow-controls{position:fixed;left:16px;bottom:8px;display:flex;gap:8px;align-items:center;pointer-events:auto;font-size:12px;max-width:calc(100vw - 32px);flex-wrap:wrap}.deck-workflow-controls select{font:inherit;max-width:150px}.deck-workflow-controls [role=status]{color:#a34c00}`}</style>
   </div>
 }
 
