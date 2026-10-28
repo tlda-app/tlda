@@ -475,8 +475,8 @@ async function rollback(cfg) {
   // the broker kept, and restore only if it holds nothing undelivered;
   // otherwise hold, with the broker running and both checkouts kept.
   if (existsSync(attempt.previous) && existsSync(checkout) && losingBroker(checkout, attempt.previous)) {
-    await run('rollback: stop the app, keeping the broker', 'sh', [join(role, 'bin/role-stop.sh'), '--keep-broker'])
     try {
+      await run('rollback: stop the app, keeping the broker', 'sh', [join(role, 'bin/role-stop.sh'), '--keep-broker'])
       await run('rollback: broker drain check', 'sh', [join(role, 'bin/role-broker-drain.sh')])
     } catch (error) {
       attempt.phase = 'rollback-drain-held'
@@ -631,8 +631,14 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
     // check; then require it to hold nothing undelivered. A refusal fails the
     // cutover before the swap, and the failure path restarts this release.
     if (losingBroker(checkout, attempt.candidate)) {
-      await run('stop the app, keeping the broker', 'sh', [join(role, 'bin/role-stop.sh'), '--keep-broker'])
-      try { await run('broker drain check', 'sh', [join(role, 'bin/role-broker-drain.sh')]) }
+      attempt.brokerDrainHeld = true
+      save()
+      try {
+        await run('stop the app, keeping the broker', 'sh', [join(role, 'bin/role-stop.sh'), '--keep-broker'])
+        await run('broker drain check', 'sh', [join(role, 'bin/role-broker-drain.sh')])
+        attempt.brokerDrainHeld = false
+        save()
+      }
       catch (error) {
         attempt.brokerDrainHeld = true
         attempt.phase = 'cutover'

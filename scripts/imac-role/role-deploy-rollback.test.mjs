@@ -150,7 +150,7 @@ function stamp(h, sha) {
 // command and every git path is confined to the scratch container; the build
 // steps, verifyOnce and verify are replaced; `run` executes only git, the
 // scratch inert role scripts and `node --check` on scratch files.
-function controls(h, from, to, { failCandidate = false, corruptStaged = null, driftDuringStop = null } = {}) {
+function controls(h, from, to, { failCandidate = false, corruptStaged = null, driftDuringStop = null, failWriterStop = null } = {}) {
   const events = []
   const inside = path => { const full = resolve(String(path)); return full === h.root || full.startsWith(h.root + sep) }
   const need = (what, path) => { if (!inside(path)) throw new Error(`containment: ${what} outside the scratch container: ${path}`); return path }
@@ -218,6 +218,7 @@ function controls(h, from, to, { failCandidate = false, corruptStaged = null, dr
       if (executable === 'git') execGuarded('git', args, { stdio: 'pipe' })
       else if (executable === 'sh') {
         execGuarded('sh', args, { stdio: 'pipe' })
+        if (name === failWriterStop) throw new Error('writer-stop control failed')
         // Someone edits an installed script while the role is being stopped.
         if (driftDuringStop && name === 'stop role and release ports') fs.appendFileSync(join(h.role, 'bin', driftDuringStop), '# edited by hand\n')
       }
@@ -383,6 +384,42 @@ test('rolling back from a broker release drains the broker with every writer sto
     await receive(h, X, C)
     assert.equal(actionsOf(h).slice(forward.length), 'stop\nstart\n')
     accept(h, X, C)
+  })
+})
+
+test('a forward writer-stop refusal preserves brokers and resumes the original writers', async t => {
+  const h = fixture(t, { brokerAtC: true })
+  const { B, C, X } = h.shas
+  await receive(h, B, C)
+  accept(h, B, C)
+  await contained(h, async () => {
+    const before = actionsOf(h)
+    const c = controls(h, C, X, { failWriterStop: 'stop the app, keeping the broker' })
+    try {
+      await assert.rejects(c.context.pre(), /writer-stop control failed/)
+      assert.equal(c.events.includes('rollback stop'), false, 'no unrestricted broker stop after a failed writer stop')
+      assert.ok(c.events.includes('rollback: resume writers keeping brokers'))
+    } finally { c.close() }
+    assert.equal(actionsOf(h).slice(before.length), 'stop --keep-broker\nstop --keep-broker\nstart\n')
+    assert.equal(fs.existsSync(lockPath(h)), false)
+    assertState(h, C)
+  })
+})
+
+test('a rollback writer-stop refusal preserves candidate brokers and resumes candidate writers', async t => {
+  const h = fixture(t, { brokerAtC: true })
+  const { B, C } = h.shas
+  await contained(h, async () => {
+    const before = actionsOf(h)
+    const c = controls(h, B, C, { failCandidate: true, failWriterStop: 'rollback: stop the app, keeping the broker' })
+    try {
+      await assert.rejects(c.context.pre(), /ROLLBACK DRAIN HELD/)
+      assert.equal(c.events.includes('rollback stop'), false)
+      assert.ok(c.events.includes('rollback: resume candidate writers keeping brokers'))
+    } finally { c.close() }
+    assert.equal(actionsOf(h).slice(before.length), 'stop\nstop --keep-broker\nstart\n')
+    assert.equal(JSON.parse(fs.readFileSync(lockPath(h))).phase, 'rollback-drain-held')
+    assert.equal(head(h), C)
   })
 })
 
