@@ -677,7 +677,13 @@ function attachResolvedFigure(
         `[canvas-marks] resolve: ${dots.length} dots, ${writes.length} meta writes`,
       )
     }
-    syncLabels(dots.map(d => ({ id: d.id, j: fig.labelBy === 'x' ? d.x : js.get(d.id) ?? 0, px: d.px, py: d.py })))
+    syncLabels(dots.map(d => ({
+      id: d.id,
+      j: js.get(d.id) ?? 0,
+      label: fig.labelBy === 'x' ? d.x : js.get(d.id) ?? 0,
+      px: d.px,
+      py: d.py,
+    })))
     updateAnnotations(dots)
     // Every resolve converges OJS, including a no-write one: a late joiner
     // whose store already matches its meta still needs the push.
@@ -706,9 +712,9 @@ function attachResolvedFigure(
       return null
     }
   }
-  const syncLabels = (dots: { id: string; j: number; px: number; py: number }[]) => {
+  const syncLabels = (dots: { id: string; j: number; label: number; px: number; py: number }[]) => {
     if (disposed) return
-    const want = new Map<TLShapeId, { j: number; x: number; y: number }>()
+    const want = new Map<TLShapeId, { label: number; x: number; y: number }>()
     for (const d of dots) {
       const body = d.id.replace(/^shape:/, '')
       // Golden-angle fan: dots sharing a centroid get labels fanned
@@ -717,7 +723,7 @@ function attachResolvedFigure(
       // session places the same label identically.
       const a = d.j * 2.39996
       want.set(`shape:cdl-${body}` as TLShapeId, {
-        j: d.j,
+        label: d.label,
         x: d.px + 15 * Math.cos(a),
         y: d.py - 6 + 15 * Math.sin(a),
       })
@@ -738,7 +744,7 @@ function attachResolvedFigure(
       // a dragged label self-heals here, and an erased one is recreated.
       const dx = shape.x - target.x
       const dy = shape.y - target.y
-      if (richTextString(shape) !== String(target.j) || dx * dx + dy * dy > 4) {
+      if (richTextString(shape) !== String(target.label) || dx * dx + dy * dy > 4) {
         try {
           editor.updateShapes([
             {
@@ -746,7 +752,7 @@ function attachResolvedFigure(
               type: 'text',
               x: target.x,
               y: target.y,
-              props: { richText: richTextOf(target.j) },
+              props: { richText: richTextOf(target.label) },
             },
           ])
         } catch {
@@ -772,7 +778,7 @@ function attachResolvedFigure(
           opacity: 0.5,
           meta: { canvasDotLabel: labelOwner },
           props: {
-            richText: richTextOf(target.j),
+            richText: richTextOf(target.label),
             color: 'grey',
             size: 's',
             font: 'sans',
