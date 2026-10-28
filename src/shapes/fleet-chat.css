@@ -3862,6 +3862,13 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   pointer-events: auto !important;
 }
 
+/* The filter editor's agent-name pills must receive their own drag start;
+   keep every other part of the selected chat available for canvas dragging. */
+.fleet-drag-mode .tl-html-container .fleet-chat-shape .fleet-filter-choices .fleet-agents-col-name,
+.fleet-drag-mode .tl-html-container .fleet-chat-shape .fleet-filter-choices .fleet-agents-col-name * {
+  pointer-events: auto !important;
+}
+
 .fleet-pen-mode,
 .fleet-pen-mode * {
   pointer-events: none !important;
