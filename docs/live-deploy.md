@@ -120,19 +120,24 @@ appropriate operation before their first effect. Read-only preflights and dry
 runs remain available. Direct role start/stop, recovery and client refresh retain
 their existing semantics; these are not newly guarded entrypoints.
 
-Each CLI, server and daemon process must load deployment-owned absolute paths
-and the evaluator hash:
+Each explicit operation reads the deployment-owned files directly. For a managed
+machine runtime, the existing environment's declared `runtimeRoot` must name its
+`<deployment>-current` link. Its parent is the deployment root: the helper is
+`_utils/teaching-window.mjs` and the schedule is `config/teaching-windows.json`
+under that root. Preserve that declared path when locating them; resolving the
+current link into a release must not select release-local authority.
 
-```bash
-TLDA_TEACHING_GUARD_HELPER=<absolute-installed-evaluator>
-TLDA_TEACHING_SCHEDULE=<absolute-installed-authoritative-schedule>
-TLDA_TEACHING_HELPER_SHA256=<reviewed-evaluator-sha256>
-```
+For the installed iMac role's `checkout`, the helper and schedule are the role's
+`bin/teaching-window.mjs` and `config/teaching-windows.json`. The shared guard
+checks both against the existing `config/deploy.json.teachingGuard` pins, just
+as the receiver does. It does not infer a role from the working directory.
+There are no teaching-specific environment variables to distribute. The former
+`TLDA_TEACHING_*` variables are ignored; requests cannot select another authority.
+An absent managed declaration, missing or invalid file, pin mismatch or evaluator
+older than protocol version 2 refuses explicitly with the expected path inline.
+Ordinary source edits do not require that configuration.
 
-These are process configuration, never request-supplied paths. Missing wiring,
-a hash mismatch, an evaluator older than protocol version 2, or invalid schedule
-data refuses explicit operations. Ordinary source edits do not require that
-configuration. CLI overrides use the same conversation rule and paired
+CLI overrides use the same conversation rule and paired
 `--teaching-override --teaching-message-id <Skip-message-id>` options. MCP rebuild
 arguments are `teachingOverride` and `teachingMessageId`; HTTP uses paired
 `X-Tlda-Teaching-Override: true` and `X-Tlda-Teaching-Message-Id` headers. The ID is
@@ -153,11 +158,25 @@ outside teaching time. This rollout deliberately requires coordinated senders:
 there is no legacy fallback that guesses an edit. Before installing the receiver,
 inventory every loaded writer (machine daemons, server source-room writer, CLI
 and MCP runtime) and arrange the bounded refusal interval while they are upgraded.
-Install the reviewed helper and expanded private schedule together, update both
-iMac pins and every process environment, then install/reload the reviewed sender
-and receiver code. A version-2 helper rejects the old schedule; new app code rejects
-the old helper. Record those possible refusal intervals and recover using the
-same original operation after consistent configuration is loaded.
+Install the reviewed helper and expanded private schedule as one attended
+maintenance operation, update both iMac pins, then install/reload the reviewed
+sender and receiver code. Stage all inputs before changing canonical files and
+do not interleave pushes with partially updated inputs. The old helper rejects
+the expanded schedule and a version-2 helper rejects the old schedule. The
+initial receiver can call the new evaluator's default deploy operation once the
+helper, schedule and pins match; new app code explicitly requires protocol 2.
+Record the transient refusal interval while canonical inputs are replaced.
+Do not relax the schema, disable a check or infer success from the Git ref.
+
+No per-process teaching environment bootstrap is needed, but already-running
+processes still hold old app code or an imported evaluator. Reload server and
+daemon code through the guarded deployment. Refresh existing harness/MCP sessions
+through the supported whole-session hibernate/wake route, targeting live identities
+and preserving their sessions; changing a symlink or restarting only the daemon
+does not reload those clients. Verify fresh PIDs/start times and the actual
+explicit-operation receipt from each loaded writer. CLI invocations must use the
+current installed runtime. Record those code-reload intervals and recover using
+the original operation after consistent canonical files and code are loaded.
 
 Keep queued proposals and on-disk edits intact during sender refusal. Do not
 relabel an old explicit operation or an unclassified startup retry as `edit`.

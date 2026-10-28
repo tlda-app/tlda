@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -15,14 +15,19 @@ assert(helper && sourceCheckout && sourceRoot && evidence, 'arguments: evaluator
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const root = mkdtempSync(join(tmpdir(), 'teaching-explicit-'))
 mkdirSync(evidence, { recursive: true })
-const cfgDir = join(root, 'config'), projects = join(root, 'projects'), schedulePath = join(root, 'teaching.json')
+const cfgDir = join(root, 'config'), projects = join(root, 'projects'), deploy = join(root, 'deploy')
+const schedulePath = join(deploy, 'config/teaching-windows.json'), helperPath = join(deploy, '_utils/teaching-window.mjs')
 mkdirSync(cfgDir)
+mkdirSync(dirname(schedulePath), { recursive: true })
+mkdirSync(dirname(helperPath), { recursive: true })
+mkdirSync(join(deploy, 'releases/source-copy'), { recursive: true })
+symlinkSync(join(deploy, 'releases/source-copy'), join(deploy, 'testing-current'))
+writeFileSync(helperPath, readFileSync(helper))
+writeFileSync(join(cfgDir, 'daemon.yaml'), JSON.stringify({ environments: { default: 'testing', values: { testing: { runtimeRoot: join(deploy, 'testing-current'), database: 'http://127.0.0.1', store: 'http://127.0.0.1', licenseKey: '' } } } }))
 writeFileSync(join(cfgDir, 'server.yaml'), 'tokenGating: false\n')
 process.env.TLDA_CONFIG_DIR = cfgDir
 process.env.PROJECTS_DIR = projects
-process.env.TLDA_TEACHING_GUARD_HELPER = resolve(helper)
-process.env.TLDA_TEACHING_SCHEDULE = schedulePath
-process.env.TLDA_TEACHING_HELPER_SHA256 = createHash('sha256').update(readFileSync(helper)).digest('hex')
+for (const name of ['TLDA_TEACHING_GUARD_HELPER', 'TLDA_TEACHING_SCHEDULE', 'TLDA_TEACHING_HELPER_SHA256']) delete process.env[name]
 const expectedSeconds = { deploy: 900, relink: 900, 'base-propagation': 900, rebuild: 600, 'config-apply': 300 }
 const measurements = Object.fromEntries(Object.keys(expectedSeconds).map(kind => [kind, { longestSeconds: 1, source: 'SYNTHETIC TEST measurement only; no production timing claim' }]))
 const local = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', hourCycle: 'h23' }).formatToParts(new Date()).map(x => [x.type, x.value]))
@@ -41,6 +46,24 @@ const { parseDaemonProposalRef, proposalRef, listProposalRefs } = await import('
 const { createGitHttpHandler } = await import('../server/lib/git-http.mjs')
 const { resolveIdentity } = await import('../server/lib/auth.mjs')
 const { gitHttpInvocation, sourceOperationGitOptions } = await import('../shared/git-http-credentials.mjs')
+const { deploymentTeachingInputs } = await import('../shared/teaching-guard.mjs')
+assert.deepEqual(await deploymentTeachingInputs(), { helper: helperPath, schedule: schedulePath })
+record('PASS Mini authority derives from declared current-link path, not its resolved release directory')
+const role = join(root, 'role'), roleHelper = join(role, 'bin/teaching-window.mjs'), roleSchedule = join(role, 'config/teaching-windows.json'), roleConfig = join(role, 'config/deploy.json')
+mkdirSync(dirname(roleHelper), { recursive: true }); mkdirSync(dirname(roleSchedule), { recursive: true })
+writeFileSync(roleHelper, readFileSync(helper)); writeFileSync(roleSchedule, JSON.stringify(config))
+const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex')
+const pins = { helperSha256: hash(roleHelper), scheduleSha256: hash(roleSchedule) }
+writeFileSync(roleConfig, JSON.stringify({ teachingGuard: pins }))
+const roleInputs = () => deploymentTeachingInputs({ moduleRoot: join(role, 'checkout'), runtime: { declared: false, runtimeRoot: null } })
+assert.deepEqual(await roleInputs(), { helper: roleHelper, schedule: roleSchedule })
+writeFileSync(roleSchedule, '{}')
+await assert.rejects(roleInputs(), error => error.message.includes(roleSchedule) && error.message.includes(roleConfig) && /differs/.test(error.message))
+writeFileSync(roleSchedule, JSON.stringify(config)); writeFileSync(roleConfig, '{')
+await assert.rejects(roleInputs(), error => error.message.includes(roleConfig) && /valid deployment JSON/.test(error.message))
+rmSync(roleConfig)
+await assert.rejects(roleInputs(), error => error.message.includes(roleConfig))
+record('PASS iMac resolver uses canonical role files and existing pins; changed bytes, malformed or missing deployment config refuse with exact paths')
 const app = express()
 app.use(express.json())
 app.use(createGitHttpHandler({ resolveIdentity, repositoryForProject: async project => (await store.sourceLifecycleStore(project)).gitRepository(), admitProposal: builds.admitProposal }))
@@ -86,6 +109,29 @@ try {
   assert.match(overrideCli.text, /OVERRIDE Skip-message-id=12345/)
   assert.doesNotMatch(overrideCli.text, /Skip is teaching/)
   record('PASS actual CLI valid override reaches ordinary not-a-Git-checkout refusal; synthetic ID receipt present')
+  process.env.TLDA_TEACHING_GUARD_HELPER = '/missing/untrusted-helper.mjs'
+  process.env.TLDA_TEACHING_SCHEDULE = '/missing/untrusted-schedule.json'
+  process.env.TLDA_TEACHING_HELPER_SHA256 = '0'.repeat(64)
+  const ignoredEnv = await cli(['project', 'link', 'absent', 'main.md'])
+  assert.match(ignoredEnv.text, /Skip is teaching/)
+  assert(ignoredEnv.text.includes(schedulePath))
+  assert.doesNotMatch(ignoredEnv.text, /untrusted/)
+  for (const name of ['TLDA_TEACHING_GUARD_HELPER', 'TLDA_TEACHING_SCHEDULE', 'TLDA_TEACHING_HELPER_SHA256']) delete process.env[name]
+  record('PASS actual CLI uses declared current-link deployment authority with no teaching env; hostile legacy teaching env cannot redirect it')
+  rmSync(schedulePath)
+  const missingSchedule = await cli(['project', 'link', 'absent', 'main.md'])
+  assert.equal(missingSchedule.code, 1)
+  assert(missingSchedule.text.includes(schedulePath))
+  assert.match(missingSchedule.text, /missing or unreadable/)
+  put(config)
+  record('PASS actual CLI missing authoritative schedule refuses inline with its exact canonical expected path')
+  put({ ...config, windows: [{ days: ['bad'], start: '01:00', end: '02:00' }] })
+  const malformedSchedule = await cli(['project', 'link', 'absent', 'main.md'])
+  assert.equal(malformedSchedule.code, 1)
+  assert(malformedSchedule.text.includes(schedulePath))
+  assert.match(malformedSchedule.text, /invalid teaching window days/)
+  put(config)
+  record('PASS actual CLI invalid authoritative schedule refuses inline with its exact canonical expected path')
   for (const flags of [['--teaching-message-id'], ['--teaching-override'], ['--teaching-override', '--teaching-message-id']]) {
     const r = await cli(['project', 'link', 'absent', 'main.md', ...flags])
     assert.match(r.text, /override requires/)
@@ -100,13 +146,11 @@ try {
   assert.match(crossingApi.body.error, /expected duration reaches protected time/)
   record('PASS actual CLI/API before window refuse an operation whose configured expected completion reaches protected start')
   if (oldHelper) {
-    const oldPath = process.env.TLDA_TEACHING_GUARD_HELPER, oldHash = process.env.TLDA_TEACHING_HELPER_SHA256
-    process.env.TLDA_TEACHING_GUARD_HELPER = resolve(oldHelper)
-    process.env.TLDA_TEACHING_HELPER_SHA256 = createHash('sha256').update(readFileSync(oldHelper)).digest('hex')
+    writeFileSync(helperPath, readFileSync(oldHelper))
     const r = await cli(['project', 'link', 'absent', 'main.md'])
     assert.match(r.text, /protocol version 2/)
-    process.env.TLDA_TEACHING_GUARD_HELPER = oldPath; process.env.TLDA_TEACHING_HELPER_SHA256 = oldHash
-    record('PASS duration-unaware real initial evaluator is refused before mutation despite a matching declared hash')
+    writeFileSync(helperPath, readFileSync(helper))
+    record('PASS duration-unaware real initial evaluator at the canonical deployment location is refused before mutation')
   }
   put({ ...config, windows: [{ ...config.windows[0], days: [local.weekday === 'Mon' ? 'Tue' : 'Mon'] }] })
   assert.equal((await request('/api/projects/absent/build/accepted-revision')).status, 404)

@@ -476,6 +476,7 @@ function printPushBuildStatus(result, unchangedMessage = 'No changes detected.',
 
 export function retryableCliOperationError(error) {
   const status = Number(error?.status || error?.cause?.status || 0)
+  if (status === 423 || error?.code === 'ERR_TEACHING_WINDOW') return false
   if (status === 408 || status === 409 || status === 425 || status === 429 || status >= 500) return true
   // Load-bearing: the daemon errors below are matched by text, so changing one
   // of these messages without changing this pattern silently stops retrying.
