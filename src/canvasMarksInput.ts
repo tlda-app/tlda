@@ -49,7 +49,8 @@
  * shape with a deterministic id (`shape:cdl-<strokeId>`) so two sessions
  * converge on one label instead of racing duplicates. `j` is display
  * position only: lowest-free gap-fill on arrival, compaction to 1..n
- * after 60s of mark-write quiet, and a renumber never moves a key.
+ * after 60s of mark-write quiet, and a renumber never moves a key. Named
+ * card grids label by their snapped x coordinate while keeping those slots.
  *
  * HONEST LIMITATIONS (v1):
  * - The No Solution tab must be visible for a mark to resolve. Strokes made
@@ -676,7 +677,7 @@ function attachResolvedFigure(
         `[canvas-marks] resolve: ${dots.length} dots, ${writes.length} meta writes`,
       )
     }
-    syncLabels(dots.map(d => ({ id: d.id, j: js.get(d.id) ?? 0, px: d.px, py: d.py })))
+    syncLabels(dots.map(d => ({ id: d.id, j: fig.labelBy === 'x' ? d.x : js.get(d.id) ?? 0, px: d.px, py: d.py })))
     updateAnnotations(dots)
     // Every resolve converges OJS, including a no-write one: a late joiner
     // whose store already matches its meta still needs the push.

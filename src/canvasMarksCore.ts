@@ -629,6 +629,8 @@ export type FigureDescriptor = {
    * does not inherit Berkeley's geometry by default.
    */
   annotate: boolean
+  /** Use the snapped card coordinate for labels; omission keeps stroke slots. */
+  labelBy?: 'x'
 }
 
 /** Reveal leaves later slides' images in data-src until navigation. */
@@ -707,6 +709,7 @@ export const CANDY_ROLE_FIGURES: FigureDescriptor[] = [
   key: ojsName,
   selector,
   ojsName,
+  labelBy: 'x' as const,
   // The legacy slide marker does not identify these separate role grids.
   pageMarker: undefined,
 }))
