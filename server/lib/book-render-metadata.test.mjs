@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { promisify } from 'node:util'
 import { bookRenderMetadata, readLinkedBookRenderMetadata, withBookRenderMetadata } from './book-render-metadata.mjs'
 import { closeProjectStore, createProject, initProjectStore, readQuartoConfigAtRevision, sourceLifecycleStore } from './project-store.mjs'
 import { buildTreeMessageBody } from '../../shared/build-tree-trailers.mjs'
@@ -73,6 +75,49 @@ test('a missing or malformed named config tree refuses rather than reading an ol
   await assert.rejects(readQuartoConfigAtRevision('index', missing), /index:.*named build tree.*0000000000000000000000000000000000000000/)
   const malformed = await git.acceptRevision({ project: 'index', files, message: 'Tlda-Build-Tree: invalid' })
   await assert.rejects(readQuartoConfigAtRevision('index', malformed), /index:.*malformed Tlda-Build-Tree/)
+})
+
+test('unreadable commit metadata refuses even when the proposal config remains readable', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'book-config-unreadable-meta-'))
+  const previousPath = process.env.PATH
+  const previousGit = process.env.TLDA_METADATA_TEST_GIT
+  await initProjectStore(dir)
+  t.after(async () => {
+    if (previousPath === undefined) delete process.env.PATH
+    else process.env.PATH = previousPath
+    if (previousGit === undefined) delete process.env.TLDA_METADATA_TEST_GIT
+    else process.env.TLDA_METADATA_TEST_GIT = previousGit
+    await closeProjectStore()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  createProject({ name: 'index', mainFile: 'index.qmd', format: 'qmd' })
+  const store = await sourceLifecycleStore('index')
+  const git = await store.gitRepository()
+  const config = 'book:\n  chapters: [index.qmd]\n'
+  const revision = await git.acceptRevision({ project: 'index', files: [{ path: '_quarto.yml', content: config }] })
+  assert.ok((await git.readCommitMeta(revision)).date)
+  assert.equal((await readQuartoConfigAtRevision('index', revision)).configRevision, revision, 'genuine no-trailer metadata reads directly')
+  const { stdout } = await promisify(execFile)('which', ['git'])
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'git'), `#!/bin/sh
+for task_arg in "$@"; do
+  if [ "$task_arg" = show ]; then
+    echo "controlled commit metadata read failure" >&2
+    exit 1
+  fi
+done
+exec "$TLDA_METADATA_TEST_GIT" "$@"
+`, { mode: 0o755 })
+  process.env.TLDA_METADATA_TEST_GIT = stdout.trim()
+  process.env.PATH = `${bin}:${previousPath}`
+  assert.deepEqual(await git.readCommitMeta(revision), { date: null, message: '' }, 'the real Git failure returns the unreadable sentinel')
+  assert.equal((await store.readRevisionFiles(revision, ['_quarto.yml'])).get('_quarto.yml').toString('utf8'), config, 'config bytes remain readable during the metadata failure')
+  await assert.rejects(readQuartoConfigAtRevision('index', revision), error => {
+    assert.match(error.message, /index:.*commit metadata is unreadable/)
+    assert.ok(error.message.includes(revision))
+    return true
+  })
 })
 
 test('metadata keeps title AND first heading and preserves format-scoped targets without execution inputs', () => {

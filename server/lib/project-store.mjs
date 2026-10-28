@@ -159,6 +159,7 @@ export async function readQuartoConfigAtRevision(project, revision) {
   try {
     const lifecycle = await sourceLifecycleStore(project)
     const meta = await (await lifecycle.gitRepository()).readCommitMeta(revision)
+    if (!meta?.date) throw new Error('commit metadata is unreadable')
     const buildTree = parseBuildTreeTrailer(meta?.message)
     if (buildTree) {
       const inputs = await lifecycle.readRevision(buildTree)
