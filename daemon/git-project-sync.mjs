@@ -27,7 +27,7 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 // keep-scanning rule inside a closure, and the dropped-document report all ask
 // the same question, so they ask it in one place.
 const DOCUMENT_FILE = /\.(?:tex|md|qmd)$/i
-const isBookLevelPath = file => file === '_quarto.yml' || file.startsWith('bin/') || file.startsWith('shared/') || file.startsWith('_extensions/')
+const isBookLevelPath = file => file === '_quarto.yml' || /^(?:bin|shared|_extensions)(?:\/|$)/.test(file)
 // The subject `filteredProjectCommit` writes on every revision-chain commit.
 // Named once because it is also how a work branch that is REALLY the chain is
 // recognised during migration — see adoptWorkBranch. Two copies of this string
@@ -1103,7 +1103,7 @@ export function createGitProjectSync({
       // never the author's index: a refusal after this leaves the real index
       // identical. Attribution below reads the copy, so captured paths ride
       // along exactly as `commit -a` would carry staged ones.
-      if (extraAdd.length) await git(['add', '--', ...extraAdd], { env })
+      if (extraAdd.length) await git(['--literal-pathspecs', 'add', '--', ...extraAdd], { env })
       await git(['add', '-u'], { env })
       await discardGeneratedOutputs(env)
       // Attribution needs the paths in THIS edit, not every member of the

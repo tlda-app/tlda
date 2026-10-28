@@ -10,7 +10,7 @@ import { promisify } from 'node:util'
 // production module as a counterfactual; it changes no implementation state.
 const { createGitProjectSync } = await import(process.env.TLDA_SYNC_TEST_MODULE || './git-project-sync.mjs')
 const run = promisify(execFile)
-async function project(t) {
+async function project(t, baseFiles = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'tlda-disk-deps-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const sourceDir = path.join(dir, 'source')
@@ -28,6 +28,7 @@ async function project(t) {
   await write('decks/lesson.qmd', '# Lesson\n')
   await write('.gitignore', 'decks/ignored.qmd\n')
   await write('.closure', 'excluded\n')
+  for (const [file, body] of Object.entries(baseFiles)) await write(file, body)
   await git('add', '.')
   await git('commit', '-m', 'base')
   const sync = createGitProjectSync({ sourceDir, project: 'lesson', daemonId: 'control', bindingId: 'control', documentRoots: ['decks/lesson.qmd'], log: { info() {}, warn() {} } })
@@ -90,3 +91,46 @@ test('directory aliases capture contained targets but do not bypass excluded or 
   }
   await assert.rejects(git('cat-file', '-e', 'HEAD:decks/outside'))
 })
+
+for (const filename of ['[x].qmd', ':(glob)**.qmd']) {
+  test(`ordinary submit treats referenced ${filename} as a literal filename`, async t => {
+    const { git, write, sync } = await project(t)
+    await write('decks/lesson.qmd', `# Lesson\n{{< include /${filename} >}}\n`)
+    await write(filename, 'Only this file is referenced\n')
+    await write('x.qmd', 'unrelated matching filename\n')
+    await write('notes.qmd', 'unrelated notes\n')
+    const result = await sync.editClusterSettled()
+    assert.equal(result.status, 'SubmittedToBuildQueue')
+    assert.equal(await git('show', `${result.revision}:${filename}`), 'Only this file is referenced')
+    for (const unwanted of ['x.qmd', 'notes.qmd']) {
+      await assert.rejects(git('cat-file', '-e', `HEAD:${unwanted}`), `${unwanted} must remain outside branch history`)
+      await assert.rejects(git('cat-file', '-e', `${result.revision}:${unwanted}`))
+    }
+  })
+}
+
+for (const directory of ['shared', 'bin', '_extensions']) {
+  test(`ordinary submit cannot auto-admit a new protected ${directory} directory symlink`, async t => {
+    const { sourceDir, git, write, sync } = await project(t)
+    await write('decks/lesson.qmd', `# Lesson\n{{< include /${directory}/new.qmd >}}\n`)
+    await write('authored/new.qmd', 'item source\n')
+    await symlink('authored', path.join(sourceDir, directory))
+    const result = await sync.editClusterSettled()
+    assert.equal(result.status, 'SubmittedToBuildQueue')
+    await assert.rejects(git('cat-file', '-e', `HEAD:${directory}`), 'the protected link must not be auto-staged')
+    await assert.rejects(git('cat-file', '-e', `${result.revision}:${directory}`), 'the protected link must not enter the revision')
+  })
+
+  test(`ordinary submit preserves base ${directory} files against an explicitly staged replacement symlink`, async t => {
+    const { sourceDir, git, write, sync } = await project(t, { [`${directory}/base.qmd`]: 'book-owned original\n' })
+    await write('decks/lesson.qmd', `# Lesson\n{{< include /${directory}/new.qmd >}}\n`)
+    await write('authored/new.qmd', 'item source\n')
+    await rm(path.join(sourceDir, directory), { recursive: true })
+    await symlink('authored', path.join(sourceDir, directory))
+    await git('add', '--', directory)
+    const result = await sync.editClusterSettled()
+    assert.equal(result.status, 'SubmittedToBuildQueue')
+    assert.equal(await git('show', `${result.revision}:${directory}/base.qmd`), 'book-owned original')
+    assert.match(await git('ls-tree', result.revision, '--', directory), /^040000 tree /)
+  })
+}
