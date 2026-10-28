@@ -206,7 +206,7 @@ async function deriveOne(name, records, boundProjects, memberSources = new Map()
   // and the parts follow the members, and there is no member to follow.
   const flags = closed ? null : annotateReleased(items, levels, releasedSet)
   for (const member of members) member.released = flags ? flags.get(member.item) === true : false
-  const collection = { owner: name, manifestRev: revision, title: bookTitleFrom(config?.parsed), members }
+  const collection = { owner: name, manifestRev: revision, manifestConfigRevision: config.configRevision, title: bookTitleFrom(config?.parsed), members }
   if (releaseErrors.length) return { collection, errors: releaseErrors }
   return { collection }
 }

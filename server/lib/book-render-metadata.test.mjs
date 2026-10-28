@@ -4,8 +4,76 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { bookRenderMetadata, readLinkedBookRenderMetadata, withBookRenderMetadata } from './book-render-metadata.mjs'
-import { closeProjectStore, createProject, initProjectStore, sourceLifecycleStore } from './project-store.mjs'
+import { closeProjectStore, createProject, initProjectStore, readQuartoConfigAtRevision, sourceLifecycleStore } from './project-store.mjs'
 import { buildTreeMessageBody } from '../../shared/build-tree-trailers.mjs'
+import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
+import { deriveBookCollections } from './book-collections.mjs'
+import { stringify as stringifyYaml } from 'yaml'
+
+test('metadata and collection use the 28-member named build tree, not the 24-member proposal config', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'book-config-build-tree-'))
+  const previousBinding = process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH
+  process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = join(dir, 'bindings.json')
+  await initProjectStore(dir)
+  t.after(async () => {
+    await closeProjectStore()
+    if (previousBinding === undefined) delete process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH
+    else process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = previousBinding
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const baseRoots = ['index.qmd', ...Array.from({ length: 23 }, (_, i) => `chapters/existing-${i}.qmd`)]
+  const linkedRoots = Array.from({ length: 4 }, (_, i) => `decks/linked-${i}.qmd`)
+  const config = roots => stringifyYaml({ project: { type: 'book' }, book: { title: 'Native book', chapters: roots } })
+  createProject({ name: 'index', mainFile: 'index.qmd', format: 'qmd' })
+  const bindings = { index: { project: 'index' } }
+  for (const [i, path] of linkedRoots.entries()) {
+    const name = `linked-${i}`
+    createProject({ name, mainFile: path, format: 'qmd' })
+    bindings[name] = { project: name }
+    const store = await sourceLifecycleStore(name)
+    const revision = await (await store.gitRepository()).acceptRevision({ project: name,
+      files: [{ path, content: `---\ntitle: Linked ${i}\nready: true\n---\n` }] })
+    store.recordRevisionAdmission(name, revision, 1)
+  }
+  writeFileSync(process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH, JSON.stringify({ bindings }))
+  const store = await sourceLifecycleStore('index')
+  const git = await store.gitRepository()
+  const files = roots => [{ path: '_quarto.yml', content: config(roots) }, { path: 'index.qmd', content: '# Index' },
+    { path: 'bin/generate-index.py', content: readFileSync(new URL('./fixtures/course-release/bin/generate-index.py', import.meta.url), 'utf8') }]
+  const base = await git.acceptRevision({ project: 'index', files: files(baseRoots) })
+  const buildTree = await git.acceptRevision({ project: 'index', parent: base, files: files([...baseRoots, ...linkedRoots]) })
+  const proposal = await git.acceptRevision({ project: 'index', parent: buildTree, files: files(baseRoots), message: buildTreeMessageBody(buildTree) })
+  store.recordRevisionAdmission('index', proposal, 1)
+  // This is the live failure: valid linked members are absent from the filtered
+  // proposal config but present in the exact tree Quarto is about to render.
+  const metadata = await readLinkedBookRenderMetadata('index', proposal, linkedRoots)
+  assert.deepEqual(metadata.map(input => input.path), linkedRoots)
+  const manifest = await readQuartoConfigAtRevision('index', proposal)
+  assert.deepEqual(bookRootsFrom(manifest.parsed), [...baseRoots, ...linkedRoots])
+  assert.equal(manifest.configRevision, buildTree)
+  assert.equal(manifest.sourceRevision, proposal)
+  assert.equal(bookRootsFrom((await readQuartoConfigAtRevision('index', base)).parsed).length, 24, 'no-trailer behavior stays unchanged')
+  const { collections, errors } = await deriveBookCollections({ primary: 'index' })
+  assert.deepEqual(errors, [])
+  const book = collections.find(collection => collection.owner === 'index')
+  assert.equal(book.manifestRev, proposal)
+  assert.equal(book.manifestConfigRevision, buildTree)
+  assert.deepEqual(book.members.map(member => member.item), [...baseRoots, ...linkedRoots])
+  assert.equal(book.members.filter(member => linkedRoots.includes(member.item) && member.state === 'linked').length, 4)
+})
+
+test('a missing or malformed named config tree refuses rather than reading an older proposal manifest', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'book-config-missing-tree-'))
+  await initProjectStore(dir)
+  t.after(async () => { await closeProjectStore(); rmSync(dir, { recursive: true, force: true }) })
+  createProject({ name: 'index', mainFile: 'index.qmd', format: 'qmd' })
+  const git = await (await sourceLifecycleStore('index')).gitRepository()
+  const files = [{ path: '_quarto.yml', content: 'book:\n  chapters: [index.qmd]\n' }]
+  const missing = await git.acceptRevision({ project: 'index', files, message: buildTreeMessageBody('0'.repeat(40)) })
+  await assert.rejects(readQuartoConfigAtRevision('index', missing), /index:.*named build tree.*0000000000000000000000000000000000000000/)
+  const malformed = await git.acceptRevision({ project: 'index', files, message: 'Tlda-Build-Tree: invalid' })
+  await assert.rejects(readQuartoConfigAtRevision('index', malformed), /index:.*malformed Tlda-Build-Tree/)
+})
 
 test('metadata keeps title AND first heading and preserves format-scoped targets without execution inputs', () => {
   const result = bookRenderMetadata('---\ntitle: "Authored {.unnumbered}"\nexecute:\n  cache: true\nformat:\n  html:\n    output-file: renamed.html\n    number-sections: false\n    include-in-header: private.js\n---\n```md\n# Not a heading\n```\n# Actual heading {#own .unlisted}\n\nLesson body.\n', 'member')

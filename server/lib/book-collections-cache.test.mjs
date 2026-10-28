@@ -102,8 +102,9 @@ test('real collection reads reuse scans and invalidate navigation inputs', async
     // Concurrent identical cold reads share one scan and have isolated results.
     spawns = 0
     const concurrent = await Promise.all([deriveBookCollections(), deriveBookCollections()])
-    // The first read had no member revision to open; b now has one, and it is opened once (two git processes) for all 12 carriers, not once per carrier.
-    assert.equal(spawns, cold.spawns + 2)
+    // b now has a revision: read its config trailer and config, then its own
+    // source once for all 12 carriers, never once per carrier.
+    assert.equal(spawns, cold.spawns + 3)
     assert.deepEqual(concurrent[0], concurrent[1])
     assert.notEqual(concurrent[0], concurrent[1])
     assert.deepEqual(bookNeighboursForMember('a', concurrent[0].collections), { prev: 'b', next: null })

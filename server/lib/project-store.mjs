@@ -31,6 +31,7 @@ import { scanTexDependencyClosure } from '../../shared/tex-deps.mjs'
 import { documentRootsIn, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { BOOK_NAMES, QUARTO_NAMES } from '../../shared/quarto-project-config.mjs'
 import { parse as parseYaml } from 'yaml'
+import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
 
 let projectsDir = null
 let projectFilesDb = null
@@ -133,7 +134,10 @@ export async function readProject(name) {
 }
 
 /**
- * The Quarto project config a revision carries, or null when it carries none.
+ * The Quarto config of a revision's named build inputs, or its own config
+ * when it names no build tree. Never read a mutable checkout.
+ * A filtered source revision can carry its parent's config while naming newer
+ * full inputs; both native rendering and book membership must read those inputs.
  *
  * ONE batched blob read, not a materialization: the four candidate names go in
  * one `readRevisionFiles` call. The name order and the pointer rule are the
@@ -150,8 +154,22 @@ export async function readQuartoConfigAtRevision(project, revision) {
   if (!revision) return null
   const names = [...QUARTO_NAMES, ...BOOK_NAMES]
   let blobs
+  let configRevision = revision
+  let namedConfigPaths = null
   try {
-    blobs = await (await sourceLifecycleStore(project)).readRevisionFiles(revision, names)
+    const lifecycle = await sourceLifecycleStore(project)
+    const meta = await (await lifecycle.gitRepository()).readCommitMeta(revision)
+    const buildTree = parseBuildTreeTrailer(meta?.message)
+    if (buildTree) {
+      const inputs = await lifecycle.readRevision(buildTree)
+      if (!inputs) throw new Error(`named build tree ${buildTree} is unavailable`)
+      configRevision = buildTree
+      namedConfigPaths = new Set(inputs.files.map(entry => entry.path).filter(path => names.includes(path)))
+    }
+    blobs = await lifecycle.readRevisionFiles(configRevision, names)
+    for (const path of namedConfigPaths || []) {
+      if (blobs.get(path) == null) throw new Error(`${path} is unreadable in named build tree ${configRevision}`)
+    }
   } catch (error) {
     throw new Error(`${project}: could not read its accepted manifest at ${revision}: ${error?.message || error}`)
   }
@@ -162,9 +180,9 @@ export async function readQuartoConfigAtRevision(project, revision) {
     try {
       parsed = parseYaml(bytes.toString('utf8'))
     } catch (error) {
-      throw new Error(`${project}: ${name} at ${revision} is not readable as YAML: ${error?.message || error}`)
+      throw new Error(`${project}: ${name} at ${configRevision} (source ${revision}) is not readable as YAML: ${error?.message || error}`)
     }
-    if (parsed?.project || parsed?.book) return { rel: name, parsed }
+    if (parsed?.project || parsed?.book) return { rel: name, parsed, sourceRevision: revision, configRevision }
   }
   return null
 }
