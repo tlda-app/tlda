@@ -10,6 +10,10 @@
   gap: 6px;
   pointer-events: auto;
 }
+/* Fitted Preview can put a slide corner in the first viewport control row. */
+.slides-navigator:not(.slides-navigator--writing) .deck-options-toolbar {
+  top: calc(58px + env(safe-area-inset-top) + var(--tlda-vv-top, 0px));
+}
 .deck-workflow-controls .bookLayersBadge {
   border: 0;
   background: none;
