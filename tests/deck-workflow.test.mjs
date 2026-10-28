@@ -34,6 +34,26 @@ test('source stripping preserves literal code examples instead of deleting lesso
   assert.equal(readWalkthroughs(source).blocks.length, 0)
 })
 
+test('depth fingerprints retain visible fenced/inline comment examples and ignore actual comments', () => {
+  for (const source of [
+    '## Example\n\n```html\n<!-- OLD visible example -->\n```\n',
+    '## Example\n\nExample `<!-- OLD visible example -->`.\n',
+    '## Example\n\nExample ``a ` <!-- OLD visible example -->``.\n',
+  ]) {
+    assert.ok(sourceAtDepth(source, 4).includes('OLD visible example'))
+    assert.notEqual(sourceAtDepth(source, 4), sourceAtDepth(source.replace('OLD', 'NEW'), 4))
+    assert.notEqual(sourceAtDepth(source, 3), sourceAtDepth(source.replace('OLD', 'NEW'), 3))
+  }
+  for (const source of [
+    '## Example\n\n<!-- OLD nonrendered comment -->\n\n- Main\n  - Detail\n',
+    '## Example\n\nVisible <!-- OLD nonrendered comment --> text.\n',
+  ]) {
+    assert.equal(sourceAtDepth(source, 4), sourceAtDepth(source.replace('OLD', 'NEW'), 4))
+  }
+  const below = '## Example\n\n- Main\n  - `<!-- OLD hidden example -->`\n'
+  assert.equal(sourceAtDepth(below, 3), sourceAtDepth(below.replace('OLD', 'NEW'), 3))
+})
+
 test('depth is show-all unless human explicitly folds, with per-slide inheritance', () => {
   assert.equal(effectiveDepth({}, 'a'), 4)
   const choice = { global: { depth: 3 }, slides: { b: { depth: 2 }, c: { depth: 4 } } }

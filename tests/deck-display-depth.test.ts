@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
-import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice } from '../src/deck-display-depth'
+import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice, depthSelections, depthSequenceNotices, type DeckDepthChoice } from '../src/deck-display-depth'
 import { deckLayout } from '../src/loaders/deckLayout'
-import { sourceAtDepth } from '../shared/deck-workflow.mjs'
+import { slideSources, sourceAtDepth, sourceSlideOrder } from '../shared/deck-workflow.mjs'
 
 test('presentation depth hides only explicit bullet levels and keeps source/figures/descriptions', () => {
   const dom = new JSDOM('<div class="reveal"><section class="slide" id="s"><h2>Title</h2><div class="figure-description"><ul><li id="description">Authored description</li></ul></div><figure id="figure"><img src="plot.svg"></figure><ul id="main"><li>Main<ul id="sub"><li>Sub</li></ul></li></ul></section></div>')
@@ -52,4 +52,32 @@ test('dependency edits surface a notice while a root-only below-depth edit stays
   assert.equal(sourceAtDepth(source, 3), sourceAtDepth(source.replace('Detail', 'New detail'), 3))
   assert.equal(dependencyChangeNotice(root, [{ changed: [root], deleted: [] }]), '')
   assert.match(dependencyChangeNotice(root, [{ changed: [], deleted: ['plot.svg'] }]), /plot.svg/)
+})
+
+test('reviewed slide deletion/reorder notices survive source edits and a reloaded slide manifest', () => {
+  const blocks = ['A', 'B', 'C'].map(title => `## ${title} {#${title.toLowerCase()}}\n\n- ${title} body\n`)
+  const source = blocks.join('\n')
+  const slides = ['A', 'B', 'C'].map(title => ({ id: title.toLowerCase(), title }))
+  const selected = {
+    depth: 3 as const,
+    revision: '1'.repeat(40),
+    order: sourceSlideOrder(source, slides),
+    source: Object.fromEntries(Object.entries(slideSources(source, slides)).map(([id, text]) => [id, sourceAtDepth(text, 3)])),
+  }
+  const choice: DeckDepthChoice = JSON.parse(JSON.stringify({ global: selected }))
+  assert.deepEqual(depthSequenceNotices(choice, source, slides), [])
+  const deleted = [blocks[0], blocks[2]].join('\n')
+  const reordered = [blocks[1], blocks[0], blocks[2]].join('\n')
+  assert.match(depthSequenceNotices(choice, deleted, slides).join(' '), /Reviewed slides removed.*B/)
+  assert.match(depthSequenceNotices(choice, reordered, slides).join(' '), /Reviewed slide order changed/)
+  // Reloaded current manifests no longer contain the removed slide, and now
+  // carry the reordered sequence. The saved human baseline must still win.
+  assert.match(depthSequenceNotices(choice, deleted, [slides[0], slides[2]]).join(' '), /Reviewed slides removed.*B/)
+  assert.match(depthSequenceNotices(choice, reordered, [slides[1], slides[0], slides[2]]).join(' '), /Reviewed slide order changed/)
+  const perSlide: DeckDepthChoice = JSON.parse(JSON.stringify({ slides: { b: selected } }))
+  assert.equal(depthSelections(perSlide).length, 1)
+  assert.match(depthSequenceNotices(perSlide, deleted, [slides[0], slides[2]]).join(' '), /Reviewed slides removed.*B/)
+  const below = source.replace('B body', 'B body\n  - New detail')
+  assert.deepEqual(depthSequenceNotices(choice, below, slides), [])
+  assert.deepEqual(choice.global?.order, ['a', 'b', 'c'])
 })

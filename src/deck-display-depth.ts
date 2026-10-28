@@ -1,8 +1,31 @@
-import { effectiveDepth } from '../shared/deck-workflow.mjs'
+import { effectiveDepth, sourceSlideOrder } from '../shared/deck-workflow.mjs'
 
 export type Depth = 2 | 3 | 4
-export type DepthSelection = { depth: Depth; source: Record<string, string | null>; revision?: string }
+export type DepthSelection = { depth: Depth; source: Record<string, string | null>; revision?: string; order?: string[] }
 export type DeckDepthChoice = { global?: DepthSelection; slides?: Record<string, DepthSelection> }
+
+export function depthSelections(choice: DeckDepthChoice): DepthSelection[] {
+  return [choice.global, ...Object.values(choice.slides || {})].filter(Boolean) as DepthSelection[]
+}
+
+export function depthSequenceNotices(choice: DeckDepthChoice, source: string, slides: Array<{ id?: string; title?: string; sourceLine?: number }>) {
+  const current = sourceSlideOrder(source, slides) as string[]
+  const notices = new Set<string>()
+  for (const selection of depthSelections(choice)) {
+    if (!selection.order) {
+      notices.add('Prior slide order unavailable for this depth selection.')
+      continue
+    }
+    const removed = selection.order.filter(id => !current.includes(id))
+    if (removed.length) {
+      const names = removed.map(id => selection.source[id]?.match(/^#{1,2}\s+(.+?)(?:\s*\{[^}]*\})?$/m)?.[1] || id)
+      notices.add(`Reviewed slides removed since your depth selection: ${names.join(', ')}.`)
+    }
+    const retained = selection.order.filter(id => current.includes(id))
+    if (JSON.stringify(retained) !== JSON.stringify(current.filter(id => retained.includes(id)))) notices.add('Reviewed slide order changed since your depth selection.')
+  }
+  return [...notices]
+}
 
 export function dependencyChangeNotice(root: string, changes: Array<{ changed: string[]; deleted: string[] }>) {
   const paths = [...new Set(changes.flatMap(diff => [...diff.changed, ...diff.deleted]))].filter(path => path !== root).sort()

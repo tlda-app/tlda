@@ -9,8 +9,8 @@ import { getPref, setPref, subscribePref, whenPrefsLoaded } from './preferences'
 import { onBuildProgressSignal } from './useYjsSync'
 import { deckLayout, deckArrangementOptions, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
 import type { SvgDocument } from './loaders/types'
-import { effectiveDepth, bindWalkthroughs, slideSources, sourceAtDepth } from '../shared/deck-workflow.mjs'
-import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice, type DeckDepthChoice, type Depth, type DepthSelection } from './deck-display-depth'
+import { effectiveDepth, bindWalkthroughs, slideSources, sourceAtDepth, sourceSlideOrder } from '../shared/deck-workflow.mjs'
+import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice, depthSelections, depthSequenceNotices, type DeckDepthChoice, type Depth, type DepthSelection } from './deck-display-depth'
 
 function useDeckSource(project: string, file: string, reload: unknown, revision?: string) {
   const [state, setState] = useState({ source: '', revision: '', error: '', loaded: false })
@@ -54,7 +54,7 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads }: {
     void whenPrefsLoaded().then(() => { read(); setReady(true) })
     return unsubscribe
   }, [document.name])
-  const selections = slides.map(slide => choice.slides?.[slide.id || ''] || choice.global).filter(Boolean) as DepthSelection[]
+  const selections = depthSelections(choice)
   const baselines = JSON.stringify([...new Set(selections.map(selected => selected.revision || ''))].sort())
   useEffect(() => {
     const revisions = JSON.parse(baselines) as string[]
@@ -99,6 +99,7 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads }: {
   const selection = (depth: Depth): DepthSelection => ({
     depth,
     revision: rendered.revision,
+    order: sourceSlideOrder(rendered.source, slides),
     source: Object.fromEntries(Object.entries(shownSources).map(([key, text]) => [key, text === null ? null : sourceAtDepth(text, depth)])),
   })
   const save = (next: DeckDepthChoice) => setPref('deck-display-depths', { ...getPref('deck-display-depths'), [document.name]: next })
@@ -108,6 +109,7 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads }: {
     return selected && (sources[slide.id || ''] == null || selected.source[slide.id || ''] !== sourceAtDepth(sources[slide.id || ''], selected.depth))
       ? [`${index + 1} (depth ${selected.depth})`] : []
   }) : []
+  const sequenceNotices = source.loaded ? depthSequenceNotices(choice, source.source, slides) : []
   const disabled = !ready || !human || !rendered.loaded
   return <div className="deck-workflow-controls" onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}>
     <label>Deck depth <select aria-label="Deck display depth" value={choice.global?.depth || 4} disabled={disabled}
@@ -126,6 +128,7 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads }: {
       <option value="2">2 · title + figure</option><option value="3">3 · main bullets</option><option value="4">4 · show all</option>
     </select></label>
     {changes.length ? <span role="status">Content changed at or above your selected depth: slide {changes.join(', ')}.</span> : null}
+    {sequenceNotices.map(notice => <span key={notice} role="status">{notice}</span>)}
     {dependencyNotice ? <span role="status">{dependencyNotice}</span> : null}
     {source.error ? <span role="status">{source.error}; depth comparison unavailable.</span> : null}
     {!revision || rendered.error ? <span role="status">{rendered.error || 'Rendered source revision unavailable'}; depth selection unavailable.</span> : null}

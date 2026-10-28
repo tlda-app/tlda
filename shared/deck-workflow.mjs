@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import htmlInline from 'markdown-it/lib/rules_inline/html_inline.mjs'
 
 export const DECK_DEPTH_PREF = 'deck-display-depths'
 const WALKTHROUGH = /^[ \t]{0,3}<!--\s*working-spec\b([^]*?)-->/gm
@@ -50,9 +51,34 @@ export function effectiveDepth(choice, id) {
   return depth === 2 || depth === 3 ? depth : 4
 }
 
+function stripNonrenderedComments(source) {
+  let offset = 0
+  const starts = source.split('\n').map(line => { const start = offset; offset += line.length + 1; return start })
+  const md = new MarkdownIt({ html: true })
+  const tokens = md.parse(source, {})
+  const ranges = []
+  // Parse original inline spans so offsets still address source, including
+  // list/quote prefixes. The parser skips escaped markup and code spans.
+  md.inline.ruler.at('html_inline', (state, silent) => {
+    const start = state.pos
+    const matched = htmlInline(state, silent)
+    if (matched && !silent && state.src.startsWith('<!--', start)) ranges.push([state.env.sourceOffset + start, state.env.sourceOffset + state.pos])
+    return matched
+  })
+  for (const token of tokens) {
+    if (!token.map) continue
+    const start = starts[token.map[0]], end = starts[token.map[1]] ?? source.length
+    const raw = source.slice(start, end)
+    if (token.type === 'html_block') {
+      for (const match of raw.matchAll(/<!--[\s\S]*?-->/g)) ranges.push([start + match.index, start + match.index + match[0].length])
+    } else if (token.type === 'inline') md.inline.parse(raw, md, { sourceOffset: start }, [])
+  }
+  return ranges.sort((a, b) => b[0] - a[0]).reduce((text, [start, end]) => text.slice(0, start) + text.slice(end), source)
+}
+
 /** Same source, with only list content below the human's line excluded. */
 export function sourceAtDepth(source, depth) {
-  const clean = stripWalkthroughs(source).replace(/<!--[\s\S]*?-->/g, '')
+  const clean = stripNonrenderedComments(String(source))
   if (depth === 4) return clean
   const lines = clean.split('\n')
   const tokens = new MarkdownIt({ html: true }).parse(clean, {})
@@ -87,6 +113,21 @@ function sourceHeadings(source) {
 function headingForSlide(heading, lines, slide) {
   const explicit = lines[heading.map[0]].match(/\{[^}]*#([^\s}]+)/)?.[1]
   return explicit ? explicit === slide.id : (heading.title === slide.title || slide.sourceLine === heading.map[0] + 1)
+}
+
+/** Current source order, independent of which slides an older build contains. */
+export function sourceSlideOrder(source, slides) {
+  const lines = stripWalkthroughs(source).split('\n')
+  const used = new Set()
+  return sourceHeadings(source).map(heading => {
+    const explicit = lines[heading.map[0]].match(/\{[^}]*#([^\s}]+)/)?.[1]
+    const available = slides.filter(slide => !used.has(slide.id))
+    const slide = available.find(slide => slide.title === heading.title)
+      || available.find(slide => slide.sourceLine === heading.map[0] + 1)
+    const id = explicit || slide?.id || `heading:${heading.title}`
+    used.add(id)
+    return id
+  })
 }
 
 export function bindWalkthroughs(source, slides) {
