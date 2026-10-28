@@ -22,7 +22,8 @@ import {
 } from './TocTab'
 import { useFleetAgentsSelection, useFleetChatAgents } from '../fleet-data-adapter'
 // @ts-ignore — vanilla JS module
-import { getDeviceId } from '../fleet/fleet-data.mjs'
+import { getDeviceId, subscribe as subscribeFleet } from '../fleet/fleet-data.mjs'
+import { createVoiceBackendProbe, type VoiceBackendOption } from '../voiceBackendProbe'
 import { agentDisplayLabel } from '../shapes/fleet-utils'
 // @ts-ignore - vanilla JS module
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
@@ -54,7 +55,6 @@ const PREFS_SEARCH_TEXT: Record<PrefsSectionId, string> = {
   radio: 'radio agent subtitles card dwell',
   bots: 'bots self check countdown',
 }
-type VoiceBackendOption = { value: string; label: string; available: boolean }
 type SpeechRecognitionWindow = Window & {
   SpeechRecognition?: unknown
   webkitSpeechRecognition?: unknown
@@ -82,31 +82,51 @@ function isRunningBot(agent: any): boolean {
 // a backend that exists reads as a backend that does not exist: nothing to
 // click and nothing to read. That is the shape of the bug Skip hit with
 // Deepgram. `status` is what lets uncertainty say so instead of disappearing.
-function useVoiceBackends(): { backends: VoiceBackendOption[]; status: 'loading' | 'ready' | 'error' } {
+function useVoiceBackends(isOpen: boolean): { backends: VoiceBackendOption[]; status: 'loading' | 'ready' | 'error' } {
   const [backends, setBackends] = useState<VoiceBackendOption[]>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const refreshRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
-    let cancelled = false
-    fetch('/api/voice/backends')
-      .then(r => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then(data => {
-        if (cancelled) return
-        let next = (data?.backends || []).filter((b: VoiceBackendOption) => b?.available !== false)
+    let hasAnswer = false
+    const probe = createVoiceBackendProbe({
+      onBackends: backends => {
+        let next = backends.filter(b => b?.available !== false)
         const speechWindow = window as SpeechRecognitionWindow
         const hasBrowserSpeech = !!(speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition)
         next = next.filter((b: VoiceBackendOption) => b.value !== 'chrome' || hasBrowserSpeech)
         if (!next.some((b: VoiceBackendOption) => b.value === '')) next.unshift({ value: '', label: 'Off', available: true })
         setBackends(next)
         setStatus('ready')
-      })
-      .catch(() => {
-        if (cancelled) return
-        setBackends([])
-        setStatus('error')
-      })
-    return () => { cancelled = true }
+        hasAnswer = true
+      },
+      onError: () => {
+        // Discovery failure does not retract a previously confirmed option.
+        // The connection itself reports reachability when the user selects it.
+        if (!hasAnswer) setStatus('error')
+      },
+    })
+    const refresh = () => { void probe.refresh() }
+    const visible = () => { if (document.visibilityState === 'visible') refresh() }
+    refreshRef.current = refresh
+    const unsubscribe = subscribeFleet('connection', null, (event: { connected?: boolean }) => {
+      if (event.connected) refresh()
+    })
+    window.addEventListener('online', refresh)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', visible)
+    refresh()
+    return () => {
+      refreshRef.current = null
+      unsubscribe()
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', visible)
+      probe.dispose()
+    }
   }, [])
+
+  useEffect(() => { if (isOpen) refreshRef.current?.() }, [isOpen])
 
   return { backends, status }
 }
@@ -321,7 +341,7 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
   const runningBots = useFleetAgentsSelection(agents => agents.filter(isRunningBot), [])
   // Labels are told apart against every name; this updates when a name does.
   const agents = useFleetChatAgents()
-  const { backends: voiceBackends, status: voiceBackendsStatus } = useVoiceBackends()
+  const { backends: voiceBackends, status: voiceBackendsStatus } = useVoiceBackends(prefs.openSections.includes('voice'))
 
   useEffect(() => subscribePref(() => setPrefs(readAll())), [])
 

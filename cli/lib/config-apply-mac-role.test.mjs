@@ -8,6 +8,24 @@ import { validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigra
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
+
+test('role voice apply can remove only the direct endpoint and keeps the local bridge', () => {
+  const current = { ...structuredClone(before), deepgramBridgeUrl: 'ws://127.0.0.1:8180', deepgramDirectUrl: 'wss://voice.example.test' }
+  const proposed = structuredClone(current)
+  delete proposed.deepgramDirectUrl
+  assert.deepEqual(validateMacRoleConfigChange(current, proposed), { added: [], voiceDirectCleared: true })
+  for (const mutate of [
+    config => { config.deepgramDirectUrl = '' },
+    config => { config.deepgramDirectUrl = 'wss://another.example.test' },
+    config => { config.deepgramBridgeUrl = 'ws://127.0.0.1:9999' },
+    config => { config.tokenGating = false },
+    config => { config.hostedEvents.bindings.pop() },
+  ]) {
+    const unsafe = structuredClone(proposed)
+    mutate(unsafe)
+    assert.throws(() => validateMacRoleConfigChange(current, unsafe))
+  }
+})
 const desired = () => ({ ...structuredClone(before), hostedEvents: { ...structuredClone(before.hostedEvents), bindings: [...structuredClone(before.hostedEvents.bindings), binding('fleet:new', 'session_new')] } })
 
 const openaiBefore = () => ({ ...structuredClone(before), hostedEvents: { ...structuredClone(before.hostedEvents), bindings: [
