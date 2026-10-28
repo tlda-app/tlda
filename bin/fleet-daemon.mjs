@@ -1466,7 +1466,7 @@ gooseSupervisor = createGooseSupervisor({
 agySupervisor = createAgySupervisor({
   transcriptPathAllowed: jsonlIngestor.transcriptPathAllowed,
   log,
-  getAgents: () => agents,
+  getAgents: currentJsonlBindingAgents,
   bufferActivity,
   isNoise: base => ACTIVITY_NOISE.has(base),
 })
