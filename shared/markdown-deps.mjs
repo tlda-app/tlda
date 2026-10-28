@@ -235,7 +235,7 @@ function isReferencedAsset(targetRel) {
  * post-filter on the result — the latter leaves whatever the excluded file itself
  * referenced in the closure.
  */
-export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavigationLinks = true, exclude = [] } = {}) {
+export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavigationLinks = true, exclude = [], diskCapture = false } = {}) {
   const root = path.resolve(sourceDir)
   const excluded = rel => exclude.some(prefix => rel === prefix || rel.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`))
   const main = String(mainFile || '').replace(/\\/g, '/').replace(/^\/+/, '')
@@ -279,6 +279,20 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
   // statement wins. The resulting dangling link is the build-provisioning gap reported
   // separately for `_extensions`, not something to paper over here.
   const realRoot = (() => { try { return fs.realpathSync(root) } catch { return root } })()
+  const captureFiles = new Set()
+  const watchFiles = new Set()
+  // A disk capture must carry Git's symlink entries and canonical targets,
+  // never `git add dir-link/file` (Git refuses that path). Resolve before
+  // reading: lexical containment alone does not contain a directory alias.
+  const rememberDiskMember = rel => {
+    const paths = diskMemberPaths(rel, realRoot, excluded)
+    if (!paths) return null
+    for (const file of paths) watchFiles.add(file)
+    const abs = path.resolve(root, rel)
+    const exists = fs.existsSync(abs) && fs.statSync(abs).isFile()
+    if (exists) for (const file of paths) captureFiles.add(file)
+    return exists
+  }
   const admitLinkTarget = rel => {
     const abs = path.resolve(root, rel)
     let real
@@ -305,7 +319,9 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
     const rel = path.relative(root, abs).replace(/\\/g, '/')
     if (!rel || rel.startsWith('../') || path.isAbsolute(rel)) continue
     if (excluded(rel)) continue
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+    const exists = diskCapture ? rememberDiskMember(rel) : fs.existsSync(abs) && fs.statSync(abs).isFile()
+    if (exists === null) continue
+    if (!exists) {
       missing.push({ from: current, ref: current, path: rel })
       continue
     }
@@ -331,7 +347,10 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
       if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) continue
       // Before the existence check: an excluded reference is not a missing one.
       if (excluded(targetRel)) continue
-      if (!fs.existsSync(targetAbs) || !fs.statSync(targetAbs).isFile()) {
+      if (diskCapture && !isMarkdownPath(targetRel) && !isReferencedAsset(targetRel)) continue
+      const exists = diskCapture ? rememberDiskMember(targetRel) : fs.existsSync(targetAbs) && fs.statSync(targetAbs).isFile()
+      if (exists === null) continue
+      if (!exists) {
         missing.push({ from: rel, ref: dep.ref, path: targetRel })
         continue
       }
@@ -355,7 +374,29 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
     assets: [...assets].sort(),
     files: [...markdown, ...assets].sort(),
     missing,
+    ...(diskCapture ? { captureFiles: [...captureFiles].sort(), watchFiles: [...watchFiles].sort() } : {}),
   }
+}
+
+function diskMemberPaths(member, root, excluded, seen = new Set()) {
+  const relative = path.relative(root, path.resolve(root, member)).replace(/\\/g, '/')
+  if (!relative || relative === '..' || relative.startsWith('../') || path.isAbsolute(relative) || excluded(relative) || seen.has(relative)) return null
+  seen.add(relative)
+  const parts = relative.split('/')
+  for (let i = 1; i <= parts.length; i++) {
+    const prefix = parts.slice(0, i).join('/')
+    if (excluded(prefix)) return null
+    let entry
+    try { entry = fs.lstatSync(path.join(root, prefix)) } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') break
+      throw error
+    }
+    if (!entry.isSymbolicLink()) continue
+    const target = path.resolve(root, path.dirname(prefix), fs.readlinkSync(path.join(root, prefix)), ...parts.slice(i))
+    const paths = diskMemberPaths(path.relative(root, target).replace(/\\/g, '/'), root, excluded, seen)
+    return paths && [prefix, ...paths]
+  }
+  return [relative]
 }
 
 async function isFile(path) {

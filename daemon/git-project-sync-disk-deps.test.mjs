@@ -1,0 +1,92 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+
+// An explicit module selector permits the same assertions against the old
+// production module as a counterfactual; it changes no implementation state.
+const { createGitProjectSync } = await import(process.env.TLDA_SYNC_TEST_MODULE || './git-project-sync.mjs')
+const run = promisify(execFile)
+async function project(t) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'tlda-disk-deps-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const sourceDir = path.join(dir, 'source')
+  const remote = path.join(dir, 'remote.git')
+  const git = async (...args) => (await run('git', args, { cwd: sourceDir, encoding: 'utf8' })).stdout.trim()
+  await run('git', ['init', '--bare', remote])
+  await run('git', ['init', '-b', 'main', sourceDir])
+  await git('config', 'user.name', 'source control')
+  await git('config', 'user.email', 'source@example.test')
+  await git('remote', 'add', 'tlda', remote)
+  const write = async (file, body) => {
+    await mkdir(path.dirname(path.join(sourceDir, file)), { recursive: true })
+    await writeFile(path.join(sourceDir, file), body)
+  }
+  await write('decks/lesson.qmd', '# Lesson\n')
+  await write('.gitignore', 'decks/ignored.qmd\n')
+  await write('.closure', 'excluded\n')
+  await git('add', '.')
+  await git('commit', '-m', 'base')
+  const sync = createGitProjectSync({ sourceDir, project: 'lesson', daemonId: 'control', bindingId: 'control', documentRoots: ['decks/lesson.qmd'], log: { info() {}, warn() {} } })
+  await sync.standOnWorkBranch()
+  return { dir, sourceDir, git, write, sync }
+}
+
+test('ordinary submit captures a new include and its literal reads, leaving scratch and ignored files untracked', async t => {
+  const { git, write, sync } = await project(t)
+  await write('decks/lesson.qmd', '# Lesson\n{{< include inputs/population.qmd >}}\n{{< include ignored.qmd >}}\n')
+  await write('decks/inputs/population.qmd', '```{r}\nsource("R/loader.R")\n```\n')
+  await write('R/loader.R', 'read.csv("data/population.csv")\n')
+  await write('data/population.csv', 'group,total\nA,12\n')
+  await write('decks/ignored.qmd', 'ignored\n')
+  await write('notes.qmd', 'unrelated working record\n')
+  const result = await sync.editClusterSettled()
+  assert.equal(result.status, 'SubmittedToBuildQueue')
+  for (const file of ['decks/inputs/population.qmd', 'R/loader.R', 'data/population.csv']) {
+    assert.equal(await git('show', `${result.revision}:${file}`), await git('show', `HEAD:${file}`))
+  }
+  assert.match(await git('status', '--porcelain'), /\?\? notes.qmd/)
+  await assert.rejects(git('cat-file', '-e', `${result.revision}:decks/ignored.qmd`))
+  await assert.rejects(git('cat-file', '-e', 'HEAD:notes.qmd'))
+})
+
+test('creating a previously missing include is watched and recovered without another root edit', async t => {
+  const { git, write, sync } = await project(t)
+  await write('decks/lesson.qmd', '# Lesson\n{{< include inputs/later.qmd >}}\n')
+  await sync.editClusterSettled()
+  const watched = await (sync.watchedMembers ? sync.watchedMembers() : sync.members())
+  assert.ok(watched.includes('decks/inputs/later.qmd'), 'creation of the missing dependency must be watched')
+  await write('decks/inputs/later.qmd', 'later content\n')
+  assert.deepEqual(await sync.dirtyTrackedMembers(), ['decks/inputs/later.qmd'])
+  const result = await sync.editClusterSettled()
+  assert.equal(await git('show', `${result.revision}:decks/inputs/later.qmd`), 'later content')
+  assert.equal(await git('status', '--porcelain'), '')
+})
+
+test('directory aliases capture contained targets but do not bypass excluded or book-owned paths', async t => {
+  const { dir, sourceDir, git, write, sync } = await project(t)
+  await write('decks/lesson.qmd', [
+    '# Lesson', '{{< include alias/new.qmd >}}', '{{< include hidden/skip.qmd >}}',
+    '{{< include library/override.qmd >}}', '{{< include outside/nope.qmd >}}', '',
+  ].join('\n'))
+  await write('inputs/new.qmd', 'contained\n')
+  await write('excluded/skip.qmd', '{{< include must-not-be-captured.qmd >}}\n')
+  await write('decks/must-not-be-captured.qmd', 'excluded child\n')
+  await write('shared/override.qmd', 'protected\n')
+  await mkdir(path.join(dir, 'outside'))
+  await writeFile(path.join(dir, 'outside/nope.qmd'), '{{< include must-not-be-captured.qmd >}}\n')
+  for (const [link, target] of [['alias', '../inputs'], ['hidden', '../excluded'], ['library', '../shared'], ['outside', path.join(dir, 'outside')]]) {
+    await symlink(target, path.join(sourceDir, 'decks', link))
+  }
+  const result = await sync.editClusterSettled()
+  assert.equal(await git('show', `${result.revision}:inputs/new.qmd`), 'contained')
+  assert.equal(await git('show', `${result.revision}:decks/alias`), '../inputs')
+  for (const file of ['excluded/skip.qmd', 'shared/override.qmd', 'decks/must-not-be-captured.qmd']) {
+    await assert.rejects(git('cat-file', '-e', `${result.revision}:${file}`))
+    await assert.rejects(git('cat-file', '-e', `HEAD:${file}`))
+  }
+  await assert.rejects(git('cat-file', '-e', 'HEAD:decks/outside'))
+})

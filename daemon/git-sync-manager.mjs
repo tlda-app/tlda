@@ -655,7 +655,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       runtime.recoveryProbeRefused = false
     }
     async function refreshWatchedMembers() {
-      const next = new Set((await sync.members()).map(file => path.join(item.sourceDir, file)))
+      const next = new Set((await sync.watchedMembers()).map(file => path.join(item.sourceDir, file)))
       watchedMembers.clear()
       for (const file of next) watchedMembers.add(file)
     }

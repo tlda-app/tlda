@@ -27,6 +27,7 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 // keep-scanning rule inside a closure, and the dropped-document report all ask
 // the same question, so they ask it in one place.
 const DOCUMENT_FILE = /\.(?:tex|md|qmd)$/i
+const isBookLevelPath = file => file === '_quarto.yml' || file.startsWith('bin/') || file.startsWith('shared/') || file.startsWith('_extensions/')
 // The subject `filteredProjectCommit` writes on every revision-chain commit.
 // Named once because it is also how a work branch that is REALLY the chain is
 // recognised during migration — see adoptWorkBranch. Two copies of this string
@@ -895,7 +896,6 @@ export function createGitProjectSync({
       }
       for (const link of symlinkMembers) members.add(link)
 
-      const isBookLevelPath = file => file === '_quarto.yml' || file.startsWith('bin/') || file.startsWith('shared/') || file.startsWith('_extensions/')
       // A file under a book-owned path that has no base entry was authored by
       // this item room, so it cannot enter the item revision through closure.
       for (const member of [...members]) {
@@ -1080,8 +1080,8 @@ export function createGitProjectSync({
       // `-u` is the untracked exclusion: `add -A -- .` swept every untracked file
       // in the checkout — scratch files, editor droppings, anything they had not
       // chosen to track — into the commit and into their index besides. The cost
-      // is stated rather than discovered: a NEW file is not submitted until the
-      // author `git add`s it.
+      // is limited to unrelated files: newly referenced Markdown dependencies
+      // are named by the current root walk and passed as extraAdd below.
       // No `-- .` pathspec. In a repository with nothing tracked, `git add -u -- .`
       // fails the pathspec outright — "did not match any file(s) known to git",
       // exit 128 — while bare `git add -u` exits 0 and stages nothing, which is
@@ -1153,7 +1153,11 @@ export function createGitProjectSync({
     if (conflicts.length) return { ok: false, status: 'conflicted', conflicted: conflicts }
     // A merge the PERSON started is theirs to finish, and MERGE_HEAD is theirs too.
     if (await rev('MERGE_HEAD')) return { ok: false, status: 'merge-in-progress' }
-    const settledState = await settledCommit()
+    const diskMembers = diskSourceMembers().captureFiles
+    const untracked = diskMembers.length
+      ? new Set((await git(['ls-files', '--others', '--exclude-standard', '-z'])).stdout.split('\0').filter(Boolean))
+      : new Set()
+    const settledState = await settledCommit({ extraAdd: diskMembers.filter(file => untracked.has(file)) })
     if (!settledState) return { ok: false, status: 'empty-checkout' }
     const { commit: settled, members } = settledState
     let buildTreeCommit = null
@@ -2457,6 +2461,33 @@ export function createGitProjectSync({
     return (await git(['ls-tree', '-r', '--name-only', revision])).stdout.split('\n').filter(Boolean)
   }
 
+  function diskSourceMembers() {
+    // Reuse the membership walk, not a second file registry. A missing include
+    // is watched so creating it after the root save can settle on its own.
+    // Book-level content remains pinned to the immutable base in the filter;
+    // auto-capture cannot introduce a room's shared/bin/extension override.
+    const captureFiles = new Set()
+    const watchFiles = new Set()
+    const roots = configuredRoots.filter(file => /\.(?:md|markdown|qmd)$/i.test(file))
+    if (!roots.length) return { captureFiles: [], watchFiles: [] }
+    const closureConfig = readClosureConfig(sourceDir)
+    const config = findQuartoProjectConfigSync(sourceDir, { eligible: isAnyProjectConfig, fallback: true })
+    const manifestItems = config ? bookRootsFrom(config.parsed) : []
+    for (const root of roots) {
+      const closure = scanMarkdownDependencyClosure(root, sourceDir, {
+        diskCapture: true,
+        exclude: [...closureConfig.excludes, ...manifestItems.filter(item => item !== root)],
+      })
+      for (const file of closure.captureFiles) if (!isBookLevelPath(file)) captureFiles.add(file)
+      for (const file of closure.watchFiles) watchFiles.add(file)
+    }
+    return { captureFiles: [...captureFiles], watchFiles: [...watchFiles] }
+  }
+
+  async function watchedMembers() {
+    return [...new Set([...(await members()), ...diskSourceMembers().watchFiles])]
+  }
+
   /**
    * Tracked project members with uncommitted changes, for the missed-watch
    * recovery sweep. Read-only: it never settles, commits, or pushes.
@@ -2466,15 +2497,16 @@ export function createGitProjectSync({
    * precondition, so a path this returns is one `settle()` would act on rather
    * than refuse: wrong branch, merge in progress, and unmerged entries all
    * answer [] here instead of feeding a settle that refuses every sweep.
-   * Untracked files are excluded exactly as `settledCommit`'s `add -u` does.
+   * New files count only when the roots' current dependency walk reaches them.
    */
   async function dirtyTrackedMembers() {
-    const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=no', '--', '.'])
+    const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'])
     const records = status.stdout.split('\0').filter(Boolean)
     if (!records.length) return []
     if (await currentBranchRef() !== workBranchRef) return []
     if (await rev('MERGE_HEAD')) return []
     const changed = []
+    const untracked = new Set()
     for (let i = 0; i < records.length; i++) {
       const entry = records[i]
       const xy = entry.slice(0, 2)
@@ -2482,11 +2514,13 @@ export function createGitProjectSync({
       // `-z` reverses rename order to `R  new\0old\0`: skip the source record.
       if ((xy[0] === 'R' || xy[0] === 'C') && i + 1 < records.length) i++
       if (xy.includes('U')) return []
-      changed.push(file)
+      if (xy === '??') untracked.add(file)
+      else changed.push(file)
     }
-    if (!changed.length) return []
+    const additions = untracked.size ? diskSourceMembers().captureFiles.filter(file => untracked.has(file)) : []
+    if (!changed.length) return additions
     const tracked = new Set(await members())
-    return changed.filter(file => tracked.has(file))
+    return [...new Set([...changed.filter(file => tracked.has(file)), ...additions])]
   }
 
   return {
@@ -2507,6 +2541,7 @@ export function createGitProjectSync({
     headChanged: revision => serialized(() => headChanged(revision)),
     recover: options => serialized(() => recover(options)),
     members: () => serialized(members),
+    watchedMembers: () => serialized(watchedMembers),
     dirtyTrackedMembers: () => serialized(dirtyTrackedMembers),
     setDocumentRoots,
     fetchHead,
