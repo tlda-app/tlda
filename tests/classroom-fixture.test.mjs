@@ -12,6 +12,7 @@ import {
   renderHomeworkVariants,
   stageRenderedVariantAssets,
 } from './helpers/classroom-fixture.mjs'
+import { copyClassroomFiles } from '../cli/lib/classroom-render.mjs'
 
 // A course of its own, sharing no tooling with any other. Setup that only works
 // against one particular course passes nothing here.
@@ -134,6 +135,83 @@ for (const [resource, target, reason] of [
     }
   })
 }
+
+for (const [label, intermediate, target, bytes] of [
+  ['intermediate solution file', 'solutions.R', 'data/private.R', 'print("private answer")\n'],
+  ['intermediate solution directory', 'solutions/starter.R', 'data/private.R', 'print("private answer")\n'],
+  ['intermediate document containing solutions', 'notes.qmd', 'data/private.R', '::: {.callout-solution}\nprivate answer\n:::\n'],
+]) {
+  test(`setup resource staging refuses ${label} before flattening links`, () => {
+    const root = tempDir('tlda-resource-chain-')
+    const source = path.join(root, 'source'), out = path.join(root, 'out')
+    try {
+      fs.cpSync(COURSE, source, { recursive: true })
+      const config = YAML.parse(fs.readFileSync(path.join(source, '_quarto.yml'), 'utf8'))
+      config.project.resources = ['homework/starter.R']
+      fs.writeFileSync(path.join(source, '_quarto.yml'), YAML.stringify(config))
+      fs.mkdirSync(path.dirname(path.join(source, intermediate)), { recursive: true })
+      fs.mkdirSync(path.join(source, 'data'), { recursive: true })
+      fs.writeFileSync(path.join(source, target), bytes)
+      fs.symlinkSync(path.relative(path.dirname(path.join(source, intermediate)), path.join(source, target)), path.join(source, intermediate))
+      fs.symlinkSync(`../${intermediate}`, path.join(source, 'homework/starter.R'))
+      assert.throws(() => generateClassroomFixture({ sourceRoot: source, outDir: out, ...TOOLING }),
+        label.includes('containing') ? /contains solution blocks/ : /authored master or solution/)
+      assert.equal(fs.existsSync(path.join(out, 'homework/starter.R')), false)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+}
+
+test('setup resource staging refuses an intermediate solution directory link', () => {
+  const root = tempDir('tlda-resource-directory-chain-')
+  const source = path.join(root, 'source'), out = path.join(root, 'out')
+  try {
+    fs.cpSync(COURSE, source, { recursive: true })
+    const config = YAML.parse(fs.readFileSync(path.join(source, '_quarto.yml'), 'utf8'))
+    config.project.resources = ['homework/assets/starter.R']
+    fs.writeFileSync(path.join(source, '_quarto.yml'), YAML.stringify(config))
+    fs.mkdirSync(path.join(source, 'data'), { recursive: true })
+    fs.writeFileSync(path.join(source, 'data/starter.R'), 'print("private answer")\n')
+    fs.symlinkSync('data', path.join(source, 'solutions'))
+    fs.symlinkSync('solutions', path.join(source, 'alias'))
+    fs.symlinkSync('../alias', path.join(source, 'homework/assets'))
+    assert.throws(() => generateClassroomFixture({ sourceRoot: source, outDir: out, ...TOOLING }), /authored master or solution/)
+    assert.equal(fs.existsSync(path.join(out, 'homework/assets/starter.R')), false)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('setup resource staging keeps safe link chains and directory aliases', () => {
+  const root = tempDir('tlda-resource-safe-chain-')
+  const source = path.join(root, 'source'), out = path.join(root, 'out')
+  try {
+    fs.cpSync(COURSE, source, { recursive: true })
+    const config = YAML.parse(fs.readFileSync(path.join(source, '_quarto.yml'), 'utf8'))
+    config.project.resources = ['./homework/starter.R', './homework/data/example.csv', './data/example.csv']
+    fs.writeFileSync(path.join(source, '_quarto.yml'), YAML.stringify(config))
+    fs.mkdirSync(path.join(source, 'data'), { recursive: true })
+    fs.writeFileSync(path.join(source, 'data/student.R'), 'print("student starter")\n')
+    fs.writeFileSync(path.join(source, 'data/example.csv'), 'x\n1\n')
+    fs.symlinkSync(path.join(source, 'data/student.R'), path.join(source, 'intermediate.R'))
+    fs.symlinkSync('../intermediate.R', path.join(source, 'homework/starter.R'))
+    fs.symlinkSync('../data', path.join(source, 'homework/data'))
+    const staged = generateClassroomFixture({ sourceRoot: source, outDir: out, ...TOOLING })
+    const linked = path.join(root, 'linked-source')
+    // Setup enumerates the staged tree with these normalized names before
+    // linking it. A declared ./ spelling must select the same actual file.
+    copyClassroomFiles(out, linked, file => staged.copiedFiles.includes(file))
+    for (const [file, target] of [['homework/starter.R', 'data/student.R'], ['homework/data/example.csv', 'data/example.csv'], ['data/example.csv', 'data/example.csv']]) {
+      assert.deepEqual(fs.readFileSync(path.join(linked, file)), fs.readFileSync(path.join(source, target)))
+      assert.ok(staged.copiedFiles.includes(file), `${file} matches setup's enumerated source path`)
+      assert.deepEqual(fs.readFileSync(path.join(out, file)), fs.readFileSync(path.join(source, target)))
+      assert.equal(fs.lstatSync(path.join(out, file)).isSymbolicLink(), false)
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test('declared book filters carry once even when the solution filter is also supplied explicitly', () => {
   const source = tempDir('tlda-classroom-carry-source-')

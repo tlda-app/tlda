@@ -38,6 +38,27 @@ function copyFile(root, out, relativePath) {
   fs.copyFileSync(source, destination)
 }
 
+// Staging dereferences links. Keep each spelling traversed before the copy
+// erases it, including links in a resource's directory path.
+function resourceProvenance(sourceRoot, resource) {
+  const root = fs.realpathSync(sourceRoot)
+  const namedRoot = path.resolve(sourceRoot)
+  let current = path.normalize(resource)
+  const paths = []
+  for (;;) {
+    if (paths.includes(current)) throw new Error(`project resource link cycle: ${[...paths, current].join(' -> ')}`)
+    paths.push(current)
+    const parts = current.split(path.sep)
+    const index = parts.findIndex((_, i) => fs.lstatSync(path.join(root, ...parts.slice(0, i + 1))).isSymbolicLink())
+    if (index < 0) return paths
+    const link = path.join(root, ...parts.slice(0, index + 1))
+    let target = path.resolve(path.dirname(link), fs.readlinkSync(link))
+    if (target.startsWith(`${namedRoot}${path.sep}`)) target = path.join(root, path.relative(namedRoot, target))
+    if (!target.startsWith(`${root}${path.sep}`)) throw new Error(`project resource escapes the source root: ${resource}`)
+    current = path.join(path.relative(root, target), ...parts.slice(index + 1))
+  }
+}
+
 function copyTree(root, out, relativePath, copiedFiles = null) {
   const source = path.join(root, relativePath)
   if (!fs.existsSync(source)) return false
@@ -453,12 +474,12 @@ export function generateClassroomFixture({
     if (!fs.statSync(actual).isFile()) throw new Error(`project resource must name a literal project file: ${resource}`)
     // Staging copies links as regular files. Classify the original target
     // before that provenance is lost from the source project we will freeze.
-    const original = path.relative(realSourceRoot, actual)
+    const provenance = [resource, path.relative(realSourceRoot, actual), ...resourceProvenance(sourceRoot, resource)]
     if (actual === fs.realpathSync(path.join(sourceRoot, selectedHomework))
-      || [resource, original].some(file => /(?:^|[/. _-])solutions?(?:[/. _-]|$)/i.test(file))) {
+      || provenance.some(file => /(?:^|[/. _-])solutions?(?:[/. _-]|$)/i.test(file))) {
       throw new Error(`project resource names an authored master or solution: ${resource}`)
     }
-    if ([resource, original].some(file => /\.(?:qmd|md|rmd|html?)$/i.test(file))
+    if (provenance.some(file => /\.(?:qmd|md|rmd|html?)$/i.test(file))
       && /(?:^\s*:::+[^\n]*\b(?:callout-solution|solution)\b|\bclass\s*=\s*["'][^"']*\b(?:callout-solution|solution)\b)/mi.test(readText(actual))) {
       throw new Error(`project resource contains solution blocks: ${resource}`)
     }
@@ -473,7 +494,7 @@ export function generateClassroomFixture({
     ...includes,
   ])) {
     copyFile(sourceRoot, outDir, relativePath)
-    copiedFiles.add(relativePath)
+    copiedFiles.add(path.normalize(relativePath))
   }
   // The filters the book and the document's metadata chain declare for the
   // html render travel with the fixture: the generated render config below
