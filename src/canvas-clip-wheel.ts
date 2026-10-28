@@ -8,6 +8,12 @@ type CanvasClipCameraOptions = {
   zoomSteps?: number[]
 }
 
+export function canvasClipWheelViewportHost(target: Element, docview: Element): HTMLElement | null {
+  const closestViewport = target.closest<HTMLElement>('[data-viewport-id]')
+  if (closestViewport && docview.contains(closestViewport)) return closestViewport
+  return docview.querySelector<HTMLElement>('[data-viewport-id]')
+}
+
 export function isCanvasClipWheelMessage(
   data: unknown,
   viewportId: string,

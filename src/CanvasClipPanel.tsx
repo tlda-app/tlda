@@ -31,7 +31,7 @@ import {
   viewportFrameLayerId,
 } from './wm/editor-wm'
 import { VisibilityViewportProvider } from './shapes/useIsInViewport'
-import { canvasClipPanCamera, canvasClipWheelCamera, isCanvasClipWheelMessage } from './canvas-clip-wheel'
+import { canvasClipPanCamera, canvasClipWheelCamera, canvasClipWheelViewportHost, isCanvasClipWheelMessage } from './canvas-clip-wheel'
 import { createCanvasClipShapePredicate } from './canvas-clip-shape-predicate'
 import { attachCanvasClipInput } from './canvas-clip-input'
 import './CanvasClipPanel.css'
@@ -223,7 +223,7 @@ export function CanvasClipPanel({
 
       const docview = target.closest('.fleet-docview') as HTMLElement | null
       if (docview) {
-        const viewportHost = (target.closest('[data-viewport-id]') || docview.querySelector('[data-viewport-id]')) as HTMLElement | null
+        const viewportHost = canvasClipWheelViewportHost(target, docview)
         const nestedViewportId = viewportHost?.dataset.viewportId as TLViewportId | undefined
         if (!nestedViewportId) return
         const registered = getOptionalCanvasClipViewport(mainEditor, nestedViewportId)

@@ -74,6 +74,7 @@ import {
 } from '../wm/fleet-hud-layer'
 import type { FleetHudLayerState } from '../wm/fleet-hud-layer'
 import { getEditorWMCore } from '../wm/editor-wm'
+import { syncCanvasClipViewportCameraIfNeeded } from '../wm/canvas-clip-panel'
 import { FLEET_HUD_RESET_EVENT, FLEET_HUD_TOGGLE_EVENT, FLEET_HUD_WRAP_EVENT, setHudEditor, type FleetHudWrapDetail } from '../wm/editor-host-bridge'
 import { readFleetHudExpanded, resolveFleetHudToggle, writeFleetHudExpanded } from '../wm/fleet-hud-state'
 import { probe } from '../perf-probe'
@@ -1376,9 +1377,15 @@ export function FleetHUD({
     let lastViewportCamera: { x: number; y: number; z: number } | null = null
 
     const syncViewportIfChanged = (camera: { x: number; y: number; z: number }) => {
-      if (lastViewportCamera && lastViewportCamera.x === camera.x && lastViewportCamera.y === camera.y && lastViewportCamera.z === camera.z) return true
-      lastViewportCamera = { x: camera.x, y: camera.y, z: camera.z }
-      return syncCanvasClipPanelViewportCamera(viewportId, camera)
+      return syncCanvasClipViewportCameraIfNeeded(
+        lastViewportCamera,
+        camera,
+        readViewportCamera,
+        nextCamera => {
+          lastViewportCamera = { x: nextCamera.x, y: nextCamera.y, z: nextCamera.z }
+          return syncCanvasClipPanelViewportCamera(viewportId, nextCamera)
+        },
+      )
     }
 
     const readViewportCamera = (): CameraLike | null => {

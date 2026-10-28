@@ -35,6 +35,18 @@ export function sameCanvasClipCamera(a: Camera | null, b: Camera) {
 	return !!a && a.x === b.x && a.y === b.y && a.z === b.z
 }
 
+export function syncCanvasClipViewportCameraIfNeeded(
+	lastDesired: Camera | null,
+	desired: Camera,
+	readActual: () => Camera | null,
+	sync: (camera: Camera) => boolean,
+): boolean {
+	if (!sameCanvasClipCamera(lastDesired, desired) || !sameCanvasClipCamera(readActual(), desired)) {
+		return sync(desired)
+	}
+	return true
+}
+
 export function canvasClipSurfaceCamera(surface: CanvasClipWMSurface, fullViewport: boolean): Camera {
 	const transform = fullViewport
 		? surface.wm.transform(surface.layerId)
