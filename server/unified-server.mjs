@@ -139,6 +139,7 @@ import { classroomRoomAccess } from '../shared/classroom-rooms.mjs'
 import { roomAccessFor } from './lib/room-access.mjs'
 import * as tldaFeedback from './lib/tlda-feedback.mjs'
 import { injectBridge, injectSlidesBridge, injectChapterTitle } from './lib/html-injector.mjs'
+import { DECK_DEPTH_PREF, mayWriteDeckDepth } from '../shared/deck-workflow.mjs'
 import { injectPresentationSwitch } from './lib/presentation-switch.mjs'
 import { agentSpansCover, intersectAgentSpans, isChatHistoryEventType, resolveNameAt } from './lib/fleet-history.mjs'
 import { FleetStoreClient } from './lib/fleet-store-client.mjs'
@@ -8148,6 +8149,9 @@ async function dispatchFleetWsMessage(ws, msg) {
     if (!msg.user || typeof msg.user !== 'string') { error('prefs-set requires user'); return }
     if (!msg.key || typeof msg.key !== 'string') { error('prefs-set requires key'); return }
     if (msg.value === undefined) { error('prefs-set requires value'); return }
+    if (msg.key === DECK_DEPTH_PREF && !mayWriteDeckDepth(ws, msg.user)) {
+      error('Deck display depth can only be changed by that human in the app'); return
+    }
     await fleetStore.setFleetPref(msg.user, msg.key, msg.value)
     reply({ ok: true })
     return

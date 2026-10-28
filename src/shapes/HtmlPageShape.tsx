@@ -49,6 +49,7 @@ import { ExportPlayback } from '../recording/exportPlayback'
 import { presentationPath } from '../presentationRoute'
 import { clearHtmlHeadingOutline, setHtmlHeadingOutline } from '../htmlHeadingOutline'
 import { DeckMidLevel } from './DeckMidLevel'
+import { DeckWalkthrough } from '../DeckWorkflow'
 
 /** The app route this window opened, when it names one page of a document. */
 const APP_ROUTE = (() => { const route = presentationRoute(window.location.pathname, window.location.search); return route?.mode === 'app' && route.location ? route : null })()
@@ -717,6 +718,7 @@ function SpatialLodHtmlPage({ shape }: { shape: any }) {
   return (
     <>
       <HtmlPageComponent shape={shape} gestalt={deckSketch} />
+      {String(shape.props.url || '').includes('_tldaDeck=1') ? <DeckWalkthrough shape={shape} /> : null}
       {deckSketch ? <DeckMidLevel shape={shape} /> : null}
     </>
   )

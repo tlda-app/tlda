@@ -35,6 +35,9 @@ export interface DeckSlide {
   indexv: number
   title?: string
   id?: string
+  sourceLine?: number
+  /** Testing writing view only: room above this slide for its exact walkthrough. */
+  walkthroughHeight?: number
   /**
    * Measured content height in authored px, posted by the bridge once the
    * slide has settled (fonts, figures). Absent until then. The layout never
@@ -139,7 +142,8 @@ export function deckLayout(slides: DeckSlide[], options: DeckLayoutOptions): Dec
     const slideHeight = heights[i]
     const along = mode === 'horizontal' ? i * colStride : 0
     const down = mode === 'horizontal' ? 0 : stacked
-    stacked += slideHeight + height * gap
+    const nextWalkthrough = slides[i + 1]?.walkthroughHeight || 0
+    stacked += slideHeight + (nextWalkthrough > 0 ? Math.max(height * gap, nextWalkthrough + 48) : height * gap)
     return {
       index: slide.index,
       indexh: slide.indexh,
@@ -169,6 +173,8 @@ export interface DeckExtentSlide {
   indexh: number
   indexv: number
   id?: string
+  sourceLine?: number
+  walkthroughHeight?: number
   contentHeight?: number
 }
 

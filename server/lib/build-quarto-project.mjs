@@ -1,4 +1,5 @@
 import { parseCell } from '@observablehq/parser'
+import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
 import { execFile } from 'node:child_process'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -1175,6 +1176,8 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
     throw new Error(`[qmd] ${root}: the renderer did not provide its output path`)
   }
   const page = resolve(outputPath)
+  // Refuse before allocating a staging tree, including old retained renders.
+  assertNoWalkthrough(readFileSync(page, 'utf8'))
   const outputDirectory = dirname(page)
   const rootDirectory = dirname(resolve(projectDir, root))
   const rootRelativeDirectory = relative(resolve(projectDir), rootDirectory)

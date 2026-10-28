@@ -36,6 +36,7 @@ const DEFAULTS = {
   // are already in memory by then, and a camera that arrives and then corrects
   // itself is two jumps. See src/readingPosition.ts.
   'reading-positions': {} as Record<string, number>,
+  'deck-display-depths': {} as Record<string, import('./deck-display-depth').DeckDepthChoice>,
   // Default OFF (Skip, 2026-06-21): voice is opt-in, so a fresh/anonymous client
   // (incl. automated/Playwright tabs) never opens the paid Deepgram path on
   // defaults — that default was the source of the Deepgram cost. The user selects

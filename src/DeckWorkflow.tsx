@@ -1,0 +1,148 @@
+import { useContext, useEffect, useRef, useState } from 'react'
+import { HTMLContainer, stopEventPropagation, useEditor, useValue } from 'tldraw'
+import { ACTIVE_CONFIG, PAGES_FROM, STORE_HTTP } from './activeConfig'
+import { appendToken } from './authToken'
+import { ProjectContext } from './PanelContext'
+import { htmlIframeElements } from './htmlIframeRegistry'
+import { getHumanId, getAgent } from './fleet/fleet-data.mjs'
+import { getPref, setPref, subscribePref, whenPrefsLoaded } from './preferences'
+import { deckLayout, deckArrangementOptions, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
+import type { SvgDocument } from './loaders/types'
+import { effectiveDepth, bindWalkthroughs, slideSources, sourceAtDepth } from '../shared/deck-workflow.mjs'
+import { applyDeckDepths, clearDeckDepths, type DeckDepthChoice, type Depth, type DepthSelection } from './deck-display-depth'
+
+function useDeckSource(project: string, file: string, reload: unknown, revision?: string) {
+  const [state, setState] = useState({ source: '', error: '', loaded: false })
+  useEffect(() => {
+    setState({ source: '', error: '', loaded: false })
+    if (PAGES_FROM !== 'store' || !project || !file) return
+    const abort = new AbortController()
+    const query = revision ? `?revision=${encodeURIComponent(revision)}` : ''
+    void fetch(appendToken(`${STORE_HTTP}/api/projects/${encodeURIComponent(project)}/source/${encodeURIComponent(file)}${query}`), { signal: abort.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error(`Source ${file}: HTTP ${response.status}`)
+        const source = await response.text()
+        if (!abort.signal.aborted) setState({ source, error: '', loaded: true })
+      }).catch(error => {
+        if (!abort.signal.aborted) setState({ source: '', error: error.message, loaded: false })
+      })
+    return () => abort.abort()
+  }, [project, file, reload, revision])
+  return state
+}
+
+export function DeckWorkflowControls({ document, currentSlide, deckLoads }: {
+  document: SvgDocument; currentSlide: number; deckLoads: number
+}) {
+  const page = document.pages[0]
+  const slides = document.slideInfo?.[0]?.slides || []
+  const source = useDeckSource(document.name, page?.source?.file || '', `${page?.src} ${deckLoads}`)
+  const revision = document.slideInfo?.[0]?.build?.sourceRevision
+  const rendered = useDeckSource(revision ? document.name : '', page?.source?.file || '', `${page?.src} ${deckLoads}`, revision)
+  const [choice, setChoice] = useState<DeckDepthChoice>(() => getPref('deck-display-depths')[document.name] || {})
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    const read = () => setChoice(getPref('deck-display-depths')[document.name] || {})
+    const unsubscribe = subscribePref(read)
+    void whenPrefsLoaded().then(() => { read(); setReady(true) })
+    return unsubscribe
+  }, [document.name])
+  useEffect(() => {
+    const frames = [page?.shapeId, `${page?.shapeId}-writing`].flatMap(id => {
+      const doc = htmlIframeElements.get(id)?.contentDocument
+      return doc ? [doc] : []
+    })
+    frames.forEach(doc => applyDeckDepths(doc, choice))
+    return () => frames.forEach(clearDeckDepths)
+  }, [choice, page?.shapeId, deckLoads])
+
+  const id = slides[currentSlide]?.id || ''
+  const sources = source.loaded ? slideSources(source.source, slides) as Record<string, string | null> : {}
+  const shownSources = rendered.loaded ? slideSources(rendered.source, slides) as Record<string, string | null> : {}
+  const selection = (depth: Depth): DepthSelection => ({
+    depth,
+    source: Object.fromEntries(Object.entries(shownSources).map(([key, text]) => [key, text === null ? null : sourceAtDepth(text, depth)])),
+  })
+  const save = (next: DeckDepthChoice) => setPref('deck-display-depths', { ...getPref('deck-display-depths'), [document.name]: next })
+  const human = getAgent(getHumanId())?.human === true
+  const changes = source.loaded ? slides.flatMap((slide, index) => {
+    const selected = choice.slides?.[slide.id || ''] || choice.global
+    return selected && (sources[slide.id || ''] == null || selected.source[slide.id || ''] !== sourceAtDepth(sources[slide.id || ''], selected.depth))
+      ? [`${index + 1} (depth ${selected.depth})`] : []
+  }) : []
+  const disabled = !ready || !human || !rendered.loaded
+  return <div className="deck-workflow-controls" onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}>
+    <label>Deck depth <select aria-label="Deck display depth" value={choice.global?.depth || 4} disabled={disabled}
+      onChange={event => { if (event.nativeEvent.isTrusted) save({ ...choice, global: selection(Number(event.target.value) as Depth) }) }}>
+      <option value="2">2 · title + figure</option><option value="3">3 · main bullets</option><option value="4">4 · show all</option>
+    </select></label>
+    <label>Slide depth <select aria-label="Slide display depth" value={choice.slides?.[id]?.depth || 'inherit'} disabled={disabled || !id}
+      onChange={event => {
+        if (!event.nativeEvent.isTrusted) return
+        const next = { ...choice.slides }
+        if (event.target.value === 'inherit') delete next[id]
+        else next[id] = selection(Number(event.target.value) as Depth)
+        save({ ...choice, slides: next })
+      }}>
+      <option value="inherit">Inherit deck ({effectiveDepth({ global: choice.global }, id)})</option>
+      <option value="2">2 · title + figure</option><option value="3">3 · main bullets</option><option value="4">4 · show all</option>
+    </select></label>
+    {changes.length ? <span role="status">Content changed at or above your selected depth: slide {changes.join(', ')}.</span> : null}
+    {source.error ? <span role="status">{source.error}; depth comparison unavailable.</span> : null}
+    {!revision || rendered.error ? <span role="status">{rendered.error || 'Rendered source revision unavailable'}; depth selection unavailable.</span> : null}
+    <style>{`.deck-workflow-controls{position:fixed;left:16px;bottom:8px;display:flex;gap:8px;align-items:center;pointer-events:auto;font-size:12px;max-width:calc(100vw - 32px);flex-wrap:wrap}.deck-workflow-controls select{font:inherit;max-width:150px}.deck-workflow-controls [role=status]{color:#a34c00}`}</style>
+  </div>
+}
+
+export function DeckWalkthrough({ shape }: { shape: { id: string; props: { url?: string; source?: string } } }) {
+  const editor = useEditor()
+  const viewportHeight = useValue(`walkthrough-viewport-${shape.id}`, () => editor.getViewportScreenBounds().height / editor.getZoomLevel(), [editor, shape.id])
+  const context = useContext(ProjectContext)
+  const enabled = ACTIVE_CONFIG.name === 'testing' && PAGES_FROM === 'store' && String(shape.props.url).includes('_tldaDeck=1')
+  const project = context?.projectName || ''
+  const source = useDeckSource(enabled ? project : '', enabled ? shape.props.source || '' : '', shape.props.url)
+  const [rects, setRects] = useState<Array<DeckSlideRect & { id?: string; sourceLine?: number }>>([])
+  const container = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!enabled) return
+    const measured = (event: MessageEvent) => {
+      if (event.data?.type !== 'tlda-deck-extent' || event.data.shapeId !== shape.id) return
+      if (event.source !== htmlIframeElements.get(shape.id)?.contentWindow) return
+      const slides = withMeasuredHeights(event.data.slides || [])
+      const layout = deckLayout(slides, { width: event.data.width, height: event.data.height, ...deckArrangementOptions(shape.props.url || '') })
+      setRects(layout.rects.map((rect, i) => ({ ...rect, id: slides[i]?.id, sourceLine: slides[i]?.sourceLine })))
+    }
+    window.addEventListener('message', measured)
+    return () => window.removeEventListener('message', measured)
+  }, [enabled, shape.id, shape.props.url])
+  useEffect(() => {
+    if (!enabled || !container.current) return
+    const nodes = [...container.current.querySelectorAll<HTMLElement>('[data-walkthrough-index]')]
+    const measure = () => {
+      const heights = Object.fromEntries(nodes.map(node => [node.dataset.walkthroughIndex, Math.ceil(node.offsetHeight + Number(node.dataset.walkthroughClearance))]))
+      htmlIframeElements.get(shape.id)?.contentWindow?.postMessage({ type: 'tlda-walkthrough-heights', heights }, '*')
+    }
+    const observer = new ResizeObserver(measure)
+    nodes.forEach(node => observer.observe(node))
+    measure()
+    return () => observer.disconnect()
+  }, [enabled, shape.id, source, rects, viewportHeight])
+  if (!enabled || !source.loaded) return null
+  const blocks = bindWalkthroughs(source.source, rects)
+  return <HTMLContainer style={{ overflow: 'visible', pointerEvents: 'none' }}>
+    <div ref={container}>
+    {rects.map(rect => {
+      const text = blocks.filter(block => block.slide === rect.id).map(block => block.text).join('\n\n')
+      // Leave even a tall viewport's extra space above a fitted slide empty.
+      // Panning changes the camera position, not this distance: he pans up to
+      // read, while ordinary slide navigation never puts the words on screen.
+      const clearance = Math.max(32, (viewportHeight - rect.height) / 2 + 32)
+      return text ? <div key={rect.index} data-tlda-walkthrough-for={rect.id} data-walkthrough-index={rect.index} data-walkthrough-clearance={clearance} style={{
+        position: 'absolute', left: rect.x, top: rect.y - clearance, width: rect.width,
+        transform: 'translateY(-100%)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+        fontSize: 20, lineHeight: 1.4, color: 'var(--color-text, #333)',
+      }}>{text}</div> : null
+    })}
+    </div>
+  </HTMLContainer>
+}

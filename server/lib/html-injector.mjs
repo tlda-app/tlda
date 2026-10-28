@@ -1940,6 +1940,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // The page the parent last addressed: { section, index }. The only legitimate
   // moves in the strip are the parent's gotos, so this is where reveal belongs.
   var deckHeld = null;
+  var walkthroughHeights = {};
 
   // The pages reveal actually built, in the order it built them.
   //
@@ -2075,7 +2076,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     var slides = pages.map(function(page, i) {
       var el = deckSectionOf(page) || page;
       var at = Reveal.getIndices(el) || {};
-      return { index: i, indexh: at.h || 0, indexv: at.v || 0, id: el.id || '', contentHeight: heights[i] };
+      var entry = { index: i, indexh: at.h || 0, indexv: at.v || 0, id: el.id || '', contentHeight: heights[i] };
+      var heading = el.querySelector('h1[data-source-line],h2[data-source-line]');
+      if (heading && !heading.hasAttribute('data-source-file')) entry.sourceLine = Number(heading.getAttribute('data-source-line'));
+      if (params.get('_tldaWriting') === '1' && walkthroughHeights[i]) entry.walkthroughHeight = walkthroughHeights[i];
+      return entry;
     });
     // The authored slide size travels with the extent so the parent can compute
     // placement from this one message. Threading it through document state
@@ -2422,6 +2427,13 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // Registered outside init: a handshake arriving before Reveal is ready is
   // stored, not lost, and init() applies it.
   window.addEventListener('message', function(e) {
+    if (e.source === window.parent && e.data && e.data.type === 'tlda-walkthrough-heights' && params.get('_tldaWriting') === '1') {
+      var nextHeights = e.data.heights || {};
+      if (JSON.stringify(nextHeights) !== JSON.stringify(walkthroughHeights)) {
+        walkthroughHeights = nextHeights;
+        if (typeof Reveal !== 'undefined' && Reveal.isReady && Reveal.isReady()) reportDeckExtent();
+      }
+    }
     if (e.data && e.data.type === 'tlda-nav-active' && deckMode) setTldaNavActive(!!e.data.active);
   });
 

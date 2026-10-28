@@ -4,6 +4,7 @@ import { dirname, extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { streamChildOutput, childFailureDetail } from './child-output.mjs'
 import { DECK_PROFILE, qmdDeckRenderRoots } from '../../shared/qmd-deck-roots.mjs'
+import { prepareWalkthroughRender, finishDeckWorkflowOutput } from './deck-workflow-output.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -148,6 +149,7 @@ export async function compileQuartoRoot({
   if (withholdSolutions !== null) args.push('--metadata', `withhold-solutions:${withholdSolutions}`)
   log(`[quarto] ${args.join(' ')}`)
   const startedAt = Date.now()
+  const walkthrough = prepareWalkthroughRender(projectDir, root)
   const running = execFileAsync(quarto, args, { cwd: projectDir, maxBuffer: 32 * 1024 * 1024 })
   // Streamed, not buffered: a render runs for minutes and a build that narrates
   // to a buffer nobody reads is indistinguishable from a stalled one.
@@ -184,10 +186,12 @@ export async function compileQuartoRoot({
     throw wrapped
   } finally {
     detach()
+    walkthrough.restore()
   }
   // `execFileAsync` resolves only on status 0: reaching the parse means quarto
   // exited cleanly, and the status rides along so a count mismatch says that.
   const outputPath = outputPathFromStderr(output.stderr, { projectDir, root, stdout: output.stdout, status: 0 })
   assertQuartoOutputHasBody(outputPath, root)
+  finishDeckWorkflowOutput(outputPath, walkthrough.payloads)
   return { root, ms: Date.now() - startedAt, outputPath }
 }

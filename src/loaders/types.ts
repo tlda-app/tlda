@@ -73,6 +73,7 @@ export interface SlideInfo {
   variant?: 'slides'
   /** The source root rendered by this deck. */
   source?: { file?: string }
+  build?: { sourceRevision?: string }
 }
 
 export interface TargetInfo {

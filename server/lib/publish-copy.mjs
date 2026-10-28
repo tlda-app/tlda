@@ -10,6 +10,7 @@ import { writeDocumentManifest } from './document-manifest.mjs'
 import { decodeHtmlEntities, extractHtmlToc } from './html-toc-extractor.mjs'
 import { injectPublicationBridge } from './html-injector.mjs'
 import { injectFileAppSwitch } from './presentation-switch.mjs'
+import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
 
 
 /**
@@ -86,6 +87,14 @@ export function renderPublishedShell(source, config, { destinations = null } = {
 }
 
 export async function patchStagedTreeForDestination({ staging, distDir, configDir, publicationConfigDir = null, document = null }) {
+  async function checkPages(dir) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) await checkPages(path)
+      else if (/\.html?$/i.test(entry.name)) assertNoWalkthrough(await readFile(path, 'utf8'))
+    }
+  }
+  await checkPages(staging)
   const config = await publicationDestinationConfig(configDir)
   const destinations = publicationConfigDir ? [config, await publicationDestinationConfig(publicationConfigDir)] : null
   // Validate the same shell's exact destinations before copying any bytes.

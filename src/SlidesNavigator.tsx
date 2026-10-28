@@ -19,6 +19,7 @@ import { isDeckWritingShape, reconcileDeckWritingShape, writingLayoutForDocument
 import { spatialDeckStripInView } from './shapes/document-pages'
 import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIndex } from './useYjsSync'
 import { getRole } from './viewerRole'
+import { DeckWorkflowControls } from './DeckWorkflow'
 import {
   deckPositionKey,
   fragmentKeyForReport,
@@ -811,6 +812,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       style={containerStyle}
       className={`slides-navigator${writingInView ? ' slides-navigator--writing' : ''}`}
     >
+      <DeckWorkflowControls document={document} currentSlide={currentSlide} deckLoads={deckLoads} />
       {!embedded && document.deckLayout?.rects.length && (
         <button
           className="slides-arrangement-button"
