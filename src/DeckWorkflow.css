@@ -1,0 +1,47 @@
+/* The existing BookLayersControl badge/popup supplies type, palette and rows. */
+.deck-workflow-controls { pointer-events: none; }
+.deck-options-toolbar {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top) + var(--tlda-vv-top, 0px));
+  right: calc(62px + env(safe-area-inset-right) + var(--tlda-vv-right, 0px));
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+.deck-workflow-controls .bookLayersBadge {
+  border: 0;
+  background: none;
+  color: var(--tl-color-text);
+  padding: 4px;
+  font-size: 11px;
+  opacity: var(--ui-tone-dormant);
+  list-style: none;
+}
+.deck-workflow-controls summary::-webkit-details-marker { display: none; }
+.deck-workflow-controls details[open] > .bookLayersBadge,
+.deck-workflow-controls .bookLayersBadge:hover,
+.deck-workflow-controls .bookLayersBadge:focus-visible {
+  opacity: var(--ui-tone-active);
+}
+.deck-options[data-notices=true] > .bookLayersBadge { opacity: var(--ui-tone-rest); }
+.deck-workflow-controls .bookLayersPopup {
+  background: var(--tl-color-panel);
+  color: var(--tl-color-text);
+  top: calc(100% + 4px);
+  bottom: auto;
+  right: 0;
+  left: auto;
+}
+.deck-workflow-controls select { font: inherit; max-width: 150px; }
+.deck-workflow-controls [role=status] { display: block; padding: 4px 10px; }
+.deck-notice-marker { opacity: 1; font-size: 14px; }
+.deck-slide-depth {
+  position: fixed;
+  transform: translateX(-100%);
+}
+.deck-slide-depth > .bookLayersBadge { gap: 3px; }
+@media (pointer: coarse) {
+  .deck-workflow-controls .bookLayersBadge { min-height: 44px; }
+}

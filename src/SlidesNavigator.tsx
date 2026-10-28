@@ -756,6 +756,14 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     }
   }
 
+  const slideCorners = useValue(`deck-depth-corners-${document.name}`, () => {
+    const boxes = writingInView ? controlBoxes() : slideBoxes(documentForFit(document, grownRectsRef.current))
+    return boxes.map((box, index) => {
+      const point = editor.pageToScreen({ x: box.x + box.width, y: box.y })
+      return { index, x: point.x, y: point.y }
+    })
+  }, [editor, document, controlBoxes, writingInView, deckLoads])
+
   const containerStyle: React.CSSProperties = {
     position: 'fixed',
     inset: 0,
@@ -812,10 +820,9 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       style={containerStyle}
       className={`slides-navigator${writingInView ? ' slides-navigator--writing' : ''}`}
     >
-      <DeckWorkflowControls document={document} currentSlide={currentSlide} deckLoads={deckLoads} />
-      {!embedded && document.deckLayout?.rects.length && (
+      <DeckWorkflowControls document={document} slideCorners={slideCorners} deckLoads={deckLoads} arrangementControl={!embedded && document.deckLayout?.rects.length ? (
         <button
-          className="slides-arrangement-button"
+          className="bookLayersBadge slides-arrangement-button"
           onPointerDown={stopEventPropagation}
           onPointerUp={stopEventPropagation}
           onTouchStart={stopEventPropagation}
@@ -826,7 +833,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         >
           {writingInView ? 'Preview' : 'Writing'}
         </button>
-      )}
+      ) : null} />
       <button
         className="slides-nav-button slides-nav-button--prev"
         style={{ ...(isFirst ? disabledBtnStyle : btnStyle), left: 'max(72px, calc(env(safe-area-inset-left) + 72px))' }}
@@ -915,18 +922,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       {nav}
       <style>{`
         .slides-arrangement-button {
-          position: fixed;
-          left: calc(50% + 70px);
-          bottom: 0;
-          min-height: 28px;
-          border: 0;
-          background: transparent;
-          color: inherit;
-          font: inherit;
-          font-size: 12px;
           pointer-events: auto;
-          cursor: pointer;
-          opacity: 0.65;
         }
         .slides-navigator button:active {
           background: transparent !important;
