@@ -1148,6 +1148,26 @@ router.get('/:name/source-head', requireRead, async (req, res) => {
   }
 })
 
+// The accepted Git tree is the source closure, including figure inputs/media.
+router.get('/:name/source-changes', requireRead, async (req, res) => {
+  const { base, head } = req.query
+  if (![base, head].every(revision => typeof revision === 'string' && /^[0-9a-f]{40}$/i.test(revision))) {
+    return res.status(400).json({ error: 'base and head must be full source revision hashes' })
+  }
+  if (!await readProject(req.params.name)) return res.status(404).json({ error: 'Project not found' })
+  try {
+    const git = await (await sourceLifecycleStore(req.params.name)).gitRepository()
+    const accepted = await git.head(req.params.name)
+    if (!await git.isAncestor(base, accepted) || !await git.isAncestor(head, accepted)) {
+      return res.status(409).json({ error: `Cannot compare ${base} to ${head}: both revisions must belong to this project's accepted source history` })
+    }
+    res.set('Cache-Control', 'no-store')
+    res.json({ base, head, ...await git.diffRevisions(base, head) })
+  } catch (error) {
+    res.status(503).json({ error: `Source comparison unavailable: ${error.message}` })
+  }
+})
+
 router.get('/:name/remotes', requireRead, async (req, res) => {
   const send = req.app?.locals?.sendProjectSourceDaemon
   if (!send) return res.status(503).json({ error: 'project source daemon routing is not configured' })

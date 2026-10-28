@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
-import { applyDeckDepths, clearDeckDepths } from '../src/deck-display-depth'
+import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice } from '../src/deck-display-depth'
 import { deckLayout } from '../src/loaders/deckLayout'
+import { sourceAtDepth } from '../shared/deck-workflow.mjs'
 
 test('presentation depth hides only explicit bullet levels and keeps source/figures/descriptions', () => {
   const dom = new JSDOM('<div class="reveal"><section class="slide" id="s"><h2>Title</h2><div class="figure-description"><ul><li id="description">Authored description</li></ul></div><figure id="figure"><img src="plot.svg"></figure><ul id="main"><li>Main<ul id="sub"><li>Sub</li></ul></li></ul></section></div>')
@@ -40,4 +41,15 @@ test('a long above-slide walkthrough expands only the writing gap without overla
   assert.ok(writing.rects[1].y - 32 - 2000 > writing.rects[0].height)
   const preview = deckLayout(slides, { width: 1290, height: 1000 })
   assert.deepEqual(preview.rects.map(rect => rect.y), [0, 0])
+})
+
+test('dependency edits surface a notice while a root-only below-depth edit stays quiet', () => {
+  const root = 'decks/lesson.qmd'
+  const source = '## Figure\n{{< include plot.qmd >}}\n![plot](plot.svg)\n\n- Main\n  - Detail\n'
+  const changedDependencies = dependencyChangeNotice(root, [{ changed: ['plot.qmd', 'plot.svg'], deleted: [] }])
+  assert.match(changedDependencies, /Source dependencies changed since your depth selection: plot.qmd, plot.svg/)
+  assert.match(changedDependencies, /slide attribution is unavailable/)
+  assert.equal(sourceAtDepth(source, 3), sourceAtDepth(source.replace('Detail', 'New detail'), 3))
+  assert.equal(dependencyChangeNotice(root, [{ changed: [root], deleted: [] }]), '')
+  assert.match(dependencyChangeNotice(root, [{ changed: [], deleted: ['plot.svg'] }]), /plot.svg/)
 })

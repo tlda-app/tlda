@@ -6,25 +6,28 @@ import { ProjectContext } from './PanelContext'
 import { htmlIframeElements } from './htmlIframeRegistry'
 import { getHumanId, getAgent } from './fleet/fleet-data.mjs'
 import { getPref, setPref, subscribePref, whenPrefsLoaded } from './preferences'
+import { onBuildProgressSignal } from './useYjsSync'
 import { deckLayout, deckArrangementOptions, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
 import type { SvgDocument } from './loaders/types'
 import { effectiveDepth, bindWalkthroughs, slideSources, sourceAtDepth } from '../shared/deck-workflow.mjs'
-import { applyDeckDepths, clearDeckDepths, type DeckDepthChoice, type Depth, type DepthSelection } from './deck-display-depth'
+import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice, type DeckDepthChoice, type Depth, type DepthSelection } from './deck-display-depth'
 
 function useDeckSource(project: string, file: string, reload: unknown, revision?: string) {
-  const [state, setState] = useState({ source: '', error: '', loaded: false })
+  const [state, setState] = useState({ source: '', revision: '', error: '', loaded: false })
   useEffect(() => {
-    setState({ source: '', error: '', loaded: false })
+    setState({ source: '', revision: '', error: '', loaded: false })
     if (PAGES_FROM !== 'store' || !project || !file) return
     const abort = new AbortController()
     const query = revision ? `?revision=${encodeURIComponent(revision)}` : ''
     void fetch(appendToken(`${STORE_HTTP}/api/projects/${encodeURIComponent(project)}/source/${encodeURIComponent(file)}${query}`), { signal: abort.signal })
       .then(async response => {
         if (!response.ok) throw new Error(`Source ${file}: HTTP ${response.status}`)
+        const actualRevision = response.headers.get('X-TLDA-Source-Revision') || ''
+        if (revision && actualRevision !== revision) throw new Error(`Source ${file}: response does not identify the requested revision ${revision}`)
         const source = await response.text()
-        if (!abort.signal.aborted) setState({ source, error: '', loaded: true })
+        if (!abort.signal.aborted) setState({ source, revision: actualRevision, error: '', loaded: true })
       }).catch(error => {
-        if (!abort.signal.aborted) setState({ source: '', error: error.message, loaded: false })
+        if (!abort.signal.aborted) setState({ source: '', revision: '', error: error.message, loaded: false })
       })
     return () => abort.abort()
   }, [project, file, reload, revision])
@@ -36,17 +39,51 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads }: {
 }) {
   const page = document.pages[0]
   const slides = document.slideInfo?.[0]?.slides || []
-  const source = useDeckSource(document.name, page?.source?.file || '', `${page?.src} ${deckLoads}`)
+  const [sourceReload, setSourceReload] = useState(0)
+  useEffect(() => onBuildProgressSignal(() => setSourceReload(value => value + 1)), [])
+  const root = page?.source?.file || ''
+  const source = useDeckSource(document.name, root, `${page?.src} ${deckLoads} ${sourceReload}`)
   const revision = document.slideInfo?.[0]?.build?.sourceRevision
   const rendered = useDeckSource(revision ? document.name : '', page?.source?.file || '', `${page?.src} ${deckLoads}`, revision)
   const [choice, setChoice] = useState<DeckDepthChoice>(() => getPref('deck-display-depths')[document.name] || {})
   const [ready, setReady] = useState(false)
+  const [dependencyNotice, setDependencyNotice] = useState('')
   useEffect(() => {
     const read = () => setChoice(getPref('deck-display-depths')[document.name] || {})
     const unsubscribe = subscribePref(read)
     void whenPrefsLoaded().then(() => { read(); setReady(true) })
     return unsubscribe
   }, [document.name])
+  const selections = slides.map(slide => choice.slides?.[slide.id || ''] || choice.global).filter(Boolean) as DepthSelection[]
+  const baselines = JSON.stringify([...new Set(selections.map(selected => selected.revision || ''))].sort())
+  useEffect(() => {
+    const revisions = JSON.parse(baselines) as string[]
+    setDependencyNotice('')
+    if (!revisions.length) return
+    if (!source.loaded) {
+      setDependencyNotice('Source dependency comparison unavailable while source is loading.')
+      return
+    }
+    if (!source.revision || revisions.includes('')) {
+      setDependencyNotice('Source dependency comparison unavailable: a depth selection or current source has no exact source revision.')
+      return
+    }
+    const abort = new AbortController()
+    setDependencyNotice('Comparing source dependencies with your depth selection…')
+    void Promise.all(revisions.filter(base => base !== source.revision).map(async base => {
+      const query = new URLSearchParams({ base, head: source.revision })
+      const response = await fetch(appendToken(`${STORE_HTTP}/api/projects/${encodeURIComponent(document.name)}/source-changes?${query}`), { signal: abort.signal })
+      const diff = await response.json()
+      if (!response.ok) throw new Error(diff.error || `HTTP ${response.status}`)
+      if (diff.base !== base || diff.head !== source.revision || !Array.isArray(diff.changed) || !Array.isArray(diff.deleted)) throw new Error('Source comparison did not identify the requested revisions')
+      return diff
+    })).then(diffs => {
+      if (!abort.signal.aborted) setDependencyNotice(dependencyChangeNotice(root, diffs))
+    }).catch(error => {
+      if (!abort.signal.aborted) setDependencyNotice(`Source dependency comparison unavailable: ${error.message}`)
+    })
+    return () => abort.abort()
+  }, [baselines, source.loaded, source.revision, document.name, root])
   useEffect(() => {
     const frames = [page?.shapeId, `${page?.shapeId}-writing`].flatMap(id => {
       const doc = htmlIframeElements.get(id)?.contentDocument
@@ -61,6 +98,7 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads }: {
   const shownSources = rendered.loaded ? slideSources(rendered.source, slides) as Record<string, string | null> : {}
   const selection = (depth: Depth): DepthSelection => ({
     depth,
+    revision: rendered.revision,
     source: Object.fromEntries(Object.entries(shownSources).map(([key, text]) => [key, text === null ? null : sourceAtDepth(text, depth)])),
   })
   const save = (next: DeckDepthChoice) => setPref('deck-display-depths', { ...getPref('deck-display-depths'), [document.name]: next })
@@ -88,6 +126,7 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads }: {
       <option value="2">2 · title + figure</option><option value="3">3 · main bullets</option><option value="4">4 · show all</option>
     </select></label>
     {changes.length ? <span role="status">Content changed at or above your selected depth: slide {changes.join(', ')}.</span> : null}
+    {dependencyNotice ? <span role="status">{dependencyNotice}</span> : null}
     {source.error ? <span role="status">{source.error}; depth comparison unavailable.</span> : null}
     {!revision || rendered.error ? <span role="status">{rendered.error || 'Rendered source revision unavailable'}; depth selection unavailable.</span> : null}
     <style>{`.deck-workflow-controls{position:fixed;left:16px;bottom:8px;display:flex;gap:8px;align-items:center;pointer-events:auto;font-size:12px;max-width:calc(100vw - 32px);flex-wrap:wrap}.deck-workflow-controls select{font:inherit;max-width:150px}.deck-workflow-controls [role=status]{color:#a34c00}`}</style>

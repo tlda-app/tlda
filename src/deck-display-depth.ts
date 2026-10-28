@@ -1,8 +1,13 @@
 import { effectiveDepth } from '../shared/deck-workflow.mjs'
 
 export type Depth = 2 | 3 | 4
-export type DepthSelection = { depth: Depth; source: Record<string, string | null> }
+export type DepthSelection = { depth: Depth; source: Record<string, string | null>; revision?: string }
 export type DeckDepthChoice = { global?: DepthSelection; slides?: Record<string, DepthSelection> }
+
+export function dependencyChangeNotice(root: string, changes: Array<{ changed: string[]; deleted: string[] }>) {
+  const paths = [...new Set(changes.flatMap(diff => [...diff.changed, ...diff.deleted]))].filter(path => path !== root).sort()
+  return paths.length ? `Source dependencies changed since your depth selection: ${paths.join(', ')}. Figures or other visible content may have changed; slide attribution is unavailable.` : ''
+}
 
 /** Presentation CSS only. Source, descriptions and reader content stay intact. */
 export function applyDeckDepths(doc: Document, choice: DeckDepthChoice) {
