@@ -4,7 +4,7 @@ import { ACTIVE_CONFIG, PAGES_FROM, STORE_HTTP } from './activeConfig'
 import { appendToken } from './authToken'
 import { ProjectContext } from './PanelContext'
 import { htmlIframeElements } from './htmlIframeRegistry'
-import { getHumanId, getAgent } from './fleet/fleet-data.mjs'
+import { ensureFleetAgentsHeld, useFleetAgentsSelection, useFleetIdentity } from './fleet-data-adapter'
 import { getPref, setPref, subscribePref, whenPrefsLoaded } from './preferences'
 import { onBuildProgressSignal } from './useYjsSync'
 import { deckLayout, deckArrangementOptions, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
@@ -48,6 +48,11 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads }: {
   const [choice, setChoice] = useState<DeckDepthChoice>(() => getPref('deck-display-depths')[document.name] || {})
   const [ready, setReady] = useState(false)
   const [dependencyNotice, setDependencyNotice] = useState('')
+  const identity = useFleetIdentity()
+  const [ownAgent] = useFleetAgentsSelection(agents => agents.filter(agent => agent.id === identity.id), [identity.id])
+  useEffect(() => {
+    if (identity.id && ownAgent?.id !== identity.id) ensureFleetAgentsHeld([identity.id])
+  }, [identity.id, ownAgent])
   useEffect(() => {
     const read = () => setChoice(getPref('deck-display-depths')[document.name] || {})
     const unsubscribe = subscribePref(read)
@@ -103,14 +108,25 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads }: {
     source: Object.fromEntries(Object.entries(shownSources).map(([key, text]) => [key, text === null ? null : sourceAtDepth(text, depth)])),
   })
   const save = (next: DeckDepthChoice) => setPref('deck-display-depths', { ...getPref('deck-display-depths'), [document.name]: next })
-  const human = getAgent(getHumanId())?.human === true
+  const human = identity.identityResolved && !identity.needsIdentity && ownAgent?.id === identity.id && ownAgent?.human === true
   const changes = source.loaded ? slides.flatMap((slide, index) => {
     const selected = choice.slides?.[slide.id || ''] || choice.global
     return selected && (sources[slide.id || ''] == null || selected.source[slide.id || ''] !== sourceAtDepth(sources[slide.id || ''], selected.depth))
       ? [`${index + 1} (depth ${selected.depth})`] : []
   }) : []
   const sequenceNotices = source.loaded ? depthSequenceNotices(choice, source.source, slides) : []
-  const disabled = !ready || !human || !rendered.loaded
+  const disabledReasons: string[] = []
+  if (!ready) disabledReasons.push('Loading your display-depth preferences.')
+  if (!human) {
+    if (!identity.identityResolved) disabledReasons.push('Resolving your human identity.')
+    else if (!identity.id || identity.needsIdentity) disabledReasons.push('Choose your human identity before changing slide depth.')
+    else if (!ownAgent || ownAgent.id !== identity.id) disabledReasons.push(`The human record for ${identity.name || identity.id} is not available yet.`)
+    else disabledReasons.push('Only a human identity can change slide depth.')
+  }
+  if (!root) disabledReasons.push('The rendered deck does not identify its source file.')
+  else if (!revision) disabledReasons.push('The rendered deck does not identify its source revision.')
+  else if (!rendered.loaded) disabledReasons.push(rendered.error || 'Loading the rendered source for your depth selection.')
+  const disabled = disabledReasons.length > 0
   return <div className="deck-workflow-controls" onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}>
     <label>Deck depth <select aria-label="Deck display depth" value={choice.global?.depth || 4} disabled={disabled}
       onChange={event => { if (event.nativeEvent.isTrusted) save({ ...choice, global: selection(Number(event.target.value) as Depth) }) }}>
@@ -130,8 +146,8 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads }: {
     {changes.length ? <span role="status">Content changed at or above your selected depth: slide {changes.join(', ')}.</span> : null}
     {sequenceNotices.map(notice => <span key={notice} role="status">{notice}</span>)}
     {dependencyNotice ? <span role="status">{dependencyNotice}</span> : null}
+    {disabledReasons.map(reason => <span key={reason} role="status">{reason}</span>)}
     {source.error ? <span role="status">{source.error}; depth comparison unavailable.</span> : null}
-    {!revision || rendered.error ? <span role="status">{rendered.error || 'Rendered source revision unavailable'}; depth selection unavailable.</span> : null}
     <style>{`.deck-workflow-controls{position:fixed;left:16px;bottom:8px;display:flex;gap:8px;align-items:center;pointer-events:auto;font-size:12px;max-width:calc(100vw - 32px);flex-wrap:wrap}.deck-workflow-controls select{font:inherit;max-width:150px}.deck-workflow-controls [role=status]{color:#a34c00}`}</style>
   </div>
 }

@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { registerHooks } from 'node:module'
+
+// Mount the production controls and production identity/agent React hooks.
+// Substitute only app store/transport boundaries; no live UI acceptance claim.
+registerHooks({ load(url, context, next) {
+  const module = (source: string) => ({ format: 'module' as const, shortCircuit: true, source })
+  if (url.endsWith('.css')) return module('')
+  if (url.includes('/tldraw/dist') || url.includes('/tldraw/src/index')) return module('export const HTMLContainer=()=>null, useEditor=()=>null, useValue=()=>null, stopEventPropagation=()=>{}')
+  if (url.endsWith('/src/activeConfig.ts')) return module("export const ACTIVE_CONFIG={name:'testing'}, PAGES_FROM='store', STORE_HTTP='https://tlda.test'")
+  if (url.endsWith('/src/authToken.ts')) return module('export const appendToken=url=>url')
+  if (/\/src\/useYjsSync\.tsx?$/.test(url)) return module('export const onBuildProgressSignal=()=>()=>{}')
+  if (url.endsWith('/src/preferences.ts')) return module(`
+    export const getPref=()=>({}), setPref=()=>{globalThis.depthHarness.writes++}, subscribePref=()=>()=>{},
+      whenPrefsLoaded=()=>globalThis.depthHarness.prefsReady, loadPrefs=async()=>{};
+  `)
+  if (url.endsWith('/src/fleet/fleet-data.mjs')) return module(`
+    const h=globalThis.depthHarness;
+    export const init=async()=>{}, subscribe=(channel,filter,fn)=>h.subscribe(channel,fn),
+      getAgents=()=>h.agents, getAgent=id=>h.agents.find(a=>a.id===id), getAgentTotals=()=>({}),
+      getTasks=()=>[], getItems=()=>[], getHumanId=()=>h.identity.id, getHumanName=()=>h.identity.name,
+      isIdentityResolved=()=>h.identity.identityResolved, needsIdentity=()=>h.identity.needsIdentity,
+      ensureFleetAgentsHeld=ids=>h.lookups.push(ids), getLastEventId=()=>0;
+    ${['loadNextAgentsPage','hydrateFleetAgentsForFilter','login','registerHuman','sendMessage','receiveFilterEvents','matchesFilter','resolveFilter','respawnAgent','killSession','hibernateSession','spawnAgent','isConnected','injectOptimisticEvent','updateOptimisticEvent','removeOptimisticEvent','reconcileOptimistic','fleetEphemeral','fleetDurable','dismissItem'].map(name => `export const ${name}=()=>{};`).join('\n')}
+  `)
+  return next(url, context)
+} })
+
+test('late own human row enables mounted depth controls; loading and nonhuman states explain their refusal', async t => {
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://tlda.test/', pretendToBeVisual: true })
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: dom.window.localStorage })
+  const originalSetInterval = globalThis.setInterval
+  // Browser-owned telemetry timers are disposed with this DOM, as in a tab.
+  globalThis.setInterval = dom.window.setInterval.bind(dom.window) as any
+  let resolvePrefs!: () => void, resolveSource!: () => void
+  const prefsReady = new Promise<void>(resolve => { resolvePrefs = resolve })
+  const sourceReady = new Promise<void>(resolve => { resolveSource = resolve })
+  const subscribers = new Map<string, Set<(event: any) => void>>()
+  const human = 'fleet:existing-human'
+  const harness = {
+    identity: { id: human as string | null, name: 'existing-human', identityResolved: true, needsIdentity: false },
+    agents: [] as any[], lookups: [] as string[][], writes: 0, prefsReady,
+    subscribe(channel: string, fn: (event: any) => void) {
+      if (!subscribers.has(channel)) subscribers.set(channel, new Set())
+      subscribers.get(channel)!.add(fn)
+      return () => subscribers.get(channel)!.delete(fn)
+    },
+    emit(channel: string, event: any) { subscribers.get(channel)?.forEach(fn => fn(event)) },
+  }
+  Object.assign(globalThis, { depthHarness: harness })
+  const originalFetch = globalThis.fetch
+  const revision = '1'.repeat(40)
+  globalThis.fetch = async () => {
+    await sourceReady
+    return new Response('## A {#a}\n\n- Main\n', { headers: { 'X-TLDA-Source-Revision': revision } })
+  }
+  const React = await import('react')
+  Object.assign(globalThis, { React })
+  const { act, createElement } = React
+  const { createRoot } = await import('react-dom/client')
+  const { DeckWorkflowControls } = await import('../src/DeckWorkflow')
+  const root = createRoot(document.getElementById('root')!)
+  t.after(async () => { await act(async () => root.unmount()); globalThis.fetch = originalFetch; globalThis.setInterval = originalSetInterval; dom.window.close() })
+  const doc = { name: 'deck', pages: [{ source: { file: 'deck.qmd' }, shapeId: 'shape:deck' }], slideInfo: [{ slides: [{ id: 'a', title: 'A' }], build: { sourceRevision: revision } }] } as any
+  await act(async () => root.render(createElement(DeckWorkflowControls, { document: doc, currentSlide: 0, deckLoads: 0 })))
+  const selects = () => [...document.querySelectorAll<HTMLSelectElement>('.deck-workflow-controls select')]
+  const statuses = () => [...document.querySelectorAll('[role="status"]')].map(node => node.textContent).join(' ')
+  const pending = statuses()
+  await act(async () => { resolvePrefs(); resolveSource() })
+  console.log('ready source/prefs, missing own row:', JSON.stringify({ disabled: selects().map(node => node.disabled), status: statuses(), lookups: harness.lookups }))
+  assert.deepEqual(harness.lookups, [[human]], 'request only the existing own row, independent of roster pagination')
+  assert.match(pending, /preferences/)
+  assert.match(pending, /rendered source/)
+  assert.match(statuses(), /human record.*existing-human/i)
+  assert.ok(selects().every(node => node.disabled))
+  await act(async () => {
+    harness.agents = [{ id: human, human: true }]
+    harness.emit('agents', { agents: harness.agents })
+    await new Promise(resolve => setTimeout(resolve, 35))
+  })
+  console.log('own human row arrived without remount:', JSON.stringify({ disabled: selects().map(node => node.disabled), status: statuses() }))
+  assert.ok(selects().every(node => !node.disabled))
+  assert.equal(statuses(), '')
+  await act(async () => {
+    harness.agents = []
+    harness.emit('agents', { agents: [] })
+    await new Promise(resolve => setTimeout(resolve, 35))
+  })
+  assert.ok(selects().every(node => node.disabled))
+  assert.match(statuses(), /human record.*existing-human/i)
+  assert.deepEqual(harness.lookups, [[human], [human]], 'a dropped own row is requested again without changing identity')
+  await act(async () => {
+    harness.agents = [{ id: human, human: true }]
+    harness.emit('agents', { agents: harness.agents })
+    await new Promise(resolve => setTimeout(resolve, 35))
+  })
+  assert.ok(selects().every(node => !node.disabled))
+  // No automatic preference change, and synthetic changes remain untrusted.
+  await act(async () => selects()[0].dispatchEvent(new dom.window.Event('change', { bubbles: true })))
+  assert.equal(harness.writes, 0)
+  await act(async () => {
+    harness.agents = [{ id: 'fleet:agent', human: false }]
+    harness.identity = { ...harness.identity, id: 'fleet:agent', name: 'agent' }
+    harness.emit('identity', harness.identity)
+    harness.emit('agents', { agents: harness.agents })
+    await new Promise(resolve => setTimeout(resolve, 35))
+  })
+  assert.ok(selects().every(node => node.disabled))
+  assert.match(statuses(), /Only a human/)
+  await act(async () => {
+    harness.identity = { ...harness.identity, id: null, needsIdentity: true }
+    harness.emit('identity', harness.identity)
+  })
+  assert.ok(selects().every(node => node.disabled))
+  assert.match(statuses(), /Choose your human identity/)
+  assert.equal(harness.writes, 0)
+})
