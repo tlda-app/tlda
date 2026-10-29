@@ -1,100 +1,24 @@
 #!/bin/sh
-# class-publish <remote> [--dry-run]           # all ready in this course
-# class-publish <project> <remote> [--dry-run] # one item
-#
-# One remote posts the bound index course's ready materials and full schedule.
-# Project plus remote posts one book item. From any directory; no paths.
-#
-#   class-publish chapter-bootstrap-slides live
-#   class-publish chapter-bootstrap test
-#   class-publish index live --dry-run       # resolve and show, post nothing
-#
-# Skip, 2026-10-21: "class-publish <item-which-maybe-is-like-not-a-path ...
-# but-like-a-project-name> <live|test>" and "live|test can just be fucking
-# configured remotes for the fucking gh repo like don't have to be like,
-# hardcoded meanings".
-#
-# So <project> is a tlda book project name (what `tlda book path --list` and
-# bookcd know), and <remote> is a Git remote NAME configured in the website
-# checkout, whatever it is called. The course repository's remotes are not used.
-# The website checkout is where the course's own publisher
-# (bin/publish-item.sh, with its render gates and its push) does its work.
-#
-# Nothing here adds a remote, changes configuration, or supplies a credential.
-# The publisher requires one matching site checkout and its configured tracking
-# branch; it never assumes an origin remote or a main branch.
-set -u
-
-usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
+# class-publish <website-remote> [--dry-run] [--stage-only]
+# Reconcile the course site with the bound book's configured ready inventory.
+set -eu
 die() { printf 'class-publish: %s\n' "$*" >&2; exit 1; }
-
-DRY=; ALL=; PROJECT=; REMOTE=
+REMOTE=; DRY=; STAGE=
 for arg in "$@"; do
   case $arg in
-    --dry-run|-n) DRY=1 ;;
-    --all) ALL=1 ;;
-    -h|--help) usage; exit 0 ;;
-    --*) die "unknown option $arg (try --help)" ;;
-    *) if [ -z "$PROJECT" ]; then PROJECT=$arg; elif [ -z "$REMOTE" ]; then REMOTE=$arg; else die "usage: class-publish <project> <remote> [--dry-run]"; fi ;;
+    --dry-run|-n) DRY=--dry-run ;;
+    --stage-only) STAGE=--stage-only ;;
+    -h|--help) sed -n '2,3p' "$0" | sed 's/^# //'; exit 0 ;;
+    -*) die "unknown option $arg (try --help)" ;;
+    *) [ -z "$REMOTE" ] || die 'use class-publish <website-remote>; individual projects and paths are not publication inputs'; REMOTE=$arg ;;
   esac
 done
-[ -n "$PROJECT" ] || die 'no default website remote is configured for class-publish; use class-publish <website-remote> for all ready materials'
-READY=
-if [ -z "$REMOTE" ]; then REMOTE=$PROJECT; PROJECT=index; READY=1; fi
-
-# 1. The project's worktree, from tlda's own binding. Exact name only; a miss
-#    lists the names that contain what was typed, never a guess.
-# Book members, for the miss list: the index worktree's _quarto.yml book
-# chapters (uncommented, manifest order) named by the same rule the app uses,
-# basename without extension, plus each chapter's bound <chapter>-slides deck.
-# That keeps probes and test projects out of the suggestions; --all lists
-# every bound project instead.
-book_members() {
-  idx=$(tlda book path index 2>/dev/null) || return 0
-  while [ "$idx" != / ] && [ "$(basename "$(dirname "$idx")")" != _projects ]; do idx=$(dirname "$idx"); done
-  [ -f "$idx/_quarto.yml" ] || return 0
-  sed -E -n 's#^[[:space:]]*-[[:space:]]*(chapters|homework|exams)/([^[:space:]]*)\.qmd[[:space:]]*$#\2#p' "$idx/_quarto.yml" | while read -r name; do
-    printf '%s\n' "$name"
-    case $name in chapter-*) tlda book path "$name-slides" >/dev/null 2>&1 && printf '%s\n' "$name-slides" ;; esac
-  done
-}
-WT=$(tlda book path "$PROJECT" 2>/dev/null) || {
-  if [ -n "$ALL" ]; then NEAR=$(tlda book path --list 2>/dev/null | grep -i -- "$PROJECT"); WHAT="bound projects"
-  else NEAR=$(book_members | grep -i -- "$PROJECT"); WHAT="book items"; fi
-  [ -n "$NEAR" ] && die "no book project named '$PROJECT'. $WHAT containing it:
-$(printf '%s\n' "$NEAR" | sed 's/^/    /')
-  (--all searches every bound project)" || die "no book project named '$PROJECT' and no book item contains it (--all searches every bound project; tlda book path --list shows them)"
-}
-# tlda book path answers with the main file's directory; the worktree is the
-# _projects/<slug> ancestor.
-WT=$(cd "$WT" && pwd -P)
-while [ "$WT" != / ] && [ "$(basename "$(dirname "$WT")")" != _projects ]; do WT=$(dirname "$WT"); done
-[ "$WT" != / ] || die "'$PROJECT' resolved to $(tlda book path "$PROJECT" 2>/dev/null), which is not under a course's _projects directory, so it is not a book item worktree. Book items: class-publish --all lists bound projects; tlda book path --list shows them all"
-SLUG=$(basename "$WT")
-COURSE=$(cd "$WT/../.." && pwd -P)
-[ -f "$COURSE/bin/publish-item.sh" ] || die "$COURSE has no bin/publish-item.sh; $WT is not an item worktree of a course with the publisher"
-if [ -n "$READY" ]; then
-  if [ -n "$DRY" ]; then
-    exec "$COURSE/bin/publish-item.sh" --site-remote "$REMOTE" --dry-run --all-ready
-  fi
-  exec "$COURSE/bin/publish-item.sh" --site-remote "$REMOTE" --all-ready
-fi
-
-# 2. The item that worktree holds, by the file actually in it.
-ITEM=
-[ "$SLUG" = index ] && [ -f "$WT/index.qmd" ] && ITEM=index
-for SEC in chapters decks homework exams; do
-  [ -n "$ITEM" ] && break
-  [ -f "$WT/$SEC/$SLUG.qmd" ] && ITEM=$SEC/$SLUG
-done
-[ -n "$ITEM" ] || die "worktree $WT holds no chapters/$SLUG.qmd, decks/$SLUG.qmd, homework/$SLUG.qmd, exams/$SLUG.qmd or index.qmd; nothing to post"
-
-printf 'project   %s\n' "$PROJECT"
-printf 'item      %s\n' "$ITEM"
-printf 'from      %s\n' "$WT"
-# The publisher resolves and validates the destination on both paths. Fail
-# closed with an older publisher: it rejects the unknown flag before rendering.
-if [ -n "$DRY" ]; then
-  exec "$COURSE/bin/publish-item.sh" --site-remote "$REMOTE" --dry-run "$ITEM"
-fi
-exec "$COURSE/bin/publish-item.sh" --site-remote "$REMOTE" "$ITEM"
+[ -n "$REMOTE" ] || die 'no default website remote is configured; use class-publish <website-remote> [--dry-run]'
+INDEX=$(tlda book path index) || exit 1
+INDEX=$(cd "$INDEX" && pwd -P)
+COURSE=$(cd "$INDEX/../.." && pwd -P)
+[ "$(basename "$(dirname "$INDEX")")" = _projects ] || die "bound index $INDEX is not inside a course's _projects directory"
+[ -f "$COURSE/bin/publish-item.sh" ] || die "$COURSE has no internal class publisher"
+APP=$(python3 -c 'import os,sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$0")
+. "$COURSE/bin/publish-item.sh"
+class_publish "$COURSE" "$REMOTE" "$APP/bin/class-publish-spec.mjs" $DRY $STAGE

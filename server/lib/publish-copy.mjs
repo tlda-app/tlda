@@ -279,7 +279,7 @@ async function decoratePublishedSitePages(root, pages, courseId) {
 }
 
 /** The normal per-item publisher calls the SAME metadata/link step after placement. */
-export async function refreshPublishedSiteReader(siteDir) {
+export async function refreshPublishedSiteReader(siteDir, { decorateFiles = null } = {}) {
   const root = resolve(siteDir)
   if (!existsSync(join(root, 'app.html'))) return { files: [], pages: 0, skipped: [] }
   const current = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'))
@@ -294,7 +294,8 @@ export async function refreshPublishedSiteReader(siteDir) {
   const digest = async file => existsSync(join(root, file)) ? createHash('sha256').update(await readFile(join(root, file))).digest('hex') : null
   const before = new Map(await Promise.all(candidates.map(async file => [file, await digest(file)])))
   await writePublishedSiteReader(root, document, courseId, available)
-  await decoratePublishedSitePages(root, available, courseId)
+  await decoratePublishedSitePages(root, decorateFiles === null ? available
+    : available.filter(page => decorateFiles.includes(page.file)), courseId)
   const changed = await Promise.all(candidates.map(async file => before.get(file) !== await digest(file) ? file : null))
   return { files: changed.filter(Boolean), pages: available.length, skipped }
 }

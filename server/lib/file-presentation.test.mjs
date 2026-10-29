@@ -3,8 +3,42 @@ import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import { injectPublicationBridge, hasDocumentBridge } from './html-injector.mjs'
 import { injectFileAppSwitch } from './presentation-switch.mjs'
+import { refreshPublishedSiteReader } from './publish-copy.mjs'
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 
 const original = '<!doctype html><html><head><title>Course page</title></head><body><main id="content">Keep this page.</main></body></html>'
+
+test('course reconciliation decorates placed pages while retaining issued App links byte-for-byte', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'publication-decoration-'))
+  try {
+    await mkdir(join(root, 'static/book'), { recursive: true })
+    await writeFile(join(root, 'app.html'), 'installed app')
+    await writeFile(join(root, 'static/index.html'), original)
+    const issued = original.replace('</body>', '<a href="../../app.html">App</a></body>')
+    await writeFile(join(root, 'static/book/issued.html'), issued)
+    await writeFile(join(root, 'static/book/placed.html'), original)
+    await writeFile(join(root, 'static/book/tlda-manifest.json'), JSON.stringify({
+      version: 1, kind: 'tlda', pages: [{ file: 'issued.html' }, { file: 'placed.html' }],
+    }))
+    await writeFile(join(root, 'manifest.json'), JSON.stringify({ documents: {
+      course: { classroomCourseId: 'course', pages: 3, pageFiles: [] },
+    } }))
+    execFileSync('git', ['init', root], { stdio: 'ignore' })
+    execFileSync('git', ['-C', root, 'add', '.'])
+    await refreshPublishedSiteReader(root, { decorateFiles: ['static/book/placed.html'] })
+    assert.equal(await readFile(join(root, 'static/book/issued.html'), 'utf8'), issued)
+    assert.equal(await readFile(join(root, 'static/index.html'), 'utf8'), original)
+    assert.match(await readFile(join(root, 'static/book/placed.html'), 'utf8'), /data-tlda-file-app-switch/)
+    // Positive control: this input would be changed by the ordinary full refresh.
+    await refreshPublishedSiteReader(root)
+    assert.notEqual(await readFile(join(root, 'static/book/issued.html'), 'utf8'), issued)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test('file-host App link maps the same static file and a URL course overrides its declaration', () => {
   const html = injectFileAppSwitch(original, 'static/book/chapters/sampling.html', 'course')
