@@ -11,6 +11,7 @@ import {
   init,
   subscribe,
   getAgents,
+  getFleetHttpBase,
   getAgentTotals,
   getTasks,
   getItems,
@@ -213,6 +214,24 @@ export function useFleetAgentTotals(frameId?: string): { awake: number; hibernat
 }
 
 export { loadNextAgentsPage, ensureFleetAgentsHeld }
+
+// Discover already-awake agents outside the first held page once per card.
+// Wait for the initial replacement before hydrating missing full rows; the
+// shared lookup then protects them against concurrent deltas and removals.
+export async function loadAwakeFleetAgents(): Promise<void> {
+  await ensureInit()
+  let cursor: string | null = null
+  do {
+    const query = new URLSearchParams({ filter: 'awake & !human', limit: '200' })
+    if (cursor) query.set('cursor', cursor)
+    const response = await fetch(`${getFleetHttpBase()}/api/fleet-table?${query}`)
+    if (!response.ok) throw new Error(`awake agent lookup http-${response.status}`)
+    const page = await response.json()
+    if (!Array.isArray(page.agents)) throw new Error('awake agent lookup returned no agents array')
+    ensureFleetAgentsHeld(page.agents.filter((agent: any) => !agent.pending).map((agent: any) => agent.id))
+    cursor = page.nextCursor || null
+  } while (cursor)
+}
 
 // The held agents as they are now, for code that reads them at the moment
 // something happens rather than rendering from them.

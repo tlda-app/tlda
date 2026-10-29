@@ -30,7 +30,7 @@ import './TerminalShape.css'
 import { subscribePref } from '../preferences'
 import { getReadabilityProfile, readabilityStyleVars } from '../readabilityProfile'
 import { fleetEphemeral } from '../fleet/fleet-data.mjs'
-import { useFleetAgentsSelection } from '../fleet-data-adapter'
+import { loadAwakeFleetAgents, useFleetAgentsSelection } from '../fleet-data-adapter'
 import { openTerminalTransport, type TerminalTransport } from '../fleet/terminal-transport'
 
 // Terminal PTY is daemon-routed through the global fleet server (not the serving
@@ -96,13 +96,20 @@ interface Agent {
   dead?: boolean
 }
 
-function useAgents(): Agent[] {
-  // The shared roster already receives awake-agent changes. A terminal must
-  // not download every roster page again just to discard sleeping agents.
-  return useFleetAgentsSelection(
+function useAgents(): { agents: Agent[]; error: string } {
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let cancelled = false
+    void loadAwakeFleetAgents().catch(error => {
+      if (!cancelled) setError(`Could not load agents: ${error instanceof Error ? error.message : String(error)}`)
+    })
+    return () => { cancelled = true }
+  }, [])
+  const agents = useFleetAgentsSelection(
     agents => agents.filter(a => !a.dead && a.runtime_status?.status === 'awake'),
     [],
   )
+  return { agents, error }
 }
 
 // ---- Terminal component ----
@@ -142,7 +149,7 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
   const [inputValue, setInputValue] = useState('')
   const [terminalInputAllowed, setTerminalInputAllowed] = useState(false)
   const terminalInputAllowedRef = useRef(false)
-  const agents = useAgents()
+  const { agents, error: agentsError } = useAgents()
 
   // Initialize xterm once
   useEffect(() => {
@@ -396,7 +403,7 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
         >
           {!agentId && (
             <div className="terminal-shape-status">
-              Pick an agent above to connect to its terminal
+              {agentsError || 'Pick an agent above to connect to its terminal'}
             </div>
           )}
           {agentId && status === 'error' && (
