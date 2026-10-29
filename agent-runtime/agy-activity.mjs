@@ -26,8 +26,8 @@ export const AGY_STEP_ASSISTANT = 15
 export const AGY_STEP_TOOL = 132
 
 // Typed read of the step payload (protobuf wire format, no .proto file). The
-// layout was measured on live sessions of three agents (2026-10-29; 177 tool
-// steps, 233 assistant steps, every one matched):
+// layout was measured on three live conversations (2026-10-29; 491 tool steps,
+// 289 assistant steps, every one matched):
 //   step_type 15 (assistant): field 20 is the planner response. 20.1 is the
 //     prose; 20.7 is a tool-call request (call id, tool name, JSON args) that
 //     the type-132 step of the same call carries again, so it is not text.
