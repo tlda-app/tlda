@@ -1,6 +1,7 @@
 # Overleaf push approval
 
-`bin/overleaf-pre-push.mjs` is an **uninstalled** Git pre-push helper. It requires
+`bin/overleaf-pre-push.mjs` is a Git pre-push helper, installed per repository.
+Having the helper in an app checkout does not itself install a hook. It requires
 a tlda chat reference for each push to Overleaf or an explicitly classified
 coauthor copy. The cited message must explicitly approve pushing that work to
 that destination. A request to finish the work is not push approval.
