@@ -312,6 +312,14 @@ deploy before believing it.
 
 ## Other deployment repositories
 
+The common Fly receiver stages its deployment-owned teaching evaluator and
+schedule into `deploy-teaching-authority/` in the disposable build context.
+`Dockerfile.live` installs that payload under `/opt/tlda/`; Pic declares
+`/opt/tlda/runtime-current`, a link to the image's `/app` source. This preserves
+the existing managed-runtime authority lookup without a Fly-specific bypass.
+The generated payload is not committed source. Missing or invalid authority,
+protected time, or an occupied payload path refuses before the image build.
+
 `pic`, `pic-dev`, `pic-preview` and `stable` use the shared
 `pre-receive-common.sh`, which builds and runs `fly deploy -c <config>` for that
 box. As of 2026-10-24 `pic` (last deployed 2026-10-21) is the one in use. The

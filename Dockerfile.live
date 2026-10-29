@@ -274,6 +274,12 @@ COPY scripts/ ./scripts/
 # committed here, a wrong value is a diff and a missing one is a startup error.
 COPY config/deployments/ ./config/deployments/
 
+# The guarded Fly receiver stages these files from deployment-owned authority,
+# never from the pushed tree. The declared current link uses the same authority
+# layout as managed machine runtimes; shared/teaching-guard.mjs stays unchanged.
+COPY deploy-teaching-authority/ /opt/tlda/
+RUN ln -s /app /opt/tlda/runtime-current
+
 # No Deepgram bridge in this image. The bridge runs on the tlda-voice box and is
 # built by Dockerfile.voice; this server only proxies to it over 6PN
 # (TLDA_VOICE_BRIDGE_URL). It used to be copied here too, because unified-server

@@ -103,3 +103,5 @@ extensions/tlda-classroom-positron/*.vsix
 
 # Agent scratch notes: working state, never source.
 .scratch/
+# Generated only inside a guarded Fly build context; contains deployment-owned schedule.
+/deploy-teaching-authority/

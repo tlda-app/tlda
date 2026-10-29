@@ -10,6 +10,7 @@ environments:
   default: pic
   values:
     pic:
+      runtimeRoot: /opt/tlda/runtime-current
       # fleet, chat, registry, agents
       database: https://pic.cormorant-matrix.ts.net
       # document assets and shape sync
