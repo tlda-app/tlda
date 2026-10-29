@@ -348,6 +348,29 @@ with no review here.
 - The `fly.pic.toml` and `fly.pic-dev.toml` configs must stay in the tree while
   those boxes and their remotes exist.
 
+### Pic's local message broker
+
+Pic's app process runs its own loopback NATS broker from the shared
+`config/examples/nats-server.conf` template. Its JetStream data and private
+mode-0600 rendered configuration live under `/app/server/persist/broker`.
+The existing `/nats` route retains its token and fleet admission checks; no
+broker port is published. The image includes the pinned, checksum-verified
+NATS binary. The Pic entrypoint removes the broker password before starting
+preview, static, executor or setup children. At final startup the paired
+supervisor gives the broker only its config path and gives the password to the
+main server, which removes it from its environment before starting children.
+An exit of either paired process stops its sibling. Unexpected broker exit
+fails the Fly app process; server exit retains the server's status. The
+persistent store is retained for restart.
+
+Provisioning `TLDA_BROKER_PASSWORD` as Pic's own Fly secret is a separate,
+explicitly approved operation. Never substitute another deployment's broker
+or password. Fly secrets have app scope, including the edge machine; this
+change does not claim a new process-scoped Fly secret facility or replace the
+edge. Missing password or invalid listener configuration fails startup.
+After an authorized rollout, require actual `broker: up`, the named managed
+daemon's hello, and a normal project link/build before declaring Pic ready.
+
 ### Agents authenticate to pic with their own token
 
 `config/deployments/pic/server.yaml` sets `tokenGating: true` with
