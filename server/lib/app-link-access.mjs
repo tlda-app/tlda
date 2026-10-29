@@ -1,8 +1,9 @@
 /** A marker on the real reader shell, after its existing admission checks. */
-export function markAppReaderShell(html, mode) {
+export function markAppReaderShell(html, mode, readerBase) {
   if (mode !== 'files' && mode !== 'store') throw new Error('Unknown app reader mode')
+  if (typeof readerBase !== 'string' || !readerBase) throw new Error('Reader base must be declared')
   const source = html.replace(/<meta\b[^>]*\bname=["']tlda-app-reader["'][^>]*>\s*/gi, '')
-  const marker = `<meta name="tlda-app-reader" content="${mode}">`
+  const marker = `<meta name="tlda-app-reader" content="${mode}" data-reader-base="${encodeURIComponent(readerBase)}">`
   const head = source.toLowerCase().indexOf('</head>')
   return head < 0 ? marker + source : source.slice(0, head) + marker + source.slice(head)
 }
@@ -37,11 +38,16 @@ export function installAppLinkAccess(anchor, mode) {
       }
       const response = await read(destination.href)
       const doc = new DOMParser().parseFromString(await response.text(), 'text/html')
-      if (doc.querySelector('meta[name="tlda-app-reader"]')?.content !== mode) return
+      const marker = doc.querySelector('meta[name="tlda-app-reader"]')
+      if (marker?.content !== mode || !marker.dataset.readerBase) return
+      const readerBase = new URL(decodeURIComponent(marker.dataset.readerBase), destination)
+      if (readerBase.origin !== destination.origin || readerBase.search || readerBase.hash
+        || readerBase.username || readerBase.password) return
       if (!doc.querySelector('script[type="module"][src]')) return
       let base, wanted, config
       if (mode === 'files') {
         base = new URL('./', destination)
+        if (readerBase.href !== base.href) return
         wanted = destination.searchParams.get('location')
         const publication = await (await read(new URL('manifest.json', base))).json()
         const documents = publication?.documents
@@ -54,9 +60,10 @@ export function installAppLinkAccess(anchor, mode) {
       } else {
         const route = destination.pathname.match(/^\/docs\/([^/]+)\/app\/(.+)$/)
         if (!route) return
-        base = new URL(`/docs/${route[1]}/`, destination)
+        const store = readerBase.href.replace(/\/$/, '')
+        base = new URL(`${store}/docs/${route[1]}/`)
         wanted = route[2].split('/').map(decodeURIComponent).join('/')
-        config = await (await read(new URL(`/api/projects/${route[1]}?include=page-info`, destination))).json()
+        config = await (await read(`${store}/api/projects/${route[1]}?include=page-info`)).json()
       }
       if (!wanted || !config || !(config.pages > 0)) return
       const manifest = await (await read(new URL('document-manifest.json', base))).json()

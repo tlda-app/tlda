@@ -8,8 +8,9 @@ const shell = '<html><head><script type="module" src="./assets/app.js"></script>
 const file = 'static/book/chapter.html'
 const page = { file, width: 1000, height: 1000 }
 const documentManifest = { version: 1, kind: 'tlda-document', source: { format: 'qmd' }, document: { format: 'html' }, pages: [page], view: { kind: 'html-pages' } }
+const marked = (html, mode, base = mode === 'files' ? '/class/' : 'https://pages.example.test') => markAppReaderShell(html, mode, base)
 
-async function check({ mode = 'files', shellStatus = 200, html = markAppReaderShell(shell, mode), pages = [page], metadataStatus = 200, failure = false, embedded = false, redirected = false, timeout = false,
+async function check({ mode = 'files', shellStatus = 200, html = marked(shell, mode), pages = [page], metadataStatus = 200, failure = false, embedded = false, redirected = false, timeout = false,
   publication = { documents: { book: { name: 'book', pages: 1 } } }, publicationStatus = 200,
   manifest = documentManifest, manifestStatus = 200, config = { name: 'book', pages: 1 }, configStatus = 200, resourceStatus = 200 } = {}) {
   const href = mode === 'files' ? `../../app.html?location=${encodeURIComponent(file)}&course=course` : `/docs/book/app/${file}`
@@ -57,11 +58,22 @@ test('admission failures, ordinary 200/login shells and wrong/missing page metad
   for (const options of [
     { shellStatus: 401 }, { shellStatus: 403 }, { shellStatus: 404 },
     { html: '<html><body>Login</body></html>' },
-    { html: markAppReaderShell('<head></head><body>Missing client</body>', 'files') },
-    { html: markAppReaderShell(shell, 'store') },
+    { html: marked('<head></head><body>Missing client</body>', 'files') },
+    { html: marked(shell, 'store') },
     { pages: [{ file: 'another.html' }] }, { pages: {} }, { metadataStatus: 403 },
     { failure: true }, { redirected: true }, { timeout: true },
   ]) assert.equal((await check(options)).hidden, true, JSON.stringify(options))
+})
+
+test('an admitted shell cannot certify a different declared reader base', async () => {
+  for (const [mode, base] of [
+    ['store', 'https://other.example.test'], ['files', 'https://other.example.test/'],
+    ['files', '/other/'],
+  ]) {
+    const result = await check({ mode, html: marked(shell, mode, base) })
+    assert.equal(result.hidden, true)
+    assert.equal(result.calls.length, 1, 'mismatched configuration must stop before local metadata substitutes')
+  }
 })
 
 test('an admitted shell cannot reveal a files reader with denied or missing required metadata', async () => {
