@@ -13,8 +13,11 @@ const quote = value => `'${value.replaceAll("'", "'\\''")}'`
 const digest = file => createHash('sha256').update(readFileSync(file)).digest('hex')
 
 test('remote and reference recognition, without contacting any service', () => {
-  for (const destination of ['https://git.overleaf.com/project', 'ssh://git@git.overleaf.com/project', 'git@git.overleaf.com:project']) {
+  for (const destination of ['https://git.overleaf.com/project', 'ssh://git@git.overleaf.com/project', 'git@git.overleaf.com:project', 'git.overleaf.com:project']) {
     assert.equal(isOverleafRemote('alias', destination), true)
+  }
+  for (const destination of ['./git.overleaf.com:project', '/tmp/git.overleaf.com:project', 'folder/git.overleaf.com:project', 'git.overleaf.com/project', 'C:/git.overleaf.com:project']) {
+    assert.equal(isOverleafRemote('alias', destination), false)
   }
   assert.equal(isOverleafRemote('overleaf', '/local/bare.git'), true)
   assert.equal(isOverleafRemote('origin', 'https://git.overleaf.com.example.org/project'), false)

@@ -5,12 +5,14 @@ import { parseCanonicalEventReference } from '../shared/canonical-references.mjs
 
 export function isOverleafRemote(name, destination) {
   if (name?.toLowerCase() === 'overleaf') return true
+  // Git accepts scp-style destinations with or without a user, unless a slash precedes the colon.
+  const scpHost = String(destination || '').match(/^(?:[^/@:]+@)?([^/:]+):/)?.[1]
   let host
   try {
-    host = new URL(destination).hostname
+    host = new URL(destination).hostname || scpHost
   } catch {
-    // Git also accepts scp-style destinations, such as git@host:project.
-    host = String(destination || '').match(/^(?:[^/@:]+@)?([^/:]+):/)?.[1]
+    // Git's scp syntax need not be a valid standard URL.
+    host = scpHost
   }
   return ['overleaf.com', 'git.overleaf.com'].includes(host?.toLowerCase())
 }
