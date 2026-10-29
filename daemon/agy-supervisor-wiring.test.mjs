@@ -21,19 +21,19 @@ function findConstruction(name) {
   return found
 }
 
-test('agy supervisor reads ledger-projected agents, not the retired roster array', () => {
-  const construction = findConstruction('createAgySupervisor')
-  assert.ok(construction, 'fleet-daemon constructs the agy supervisor')
+for (const [label, factory] of [['agy', 'createAgySupervisor'], ['goose', 'createGooseSupervisor']]) test(`${label} supervisor reads ledger-projected agents, not the retired roster array`, () => {
+  const construction = findConstruction(factory)
+  assert.ok(construction, `fleet-daemon constructs the ${label} supervisor`)
   const options = construction.arguments[0]
-  assert.ok(options && ts.isObjectLiteralExpression(options), 'agy supervisor takes an options object')
+  assert.ok(options && ts.isObjectLiteralExpression(options), 'supervisor takes an options object')
   const getAgents = options.properties.find(
     (p) => ts.isPropertyAssignment(p) && p.name.getText(ast) === 'getAgents',
   )
-  assert.ok(getAgents, 'agy supervisor wiring passes getAgents')
+  assert.ok(getAgents, `${label} supervisor wiring passes getAgents`)
   const text = getAgents.initializer.getText(ast)
   assert.match(
     text,
     /currentJsonlBindingAgents/,
-    `agy getAgents must use the ledger projection the JSONL ingestor uses (got: ${text})`,
+    `${label} getAgents must use the ledger projection the JSONL ingestor uses (got: ${text})`,
   )
 })

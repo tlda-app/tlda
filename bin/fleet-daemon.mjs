@@ -1457,7 +1457,7 @@ gooseSupervisor = createGooseSupervisor({
   transcriptPathAllowed: jsonlIngestor.transcriptPathAllowed,
   tmuxArgs: TMUX_ARGS,
   log,
-  getAgents: () => agents,
+  getAgents: currentJsonlBindingAgents,
   harnessForAgent: harnessRuntime.harnessForAgent,
   bufferActivity,
   isNoise: base => ACTIVITY_NOISE.has(base),
