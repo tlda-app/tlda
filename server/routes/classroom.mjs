@@ -577,7 +577,8 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   // bearer authorises anything classroom. It rotates the instructor's token
   // (the old one stops resolving; browser sessions are separate rows and
   // survive) and mints a handoff with the new one, so the response carries
-  // the opaque handoff URL and never a token value. Ahead of the principal
+  // the opaque handoff URL. An explicit CLI export can also request the new
+  // credential in the response body for private file storage. Ahead of the principal
   // gate ON PURPOSE: the caller holds no classroom identity, which is the
   // condition this exists for.
   router.post('/courses/:courseId/instructor-recovery', (req, res) => {
@@ -604,9 +605,18 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     let handoffUrl
     try { handoffUrl = instructorHandoffUrl(req, courseId, transferCode, instructorMarkingAssignment(courseId, req.body?.assignment)) }
     catch (error) { return res.status(error.status || 400).json({ error: error.message }) }
-    store.rotateInstructorToken({ instructorId: row.id, token })
-    store.createInstructorBrowserHandoff({ instructorId: row.id, courseId, transferCode, instructorToken: token, createdAt, expiresAt })
-    res.status(201).json({ handoffUrl, expiresAt, instructor: row })
+    const recover = () => {
+      store.rotateInstructorToken({ instructorId: row.id, token })
+      store.createInstructorBrowserHandoff({ instructorId: row.id, courseId, transferCode, instructorToken: token, createdAt, expiresAt })
+    }
+    const exportInstructorToken = req.body?.exportInstructorToken === true
+    if (exportInstructorToken) {
+      // An export that cannot mint its handoff must not lose the old token.
+      try { store.db.transaction(recover)() }
+      catch { return res.status(500).json({ error: 'Instructor credential export failed; no token was changed' }) }
+      res.setHeader('Cache-Control', 'no-store')
+    } else recover()
+    res.status(201).json({ handoffUrl, expiresAt, instructor: row, ...(exportInstructorToken ? { instructorToken: token } : {}) })
   })
   // The repair link minted from a shell (`tlda classroom repair`) over the
   // bearer, rather than from an instructor's browser. A caller without a

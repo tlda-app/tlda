@@ -8,7 +8,7 @@
  */
 
 import { resolve, relative, basename, dirname, extname, join, delimiter } from 'path'
-import { copyFileSync, cpSync, existsSync, readFileSync, readSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, unlinkSync, statSync, appendFileSync, realpathSync, renameSync, openSync, closeSync, rmSync } from 'fs'
+import { copyFileSync, cpSync, existsSync, readFileSync, readSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, unlinkSync, statSync, appendFileSync, realpathSync, renameSync, openSync, closeSync, fchmodSync, fsyncSync, rmSync } from 'fs'
 import { fileURLToPath } from 'url'
 import { homedir, hostname, tmpdir } from 'os'
 import { createHash, randomBytes, randomUUID } from 'crypto'
@@ -285,7 +285,7 @@ const COMMAND_HELP = {
 
 COMMAND_HELP.classroom += '\n\n  Identity options:\n    --instructor-preferred-name  Required. Course-owned classroom display name.\n    --instructor-pronouns        Optional free-text pronouns; pass an empty value to clear.\n    --instructor-login           Required. University login the first instructor row is minted under.'
 COMMAND_HELP.classroom += '\n\n  Add an assignment to an existing course:\n    tlda classroom setup --instructor-token-file <path> --course <id> --course-title "Title" <assignment and tooling options above>\n    Reads the existing instructor credential privately, checks membership before rendering, and skips course bootstrap.\n    No instructor is created and no token is rotated. Bootstrap identity options are not required in this mode.'
-COMMAND_HELP.classroom += '\n\n  Return to marking:\n    tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>]\n    Omit --assignment only when the course has one assignment with a solution book destination.'
+COMMAND_HELP.classroom += '\n\n  Return to marking:\n    tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>] [--instructor-token-out <new-private-path>]\n    Omit --assignment only when the course has one assignment with a solution book destination.\n    Explicit --instructor-token-out rotates the selected instructor credential into a new 0600 file for setup --instructor-token-file; an existing path is refused before recovery.'
 COMMAND_HELP.config += '\n\n  On the installed iMac role, --only imac-role --from <reviewed-server.yaml>\n  applies additional Claude hosted bindings with the existing owner credential.\n  --dry-run shows the plan. Applying restarts all six installed role loops.'
 
 // Flags that take a value (--flag value). All others are boolean.
@@ -296,7 +296,7 @@ const VALUE_FLAGS = new Set([
   'agent-id', 'policy', 'permissions', 'machine', 'limit', 'poll', 'config',
   'label', 'plist', 'only', 'version', 'project', 'repo', 'into', 'from', 'source-owner',
   'course', 'course-title', 'instructor-preferred-name', 'instructor-pronouns', 'instructor-login', 'instructor-token-file', 'assignment', 'assignment-title', 'due',
-  'login', 'student', 'page',
+  'login', 'student', 'page', 'instructor-token-out',
   'source', 'handout', 'solutions', 'solutions-version', 'handout-filter', 'solution-filter',
   'homework-root', 'homework', 'project-prefix', 'quarto-bin',
   'handout-generator', 'support-file', 'extension', 'work-dir',
@@ -4462,24 +4462,59 @@ async function publishClassroomAssignment({
 
 // The instructor's way back in after the first setup: the server rotates the
 // instructor's per-person token and mints a single-use handoff with it. Only
-// the handoff URL is printed; no token value is ever shown or stored.
+// the handoff URL is printed. Explicit export alone saves the new token to a
+// newly created private file; the credential is never printed.
 async function cmdClassroomLogin() {
+  const usage = 'Usage: tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>] [--instructor-token-out <new-private-path>]'
   if (hasFlag('help')) {
-    console.log('Usage: tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>]')
+    console.log(usage)
     return
   }
   const courseId = getFlag('course')
   if (!courseId) {
-    console.error('Usage: tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>]')
+    console.error(usage)
     process.exit(1)
   }
   const login = getFlag('login')
   const assignment = getFlag('assignment')
-  const result = await api('POST', `/api/classroom/courses/${encodeURIComponent(courseId)}/instructor-recovery`,
-    {
+  const tokenOut = getFlag('instructor-token-out')
+  if (hasFlag('instructor-token-out') && !tokenOut) throw new Error('Missing required value for --instructor-token-out <new-private-path>; recovery was not requested')
+  let tokenFd = null
+  if (tokenOut) {
+    // Reserve the actual destination before a request can rotate anything.
+    // wx also refuses directories, existing files and dangling symlinks.
+    try {
+      tokenFd = openSync(resolve(tokenOut), 'wx', 0o600)
+      fchmodSync(tokenFd, 0o600)
+    } catch (error) {
+      if (tokenFd !== null) { closeSync(tokenFd); unlinkSync(resolve(tokenOut)) }
+      throw new Error(`Cannot create new private instructor credential file (${error.code || 'file error'}); recovery was not requested`)
+    }
+  }
+  let result
+  try {
+    result = await api('POST', `/api/classroom/courses/${encodeURIComponent(courseId)}/instructor-recovery`, {
       ...(login ? { universityLogin: String(login).trim().toLowerCase() } : {}),
       ...(assignment ? { assignment } : {}),
+      ...(tokenOut ? { exportInstructorToken: true } : {}),
     })
+    if (tokenOut) {
+      if (!/^[a-f0-9]{64}$/.test(result.instructorToken || '')) throw new Error('Recovery did not return an instructor credential')
+      writeFileSync(tokenFd, `${result.instructorToken}\n`)
+      fsyncSync(tokenFd)
+      closeSync(tokenFd)
+      tokenFd = null
+    }
+  } catch (error) {
+    if (!tokenOut) throw error
+    if (tokenFd !== null) { try { closeSync(tokenFd) } catch { /* report the export failure below */ } }
+    let cleanup = 'No credential file was retained.'
+    try { unlinkSync(resolve(tokenOut)) } catch { cleanup = 'The incomplete private output file could not be removed.' }
+    // HTTP error bodies and write errors can contain response data. Never
+    // print them on this credential-bearing path, or retry a possible rotation.
+    throw new Error(`Instructor credential export did not complete${Number.isInteger(error.status) ? ` (HTTP ${error.status})` : ''}; the instructor token may have changed. ${cleanup}`)
+  }
+  if (tokenOut) console.log(`Instructor credential saved to ${resolve(tokenOut)} (0600). Use it with setup --instructor-token-file.`)
   console.log(`Instructor: ${result.instructor.displayName} (${result.instructor.id})`)
   console.log(`Open this in the browser you want to mark from. Single use; expires ${result.expiresAt}.`)
   console.log(`  ${result.handoffUrl}`)
