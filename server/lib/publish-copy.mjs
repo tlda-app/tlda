@@ -110,7 +110,7 @@ export async function patchStagedTreeForDestination({ staging, distDir, configDi
     // OS METADATA DOES NOT GO OUT. Vite copies public/ over dist wholesale,
     // so public/.DS_Store would ride into every copy and trip the downstream
     // dot-entry refusal. Basename match: nested instances excluded too.
-    filter: source => !source.endsWith(`${sep}index.html`) && !source.endsWith('.map')
+    filter: source => !source.endsWith(`${sep}index.html`) && !/\.map(?:\.(?:gz|br))?$/.test(source)
       && basename(source) !== '.DS_Store',
   })
 

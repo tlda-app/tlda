@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -79,6 +79,12 @@ test('the copy carries the build, the app, and this destination’s config', asy
   const staticPage = readFileSync(join(staticDir, 'static', 'book', 'index.html'), 'utf8')
   assert.match(staticPage, /static page/)
   assert.match(result.store, /^wss:\/\//)
+  const sourceMaps = readdirSync(join(TLDA, 'dist'), { recursive: true })
+    .filter(file => /\.map(?:\.(?:gz|br))?$/.test(file))
+  assert.ok(sourceMaps.some(file => /\.map\.(?:gz|br)$/.test(file)), 'the real client build supplies compressed source maps for this check')
+  for (const file of sourceMaps) {
+    assert.equal(existsSync(join(staticDir, file)), false, `debugging source map must stay out of publication: ${file}`)
+  }
   // The manifest, because a file server has no API to ask for the document.
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(staticDir, 'manifest.json'), 'utf8')).documents), ['a-book'])
 })
