@@ -100,3 +100,74 @@ test('the tick snapshots on first sight and emits only newer steps', t => {
   assert.equal(buffered[0][1][0].tool, 'tlda/login')
   assert.equal(seen.get('fleet:agy-1'), 2)
 })
+
+test('two bound agy sessions sharing one cwd each read their own conversation', t => {
+  const home = mkdtempSync(path.join(tmpdir(), 'agy-activity-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const cwd = mkdtempSync(path.join(tmpdir(), 'agy-activity-cwd-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const sessionA = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const sessionB = 'bbbbbbbb-0000-4000-8000-000000000002'
+  const cacheDir = path.join(home, '.gemini', 'antigravity-cli', 'cache')
+  mkdirSync(cacheDir, { recursive: true })
+  // The pointer names the last writer in this cwd: B.
+  writeFileSync(path.join(cacheDir, 'last_conversations.json'), JSON.stringify({ [cwd]: sessionB }))
+  const convDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations')
+  mkdirSync(convDir, { recursive: true })
+  for (const id of [sessionA, sessionB]) {
+    const db = new Database(path.join(convDir, `${id}.db`))
+    db.exec('CREATE TABLE steps (idx integer, step_type integer, status integer, step_payload blob)')
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(0, 14, 3, Buffer.from(ASSISTANT_HEX, 'hex'))
+    db.close()
+  }
+  const agents = [
+    { id: 'fleet:agy-a', cwd, session_id: sessionA, tmux_session: 'sa', metadata: { kind: 'agy' } },
+    { id: 'fleet:agy-b', cwd, session_id: sessionB, tmux_session: 'sb', metadata: { kind: 'agy' } },
+  ]
+  const seen = new Map()
+  const buffered = []
+  const deps = { bufferActivity: (id, evts) => buffered.push([id, evts]), log: { warn() {} }, lastSeen: seen, isNoise: () => false, home }
+  agyActivityTick(agents, deps)
+  assert.equal(seen.get('fleet:agy-a'), 0)
+  assert.equal(seen.get('fleet:agy-b'), 0)
+  const append = (id, idx, hex) => {
+    const db = new Database(path.join(convDir, `${id}.db`))
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(idx, 132, 3, Buffer.from(hex, 'hex'))
+    db.close()
+  }
+  append(sessionA, 1, MCP_TOOL_HEX)
+  agyActivityTick(agents, deps)
+  assert.deepEqual(buffered.map(([id]) => id), ['fleet:agy-a'], 'a step in A is emitted under A only')
+  assert.equal(seen.get('fleet:agy-b'), 0, 'B did not read A, nor A through the pointer')
+  append(sessionB, 1, MCP_TOOL_HEX)
+  agyActivityTick(agents, deps)
+  assert.deepEqual(buffered.map(([id]) => id), ['fleet:agy-a', 'fleet:agy-b'])
+})
+
+test('a bound session never falls back to the cwd pointer, and its database path is still checked', t => {
+  const home = mkdtempSync(path.join(tmpdir(), 'agy-activity-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const cwd = mkdtempSync(path.join(tmpdir(), 'agy-activity-cwd-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const pointed = 'bbbbbbbb-0000-4000-8000-000000000002'
+  const cacheDir = path.join(home, '.gemini', 'antigravity-cli', 'cache')
+  const convDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations')
+  mkdirSync(cacheDir, { recursive: true })
+  mkdirSync(convDir, { recursive: true })
+  writeFileSync(path.join(cacheDir, 'last_conversations.json'), JSON.stringify({ [cwd]: pointed }))
+  const db = new Database(path.join(convDir, `${pointed}.db`))
+  db.exec('CREATE TABLE steps (idx integer, step_type integer, status integer, step_payload blob)')
+  db.close()
+  const seen = new Map()
+  const checked = []
+  const deps = { bufferActivity() {}, log: { warn() {} }, lastSeen: seen, isNoise: () => false, home, transcriptPathAllowed: file => { checked.push(file); return true } }
+  // Bound to a session with no database yet: nothing is read, not the pointed one.
+  agyActivityTick([{ id: 'fleet:agy-a', cwd, session_id: 'aaaaaaaa-0000-4000-8000-000000000001', tmux_session: 's', metadata: { kind: 'agy' } }], deps)
+  assert.equal(seen.size, 0)
+  assert.deepEqual(checked, [path.join(convDir, 'aaaaaaaa-0000-4000-8000-000000000001.db')])
+  // A session id that is not a bare conversation id never becomes a path.
+  checked.length = 0
+  agyActivityTick([{ id: 'fleet:agy-x', cwd, session_id: '../../etc/x', tmux_session: 's', metadata: { kind: 'agy' } }], deps)
+  assert.deepEqual(checked, [])
+  assert.equal(seen.size, 0)
+})

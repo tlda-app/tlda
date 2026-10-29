@@ -183,6 +183,18 @@ export function agyConversationIdForCwd(cwd, home = os.homedir(), transcriptPath
   }
 }
 
+// The agent's own conversation. A binding that names its session reads that
+// conversation and nothing else: the cwd pointer belongs to whichever agy
+// process wrote last in that directory, so it never overrides a known binding.
+// Only an agent with no bound session falls back to the pointer.
+const AGY_CONVERSATION_ID_RE = /^[A-Za-z0-9_-]+$/
+export function agyConversationIdForAgent(agent, home = os.homedir(), transcriptPathAllowed = () => true) {
+  if (agent?.session_id != null && agent.session_id !== '') {
+    return AGY_CONVERSATION_ID_RE.test(String(agent.session_id)) ? String(agent.session_id) : null
+  }
+  return agyConversationIdForCwd(agent?.cwd, home, transcriptPathAllowed)
+}
+
 function agyConversationsDir(home = os.homedir()) {
   return path.join(home, '.gemini', 'antigravity-cli', 'conversations')
 }
@@ -198,7 +210,7 @@ export function agyActivityTick(agents, deps) {
   for (const agent of agents || []) {
     const kind = agent?.metadata?.kind
     if (!agent || kind !== 'agy' || !isObservableDaemonProcessBinding(agent)) continue
-    const convId = agyConversationIdForCwd(agent.cwd, home, transcriptPathAllowed)
+    const convId = agyConversationIdForAgent(agent, home, transcriptPathAllowed)
     if (!convId) continue
     const dbPath = path.join(agyConversationsDir(home), `${convId}.db`)
     if (!transcriptPathAllowed(dbPath)) continue
