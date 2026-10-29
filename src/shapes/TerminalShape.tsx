@@ -30,6 +30,7 @@ import './TerminalShape.css'
 import { subscribePref } from '../preferences'
 import { getReadabilityProfile, readabilityStyleVars } from '../readabilityProfile'
 import { fleetEphemeral } from '../fleet/fleet-data.mjs'
+import { useFleetAgentsSelection } from '../fleet-data-adapter'
 import { openTerminalTransport, type TerminalTransport } from '../fleet/terminal-transport'
 
 // Terminal PTY is daemon-routed through the global fleet server (not the serving
@@ -95,39 +96,13 @@ interface Agent {
   dead?: boolean
 }
 
-function useAgents(): { agents: Agent[]; error: string } {
-  const [agents, setAgents] = useState<Agent[]>([])
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    let cancelled = false
-    async function load() {
-      try {
-        const list: Agent[] = []
-        let cursor: string | null = null
-        do {
-          const page = await fleetEphemeral('agents-page', { limit: 200, cursor })
-          list.push(...(page?.agents || []))
-          cursor = page?.nextCursor || null
-        } while (cursor && !cancelled)
-        if (!cancelled) {
-          setAgents(list.filter(a => !a.dead && a.runtime_status?.status === 'awake'))
-          setError('')
-        }
-      } catch (e) {
-        if (!cancelled) {
-          setAgents([])
-          const message = e instanceof Error ? e.message : String(e)
-          setError(`Could not load agents: ${message}`)
-        }
-      }
-    }
-    load()
-    const timer = setInterval(load, 10_000)
-    return () => { cancelled = true; clearInterval(timer) }
-  }, [])
-
-  return { agents, error }
+function useAgents(): Agent[] {
+  // The shared roster already receives awake-agent changes. A terminal must
+  // not download every roster page again just to discard sleeping agents.
+  return useFleetAgentsSelection(
+    agents => agents.filter(a => !a.dead && a.runtime_status?.status === 'awake'),
+    [],
+  )
 }
 
 // ---- Terminal component ----
@@ -167,7 +142,7 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
   const [inputValue, setInputValue] = useState('')
   const [terminalInputAllowed, setTerminalInputAllowed] = useState(false)
   const terminalInputAllowedRef = useRef(false)
-  const { agents, error: agentsError } = useAgents()
+  const agents = useAgents()
 
   // Initialize xterm once
   useEffect(() => {
@@ -421,7 +396,7 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
         >
           {!agentId && (
             <div className="terminal-shape-status">
-              {agentsError || 'Pick an agent above to connect to its terminal'}
+              Pick an agent above to connect to its terminal
             </div>
           )}
           {agentId && status === 'error' && (
