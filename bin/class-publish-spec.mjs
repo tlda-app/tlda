@@ -16,6 +16,7 @@ catch { environment = process.env.TLDA_ENV || 'default' }
 const rows = bookSourceBindings(CONFIG_DIR, daemonStateSuffix(environment))
 const bindings = {}
 const sourcePaths = {}
+const sourceOwners = {}
 for (const row of rows) {
   if (bindings[row.name] && realpathSync(bindings[row.name].sourceDir) !== realpathSync(row.sourceDir)) {
     throw new Error(`Ambiguous source binding for ${row.name}`)
@@ -26,9 +27,10 @@ for (const row of rows) {
     if (typeof path === 'string' && path.endsWith('.qmd') && bookItemProjectName(path) === row.name) {
       if (path.startsWith('/') || path.split(/[\\/]/).includes('..')) throw new Error(`Invalid source root: ${path}`)
       sourcePaths[path] = resolve(row.sourceDir, path)
+      sourceOwners[path] = row.name
     }
   }
 }
 if (!bindings.index || realpathSync(bindings.index.sourceDir) !== root) throw new Error('Index binding changed before preparation')
 const spec = await deriveCourseBookSpec(root, { sourceBindings: bindings })
-console.log(JSON.stringify({ ...spec, sourcePaths }))
+console.log(JSON.stringify({ ...spec, sourcePaths, sourceOwners }))

@@ -1,0 +1,21 @@
+---
+title: "Native publication edition smoke"
+ready: true
+withhold-solutions: true
+filters:
+  - solution-callout.lua
+---
+
+## Exercise
+
+::: {.callout-exercise #exr-native}
+Explain the calibration calculation.
+:::
+
+::: {.callout-solution}
+Native fresh worked answer marker.
+:::
+
+::: {.callout-answer}
+Native student placeholder marker.
+:::
