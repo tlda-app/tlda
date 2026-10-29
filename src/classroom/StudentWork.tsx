@@ -183,7 +183,7 @@ export function StudentWork() {
         accept=".zip,application/zip"
         onChange={event => void upload(event.target.files?.[0])}
       />
-      {assignment?.solutionsDocKey?.trim() && <p>The official solution unlocks after your upload is recorded.</p>}
+      {(assignment?.solutionsLocked || assignment?.solutionsDocKey?.trim()) && <p>The official solution unlocks after your upload is recorded.</p>}
       {error && <p className="classroomError">{error}</p>}
     </main>
   }

@@ -352,7 +352,7 @@ function forStudent(assignment, principal, store) {
   const submitted = store.getSubmission(assignment.id, principal.studentId)
   if (submitted) return assignment
   const { solutionsDocKey, solutionsVersion, ...withheld } = assignment
-  return { ...withheld, solutionsLocked: true }
+  return { ...withheld, solutionsLocked: Boolean(solutionsDocKey?.trim()) }
 }
 
 export async function classroomTemplateVersion(templateDocKey, { loadProject = readProject, loadLifecycle = sourceLifecycleStore } = {}) {

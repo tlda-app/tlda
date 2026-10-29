@@ -58,8 +58,33 @@ test('the instructor always sees the solution', async t => {
   t.after(() => server.close())
   store.upsertCourse({ id: 'c', title: 'C', preferredName: 'Instructor' })
   store.upsertAssignment({ id: 'hw', courseId: 'c', title: 'HW', dueAt: '2026-09-12', solutionsDocKey: 'hw-solutions' })
-  principal = { role: 'instructor' }
+  const teacher = store.registerInstructor({ courseId: 'c', displayName: 'Teacher', universityLogin: 'teacher', token: 'teacher-token' })
+  principal = { role: 'instructor', instructorId: teacher.id, courseId: 'c' }
   assert.equal((await get('/assignments/hw')).solutionsDocKey, 'hw-solutions')
+})
+
+test('an unsubmitted student is not promised a solution when none is linked', async t => {
+  const { store, server, get } = await serve()
+  t.after(() => server.close())
+  store.upsertCourse({ id: 'c', title: 'C', preferredName: 'Instructor' })
+  store.upsertStudent({ id: 'ada', courseId: 'c', displayName: 'Ada', enrollmentToken: 'tok' })
+  for (const [id, solutionsDocKey] of [['none', null], ['empty', ''], ['blank', '   ']]) {
+    store.upsertAssignment({ id, courseId: 'c', title: id, dueAt: '2026-09-12', solutionsDocKey })
+  }
+  principal = { role: 'student', studentId: 'ada', courseId: 'c' }
+  for (const id of ['none', 'empty', 'blank']) {
+    const assignment = await get(`/assignments/${id}`)
+    assert.equal(assignment.solutionsDocKey, undefined, `${id}: solution key must stay withheld`)
+    assert.equal(assignment.solutionsVersion, undefined, `${id}: solution version must stay withheld`)
+    assert.equal(assignment.solutionsLocked, false, `${id}: no official solution is linked`)
+  }
+  const list = await get('/courses/c/assignments')
+  assert.equal(list.assignments.length, 3)
+  for (const assignment of list.assignments) {
+    assert.equal(assignment.solutionsDocKey, undefined)
+    assert.equal(assignment.solutionsVersion, undefined)
+    assert.equal(assignment.solutionsLocked, false)
+  }
 })
 
 test("one student's submission does not unlock it for another", async t => {
