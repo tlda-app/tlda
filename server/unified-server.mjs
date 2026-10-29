@@ -6006,7 +6006,7 @@ app.get('/docs/:project/app{/*coursePath}', async (req, res, next) => {
     : rawHtml.replace('</head>', `${cfgScript}\n</head>`)
   res.set('Cache-Control', 'no-cache')
   res.set('Document-Policy', 'js-profiling')
-  res.type('html').send(markAppReaderShell(html, 'store'))
+  res.type('html').send(markAppReaderShell(html, cfg.pages))
 })
 
 // The `static/` tree is the published site — the bytes GitHub Pages will serve,

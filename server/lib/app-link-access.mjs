@@ -28,23 +28,59 @@ export function installAppLinkAccess(anchor, mode) {
     anchor.hidden = true
     const timeout = setTimeout(() => controller.abort(), 5000)
     try {
-      const response = await fetch(destination.href, {
-        credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
-      })
-      if (!response.ok || response.redirected) return
+      const read = async url => {
+        const target = new URL(url, destination)
+        if (target.origin !== destination.origin) throw new Error('Reader resource is not same-origin')
+        const result = await fetch(target.href, { credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: controller.signal })
+        if (!result.ok || result.redirected) throw new Error('Reader resource is unavailable')
+        return result
+      }
+      const response = await read(destination.href)
       const doc = new DOMParser().parseFromString(await response.text(), 'text/html')
       if (doc.querySelector('meta[name="tlda-app-reader"]')?.content !== mode) return
       if (!doc.querySelector('script[type="module"][src]')) return
+      let base, wanted, config
       if (mode === 'files') {
-        const file = destination.searchParams.get('location')
-        if (!file) return
-        const metadata = await fetch(new URL('page-info.json', destination).href, {
-          credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
-        })
-        if (!metadata.ok || metadata.redirected) return
-        const pages = await metadata.json()
-        if (!Array.isArray(pages) || !pages.some(page => page?.file === file)) return
+        base = new URL('./', destination)
+        wanted = destination.searchParams.get('location')
+        const publication = await (await read(new URL('manifest.json', base))).json()
+        const documents = publication?.documents
+        if (!documents || typeof documents !== 'object' || Array.isArray(documents)) return
+        const project = destination.searchParams.get('project')
+        const keys = Object.keys(documents)
+        config = project ? documents[project] : keys.length === 1 ? documents[keys[0]] : null
+        const pages = await (await read(new URL('page-info.json', base))).json()
+        if (!Array.isArray(pages) || !pages.some(page => page?.file === wanted)) return
+      } else {
+        const route = destination.pathname.match(/^\/docs\/([^/]+)\/app\/(.+)$/)
+        if (!route) return
+        base = new URL(`/docs/${route[1]}/`, destination)
+        wanted = route[2].split('/').map(decodeURIComponent).join('/')
+        config = await (await read(new URL(`/api/projects/${route[1]}?include=page-info`, destination))).json()
       }
+      if (!wanted || !config || !(config.pages > 0)) return
+      const manifest = await (await read(new URL('document-manifest.json', base))).json()
+      if (manifest?.version !== 1 || manifest.kind !== 'tlda-document' || !Array.isArray(manifest.pages)
+        || !manifest.source?.format || !manifest.document?.format
+        || !['html-pages', 'slides', 'svg-pages', 'image-pages'].includes(manifest.view?.kind)) return
+      const pages = manifest.view.kind === 'slides' && manifest.pages.some(page => page.variant === 'slides')
+        ? manifest.pages.filter(page => page.variant === 'slides') : manifest.pages
+      // Match the same source/output alternatives used by presentationLocationMatchesPage.
+      const encoded = wanted.split('/').map(encodeURIComponent).join('/')
+      const legacy = wanted.replace(/^book\//, '')
+      const page = pages.find(page => {
+        if (typeof page?.file !== 'string' || !(page.width > 0) || !(page.height > 0)) return false
+        if (mode === 'files') return page.file === wanted
+        const path = new URL(page.file, base).pathname
+        return page.source?.file === wanted || page.source?.file?.replace(/\.qmd$/i, '.html') === legacy
+          || path === `${base.pathname}app/${encoded}` || path === `${base.pathname}${encoded}`
+          || path.endsWith(`/_book/${legacy}`)
+      })
+      if (!page) return
+      const resource = new URL(page.file, base)
+      resource.searchParams.set('_tldaShape', 'app-link-access')
+      if (course) resource.searchParams.set('course', course)
+      await (await read(resource)).arrayBuffer()
       if (current === generation && !controller.signal.aborted) anchor.hidden = false
     } catch {
       // Refusal, missing publication and connectivity failure all leave no link

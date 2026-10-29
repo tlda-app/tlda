@@ -6,9 +6,14 @@ import { renderPublishedShell } from './publish-copy.mjs'
 
 const shell = '<html><head><script type="module" src="./assets/app.js"></script></head><body></body></html>'
 const file = 'static/book/chapter.html'
+const page = { file, width: 1000, height: 1000 }
+const documentManifest = { version: 1, kind: 'tlda-document', source: { format: 'qmd' }, document: { format: 'html' }, pages: [page], view: { kind: 'html-pages' } }
 
-async function check({ mode = 'files', shellStatus = 200, html = markAppReaderShell(shell, mode), pages = [{ file }], metadataStatus = 200, failure = false, embedded = false, redirected = false, timeout = false } = {}) {
-  const dom = new JSDOM(`<a href="../../app.html?location=${encodeURIComponent(file)}&course=course">App</a>`, {
+async function check({ mode = 'files', shellStatus = 200, html = markAppReaderShell(shell, mode), pages = [page], metadataStatus = 200, failure = false, embedded = false, redirected = false, timeout = false,
+  publication = { documents: { book: { name: 'book', pages: 1 } } }, publicationStatus = 200,
+  manifest = documentManifest, manifestStatus = 200, config = { name: 'book', pages: 1 }, configStatus = 200, resourceStatus = 200 } = {}) {
+  const href = mode === 'files' ? `../../app.html?location=${encodeURIComponent(file)}&course=course` : `/docs/book/app/${file}`
+  const dom = new JSDOM(`<a href="${href}">App</a>`, {
     url: `https://pages.example.test/class/${file}${embedded ? '?_tldaShape=one' : ''}`, runScripts: 'outside-only',
   })
   const calls = []
@@ -20,9 +25,14 @@ async function check({ mode = 'files', shellStatus = 200, html = markAppReaderSh
     calls.push({ url, options })
     if (failure) throw new Error('Network unavailable')
     if (timeout) return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('Aborted')), { once: true }))
-    const response = String(url).endsWith('/page-info.json')
-      ? new Response(JSON.stringify(pages), { status: metadataStatus })
-      : new Response(html, { status: shellStatus })
+    const path = new URL(url).pathname
+    const payload = path.endsWith('/page-info.json') ? [pages, metadataStatus]
+      : path.endsWith('/document-manifest.json') ? [manifest, manifestStatus]
+      : path.endsWith('/manifest.json') ? [publication, publicationStatus]
+      : path.startsWith('/api/projects/') ? [config, configStatus] : null
+    const isPage = new URL(url).searchParams.has('_tldaShape')
+    const response = payload ? new Response(JSON.stringify(payload[0]), { status: payload[1] })
+      : new Response(html, { status: isPage ? resourceStatus : shellStatus })
     if (redirected) Object.defineProperty(response, 'redirected', { value: true })
     return response
   }
@@ -43,7 +53,7 @@ test('an actual files reader and its matching page reveal the link without a pre
   }
 })
 
-test('admission failures, ordinary200/login shells and wrong/missing page metadata keep it hidden', async () => {
+test('admission failures, ordinary 200/login shells and wrong/missing page metadata keep it hidden', async () => {
   for (const options of [
     { shellStatus: 401 }, { shellStatus: 403 }, { shellStatus: 404 },
     { html: '<html><body>Login</body></html>' },
@@ -54,9 +64,24 @@ test('admission failures, ordinary200/login shells and wrong/missing page metada
   ]) assert.equal((await check(options)).hidden, true, JSON.stringify(options))
 })
 
-test('a marked store shell uses its real admission without borrowing file-reader access', async () => {
+test('an admitted shell cannot reveal a files reader with denied or missing required metadata', async () => {
+  for (const options of [
+    { publicationStatus: 403 }, { publicationStatus: 404 }, { publication: {} },
+    { publication: { documents: {} } }, { publication: { documents: { book: { pages: 0 } } } },
+    { manifestStatus: 403 }, { manifestStatus: 404 }, { manifest: {} },
+    { manifest: { ...documentManifest, pages: [{ ...page, file: 'other.html' }] } },
+    { resourceStatus: 403 }, { resourceStatus: 404 },
+  ]) assert.equal((await check(options)).hidden, true, JSON.stringify(options))
+})
+
+test('store mode requires its project configuration, document manifest and requested page admission', async () => {
   assert.equal((await check({ mode: 'store' })).hidden, false)
-  assert.equal((await check({ mode: 'store', shellStatus: 401 })).hidden, true)
+  for (const options of [
+    { shellStatus: 401 }, { configStatus: 403 }, { configStatus: 404 }, { config: { pages: 0 } },
+    { manifestStatus: 403 }, { manifestStatus: 404 }, { manifest: {} },
+    { manifest: { ...documentManifest, pages: [{ ...page, file: 'other.html' }] } },
+    { resourceStatus: 403 }, { resourceStatus: 404 },
+  ]) assert.equal((await check({ mode: 'store', ...options })).hidden, true, JSON.stringify(options))
 })
 
 test('an embedded copy remains hidden and performs no request', async () => {
