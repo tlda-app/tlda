@@ -85,7 +85,7 @@ export function renderPublishedShell(source, config, { destinations = null } = {
     ? raw.replace('<script type="module"', `${tag}\n    <script type="module"`)
     : raw.replace('</head>', `${tag}\n</head>`)
   const readerBase = config.pages === 'files' ? destinations ? './' : config.basePath || '/' : config.store.http
-  return markAppReaderShell(rebaseShellAssets(withConfig, destinations ? './' : config.basePath), config.pages, readerBase)
+  return markAppReaderShell(rebaseShellAssets(withConfig, destinations ? './' : config.basePath), config.pages, readerBase, destinations || [config])
 }
 
 export async function patchStagedTreeForDestination({ staging, distDir, configDir, publicationConfigDir = null, document = null }) {

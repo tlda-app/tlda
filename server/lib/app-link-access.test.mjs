@@ -3,21 +3,24 @@ import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import { installAppLinkAccess, markAppReaderShell } from './app-link-access.mjs'
 import { renderPublishedShell } from './publish-copy.mjs'
+import { readClassroomTokenFrom } from '../../shared/classroom-token-read.mjs'
 
 const shell = '<html><head><script type="module" src="./assets/app.js"></script></head><body></body></html>'
 const file = 'static/book/chapter.html'
 const page = { file, width: 1000, height: 1000 }
 const documentManifest = { version: 1, kind: 'tlda-document', source: { format: 'qmd' }, document: { format: 'html' }, pages: [page], view: { kind: 'html-pages' } }
-const marked = (html, mode, base = mode === 'files' ? '/class/' : 'https://pages.example.test') => markAppReaderShell(html, mode, base)
+const marked = (html, mode, base = mode === 'files' ? '/class/' : 'https://pages.example.test', configs = [{ database: { http: 'https://pages.example.test' } }]) => markAppReaderShell(html, mode, base, configs)
 
 async function check({ mode = 'files', shellStatus = 200, html = marked(shell, mode), pages = [page], metadataStatus = 200, failure = false, embedded = false, redirected = false, timeout = false,
   publication = { documents: { book: { name: 'book', pages: 1 } } }, publicationStatus = 200,
-  manifest = documentManifest, manifestStatus = 200, config = { name: 'book', pages: 1 }, configStatus = 200, resourceStatus = 200 } = {}) {
+  manifest = documentManifest, manifestStatus = 200, config = { name: 'book', pages: 1 }, configStatus = 200, resourceStatus = 200,
+  identity = { role: 'student', studentId: 'one', courseId: 'course' }, identityStatus = 200, identityFailure = false, storedToken = null } = {}) {
   const href = mode === 'files' ? `../../app.html?location=${encodeURIComponent(file)}&course=course` : `/docs/book/app/${file}`
   const dom = new JSDOM(`<a href="${href}">App</a>`, {
     url: `https://pages.example.test/class/${file}${embedded ? '?_tldaShape=one' : ''}`, runScripts: 'outside-only',
   })
   const calls = []
+  if (storedToken) dom.window.localStorage.setItem('tlda-classroom-token:course', storedToken)
   if (timeout) {
     const schedule = dom.window.setTimeout.bind(dom.window)
     dom.window.setTimeout = callback => schedule(callback, 0)
@@ -27,10 +30,12 @@ async function check({ mode = 'files', shellStatus = 200, html = marked(shell, m
     if (failure) throw new Error('Network unavailable')
     if (timeout) return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('Aborted')), { once: true }))
     const path = new URL(url).pathname
+    if (path.endsWith('/api/classroom/me') && identityFailure) throw new Error('Credentialed CORS refused')
     const payload = path.endsWith('/page-info.json') ? [pages, metadataStatus]
       : path.endsWith('/document-manifest.json') ? [manifest, manifestStatus]
       : path.endsWith('/manifest.json') ? [publication, publicationStatus]
-      : path.startsWith('/api/projects/') ? [config, configStatus] : null
+      : path.startsWith('/api/projects/') ? [config, configStatus]
+      : path.endsWith('/api/classroom/me') ? [identity, identityStatus] : null
     const isPage = new URL(url).searchParams.has('_tldaShape')
     const response = payload ? new Response(JSON.stringify(payload[0]), { status: payload[1] })
       : new Response(html, { status: isPage ? resourceStatus : shellStatus })
@@ -38,8 +43,8 @@ async function check({ mode = 'files', shellStatus = 200, html = marked(shell, m
     return response
   }
   try {
-    await dom.window.eval(`(${installAppLinkAccess.toString()})(document.querySelector('a'),${JSON.stringify(mode)})`)
-    return { hidden: dom.window.document.querySelector('a').hidden, calls }
+    await dom.window.eval(`(${installAppLinkAccess.toString()})(document.querySelector('a'),${JSON.stringify(mode)},${readClassroomTokenFrom.toString()})`)
+    return { hidden: dom.window.document.querySelector('a').hidden, href: dom.window.document.querySelector('a').href, calls }
   } finally { dom.window.close() }
 }
 
@@ -52,6 +57,43 @@ test('an actual files reader and its matching page reveal the link without a pre
     assert.equal(call.options.headers, undefined)
     assert.equal(new URL(call.url).searchParams.has('token'), false)
   }
+})
+
+test('readable course files do not certify unavailable or refused reader identity', async () => {
+  for (const options of [
+    { identityStatus: 401 }, { identityStatus: 403 }, { identityFailure: true },
+    { identity: {} }, { identity: { role: 'student', studentId: 'one', courseId: 'another-course' } },
+    { identity: { role: 'instructor', courseId: 'course' } },
+    { html: marked(shell, 'files', '/class/', []) },
+  ]) assert.equal((await check(options)).hidden, true, JSON.stringify(options))
+  assert.equal((await check({ identity: { role: 'instructor', instructorId: 'teacher', courseId: 'course' } })).hidden, false)
+})
+
+test('the identity check uses only the same selected backend and existing course credential as the reader', async () => {
+  const result = await check({
+    html: marked(shell, 'files', '/class/', [{ database: { http: 'https://backend.example.test' }, publicationUrl: 'https://pages.example.test/class/' }]),
+    storedToken: 'example-student-credential',
+  })
+  assert.equal(result.hidden, false)
+  const calls = result.calls.filter(call => call.options.headers)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, 'https://backend.example.test/api/classroom/me?course=course')
+  assert.equal(calls[0].options.credentials, 'include')
+  assert.equal(calls[0].options.headers['x-tlda-student-token'], 'example-student-credential')
+  assert.equal(result.href.includes('example-student-credential'), false)
+  assert.equal(readClassroomTokenFrom('?classroomToken=url-credential', 'course', () => 'stored'), 'url-credential')
+  assert.equal(readClassroomTokenFrom('', 'course', () => { throw new Error('Storage blocked') }), null)
+})
+
+test('a portable reader checks only the backend selected for its actual destination', async () => {
+  const configs = [
+    { publicationUrl: 'https://pages.example.test/class/', database: { http: 'https://selected.example.test' } },
+    { publicationUrl: 'https://other.example.test/', database: { http: 'https://other-backend.example.test' } },
+  ]
+  const result = await check({ html: marked(shell, 'files', '/class/', configs) })
+  assert.equal(result.hidden, false)
+  assert.ok(result.calls.some(call => call.url.startsWith('https://selected.example.test/api/classroom/me')))
+  assert.equal(result.calls.some(call => call.url.includes('other-backend')), false)
 })
 
 test('admission failures, ordinary 200/login shells and wrong/missing page metadata keep it hidden', async () => {

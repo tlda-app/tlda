@@ -1,15 +1,22 @@
+import { readClassroomTokenFrom } from '../../shared/classroom-token-read.mjs'
+
 /** A marker on the real reader shell, after its existing admission checks. */
-export function markAppReaderShell(html, mode, readerBase) {
+export function markAppReaderShell(html, mode, readerBase, readerConfigs = []) {
   if (mode !== 'files' && mode !== 'store') throw new Error('Unknown app reader mode')
   if (typeof readerBase !== 'string' || !readerBase) throw new Error('Reader base must be declared')
   const source = html.replace(/<meta\b[^>]*\bname=["']tlda-app-reader["'][^>]*>\s*/gi, '')
-  const marker = `<meta name="tlda-app-reader" content="${mode}" data-reader-base="${encodeURIComponent(readerBase)}">`
+  const identities = readerConfigs.map(config => ({
+    database: config.database?.http,
+    credentials: config.publicationUrl ? 'include' : 'same-origin',
+    ...(readerConfigs.length > 1 ? { publicationUrl: config.publicationUrl } : {}),
+  }))
+  const marker = `<meta name="tlda-app-reader" content="${mode}" data-reader-base="${encodeURIComponent(readerBase)}" data-reader-identities="${encodeURIComponent(JSON.stringify(identities))}">`
   const head = source.toLowerCase().indexOf('</head>')
   return head < 0 ? marker + source : source.slice(0, head) + marker + source.slice(head)
 }
 
 /** Runs in the native page. It presents exactly the cookies a link click would. */
-export function installAppLinkAccess(anchor, mode) {
+export function installAppLinkAccess(anchor, mode, readToken) {
   anchor.hidden = true
   const params = new URLSearchParams(location.search)
   if (params.has('_tldaShape')) return
@@ -88,6 +95,34 @@ export function installAppLinkAccess(anchor, mode) {
       resource.searchParams.set('_tldaShape', 'app-link-access')
       if (course) resource.searchParams.set('course', course)
       await (await read(resource)).arrayBuffer()
+      const readerCourse = destination.searchParams.get('course')
+      if (readerCourse) {
+        // A course reader resolves this same identity before it can connect.
+        // File metadata alone says nothing about that backend's CORS/admission.
+        const identities = JSON.parse(decodeURIComponent(marker.dataset.readerIdentities || ''))
+        if (!Array.isArray(identities) || !identities.length) return
+        const matches = identities.filter(identity => {
+          if (!identity.publicationUrl) return identities.length === 1
+          const declared = new URL(identity.publicationUrl)
+          return declared.origin === destination.origin && destination.pathname.startsWith(declared.pathname)
+        })
+        if (matches.length !== 1) return
+        const identity = matches[0]
+        const backend = new URL(identity.database)
+        if (!['http:', 'https:'].includes(backend.protocol) || backend.username || backend.password
+          || backend.search || backend.hash || !['include', 'same-origin'].includes(identity.credentials)) return
+        const identityUrl = new URL(`${backend.href.replace(/\/$/, '')}/api/classroom/me`)
+        identityUrl.searchParams.set('course', readerCourse)
+        const token = readToken(destination.search, readerCourse, key => window.localStorage.getItem(key))
+        const response = await fetch(identityUrl.href, {
+          credentials: identity.credentials, redirect: 'error', cache: 'no-store', signal: controller.signal,
+          ...(token ? { headers: { 'x-tlda-student-token': token } } : {}),
+        })
+        if (!response.ok || response.redirected) return
+        const principal = await response.json()
+        if (principal.courseId !== readerCourse || !((principal.role === 'student' && principal.studentId)
+          || (principal.role === 'instructor' && principal.instructorId))) return
+      }
       if (current === generation && !controller.signal.aborted) anchor.hidden = false
     } catch {
       // Refusal, missing publication and connectivity failure all leave no link
@@ -104,5 +139,5 @@ export function installAppLinkAccess(anchor, mode) {
 
 export function appLinkAccessScript(mode) {
   if (mode !== 'files' && mode !== 'store') throw new Error('Unknown app reader mode')
-  return `<script data-tlda-app-link-access${mode === 'files' ? ' data-tlda-file-app-switch' : ''}>(${installAppLinkAccess.toString()})(document.currentScript.previousElementSibling,${JSON.stringify(mode)});</script>`
+  return `<script data-tlda-app-link-access${mode === 'files' ? ' data-tlda-file-app-switch' : ''}>(${installAppLinkAccess.toString()})(document.currentScript.previousElementSibling,${JSON.stringify(mode)},${readClassroomTokenFrom.toString()});</script>`
 }

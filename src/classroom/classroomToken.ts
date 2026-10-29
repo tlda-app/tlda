@@ -13,6 +13,8 @@
  * neither may be overruled by whatever this browser happens to remember.
  */
 
+import { readClassroomTokenFrom } from '../../shared/classroom-token-read.mjs'
+
 const STORAGE_PREFIX = 'tlda-classroom-token'
 
 /**
@@ -26,16 +28,11 @@ export function classroomCourseId(): string {
 }
 
 export function readClassroomToken(courseId = classroomCourseId()): string | null {
-  const fromUrl = new URLSearchParams(window.location.search).get('classroomToken')
-  if (fromUrl) return fromUrl
   // Storage can be unavailable — private browsing, or a blocked third-party
   // context. That is a student who still has their own Continue link, not a
   // failure worth showing anyone, so it reads as "no remembered token".
-  try {
-    return window.localStorage.getItem(`${STORAGE_PREFIX}:${courseId}`)
-  } catch {
-    return null
-  }
+  return readClassroomTokenFrom(window.location.search, courseId,
+    (key: string) => window.localStorage.getItem(key))
 }
 
 export function forgetClassroomToken(courseId: string): void {
