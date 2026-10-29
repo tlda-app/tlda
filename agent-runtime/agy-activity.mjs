@@ -5,10 +5,9 @@
 // (~/.gemini/antigravity-cli/conversations/<id>.db, `steps` table) instead
 // of JSONL, so without this source an agy agent shows awake/thinking
 // (pane-based) but produces NO activity cards. Step payloads are protobuf
-// blobs; the walk below is schema-less (wire format only, no .proto) and
-// collects printable string fields, which is where the text, tool names,
-// call ids, and JSON args all live (reversed 2026-09-16 against live
-// sessions: 14=user, 15=assistant, 132=tool call, 101=system notice).
+// blobs read by field number (wire format only, no .proto); see the layout
+// note above agyStepEvents. Step types: 14=user, 15=assistant, 132=tool call,
+// 101=system notice.
 //
 // New rows flow to the daemon's existing bufferActivity() so they ride the
 // same throttle + `activity-event` WS message — no new card pipeline.
@@ -26,6 +25,16 @@ export const AGY_STEP_USER = 14
 export const AGY_STEP_ASSISTANT = 15
 export const AGY_STEP_TOOL = 132
 
+// Typed read of the step payload (protobuf wire format, no .proto file). The
+// layout was measured on live sessions of three agents (2026-10-29; 177 tool
+// steps, 233 assistant steps, every one matched):
+//   step_type 15 (assistant): field 20 is the planner response. 20.1 is the
+//     prose; 20.7 is a tool-call request (call id, tool name, JSON args) that
+//     the type-132 step of the same call carries again, so it is not text.
+//     Everything else in the payload is ids, timestamps and token counts.
+//   step_type 132 (tool call): field 5.4 is the call: 4.1 call id, 4.2 tool
+//     name, 4.3 JSON arguments. MCP calls are tool `call_mcp_tool` with the
+//     real address in the arguments.
 function readVarint(buf, offset) {
   let value = 0n
   let shift = 0n
@@ -41,103 +50,83 @@ function readVarint(buf, offset) {
   return [value, i]
 }
 
-const PRINTABLE_RE = /^[\x20-\x7e\xa0-\u{10ffff}\s]*$/u
-
-// Collect every printable length-delimited field, recursing into nested
-// messages. Strict: a sub-blob that does not parse cleanly as protobuf is
-// a terminal string, never a message — without that, walking INTO a string
-// mints junk fields out of its own bytes (measured: "RESUMED42" yielded a
-// phantom f10="SUMED42").
-export function protoStrings(input) {
+// Top-level fields of one message: { field, bytes } for length-delimited
+// fields and { field, value } for varints (fixed-width fields are skipped). A payload that stops parsing cleanly
+// yields the fields read so far.
+export function protoFields(input) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(input || [])
   const out = []
-  const walk = (b) => {
-    let o = 0
-    while (o < b.length) {
-      const [tag, o1] = readVarint(b, o)
+  let o = 0
+  try {
+    while (o < buf.length) {
+      const [tag, o1] = readVarint(buf, o)
       o = o1
       const field = Number(tag >> 3n)
       const wire = Number(tag & 7n)
-      if (field === 0 || field > 536870911 || !Number.isSafeInteger(field)) throw new Error('bad tag')
+      if (field === 0) break
       if (wire === 0) {
-        const [, o2] = readVarint(b, o)
+        const [value, o2] = readVarint(buf, o)
+        out.push({ field, value })
         o = o2
       } else if (wire === 1) {
         o += 8
-        if (o > b.length) throw new Error('truncated fixed64')
       } else if (wire === 5) {
         o += 4
-        if (o > b.length) throw new Error('truncated fixed32')
       } else if (wire === 2) {
-        const [len, o2] = readVarint(b, o)
-        o = o2
+        const [len, o2] = readVarint(buf, o)
         const n = Number(len)
-        if (!Number.isSafeInteger(n) || o + n > b.length) throw new Error('truncated bytes')
-        const sub = b.subarray(o, o + n)
-        o += n
-        const s = sub.toString('utf8')
-        if (sub.length >= 2 && PRINTABLE_RE.test(s)) out.push(s)
-        if (sub.length > 6) {
-          try { walk(sub) } catch { /* terminal string, not a message */ }
-        }
+        if (!Number.isSafeInteger(n) || o2 + n > buf.length) break
+        out.push({ field, bytes: buf.subarray(o2, o2 + n) })
+        o = o2 + n
       } else {
-        throw new Error(`bad wire type ${wire}`)
+        break
       }
     }
-  }
-  try { walk(buf) } catch { /* best effort: keep what was collected */ }
-  return [...new Set(out)]
+  } catch { /* keep what was read */ }
+  return out
 }
 
-const AGY_ID_RES = [
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
-  /^bot-[0-9a-f-]{30,}$/i,
-  /^t-[0-9a-f-]{30,}$/i,
-  /^call_\d+$/,
-  /^sessionID$/i,
-  /^-?\d+$/,
-]
-const AGY_TOOL_NAME_RE = /^[a-z][a-z0-9_]{2,40}$/
-
-function isIdString(s) {
-  return AGY_ID_RES.some((re) => re.test(s))
+function nested(buf, ...path) {
+  let cur = buf
+  for (const field of path) {
+    const hit = protoFields(cur).find((f) => f.field === field && f.bytes)
+    if (!hit) return null
+    cur = hit.bytes
+  }
+  return cur
 }
 
-function parseToolArgs(strings) {
-  for (const s of strings) {
-    const t = s.trim()
-    if (!t.startsWith('{')) continue
-    try {
-      const parsed = JSON.parse(t)
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
-    } catch { /* not JSON; keep looking */ }
-  }
-  return null
+function textField(buf, field) {
+  const hit = buf && protoFields(buf).find((f) => f.field === field && f.bytes)
+  return hit ? hit.bytes.toString('utf8') : null
 }
 
 // Map one agy step row to activity events matching extractActivityEvents:
 //   assistant text → { tool: '_text', arg: text, ts }
 //   tool call      → { tool, arg, ts, id, input }
 // User-role text is skipped — the claude path likewise skips user text —
-// and uninterpretable steps (no tool name, unknown type) emit nothing:
-// fail safe, never a garbage card.
+// and a step whose typed fields are absent emits nothing: fail safe, never a
+// garbage card.
 export function agyStepEvents(step, isNoise, now = () => new Date().toISOString()) {
   const events = []
   const payload = step?.step_payload
   if (!payload || payload.length === 0) return events
   const ts = now()
   if (step.step_type === AGY_STEP_ASSISTANT) {
-    const text = protoStrings(payload).filter((s) => !isIdString(s)).join('\n').trim()
+    const text = (textField(nested(payload, 20), 1) || '').trim()
     if (text) events.push({ tool: '_text', arg: text, ts })
     return events
   }
   if (step.step_type !== AGY_STEP_TOOL) return events
-  const strings = protoStrings(payload)
-  const id = strings.find((s) => /^call_\d+$/.test(s)) || `agy-step-${step.idx ?? '?'}`
-  const args = parseToolArgs(strings)
-  // MCP calls record as tool `call_mcp_tool` with the real address in the
-  // args (measured: {"ServerName":"tlda","ToolName":"login",...}).
-  let rawName = strings.find((s) => AGY_TOOL_NAME_RE.test(s) && !/^call_\d+$/.test(s)) || null
+  const call = nested(payload, 5, 4)
+  const callId = textField(call, 1)
+  const id = callId && /^call_\d+$/.test(callId) ? callId : `agy-step-${step.idx ?? '?'}`
+  let args = null
+  try {
+    const parsed = JSON.parse(textField(call, 3) || '')
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed
+  } catch { /* no JSON arguments */ }
+  let rawName = textField(call, 2)
   if (rawName === 'call_mcp_tool' && args?.ServerName && args?.ToolName) {
     rawName = `${args.ServerName}__${args.ToolName}`
   }
@@ -152,6 +141,39 @@ export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(
   if (args && Object.keys(args).length > 0) evt.input = args
   events.push(evt)
   return events
+}
+
+// The step's creation time: 5.1 is { 1: seconds, 2: nanos }.
+function agyStepTimestamp(payload) {
+  const fields = protoFields(nested(payload, 5, 1))
+  const seconds = fields.find((f) => f.field === 1 && f.value !== undefined)
+  if (!seconds) return null
+  const nanos = fields.find((f) => f.field === 2 && f.value !== undefined)
+  return new Date(Number(seconds.value) * 1000 + Math.floor(Number(nanos?.value ?? 0n) / 1e6)).toISOString()
+}
+
+// One session-search entry for a user or assistant step, in the shape the
+// existing `jsonl-index` message carries (the same one every other harness
+// sends): { agent_id, session_id, role, timestamp, text }. User text is 19.2,
+// assistant prose is 20.1; tool calls and system steps are not indexed.
+export function agyStepSearchEntry(step, { agentId, sessionId }) {
+  const payload = step?.step_payload
+  if (!payload || payload.length === 0) return null
+  let role
+  let text
+  if (step.step_type === AGY_STEP_USER) {
+    role = 'user'
+    text = textField(nested(payload, 19), 2)
+  } else if (step.step_type === AGY_STEP_ASSISTANT) {
+    role = 'assistant'
+    text = textField(nested(payload, 20), 1)
+  } else {
+    return null
+  }
+  text = (text || '').trim()
+  const timestamp = agyStepTimestamp(payload)
+  if (text.length < 3 || !timestamp) return null
+  return { agent_id: agentId, session_id: sessionId, role, timestamp, text }
 }
 
 // cwd → conversation id via the pointer agy itself maintains. Last writer
@@ -200,13 +222,27 @@ function agyConversationsDir(home = os.homedir()) {
 }
 
 // One activity tick: for each agy agent, read steps newer than what we've
-// seen and emit their events. On first sight of an agent we record its
-// current max idx WITHOUT backfilling (cards start from "now", the goose
-// rule). `lastSeen` is a Map(agentId → idx) the caller owns and persists
-// across ticks.
-//   deps: { bufferActivity, log, lastSeen, isNoise, home }
+// seen, emit their activity events, and submit their user/assistant text to
+// the session index. On first sight of an agent its activity starts from
+// "now" (the goose rule: no old cards), but its existing text is indexed once
+// so past sessions are searchable; the index ignores re-sent entries, so a
+// daemon restart re-submits harmlessly. `lastSeen` is a Map(agentId → idx)
+// the caller owns across ticks.
+//   deps: { bufferActivity, indexEntries, log, lastSeen, isNoise, home }
+// `indexEntries(entries)` returns false when the entries were not delivered;
+// the agent's cursor then stays put and the same steps are retried next tick,
+// with nothing emitted in between.
+const INDEX_CHUNK = 200
+
 export function agyActivityTick(agents, deps) {
-  const { bufferActivity, log = console, lastSeen, isNoise, home = os.homedir(), transcriptPathAllowed = () => true } = deps
+  const { bufferActivity, indexEntries, log = console, lastSeen, isNoise, home = os.homedir(), transcriptPathAllowed = () => true } = deps
+  const submit = (entries) => {
+    if (!indexEntries) return true
+    for (let i = 0; i < entries.length; i += INDEX_CHUNK) {
+      if (indexEntries(entries.slice(i, i + INDEX_CHUNK)) === false) return false
+    }
+    return true
+  }
   for (const agent of agents || []) {
     const kind = agent?.metadata?.kind
     if (!agent || kind !== 'agy' || !isObservableDaemonProcessBinding(agent)) continue
@@ -214,12 +250,16 @@ export function agyActivityTick(agents, deps) {
     if (!convId) continue
     const dbPath = path.join(agyConversationsDir(home), `${convId}.db`)
     if (!transcriptPathAllowed(dbPath)) continue
+    const entriesFor = (rows) => rows
+      .map((r) => agyStepSearchEntry(r, { agentId: agent.id, sessionId: convId }))
+      .filter(Boolean)
     let db = null
     try {
       db = new Database(dbPath, { readonly: true })
       if (!lastSeen.has(agent.id)) {
-        const m = db.prepare('SELECT MAX(idx) AS m FROM steps').get()
-        lastSeen.set(agent.id, (m && Number.isInteger(m.m)) ? m.m : -1)
+        const all = db.prepare('SELECT idx, step_type, step_payload FROM steps ORDER BY idx ASC').all()
+        if (!submit(entriesFor(all))) continue
+        lastSeen.set(agent.id, all.length ? all[all.length - 1].idx : -1)
         continue
       }
       const since = lastSeen.get(agent.id)
@@ -227,6 +267,7 @@ export function agyActivityTick(agents, deps) {
         'SELECT idx, step_type, step_payload FROM steps WHERE idx > ? ORDER BY idx ASC'
       ).all(since)
       if (!rows.length) continue
+      if (!submit(entriesFor(rows))) continue
       const events = []
       for (const r of rows) events.push(...agyStepEvents(r, isNoise))
       if (events.length) bufferActivity(agent.id, events)

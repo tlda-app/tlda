@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
-import { agyActivityTick, agyConversationIdForCwd, agyStepEvents, protoStrings } from './agy-activity.mjs'
+import { agyActivityTick, agyConversationIdForCwd, agyStepEvents, agyStepSearchEntry, protoFields } from './agy-activity.mjs'
 
 // Real step payloads captured from live agy sessions (hex): an assistant
 // reply ("RESUMED42") and an MCP tool call (tlda login). The walker is
@@ -13,11 +13,38 @@ import { agyActivityTick, agyConversationIdForCwd, agyStepEvents, protoStrings }
 const ASSISTANT_HEX = '080F20032ADF020A0B08B8D9A8D50610B8B4A5281802320C08B9D9A8D50610D09CB0B1013A0C08B9D9A8D50610988CCEC201420C08B9D9A8D50610988CCEC2014A7408A60A10F265182830183A28626F742D34306466356530622D383030382D346665322D396164352D66653633333363336666663042210A0973657373696F6E494412142D33373530373633303334333632383935353739482350055A17754379716175656D472D6562314D6B50343962746F515958A60A622435663963393162662D613932322D346432352D613234352D383163333733356465313638A2014E0A2436626536633161632D353066622D343634362D623562382D3937323939343930613363371001222435303932633166362D663630322D343432322D383966312D363833353432303433643761D201240A100808120C08B9D9A8D50610E081D3B1010A100803120C08B9D9A8D50610B8ABCEC20182020C08B9D9A8D50610988CCEC201A201D4020A09524553554D454434323228626F742D34306466356530622D383030382D346665322D396164352D6665363333336333666666304209524553554D454434326002728F02128C020A890201114D320F2C7B76C9FEB40257C43803F655F5DB94E17E321F15F6A04E7131EB441621CD85966D5732ED4F22829E0ACFC2AC6FE7EEB5D82B1697C7875F2677602893C902BDF4590CF2F4CD3BE8323E152736D9D5B2DB9C8A7B5B1CF5E345AD4694A205DB44C230AD65CD0B1780C66D1541491E342111AF23F04E5FBB8AAA9A7544DB5EA8507424C7E78F86F853D81280E9D5E720BE1DA33F107FB4B71A113F641FA72D8BF7D38C67CE5CDAEE7E5B7B538ABAFB5A1FDE59158DF5B6F82E6752C3280CBD1579BCEA0FC1A6209BFDF9417CACE14AB7A860124E33505ECE6EA8B22B1858D3F1DEBBFCD3098C7C92B5969DD68C5323811A42C05E40F26457E99A2CC47CEDA0B7E26872EDFF'
 const MCP_TOOL_HEX = '08840120072AE9040A0B08D6D4A8D5061080ADA917180222BB020A0B63616C6C5F313731333534120D63616C6C5F6D63705F746F6F6C1A7C7B22417267756D656E7473223A7B7D2C225365727665724E616D65223A22746C6461222C22546F6F6C4E616D65223A226C6F67696E222C22746F6F6C416374696F6E223A224C6F6767696E6720696E746F20746C6461207368656C6C222C22746F6F6C53756D6D617279223A224C6F67696E20746F20746C6461227D3A9E01129B010A980101114D320F64B4F8139AA491031024A1404126BC5D40C401CE0B3FADD90D3169916B74B25F1BC603AC294C6ACE48996C76CA5F2574B29093DF94CCE9EF8DBB930056BD5060291EDEB373C41BCA90C74E7C10D3D19FA1712B3A8E2F989C5548068074744FD139463CE26C48D596D82EC062F2751B0773A783F4C239948EE5446C067992DBE4F2C49404A39394A9A177AE5BA541F0654504D9320B08D6D4A8D50610A09FC63C3A0B08D6D4A8D50610A09FC63C420C0880D5A8D50610F8E6CA940358A70A622436326262643566642D333934362D346431652D386635322D363635326565663331656534A201500A2438306264666531362D656338372D346165662D613463622D31666537343465383930643910061802222461353131386130362D363431332D343134612D626637322D313563663163366663383863D201590A0F0801120B08D6D4A8D50610E08CAE4D0A100802120C08D6D4A8D50610A0B9D4E9010A100809120C08D6D4A8D506109895DB90020A100802120C0880D5A8D5061098F3E1CC010A100807120C0880D5A8D50610E0EBCB940382020C08D6D4A8D50610C082A4CB019202072205616C6C6F77B00203FA01A001124E63616C6C696E672022746F6F6C732F63616C6C223A20464C4545545F4841524E4553532069732072657175697265643B206E6F206861726E6573732064656661756C7420697320616C6C6F776564AA082812260A110A036D6370120A746C64612F6C6F67696E10012A036D6370320A746C64612F6C6F67696E9A09660A33AA01300A110A036D6370120A746C64612F6C6F67696E2A174C6F6767696E6720696E746F20746C6461207368656C6C32020805122F0A2438306264666531362D656338372D346165662D613463622D3166653734346538393064391006AA010408012200E208B00A0A250A0A746F6F6C416374696F6E12174C6F6767696E6720696E746F20746C6461207368656C6C0A1C0A0B746F6F6C53756D6D617279120D4C6F67696E20746F20746C64610A0F0A09417267756D656E747312027B7D0A120A0A5365727665724E616D651204746C64610A110A08546F6F6C4E616D6512056C6F67696E12B0090A73456E636F756E7465726564206572726F7220696E207374657020657865637574696F6E3A2063616C6C696E672022746F6F6C732F63616C6C223A20464C4545545F4841524E4553532069732072657175697265643B206E6F206861726E6573732064656661756C7420697320616C6C6F77656432BC070A25747970652E676F6F676C65617069732E636F6D2F67656D696E695F636F6465722E53746570129207082620072A81050A0B08D6D4A8D5061080ADA917180222BB020A0B63616C6C5F313731333534120D63616C6C5F6D63705F746F6F6C1A7C7B22417267756D656E7473223A7B7D2C225365727665724E616D65223A22746C6461222C22546F6F6C4E616D65223A226C6F67696E222C22746F6F6C416374696F6E223A224C6F6767696E6720696E746F20746C6461207368656C6C222C22746F6F6C53756D6D617279223A224C6F67696E20746F20746C6461227D3A9E01129B010A980101114D320F64B4F8139AA491031024A1404126BC5D40C401CE0B3FADD90D3169916B74B25F1BC603AC294C6ACE48996C76CA5F2574B29093DF94CCE9EF8DBB930056BD5060291EDEB373C41BCA90C74E7C10D3D19FA1712B3A8E2F989C5548068074744FD139463CE26C48D596D82EC062F2751B0773A783F4C239948EE5446C067992DBE4F2C49404A39394A9A177AE5BA541F0654504D9320B08D6D4A8D50610A09FC63C3A0B08D6D4A8D50610A09FC63C420C0880D5A8D50610D8B592FF0258A70A622436326262643566642D333934362D346431652D386635322D363635326565663331656534A201500A2438306264666531362D656338372D346165662D613463622D31666537343465383930643910061802222461353131386130362D363431332D343134612D626637322D313563663163366663383863D201470A0F0801120B08D6D4A8D50610E08CAE4D0A100802120C08D6D4A8D50610A0B9D4E9010A100809120C08D6D4A8D506109895DB90020A100802120C0880D5A8D5061098F3E1CC01F2010D4C6F67696E20746F20746C6461FA01174C6F6767696E6720696E746F20746C6461207368656C6C82020C08D6D4A8D50610C082A4CB019202072205616C6C6F77B00203FA0150124E63616C6C696E672022746F6F6C732F63616C6C223A20464C4545545F4841524E4553532069732072657175697265643B206E6F206861726E6573732064656661756C7420697320616C6C6F776564AA082812260A110A036D6370120A746C64612F6C6F67696E10012A036D6370320A746C64612F6C6F67696E9A09660A33AA01300A110A036D6370120A746C64612F6C6F67696E2A174C6F6767696E6720696E746F20746C6461207368656C6C32020805122F0A2438306264666531362D656338372D346165662D613463622D3166653734346538393064391006AA010408012200FA02200A04746C646112180A0B63616C6C5F31373133353412056C6F67696E1A027B7D3A7A66696C653A2F2F2F55736572732F736B69702F2E67656D696E692F616E7469677261766974792D636C692F627261696E2F61353131386130362D363431332D343134612D626637322D3135636631633666633838632F2E73797374656D5F67656E6572617465642F73746570732F362F6F75747075742E747874'
 
-test('protoStrings walks nested messages and never mints junk from strings', () => {
-  const strings = protoStrings(Buffer.from(ASSISTANT_HEX, 'hex'))
-  assert.ok(strings.includes('RESUMED42'), 'the reply text is collected')
-  assert.ok(!strings.some((s) => s === 'SUMED42'), 'no phantom field parsed out of a string')
-  assert.ok(strings.some((s) => s.startsWith('bot-')), 'nested ids are collected too')
+// Minimal encoder for constructing payloads with the measured layout.
+const varint = (n) => { const out = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b) } while (n); return Buffer.from(out) }
+const lenField = (field, bytes) => Buffer.concat([varint((field << 3) | 2), varint(bytes.length), Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)])
+const intField = (field, n) => Buffer.concat([varint(field << 3), varint(n)])
+const planner = (...fields) => Buffer.concat([intField(1, 15), intField(4, 3), lenField(5, lenField(12, 'bot-0fae440a-7e38-4542-83dc-9a8f3b6c0001')), lenField(20, Buffer.concat(fields))])
+const toolRequest = (name, args) => lenField(7, Buffer.concat([lenField(1, 'call_502137'), lenField(2, name), lenField(3, JSON.stringify(args))]))
+
+test('protoFields reads the length-delimited top-level fields and stops cleanly on a bad payload', () => {
+  const fields = protoFields(Buffer.from(ASSISTANT_HEX, 'hex'))
+  assert.deepEqual(fields.filter((f) => f.bytes).map((f) => f.field), [5, 20])
+  assert.deepEqual(fields.filter((f) => f.value !== undefined).map((f) => [f.field, f.value]), [[1, 15n], [4, 3n]])
+  assert.equal(protoFields(Buffer.from([0xff, 0xff])).length, 0)
+  assert.equal(protoFields(null).length, 0)
+})
+
+test('an assistant step that is only a tool-call request emits no text', () => {
+  const payload = planner(lenField(6, 'bot-4d6f1b2a-0000-4000-8000-000000000001'), toolRequest('call_mcp_tool', { ServerName: 'tlda', ToolName: 'inbox', Arguments: {} }))
+  assert.deepEqual(agyStepEvents({ idx: 5, step_type: 15, step_payload: payload }, () => false), [])
+})
+
+test('an assistant step with prose and a tool-call request emits only the prose', () => {
+  const payload = planner(lenField(1, 'Checking the inbox now.'), lenField(6, 'bot-4d6f1b2a-0000-4000-8000-000000000001'), toolRequest('call_mcp_tool', { ServerName: 'tlda', ToolName: 'inbox' }), lenField(8, 'Checking the inbox now.'))
+  const events = agyStepEvents({ idx: 5, step_type: 15, step_payload: payload }, () => false)
+  assert.deepEqual(events.map((e) => [e.tool, e.arg]), [['_text', 'Checking the inbox now.']])
+})
+
+test('an MCP tool step with no noise filter shows as a tool card for its real address', () => {
+  const call = lenField(5, lenField(4, Buffer.concat([lenField(1, 'call_502137'), lenField(2, 'call_mcp_tool'), lenField(3, JSON.stringify({ ServerName: 'tlda', ToolName: 'inbox', Arguments: {} }))])))
+  const events = agyStepEvents({ idx: 6, step_type: 132, step_payload: Buffer.concat([intField(1, 132), call]) }, () => false)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].tool, 'tlda/inbox')
+  assert.equal(events[0].id, 'call_502137')
 })
 
 test('an assistant step emits its reply as a text card', () => {
@@ -170,4 +197,93 @@ test('a bound session never falls back to the cwd pointer, and its database path
   agyActivityTick([{ id: 'fleet:agy-x', cwd, session_id: '../../etc/x', tmux_session: 's', metadata: { kind: 'agy' } }], deps)
   assert.deepEqual(checked, [])
   assert.equal(seen.size, 0)
+})
+
+// ---- session search entries (the existing jsonl-index shape) ----
+
+const stamp = (seconds, nanos = 0) => lenField(5, lenField(1, Buffer.concat([intField(1, seconds), intField(2, nanos)])))
+const userStep = (seconds, text) => Buffer.concat([intField(1, 14), stamp(seconds, 250_000_000), lenField(19, lenField(2, text))])
+const assistantStep = (seconds, text) => Buffer.concat([intField(1, 15), stamp(seconds, 500_000_000), lenField(20, lenField(1, text))])
+
+test('user and assistant steps become jsonl-index entries; tool calls and ids do not', () => {
+  const ids = { agentId: 'fleet:agy-1', sessionId: 'aaaaaaaa-0000-4000-8000-000000000001' }
+  assert.deepEqual(agyStepSearchEntry({ idx: 0, step_type: 14, step_payload: userStep(1793309897, 'Please review the sdid draft.') }, ids), {
+    agent_id: 'fleet:agy-1', session_id: ids.sessionId, role: 'user', timestamp: '2026-10-29T21:38:17.250Z', text: 'Please review the sdid draft.',
+  })
+  const assistant = agyStepSearchEntry({ idx: 1, step_type: 15, step_payload: assistantStep(1793309908, 'The proof of Lemma 2 is complete.') }, ids)
+  assert.equal(assistant.role, 'assistant')
+  assert.equal(assistant.text, 'The proof of Lemma 2 is complete.')
+  assert.equal(assistant.timestamp, '2026-10-29T21:38:28.500Z')
+  // The captured live assistant payload indexes its reply and none of its ids.
+  const live = agyStepSearchEntry({ idx: 1, step_type: 15, step_payload: Buffer.from(ASSISTANT_HEX, 'hex') }, ids)
+  assert.equal(live.text, 'RESUMED42')
+  assert.ok(Date.parse(live.timestamp) > 0)
+  // Not indexed: a tool-call request with no prose, a tool step, a system step, short text, no timestamp.
+  const request = Buffer.concat([intField(1, 15), stamp(1793309908), lenField(20, toolRequest('call_mcp_tool', { ToolName: 'inbox' }))])
+  assert.equal(agyStepSearchEntry({ idx: 2, step_type: 15, step_payload: request }, ids), null)
+  assert.equal(agyStepSearchEntry({ idx: 3, step_type: 132, step_payload: Buffer.from(MCP_TOOL_HEX, 'hex') }, ids), null)
+  assert.equal(agyStepSearchEntry({ idx: 4, step_type: 101, step_payload: userStep(1793309897, 'system text here') }, ids), null)
+  assert.equal(agyStepSearchEntry({ idx: 5, step_type: 14, step_payload: userStep(1793309897, 'hi') }, ids), null)
+  assert.equal(agyStepSearchEntry({ idx: 6, step_type: 14, step_payload: Buffer.concat([intField(1, 14), lenField(19, lenField(2, 'no timestamp here'))]) }, ids), null)
+})
+
+function indexHome(t, sessionId, rows) {
+  const home = mkdtempSync(path.join(tmpdir(), 'agy-activity-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const convDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations')
+  mkdirSync(convDir, { recursive: true })
+  const dbPath = path.join(convDir, `${sessionId}.db`)
+  const db = new Database(dbPath)
+  db.exec('CREATE TABLE steps (idx integer, step_type integer, status integer, step_payload blob)')
+  const insert = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)')
+  for (const [idx, type, payload] of rows) insert.run(idx, type, 3, payload)
+  db.close()
+  return { home, append(idx, type, payload) { const d = new Database(dbPath); d.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(idx, type, 3, payload); d.close() } }
+}
+
+test('the tick indexes existing text once on first sight without emitting cards, then indexes and emits new steps', t => {
+  const sessionId = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const { home, append } = indexHome(t, sessionId, [
+    [0, 14, userStep(1793309897, 'Please review the sdid draft.')],
+    [1, 15, assistantStep(1793309908, 'The proof of Lemma 2 is complete.')],
+  ])
+  const agent = { id: 'fleet:agy-1', cwd: '/x', session_id: sessionId, tmux_session: 's', metadata: { kind: 'agy' } }
+  const indexed = []
+  const cards = []
+  const deps = { home, lastSeen: new Map(), log: { warn() {} }, isNoise: () => false,
+    indexEntries: (entries) => { indexed.push(...entries); return true }, bufferActivity: (id, evts) => cards.push([id, evts]) }
+  agyActivityTick([agent], deps)
+  assert.deepEqual(indexed.map((e) => [e.role, e.text]), [['user', 'Please review the sdid draft.'], ['assistant', 'The proof of Lemma 2 is complete.']])
+  assert.deepEqual(cards, [], 'existing history is searchable but produces no old cards')
+  append(2, 15, assistantStep(1793309930, 'Next I will check the standard errors.'))
+  agyActivityTick([agent], deps)
+  assert.deepEqual(indexed.slice(2).map((e) => [e.agent_id, e.session_id, e.role, e.text]), [['fleet:agy-1', sessionId, 'assistant', 'Next I will check the standard errors.']])
+  assert.deepEqual(cards.map(([id, evts]) => [id, evts.map((e) => e.arg)]), [['fleet:agy-1', ['Next I will check the standard errors.']]])
+})
+
+test('an undelivered index batch is retried with nothing emitted or skipped in between', t => {
+  const sessionId = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const { home, append } = indexHome(t, sessionId, [[0, 14, userStep(1793309897, 'Please review the sdid draft.')]])
+  const agent = { id: 'fleet:agy-1', cwd: '/x', session_id: sessionId, tmux_session: 's', metadata: { kind: 'agy' } }
+  let delivering = false
+  const sent = []
+  const cards = []
+  const lastSeen = new Map()
+  const deps = { home, lastSeen, log: { warn() {} }, isNoise: () => false,
+    indexEntries: (entries) => { if (!delivering) return false; sent.push(...entries); return true }, bufferActivity: (id, evts) => cards.push(evts) }
+  agyActivityTick([agent], deps)
+  assert.equal(lastSeen.has('fleet:agy-1'), false, 'first-sight index not delivered: not recorded as seen')
+  delivering = true
+  agyActivityTick([agent], deps)
+  assert.equal(sent.length, 1)
+  delivering = false
+  append(1, 15, assistantStep(1793309908, 'The proof of Lemma 2 is complete.'))
+  agyActivityTick([agent], deps)
+  assert.deepEqual(cards, [], 'nothing emitted while the index batch is undelivered')
+  assert.equal(lastSeen.get('fleet:agy-1'), 0, 'cursor stays before the undelivered step')
+  delivering = true
+  agyActivityTick([agent], deps)
+  assert.deepEqual(sent.map((e) => e.role), ['user', 'assistant'])
+  assert.equal(cards.length, 1)
+  assert.equal(lastSeen.get('fleet:agy-1'), 1)
 })

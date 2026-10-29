@@ -4,6 +4,7 @@ export function createAgySupervisor({
   log,
   getAgents,
   bufferActivity,
+  indexEntries,
   isNoise,
   activityMs = 3000,
   home,
@@ -17,6 +18,7 @@ export function createAgySupervisor({
     activityInterval = setInterval(() => {
       agyActivityTick(getAgents(), {
         bufferActivity,
+        indexEntries,
         log,
         lastSeen: activityLastSeen,
         isNoise,
