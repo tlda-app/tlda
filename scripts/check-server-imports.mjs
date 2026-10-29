@@ -32,7 +32,6 @@ import { pathToFileURL } from 'node:url'
 const ENTRYPOINTS = [
   'server/unified-server.mjs',
   'bin/build-worker.mjs',
-  'scripts/fly-pic-broker.mjs',
 ]
 
 // The COPY lines in `Dockerfile.live`. A relative import that leaves these
@@ -43,7 +42,7 @@ const ENTRYPOINTS = [
 const SHIPPED_PATHS = [
   'server/lib', 'server/routes', 'server/unified-server.mjs',
   'server/qualifications-default.json', 'server/build-info.json',
-  'shared', 'scripts', 'config/deployments', 'config/examples/nats-server.conf',
+  'shared', 'scripts', 'config/deployments',
   'agent-launch', 'agent-runtime', 'daemon', 'migrations', 'cli/lib',
   'bin/build-worker.mjs', 'bin/reclaim-build-caches.mjs', 'dist',
   'mcp-server/lib/document-reader.mjs', 'mcp-server/lib/document-tools.mjs',

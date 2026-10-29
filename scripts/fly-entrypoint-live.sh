@@ -12,19 +12,6 @@
 # deploy path.
 set -e
 
-# Hold Pic's broker password in an unexported shell variable until its paired
-# server starts. Preview, static, executor and setup children never receive it.
-unset pic_broker_password
-if [ "${TLDA_DEPLOYMENT:-}" = pic ]; then
-  pic_broker_password="${TLDA_BROKER_PASSWORD:-}"
-  unset TLDA_BROKER_PASSWORD
-  case "$pic_broker_password" in
-    ""|*[!A-Za-z0-9_-]*)
-      echo "[entrypoint] FATAL: Pic requires its own approved broker secret (TLDA_BROKER_PASSWORD)" >&2
-      exit 1 ;;
-  esac
-fi
-
 PERSIST=/app/server/persist
 mkdir -p "$PERSIST/projects" "$PERSIST/data" "$PERSIST/tlda-config"
 
@@ -352,7 +339,4 @@ cd /app/server
 # dependency (server/package.json) so `npm install --production` puts it in the image.
 # --i-am-tlda-cli authorizes launching the server directly (the guard otherwise
 # refuses and tells you to use `tlda server start`). This is how the CLI launches it.
-if [ "$TLDA_DEPLOYMENT" = pic ]; then
-  TLDA_BROKER_PASSWORD="$pic_broker_password" exec node /app/scripts/fly-pic-broker.mjs
-fi
 exec node --import tsx unified-server.mjs --i-am-tlda-cli

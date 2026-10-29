@@ -231,18 +231,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && apt-get update && apt-get install -y --no-install-recommends tailscale \
     && rm -rf /var/lib/apt/lists/*
 
-# The same NATS release used by the broker's local wire controls. A fixed
-# official binary, verified against that release's checksums; Pic's app runs it.
-ARG NATS_SERVER_VERSION=2.11.0
-
-RUN curl -fsSL -o /tmp/nats.tar.gz "https://github.com/nats-io/nats-server/releases/download/v${NATS_SERVER_VERSION}/nats-server-v${NATS_SERVER_VERSION}-linux-amd64.tar.gz" \
-    && curl -fsSL -o /tmp/nats-checksums "https://github.com/nats-io/nats-server/releases/download/v${NATS_SERVER_VERSION}/SHA256SUMS" \
-    && cd /tmp \
-    && awk -v name="nats-server-v${NATS_SERVER_VERSION}-linux-amd64.tar.gz" '$2 == name { print $1 "  nats.tar.gz"; found=1 } END { if (!found) exit 1 }' nats-checksums | sha256sum -c - \
-    && tar -xzf nats.tar.gz --strip-components=1 -C /usr/local/bin "nats-server-v${NATS_SERVER_VERSION}-linux-amd64/nats-server" \
-    && rm nats.tar.gz nats-checksums \
-    && nats-server --version
-
 # --- runtime deps ---
 # Install at /app (not server/) so BOTH server/*.mjs and shared/*.mjs resolve up to
 # one /app/node_modules. shared/ imports @tldraw/* too, and from /app/shared it can't
@@ -285,7 +273,6 @@ COPY scripts/ ./scripts/
 # These were fly.*.toml [env] variables assembled by the entrypoint at boot;
 # committed here, a wrong value is a diff and a missing one is a startup error.
 COPY config/deployments/ ./config/deployments/
-COPY config/examples/nats-server.conf ./config/examples/nats-server.conf
 
 # The guarded Fly receiver stages these files from deployment-owned authority,
 # never from the pushed tree. The declared current link uses the same authority

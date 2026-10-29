@@ -43,15 +43,3 @@ tokensFromEnvironmentOnly: true
 # Uploads must land on the persistent volume; the container wipes anything else
 # on restart, which once 404'd markdown chips out from under their viewers.
 uploadDir: /app/server/persist/uploads
-
-# Pic's own loopback broker and persistent store. The password is a separately
-# approved Fly secret for this app; never reuse a writing-environment secret.
-broker:
-  url: nats://127.0.0.1:4222
-  user: tlda-server
-  passwordEnv: TLDA_BROKER_PASSWORD
-  clientWebsocketUrl: ws://127.0.0.1:4223
-  maxBytes: 268435456
-  maxAge: 168h
-  duplicateWindow: 2m
-  ackWait: 30s
