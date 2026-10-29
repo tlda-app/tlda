@@ -141,6 +141,7 @@ import * as tldaFeedback from './lib/tlda-feedback.mjs'
 import { injectBridge, injectSlidesBridge, injectChapterTitle } from './lib/html-injector.mjs'
 import { DECK_DEPTH_PREF, mayWriteDeckDepth } from '../shared/deck-workflow.mjs'
 import { injectPresentationSwitch } from './lib/presentation-switch.mjs'
+import { markAppReaderShell } from './lib/app-link-access.mjs'
 import { agentSpansCover, intersectAgentSpans, isChatHistoryEventType, resolveNameAt } from './lib/fleet-history.mjs'
 import { FleetStoreClient } from './lib/fleet-store-client.mjs'
 import { FleetSearchClient } from './lib/fleet-search-client.mjs'
@@ -6005,7 +6006,7 @@ app.get('/docs/:project/app{/*coursePath}', async (req, res, next) => {
     : rawHtml.replace('</head>', `${cfgScript}\n</head>`)
   res.set('Cache-Control', 'no-cache')
   res.set('Document-Policy', 'js-profiling')
-  res.type('html').send(html)
+  res.type('html').send(markAppReaderShell(html, 'store'))
 })
 
 // The `static/` tree is the published site — the bytes GitHub Pages will serve,
@@ -6035,7 +6036,7 @@ async function sendPublishedStaticPage(req, res, projectPath, project, servedFil
   const switchCourse = typeof req.query?.course === 'string' ? req.query.course : ''
   const href = `/docs/${encodeURIComponent(project)}/app/${location.split('/').map(encodeURIComponent).join('/')}${switchCourse ? `?course=${encodeURIComponent(switchCourse)}` : ''}`
   const html = await fs.promises.readFile(projectPath, 'utf8')
-  return res.type('html').send(injectPresentationSwitch(html, href, 'App'))
+  return res.type('html').send(injectPresentationSwitch(html, href, 'App', { appReaderMode: 'store' }))
 }
 
 // Serve sub-resources of html-format projects without auth (CSS, JS, fonts from site_libs)

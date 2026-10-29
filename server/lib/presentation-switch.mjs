@@ -1,7 +1,8 @@
 import { posix } from 'node:path'
+import { appLinkAccessScript } from './app-link-access.mjs'
 
-export function injectPresentationSwitch(html, href, label) {
-  const control = `<a class="presentation-mode-switch" href="${href}" style="position:fixed;top:12px;left:12px;z-index:10000">${label}</a>`
+export function injectPresentationSwitch(html, href, label, { appReaderMode = null } = {}) {
+  const control = `<a class="presentation-mode-switch" href="${href}"${appReaderMode ? ' hidden' : ''} style="position:fixed;top:12px;left:12px;z-index:10000">${label}</a>${appReaderMode ? appLinkAccessScript(appReaderMode) : ''}`
   const body = html.toLowerCase().lastIndexOf('</body>')
   return body === -1 ? `${html}${control}` : `${html.slice(0, body)}${control}${html.slice(body)}`
 }
@@ -13,13 +14,8 @@ export function injectFileAppSwitch(html, file, courseId) {
   const source = html.replace(previous, '')
   const query = new URLSearchParams({ location: file, course: courseId })
   const href = `${posix.relative(posix.dirname(file), 'app.html')}?${query}`.replace(/&/g, '&amp;')
-  const control = injectPresentationSwitch('', href, 'App')
-  const script = `<script data-tlda-file-app-switch>
-(()=>{const a=document.currentScript.previousElementSibling;const params=new URLSearchParams(location.search);
-if(params.has('_tldaShape')){a.hidden=true;return;}
-const course=params.get('course');if(course){const url=new URL(a.href);url.searchParams.set('course',course);a.href=url.href;}})();
-</script>`
+  const control = injectPresentationSwitch('', href, 'App', { appReaderMode: 'files' })
   const at = source.toLowerCase().lastIndexOf('</body>')
-  const addition = `${start}${control}${script}${end}`
+  const addition = `${start}${control}${end}`
   return at < 0 ? source + addition : source.slice(0, at) + addition + source.slice(at)
 }

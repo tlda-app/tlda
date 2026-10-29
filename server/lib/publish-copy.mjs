@@ -10,6 +10,7 @@ import { writeDocumentManifest } from './document-manifest.mjs'
 import { decodeHtmlEntities, extractHtmlToc } from './html-toc-extractor.mjs'
 import { injectPublicationBridge } from './html-injector.mjs'
 import { injectFileAppSwitch } from './presentation-switch.mjs'
+import { markAppReaderShell } from './app-link-access.mjs'
 import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
 
 
@@ -83,7 +84,7 @@ export function renderPublishedShell(source, config, { destinations = null } = {
   const withConfig = raw.includes('<script type="module"')
     ? raw.replace('<script type="module"', `${tag}\n    <script type="module"`)
     : raw.replace('</head>', `${tag}\n</head>`)
-  return rebaseShellAssets(withConfig, destinations ? './' : config.basePath)
+  return markAppReaderShell(rebaseShellAssets(withConfig, destinations ? './' : config.basePath), config.pages)
 }
 
 export async function patchStagedTreeForDestination({ staging, distDir, configDir, publicationConfigDir = null, document = null }) {
