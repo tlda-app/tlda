@@ -11,7 +11,7 @@ import { classroomApi, type Assignment, type ClassroomIdentity, type CourseStatu
 import { classroomCourseId, rememberClassroomToken } from './classroomToken'
 import { CLASSROOM_SESSION_READY } from './privateTransport'
 import { ClassroomReaderConnection } from './ClassroomReaderConnection'
-import { CLASSROOM_SHAPE_UTILS, CLASSROOM_TOOLS } from './classroomShapeUtils'
+import { CLASSROOM_BINDING_UTILS, CLASSROOM_SHAPE_UTILS, CLASSROOM_TOOLS } from './classroomShapeUtils'
 import { AnnotationLayerCanvas } from './AnnotationLayerCanvas'
 import { studentOverlayRoomId } from './studentOverlayRoom'
 import { StickyBar } from '../sticky/StickyBar'
@@ -213,7 +213,7 @@ export function ClassroomApp() {
 function SyncedLayer({ roomId, documentEditor, target, onEditor, visible = true }: { roomId: string; documentEditor: Editor | null;
   target: boolean; onEditor?: (editor: Editor) => void; visible?: boolean }) {
   const uri = useMemo(() => () => appendToken(`${STORE_WS}/sync/${roomId}`), [roomId])
-  const store = useSync({ uri, shapeUtils: CLASSROOM_SHAPE_UTILS, assets: INLINE_ASSETS })
+  const store = useSync({ uri, shapeUtils: CLASSROOM_SHAPE_UTILS, bindingUtils: CLASSROOM_BINDING_UTILS, assets: INLINE_ASSETS })
   const [editor, setEditor] = useState<Editor | null>(null)
   useClassroomAnchors(editor, documentEditor)
   return <AnnotationLayerCanvas store={store} shapeUtils={CLASSROOM_SHAPE_UTILS} tools={CLASSROOM_TOOLS} bookEditor={documentEditor}
