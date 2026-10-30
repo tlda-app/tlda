@@ -1654,6 +1654,10 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
               ))) {
                 editor.setCamera(session.camera)
               }
+              // Reader pages may start at the HTML loader's provisional height.
+              // Reconcile after restoring a deep camera so the existing extent
+              // recovery can admit the iframe and let its bridge measure it.
+              if (document.format === 'html' && !isPresentation) syncDocumentShapes(editor, document)
               const readinessWindow = window as Window & {
                 __tldaCameraRestoredAt?: number
                 __tldaPhoneCameraSettlingUntil?: number
