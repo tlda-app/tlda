@@ -39,7 +39,8 @@ deployment configuration and is not in scope for this migration.
 ## 1. Moved out of environment variables
 
 These were `fly.*.toml` `[env]` entries. They are now keys in each deployment's
-committed `config/deployments/<name>/server.yaml` or `daemon.yaml`. The old
+private deployment-owned `server.yaml` or `daemon.yaml`. The committed
+`config/deployments/` files are public examples. The old
 variable names are gone — nothing reads them, and there is no alias.
 
 | was | is now | notes |
@@ -56,7 +57,9 @@ variable names are gone — nothing reads them, and there is no alias.
 
 | name | why it cannot move |
 |---|---|
-| `TLDA_DEPLOYMENT` | Names which directory under `config/deployments/` to install. A pointer cannot live inside the thing it points at. |
+| `TLDA_DEPLOYMENT` | Selects a complete private pair from the guarded deployment payload at `/opt/tlda/config/deployments/`; public examples supply only branding assets. |
+| `TLDA_PREVIEW_DEPLOYMENT` | Selects a second complete private pair for the separate preview store. |
+| `TLDA_PROMOTION_SOURCE_URL`, `TLDA_PREVIEW_DELIVERY`, `TLDA_CLASSROOM_READER_URLS` | Retained for rollback to older images. The current Fly entrypoint reads complete private pairs and does not overlay these values again. |
 | `TLDA_CONFIG_DIR` | Same bootstrap reason one level down: it says *where* `server.yaml`/`daemon.yaml` are. The only name — the old `TLDA_DAEMON_CONFIG_DIR` is gone and nothing reads it. |
 | `PORT`, `NODE_ENV`, `HOME`, `PATH`, `USER`, `TMUX`, `TMUX_PANE` | The platform sets these before the app runs. |
 | `TLDA_TOKEN`, `TLDA_TOKEN_RW`, `TLDA_TOKEN_READ`, `TLDA_TOKEN_AGENT` | Secrets (`fly secrets`). A token in an image layer is a token in the repository. `TLDA_TOKEN_AGENT` is the agents' own credential: same operator admission as the other two, a separate value so it rotates and revokes without touching them. |

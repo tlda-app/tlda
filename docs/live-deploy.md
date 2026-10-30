@@ -324,6 +324,29 @@ the existing managed-runtime authority lookup without a Fly-specific bypass.
 The generated payload is not committed source. Missing or invalid authority,
 protected time, or an occupied payload path refuses before the image build.
 
+The same guarded staging step reads complete private server/daemon YAML pairs
+from `<deploy-root>/config/deployments/<deployment>/` for every primary and
+preview deployment selected by the Fly configuration. It copies those pairs
+into the existing payload's `config/deployments/` subtree, refusing missing
+files, symlink escapes and candidate-owned payload paths. After dependency
+installation, the candidate's real configuration parser validates every pair
+in dry-run mode before building or deploying. Public `dist-overrides` remain
+in the application's separate public examples tree.
+
+Before the first cutover, capture the actual installed main and preview pairs
+through the selected app machine, review their effective values, and prepare
+identical private declarations. Do not seed them from public examples. The
+boot installer validates both instances before changing either; missing,
+template-valued, partial or source/installed-drift inputs refuse startup.
+This is value-preserving adoption, not a configuration-value migration. Keep
+the former private environment inputs available for rollback to the old image,
+but do not apply them again over complete private pairs in the new image.
+Provision and check every other selected deployment before attempting to deploy
+it; a missing private pair is a prerequisite, never permission for a fallback.
+After a coordinated cutover, use the normal receiver's served-revision and
+health verification and compare installed effective values with the private
+declaration. Image acceptance alone does not establish that comparison.
+
 `pic`, `pic-dev`, `pic-preview` and `stable` use the shared
 `pre-receive-common.sh`, which builds and runs `fly deploy -c <config>` for that
 box. As of 2026-10-24 `pic` (last deployed 2026-10-21) is the one in use. The

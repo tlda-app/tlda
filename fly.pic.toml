@@ -17,9 +17,8 @@ primary_region = "sjc"
   PORT = "5176"
   HOST = "::"
   NODE_ENV = "production"
-  # Everything else this server needs lives in config/deployments/pic/, committed
-  # and baked into the image. TLDA_DEPLOYMENT names that directory and is the only
-  # pointer that must arrive from outside it.
+  # Complete private YAML is staged by the guarded receiver from deployment-owned
+  # configuration. This selects that private pair, not the public examples.
   TLDA_DEPLOYMENT = "pic"
   # The tailnet node name, and therefore the URL: pic.example-tailnet.ts.net.
   # Live and stable carry this as a `fly secrets` value; it is not a secret, and an

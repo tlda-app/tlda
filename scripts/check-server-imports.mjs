@@ -32,6 +32,7 @@ import { pathToFileURL } from 'node:url'
 const ENTRYPOINTS = [
   'server/unified-server.mjs',
   'bin/build-worker.mjs',
+  'scripts/install-fly-config.mjs',
 ]
 
 // The COPY lines in `Dockerfile.live`. A relative import that leaves these

@@ -33,41 +33,23 @@ ln -sfn "$PERSIST/data" /app/server/data
 git config --global user.name "${TLDA_GIT_USER_NAME:-tlda-friend-box}"
 git config --global user.email "${TLDA_GIT_USER_EMAIL:-tlda-friend-box@local}"
 
-# Install this deployment's committed configuration.
-#
-# TLDA_DEPLOYMENT names a directory under config/deployments/, baked into the
-# image, holding this deployment's server.yaml and daemon.yaml. Both are copied
-# over whatever is on the volume, every boot, so the image is the authority and
-# what is running is what is in git.
-#
-# These files used to be ASSEMBLED HERE from environment variables, with shell
-# defaults filling in whatever was unset — `${TLDA_FLEET_SERVER:-https://...}`
-# and `${TLDA_ENV:-testing}`. That is the bug this replaces: an absent value did
-# not fail, it silently became someone else's default. The same shape one layer
-# up is how a live box ran an evening with no Deepgram bridge configured.
-#
-# A missing or misspelled TLDA_DEPLOYMENT stops the boot here, naming what it
-# looked for, instead of starting a server configured as something else.
-if [ -z "$TLDA_DEPLOYMENT" ]; then
-  echo "[entrypoint] FATAL: TLDA_DEPLOYMENT is not set — it names the directory under config/deployments/ holding this deployment's server.yaml and daemon.yaml" >&2
+# Complete private declarations arrive through the guarded receiver's existing
+# deployment-owned payload. Public examples never become runtime authority.
+# Both instances are validated before either installed pair is touched. This
+# cutover preserves effective values and refuses unreviewed installed drift.
+if [ -z "${TLDA_DEPLOYMENT:-}" ]; then
+  echo "[entrypoint] FATAL: TLDA_DEPLOYMENT is not set" >&2
   exit 1
 fi
+set -- /opt/tlda/config/deployments "$TLDA_DEPLOYMENT" /root/.config/tlda
+if [ -n "${TLDA_PREVIEW_DEPLOYMENT:-}" ]; then
+  set -- "$@" "$TLDA_PREVIEW_DEPLOYMENT" "$PERSIST/preview-store/config"
+fi
+node /app/scripts/install-fly-config.mjs "$@"
+
+# Public branding assets remain part of the shared image, separate from the
+# private configuration payload. No YAML is installed from this directory.
 DEPLOYMENT_DIR="/app/config/deployments/$TLDA_DEPLOYMENT"
-if [ ! -d "$DEPLOYMENT_DIR" ]; then
-  echo "[entrypoint] FATAL: no deployment config at $DEPLOYMENT_DIR (TLDA_DEPLOYMENT=$TLDA_DEPLOYMENT). Available:" >&2
-  ls /app/config/deployments >&2 || true
-  exit 1
-fi
-for f in server.yaml daemon.yaml; do
-  if [ ! -f "$DEPLOYMENT_DIR/$f" ]; then
-    echo "[entrypoint] FATAL: $DEPLOYMENT_DIR/$f is missing" >&2
-    exit 1
-  fi
-done
-echo "[entrypoint] installing committed config for deployment '$TLDA_DEPLOYMENT'"
-cp "$DEPLOYMENT_DIR/server.yaml" /root/.config/tlda/server.yaml
-cp "$DEPLOYMENT_DIR/daemon.yaml" /root/.config/tlda/daemon.yaml
-node /app/scripts/install-private-environment-url.mjs /root/.config/tlda/daemon.yaml /root/.config/tlda/server.yaml
 
 # Static files this deployment serves in place of the ones in dist/ — the icon
 # set and the web manifest, so the class sites carry their own mark rather than
@@ -156,7 +138,7 @@ fi
 # what it needs:
 #
 #   TLDA_STATIC_DIR        the built copy on the volume -> a file server for it
-#   TLDA_PREVIEW_DEPLOYMENT  a config directory under config/deployments/ -> a
+#   TLDA_PREVIEW_DEPLOYMENT  a private declaration in the staged payload -> a
 #                            second tlda server holding the preview store
 #
 # Neither set is the standing behaviour: a box with neither starts exactly the
@@ -181,25 +163,17 @@ fi
 # server/lib/fleet-store.mjs), PROJECTS_DIR (project trees AND each room's
 # sync-snapshot.json), and PORT. Sharing any one of them shares that state.
 if [ -n "${TLDA_PREVIEW_DEPLOYMENT:-}" ]; then
-  PREVIEW_SRC="/app/config/deployments/$TLDA_PREVIEW_DEPLOYMENT"
+  PREVIEW_SRC="/opt/tlda/config/deployments/$TLDA_PREVIEW_DEPLOYMENT"
   PREVIEW_DIR="$PERSIST/preview-store"
   PREVIEW_PORT="${TLDA_PREVIEW_STORE_PORT:-5179}"
-  for f in server.yaml daemon.yaml; do
-    if [ ! -f "$PREVIEW_SRC/$f" ]; then
-      echo "[entrypoint] FATAL: $PREVIEW_SRC/$f is missing -- TLDA_PREVIEW_DEPLOYMENT names it and the preview store cannot start without it" >&2
-      exit 1
-    fi
-  done
   mkdir -p "$PREVIEW_DIR/config" "$PREVIEW_DIR/projects" "$PREVIEW_DIR/uploads"
-  cp "$PREVIEW_SRC/server.yaml" "$PREVIEW_DIR/config/server.yaml"
-  cp "$PREVIEW_SRC/daemon.yaml" "$PREVIEW_DIR/config/daemon.yaml"
   echo "[entrypoint] preview store '$TLDA_PREVIEW_DEPLOYMENT' on 127.0.0.1:$PREVIEW_PORT, state under $PREVIEW_DIR"
 
   # THE MAIN SERVER NEEDS THE SAME DIRECTORY, because the copy it puts in front
   # of the preview carries this destination's config -- its store address and
   # its licence -- spliced in at publish time. Exported here rather than written
   # in the deployment file so there is one name for the destination and not two
-  # that can disagree. It is the committed source directory, not the installed
+  # that can disagree. It is the staged private declaration, not the installed
   # copy on the volume: the latter is this instance's working state and gains
   # files the destination never declared.
   export TLDA_PREVIEW_DESTINATION="$PREVIEW_SRC"

@@ -267,14 +267,12 @@ COPY src/fleet/thread-markdown.mjs src/fleet/chat-card-markdown.mjs src/fleet/bu
 # never generates → highlights don't resolve to source lines.
 COPY scripts/ ./scripts/
 
-# Deployment configuration: one directory per hosted deployment, each holding
-# the server.yaml and daemon.yaml that deployment runs with. The entrypoint
-# installs the one named by TLDA_DEPLOYMENT and refuses to boot without it.
-# These were fly.*.toml [env] variables assembled by the entrypoint at boot;
-# committed here, a wrong value is a diff and a missing one is a startup error.
+# Public deployment examples and branding assets. The entrypoint uses only
+# dist-overrides from this tree; runtime YAML comes from the private payload.
 COPY config/deployments/ ./config/deployments/
 
-# The guarded Fly receiver stages these files from deployment-owned authority,
+# The guarded Fly receiver stages teaching inputs and complete private YAML
+# pairs for each selected deployment from deployment-owned authority,
 # never from the pushed tree. The declared current link uses the same authority
 # layout as managed machine runtimes; shared/teaching-guard.mjs stays unchanged.
 COPY deploy-teaching-authority/ /opt/tlda/
