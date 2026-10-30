@@ -362,7 +362,7 @@ test('shapes our cards cannot say keep their own', () => {
     // The renderer interpolates `glob` as one string, so several filters would
     // become one comma-joined --include selecting none of them.
     ['grep_search', { Query: 'x', SearchPath: '/example', Includes: ['*.R', '*.qmd', '*.Rmd'] },
-      'Grep', e => assert.deepEqual(e.input.Includes, ['*.R', '*.qmd', '*.Rmd']) || assert.equal(e.input.glob, undefined)],
+      'grep_search', e => assert.deepEqual(e.input, { Query: 'x', SearchPath: '/example', Includes: ['*.R', '*.qmd', '*.Rmd'] })],
     // Append is the only thing separating adding to a file from replacing it.
     ['write_file', { Path: '/example/log.md', Content: 'more', Append: true },
       'write_file', e => assert.deepEqual(e.input, { Path: '/example/log.md', Content: 'more', Append: true })],

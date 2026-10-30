@@ -209,12 +209,15 @@ export function agyNativeToolInput(name, args) {
       return { ...keep, ...withDefined({ file_path: firstOf(args, 'TargetFile', 'Path'), old_string: firstOf(args, 'TargetContent', 'Target'), new_string: firstOf(args, 'ReplacementContent', 'Replacement') }) }
     case 'grep_search': {
       // The renderer interpolates `glob` as one string, so several filters
-      // would become one comma-joined --include that selects nothing they
-      // asked for. One filter maps; several keep their own field.
+      // cannot be carried: joined they become one --include selecting none of
+      // them, and dropped they leave a Grep card claiming an unfiltered search
+      // over files the agent never looked at. One filter maps; several keep
+      // the call's own name and arguments.
       const includes = firstOf(args, 'Includes')
       const list = Array.isArray(includes) ? includes : includes == null ? [] : [includes]
+      if (list.length > 1) return null
       return { ...keep, ...withDefined({ pattern: firstOf(args, 'Query'), path: firstOf(args, 'SearchPath') }),
-        ...(list.length === 1 ? { glob: String(list[0]) } : list.length > 1 ? { Includes: includes } : {}) }
+        ...(list.length === 1 ? { glob: String(list[0]) } : {}) }
     }
     case 'find_by_name':
       return { ...keep, ...withDefined({ pattern: firstOf(args, 'Pattern'), path: firstOf(args, 'SearchDirectory') }) }
