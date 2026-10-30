@@ -82,6 +82,7 @@ import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequest, threadWindow } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
 import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../../shared/canonical-references.mjs'
+import { loadReferencePreview, referenceTimeHtml, renderReferencePreview } from '../fleet/reference-preview.mjs'
 import { isTerminalAvailableForAgent } from '../fleet/fleet-chat-visibility.mjs'
 import type { Suggestion } from '../fleet-data-adapter'
 import { dropPillOnTarget, chatInsertBus, filterDropPreview, chipContentStore } from './FleetPillShape'
@@ -4772,11 +4773,11 @@ function FleetChatInner({ shape }: { shape: any }) {
   const [dragLozenges, setDragLozenges] = useState<Array<'image' | 'file'> | null>(null)
   const [shapeDropActive, setShapeDropActive] = useState(false)
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const chipHoverSeqRef = useRef(0)
 
   useEffect(() => {
     const logEl = chatLogEl
     if (!logEl) return
+    let chipHoverSeq = 0
 
     function onMouseOver(e: MouseEvent) {
       const target = (e.target as HTMLElement).closest('.doc-link') as HTMLElement | null
@@ -4848,75 +4849,41 @@ function FleetChatInner({ shape }: { shape: any }) {
     // Chip hover — show popover for msg/activity/tool reference chips. The
     // apply-line's proposal ref (.apply-ref) opts into this same machinery via a
     // data-token, so we don't maintain a second hover handler.
+    function mountChipPreview(popover: HTMLDivElement) {
+      popover.addEventListener('mouseleave', () => popover.remove())
+      document.body.appendChild(popover)
+    }
+
     async function onChipOver(e: MouseEvent) {
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
       const chip = (e.target as HTMLElement).closest('.ref-chip[data-token], .apply-ref[data-token]') as HTMLElement | null
       if (!chip) return
+      if (e.relatedTarget instanceof Node && chip.contains(e.relatedTarget)) return
       // Don't handle annotation chips here (they use AnnotationViewer)
       if (chip.classList.contains('ref-chip-annotation')) return
-      const hoverSeq = ++chipHoverSeqRef.current
+      const hoverSeq = ++chipHoverSeq
       document.querySelector('.chip-hover-popover')?.remove()
       // Delay to avoid accidental triggers
       await new Promise(r => setTimeout(r, 500))
-      if (hoverSeq !== chipHoverSeqRef.current) return
+      if (hoverSeq !== chipHoverSeq) return
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
       if (!chip.matches(':hover')) return
       const token = chip.getAttribute('data-token') || ''
       const canonicalEvent = parseCanonicalEventReference(chip.dataset.canonicalEventRef || token)
-      if (canonicalEvent) {
-        let matchEvent = liveEvents.find((ev: any) =>
-          Number(ev._dbId ?? ev.id) === canonicalEvent.id && ev.type === canonicalEvent.type,
-        )
-        if (!matchEvent) {
-          const response = await fetch(`/api/events/${encodeURIComponent(canonicalEvent.type)}/${canonicalEvent.id}`)
-          if (!response.ok) return
-          matchEvent = (await response.json()).event
-          if (matchEvent) matchEvent._dbId = matchEvent.id
-        }
-        if (hoverSeq !== chipHoverSeqRef.current) return
-        if (!matchEvent || !chip.matches(':hover')) return
-        const popover = document.createElement('div')
-        popover.className = 'chip-hover-popover fleet-chat-shape'
-        popover.innerHTML = ctxRef.current
-          ? renderChatLine(matchEvent, ctxRef.current)
-          : `<div class="chat-line">${matchEvent.text || '(no content)'}</div>`
-        const chipRect = chip.getBoundingClientRect()
-        popover.style.position = 'fixed'
-        popover.style.left = `${chipRect.left}px`
-        popover.style.bottom = `${window.innerHeight - chipRect.top + 4}px`
-        popover.style.zIndex = '10000'
-        popover.style.maxWidth = `${w}px`
-        document.body.appendChild(popover)
-        return
-      }
       const canonicalSearch = parseCanonicalSearchReference(token)
-      if (canonicalSearch) {
-        const response = await fetch(`/api/search-results/${canonicalSearch.source}/${canonicalSearch.id}`)
-        if (!response.ok || !chip.matches(':hover')) return
-        const result = (await response.json()).result
-        if (hoverSeq !== chipHoverSeqRef.current) return
-        const rawEvent = canonicalSearch.source === 'session'
-          ? {
-              type: result.role === 'user' ? 'terminal_user' : 'terminal_assistant',
-              from: result.agentId,
-              to: null,
-              text: result.text,
-              timestamp: result.timestamp,
-              id: result.id,
-            }
-          : result
+      if (canonicalEvent || canonicalSearch) {
+        const rendered = await loadReferencePreview(canonicalEvent, canonicalSearch, liveEvents, ctxRef.current)
+        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !chip.matches(':hover')) return
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
-        popover.innerHTML = ctxRef.current
-          ? renderChatLine(convertChatEvent(rawEvent), ctxRef.current)
-          : `<div class="chat-line">${result.text || '(no content)'}</div>`
+        popover.innerHTML = rendered
         const chipRect = chip.getBoundingClientRect()
         popover.style.position = 'fixed'
         popover.style.left = `${chipRect.left}px`
         popover.style.bottom = `${window.innerHeight - chipRect.top + 4}px`
         popover.style.zIndex = '10000'
         popover.style.maxWidth = `${w}px`
-        document.body.appendChild(popover)
+        mountChipPreview(popover)
         return
       }
       const refId = token.replace(/^«/, '').replace(/»$/, '').split('#')[1]
@@ -4939,18 +4906,19 @@ function FleetChatInner({ shape }: { shape: any }) {
         popover.style.bottom = `${window.innerHeight - chipRect.top + 4}px`
         popover.style.zIndex = '10000'
         popover.style.maxWidth = `${w}px`
-        document.body.appendChild(popover)
+        mountChipPreview(popover)
         return
       }
       // Find matching event by timestamp embedded in the refId
       // New format: msg:<dbId> or activity:<dbId> or activity:<dbId>:line<N>
       // Legacy format: msg:fleet:skip:2026-04-18T... or activity:fleet:xxx:ISO
       const chipType = refId.match(/^(msg|activity|tool)/)?.[1] || ''
+      if (!chipType) return
       const lineMatch = refId.match(/:line(\d+)$/)
       const highlightLine = lineMatch ? lineMatch[1] : null
       const refBody = refId.replace(/^(msg|activity|tool):/, '').replace(/:line\d+$/, '')
-      // Try local events first, then fetch from server
-      let matchEvent = liveEvents.find((ev: any) => {
+      // Legacy timestamp references can only be resolved in the loaded events.
+      const matchEvent = liveEvents.find((ev: any) => {
         const isActivity = !!ev._activity
         if (chipType === 'activity' && !isActivity) return false
         if (chipType === 'msg' && isActivity) return false
@@ -4959,13 +4927,13 @@ function FleetChatInner({ shape }: { shape: any }) {
         if (ev.timestamp === tsPart) return true
         return false
       })
-      if (!matchEvent) return
-
       // Render the event as chat HTML
       const popover = document.createElement('div')
       popover.className = 'chip-hover-popover fleet-chat-shape'
       let rendered: string
-      if (matchEvent._activity && ctxRef.current) {
+      if (!matchEvent) {
+        rendered = '<div class="reference-preview-unavailable">Reference unavailable in loaded messages.</div>'
+      } else if (matchEvent._activity && ctxRef.current) {
         const matchIdx = liveEvents.indexOf(matchEvent)
         const agentId = matchEvent.from
         let start = matchIdx
@@ -4974,10 +4942,10 @@ function FleetChatInner({ shape }: { shape: any }) {
         while (end < liveEvents.length - 1 && liveEvents[end + 1]._activity && liveEvents[end + 1].from === agentId) end++
         const group = liveEvents.slice(start, end + 1)
         const { renderActivityGroup } = await import('../fleet/activity-render.mjs')
-        if (hoverSeq !== chipHoverSeqRef.current) return
-        rendered = `<div class="chat-activity-inline-wrap">${renderActivityGroup(group.length > 0 ? group : [matchEvent], ctxRef.current)}</div>`
+        if (hoverSeq !== chipHoverSeq) return
+        rendered = referenceTimeHtml(matchEvent) + `<div class="chat-activity-inline-wrap">${renderActivityGroup(group.length > 0 ? group : [matchEvent], ctxRef.current)}</div>`
       } else {
-        rendered = ctxRef.current ? renderChatLine(matchEvent, ctxRef.current) : `<div class="chat-line">${matchEvent.text || '(no content)'}</div>`
+        rendered = renderReferencePreview(matchEvent, ctxRef.current)
       }
       popover.innerHTML = rendered
 
@@ -4987,7 +4955,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       popover.style.bottom = `${window.innerHeight - chipRect.top + 4}px`
       popover.style.zIndex = '10000'
       popover.style.maxWidth = `${w}px`
-      document.body.appendChild(popover)
+      mountChipPreview(popover)
 
       // Scroll to and highlight the specific tool line
       if (highlightLine) {
@@ -5004,9 +4972,12 @@ function FleetChatInner({ shape }: { shape: any }) {
       const chip = (e.target as HTMLElement).closest('.ref-chip[data-token], .apply-ref[data-token]')
       if (!chip) return
       const related = e.relatedTarget as HTMLElement | null
+      if (related instanceof Node && chip.contains(related)) return
+      ++chipHoverSeq
       if (related?.closest('.chip-hover-popover')) return
+      const leaveSeq = chipHoverSeq
       setTimeout(() => {
-        if (!document.querySelector('.chip-hover-popover:hover')) {
+        if (leaveSeq === chipHoverSeq && !document.querySelector('.chip-hover-popover:hover')) {
           document.querySelector('.chip-hover-popover')?.remove()
         }
       }, 200)
@@ -5017,6 +4988,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     logEl.addEventListener('mouseout', onMouseOut)
     logEl.addEventListener('mouseout', onChipOut)
     return () => {
+      ++chipHoverSeq
       logEl.removeEventListener('mouseover', onMouseOver)
       logEl.removeEventListener('mouseover', onChipOver)
       logEl.removeEventListener('mouseout', onMouseOut)

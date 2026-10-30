@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import ts from 'typescript'
+import { JSDOM } from 'jsdom'
+import { convertChatEvent } from '../src/fleet/convert-chat-event.mjs'
+import { renderChatLine } from '../src/fleet/chat-render.mjs'
+import * as preview from '../src/fleet/reference-preview.mjs'
+import { parseCanonicalEventReference, parseCanonicalSearchReference } from '../shared/canonical-references.mjs'
+
+const ctx = {
+  agentLabel: id => id, getNickClass: () => '', isHumanId: () => false,
+  getAgents: () => [], getTasks: () => [], tldaToken: null,
+  renderMarkdown: html => html,
+}
+const original = {
+  id: 101, type: 'chat', from: 'fleet:writer', recipients: ['human:reader'],
+  text: 'Original passage, later superseded.', timestamp: '2026-10-26T16:51:12.123Z',
+  fromName: 'Writer then', metadata: { source: { file: '/draft.md', section: 'intro' } },
+}
+const amendment = {
+  ...original, id: 102, type: 'amend', text: 'Replacement passage.',
+  timestamp: '2026-10-28T06:05:54.809Z', metadata: { amends: 101 },
+}
+const ref = value => parseCanonicalEventReference(value)
+const json = value => ({ ok: true, json: async () => value })
+
+test('references preserve original and superseding records with their own full times', async () => {
+  const events = [original, amendment].map(e => convertChatEvent({ ...e }))
+  for (const row of [original, amendment]) {
+    const html = await preview.loadReferencePreview(ref(`${row.type}#${row.id}`), null, events, ctx,
+      () => { throw new Error('local record should not fetch') })
+    const document = new JSDOM(html).window.document
+    assert.equal(document.querySelector('time').dateTime, row.timestamp)
+    assert.match(document.querySelector('time').textContent, /2026/)
+    assert.equal(document.querySelector('time').textContent, new Date(row.timestamp).toLocaleString([], {
+      year: 'numeric', month: 'short', day: 'numeric',
+      hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
+    }))
+    assert.equal(document.querySelector('.message-md-source').content.textContent, row.text)
+    assert.equal(document.querySelector('.chat-line').dataset.msgId, String(row.id))
+  }
+  // Ordinary conversation lines deliberately remain compact.
+  assert.doesNotMatch(renderChatLine(events[0], ctx), /reference-preview-time/)
+})
+
+test('fetched database records use the same converter as loaded messages', async () => {
+  const row = { ...original, metadata: JSON.stringify(original.metadata) }
+  const fetched = await preview.loadReferencePreview(ref('chat#101'), null, [], ctx, async url => {
+    assert.equal(url, '/api/events/chat/101')
+    return json({ event: row })
+  })
+  assert.equal(fetched, preview.renderReferencePreview(convertChatEvent({ ...row }), ctx))
+  assert.match(fetched, /src-chip/)
+  assert.match(fetched, /Writer then/)
+})
+
+test('search references retain exact message and session timestamps', async () => {
+  for (const source of ['msg', 'session']) {
+    const row = source === 'msg' ? original : { ...original, role: 'user', agentId: original.from }
+    const html = await preview.loadReferencePreview(null, parseCanonicalSearchReference(`search#${source}:101`), [], ctx,
+      async url => {
+        assert.equal(url, `/api/search-results/${source}/101`)
+        return json({ result: row })
+      })
+    assert.match(html, /datetime="2026-10-26T16:51:12.123Z"/)
+    assert.match(html, /Original passage, later superseded/)
+  }
+})
+
+test('unreadable, missing, malformed and mismatched references report failure without fabricated content', async () => {
+  const failures = [
+    async () => ({ ok: false, status: 404 }),
+    async () => ({ ok: false, status: 403 }),
+    async () => { throw new Error('network unavailable') },
+    async () => ({ ok: true, json: async () => { throw new Error('invalid JSON') } }),
+    async () => json({}),
+    async () => json({ event: amendment }),
+  ]
+  for (const fetcher of failures) {
+    const html = await preview.loadReferencePreview(ref('chat#101'), null, [], ctx, fetcher)
+    assert.match(html, /Reference chat#101 unavailable/)
+    assert.doesNotMatch(html, /<time|Original passage|Replacement passage/)
+  }
+  assert.match(preview.renderReferencePreview({ text: '<img src=x onerror=alert(1)>', timestamp: 'bad' }, null),
+    /Time unavailable.*&lt;img/)
+})
+
+// Exercise the actual component effect with its real renderer and record
+// converter. This is a DOM regression test, not native-app acceptance.
+function mountHover(fetcher, events = []) {
+  const source = readFileSync(new URL('../src/shapes/FleetChatShape.tsx', import.meta.url), 'utf8')
+  const start = source.indexOf('    const logEl = chatLogEl', source.indexOf('const hoverTimerRef'))
+  const end = source.indexOf('\n  }, [chatLogEl', start)
+  assert.ok(start > 0 && end > start)
+  const body = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 })
+  const dom = new JSDOM('<div id="log"><a class="ref-chip" data-token="chat#101"><span>chat#101</span></a></div>')
+  const { document, Node } = dom.window
+  const chip = document.querySelector('a')
+  let hovered = true
+  const matches = chip.matches.bind(chip)
+  chip.matches = selector => selector === ':hover' ? hovered : matches(selector)
+  let timers = []
+  const timer = fn => { timers.push(fn); return fn }
+  const deps = {
+    chatLogEl: document.querySelector('#log'), doc: null, document, window: dom.window, Node,
+    hoverTimerRef: { current: null }, chipHoverSeqRef: { current: 0 },
+    dragCoordinator: { isActive: false }, hasActiveFleetPill: () => false,
+    setTimeout: timer, clearTimeout: fn => { timers = timers.filter(t => t !== fn) },
+    parseCanonicalEventReference, parseCanonicalSearchReference, liveEvents: events, ctxRef: { current: ctx }, w: 500,
+    renderChatLine, convertChatEvent, fetch: fetcher,
+    ...preview,
+    loadReferencePreview: (...args) => preview.loadReferencePreview(...args, fetcher),
+  }
+  const cleanup = new Function(...Object.keys(deps), body)(...Object.values(deps))
+  const fire = (type, relatedTarget = null, target = chip) => target.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, relatedTarget }))
+  return {
+    document, chip, cleanup, fire,
+    leave() { hovered = false; fire('mouseout') },
+    enter() { hovered = true; fire('mouseover') },
+    async tick() { const pending = timers; timers = []; pending.forEach(fn => fn()); await new Promise(resolve => setImmediate(resolve)) },
+  }
+}
+
+test('hover/dismiss/reopen, chip children, click-through and navigation cleanup', async () => {
+  const ui = mountHover(async () => json({ event: original }))
+  let clicks = 0
+  ui.chip.addEventListener('click', () => clicks++)
+  for (let i = 0; i < 3; i++) {
+    ui.enter(); await ui.tick()
+    const popover = ui.document.querySelector('.chip-hover-popover')
+    assert.ok(popover)
+    assert.equal(popover.querySelector('time').dateTime, original.timestamp)
+    ui.fire('mouseover', ui.chip, ui.chip.querySelector('span'))
+    await ui.tick()
+    assert.equal(ui.document.querySelector('.chip-hover-popover'), popover)
+    ui.chip.click()
+    ui.leave(); await ui.tick()
+    assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+  }
+  assert.equal(clicks, 3)
+  ui.enter(); await ui.tick()
+  ui.cleanup()
+  assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+  ui.enter(); await ui.tick()
+  assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+})
+
+test('late responses cannot reopen dismissed previews or survive navigation', async () => {
+  for (const navigate of [false, true]) {
+    let resolve
+    const ui = mountHover(() => new Promise(done => { resolve = done }))
+    ui.enter(); await ui.tick()
+    if (navigate) ui.cleanup()
+    else ui.leave()
+    resolve(json({ event: original }))
+    await ui.tick()
+    assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+    ui.cleanup()
+  }
+})
+
+test('moving into the preview permits reading it; leaving it dismisses it', async () => {
+  const ui = mountHover(async () => json({ event: original }))
+  ui.enter(); await ui.tick()
+  const popover = ui.document.querySelector('.chip-hover-popover')
+  ui.fire('mouseout', popover)
+  await ui.tick()
+  assert.equal(ui.document.querySelector('.chip-hover-popover'), popover)
+  ui.fire('mouseleave', null, popover)
+  assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+  ui.cleanup()
+})
+
+test('a slower earlier hover cannot replace the next reference or dismiss its preview', async () => {
+  let firstResponse
+  const ui = mountHover(url => url.endsWith('/101')
+    ? new Promise(resolve => { firstResponse = resolve })
+    : Promise.resolve(json({ event: amendment })))
+  ui.enter(); await ui.tick()
+  ui.leave()
+  ui.chip.dataset.token = 'amend#102'
+  ui.enter(); await ui.tick()
+  firstResponse(json({ event: original }))
+  await ui.tick()
+  const popover = ui.document.querySelector('.chip-hover-popover')
+  assert.equal(popover.querySelector('time').dateTime, amendment.timestamp)
+  assert.match(popover.textContent, /Replacement passage/)
+  assert.doesNotMatch(popover.textContent, /Original passage/)
+  ui.cleanup()
+})
+
+test('unavailable references are visible on hover and can be dismissed', async () => {
+  const ui = mountHover(async () => ({ ok: false, status: 403 }))
+  ui.enter(); await ui.tick()
+  assert.match(ui.document.querySelector('.chip-hover-popover').textContent, /chat#101 unavailable \(HTTP 403\)/)
+  ui.leave(); await ui.tick()
+  assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+  ui.cleanup()
+})
+
+test('legacy message references show their record time without intercepting unrelated chips', async () => {
+  const ui = mountHover(() => { throw new Error('legacy local lookup does not fetch') }, [convertChatEvent(original)])
+  ui.chip.dataset.token = '«tlda#msg:101»'
+  ui.enter(); await ui.tick()
+  assert.equal(ui.document.querySelector('time').dateTime, original.timestamp)
+  ui.leave(); await ui.tick()
+  ui.chip.dataset.token = '«tlda#msg:999»'
+  ui.enter(); await ui.tick()
+  assert.match(ui.document.querySelector('.chip-hover-popover').textContent, /unavailable in loaded messages/)
+  ui.leave(); await ui.tick()
+  ui.chip.dataset.token = '«tlda#doc:chapter»'
+  ui.enter(); await ui.tick()
+  assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+  ui.cleanup()
+})
