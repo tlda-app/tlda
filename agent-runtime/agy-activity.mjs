@@ -24,6 +24,21 @@ import { isObservableDaemonProcessBinding } from './daemon-process-binding.mjs'
 export const AGY_STEP_USER = 14
 export const AGY_STEP_ASSISTANT = 15
 export const AGY_STEP_TOOL = 132
+export const AGY_STEP_NOTICE = 101
+
+// agy streams a step into its row rather than inserting it complete. Measured
+// on a live turn 2026-10-30 (2,031 reads at 200ms over one real turn, 32 rows,
+// 41 observed changes): an assistant row appears at status 8 carrying a few
+// hundred bytes and no planner prose or tool request, then grows to several
+// kilobytes and settles at status 3; a tool row appears at status 1 or 2 and
+// settles the same way. NOT ONE row changed again after it reached status 3.
+// So status 3 is the finality this reader needs, and a row short of it must be
+// left alone: its prose may be written before the tool request that follows it,
+// which is exactly a half-written turn that reads as a finished one.
+export const AGY_STEP_DONE = 3
+export function agyStepIsFinal(step) {
+  return step?.status === AGY_STEP_DONE
+}
 
 // Typed read of the step payload (protobuf wire format, no .proto file). The
 // layout was measured on three live conversations (2026-10-29; 491 tool steps,
@@ -178,18 +193,26 @@ export function agyStepSearchEntry(step, { agentId, sessionId }) {
 
 // Does this step end its turn? An assistant step's field 20 carries the
 // planner response: 20.1 is prose and 20.7 is a tool-call request. A step that
-// wrote prose and asked for no tool is the turn's last model output -- only a
-// user step (14) or a system notice (101) follows it.
+// wrote prose and asked for no tool is the turn's last model output: the very
+// next row is always a turn opener, or the end of the conversation.
+//
+// A turn opens at a user step (14) OR a system notice (101). The notice is a
+// real opener, not punctuation: measured over the settled corpus, work resumes
+// 0 seconds after one, while the notice itself arrives 4 to 184 seconds after
+// the completion it follows. Treating it as terminal is what made an earlier
+// version of this rule wrong -- six settled cases ran 11 to 88 further model
+// and tool rows after a notice, found by pic-route-reviewer, 9990469.
 //
 // Measured read-only over every conversation database on this machine on
-// 2026-10-30: 50 databases spanning 2026-09-15 to 2026-10-29, 136 matching
-// steps, none followed by further model output. 80 of the 216 assistant steps
-// that carry prose ALSO carry a tool request, and those are mid-turn steps
-// this rule excludes, so "the model wrote something" is not the test. The
-// `status` column is not the test either: 3 is set on user, assistant, system
-// and finished tool rows alike.
+// 2026-10-30: 50 databases spanning 2026-09-15 to 2026-10-29. 140 steps match
+// the rule and every one is followed by an opener or by nothing at all; none
+// is followed by further model output. 80 of the 216 assistant steps that
+// carry prose ALSO carry a tool request, and those are mid-turn steps this
+// rule excludes, so "the model wrote something" is not the test. The `status`
+// column is not the test either: 3 is set on user, assistant, system and
+// finished tool rows alike, including on all six of those notices.
 export function agyStepCompletesTurn(step) {
-  if (step?.step_type !== AGY_STEP_ASSISTANT) return false
+  if (step?.step_type !== AGY_STEP_ASSISTANT || !agyStepIsFinal(step)) return false
   const response = nested(step.step_payload, 20)
   if (!response) return false
   const prose = (textField(response, 1) || '').trim()
@@ -221,7 +244,7 @@ export function agyStepEnvelope(step, { agentId, transcriptBinding, turnId }) {
   const atMs = ts ? Date.parse(ts) : NaN
   if (!Number.isFinite(atMs) || !Number.isSafeInteger(step.idx)) return null
   const bound = { agentId, source: 'transcript', atMs, transcriptBinding, recordKey: step.idx }
-  if (step.step_type === AGY_STEP_USER) {
+  if (step.step_type === AGY_STEP_USER || step.step_type === AGY_STEP_NOTICE) {
     return typeof turnId === 'string' ? { ...bound, activity: 'thinking', turnId, pendingInput: false } : null
   }
   if (step.step_type === AGY_STEP_TOOL) {
@@ -327,31 +350,37 @@ export function agyActivityTick(agents, deps) {
     try {
       db = new Database(dbPath, { readonly: true })
       if (!lastSeen.has(agent.id)) {
-        const all = db.prepare('SELECT idx, step_type, step_payload FROM steps ORDER BY idx ASC').all()
+        const all = db.prepare('SELECT idx, step_type, status, step_payload FROM steps ORDER BY idx ASC').all()
         if (!submit(entriesFor(all))) continue
         lastSeen.set(agent.id, all.length ? all[all.length - 1].idx : -1)
         continue
       }
       const since = lastSeen.get(agent.id)
-      const rows = db.prepare(
-        'SELECT idx, step_type, step_payload FROM steps WHERE idx > ? ORDER BY idx ASC'
+      let rows = db.prepare(
+        'SELECT idx, step_type, status, step_payload FROM steps WHERE idx > ? ORDER BY idx ASC'
       ).all(since)
       if (!rows.length) continue
+      // Stop at the first row agy is still writing. Consuming it would move the
+      // cursor past content that has not arrived, so the turn it belongs to
+      // would never be seen whole. It is read again on the next tick.
+      const inFlight = rows.findIndex(r => !agyStepIsFinal(r))
+      if (inFlight === 0) continue
+      if (inFlight > 0) rows = rows.slice(0, inFlight)
       if (!submit(entriesFor(rows))) continue
       const events = []
       for (const r of rows) events.push(...agyStepEvents(r, isNoise))
       if (events.length) bufferActivity(agent.id, events)
       if (submitStatus) {
-        // A turn is named by the user step that opened it, which may sit in an
-        // earlier batch, so recover it from the store rather than carrying more
-        // cursor state across ticks.
+        // A turn is named by the step that opened it -- a user step or a
+        // system notice -- which may sit in an earlier batch, so recover it
+        // from the store rather than carrying more cursor state across ticks.
         const opener = db.prepare(
-          'SELECT MAX(idx) AS idx FROM steps WHERE step_type = ? AND idx <= ?'
-        ).get(AGY_STEP_USER, rows[0].idx)
+          'SELECT MAX(idx) AS idx FROM steps WHERE step_type IN (?, ?) AND idx <= ?'
+        ).get(AGY_STEP_USER, AGY_STEP_NOTICE, rows[0].idx)
         let turnId = opener?.idx == null ? null : `${convId}#${opener.idx}`
         const transcriptBinding = agyTranscriptBinding(convId)
         for (const r of rows) {
-          if (r.step_type === AGY_STEP_USER) turnId = `${convId}#${r.idx}`
+          if (r.step_type === AGY_STEP_USER || r.step_type === AGY_STEP_NOTICE) turnId = `${convId}#${r.idx}`
           const envelope = agyStepEnvelope(r, { agentId: agent.id, transcriptBinding, turnId })
           if (envelope) submitStatus(envelope)
         }
@@ -387,8 +416,9 @@ export function agyIdleEvidence(agent, { lastSeen, home = os.homedir(), transcri
   let db = null
   try {
     db = new Database(dbPath, { readonly: true })
-    const newest = db.prepare('SELECT MAX(idx) AS idx FROM steps').get()
+    const newest = db.prepare('SELECT idx, status FROM steps ORDER BY idx DESC LIMIT 1').get()
     if (newest?.idx == null) return hold('agy-conversation-empty')
+    if (!agyStepIsFinal(newest)) return hold('agy-conversation-step-in-flight')
     if (newest.idx !== cursor) return hold('agy-conversation-not-caught-up')
   } catch {
     return hold('agy-conversation-unreadable')

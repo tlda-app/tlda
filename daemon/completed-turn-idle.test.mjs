@@ -277,19 +277,26 @@ function stamp(atMs) {
     varintField(2, (atMs % 1000) * 1e6),
   ])))
 }
-function userStep(idx, atMs, text = 'please do the thing') {
-  return { idx, step_type: 14, payload: Buffer.concat([stamp(atMs), field(19, field(2, text))]) }
+// agy settles a finished row at status 3 and streams an unfinished one at a
+// lower status, so every builder takes the status it should carry.
+function userStep(idx, atMs, text = 'please do the thing', status = 3) {
+  return { idx, step_type: 14, status, payload: Buffer.concat([stamp(atMs), field(19, field(2, text))]) }
 }
-function toolStep(idx, atMs, name = 'read_file') {
-  return { idx, step_type: 132, payload: Buffer.concat([stamp(atMs),
+// A system notice. Only its timestamp matters here: it opens a turn exactly
+// as a user step does.
+function noticeStep(idx, atMs, status = 3) {
+  return { idx, step_type: 101, status, payload: stamp(atMs) }
+}
+function toolStep(idx, atMs, name = 'read_file', status = 3) {
+  return { idx, step_type: 132, status, payload: Buffer.concat([stamp(atMs),
     field(5, field(4, Buffer.concat([field(1, 'call_1'), field(2, name), field(3, '{}')])))]) }
 }
 // 20.1 is prose; 20.7 is a tool-call request. Prose with no request ends the turn.
-function assistantStep(idx, atMs, { prose = null, requestsTool = false } = {}) {
+function assistantStep(idx, atMs, { prose = null, requestsTool = false, status = 3 } = {}) {
   const parts = []
   if (prose) parts.push(field(1, prose))
   if (requestsTool) parts.push(field(7, Buffer.concat([field(1, 'call_1'), field(2, 'read_file')])))
-  return { idx, step_type: 15, payload: Buffer.concat([stamp(atMs), field(20, Buffer.concat(parts))]) }
+  return { idx, step_type: 15, status, payload: Buffer.concat([stamp(atMs), field(20, Buffer.concat(parts))]) }
 }
 
 function agyHarness() {
@@ -297,8 +304,9 @@ function agyHarness() {
   mkdirSync(path.join(home, '.gemini/antigravity-cli/conversations'), { recursive: true })
   const dbPath = path.join(home, '.gemini/antigravity-cli/conversations/conv-a.db')
   const store = new Database(dbPath)
-  store.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, step_payload blob)')
-  const insert = store.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)')
+  store.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)')
+  const insert = store.prepare(`INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)
+    ON CONFLICT(idx) DO UPDATE SET step_type = excluded.step_type, status = excluded.status, step_payload = excluded.step_payload`)
 
   let time = 1_000_000, pane = AGY_IDLE_PANE
   const agents = [{ id: 'fleet:a', tmux_session: 'fleet-a', session_id: 'conv-a',
@@ -318,7 +326,7 @@ function agyHarness() {
   tick()
   return {
     status, lastSeen,
-    write: steps => { for (const s of steps) insert.run(s.idx, s.step_type, s.payload) },
+    write: steps => { for (const s of steps) insert.run(s.idx, s.step_type, s.status, s.payload) },
     tick, advance: ms => { time += ms }, pane: text => { pane = text },
     now: () => time, home,
     inspect: () => status.inspectIdle('fleet:a', 1200, 'fleet-a'),
@@ -412,5 +420,120 @@ test('agy completion needs its own conversation binding', async () => {
     // The agent is rebound to a conversation this completion did not come from.
     h.status.invalidateIdle()
     assert.equal((await h.inspect()).held, true)
+  } finally { h.cleanup() }
+})
+
+test('a system notice after an agy completion reopens the turn', async () => {
+  // pic-route-reviewer's counterexample, 9990469: in six settled conversations
+  // a completing assistant row is followed by a type-101 notice and then by
+  // further assistant and tool work, 11 to 88 rows of it, before the next user
+  // row. Measured over the same corpus, work resumes 0 seconds after such a
+  // notice, so the notice is a turn opener and not punctuation. Releasing the
+  // agent on the completion before it would kill live work.
+  const h = agyHarness()
+  try {
+    const start = h.now()
+    h.write([...agyTurn(start), noticeStep(5, start + 500)])
+    h.tick()
+    h.advance(25 * 60_000)
+    assert.equal((await h.inspect()).reason, 'harness-turn-open', 'the notice must reopen the turn')
+
+    // The work the notice brought on, then its own completion.
+    h.write([
+      assistantStep(6, h.now() + 100, { requestsTool: true }),
+      toolStep(7, h.now() + 200),
+      assistantStep(8, h.now() + 300, { prose: 'Done with the follow-up.' }),
+    ])
+    h.tick()
+    h.advance(25 * 60_000)
+    const verdict = await h.inspect()
+    assert.equal(verdict.held, false, verdict.reason)
+  } finally { h.cleanup() }
+})
+
+test('agy work arriving after a completion in the same batch still holds', async () => {
+  // The whole sequence lands between two ticks, so the completion and the work
+  // that supersedes it are admitted back to back.
+  const h = agyHarness()
+  try {
+    const start = h.now()
+    h.write([
+      ...agyTurn(start),
+      noticeStep(5, start + 500),
+      assistantStep(6, start + 600, { requestsTool: true }),
+      toolStep(7, start + 700),
+    ])
+    h.tick()
+    h.advance(25 * 60_000)
+    assert.equal((await h.inspect()).held, true)
+  } finally { h.cleanup() }
+})
+
+test('a half-written agy row that already shows prose cannot complete a turn', async () => {
+  // The failure pic-route-reviewer asked for, 9989636. agy streams a step into
+  // its row: an assistant row appears at status 8 with a few hundred bytes and
+  // grows to several kilobytes before settling at status 3. Caught in the
+  // middle it can show prose and no tool request, which is the exact shape of
+  // a finished turn. Measured on a live turn 2026-10-30, no row ever changed
+  // again once it reached status 3, so status 3 is the finality to require.
+  //
+  // The row settles seconds after it appears, as it does in life, and only
+  // then does the agent go quiet.
+  const h = agyHarness()
+  try {
+    const start = h.now()
+    h.write([userStep(0, start), assistantStep(1, start + 100, { prose: 'Looking at that now', status: 8 })])
+    h.tick()
+    // Two gates refuse this, and the evidence gate answers first: the store
+    // itself is mid-write, so no completion from it can be trusted yet.
+    assert.equal((await h.inspect()).reason, 'agy-conversation-step-in-flight',
+      'a streaming row must not release the agent')
+
+    // The same row settles, and what it actually wanted was another tool.
+    h.advance(2000)
+    h.write([assistantStep(1, h.now(), { prose: 'Looking at that now', requestsTool: true })])
+    h.tick()
+    assert.equal((await h.inspect()).reason, 'harness-turn-open', 'the settled row is mid-turn, not a completion')
+
+    h.advance(2000)
+    h.write([toolStep(2, h.now()), assistantStep(3, h.now() + 100, { prose: 'Done. It says 42.' })])
+    h.tick()
+    h.advance(25 * 60_000)
+    const verdict = await h.inspect()
+    assert.equal(verdict.held, false, verdict.reason)
+  } finally { h.cleanup() }
+})
+
+test('the agy cursor does not advance past a row that is still being written', async () => {
+  // Consuming an in-flight row would move the cursor past content that has not
+  // arrived, and the completion that eventually lands in it would never be
+  // seen. The tick must stop short and read it again.
+  const h = agyHarness()
+  try {
+    const start = h.now()
+    h.write([userStep(0, start), assistantStep(1, start + 100, { prose: 'half of a sentence', status: 8 })])
+    h.tick()
+    assert.equal(h.lastSeen.get('fleet:a'), 0, 'the cursor must stop before the in-flight row')
+
+    h.advance(2000)
+    h.write([assistantStep(1, h.now(), { prose: 'Done. It says 42.' })])
+    h.tick()
+    assert.equal(h.lastSeen.get('fleet:a'), 1)
+    h.advance(25 * 60_000)
+    const verdict = await h.inspect()
+    assert.equal(verdict.held, false, verdict.reason)
+  } finally { h.cleanup() }
+})
+
+test('agy idle evidence holds while the newest row is still being written', async () => {
+  const h = agyHarness()
+  try {
+    const start = h.now()
+    h.write(agyTurn(start))
+    h.tick()
+    h.advance(25 * 60_000)
+    assert.equal((await h.inspect()).held, false)
+    h.write([assistantStep(5, h.now(), { prose: 'starting the next', status: 8 })])
+    assert.equal((await h.inspect()).reason, 'agy-conversation-step-in-flight')
   } finally { h.cleanup() }
 })
