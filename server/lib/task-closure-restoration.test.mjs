@@ -8,6 +8,7 @@ import { FleetStoreClient } from './fleet-store-client.mjs'
 import { FleetStore } from './fleet-store.mjs'
 import { createFleetRouter } from '../routes/fleet.mjs'
 import { taskStateDigest } from '../../shared/task-state-digest.mjs'
+import { restorationEntries } from '../../bin/restore-task-closures.mjs'
 
 const options = { closedBy: 'fleet:cleanup', closeReason: 'mistaken cleanup', actorId: 'fleet:operator', reason: 'restore the original work order' }
 
@@ -30,6 +31,13 @@ async function seed(store, id, status = 'pending') {
   await store.taskDone('fleet:cleanup', id, 'mistaken closure')
   return { original, closed: await store.getTask(id) }
 }
+
+test('operator snapshot preparation refuses unrelated metadata changes between the two captures', () => {
+  const original = { id: 'task', agent: 'fleet:dead-owner', status: 'pending', completed_at: null, metadata: { keep: true }, updated_at: 'before' }
+  const closed = { ...original, status: 'done', completed_at: 'closed', updated_at: 'after', metadata: { ...original.metadata, closed_by: options.closedBy, close_reason: options.closeReason } }
+  assert.equal(restorationEntries([closed], [{ tasks: [original] }], options.closedBy, options.closeReason).length, 1)
+  assert.throws(() => restorationEntries([{ ...closed, metadata: { ...closed.metadata, unrelated: 'later valid edit' } }], [{ tasks: [original] }], options.closedBy, options.closeReason), /non-closure metadata/)
+})
 
 test('dry run preserves every byte; restore preserves owner, task fields and earlier events; replay writes nothing', async t => {
   const store = await fixture(t)

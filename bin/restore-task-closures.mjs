@@ -24,6 +24,8 @@ export function restorationEntries(closedRows, beforePages, closedBy, closeReaso
     const original = before.get(current.id)
     if (!original || !['pending', 'blocked', 'working', 'idle', 'rejected'].includes(original.status) || original.completed_at != null) throw Error(`missing original open record: ${current.id}`)
     if (current.status !== 'done' || current.metadata?.closed_by !== closedBy || current.metadata?.close_reason !== closeReason) throw Error(`closure identity mismatch: ${current.id}`)
+    const closedMetadata = { ...(original.metadata || {}), closed_by: closedBy, close_reason: closeReason }
+    if (taskStateDigest(current.metadata) !== taskStateDigest(closedMetadata)) throw Error(`non-closure metadata changed: ${current.id}`)
     const unchanged = task => Object.fromEntries(Object.entries(task).filter(([key]) => !['status', 'completed_at', 'metadata', 'updated_at'].includes(key)))
     if (taskStateDigest(unchanged(current)) !== taskStateDigest(unchanged(original))) throw Error(`non-closure fields changed: ${current.id}`)
     return { id: current.id, owner: current.agent, expectedDigest: taskStateDigest(current), previous: { status: original.status, completed_at: original.completed_at, metadata: original.metadata } }
