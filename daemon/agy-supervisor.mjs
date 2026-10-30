@@ -1,10 +1,11 @@
-import { agyActivityTick } from '../agent-runtime/agy-activity.mjs'
+import { agyActivityTick, agyIdleEvidence } from '../agent-runtime/agy-activity.mjs'
 
 export function createAgySupervisor({
   log,
   getAgents,
   bufferActivity,
   indexEntries,
+  submitStatus,
   isNoise,
   activityMs = 3000,
   home,
@@ -19,6 +20,7 @@ export function createAgySupervisor({
       agyActivityTick(getAgents(), {
         bufferActivity,
         indexEntries,
+        submitStatus,
         log,
         lastSeen: activityLastSeen,
         isNoise,
@@ -28,7 +30,16 @@ export function createAgySupervisor({
     }, activityMs)
   }
 
+  // The same question the Claude ingestor answers with inspectIdleEvidence,
+  // asked of the conversation store this supervisor reads. It shares the tick's
+  // cursor, so "caught up" means what the tick has actually consumed.
+  function inspectIdleEvidence(agentId) {
+    const agent = getAgents().find(row => row.id === agentId)
+    return agyIdleEvidence(agent, { lastSeen: activityLastSeen, home, transcriptPathAllowed })
+  }
+
   return {
     startActivityPolling,
+    inspectIdleEvidence,
   }
 }

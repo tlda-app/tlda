@@ -1313,8 +1313,17 @@ const agentStatus = createAgentStatus({
   isConnected: () => _serverReady && brokerLink.connected,
   statusScanMs: getStatusScanMs(),
   getAdmit: () => admitEvidence,
-  getTranscriptEvidence: agentId => jsonlIngestor.inspectIdleEvidence(agentId),
+  // Each harness answers for the store it actually reads. The JSONL ingestor
+  // watches Claude sessions only, so asking it about an agy agent returns an
+  // unbound hold and no agy agent could ever present idle evidence.
+  getTranscriptEvidence: agentId => agySupervisor && isAgyAgent(agentId)
+    ? agySupervisor.inspectIdleEvidence(agentId)
+    : jsonlIngestor.inspectIdleEvidence(agentId),
 })
+
+function isAgyAgent(agentId) {
+  return permissionLedger.get(agentId)?.sessionKind === 'agy'
+}
 
 // Process liveness: the daemon decides, the server writes down. Every bound
 // session is checked, armed or not — bots included — against one tmux probe
@@ -1470,6 +1479,7 @@ agySupervisor = createAgySupervisor({
   getAgents: currentJsonlBindingAgents,
   bufferActivity,
   indexEntries: entries => sendMsg({ type: 'jsonl-index', entries }),
+  submitStatus: envelope => admitEvidence(envelope),
   isNoise: base => ACTIVITY_NOISE.has(base),
 })
 

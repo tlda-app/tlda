@@ -5,6 +5,11 @@ import { createAgentStatus as currentAgentStatus } from './agent-status.mjs'
 import { createEvidenceAdmission } from './agent-evidence.mjs'
 import { harnessFactsToEnvelope, extractCodexStatusFacts as currentCodexStatusFacts } from '../agent-runtime/codex-activity.mjs'
 import { createClaudeStatusState, extractClaudeStatusFacts as currentClaudeStatusFacts } from '../agent-runtime/claude-status.mjs'
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import Database from 'better-sqlite3'
+import { agyActivityTick, agyIdleEvidence } from '../agent-runtime/agy-activity.mjs'
 
 let extractClaudeStatusFacts = currentClaudeStatusFacts
 if (process.env.COMPLETION_IDLE_CLAUDE_REF) {
@@ -231,4 +236,181 @@ test('tail lag, a changed watch, quota uncertainty and restart reset require fre
     h.advance(25 * 60_000)
     assert.equal((await h.inspect()).held, true, `old completion returned after ${state}`)
   }
+})
+
+// --- agy (Gemini) ------------------------------------------------------
+//
+// agy writes turns to sqlite instead of JSONL, so its completion evidence
+// comes from agyActivityTick rather than the JSONL ingestor. These cases run
+// the real store, the real protobuf reader and the real status machine: a
+// temporary conversation database, the actual tick, the actual admission, and
+// the actual automatic-hibernation decision.
+
+const AGY_IDLE_PANE = [
+  'A retained completed conversation.',
+  '●  Called 1 MCP tool (tlda/inbox)',
+  '────────────────────',
+  '>',
+  '────────────────────',
+  '? for shortcuts                                 Gemini 4 Argon · medium',
+].join('\n')
+
+// Minimal protobuf writer, enough to build the step payloads the reader in
+// agent-runtime/agy-activity.mjs looks for. Keeping it here means the tests
+// exercise that reader rather than a second copy of its assumptions.
+function varint(value) {
+  const out = []
+  let v = BigInt(value)
+  do { let b = Number(v & 0x7fn); v >>= 7n; if (v) b |= 0x80; out.push(b) } while (v)
+  return Buffer.from(out)
+}
+function field(number, body) {
+  const bytes = Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf8')
+  return Buffer.concat([varint((number << 3) | 2), varint(bytes.length), bytes])
+}
+function varintField(number, value) {
+  return Buffer.concat([varint((number << 3) | 0), varint(value)])
+}
+function stamp(atMs) {
+  return field(5, field(1, Buffer.concat([
+    varintField(1, Math.floor(atMs / 1000)),
+    varintField(2, (atMs % 1000) * 1e6),
+  ])))
+}
+function userStep(idx, atMs, text = 'please do the thing') {
+  return { idx, step_type: 14, payload: Buffer.concat([stamp(atMs), field(19, field(2, text))]) }
+}
+function toolStep(idx, atMs, name = 'read_file') {
+  return { idx, step_type: 132, payload: Buffer.concat([stamp(atMs),
+    field(5, field(4, Buffer.concat([field(1, 'call_1'), field(2, name), field(3, '{}')])))]) }
+}
+// 20.1 is prose; 20.7 is a tool-call request. Prose with no request ends the turn.
+function assistantStep(idx, atMs, { prose = null, requestsTool = false } = {}) {
+  const parts = []
+  if (prose) parts.push(field(1, prose))
+  if (requestsTool) parts.push(field(7, Buffer.concat([field(1, 'call_1'), field(2, 'read_file')])))
+  return { idx, step_type: 15, payload: Buffer.concat([stamp(atMs), field(20, Buffer.concat(parts))]) }
+}
+
+function agyHarness() {
+  const home = mkdtempSync(path.join(tmpdir(), 'agy-idle-'))
+  mkdirSync(path.join(home, '.gemini/antigravity-cli/conversations'), { recursive: true })
+  const dbPath = path.join(home, '.gemini/antigravity-cli/conversations/conv-a.db')
+  const store = new Database(dbPath)
+  store.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, step_payload blob)')
+  const insert = store.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)')
+
+  let time = 1_000_000, pane = AGY_IDLE_PANE
+  const agents = [{ id: 'fleet:a', tmux_session: 'fleet-a', session_id: 'conv-a',
+    cwd: '/example/work', metadata: { kind: 'agy' }, runtimeKind: 'agy' }]
+  const lastSeen = new Map()
+  const status = createAgentStatus({
+    getAgents: () => agents, getAdmit: () => admit, harnessForAgent: () => ({ kind: 'agy' }),
+    getTranscriptEvidence: id => agyIdleEvidence(agents.find(a => a.id === id), { lastSeen, home }),
+    isConnected: () => true, statusScanMs: 3000, now: () => time, sendMsg() {},
+    capturePane: async () => ({ stdout: pane }),
+  })
+  const admit = createEvidenceAdmission({ activity: status, now: () => time })
+  const tick = () => agyActivityTick(agents, { bufferActivity() {}, submitStatus: admit,
+    lastSeen, log: { warn() {} }, home })
+
+  // First sight only moves the cursor: old turns must not move today's verdict.
+  tick()
+  return {
+    status, lastSeen,
+    write: steps => { for (const s of steps) insert.run(s.idx, s.step_type, s.payload) },
+    tick, advance: ms => { time += ms }, pane: text => { pane = text },
+    now: () => time, home,
+    inspect: () => status.inspectIdle('fleet:a', 1200, 'fleet-a'),
+    cleanup: () => { store.close(); rmSync(home, { recursive: true, force: true }) },
+  }
+}
+
+// One ordinary turn: prompt, tool call, tool-driven reply, final prose.
+function agyTurn(startMs, { finish = true } = {}) {
+  const steps = [
+    userStep(0, startMs),
+    assistantStep(1, startMs + 100, { requestsTool: true }),
+    toolStep(2, startMs + 200),
+    assistantStep(3, startMs + 300, { prose: 'reading that file now', requestsTool: true }),
+  ]
+  if (finish) steps.push(assistantStep(4, startMs + 400, { prose: 'Done. The file says 42.' }))
+  return steps
+}
+
+test('an agy turn that ends in prose releases an idle agent', async () => {
+  const h = agyHarness()
+  try {
+    h.write(agyTurn(h.now()))
+    h.tick()
+    h.advance(25 * 60_000)
+    const verdict = await h.inspect()
+    assert.equal(verdict.held, false, verdict.reason)
+    assert.equal(verdict.reason, 'local-idle-confirmed')
+  } finally { h.cleanup() }
+})
+
+test('an agy turn still waiting on its final prose holds', async () => {
+  const h = agyHarness()
+  try {
+    h.write(agyTurn(h.now(), { finish: false }))
+    h.tick()
+    h.advance(25 * 60_000)
+    assert.equal((await h.inspect()).reason, 'harness-turn-open')
+  } finally { h.cleanup() }
+})
+
+test('agy prose accompanied by a tool request is mid-turn, not a completion', async () => {
+  const h = agyHarness()
+  try {
+    // The last model output wrote prose AND asked for another tool. That is
+    // the step the whole rule turns on: writing something is not finishing.
+    h.write([userStep(0, h.now()), assistantStep(1, h.now() + 100, { prose: 'checking', requestsTool: true })])
+    h.tick()
+    h.advance(25 * 60_000)
+    assert.equal((await h.inspect()).reason, 'harness-turn-open')
+  } finally { h.cleanup() }
+})
+
+test('an agy completion holds while the tick is behind the conversation', async () => {
+  const h = agyHarness()
+  try {
+    h.write(agyTurn(h.now()))
+    h.tick()
+    h.advance(25 * 60_000)
+    assert.equal((await h.inspect()).held, false)
+    // A later step lands and the tick has not read it yet.
+    h.write([userStep(5, h.now())])
+    assert.equal((await h.inspect()).reason, 'agy-conversation-not-caught-up')
+  } finally { h.cleanup() }
+})
+
+test('a live or occupied agy pane vetoes a recorded completion', async () => {
+  for (const [state, pane] of [
+    ['live turn', AGY_IDLE_PANE.replace('? for shortcuts', 'esc to cancel')],
+    ['approval', 'Run this command?\n> 1. Yes, run it\n────\n>\n────\n? for shortcuts    Gemini 4 Argon · medium'],
+    ['queued input', AGY_IDLE_PANE.replace('\n>\n', '\n> real pending input\n')],
+  ]) {
+    const h = agyHarness()
+    try {
+      h.write(agyTurn(h.now()))
+      h.tick()
+      h.advance(25 * 60_000)
+      h.pane(pane)
+      assert.equal((await h.inspect()).held, true, state)
+    } finally { h.cleanup() }
+  }
+})
+
+test('agy completion needs its own conversation binding', async () => {
+  const h = agyHarness()
+  try {
+    h.write(agyTurn(h.now()))
+    h.tick()
+    h.advance(25 * 60_000)
+    assert.equal((await h.inspect()).held, false)
+    // The agent is rebound to a conversation this completion did not come from.
+    h.status.invalidateIdle()
+    assert.equal((await h.inspect()).held, true)
+  } finally { h.cleanup() }
 })

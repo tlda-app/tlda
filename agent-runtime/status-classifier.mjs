@@ -77,6 +77,13 @@ function lastLines(s, n) {
 // contents of this project?` and is NOT an approval (the injector confirms
 // it, the guard below never auto-confirms an approval).
 const AGY_LIVE_FOOTER_RE = /esc to cancel/
+// agy right-justifies its model and effort onto the same terminal line as the
+// shortcuts hint, so one trimmed line carries both (measured 2026-10-30:
+// `? for shortcuts                       Gemini 4 Argon · medium`). The exact
+// `? for shortcuts` match below was written against the 2026-09-16 TUI and no
+// longer recognizes the live idle frame. The hint still has to open the line,
+// so a line that merely mentions shortcuts is not the footer.
+const AGY_IDLE_FOOTER_RE = /^\? for shortcuts(?:\s{2,}\S.*)?$/
 export const AGY_APPROVAL_RE = /Run this command\?|Allow access to this file\?|Requesting permission for:/
 export const AGY_TRUST_DIALOG_RE = /Do you trust the contents of this project\?/
 export function classifyPane(harnessKind, pane, prevState = null, now = 0) {
@@ -262,14 +269,14 @@ export function paneReadyForInput(harnessKind, pane = '') {
     return lines[0] === '❯'
       && /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on)$/i.test(lines[1])
   }
-  if (harnessKind === 'agy') return lines[0] === '>' && lines[1] === '? for shortcuts'
+  if (harnessKind === 'agy') return lines[0] === '>' && AGY_IDLE_FOOTER_RE.test(lines[1])
   return false
 }
 
 // A correlated, positively completed turn may leave its conversation visible.
 // This is only a veto scan: it cannot establish idle without that completion.
 export function paneAllowsCompletedTurn(harnessKind, pane = '') {
-  if (harnessKind !== 'claude' && harnessKind !== 'codex') return false
+  if (harnessKind !== 'claude' && harnessKind !== 'codex' && harnessKind !== 'agy') return false
   const classified = classifyPane(harnessKind, pane)
   if (classified.thinking || classified.compacting || classified.approval || dialogAwaitingKeypress(pane)) return false
   const lines = String(pane).split('\n').map(stripGhostSpans).join('\n').replace(ANSI_RE, '')
@@ -280,6 +287,11 @@ export function paneAllowsCompletedTurn(harnessKind, pane = '') {
   const footer = lines.slice(at + 1)
   if (harnessKind === 'claude') return footer.length === 1
     && /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on)(?: \(shift\+tab to cycle\))?$/i.test(footer[0])
+  // agy keeps the finished conversation above its composer, so the idle frame
+  // is the empty `>` with the shortcuts/model footer under it and nothing
+  // else. A live turn -- working or awaiting approval -- puts `esc to cancel`
+  // in that footer, which classifyPane already rejected above as thinking.
+  if (harnessKind === 'agy') return footer.length === 1 && AGY_IDLE_FOOTER_RE.test(footer[0])
   return footer.length > 0 && footer.length <= 2 && footer.every(line =>
     /^GPT-[\w.:-]+\s+(?:low|medium|high|xhigh|max|ultra)\s+·/.test(line)
     || /^\d+% context left(?:\s+·\s+\? for shortcuts)?$/.test(line)

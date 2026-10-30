@@ -176,6 +176,70 @@ export function agyStepSearchEntry(step, { agentId, sessionId }) {
   return { agent_id: agentId, session_id: sessionId, role, timestamp, text }
 }
 
+// Does this step end its turn? An assistant step's field 20 carries the
+// planner response: 20.1 is prose and 20.7 is a tool-call request. A step that
+// wrote prose and asked for no tool is the turn's last model output -- only a
+// user step (14) or a system notice (101) follows it.
+//
+// Measured read-only over every conversation database on this machine on
+// 2026-10-30: 50 databases spanning 2026-09-15 to 2026-10-29, 136 matching
+// steps, none followed by further model output. 80 of the 216 assistant steps
+// that carry prose ALSO carry a tool request, and those are mid-turn steps
+// this rule excludes, so "the model wrote something" is not the test. The
+// `status` column is not the test either: 3 is set on user, assistant, system
+// and finished tool rows alike.
+export function agyStepCompletesTurn(step) {
+  if (step?.step_type !== AGY_STEP_ASSISTANT) return false
+  const response = nested(step.step_payload, 20)
+  if (!response) return false
+  const prose = (textField(response, 1) || '').trim()
+  if (!prose) return false
+  return !protoFields(response).some((f) => f.field === 7 && f.bytes)
+}
+
+// One step → one daemon evidence envelope, or null to stay silent. Same
+// contract and same 'transcript' source the Claude ingestor and
+// codex-activity's harnessFactsToEnvelope already use, so every existing
+// correlation gate in daemon/agent-status.mjs keeps applying unchanged: a
+// completion is dropped unless its turn was opened by a thinking envelope
+// carrying the same binding and turn id.
+//
+// atMs is the STEP's own timestamp, deliberately, exactly as the Claude and
+// Codex paths use the record's: a live step admits, while a replay of old
+// steps goes stale and drops at admission instead of moving the machine. A
+// step with no readable timestamp stays silent rather than laundering now().
+//
+// Tool steps emit activity without `openedToolIds`. agy writes no tool-result
+// row -- the module header records that result bodies are unmapped -- so a
+// call id declared open here could never be closed, and the pending-tool
+// guard would hold every later completion forever.
+export function agyStepEnvelope(step, { agentId, transcriptBinding, turnId }) {
+  if (!agentId || !transcriptBinding) return null
+  const payload = step?.step_payload
+  if (!payload || payload.length === 0) return null
+  const ts = agyStepTimestamp(payload)
+  const atMs = ts ? Date.parse(ts) : NaN
+  if (!Number.isFinite(atMs) || !Number.isSafeInteger(step.idx)) return null
+  const bound = { agentId, source: 'transcript', atMs, transcriptBinding, recordKey: step.idx }
+  if (step.step_type === AGY_STEP_USER) {
+    return typeof turnId === 'string' ? { ...bound, activity: 'thinking', turnId, pendingInput: false } : null
+  }
+  if (step.step_type === AGY_STEP_TOOL) {
+    const name = textField(nested(payload, 5, 4), 2)
+    return name ? { ...bound, activity: 'active', tool: humanToolName(name) } : { ...bound, activity: 'active' }
+  }
+  if (step.step_type !== AGY_STEP_ASSISTANT || typeof turnId !== 'string') return null
+  return agyStepCompletesTurn(step)
+    ? { ...bound, activity: 'idle', turnId, completed: true }
+    : { ...bound, activity: 'thinking', turnId, pendingInput: false }
+}
+
+// The evidence binding for one agy conversation. Distinct from the Claude
+// ingestor's `watchId\0sessionId`, and compared only against itself.
+export function agyTranscriptBinding(conversationId) {
+  return `agy\0${conversationId}`
+}
+
 // cwd → conversation id via the pointer agy itself maintains. Last writer
 // wins across concurrent agents sharing one workspace (the same race the
 // identity resolver documents); fleet seats normally have distinct
@@ -228,14 +292,20 @@ function agyConversationsDir(home = os.homedir()) {
 // so past sessions are searchable; the index ignores re-sent entries, so a
 // daemon restart re-submits harmlessly. `lastSeen` is a Map(agentId → idx)
 // the caller owns across ticks.
-//   deps: { bufferActivity, indexEntries, log, lastSeen, isNoise, home }
+//   deps: { bufferActivity, indexEntries, submitStatus, log, lastSeen, isNoise, home }
 // `indexEntries(entries)` returns false when the entries were not delivered;
 // the agent's cursor then stays put and the same steps are retried next tick,
 // with nothing emitted in between.
+//
+// `submitStatus(envelope)` hands turn edges to the daemon's evidence
+// admission, so an agy agent produces the same transcript-source completion
+// evidence that automatic hibernation already requires of Claude and Codex.
+// First sight emits none of it, for the same reason it emits no old cards:
+// yesterday's turns must not move today's verdict.
 const INDEX_CHUNK = 200
 
 export function agyActivityTick(agents, deps) {
-  const { bufferActivity, indexEntries, log = console, lastSeen, isNoise, home = os.homedir(), transcriptPathAllowed = () => true } = deps
+  const { bufferActivity, indexEntries, submitStatus, log = console, lastSeen, isNoise, home = os.homedir(), transcriptPathAllowed = () => true } = deps
   const submit = (entries) => {
     if (!indexEntries) return true
     for (let i = 0; i < entries.length; i += INDEX_CHUNK) {
@@ -271,6 +341,21 @@ export function agyActivityTick(agents, deps) {
       const events = []
       for (const r of rows) events.push(...agyStepEvents(r, isNoise))
       if (events.length) bufferActivity(agent.id, events)
+      if (submitStatus) {
+        // A turn is named by the user step that opened it, which may sit in an
+        // earlier batch, so recover it from the store rather than carrying more
+        // cursor state across ticks.
+        const opener = db.prepare(
+          'SELECT MAX(idx) AS idx FROM steps WHERE step_type = ? AND idx <= ?'
+        ).get(AGY_STEP_USER, rows[0].idx)
+        let turnId = opener?.idx == null ? null : `${convId}#${opener.idx}`
+        const transcriptBinding = agyTranscriptBinding(convId)
+        for (const r of rows) {
+          if (r.step_type === AGY_STEP_USER) turnId = `${convId}#${r.idx}`
+          const envelope = agyStepEnvelope(r, { agentId: agent.id, transcriptBinding, turnId })
+          if (envelope) submitStatus(envelope)
+        }
+      }
       lastSeen.set(agent.id, rows[rows.length - 1].idx)
     } catch (e) {
       log.warn?.(`agy activity tick failed for ${agent.id}: ${e.message}`)
@@ -278,4 +363,37 @@ export function agyActivityTick(agents, deps) {
       try { db?.close() } catch { /* already closed */ }
     }
   }
+}
+
+// Is this agy agent's conversation fully consumed right now? The daemon asks
+// before it will act on a completion, exactly as it asks the Claude ingestor
+// through inspectIdleEvidence, and for the same reason: a completion is only
+// trustworthy while the reader is demonstrably caught up with the store it
+// came from. An unreadable or unbound conversation, or a cursor behind the
+// newest step, holds instead of guessing.
+//
+// `binding` is compared only against the binding on the agent's own recorded
+// completion, so a conversation that changes under an agent invalidates it.
+export function agyIdleEvidence(agent, { lastSeen, home = os.homedir(), transcriptPathAllowed = () => true } = {}) {
+  const hold = reason => ({ held: true, reason })
+  if (!agent || agent.metadata?.kind !== 'agy') return hold('agy-binding-unavailable')
+  if (!isObservableDaemonProcessBinding(agent)) return hold('agy-binding-unavailable')
+  const convId = agyConversationIdForAgent(agent, home, transcriptPathAllowed)
+  if (!convId) return hold('agy-conversation-unresolved')
+  const dbPath = path.join(agyConversationsDir(home), `${convId}.db`)
+  if (!transcriptPathAllowed(dbPath)) return hold('agy-conversation-unreadable')
+  const cursor = lastSeen?.get(agent.id)
+  if (!Number.isSafeInteger(cursor)) return hold('agy-conversation-unread')
+  let db = null
+  try {
+    db = new Database(dbPath, { readonly: true })
+    const newest = db.prepare('SELECT MAX(idx) AS idx FROM steps').get()
+    if (newest?.idx == null) return hold('agy-conversation-empty')
+    if (newest.idx !== cursor) return hold('agy-conversation-not-caught-up')
+  } catch {
+    return hold('agy-conversation-unreadable')
+  } finally {
+    try { db?.close() } catch { /* already closed */ }
+  }
+  return { held: false, binding: agyTranscriptBinding(convId) }
 }
