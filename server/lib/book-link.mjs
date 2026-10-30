@@ -2,6 +2,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFile
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { describeArtifactMiss, listArtifacts, resolveArtifact } from './build-artifacts.mjs'
 import { extractHtmlToc } from './html-toc-extractor.mjs'
+import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
 
 // The app's page size for rendered HTML, matching `format-builders.mjs`'s html
 // path. A book's pages are HTML pages and are measured the same way.
@@ -334,6 +335,16 @@ function copySelectedOutputs(sourceDir, into, root, selections) {
     const support = file.replace(/\.html?$/i, '_files')
     const supportSource = join(sourceDir, support)
     if (existsSync(supportSource)) cpSync(supportSource, join(into, support), { recursive: true })
+    // A generated handout may retain its original figure directory after the
+    // page is renamed. Follow the existing render-dependency closure, not
+    // navigation links to other pages or authored source.
+    const dependencies = collectHtmlArtifactPaths(sourceDir, { mainFiles: [file], renderDependenciesOnly: true })
+    for (const dependency of dependencies.paths) {
+      if (dependency === file) continue
+      const target = join(into, dependency)
+      mkdirSync(dirname(target), { recursive: true })
+      cpSync(join(sourceDir, dependency), target)
+    }
     const shared = join(sourceDir, '_assets')
     if (!copiedSharedAssets && existsSync(shared)) {
       cpSync(shared, join(into, '_assets'), { recursive: true })
