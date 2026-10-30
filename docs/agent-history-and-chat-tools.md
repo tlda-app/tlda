@@ -7,6 +7,39 @@ agent's tlda MCP server exposes). It makes no claim about what a hosted or cloud
 worker's tool surface offers. The running MCP schemas are authoritative for exact
 arguments.
 
+## Save a tool's text without retyping it
+
+Every local MCP tool accepts `output`. Omit it or pass `"context"` to keep the
+usual response. Pass a file path to save the response's text directly:
+
+```text
+thread(message_id: "chat#9800804", output: "/tmp/accepted.md")
+search(query: "id:9800804", output: "/tmp/search.md")
+ref(project: "example", file: "paper.md", output: "/tmp/source.md")
+```
+
+The file contains the exact UTF-8 text blocks, in response order, with no added
+separators or trailing newline. This includes existing headers and pagination;
+it does not turn a window into a whole-document read. Images still arrive as
+images. The response returns the absolute file path instead of repeating the
+text or its structured copy.
+
+Paths are on the machine running the local MCP process. Relative paths use its
+working directory, and parent directories must already exist. An existing file
+is replaced only after the complete text has been written. A write failure
+returns an error naming the path and reason; it never falls back to returning
+the text. Tool errors remain visible and do not overwrite the destination.
+Output changes delivery, not the tool's actions: for example, use `inbox(peek:
+true, output: ...)` when the read must not acknowledge mail. With `inbox(drain:
+true)`, output saves the usual drain receipt; the drained messages remain in
+the file named by that receipt.
+
+`view(output: ...)` keeps its immediate preparation receipt. Once ready, it saves
+the completed view message (including its image references) and sends the path
+with the captured image attachments. A failed write becomes a failed completion.
+Hosted MCP accepts `"context"` but explicitly refuses file paths: it cannot
+write into the caller's filesystem.
+
 ## Read a conversation: `thread()`
 
 `thread(agent: "<name>")` returns everything you and one other agent said to each

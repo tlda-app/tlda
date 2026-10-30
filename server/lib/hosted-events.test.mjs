@@ -58,6 +58,22 @@ async function fixture(t, options = {}) {
   return { store, service, binding, calls, reads, insert }
 }
 
+test('hosted output advertises context and explicitly refuses caller file paths without acknowledging mail', async t => {
+  const f = await fixture(t)
+  const id = await f.insert('Accepted text stays unread on a file-output refusal')
+  const context = await f.service.toolResult(f.binding, 'hosted_binding', {})
+  assert.deepEqual(await f.service.toolResult(f.binding, 'hosted_binding', { output: 'context' }), context)
+  for (const tool of f.service.tools(f.binding)) {
+    assert.equal(tool.inputSchema.properties.output.type, 'string', tool.name)
+    const result = await f.service.toolResult(f.binding, tool.name, { output: '/caller/accepted.md' })
+    assert.equal(result.isError, true, tool.name)
+    assert.match(result.content[0].text, /\/caller\/accepted.md.*hosted MCP has no access/)
+    assert.equal(result.structuredContent, undefined)
+  }
+  assert.equal(await f.store.isUnreadPending(id, recipient), true)
+  assert.deepEqual(f.reads, [])
+})
+
 test('different owners cannot share token values even through distinct variable names', async t => {
   const f = await fixture(t)
   const bindings = ['/owner-a', '/owner-b'].map((accountContext, i) => ({ recipientId: `fleet:owner${i}`, hostedThreadId: `session_owner${i}`, tokenEnv: `OWNER_${i}`, claudeCloud: { mode: 'cli', accountContext } }))

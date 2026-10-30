@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { outputPath, writeOutputText } from './tool-output.mjs'
 
 // Pending work only: completed requests resolve the current document again.
 // The delivered result itself contains immutable uploaded bytes and provenance.
@@ -52,7 +53,14 @@ export function startViewPreparation({ args, scope, start, receipt, prepare, upl
   pending.set(key, mailbox)
   // Defer metadata fetch, capture and uploads until AFTER the receipt is built.
   void Promise.resolve().then(prepare).then(result => uploadViewResult(result, upload))
-    .then(detail => deliver(mailbox, 'completed', detail))
+    .then(async detail => {
+      const destination = outputPath(args?.output)
+      if (destination) {
+        await writeOutputText(destination, detail.message)
+        detail = { ...detail, message: destination }
+      }
+      return deliver(mailbox, 'completed', detail)
+    })
     .catch(error => deliver(mailbox, 'failed', { error: error.message || String(error) }))
     .catch(error => process.stderr.write(`[view] completion delivery failed for ${mailbox.id}: ${error.message || String(error)}\n`))
     .finally(() => pending.delete(key))

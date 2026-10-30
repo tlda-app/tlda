@@ -6,6 +6,7 @@ import { callbackUrl, postWebhook, signingKey, webhookHeaders } from './hosted-e
 import { createHostedFleetReader } from './hosted-fleet-reader.mjs'
 import { createHostedMessaging } from './hosted-messaging.mjs'
 import { createClaudeCloudDispatcher, newestUnreadEvent } from './claude-cloud-dispatch.mjs'
+import { withOutputOption, withToolOutput } from '../../mcp-server/lib/tool-output.mjs'
 
 export const HOSTED_EVENT_NAME = 'tlda.inbox.notification'
 export const MCP_VERSION = '2026-07-28'
@@ -486,7 +487,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     }
     return { ok: deliveries.length > 0 && deliveries.every(item => item.accepted), delivered: false, channel: 'mcp-events', status: 'callback-receipt-only', reason: deliveries.find(item => !item.accepted)?.reason || null, deliveries }
   }
-  async function toolResult(binding, name, args, { fingerprint } = {}) {
+  async function toolResultWithoutOutput(binding, name, args, { fingerprint } = {}) {
     const value = await tool(binding, name, args)
     if (name === 'hosted_binding') {
       if (binding.ownerControlledLabel) {
@@ -501,6 +502,9 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     const images = name === 'inbox' && documents ? await documents.inboxImages(binding, value.messages, { active: () => allowed(binding) }) : []
     return { content: [{ type: 'text', text: JSON.stringify(value) }, ...images], structuredContent: value, isError: false }
   }
+  const outputHandler = withToolOutput(request => toolResultWithoutOutput(request.binding,
+    request.params.name, request.params.arguments, request.context), { hosted: true })
+  const toolResult = (binding, name, args, context) => outputHandler({ binding, context, params: { name, arguments: args } })
   return { authenticate, authenticateOwner, resolveRequest, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (bindings.get(id).claudeCloud ? await allowed(bindings.get(id)) : (await active(bindings.get(id))).length > 0), subscribe, unsubscribe, tool, toolResult, rehydrate, reproveExpiringCallbacks, startRenewalSweep, stopRenewalSweep,
-    tools: binding => [...HOSTED_TOOLS.filter(tool => tool.name !== 'reply' || !binding.fleetChat), ...(binding.claudeCloud ? [TURN_TOOL] : []), ...messaging.tools(binding), ...fleetReader.tools(binding), ...(documents?.tools(binding) || [])], notify, publicBinding }
+    tools: binding => [...HOSTED_TOOLS.filter(tool => tool.name !== 'reply' || !binding.fleetChat), ...(binding.claudeCloud ? [TURN_TOOL] : []), ...messaging.tools(binding), ...fleetReader.tools(binding), ...(documents?.tools(binding) || [])].map(withOutputOption), notify, publicBinding }
 }

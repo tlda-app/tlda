@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { startViewPreparation, uploadViewResult } from './view-result.mjs'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
@@ -9,6 +12,34 @@ const result = revision => ({ content: [
   { type: 'image', mimeType: 'image/png', data: png.toString('base64') },
 ], provenance: { artifactId: `artifact-${revision}`, identity: { sourceRevision: revision, buildId: `build-${revision}` },
   selection: { heading: 'Example' }, controls: { tabs: ['A', 'B'] }, observedState: { tab: 'B' } } })
+
+test('view output saves the completed message exactly, never the preparation receipt', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'view-output-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const run = output => new Promise(resolve => {
+    const receipt = startViewPreparation({ args: { project: 'test', ...(output ? { output } : {}) }, scope: output || 'context',
+      start: () => ({ id: 'view-output' }), receipt: () => ({ content: [{ type: 'text', text: 'Preparing' }] }),
+      prepare: async () => result('same'), upload: async () => ({ url: 'https://example.test/view.png' }),
+      deliver: (_, status, detail) => resolve({ status, detail }),
+    })
+    assert.equal(receipt.content[0].text, 'Preparing')
+  })
+  const context = await run()
+  const destination = join(dir, 'view.md')
+  const saved = await run(destination)
+  assert.equal(saved.status, 'completed')
+  assert.deepEqual(await readFile(destination), Buffer.from(context.detail.message))
+  assert.equal(saved.detail.message, destination)
+  assert.deepEqual(saved.detail.attachments, context.detail.attachments)
+  assert.equal(saved.detail.resultId, context.detail.resultId)
+  const missing = join(dir, 'missing', 'view.md')
+  const failure = await run(missing)
+  assert.equal(failure.status, 'failed')
+  assert.ok(failure.detail.error.includes(missing))
+  assert.match(failure.detail.error, /ENOENT/)
+  assert.equal(failure.detail.message, undefined)
+  assert.equal(failure.detail.attachments, undefined)
+})
 
 test('receipt precedes slow metadata and uploads; repeated pending calls share the mailbox', async t => {
   let finishUpload

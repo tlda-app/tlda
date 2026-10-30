@@ -66,6 +66,7 @@ import { sha256Buffer } from '../shared/inbox-reference-materialization.mjs'
 import { startViewPreparation } from './lib/view-result.mjs'
 import { createDocumentReader } from './lib/document-reader.mjs'
 import { SOURCE_TOOL, VIEW_TOOL } from './lib/document-tools.mjs'
+import { withOutputOption, withToolOutput } from './lib/tool-output.mjs'
 import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
 import { rebuildAcceptedRevisionAndWait } from '../shared/accepted-revision-rebuild.mjs'
@@ -2345,7 +2346,7 @@ const listTools = () => ({
     'push',
     'lookup_theorem',
     'set_preamble',
-  ].includes(tool.name)),
+  ].includes(tool.name)).map(withOutputOption),
 });
 
 // Track last ping timestamp (consumed by get_feedback)
@@ -2559,11 +2560,15 @@ const documentReader = createDocumentReader({ serverFetch, serverUrl: TLDA_SERVE
   startOperationMailbox, operationMailboxStartedResult, deliverOperationMailboxCompletion });
 const { resolveDeckForRead, runDeckRead } = documentReader;
 
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+server.setRequestHandler(CallToolRequestSchema, (request) => {
   // Proof the harness is running turns, which is what queued-mail announcement
   // waits on. Before any argument handling, so a tool that returns early still
   // counts as the client being live.
   noteClientRequest();
+  return handleToolWithOutput(request);
+});
+
+const handleToolWithOutput = withToolOutput(async (request) => {
   const { name, arguments: args } = request.params;
   const threadId = typeof request.params?._meta?.threadId === 'string'
     ? request.params._meta.threadId
