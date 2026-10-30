@@ -9,7 +9,18 @@ import { canonicalCloudSession, cloudSessionFleetId, isCloudSessionId } from '..
 export function createCloudJoin({ machines = {}, fleetStore, readSession }) {
   const claims = new Map()
 
-  async function check(session, machine) {
+  async function verifyOwnership(session, fromMachine, toMachine) {
+    if (typeof readSession !== 'function') throw new Error('Native session access verification is unavailable; association unchanged')
+    const [target, current] = await Promise.all([
+      readSession(machines[toMachine].accountContext, session),
+      readSession(machines[fromMachine].accountContext, session),
+    ])
+    if (target.status !== 200 || target.sessionId !== session || current.status !== 404) {
+      throw new Error(`Cloud account ownership not verified for ${session}: target ${toMachine} HTTP ${target.status}, exact session ${target.sessionId === session}; current ${fromMachine} HTTP ${current.status}; association unchanged`)
+    }
+  }
+
+  async function check(session, machine, verifyRecordedOwner = false) {
     if (!isCloudSessionId(session)) throw new Error('a cloud session id (session_…) is required')
     if (typeof machine !== 'string' || !Object.hasOwn(machines, machine)) throw new Error(`${JSON.stringify(machine ?? null)} is not a configured cloud machine (server.yaml cloudMachines: ${Object.keys(machines).join(', ') || 'none'})`)
     // The row that recorded this session, whatever its id; else the id the
@@ -21,11 +32,24 @@ export function createCloudJoin({ machines = {}, fleetStore, readSession }) {
     if (holder && !recorded.length) throw new Error(`${agentId} is an existing agent that did not join from cloud session ${session}`)
     if (holder?.dead) throw new Error(`${agentId} for cloud session ${session} was retired; reanimate it to rejoin`)
     const heldMachine = holder?.metadata?.cloud_machine ?? null
-    if (holder && heldMachine !== machine) throw new Error(`${agentId} joined under cloud machine ${heldMachine}, not ${machine}`)
     // Joined means the reservation finished, not only that the claim wrote its
     // shell: mint-shell marks the row once its subscriptions are written. A
     // claim interrupted before that is reserved again rather than skipped.
-    return { agentId, holder, joined: !!holder?.metadata?.mintSubscriptionsWrittenAt }
+    const joined = !!holder?.metadata?.mintSubscriptionsWrittenAt
+    if (holder && heldMachine !== machine) {
+      if (!verifyRecordedOwner || !joined || !Object.hasOwn(machines, heldMachine) || typeof readSession !== 'function') {
+        throw new Error(`${agentId} joined under cloud machine ${heldMachine}, not ${machine}`)
+      }
+      // A retained worker may still name its previous machine after the
+      // operator corrected its account. Resolve only its existing identity;
+      // this never changes the association, route or subscriptions. Claims do
+      // not enter this path. Both configured accounts are checked afresh.
+      await verifyOwnership(canonicalCloudSession(session), machine, heldMachine)
+      const refreshed = await check(session, heldMachine)
+      if (refreshed.agentId !== agentId || !refreshed.joined) throw new Error('Cloud identity changed during owner verification; no identity was returned')
+      return refreshed
+    }
+    return { agentId, holder, joined }
   }
 
   // Serialized per agent id across the check and the first write, so two
@@ -53,9 +77,9 @@ export function createCloudJoin({ machines = {}, fleetStore, readSession }) {
   }
 
   return {
-    identity: async (session, machine) => { const { agentId, joined } = await check(session, machine); return { agent_id: agentId, joined } },
+    identity: async (session, machine) => { const { agentId, joined } = await check(session, machine, true); return { agent_id: agentId, joined } },
     claim,
-    // Explicit operator correction; ordinary joins retain their refusal. Proof
+    // Explicit operator correction; ordinary claims retain their refusal. Proof
     // is obtained here from both deployment-owned accounts, never the caller.
     async reassociate({ agentId, sessionId, fromMachine, toMachine, apply = false }) {
       if (fromMachine === toMachine || !Object.hasOwn(machines, toMachine)) throw new Error('A different configured target cloud machine is required')
@@ -63,15 +87,8 @@ export function createCloudJoin({ machines = {}, fleetStore, readSession }) {
       if (recordedId !== agentId) throw new Error('The exact session is not recorded on the requested agent')
       const route = await fleetStore.getAgentDaemonRoute(agentId)
       if (!route?.daemon_key?.startsWith(`${fromMachine}:`)) throw new Error('Current cloud route does not match the expected account; association unchanged')
-      if (typeof readSession !== 'function') throw new Error('Native session access verification is unavailable; association unchanged')
       const session = canonicalCloudSession(sessionId)
-      const [target, current] = await Promise.all([
-        readSession(machines[toMachine].accountContext, session),
-        readSession(machines[fromMachine].accountContext, session),
-      ])
-      if (target.status !== 200 || target.sessionId !== session || current.status !== 404) {
-        throw new Error(`Cloud account ownership not verified for ${session}: target ${toMachine} HTTP ${target.status}, exact session ${target.sessionId === session}; current ${fromMachine} HTTP ${current.status}; association unchanged`)
-      }
+      await verifyOwnership(session, fromMachine, toMachine)
       const result = { agentId, sessionId: session, fromMachine, toMachine, targetStatus: 200, currentStatus: 404, applied: false }
       if (apply) {
         await fleetStore.reassociateCloudAgent({ agentId, sessionId: session, fromMachine, toMachine, expectedRoute: route.daemon_key })

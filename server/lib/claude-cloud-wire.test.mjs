@@ -751,7 +751,7 @@ globalThis.fetch = async (url, options) => {
     assert.equal(login.agent.route_daemon_key, `${to}:cloud`)
     assert.equal(login.agent.metadata.retained, true)
     await assert.rejects(rpc('login', { agent_id: id, machine_id: from, env_name: 'cloud', metadata: { cloud_machine: from } }), /cannot change a joined cloud account/)
-    await assert.rejects(rpc('cloud-identity', { session_id: session, machine: from }), /joined under cloud machine/)
+    assert.equal((await rpc('cloud-identity', { session_id: session, machine: from })).agent_id, id)
     assert.equal((await rpc('cloud-identity', { session_id: session, machine: to })).agent_id, id)
     const chat = await rpc('chat', { from: 'fleet:test-sender', to: id, message: 'Use the corrected account.', _tempId: 'corrected-account-chat' })
     const [call] = await d.waitForCalls(1)

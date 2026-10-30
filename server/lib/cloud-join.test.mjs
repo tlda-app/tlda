@@ -111,7 +111,47 @@ test('account correction dry run writes nothing; apply preserves the row and ato
   assert.deepEqual(after.labels, before.labels)
   assert.equal((await store.getAgentDaemonRoute(agentId)).daemon_key, 'claude-cloud-b:cloud')
   assert.deepEqual(await cloud.identity(args.sessionId, 'claude-cloud-b'), { agent_id: agentId, joined: true })
-  await assert.rejects(cloud.identity(args.sessionId, 'claude-cloud-a'), /joined under cloud machine/)
+  assert.deepEqual(await cloud.identity(args.sessionId, 'claude-cloud-a'), { agent_id: agentId, joined: true })
+  await assert.rejects(cloud.claim(agentId, args.sessionId, 'claude-cloud-a'), /joined under cloud machine/)
+})
+
+test('a retained worker resolves its corrected identity only with fresh ownership proof and writes nothing', async t => {
+  const reads = []
+  const { store, cloud, args, agentId } = await correctionFixture(t, async (account, session) => {
+    reads.push([account, session]); return ownership(account, session)
+  })
+  await cloud.reassociate({ ...args, apply: true })
+  const before = await store.getAgent(agentId)
+  reads.length = 0
+  assert.deepEqual(await cloud.identity('cse_correct', 'claude-cloud-a'), { agent_id: agentId, joined: true })
+  assert.deepEqual(reads, [['/accounts/b', 'session_correct'], ['/accounts/a', 'session_correct']])
+  assert.deepEqual(await store.getAgent(agentId), before)
+  assert.equal((await store.getAgentDaemonRoute(agentId)).daemon_key, 'claude-cloud-b:cloud')
+  await assert.rejects(cloud.claim(agentId, args.sessionId, 'claude-cloud-a'), /joined under cloud machine/)
+})
+
+test('a mismatched identity lookup cannot use missing, ambiguous, wrong-session or expired ownership proof', async t => {
+  for (const [currentStatus, targetStatus, returned] of [[200, 200, 'session_correct'], [401, 200, 'session_correct'], [404, 401, null], [404, 200, 'session_other']]) {
+    const { store, agentId, sessionId } = await correctionFixture(t, ownership)
+    await store.updateAgentMeta(agentId, { cloud_machine: 'claude-cloud-b' })
+    await store.setAgentDaemonRoute(agentId, 'claude-cloud-b:cloud')
+    const cloud = createCloudJoin({ machines, fleetStore: store, readSession: async account => ({ status: account === '/accounts/a' ? currentStatus : targetStatus, sessionId: returned }) })
+    const before = await store.getAgent(agentId)
+    await assert.rejects(cloud.identity(sessionId, 'claude-cloud-a'), /ownership not verified/)
+    assert.deepEqual(await store.getAgent(agentId), before)
+  }
+})
+
+test('unfinished reservations cannot use owner lookup, and a changed identity during proof is refused', async t => {
+  const state = await correctionFixture(t, ownership)
+  await state.store.updateAgentMeta(state.agentId, { cloud_machine: 'claude-cloud-b', mintSubscriptionsWrittenAt: null })
+  await assert.rejects(state.cloud.identity(state.sessionId, 'claude-cloud-a'), /joined under cloud machine/)
+  await state.store.updateAgentMeta(state.agentId, { mintSubscriptionsWrittenAt: '2026-10-30T00:00:00Z' })
+  const cloud = createCloudJoin({ machines, fleetStore: state.store, readSession: async (account, session) => {
+    if (account === '/accounts/b') await state.store.updateAgentMeta(state.agentId, { cloud_session_id: 'session_replaced' })
+    return ownership(account, session)
+  } })
+  await assert.rejects(cloud.identity(state.sessionId, 'claude-cloud-a'), /did not join from cloud session|identity changed during owner verification/)
 })
 
 test('account correction refuses authentication errors, ambiguous ownership and a different returned session', async t => {

@@ -120,6 +120,13 @@ or a changed association/route refuse without a write. No message is sent by
 this operation. Identity, session, mail, tasks and subscriptions are preserved.
 Subsequent cloud logins retain the corrected account rather than restoring an
 older client's machine setting; ordinary join claims still cannot move rows.
+For an already finished join whose worker still names the previous machine,
+identity lookup repeats the native ownership check against the recorded owner
+and the requested machine. Only exact-session 200 and requested-account 404
+allow returning that same existing identity. The recorded row is rechecked
+without changing its association or route; an unfinished reservation or a claim under
+another machine still refuses. This lets retained workers reconnect without
+manual per-session setup or changing the provider conversation.
 
 A CLI refusal is recorded in the
 event's `hosted_dispatch`; missing broker consumers do not explain a cloud CLI
