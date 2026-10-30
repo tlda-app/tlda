@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { retainArtifact } from './build-artifacts.mjs'
@@ -32,4 +32,18 @@ test('selected homework carries referenced handout assets without following solu
   assert.equal(existsSync(join(into, 'homework/hw-solutions.html')), false)
   assert.equal(existsSync(join(into, 'homework/hw.qmd')), false)
   assert.deepEqual(linked.pages.map(page => page.file), ['homework/hw.html'])
+
+  const outside = join(root, 'outside')
+  mkdirSync(outside)
+  writeFileSync(join(outside, 'private.svg'), 'outside retained output')
+  symlinkSync(outside, join(rendered, 'homework/alias'))
+  writeFileSync(join(rendered, 'homework/hw.html'), '<h1>Homework</h1><img src="alias/private.svg">')
+  await retainArtifact({ project: 'hw', root: 'homework/hw.qmd', branch: 'main', fromDir: rendered,
+    sourceRevision: 'b'.repeat(40), storeRoot, buildId: 'escaped-build' })
+  const rejected = join(root, 'rejected')
+  assert.throws(() => linkBook({ project: 'course-publication',
+    items: [{ project: 'hw', root: 'homework/hw.qmd', branch: 'main', buildId: 'escaped-build' }],
+    declaredRoots: ['homework/hw.qmd'], outputs: [{ source: 'homework/hw.qmd', file: 'homework/hw.html' }],
+    into: rejected, storeRoot, log: () => {} }), /Invalid file path/)
+  assert.equal(existsSync(join(rejected, 'homework/alias/private.svg')), false)
 })

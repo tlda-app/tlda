@@ -3,6 +3,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { describeArtifactMiss, listArtifacts, resolveArtifact } from './build-artifacts.mjs'
 import { extractHtmlToc } from './html-toc-extractor.mjs'
 import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
+import { resolveContainedPath } from './path-containment.mjs'
 
 // The app's page size for rendered HTML, matching `format-builders.mjs`'s html
 // path. A book's pages are HTML pages and are measured the same way.
@@ -341,9 +342,10 @@ function copySelectedOutputs(sourceDir, into, root, selections) {
     const dependencies = collectHtmlArtifactPaths(sourceDir, { mainFiles: [file], renderDependenciesOnly: true })
     for (const dependency of dependencies.paths) {
       if (dependency === file) continue
-      const target = join(into, dependency)
+      const dependencySource = resolveContainedPath(sourceDir, dependency)
+      const target = resolveContainedPath(into, dependency)
       mkdirSync(dirname(target), { recursive: true })
-      cpSync(join(sourceDir, dependency), target)
+      cpSync(dependencySource, target)
     }
     const shared = join(sourceDir, '_assets')
     if (!copiedSharedAssets && existsSync(shared)) {
