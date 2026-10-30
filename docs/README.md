@@ -18,6 +18,9 @@ the release archive.
 ## Operator reference
 
 - [Document formats](document-formats.md) — LaTeX, Markdown, Quarto, and PDF inputs
+- [Drawable grids](drawable-grids.md) — figures readers enter data onto by drawing,
+  how a document declares one, and how to produce the standalone copy that still
+  runs when tlda does not
 - [LiveKit](livekit.md) — voice/video setup
 - [Claude cloud workers](claude-cloud-workers.md) — account provisioning, session
   joining, and cloud launch configuration

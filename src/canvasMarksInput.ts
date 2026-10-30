@@ -439,6 +439,11 @@ function attachResolvedFigure(
   // half-rename itself and leave a table bound to another figure's rows.
   const marksName = `${fig.ojsName}_marks`
   const tableName = `${fig.ojsName}_live_table`
+  // Says the drawable grid is live, so a page can offer drawing when it is
+  // and typed entry when it is not. A copy of the page opened away from the
+  // app defines this false and nothing else changes; without it, the page
+  // would wait forever on a `_marks` nobody is going to define.
+  const connectedName = `${fig.ojsName}_connected`
   // Labels live on the same document shape as everyone else's, so they are
   // stamped with the figure too. A bare shapeId is a label written before
   // figures were named and belongs to Berkeley; without that, syncLabels
@@ -1076,8 +1081,10 @@ function attachResolvedFigure(
     // Carries our variable between calls, so a re-attach reuses it rather
     // than declaring the name a second time.
     const ownMarks: { variable: OjsVariableLike | null } = { variable: null }
+    const ownConnected: { variable: OjsVariableLike | null } = { variable: null }
     const defineFresh = (value: DotRow[]) => {
       publishOjsValue(mainModule, marksName, value, ownMarks)
+      publishOjsValue(mainModule, connectedName, true, ownConnected)
       lastPushedJson = JSON.stringify(value)
     }
     try {

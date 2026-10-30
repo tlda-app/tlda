@@ -1,0 +1,268 @@
+#!/usr/bin/env node
+/**
+ * Make a copy of a built document that opens without tlda.
+ *
+ * WHY THIS EXISTS. A lesson whose figures are drawn on the tlda canvas only
+ * works while tlda is reachable. In a classroom that is a bet, and losing it
+ * costs the class. So the same lesson is also produced as a directory of
+ * ordinary files: open `index.html` from a USB stick, a laptop, or any web
+ * server, and the lesson runs. The R cells still run, because webR is a
+ * public CDN and never tlda; what is gone is the drawing, and the copy says
+ * so and leaves typed entry as the way in.
+ *
+ * WHAT IT DOES NOT DO. It does not render anything. It copies what the build
+ * already produced, so the copy is the same page the app serves, not a second
+ * artifact that can drift from it. If the page is wrong, fix the source and
+ * build again; copying is downstream of that and stays downstream.
+ *
+ * Usage:
+ *   node bin/standalone-copy.mjs <page-url> <out-dir>
+ *
+ * For example:
+ *   node bin/standalone-copy.mjs \
+ *     https://tlda.example.ts.net/docs/my-project/decks/my-deck.html \
+ *     ~/Desktop/my-deck-standalone
+ */
+
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+
+const MAX_FILES = 4000
+
+/**
+ * A path the page's own JavaScript fetches: the live R runtime's filesystem
+ * image and the metadata sidecar beside it. The delimiter may be an escaped
+ * quote, because these blocks are JSON-encoded before they are base64-encoded,
+ * so the character next to the path is often a backslash. The image without
+ * its metadata is as dead as no image at all -- webR reads the metadata to
+ * mount it -- which is why both extensions are here.
+ */
+const RUNTIME_PATH =
+  /["'`\\]([A-Za-z0-9_./-]+\.(?:data(?:\.gz)?|wasm|js\.metadata|metadata))["'`\\]/g
+
+/**
+ * The script the copy carries. It runs in the copied page, where no app will
+ * ever attach, and tells the page so in the one language the page already
+ * understands: the OJS names a drawable grid publishes.
+ *
+ * `<name>_marks` null is what the resolver's own consumers already treat as
+ * "no live data" — it is not a new convention invented here. Leaving the
+ * name undefined instead would leave every cell that reads it pending
+ * forever, which looks exactly like the page having hung.
+ */
+const STANDALONE_SCRIPT = `
+<script type="module">
+// Added by bin/standalone-copy.mjs. This copy has no tlda behind it, so the
+// drawable grids say they are not live and the page falls back to typed entry.
+(() => {
+  const grids = [...document.querySelectorAll('.canvas-marks[data-ojs-name]')]
+  if (!grids.length) return
+  const names = grids.map(el => el.getAttribute('data-ojs-name'))
+
+  const note = el => {
+    if (el.querySelector('.canvas-marks-standalone-note')) return
+    const p = document.createElement('p')
+    p.className = 'canvas-marks-standalone-note'
+    p.style.cssText = 'font-size:.75em;opacity:.75;margin:.2em 0 0;text-align:center'
+    p.textContent = 'This copy is not connected to the app, so the grid cannot be drawn on. Enter the data below instead.'
+    el.append(p)
+  }
+  grids.forEach(note)
+
+  // The OJS runtime arrives with the page's own scripts, so take the names
+  // as soon as it is there rather than guessing at a moment.
+  let left = 80
+  const take = () => {
+    const mod = window._ojs?.ojsConnector?.mainModule
+    if (!mod) { if (--left > 0) setTimeout(take, 250); return }
+    for (const name of names) {
+      for (const [key, value] of [[name + '_marks', null], [name + '_connected', false]]) {
+        try { mod.redefine(key, value) }
+        catch { mod.variable().define(key, [], () => value) }
+      }
+    }
+  }
+  take()
+})()
+</script>
+`
+
+/**
+ * Paths the page asks for from its own JavaScript, which nothing links.
+ *
+ * The live R runtime loads its shared image this way: the filename sits in
+ * a base64 `ojs-module-contents` block and is resolved at run time against
+ * the runtime script's own URL, so a copier that only follows src and href
+ * gets a copy where every R cell fails with a 404 and the lesson is dead.
+ * That is what happened the first time this script was run against a real
+ * deck, which is why the decoding below exists.
+ */
+function runtimePathsInHtml(html) {
+  const found = new Set()
+  const scan = text => {
+    // The delimiter may be an escaped quote: these blocks are JSON-encoded
+    // before they are base64-encoded, so the real character next to the
+    // path is often a backslash.
+    for (const m of text.matchAll(RUNTIME_PATH)) found.add(m[1])
+  }
+  for (const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {
+    const body = m[1].trim()
+    if (!body) continue
+    scan(body)
+    if (body.length > 200 && /^[A-Za-z0-9+/=\s]+$/.test(body)) {
+      try { scan(Buffer.from(body, 'base64').toString('utf8')) } catch { /* not base64 after all */ }
+    }
+  }
+  // webR does not fetch the filesystem image alone: `webr::mount` reads a
+  // metadata sidecar named for the image with `.js.metadata` in place of its
+  // data extension, and nothing in the page ever writes that name down. An
+  // image without it mounts no further than "Can't download Emscripten
+  // filesystem image metadata", which is a page whose R cells all fail.
+  for (const path of [...found]) {
+    const sidecar = path.replace(/\.data(\.gz)?$/, '.js.metadata')
+    if (sidecar !== path) found.add(sidecar)
+  }
+  return [...found]
+}
+
+/** Everything the page points at, as written, so it can be rewritten later. */
+function hrefsInHtml(html) {
+  const found = new Set()
+  for (const m of html.matchAll(/\s(?:src|href|data-src)\s*=\s*"([^"]+)"/g)) found.add(m[1])
+  for (const m of html.matchAll(/\s(?:src|href|data-src)\s*=\s*'([^']+)'/g)) found.add(m[1])
+  return [...found]
+}
+
+function hrefsInCss(css) {
+  const found = new Set()
+  for (const m of css.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)) found.add(m[1])
+  for (const m of css.matchAll(/@import\s+['"]([^'"]+)['"]/g)) found.add(m[1])
+  return [...found]
+}
+
+/** Same-origin and below the page's own directory: the build's own tree. */
+function sameTree(url, base) {
+  return url.origin === base.origin && url.pathname.startsWith(dirname(base.pathname) + '/')
+}
+
+async function main() {
+  const [pageArg, outArg] = process.argv.slice(2)
+  if (!pageArg || !outArg) {
+    console.error(
+      'usage: node bin/standalone-copy.mjs <page-url> <out-dir>\n' +
+        '  <page-url> is the built page as the app serves it, for example\n' +
+        '    https://tlda.example.ts.net/docs/my-project/decks/my-deck.html',
+    )
+    process.exit(2)
+  }
+  const page = new URL(pageArg)
+  const outDir = resolve(outArg)
+
+  const pageRes = await fetch(page)
+  if (!pageRes.ok) {
+    console.error(
+      `the page did not come back: HTTP ${pageRes.status} ${pageRes.statusText} for ${page.href}\n` +
+        '  That is the address this copy would be made from, so nothing was written.',
+    )
+    process.exit(1)
+  }
+  let html = await pageRes.text()
+
+  // Fetch the tree the page needs, following stylesheets into their own
+  // references. External origins (webR, the KaTeX CDN) are left as they are:
+  // they are not tlda, so they still answer when tlda does not.
+  const queue = []
+  const seen = new Set()
+  const external = new Set()
+  const enqueue = (raw, from) => {
+    let url
+    try { url = new URL(raw, from) } catch { return }
+    if (url.origin !== page.origin) {
+      // data: and mailto: have no origin worth reporting; only name real hosts.
+      if (url.protocol === 'http:' || url.protocol === 'https:') external.add(url.origin)
+      return
+    }
+    url.hash = ''
+    if (!sameTree(url, page) || seen.has(url.href)) return
+    seen.add(url.href)
+    queue.push(url)
+  }
+  for (const href of hrefsInHtml(html)) enqueue(href, page)
+
+  let written = 0
+  let missing = 0
+  while (queue.length) {
+    if (written >= MAX_FILES) {
+      console.error(
+        `stopped after ${MAX_FILES} files with ${queue.length} still queued; ` +
+          'that is far more than a built document holds, so this is a loop, not a big page.',
+      )
+      process.exit(1)
+    }
+    const url = queue.shift()
+    const res = await fetch(url)
+    if (!res.ok) {
+      missing += 1
+      console.warn(`  missing (HTTP ${res.status}): ${url.pathname}`)
+      continue
+    }
+    const body = Buffer.from(await res.arrayBuffer())
+    const rel = decodeURIComponent(url.pathname.slice(dirname(page.pathname).length + 1))
+    const dest = join(outDir, rel)
+    await mkdir(dirname(dest), { recursive: true })
+    await writeFile(dest, body)
+    written += 1
+    if (/\.css$/i.test(url.pathname)) {
+      for (const href of hrefsInCss(body.toString('utf8'))) enqueue(href, url)
+    }
+  }
+
+  // Now the paths only the page's own JavaScript knows about. Each is
+  // resolved the way the page resolves it -- against the page, or against
+  // one of the scripts it loaded -- and saved where the page will look.
+  const runtimePaths = runtimePathsInHtml(html)
+  const scriptBases = [page, ...[...seen].filter(h => /\.js$/i.test(h)).map(h => new URL(h))]
+  for (const rel of runtimePaths) {
+    let placed = false
+    for (const base of scriptBases) {
+      let url
+      try { url = new URL(rel, base) } catch { continue }
+      if (url.origin !== page.origin || !sameTree(url, page) || seen.has(url.href)) continue
+      const res = await fetch(url)
+      if (!res.ok) continue
+      seen.add(url.href)
+      const dest = join(outDir, decodeURIComponent(url.pathname.slice(dirname(page.pathname).length + 1)))
+      await mkdir(dirname(dest), { recursive: true })
+      await writeFile(dest, Buffer.from(await res.arrayBuffer()))
+      written += 1
+      placed = true
+      break
+    }
+    if (!placed) {
+      console.warn(
+        `  the page's scripts ask for "${rel}" and nowhere under ${dirname(page.pathname)}/ answered for it; ` +
+          'if that is the live R runtime\'s shared image, the R cells in this copy will not run',
+      )
+    }
+  }
+
+  // The page itself goes in as index.html so the directory opens by itself,
+  // and under its own name so a link written against that name still works.
+  html = html.replace(/<\/body>/i, `${STANDALONE_SCRIPT}</body>`)
+  const pageName = decodeURIComponent(page.pathname.split('/').pop() || 'index.html')
+  await mkdir(outDir, { recursive: true })
+  await writeFile(join(outDir, pageName), html, 'utf8')
+  if (pageName !== 'index.html') await writeFile(join(outDir, 'index.html'), html, 'utf8')
+
+  console.log(`copied ${written} file(s) from ${page.href}`)
+  if (missing) console.log(`${missing} reference(s) did not answer and are not in the copy`)
+  if (external.size) {
+    console.log(`left pointing at ${[...external].join(', ')} — not tlda, so still reachable when tlda is not`)
+  }
+  console.log(`open ${join(outDir, 'index.html')}`)
+}
+
+main().catch(error => {
+  console.error(`standalone copy failed: ${error?.message || error}`)
+  process.exit(1)
+})
