@@ -31,7 +31,7 @@ import * as goose from './harness/goose.mjs'
 import * as muse from './harness/muse.mjs'
 import * as bot from './harness/bot.mjs'
 import { liveIdentityResolverMap } from './live-identity-resolvers.mjs'
-import { resolveClaudeCenterLaunch, teamTokenForConfigDir } from './claude-center.mjs'
+import { resolveClaudeCenterLaunch } from './claude-center.mjs'
 import { randomUUID } from 'node:crypto'
 
 // Whether this launch must DISCOVER its session id after the process starts,
@@ -287,9 +287,9 @@ function spawnEnv(params = {}, config = {}, requestedKind = '', { resume = false
   // agentConfigDir; each harness reads its own variable off the launch call.
   const agentConfigDir = config.agentConfigDir
   if (agentConfigDir) {
-    // Claude center (Max vs Team account) applies only to claude lanes: a
-    // fresh launch follows ~/.tlda/centers/current, a resume stays in the
-    // tree its session started in. Presence of CLAUDE_CODE_OAUTH_TOKEN in
+    // Claude center (Max vs Team account) applies only to claude lanes:
+    // every launch follows ~/.tlda/centers/current for billing; a resume keeps
+    // the tree its session started in. Presence of CLAUDE_CODE_OAUTH_TOKEN in
     // this env means "center-selected", so an inherited one is dropped.
     let effectiveDir = agentConfigDir
     if (requestedKind === 'claude') {
@@ -298,11 +298,6 @@ function spawnEnv(params = {}, config = {}, requestedKind = '', { resume = false
       if (center) {
         effectiveDir = center.agentConfigDir
         env.CLAUDE_CODE_OAUTH_TOKEN = center.oauthToken
-      } else {
-        // A resume keeps its session's tree; when that tree is the Team
-        // tree, the launch still needs the Team token, not the shell's Max.
-        const teamToken = teamTokenForConfigDir(effectiveDir)
-        if (teamToken) env.CLAUDE_CODE_OAUTH_TOKEN = teamToken
       }
     }
     const harnessConfigDir = path.join(effectiveDir, requestedKind)
@@ -1288,7 +1283,7 @@ async function spawnRespawn(params) {
   // A wake resumes where the session lives: when the found session sits in
   // the other center's tree, the launch config follows it (same rule as the
   // mint path's session-base override), so the resumed runtime reads the
-  // tree that holds its transcript and bills that center.
+  // tree that holds its transcript. spawnEnv selects the current billing account.
   let wakeConfig = config
   if (requestedKind === 'claude' && handle?.jsonlPath) {
     const sessionConfigDir = agentConfigDirForSessionPath(handle.jsonlPath)

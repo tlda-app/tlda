@@ -8,8 +8,8 @@ import path from 'node:path'
 // ~/.tlda/configs-team, one shared account file and setup token under
 // ~/.tlda/centers/team). The switch is time-of-week, not per-project: the
 // operator writes ~/.tlda/centers/current ('max' or 'team') and fresh Claude
-// launches follow it. A resume never moves: its session lives in the tree it
-// started in, so the session's tree already names its center.
+// launches follow it. A resume keeps its original session tree but uses the
+// selected account, so a quota switch preserves the conversation.
 export function readClaudeCenter(home = os.homedir()) {
   try {
     return fs.readFileSync(path.join(home, '.tlda', 'centers', 'current'), 'utf8').trim().toLowerCase() === 'team' ? 'team' : 'max'
@@ -32,32 +32,29 @@ export function counterpartConfigDir(agentConfigDir) {
   return swapped.join(path.sep) || path.sep
 }
 
-function homeForConfigDir(agentConfigDir) {
-  const parts = String(agentConfigDir || '').split(path.sep)
-  const tlda = parts.indexOf('.tlda')
-  if (tlda <= 0) return null
-  return parts.slice(0, tlda).join(path.sep) || path.sep
-}
-
-// The Team token for a launch whose config dir is in the Team tree (a fresh
-// Team launch, or a resume of a session that started there). Null for any
-// other dir; throws when the tree says Team but the token is unreadable, so
-// a Team session never silently resumes on the Max account.
-export function teamTokenForConfigDir(agentConfigDir) {
-  const parts = String(agentConfigDir || '').split(path.sep)
-  const tlda = parts.indexOf('.tlda')
-  if (tlda < 0 || parts[tlda + 1] !== 'configs-team') return null
-  const home = homeForConfigDir(agentConfigDir)
-  const tokenPath = home ? path.join(home, '.tlda', 'centers', 'team', 'oauth-token') : null
+function centerToken(center, home) {
+  const tokenPath = center === 'team'
+    ? path.join(home, '.tlda', 'centers', 'team', 'oauth-token')
+    : path.join(home, '.claude', '.fleet-oauth-token')
   let oauthToken = ''
-  if (tokenPath) try { oauthToken = fs.readFileSync(tokenPath, 'utf8').trim() } catch { /* reported below */ }
-  if (!oauthToken) throw new Error(`Claude config dir ${agentConfigDir} is in the Team tree but no Team oauth-token is readable at ${tokenPath}; run the Team setup-token login`)
+  try { oauthToken = fs.readFileSync(tokenPath, 'utf8').trim() } catch { /* reported below */ }
+  if (!oauthToken) throw new Error(`Claude center is '${center}' but no OAuth token is readable at ${tokenPath}; run the ${center} setup-token login`)
   return oauthToken
 }
 
 export function resolveClaudeCenterLaunch({ agentConfigDir, home = os.homedir(), resume = false } = {}) {
-  if (resume || !agentConfigDir) return null
-  if (readClaudeCenter(home) !== 'team') return null
+  if (!agentConfigDir) return null
+  const center = readClaudeCenter(home)
+  if (resume) {
+    const laneRoots = ['configs', 'configs-team'].map(root => path.join(home, '.tlda', root))
+    const inLane = laneRoots.some(root => {
+      const relative = path.relative(root, agentConfigDir)
+      return relative && !relative.startsWith('..') && !path.isAbsolute(relative)
+    })
+    if (!inLane) return null
+    return { center, agentConfigDir, oauthToken: centerToken(center, home) }
+  }
+  if (center !== 'team') return null
   const configsRoot = path.join(home, '.tlda', 'configs')
   const relative = path.relative(configsRoot, agentConfigDir)
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null
@@ -65,9 +62,5 @@ export function resolveClaudeCenterLaunch({ agentConfigDir, home = os.homedir(),
   if (!fs.existsSync(path.join(teamDir, 'claude'))) {
     throw new Error(`Claude center is 'team' but lane '${relative}' has no Team lane at ${teamDir}; generate it or switch ~/.tlda/centers/current back to 'max'`)
   }
-  const tokenPath = path.join(home, '.tlda', 'centers', 'team', 'oauth-token')
-  let oauthToken = ''
-  try { oauthToken = fs.readFileSync(tokenPath, 'utf8').trim() } catch { /* reported below */ }
-  if (!oauthToken) throw new Error(`Claude center is 'team' but no Team oauth-token is readable at ${tokenPath}; run the Team setup-token login or switch ~/.tlda/centers/current back to 'max'`)
-  return { center: 'team', agentConfigDir: teamDir, oauthToken }
+  return { center: 'team', agentConfigDir: teamDir, oauthToken: centerToken('team', home) }
 }
