@@ -5,6 +5,7 @@ import { boundProjectSet, resolveBookMember } from './book-collections.mjs'
 export async function readAcceptedCourseSources({
   serverUrl = getServerUrl(), token = getReadToken(),
   boundProjects = boundProjectSet(), fetchImpl = fetch,
+  previewCourse = null,
 } = {}) {
   if (!token) throw new Error('Ready-material preparation requires the configured server read token')
   const headers = { Authorization: `Bearer ${token}` }
@@ -13,8 +14,12 @@ export async function readAcceptedCourseSources({
   const { projects } = await listing.json()
   if (!Array.isArray(projects)) throw new Error('Ready-material project read returned no project records')
   const records = new Map(projects.map(record => [record.name, record]))
+  const courseParent = previewCourse ? records.get(previewCourse)?.parentProject : null
+  if (previewCourse && !courseParent) throw new Error(`Preview course ${previewCourse} has no parent association; nothing was prepared`)
   const sources = {}
+  const previewRoots = []
   for (const record of projects) {
+    if (previewCourse && record.name !== previewCourse && record.parentProject !== courseParent) continue
     const roots = new Set([record.mainFile, ...(record.documentRoots || []).map(entry => typeof entry === 'string' ? entry : entry?.path)])
     let observedRevision
     for (const root of roots) {
@@ -44,7 +49,8 @@ export async function readAcceptedCourseSources({
         throw new Error(`Ready-material source ${record.name}/${root} changed revision: observed ${observedRevision}, returned ${returnedRevision || '(unversioned)'}. Nothing was prepared.`)
       }
       sources[root] = await response.text()
+      if (previewCourse && record.name !== previewCourse && !/(?:[.-]solutions)\.qmd$/i.test(root)) previewRoots.push(root)
     }
   }
-  return sources
+  return previewCourse ? { sources, previewRoots } : sources
 }

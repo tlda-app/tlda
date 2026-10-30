@@ -326,8 +326,10 @@ launch executor "bin/build-executor.mjs" \
 # testing server's post-publish hook; the lockfile plus skip-if-unchanged make
 # the two triggers overlap-safe. Holds no port (polls the filesystem and POSTs
 # to the loopback receiver), so the port wait below is a no-op for it.
+WATCH_PREVIEW=""
+[ "${IMAC_TESTING_PREVIEW_INTEGRATION:-}" = 1 ] && WATCH_PREVIEW="TLDA_PREVIEW_INTEGRATION=1"
 launch preview-integration "bin/preview-integration-watch.mjs" \
-  "cd '$CHECKOUT' && PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_ARTIFACT_STORE='$DATA/executor-cache' TLDA_PREVIEW_COURSE_PROJECT=$PREVIEW_COURSE_PROJECT TLDA_STATIC_DIR='$DATA/static-site' TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 TLDA_PREVIEW_STATE='$DATA/static-site.integration-state.json' exec node bin/preview-integration-watch.mjs" \
+  "cd '$CHECKOUT' && TLDA_CONFIG_DIR='$DATA/tlda-config' PROJECTS_DIR='$DATA/projects' $WATCH_PREVIEW TLDA_PREVIEW_ARTIFACT_STORE='$DATA/executor-cache' TLDA_PREVIEW_COURSE_PROJECT=$PREVIEW_COURSE_PROJECT TLDA_STATIC_DIR='$DATA/static-site' TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 TLDA_PREVIEW_STATE='$DATA/static-site.integration-state.json' exec node bin/preview-integration-watch.mjs" \
   0
 
 # The Deepgram bridge, on loopback behind `tailscale serve /voice`. This box

@@ -11,6 +11,7 @@ import { linkBook } from './book-link.mjs'
 import { assembleStaticHalf, integrationItems, preparePreviewIntegration, readIntegrationArtifact, refreshPreviewFromIntegration, runPreviewIntegration } from './preview-integration.mjs'
 import { createPreviewCopyReceiver } from '../routes/preview-copy.mjs'
 import { injectBridge } from './html-injector.mjs'
+import { previewManifest } from './publish-copy.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..')
@@ -128,6 +129,19 @@ async function firstWatcherPass(h, base) {
   assert.equal(matched, true, error)
   return output
 }
+
+test('direct Preview carries an unready lesson from its retained build without its solution page', async t => {
+  const h = await harness()
+  t.after(() => rmSync(h.root, { recursive: true, force: true }))
+  const spec = JSON.parse(readFileSync(join(h.courseDir, 'bin/book-spec.json'), 'utf8'))
+  spec.outputs = spec.outputs.filter(output => output.source !== 'homework/hw.qmd')
+  spec.previewRoots = ['homework/hw.qmd']
+  const prepared = await preparePreviewIntegration({ ...h, spec })
+  assert.ok(prepared.outputs.some(output => output.source === 'homework/hw.qmd' && output.file === 'homework/hw.html'))
+  assert.ok(!prepared.outputs.some(output => output.file === 'homework/hw-solutions.html'))
+  assert.equal(readFileSync(join(h.storeRoot, '.build-artifacts/hw/main/homework_hw.qmd', prepared.items.find(item => item.project === 'hw').buildId, 'output/homework/hw-solutions.html'), 'utf8').includes('solutions'), true,
+    'the negative is selection, not missing solution bytes')
+})
 
 const LANDING = '<html><head><title>Course</title><link rel="stylesheet" href="css/site.css"></head>'
   + '<body><table><tbody><tr><td>Day</td><td><a href="book/chapters/a.html">Alpha</a> '
@@ -334,16 +348,22 @@ test('static half regenerates the landing, carries selected outputs and zips, an
   assert.deepEqual(physicalManifest.pages.map(page => page.file), rootPages.map(page => page.file), 'plain hosts read the same publication metadata without rebuilding it at post')
   assert.equal(existsSync(join(h.staticDir, 'app', 'course-app-spec.json')), false)
 
+  const beforeAgain = await previewManifest(h.staticDir)
   const again = await runPreviewIntegration(base)
+  const afterAgain = await previewManifest(h.staticDir)
+  const priorHashes = new Map(beforeAgain.files.map(file => [file.path, file.sha256]))
+  assert.deepEqual(afterAgain.files.filter(file => priorHashes.get(file.path) !== file.sha256).map(file => file.path), [], 'an unchanged refresh changes no bytes')
   assert.equal(again.delivered, false)
   assert.equal(again.reason, 'tree unchanged')
   assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), injectBridge(LANDING, '', '', { publication: true }))
 
   // Stored delivery metadata alone must not certify a different live tree.
-  writeFileSync(join(h.staticDir, 'unexpected-current-page.html'), 'different accepted tree control')
+  const currentEntry = join(h.staticDir, 'app/book/chapters/a.html')
+  const correctEntry = readFileSync(currentEntry, 'utf8')
+  writeFileSync(currentEntry, 'different accepted tree control')
   const explicitRepair = await runPreviewIntegration(base)
   assert.equal(explicitRepair.delivered, true)
-  assert.equal(existsSync(join(h.staticDir, 'unexpected-current-page.html')), false)
+  assert.equal(readFileSync(currentEntry, 'utf8'), correctEntry)
 
   await retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v2', { buildId: 'v2build-1' })
   const updatedLanding = LANDING.replace('>Alpha</a>', '>Current Alpha</a>')
@@ -387,6 +407,11 @@ test('a selection change through the watcher keeps issued reference pages, their
   const issuedRecord = pages().find(page => page.file === reference)
   assert.ok(issuedRecord, 'the first publication issues the reference page')
   const issuedFiles = readdirSync(join(h.staticDir, 'static'), { recursive: true }).sort()
+  const issuedShell = readFileSync(join(h.staticDir, 'app.html'), 'utf8')
+
+  // The installed publication declares pages at the release root only.
+  assert.ok(existsSync(join(h.staticDir, 'page-info.json')))
+  rmSync(join(h.staticDir, 'static', 'page-info.json'))
 
   // The selection changes: the solutions are no longer selected, and a chapter moves.
   const specPath = join(h.courseDir, 'bin', 'book-spec.json')
@@ -397,6 +422,7 @@ test('a selection change through the watcher keeps issued reference pages, their
   assert.match(await firstWatcherPass(h, base), /pass: delivered/)
 
   assert.match(read('static/book/chapters/a.html'), /a v2/, 'the selected chapter still moves')
+  assert.equal(read('app.html'), issuedShell, 'content refresh preserves the installed client and destination configuration')
   assert.equal(read(`static/${reference}`), issuedReference, 'issued reference bytes persist')
   assert.deepEqual(pages().find(page => page.file === reference), issuedRecord, 'its page record persists')
   assert.equal(read(`app/${reference}`), issuedEntry, 'its app shell entry persists')

@@ -292,6 +292,13 @@ function inferVariant(file, root) {
   return undefined
 }
 
+/** The linker's ordinary pages, excluding unreleased solution outputs. */
+export function retainedLessonOutputs(directory, root) {
+  return findHtmlPages(directory)
+    .filter(file => inferVariant(file, root) !== 'solutions')
+    .map(file => ({ file, source: root, ...(inferVariant(file, root) ? { variant: inferVariant(file, root) } : {}) }))
+}
+
 function findHtmlPages(directory, prefix = '') {
   const pages = []
   for (const entry of readdirSync(join(directory, prefix), { withFileTypes: true })) {

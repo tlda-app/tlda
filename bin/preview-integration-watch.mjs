@@ -27,6 +27,7 @@
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { boundPreviewIntegrationOptions, previewSelectionRefusal, readPreviewSelection, recordPreviewBlocked, runPreviewIntegration } from '../server/lib/preview-integration.mjs'
+import { readAcceptedCourseSources } from '../server/lib/course-preview-sources.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CHECKOUT = join(HERE, '..')
@@ -55,6 +56,9 @@ async function main(argv) {
   const courseProject = process.env.TLDA_PREVIEW_COURSE_PROJECT || 'index'
   const courseDir = projectsDir ? join(projectsDir, courseProject, 'source') : null
   const currentSources = boundPreviewIntegrationOptions()
+  if (process.env.TLDA_PREVIEW_INTEGRATION === '1' && !currentSources.getSourceBindings && !currentSources.getSourceFiles) {
+    currentSources.getPreviewSources = previewCourse => readAcceptedCourseSources({ previewCourse })
+  }
   for (const [label, value] of [['PROJECTS_DIR', projectsDir], ['TLDA_PREVIEW_ARTIFACT_STORE', storeRoot],
       ['TLDA_STATIC_DIR', staticDir], ['TLDA_PREVIEW_DESTINATION', configDir],
       ...(!currentSources.publishPrepared ? [['TLDA_PREVIEW_HOST', host]] : [])]) {
