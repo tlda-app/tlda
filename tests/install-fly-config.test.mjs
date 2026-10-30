@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { installFlyConfig } from '../scripts/install-fly-config.mjs'
 
@@ -25,11 +25,45 @@ test('complete private pairs preserve effective config, separate stores and unre
   const { source, instances } = setup(t)
   writeFileSync(join(instances[0].installed, 'fleet.db'), 'keep data')
   writeFileSync(join(instances[0].installed, 'server.yaml'), '# older comment\ntokenGating: true\ntokensFromEnvironmentOnly: true\n')
+  const before = instances.flatMap(item => ['server.yaml', 'daemon.yaml'].map(file => [join(item.installed, file), readFileSync(join(item.installed, file))]))
   assert.deepEqual(installFlyConfig(source, instances), { instances: ['course', 'preview'], dryRun: false })
-  for (const item of instances) for (const file of ['server.yaml', 'daemon.yaml']) {
-    assert.deepEqual(readFileSync(join(item.installed, file)), readFileSync(join(source, item.deployment, file)))
-  }
+  for (const [file, bytes] of before) assert.deepEqual(readFileSync(file), bytes)
   assert.equal(readFileSync(join(instances[0].installed, 'fleet.db'), 'utf8'), 'keep data')
+})
+
+function limitedBoot(source, instances) {
+  return spawnSync('/bin/sh', ['-c', 'ulimit -f 2; exec "$@"', 'limited-boot', process.execPath,
+    new URL('../scripts/install-fly-config.mjs', import.meta.url).pathname,
+    source, ...instances.flatMap(item => [item.deployment, item.installed])], { encoding: 'utf8' })
+}
+
+test('equivalent accepted pairs are not rewritten under an actual file-size limit', t => {
+  const { source, instances } = setup(t)
+  const file = join(source, 'course/server.yaml')
+  writeFileSync(file, '# ' + 'large accepted comment '.repeat(1800) + '\n' + readFileSync(file, 'utf8'))
+  copyFileSync(file, join(instances[0].installed, 'server.yaml'))
+  const before = readFileSync(join(instances[0].installed, 'server.yaml'))
+  const result = limitedBoot(source, instances)
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(readFileSync(join(instances[0].installed, 'server.yaml')), before)
+  assert.equal(installFlyConfig(source, instances, { dryRun: true }).dryRun, true)
+})
+
+test('actual write failure leaves no partial fresh pair and preserves accepted peers', t => {
+  const { source, instances } = setup(t)
+  const accepted = join(instances[0].installed, 'server.yaml'), before = readFileSync(accepted)
+  const fresh = instances[1]
+  for (const file of ['server.yaml', 'daemon.yaml']) rmSync(join(fresh.installed, file))
+  const file = join(source, 'preview/server.yaml')
+  writeFileSync(file, '# ' + 'large staged comment '.repeat(1800) + '\n' + readFileSync(file, 'utf8'))
+  const result = limitedBoot(source, instances)
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /EFBIG|file too large/i)
+  assert.deepEqual(readFileSync(accepted), before)
+  for (const file of ['server.yaml', 'daemon.yaml']) assert.equal(existsSync(join(fresh.installed, file)), false)
+  assert.equal(installFlyConfig(source, instances, { dryRun: true }).dryRun, true)
+  installFlyConfig(source, instances)
+  for (const file of ['server.yaml', 'daemon.yaml']) assert.deepEqual(readFileSync(join(fresh.installed, file)), readFileSync(join(source, 'preview', file)))
 })
 
 test('real boot command dry run reads complete pairs without applying environment overlays', t => {

@@ -19,6 +19,11 @@ destinations and differences from existing installed effective values. An empty
 volume may be initialized from the complete private pair; a partially installed
 pair is refused. Databases, project source, uploads and static content are not
 part of this operation. Main and preview keep separate installed directories.
+Equivalent installed pairs are left untouched, including their comments. For a
+fresh empty directory, both files are written to a sibling directory before the
+complete pair is published. A failed write leaves accepted pairs untouched and
+no partial fresh pair installed. Nonempty state without a complete installed
+pair requires recovery rather than automatic initialization.
 
 This adoption step preserves existing effective configuration. It does not
 authorize changing settings during a code deployment. A differing installed

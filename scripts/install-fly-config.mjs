@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import YAML from 'yaml'
@@ -57,7 +57,7 @@ export function installFlyConfig(privateRoot, instances, { dryRun = false } = {}
   const destinations = new Set()
   const plan = instances.map(({ deployment, installed }) => {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(deployment)) throw new Error('Invalid private deployment name')
-    const destination = resolve(installed)
+    const destination = existsSync(installed) ? realpathSync(installed) : resolve(installed)
     if (destinations.has(destination)) throw new Error('Main and preview configuration directories must be separate')
     destinations.add(destination)
     const source = completePair(join(privateRoot, deployment))
@@ -70,14 +70,35 @@ export function installFlyConfig(privateRoot, instances, { dryRun = false } = {}
           throw new Error(`Private source/installed drift for ${deployment}/${file}; refusing to replace installed values`)
         }
       }
+    } else if (existsSync(destination) && readdirSync(destination).length) {
+      throw new Error(`Missing installed configuration in nonempty ${deployment} state directory; refusing initialization`)
     }
-    return { deployment, destination, source }
+    return { deployment, destination, source, initialize: !present.length, existed: existsSync(destination) }
   })
-  // Preflight both instances before changing either. The image owns only these
-  // two files: databases, projects, uploads and public assets stay untouched.
-  if (!dryRun) for (const { destination, source } of plan) {
-    mkdirSync(destination, { recursive: true })
-    for (const file of files) writeFileSync(join(destination, file), source[file].bytes, { mode: 0o600 })
+  // Equivalent accepted pairs need no write, including when comments differ.
+  // Prepare every fresh pair beside its destination before publishing any of
+  // them. Renaming a complete directory prevents a failed file write leaving
+  // half a pair. Existing nonempty state is never replaced by initialization.
+  const prepared = [], published = []
+  if (!dryRun) try {
+    for (const item of plan.filter(item => item.initialize)) {
+      mkdirSync(dirname(item.destination), { recursive: true })
+      const staged = mkdtempSync(join(dirname(item.destination), '.tlda-config-'))
+      prepared.push({ ...item, staged })
+      for (const file of files) writeFileSync(join(staged, file), item.source[file].bytes, { flag: 'wx', mode: 0o600, flush: true })
+    }
+    for (const item of prepared) {
+      renameSync(item.staged, item.destination)
+      published.push(item)
+    }
+  } catch (error) {
+    for (const item of published.reverse()) {
+      renameSync(item.destination, item.staged)
+      if (item.existed) mkdirSync(item.destination)
+    }
+    throw error
+  } finally {
+    for (const item of prepared) rmSync(item.staged, { recursive: true, force: true })
   }
   return { instances: plan.map(item => item.deployment), dryRun }
 }

@@ -332,6 +332,8 @@ files, symlink escapes and candidate-owned payload paths. After dependency
 installation, the candidate's real configuration parser validates every pair
 in dry-run mode before building or deploying. Public `dist-overrides` remain
 in the application's separate public examples tree.
+The narrow selector reader requires bare keys in `[env]`; quoted environment
+keys refuse staging rather than silently omitting an optional preview target.
 
 Before the first cutover, capture the actual installed main and preview pairs
 through the selected app machine, review their effective values, and prepare
