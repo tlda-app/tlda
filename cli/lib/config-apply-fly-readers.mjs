@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -106,11 +106,19 @@ export async function applyFlyReaderConfig({ file, expectedServer, expectedDaemo
   if (git(root, 'rev-parse', 'HEAD') !== sha || !readFileSync(source).equals(server)
     || !readFileSync(join(dirname(source), 'daemon.yaml')).equals(daemon)) throw new Error('Prepared source changed before apply')
   verifyFlyReaderPrecondition(JSON.parse(request))
-  const result = spawnSync(join(deployRoot, deployment, 'hooks/pre-receive'), [], {
-    cwd: root, env: { ...process.env, GIT_DIR: join(root, '.git'), TLDA_READER_CONFIG_APPLY: operation,
-      TLDA_READER_CONFIG_APPLY_HASH: configHash(request) }, stdio: 'inherit',
+  await new Promise((resolve, reject) => {
+    const child = spawn(join(deployRoot, deployment, 'hooks/pre-receive'), [], {
+      cwd: root, env: { ...process.env, GIT_DIR: join(root, '.git'), TLDA_READER_CONFIG_APPLY: operation,
+        TLDA_READER_CONFIG_APPLY_HASH: configHash(request) }, stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let tail = ''
+    for (const [stream, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+      stream.on('data', bytes => { output.write(bytes); tail = (tail + bytes.toString()).slice(-12_000) })
+    }
+    child.on('error', reject)
+    child.on('close', (code, signal) => code === 0 ? resolve() : reject(new Error(
+      `Guarded reader configuration apply failed at ${new Date().toISOString()} (exit ${code}, signal ${signal || 'none'}). Receiver evidence:\n${tail}\nRetained private operation: ${operation}`)))
   })
-  if (result.status !== 0) throw new Error(`Guarded reader configuration apply exited ${result.status ?? 'without a status'}. Retained private operation: ${operation}`)
 }
 
 /** Called by the receiver while its existing deploy lock is still held. */
