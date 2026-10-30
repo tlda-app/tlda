@@ -275,9 +275,20 @@ export function createAgentStatus({
     if (classified.state) classifierState.set(agent.id, classified.state)
     else classifierState.delete(agent.id)
     const facts = factsFor(agent.id)
-    const proof = facts?.completed ? getTranscriptEvidence?.(agent.id) : null
-    const completedQuiet = facts?.completed && !openTurn.has(agent.id)
-      && proof?.held === false && proof.binding === facts.completed.transcriptBinding
+    // A recorded completion is the ordinary case: this daemon watched the turn
+    // close. A restart loses it, and nothing replays one, so an agent that
+    // finished before the restart could never be confirmed idle again and
+    // never hibernated -- measured 2026-10-30, twelve agents stuck awake at
+    // `unknown` filling the cap. `completedTurnNow` is the present-tense
+    // answer instead: the reader is caught up with the store and the store, as
+    // it stands, ends on a completed turn. It replays nothing and restamps
+    // nothing. Either way the pane still has to agree, and an open turn still
+    // vetoes both.
+    const proof = facts?.completed || !openTurn.has(agent.id) ? getTranscriptEvidence?.(agent.id) : null
+    const caughtUp = proof?.held === false
+    const recorded = !!facts?.completed && caughtUp && proof.binding === facts.completed.transcriptBinding
+    const endsCompleted = !facts?.completed && caughtUp && proof.completedTurnNow === true
+    const completedQuiet = (recorded || endsCompleted) && !openTurn.has(agent.id)
       && paneAllowsCompletedTurn(harnessForAgent(agent).kind, pane)
     const ready = paneReadyForInput(harnessForAgent(agent).kind, pane) || !!completedQuiet
     const admitted = getAdmit()({

@@ -1659,6 +1659,14 @@ export function createJsonlIngestor({
         // Catchup replays old records; admitting them would rewrite today's
         // verdicts from yesterday's turns (record-ts staleness at admission
         // is the backstop, this skip is the gate).
+        // Present tense, not a replay. A catch-up record must never move
+        // today's verdict, so nothing is admitted here -- but what the store
+        // ENDS on is a fact about now, and a restart otherwise loses it for
+        // every agent that finished its turn before the restart. Recording the
+        // end state admits nothing and restamps nothing; inspectIdleEvidence
+        // reports it once the reader is demonstrably caught up.
+        if (output.facts?.turn === 'open') pw.endsOnCompletedTurn = false
+        else if (output.facts?.turn === 'close') pw.endsOnCompletedTurn = true
         if (pw.catchupUntilOffset != null || !pw.statusLive || pw.nativeSubagent) continue
         const admit = typeof getAdmit === 'function' ? getAdmit() : null
         if (typeof admit !== 'function') continue
@@ -1980,7 +1988,7 @@ export function createJsonlIngestor({
         if (fs.readSync(file, last, 0, 1, stat.size - 1) !== 1 || last[0] !== 10) return hold('transcript-record-incomplete')
       } finally { fs.closeSync(file) }
     } catch { return hold('transcript-unreadable') }
-    return { held: false, binding: `${pw.watchId}\0${pw.sessionId}` }
+    return { held: false, binding: `${pw.watchId}\0${pw.sessionId}`, completedTurnNow: pw.endsOnCompletedTurn === true }
   }
 
   function teardown() {

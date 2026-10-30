@@ -525,6 +525,7 @@ export function agyActivityTick(agents, deps) {
 // completion, so a conversation that changes under an agent invalidates it.
 export function agyIdleEvidence(agent, { lastSeen, home = os.homedir(), transcriptPathAllowed = () => true } = {}) {
   const hold = reason => ({ held: true, reason })
+  let completedTurnNow = false
   if (!agent || agent.metadata?.kind !== 'agy') return hold('agy-binding-unavailable')
   if (!isObservableDaemonProcessBinding(agent)) return hold('agy-binding-unavailable')
   const convId = agyConversationIdForAgent(agent, home, transcriptPathAllowed)
@@ -536,14 +537,22 @@ export function agyIdleEvidence(agent, { lastSeen, home = os.homedir(), transcri
   let db = null
   try {
     db = new Database(dbPath, { readonly: true })
-    const newest = db.prepare('SELECT idx, status FROM steps ORDER BY idx DESC LIMIT 1').get()
+    const newest = db.prepare('SELECT idx, step_type, status, step_payload FROM steps ORDER BY idx DESC LIMIT 1').get()
     if (newest?.idx == null) return hold('agy-conversation-empty')
     if (!agyStepIsSettled(newest)) return hold('agy-conversation-step-in-flight')
     if (newest.idx !== cursor) return hold('agy-conversation-not-caught-up')
+    // Present tense, not a replay: whether the conversation AS IT STANDS ends
+    // on a completed turn. A restart loses the recorded completion for an
+    // agent that finished before it, and nothing replays one, because
+    // replaying yesterday's turn as today's verdict is exactly what the
+    // first-sight rule exists to stop. This answers a different question --
+    // what is true of the store now -- and the caller still requires a pane
+    // that does not contradict it.
+    completedTurnNow = agyStepCompletesTurn(newest)
   } catch {
     return hold('agy-conversation-unreadable')
   } finally {
     try { db?.close() } catch { /* already closed */ }
   }
-  return { held: false, binding: agyTranscriptBinding(convId) }
+  return { held: false, binding: agyTranscriptBinding(convId), completedTurnNow }
 }

@@ -299,7 +299,7 @@ function assistantStep(idx, atMs, { prose = null, requestsTool = false, status =
   return { idx, step_type: 15, status, payload: Buffer.concat([stamp(atMs), field(20, Buffer.concat(parts))]) }
 }
 
-function agyHarness() {
+function agyHarness({ seed = [] } = {}) {
   const home = mkdtempSync(path.join(tmpdir(), 'agy-idle-'))
   mkdirSync(path.join(home, '.gemini/antigravity-cli/conversations'), { recursive: true })
   const dbPath = path.join(home, '.gemini/antigravity-cli/conversations/conv-a.db')
@@ -322,7 +322,10 @@ function agyHarness() {
   const tick = () => agyActivityTick(agents, { bufferActivity() {}, submitStatus: admit,
     lastSeen, log: { warn() {} }, home })
 
-  // First sight only moves the cursor: old turns must not move today's verdict.
+  // Anything seeded is already in the store when the daemon starts, which is
+  // what a restart leaves behind. First sight only moves the cursor: old turns
+  // must not move today's verdict, so it emits no status for them.
+  for (const step of seed) insert.run(step.idx, step.step_type, step.status, step.payload)
   tick()
   return {
     status, lastSeen,
@@ -563,4 +566,118 @@ test('a cancelled or failed agy tool row does not park the reader in front of it
       assert.equal(verdict.held, false, `${settledButNotDone}: ${verdict.reason}`)
     } finally { h.cleanup() }
   }
+})
+
+// --- a turn that completed before this daemon started -------------------
+//
+// A restart loses the recorded completion, and nothing replays one. These
+// cover the present-tense answer that replaces it: the reader is caught up
+// and the store, as it stands, ends on a completed turn.
+
+test('an agent that is genuinely working is NOT released, whatever the store ends on', async () => {
+  // The headline control. Leaving an agent stuck costs a cap slot; releasing
+  // one that is working loses somebody's work mid-task, so this is the failure
+  // that matters and it is checked first.
+  for (const [state, pane] of [
+    ['thinking', 'Working…\nEsc to interrupt'],
+    ['approval', 'Do you want to proceed?\n❯ 1. Yes\n  2. No'],
+    ['queued input', 'retained output\n❯ real pending input\n⏵⏵ bypass permissions on'],
+    ['mid-turn output', 'Working…\n✻ Thinking…\nesc to interrupt'],
+  ]) {
+    const h = harness('claude')
+    h.proof({ held: false, binding: 'watch-a\0session-a', completedTurnNow: true })
+    h.advance(25 * 60_000)
+    h.pane(pane)
+    const verdict = await h.inspect()
+    assert.equal(verdict.held, true, `${state} must not be released`)
+  }
+})
+
+test('an open turn still vetoes it, even with a completed-looking store and pane', async () => {
+  const h = harness('claude')
+  h.proof({ held: false, binding: 'watch-a\0session-a', completedTurnNow: true })
+  h.start()                         // a turn opened and never closed
+  h.advance(25 * 60_000)
+  assert.equal((await h.inspect()).reason, 'harness-turn-open')
+})
+
+test('a store that does not end on a completed turn releases nothing', async () => {
+  const h = harness('claude')
+  h.proof({ held: false, binding: 'watch-a\0session-a', completedTurnNow: false })
+  h.advance(25 * 60_000)
+  assert.equal((await h.inspect()).held, true, 'a quiet pane alone is not enough')
+})
+
+test('a reader that is not caught up releases nothing', async () => {
+  const h = harness('claude')
+  h.proof({ held: true, reason: 'transcript-not-caught-up', completedTurnNow: true })
+  h.advance(25 * 60_000)
+  assert.equal((await h.inspect()).reason, 'transcript-not-caught-up')
+})
+
+test('a cold agent whose store ends on a completed turn is released, after its own quiet interval', async () => {
+  // No recorded completion: this daemon never saw the turn close, which is
+  // exactly the state a restart leaves behind.
+  const h = harness('claude')
+  h.proof({ held: false, binding: 'watch-a\0session-a', completedTurnNow: true })
+
+  // The first reading confirms idle and starts the clock from NOW. It
+  // deliberately does not inherit however long the agent was quiet before the
+  // restart: we did not watch that, so we do not get to count it.
+  assert.equal((await h.inspect()).reason, 'local-idle-threshold')
+
+  h.advance(25 * 60_000)
+  const verdict = await h.inspect()
+  assert.equal(verdict.held, false, verdict.reason)
+  assert.equal(verdict.reason, 'local-idle-confirmed')
+})
+
+test('a recorded completion is still required to match its own binding', async () => {
+  // The ordinary path is unchanged: a recorded completion from another store
+  // is refused, and `completedTurnNow` does not paper over it.
+  const h = harness('claude')
+  h.start(); h.complete()
+  h.proof({ held: false, binding: 'watch-b\0session-a', completedTurnNow: true })
+  h.advance(25 * 60_000)
+  assert.equal((await h.inspect()).held, true)
+})
+
+test('the agy store answers the present-tense question from its own rows', async () => {
+  // End to end on the real store: a settled conversation whose last model
+  // output completed a turn reports completedTurnNow, and one still mid-turn
+  // does not. No status envelope is replayed in either case — this is a read
+  // of the rows as they stand.
+  const finished = agyHarness()
+  try {
+    finished.write(agyTurn(finished.now()))
+    finished.tick()
+    assert.equal(agyIdleEvidence(
+      { id: 'fleet:a', tmux_session: 'fleet-a', session_id: 'conv-a', cwd: '/example/work', metadata: { kind: 'agy' } },
+      { lastSeen: finished.lastSeen, home: finished.home },
+    ).completedTurnNow, true)
+  } finally { finished.cleanup() }
+
+  const midTurn = agyHarness()
+  try {
+    midTurn.write(agyTurn(midTurn.now(), { finish: false }))
+    midTurn.tick()
+    assert.equal(agyIdleEvidence(
+      { id: 'fleet:a', tmux_session: 'fleet-a', session_id: 'conv-a', cwd: '/example/work', metadata: { kind: 'agy' } },
+      { lastSeen: midTurn.lastSeen, home: midTurn.home },
+    ).completedTurnNow, false, 'a conversation that has not finished must not look finished')
+  } finally { midTurn.cleanup() }
+})
+
+test('a cold agy agent reaches idle without any replayed status', async () => {
+  // The conversation finished BEFORE this daemon existed, so first sight
+  // emitted nothing for it and there is no recorded completion anywhere. This
+  // is the case the previous candidate could not release.
+  const h = agyHarness({ seed: agyTurn(1_000_000) })
+  try {
+    h.tick()
+    assert.equal((await h.inspect()).reason, 'local-idle-threshold', 'confirmed idle from the store as it stands')
+    h.advance(25 * 60_000)
+    const verdict = await h.inspect()
+    assert.equal(verdict.held, false, verdict.reason)
+  } finally { h.cleanup() }
 })
