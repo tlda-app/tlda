@@ -16,13 +16,52 @@ mkdir -p "$1"
 AUDIO_BUILD_ROOT=$(cd "$1" && pwd -P)
 AUDIO_PREFIX="$AUDIO_BUILD_ROOT/prefix"
 cd "$AUDIO_BUILD_ROOT"
-curl --fail --location --retry 2 --connect-timeout 15 --max-time 180 \
-  -o ffmpeg-9.0.2.tar.xz https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
-curl --fail --location --retry 2 --connect-timeout 15 --max-time 180 \
-  -o opus-1.6.1.tar.gz https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+FFMPEG_ARCHIVE=ffmpeg-9.0.2.tar.xz
+OPUS_ARCHIVE=opus-1.6.1.tar.gz
+FFMPEG_SHA256=8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
+OPUS_SHA256=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+
+# STAGED SOURCES ARE THE NORMAL PATH, AND THE NETWORK IS THE FALLBACK.
+# A deploy that fetches from a third-party host every time stops whenever that
+# host does. On 2026-10-30 ffmpeg.org stopped completing TLS handshakes --
+# `curl: (28) SSL connection timeout`, reproducible from two machines, while
+# xiph.org was fine -- and every deploy on this box failed here, for changes
+# that had nothing to do with audio.
+#
+# A staged copy is used only when it matches the pin below. "Present" is not
+# good enough: that would trade a loud network failure for a silent wrong
+# binary. A staged file that fails its pin is ignored and said so, rather than
+# failing the deploy, so one bad file cannot wedge every future deploy.
+AUDIO_CANDIDATE=$(cd "$AUDIO_BUILD_ROOT/../../../.." 2>/dev/null && pwd -P) || AUDIO_CANDIDATE=
+AUDIO_DEPLOY_ROOT=${AUDIO_CANDIDATE:+$(dirname "$AUDIO_CANDIDATE")}
+
+audio_stage_from() { # <archive> <sha256> <directory>
+  [ -n "$3" ] && [ -f "$3/$1" ] || return 1
+  if ! printf '%s  %s\n' "$2" "$3/$1" | shasum -a 256 -c - >/dev/null 2>&1; then
+    printf 'classroom audio: staged %s in %s does not match its pin; ignoring it\n' "$1" "$3" >&2
+    return 1
+  fi
+  cp "$3/$1" "$1"
+  printf 'classroom audio: using staged %s from %s\n' "$1" "$3" >&2
+}
+
+audio_obtain() { # <archive> <sha256> <url>
+  for AUDIO_SOURCE_DIR in \
+    ${CLASSROOM_AUDIO_SOURCE_DIR:+"$CLASSROOM_AUDIO_SOURCE_DIR"} \
+    ${AUDIO_DEPLOY_ROOT:+"$AUDIO_DEPLOY_ROOT/config/classroom-audio-sources"}
+  do
+    audio_stage_from "$1" "$2" "$AUDIO_SOURCE_DIR" && return 0
+  done
+  printf 'classroom audio: no staged %s; falling back to %s\n' "$1" "$3" >&2
+  curl --fail --location --retry 2 --connect-timeout 15 --max-time 180 -o "$1" "$3"
+}
+
+audio_obtain "$FFMPEG_ARCHIVE" "$FFMPEG_SHA256" https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+audio_obtain "$OPUS_ARCHIVE" "$OPUS_SHA256" https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+# Whatever route supplied them, both archives face the same pin before use.
 printf '%s\n' \
-  '8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e  ffmpeg-9.0.2.tar.xz' \
-  '6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1  opus-1.6.1.tar.gz' | shasum -a 256 -c -
+  "$FFMPEG_SHA256  $FFMPEG_ARCHIVE" \
+  "$OPUS_SHA256  $OPUS_ARCHIVE" | shasum -a 256 -c -
 tar -xf opus-1.6.1.tar.gz
 tar -xf ffmpeg-9.0.2.tar.xz
 (
