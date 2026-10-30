@@ -1084,10 +1084,14 @@ function attachResolvedFigure(
     const ownConnected: { variable: OjsVariableLike | null } = { variable: null }
     const defineFresh = (value: DotRow[]) => {
       publishOjsValue(mainModule, marksName, value, ownMarks)
-      publishOjsValue(mainModule, connectedName, true, ownConnected)
       lastPushedJson = JSON.stringify(value)
     }
     try {
+      // ONCE, not on every push. Redefining a value retriggers everything
+      // that reads it, so publishing this beside the marks would recompute
+      // the source control on every dot and snap a reader who had chosen
+      // typed entry back to drawing in the middle of typing.
+      publishOjsValue(mainModule, connectedName, true, ownConnected)
       defineFresh(currentValue())
     } catch (error: unknown) {
       log.metric('canvas-marks', 'marks define failed', { shapeId, figure: fig.key })
