@@ -778,18 +778,14 @@ test('the sweep does not put back a callback destination that was replaced', asy
   clock += 61_000
   const replacement = { ...params(), delivery: { ...params().delivery, url: 'https://callback.example/second' } }
   await f.service.subscribe(f.binding, replacement)
-  const rows = f.store.listHostedEventSubscriptions(recipient, f.binding.key)
-  assert.equal(rows.length, 2, 'the expired first row is still stored')
+  assert.deepEqual(f.store.listHostedEventSubscriptions(recipient, f.binding.key).map(row => row.url),
+    ['https://callback.example/second'], 'choosing a destination supersedes the one before it')
 
-  const first = rows.find(row => row.url.endsWith('/events'))
   const outcome = await f.service.reproveExpiringCallbacks()
-  // The current destination is renewed; the one it replaced is left expired.
-  assert.equal(outcome.proved, 1)
+  assert.equal(outcome.proved, 1, 'the current destination is renewed')
   const after = f.store.listHostedEventSubscriptions(recipient, f.binding.key)
   assert.deepEqual(after.filter(row => row.expires_at > clock).map(row => row.url),
-    ['https://callback.example/second'], 'only the replacement may be live')
-  assert.equal(after.find(row => row.id === first.id).expires_at, first.expires_at,
-    'the superseded row must not have been renewed')
+    ['https://callback.example/second'], 'and it is the only live one')
 })
 
 test('the sweep still re-proves the only callback a recipient has', async t => {
@@ -836,7 +832,28 @@ test('a replacement subscribed while a challenge is in flight wins', async t => 
   const outcome = await f.service.reproveExpiringCallbacks()
   assert.equal(outcome.proved, 0, 'the raced-out destination must not be renewed')
   const after = f.store.listHostedEventSubscriptions(recipient, f.binding.key)
-  assert.deepEqual(after.filter(row => row.expires_at > clock).map(row => row.url),
-    ['https://callback.example/second'], 'only the replacement may be live')
-  assert.equal(after.find(row => row.id === first.id).expires_at, first.expires_at)
+  assert.deepEqual(after.map(row => row.url), ['https://callback.example/second'],
+    'the replacement subscribed mid-challenge is the only destination left')
+  assert.equal(after.filter(row => row.id === first.id).length, 0)
+})
+
+test('unsubscribing a callback does not revive the one it replaced', async t => {
+  // pic-route-reviewer, 9993044. Choosing B supersedes A. If A's row is left
+  // behind, removing B leaves A as the only row and a furthest-expiry reading
+  // calls it current again — so an owner who unsubscribes gets its old
+  // destination back.
+  let clock = Date.now()
+  const f = await fixture(t, { now: () => clock })
+  await f.service.subscribe(f.binding, { ...params(), ttlMs: 60000 })
+  clock += 61_000
+  const replacement = { ...params(), delivery: { ...params().delivery, url: 'https://callback.example/second' } }
+  await f.service.subscribe(f.binding, replacement)
+  assert.deepEqual(f.store.listHostedEventSubscriptions(recipient, f.binding.key).map(row => row.url),
+    ['https://callback.example/second'], 'the superseded row is gone when its replacement is chosen')
+
+  await f.service.unsubscribe(f.binding, { name: replacement.name, arguments: replacement.arguments, delivery: { mode: 'webhook', url: replacement.delivery.url } })
+  assert.deepEqual(f.store.listHostedEventSubscriptions(recipient, f.binding.key), [])
+  const outcome = await f.service.reproveExpiringCallbacks()
+  assert.deepEqual({ proved: outcome.proved, dropped: outcome.dropped }, { proved: 0, dropped: 0 })
+  assert.equal(await f.service.hasRoute(recipient), false, 'no callback may come back from the dead')
 })
