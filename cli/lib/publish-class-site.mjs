@@ -97,11 +97,11 @@ export async function publishFilePreview({ fileBaseUrl, project, fetchImpl = fet
 }
 
 /**
- * The repository a publish is allowed to reach, and the one it is not.
+ * Identify a student-facing destination before publication.
  *
- * Skip's standing instruction is that publication goes to the test site until
- * he has looked that site over himself. So this refuses the repository his
- * students read, by name, and says where to send it instead.
+ * Publishing there requires Skip's explicit authorization. The CLI checks this
+ * result and requires --yes-the-class-site to record that authorization for
+ * this invocation; it still checks the course's configured destination.
  *
  * The guard exists BECAUSE the command is short. The manual crossing this
  * replaces took a build, a copy and a push, and every one of those was a place
@@ -223,7 +223,7 @@ export function remoteIsConfiguredTarget(remoteUrl, repository) {
 export function classSiteRefusal(remoteUrl) {
   if (!remoteUrl) return null
   return CLASS_SITE_REPOSITORIES.some(pattern => pattern.test(remoteUrl))
-    ? `${remoteUrl} is the site his students read. Publication goes to the test site until he has looked that one over himself.`
+    ? `${remoteUrl} is the site his students read. Publishing there requires Skip's explicit authorization; --yes-the-class-site records that authorization for this invocation.`
     : null
 }
 
