@@ -1,7 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { createHash } from 'node:crypto'
-import { strToU8 } from 'fflate'
+import { strToU8, unzipSync } from 'fflate'
 import { studentOverlayRoomOwner } from '../../shared/classroom-rooms.mjs'
 import { roomAccessFor } from './room-access.mjs'
 import { resolvePublishedAssetPath } from './site-lib-asset.mjs'
@@ -11,7 +11,16 @@ const RECORDING_ID = /^[A-Za-z0-9_-]{1,128}$/
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
 /** Pin ordinary entitled output bytes, before serve-time bridge injection. */
-export async function submittedPageIdentities({ store, principal, contentRef, projectDir }) {
+export async function submittedPageIdentities({ store, principal, contentRef, projectDir, submissionFiles }) {
+  const received = store.submissionArtifact(contentRef)
+  if (received) {
+    const entryPath = submissionFiles.entryPath(received.archiveFile, received.pagePath)
+    const archive = await submissionFiles.read(contentRef, received.archiveFile)
+    const bytes = unzipSync(new Uint8Array(archive), { filter: entry => entry.name === entryPath })[entryPath]
+    if (!bytes) throw new Error('The received entry page is absent from its stored ZIP.')
+    return [{ documentKey: contentRef, file: received.pagePath, resolvedFile: received.pagePath,
+      pageSha256: sha256(bytes), build: null, title: received.title || '' }]
+  }
   const output = join(projectDir(contentRef), 'output')
   const metadataPath = await resolvePublishedAssetPath(output, 'page-info.json')
   if (!metadataPath) throw new Error('The submission has no rendered page inventory.')
@@ -71,7 +80,7 @@ function identityOf(shape) {
 }
 
 /** The source export's files and accounting; no source, room or grade writes. */
-export async function buildClassroomExport({ store, principal, course, students, assignments, sourceDir, projectDir, readRoomRecords, listFeedbackRooms, resolveSubmissionBuild }) {
+export async function buildClassroomExport({ store, principal, course, students, assignments, sourceDir, projectDir, submissionFiles, readRoomRecords, listFeedbackRooms, resolveSubmissionBuild }) {
   const instructor = store.isInstructorOf(principal, course.id)
   const isCourseInstructor = id => { const row = store.getInstructor(id); return Boolean(row && row.active !== 0 && row.courseId === course.id) }
   const files = {}, submissions = [], recordingIndexes = new Map()
@@ -100,7 +109,7 @@ export async function buildClassroomExport({ store, principal, course, students,
   }
 
   for (const assignment of assignments) {
-    index.push(`## ${assignment.title} (${assignment.id}) — due ${assignment.dueAt}`, '')
+    index.push(`## ${assignment.title} (${assignment.id}) — ${assignment.dueAt ? `due ${assignment.dueAt}` : 'no recorded deadline'}`, '')
     for (const student of students) {
       const submission = store.getSubmission(assignment.id, student.id, { includeDrafts: instructor })
       if (!submission) { index.push(`- ${student.displayName} (${student.id}) — **not submitted**`); continue }
@@ -109,7 +118,12 @@ export async function buildClassroomExport({ store, principal, course, students,
         gradingStatus: submission.gradingStatus, sourceFiles: [], feedback: [], stickyRoots: [], recordings: [], issues: [], pdf: 'not included by this source/recording archive' }
       submissions.push(row)
       try {
-        for (const file of await sourceFiles(sourceDir(submission.contentRef))) {
+        const received = store.submissionArtifact(submission.contentRef)
+        const submittedFiles = received
+          ? Object.entries(unzipSync(new Uint8Array(await submissionFiles.read(submission.contentRef, received.archiveFile)))).filter(([name]) => !name.endsWith('/'))
+            .map(([path, bytes]) => ({ path, bytes }))
+          : await sourceFiles(sourceDir(submission.contentRef))
+        for (const file of submittedFiles) {
           files[`${root}/${file.path}`] = file.bytes
           row.sourceFiles.push(file.path)
         }
@@ -126,9 +140,9 @@ export async function buildClassroomExport({ store, principal, course, students,
         files[`${auxiliary}/feedback.md`] = strToU8(`# Feedback for ${student.displayName} — ${assignment.title}\n\n${notes.join('\n')}`)
         row.feedback = submission.feedback.map(({ id, title, text, visibility }) => ({ id, title, text, visibility }))
       }
-      try { Object.assign(row, await resolveSubmissionBuild(submission.contentRef)) }
+      try { if (!submission.received) Object.assign(row, await resolveSubmissionBuild(submission.contentRef)) }
       catch (error) { row.issues.push(`Rendered-work state could not be read: ${error.message}`) }
-      try { row.pages = await submittedPageIdentities({ store, principal, contentRef: submission.contentRef, projectDir }) }
+      try { row.pages = await submittedPageIdentities({ store, principal, contentRef: submission.contentRef, projectDir, submissionFiles }) }
       catch (error) { row.pages = []; row.issues.push(`Rendered-page byte identities could not be established: ${error.message}`) }
 
       {

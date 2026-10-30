@@ -9,6 +9,7 @@ const images = require('./images')
 const visualModeCss = require('./visual-mode-css')
 const { ClassroomUploadError, classroomSubmissionMetadata, submitSubmissionArchive } = require('./classroom-upload')
 const { classroomTokenFromUri } = require('./classroom-token')
+const { renderSubmission, collectFolder } = require('./render-submission')
 
 // Positron has no zip command of its own — the only one in the whole app is a
 // Copilot chat-log export. So "zip the folder" is Finder or Explorer, which is
@@ -60,40 +61,6 @@ async function checkSubmission() {
 }
 
 /**
- * Everything in the assignment folder, which is what the student was handed.
- *
- * This used to assemble the archive from the document's own references — the
- * .qmd plus its markdown images. That is a guess at a dependency closure, and
- * it was wrong twice over for a real handout: it missed `shared-code.qmd`,
- * pulled in by a Quarto include shortcode, and the `<stem>.qmd.support/`
- * directory that the handout's front matter names for its filter and baseline.
- * The upload refused the result, so the first assignment of the semester could
- * not be handed in by anyone who followed the instructions.
- *
- * The handout arrives as a folder and is meant to travel as one. Sending what
- * they actually have needs no closure analysis and cannot fall behind a change
- * to how handouts are built.
- *
- * Skipped: our own previous output, and the OS junk the server discards anyway.
- */
-function collectFolder(root) {
-  const files = {}
-  const walk = (dir, prefix) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const name = entry.name
-      if (name === '.DS_Store' || name === '__MACOSX' || name === 'Thumbs.db') continue
-      if (/-submission\.zip$/i.test(name)) continue
-      const full = path.join(dir, name)
-      const rel = prefix ? `${prefix}/${name}` : name
-      if (entry.isDirectory()) walk(full, rel)
-      else files[rel] = new Uint8Array(fs.readFileSync(full))
-    }
-  }
-  walk(root, '')
-  return files
-}
-
-/**
  * The archive both commands hand over, with the student given a chance to stop.
  *
  * `anyway` is the label on the button that proceeds past the checks. It says
@@ -117,12 +84,18 @@ async function prepareArchive(anyway) {
     if (go !== anyway) return null
   }
 
-  const files = collectFolder(dir)
-  return { dir, base, source, files, bytes: Buffer.from(zipSync(files)) }
+  const rendered = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: `Building ${base} for submission…` },
+    () => renderSubmission({ file, files: collectFolder(dir),
+      quartoPath: vscode.workspace.getConfiguration('quarto').get('path') || 'quarto' }),
+  )
+  return { dir, base, source, ...rendered, bytes: Buffer.from(zipSync(rendered.files)) }
 }
 
 async function zipForSubmission() {
-  const prepared = await prepareArchive('Zip anyway')
+  let prepared
+  try { prepared = await prepareArchive('Zip anyway') }
+  catch (error) { await vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error)); return }
   if (!prepared) return
   const { dir, base, files, bytes } = prepared
 
@@ -180,7 +153,7 @@ async function submitHomework(context) {
 
     const receipt = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: `Submitting ${metadata.assignmentId}…` },
-      () => submitSubmissionArchive({ ...metadata, classroomToken, archiveBytes: prepared.bytes }),
+      () => submitSubmissionArchive({ ...metadata, classroomToken, archiveBytes: prepared.bytes, pagePath: prepared.pagePath }),
     )
     const at = receipt && receipt.submittedAt ? ` at ${new Date(receipt.submittedAt).toLocaleString()}` : ''
     await vscode.window.showInformationMessage(`Handed in ${metadata.assignmentId}${at} — ${Object.keys(prepared.files).length} files.`)

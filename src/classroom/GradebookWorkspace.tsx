@@ -208,7 +208,7 @@ export function GradebookWorkspace() {
           const ownHref = openOwn(assignment.id, cell?.state)
           return <tr key={assignment.id} className={`state-${cell?.state || 'not-submitted'}`}>
             <td>{assignment.title}</td>
-            <td><small>{new Date(assignment.dueAt).toLocaleString()}</small></td>
+            <td><small>{assignment.dueAt ? new Date(assignment.dueAt).toLocaleString() : 'No recorded deadline'}</small></td>
             <td>{cell?.submittedAt ? new Date(cell.submittedAt).toLocaleString() : '—'}</td>
             <td><span className="statusChip">{cellLabel(cell?.state || 'not-submitted')}</span></td>
             <td>{cell?.contentRef
@@ -253,12 +253,12 @@ export function GradebookWorkspace() {
         <td>{student.displayName}{student.universityLogin && <><br/><small>{student.universityLogin}</small></>}</td>
         <td>{cell.submittedAt ? new Date(cell.submittedAt).toLocaleString() : 'Recorded'}</td>
         <td><span className="statusChip">{cellLabel(cell.state)}</span></td>
-        <td><span className={`classroomBuildStatus build-${cell.buildStatus || 'unknown'}`}>{cell.buildStatus || 'unknown'}</span>{cell.buildAt && <><br/><small>{new Date(cell.buildAt).toLocaleString()}</small></>}</td>
+        <td><span className={`classroomBuildStatus build-${cell.buildStatus || 'unknown'}`}>{cell.received ? 'Received built file' : cell.buildStatus || 'unknown'}</span>{cell.buildAt && <><br/><small>{new Date(cell.buildAt).toLocaleString()}</small></>}</td>
         <td>{markingLink(cell.assignmentId, 'Open submitted work')} <InstructorStudentPdfButton assignmentId={cell.assignmentId} studentId={student.id} contentRef={cell.contentRef!} /></td>
       </tr>)}</tbody>
     </table>
     <h2>Roster</h2>
-    <table className="classroomTable"><thead><tr><th>Student</th>{data.assignments.map(a => <th key={a.id}>{a.title}<br/><small>Due {new Date(a.dueAt).toLocaleString()}</small></th>)}<th>File emailed work</th><th>Access<br/><small>Send when they cannot get in</small></th></tr></thead>
+    <table className="classroomTable"><thead><tr><th>Student</th>{data.assignments.map(a => <th key={a.id}>{a.title}<br/><small>{a.dueAt ? `Due ${new Date(a.dueAt).toLocaleString()}` : 'No recorded deadline'}</small></th>)}<th>File emailed work</th><th>Access<br/><small>Send when they cannot get in</small></th></tr></thead>
       <tbody>{data.rows.map(row => <tr key={row.id}><th>{row.displayName}{row.universityLogin && <><br/><small>{row.universityLogin}</small></>}</th>{row.assignments.map(cell => <td key={cell.assignmentId} className={`state-${cell.state}`}>{cell.state === 'not-submitted' || !cell.contentRef ? cellLabel('not-submitted') : markingLink(cell.assignmentId, <>{cellLabel(cell.state)}<br/><small>{cell.submittedAt && new Date(cell.submittedAt).toLocaleString()}</small></>)}</td>)}<SubmissionUploadCell courseId={courseId} studentId={row.id} assignments={data.assignments} onUploaded={refresh} /><RepairLinkCell courseId={courseId} studentId={row.id} project={classProject} /></tr>)}</tbody>
     </table>
   </main>

@@ -82,7 +82,43 @@ export function strayAnswers(source, template) {
 
 function isUnsafeEntry(name) {
   if (path.isAbsolute(name) || /^[A-Za-z]:/.test(name)) return true
-  return name.split('/').includes('..')
+  return /[\\\0]/.test(name) || name.split('/').includes('..')
+}
+
+/** Inspect an already-built hand-in. Source and frozen templates are not inputs. */
+export function inspectBuiltSubmissionArchive(bytes, { pagePath = null } = {}) {
+  let entries
+  try { entries = unzipSync(new Uint8Array(bytes)) }
+  catch (error) {
+    return { ok: false, errors: [`The uploaded ZIP could not be read: ${error.message}`] }
+  }
+  const unsafe = Object.keys(entries).filter(name => isUnsafeEntry(name)
+    || path.posix.normalize(name) !== name)
+  if (unsafe.length) return { ok: false, errors: [`The archive contains unsafe paths: ${unsafe.join(', ')}.`] }
+  const files = Object.keys(entries).filter(name => !JUNK.test(name) && !name.endsWith('/'))
+  const html = files.filter(name => /\.html?$/i.test(name))
+  const page = pagePath || (html.length === 1 ? html[0] : null)
+  if (!page || !html.includes(page)) {
+    return { ok: false, errors: [pagePath
+      ? `The rendered entry page ${pagePath} is not an HTML file in this ZIP.`
+      : 'This ZIP needs its rendered HTML entry page. Use Homework: Submit to build and hand in the document from Positron.'] }
+  }
+  const rendered = strFromU8(entries[page])
+  const answerIds = [...new Set([...rendered.matchAll(/\bid\s*=\s*(["'])(ans-[A-Za-z0-9_-]+)\1/g)].map(match => match[2]))]
+  const qmds = files.filter(name => /\.qmd$/i.test(name))
+  const sourcePage = page.replace(/\.html?$/i, '.qmd')
+  const qmdPath = qmds.includes(sourcePage) ? sourcePage : qmds.length === 1 ? qmds[0] : null
+  let title = null
+  if (qmdPath) {
+    const frontMatter = strFromU8(entries[qmdPath]).match(FRONT_MATTER)?.[1]
+    if (frontMatter) {
+      try {
+        const meta = parseYaml(frontMatter)
+        if (typeof meta?.title === 'string') title = meta.title
+      } catch { /* The submitted rendered file remains the hand-in. */ }
+    }
+  }
+  return { ok: true, errors: [], entries, files, pagePath: page, qmdPath, answerIds, title }
 }
 
 /**

@@ -7,10 +7,10 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { strFromU8, unzipSync, zipSync } from 'fflate'
 import { ClassroomStore } from '../server/lib/classroom-store.mjs'
-import { closeProjectStore, initProjectStore, projectDir, readProject, sourceDir, updateProject, writeSourceFileAsync } from '../server/lib/project-store.mjs'
+import { closeProjectStore, createProject, initProjectStore, projectDir, readProject, sourceDir, writeSourceFileAsync } from '../server/lib/project-store.mjs'
 import { createClassroomRouter } from '../server/routes/classroom.mjs'
 
-test('a common-layer student uses the real hand-in, gradebook, marking, return, and export wire', async () => {
+test('retained project-backed common-layer work keeps gradebook, return, and export behavior', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-classroom-handin-return-'))
   const store = new ClassroomStore(path.join(dir, 'classroom.db'))
   const projects = path.join(dir, 'projects')
@@ -22,9 +22,7 @@ test('a common-layer student uses the real hand-in, gradebook, marking, return, 
   store.upsertStudent({ id: 'grace', courseId: 'qtm285', displayName: 'Grace', enrollmentToken: 'grace-secret' })
   store.upsertAssignment({ id: 'hw1', courseId: 'qtm285', title: 'Homework 1', dueAt: '2026-09-01T20:00:00Z', solutionsDocKey: 'hw1-solutions' })
 
-  const builds = []
   const roomPuts = []
-  let buildError = null
   const app = express()
   app.use(express.json())
   app.use('/api/classroom', createClassroomRouter({
@@ -39,20 +37,6 @@ test('a common-layer student uses the real hand-in, gradebook, marking, return, 
         : req.headers['x-test-role'] === 'grace'
           ? { role: 'student', studentId: 'grace', courseId: 'qtm285', layerScope: 'student' }
           : null
-    },
-    // ACCEPTS THE SNAPSHOT AND MATERIALISES NOTHING, because that is what the
-    // real `sourceRoomDaemon.submitFiles` does: it writes the room's own tree
-    // and queues a revision, and it never touches `sourceDir(project)`.
-    //
-    // This stub used to call `writeSourceFileAsync` itself — the exact call
-    // production had dropped in `83cd0b0d6`. So the export assertion below could
-    // not fail: the double was supplying the missing behaviour, and the suite
-    // stayed green while a real submission exported as nothing but a README.
-    // A stub more capable than the collaborator it stands in for is not a test.
-    submitSubmissionSource: async (contentRef) => {
-      builds.push(contentRef)
-      if (buildError) setImmediate(() => updateProject(contentRef, { buildStatus: 'error' }))
-      return { status: 200, body: { ok: true } }
     },
     // ANSWERS WITH WHAT IT READS BACK, as the real `putRoomRecords` in
     // `unified-server.mjs` does, so the route's read-back check is exercised
@@ -90,82 +74,17 @@ test('a common-layer student uses the real hand-in, gradebook, marking, return, 
       '',
     ].join('\n')
     const qmd = qmdWithPhoto.replace('\n![My written work](written-work.jpg)\n', '\n')
-    const writtenWork = new Uint8Array([0xff, 0xd8, 0xff, 0xdb])
     const retained = new Uint8Array([0x00, 0x11, 0x22, 0x33, 0xff])
-    const archiveWithPhoto = zipSync({
-      'homework.qmd': new Uint8Array(Buffer.from(qmdWithPhoto)),
-      'written-work.jpg': writtenWork,
-      'retained.dat': retained,
-    })
-    const uploaded = await request('/assignments/hw1/mine/upload', 'ada', {
-      method: 'POST',
-      headers: { 'content-type': 'application/zip' },
-      body: archiveWithPhoto,
-    })
-    const uploadedBody = await uploaded.text()
-    assert.equal(uploaded.status, 200, uploadedBody)
-    const submission = JSON.parse(uploadedBody)
-    assert.equal(submission.contentRef, 'submission-hw1-ada')
-    assert.deepEqual(submission.answerIds, ['ans-exr-one'])
-    assert.equal((await readProject(submission.contentRef)).mainFile, 'homework.qmd')
-    assert.equal(fs.readFileSync(path.join(sourceDir(submission.contentRef), 'homework.qmd'), 'utf8'), qmdWithPhoto)
-    assert.deepEqual(fs.readFileSync(path.join(sourceDir(submission.contentRef), 'written-work.jpg')), Buffer.from(writtenWork))
-    assert.deepEqual(fs.readFileSync(path.join(sourceDir(submission.contentRef), 'retained.dat')), Buffer.from(retained))
-
     const archive = zipSync({
       'homework.qmd': new Uint8Array(Buffer.from(qmd)),
       'retained.dat': retained,
     })
-    const resubmitted = await request('/assignments/hw1/mine/upload', 'ada', {
-      method: 'POST',
-      headers: { 'content-type': 'application/zip' },
-      body: archive,
-    })
-    assert.equal(resubmitted.status, 200, await resubmitted.text())
-    assert.equal(fs.readFileSync(path.join(sourceDir(submission.contentRef), 'homework.qmd'), 'utf8'), qmd)
-    assert.equal(fs.existsSync(path.join(sourceDir(submission.contentRef), 'written-work.jpg')), false)
-    assert.deepEqual(fs.readFileSync(path.join(sourceDir(submission.contentRef), 'retained.dat')), Buffer.from(retained))
-
-    const slowEntries = {
-      'homework.qmd': new Uint8Array(Buffer.from(qmd)),
-      'retained.dat': retained,
-    }
-    for (let index = 0; index < 512; index++) {
-      slowEntries[`superseded-${String(index).padStart(3, '0')}.bin`] = new Uint8Array(4 * 1024)
-    }
-    const supersededUpload = request('/assignments/hw1/mine/upload', 'ada', {
-      method: 'POST',
-      headers: { 'content-type': 'application/zip' },
-      body: zipSync(slowEntries),
-    })
-    const deadline = Date.now() + 5_000
-    while (true) {
-      const transaction = fs.readdirSync(projectDir(submission.contentRef))
-        .find(entry => entry.startsWith('.source-replace-'))
-      let staged = 0
-      try {
-        staged = transaction
-          ? fs.readdirSync(path.join(projectDir(submission.contentRef), transaction, 'source')).length
-          : 0
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error
-      }
-      if (staged > 0 && staged < Object.keys(slowEntries).length) break
-      assert.ok(Date.now() < deadline, 'superseded submission did not expose its in-progress materialisation')
-      await new Promise(resolve => setImmediate(resolve))
-    }
-    const latestUpload = request('/assignments/hw1/mine/upload', 'ada', {
-      method: 'POST',
-      headers: { 'content-type': 'application/zip' },
-      body: archive,
-    })
-    for (const response of await Promise.all([supersededUpload, latestUpload])) {
-      assert.equal(response.status, 200, await response.text())
-    }
-    assert.equal(fs.existsSync(path.join(sourceDir(submission.contentRef), 'superseded-000.bin')), false)
-    assert.equal(fs.readFileSync(path.join(sourceDir(submission.contentRef), 'homework.qmd'), 'utf8'), qmd)
-    assert.deepEqual(fs.readFileSync(path.join(sourceDir(submission.contentRef), 'retained.dat')), Buffer.from(retained))
-    assert.deepEqual(builds, Array(4).fill('submission-hw1-ada'))
+    // A retained record predates file intake. Preserve this legacy regression
+    // coverage without recreating the removed upload-to-project/build path.
+    createProject({ name: 'submission-hw1-ada', title: 'Retained work', mainFile: 'homework.qmd', format: 'qmd' })
+    await writeSourceFileAsync('submission-hw1-ada', 'homework.qmd', qmd)
+    await writeSourceFileAsync('submission-hw1-ada', 'retained.dat', Buffer.from(retained))
+    const submission = store.submit({ assignmentId: 'hw1', studentId: 'ada', contentRef: 'submission-hw1-ada', answerIds: ['ans-exr-one'] })
 
     const gradebook = await request('/courses/qtm285/status', 'instructor')
     assert.equal(gradebook.status, 200)
@@ -320,15 +239,13 @@ test('a common-layer student uses the real hand-in, gradebook, marking, return, 
     assert.ok(!Object.keys(refusedFiles).some(name => name.includes('/recordings/')))
 
     store.upsertAssignment({ id: 'hw2', courseId: 'qtm285', title: 'Homework 2', dueAt: '2026-09-08T20:00:00Z' })
-    buildError = new Error('R package missing')
     const failedRender = await request('/assignments/hw2/mine/upload', 'ada', {
       method: 'POST',
       headers: { 'content-type': 'application/zip' },
       body: archive,
     })
-    assert.equal(failedRender.status, 200, await failedRender.text())
-    await new Promise(resolve => setImmediate(resolve))
-    assert.equal((await readProject('submission-hw2-ada')).buildStatus, 'error')
+    assert.equal(failedRender.status, 422, await failedRender.text())
+    assert.equal(await readProject('submission-hw2-ada'), null)
   } finally {
     await new Promise(resolve => server.close(resolve))
     store.close()

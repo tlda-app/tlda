@@ -3,12 +3,14 @@ import { ClassroomStore } from '../lib/classroom-store.mjs'
 import { extractToken, resolveIdentity, requireRead } from '../lib/auth.mjs'
 import { embeddedClassroomToken, installClassroomReaderSessionRoutes, sendClassroomReaderRefusal, validatedReaderReturn } from '../lib/classroom-reader-session.mjs'
 import { join } from 'node:path'
-import { zipSync } from 'fflate'
+import { zipSync, unzipSync } from 'fflate'
 import { buildClassroomExport } from '../lib/classroom-export.mjs'
-import { createProject, readProject, projectDir, replaceSourceFilesAsync, sourceDir, sourceLifecycleStore } from '../lib/project-store.mjs'
+import { readProject, projectDir, liveProjectDir, sourceDir, sourceLifecycleStore } from '../lib/project-store.mjs'
+import { createClassroomSubmissionFiles } from '../lib/classroom-submission-files.mjs'
 import { projectRevisionStatus } from '../lib/source-lifecycle.mjs'
 import { rerunFailedRevision } from '../lib/build-dispatch.mjs'
-import { inspectSubmissionArchive } from '../lib/classroom-submission.mjs'
+import { inspectBuiltSubmissionArchive } from '../lib/classroom-submission.mjs'
+import { isSupportedRenderDependency } from '../../cli/lib/html-artifact-files.mjs'
 import { deriveClassroomHandout, frozenClassroomTemplate, remoteFrozenClassroomTemplate } from '../lib/classroom-handout.mjs'
 import { classroomPublicationLocation } from '../../shared/classroom-publication-route.mjs'
 import { publishedSolutionForAssignment } from '../../shared/classroom-publication-page.mjs'
@@ -285,6 +287,44 @@ export function requireClassroomDocumentAccess(req, res, next) {
   return res.status(403).json({ error })
 }
 
+/** Serve received output through the existing docs surface, with no project. */
+export async function serveReceivedClassroomSubmission(req, res, next) {
+  const store = req.app?.locals?.classroomStore
+  const asset = req.docsAsset
+  if (!store || !asset || !['GET', 'HEAD'].includes(req.method)) return next()
+  const { name } = asset
+  const filePath = asset.filePath || ''
+  const owner = store.submissionDocumentOwner(name)
+  if (!owner?.received || filePath.startsWith('history/')) return next()
+  const principal = (req.app.locals.resolveClassroomPrincipal || classroomPrincipal)(req, store)
+  if (!store.mayReadStudentWork(principal, owner)) {
+    logClassroomRefusal(req, principal, name)
+    return res.status(403).json({ error: 'This submitted work is private to its entitled classroom readers' })
+  }
+  rememberCarrierAsCookie(req, res, principal)
+  res.set('Cache-Control', 'private, no-store')
+  const artifact = store.submissionArtifact(name)
+  if (!artifact) return res.status(404).json({ error: 'The received archive is missing' })
+  if (filePath === 'page-info.json') {
+    return res.json([{ file: artifact.pagePath, format: 'html', title: artifact.title || owner.assignmentId }])
+  }
+  // Owners/instructors can follow relative downloads too. A common-layer
+  // rendered-document grant does not open the student's authored source.
+  if (!ownsStudent(principal, owner.studentId, store, owner.courseId)
+    && !isSupportedRenderDependency(filePath) && !/\.pdf$/i.test(filePath)) {
+    return res.status(404).json({ error: 'Not found' })
+  }
+  const match = /^received\/([a-f0-9-]{36})\/(.+)$/.exec(filePath)
+  if (!match) return res.status(404).json({ error: 'Not found' })
+  const submissionFiles = req.app.locals.classroomSubmissionFiles || createClassroomSubmissionFiles(liveProjectDir)
+  const entryPath = match[2]
+  let files
+  try { files = unzipSync(new Uint8Array(await submissionFiles.read(name, `${match[1]}.zip`)), { filter: entry => entry.name === entryPath }) }
+  catch (error) { return res.status(error.code === 'ENOENT' ? 404 : 500).json({ error: `The stored submission ZIP could not be read: ${error.message}` }) }
+  if (!Object.hasOwn(files, entryPath) || entryPath.endsWith('/')) return res.status(404).json({ error: 'Not found' })
+  return res.type(entryPath).send(Buffer.from(files[entryPath]))
+}
+
 // Rendered classroom work and its page metadata are read as the entitled
 // person. Source, history and mutation routes retain their operator boundary.
 // Callers still run requireClassroomDocumentAccess after this admission gate.
@@ -327,17 +367,12 @@ function ownsStudent(principal, studentId, store, courseId = null) {
 }
 
 // The rule itself is `store.mayReadStudentWork`, because the document, the
-// index, the history and the sync room ask the same question and a second copy
-// of it here would drift from theirs. This adds only what is local to a row:
-// the assignment has to exist and be in the caller's course.
+// index, the history and the sync room ask the same question. The stored
+// student's course supplies authority even when no assignment was registered.
 function canReadStudent(principal, assignmentId, studentId, store) {
-  const assignment = store.getAssignment(assignmentId)
-  // Kept ahead of the membership check: an instructor asking about an
-  // assignment that does not exist got a 404 from the handler, and turning
-  // that into a 403 would be a change nobody asked for.
-  if (!assignment) return principal?.role === 'student' && principal.studentId === studentId
-  if (ownsStudent(principal, studentId, store, assignment.courseId)) return true
-  return store.mayReadStudentWork(principal, { studentId, courseId: assignment.courseId })
+  const student = store.getStudent(studentId)
+  if (!student || !store.getSubmission(assignmentId, studentId)) return false
+  return store.mayReadStudentWork(principal, { studentId, courseId: student.courseId })
 }
 
 // Submitting is what unlocks the solution. Skip, 26 June: "once you've submitted
@@ -391,30 +426,6 @@ export async function classroomTemplateSource(templateDocKey, templateVersion, t
   return frozenClassroomTemplate(templateDocKey, templateVersion, templateFile)
 }
 
-/**
- * The handout this assignment's students started from, or null.
- *
- * Only the frozen template counts: the archive check compares against it to tell
- * an answer typed under the box from the document's own narrative, and comparing
- * against a handout that has been edited since would report the edit as the
- * student's mistake. An assignment with no frozen template simply does not get
- * that check — see `strayAnswers`, which makes no claim without one.
- */
-async function frozenTemplateSource(store, assignmentId, resolveTemplateSource, readIssuedTemplate) {
-  const assignment = store.getAssignment(assignmentId)
-  if (!assignment?.templateDocKey || !assignment.templateVersion) return null
-  try {
-    if (assignment.templateSourceEnvironment) return (await readIssuedTemplate(assignment)).content
-    return await resolveTemplateSource(assignment.templateDocKey, assignment.templateVersion, assignment.templateFile)
-  } catch (error) {
-    if (assignment.templateSourceEnvironment) throw error
-    // A template that cannot be read must not block a hand-in. The check is
-    // skipped and the reason reaches the log rather than the student.
-    console.error(`[classroom] could not read template for ${assignmentId}:`, error)
-    return null
-  }
-}
-
 async function submissionBuild(contentRef) {
   const project = await readProject(contentRef)
   if (!project) return { buildStatus: 'missing', buildAt: null }
@@ -422,7 +433,7 @@ async function submissionBuild(contentRef) {
   return { buildStatus: lifecycle.status, buildAt: project.lastBuildSuccess || project.lastBuild || null }
 }
 
-export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, readIssuedTemplate = remoteFrozenClassroomTemplate, deriveHandout = deriveClassroomHandout, submitSubmissionSource = null, putRoomRecords = null, readRoomRecords = null, listFeedbackRooms = null, readerUrls = [], resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
+export function createClassroomRouter({ store = new ClassroomStore(), submissionFiles = createClassroomSubmissionFiles(liveProjectDir), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, readIssuedTemplate = remoteFrozenClassroomTemplate, deriveHandout = deriveClassroomHandout, putRoomRecords = null, readRoomRecords = null, listFeedbackRooms = null, readerUrls = [], resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
   const router = Router()
   router.use((req, res, next) => {
     // Confirmation uses a normal top-level form, not a script-driven bounce.
@@ -934,7 +945,7 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     const p = req.classroomPrincipal
     if (p.role === 'student' && p.courseId !== req.params.courseId) return res.status(403).json({ error: 'Forbidden' })
     if (p.role === 'instructor' && !store.isInstructorOf(p, req.params.courseId)) return res.status(403).json({ error: 'Forbidden' })
-    const assignments = store.listAssignments(req.params.courseId)
+    const assignments = store.listWorkAssignments(req.params.courseId, p.role === 'student' ? { studentId: p.studentId } : {})
     if (store.isInstructorOf(p, req.params.courseId)) return res.json({ assignments })
     res.json({ assignments: assignments.map(assignment => ({
       ...forStudent(assignment, p, store),
@@ -954,7 +965,7 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     const builds = new Map()
     for (const row of status.rows) {
       for (const cell of row.assignments) {
-        if (!cell.contentRef) continue
+        if (!cell.contentRef || cell.received) continue
         if (!builds.has(cell.contentRef)) builds.set(cell.contentRef, await resolveSubmissionBuild(cell.contentRef))
         Object.assign(cell, builds.get(cell.contentRef))
       }
@@ -969,7 +980,7 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     try {
       if (typeof readRoomRecords !== 'function' || typeof listFeedbackRooms !== 'function') throw new Error('Feedback layer reads are not configured; no export was produced.')
       const { files } = await buildClassroomExport({ store, principal: req.classroomPrincipal, course, students, assignments,
-        sourceDir, projectDir, readRoomRecords, listFeedbackRooms, resolveSubmissionBuild })
+        sourceDir, projectDir, submissionFiles, readRoomRecords, listFeedbackRooms, resolveSubmissionBuild })
       const archive = Buffer.from(zipSync(files))
       res.setHeader('Cache-Control', 'private, no-store')
       res.setHeader('Content-Type', 'application/zip')
@@ -985,14 +996,14 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   router.get('/courses/:courseId/export', instructor, async (req, res) => {
     const course = store.getCourse(req.params.courseId)
     if (!course) return res.status(404).json({ error: 'Course not found' })
-    return sendExport(req, res, course, store.listStudents(course.id), store.listAssignments(course.id), `${course.id}-submissions.zip`)
+    return sendExport(req, res, course, store.listStudents(course.id), store.listWorkAssignments(course.id), `${course.id}-submissions.zip`)
   })
 
   // The recipient is resolved from their identity, never a caller-supplied
   // student id. The builder sees only their row and returned feedback.
   router.get('/assignments/:assignmentId/mine/export', async (req, res) => {
     const principal = req.classroomPrincipal
-    const assignment = store.getAssignment(req.params.assignmentId)
+    const assignment = store.workAssignment(req.params.assignmentId, principal.courseId, { studentId: principal.studentId || null })
     if (!assignment) return res.status(404).json({ error: 'Assignment not found' })
     if (principal.role !== 'student' || principal.courseId !== assignment.courseId) return res.status(403).json({ error: 'Only the student may download their own work here' })
     const student = store.getStudent(principal.studentId)
@@ -1002,11 +1013,13 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
 
   // The assignment as he marks it: each problem, and every student's answer to
   // that problem, so he can hold one exercise still and flick through the class.
-  // Assignment-scoped: the course comes from the assignment row, so one
-  // course's instructor reads one course's problems.
+  // Stored membership supplies the course for received work; registered
+  // assignment metadata remains course-scoped too.
   const instructorForAssignment = (req, res, next) => {
-    const assignment = store.getAssignment(req.params.assignmentId)
+    const courseId = store.getStudent(req.params.studentId)?.courseId || req.classroomPrincipal.courseId
+    const assignment = store.workAssignment(req.params.assignmentId, courseId)
     if (!assignment) return res.status(404).json({ error: 'Assignment not found' })
+    req.classroomAssignment = assignment
     return store.isInstructorOf(req.classroomPrincipal, assignment.courseId)
       ? next()
       : res.status(403).json({ error: 'Instructor access required' })
@@ -1017,7 +1030,7 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   // minted and no student identity is borrowed; the route exists so the
   // gradebook can build one student's marked PDF from the archive.
   router.get('/assignments/:assignmentId/students/:studentId/export', instructorForAssignment, async (req, res) => {
-    const assignment = store.getAssignment(req.params.assignmentId)
+    const assignment = req.classroomAssignment
     const student = store.getStudent(req.params.studentId)
     if (!student || student.courseId !== assignment.courseId) return res.status(404).json({ error: 'Student not found in this course' })
     if (!store.getSubmission(assignment.id, student.id, { includeDrafts: true })) return res.status(404).json({ error: 'Submission not found' })
@@ -1025,15 +1038,15 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   })
 
   router.get('/assignments/:assignmentId/problems', instructorForAssignment, (req, res) => {
-    const view = store.problems(req.params.assignmentId)
+    const view = store.problems(req.params.assignmentId, req.classroomAssignment.courseId)
     if (!view) return res.status(404).json({ error: 'Assignment not found' })
     res.json(view)
   })
 
   router.get('/assignments/:assignmentId', (req, res) => {
-    const assignment = store.getAssignment(req.params.assignmentId)
-    if (!assignment) return res.status(404).json({ error: 'Assignment not found' })
     const p = req.classroomPrincipal
+    const assignment = store.workAssignment(req.params.assignmentId, p.courseId, p.role === 'student' ? { studentId: p.studentId } : {})
+    if (!assignment) return res.status(404).json({ error: 'Assignment not found' })
     if (p.role === 'student' && p.courseId !== assignment.courseId) return res.status(403).json({ error: 'Forbidden' })
     res.json(forStudent(assignment, p, store))
   })
@@ -1144,25 +1157,36 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
 
   router.get('/assignments/:assignmentId/submissions/:studentId', (req, res) => {
     const { assignmentId, studentId } = req.params
-    const assignment = store.getAssignment(assignmentId)
-    if (!assignment) return res.status(404).json({ error: 'Assignment not found' })
     if (!canReadStudent(req.classroomPrincipal, assignmentId, studentId, store)) return res.status(403).json({ error: 'Forbidden' })
-    const row = store.getSubmission(assignmentId, studentId, { includeDrafts: store.isInstructorOf(req.classroomPrincipal, assignment.courseId) })
+    const row = store.getSubmission(assignmentId, studentId, { includeDrafts: store.isInstructorOf(req.classroomPrincipal, store.getStudent(studentId).courseId) })
     if (!row) return res.status(404).json({ error: 'Submission not found' })
     res.json(row)
+  })
+
+  router.get('/assignments/:assignmentId/submissions/:studentId/archive/:archiveFile', async (req, res) => {
+    const { assignmentId, studentId } = req.params
+    const student = store.getStudent(studentId)
+    if (!student || !ownsStudent(req.classroomPrincipal, studentId, store, student.courseId)) return res.status(403).json({ error: 'Forbidden' })
+    const submission = store.getSubmission(assignmentId, studentId)
+    const artifact = submission && store.submissionArtifact(submission.contentRef)
+    if (!artifact) return res.status(404).json({ error: 'No received archive for this submission' })
+    res.set('Cache-Control', 'private, no-store')
+    try { res.attachment('submission.zip').send(await submissionFiles.read(submission.contentRef, req.params.archiveFile)) }
+    catch (error) { res.status(error.code === 'ENOENT' ? 404 : 500).json({ error: `The received archive could not be read: ${error.message}` }) }
   })
 
   // A submission arrives as an archive, not a file: an answer done on paper is
   // photographed and included with ordinary markdown image syntax, so the .qmd
   // cannot travel alone.
   //
-  // The student's plugin build supplies the markable page; pic renders nothing.
-  // This receiver still uses a project-shaped record and a document-key
-  // `contentRef` to store the accepted snapshot and locate it downstream.
+  // The student's plugin supplies the built page. Persist its original archive
+  // before recording the receipt metadata, without a project or server build.
   const receiveSubmissionArchive = (req, res, assignmentId, studentId) => {
-    const assignment = store.getAssignment(assignmentId)
-    if (!assignment) return res.status(404).json({ error: 'Assignment not found' })
-    if (!ownsStudent(req.classroomPrincipal, studentId, store, assignment.courseId)) return res.status(403).json({ error: 'Forbidden' })
+    if (/[/\\\0]/.test(assignmentId) || assignmentId === '.' || assignmentId === '..') {
+      return res.status(400).json({ error: 'The assignment identifier cannot be a file path' })
+    }
+    const student = store.getStudent(studentId)
+    if (!student || !student.active || !ownsStudent(req.classroomPrincipal, studentId, store, student.courseId)) return res.status(403).json({ error: 'Forbidden' })
 
     const chunks = []
     let settled = false
@@ -1183,51 +1207,33 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
       const archive = Buffer.concat(chunks)
       if (!archive.length) return fail(422, { error: 'The upload was empty — no file bytes arrived.' })
 
-      let template
-      try { template = await frozenTemplateSource(store, assignmentId, resolveTemplateSource, readIssuedTemplate) }
-      catch (error) { return fail(409, { error: `The frozen issued template could not be read; this upload was not checked or stored. ${error.message}` }) }
-      const inspection = inspectSubmissionArchive(archive, { template })
+      const pagePath = typeof req.query?.pagePath === 'string' ? req.query.pagePath : null
+      const inspection = inspectBuiltSubmissionArchive(archive, { pagePath })
       if (!inspection.ok) return fail(422, { error: 'This archive cannot be marked yet.', problems: inspection.errors })
 
-      const contentRef = `submission-${assignmentId}-${studentId}`
+      let contentRef, archiveFile
       try {
-        if (!await readProject(contentRef)) {
-          createProject({ name: contentRef, title: `${studentId} — ${assignmentId}`, mainFile: inspection.qmdPath, format: 'qmd' })
-        }
-        if (typeof submitSubmissionSource !== 'function') throw new Error('source-room daemon snapshot submission is not configured')
-        const files = Object.entries(inspection.entries)
-          .filter(([entryPath]) => !entryPath.endsWith('/'))
-          .map(([entryPath, bytes]) => ({ path: entryPath, content: Buffer.from(bytes).toString('base64'), encoding: 'base64' }))
-        const accepted = await submitSubmissionSource(contentRef, {
-          files,
-          sourceManifest: files.map(file => file.path).sort(),
-        })
-        if (!accepted?.body?.ok) throw new Error(accepted?.body?.error || accepted?.body?.status || 'source snapshot was not accepted')
-        // Materialize the accepted snapshot for the instructor export, which
-        // reads sourceDir(contentRef) directly. The room submit above versions
-        // the bytes; this working tree supplies the stored files, not a render.
-        // Replace the working tree with the accepted snapshot. Writing its
-        // members over the previous tree leaves omitted files from an earlier
-        // submission behind, so a removed photo would still be exported.
-        await replaceSourceFilesAsync(contentRef, files.map(file => ({
-          path: file.path,
-          content: Buffer.from(file.content, 'base64'),
-        })))
-        // Where this submission's rendered page already is, when the uploader
-        // knows. The body is the archive's bytes, so it rides the query string
-        // rather than a field nobody parses. Absent means the marking surface
-        // asks the project, which is what it has always done.
-        const pagePath = typeof req.query?.pagePath === 'string' && req.query.pagePath.trim()
-          ? req.query.pagePath.trim()
-          : null
-        const submission = store.submit({ assignmentId, studentId, contentRef, answerIds: inspection.answerIds, pagePath })
+        contentRef = store.getSubmission(assignmentId, studentId)?.contentRef
+          || `submission-${crypto.createHash('sha256').update(JSON.stringify([assignmentId, studentId])).digest('hex')}`
+        archiveFile = await submissionFiles.save(contentRef, archive)
+        if (settled || req.aborted) { await submissionFiles.discard(contentRef, archiveFile); return }
+        const storedPagePath = submissionFiles.pagePath(archiveFile, inspection.pagePath)
+        const submission = store.submit({ assignmentId, studentId, contentRef, archiveFile,
+          answerIds: inspection.answerIds, pagePath: storedPagePath, title: inspection.title })
+        archiveFile = null // The committed receipt owns this immutable file now.
         settled = true
-        // Acknowledge only after the accepted snapshot, exported files and
-        // submission record have been stored. No render is requested here.
-        res.json({ ...submission, qmdPath: inspection.qmdPath, answerIds: inspection.answerIds })
+        res.json({ ...submission, qmdPath: inspection.qmdPath, answerIds: inspection.answerIds,
+          pageUrl: `/docs/${encodeURIComponent(contentRef)}/${storedPagePath.split('/').map(encodeURIComponent).join('/')}`,
+          archiveUrl: `/api/classroom/assignments/${encodeURIComponent(assignmentId)}/submissions/${encodeURIComponent(studentId)}/archive/${submission.archiveFile}` })
       } catch (error) {
+        if (archiveFile) {
+          try { await submissionFiles.discard(contentRef, archiveFile) }
+          catch (cleanupError) {
+            error = new AggregateError([error, cleanupError], `${error.message}; the unaccepted archive could not be removed: ${cleanupError.message}`)
+          }
+        }
         console.error(`[classroom] could not store submission ${contentRef}:`, error)
-        fail(500, { error: 'The submission could not be stored. Nothing was recorded — please try again.' })
+        fail(500, { error: `The archive and receipt could not be saved: ${error.message}. Any previously accepted submission is unchanged.` })
       }
     })
   }
@@ -1315,6 +1321,10 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
       : {}
   }
   const sendSticky = async (req, res, { assignment, roomId, meta }) => {
+    if (!assignment?.solutionsDocKey) {
+      res.status(409).json({ error: 'This received file has no recorded solutions chapter for this legacy return action' })
+      return null
+    }
     if (typeof putRoomRecords !== 'function') throw new Error('room writes are not configured')
     const sticky = req.body?.sticky
     if (sticky?.typeName !== 'shape' || sticky?.type !== 'av-sticky') {

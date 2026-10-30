@@ -117,7 +117,7 @@ import { annotateIdleFreshness } from './lib/trusted-idle-freshness.mjs'
 import projectRoutes from './routes/projects.mjs'
 import { createInFlightRequestTracker } from './lib/in-flight-request-tracker.mjs'
 import { markdownResponseTiming } from './lib/markdown-response-timing.mjs'
-import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, requireClassroomDocumentAccess, requireClassroomDocumentReader } from './routes/classroom.mjs'
+import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, requireClassroomDocumentAccess, requireClassroomDocumentReader, serveReceivedClassroomSubmission } from './routes/classroom.mjs'
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
 import { mayUseFleetSocket, sendFleetPush } from './lib/fleet-socket-access.mjs'
@@ -5579,6 +5579,7 @@ app.post('/api/prompt-respond', requireRead, async (req, res) => {
 // Serves from server/projects/{name}/output/ at /docs/{name}/*
 
 app.use('/docs', canonicalizeDocsRequest)
+app.use('/docs', serveReceivedClassroomSubmission)
 restrictCourseContent(app, { serveCourseContent, store: classroomStore, projectsDir: PROJECTS_DIR })
 app.use('/docs', createClassroomOutputAssetGate({
   store: classroomStore, projectsDir: PROJECTS_DIR, resolvePrincipal: classroomPrincipal,
@@ -6670,7 +6671,6 @@ app.use('/api/projects', projectRoutes)
 app.use('/api/classroom', createClassroomRouter({
   store: classroomStore,
   readerUrls: app.locals.classroomReaderUrls,
-  submitSubmissionSource: (project, payload) => sourceRoomDaemon.submitFiles(project, payload),
   readRoomRecords: async roomId => {
     const name = roomId.startsWith('doc-') ? roomId.slice(4) : roomId
     const snapshotFile = resolveContainedPath(PROJECTS_DIR, `${name}/sync-snapshot.json`)

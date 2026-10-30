@@ -423,7 +423,7 @@ test('only instructor can freeze the generated handout reference', async () => {
   } finally { f.close() }
 })
 
-test('issued freeze verifies before recording, and a later read failure stops the upload', async () => {
+test('issued freeze verifies legacy metadata, while file intake does not read it', async () => {
   let fail = true
   let reads = 0
   const tree = 'c'.repeat(40)
@@ -448,11 +448,13 @@ test('issued freeze verifies before recording, and a later read failure stops th
     assert.equal(frozen.status, 200)
     assert.equal((await frozen.json()).templateBuildTree, tree)
     fail = true
+    const readsBeforeUpload = reads
     const upload = await f.request('/assignments/hw1/submissions/grace/upload', 'grace', {
       method: 'POST', headers: { 'content-type': 'application/zip' }, body: Buffer.from('uninspected upload'),
     })
-    assert.equal(upload.status, 409)
-    assert.match((await upload.json()).error, /not checked or stored/)
+    assert.equal(upload.status, 422)
+    assert.match((await upload.json()).problems[0], /ZIP could not be read/)
+    assert.equal(reads, readsBeforeUpload)
     assert.equal(f.store.getSubmission('hw1', 'grace'), null)
   } finally { f.close() }
 })

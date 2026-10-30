@@ -40,8 +40,9 @@ class ClassroomUploadError extends Error {
   }
 }
 
-async function submitSubmissionArchive({ server, assignmentId, classroomToken, archiveBytes, fetchImpl = globalThis.fetch }) {
+async function submitSubmissionArchive({ server, assignmentId, classroomToken, archiveBytes, pagePath, fetchImpl = globalThis.fetch }) {
   const endpoint = new URL(`/api/classroom/assignments/${encodeURIComponent(assignmentId)}/mine/upload`, server)
+  if (pagePath) endpoint.searchParams.set('pagePath', pagePath)
   const response = await fetchImpl(endpoint, {
     method: 'POST',
     headers: {
@@ -59,6 +60,9 @@ async function submitSubmissionArchive({ server, assignmentId, classroomToken, a
   if (!response.ok) {
     const problems = Array.isArray(result?.problems) ? ` ${result.problems.join(' ')}` : ''
     throw new ClassroomUploadError(`${result?.error || `The server refused the submission (${response.status}).`}${problems}`, response.status)
+  }
+  if (!result || typeof result.submittedAt !== 'string' || !result.contentRef) {
+    throw new ClassroomUploadError('The server returned no durable submission receipt. No successful hand-in was confirmed.', response.status)
   }
   return result
 }

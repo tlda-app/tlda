@@ -20,6 +20,7 @@ export class ClassroomStore {
     this.db = new Database(dbPath)
     this.db.pragma('foreign_keys = ON')
     this.db.pragma('journal_mode = WAL')
+    this.db.pragma('synchronous = FULL')
     this.#migrate()
   }
 
@@ -93,7 +94,7 @@ export class ClassroomStore {
         book_page_file TEXT
       );
       CREATE TABLE IF NOT EXISTS submissions (
-        assignment_id TEXT NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+        assignment_id TEXT NOT NULL,
         student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
         content_ref TEXT NOT NULL, submitted_at TEXT NOT NULL,
         grading_status TEXT NOT NULL DEFAULT 'ungraded' CHECK (grading_status IN ('ungraded','graded','returned')),
@@ -160,6 +161,9 @@ export class ClassroomStore {
     // build system was ever involved. Null means "ask the project", which is
     // exactly today's behaviour, so nothing that works now changes.
     if (!submissionColumns.has('page_path')) this.db.exec('ALTER TABLE submissions ADD COLUMN page_path TEXT')
+    if (!submissionColumns.has('title')) this.db.exec('ALTER TABLE submissions ADD COLUMN title TEXT')
+    if (!submissionColumns.has('archive_file')) this.db.exec('ALTER TABLE submissions ADD COLUMN archive_file TEXT')
+    this.#removeAssignmentRegistrationRequirement()
     const studentColumns = new Set(this.db.pragma('table_info(students)').map(column => column.name))
     if (!studentColumns.has('preferred_name')) this.db.exec('ALTER TABLE students ADD COLUMN preferred_name TEXT')
     if (!studentColumns.has('pronouns')) this.db.exec('ALTER TABLE students ADD COLUMN pronouns TEXT')
@@ -233,6 +237,33 @@ export class ClassroomStore {
   }
 
   close() { this.db.close() }
+
+  // Rebuild rather than disabling foreign keys for normal writes. Feedback's
+  // composite reference and every existing submission value survive unchanged.
+  #removeAssignmentRegistrationRequirement() {
+    if (!this.db.pragma('foreign_key_list(submissions)').some(key => key.table === 'assignments')) return
+    this.db.pragma('foreign_keys = OFF')
+    try {
+      this.db.transaction(() => {
+        this.db.exec(`CREATE TABLE submissions_rebuilt (
+          assignment_id TEXT NOT NULL,
+          student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+          content_ref TEXT NOT NULL, submitted_at TEXT NOT NULL,
+          grading_status TEXT NOT NULL DEFAULT 'ungraded' CHECK (grading_status IN ('ungraded','graded','returned')),
+          graded_at TEXT, returned_at TEXT, answer_ids TEXT, page_path TEXT, title TEXT, archive_file TEXT,
+          PRIMARY KEY (assignment_id, student_id)
+        );
+        INSERT INTO submissions_rebuilt SELECT assignment_id, student_id, content_ref, submitted_at,
+          grading_status, graded_at, returned_at, answer_ids, page_path, title, archive_file FROM submissions;
+        DROP TABLE submissions;
+        ALTER TABLE submissions_rebuilt RENAME TO submissions;`)
+        const violations = this.db.pragma('foreign_key_check')
+        if (violations.length) throw new Error(`classroom store: submission migration refused; foreign key violation: ${JSON.stringify(violations[0])}`)
+      })()
+    } finally {
+      this.db.pragma('foreign_keys = ON')
+    }
+  }
 
   upsertCourse({ id, title, preferredName, pronouns }) {
     const existing = this.getCourse(id)
@@ -501,6 +532,27 @@ export class ClassroomStore {
     template_source_environment AS templateSourceEnvironment,template_archive_file AS templateArchiveFile,template_sha256 AS templateSha256,template_build_tree AS templateBuildTree,
     source_doc_key AS sourceDocKey,handout_doc_key AS handoutDocKey,handout_filter AS handoutFilter,solution_filter AS solutionFilter,
     book_page_file AS bookPageFile FROM assignments WHERE course_id=? ORDER BY due_at`).all(courseId) }
+
+  // Received metadata is a view of submitted work, never an assignment row or
+  // authority to enroll somebody, publish solutions, or set a deadline.
+  workAssignment(id, courseId, { studentId = null } = {}) {
+    const assignment = this.getAssignment(id)
+    if (assignment?.courseId === courseId) return assignment
+    const received = this.db.prepare(`SELECT s.assignment_id AS id, COALESCE(s.title,s.assignment_id) AS title
+      FROM submissions s JOIN students st ON st.id=s.student_id
+      WHERE s.assignment_id=? AND st.course_id=? AND (? IS NULL OR s.student_id=?)
+      ORDER BY s.submitted_at DESC LIMIT 1`).get(id, courseId, studentId, studentId)
+    return received ? { ...received, courseId, dueAt: null } : null
+  }
+
+  listWorkAssignments(courseId, { studentId = null } = {}) {
+    const registered = this.listAssignments(courseId)
+    const ids = this.db.prepare(`SELECT DISTINCT s.assignment_id AS id FROM submissions s
+      JOIN students st ON st.id=s.student_id WHERE st.course_id=? AND (? IS NULL OR s.student_id=?)
+      ORDER BY s.assignment_id`).all(courseId, studentId, studentId)
+    const held = new Set(registered.map(item => item.id))
+    return [...registered, ...ids.filter(item => !held.has(item.id)).map(item => this.workAssignment(item.id, courseId, { studentId }))]
+  }
   /**
    * The assignments for which this document carries the worked answers.
    *
@@ -598,9 +650,9 @@ export class ClassroomStore {
    */
   submissionDocumentOwner(docKey) {
     if (!docKey) return null
-    return this.db.prepare(`SELECT s.assignment_id AS assignmentId,s.student_id AS studentId,a.course_id AS courseId,
-      s.grading_status AS gradingStatus
-      FROM submissions s JOIN assignments a ON a.id=s.assignment_id WHERE s.content_ref=?`).get(docKey) || null
+    return this.db.prepare(`SELECT s.assignment_id AS assignmentId,s.student_id AS studentId,st.course_id AS courseId,
+      s.grading_status AS gradingStatus,s.page_path AS pagePath,s.title,s.archive_file IS NOT NULL AS received
+      FROM submissions s JOIN students st ON st.id=s.student_id WHERE s.content_ref=?`).get(docKey) || null
   }
 
   /**
@@ -670,22 +722,24 @@ export class ClassroomStore {
     return this.getAssignment(assignmentId)
   }
 
-  submit({ assignmentId, studentId, contentRef, answerIds = null, pagePath = null, submittedAt = new Date().toISOString() }) {
-    this.db.prepare(`INSERT INTO submissions(assignment_id,student_id,content_ref,submitted_at,grading_status,answer_ids,page_path)
-      VALUES (?,?,?,?, 'ungraded', ?, ?) ON CONFLICT(assignment_id,student_id) DO UPDATE SET
-      content_ref=excluded.content_ref, submitted_at=excluded.submitted_at, grading_status='ungraded', graded_at=NULL, returned_at=NULL,
-      answer_ids=excluded.answer_ids, page_path=excluded.page_path`)
-      .run(assignmentId, studentId, contentRef, submittedAt, answerIds ? JSON.stringify(answerIds) : null, pagePath ?? null)
-    // Deliberately without drafts. Submitting is student-callable and its
-    // return value goes straight back to them, so asking for his unreturned
-    // marks here handed them over in the response body — and re-uploading is
-    // not an edge case, the student guide tells them they may do it as often
-    // as they like before the deadline.
-    //
-    // Nothing needs them: the caller has just created a submission and there
-    // is nothing of his to show yet. Removing the flag from the path is
-    // stronger than getting each route that touches it right.
-    return this.getSubmission(assignmentId, studentId)
+  submit({ assignmentId, studentId, contentRef, answerIds = null, pagePath = null, title = null, archiveFile = null, submittedAt = new Date().toISOString() }) {
+    return this.db.transaction(() => {
+      this.db.prepare(`INSERT INTO submissions(assignment_id,student_id,content_ref,submitted_at,grading_status,answer_ids,page_path,title,archive_file)
+        VALUES (?,?,?,?, 'ungraded', ?, ?, ?, ?) ON CONFLICT(assignment_id,student_id) DO UPDATE SET
+        content_ref=excluded.content_ref, submitted_at=excluded.submitted_at, grading_status='ungraded', graded_at=NULL, returned_at=NULL,
+        answer_ids=excluded.answer_ids, page_path=excluded.page_path,title=excluded.title,archive_file=excluded.archive_file`)
+        .run(assignmentId, studentId, contentRef, submittedAt, answerIds ? JSON.stringify(answerIds) : null, pagePath ?? null, title, archiveFile)
+      // Deliberately without drafts. Submitting is student-callable and its
+      // return value goes straight back to them, so asking for his unreturned
+      // marks here handed them over in the response body — and re-uploading is
+      // not an edge case, the student guide tells them they may do it as often
+      // as they like before the deadline.
+      //
+      // Nothing needs them: the caller has just created a submission and there
+      // is nothing of his to show yet. Removing the flag from the path is
+      // stronger than getting each route that touches it right.
+      return this.getSubmission(assignmentId, studentId)
+    })()
   }
 
   /**
@@ -696,8 +750,8 @@ export class ClassroomStore {
    * attempted question 4" is the thing worth seeing, and a list that silently
    * omits them hides it.
    */
-  problems(assignmentId) {
-    const assignment = this.getAssignment(assignmentId)
+  problems(assignmentId, courseId = this.getAssignment(assignmentId)?.courseId) {
+    const assignment = this.workAssignment(assignmentId, courseId)
     if (!assignment) return null
     // Driven by the roster, not by the submissions table. Selecting from
     // submissions drops anyone who handed in nothing, so the class silently
@@ -767,13 +821,17 @@ export class ClassroomStore {
   getSubmission(assignmentId, studentId, { includeDrafts = false } = {}) {
     const row = this.db.prepare(`SELECT assignment_id AS assignmentId,student_id AS studentId,content_ref AS contentRef,
       submitted_at AS submittedAt,grading_status AS gradingStatus,graded_at AS gradedAt,returned_at AS returnedAt,
-      answer_ids AS answerIds,page_path AS pagePath
+      answer_ids AS answerIds,page_path AS pagePath,title,archive_file AS archiveFile,archive_file IS NOT NULL AS received
       FROM submissions WHERE assignment_id=? AND student_id=?`).get(assignmentId, studentId)
     if (!row) return null
     const marks = this.db.prepare(`SELECT id,title,text,attached,visibility,created_at AS createdAt,returned_at AS returnedAt
       FROM feedback_marks WHERE assignment_id=? AND student_id=? ${includeDrafts ? '' : "AND visibility='returned'"} ORDER BY created_at`)
       .all(assignmentId, studentId).map(mark => ({ ...mark, attached: !!mark.attached }))
-    return { ...row, answerIds: row.answerIds ? JSON.parse(row.answerIds) : [], feedback: marks }
+    return { ...row, received: !!row.received, answerIds: row.answerIds ? JSON.parse(row.answerIds) : [], feedback: marks }
+  }
+
+  submissionArtifact(contentRef) {
+    return this.db.prepare('SELECT archive_file AS archiveFile,page_path AS pagePath,title FROM submissions WHERE content_ref=? AND archive_file IS NOT NULL').get(contentRef) ?? null
   }
 
   // `studentId` narrows the same query to one person rather than being a second
@@ -782,16 +840,16 @@ export class ClassroomStore {
   // status cannot drift from what the instructor is looking at.
   status(courseId, { studentId = null } = {}) {
     const students = this.listStudents(courseId).filter(student => studentId === null || student.id === studentId)
-    const assignments = this.listAssignments(courseId)
+    const assignments = this.listWorkAssignments(courseId, { studentId })
     const lookup = this.db.prepare(`SELECT assignment_id AS assignmentId,student_id AS studentId,content_ref AS contentRef,
-      submitted_at AS submittedAt,grading_status AS gradingStatus,page_path AS pagePath FROM submissions
-      WHERE assignment_id IN (SELECT id FROM assignments WHERE course_id=?)`).all(courseId)
+      submitted_at AS submittedAt,grading_status AS gradingStatus,page_path AS pagePath,archive_file IS NOT NULL AS received FROM submissions
+      WHERE student_id IN (SELECT id FROM students WHERE course_id=?)`).all(courseId)
     const byKey = new Map(lookup.map(row => [`${row.assignmentId}\0${row.studentId}`, row]))
     const rows = students.map(student => ({
       ...student,
       assignments: assignments.map(assignment => {
         const submission = byKey.get(`${assignment.id}\0${student.id}`)
-        return submission ? { assignmentId: assignment.id, state: submission.gradingStatus, ...submission } : { assignmentId: assignment.id, state: 'not-submitted' }
+        return submission ? { assignmentId: assignment.id, state: submission.gradingStatus, ...submission, received: !!submission.received } : { assignmentId: assignment.id, state: 'not-submitted' }
       }),
     }))
     const cells = rows.flatMap(row => row.assignments)
