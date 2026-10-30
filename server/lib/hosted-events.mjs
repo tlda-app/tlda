@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { hostedBindingOwner, validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 import { callbackUrl, postWebhook, signingKey, webhookHeaders } from './hosted-event-webhook.mjs'
@@ -369,6 +370,11 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     for (const label of await fleetStore.listHostedOwnerLabels(config.namespace)) {
       if (bindings.has(label.recipientId)) continue
       if (label.owner !== labelTemplate.openaiCloud?.owner) continue
+      // The same template equivalence resolveHostedOwnerLabel enforces. A label
+      // enrolled under an older template is refused there, and restoring it
+      // here would hand that conversation today's scope instead -- enrollment
+      // would refuse the member that a restart silently readmits.
+      if (!isDeepStrictEqual(label.template, labelTemplate)) continue
       const labelDigest = digest(JSON.stringify([config.namespace, label.owner, label.selectorHash]))
       if (`fleet:chatgpt-${labelDigest.slice(0, 24)}` !== label.recipientId) continue
       bindings.set(label.recipientId, ownerLabelBinding(label.recipientId, `owner-label-${labelDigest}`, label.selectorHash))
@@ -386,10 +392,19 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   async function reproveExpiringCallbacks() {
     if (!config.callbackOrigins.length) return { proved: 0, dropped: 0, skipped: 0 }
     let proved = 0, dropped = 0, skipped = 0
-    for (const row of await fleetStore.listAllHostedEventSubscriptions()) {
+    const stored = await fleetStore.listAllHostedEventSubscriptions()
+    for (const row of stored) {
       const binding = bindings.get(row.recipient_id)
       if (!binding || binding.key !== row.binding_key || !await allowed(binding)) { skipped++; continue }
-      if (row.expires_at > now() + GRANT_MS - REFRESH_LEAD_MS) { skipped++; continue }
+      // Only the recipient's current callback. An expired row is not active,
+      // so subscribe will accept a different destination alongside it, and
+      // re-proving the old one would put back a destination that was
+      // deliberately replaced -- two live callbacks where the contract allows
+      // one. The current row is the one with the furthest grant; a tie is
+      // ambiguous and nothing is proved.
+      const siblings = stored.filter(other => other.binding_key === row.binding_key && other.id !== row.id)
+      if (siblings.some(other => other.expires_at >= row.expires_at)) { skipped++; continue }
+      if (row.expires_at > now() + REFRESH_LEAD_MS) { skipped++; continue }
       try {
         await proveCallback(row)
       } catch (error) {

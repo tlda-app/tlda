@@ -405,3 +405,25 @@ test('a revoked or dead owner label is not restored', async t => {
   assert.deepEqual(await restarted.rehydrate(), { restored: 0 })
   assert.equal(restarted.configured(enrolled.recipient_id), false)
 })
+
+test('a label enrolled under a different template is not restored', async t => {
+  // pic-route-reviewer, 9991968. resolveHostedOwnerLabel refuses a prior label
+  // whose stored template no longer matches the configured one. Restoring it
+  // here would hand that conversation today's scope instead, so a restart
+  // would silently readmit the member enrollment refuses.
+  const f = await setup(t, enableLabels)
+  const enrolled = (await f.call('hosted_binding', {}, { conversation: 'enrolled-under-the-old-template' })).body.result.structuredContent
+  assert.match(enrolled.recipient_id, /^fleet:chatgpt-[a-f0-9]{24}$/)
+
+  // The template's chat scope changes after enrollment.
+  const changed = structuredClone(f.config)
+  const template = changed.bindings.find(row => row.recipientId === 'fleet:pm')
+  template.fleetChat = { mode: 'local' }
+  const restarted = createHostedEvents(changed, { fleetStore: f.store, environment: f.environment, post: f.post })
+  assert.deepEqual(await restarted.rehydrate(), { restored: 0 })
+  assert.equal(restarted.configured(enrolled.recipient_id), false)
+
+  // Unchanged, the same label restores, so the refusal is the template and not the test.
+  const unchanged = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
+  assert.deepEqual(await unchanged.rehydrate(), { restored: 1 })
+})

@@ -747,11 +747,59 @@ test('a callback near the end of its grant is re-proved, and a dead one is dropp
   }
 })
 
-test('the sweep leaves a grant with plenty of time alone', async t => {
-  const f = await fixture(t)
+test('the sweep acts in the final stretch of a grant, not right after it starts', async t => {
+  // A full grant is an hour and the refresh window is its last ten minutes.
+  let clock = Date.now()
+  const f = await fixture(t, { now: () => clock })
   await f.service.subscribe(f.binding, { ...params(), ttlMs: null })
   const before = f.store.listHostedEventSubscriptions(recipient, f.binding.key)[0]
-  const outcome = await f.service.reproveExpiringCallbacks()
-  assert.deepEqual({ proved: outcome.proved, dropped: outcome.dropped, skipped: outcome.skipped }, { proved: 0, dropped: 0, skipped: 1 })
+
+  const early = await f.service.reproveExpiringCallbacks()
+  assert.deepEqual({ proved: early.proved, dropped: early.dropped, skipped: early.skipped }, { proved: 0, dropped: 0, skipped: 1 })
   assert.deepEqual(f.store.listHostedEventSubscriptions(recipient, f.binding.key)[0], before)
+
+  clock += 20 * 60_000           // twenty minutes in, forty still to run
+  const midway = await f.service.reproveExpiringCallbacks()
+  assert.equal(midway.proved, 0, 'still outside the refresh window')
+
+  clock += 31 * 60_000           // nine minutes left
+  const late = await f.service.reproveExpiringCallbacks()
+  assert.equal(late.proved, 1)
+  assert.ok(f.store.listHostedEventSubscriptions(recipient, f.binding.key)[0].expires_at > before.expires_at)
+})
+
+test('the sweep does not put back a callback destination that was replaced', async t => {
+  // pic-route-reviewer, 9991968. An expired row is not active, so subscribe
+  // accepts a different destination alongside it. Re-proving the old one would
+  // give the recipient two live callbacks where the contract allows one.
+  let clock = Date.now()
+  const f = await fixture(t, { now: () => clock })
+  await f.service.subscribe(f.binding, { ...params(), ttlMs: 60000 })
+  clock += 61_000
+  const replacement = { ...params(), delivery: { ...params().delivery, url: 'https://callback.example/second' } }
+  await f.service.subscribe(f.binding, replacement)
+  const rows = f.store.listHostedEventSubscriptions(recipient, f.binding.key)
+  assert.equal(rows.length, 2, 'the expired first row is still stored')
+
+  const first = rows.find(row => row.url.endsWith('/events'))
+  const outcome = await f.service.reproveExpiringCallbacks()
+  // The current destination is renewed; the one it replaced is left expired.
+  assert.equal(outcome.proved, 1)
+  const after = f.store.listHostedEventSubscriptions(recipient, f.binding.key)
+  assert.deepEqual(after.filter(row => row.expires_at > clock).map(row => row.url),
+    ['https://callback.example/second'], 'only the replacement may be live')
+  assert.equal(after.find(row => row.id === first.id).expires_at, first.expires_at,
+    'the superseded row must not have been renewed')
+})
+
+test('the sweep still re-proves the only callback a recipient has', async t => {
+  // The positive control for the test above: the same code path, with no
+  // replacement, must still renew.
+  let clock = Date.now()
+  const f = await fixture(t, { now: () => clock })
+  await f.service.subscribe(f.binding, { ...params(), ttlMs: 60000 })
+  const before = f.store.listHostedEventSubscriptions(recipient, f.binding.key)[0]
+  const outcome = await f.service.reproveExpiringCallbacks()
+  assert.equal(outcome.proved, 1)
+  assert.ok(f.store.listHostedEventSubscriptions(recipient, f.binding.key)[0].expires_at > before.expires_at)
 })

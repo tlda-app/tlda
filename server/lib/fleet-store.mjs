@@ -6770,6 +6770,40 @@ export class FleetStore {
     })();
   }
 
+  // Record that a recipient's notice was not delivered, against the metadata as
+  // it stands inside one transaction. The caller's outcomes arrive after the
+  // delivery attempts, which is exactly when notified_at and materialized
+  // attachments are landing, so a read-modify-replace from outside would
+  // overwrite them. Only the named recipients' entries are touched, only while
+  // they carry no notified_at, and every other field is preserved.
+  recordUndeliveredRecipients(eventId, outcomes) {
+    const byRecipient = new Map(Object.entries(outcomes || {}));
+    if (!byRecipient.size) return null;
+    return this.db.transaction(() => {
+      const event = this.getEventById(eventId);
+      if (!event) return null;
+      const metadata = event.metadata || {};
+      let changed = false;
+      const apply = entries => {
+        if (!Array.isArray(entries)) return entries;
+        return entries.map(entry => {
+          const outcome = entry?.recipient ? byRecipient.get(entry.recipient) : null;
+          if (!outcome || entry.notified_at) return entry;
+          changed = true;
+          return { ...entry, ...outcome };
+        });
+      };
+      const next = {
+        ...metadata,
+        ...(metadata.recipient_delivery ? { recipient_delivery: apply(metadata.recipient_delivery) } : {}),
+        ...(metadata.subscription_deliveries ? { subscription_deliveries: apply(metadata.subscription_deliveries) } : {}),
+      };
+      if (!changed) return null;
+      this._replaceEventMetadata.run(JSON.stringify(next), eventId);
+      return next;
+    })();
+  }
+
   replaceEventTextAndMetadata(eventId, newText, metadata) {
     this._replaceEventTextAndMetadata.run(newText, JSON.stringify(metadata), eventId);
   }

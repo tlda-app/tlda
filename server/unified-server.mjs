@@ -9844,10 +9844,15 @@ async function dispatchFleetWsMessage(ws, msg) {
       const hostedConfigured = hostedEvents?.configured(to) || false
       const hostedRoute = hostedConfigured && await hostedEvents.hasRoute(to)
       // Its notice is queued into a cloud session, like a hosted Claude one.
-      // A route carrying a `problem` answers, but cannot start a turn. Claiming
-      // it off-broker skips the broker path for a recipient nothing can reach.
-      const cloudRoute = await cloudMachineWake?.route(to)
-      const cloudRouted = !!cloudRoute && !cloudRoute.problem
+      // Any route on a cloud machine, including one that answers with a
+      // `problem` it cannot start a turn for: this has to match the transport
+      // requestWake actually selects, which is the cloud one for every truthy
+      // route. Classifying a problem route on-broker instead left its failure
+      // recorded by neither loop -- the on-broker one reads only held and
+      // unpublished broker statuses, and the off-broker one would not have
+      // seen it at all (pic-route-reviewer, 9992019). The reason it returns is
+      // carried by the off-broker failure recorder below.
+      const cloudRouted = !!(await cloudMachineWake?.route(to))
       const localAttachmentCopy = needsLocalAttachmentCopy({ completionOwner, recipientId: to, hostedConfigured, daemonRoute })
       const deliveryBlockReason = (() => {
         if (!recipientAgent || recipientAgent.human || to === SERVER_OWNER_ID) return null
@@ -10069,8 +10074,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       if (!observer || observer.dead || observer.human) continue
       observersNotified.add(observed.recipient)
       if (observed.delivery === 'notified') {
-        const observedCloudRoute = await cloudMachineWake?.route(observed.recipient)
-        const offBroker = !!hostedEvents?.configured(observed.recipient) || (!!observedCloudRoute && !observedCloudRoute.problem)
+        const offBroker = !!hostedEvents?.configured(observed.recipient) || !!(await cloudMachineWake?.route(observed.recipient))
         wakeRequests.push({ to: observed.recipient, addressed: false, offBroker, text: await chatWakeText(text, observed.recipient, from), asker: from, traceId, source: { sourceEventId: eventId, priority: basePriority } })
       } else {
         queueDirectSubscriptionBatchWake({ delivery: reserveSubscriptionBatch(observed), eventId, text, from, traceId, priority: basePriority, unreadCheck: false })
@@ -10151,15 +10155,13 @@ async function dispatchFleetWsMessage(ws, msg) {
       })
     }
     if (offBrokerFailures.size) {
-      const apply = entries => Array.isArray(entries)
-        ? entries.map(entry => offBrokerFailures.has(entry?.recipient) && !entry.notified_at
-          ? { ...entry, ...offBrokerFailures.get(entry.recipient) } : entry)
-        : entries
-      await patchEventMetadata(eventId, metadata => ({
-        ...metadata,
-        ...(metadata.recipient_delivery ? { recipient_delivery: apply(metadata.recipient_delivery) } : {}),
-        ...(metadata.subscription_deliveries ? { subscription_deliveries: apply(metadata.subscription_deliveries) } : {}),
-      }), { broadcast: false })
+      // Through the store writer, which re-reads and replaces inside one
+      // transaction. These outcomes land after the delivery attempts, which is
+      // when notified_at and materialized attachments are being written, so a
+      // read-modify-replace from out here would overwrite them
+      // (pic-route-reviewer, 9992073).
+      const updated = await fleetStore.recordUndeliveredRecipients?.(eventId, Object.fromEntries(offBrokerFailures))
+      if (updated) broadcastEvent('event-update', { id: eventId, metadata_patch: updated })
     }
 
     // Plan mode approval routing: if Skip sends an affirmative/negative and
