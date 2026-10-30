@@ -8097,12 +8097,23 @@ async function dispatchFleetWsMessage(ws, msg) {
         // the old one. The operation envelope was matched above, so this is the
         // same authenticated claim, not trust in the query parameter.
         if (type === 'login' && msg.agent_id && previous.payload?.agent?.id === msg.agent_id) {
+          // A completed transport result does not authorize reconnecting an
+          // identity that was retired afterwards. Normal login refuses a
+          // missing or dead row and so must a replay of one, before its route
+          // is normalized and before any socket is bound to it
+          // (pic-route-reviewer, 9995201).
+          const current = await fleetStore.getAgent(msg.agent_id)
+          if (!current || current.dead) {
+            sendFleetResponseFrame(ws, { id, error: { message: `login replay refused: no live agent "${msg.agent_id}"` } })
+            msg._fleetReplied = true
+            return
+          }
           let replayRoute
           try {
             replayRoute = loginDaemonRouteProof(msg)
             // Compared against the recorded route, so it has to be the route
             // normal login would have recorded for this agent.
-            if (replayRoute) replayRoute = cloudLoginRouteForAgent(replayRoute, await fleetStore.getAgent(msg.agent_id), serverRuntimeConfig.cloudMachines || {})
+            if (replayRoute) replayRoute = cloudLoginRouteForAgent(replayRoute, current, serverRuntimeConfig.cloudMachines || {})
           } catch (e) {
             sendFleetResponseFrame(ws, { id, error: { message: e.message || String(e) } })
             msg._fleetReplied = true
