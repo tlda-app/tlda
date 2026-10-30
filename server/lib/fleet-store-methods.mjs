@@ -26,6 +26,7 @@ export const FLEET_STORE_METHODS = Object.freeze([
   'getHostedEventSubscription',
   'listHostedEventSubscriptions',
   'putHostedEventSubscription',
+  'replaceHostedEventSubscription',
   'removeHostedEventSubscription',
   'activityOperationDuplicateExists',
   'addDrillCard',

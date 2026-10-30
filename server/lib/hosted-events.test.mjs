@@ -857,3 +857,19 @@ test('unsubscribing a callback does not revive the one it replaced', async t => 
   assert.deepEqual({ proved: outcome.proved, dropped: outcome.dropped }, { proved: 0, dropped: 0 })
   assert.equal(await f.service.hasRoute(recipient), false, 'no callback may come back from the dead')
 })
+
+test('choosing a destination stores it and retires its predecessor in one transaction', async t => {
+  // Two calls leave a window where a crash strands both rows, and one callback
+  // per binding stops being true of the store (pic-route-reviewer, 9993xxx).
+  let clock = Date.now()
+  const f = await fixture(t, { now: () => clock })
+  await f.service.subscribe(f.binding, { ...params(), ttlMs: 60000 })
+  clock += 61_000
+  const writes = []
+  const realReplace = f.store.replaceHostedEventSubscription.bind(f.store)
+  f.store.replaceHostedEventSubscription = row => { writes.push(row.url); return realReplace(row) }
+  await f.service.subscribe(f.binding, { ...params(), delivery: { ...params().delivery, url: 'https://callback.example/second' } })
+  assert.deepEqual(writes, ['https://callback.example/second'], 'one store call does both halves')
+  assert.deepEqual(f.store.listHostedEventSubscriptions(recipient, f.binding.key).map(row => row.url),
+    ['https://callback.example/second'])
+})

@@ -3268,6 +3268,22 @@ export class FleetStore {
     return { id: row.id };
   }
 
+  // Choose this binding's callback: store the row and retire every other for
+  // the same binding, in one transaction. Writing the replacement and deleting
+  // its predecessor as two calls leaves a window where a crash strands both,
+  // and one callback per binding then stops being true of the rows.
+  replaceHostedEventSubscription(row) {
+    return this.db.transaction(() => {
+      this.db.prepare(`INSERT INTO hosted_event_subscriptions (id, recipient_id, binding_key, record_json)
+        VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+        recipient_id = excluded.recipient_id, binding_key = excluded.binding_key, record_json = excluded.record_json`)
+        .run(row.id, row.recipient_id, row.binding_key, JSON.stringify(row));
+      const retired = this.db.prepare('DELETE FROM hosted_event_subscriptions WHERE binding_key = ? AND id != ?')
+        .run(row.binding_key, row.id).changes;
+      return { id: row.id, retired };
+    })();
+  }
+
   removeHostedEventSubscription(id, bindingKey) {
     return this.db.prepare('DELETE FROM hosted_event_subscriptions WHERE id = ? AND binding_key = ?').run(id, bindingKey).changes;
   }

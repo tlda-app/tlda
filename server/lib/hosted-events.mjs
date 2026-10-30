@@ -227,17 +227,15 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       if (old?.verified_until > now() && old.secret === row.secret) row.verified_until = old.verified_until
       else await proveCallback(row)
       if (!await allowed(binding)) throw rpcError(-32602, 'Recipient access was revoked')
-      await fleetStore.putHostedEventSubscription(row)
-      // One callback per binding, as an actual fact about the store rather
-      // than something that merely tends to hold. Choosing this destination
+      // One callback per binding, as an actual fact about the rows rather than
+      // something that merely tends to hold. Choosing this destination
       // supersedes any other, and leaving the old row behind loses that: after
       // the owner later unsubscribes this one, the stale predecessor is the
       // only row left and a furthest-expiry reading calls it current again
       // (pic-route-reviewer, 9993044). Unsubscribing must not revive what it
-      // replaced.
-      for (const other of await fleetStore.listHostedEventSubscriptions(binding.recipientId, binding.key)) {
-        if (other.id !== row.id) await fleetStore.removeHostedEventSubscription(other.id, binding.key)
-      }
+      // replaced. Stored and retired in one transaction, because two calls
+      // leave a window where a crash strands both (9993xxx).
+      await fleetStore.replaceHostedEventSubscription(row)
       return { id, refreshBefore: new Date(row.expires_at).toISOString(), cursor: null, truncated: false }
     })
   }
