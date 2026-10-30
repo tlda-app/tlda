@@ -1,13 +1,14 @@
 #!/bin/sh
-# class-publish <website-remote> [--refresh <configured-project>] [--dry-run] [--stage-only]
+# class-publish <website-remote> [--refresh <configured-project> | --refresh-app-links] [--dry-run | --stage-only]
 # Reconcile the course site with the bound book's configured ready inventory.
 set -eu
 die() { printf 'class-publish: %s\n' "$*" >&2; exit 1; }
-REMOTE=; DRY=; STAGE=; REFRESH=
+REMOTE=; DRY=; STAGE=; REFRESH=; APP_LINKS=
 while [ $# -gt 0 ]; do
   case $1 in
     --dry-run|-n) DRY=--dry-run; shift ;;
     --stage-only) STAGE=--stage-only; shift ;;
+    --refresh-app-links) [ -z "$APP_LINKS" ] || die 'duplicate --refresh-app-links'; APP_LINKS=--refresh-app-links; shift ;;
     --refresh)
       [ -z "$REFRESH" ] && [ $# -gt 1 ] || die '--refresh requires one exact configured project'
       REFRESH=$2; shift 2
@@ -17,6 +18,10 @@ while [ $# -gt 0 ]; do
     *) [ -z "$REMOTE" ] || die 'use class-publish <website-remote>; individual projects and paths are not publication inputs'; REMOTE=$1; shift ;;
   esac
 done
+[ -z "$APP_LINKS" ] || {
+  [ -z "$REFRESH" ] || die '--refresh-app-links cannot be mixed with source --refresh'
+  [ -z "$DRY" ] || [ -z "$STAGE" ] || die 'choose --dry-run or --stage-only'
+}
 [ -n "$REMOTE" ] || die 'no default website remote is configured; use class-publish <website-remote> [--dry-run]'
 INDEX=$(tlda book path index) || exit 1
 INDEX=$(cd "$INDEX" && pwd -P)
@@ -29,4 +34,5 @@ set -- "$COURSE" "$REMOTE" "$APP/bin/class-publish-spec.mjs"
 [ -z "$DRY" ] || set -- "$@" "$DRY"
 [ -z "$STAGE" ] || set -- "$@" "$STAGE"
 [ -z "$REFRESH" ] || set -- "$@" --refresh "$REFRESH"
+[ -z "$APP_LINKS" ] || set -- "$@" "$APP_LINKS"
 class_publish "$@"
