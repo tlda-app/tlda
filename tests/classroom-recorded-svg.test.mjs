@@ -1,10 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { extractPdfArtifacts } from '../server/lib/build-pdf.mjs'
-import { retainArtifact } from '../server/lib/build-artifacts.mjs'
 import { retainedRecordingSvg } from '../server/lib/classroom-recorded-svg.mjs'
 import { clipRecordingData } from '../server/lib/recording-publication.mjs'
 
@@ -24,15 +23,14 @@ test('published SVG identity excludes readable pre-interval bytes, including pro
     assert.ok(page, 'The retained native take must actually contain an SVG page')
     const documentKey = native.doc
     const target = 'course-pdf'
-    const output = join(root, 'producer')
-    // Actual PDF extraction and the production immutable-retention function,
-    // rather than authored SVG or a pretend successful file response.
+    const history = join(root, documentKey, 'history')
+    const output = join(history, 'shadow-aaaaaaa')
+    // Actual PDF extraction, rather than authored SVG or a pretend successful
+    // file response. These controlled cache entries are a source-policy check.
     const manifest = await extractPdfArtifacts({ pdfPath: pdf, outDir: output, target,
       project: { sourceFormat: 'pdf', renderer: 'identity', documentFormat: 'paged' } })
-    writeFileSync(join(output, 'page-info.json'), JSON.stringify(manifest.pages))
-    const artifact = await retainArtifact({ project: documentKey, root: 'course.pdf',
-      fromDir: output, sourceRevision, storeRoot: root })
-    const expected = readFileSync(join(artifact.dir, 'output', manifest.pages[0].file))
+    cpSync(output, join(history, 'shadow-bbbbbbb'), { recursive: true })
+    const expected = readFileSync(join(output, manifest.pages[0].file))
     assert.ok(expected.length > 1000)
 
     // Controlled policy input, NOT a new native recording or a playback proof.
@@ -58,6 +56,22 @@ test('published SVG identity excludes readable pre-interval bytes, including pro
     // those bytes. Thus the exclusion cannot pass because mapping/bytes lack.
     const oldProjection = clipRecordingData(recording, interval)
     assert.deepEqual(readFileSync((await request('aaaaaaa', null, oldProjection)).path), expected)
+    // Current output and a source revision are never substitutes for a missing
+    // saved-version cache, while writing's identical-page history links work.
+    const rawA = await request('aaaaaaa')
+    rmSync(rawA.path)
+    symlinkSync(join(history, 'shadow-bbbbbbb', manifest.pages[0].file), rawA.path)
+    assert.deepEqual(readFileSync((await request('aaaaaaa')).path), expected)
+    rmSync(rawA.path)
+    mkdirSync(join(root, documentKey, 'output'), { recursive: true })
+    cpSync(join(history, 'shadow-bbbbbbb', manifest.pages[0].file), join(root, documentKey, 'output', manifest.pages[0].file))
+    await assert.rejects(request('aaaaaaa'), /no retained version-bound page mapping/)
+    symlinkSync(join(root, documentKey, 'output', manifest.pages[0].file), rawA.path)
+    await assert.rejects(request('aaaaaaa'), /outside its recording project history/)
+    rmSync(rawA.path)
+    cpSync(join(history, 'shadow-bbbbbbb', manifest.pages[0].file), rawA.path)
+    cpSync(rawA.path, join(output, 'other-target-page-1.svg'))
+    await assert.rejects(request('aaaaaaa'), /no retained version-bound page mapping/)
     assert.deepEqual(readFileSync(savedTake), original, 'The actual retained take was never mutated')
   } finally {
     rmSync(root, { recursive: true, force: true })
