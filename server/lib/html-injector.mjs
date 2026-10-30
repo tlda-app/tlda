@@ -1167,6 +1167,26 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
   });
 `
 
+// Quarto reads resolved anchor.href in its DOMContentLoaded index fixup. A
+// fragment inherits the document query, so an authenticated iframe URL would
+// otherwise become both href and data-original-href. Keep that transport URL
+// for reload/authentication; only navigation's resolution base is credential-free.
+const NAVIGATION_BASE_SCRIPT = `
+<script>
+(function credentialFreeNavigationBase() {
+  var params = new URLSearchParams(window.location.search);
+  if (!params.has('_tldaShape') || (!params.has('token') && !params.has('classroomToken'))) return;
+  if (document.querySelector('base[href]')) return;
+  var url = new URL(window.location.href);
+  url.searchParams.delete('token');
+  url.searchParams.delete('classroomToken');
+  var base = document.createElement('base');
+  base.href = url.href;
+  document.head.appendChild(base);
+})();
+</script>
+`
+
 const BRIDGE_SCRIPT = `
 <script>
 (function() {
@@ -4009,7 +4029,7 @@ export function injectBridge(html, basePath = '', ownWorkUrl = '', { publication
   // their clicks to the parent (app/static parity, docs/spec/spec.md §3).
   // Markdown-format documents still get a title through injectChapterTitle,
   // which has no static twin to match.
-  const trailing = publicationScript(BRIDGE_SCRIPT, publication) + (ownWorkUrl ? publicationScript(ownWorkScript(ownWorkUrl), publication) : '')
+  const trailing = publicationScript(NAVIGATION_BASE_SCRIPT, publication) + publicationScript(BRIDGE_SCRIPT, publication) + (ownWorkUrl ? publicationScript(ownWorkScript(ownWorkUrl), publication) : '')
     + (publication ? '' : privatePageCaptureScript(privatePageCapture))
 
   const bodyCloseIdx = patched.lastIndexOf('</body>')

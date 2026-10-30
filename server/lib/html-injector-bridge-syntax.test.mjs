@@ -182,7 +182,7 @@ test('every published executable is inert on a plain visit and active on a canva
         let touched = false
         const effect = () => { touched = true; throw new Error('publication effect') }
         const storage = { reveal: 'stored-position', removeItem() { touched = true } }
-        const window = { location: { search: embedded ? '?_tldaShape=shape:test' : '' }, addEventListener: effect }
+        const window = { location: { search: embedded ? '?_tldaShape=shape:test&token=viewer-placeholder' : '' }, addEventListener: effect }
         const context = { window, URLSearchParams, sessionStorage: storage, document: new Proxy({}, { get: effect }), setTimeout: effect }
         try { new vm.Script(script).runInNewContext(context) }
         catch (error) { assert.equal(error.message, 'publication effect') }
