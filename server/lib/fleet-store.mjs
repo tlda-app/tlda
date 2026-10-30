@@ -21,6 +21,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { isDeepStrictEqual } from 'node:util';
+import { taskStateDigest } from '../../shared/task-state-digest.mjs';
 
 import { createLiveStore } from '../../shared/live-store.ts';
 import { PSEUDO_LABELS, addressTerms, astReadsScopeIdentity, canonicalAstKey, dependencyTerms, parseFilter, evalExpr, evalExprDirectional, astReadsSubscriberLabels, labelsForAgent, walkAgentSetExpr } from '../../shared/fleet-labels.mjs';
@@ -5656,6 +5657,56 @@ export class FleetStore {
     );
     this._queueTaskDocChange({ type: 'update', task, actor: task.agent });
     this._queueTaskDelta({ type: 'upsert', task: this.getTask(task.id) });
+  }
+
+  // Reverse a specific mistaken closure without replacing the task, changing
+  // its owner, deleting history, or notifying/waking that owner. The comparison
+  // and audit event commit on the existing store worker in one transaction.
+  restoreTaskClosures(entries, { closedBy, closeReason, actorId, reason, dryRun = false } = {}) {
+    if (!Array.isArray(entries) || !entries.length || entries.length > 100) throw new Error('provide 1–100 restoration entries');
+    if (!closedBy || !closeReason || !actorId || !reason) throw new Error('closure identity, actor and restoration reason are required');
+    if (new Set(entries.map(entry => entry?.id)).size !== entries.length) throw new Error('duplicate task IDs');
+    for (const entry of entries) {
+      if (!entry?.id || !entry.owner || !/^[a-f0-9]{64}$/.test(entry.expectedDigest || '')) throw new Error('entry requires id, owner and expectedDigest');
+      if (!['pending', 'blocked', 'working', 'idle', 'rejected'].includes(entry.previous?.status)) throw new Error('previous status must be open');
+      if (entry.previous.completed_at != null) throw new Error('previous open task must not be completed');
+      if (entry.previous.metadata != null && (typeof entry.previous.metadata !== 'object' || Array.isArray(entry.previous.metadata))) throw new Error('previous metadata must be an object or null');
+    }
+    const events = [];
+    const restoredTasks = [];
+    const result = this.db.transaction(() => {
+      const restored = [];
+      const skipped = [];
+      const update = this.db.prepare('UPDATE tasks SET status = ?, completed_at = ?, metadata = ?, updated_at = ? WHERE id = ?');
+      for (const entry of entries) {
+        const current = this.getTask(entry.id);
+        if (!current || current.status !== 'done' || current.agent !== entry.owner ||
+            current.metadata?.closed_by !== closedBy || current.metadata?.close_reason !== closeReason ||
+            taskStateDigest(current) !== entry.expectedDigest) {
+          skipped.push({ task_id: entry.id, reason: 'current task differs from the specified closure' });
+          continue;
+        }
+        const timestamp = new Date().toISOString();
+        if (!dryRun) {
+          update.run(entry.previous.status, null, entry.previous.metadata == null ? null : JSON.stringify(entry.previous.metadata), timestamp, entry.id);
+          events.push(this._insertTaskStateEvent({
+            taskId: entry.id, agentId: current.agent, actorId, status: entry.previous.status, reason, timestamp,
+            detail: { operation: 'restore-closure', previous_status: 'done', reversed_closure: { closed_by: closedBy, close_reason: closeReason, completed_at: current.completed_at, expected_digest: entry.expectedDigest } },
+          }));
+          restoredTasks.push(this.getTask(entry.id));
+        }
+        restored.push({ task_id: entry.id, agent: current.agent, status: entry.previous.status });
+      }
+      return { restored, skipped, dry_run: !!dryRun };
+    })();
+    // Queue only after commit: a failed audit insert must not advertise a
+    // restoration that rolled back. No delegate/chat/unread/wake operation.
+    for (const task of restoredTasks) {
+      this._queueTaskDocChange({ type: 'update', task, actor: actorId });
+      this._queueTaskDelta({ type: 'upsert', task });
+    }
+    for (const event of events) this._notifyEvent(event);
+    return result;
   }
 
   getTask(id) {

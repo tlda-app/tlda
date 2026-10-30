@@ -25,7 +25,7 @@ import { transferTaskLifecycle } from '../lib/task-lifecycle.mjs'
 import { emitAgentDiedEvent } from '../lib/agent-died-event.mjs'
 import { projectAgentActivityPage } from '../lib/activity-dashboard-projection.mjs'
 import { parsePermissionMode, permissionModeKeypresses } from '../../agent-runtime/status-classifier.mjs'
-import { requireRead } from '../lib/auth.mjs'
+import { requireRead, requireOperatorWrite } from '../lib/auth.mjs'
 import { classroomPrincipal } from './classroom.mjs'
 
 // Server owner — the human running this server process. Browser users
@@ -745,6 +745,21 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
       if (!dryRun && retired.length) broadcastState()
       res.json({ ok: true, dry_run: dryRun, reason, retired_count: retired.length, skipped_count: skipped.length, retired, skipped })
     } catch (e) { res.status(500).json({ error: e.message }) }
+  })
+
+  // Administrative inverse of a specifically identified mistaken closure.
+  // Uses the existing authenticated fleet-write surface and store worker;
+  // restoration never delegates or wakes the unchanged owner.
+  router.post('/api/tasks/restore-closures', requireOperatorWrite, async (req, res) => {
+    if (!fleetStore) { res.status(503).json({ error: 'Fleet store not available' }); return }
+    const { entries, closed_by, close_reason, by, reason, dry_run } = req.body || {}
+    try {
+      const result = await fleetStore.restoreTaskClosures(entries, {
+        closedBy: closed_by, closeReason: close_reason, actorId: by, reason, dryRun: dry_run === true,
+      })
+      if (!result.dry_run && result.restored.length) broadcastState()
+      res.json({ ok: true, ...result, restored_count: result.restored.length, skipped_count: result.skipped.length })
+    } catch (e) { res.status(400).json({ error: e.message }) }
   })
 
   // --- POST /api/spawn ---
