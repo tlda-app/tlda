@@ -137,6 +137,28 @@ test('cloud role migration removes only one Claude binding and preserves both Op
   assert.deepEqual(next.hostedEvents.bindings, old.hostedEvents.bindings.slice(1))
 })
 
+test('a second account adds its own machine and installs its launch token without changing the first account', () => {
+  const old = cloudDesired()
+  old.cloudMachines['claude-cloud-owner'].launch = { routineId: 'trig_personal', tokenEnv: 'TLDA_LAUNCH_TOKEN' }
+  const next = structuredClone(old)
+  next.cloudMachines['claude-cloud-team'] = { provider: 'claude', accountContext: '/srv/claude/team',
+    launch: { routineId: 'trig_team', tokenEnv: 'TLDA_LAUNCH_TOKEN_TEAM' } }
+  assert.deepEqual(validateMacRoleConfigChange(old, next), {
+    added: [], removed: [], addedMachines: ['claude-cloud-team'], launchChanged: ['claude-cloud-team'],
+  })
+  for (const mutate of [
+    c => { c.cloudMachines['claude-cloud-team'].accountContext = '/srv/claude/owner' },
+    c => { c.cloudMachines['claude-cloud-team'].launch.tokenEnv = 'TLDA_LAUNCH_TOKEN' },
+    c => { c.cloudMachines['claude-cloud-team'].launch.routineId = 'trig_personal' },
+    c => { c.cloudMachines['claude-cloud-owner'].launch.routineId = 'trig_changed' },
+    c => { c.hostedEvents.bindings.shift() },
+    c => { c.tokenGating = false },
+  ]) {
+    const invalid = structuredClone(next); mutate(invalid)
+    assert.throws(() => validateMacRoleConfigChange(old, invalid))
+  }
+})
+
 test('cloud migration rejects unrelated settings, changed accounts, OpenAI removals and combined stages', () => {
   const cases = [
     value => { value.exposeHostedEndpoint = false },

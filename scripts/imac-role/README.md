@@ -33,7 +33,8 @@ tlda config apply --only imac-role --from /private/path/reviewed-server.yaml
 ```
 
 The file is the proposed testing server configuration. This path accepts the
-guarded hosted additions/enrollment and staged cloud migration, or a separate
+guarded hosted additions/enrollment, an additional isolated Claude account with
+its own launch routine and token, and staged cloud migration, or a separate
 `diskHealth`-only or `hostedEvents.ownerLabelEnrollment`-only change. The owner
 label policy uses the existing schema and preserves every other hosted setting,
 binding and top-level setting. Its labels are unverified: a bearer holder can

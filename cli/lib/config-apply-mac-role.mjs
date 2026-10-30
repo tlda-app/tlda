@@ -50,8 +50,8 @@ export function validateHostedRoleAddition(before, after) {
   return added
 }
 
-// Ordinary Claude joins migrate in two separate applies: add one known account's
-// machine, then remove one unchanged hosted binding after its native join works.
+// Add one isolated Claude account machine, or migrate ordinary Claude joins in
+// two applies: add the machine, then remove its unchanged hosted binding.
 // All other settings and every remaining binding stay exactly as declared.
 export function validateCloudRoleMigration(before, after) {
   validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
@@ -69,14 +69,20 @@ export function validateCloudRoleMigration(before, after) {
   if (!isDeepStrictEqual(newBindings, oldBindings.filter(binding => !removed.includes(binding)))) throw new Error('Cloud migration must preserve remaining bindings exactly and cannot add bindings')
   if (!((addedMachines.length === 1 && removed.length === 0) || (addedMachines.length === 0 && removed.length === 1))) throw new Error('Cloud migration adds one machine or removes one Claude binding in separate stages')
   for (const name of addedMachines) {
-    const account = newMachines[name].accountContext
-    if (!oldBindings.some(binding => binding.claudeCloud?.accountContext === account)) throw new Error('Cloud machine must use an existing hosted Claude account')
+    const { accountContext: account, launch } = newMachines[name]
+    if (!oldBindings.some(binding => binding.claudeCloud?.accountContext === account) && !launch) {
+      throw new Error('A new Claude account addition requires its launch routine; an existing hosted account can migrate without one')
+    }
     if (Object.values(newMachines).filter(machine => machine.accountContext === account).length !== 1) throw new Error('Claude account must name exactly one cloud machine')
+    if (launch && Object.values(oldMachines).some(machine => machine.launch?.tokenEnv === launch.tokenEnv || machine.launch?.routineId === launch.routineId)) {
+      throw new Error('A new Claude account must use its own launch routine and token variable')
+    }
   }
   for (const binding of removed) {
     if (!binding.claudeCloud || Object.values(newMachines).filter(machine => machine.accountContext === binding.claudeCloud.accountContext).length !== 1) throw new Error('Only a Claude binding with one configured account machine can be removed')
   }
-  return { added: [], removed, addedMachines }
+  const launchChanged = addedMachines.filter(name => newMachines[name].launch)
+  return { added: [], removed, addedMachines, ...(launchChanged.length ? { launchChanged } : {}) }
 }
 
 // A cloud machine's launch routine alone: its routine id and the name of the
@@ -482,7 +488,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
     if (binding.openaiCloud && !oldConfig.hostedEvents?.bindings.find(row => row.recipientId === binding.recipientId)?.openaiCloud) console.log(`  Configure OpenAI conversation for ${binding.recipientId}`)
   }
   for (const binding of added) console.log(`  Add hosted binding ${binding.recipientId} / ${binding.hostedThreadId}; credential variable ${binding.tokenEnv}`)
-  for (const name of addedMachines) console.log(`  Add cloud machine ${name} for an existing Claude account`)
+  for (const name of addedMachines) console.log(`  Add cloud machine ${name} for its isolated Claude account`)
   for (const binding of removed) console.log(`  Remove hosted binding ${binding.recipientId} / ${binding.hostedThreadId}; its native cloud join must already be verified`)
   console.log('Restart scope: testing, preview, static, executor, preview-integration, voice and declared brokers. No launchd or network changes.')
   if (dryRun) { console.log('Dry run: no configuration files or processes changed.'); return }

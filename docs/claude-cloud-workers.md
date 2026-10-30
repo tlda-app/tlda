@@ -24,6 +24,88 @@ or routine/token reference. The notification caller supplies the recipient and
 canonical event ID after ordinary notification-policy selection. Message text
 cannot select a provider, account, endpoint or session.
 
+## Add an account
+
+Account setup happens once per Claude account, before its sessions join. Each
+account needs two separate credentials: a server-host CLI login to send follow-ups
+to existing sessions, and a per-routine fire token to start new ones. A fire token
+cannot read or continue sessions. See the provider's
+[follow-up command](https://code.claude.com/docs/en/claude-code-on-the-web#send-follow-ups-from-the-cli)
+and [routine token scope](https://platform.claude.com/docs/en/api/claude-code/routines-fire).
+
+1. On the server host, sign in to the additional account in its own absolute
+   `CLAUDE_CONFIG_DIR`. Use a new directory; preserve the first account's login.
+   Select the intended account and organization in the authorization flow.
+
+   ```sh
+   CLAUDE_CONFIG_DIR=/srv/claude/team claude auth login --claudeai
+   CLAUDE_CONFIG_DIR=/srv/claude/team claude auth status --json
+   ```
+
+   Check `loggedIn`, `configDirectory`, account and organization. Run this
+   without an inherited `CLAUDE_CODE_OAUTH_TOKEN`, API key or other account's
+   credential override: an inherited token can make an empty directory appear
+   authenticated. Check the first account still reports its original account.
+
+2. In that account's cloud environment, configure `TLDA_FLEET_SERVER` as the
+   server's tailnet origin, `TLDA_CLOUD_MACHINE=claude-cloud-team` and optionally
+   `TLDA_CLOUD_ENV=cloud`. Install the ordinary worker setup below. The machine
+   name must match this account's server declaration, including when an
+   environment was copied from another account. Keep the environment's tailnet
+   access available on session startup/resume.
+
+3. Create the launch routine in that account, using that environment. Add its
+   API trigger and put its bearer token in a private file. Do not put the token
+   in YAML, chat, command arguments or a repository. Add one machine to the
+   deployment-owned testing `server.yaml`, preserving the existing machines:
+
+   ```yaml
+   cloudMachines:
+     # Keep all existing account entries here.
+     claude-cloud-team:
+       provider: claude
+       accountContext: /srv/claude/team
+       launch:
+         routineId: trig_EXAMPLE
+         tokenEnv: TLDA_LAUNCH_TOKEN_TEAM
+   ```
+
+   Each added account uses a distinct configuration directory, routine and token
+   variable. On the installed Mac role, a new account and its launch are added
+   together through `tlda config apply`; this preserves all existing settings
+   and uses the ordinary secret installation and rollback.
+
+4. From the role's canonical checkout, pass the token through the apply process's
+   environment. Read it directly from its private file without displaying it:
+
+   ```sh
+   read -r TLDA_LAUNCH_TOKEN_TEAM < /private/path/team-routine-token
+   export TLDA_LAUNCH_TOKEN_TEAM
+   tlda config apply --env testing --only imac-role --from /private/path/reviewed-server.yaml --dry-run
+   tlda config apply --env testing --only imac-role --from /private/path/reviewed-server.yaml
+   unset TLDA_LAUNCH_TOKEN_TEAM
+   ```
+
+   Use the role's normal operator environment for its other existing credentials.
+   The apply installs only the named token under `config/secrets`, mode 600 in a
+   mode-700 directory, and gives it to the testing server alone. It restarts and
+   verifies the role under the normal teaching guard. A dry run installs nothing.
+
+5. Use `cloud_launch` for the new machine and check that the resulting session
+   joins under the returned identity and the intended machine. Send an ordinary
+   chat, observe the notice in that same session, and confirm its inbox fetch and
+   reply. Repeat after its turn ends. Verify the original account still receives
+   its own chat. A `queued` provider response alone proves no assistant turn or
+   receipt. A read through `thread()` alone proves no notification.
+
+For an already joined session that selected the wrong account machine, stop and
+establish its actual owner before changing anything. Rejoin cannot move a row
+between machines; do not replace its identity, rotate credentials, or point the
+first account's machine at the second account. A CLI refusal is recorded in the
+event's `hosted_dispatch`; missing broker consumers do not explain a cloud CLI
+refusal, because this route queues a session turn instead of publishing a broker
+notification.
+
 ## Joining as an ordinary agent over the tailnet
 
 A Claude cloud session on the tailnet can join the fleet the way a local agent
@@ -290,6 +372,8 @@ state. No public ingress is required for that design.
 
 ## Activation checklist
 
+For ordinary cloud-machine accounts, use [Add an account](#add-an-account).
+The following checklist is for legacy per-session hosted bindings.
 Steps 1–6 are operator setup for one worker in `cli` mode; step 7 is the live
 acceptance test. Obtain explicit authorization for the server-held login, the
 token and the tailnet enrollment before starting.
