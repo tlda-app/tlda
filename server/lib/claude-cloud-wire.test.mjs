@@ -115,7 +115,7 @@ globalThis.fetch = async (url, init = {}) => {
   }
   let pid = null, wire = null
   const log = () => { try { return readFileSync(join(state, 'server.log'), 'utf8') } catch { return '(no server log)' } }
-  async function start() {
+  async function start({ operator = false } = {}) {
     const script = `import {spawnDetachedServer} from ${JSON.stringify(join(repo, 'cli/lib/server-start.mjs'))}; console.log(spawnDetachedServer({serverScript:${JSON.stringify(join(repo, 'server/unified-server.mjs'))},port:${port},logFile:${JSON.stringify(join(state, 'server.log'))},nodeArgs:${JSON.stringify(nodeArgs)},reclaimPort:false}));`
     pid = Number(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: repo, env, encoding: 'utf8', timeout: 10000 }).trim())
     let healthy = false
@@ -129,6 +129,7 @@ globalThis.fetch = async (url, init = {}) => {
     const opened = new Promise((done, fail) => { resolveOpen = done; rejectOpen = fail })
     wire = new ResilientWS({
       url: () => base.replace('http:', 'ws:') + '/ws/fleet', label: 'cloud-wire', connectAttemptTimeoutMs: 5000,
+      headers: operator ? () => ({ authorization: 'Bearer ' + env.TLDA_TOKEN_RW }) : undefined,
       onOpen: () => resolveOpen(),
       onMessage: message => {
         const request = pending.get(message.id)
@@ -712,6 +713,52 @@ test('a first join interrupted after its claim is completed by the next start, n
     child?.kill('SIGTERM')
     await d.cleanup()
   }
+})
+
+test('operator correction verifies ownership, preserves identity/mail and survives an older client login', { timeout: 60000 }, async () => {
+  const d = await deployment({ preload: `
+const originalFetch = globalThis.fetch;
+globalThis.fetch = async (url, options) => {
+  if (!String(url).startsWith('https://api.anthropic.com/v1/code/sessions/')) return originalFetch(url, options);
+  return options.headers.authorization === 'Bearer target-native'
+    ? new Response(JSON.stringify({ response_shape: { id: 'cse_correctwire' } }), { status: 200 })
+    : new Response(null, { status: 404 });
+};` })
+  const from = 'claude-cloud-from', to = 'claude-cloud-to', id = 'fleet:correctwire', session = 'session_correctwire'
+  const target = join(d.state, 'target-account'); mkdirSync(target)
+  for (const [root, token] of [[d.account, 'current-native'], [target, 'target-native']]) {
+    writeFileSync(join(root, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: token, scopes: ['user:sessions:claude_code'] } }), { mode: 0o600 })
+  }
+  try {
+    d.configure(undefined, { cloudMachines: { [from]: { provider: 'claude', accountContext: d.account }, [to]: { provider: 'claude', accountContext: target } } })
+    await d.seed(async store => {
+      await store.upsertAgent({ id, friendly_name: 'correctwire', human: false, dead: false,
+        metadata: { kind: 'claude', cloud_session_id: session, cloud_machine: from, mintSubscriptionsWrittenAt: '2026-10-23T00:00:00Z', retained: true } })
+      await store.setAgentDaemonRoute(id, `${from}:cloud`)
+      await store.ensureSubscription({ owner: id, query: 'to:me', notificationPolicy: 'immediate' })
+      await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
+    })
+    let rpc = await d.start()
+    const correction = { agent_id: id, session_id: session, from_machine: from, to_machine: to }
+    await assert.rejects(rpc('cloud-reassociate', { ...correction, apply: true }), /operator admission/)
+    await d.stop()
+    rpc = await d.start({ operator: true })
+    assert.equal((await rpc('cloud-reassociate', correction)).applied, false)
+    assert.equal((await rpc('resolve-agent', { agent: id })).agent.metadata.cloud_machine, from)
+    assert.equal((await rpc('cloud-reassociate', { ...correction, apply: true })).applied, true)
+    // The old client route must not silently undo the verified correction.
+    const login = await rpc('login', { agent_id: id, machine_id: from, env_name: 'cloud', kind: 'claude' })
+    assert.equal(login.agent.route_daemon_key, `${to}:cloud`)
+    assert.equal(login.agent.metadata.retained, true)
+    await assert.rejects(rpc('login', { agent_id: id, machine_id: from, env_name: 'cloud', metadata: { cloud_machine: from } }), /cannot change a joined cloud account/)
+    await assert.rejects(rpc('cloud-identity', { session_id: session, machine: from }), /joined under cloud machine/)
+    assert.equal((await rpc('cloud-identity', { session_id: session, machine: to })).agent_id, id)
+    const chat = await rpc('chat', { from: 'fleet:test-sender', to: id, message: 'Use the corrected account.', _tempId: 'corrected-account-chat' })
+    const [call] = await d.waitForCalls(1)
+    assert.equal(call.env.CLAUDE_CONFIG_DIR, target)
+    assert.deepEqual(call.argv, ['-p', '--cloud', session, '--output-format', 'json'])
+    assert.equal(parseCloudNotice(call.stdin).eventId, chat.event_ids[0])
+  } finally { await d.cleanup() }
 })
 
 test('rollback: a migrated row whose binding is restored wakes through the binding, not the cloud route', { timeout: 60000 }, async () => {

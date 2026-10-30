@@ -6,7 +6,7 @@ import { canonicalCloudSession, cloudSessionFleetId, isCloudSessionId } from '..
 // caller owns a session. What it enforces is that one row stays one session's
 // under one configured cloud machine — a derived id never lands on an unrelated
 // or retired row, and a rejoin cannot move the agent to another account.
-export function createCloudJoin({ machines = {}, fleetStore }) {
+export function createCloudJoin({ machines = {}, fleetStore, readSession }) {
   const claims = new Map()
 
   async function check(session, machine) {
@@ -55,5 +55,29 @@ export function createCloudJoin({ machines = {}, fleetStore }) {
   return {
     identity: async (session, machine) => { const { agentId, joined } = await check(session, machine); return { agent_id: agentId, joined } },
     claim,
+    // Explicit operator correction; ordinary joins retain their refusal. Proof
+    // is obtained here from both deployment-owned accounts, never the caller.
+    async reassociate({ agentId, sessionId, fromMachine, toMachine, apply = false }) {
+      if (fromMachine === toMachine || !Object.hasOwn(machines, toMachine)) throw new Error('A different configured target cloud machine is required')
+      const { agentId: recordedId } = await check(sessionId, fromMachine)
+      if (recordedId !== agentId) throw new Error('The exact session is not recorded on the requested agent')
+      const route = await fleetStore.getAgentDaemonRoute(agentId)
+      if (!route?.daemon_key?.startsWith(`${fromMachine}:`)) throw new Error('Current cloud route does not match the expected account; association unchanged')
+      if (typeof readSession !== 'function') throw new Error('Native session access verification is unavailable; association unchanged')
+      const session = canonicalCloudSession(sessionId)
+      const [target, current] = await Promise.all([
+        readSession(machines[toMachine].accountContext, session),
+        readSession(machines[fromMachine].accountContext, session),
+      ])
+      if (target.status !== 200 || target.sessionId !== session || current.status !== 404) {
+        throw new Error(`Cloud account ownership not verified for ${session}: target ${toMachine} HTTP ${target.status}, exact session ${target.sessionId === session}; current ${fromMachine} HTTP ${current.status}; association unchanged`)
+      }
+      const result = { agentId, sessionId: session, fromMachine, toMachine, targetStatus: 200, currentStatus: 404, applied: false }
+      if (apply) {
+        await fleetStore.reassociateCloudAgent({ agentId, sessionId: session, fromMachine, toMachine, expectedRoute: route.daemon_key })
+        result.applied = true
+      }
+      return result
+    },
   }
 }

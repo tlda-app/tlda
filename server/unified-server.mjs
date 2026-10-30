@@ -129,6 +129,7 @@ import { startDaemonBrokerLink } from './lib/daemon-broker-link.mjs'
 import { createCliQueue, createRoutineFire } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
 import { createCloudJoin } from './lib/cloud-join.mjs'
+import { createCloudSessionReader } from './lib/claude-cloud-session-access.mjs'
 import { createCloudLaunch } from './lib/cloud-launch.mjs'
 import { createHostedDocuments } from './lib/hosted-documents.mjs'
 import { hostedCompletionOwner, needsLocalAttachmentCopy } from './lib/hosted-completion-delivery.mjs'
@@ -4218,7 +4219,7 @@ if (serverRuntimeConfig.broker) {
   console.warn('[broker] server.yaml has no broker: key, so no agent will be notified of mail (it stays readable with inbox()) and no daemon can connect.')
 }
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
-const cloudJoin = createCloudJoin({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore })
+const cloudJoin = createCloudJoin({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore, readSession: createCloudSessionReader() })
 const _cloudLaunchInflight = new Map()
 const cloudLaunch = createCloudLaunch({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore, fireRoutine: createRoutineFire(), cloudJoin, formatCollisions: formatNameCollisions })
 if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
@@ -8379,6 +8380,20 @@ async function dispatchFleetWsMessage(ws, msg) {
     return
   }
 
+  if (type === 'cloud-reassociate') {
+    const request = ws._fleetAccess?.request
+    if (!request || resolveIdentity(extractToken(request))?.kind !== 'operator') {
+      error('cloud-reassociate requires operator admission'); return
+    }
+    try {
+      const result = await cloudJoin.reassociate({ agentId: msg.agent_id, sessionId: msg.session_id,
+        fromMachine: msg.from_machine, toMachine: msg.to_machine, apply: msg.apply === true })
+      if (result.applied) { noteDaemonCapabilitiesChanged({ routes: true }); broadcastState(result.agentId) }
+      reply({ ok: true, ...result })
+    } catch (e) { error(e.message) }
+    return
+  }
+
   // A new cloud session started under a configured cloud machine's account,
   // and the agent it joins as; see createCloudLaunch.
   // The caller is the identity this connection logged in as, never one the
@@ -8645,6 +8660,22 @@ async function dispatchFleetWsMessage(ws, msg) {
         error(`Agent login for "${loginAgentId}" requires daemon route information.`)
         return
       }
+      // A cloud account is the association established at join (or by the
+      // ownership-verified operator correction), not a stale client setting.
+      if (existing.metadata?.cloud_session_id && Object.hasOwn(serverRuntimeConfig.cloudMachines || {}, existing.metadata.cloud_machine)) {
+        const account = existing.metadata.cloud_machine
+        const requestedMachine = routeProof.daemon_key.split(':')[0]
+        if (!Object.hasOwn(serverRuntimeConfig.cloudMachines, requestedMachine)) {
+          error('A joined cloud session cannot log in through a local machine route'); return
+        }
+        routeProof = { ...routeProof, daemon_key: `${account}:${routeProof.daemon_key.split(':')[1]}` }
+        if (metadata?.cloud_machine !== undefined && metadata.cloud_machine !== account) {
+          error('Login cannot change a joined cloud account association'); return
+        }
+        if (metadata?.cloud_session_id !== undefined && metadata.cloud_session_id !== existing.metadata.cloud_session_id) {
+          error('Login cannot change a joined cloud session'); return
+        }
+      }
       humanPresence.detach(ws)
       // Step 1 of the notification proposal: login is where the return notice
       // is handed over, because login is where the server hands an agent
@@ -8694,9 +8725,16 @@ async function dispatchFleetWsMessage(ws, msg) {
       if (pendingReanimateNotice) {
         agent.metadata = { ...(agent.metadata || {}), pendingReturnNotice: null }
       }
-      await fleetStore.setAgentDaemonRoute(loginAgentId, routeProof.daemon_key)
+      if (existing.metadata?.cloud_session_id && Object.hasOwn(serverRuntimeConfig.cloudMachines || {}, existing.metadata.cloud_machine)) {
+        try {
+          await fleetStore.commitCloudAgentLogin({ agent, expectedMachine: existing.metadata.cloud_machine,
+            expectedSession: existing.metadata.cloud_session_id, daemonKey: routeProof.daemon_key })
+        } catch (e) { error(e.message); return }
+      } else {
+        await fleetStore.setAgentDaemonRoute(loginAgentId, routeProof.daemon_key)
+        await fleetStore.upsertAgent(agent)
+      }
       noteDaemonCapabilitiesChanged({ routes: true })
-      await fleetStore.upsertAgent(agent)
       agentFleetConnections.set(loginAgentId, ws)
       ws._tldaAgentId = loginAgentId
       // The one identity this socket logged in as, which a launch is

@@ -3292,6 +3292,56 @@ export class FleetStore {
     return this.getAgentDaemonRoute(agentId);
   }
 
+  // Called only after the cloud join service obtains native ownership proof.
+  // Recheck the exact association and route in the store's existing writer so
+  // network time cannot turn verification into an overwrite of newer state.
+  reassociateCloudAgent({ agentId, sessionId, fromMachine, toMachine, expectedRoute }) {
+    const result = this.db.transaction(() => {
+      const agent = this.getAgent(agentId);
+      const route = this.getAgentDaemonRoute(agentId);
+      const holders = this.getAgentsByCloudSession(sessionId);
+      if (!agent || agent.dead || agent.human || holders.length !== 1 || holders[0].id !== agentId
+        || agent.metadata?.cloud_session_id !== sessionId || agent.metadata?.cloud_machine !== fromMachine
+        || route?.daemon_key !== expectedRoute || !expectedRoute.startsWith(`${fromMachine}:`)) {
+        throw new Error('Cloud association or route changed during ownership verification; nothing changed');
+      }
+      const daemonKey = `${toMachine}${expectedRoute.slice(fromMachine.length)}`;
+      this.db.prepare('UPDATE agents SET metadata = ? WHERE id = ?')
+        .run(JSON.stringify({ ...agent.metadata, cloud_machine: toMachine }), agentId);
+      this._setAgentDaemonRoute.run(agentId, daemonKey);
+      return { agentId, daemonKey };
+    }).immediate();
+    this._bustAgentsCache();
+    this._syncAgentRegistry(agentId);
+    return result;
+  }
+
+  commitCloudAgentLogin({ agent, expectedMachine, expectedSession, daemonKey }) {
+    try {
+      this.db.transaction(() => {
+        const current = this.getAgent(agent.id);
+        if (!current || current.dead || current.metadata?.cloud_machine !== expectedMachine
+          || current.metadata?.cloud_session_id !== expectedSession
+          || agent.metadata?.cloud_machine !== expectedMachine || agent.metadata?.cloud_session_id !== expectedSession
+          || !daemonKey.startsWith(`${expectedMachine}:`)) {
+          throw new Error('Cloud association changed during login; retry login without changing the association');
+        }
+        // The check and both writes share the existing store writer. A login
+        // snapshot taken before an ownership correction cannot undo it later.
+        this._setAgentDaemonRoute.run(agent.id, daemonKey);
+        this.upsertAgent(agent);
+      }).immediate();
+    } catch (error) {
+      // upsertAgent maintains the registry too; restore its after-image if the
+      // enclosing transaction rolled back after a nested write.
+      this._syncAgentRegistry(agent.id);
+      throw error;
+    }
+    this._bustAgentsCache();
+    this._syncAgentRegistry(agent.id);
+    return this.getAgent(agent.id);
+  }
+
   resolveHostedOwnerLabel({ namespace, owner, selectorHash, recipientId, template, maxMembers }) {
     return this.db.transaction(() => {
       const prior = this.db.prepare('SELECT * FROM hosted_owner_labels WHERE namespace = ? AND owner = ? AND selector_hash = ?').get(namespace, owner, selectorHash);

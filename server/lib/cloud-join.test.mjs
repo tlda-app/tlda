@@ -85,6 +85,97 @@ test('two sessions whose derived ids collide cannot both claim the row, even con
   assert.equal((await store.getAgent(id)).metadata.cloud_session_id, first)
 })
 
+async function correctionFixture(t, readSession) {
+  const { store, join: cloud } = fixture(t)
+  const sessionId = 'session_correct'
+  const agentId = cloudSessionFleetId(sessionId)
+  await cloud.claim(agentId, sessionId, 'claude-cloud-a')
+  await store.updateAgentMeta(agentId, { mintSubscriptionsWrittenAt: '2026-10-24T00:00:00Z', retained: 'keep' })
+  await store.setAgentDaemonRoute(agentId, 'claude-cloud-a:cloud')
+  return { store, sessionId, agentId, args: { agentId, sessionId, fromMachine: 'claude-cloud-a', toMachine: 'claude-cloud-b' },
+    cloud: createCloudJoin({ machines, fleetStore: store, readSession }) }
+}
+
+const ownership = async (account, sessionId) => account === '/accounts/b' ? { status: 200, sessionId } : { status: 404, sessionId: null }
+
+test('account correction dry run writes nothing; apply preserves the row and atomically moves its route', async t => {
+  const { store, cloud, args, agentId } = await correctionFixture(t, ownership)
+  const before = await store.getAgent(agentId)
+  assert.equal((await cloud.reassociate(args)).applied, false)
+  assert.deepEqual(await store.getAgent(agentId), before)
+  assert.equal((await cloud.reassociate({ ...args, apply: true })).applied, true)
+  const after = await store.getAgent(agentId)
+  assert.deepEqual(after.metadata, { ...before.metadata, cloud_machine: 'claude-cloud-b' })
+  assert.equal(after.id, before.id)
+  assert.equal(after.friendly_name, before.friendly_name)
+  assert.deepEqual(after.labels, before.labels)
+  assert.equal((await store.getAgentDaemonRoute(agentId)).daemon_key, 'claude-cloud-b:cloud')
+  assert.deepEqual(await cloud.identity(args.sessionId, 'claude-cloud-b'), { agent_id: agentId, joined: true })
+  await assert.rejects(cloud.identity(args.sessionId, 'claude-cloud-a'), /joined under cloud machine/)
+})
+
+test('account correction refuses authentication errors, ambiguous ownership and a different returned session', async t => {
+  for (const [currentStatus, targetStatus, returnedSession] of [[200, 200, 'session_correct'], [401, 200, 'session_correct'], [404, 401, null], [404, 200, 'session_other'], [404, 200, null]]) {
+    const { store, cloud, args, agentId } = await correctionFixture(t, async account => ({ status: account === '/accounts/a' ? currentStatus : targetStatus, sessionId: returnedSession }))
+    const before = await store.getAgent(agentId)
+    await assert.rejects(cloud.reassociate({ ...args, apply: true }), /ownership not verified/)
+    assert.deepEqual(await store.getAgent(agentId), before)
+    assert.equal((await store.getAgentDaemonRoute(agentId)).daemon_key, 'claude-cloud-a:cloud')
+  }
+})
+
+test('a route changed during the provider checks is never overwritten', async t => {
+  let state
+  state = await correctionFixture(t, async (account, sessionId) => {
+    if (account === '/accounts/b') await state.store.setAgentDaemonRoute(state.agentId, 'claude-cloud-a:newer')
+    return ownership(account, sessionId)
+  })
+  await assert.rejects(state.cloud.reassociate({ ...state.args, apply: true }), /changed during ownership verification/)
+  assert.equal((await state.store.getAgent(state.agentId)).metadata.cloud_machine, 'claude-cloud-a')
+  assert.equal((await state.store.getAgentDaemonRoute(state.agentId)).daemon_key, 'claude-cloud-a:newer')
+})
+
+test('a login snapshot taken before correction cannot restore the old account or route', async t => {
+  const { store, cloud, args, agentId } = await correctionFixture(t, ownership)
+  const stale = await store.getAgent(agentId)
+  await cloud.reassociate({ ...args, apply: true })
+  const corrected = await store.getAgent(agentId)
+  assert.throws(() => store.commitCloudAgentLogin({ agent: stale, expectedMachine: 'claude-cloud-a',
+    expectedSession: args.sessionId, daemonKey: 'claude-cloud-a:cloud' }), /association changed during login/)
+  assert.deepEqual(await store.getAgent(agentId), corrected)
+  assert.equal((await store.getAgentDaemonRoute(agentId)).daemon_key, 'claude-cloud-b:cloud')
+  const loggedIn = store.commitCloudAgentLogin({ agent: { ...corrected, last_seen: '2026-10-30T00:00:00Z' },
+    expectedMachine: 'claude-cloud-b', expectedSession: args.sessionId, daemonKey: 'claude-cloud-b:cloud' })
+  assert.equal(loggedIn.metadata.cloud_machine, 'claude-cloud-b')
+  assert.equal(loggedIn.last_seen, '2026-10-30T00:00:00Z')
+})
+
+test('a cloud login failure rolls the route back with its row', async t => {
+  const { store, agentId, sessionId } = await correctionFixture(t, ownership)
+  const before = await store.getAgent(agentId)
+  const upsert = store.upsertAgent
+  store.upsertAgent = agent => { upsert.call(store, agent); throw new Error('forced row failure') }
+  assert.throws(() => store.commitCloudAgentLogin({ agent: { ...before, metadata: { ...before.metadata, retained: 'attempted' } },
+    expectedMachine: 'claude-cloud-a', expectedSession: sessionId, daemonKey: 'claude-cloud-a:newer' }), /forced row failure/)
+  assert.deepEqual(await store.getAgent(agentId), before)
+  assert.equal((await store.getAgentDaemonRoute(agentId)).daemon_key, 'claude-cloud-a:cloud')
+})
+
+test('an association or session changed during checks, or a duplicated session, prevents correction', async t => {
+  for (const change of [{ cloud_session_id: 'session_newer' }, { cloud_machine: 'claude-cloud-b' }]) {
+    let state
+    state = await correctionFixture(t, async (account, sessionId) => {
+      if (account === '/accounts/b') await state.store.updateAgentMeta(state.agentId, change)
+      return ownership(account, sessionId)
+    })
+    await assert.rejects(state.cloud.reassociate({ ...state.args, apply: true }), /changed during ownership verification/)
+    assert.equal((await state.store.getAgentDaemonRoute(state.agentId)).daemon_key, 'claude-cloud-a:cloud')
+  }
+  const { store, cloud, args } = await correctionFixture(t, ownership)
+  await store.upsertAgent({ id: 'fleet:duplicate', dead: false, metadata: { cloud_session_id: args.sessionId, cloud_machine: 'claude-cloud-a' } })
+  await assert.rejects(cloud.reassociate({ ...args, apply: true }), /recorded on 2 agents/)
+})
+
 test('the one-time migration records each Claude binding on its own row, and changes nothing without --apply', async t => {
   const { store, join: cloud } = fixture(t)
   const { migrateHostedBindings } = await import('../../scripts/claude-cloud-worker/migrate-hosted-bindings.mjs')

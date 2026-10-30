@@ -109,7 +109,19 @@ and [routine token scope](https://platform.claude.com/docs/en/api/claude-code/ro
 For an already joined session that selected the wrong account machine, stop and
 establish its actual owner before changing anything. Rejoin cannot move a row
 between machines; do not replace its identity, rotate credentials, or point the
-first account's machine at the second account. A CLI refusal is recorded in the
+first account's machine at the second account. An operator can use the fleet
+WebSocket operation `cloud-reassociate` with `agent_id`, `session_id`,
+`from_machine` and `to_machine`. It defaults to a read-only ownership check;
+`apply: true` repeats the check and changes the association and route together.
+The server reads only the two configured native account contexts. The target
+must return HTTP 200 for that exact session, while the current account must
+return HTTP 404. Authentication failures, ambiguous access, another session,
+or a changed association/route refuse without a write. No message is sent by
+this operation. Identity, session, mail, tasks and subscriptions are preserved.
+Subsequent cloud logins retain the corrected account rather than restoring an
+older client's machine setting; ordinary join claims still cannot move rows.
+
+A CLI refusal is recorded in the
 event's `hosted_dispatch`; missing broker consumers do not explain a cloud CLI
 refusal, because this route queues a session turn instead of publishing a broker
 notification.
