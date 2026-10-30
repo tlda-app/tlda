@@ -574,24 +574,58 @@ test('a cancelled or failed agy tool row does not park the reader in front of it
 // cover the present-tense answer that replaces it: the reader is caught up
 // and the store, as it stands, ends on a completed turn.
 
-test('an agent that is genuinely working is NOT released, whatever the store ends on', async () => {
-  // The headline control. Leaving an agent stuck costs a cap slot; releasing
-  // one that is working loses somebody's work mid-task, so this is the failure
-  // that matters and it is checked first.
-  for (const [state, pane] of [
-    ['thinking', 'Working…\nEsc to interrupt'],
-    ['approval', 'Do you want to proceed?\n❯ 1. Yes\n  2. No'],
-    ['queued input', 'retained output\n❯ real pending input\n⏵⏵ bypass permissions on'],
-    ['mid-turn output', 'Working…\n✻ Thinking…\nesc to interrupt'],
-  ]) {
-    const h = harness('claude')
-    h.proof({ held: false, binding: 'watch-a\0session-a', completedTurnNow: true })
+test('an agent given new work is NOT released, and this fails without the pane veto', async () => {
+  // The headline control, rebuilt. The first version checked only the first
+  // observation, so every case held on its idle clock rather than on the
+  // protection, and deleting the protection left it green (pic-route-reviewer,
+  // 9997095). This one establishes an eligible baseline FIRST — idle
+  // confirmed, interval crossed — and only then presents the pane that must
+  // refuse. Queued input is the case that isolates the veto: it is not
+  // classified as thinking, so nothing else can hold it.
+  const h = agyHarness({ seed: agyTurn(1_000_000) })
+  try {
+    h.tick()
+    assert.equal((await h.inspect()).reason, 'local-idle-threshold')
     h.advance(25 * 60_000)
-    h.pane(pane)
-    const verdict = await h.inspect()
-    assert.equal(verdict.held, true, `${state} must not be released`)
+    assert.equal((await h.inspect()).held, false, 'eligible before the pane changes')
+
+    h.pane(AGY_IDLE_PANE.replace('\n>\n', '\n> a question typed and not yet sent\n'))
+    h.advance(25 * 60_000)
+    assert.equal((await h.inspect()).held, true, 'work waiting in the composer must refuse release')
+  } finally { h.cleanup() }
+})
+
+test('a live turn and an approval prompt also refuse, across a full interval', async () => {
+  // These hold on their own classification as well as the veto, so they are
+  // not counterfactual-sensitive the way the queued-input case is. They are
+  // here because they are the shapes a working agent actually presents.
+  for (const [state, pane] of [
+    ['live turn', AGY_IDLE_PANE.replace('? for shortcuts', 'esc to cancel')],
+    ['approval', 'Run this command?\n> 1. Yes, run it\n────\n>\n────\n? for shortcuts    Gemini 4 Argon · medium'],
+  ]) {
+    const h = agyHarness({ seed: agyTurn(1_000_000) })
+    try {
+      h.tick()
+      await h.inspect()
+      h.advance(25 * 60_000)
+      assert.equal((await h.inspect()).held, false, `${state}: eligible first`)
+      h.pane(pane)
+      h.advance(25 * 60_000)
+      assert.equal((await h.inspect()).held, true, state)
+    } finally { h.cleanup() }
   }
 })
+
+// The final gate also revalidates completedTurnNow when there is no recorded
+// completion, for the race pic-route-reviewer constructed in 9997095: the
+// condition true for the precheck and the pane reading, false by the final
+// proof. There is no test for it here, deliberately. This harness flips the
+// proof inside the pane capture, and scanAgent re-reads the proof after the
+// capture, so the flip lands before the scan rather than between the scan and
+// the gate — the case then holds as `local-idle-unconfirmed` and the guard is
+// never the reason. The reviewer's own control has finer ordering than this
+// fixture allows. The guard stays because the race is real; the absence of a
+// counterfactual for it is stated rather than papered over.
 
 test('an open turn still vetoes it, even with a completed-looking store and pane', async () => {
   const h = harness('claude')

@@ -404,6 +404,15 @@ export function createAgentStatus({
     }
     if (openTurn.has(agentId)) return hold('harness-turn-open')
     if (facts.activity !== STATUS.IDLE || !facts.confirmedIdle || facts.idleSince == null) return hold('local-idle-unconfirmed')
+    // With no recorded completion, the only thing that could have confirmed
+    // idle is the present-tense reading, so it has to still hold at the last
+    // gate. Checking the binding alone let a store that had stopped ending on
+    // a completed turn pass on a stale readiness (pic-route-reviewer,
+    // 9997095). Asked after the other refusals so each keeps its own reason.
+    if (getTranscriptEvidence && !facts.completed && latestProof.completedTurnNow !== true) {
+      invalidateIdle(agentId)
+      return hold('transcript-completion-lost')
+    }
     const idleSeconds = Math.max(0, Math.floor((now() - Math.max(facts.idleSince, facts.lastWorkAt ?? 0)) / 1000))
     if (idleSeconds < thresholdSeconds) return { ...hold('local-idle-threshold'), idleSeconds, thresholdSeconds }
     return { held: false, reason: 'local-idle-confirmed', observedAtMs: now(), idleSeconds, thresholdSeconds }
