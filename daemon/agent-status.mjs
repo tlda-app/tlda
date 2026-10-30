@@ -322,6 +322,41 @@ export function createAgentStatus({
     }
   }
 
+  // Arming is driven by work: an agent enters the scan when evidence says it
+  // is active or its terminal reports something. That is right while the
+  // daemon runs, and wrong the moment it restarts or the connection drops,
+  // because an agent that is NOT working emits neither, so it is never looked
+  // at, its activity never leaves `unknown`, `confirmedIdle` is never set, and
+  // inspectIdle can never confirm idle. Automatic hibernation then never fires
+  // for it -- not after the threshold, not ever, until it happens to do some
+  // work. Measured on 2026-10-30: after a daemon restart, twelve agents in
+  // different lanes on different models sat awake at `unknown` with one
+  // identical last-seen, filling the 33-slot cap while doing nothing.
+  //
+  // Liveness already solves its half of this. agent-liveness.mjs states it:
+  // "A restart observes and declares: the first sweep states what it sees."
+  // This is the same first sweep for the status machine, and the caller runs
+  // it in the same place -- on the server welcome, beside declareAll -- which
+  // is why it is not run from start(). Two reasons: a welcome arrives on every
+  // reconnect and not only at boot, so a dropped connection re-arms too; and
+  // arming there stamps the linger clock at the moment observation becomes
+  // possible rather than before the connection exists, so a slow startup
+  // cannot disarm an agent before its first reading has been taken
+  // (pic-route-reviewer, 9996144).
+  //
+  // Every observable binding is armed, so the next scan takes one pane reading
+  // of each and classifies it; the existing linger and disarm logic then
+  // resumes untouched. An agent genuinely working reads busy and stays armed.
+  function armAllObservable() {
+    let armed = 0
+    for (const agent of getAgents()) {
+      if (!isObservableDaemonProcessBinding(agent)) continue
+      armAgent(agent.id)
+      armed++
+    }
+    return armed
+  }
+
   function start() {
     if (interval) return
     log?.info?.('agent status watcher sync: armed=0')
@@ -363,5 +398,5 @@ export function createAgentStatus({
     return { held: false, reason: 'local-idle-confirmed', observedAtMs: now(), idleSeconds, thresholdSeconds }
   }
 
-  return { armAgent, armBySession, isArmed, noteToolActivity, consumeActivity, closeTurn, scanStatus, start, inspectIdle, invalidateIdle }
+  return { armAgent, armAllObservable, armBySession, isArmed, noteToolActivity, consumeActivity, closeTurn, scanStatus, start, inspectIdle, invalidateIdle }
 }

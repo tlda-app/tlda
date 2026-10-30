@@ -2798,6 +2798,11 @@ async function handleServerMessage(msg) {
     await reconcileJsonlProcessBindings('daemon-welcome')
     agentLiveness.declareAll()
     await agentLiveness.checkAll()
+    // The status machine's own first sweep, beside liveness's. A welcome
+    // arrives on every reconnect as well as at boot, and arming here stamps
+    // the linger clock when observation becomes possible rather than before
+    // the connection exists.
+    log.info(`agent status watcher sync: armed=${agentStatus.armAllObservable()}`)
     jsonlIngestor.resumeAfterServerReady()
     jsonlIngestor.startMuseHistoricalBackfill()
     jsonlIngestor.retryPendingNativeSubagents()

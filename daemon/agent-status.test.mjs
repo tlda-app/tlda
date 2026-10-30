@@ -168,3 +168,78 @@ test('non-transcript thinking does not open a turn', async () => {
 
   assert.deepEqual(sent.map(msg => msg.activity), ['thinking', 'idle'])
 })
+
+test('a restart arms every observable binding, so an agent doing nothing still reaches idle', async () => {
+  // Measured on 2026-10-30: after a daemon restart, twelve agents in different
+  // lanes on different models sat awake at `unknown` with one identical
+  // last-seen, filling the 33-slot cap. Arming is driven by work, and an agent
+  // that is NOT working emits neither evidence nor a terminal event, so it was
+  // never looked at and automatic hibernation could never fire for it.
+  // A steadily quiet pane: inspectIdle takes its own fresh reading too.
+  const { status, sent } = scanner({ panes: Array(6).fill('❯\n? for shortcuts') })
+
+  status.start()
+  status.armAllObservable()         // the welcome sweep; nothing has worked yet
+  await status.scanStatus()
+  await status.scanStatus()         // idle is confirmed on a second quiet pane
+
+  const activity = sent.filter(msg => msg.type === 'agent-status').map(msg => msg.activity)
+  assert.ok(activity.includes('idle'), `expected idle, saw ${JSON.stringify(activity)}`)
+
+  const verdict = await status.inspectIdle('fleet:a', 0, 'fleet-a')
+  assert.equal(verdict.held, false, verdict.reason)
+})
+
+test('a restart does not arm a binding with no terminal, a dead row or a person', async () => {
+  const sent = []
+  const agents = [
+    { id: 'fleet:live', tmux_session: 'fleet-live' },
+    { id: 'fleet:no-terminal' },
+    { id: 'fleet:dead', tmux_session: 'fleet-dead', dead: true },
+    { id: 'fleet:person', tmux_session: 'fleet-person', human: true },
+  ]
+  const status = createAgentStatus({
+    tmuxArgs: [], sendMsg: msg => sent.push(msg), log: { info() {} },
+    getAgents: () => agents, getAdmit: () => admit, harnessForAgent: () => ({ kind: 'claude' }),
+    isConnected: () => true, statusScanMs: 1000, setIntervalFn: () => ({ unref() {} }),
+    capturePane: async () => ({ stdout: '❯\n? for shortcuts' }),
+  })
+  const admit = createEvidenceAdmission({ activity: status, log: { info() {}, warn() {} } })
+
+  assert.equal(status.armAllObservable(), 1)
+  assert.equal(status.isArmed('fleet:live'), true)
+  for (const id of ['fleet:no-terminal', 'fleet:dead', 'fleet:person']) {
+    assert.equal(status.isArmed(id), false, id)
+  }
+})
+
+test('a reconnect re-arms an agent that was disarmed while quiet', async () => {
+  // The sweep runs on every server welcome, not only at boot: a dropped
+  // connection invalidates local idle evidence and the agent has long since
+  // been disarmed, so without re-arming it is never looked at again and can
+  // never hibernate (pic-route-reviewer, 9996144).
+  let time = 1_000_000
+  const sent = []
+  const agents = [{ id: 'fleet:a', tmux_session: 'fleet-a' }]
+  const status = createAgentStatus({
+    tmuxArgs: [], sendMsg: msg => sent.push(msg), log: { info() {} },
+    getAgents: () => agents, getAdmit: () => admit, harnessForAgent: () => ({ kind: 'claude' }),
+    isConnected: () => true, statusScanMs: 1000, setIntervalFn: () => ({ unref() {} }),
+    now: () => time, capturePane: async () => ({ stdout: '❯\n? for shortcuts' }),
+  })
+  const admit = createEvidenceAdmission({ activity: status, log: { info() {}, warn() {} }, now: () => time })
+
+  status.armAllObservable()
+  await status.scanStatus()
+  await status.scanStatus()
+  time += 60_000                    // quiet past the linger window
+  await status.scanStatus()
+  assert.equal(status.isArmed('fleet:a'), false, 'the linger rule disarms a quiet agent, as it should')
+
+  status.invalidateIdle()           // what a dropped connection does
+  assert.equal(status.armAllObservable(), 1, 'the welcome sweep arms it again')
+  await status.scanStatus()
+  await status.scanStatus()
+  const verdict = await status.inspectIdle('fleet:a', 0, 'fleet-a')
+  assert.equal(verdict.held, false, verdict.reason)
+})
