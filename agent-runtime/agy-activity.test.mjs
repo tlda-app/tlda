@@ -298,43 +298,82 @@ function nativeCall(name, args) {
   return { idx: 7, step_type: 132, status: 3, step_payload: Buffer.concat([intField(1, 132), call]) }
 }
 
-test('a Gemini file read is a Read card with our argument names', () => {
-  const [event] = agyStepEvents(nativeCall('read_file',
-    { Path: '/Users/skip/work/tlda/server/lib/fleet-broker.mjs', StartLine: 1, EndLine: 250 }), () => false)
-  assert.equal(event.tool, 'Read')
-  assert.equal(event.arg, '/Users/skip/work/tlda/server/lib/fleet-broker.mjs')
-  assert.deepEqual(event.input, { file_path: '/Users/skip/work/tlda/server/lib/fleet-broker.mjs', offset: 1, limit: 250 })
+test('a Gemini file read is a Read card over the lines it actually read', () => {
+  // EndLine is the last line to read; `limit` is a count. Passing one as the
+  // other renders a command the agent never ran, and 56 reads in the corpus
+  // start past line one (pic-route-reviewer, 9993866).
+  const cases = [
+    [{ Path: '/example/work/server.mjs', StartLine: 1, EndLine: 250 }, { file_path: '/example/work/server.mjs', offset: 1, limit: 250 }],
+    [{ Path: '/example/work/server.mjs', StartLine: 100, EndLine: 120 }, { file_path: '/example/work/server.mjs', offset: 100, limit: 21 }],
+    [{ Path: '/example/work/server.mjs', EndLine: 40 }, { file_path: '/example/work/server.mjs', limit: 40 }],
+    [{ Path: '/example/work/server.mjs', StartLine: 12 }, { file_path: '/example/work/server.mjs', offset: 12 }],
+    [{ Path: '/example/work/server.mjs' }, { file_path: '/example/work/server.mjs' }],
+  ]
+  for (const [args, input] of cases) {
+    const [event] = agyStepEvents(nativeCall('read_file', args), () => false)
+    assert.equal(event.tool, 'Read')
+    assert.equal(event.arg, '/example/work/server.mjs')
+    assert.deepEqual(event.input, input, JSON.stringify(args))
+  }
 })
 
 test('a Gemini shell call is a Bash card carrying the command', () => {
   const [event] = agyStepEvents(nativeCall('run_command',
-    { CommandLine: 'rg -n ensureConsumers', Cwd: '/Users/skip/work/tlda', WaitMsBeforeAsync: 1000, toolSummary: 'Search ensureConsumers occurrences' }), () => false)
+    { CommandLine: 'rg -n ensureConsumers', Cwd: '/example/work', WaitMsBeforeAsync: 1000, toolSummary: 'Search ensureConsumers occurrences' }), () => false)
   assert.equal(event.tool, 'Bash')
   assert.equal(event.arg, 'Search ensureConsumers occurrences')
   assert.equal(event.input.command, 'rg -n ensureConsumers')
-  assert.equal(event.input.workdir, '/Users/skip/work/tlda')
+  assert.equal(event.input.workdir, '/example/work')
   assert.equal(event.input.WaitMsBeforeAsync, undefined, 'agy-only arguments do not ride along')
 })
 
 test('Gemini edits, writes, searches and globs land on their own cards', () => {
   const cases = [
-    ['replace_file_content', { TargetFile: '/x/a.mjs', TargetContent: 'before', ReplacementContent: 'after' },
-      'Edit', { file_path: '/x/a.mjs', old_string: 'before', new_string: 'after' }],
-    ['edit_file', { Path: '/x/b.mjs', Target: 'one', Replacement: 'two' },
-      'Edit', { file_path: '/x/b.mjs', old_string: 'one', new_string: 'two' }],
-    ['write_to_file', { TargetFile: '/x/c.md', CodeContent: '# title' },
-      'Write', { file_path: '/x/c.md', content: '# title' }],
-    ['grep_search', { Query: 'library\\(', SearchPath: '/x', Includes: ['*.R'] },
-      'Grep', { pattern: 'library\\(', path: '/x', glob: ['*.R'] }],
-    ['find_by_name', { Pattern: '*.qmd', SearchDirectory: '/x' },
-      'Glob', { pattern: '*.qmd', path: '/x' }],
+    ['replace_file_content', { TargetFile: '/example/a.mjs', TargetContent: 'before', ReplacementContent: 'after' },
+      'Edit', { file_path: '/example/a.mjs', old_string: 'before', new_string: 'after' }],
+    ['edit_file', { Path: '/example/b.mjs', Target: 'one', Replacement: 'two' },
+      'Edit', { file_path: '/example/b.mjs', old_string: 'one', new_string: 'two' }],
+    // A deletion is an empty replacement, not a missing one.
+    ['edit_file', { Path: '/example/b.mjs', Target: 'gone', Replacement: '' },
+      'Edit', { file_path: '/example/b.mjs', old_string: 'gone', new_string: '' }],
+    ['write_to_file', { TargetFile: '/example/c.md', CodeContent: '# title' },
+      'Write', { file_path: '/example/c.md', content: '# title' }],
+    ['write_file', { Path: '/example/d.md', Content: '' },
+      'Write', { file_path: '/example/d.md', content: '' }],
+    ['grep_search', { Query: 'library\\(', SearchPath: '/example', Includes: ['*.R'] },
+      'Grep', { pattern: 'library\\(', path: '/example', glob: '*.R' }],
+    ['find_by_name', { Pattern: '*.qmd', SearchDirectory: '/example' },
+      'Glob', { pattern: '*.qmd', path: '/example' }],
     ['search_web', { query: 'synthetic difference in differences' },
       'WebSearch', { query: 'synthetic difference in differences' }],
   ]
   for (const [name, args, tool, input] of cases) {
     const [event] = agyStepEvents(nativeCall(name, args), () => false)
     assert.equal(event.tool, tool, name)
-    assert.deepEqual(event.input, input, name)
+    assert.deepEqual(event.input, input, `${name} ${JSON.stringify(args)}`)
+  }
+})
+
+test('shapes our cards cannot say keep their own', () => {
+  // Each of these carries meaning the target card has no field for, so the
+  // call keeps its native representation rather than being quietly flattened
+  // into a card that misstates it (pic-route-reviewer, 9993866).
+  const cases = [
+    // The renderer interpolates `glob` as one string, so several filters would
+    // become one comma-joined --include selecting none of them.
+    ['grep_search', { Query: 'x', SearchPath: '/example', Includes: ['*.R', '*.qmd', '*.Rmd'] },
+      'Grep', e => assert.deepEqual(e.input.Includes, ['*.R', '*.qmd', '*.Rmd']) || assert.equal(e.input.glob, undefined)],
+    // Append is the only thing separating adding to a file from replacing it.
+    ['write_file', { Path: '/example/log.md', Content: 'more', Append: true },
+      'write_file', e => assert.deepEqual(e.input, { Path: '/example/log.md', Content: 'more', Append: true })],
+    // A Glob card renders a recursive find; list_dir lists one directory.
+    ['list_dir', { DirectoryPath: '/example', toolSummary: 'List /example' },
+      'list_dir', e => assert.equal(e.input.DirectoryPath, '/example')],
+  ]
+  for (const [name, args, tool, check] of cases) {
+    const [event] = agyStepEvents(nativeCall(name, args), () => false)
+    assert.equal(event.tool, tool, name)
+    check(event)
   }
 })
 

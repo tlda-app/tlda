@@ -140,7 +140,7 @@ function textField(buf, field) {
 // The map covers the vocabulary measured across all 50 conversation databases
 // on this machine on 2026-10-30, by call count: run_command 373, read_file
 // 296, manage_task 150, view_file 126, search_web 118, grep_search 30,
-// write_to_file 15, write_file 12, edit_file 11, list_dir 6, find_by_name 5,
+// write_to_file 15, write_file 12, edit_file 11, find_by_name 5 and
 // replace_file_content 4. An unmapped tool keeps its own name and arguments
 // rather than being guessed at.
 //
@@ -156,7 +156,6 @@ const AGY_NATIVE_NAME_MAP = Object.freeze({
   replace_file_content: 'Edit',
   grep_search: 'Grep',
   find_by_name: 'Glob',
-  list_dir: 'Glob',
   search_web: 'WebSearch',
 })
 
@@ -166,10 +165,17 @@ const AGY_NATIVE_NAME_MAP = Object.freeze({
 //                   card is built from `todos`, which agy never sends.
 //   schedule     -- ScheduleWakeup is a pretty-print tool whose card carries a
 //                   result over the wire, and agy supplies none, so the card
-//                   would render empty. Renaming without a matching shape is
-//                   worse than leaving the tool under its own name.
+//                   would render empty.
+//   list_dir     -- a Glob card renders a recursive find, while list_dir is an
+//                   immediate listing of one directory. The card would show a
+//                   command the agent did not run.
+// Renaming without a matching shape is worse than leaving the tool under its
+// own name.
 
-const firstOf = (args, ...keys) => { for (const key of keys) if (args[key] != null && args[key] !== '') return args[key]; return undefined }
+// Absent means absent. An empty string is a real value -- a deletion edit's
+// replacement, an empty file's contents -- and dropping it loses the operation
+// (pic-route-reviewer, 9993866).
+const firstOf = (args, ...keys) => { for (const key of keys) if (args[key] != null) return args[key]; return undefined }
 const withDefined = entries => Object.fromEntries(Object.entries(entries).filter(([, value]) => value !== undefined))
 
 // agy's arguments in our shape. `toolSummary` and `toolAction` are agy's own
@@ -182,20 +188,36 @@ export function agyNativeToolInput(name, args) {
     case 'run_command':
       return { ...keep, ...withDefined({ command: firstOf(args, 'CommandLine', 'command'), workdir: firstOf(args, 'Cwd') }) }
     case 'read_file':
-    case 'view_file':
-      return { ...keep, ...withDefined({ file_path: firstOf(args, 'AbsolutePath', 'Path'), offset: firstOf(args, 'StartLine'), limit: firstOf(args, 'EndLine') }) }
+    case 'view_file': {
+      // EndLine is the last line to read; `limit` is how many lines. Passing
+      // one as the other reads the wrong range and renders a command the agent
+      // never ran -- 56 reads in the corpus start past line one.
+      const start = firstOf(args, 'StartLine')
+      const end = firstOf(args, 'EndLine')
+      const limit = end == null ? undefined : Math.max(1, end - (start ?? 1) + 1)
+      return { ...keep, ...withDefined({ file_path: firstOf(args, 'AbsolutePath', 'Path'), offset: start, limit }) }
+    }
     case 'write_file':
     case 'write_to_file':
+      // Append is the only thing separating adding to a file from replacing
+      // it, and a Write card cannot say it. Such a call keeps its own name
+      // and shape; `null` means "do not map this one".
+      if (args.Append === true) return null
       return { ...keep, ...withDefined({ file_path: firstOf(args, 'TargetFile', 'Path'), content: firstOf(args, 'CodeContent', 'Content') }) }
     case 'edit_file':
     case 'replace_file_content':
       return { ...keep, ...withDefined({ file_path: firstOf(args, 'TargetFile', 'Path'), old_string: firstOf(args, 'TargetContent', 'Target'), new_string: firstOf(args, 'ReplacementContent', 'Replacement') }) }
-    case 'grep_search':
-      return { ...keep, ...withDefined({ pattern: firstOf(args, 'Query'), path: firstOf(args, 'SearchPath'), glob: firstOf(args, 'Includes') }) }
+    case 'grep_search': {
+      // The renderer interpolates `glob` as one string, so several filters
+      // would become one comma-joined --include that selects nothing they
+      // asked for. One filter maps; several keep their own field.
+      const includes = firstOf(args, 'Includes')
+      const list = Array.isArray(includes) ? includes : includes == null ? [] : [includes]
+      return { ...keep, ...withDefined({ pattern: firstOf(args, 'Query'), path: firstOf(args, 'SearchPath') }),
+        ...(list.length === 1 ? { glob: String(list[0]) } : list.length > 1 ? { Includes: includes } : {}) }
+    }
     case 'find_by_name':
       return { ...keep, ...withDefined({ pattern: firstOf(args, 'Pattern'), path: firstOf(args, 'SearchDirectory') }) }
-    case 'list_dir':
-      return { ...keep, ...withDefined({ pattern: '*', path: firstOf(args, 'DirectoryPath') }) }
     case 'search_web':
       return { ...keep, ...withDefined({ query: firstOf(args, 'query', 'Query'), domain: firstOf(args, 'domain') }) }
     default:
@@ -235,9 +257,13 @@ export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(
   if (!rawName) return events
   const base = toolBaseName(rawName)
   if (isNoise && isNoise(base)) return events
-  const mapped = AGY_NATIVE_NAME_MAP[rawName]
+  // A mapping that cannot carry the call's meaning returns null, and then the
+  // tool keeps its own name as well as its own arguments: a card that misstates
+  // what ran is worse than a plain one.
+  const normalized = AGY_NATIVE_NAME_MAP[rawName] ? agyNativeToolInput(rawName, args) : null
+  const mapped = normalized === null ? null : AGY_NATIVE_NAME_MAP[rawName]
   const tool = mapped || humanToolName(rawName)
-  const input = mapped ? agyNativeToolInput(rawName, args) : args
+  const input = mapped ? normalized : args
   const arg = input
     ? (input.toolSummary || input.toolAction || input.command || input.file_path || input.pattern || input.query || input.path || input.text || '')
     : ''
