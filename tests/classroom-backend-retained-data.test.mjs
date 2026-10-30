@@ -156,6 +156,17 @@ test('independent Classroom receives a real hand-in and refuses other persons wi
     const got = await meta.json()
     const stored = JSON.parse(originalMeta)
     for (const key of Object.keys(stored)) assert.deepEqual(got[key], stored[key], `retained recording ${key}`)
+    // This actual retained take has HTML snapshots, not a versioned SVG.
+    // It must refuse a requested SVG identity instead of reading today's page.
+    const svgUrl = recordingUrl + `/svg-page?shape=${encodeURIComponent(sticky.id)}&version=1234567`
+    const absentSvg = await request(svgUrl, 'returned')
+    assert.equal(absentSvg.status, 404)
+    assert.match((await absentSvg.json()).error, /not present in the readable saved recording/)
+    for (const who of ['foreign', 'anonymous']) {
+      const denied = await request(svgUrl, who)
+      assert.equal(denied.status, 403, `${who}: retained SVG recording gate`)
+      await denied.arrayBuffer()
+    }
     const audio = await request(recordingUrl + '/audio', 'returned')
     assert.equal(audio.status, 200)
     const audioBytes = fs.readFileSync(join(filesRoot, sticky.props.doc, 'recordings', `${sticky.props.recordingId}.audio`))

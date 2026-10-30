@@ -23,6 +23,7 @@ import { readBuildInfo } from './lib/build-info.mjs'
 import { readDocumentManifest } from './lib/document-manifest.mjs'
 import { classroomRecordingCourse } from './lib/classroom-recording-access.mjs'
 import { createClassroomAudioMaterializer } from './lib/recording-audio-clip.mjs'
+import { retainedRecordingSvg } from './lib/classroom-recorded-svg.mjs'
 
 /** A Classroom-only process: explicit storage, existing persons and room schema. */
 export function createClassroomBackend({ database, filesRoot, roomsRoot, readerUrls = [], buildInfoPath }) {
@@ -136,7 +137,7 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, readerU
   })
 
   const projects = express.Router()
-  const recordingPath = path => /^\/recording(?:s|-drafts|-draft\/[A-Za-z0-9_-]+(?:\/audio)?|\/[A-Za-z0-9_-]+(?:\/(?:audio|propose-interval|owner-interval|publish))?)?$/.test(path)
+  const recordingPath = path => /^\/recording(?:s|-drafts|-draft\/[A-Za-z0-9_-]+(?:\/(?:audio|svg-page))?|\/[A-Za-z0-9_-]+(?:\/(?:audio|svg-page|propose-interval|owner-interval|publish))?)?$/.test(path)
   projects.param('name', (req, res, next, name) => {
     try { files.documentName(name) } catch { return res.status(404).json({ error: 'Not found' }) }
     if (!files.knownDocument(name) && !recordingPath(req.path.slice(req.path.indexOf('/', 1)))) return res.status(404).json({ error: 'Classroom document not found' })
@@ -167,7 +168,23 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, readerU
     next()
   })
   const recordings = createRecordingRouter({ projectDir: files.projectDir, readProject: files.readProject,
-    standaloneClassroom: true, materializeAudioClip: createClassroomAudioMaterializer() })
+    standaloneClassroom: true, materializeAudioClip: createClassroomAudioMaterializer(),
+    sendRecordedSvg: async (req, res, recording, next) => {
+      try {
+        const name = req.params.name
+        const retained = await retainedRecordingSvg({ filesRoot, documentKey: name, recording,
+          shapeId: req.query.shape, version: req.query.version })
+        // Reuse the current exact page/solution gate as well as the recording
+        // gate above. A saved recording never grants another page or project.
+        req.docsAsset = { name, filePath: retained.file }
+        return privateClassroomDocs({ store, projectsDir: filesRoot, readProject: files.readProject, allowReaderShell: false,
+          sendAsset: (_req, response) => response.set('Cache-Control', 'private, no-store').type('image/svg+xml').sendFile(retained.path, { dotfiles: 'deny' }),
+        })(req, res, error => error ? next(error) : res.status(404).json({ error: 'The retained SVG page has no current Classroom page entitlement' }))
+      } catch (error) {
+        if (error.status) return res.status(error.status).json({ error: error.message })
+        return next(error)
+      }
+    } })
   recordings.param('id', (_req, res, next, id) => /^[A-Za-z0-9_-]{1,128}$/.test(id) ? next() : res.status(400).json({ error: 'Invalid recording id' }))
   projects.use(recordings)
   projects.get('/:name/shapes', async (req, res) => {

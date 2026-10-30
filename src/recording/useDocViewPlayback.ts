@@ -19,6 +19,7 @@ import { segmentAt, splicePrelude, type AudioSegment } from './prelude'
 import { syncSegmentAudio } from './segmentAudio'
 import { privateCredentials } from '../classroom/privateTransport'
 import { ExportPlayback } from './exportPlayback'
+import type { RecordingPageContext } from './RecordingDocumentContext'
 
 /**
  * `HTMLMediaElement.HAVE_METADATA` — enough of the track has loaded for
@@ -33,6 +34,7 @@ export type LoadedRecording = RecordingMeta & {
 }
 
 export interface DocViewPlayback {
+  recordingContext: RecordingPageContext | null
   loadError: string | null
   reload: () => void
   meta: LoadedRecording | null
@@ -87,6 +89,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   const restAtEnd = !!view.restAtEnd
 
   const [meta, setMeta] = useState<LoadedRecording | null>(null)
+  const [recordingContext, setRecordingContext] = useState<RecordingPageContext | null>(null)
   const [store, setStore] = useState<TLStore | null>(null)
   const [currentMs, setCurrentMs] = useState(0)
   const [playing, setPlaying] = useState(false)
@@ -114,13 +117,19 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   useEffect(() => {
     setLoadError(null)
     setMeta(null)
+    setRecordingContext(null)
     setStore(null)
     if (!recordingId) {
       return
     }
     let cancelled = false
     const shapeUtils = documentShapeUtils()
-    const load = (id: string) => exporting ? exporting.load(projectName, id) : getRecording(projectName, id, privateDraft)
+    const originals: RecordingPageContext['recordings'] = []
+    const load = async (id: string) => {
+      const recording = await (exporting ? exporting.load(projectName, id) : getRecording(projectName, id, privateDraft))
+      if (recording) originals.push({ id, recording })
+      return recording
+    }
     void load(recordingId)
       .then(recording => {
         if (!recording) throw new Error('The requested recording is missing (HTTP 404).')
@@ -141,6 +150,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
           return el
         })
         setMeta(recording)
+        setRecordingContext({ doc: projectName, privateDraft, recordings: originals })
         setStore(frozenPlaybackStore(recording, shapeUtils))
         setCurrentMs(restAtEnd ? recording.duration_ms : 0)
         setPlaying(false)
@@ -327,6 +337,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   }, [meta, viewCamera?.x, viewCamera?.y, viewCamera?.z, restAtEnd])
 
   return {
+    recordingContext,
     loadError,
     reload: () => setLoadAttempt(attempt => attempt + 1),
     meta,

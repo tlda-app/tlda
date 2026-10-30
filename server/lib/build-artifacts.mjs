@@ -3,6 +3,8 @@ import { execFile } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import lockfile from 'proper-lockfile'
 import { getProjectsDir } from './project-store.mjs'
+import { slug } from '../../shared/build-artifact-slug.mjs'
+export { slug } from '../../shared/build-artifact-slug.mjs'
 
 // One process for every unchanged file: clone the previous build's file with
 // clonefile(2), then copy the new staged file's metadata onto the clone
@@ -72,8 +74,6 @@ json.dump(results, sys.stdout)
  * under the projects directory, beside the project rather than in its source or
  * its published output.
  */
-
-export const slug = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '').replace(/[^A-Za-z0-9._-]+/g, '_')
 
 // A retained build's own identity, distinct from the revision it was built
 // from. Two builds of the SAME revision are two builds -- a rebuild after a

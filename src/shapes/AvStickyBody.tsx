@@ -356,7 +356,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
       data-native-marking={nativeMarking ? 'true' : undefined} style={{ width: w, height: h }}>
       <div className="tlda-av-sticky-ink" style={{ height: inkH, background: marked && playerEditor ? stickyPlayerBackground(playerEditor) : undefined }}>
         {store && shapeUtils ? (
-          <RecordingDocumentContext.Provider value={doc}><InPlayer.Provider value={{ events: meta?.events ?? [], currentMs, playing }}>
+          <RecordingDocumentContext.Provider value={playback.recordingContext}><InPlayer.Provider value={{ events: meta?.events ?? [], currentMs, playing }}>
             <Tldraw
               store={store}
               user={playerUser}

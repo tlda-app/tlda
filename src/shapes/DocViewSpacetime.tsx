@@ -50,7 +50,7 @@ export function DocViewSpacetimeBody({ playback, height }: { playback: DocViewPl
   }
   return (
     <div className="docview-spacetime-canvas" style={{ height }}>
-      <RecordingDocumentContext.Provider value={meta?.doc || null}><Tldraw
+      <RecordingDocumentContext.Provider value={playback.recordingContext}><Tldraw
         store={store}
         shapeUtils={shapeUtils}
         licenseKey={LICENSE_KEY}

@@ -36,7 +36,7 @@ export function sendRecordingAudio(res, audioPath, metaPath) {
   })
 }
 
-export function createRecordingRouter({ projectDir, readProject, materializeAudioClip, standaloneClassroom = false } = {}) {
+export function createRecordingRouter({ projectDir, readProject, materializeAudioClip, standaloneClassroom = false, sendRecordedSvg = null } = {}) {
   if (typeof projectDir !== 'function' || typeof readProject !== 'function') throw new Error('Recording storage requires an explicit document directory and reader')
   const router = Router()
   // --- Lecture recordings (voice-classroom M1) ---
@@ -349,6 +349,19 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
     const recording = JSON.parse(readFileSync(metaPath, 'utf8'))
     res.json({ ...recording, publication: readRecordingPublication(dir, recording.id), privateDraft: true })
   })
+
+  if (standaloneClassroom && sendRecordedSvg) {
+    router.get('/:name/recording-draft/:id/svg-page', requireRecordingAccess, (req, res, next) => {
+      const recording = readRecordingMeta(recordingsDir(req.params.name), req.params.id)
+      return sendRecordedSvg(req, res, recording, next)
+    })
+    router.get('/:name/recording/:id/svg-page', publicationRead, (req, res, next) => {
+      const dir = recordingsDir(req.params.name)
+      const publication = readRecordingPublication(dir, req.params.id)
+      if (publication?.state !== 'published') return res.status(404).json({ error: 'Recording not found' })
+      return sendRecordedSvg(req, res, clipRecordingData(readRecordingMeta(dir, req.params.id), publication), next)
+    })
+  }
 
   // Serve a recording's audio without reading it into memory.
   //

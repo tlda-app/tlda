@@ -9,7 +9,7 @@ const outputPage = file => String(file || '').replace(/^(?:app\/book|static\/boo
 
 // Only recorded private pages and their render dependencies remain mounted.
 // Existing classroom predicates authorize those pages before legacy serving.
-export function privateClassroomDocs({ store, projectsDir, readProject, allowReaderShell = true, sendPages = (_req, res, pages) => res.json(pages), sendManifest = null }) {
+export function privateClassroomDocs({ store, projectsDir, readProject, allowReaderShell = true, sendPages = (_req, res, pages) => res.json(pages), sendManifest = null, sendAsset = null }) {
   return async (req, res, next) => {
     const refuse = () => res.status(404).json({ error: 'Not found' })
     const asset = req.docsAsset
@@ -88,6 +88,7 @@ export function privateClassroomDocs({ store, projectsDir, readProject, allowRea
           req.classroomPrivateEmbeddedHtml = !owners.some(owner => owner.page.file === relative)
           return next()
         }
+        if (sendAsset) return sendAsset(req, res)
         return res.set('Cache-Control', 'private, no-store').sendFile(path.resolve(resolved), { dotfiles: 'allow' })
       }) : refuse()
     } catch (error) {
