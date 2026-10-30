@@ -1,7 +1,9 @@
 import { Router, urlencoded } from 'express'
 import { ClassroomStore } from '../lib/classroom-store.mjs'
 import { extractToken, resolveIdentity, requireRead } from '../lib/auth.mjs'
-import { embeddedClassroomToken, installClassroomReaderSessionRoutes, sendClassroomReaderRefusal, validatedReaderReturn } from '../lib/classroom-reader-session.mjs'
+import { approvedReaderOrigins, requestOrigin, embeddedClassroomToken, installClassroomReaderSessionRoutes, sendClassroomReaderRefusal, validatedReaderReturn } from '../lib/classroom-reader-session.mjs'
+import { injectBridge } from '../lib/html-injector.mjs'
+import { privatePageCapturePolicy, privatePageIdentityHeaders } from '../lib/private-page-policy.mjs'
 import { join } from 'node:path'
 import { zipSync, unzipSync } from 'fflate'
 import { buildClassroomExport } from '../lib/classroom-export.mjs'
@@ -305,9 +307,10 @@ export async function serveReceivedClassroomSubmission(req, res, next) {
   res.set('Cache-Control', 'private, no-store')
   const artifact = store.submissionArtifact(name)
   if (!artifact) return res.status(404).json({ error: 'The received archive is missing' })
-  if (filePath === 'page-info.json') {
-    return res.json([{ file: artifact.pagePath, format: 'html', title: artifact.title || owner.assignmentId }])
-  }
+  // Same initial scrolling-page bounds as the HTML builder; the bridge reports
+  // the rendered extent after load. This is view metadata, not a server build.
+  const page = { file: artifact.pagePath, width: 1041, height: 1000, format: 'html', title: artifact.title || owner.assignmentId }
+  if (filePath === 'page-info.json') return res.json([page])
   // Owners/instructors can follow relative downloads too. A common-layer
   // rendered-document grant does not open the student's authored source.
   if (!ownsStudent(principal, owner.studentId, store, owner.courseId)
@@ -322,6 +325,14 @@ export async function serveReceivedClassroomSubmission(req, res, next) {
   try { files = unzipSync(new Uint8Array(await submissionFiles.read(name, `${match[1]}.zip`)), { filter: entry => entry.name === entryPath }) }
   catch (error) { return res.status(error.code === 'ENOENT' ? 404 : 500).json({ error: `The stored submission ZIP could not be read: ${error.message}` }) }
   if (!Object.hasOwn(files, entryPath) || entryPath.endsWith('/')) return res.status(404).json({ error: 'Not found' })
+  if (/\.html?$/i.test(entryPath)) {
+    const bytes = Buffer.from(files[entryPath])
+    const parentOrigins = [...new Set([new URL(requestOrigin(req)).origin, ...approvedReaderOrigins(req)])]
+    const capturePolicy = privatePageCapturePolicy({ store, principal, parentOrigins, documentKey: name,
+      file: filePath, resolvedFile: filePath, bytes, pages: [{ ...page, file: filePath }] })
+    res.set(privatePageIdentityHeaders(capturePolicy))
+    return res.type('html').send(injectBridge(bytes.toString('utf8'), `/docs/${encodeURIComponent(name)}/`, '', { privatePageCapture: capturePolicy }))
+  }
   return res.type(entryPath).send(Buffer.from(files[entryPath]))
 }
 

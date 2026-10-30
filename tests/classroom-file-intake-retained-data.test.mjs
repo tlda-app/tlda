@@ -14,6 +14,7 @@ import { createClassroomRouter, serveReceivedClassroomSubmission } from '../serv
 import { canonicalizeDocsRequest } from '../server/lib/classroom-doc-assets.mjs'
 import { createClassroomSubmissionFiles } from '../server/lib/classroom-submission-files.mjs'
 import { submittedPageIdentities, buildClassroomExport } from '../server/lib/classroom-export.mjs'
+import { PRIVATE_PAGE_IDENTITY_HEADER } from '../shared/private-page-capture.mjs'
 
 // Inputs are a SQLite backup of retained Classroom data and a real hand-in
 // built by the producer. No authored page or generated classroom fixture is a
@@ -118,7 +119,15 @@ test('retained data survives migration and unregistered intake stays private and
   assert.equal(store.getAssignment(assignmentId), null, 'Intake manufactured a registration row')
   assert.equal(store.submissionDocumentOwner(receipt.contentRef).courseId, student.courseId)
   assert.equal(digest(await submissionFiles.read(receipt.contentRef, receipt.archiveFile)), digest(archive))
-  assert.equal(await (await request(receipt.pageUrl)).text(), Buffer.from(entries[pagePath]).toString())
+  const viewed = await request(receipt.pageUrl)
+  assert.equal(JSON.parse(viewed.headers.get(PRIVATE_PAGE_IDENTITY_HEADER)).pageSha256, digest(entries[pagePath]))
+  const viewedHtml = await viewed.text()
+  assert.ok(viewedHtml.includes('tlda-private-page-capture'), 'Received HTML bypassed the existing viewer instrumentation')
+  assert.ok(viewedHtml.includes(Buffer.from(entries[pagePath]).toString().split('<body')[1].split('</body>')[0]))
+  const info = await (await request(`/docs/${receipt.contentRef}/page-info.json`)).json()
+  assert.equal(info[0].file, receipt.pagePath)
+  assert.equal(info[0].width, 1041)
+  assert.equal(info[0].height, 1000)
   const resource = Object.keys(entries).find(name => /\.(?:png|svg|css)$/i.test(name))
   assert.ok(resource, 'Use a real built hand-in with a figure or stylesheet')
   const resourceUrl = `/docs/${receipt.contentRef}/${submissionFiles.pagePath(receipt.archiveFile, resource).split('/').map(encodeURIComponent).join('/')}`
@@ -145,7 +154,7 @@ test('retained data survives migration and unregistered intake stays private and
   assert.equal(secondReceipt.contentRef, receipt.contentRef)
   assert.notEqual(secondReceipt.archiveFile, receipt.archiveFile)
   assert.equal(digest(Buffer.from(await (await request(receipt.archiveUrl)).arrayBuffer())), digest(archive), 'Earlier receipt lost its original archive')
-  assert.equal(await (await request(receipt.pageUrl)).text(), Buffer.from(entries[pagePath]).toString(), 'Earlier page receipt stopped working')
+  assert.equal(await (await request(receipt.pageUrl)).text(), viewedHtml, 'Earlier page receipt stopped working')
   const receivedDirectory = path.join(storageRoot, receipt.contentRef, 'received')
   const acceptedFiles = fs.readdirSync(receivedDirectory).sort()
   assert.equal(acceptedFiles.length, 2)

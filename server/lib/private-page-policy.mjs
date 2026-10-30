@@ -23,7 +23,7 @@ export function privatePageCapturePolicy({ store, principal, parentOrigins, docu
   if (!ownsSubmission && !instructs) return null
   // An instructor also reads a submission that is marked but not yet returned.
   const submission = store.getSubmission(owner.assignmentId, owner.studentId, { includeDrafts: instructs })
-  const assignment = store.getAssignment(owner.assignmentId)
+  const assignment = store.workAssignment(owner.assignmentId, owner.courseId, { studentId: owner.studentId })
   if (!assignment || assignment.courseId !== owner.courseId || submission?.contentRef !== documentKey) return null
   if (!Array.isArray(pages) || !pages.some(page => page.file === file) || !file.endsWith('.html')) return null
   const native = pages.find(page => page.file === resolvedFile)
