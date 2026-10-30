@@ -55,15 +55,8 @@ authority before recovery startup and verifies recovery. It does not change
 code, secrets, network exposure or supervision. A dry run changes no role file
 or process. Code deployment remains the existing guarded Git deployment.
 
-The same scoped apply accepts removal of the retired `notifications` section
-alone, for either `--env testing` or `--env preview-store`. It refuses adding or
-changing that section, mixing the removal with another setting change, or
-retiring it when the declared and installed sections differ. Notification
-acknowledgment uses `broker.ackWait`; retirement does not change that setting.
-Apply the cleaned private declaration and verify the installed configuration
-before removing the old section's acceptance from the server schema. The role's
-startup copies its private declarations again, so editing only an installed
-copy does not retire the setting.
+Notification acknowledgment uses `broker.ackWait`. The retired `notifications`
+section is no longer accepted by the server configuration schema.
 
 A `broker`-only change is also accepted, alone, with the same readback and
 rollback. The server reads this section to construct its notification broker

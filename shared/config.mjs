@@ -794,7 +794,7 @@ export function saveMachineId(id) {
 }
 
 // How old a notification can be and still justify starting a process.
-// A duration with a unit, the same shape as notifications.ackTimeout.
+// A duration with a unit, parsed by the shared parseDurationMs grammar.
 // Absent = 20m. Omit the key to keep the default; there is no "off".
 export function getNotificationWakeMaxAgeMs() {
   const declared = loadDaemonYaml().notificationWakeMaxAge

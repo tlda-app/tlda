@@ -194,7 +194,11 @@ over a daemon address sends the older one `daemon-evict` naming its own boot.
 | an MCP | Its notices wait on its consumers; the server reports `no-channel` to its daemon on the next notice. |
 | a handler | The record is redelivered with backoff, then given up on, logged, and kept in `UP_FAILED`. |
 
-## Cutover
+## Original broker cutover (historical)
+
+The stages below record the original rollout and its temporary compatibility
+window. Current releases read `broker:` and reject the retired `notifications:`
+section. Notification acknowledgment is configured by `broker.ackWait`.
 
 There is one path, so the release that carries the broker is the cutover:
 `/ws/fleet-daemon` answers 410 and a daemon or MCP that has not moved hears

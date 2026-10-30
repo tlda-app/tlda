@@ -72,9 +72,8 @@ export function batchUnitMissing(policy) {
 
 // The unit-bearing duration grammar, on its own so there is one of it.
 //
-// It was inlined in `parseBatchWindowMs` and is now also what `server.yaml`'s
-// `notifications.ackTimeout` accepts. Two parsers for one notation is how the
-// unit rule ends up enforced in one place and not the other — and the rule is
+// Shared by batch windows and configured broker durations. Separate parsers
+// let the unit rule be enforced in one place and not the other — and the rule is
 // the point: the unit is part of the value, so a bare `5` is an error rather
 // than a default in some unit the reader has to guess.
 //

@@ -100,16 +100,6 @@ export function validateCloudLaunchChange(before, after) {
 
 export function validateMacRoleConfigChange(before, after) {
   if (isDeepStrictEqual(before, after)) { validateServerConfigTopLevel(after); return { added: [] } }
-  if (!isDeepStrictEqual(before.notifications, after.notifications)) {
-    validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
-    const { notifications: _retired, ...oldRest } = before
-    const { notifications: _next, ...newRest } = after
-    if (!Object.hasOwn(before, 'notifications') || Object.hasOwn(after, 'notifications')
-      || !isDeepStrictEqual(oldRest, newRest)) {
-      throw new Error('Notification retirement may only remove the inert notifications section, preserving every other role setting')
-    }
-    return { added: [], notificationsRetired: true }
-  }
   if (!isDeepStrictEqual(before.deepgramDirectUrl, after.deepgramDirectUrl)) {
     validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
     const { deepgramDirectUrl: previousDirect, ...oldRest } = before
@@ -453,7 +443,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   const { source, installed } = target
   const before = readFileSync(source, 'utf8'), after = file ? readFileSync(file, 'utf8') : before
   const oldConfig = YAML.parse(before), newConfig = YAML.parse(after)
-  const { added, removed = [], addedMachines = [], launchChanged = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false, voiceDirectCleared = false, notificationsRetired = false } = validateMacRoleConfigChange(oldConfig, newConfig)
+  const { added, removed = [], addedMachines = [], launchChanged = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false, voiceDirectCleared = false } = validateMacRoleConfigChange(oldConfig, newConfig)
   // A launch routine's fire token, taken from this apply's own environment, is
   // written to its own secret file; each file's prior content (or absence) is
   // held in memory for rollback.
@@ -462,9 +452,6 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
     launchChanged.map(name => newConfig.cloudMachines[name].launch).filter(Boolean).map(launch => ({ name: launch.tokenEnv, value: environment[launch.tokenEnv] })),
     launchChanged.length ? readFileSync(join(role, 'config/imac.env'), 'utf8') : '')
   const liveConfig = YAML.parse(readFileSync(installed, 'utf8'))
-  if (notificationsRetired && !isDeepStrictEqual(liveConfig.notifications, oldConfig.notifications)) {
-    throw new Error('Declared and installed retired notification settings differ before apply')
-  }
   if (!isDeepStrictEqual(liveConfig.hostedEvents, oldConfig.hostedEvents)) throw new Error('Declared and installed hosted bindings differ before apply')
   if (!isDeepStrictEqual(liveConfig.cloudMachines, oldConfig.cloudMachines)) throw new Error('Declared and installed cloud machines differ before apply')
   if (!isDeepStrictEqual(liveConfig.diskHealth, oldConfig.diskHealth)) throw new Error('Declared and installed disk health settings differ before apply')
@@ -487,7 +474,6 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   }
   console.log(`Role: ${role}; environment: ${envName}; revision: ${sha}; changed configuration files: ${rows.length}`)
   for (const row of rows) console.log(`  ${row.source} -> ${row.installed}`)
-  if (notificationsRetired) console.log('  Remove the inert notifications section only; broker acknowledgment settings stay unchanged.')
   if (diskHealthChanged) console.log('  Change disk health settings only; thresholds and recipients remain fixed by the installed schema.')
   if (brokerChanged) console.log(`  Change broker settings only (${newConfig.broker ? 'set' : 'removed'}). Restart and verify the declared broker and server using the existing password in config/secrets/${newConfig.broker?.passwordEnv || 'TLDA_BROKER_PASSWORD'}; no password is changed.`)
   if (ownerLabelEnrollmentChanged) console.log('  Change owner-controlled label policy only. Labels are unverified: the same bearer can select other labels or use a fresh label after revocation while capacity remains.')

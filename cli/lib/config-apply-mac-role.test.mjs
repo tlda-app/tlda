@@ -54,16 +54,6 @@ test('role voice apply can remove only the direct endpoint and keeps the local b
 })
 const desired = () => ({ ...structuredClone(before), hostedEvents: { ...structuredClone(before.hostedEvents), bindings: [...structuredClone(before.hostedEvents.bindings), binding('fleet:new', 'session_new')] } })
 
-test('retired notification configuration can only be removed alone', () => {
-  for (const roleConfig of [structuredClone(before), { tokenGating: true }]) {
-    const current = { ...roleConfig, notifications: { ackTimeout: '5s' } }
-    assert.deepEqual(validateMacRoleConfigChange(current, roleConfig), { added: [], notificationsRetired: true })
-    assert.throws(() => validateMacRoleConfigChange(roleConfig, current), /may only remove/)
-    assert.throws(() => validateMacRoleConfigChange(current, { ...roleConfig, notifications: { ackTimeout: '10s' } }), /may only remove/)
-    assert.throws(() => validateMacRoleConfigChange(current, { ...roleConfig, tokenGating: false }), /preserving every other/)
-  }
-})
-
 const openaiBefore = () => ({ ...structuredClone(before), hostedEvents: { ...structuredClone(before.hostedEvents), bindings: [
   ...structuredClone(before.hostedEvents.bindings),
   { recipientId: 'fleet:parent', hostedThreadId: 'existing-parent-task', tokenEnv: 'OPENAI_TOKEN', documentRead: true, fleetRead: true, fleetChat: { mode: 'local' } },

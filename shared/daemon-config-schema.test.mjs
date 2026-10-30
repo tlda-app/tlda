@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { validateStrictEnvironments } from './daemon-config-schema.mjs'
+import { validateServerConfigTopLevel, validateStrictEnvironments } from './daemon-config-schema.mjs'
 import { checkRuntimeRoot, readCheckoutSha, resolveRuntimeRootForEnv, runtimeRootsMatch, runtimeStampLine, RUNTIME_STAMP_TOKEN } from './runtime-root.mjs'
 
 const BASE = {
@@ -25,6 +25,11 @@ const withRoot = (env, root) => {
   next.values[env].runtimeRoot = root
   return next
 }
+
+test('retired notification configuration is refused rather than silently accepted', () => {
+  assert.doesNotThrow(() => validateServerConfigTopLevel({}))
+  assert.throws(() => validateServerConfigTopLevel({ notifications: { ackTimeout: '5s' } }), /unknown.*notifications/i)
+})
 
 test('absent runtimeRoot validates and resolves to the module-location fallback', () => {
   const values = validateStrictEnvironments(structuredClone(BASE))

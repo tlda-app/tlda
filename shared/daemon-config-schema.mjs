@@ -135,11 +135,6 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // daemon.yaml because the server is not allowed to read daemon.yaml, and
   // minting happens on the server.
   'subscriptions',
-  // Retired with the acknowledged notice the broker replaced
-  // (docs/messaging-broker.md): nothing reads it. Accepted for one release so
-  // the server.yaml in place at the broker cutover still loads; removed once
-  // that file no longer carries it.
-  'notifications',
   // Optional server-owned email notification transport. Contact bindings stay
   // private here; roster and chat APIs expose only delivery state.
   'email',
@@ -375,21 +370,6 @@ export function validateServerConfigTopLevel(root, label = 'server config') {
   for (const key of ['tokenGating', 'tokensFromEnvironmentOnly', 'exposeHostedEndpoint']) {
     if (config[key] !== undefined && typeof config[key] !== 'boolean') {
       throw new Error(`${label}: "${key}" must be a boolean`)
-    }
-  }
-  // The retired `notifications` section keeps its old shape check while it is
-  // tolerated, so a file that loaded before the cutover loads after it.
-  if (config.notifications !== undefined) {
-    if (!isRecord(config.notifications)) {
-      throw new Error(`${label}: "notifications" must be an object, e.g. { ackTimeout: 2s }`)
-    }
-    const extra = Object.keys(config.notifications).filter(key => key !== 'ackTimeout')
-    if (extra.length) {
-      throw new Error(`${label}: notifications supports only ackTimeout; unknown key(s): ${extra.join(', ')}`)
-    }
-    const ackTimeout = config.notifications.ackTimeout
-    if (ackTimeout !== undefined && !parseDurationMs(ackTimeout)) {
-      throw new Error(`${label}: notifications.ackTimeout must be a duration WITH A UNIT (e.g. 2s, 250ms); got ${JSON.stringify(ackTimeout)}`)
     }
   }
   if (config.broker !== undefined) validateBrokerConfig(config.broker, label)
