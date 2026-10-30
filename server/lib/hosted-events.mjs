@@ -351,9 +351,25 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     await mutate(binding.key, async () => {
       const latest = await fleetStore.getHostedEventSubscription(row.id)
       if (!latest || latest.binding_key !== binding.key || latest.url !== row.url || latest.secret !== row.secret) return
+      if (!await isCurrentCallback(binding, latest)) return
       if (latest.expires_at >= now() + GRANT_MS) return
       await fleetStore.putHostedEventSubscription({ ...latest, expires_at: now() + GRANT_MS })
     })
+  }
+
+  // Is this still the recipient's one callback? An expired row is not active,
+  // so subscribe will accept a different destination beside it, and renewing
+  // the old one would leave two live callbacks where the contract allows one.
+  // This has to be asked INSIDE the binding's serialized section and after any
+  // network round trip, because a replacement can land while a challenge is in
+  // flight -- a snapshot taken before it is already stale
+  // (pic-route-reviewer, 9992889). subscribe mutates under the same key, so
+  // the two cannot interleave. A tie is ambiguous and nothing is renewed.
+  async function isCurrentCallback(binding, row) {
+    const rows = await fleetStore.listHostedEventSubscriptions(binding.recipientId, binding.key)
+    const furthest = rows.reduce((best, value) => (!best || value.expires_at > best.expires_at ? value : best), null)
+    if (!furthest || rows.filter(value => value.expires_at === furthest.expires_at).length > 1) return false
+    return furthest.id === row.id
   }
 
   // Rebuild the owner-label bindings this server already registered. The
@@ -396,12 +412,9 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     for (const row of stored) {
       const binding = bindings.get(row.recipient_id)
       if (!binding || binding.key !== row.binding_key || !await allowed(binding)) { skipped++; continue }
-      // Only the recipient's current callback. An expired row is not active,
-      // so subscribe will accept a different destination alongside it, and
-      // re-proving the old one would put back a destination that was
-      // deliberately replaced -- two live callbacks where the contract allows
-      // one. The current row is the one with the furthest grant; a tie is
-      // ambiguous and nothing is proved.
+      // A cheap skip for a destination that was already superseded when the
+      // sweep started, so no challenge is spent on it. It is NOT the guard --
+      // isCurrentCallback asks again after the challenge, under the lock.
       const siblings = stored.filter(other => other.binding_key === row.binding_key && other.id !== row.id)
       if (siblings.some(other => other.expires_at >= row.expires_at)) { skipped++; continue }
       if (row.expires_at > now() + REFRESH_LEAD_MS) { skipped++; continue }
@@ -416,11 +429,17 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
         log?.info?.(`[hosted-events] dropped callback for ${row.recipient_id}: ${error.data?.reason || error.message}`)
         continue
       }
+      let renewed = false
       await mutate(binding.key, async () => {
         const latest = await fleetStore.getHostedEventSubscription(row.id)
         if (!latest || latest.binding_key !== binding.key || latest.url !== row.url || latest.secret !== row.secret) return
+        // Asked again here, after the challenge: a replacement can be
+        // subscribed while that round trip is in flight.
+        if (!await isCurrentCallback(binding, latest)) return
         await fleetStore.putHostedEventSubscription({ ...latest, expires_at: now() + GRANT_MS, verified_until: now() + 300000 })
+        renewed = true
       })
+      if (!renewed) { skipped++; continue }
       proved++
       log?.info?.(`[hosted-events] re-proved callback for ${row.recipient_id}, grant runs to ${new Date(now() + GRANT_MS).toISOString()}`)
     }

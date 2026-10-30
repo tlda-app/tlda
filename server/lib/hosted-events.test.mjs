@@ -803,3 +803,40 @@ test('the sweep still re-proves the only callback a recipient has', async t => {
   assert.equal(outcome.proved, 1)
   assert.ok(f.store.listHostedEventSubscriptions(recipient, f.binding.key)[0].expires_at > before.expires_at)
 })
+
+test('a replacement subscribed while a challenge is in flight wins', async t => {
+  // pic-route-reviewer, 9992889. The sweep picks A, spends ten seconds on its
+  // challenge, and B is subscribed in the meantime. A snapshot taken before
+  // the challenge is already stale, so the question has to be asked again
+  // under the binding's lock, after the round trip.
+  let clock = Date.now()
+  let subscribeDuringChallenge = null
+  const f = await fixture(t, {
+    now: () => clock,
+    post: async (url, request) => {
+      const body = JSON.parse(request.body)
+      if (body.type !== 'verification') return { status: 202, body: '' }
+      // The first challenge belongs to the sweep; race a replacement into it.
+      if (subscribeDuringChallenge) {
+        const run = subscribeDuringChallenge
+        subscribeDuringChallenge = null
+        await run()
+      }
+      return { status: 200, body: JSON.stringify({ challenge: body.challenge }) }
+    },
+  })
+  await f.service.subscribe(f.binding, { ...params(), ttlMs: 60000 })
+  const first = f.store.listHostedEventSubscriptions(recipient, f.binding.key)[0]
+  clock += 61_000
+
+  subscribeDuringChallenge = async () => {
+    clock += 1
+    await f.service.subscribe(f.binding, { ...params(), delivery: { ...params().delivery, url: 'https://callback.example/second' } })
+  }
+  const outcome = await f.service.reproveExpiringCallbacks()
+  assert.equal(outcome.proved, 0, 'the raced-out destination must not be renewed')
+  const after = f.store.listHostedEventSubscriptions(recipient, f.binding.key)
+  assert.deepEqual(after.filter(row => row.expires_at > clock).map(row => row.url),
+    ['https://callback.example/second'], 'only the replacement may be live')
+  assert.equal(after.find(row => row.id === first.id).expires_at, first.expires_at)
+})
