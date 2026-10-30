@@ -103,8 +103,22 @@ viewof georgia_source = Inputs.radio(["Drawing", "Typed"], {
 ```
 
 Then read the drawn rows or the typed ones according to that choice. Both
-paths should reach the same R data frame, so every figure and number
-downstream is written once.
+paths have to reach the same rows, so every figure and number downstream is
+written once and cannot disagree with itself.
+
+The typed control can be a `{webr}` editable cell defining a data frame, when
+the lesson's calculations are in R, or plain OJS inputs when they are not.
+Prefer whichever has fewer moving parts: the typed path exists for the moment
+the app has already failed, and a fallback that needs more of the stack
+standing than the thing it replaces is not a fallback.
+
+**Give the reader somewhere to type before you tell them to.** The standalone
+copy adds a line under each grid saying it cannot be drawn on, and adds "Enter
+the data below instead" only when the slide really carries a control. A page
+whose grid is its only way in produces a copy that says, correctly, that there
+is nothing to do — which is a working disconnection notice and not a usable
+lesson. If the lesson matters when the app is down, the typed control is not
+optional.
 
 ## Saying the sampling mechanism in card terms
 

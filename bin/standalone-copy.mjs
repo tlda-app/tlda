@@ -59,15 +59,37 @@ const STANDALONE_SCRIPT = `
   if (!grids.length) return
   const names = grids.map(el => el.getAttribute('data-ojs-name'))
 
-  const note = el => {
-    if (el.querySelector('.canvas-marks-standalone-note')) return
-    const p = document.createElement('p')
-    p.className = 'canvas-marks-standalone-note'
-    p.style.cssText = 'font-size:.75em;opacity:.75;margin:.2em 0 0;text-align:center'
-    p.textContent = 'This copy is not connected to the app, so the grid cannot be drawn on. Enter the data below instead.'
-    el.append(p)
+  // SAY ONLY WHAT IS TRUE OF THIS PAGE. The note used to promise "enter the
+  // data below instead" on every grid, including pages that offer nowhere to
+  // enter it -- which leaves a reader hunting for a control that does not
+  // exist, at the exact moment the app has already let them down. The second
+  // sentence is added only when the slide really does carry something to type
+  // into.
+  const offersEntry = el => {
+    const slide = el.closest('section') || document.body
+    return !!slide.querySelector('input, textarea, select, .exercise-editor')
   }
-  grids.forEach(note)
+  const CANNOT_DRAW = 'This copy is not connected to the app, so the grid cannot be drawn on.'
+  const AND_TYPE = ' Enter the data below instead.'
+  const note = el => {
+    let p = el.querySelector('.canvas-marks-standalone-note')
+    if (!p) {
+      p = document.createElement('p')
+      p.className = 'canvas-marks-standalone-note'
+      p.style.cssText = 'font-size:.75em;opacity:.75;margin:.2em 0 0;text-align:center'
+      el.append(p)
+    }
+    // Re-checked rather than decided once: the typed control is built by the
+    // page's own OJS, which has not run when this script first does, so a
+    // single early look would report every page as having nowhere to type.
+    p.textContent = CANNOT_DRAW + (offersEntry(el) ? AND_TYPE : '')
+  }
+  let notePasses = 20
+  const renote = () => {
+    grids.forEach(note)
+    if (--notePasses > 0) setTimeout(renote, 500)
+  }
+  renote()
 
   // The OJS runtime arrives with the page's own scripts, so take the names
   // as soon as it is there rather than guessing at a moment.
