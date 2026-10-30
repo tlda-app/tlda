@@ -34,6 +34,15 @@ function remote(app, machine, code) {
 const readPair = (app, machine) => JSON.parse(remote(app, machine,
   `import {readFileSync} from 'node:fs';const dir='/app/server/persist/tlda-config';process.stdout.write(JSON.stringify(Object.fromEntries(['server.yaml','daemon.yaml'].map(f=>[f,readFileSync(dir+'/'+f).toString('base64')]))));`))
 
+/** A direct receiver call has no Git push to transfer its source objects. */
+export function prepareFlyReaderRevision({ canonicalRepo, deployRoot, deployment, sourceRevision, previousRevision }) {
+  const target = join(deployRoot, deployment)
+  if (git(canonicalRepo, 'rev-parse', 'refs/heads/main') !== sourceRevision
+    || git(target, 'rev-parse', 'refs/heads/main') !== previousRevision) throw new Error('Pinned source or deployment revision changed before reader apply')
+  git(target, 'fetch', '--no-tags', '--no-write-fetch-head', canonicalRepo, sourceRevision)
+  git(target, 'cat-file', '-e', `${sourceRevision}^{commit}`)
+}
+
 export function verifyFlyReaderPrecondition(operation) {
   const current = appMachines(operation.app)
   if (current.length !== 1 || current[0].id !== operation.machine.id || current[0].state !== 'started'
@@ -106,6 +115,7 @@ export async function applyFlyReaderConfig({ file, expectedServer, expectedDaemo
   if (git(root, 'rev-parse', 'HEAD') !== sha || !readFileSync(source).equals(server)
     || !readFileSync(join(dirname(source), 'daemon.yaml')).equals(daemon)) throw new Error('Prepared source changed before apply')
   verifyFlyReaderPrecondition(JSON.parse(request))
+  prepareFlyReaderRevision(JSON.parse(request))
   await new Promise((resolve, reject) => {
     const child = spawn(join(deployRoot, deployment, 'hooks/pre-receive'), [], {
       cwd: root, env: { ...process.env, GIT_DIR: join(root, '.git'), TLDA_READER_CONFIG_APPLY: operation,
