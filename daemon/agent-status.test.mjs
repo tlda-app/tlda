@@ -17,6 +17,7 @@ function scanner({ panes, now }) {
     isConnected: () => true,
     statusScanMs: 1000,
     setIntervalFn: () => ({ unref() {} }),
+    listSessions: async () => ({ sessions: ['fleet-a'] }),
     capturePane: async () => ({ stdout: panes.shift() || '' }),
     ...(now ? { now } : {}),
   })
@@ -179,7 +180,7 @@ test('a restart arms every observable binding, so an agent doing nothing still r
   const { status, sent } = scanner({ panes: Array(6).fill('❯\n? for shortcuts') })
 
   status.start()
-  status.armAllObservable()         // the welcome sweep; nothing has worked yet
+  await status.armAllObservable()   // the welcome sweep; nothing has worked yet
   await status.scanStatus()
   await status.scanStatus()         // idle is confirmed on a second quiet pane
 
@@ -202,15 +203,65 @@ test('a restart does not arm a binding with no terminal, a dead row or a person'
     tmuxArgs: [], sendMsg: msg => sent.push(msg), log: { info() {} },
     getAgents: () => agents, getAdmit: () => admit, harnessForAgent: () => ({ kind: 'claude' }),
     isConnected: () => true, statusScanMs: 1000, setIntervalFn: () => ({ unref() {} }),
+    listSessions: async () => ({ sessions: ['fleet-live', 'fleet-dead', 'fleet-person'] }),
     capturePane: async () => ({ stdout: '❯\n? for shortcuts' }),
   })
   const admit = createEvidenceAdmission({ activity: status, log: { info() {}, warn() {} } })
 
-  assert.equal(status.armAllObservable(), 1)
+  assert.equal(await status.armAllObservable(), 1)
   assert.equal(status.isArmed('fleet:live'), true)
   for (const id of ['fleet:no-terminal', 'fleet:dead', 'fleet:person']) {
     assert.equal(status.isArmed(id), false, id)
   }
+})
+
+test('the welcome sweep arms only bindings whose tmux session exists now', async () => {
+  // Measured on mini:testing, 2026-10-30, on the deployed sweep: the daemon
+  // logged `agent status watcher sync: armed=4757` against 26 live tmux
+  // sessions. The rest are process-binding rows keeping the `tmux_session` of
+  // a session long gone, and arming on the binding alone took a pane capture
+  // and emitted an activity edge for each -- ten minutes of one welcome spent
+  // at roughly 550 agents a minute.
+  const sent = []
+  const captured = []
+  const agents = [
+    { id: 'fleet:running', tmux_session: 'fleet-running' },
+    { id: 'fleet:session-gone', tmux_session: 'fleet-session-gone' },
+  ]
+  const status = createAgentStatus({
+    tmuxArgs: [], sendMsg: msg => sent.push(msg), log: { info() {}, warn() {} },
+    getAgents: () => agents, getAdmit: () => admit, harnessForAgent: () => ({ kind: 'claude' }),
+    isConnected: () => true, statusScanMs: 1000, setIntervalFn: () => ({ unref() {} }),
+    listSessions: async () => ({ sessions: ['fleet-running'] }),
+    capturePane: async session => { captured.push(session); return { stdout: '❯\n? for shortcuts' } },
+  })
+  const admit = createEvidenceAdmission({ activity: status, log: { info() {}, warn() {} } })
+
+  assert.equal(await status.armAllObservable(), 1)
+  assert.equal(status.isArmed('fleet:running'), true)
+  assert.equal(status.isArmed('fleet:session-gone'), false, 'no session, no reading to take')
+
+  await status.scanStatus()
+  await status.scanStatus()         // idle is confirmed on a second quiet pane
+  assert.deepEqual(captured, ['fleet-running', 'fleet-running'])
+  assert.deepEqual([...new Set(sent.filter(msg => msg.type === 'agent-status').map(msg => msg.agent_id))],
+    ['fleet:running'])
+})
+
+test('the welcome sweep arms nothing when the session list cannot be read', async () => {
+  const warnings = []
+  const status = createAgentStatus({
+    tmuxArgs: [], sendMsg: () => {}, log: { info() {}, warn: text => warnings.push(text) },
+    getAgents: () => [{ id: 'fleet:a', tmux_session: 'fleet-a' }],
+    getAdmit: () => ({}), harnessForAgent: () => ({ kind: 'claude' }),
+    isConnected: () => true, statusScanMs: 1000, setIntervalFn: () => ({ unref() {} }),
+    listSessions: async () => { throw new Error('no server running') },
+    capturePane: async () => ({ stdout: '' }),
+  })
+
+  assert.equal(await status.armAllObservable(), 0)
+  assert.equal(status.isArmed('fleet:a'), false)
+  assert.match(warnings.join('\n'), /session list failed/)
 })
 
 test('a reconnect re-arms an agent that was disarmed while quiet', async () => {
@@ -225,11 +276,12 @@ test('a reconnect re-arms an agent that was disarmed while quiet', async () => {
     tmuxArgs: [], sendMsg: msg => sent.push(msg), log: { info() {} },
     getAgents: () => agents, getAdmit: () => admit, harnessForAgent: () => ({ kind: 'claude' }),
     isConnected: () => true, statusScanMs: 1000, setIntervalFn: () => ({ unref() {} }),
-    now: () => time, capturePane: async () => ({ stdout: '❯\n? for shortcuts' }),
+    now: () => time, listSessions: async () => ({ sessions: ['fleet-a'] }),
+    capturePane: async () => ({ stdout: '❯\n? for shortcuts' }),
   })
   const admit = createEvidenceAdmission({ activity: status, log: { info() {}, warn() {} }, now: () => time })
 
-  status.armAllObservable()
+  await status.armAllObservable()
   await status.scanStatus()
   await status.scanStatus()
   time += 60_000                    // quiet past the linger window
@@ -237,7 +289,7 @@ test('a reconnect re-arms an agent that was disarmed while quiet', async () => {
   assert.equal(status.isArmed('fleet:a'), false, 'the linger rule disarms a quiet agent, as it should')
 
   status.invalidateIdle()           // what a dropped connection does
-  assert.equal(status.armAllObservable(), 1, 'the welcome sweep arms it again')
+  assert.equal(await status.armAllObservable(), 1, 'the welcome sweep arms it again')
   await status.scanStatus()
   await status.scanStatus()
   const verdict = await status.inspectIdle('fleet:a', 0, 'fleet-a')

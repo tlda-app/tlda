@@ -47,6 +47,11 @@ export function createAgentStatus({
   idleConfirmScans = 2,
   now = () => Date.now(),
   setIntervalFn = setInterval,
+  listSessions = async () => {
+    const { stdout } = await execFileP('tmux', [...(tmuxArgs || []), 'list-sessions', '-F', '#{session_name}'],
+      { timeout: 3000, encoding: 'utf8' })
+    return { sessions: stdout.trim().split('\n').filter(Boolean) }
+  },
   capturePane = (tmuxSession) => execFileP('tmux',
     [...(tmuxArgs || []), 'capture-pane', '-t', exactTmuxWindowTarget(tmuxSession), '-e', '-p', '-S', `-${THINKING_SCAN_LINES}`],
     { timeout: 3000, encoding: 'utf8' }),
@@ -366,13 +371,29 @@ export function createAgentStatus({
   // cannot disarm an agent before its first reading has been taken
   // (pic-route-reviewer, 9996144).
   //
-  // Every observable binding is armed, so the next scan takes one pane reading
-  // of each and classifies it; the existing linger and disarm logic then
-  // resumes untouched. An agent genuinely working reads busy and stays armed.
-  function armAllObservable() {
+  // Only an agent whose tmux session exists right now can be awake and holding
+  // a slot, so only those are armed. A process binding outlives its session --
+  // this daemon's ledger keeps every agent ever bound to the machine, and their
+  // stale `tmux_session` values outnumber the live ones by two orders of
+  // magnitude (measured on mini:testing, 2026-10-30: the daemon logged
+  // `agent status watcher sync: armed=4757` against 26 live tmux sessions).
+  // Arming on the binding alone made the welcome sweep take a pane capture,
+  // and emit an activity edge, for every one of those 4,757.
+  // The session list is read once per sweep; if it cannot be read, nothing is
+  // armed and the reason is logged, because arming everything is the failure
+  // this guards against.
+  async function armAllObservable() {
+    let live = null
+    try {
+      live = new Set((await listSessions()).sessions || [])
+    } catch (e) {
+      log?.warn?.(`agent status watcher sync: session list failed, armed=0: ${e?.message || e}`)
+      return 0
+    }
     let armed = 0
     for (const agent of getAgents()) {
       if (!isObservableDaemonProcessBinding(agent)) continue
+      if (!live.has(agent.tmux_session)) continue
       armAgent(agent.id)
       armed++
     }

@@ -1298,6 +1298,7 @@ const agentStatus = createAgentStatus({
   tmuxArgs: TMUX_ARGS,
   sendMsg,
   log,
+  listSessions: rpcListSessions,
   getAgents: () => permissionLedger.listProcessBindings()
     .filter(row => row.daemonKey === `${MACHINE_ID}:${ACTIVE_ENV}`)
     .map(row => ({
@@ -2802,7 +2803,7 @@ async function handleServerMessage(msg) {
     // arrives on every reconnect as well as at boot, and arming here stamps
     // the linger clock when observation becomes possible rather than before
     // the connection exists.
-    log.info(`agent status watcher sync: armed=${agentStatus.armAllObservable()}`)
+    log.info(`agent status watcher sync: armed=${await agentStatus.armAllObservable()}`)
     jsonlIngestor.resumeAfterServerReady()
     jsonlIngestor.startMuseHistoricalBackfill()
     jsonlIngestor.retryPendingNativeSubagents()
