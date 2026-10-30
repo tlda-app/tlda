@@ -26,6 +26,7 @@ import { enableMarkingSelection, showMarkingStudent } from './markingSelection'
 import { legacyMarkingAnswer, legacyMarkingAnswerId } from './markingExercise'
 import { CLASSROOM_SESSION_READY, privateCredentials } from './privateTransport'
 import { getStickySession, saveSticky } from '../sticky/stickySession'
+import type { TLShapePartial } from 'tldraw'
 
 /** One student's answer to one exercise, picked on the solutions chapter. */
 export interface ActiveMarkingPair {
@@ -37,7 +38,9 @@ export interface ActiveMarkingPair {
   contentRef: string
   assignmentId: string
   solutionsDocKey: string
-  wrapper: HTMLElement
+  wrapper?: HTMLElement
+  /** Split-origin Classroom uses the admitted page's already carried copies. */
+  preparedSeed?: TLShapePartial[]
   /** The answer, marked up to be rendered as a document of its own. */
   answerMarkup: string
   navigation?: MarkingNavigation
@@ -258,7 +261,7 @@ export function useSolutionChapterMarking(
                 // that pair rather than accumulating them, and so hiding back to
                 // "no answer" leaves every other solution's pair alone.
                 const others = current.filter(pair =>
-                  pair.exerciseId !== exerciseId || pair.wrapper.ownerDocument !== frameDocument)
+                  pair.exerciseId !== exerciseId || pair.wrapper?.ownerDocument !== frameDocument)
                 if (!(answer && wrapper && markup)) return others
                 return [...others, {
                   exerciseId,

@@ -8,6 +8,7 @@ export interface ResolvedTldaConfig {
   database: ResolvedTldaEndpoint
   store: ResolvedTldaEndpoint
   licenseKey: string
+  frontend?: 'tlda' | 'classroom'
 }
 
 export const hasTls: boolean

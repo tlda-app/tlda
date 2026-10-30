@@ -22,11 +22,19 @@
 
 import { getSnapshot } from 'tldraw'
 import type { Editor, TLRecord, TLShapeId } from 'tldraw'
-import { log } from '../logger'
-import { FLEET_SHAPE_TYPES } from '../shapes/fleet-utils'
+import { FLEET_SHAPE_TYPES } from '../shapes/fleet-panel-registry'
 import { discardDraft, persistAndDeliverDraft, persistDraftCheckpoint, retryPendingDrafts } from './draftOutbox'
 import { WarpRecorder } from '../../shared/annotation-thread.mjs'
 import type { RecordingTranscript, TranscriptCapture } from './recordingTranscript'
+
+// A Classroom recorder uses the console; the writing entry supplies its existing
+// server logger without making playback import that logger's startup graph.
+type RecordingLogger = Pick<typeof import('../logger').log, 'debug' | 'info' | 'warn' | 'error'>
+let log: RecordingLogger = Object.fromEntries(['debug', 'info', 'warn', 'error'].map(level =>
+  [level, (namespace: string, message: string, data?: unknown) =>
+    console[level as 'debug' | 'info' | 'warn' | 'error'](`[${namespace}]`, message, ...(data === undefined ? [] : [data]))],
+)) as RecordingLogger
+export function setRecordingLogger(logger: RecordingLogger): void { log = logger }
 
 export function isRecordable(rec: TLRecord | undefined): boolean {
   return !!rec && rec.typeName === 'shape' && !FLEET_SHAPE_TYPES.has(rec.type)
@@ -443,12 +451,15 @@ function release(capture: Capture): void {
 export async function startRecording(
   editor: Editor | null,
   doc: string,
-  { userInitiated = false, layer, alongside = false, transcribe, prelude = null, onInterrupted }: {
+  { userInitiated = false, layer, alongside = false, transcribe, prelude = null, onInterrupted, initialSnapshot, room }: {
     userInitiated?: boolean; layer?: LayerOptions; alongside?: boolean
     transcribe?: (start: number) => TranscriptCapture
     /** The take this recording continues, from where it was cut. */
     prelude?: { recordingId: string; untilMs: number } | null
     onInterrupted?: (interruption: RecordingInterruption) => void
+    /** A reader composites its document background with the layer being recorded. */
+    initialSnapshot?: ReturnType<typeof getSnapshot>
+    room?: string
   } = {},
 ): Promise<string | null> {
   if (!alongside && state.status !== 'idle') return null
@@ -482,7 +493,7 @@ export async function startRecording(
     paused: false,
     pauseStart: 0,
     pausedAccum: 0,
-    room: null,
+    room: room ?? null,
     answer: layer?.answer ?? null,
     parentLayerId: layer?.parentLayerId ?? null,
     warpRecorder: null,
@@ -600,7 +611,7 @@ export async function startRecording(
   // base event on this same clock; playback therefore changes member without
   // consulting whichever live document happens to be open later.
   if (editor) {
-    const baseSnapshot = getSnapshot(editor.store)
+    const baseSnapshot = initialSnapshot ?? getSnapshot(editor.store)
     capture.events.push({ t: 0, kind: 'base', snapshot: baseSnapshot })
     attachEditor(capture, editor)
   }

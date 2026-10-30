@@ -1,7 +1,7 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { execSync } from 'child_process'
-import { createReadStream, existsSync, readFileSync } from 'fs'
+import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from 'fs'
 import { homedir } from 'os'
 import { join, resolve } from 'path'
 import { resolveConfig } from './shared/config.mjs'
@@ -143,6 +143,20 @@ const localImagePlugin = {
   },
 }
 
+// PDF.js reads these ordinary data files relative to its declared asset base.
+// Keep them in the same frontend build/copy as its versioned worker.
+const classroomPdfAssets: Plugin = {
+  name: 'classroom-pdf-assets',
+  generateBundle() {
+    this.emitFile({ type: 'asset', fileName: 'assets/pdfjs/LICENSE', source: readFileSync(resolve(__dirname, 'node_modules/pdfjs-dist/LICENSE')) })
+    for (const directory of ['cmaps', 'standard_fonts', 'wasm']) {
+      const root = resolve(__dirname, 'node_modules/pdfjs-dist', directory)
+      for (const file of readdirSync(root)) if (statSync(join(root, file)).isFile())
+        this.emitFile({ type: 'asset', fileName: `assets/pdfjs/${directory}/${file}`, source: readFileSync(join(root, file)) })
+    }
+  },
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ command }) => {
 const hasTls = command === 'serve' && hasLocalTls
@@ -154,6 +168,7 @@ return {
   },
   plugins: [
     activeConfigPlugin,
+    classroomPdfAssets,
     react({
       babel: {
         plugins: [['@babel/plugin-proposal-decorators', { version: '2023-11' }]],
@@ -166,6 +181,7 @@ return {
   },
   build: {
     sourcemap: true,
+    rollupOptions: { input: { app: resolve(__dirname, 'index.html'), classroom: resolve(__dirname, 'classroom.html') } },
   },
   server: {
     host: true,

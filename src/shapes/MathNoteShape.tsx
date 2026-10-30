@@ -11,10 +11,9 @@ import { mathNoteProps } from '../../shared/shapes/math-note-schema.mjs'
 // Type imports not needed with 'any' approach
 import { useCallback, useRef, useEffect, useState, useMemo, useSyncExternalStore, useContext } from 'react'
 // noteThreading removed — no tabs, no merge
-import katex from 'katex'
+import { renderMarkdownMathWith } from '../renderMarkdownMath'
 import 'katex/dist/katex.min.css'
 import MarkdownIt from 'markdown-it'
-import { getActiveMacros } from '../katexMacros'
 import { ProjectContext } from '../PanelContext'
 import { fetchProofInfo } from '../docInfoCache'
 import { linkifyArrowRefs, linkifyAtRefs, refToCanvas, type LabelRegionInfo, type ResolvedRef } from '../docLinks'
@@ -85,57 +84,8 @@ function managedViewportSize() {
 // to wrap each one in its own <p>, which produces spurious line breaks around
 // every inline $...$.
 export function renderMarkdownMath(text: string, showErrors = false): string {
-  const katexOptions = { macros: getActiveMacros(), throwOnError: true }
-  const placeholders: string[] = []
-
-  const renderMath = (content: string, displayMode: boolean): string => {
-    try {
-      return katex.renderToString(content.trim(), { ...katexOptions, displayMode })
-    } catch (e: any) {
-      if (!showErrors) return ''
-      const msg = String(e.message || e || 'parse error').replace(/</g, '&lt;')
-      return displayMode
-        ? `<div style="color:#b91c1c;font-size:11px;margin:4px 0">${msg}</div>`
-        : `<span style="color:#b91c1c;font-size:11px">${msg}</span>`
-    }
-  }
-
-  const makeToken = (html: string): string => {
-    const idx = placeholders.length
-    placeholders.push(html)
-    // Alphanumeric token survives markdown-it untouched. Padded with letters
-    // so markdown-it doesn't see digits-only and treat as a list/ordinal.
-    return `MATHPLACEHOLDERZZZ${idx}ZZZ`
-  }
-
-  // Replace display math first ($$...$$), then inline ($...$).
-  // Standalone display math (on its own line) gets blank-line padding so
-  // markdown-it treats it as its own paragraph. Inline display math (inside
-  // a bullet or sentence) stays inline to avoid breaking list structure.
-  let processed = text.replace(/\$\$([\s\S]+?)\$\$/g, (_m, content, offset) => {
-    const token = makeToken(renderMath(content, true))
-    const before = text.slice(Math.max(0, offset - 1), offset)
-    const afterEnd = offset + _m.length
-    const after = text.slice(afterEnd, afterEnd + 1)
-    const standalone = (offset === 0 || before === '\n') && (afterEnd >= text.length || after === '\n')
-    return standalone ? `\n\n${token}\n\n` : token
-  })
-  processed = processed.replace(/\$([^$\n]+)\$/g, (_m, content) => {
-    return makeToken(renderMath(content, false))
-  })
-
-  // Render the whole thing as markdown in one pass so paragraph/inline
-  // structure is correct.
-  let html = md.render(processed)
-
-  // Swap placeholders back. Display-math placeholders end up in their own
-  // <p>...</p>; unwrap those so the KaTeX block isn't nested in a paragraph.
-  html = html.replace(/<p>\s*(MATHPLACEHOLDERZZZ\d+ZZZ)\s*<\/p>/g, '$1')
-  html = html.replace(/MATHPLACEHOLDERZZZ(\d+)ZZZ/g, (_m, idx) => placeholders[Number(idx)] || '')
-
-  return html
+  return renderMarkdownMathWith(text, showErrors, md)
 }
-
 // Legacy alias for KaTeX-only rendering (used in edit preview)
 function renderMath(text: string, showErrors = false): string {
   return renderMarkdownMath(text, showErrors)

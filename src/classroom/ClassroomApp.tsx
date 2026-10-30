@@ -1,0 +1,331 @@
+/* eslint-disable react-hooks/set-state-in-effect -- These effects reconcile the external Classroom session, requested document and media loader. Their state resets are bounded by those inputs, rather than derived from a render. Keep them with the corresponding subscriptions until those external loaders expose a subscribable state. */
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { DefaultToolbar, SelectToolbarItem, DrawToolbarItem, HighlightToolbarItem, EraserToolbarItem, Tldraw, AssetRecordType, createShapeId, type Editor, type TLShape, type TLShapePartial } from 'tldraw'
+import { useSync } from '@tldraw/sync'
+import { unzipSync, strFromU8 } from 'fflate'
+import { parse as parseYaml } from 'yaml'
+import { DATABASE_HTTP, STORE_HTTP, STORE_WS, LICENSE_KEY, ACTIVE_CONFIG } from '../activeConfig'
+import { INLINE_ASSETS } from '../inlineAssets'
+import { appendToken } from '../authToken'
+import { classroomApi, type Assignment, type ClassroomIdentity, type CourseStatus, type Submission } from './api'
+import { classroomCourseId, rememberClassroomToken } from './classroomToken'
+import { CLASSROOM_SESSION_READY } from './privateTransport'
+import { ClassroomReaderConnection } from './ClassroomReaderConnection'
+import { CLASSROOM_SHAPE_UTILS, CLASSROOM_TOOLS } from './classroomShapeUtils'
+import { AnnotationLayerCanvas } from './AnnotationLayerCanvas'
+import { studentOverlayRoomId } from './studentOverlayRoom'
+import { StickyBar } from '../sticky/StickyBar'
+import { setMarkingLayerEditor } from './markingSelection'
+import { ClassroomMarking } from './ClassroomMarking'
+import { fetchManifest, FILES_BASE } from '../pageSource'
+import { ClassroomDeviceTransferSettings } from './ClassroomDeviceTransfer'
+import { saveSticky } from '../sticky/stickySession'
+import { useClassroomAnchors } from './useClassroomAnchors'
+import { ClassroomRegistration } from './ClassroomRegistration'
+import { ClassroomLecture } from './ClassroomLecture'
+import { blobToDataUrl, getImageDimensions } from '../loaders/imageLoader'
+import { PAGE_GAP } from '../layoutConstants'
+import { ClassroomNavigation } from './ClassroomNavigation'
+
+export interface ClassroomPage { documentKey: string; file: string; width?: number; height?: number; title?: string; sourceUrl?: string; anchor?: string }
+const params = () => new URLSearchParams(window.location.search)
+const documentUrl = (page: ClassroomPage) => page.sourceUrl || `${STORE_HTTP}/docs/${encodeURIComponent(page.documentKey)}/${page.file.split('/').map(encodeURIComponent).join('/')}`
+const annotationVisibility = (shape: TLShape) => ['html-page', 'svg-page', 'doc-version', 'doc-clip', 'inline-doc'].includes(shape.type as string) || (shape.type as string).startsWith('fleet-') ? 'hidden' as const : 'inherit' as const
+const readerComponents = { Toolbar: () => <DefaultToolbar><SelectToolbarItem /><DrawToolbarItem /><HighlightToolbarItem /><EraserToolbarItem /></DefaultToolbar> }
+
+function receivedPage(submission: Submission): ClassroomPage | null {
+  return submission.pagePath ? { documentKey: submission.contentRef, file: submission.pagePath, width: 1041, height: 1000 } : null
+}
+
+export function ClassroomApp() {
+  const [identity, setIdentity] = useState<ClassroomIdentity | null>(null)
+  const [status, setStatus] = useState<CourseStatus | null>(null)
+  const [error, setError] = useState('')
+  const [revision, refresh] = useState(0)
+  const [assignmentId, setAssignmentId] = useState(params().get('assignment') || '')
+  const [studentId, setStudentId] = useState(params().get('student') || '')
+  const [submission, setSubmission] = useState<Submission | null>(null)
+  const [page, setPage] = useState<ClassroomPage | null>(null)
+  const [routeReady, setRouteReady] = useState(false)
+  const [heldCredential, setHeldCredential] = useState('')
+  const [busy, setBusy] = useState(false)
+  const courseId = classroomCourseId()
+  const assignment = status?.assignments.find(row => row.id === assignmentId)
+  const reload = useCallback(() => refresh(value => value + 1), [])
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    const credential = url.searchParams.get('classroomToken')
+    if (credential) { rememberClassroomToken(courseId, credential); url.searchParams.delete('classroomToken'); history.replaceState(null, '', url) }
+    window.addEventListener(CLASSROOM_SESSION_READY, reload)
+    return () => window.removeEventListener(CLASSROOM_SESSION_READY, reload)
+  }, [courseId, reload])
+  useEffect(() => {
+    const transfer = params().get('transfer')
+    if (!transfer) return
+    let cancelled = false
+    setBusy(true)
+    void classroomApi.redeemDeviceTransfer(courseId, transfer).then(result => {
+      if (cancelled) return
+      rememberClassroomToken(courseId, result.enrollmentToken)
+      const url = new URL(window.location.href)
+      url.searchParams.delete('transfer'); url.searchParams.delete('workspace')
+      history.replaceState(null, '', url); reload()
+    }).catch(failure => { if (!cancelled) setError(failure.message) })
+      .finally(() => { if (!cancelled) setBusy(false) })
+    return () => { cancelled = true }
+  }, [courseId, reload])
+  useEffect(() => {
+    let cancelled = false
+    setError('')
+    void classroomApi.me().then(async actor => {
+      const next = await classroomApi.status(actor.courseId)
+      if (!cancelled) { setIdentity(actor); setStatus(next) }
+    }).catch(failure => { if (!cancelled) { setIdentity(null); setStatus(null); setError(failure.message) } })
+    return () => { cancelled = true }
+  }, [revision])
+  useEffect(() => {
+    if (!identity || !assignmentId) { setSubmission(null); return }
+    if (identity.role === 'instructor' && !studentId) return
+    let cancelled = false
+    void (identity.role === 'student' ? classroomApi.mySubmission(assignmentId) : classroomApi.submission(assignmentId, studentId))
+      .then(value => { if (!cancelled) { setSubmission(value); setPage(current => current?.documentKey === assignment?.solutionsDocKey ? current : receivedPage(value)) } })
+      .catch(failure => { if (!cancelled) { setSubmission(null); setError(failure.message) } })
+    return () => { cancelled = true }
+  }, [identity, assignmentId, studentId, revision, assignment?.solutionsDocKey])
+  useEffect(() => {
+    let cancelled = false
+    const documentKey = params().get('document')
+    const file = params().get('file')
+    const anchor = window.location.hash.slice(1)
+    const open = async (): Promise<ClassroomPage | null> => {
+      if (documentKey && file && !params().get('location') && !file.startsWith('/') && !file.split('/').includes('..')) return { documentKey, file, anchor }
+      const location = params().get('location')
+      const privateProject = params().get('privateProject')
+      if (!location || location.startsWith('/') || location.split('/').includes('..')) return null
+      if (privateProject) return { documentKey: privateProject, file: location, anchor }
+      if (ACTIVE_CONFIG.pages !== 'files') return null
+      const documents = await fetchManifest()
+      const names = Object.keys(documents)
+      if (names.length !== 1) throw new Error('This published reader does not name one document.')
+      const base = new URL(FILES_BASE, window.location.href)
+      const target = new URL(location, base)
+      if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname) || target.search || target.hash) throw new Error('The requested page is outside this published reader.')
+      return { documentKey: names[0], file: location, sourceUrl: target.href, width: 1041, anchor }
+    }
+    void open().then(page => { if (!cancelled) { setPage(page); setRouteReady(true) } })
+      .catch(failure => { if (!cancelled) setError(failure.message) })
+    return () => { cancelled = true }
+  }, [])
+  useEffect(() => {
+    if (!routeReady) return
+    const url = new URL(window.location.href)
+    for (const [key, value] of Object.entries({ assignment: assignmentId, student: identity?.role === 'instructor' ? studentId : '',
+      document: page?.sourceUrl ? '' : page?.documentKey || '', file: page?.sourceUrl ? '' : page?.file || '', location: page?.sourceUrl ? page.file : '', privateProject: '' })) {
+      if (value) url.searchParams.set(key, value)
+      else url.searchParams.delete(key)
+    }
+    url.hash = page?.anchor || ''
+    history.replaceState(null, '', url)
+  }, [assignmentId, studentId, identity, page, routeReady])
+  useEffect(() => {
+    if (assignmentId || !status || !page) return
+    const matches = status.assignments.filter(row => row.solutionsDocKey === page.documentKey
+      && row.bookPageFile?.replace(/^_book\//, '') === page.file)
+    if (matches.length === 1) setAssignmentId(matches[0].id)
+  }, [assignmentId, status, page])
+  const openSolutions = async (row: Assignment) => {
+    if (!row.solutionsDocKey || !row.bookPageFile) return
+    if (!await saveSticky()) return
+    if (identity?.role === 'student') {
+      // The server applies the same submitted/enrolled solution entitlement.
+      await classroomApi.mySubmission(row.id)
+    }
+    const file = row.bookPageFile.replace(/^_book\//, '')
+    const response = await fetch(`${STORE_HTTP}/docs/${encodeURIComponent(row.solutionsDocKey)}/page-info.json`)
+    if (!response.ok) throw new Error(`The solution page metadata returned HTTP ${response.status}.`)
+    const pages = await response.json()
+    const recorded = Array.isArray(pages) && pages.find(page => page.file === file)
+    if (!recorded) throw new Error('The recorded solution page is not available to this reader.')
+    setPage({ documentKey: row.solutionsDocKey, ...recorded, file })
+  }
+  const upload = async (file: File) => {
+    setBusy(true); setError('')
+    try {
+      if (!await saveSticky()) return
+      let destination = assignmentId
+      const sourceFiles = unzipSync(new Uint8Array(await file.arrayBuffer()), { filter: entry => !entry.name.startsWith('__MACOSX/') && /\.qmd$/i.test(entry.name) })
+      const sources = Object.keys(sourceFiles)
+      if (sources.length === 1) {
+        const header = strFromU8(sourceFiles[sources[0]]).match(/^---\s*\r?\n([\s\S]*?)\r?\n---/)
+        const metadata = header ? parseYaml(header[1]) : null
+        if (metadata?.['tlda-classroom-assignment']) {
+          if (typeof metadata['tlda-classroom-assignment'] !== 'string') throw new Error('The built hand-in does not name one homework identifier.')
+          if (metadata['tlda-classroom-server'] && new URL(metadata['tlda-classroom-server']).origin !== new URL(DATABASE_HTTP).origin)
+            throw new Error('This built hand-in names a different Classroom server. Nothing was uploaded.')
+          destination = metadata['tlda-classroom-assignment']
+        }
+      }
+      if (!destination) throw new Error('The built hand-in does not name its homework. Choose the homework before uploading.')
+      const next = identity?.role === 'instructor'
+        ? await classroomApi.uploadForStudent(destination, studentId, file)
+        : await classroomApi.uploadMine(destination, file)
+      setAssignmentId(destination); setSubmission(next); setPage(receivedPage(next)); reload()
+    } catch (failure) { setError((failure as Error).message) }
+    finally { setBusy(false) }
+  }
+  if (params().get('workspace') === 'classroom-register') return <ClassroomRegistration />
+  return <ClassroomReaderConnection><main className="classroom-app">
+    <header className="classroom-toolbar">
+      <strong>{status?.course.title || 'Classroom'}</strong>
+      {page && <button type="button" onClick={() => void saveSticky().then(saved => { if (saved) { setPage(null); setAssignmentId(''); setSubmission(null); reload() } })}>Course</button>}
+      {identity && <span>{identity.role === 'student' ? identity.displayName || 'Your work' : 'Instructor'}</span>}
+      {identity?.role === 'instructor' && status && <label>Student <select aria-label="Student" value={studentId} onChange={event => {
+        const id = event.target.value; void saveSticky().then(saved => { if (saved) setStudentId(id) })
+      }}><option value="">Choose student</option>{status.rows.map(row => <option key={row.id} value={row.id}>{row.displayName}</option>)}</select></label>}
+      {status && <label>Homework <select aria-label="Homework" value={assignmentId} onChange={event => {
+        const id = event.target.value; void saveSticky().then(saved => { if (saved) { setAssignmentId(id); setPage(null); setSubmission(null) } })
+      }}>
+        <option value="">Choose homework</option>{status.assignments.map(row => <option key={row.id} value={row.id}>{row.title}</option>)}
+      </select></label>}
+      {identity && <label>Hand-in <input aria-label="Built hand-in ZIP" type="file" accept=".zip" disabled={busy || (identity.role === 'instructor' && !studentId)} onChange={event => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = '' }} /></label>}
+      {submission && <button type="button" onClick={() => setPage(receivedPage(submission))}>Open your handed-in work</button>}
+      {assignment?.solutionsDocKey && <button type="button" onClick={() => void openSolutions(assignment).catch(failure => setError(failure.message))}>Open your returned homework</button>}
+      {assignment && <span>{assignment.dueAt ? `Due ${new Date(assignment.dueAt).toLocaleString()}` : 'No recorded deadline'}</span>}
+      {page && ACTIVE_CONFIG.publicationUrl && !page.file.startsWith('received/') && !page.documentKey.startsWith('submission-')
+        && <a href={new URL(page.file.replace(/^(?:app|_book)\//, ''), ACTIVE_CONFIG.publicationUrl).href}>Static</a>}
+    </header>
+    {error && <div role="alert" className="classroom-message">{error}<button type="button" onClick={routeReady ? reload : () => window.location.reload()}>Retry connection</button></div>}
+    {!identity && <form className="classroom-credential" onSubmit={event => { event.preventDefault(); rememberClassroomToken(courseId, heldCredential.trim()); setHeldCredential(''); reload() }}>
+      <label>Continue with your existing Classroom credential <input aria-label="Existing Classroom credential" type="password" value={heldCredential} onChange={event => setHeldCredential(event.target.value)} autoComplete="off" /></label>
+      <button type="submit" disabled={!heldCredential.trim()}>Continue</button>
+    </form>}
+    {identity && <details className="classroom-device-settings"><summary>Classroom access</summary><ClassroomDeviceTransferSettings /></details>}
+    {!page && status && <section className="classroom-gradebook"><table><thead><tr><th>Student</th>{status.assignments.map(row => <th key={row.id}>{row.title}</th>)}</tr></thead>
+      <tbody>{status.rows.map(row => <tr key={row.id}><th>{row.displayName}</th>{status.assignments.map(assignment => {
+        const cell = row.assignments.find(cell => cell.assignmentId === assignment.id)
+        return <td key={assignment.id}><button type="button" disabled={!cell?.contentRef} onClick={() => { setStudentId(row.id); setAssignmentId(assignment.id); reload() }}>{cell?.state === 'not-submitted' || !cell ? 'Not handed in' : cell.state}</button></td>
+      })}</tr>)}</tbody></table></section>}
+    {page && <ClassroomDocument key={`${page.documentKey}/${page.file}`} page={page} identity={identity} assignment={assignment}
+      submission={submission} status={status} onStudent={setStudentId} onPage={setPage} />}
+  </main></ClassroomReaderConnection>
+}
+
+function SyncedLayer({ roomId, documentEditor, target, onEditor, visible = true }: { roomId: string; documentEditor: Editor | null;
+  target: boolean; onEditor?: (editor: Editor) => void; visible?: boolean }) {
+  const uri = useMemo(() => () => appendToken(`${STORE_WS}/sync/${roomId}`), [roomId])
+  const store = useSync({ uri, shapeUtils: CLASSROOM_SHAPE_UTILS, assets: INLINE_ASSETS })
+  const [editor, setEditor] = useState<Editor | null>(null)
+  useClassroomAnchors(editor, documentEditor)
+  return <AnnotationLayerCanvas store={store} shapeUtils={CLASSROOM_SHAPE_UTILS} tools={CLASSROOM_TOOLS} bookEditor={documentEditor}
+    shapeVisibility={annotationVisibility} visible={visible} isWriteTarget={target} onEditorMount={editor => { setEditor(editor); onEditor?.(editor) }} />
+}
+
+export function ClassroomDocument({ page, identity, assignment, submission, status, onStudent, onPage }: {
+  page: ClassroomPage; identity: ClassroomIdentity | null; assignment?: Assignment; submission: Submission | null; status: CourseStatus | null;
+  onStudent: (studentId: string) => void; onPage: (page: ClassroomPage) => void;
+}) {
+  const [editor, setEditor] = useState<Editor | null>(null)
+  const [mine, setMine] = useState<Editor | null>(null)
+  const [common, setCommon] = useState<Editor | null>(null)
+  const [commonEnabled, setCommonEnabled] = useState(false)
+  const [target, setTarget] = useState<'mine' | 'common'>('mine')
+  const [mediaError, setMediaError] = useState('')
+  const [mediaReady, setMediaReady] = useState(false)
+  const [mediaProgress, setMediaProgress] = useState('Loading document…')
+  const [mediaAttempt, retryMedia] = useState(0)
+  const media = /\.(?:pdf|png|jpe?g|webp)$/i.test(page.file)
+  const owner = identity?.role === 'student' ? identity.studentId : identity?.instructorId
+  const roomId = `doc-${page.documentKey}`
+  const mineRoom = owner ? studentOverlayRoomId(roomId, owner) : null
+  const shapeId = useMemo(() => createShapeId(`classroom-${encodeURIComponent(page.file)}`), [page.file])
+  const targetMine = useCallback(() => setTarget('mine'), [])
+  const navigation = useMemo(() => ({ anchor: page.anchor, open: (source: string, path: string, anchor: string | null, title: string | null) => {
+    void (async () => {
+      const target = new URL(path, source)
+      const base = page.sourceUrl ? new URL(FILES_BASE, window.location.href)
+        : new URL(`${STORE_HTTP}/docs/${encodeURIComponent(page.documentKey)}/`)
+      if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname) || target.username || target.password)
+        throw new Error('This link is outside the current Classroom document.')
+      if (!await saveSticky()) return
+      if (!/\.(?:html?|pdf|png|jpe?g|webp)$/i.test(target.pathname)) { target.search = ''; target.hash = anchor || ''; window.open(appendToken(target.href), '_blank', 'noopener'); return }
+      onPage({ documentKey: page.documentKey, file: decodeURIComponent(target.pathname.slice(base.pathname.length)),
+        ...(page.sourceUrl ? { sourceUrl: `${target.origin}${target.pathname}` } : {}), title: title || undefined, anchor: anchor || undefined })
+    })().catch(failure => setMediaError(failure.message))
+  } }), [page, onPage])
+  useEffect(() => {
+    if (!editor || !media) return
+    const abort = new AbortController()
+    setMediaReady(false); setMediaError('')
+    void (async () => {
+      const response = await fetch(documentUrl(page), { signal: abort.signal, redirect: 'error' })
+      if (!response.ok) throw new Error(`The finished document returned HTTP ${response.status}.`)
+      const width = page.width || 800
+      let top = 16
+      const add = (image: { src: string; width: number; height: number; index: number }) => {
+        abort.signal.throwIfAborted()
+        const assetId = AssetRecordType.createId(`${shapeId}-asset-${image.index}`)
+        const id = createShapeId(`${shapeId}-page-${image.index}`)
+        const asset = { id: assetId, typeName: 'asset' as const, type: 'image' as const, meta: {}, props: {
+          name: `${page.file} · ${image.index + 1}`, src: image.src, w: image.width, h: image.height, mimeType: image.src.match(/^data:([^;,]+)/)?.[1] || 'image/png', isAnimated: false,
+        } }
+        editor.store.put([asset])
+        const existing = editor.getShape(id)
+        if (existing) editor.updateShape({ id, type: 'image', x: 16, y: top, props: { assetId, w: image.width, h: image.height } })
+        else editor.createShape({ id, type: 'image', x: 16, y: top, isLocked: true, props: { assetId, w: image.width, h: image.height } })
+        top += image.height + PAGE_GAP
+        if (image.index === 0 && !existing)
+          editor.setCamera({ x: 0, y: 0, z: Math.max(0.1, Math.min(1, (editor.getViewportScreenBounds().w - 220) / width)) })
+      }
+      if (/\.pdf$/i.test(page.file)) {
+        const { pdfPages } = await import('./pdfPages')
+        for await (const image of pdfPages(new Uint8Array(await response.arrayBuffer()), width, abort.signal)) { add(image); setMediaProgress(`Loaded page ${image.index + 1} of ${image.total}`) }
+      } else {
+        const src = await blobToDataUrl(await response.blob())
+        const dimensions = await getImageDimensions(src)
+        add({ src, index: 0, width, height: dimensions.height * width / dimensions.width })
+      }
+      setMediaReady(true)
+    })().catch(failure => { if (!abort.signal.aborted) setMediaError(failure.message) })
+    return () => abort.abort()
+  }, [editor, media, page, shapeId, mediaAttempt])
+  useEffect(() => {
+    if (identity?.role !== 'instructor' || !mine) return
+    setMarkingLayerEditor(mine)
+    return () => setMarkingLayerEditor(null)
+  }, [mine, identity])
+  useEffect(() => {
+    const targetEditor = target === 'mine' ? mine : common
+    if (!editor || !targetEditor) return
+    const save = editor.sideEffects.registerAfterCreateHandler('shape', (shape, source) => {
+      if (source !== 'user' || shape.isLocked || (shape.type as string) === 'html-page') return
+      editor.store.remove([shape.id]); targetEditor.store.put([shape])
+    })
+    return save
+  }, [editor, mine, common, target])
+  return <ClassroomNavigation.Provider value={navigation}><section className="classroom-reader" aria-label={page.title || 'Homework reader'}>
+    <Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents}
+      persistenceKey={`classroom-reader:${page.documentKey}/${page.file}:${owner || 'local'}`}
+      onMount={documentEditor => {
+        ;(window as Window & { __tldraw_shape_utils__?: typeof CLASSROOM_SHAPE_UTILS }).__tldraw_shape_utils__ = CLASSROOM_SHAPE_UTILS
+        setEditor(documentEditor)
+        if (!media && !documentEditor.getShape(shapeId)) {
+          documentEditor.createShape({ id: shapeId, type: 'html-page', x: 16, y: 16, isLocked: true,
+            props: { w: page.width || 800, h: page.height || 1100, url: appendToken(documentUrl(page)) } } as unknown as TLShapePartial)
+          documentEditor.setCamera({ x: 0, y: 0, z: Math.max(0.1, Math.min(1, (documentEditor.getViewportScreenBounds().w - 220) / (page.width || 800))) })
+        } else if (!media) documentEditor.updateShape({ id: shapeId, type: 'html-page', props: { url: appendToken(documentUrl(page)) } } as unknown as TLShapePartial)
+        return () => setEditor(null)
+      }} />
+    {mediaError && <div className="classroom-message" role="alert">{mediaError}{media && <button type="button" onClick={() => retryMedia(value => value + 1)}>Retry document</button>}</div>}
+    {media && !mediaReady && !mediaError && <div className="classroom-media-progress" role="status">{mediaProgress}</div>}
+    {identity && mineRoom && <SyncedLayer roomId={mineRoom} documentEditor={editor} target={target === 'mine'} onEditor={setMine} />}
+    {identity && commonEnabled && <SyncedLayer roomId={roomId} documentEditor={editor} target={target === 'common'} onEditor={setCommon} />}
+    {identity && <div className="classroom-layer-controls"><label title={page.sourceUrl ? 'No shared class layer is available for this page.' : undefined}><input type="checkbox" checked={commonEnabled} disabled={!!page.sourceUrl} onChange={event => { setCommonEnabled(event.target.checked); if (!event.target.checked) setTarget('mine') }} />Class layer</label>
+      <select aria-label="Write layer" value={target} onChange={event => setTarget(event.target.value as 'mine' | 'common')}><option value="mine">Mine</option>{commonEnabled && <option value="common">Class</option>}</select>
+    </div>}
+    {editor && !media && identity?.role === 'instructor' && assignment && status && mine && <ClassroomMarking editor={editor} pageShapeId={shapeId} page={page} assignment={assignment}
+      submission={submission} status={status} onStudent={onStudent} onPage={onPage} />}
+    {editor && identity && page.sourceUrl && (!media || mediaReady) && <ClassroomLecture doc={page.documentKey} documentEditor={editor} mine={mine} mineRoom={mineRoom} instructor={identity.role === 'instructor'} />}
+    <StickyBar roomId={roomId} documentEditor={editor} targetEditor={target === 'mine' ? mine : common}
+      targetRoomId={target === 'mine' ? mineRoom : roomId} mineEditor={mine} mineRoomId={mineRoom} targetMine={targetMine} readerRole={identity?.role || null} />
+  </section></ClassroomNavigation.Provider>
+}

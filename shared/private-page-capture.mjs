@@ -10,7 +10,7 @@ export function sameCaptureIdentity(a, b) {
 }
 
 /** Document-local complete capture; called only inside an admitted private frame. */
-export async function serializePrivatePage(doc, signal, resourcesFactory) {
+export async function serializePrivatePage(doc, signal, resourcesFactory, selected = null) {
   const host = doc.defaultView
   if (!host || host.document !== doc) throw new Error('The submitted page is no longer available.')
   const check = () => { if (signal.aborted) throw new Error('Submitted page capture was cancelled.') }
@@ -24,9 +24,10 @@ export async function serializePrivatePage(doc, signal, resourcesFactory) {
   while ([...doc.querySelectorAll('.math')].some(math => math.textContent?.trim() && !math.querySelector('mjx-container,.MathJax,.katex,svg'))) {
     check(); if (Date.now() > deadline) throw new Error('Submitted page mathematics timed out.'); await pause()
   }
-  if (doc.querySelector('canvas,iframe,object,embed,video,audio,foreignObject,animate,animateMotion,animateTransform,set,.tlda-mermaid-placeholder')) throw new Error('The submitted page contains unsupported embedded content.')
-  for (const image of doc.images) {
-    image.loading = 'eager' // This frame is isolated for export, never the active reader.
+  const scope = selected || doc
+  if (scope.querySelector('canvas,iframe,object,embed,video,audio,foreignObject,animate,animateMotion,animateTransform,set,.tlda-mermaid-placeholder')) throw new Error('The submitted page contains unsupported embedded content.')
+  for (const image of selected ? selected.querySelectorAll('img') : doc.images) {
+    if (!selected) image.loading = 'eager' // This frame is isolated for export, never the active reader.
     while (!image.complete) { check(); if (Date.now() > deadline) throw new Error('A submitted page image timed out.'); await pause() }
     if (!image.naturalWidth) throw new Error('A submitted page image failed to render.')
   }
@@ -44,6 +45,7 @@ export async function serializePrivatePage(doc, signal, resourcesFactory) {
   }
   const tools = resourcesFactory(host, loadBlob)
   const clone = doc.documentElement.cloneNode(true)
+  const selectedCopy = selected && [...clone.querySelectorAll('*')][[...doc.documentElement.querySelectorAll('*')].indexOf(selected)]
   // Pin correspondence before removing any subtree. A hidden button/template
   // image must never shift which original source belongs to a retained plot.
   const originalImages = [...doc.querySelectorAll('img')]
@@ -54,6 +56,12 @@ export async function serializePrivatePage(doc, signal, resourcesFactory) {
   }]))
   const originalStyles = [...doc.querySelectorAll('style')]
   ;[...clone.querySelectorAll('style')].forEach((style, i) => { if (originalStyles[i].sheet?.disabled) style.remove() })
+  if (selected) {
+    // Select the corresponding clone by document order before pruning anything.
+    // The live reader, including its collapse state and images, is read-only.
+    if (!selectedCopy || !selected.isConnected) throw new Error('The selected exercise is no longer available.')
+    clone.querySelector('body').replaceChildren(selectedCopy)
+  }
   for (const body of clone.querySelectorAll('.callout-collapse')) body.classList.add('show')
   for (const header of clone.querySelectorAll('.callout-header.collapsed')) { header.classList.remove('collapsed'); header.setAttribute('aria-expanded', 'true') }
   // Retain the submitted form's visible answer content, without controls or
@@ -155,7 +163,9 @@ export async function serializePrivatePage(doc, signal, resourcesFactory) {
   // Only the unmarked submission reflows. Saved backgrounds keep their layout
   // so ink stays in place; this section carries every original code character.
   const printStyle = doc.createElement('style')
-  printStyle.textContent = 'pre, pre code { white-space: pre-wrap !important; overflow-wrap: anywhere !important; }'
+  printStyle.textContent = selected
+    ? 'html,body{margin:0!important;padding:0!important;overflow:hidden!important}body>:first-child{margin-top:0!important}body>:last-child{margin-bottom:0!important}'
+    : 'pre, pre code { white-space: pre-wrap !important; overflow-wrap: anywhere !important; }'
   clone.querySelector('head').appendChild(printStyle)
   // A credential printed as submitted text is student work; transport values
   // must never be transmitted. Refuse instead of deleting submitted prose.
@@ -165,12 +175,76 @@ export async function serializePrivatePage(doc, signal, resourcesFactory) {
     if (secret && (html.includes(secret) || html.includes(encodeURIComponent(secret)))) throw new Error('A submitted snapshot still contains a transport credential.')
   }
   check()
-  const cssW = Math.ceil(doc.documentElement.clientWidth || host.innerWidth)
+  const cssW = Math.ceil(selected ? selected.getBoundingClientRect().width : doc.documentElement.clientWidth || host.innerWidth)
   if (!Number.isFinite(cssW) || cssW <= 0) throw new Error('The submitted page has no measurable width.')
   const cssH = await tools.measuredHeight(doc, html, cssW, signal)
   check()
   if (!Number.isFinite(cssH) || cssH <= 0) throw new Error('The submitted page has no measurable height.')
   return { html, cssW, cssH, linked: [], answerIds: [...clone.querySelectorAll('[id^="ans-"]')].map(element => element.id) }
+}
+
+/** The single read-only marking operation on an already admitted reader frame. */
+export function installPrivateExercisePreparation(policy, serialize, resourcesFactory, sameIdentity) {
+  let active = null
+  const stop = () => { active?.controller.abort(); window.removeEventListener('message', receive) }
+  window.addEventListener('pagehide', stop, { once: true })
+  async function receive(event) {
+    const message = event.data
+    if (event.source !== window.parent || !policy.parentOrigins.includes(event.origin)
+      || message?.type !== 'tlda-private-exercise-prepare' || message.version !== 1
+      || typeof message.requestId !== 'string' || !/^[0-9a-f-]{36}$/i.test(message.requestId)) return
+    if (message.cancel === true) {
+      if (active?.requestId === message.requestId && sameIdentity(message.identity, policy.identity)) active.controller.abort()
+      return
+    }
+    const reply = value => event.source.postMessage({ type: 'tlda-private-exercise-prepared', version: 1,
+      requestId: message.requestId, identity: policy.identity, exerciseId: message.exerciseId, ...value }, event.origin)
+    if (active) { reply({ ok: false, error: 'An exercise is already being prepared.' }); return }
+    const controller = new AbortController()
+    active = { requestId: message.requestId, controller }
+    const timer = window.setTimeout(() => controller.abort(), 30000)
+    try {
+      if (!sameIdentity(message.identity, policy.identity)) throw new Error('The page changed after marking was prepared.')
+      if (typeof message.exerciseId !== 'string' || !/^(ans-|exr-)[\w:.-]+$/.test(message.exerciseId)) throw new Error('An existing exercise or answer ID is required.')
+      const named = document.getElementById(message.exerciseId)
+      if (!named || [...document.querySelectorAll('[id]')].filter(element => element.id === message.exerciseId).length !== 1) throw new Error('The selected exercise is missing or ambiguous.')
+      let selected = named.closest('.callout') || named
+      if (message.exerciseId.startsWith('exr-')) {
+        // A solution belongs to the immediately preceding exercise, just as in
+        // the existing marking chooser. Never cross the next exercise boundary.
+        const exercises = [...document.querySelectorAll('.callout-exercise,[id^="exr-"]')]
+          .filter(element => !element.parentElement?.closest('.callout-exercise'))
+        selected = [...document.querySelectorAll('.callout-solution')].find(solution => {
+          const preceding = exercises.filter(exercise => exercise.compareDocumentPosition(solution) & Node.DOCUMENT_POSITION_FOLLOWING).at(-1)
+          return preceding === named || preceding?.contains(named)
+        })
+      }
+      const rectangle = () => {
+        if (!selected?.isConnected) throw new Error('The selected callout is no longer available.')
+        if (selected.querySelector('.callout-header.collapsed, .callout-header[aria-expanded="false"]'))
+          throw new Error('Open the selected callout before marking it, then retry the answer.')
+        const box = selected.getBoundingClientRect()
+        const rect = { x: box.left + window.scrollX, y: box.top + window.scrollY, w: box.width, h: box.height }
+        if (!Object.values(rect).every(Number.isFinite) || rect.w <= 0 || rect.h <= 0) throw new Error('The selected callout has no measurable rectangle; open it first.')
+        return rect
+      }
+      const rect = rectangle()
+      const snapshot = await serialize(document, controller.signal, resourcesFactory, selected)
+      if (controller.signal.aborted) throw new Error('Exercise preparation was cancelled or timed out.')
+      const settled = rectangle()
+      if (Object.keys(rect).some(key => Math.abs(rect[key] - settled[key]) > 1)) throw new Error('The selected callout moved while its copy was prepared; try again.')
+      reply({ ok: true, snapshot, rect: settled })
+    } catch (error) {
+      let detail = typeof error?.message === 'string' ? error.message : 'The selected exercise could not be prepared.'
+      detail = detail.replace(/https?:\/\/[^\s"'<>]+/gi, '[resource]')
+      for (const key of ['token', 'classroomToken', 'access_token']) {
+        const secret = new URL(window.location.href).searchParams.get(key)
+        if (secret && (detail.includes(secret) || detail.includes(encodeURIComponent(secret)))) detail = 'Exercise preparation could not carry transport credentials.'
+      }
+      reply({ ok: false, error: detail.slice(0, 1000) })
+    } finally { window.clearTimeout(timer); active = null }
+  }
+  window.addEventListener('message', receive)
 }
 
 /** One admitted request per isolated frame; no persistent message registry. */

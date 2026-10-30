@@ -36,8 +36,8 @@ function marksOf(pick: { assignmentId: string; studentId: string; exerciseId: st
 
 /** The solution callout a pair wraps, as rendered in the chapter. */
 function solutionOf(pair: ActiveMarkingPair): HTMLElement | null {
-  return pair.wrapper.querySelector<HTMLElement>(':scope > .callout-solution')
-    ?? pair.wrapper.querySelector<HTMLElement>('.callout-solution')
+  return pair.wrapper?.querySelector<HTMLElement>(':scope > .callout-solution')
+    ?? pair.wrapper?.querySelector<HTMLElement>('.callout-solution') ?? null
 }
 
 /** The solution's markup without the marking chrome the chapter added to it. */
@@ -104,6 +104,7 @@ function MarkingAnswer({ pair, editor, onOpen }: {
   const error = current?.error
   useEffect(() => {
     let cancelled = false
+    if (pair.preparedSeed) { onOpen(pair, pair.preparedSeed, null); return }
     const solution = solutionOf(pair)
     const rect = solution && pageRectOf(solution, editor)
     if (!solution || !rect) return
@@ -135,7 +136,7 @@ function MarkingAnswer({ pair, editor, onOpen }: {
     {error && <button type="button" onClick={() => setAttempt(value => value + 1)}>Retry answer</button>}</div> : null
 }
 
-export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarkingPair[]; editor: Editor;
+export function MarkingSticky({ pairs, editor, context, classroom = false }: { pairs: ActiveMarkingPair[]; editor: Editor; classroom?: boolean;
   context: { exerciseId: string; navigation: MarkingNavigation } | null }) {
   const session = useSyncExternalStore(subscribeStickySession, getStickySession)
   const recorder = useSyncExternalStore(subscribeRecorder, () => getRecorderState(session.token))
@@ -207,9 +208,9 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
     onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation} onDoubleClick={stopEventPropagation}>
     <strong>{pair?.displayName || 'Mark this solution'}</strong>
     <div className="tlda-marking-panel-actions">
-      <button type="button" disabled={disabled || index <= 0} onClick={() => void run(() => nav.step(-1))}>Previous</button>
+      <button type="button" disabled={disabled || index <= 0} onClick={() => void run(() => nav.step(-1))}>{classroom ? 'Back' : 'Previous'}</button>
       <span>{index + 1}/{total}</span>
-      <button type="button" disabled={saveAction.disabled} onClick={() => void run(saveAndNext)}>{saveAction.label}</button>
+      <button type="button" disabled={saveAction.disabled} onClick={() => void run(saveAndNext)}>{classroom ? 'Next' : saveAction.label}</button>
       <button type="button" disabled={disabled} onClick={() => { if (listHost.current) void nav.openList(listHost.current).then(() => refreshChoices(value => value + 1)) }}>Students</button>
     </div>
     <div ref={listHost} className="tlda-marking-panel-list tlda-scroll" />

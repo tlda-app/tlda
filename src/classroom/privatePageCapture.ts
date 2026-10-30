@@ -204,7 +204,7 @@ export async function capturePrivatePage(rawUrl: string, identity: CaptureIdenti
     policy.httpEquiv = 'Content-Security-Policy'; policy.content = CSP
     parsed.head.prepend(policy)
     const result = await tools.withDocument(document, '<!doctype html>' + parsed.documentElement.outerHTML, { cssW: width, signal }, async (doc: Document, frame: HTMLIFrameElement) => {
-      const { applyIframeDarkMode } = await import('../shapes/HtmlPageShape')
+      const { applyIframeDarkMode } = await import('../iframeTheme')
       applyIframeDarkMode(frame, document.documentElement.dataset.theme === 'dark')
       const chrome = doc.createElement('style')
       chrome.textContent = EMBEDDED_PAGE_CHROME_CSS

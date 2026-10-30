@@ -14,6 +14,7 @@
  */
 
 import { readClassroomTokenFrom } from '../../shared/classroom-token-read.mjs'
+import { DATABASE_HTTP } from '../activeConfig'
 
 const STORAGE_PREFIX = 'tlda-classroom-token'
 
@@ -49,7 +50,7 @@ export function forgetClassroomToken(courseId: string): void {
  */
 export function positronConnectUrl(enrollmentToken: string): string {
   const next = new URL('positron://tlda-labs.tlda-classroom/classroom-token')
-  next.searchParams.set('server', window.location.origin)
+  next.searchParams.set('server', new URL(DATABASE_HTTP, window.location.href).origin)
   next.searchParams.set('token', enrollmentToken)
   return next.toString()
 }

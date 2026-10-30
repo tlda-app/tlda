@@ -17,9 +17,11 @@
 
 import type { Editor, TLShapePartial } from 'tldraw'
 import { discardRecording, startRecording, type RecordingInterruption } from '../recording/recorder'
-import { captureRecordingTranscript } from '../recording/recordingTranscript'
-import { subscribeRecordingTranscript } from '../voice.mjs'
-import { getPref } from '../preferences'
+import type { TranscriptCapture } from '../recording/recordingTranscript'
+
+let transcribe: ((start: number) => TranscriptCapture) | undefined
+/** The writing entry supplies its existing voice service; Classroom needs no fleet voice startup. */
+export function setStickyTranscriber(source: typeof transcribe): void { transcribe = source }
 
 export type StickyStatus = 'idle' | 'writing' | 'starting' | 'recording' | 'wrapping'
 
@@ -176,7 +178,7 @@ export async function recordSticky(): Promise<void> {
   try {
     token = await startRecording(null, doc, {
       userInitiated: true, alongside: true, prelude,
-      transcribe: start => captureRecordingTranscript(start, subscribeRecordingTranscript, getPref('voice-finalize-wait-ms')),
+      transcribe,
       onInterrupted: interruption => {
         if (getStickySession().token !== interruption.token) return
         setStickySession({ status: 'wrapping', interruption, error: interruption.reason })

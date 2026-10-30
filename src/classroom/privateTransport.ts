@@ -1,4 +1,5 @@
 import { ACTIVE_CONFIG } from '../activeConfig'
+import { readClassroomToken } from './classroomToken'
 
 export function isPrivateTransportUrl(url: string): boolean {
   let target: URL
@@ -17,3 +18,20 @@ export function privateCredentials(url: string): RequestCredentials {
 }
 
 export const CLASSROOM_SESSION_READY = 'tlda-classroom-session-ready'
+
+/** The standalone Classroom entry carries only its existing course identity. */
+export function installClassroomTransport(): () => void {
+  const original = window.fetch
+  const classroomFetch: typeof window.fetch = (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (!isPrivateTransportUrl(url)) return original.call(window, input, init)
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    const credential = readClassroomToken()
+    if (credential && !headers.has('x-tlda-student-token')) headers.set('x-tlda-student-token', credential)
+    return original.call(window, input, { ...init, headers,
+      credentials: (init?.credentials ?? (input instanceof Request ? input.credentials : undefined)) === 'omit' ? 'omit' : 'include',
+    })
+  }
+  window.fetch = classroomFetch
+  return () => { if (window.fetch === classroomFetch) window.fetch = original }
+}

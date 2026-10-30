@@ -75,12 +75,15 @@ export function DocViewTimeControls({
   mode,
   selected,
   onSelect,
+  publisher: classroomPublisher,
 }: {
   playback: DocViewPlayback
   projectName: string
   mode: TimeControlsMode
   selected: string | undefined
   onSelect: (ref: string) => void
+  /** The independent Classroom entry supplies its resolved course role. */
+  publisher?: boolean
 }) {
   const [listOpen, setListOpen] = useState(false)
   const [items, setItems] = useState<RecordingSummary[]>([])
@@ -88,7 +91,8 @@ export function DocViewTimeControls({
   const [reviewStatus, setReviewStatus] = useState('')
   const [startMs, setStartMs] = useState(0)
   const [endMs, setEndMs] = useState(0)
-  const publisher = useSyncExternalStore(subscribeCanPresent, canPublishRecording)
+  const operatorPublisher = useSyncExternalStore(subscribeCanPresent, canPublishRecording)
+  const publisher = classroomPublisher ?? operatorPublisher
 
   const {
     meta, duration, currentMs, playing, muted, hasAudio,
@@ -105,11 +109,11 @@ export function DocViewTimeControls({
     if (listOpen) { setListOpen(false); return }
     const [published, drafts] = await Promise.all([
       listRecordings(projectName),
-      canPublishRecording() ? listRecordingDrafts(projectName) : Promise.resolve([]),
+      publisher ? listRecordingDrafts(projectName) : Promise.resolve([]),
     ])
     setItems([...drafts, ...published])
     setListOpen(true)
-  }, [listOpen, projectName])
+  }, [listOpen, projectName, publisher])
 
   const selectionLabel = meta?.title ?? (selected ? 'loading…' : 'Recordings')
   const privateDraft = !!meta?.privateDraft

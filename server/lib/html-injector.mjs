@@ -1471,6 +1471,25 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   function reportHeadings() {
     var elements = document.querySelectorAll('[id]');
     var positions = {};
+    // Geometry already reported to the reader also carries the callout edge
+    // needed by saved sticky anchors across the static/backend origin split.
+    // This observes the page; it never opens, resizes or styles a solution.
+    var markingPositions = {};
+    var exercises = Array.prototype.slice.call(document.querySelectorAll('.callout-exercise,[id^="exr-"]'))
+      .filter(function(el) { return !el.parentElement.closest('.callout-exercise'); });
+    function markingRect(el) {
+      var rect = el.getBoundingClientRect();
+      return { x: rect.left + window.scrollX, y: rect.top + window.scrollY, w: rect.width, h: rect.height };
+    }
+    document.querySelectorAll('.callout-solution').forEach(function(solution) {
+      var preceding = null;
+      exercises.forEach(function(exercise) { if (exercise.compareDocumentPosition(solution) & Node.DOCUMENT_POSITION_FOLLOWING) preceding = exercise; });
+      if (preceding && preceding.id && solution.getBoundingClientRect().height > 0) markingPositions[preceding.id] = markingRect(solution);
+    });
+    document.querySelectorAll('[id^="ans-"]').forEach(function(answer) {
+      var callout = answer.closest('.callout') || answer;
+      if (callout.getBoundingClientRect().height > 0) markingPositions[answer.id] = markingRect(callout);
+    });
     elements.forEach(function(el) {
       var id = el.id;
       if (!id) return;
@@ -1503,6 +1522,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         type: 'tlda-headings',
         shapeId: shapeId,
         positions: positions,
+        markingPositions: markingPositions,
         outline: outline,
       }, '*');
     }

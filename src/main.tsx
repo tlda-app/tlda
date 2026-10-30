@@ -16,6 +16,15 @@ import App from './App.tsx'
 import { installAppShellFreshnessProbe } from './appShellFreshness'
 import { installFleetWebNotifications, installUnreadAppBadge } from './fleet-data-adapter'
 import { installSelfProfiler } from './selfProfiler'
+import { log } from './logger'
+import { setRecordingLogger } from './recording/recorder'
+import { setStickyTranscriber } from './sticky/stickySession'
+import { captureRecordingTranscript } from './recording/recordingTranscript'
+import { subscribeRecordingTranscript } from './voice.mjs'
+import { getPref } from './preferences'
+
+setRecordingLogger(log)
+setStickyTranscriber(start => captureRecordingTranscript(start, subscribeRecordingTranscript, getPref('voice-finalize-wait-ms')))
 
 // Always-on stack sampling. Unlike `./frame-probe` above this needs no flag: it
 // is the instrument that answers "what was the main thread doing" without

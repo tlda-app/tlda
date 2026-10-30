@@ -292,18 +292,8 @@ function useSignalInit(projectName: string) {
   }, [projectName])
 }
 
-// Inline base64 asset store (for image uploads via AssetToolbarItem)
-export const INLINE_ASSETS = {
-  upload: async (_asset: any, file: File) => {
-    const reader = new FileReader()
-    const src = await new Promise<string>((resolve) => {
-      reader.onload = () => resolve(reader.result as string)
-      reader.readAsDataURL(file)
-    })
-    return { src }
-  },
-  resolve: (asset: any) => asset.props.src,
-}
+export { INLINE_ASSETS } from './inlineAssets'
+import { INLINE_ASSETS } from './inlineAssets'
 
 export interface SvgDocumentEditorProps {
   document: SvgDocument

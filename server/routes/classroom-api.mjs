@@ -1,6 +1,6 @@
 import { Router, urlencoded } from 'express'
 import { extractToken, resolveIdentity, requireRead } from '../lib/auth.mjs'
-import { approvedReaderOrigins, requestOrigin, embeddedClassroomToken, installClassroomReaderSessionRoutes, sendClassroomReaderRefusal, validatedReaderReturn } from '../lib/classroom-reader-session.mjs'
+import { classroomReaderUrls, approvedReaderOrigins, requestOrigin, embeddedClassroomToken, installClassroomReaderSessionRoutes, sendClassroomReaderRefusal, validatedReaderReturn } from '../lib/classroom-reader-session.mjs'
 import { injectBridge } from '../lib/html-injector.mjs'
 import { privatePageCapturePolicy, privatePageIdentityHeaders } from '../lib/private-page-policy.mjs'
 import { join, extname } from 'node:path'
@@ -149,7 +149,20 @@ function deviceTransferUrl(req, courseId, transferCode, { returnPath = '', proje
   const protocol = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim()
   const origin = `${protocol}://${req.get('host')}`
   const requested = String(returnPath || '').startsWith('/') ? new URL(returnPath, origin) : null
-  const url = requested?.origin === origin ? requested : new URL('/', origin)
+  let url = requested?.origin === origin ? requested : new URL('/', origin)
+  if (req.app.locals.classroomFrontendEntry) {
+    const declared = classroomReaderUrls(req.app.locals.classroomReaderUrls)
+    const matching = declared.filter(base => new URL(base).origin === req.headers.origin)
+    const readers = matching.length ? matching : declared
+    if (readers.length !== 1) throw new Error(`Classroom return requires one unambiguous configured reader; ${readers.length} destinations matched this request.`)
+    const target = new URL(req.app.locals.classroomFrontendEntry, readers[0])
+    const input = new URL(String(returnPath || '/'), origin)
+    for (const key of ['assignment', 'document', 'file', 'problem', 'location', 'privateProject']) {
+      if (input.searchParams.has(key)) target.searchParams.set(key, input.searchParams.get(key))
+    }
+    target.hash = input.hash
+    url = target
+  }
   url.searchParams.delete('classroomToken')
   url.searchParams.delete('name')
   url.searchParams.delete('pwtab')
@@ -794,6 +807,9 @@ export function createClassroomRouter({ store, submissionFiles, projectDir, sour
     const createdAt = new Date().toISOString()
     const expiresAt = new Date(Date.parse(createdAt) + DEVICE_TRANSFER_TTL_MS).toISOString()
     const transferCode = crypto.randomBytes(32).toString('base64url')
+    let transferUrl
+    try { transferUrl = deviceTransferUrl(req, principal.courseId, transferCode, { returnPath: req.body?.returnPath }) }
+    catch (error) { return res.status(400).json({ error: error.message }) }
     store.createDeviceTransfer({
       studentId: principal.studentId,
       courseId: principal.courseId,
@@ -804,9 +820,6 @@ export function createClassroomRouter({ store, submissionFiles, projectDir, sour
     // No bearer in the URL: the transfer code IS the credential, and writing a
     // shared secret into a link that leaves the browser rebuilds what this
     // change removes.
-    const transferUrl = deviceTransferUrl(req, principal.courseId, transferCode, {
-      returnPath: req.body?.returnPath,
-    })
     res.status(201).json({ transferUrl, qrSvg: classroomTransferQrSvg(transferUrl), expiresAt })
   })
 
@@ -847,7 +860,7 @@ export function createClassroomRouter({ store, submissionFiles, projectDir, sour
     const assignmentId = String(req.body?.assignmentId || '').trim()
     let landingPath = ''
     if (assignmentId) {
-      const assignment = store.getAssignment(assignmentId)
+      const assignment = store.workAssignment(assignmentId, student.courseId, { studentId: student.id })
       if (!assignment || assignment.courseId !== student.courseId) {
         return res.status(400).json({ error: 'assignment is not in this course' })
       }
@@ -859,8 +872,10 @@ export function createClassroomRouter({ store, submissionFiles, projectDir, sour
     const createdAt = new Date().toISOString()
     const expiresAt = new Date(Date.parse(createdAt) + REPAIR_LINK_TTL_MS).toISOString()
     const transferCode = crypto.randomBytes(32).toString('base64url')
+    let repairUrl
+    try { repairUrl = deviceTransferUrl(req, student.courseId, transferCode, { project: project || null, returnPath: landingPath }) }
+    catch (error) { return res.status(400).json({ error: error.message }) }
     store.createDeviceTransfer({ studentId: student.id, courseId: student.courseId, transferCode, createdAt, expiresAt })
-    const repairUrl = deviceTransferUrl(req, student.courseId, transferCode, { project: project || null })
     const landedRepairUrl = landingPath ? (() => { const url = new URL(repairUrl); url.searchParams.set('landing', landingPath); return url.toString() })() : repairUrl
     res.status(201).json({ student, repairUrl: landedRepairUrl, qrSvg: classroomTransferQrSvg(landedRepairUrl), expiresAt })
   }
@@ -1286,9 +1301,15 @@ export function createClassroomRouter({ store, submissionFiles, projectDir, sour
       ? { anchor: { exerciseId: anchor.exerciseId, dy: anchor.dy, ...(Number.isFinite(anchor.dx) ? { dx: anchor.dx } : {}) } }
       : {}
   }
-  const sendSticky = async (req, res, { assignment, roomId, meta }) => {
-    if (!assignment?.solutionsDocKey) {
-      res.status(409).json({ error: 'This received file has no recorded solutions chapter for this legacy return action' })
+  const sendSticky = async (req, res, { assignment, submission, roomId, meta }) => {
+    const bookRoomId = String(req.body?.bookRoomId || '')
+    // A received file is its own annotation document. Old solution-based
+    // threads keep their recorded chapter; neither path accepts another file.
+    const documents = [assignment?.solutionsDocKey,
+      submission?.archiveFile ? submission.contentRef : null].filter(Boolean)
+    const documentKey = documents.find(name => bookRoomId === `doc-${name}`)
+    if (!documentKey) {
+      res.status(409).json({ error: 'The feedback room is not this received file or its recorded solutions chapter' })
       return null
     }
     if (typeof putRoomRecords !== 'function') throw new Error('room writes are not configured')
@@ -1302,15 +1323,13 @@ export function createClassroomRouter({ store, submissionFiles, projectDir, sour
       res.status(400).json({ error: `The sticky's recording id ${JSON.stringify(recordingId)} is not one` })
       return null
     }
-    // Marking material lives in the book: the sticky's recording is filed
-    // under the solutions chapter, like every marking layer.
-    if (sticky.props.doc !== assignment.solutionsDocKey) {
-      res.status(409).json({ error: `The sticky was recorded under ${sticky.props.doc}, not this assignment's solutions chapter ${assignment.solutionsDocKey}` })
+    if (sticky.props.doc !== documentKey) {
+      res.status(409).json({ error: `The sticky was recorded under ${sticky.props.doc}, not the selected annotation document ${documentKey}` })
       return null
     }
     let copiedId
     try {
-      copiedId = copyStickyRecording(assignment.solutionsDocKey, recordingId, roomId, projectDir)
+      copiedId = copyStickyRecording(documentKey, recordingId, roomId, projectDir)
     } catch (error) {
       if (!(error instanceof StickyCopyError)) throw error
       res.status(404).json({ error: error.message })
@@ -1342,10 +1361,11 @@ export function createClassroomRouter({ store, submissionFiles, projectDir, sour
       if (!problemId || !bookRoomId) return res.status(400).json({ error: 'A returned sticky needs the problem it marks and the chapter room it was written on' })
       const submission = store.getSubmission(req.params.assignmentId, req.params.studentId, { includeDrafts: true })
       if (!submission) return res.status(404).json({ error: 'Submission not found' })
-      const assignment = store.getAssignment(req.params.assignmentId)
+      const assignment = req.classroomAssignment
       const marker = req.classroomPrincipal
       const sent = await sendSticky(req, res, {
         assignment,
+        submission,
         roomId: studentOverlayRoomId(bookRoomId, req.params.studentId),
         meta: {
           thread: {
@@ -1376,7 +1396,8 @@ export function createClassroomRouter({ store, submissionFiles, projectDir, sour
     if (principal?.role !== 'student' || principal.studentId !== req.params.studentId) {
       return res.status(403).json({ error: 'Only the student whose answer this thread is about sends a reply in it' })
     }
-    const assignment = store.getAssignment(req.params.assignmentId)
+    const student = store.getStudent(principal.studentId)
+    const assignment = student && store.workAssignment(req.params.assignmentId, student.courseId, { studentId: student.id })
     if (!assignment) return res.status(404).json({ error: 'Assignment not found' })
     const submission = store.getSubmission(req.params.assignmentId, req.params.studentId, { includeDrafts: true })
     if (!submission) return res.status(404).json({ error: 'Submission not found' })
@@ -1390,6 +1411,7 @@ export function createClassroomRouter({ store, submissionFiles, projectDir, sour
     }
     const sent = await sendSticky(req, res, {
       assignment,
+      submission,
       roomId: studentOverlayRoomId(bookRoomId, instructorId),
       meta: {
         thread: {

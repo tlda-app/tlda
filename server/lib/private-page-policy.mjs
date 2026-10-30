@@ -30,3 +30,24 @@ export function privatePageCapturePolicy({ store, principal, parentOrigins, docu
   return { parentOrigins, identity: { documentKey, file, resolvedFile,
     pageSha256: createHash('sha256').update(bytes).digest('hex'), build: native?.build ?? null } }
 }
+
+/** Instructor-only selection on a recorded solution page, without PDF/export authority. */
+export function privateExercisePreparationPolicy(args) {
+  const submission = privatePageCapturePolicy(args)
+  if (submission) return submission
+  const { store, principal, parentOrigins, documentKey, file, resolvedFile, bytes, pages } = args
+  if (!parentOrigins.length || !Array.isArray(pages) || !file.endsWith('.html')
+    || !pages.some(page => page.file === file)) return null
+  const assignments = store.assignmentsForSolutionBearingDoc(documentKey)
+  const outputPage = value => String(value || '').replace(/^(?:app\/book|static\/book|app|static|_book)\//, '')
+  const page = pages.find(page => page.file === file)
+  const sourcePage = page.source?.file?.replace(/\.solutions\.qmd$/i, '.qmd').replace(/\.(?:qmd|md|markdown|ipynb)$/i, '.html')
+  if (!assignments.some(assignment => assignment.solutionsDocKey === documentKey
+    && assignment.bookPageFile && (outputPage(file) === outputPage(assignment.bookPageFile)
+      || ((page.variant === 'solutions' || /\.solutions\.qmd$/i.test(page.source?.file || ''))
+        && sourcePage && outputPage(sourcePage) === outputPage(assignment.bookPageFile)))
+    && store.isInstructorOf(principal, assignment.courseId))) return null
+  return { exerciseOnly: true, parentOrigins, identity: { documentKey, file, resolvedFile,
+    pageSha256: createHash('sha256').update(bytes).digest('hex'),
+    build: pages.find(page => page.file === resolvedFile)?.build ?? null } }
+}

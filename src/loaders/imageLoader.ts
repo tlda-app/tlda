@@ -10,7 +10,7 @@ import type { PageTextData } from '../TextSelectionLayer'
 
 const pageSpacing = PAGE_GAP
 
-function blobToDataUrl(blob: Blob): Promise<string> {
+export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onloadend = () => resolve(reader.result as string)
@@ -19,7 +19,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   })
 }
 
-function getImageDimensions(dataUrl: string): Promise<{ width: number; height: number }> {
+export function getImageDimensions(dataUrl: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const img = new Image()
     img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight })

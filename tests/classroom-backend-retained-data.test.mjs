@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import Database from 'better-sqlite3'
 import { unzipSync } from 'fflate'
 import WebSocket from 'ws'
@@ -37,6 +38,7 @@ test('independent Classroom receives a real hand-in and refuses other persons wi
   process.env.TLDA_TOKEN_AGENT = randomUUID()
   t.after(() => { if (previousToken == null) delete process.env.TLDA_TOKEN_AGENT; else process.env.TLDA_TOKEN_AGENT = previousToken })
   const backend = createClassroomBackend({ database, filesRoot, roomsRoot: filesRoot,
+    readerUrls: ['https://reader.example/'],
     buildInfoPath: join(root, 'missing-build-info.json') })
   t.after(() => backend.close())
   const { store, app, server } = backend
@@ -198,8 +200,125 @@ test('independent Classroom receives a real hand-in and refuses other persons wi
     const copiedAudio = await request(`/api/projects/${sticky.props.doc}/recording-draft/${sent.recordingId}/audio`, 'returned')
     assert.equal(copiedAudio.status, 200)
     assert.equal(digest(Buffer.from(await copiedAudio.arrayBuffer())), digest(audioBytes))
+    // Reuse the actual retained take and its nested/prelude bytes on the real
+    // newly received archive, without creating a registered assignment row.
+    const newRecordings = join(filesRoot, receipt.contentRef, 'recordings')
+    fs.mkdirSync(newRecordings, { recursive: true })
+    for (const file of fs.readdirSync(join(filesRoot, sticky.props.doc, 'recordings'))) {
+      const bytes = fs.readFileSync(join(filesRoot, sticky.props.doc, 'recordings', file))
+      if (file.endsWith('.json')) {
+        const metadata = JSON.parse(bytes.toString().replaceAll(sticky.props.doc, receipt.contentRef))
+        metadata.room = studentOverlayRoomId(room, teacher.id)
+        fs.writeFileSync(join(newRecordings, file), JSON.stringify(metadata))
+      } else fs.writeFileSync(join(newRecordings, file), bytes)
+    }
+    const receivedSticky = { ...sticky, props: { ...sticky.props, doc: receipt.contentRef } }
+    const returnBody = { problemId: receipt.answerIds[0], bookRoomId: room, sticky: receivedSticky }
+    const returnPath = `/api/classroom/assignments/${assignment}/submissions/${encodeURIComponent(owner.id)}/return-sticky`
+    for (const who of ['owner', 'peer', 'foreign', 'anonymous']) {
+      const refused = await request(returnPath, who, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(returnBody) })
+      assert.ok([401, 403].includes(refused.status), `${who} cannot return another person's marking`)
+      await refused.arrayBuffer()
+    }
+    const unrelated = await request(returnPath, 'teacher', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...returnBody, bookRoomId: `doc-${returned.solutionsDocKey}` }) })
+    assert.equal(unrelated.status, 409); await unrelated.arrayBuffer()
+    assert.equal(store.getSubmission(assignment, owner.id, { includeDrafts: true }).gradingStatus, 'ungraded')
+    const returnedFile = await request(returnPath, 'teacher', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(returnBody) })
+    assert.equal(returnedFile.status, 200, await returnedFile.clone().text())
+    const receivedCopy = (await returnedFile.json()).returnedSticky
+    assert.equal(receivedCopy.roomId, privateRoom)
+    assert.equal(store.getAssignment(assignment), null)
+    const copyPath = `/api/projects/${receipt.contentRef}/recording-draft/${receivedCopy.recordingId}`
+    const receivedAudio = await request(copyPath + '/audio', 'owner')
+    assert.equal(receivedAudio.status, 200)
+    assert.equal(digest(Buffer.from(await receivedAudio.arrayBuffer())), digest(audioBytes))
+    const copiedMeta = await (await request(copyPath, 'owner')).json()
+    if (stored.prelude) {
+      assert.notEqual(copiedMeta.prelude.recordingId, stored.prelude.recordingId)
+      const beforePrelude = fs.readFileSync(join(newRecordings, `${stored.prelude.recordingId}.audio`))
+      const afterPrelude = await request(`/api/projects/${receipt.contentRef}/recording-draft/${copiedMeta.prelude.recordingId}/audio`, 'owner')
+      assert.equal(afterPrelude.status, 200)
+      assert.equal(digest(Buffer.from(await afterPrelude.arrayBuffer())), digest(beforePrelude))
+    }
+    const peerAudio = await request(copyPath + '/audio', 'peer')
+    assert.equal(peerAudio.status, 403); await peerAudio.arrayBuffer()
+    // A public-file lecture keeps the existing instructor-private-layer
+    // carrier. It has storage, not a registered project or a new course row.
+    const publicDocument = 'published-lecture-admission-control'
+    const lectureRoom = studentOverlayRoomId(`doc-${publicDocument}`, teacher.id)
+    assert.equal(backend.files.knownDocument(publicDocument), false)
+    assert.equal(await upgrade(lectureRoom, 'teacher'), 101)
+    for (const who of ['owner', 'foreign', 'anonymous']) assert.equal(await upgrade(lectureRoom, who), 403)
+    assert.equal(await upgrade(studentOverlayRoomId(`doc-${publicDocument}`, owner.id), 'owner'), 101)
+    assert.equal(await upgrade(`doc-${publicDocument}`, 'owner'), 403, 'An unowned public Class room has no stored course carrier')
+    const lectureId = `rec-${randomUUID()}`
+    const lecture = { ...stored, id: lectureId, doc: publicDocument, room: lectureRoom }
+    delete lecture.answer; delete lecture.parent; delete lecture.prelude
+    const lecturePath = `/api/projects/${publicDocument}/recording/${lectureId}`
+    const createLecture = await request(`/api/projects/${publicDocument}/recording`, 'teacher', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(lecture),
+    })
+    assert.equal(createLecture.status, 200, await createLecture.clone().text()); await createLecture.arrayBuffer()
+    const uploadAudio = await request(lecturePath + '/audio', 'teacher', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: audioBytes })
+    assert.equal(uploadAudio.status, 200, await uploadAudio.clone().text()); await uploadAudio.arrayBuffer()
+    const interval = { startMs: 0, endMs: Math.min(1000, stored.duration_ms) }
+    assert.ok(interval.endMs > 0)
+    for (const who of ['owner', 'peer', 'foreign', 'anonymous']) {
+      for (const path of [`/api/projects/${publicDocument}/recording-draft/${lectureId}`, `/api/projects/${publicDocument}/recording-draft/${lectureId}/audio`]) {
+        const denied = await request(path, who); assert.equal(denied.status, 403, `${who}: private lecture bytes`); await denied.arrayBuffer()
+      }
+      const denied = await request(lecturePath + '/propose-interval', who, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...interval, role: 'instructor', courseId: owner.courseId }) })
+      assert.equal(denied.status, 403); await denied.arrayBuffer()
+    }
+    const propose = await request(lecturePath + '/propose-interval', 'teacher', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(interval) })
+    assert.equal(propose.status, 200, await propose.clone().text())
+    assert.equal((await propose.json()).proposedBy, `classroom:${teacher.id}`)
+    const premature = await request(lecturePath + '/publish', 'teacher', { method: 'POST' })
+    assert.equal(premature.status, 409); await premature.arrayBuffer()
+    const unpublished = await request(lecturePath, 'owner')
+    assert.equal(unpublished.status, 404); await unpublished.arrayBuffer()
+    const confirm = await request(lecturePath + '/owner-interval', 'teacher', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(interval) })
+    assert.equal(confirm.status, 200); await confirm.arrayBuffer()
+    const rawLecturePath = join(filesRoot, publicDocument, 'recordings', `${lectureId}.audio`)
+    const rawBeforePublish = digest(fs.readFileSync(rawLecturePath))
+    const publish = await request(lecturePath + '/publish', 'teacher', { method: 'POST' })
+    assert.equal(publish.status, 200, await publish.clone().text())
+    assert.equal((await publish.json()).committedBy, `classroom:${teacher.id}`)
+    const published = await request(lecturePath, 'owner')
+    assert.equal(published.status, 200, await published.clone().text())
+    assert.equal((await published.json()).duration_ms, interval.endMs)
+    const publishedAudio = await request(lecturePath + '/audio', 'owner', { headers: { range: 'bytes=0-31' } })
+    assert.equal(publishedAudio.status, 206); assert.ok((await publishedAudio.arrayBuffer()).byteLength)
+    const intervalAudio = join(filesRoot, publicDocument, 'recordings', 'publication', `${lectureId}.audio`)
+    const decoded = execFileSync(process.env.FFMPEG || 'ffmpeg', ['-v', 'error', '-i', intervalAudio,
+      '-f', 's16le', '-ac', '1', '-ar', '16000', 'pipe:1'], { maxBuffer: 16 * 1024 * 1024 })
+    const decodedMs = decoded.length / (16000 * 2) * 1000
+    assert.ok(decodedMs > 0 && decodedMs <= interval.endMs + 100, `Decoded interval duration ${decodedMs} ms`)
+    assert.equal(digest(fs.readFileSync(rawLecturePath)), rawBeforePublish, 'Publication never replaces the raw audio')
+    assert.equal(digest(fs.readFileSync(join(filesRoot, sticky.props.doc, 'recordings', `${sticky.props.recordingId}.json`))), digest(originalMeta))
+    assert.equal(digest(fs.readFileSync(join(filesRoot, sticky.props.doc, 'recordings', `${sticky.props.recordingId}.audio`))), digest(audioBytes))
+    t.diagnostic(JSON.stringify({ intervalMs: interval.endMs, decodedMs, originalAudioSha256: rawBeforePublish,
+      publishedAudioSha256: digest(fs.readFileSync(intervalAudio)), rawUnchanged: true }))
+    for (const who of ['foreign', 'anonymous']) {
+      const denied = await request(lecturePath, who); assert.equal(denied.status, 403); await denied.arrayBuffer()
+    }
+    assert.equal(backend.files.readProject(publicDocument), null, 'Recording did not register a project')
     t.diagnostic(JSON.stringify({ retainedPage: pages[0].file, retainedShapeId: sticky.id, recordingSha256: digest(originalMeta), audioSha256: digest(audioBytes), rangedAudio: true }))
   } else t.diagnostic('Retained output/snapshot/recording bytes not supplied; that proof remains open')
+  const studentRowsBeforeTransfer = store.db.prepare('SELECT * FROM students ORDER BY id').all()
+  const transferResponse = await request(`/api/classroom/courses/${encodeURIComponent(owner.courseId)}/device-transfer`, 'owner', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ returnPath: `/?assignment=${assignment}` }),
+  })
+  assert.equal(transferResponse.status, 201, await transferResponse.clone().text())
+  const transfer = await transferResponse.json(), transferUrl = new URL(transfer.transferUrl)
+  assert.equal(transferUrl.origin, 'https://reader.example')
+  assert.equal(transferUrl.pathname, '/app.html')
+  assert.equal(transferUrl.searchParams.get('assignment'), assignment)
+  const redeemPath = `/api/classroom/courses/${encodeURIComponent(owner.courseId)}/device-transfer/redeem`
+  const redeem = await request(redeemPath, 'anonymous', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ transferCode: transferUrl.searchParams.get('transfer') }) })
+  assert.equal(redeem.status, 200, await redeem.clone().text()); await redeem.arrayBuffer()
+  assert.deepEqual(store.db.prepare('SELECT * FROM students ORDER BY id').all(), studentRowsBeforeTransfer)
   for (const path of ['/api/fleet', '/api/projects', '/source-sync', '/api/projects/x/source', '/nats']) {
     const absent = await request(path)
     assert.equal(absent.status, 404, path)

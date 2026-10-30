@@ -12,7 +12,7 @@
 import { createTLStore, loadSnapshot } from 'tldraw'
 import type { TLAnyShapeUtilConstructor, TLStore, TLShapeId } from 'tldraw'
 import type { RecordingMeta, RecordingEvent } from './recorder'
-import { FLEET_SHAPE_TYPES } from '../shapes/fleet-utils'
+import { FLEET_SHAPE_TYPES } from '../shapes/fleet-panel-registry'
 
 // The time-control states and the recording-ref encoding live in
 // `timeControls.ts` — pure, and importable without tldraw so they can be

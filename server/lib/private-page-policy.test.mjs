@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { ClassroomStore } from './classroom-store.mjs'
-import { privatePageCapturePolicy, privatePageIdentityHeaders } from './private-page-policy.mjs'
+import { privatePageCapturePolicy, privateExercisePreparationPolicy, privatePageIdentityHeaders } from './private-page-policy.mjs'
 import { resolvePublishedAssetPath } from './site-lib-asset.mjs'
 import { PRIVATE_PAGE_IDENTITY_HEADER, sameCaptureIdentity } from '../../shared/private-page-capture.mjs'
 
@@ -37,6 +37,13 @@ test('capture admission is the submission owner or an instructor of its course, 
   // An instructor of the submission's course is admitted to capture it, with the same identity.
   const instructor = { role: 'instructor', instructorId: 'course:teacher', courseId: 'course' }
   assert.deepEqual(privatePageCapturePolicy({ ...args, principal: instructor }), policy)
+  store.upsertAssignment({ id: 'solution-control', courseId: 'course', title: 'Recorded solution', dueAt: '2026-10-01T00:00:00Z', solutionsDocKey: 'solutions', bookPageFile: 'answer.html' })
+  const solutions = { ...args, documentKey: 'solutions', principal: instructor }
+  assert.equal(privatePageCapturePolicy(solutions), null, 'Selection admission does not confer complete export')
+  assert.equal(privateExercisePreparationPolicy(solutions).exerciseOnly, true)
+  for (const principal of [owner, peer, null, { role: 'instructor', instructorId: 'other:teacher', courseId: 'other' }])
+    assert.equal(privateExercisePreparationPolicy({ ...solutions, principal }), null)
+  assert.equal(privateExercisePreparationPolicy({ ...solutions, file: 'another.html', pages: [{ file: 'another.html' }] }), null)
   for (const patch of [{ principal: peer },
     // Not an instructor of this course: no instructor id, an instructor of another course,
     // an inactive row, anonymous, and a missing principal.

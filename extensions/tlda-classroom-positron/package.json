@@ -2,7 +2,7 @@
   "name": "tlda-classroom",
   "displayName": "tlda Classroom",
   "description": "Preview, check, and hand in homework from Positron.",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "publisher": "tlda-labs",
   "license": "MIT",
   "engines": {
@@ -21,6 +21,11 @@
   },
   "contributes": {
     "commands": [
+      {
+        "command": "tldaClassroom.returnToClassroom",
+        "title": "Return to Classroom",
+        "category": "Homework"
+      },
       {
         "command": "tldaClassroom.submit",
         "title": "Submit",

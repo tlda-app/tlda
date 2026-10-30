@@ -1,5 +1,5 @@
 import { snapshotResources } from '../../shared/html-snapshot-resources.mjs'
-import { serializePrivatePage, installPrivatePageCapture, sameCaptureIdentity } from '../../shared/private-page-capture.mjs'
+import { serializePrivatePage, installPrivatePageCapture, installPrivateExercisePreparation, sameCaptureIdentity } from '../../shared/private-page-capture.mjs'
 
 /** Optional private instrumentation; admission/configuration belongs to caller. */
 export function privatePageCaptureScript(policy) {
@@ -10,7 +10,8 @@ export function privatePageCaptureScript(policy) {
     || !identity || !identity.documentKey || !identity.file || !identity.resolvedFile || !/^[0-9a-f]{64}$/.test(identity.pageSha256)
     || !Object.hasOwn(identity, 'build')) throw new Error('Invalid private page capture policy')
   const json = JSON.stringify({ parentOrigins: policy.parentOrigins, identity }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
-  return `<script>(${installPrivatePageCapture.toString()})(${json},${serializePrivatePage.toString()},${snapshotResources.toString()},${sameCaptureIdentity.toString()});</script>`
+  const dependencies = `${json},${serializePrivatePage.toString()},${snapshotResources.toString()},${sameCaptureIdentity.toString()}`
+  return `<script>${policy.exerciseOnly ? '' : `(${installPrivatePageCapture.toString()})(${dependencies});`}(${installPrivateExercisePreparation.toString()})(${dependencies});</script>`
 }
 
 /** Report a denied navigation through the same capture error response, never a snapshot. */

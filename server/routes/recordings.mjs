@@ -7,6 +7,7 @@ import { roomAccessFor } from '../lib/room-access.mjs'
 import { threadAuthorBelongsToAnswer, threadLayerAuthor } from '../../shared/thread-layer-author.mjs'
 import { classroomPrincipal } from './classroom-api.mjs'
 import { clipRecordingData, readRecordingPublication, writeCandidateClip, writeOwnerInterval, writePublishedRecording } from '../lib/recording-publication.mjs'
+import { classroomRecordingAccess } from '../lib/classroom-recording-access.mjs'
 
 export function recordingDecidesByRoom(req) {
   if (req.method === 'POST') return /^\/recording(\/[^/]+\/audio)?$/.test(req.path)
@@ -35,7 +36,7 @@ export function sendRecordingAudio(res, audioPath, metaPath) {
   })
 }
 
-export function createRecordingRouter({ projectDir, readProject, materializeAudioClip } = {}) {
+export function createRecordingRouter({ projectDir, readProject, materializeAudioClip, standaloneClassroom = false } = {}) {
   if (typeof projectDir !== 'function' || typeof readProject !== 'function') throw new Error('Recording storage requires an explicit document directory and reader')
   const router = Router()
   // --- Lecture recordings (voice-classroom M1) ---
@@ -106,6 +107,36 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
     }
   }
 
+  function standaloneAccess(req, recording, options = {}) {
+    const store = req.app?.locals?.classroomStore
+    return !!store && classroomRecordingAccess({ store, principal: classroomPrincipalFor(req, store),
+      documentKey: req.params.name, recording, ...options })
+  }
+
+  function publicationWrite(req, res, next) {
+    if (!standaloneClassroom) return requireOperatorWrite(req, res, next)
+    const recording = readRecordingMeta(recordingsDir(req.params.name), req.params.id)
+    if (!recording) return res.status(404).json({ error: 'Recording not found' })
+    return standaloneAccess(req, recording, { publication: true, write: true }) ? next()
+      : res.status(403).json({ error: 'Publishing requires an instructor of this recording’s stored course' })
+  }
+
+  function publicationRead(req, res, next) {
+    if (!standaloneClassroom) return requireRead(req, res, next)
+    const recording = readRecordingMeta(recordingsDir(req.params.name), req.params.id)
+    return recording && standaloneAccess(req, recording, { publication: true }) ? next()
+      : res.status(403).json({ error: 'This recording is not published to your course and document layer' })
+  }
+
+  function recordingListRead(req, res, next) {
+    if (!standaloneClassroom) return requireRead(req, res, next)
+    const principal = classroomPrincipalFor(req, req.app?.locals?.classroomStore)
+    return principal ? next() : res.status(403).json({ error: 'An enrolled Classroom identity is required' })
+  }
+
+  const publicationActor = req => standaloneClassroom
+    ? `classroom:${classroomPrincipalFor(req, req.app.locals.classroomStore).instructorId}` : 'classroom:rw'
+
   function sameAnswerRef(left, right) {
     if (!left && !right) return true
     return left?.submissionRoomId === right?.submissionRoomId
@@ -147,6 +178,8 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
    */
   function requireRecordingAccess(req, res, next) {
     const meta = readRecordingMeta(recordingsDir(req.params.name), req.params.id)
+    if (standaloneClassroom) return standaloneAccess(req, meta, { write: !['GET', 'HEAD'].includes(req.method) })
+      ? next() : res.status(403).json({ error: 'The raw recording belongs to its private Classroom layer' })
     if (meta?.room) {
       const access = recordingRoomAccess(req, meta.room)
       const wanted = req.method === 'GET' || req.method === 'HEAD' ? 'read' : 'write'
@@ -158,6 +191,8 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
 
   /** Creating one. The room or answer is in the body, since nothing is stored yet. */
   function requireRecordingCreate(req, res, next) {
+    if (standaloneClassroom) return standaloneAccess(req, req.body, { write: true }) ? next()
+      : res.status(403).json({ error: 'Recording requires the stored course and writable document layer' })
     const room = req.body?.room
     if (room) return recordingRoomAccess(req, room) === 'write' ? next() : notInRoom(res, room, 'write')
     const answer = req.body?.answer
@@ -167,8 +202,9 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
 
   router.post('/:name/recording', requireRecordingCreate, (req, res) => {
     const project = readProject(req.params.name)
-    if (!project) return res.status(404).json({ error: 'Not found' })
+    if (!project && !standaloneClassroom) return res.status(404).json({ error: 'Not found' })
     const meta = req.body
+    if (standaloneClassroom && meta?.doc !== req.params.name) return res.status(409).json({ error: 'The recording document does not match its storage path' })
     if (!meta?.id || !Array.isArray(meta.events)) {
       return res.status(400).json({ error: 'Recording needs id and events[]' })
     }
@@ -227,7 +263,7 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
   // POST /:name/recording/:id/audio — store the raw audio blob (binary body)
   router.post('/:name/recording/:id/audio', requireRecordingAccess, express.raw({ type: () => true, limit: '500mb' }), (req, res) => {
     const project = readProject(req.params.name)
-    if (!project) return res.status(404).json({ error: 'Not found' })
+    if (!project && !standaloneClassroom) return res.status(404).json({ error: 'Not found' })
     const dir = recordingsDir(req.params.name)
     const metaPath = join(dir, `${req.params.id}.json`)
     if (!existsSync(metaPath)) return res.status(404).json({ error: 'Record metadata first' })
@@ -259,7 +295,7 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
    * would have published the instructor's unpublished lectures to every enrolled
    * student, which is the failure this function exists to prevent.
    */
-  router.get('/:name/recording-drafts', requireRead, (req, res) => {
+  router.get('/:name/recording-drafts', recordingListRead, (req, res) => {
     const dir = recordingsDir(req.params.name)
     if (!existsSync(dir)) return res.json({ recordings: [] })
     const isInstructor = classroomPrincipalFor(req, req.app?.locals?.classroomStore)?.role === 'instructor'
@@ -268,6 +304,7 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
       .map((f) => {
         try {
           const m = JSON.parse(readFileSync(join(dir, f), 'utf8'))
+          if (standaloneClassroom && !standaloneAccess(req, m)) return null
           if (!existsSync(join(dir, `${m.id}.audio`))) return null
           // A lecture is never anyone else's; a layer is, if the answer is theirs.
           if (!isInstructor && (!m.answer || answerThreadWriteAccess(req, m.answer) !== 'write')) return null
@@ -297,7 +334,7 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
           // Reported to the instructor, whose lecture it may be. To anyone else
           // this row is the one thing we could not check entitlement on, so it is
           // dropped rather than announced -- the fallback must not be the leak.
-          return isInstructor ? { id: f.replace(/\.json$/, ''), unreadable: true, error: error.message } : null
+          return isInstructor && !standaloneClassroom ? { id: f.replace(/\.json$/, ''), unreadable: true, error: error.message } : null
         }
       })
       .filter(Boolean)
@@ -354,47 +391,48 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
   // records which actor proposed, so an owner self-proposal and an agent proposal
   // stay distinguishable in the record. No new lifecycle state, because nothing
   // consumes a distinction beyond that actor.
-  router.post('/:name/recording/:id/propose-interval', requireOperatorWrite, (req, res) => {
+  router.post('/:name/recording/:id/propose-interval', publicationWrite, (req, res) => {
     const dir = recordingsDir(req.params.name)
     const metaPath = join(dir, `${req.params.id}.json`)
     if (!existsSync(metaPath)) return res.status(404).json({ error: 'Recording not found' })
     try {
-      res.json(writeCandidateClip(dir, JSON.parse(readFileSync(metaPath, 'utf8')), req.body, 'classroom:rw'))
+      res.json(writeCandidateClip(dir, JSON.parse(readFileSync(metaPath, 'utf8')), req.body, publicationActor(req)))
     } catch (error) {
       if (error instanceof TypeError || error instanceof RangeError) return res.status(400).json({ error: error.message })
       return res.status(409).json({ error: error.message })
     }
   })
 
-  router.put('/:name/recording/:id/owner-interval', requireOperatorWrite, (req, res) => {
+  router.put('/:name/recording/:id/owner-interval', publicationWrite, (req, res) => {
     const dir = recordingsDir(req.params.name)
     const metaPath = join(dir, `${req.params.id}.json`)
     if (!existsSync(metaPath)) return res.status(404).json({ error: 'Recording not found' })
     try {
-      res.json(writeOwnerInterval(dir, JSON.parse(readFileSync(metaPath, 'utf8')), req.body, 'classroom:rw'))
+      res.json(writeOwnerInterval(dir, JSON.parse(readFileSync(metaPath, 'utf8')), req.body, publicationActor(req)))
     } catch (error) {
       if (error instanceof TypeError || error instanceof RangeError) return res.status(400).json({ error: error.message })
       return res.status(409).json({ error: error.message })
     }
   })
 
-  if (materializeAudioClip) router.post('/:name/recording/:id/publish', requireOperatorWrite, async (req, res) => {
+  if (materializeAudioClip) router.post('/:name/recording/:id/publish', publicationWrite, async (req, res) => {
     const dir = recordingsDir(req.params.name)
     const metaPath = join(dir, `${req.params.id}.json`)
     if (!existsSync(metaPath)) return res.status(404).json({ error: 'Recording not found' })
     const recording = JSON.parse(readFileSync(metaPath, 'utf8'))
     const candidate = readRecordingPublication(dir, recording.id)
     if (candidate?.state !== 'candidate-clip') return res.status(409).json({ error: 'Review and save the class interval before publication' })
+    if (standaloneClassroom && !candidate.ownerEditedBy) return res.status(409).json({ error: 'Save the class interval before materializing its audio' })
     try {
       await materializeAudioClip(dir, recording.id, candidate)
-      res.json(writePublishedRecording(dir, recording, 'classroom:rw'))
+      res.json(writePublishedRecording(dir, recording, publicationActor(req)))
     } catch (error) {
       return res.status(500).json({ error: `Recording publication failed: ${error.message}` })
     }
   })
 
   // GET /:name/recordings — list recordings (newest first)
-  router.get('/:name/recordings', requireRead, (req, res) => {
+  router.get('/:name/recordings', recordingListRead, (req, res) => {
     const dir = recordingsDir(req.params.name)
     if (!existsSync(dir)) return res.json({ recordings: [] })
     const recordings = readdirSync(dir)
@@ -403,11 +441,12 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
         try {
           const m = JSON.parse(readFileSync(join(dir, f), 'utf8'))
           if (readRecordingPublication(dir, m.id)?.state !== 'published') return null
+          if (standaloneClassroom && !standaloneAccess(req, m, { publication: true })) return null
           return { id: m.id, title: m.title, created: m.created, duration_ms: m.duration_ms }
         } catch (error) {
           // Same as the drafts listing above: unreadable is not absent.
           console.error(`[recordings] unreadable recording metadata ${f}: ${error.message}`)
-          return { id: f.replace(/\.json$/, ''), unreadable: true, error: error.message }
+          return standaloneClassroom ? null : { id: f.replace(/\.json$/, ''), unreadable: true, error: error.message }
         }
       })
       .filter(Boolean)
@@ -416,7 +455,7 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
   })
 
   // GET /:name/recording/:id — full metadata + events
-  router.get('/:name/recording/:id', requireRead, (req, res) => {
+  router.get('/:name/recording/:id', publicationRead, (req, res) => {
     const dir = recordingsDir(req.params.name)
     const metaPath = join(recordingsDir(req.params.name), `${req.params.id}.json`)
     if (!existsSync(metaPath)) return res.status(404).json({ error: 'Recording not found' })
@@ -427,7 +466,7 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
   })
 
   // GET /:name/recording/:id/audio — stream the audio blob
-  router.get('/:name/recording/:id/audio', requireRead, (req, res) => {
+  router.get('/:name/recording/:id/audio', publicationRead, (req, res) => {
     const dir = recordingsDir(req.params.name)
     const publication = readRecordingPublication(dir, req.params.id)
     if (publication?.state !== 'published') return res.status(404).json({ error: 'Audio not found' })

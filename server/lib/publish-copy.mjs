@@ -88,7 +88,7 @@ export function renderPublishedShell(source, config, { destinations = null } = {
   return markAppReaderShell(rebaseShellAssets(withConfig, destinations ? './' : config.basePath), config.pages, readerBase, destinations || [config])
 }
 
-export async function patchStagedTreeForDestination({ staging, distDir, configDir, publicationConfigDir = null, document = null }) {
+export async function patchStagedTreeForDestination({ staging, distDir, configDir, publicationConfigDir = null, document = null, frontend }) {
   async function checkPages(dir) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name)
@@ -99,18 +99,25 @@ export async function patchStagedTreeForDestination({ staging, distDir, configDi
   await checkPages(staging)
   const config = await publicationDestinationConfig(configDir)
   const destinations = publicationConfigDir ? [config, await publicationDestinationConfig(publicationConfigDir)] : null
+  const declared = (destinations || [config]).map(destination => destination.frontend || 'tlda')
+  if (new Set(declared).size !== 1) throw new Error('Portable destinations must declare the same frontend; one copy carries one shell')
+  if (frontend && (destinations || [config]).some(destination => destination.frontend && destination.frontend !== frontend))
+    throw new Error('The requested frontend conflicts with the destination declaration')
+  frontend ??= declared[0]
   // Validate the same shell's exact destinations before copying any bytes.
   if (destinations) renderPublishedShell('<head></head>', config, { destinations })
-  const shellSource = join(distDir, 'index.html')
+  if (!['tlda', 'classroom'].includes(frontend)) throw new Error('Frontend must be tlda or classroom')
+  const shellFile = frontend === 'classroom' ? 'classroom.html' : 'index.html'
+  const shellSource = join(distDir, shellFile)
   if (!existsSync(shellSource)) {
-    throw new Error(`${distDir} holds no index.html, so there is no app to put in the copy — run the client build first`)
+    throw new Error(`${distDir} holds no ${shellFile}, so the selected ${frontend} frontend cannot be prepared — run the client build first`)
   }
   await cp(distDir, staging, {
     recursive: true,
     // OS METADATA DOES NOT GO OUT. Vite copies public/ over dist wholesale,
     // so public/.DS_Store would ride into every copy and trip the downstream
     // dot-entry refusal. Basename match: nested instances excluded too.
-    filter: source => !source.endsWith(`${sep}index.html`) && !/\.map(?:\.(?:gz|br))?$/.test(source)
+    filter: source => !['index.html', 'classroom.html'].some(file => source.endsWith(`${sep}${file}`)) && !/\.map(?:\.(?:gz|br))?$/.test(source)
       && basename(source) !== '.DS_Store',
   })
 
@@ -176,7 +183,7 @@ function rebaseShellAssets(html, basePath) {
  * SWAPPED, NOT WRITTEN OVER. A copy assembled in place is served half-finished
  * for as long as it takes to assemble, and a build is not a moment.
  */
-export async function assemblePreviewCopy({ outputDir, into, distDir, configDir, document }) {
+export async function assemblePreviewCopy({ outputDir, into, distDir, configDir, document, frontend }) {
   if (!existsSync(outputDir)) {
     throw new Error(`there is no build output at ${outputDir} to copy, so nothing was put in front of the preview`)
   }
@@ -186,7 +193,7 @@ export async function assemblePreviewCopy({ outputDir, into, distDir, configDir,
   // staged link would vanish from the manifest while its bytes serve. A
   // tree with no links copies identically either way.
   await cp(outputDir, into, { recursive: true, dereference: true, mode: constants.COPYFILE_FICLONE })
-  return patchStagedTreeForDestination({ staging: into, distDir, configDir, document })
+  return patchStagedTreeForDestination({ staging: into, distDir, configDir, document, frontend })
 }
 
 /** Carry an assignment's existing identity-rendered solutions as one file copy. */
@@ -303,7 +310,7 @@ export async function refreshPublishedSiteReader(siteDir, { decorateFiles = null
 }
 
 /** Prepare already-published bytes through the ordinary file-copy pipeline. */
-export async function assemblePublishedSitePreview({ siteDir, into, distDir, configDir, document, courseId, requiredPages = [] }) {
+export async function assemblePublishedSitePreview({ siteDir, into, distDir, configDir, document, courseId, requiredPages = [], frontend }) {
   if (typeof courseId !== 'string' || !courseId.trim()) throw new Error('Published-site preview requires its explicit classroom courseId')
   const site = resolve(siteDir), target = resolve(into)
   if (target === site || target.startsWith(`${site}${sep}`) || site.startsWith(`${target}${sep}`)) {
@@ -330,7 +337,7 @@ export async function assemblePublishedSitePreview({ siteDir, into, distDir, con
     }
     const updatedDocument = await writePublishedSiteReader(work, document, courseId, available)
     const result = await assemblePreviewCopy({ outputDir: work, into: target, distDir, configDir,
-      document: updatedDocument })
+      document: updatedDocument, frontend })
     const generated = new Set(['app.html', 'page-info.json', 'document-manifest.json', 'toc.json', 'manifest.json'])
     for (const [file, expected] of baseline) {
       if (generated.has(file)) continue

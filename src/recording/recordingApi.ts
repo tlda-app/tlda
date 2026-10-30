@@ -6,6 +6,7 @@
 import type { RecordingMeta } from './recorder'
 import { STORE_HTTP } from '../activeConfig'
 import { privateCredentials } from '../classroom/privateTransport'
+import { appendToken } from '../authToken'
 
 export function getServerHttpBase(): string {
   return STORE_HTTP
@@ -73,7 +74,7 @@ export async function getRecording(doc: string, id: string, privateDraft = false
 /** URL for a recording's audio blob (feed straight to an <audio> element). */
 export function recordingAudioUrl(doc: string, id: string, privateDraft = false): string {
   const path = privateDraft ? `recording-draft/${id}` : `recording/${id}`
-  return `${getServerHttpBase()}/api/projects/${doc}/${path}/audio`
+  return appendToken(`${getServerHttpBase()}/api/projects/${doc}/${path}/audio`)
 }
 
 /**

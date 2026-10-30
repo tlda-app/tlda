@@ -10,6 +10,7 @@ const visualModeCss = require('./visual-mode-css')
 const { ClassroomUploadError, classroomSubmissionMetadata, submitSubmissionArchive } = require('./classroom-upload')
 const { classroomTokenFromUri } = require('./classroom-token')
 const { renderSubmission, collectFolder } = require('./render-submission')
+const { returnToClassroom } = require('./return-to-classroom')
 
 // Positron has no zip command of its own — the only one in the whole app is a
 // Copilot chat-log export. So "zip the folder" is Finder or Explorer, which is
@@ -182,6 +183,17 @@ function activate(context) {
     vscode.commands.registerCommand('tldaClassroom.checkSubmission', checkSubmission),
     vscode.commands.registerCommand('tldaClassroom.zipForSubmission', zipForSubmission),
     vscode.commands.registerCommand('tldaClassroom.submit', () => submitHomework(context)),
+    vscode.commands.registerCommand('tldaClassroom.returnToClassroom', async () => {
+      try {
+        const file = await activeQmd()
+        if (!file) return
+        const metadata = classroomSubmissionMetadata(fs.readFileSync(file, 'utf8'))
+        if (!metadata) throw new Error('This homework does not name its Classroom server and assignment.')
+        const classroomToken = await context.secrets.get(classroomTokenSecretKey(metadata.server))
+        if (!classroomToken) throw new Error('Positron has no existing credential for this Classroom server. Use your existing Classroom recovery link.')
+        await returnToClassroom({ ...metadata, classroomToken, open: url => vscode.env.openExternal(vscode.Uri.parse(url)) })
+      } catch (error) { await vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error)) }
+    }),
   )
 }
 

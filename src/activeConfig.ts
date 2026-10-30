@@ -17,6 +17,7 @@ export interface ActiveConfig {
   // are files beside the page asking for them. Resolved by shared/config.mjs,
   // so it is always one of the two words rather than absent.
   pages: 'store' | 'files'
+  frontend?: 'tlda' | 'classroom'
   basePath: string // normalized path where this destination serves its copy
   publicationUrl?: string // exact declared base selected by a portable publication shell
   classroomCourseUrl?: string // published course destination when the backend omits public content

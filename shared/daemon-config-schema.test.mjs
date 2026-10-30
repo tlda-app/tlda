@@ -80,6 +80,17 @@ test('pages accepts the two words that mean something and nothing else', () => {
   assert.throws(() => validateStrictEnvironments(bad), /pages/)
 })
 
+test('the optional frontend declaration names one of the two composition entries', () => {
+  for (const frontend of ['tlda', 'classroom']) {
+    const cfg = structuredClone(BASE)
+    cfg.values.testing.frontend = frontend
+    assert.equal(validateStrictEnvironments(cfg).testing.frontend, frontend)
+  }
+  const bad = structuredClone(BASE)
+  bad.values.testing.frontend = 'automatic'
+  assert.throws(() => validateStrictEnvironments(bad), /frontend.*tlda.*classroom/)
+})
+
 test('pages absent is allowed, and stays absent rather than being guessed here', () => {
   const cfg = structuredClone(BASE)
   assert.equal(validateStrictEnvironments(cfg).testing.pages, undefined)

@@ -1,0 +1,100 @@
+import { useContext, useEffect, useRef, useState } from 'react'
+/* eslint-disable react-refresh/only-export-components -- tldraw instantiates this exported shape utility, whose render component stays private. It is not a React-refresh component entry; remove this exception if the utility is split from its renderer. */
+import { BaseBoxShapeUtil, HTMLContainer, Vec, useEditor, useValue, type TLBaseShape, type TLRecord } from 'tldraw'
+import { customShapeSchemas } from '../../shared/document-shape-schemas.mjs'
+import { HtmlPageFrame } from '../shapes/HtmlPageFrame'
+import { htmlIframeElements, noteHtmlIframeLoaded } from '../htmlIframeRegistry'
+import { applyIframeDarkMode } from '../iframeTheme'
+import { ClassroomNavigation } from './ClassroomNavigation'
+
+/** The shared HTML frame and bridge, without the writing workspace composition. */
+type ClassroomPageShape = TLBaseShape<'html-page', { w: number; h: number; url: string }>
+// The product's custom shapes are runtime-schema types outside tldraw's default TLShape union.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export class ClassroomPageShapeUtil extends BaseBoxShapeUtil<any> {
+  static override type = 'html-page' as const
+  static override props = customShapeSchemas['html-page'].props
+  getDefaultProps() { return { w: 800, h: 1100, url: '' } }
+  override canEdit = () => false
+  override canResize = () => false
+  override canBind = () => false
+  component(shape: ClassroomPageShape) { return <ClassroomPage shape={shape} /> }
+  getIndicatorPath(shape: ClassroomPageShape) { const path = new Path2D(); path.rect(0, 0, shape.props.w, shape.props.h); return path }
+  indicator(shape: ClassroomPageShape) { return <rect width={shape.props.w} height={shape.props.h} /> }
+}
+
+function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
+  const editor = useEditor()
+  const navigation = useContext(ClassroomNavigation)
+  const positions = useRef<Record<string, number>>({})
+  const pendingAnchor = useRef(navigation?.anchor || '')
+  const frame = useRef<HTMLIFrameElement | null>(null)
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const active = useValue('Classroom document interaction', () => editor.getCurrentToolId() === 'select', [editor])
+  const dark = useValue('Classroom document theme', () => editor.user.getIsDarkMode(), [editor])
+  const source = new URL(shape.props.url, window.location.href)
+  source.searchParams.set('_tldaShape', shape.id)
+  if (retry) source.searchParams.set('_tldaReload', String(retry))
+  useEffect(() => {
+    if (!navigation?.anchor) return
+    pendingAnchor.current = navigation.anchor
+    const element = frame.current
+    if (element) {
+      const origin = new URL(element.src).origin
+      element.contentWindow?.postMessage({ type: 'tlda-activate-pane', anchor: navigation.anchor }, origin)
+      element.contentWindow?.postMessage({ type: 'tlda-request-figures' }, origin)
+    }
+  }, [navigation?.anchor])
+  useEffect(() => { if (frame.current) applyIframeDarkMode(frame.current, dark) }, [dark])
+  useEffect(() => {
+    const receive = (event: MessageEvent) => {
+      const element = frame.current
+      if (!element || event.source !== element.contentWindow || event.origin !== new URL(element.src).origin || event.data?.shapeId !== shape.id) return
+      const data = event.data
+      const move = (anchor: string) => {
+        const y = anchor ? positions.current[anchor] : 0
+        const current = editor.getShape(shape.id) as unknown as ClassroomPageShape | undefined
+        if (!current || !Number.isFinite(y)) return false
+        const scale = element.offsetWidth ? current.props.w / element.offsetWidth : 1
+        editor.centerOnPoint({ x: current.x + current.props.w / 2, y: current.y + y * scale + editor.getViewportPageBounds().h * 0.35 }, { animation: { duration: 200 } })
+        return true
+      }
+      if (data.type === 'tlda-headings' && data.positions) {
+        positions.current = data.positions
+        if (pendingAnchor.current && move(pendingAnchor.current)) pendingAnchor.current = ''
+      }
+      if (data.type === 'tlda-navigate') {
+        if (typeof data.targetPath === 'string' && data.targetPath) navigation?.open(element.src, data.targetPath, data.anchor, data.targetTitle)
+        else if (!move(typeof data.anchor === 'string' ? data.anchor : '')) pendingAnchor.current = data.anchor || ''
+      }
+      if (data.type === 'tlda-resize' && Number.isFinite(data.height) && data.height > 0) {
+        const current = editor.getShape(shape.id) as unknown as ClassroomPageShape | undefined
+        if (current && Math.abs(current.props.h - Math.max(200, data.height)) > 1)
+          editor.store.put([{ ...current, props: { ...current.props, h: Math.max(200, Math.round(data.height)) } } as unknown as TLRecord])
+      }
+      if (data.type === 'tlda-wheel') {
+        const box = element.getBoundingClientRect()
+        const scale = element.offsetWidth ? box.width / element.offsetWidth : 1
+        const deltaScale = data.deltaInFramePx ? scale : 1
+        editor.dispatch({ type: 'wheel', name: 'wheel', delta: new Vec(-(data.deltaX || 0) * deltaScale, -(data.deltaY || 0) * deltaScale, 0),
+          point: new Vec(box.left + (data.clientX || 0) * scale, box.top + (data.clientY || 0) * scale),
+          shiftKey: false, altKey: false, ctrlKey: !!data.ctrlKey, metaKey: !!data.metaKey, accelKey: !!(data.ctrlKey || data.metaKey) })
+      }
+    }
+    window.addEventListener('message', receive)
+    return () => window.removeEventListener('message', receive)
+  }, [editor, shape.id, navigation])
+  return <HTMLContainer style={{ width: shape.props.w, height: shape.props.h, pointerEvents: active ? 'auto' : 'none' }}>
+    <HtmlPageFrame url={source.href} title="Classroom document" active={active} frameRef={frame}
+      onCommit={() => { if (frame.current) {
+        noteHtmlIframeLoaded(shape.id, frame.current); applyIframeDarkMode(frame.current, dark); setError('')
+        const origin = new URL(frame.current.src).origin
+        if (pendingAnchor.current) frame.current.contentWindow?.postMessage({ type: 'tlda-activate-pane', anchor: pendingAnchor.current }, origin)
+        frame.current.contentWindow?.postMessage({ type: 'tlda-request-figures' }, origin)
+      } }}
+      onError={(_url, failure) => setError(failure)} isFailed={() => false}
+      onDispose={element => { if (htmlIframeElements.get(shape.id) === element) htmlIframeElements.delete(shape.id) }} />
+    {error && <div role="alert">{error}<button type="button" onClick={() => setRetry(Date.now())}>Retry document</button></div>}
+  </HTMLContainer>
+}
