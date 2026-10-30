@@ -124,7 +124,8 @@ quotes are folded in here verbatim).
   the app, preview (static + app), sync endpoints, and builds (executor),
   tailnet-only (#7919876, #8693211/14, #8695405, #8881576). The pic preview
   design (#6733831-era) is SUPERSEDED — do not build to it. `pic` carries
-  sync + serving only and never builds (*"pic doesn't build"*).
+  submission storage and sync/backend only; it serves no public course content
+  and never builds (*"pic doesn't build"*).
 - **Gated, not public.** *"i never said the preview store was ungated"*
   (#6652939). Preview is how he checks before publishing.
 - **Content moves on every build, no manual promotion.** *"it moves them
