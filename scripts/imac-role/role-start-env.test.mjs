@@ -13,7 +13,7 @@ import vm from 'node:vm'
 // role-stop.sh, whose pkill patterns are machine-wide.
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const start = join(checkout, 'scripts/imac-role/role-start.sh')
-const WATCHED = ['QUARTO_R', 'TLDA_PREVIEW_INTEGRATION', 'TLDA_PREVIEW_ARTIFACT_STORE', 'TLDA_PREVIEW_COURSE_PROJECT', 'TLDA_PREVIEW_PROJECT', 'TLDA_BUILD_UTILITY_SMALL', 'TLDA_LAUNCH_TOKEN', 'TLDA_LAUNCH_TOKEN_X', 'IMAC_SNEAK', 'OWNER_TOKEN', 'TLDA_BROKER_PASSWORD']
+const WATCHED = ['TLDA_ENV', 'QUARTO_R', 'TLDA_PREVIEW_INTEGRATION', 'TLDA_PREVIEW_ARTIFACT_STORE', 'TLDA_PREVIEW_COURSE_PROJECT', 'TLDA_PREVIEW_PROJECT', 'TLDA_BUILD_UTILITY_SMALL', 'TLDA_LAUNCH_TOKEN', 'TLDA_LAUNCH_TOKEN_X', 'IMAC_SNEAK', 'OWNER_TOKEN', 'TLDA_BROKER_PASSWORD']
 
 function scratchRole(t, imacEnv) {
   const home = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'role-start-env-')))
@@ -267,12 +267,13 @@ test('a missing or unusable configuration stops the boot and names the setting',
 
 test('inherited or exported role settings never reach a process that did not ask for them', async t => {
   // The launching environment and imac.env both carry stale values for every role-scoped name.
-  const stale = { TLDA_PREVIEW_INTEGRATION: '1', TLDA_PREVIEW_ARTIFACT_STORE: '/stale/store', TLDA_PREVIEW_COURSE_PROJECT: 'stale-course', TLDA_PREVIEW_PROJECT: 'stale-book', TLDA_BUILD_UTILITY_SMALL: '1', QUARTO_R: '/stale/R', PORT: '9999' }
-  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\nexport TLDA_PREVIEW_INTEGRATION=1\nexport TLDA_BUILD_UTILITY_SMALL=1\nexport TLDA_PREVIEW_ARTIFACT_STORE=/from/imac/env\n')
+  const stale = { TLDA_ENV: 'preview-store', TLDA_PREVIEW_INTEGRATION: '1', TLDA_PREVIEW_ARTIFACT_STORE: '/stale/store', TLDA_PREVIEW_COURSE_PROJECT: 'stale-course', TLDA_PREVIEW_PROJECT: 'stale-book', TLDA_BUILD_UTILITY_SMALL: '1', QUARTO_R: '/stale/R', PORT: '9999' }
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\nexport TLDA_ENV=preview-store\nexport TLDA_PREVIEW_INTEGRATION=1\nexport TLDA_BUILD_UTILITY_SMALL=1\nexport TLDA_PREVIEW_ARTIFACT_STORE=/from/imac/env\n')
   const result = run(h, stale)
   assert.equal(result.status, 0, result.stderr)
   const lines = await seen(h, PROCESSES)
   for (const [name, line] of Object.entries(lines)) {
+    assert.equal(value(line, 'TLDA_ENV'), 'unset', `${name} selects its own declared environment, not the apply caller's selector`)
     assert.equal(value(line, 'QUARTO_R'), h.rBinary, `${name} renders with the configured R, not the inherited one`)
     assert.equal(value(line, 'TLDA_PREVIEW_INTEGRATION'), 'unset', `${name}: integration is off because no IMAC setting turned it on`)
     assert.equal(value(line, 'TLDA_BUILD_UTILITY_SMALL'), 'unset', `${name}: utility priority is off`)

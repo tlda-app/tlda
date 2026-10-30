@@ -70,7 +70,9 @@ PREVIEW_COURSE_PROJECT="${IMAC_PREVIEW_COURSE_PROJECT:-index}"
 # the one process that owns it; the IMAC_* settings above are the only way to turn
 # one on. A stale export of TLDA_PREVIEW_INTEGRATION would otherwise reach the
 # preview process and the executor.
-for name in PORT TLDA_CONFIG_DIR TLDA_FLEET_DB PROJECTS_DIR TLDA_STATIC_DIR TLDA_LIVE_STORE_URL \
+# Each process selects its environment from its own daemon declaration. The
+# config-apply caller's --env must not select the environment of every loop.
+for name in TLDA_ENV PORT TLDA_CONFIG_DIR TLDA_FLEET_DB PROJECTS_DIR TLDA_STATIC_DIR TLDA_LIVE_STORE_URL \
     TLDA_PREVIEW_COPY_RECEIVE TLDA_PREVIEW_COPY_PORT TLDA_PREVIEW_COPY_HOST TLDA_PREVIEW_PROJECT \
     TLDA_PREVIEW_INTEGRATION TLDA_PREVIEW_ARTIFACT_STORE TLDA_PREVIEW_COURSE_PROJECT \
     TLDA_PREVIEW_DESTINATION TLDA_PREVIEW_HOST TLDA_PREVIEW_STATE \
