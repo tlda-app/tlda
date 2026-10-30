@@ -13,6 +13,7 @@ export type FleetLayoutShapePlan = {
   y: number
   isLocked: boolean
   props: Record<string, any>
+  meta?: { fleetLayoutOffset: { x: number; y: number } }
 }
 
 export type FleetLayoutPlan = {
@@ -51,6 +52,7 @@ export type FleetLayoutPlanInput = {
   docMaxBottom: number
   flowAxis: Axis
   dx: number
+  dy?: number
   gap: number
   leftW: number
   columnW: number
@@ -85,6 +87,20 @@ function panelShape(
 }
 
 export function planFleetLayoutShapes(input: FleetLayoutPlanInput): FleetLayoutPlan {
+  const plan = planFleetLayoutInOwnerLane(input)
+  // Retain the document-to-owner translation for HUD margin classification.
+  // It belongs to the shapes: reallocating a lane later would depend on which
+  // other owners are still present, not where these panels were placed.
+  return {
+    ...plan,
+    shapes: plan.shapes.map(shape => ({
+      ...shape,
+      meta: { fleetLayoutOffset: { x: input.dx, y: input.dy ?? 0 } },
+    })),
+  }
+}
+
+function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPlan {
   const {
     variant,
     myId,
@@ -268,7 +284,7 @@ export function planFleetLayoutShapes(input: FleetLayoutPlanInput): FleetLayoutP
     const docFar = flowAxis === 'x' ? docMaxBottom : docMaxRight
     const secondMarginStart = docFar + marginGap + (flowAxis === 'x' ? 0 : dx)
     const rightChatX = flowAxis === 'x' ? anchorX : secondMarginStart
-    const rightChatY = flowAxis === 'x' ? secondMarginStart : anchorY
+    const rightChatY = flowAxis === 'x' ? secondMarginStart + (input.dy ?? 0) : anchorY
 
     shapes.push(
       panelShape('fleet-chat', {

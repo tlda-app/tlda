@@ -40,7 +40,7 @@ import { SuggestionTip } from '../shapes/FleetChatShape'
 import { shouldSuppressFleetGuide } from '../classroom/classroomSurface'
 import { log } from '../logger'
 import { computeFleetBoundsFromShapes, createFleetBoundsTracker, type FleetBoundsResult } from './fleet-bounds'
-import { computeFleetHudDefaultAnchor, fleetHudAnchorForPersistence, translateFleetHudAnchorForDocumentWrap, type FleetHudDefaultAnchor } from './fleet-hud-anchor'
+import { computeFleetHudDefaultAnchor, fleetHudNearMarginFarEdge, fleetHudAnchorForPersistence, translateFleetHudAnchorForDocumentWrap, type FleetHudDefaultAnchor } from './fleet-hud-anchor'
 
 /**
  * Is the HUD still reachable on the axis it is pinned to?
@@ -877,16 +877,14 @@ export function FleetHUD({
     // Anchor on the furthest of them. For every layout that lives in one margin
     // this is the same edge the whole bounding box gives, so they do not move;
     // for both-margins it excludes the far-margin source editor, which is the bug.
-    let nearMarginFarEdge: number | undefined
-    for (const shape of ownedFleetShapes) {
-      const b = mainEditor.getShapePageBounds(shape.id)
-      if (!b) continue
-      const far = marginAxis === 'x' ? b.x + b.w : b.y + b.h
-      // Tolerance: a shape's far edge is placed AT docNear - marginGap, so exact
-      // equality is not something to rely on after rounding.
-      if (far > docNear + 1) continue
-      if (nearMarginFarEdge === undefined || far > nearMarginFarEdge) nearMarginFarEdge = far
-    }
+    const nearMarginFarEdge = fleetHudNearMarginFarEdge(ownedFleetShapes.flatMap(shape => {
+      const shapeBounds = mainEditor.getShapePageBounds(shape.id)
+      if (!shapeBounds) return []
+      return [{
+        bounds: shapeBounds,
+        offset: shape.meta?.fleetLayoutOffset as { x: number; y: number } | undefined,
+      }]
+    }), docNear, marginAxis)
     return computeFleetHudDefaultAnchor({
       bounds,
       nearMarginFarEdge,

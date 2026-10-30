@@ -210,6 +210,7 @@ export function buildFleetLayoutPlanInput({
     docMaxBottom: docBounds.maxBottom,
     flowAxis,
     dx,
+    dy,
     gap,
     leftW,
     columnW,

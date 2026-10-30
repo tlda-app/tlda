@@ -6,6 +6,21 @@ export type FleetHudDefaultAnchor = {
   cameraY: number
 }
 
+/** Compare document and panel edges in the panel's owner coordinate frame. */
+export function fleetHudNearMarginFarEdge(
+  panels: readonly { bounds: ClipBounds; offset?: { x: number; y: number } }[],
+  docNear: number,
+  marginAxis: Axis,
+): number | undefined {
+  let edge: number | undefined
+  for (const { bounds, offset } of panels) {
+    const far = marginAxis === 'x' ? bounds.x + bounds.w : bounds.y + bounds.h
+    if (far > docNear + (offset?.[marginAxis] ?? 0) + 1) continue
+    if (edge === undefined || far > edge) edge = far
+  }
+  return edge
+}
+
 export function fleetHudAnchorForPersistence({
   flowAxis,
   baseAnchor,
