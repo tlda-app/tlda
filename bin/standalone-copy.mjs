@@ -26,6 +26,7 @@
 
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const MAX_FILES = 4000
 
@@ -39,6 +40,42 @@ const MAX_FILES = 4000
  */
 const RUNTIME_PATH =
   /["'`\\]([A-Za-z0-9_./-]+\.(?:data(?:\.gz)?|wasm|js\.metadata|metadata))["'`\\]/g
+
+/**
+ * CAN A READER ACTUALLY ENTER OBSERVATIONS ON THIS SLIDE?
+ *
+ * The copy adds a line under each grid saying it cannot be drawn on, and adds
+ * "Enter the data below instead" only when that is true. Getting the predicate
+ * wrong is not cosmetic: a reader told to enter data below, on a slide with
+ * nowhere to enter it, is hunting for a control that does not exist at the
+ * moment the app has already failed them.
+ *
+ * A SOURCE SELECTOR IS NOT DATA ENTRY. The documented pattern puts a
+ * Drawing/Typed radio beside the grid, and an earlier version of this counted
+ * any `input` -- so a slide carrying only that radio, and nothing to type
+ * into, still got the promise. Radios and checkboxes choose among things that
+ * already exist; they do not take an observation. Neither do buttons.
+ *
+ * Visibility is deliberately not consulted. A reveal deck hides every slide
+ * but the current one, so anything geometric would report almost the whole
+ * deck as having no controls. Disabled controls and `type="hidden"` are
+ * excluded by name instead, since those say so themselves.
+ *
+ * An author whose entry control is none of these says so with
+ * `data-canvas-marks-entry` on it.
+ */
+export function offersEntry(el) {
+  const slide = el.closest('section') || el.ownerDocument.body
+  if (!slide) return false
+  if (slide.querySelector('[data-canvas-marks-entry]')) return true
+  if (slide.querySelector('textarea:not([disabled]), .exercise-editor')) return true
+  const TAKES_TYPING = ['text', 'number', 'search', 'tel', 'url', 'email', 'password']
+  for (const input of Array.from(slide.querySelectorAll('input:not([disabled])'))) {
+    const type = (input.getAttribute('type') || 'text').toLowerCase()
+    if (TAKES_TYPING.includes(type)) return true
+  }
+  return false
+}
 
 /**
  * The script the copy carries. It runs in the copied page, where no app will
@@ -59,16 +96,7 @@ const STANDALONE_SCRIPT = `
   if (!grids.length) return
   const names = grids.map(el => el.getAttribute('data-ojs-name'))
 
-  // SAY ONLY WHAT IS TRUE OF THIS PAGE. The note used to promise "enter the
-  // data below instead" on every grid, including pages that offer nowhere to
-  // enter it -- which leaves a reader hunting for a control that does not
-  // exist, at the exact moment the app has already let them down. The second
-  // sentence is added only when the slide really does carry something to type
-  // into.
-  const offersEntry = el => {
-    const slide = el.closest('section') || document.body
-    return !!slide.querySelector('input, textarea, select, .exercise-editor')
-  }
+  const offersEntry = ${offersEntry.toString()}
   const CANNOT_DRAW = 'This copy is not connected to the app, so the grid cannot be drawn on.'
   const AND_TYPE = ' Enter the data below instead.'
   const note = el => {
@@ -286,7 +314,11 @@ async function main() {
   console.log(`open ${join(outDir, 'index.html')}`)
 }
 
-main().catch(error => {
-  console.error(`standalone copy failed: ${error?.message || error}`)
-  process.exit(1)
-})
+// Run only when this file IS the command. Imported -- by the test that
+// exercises `offersEntry` against a real DOM -- it must define and not copy.
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  main().catch(error => {
+    console.error(`standalone copy failed: ${error?.message || error}`)
+    process.exit(1)
+  })
+}
