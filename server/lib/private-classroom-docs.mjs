@@ -9,14 +9,14 @@ const outputPage = file => String(file || '').replace(/^(?:app\/book|static\/boo
 
 // Only recorded private pages and their render dependencies remain mounted.
 // Existing classroom predicates authorize those pages before legacy serving.
-export function privateClassroomDocs({ store, projectsDir, readProject, allowReaderShell = true, sendPages = (_req, res, pages) => res.json(pages) }) {
+export function privateClassroomDocs({ store, projectsDir, readProject, allowReaderShell = true, sendPages = (_req, res, pages) => res.json(pages), sendManifest = null }) {
   return async (req, res, next) => {
     const refuse = () => res.status(404).json({ error: 'Not found' })
     const asset = req.docsAsset
     if (!asset || !['GET', 'HEAD'].includes(req.method)) return refuse()
     const { name, filePath } = asset
     if (!filePath || /^(?:history|static)\//.test(filePath)
-      || filePath === 'document-manifest.json' || req.query?._tldaPublishRaw === '1') return refuse()
+      || (filePath === 'document-manifest.json' && !sendManifest) || req.query?._tldaPublishRaw === '1') return refuse()
     const submission = store.submissionDocumentOwner(name)
     const handouts = store.assignmentsForHandoutDoc(name)
     const assignments = store.assignmentsForSolutionBearingDoc(name).filter(assignment => assignment.solutionsDocKey === name)
@@ -56,8 +56,12 @@ export function privateClassroomDocs({ store, projectsDir, readProject, allowRea
         return requireClassroomDocumentReader(req, res, () => requireClassroomDocumentAccess(req, res, () => {
           req.classroomPrivateOutputPages = readerPages
           send(entitled)
-        }), name, { solutionPages: readerPages, metadata: filePath === 'page-info.json' })
+        }), name, { solutionPages: readerPages, metadata: filePath === 'page-info.json' || filePath === 'document-manifest.json' })
       }
+      if (filePath === 'document-manifest.json') return admit(privatePages, entitled => {
+        res.set('Cache-Control', 'private, no-store')
+        return sendManifest(req, res, entitled.map(owner => owner.page))
+      })
       if (filePath === 'page-info.json') return admit(privatePages, entitled => {
         res.set('Cache-Control', 'private, no-store')
         return sendPages(req, res, entitled.map(owner => owner.page))

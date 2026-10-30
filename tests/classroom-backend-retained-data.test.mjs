@@ -113,6 +113,35 @@ test('independent Classroom receives a real hand-in and refuses other persons wi
     const oldPage = await request(`/docs/${returned.contentRef}/${pages[0].file}`, 'returned')
     assert.equal(oldPage.status, 200, await oldPage.clone().text())
     assert.match(await oldPage.text(), /tlda-private-page-capture/)
+    const manifestPath = `/docs/${returned.solutionsDocKey}/document-manifest.json`
+    const manifestResponse = await request(manifestPath, 'returned')
+    assert.equal(manifestResponse.status, 200, 'The normal returned reader requires its private manifest')
+    const manifest = await manifestResponse.json()
+    const storedManifest = JSON.parse(fs.readFileSync(join(filesRoot, returned.solutionsDocKey, 'output', 'document-manifest.json')))
+    assert.deepEqual(manifest.pages.map(page => page.file), backend.files.readPages(returned.solutionsDocKey).map(page => page.file))
+    assert.equal(manifest.view.kind, storedManifest.view.kind)
+    assert.equal(manifest.source.root, undefined)
+    assert.equal(manifest.view.capabilities.sourceMapping, false)
+    assert.deepEqual(manifest.assets, [])
+    assert.equal(manifestResponse.headers.get('cache-control'), 'private, no-store')
+    const indexPath = join(filesRoot, returned.solutionsDocKey, 'output', 'page-info.json')
+    const originalIndex = fs.readFileSync(indexPath)
+    try {
+      // Another actual retained document is not an entitled solution page.
+      // Changing only the copied index tests filtering, not an authored page.
+      fs.writeFileSync(indexPath, JSON.stringify([...JSON.parse(originalIndex), pages[0]]))
+      const filtered = await request(manifestPath, 'returned')
+      assert.equal(filtered.status, 200)
+      assert.deepEqual((await filtered.json()).pages, manifest.pages)
+    } finally { fs.writeFileSync(indexPath, originalIndex) }
+    const teacherManifest = await request(manifestPath, 'teacher')
+    assert.equal(teacherManifest.status, 200)
+    await teacherManifest.arrayBuffer()
+    for (const who of ['foreign', 'anonymous']) {
+      const denied = await request(manifestPath, who)
+      assert.equal(denied.status, 403, `${who}: retained reader manifest`)
+      await denied.arrayBuffer()
+    }
     const rawSnapshot = fs.readFileSync(join(filesRoot, `${returned.solutionsDocKey}::student::${returned.studentId}`, 'sync-snapshot.json'))
     const snapshot = JSON.parse(rawSnapshot)
     const sticky = snapshot.documents.map(row => row.state).find(row => row.type === 'av-sticky')

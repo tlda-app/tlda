@@ -20,6 +20,7 @@ import { roomAccessFor } from './lib/room-access.mjs'
 import { studentOverlayRoomOwner } from '../shared/classroom-rooms.mjs'
 import { initSyncRooms, getOrCreateRoom, getRoomRecords, getShapesAt, listActiveRooms, assertTypedRoomRecord, flushAllRooms, closeAllRooms } from './lib/sync-rooms.mjs'
 import { readBuildInfo } from './lib/build-info.mjs'
+import { readDocumentManifest } from './lib/document-manifest.mjs'
 
 /** A Classroom-only process: explicit storage, existing persons and room schema. */
 export function createClassroomBackend({ database, filesRoot, roomsRoot, readerUrls = [], buildInfoPath }) {
@@ -85,7 +86,24 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, readerU
     },
   }))
 
-  const privateDocs = privateClassroomDocs({ store, projectsDir: filesRoot, readProject: files.readProject, allowReaderShell: false })
+  const privateDocs = privateClassroomDocs({ store, projectsDir: filesRoot, readProject: files.readProject, allowReaderShell: false,
+    sendManifest: (req, res, pages) => {
+      const manifest = readDocumentManifest(join(files.projectDir(req.docsAsset.name), 'output'))
+      if (!manifest) return res.status(404).json({ error: 'The retained document manifest is missing' })
+      // The reader needs the existing rendering contract and entitled pages,
+      // never authored roots, source mappings or the manifest's asset inventory.
+      const fields = ['file', 'width', 'height', 'title', 'format', 'tocLevel', 'map', 'group', 'groupIndex', 'slideIndex', 'indexh', 'indexv', 'tabLabel', 'variant']
+      const pick = (value, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]))
+      return res.json({ version: 1, kind: 'tlda-document',
+        source: { format: manifest.source.format, renderer: manifest.source.renderer },
+        document: { format: manifest.document.format },
+        pages: pages.map(page => ({ ...pick(page, fields),
+          ...(Array.isArray(page.slides) ? { slides: page.slides.map(slide => pick(slide, ['index', 'indexh', 'indexv', 'title', 'id', 'measuredHeight'])) } : {}),
+        })),
+        assets: [], sourceMapping: 'none',
+        view: { kind: manifest.view.kind, capabilities: { ...manifest.view.capabilities, sourceMapping: false } },
+      })
+    } })
   app.use('/docs', canonicalizeDocsRequest, serveReceivedClassroomSubmission, privateDocs)
   app.use('/docs', async (req, res) => {
     const { name, filePath } = req.docsAsset
