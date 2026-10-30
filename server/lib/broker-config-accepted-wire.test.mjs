@@ -1,5 +1,4 @@
-// The server.yaml in place at the broker cutover -- the documented broker
-// section, plus the retired `notifications` key still there -- starts this
+// The current server.yaml with the documented broker section starts this
 // server. /api/health says whether the server has its broker, which is what
 // deploy and config apply verify: `up` only once the broker accepted this
 // server's login and the daemon link started, never just because the section
@@ -24,7 +23,7 @@ const documented = () => {
 async function serve(t, dir, broker, env) {
   const configDir = join(dir, 'config')
   mkdirSync(configDir, { recursive: true })
-  writeFileSync(join(configDir, 'server.yaml'), YAML.stringify({ broker, notifications: { ackTimeout: '5s' } }))
+  writeFileSync(join(configDir, 'server.yaml'), YAML.stringify({ broker }))
   writeFileSync(join(configDir, 'daemon.yaml'), [
     'environments:', '  default: wire-test', '  values:', '    wire-test:',
     '      database: http://127.0.0.1:1', '      store: http://127.0.0.1:1', '      licenseKey: ""', '',
@@ -46,7 +45,7 @@ async function serve(t, dir, broker, env) {
 
 const brokerHealth = async server => (await fetch(`${server.origin}/api/health`).then(r => r.json())).broker
 
-test('the cutover server.yaml starts the server, which reports its broker connecting while none answers', async t => {
+test('the current broker config starts the server, which reports connecting while none answers', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'broker-config-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   // The documented section, on a port where nothing listens.

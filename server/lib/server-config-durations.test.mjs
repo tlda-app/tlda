@@ -57,10 +57,14 @@ test('the deployment configs this repo ships actually load', () => {
   }
 })
 
-// `notifications.ackTimeout` was the deadline of the old acknowledged notice,
-// which the broker replaced. For one release a config still carrying it loads,
-// so the file in place at the cutover starts the new server; nothing reads it.
-test('the retired notifications key is tolerated, with its old shape, for one release', () => {
-  assert.doesNotThrow(() => validateServerConfigTopLevel({ notifications: { ackTimeout: '5s' } }, 'server.yaml'))
-  assert.throws(() => validateServerConfigTopLevel({ notifications: { ackTimeout: 5 } }, 'server.yaml'), /ackTimeout/)
+test('current broker acknowledgment durations require a unit', () => {
+  const broker = { url: 'nats://127.0.0.1:4222', maxBytes: 268435456, maxAge: '168h', duplicateWindow: '2m', ackWait: '5s' }
+  assert.doesNotThrow(() => validateServerConfigTopLevel({ broker }, 'server.yaml'))
+  assert.throws(() => validateServerConfigTopLevel({ broker: { ...broker, ackWait: 5 } }, 'server.yaml'), /ackWait/)
+})
+
+test('the retired notifications key is rejected regardless of its old duration shape', () => {
+  for (const ackTimeout of ['5s', 5]) {
+    assert.throws(() => validateServerConfigTopLevel({ notifications: { ackTimeout } }, 'server.yaml'), /unknown.*notifications/i)
+  }
 })
