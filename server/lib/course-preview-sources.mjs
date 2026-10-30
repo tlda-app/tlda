@@ -7,8 +7,9 @@ export async function readAcceptedCourseSources({
   boundProjects = boundProjectSet(), fetchImpl = fetch,
   previewCourse = null,
 } = {}) {
-  if (!token) throw new Error('Ready-material preparation requires the configured server read token')
-  const headers = { Authorization: `Bearer ${token}` }
+  // The source server owns admission. An ungated writing deployment needs no
+  // bearer; a gated one refuses this same request when no credential is held.
+  const headers = token ? { Authorization: `Bearer ${token}` } : {}
   const listing = await fetchImpl(new URL('/api/projects', serverUrl), { headers, signal: AbortSignal.timeout(15000) })
   if (!listing.ok) throw new Error(`Ready-material project read returned HTTP ${listing.status}: ${await listing.text()}`)
   const { projects } = await listing.json()

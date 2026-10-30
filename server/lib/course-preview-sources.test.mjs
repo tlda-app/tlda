@@ -39,3 +39,18 @@ test('Preview refuses to guess a course or read a moving accepted source', async
       boundProjects: null, previewCourse: 'index', fetchImpl: io.fetchImpl }), error)
   }
 })
+
+test('normal server admission works without a bearer and a gated server still refuses', async () => {
+  const io = acceptedSources()
+  const fetchImpl = async (url, options) => {
+    assert.deepEqual(options.headers, {}, 'no invented or empty bearer')
+    return io.fetchImpl(url, options)
+  }
+  const result = await readAcceptedCourseSources({ serverUrl: 'https://source.invalid', token: null,
+    boundProjects: null, previewCourse: 'index', fetchImpl })
+  assert.deepEqual(result.previewRoots, ['homework/homework-06.qmd'])
+  let requests = 0
+  await assert.rejects(readAcceptedCourseSources({ serverUrl: 'https://source.invalid', token: null,
+    previewCourse: 'index', fetchImpl: async () => { requests++; return new Response('Unauthorized', { status: 401 }) } }), /project read returned HTTP 401/)
+  assert.equal(requests, 1, 'an admission refusal stops before reading any source')
+})
