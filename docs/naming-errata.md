@@ -329,50 +329,6 @@ directory, so `ms-playwright/daemon/ud-*` profiles accumulate permanently. Measu
 Same shape as the entry above — a cleanup that cleans something other than what its name
 implies — and in a place no pref-key or disk-usage search surfaces.
 
-## `projectForCwd` — `shared/project-for-cwd.mjs:33`
-
-**What the name says:** look up which project a directory belongs to. A map read.
-
-**What it does:** up to **97 synchronous `git` process spawns**, blocking the caller's event
-loop for the whole time. `gitRootFor` is `execFileSync('git', …)` with no memoisation, and it is
-called from inside an `Array.filter` callback — once per entry in
-`source-bindings.<env>.json`, which had **96** entries on testing when this was measured. Measured on
-the mini 2026-08-22: a single spawn costs **0.33–2.68s of wall time for ~0.01s of CPU**, so the
-call ran for **minutes**. That is what "agents cannot log in to the server" was: `login()` calls
-it through `loginRouteFields()`, and `chat()` reaches it through `getAgentDoc()` whenever the
-macro cache is cold.
-
-`ea126fe91`'s successor memoises the lookup **per invocation**, so the 96 spawns become one. The
-name still understates the cost — it is two `git` spawns, not a map read, and it is synchronous.
-
-**And the deeper defect the memo hides, which is the reason this entry exists rather than just a
-commit message.** The function reads each binding's value as a path — `resolve(String(dir))` at
-`:41`. **Not one of them is a path.** They are objects:
-
-Measured with `node`, which is the only instrument that answers this — Python's `str()` on a
-dict gives a per-object repr and reports the values as all-distinct, which is the opposite
-conclusion:
-
-```
-entries: 95            (the file changes as projects link and unlink; it was 96 an hour earlier)
-value keys:            ['bindingId', 'project', 'sourceDir']
-values that are plain strings:  0
-distinct String(value): 1  ->  ["[object Object]"]
-```
-
-**Every entry, whatever the count that day, stringifies to the same `[object Object]`.** So the
-containment test at `:51` can never match, and `gitRootFor` is handed the same nonexistent
-directory once per entry. **`projectForCwd` cannot return anything but `null` on this machine,
-and has not.** The file's shape and its only consumer
-disagree; the memo makes that fast rather than correct.
-
-**Fixing it is a behaviour change, not a cleanup.** Reading `sourceDir` turns project attribution
-on login from always-`null` into actually-computed, which changes what agents report about where
-they are — visibility, and Skip's call. Held on 2026-08-22 for that reason, not because it is
-hard. Delete this paragraph in the commit that fixes it.
-
----
-
 ## `parseDurationMs` — two of them, and they disagree
 
 **`shared/inbox-attention.mjs` and `src/App.tsx:647` both parse "the unit-bearing duration",
@@ -613,43 +569,6 @@ a document root and opens it live — and **the filename does not determine
 which one a person wants.** Collapsing them picks one, which is Skip's call.
 Delete this entry in the commit that settles it.
 
-## `thread(task_id:)` — returns the owning agent's stream, not the task's history
-
-**What the MCP schema says:** *"task_id reads one task's history."*
-
-**What it does:** returns the conversation stream of the agent who owns that task. The task id
-selects a subject; it does not scope the result to that task.
-
-**How to see it in one call pair.** Two different tasks owned by the same agent return
-**byte-identical** output:
-
-```
-thread(task_id: "fleet:a5d4-ms80jobb")   # owner: nobody
-thread(task_id: "fleet:8652-msb429rs")   # owner: nobody, a different task
-```
-
-Both came back as the same ten `[DELEGATE]` events addressed to `nobody`, for ten *different*
-tasks with ten different titles. Measured 2026-09-12. Two tasks with different owners behave
-the same way in the other direction — each returns its own owner's messages, including that
-agent's `[activity]` and login rows, which no task history contains.
-
-**Why it matters more than an inaccurate docstring.** This is an instrument people audit with,
-and its failure mode is the one `docs/the-instrument-or-the-code.md` is about: it **answers**.
-A caller asking "what happened on this task" gets a plausible, populated, correctly-formatted
-result that is about something else, and nothing in the output says so. Reading a parked row's
-history to decide whether it may be closed is exactly the use it cannot serve — which is how it
-was found, during the 2026-09-12 task-board cleanup, while checking whether ~40 rows parked on
-the `nobody` bot were debris. They were not; they carried explicit preservation instructions.
-Had the identical-output pair not been noticed, the same non-answer would have been read as
-forty tasks' histories.
-
-**Not fixed here** because the fix is a real query change in the search path, and
-`AGENTS.md` §"A search path translates the query and runs it" governs what that path is allowed
-to do — a post-filter over the owner's stream would be wrong in the same way the `A <> B` pair
-test was. Use `search(query: "id:<event-id>")` or `thread(agent:)` with a bounded window and
-read for the task, and treat any `task_id` result as the owner's traffic until this entry is
-deleted.
-
 ## `server/persist/fleet.db` — an empty file at the path everyone tries first
 
 The fleet store on the deployed box is **`/app/server/persist/tlda-config/fleet.db`**. The path
@@ -672,69 +591,6 @@ from the script's own directory, so a script in `/tmp` fails with `MODULE_NOT_FO
 
 **Not fixed here** because deleting a file on the live volume is not a code change and wants its
 owner. If it is removed, delete this entry with it.
-
----
-
-## `hibernating` — the roster's runtime status word
-
-**What it reads as:** this agent is asleep. There is no process. It needs waking.
-
-**What it means:** the server has had no liveness evidence about this agent lately. That is
-all. It is the **default branch** of the runtime projection — `_countsAsAwake` in
-`server/lib/fleet-store.mjs` tests dead, then human browser presence, then the reserved-shell
-flag, then membership of the live-evidence set, and the projection's own comment ends
-*"Anything else is hibernating."*
-
-**So it is the absence of evidence, presented as a state of the agent.** That is the same
-disease as the `markAgentNotAlive` entry at the top of this file — *"unknown is not a state of
-the agent, it is a state of our knowledge of the agent"* — arriving one layer up, on the word
-people actually read.
-
-**Where the evidence comes from, and why it dries up on a healthy agent.** `awake` requires a
-recent `markAgentAlive`, whose callers in `server/unified-server.mjs` are the `agent-status`
-handler (a daemon pane reading of `thinking` / `compacting` / `idle`) and the `activity-event`
-handler (activity extracted from the harness stream). Both are driven by the agent **doing
-things**. An agent that finishes its turn and sits at its prompt stops generating either, its
-evidence ages out, and it reads `hibernating` while its process, its harness and its MCP are
-all running.
-
-**`hibernating` therefore means idle, or unreachable, or genuinely not running, and it cannot
-tell you which.**
-
-**The cost, measured 2026-09-12: seven hours.** A chief sent two substantive briefs to an agent
-whose roster row said `hibernating`, and read that as asleep. The agent's codex harness
-(15h44m elapsed), its MCP process, and an `ESTABLISHED` socket to the server were alive the
-whole time; its pane was sitting at the idle prompt with its last completed turn on screen. It
-had simply stopped producing activity at 06:52:48. Every message reached the notification path,
-found no MCP socket, and resolved:
-
-```
-no-channel  reason=no-open-mcp-socket
-no-channel -> wake (no-op: process already alive)
-```
-
-eight times, between 08:45 and 14:16. **The remedy was aimed at the wrong layer** — the fault
-was the channel and the only action wired to that symptom asks about the process — but the
-seven hours were spent because of the word, not the mapping. The chief's own summary: *"I read
-that word as 'asleep, needs waking' and acted on it for seven hours."*
-
-**The distinction exists everywhere except in this word.** The daemon already separates the two
-cases and says so: `rpcWake` returns `alreadyAlive`, and `rpcNotificationSymptom` logs
-`(no-op: process already alive)` against `(started a process)`. Measured over the whole testing
-daemon log, those two outcomes run **20,864 no-op against 509 started** — so for the
-overwhelming majority of agents the roster calls `hibernating`, a process is right there.
-
-**A better name says which one it is**, and the information to do it already exists on the
-daemon side. Splitting *no process* from *process, no channel* is the fix; the roster collapsing
-them is what this entry is about.
-
-**Not renamed here.** `hibernating` is a user-visible status word, a filter token in the agent-set
-grammar (`awake & !goose`), a reserved label that names cannot take, and a `RUNTIME_STATUS`
-value — so a rename is a product decision about what people see and type, not a cleanup. See
-`AGENTS.md` §"A subsystem is Skip's decision, the same as a default". What is safe to fix
-without deciding that is the **mapping** — whether `no-channel` on a live process should
-escalate past `ensure-process` — which is already recorded as open point 7 in
-[Notifications and liveness](notifications-and-liveness.md) §"What is not settled".
 
 ---
 
