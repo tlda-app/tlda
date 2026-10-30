@@ -715,3 +715,20 @@ test('a cold agy agent reaches idle without any replayed status', async () => {
     assert.equal(verdict.held, false, verdict.reason)
   } finally { h.cleanup() }
 })
+
+test('a cleared pane still confirms idle without any present-tense evidence', async () => {
+  // The regression the last candidate introduced: paneReadyForInput
+  // establishes readiness on its own, so "no recorded completion" does not
+  // mean the present-tense reading was what did it. Demanding that reading of
+  // every such case broke the quiet-ready path for the harnesses that
+  // deliberately never supply it (pic-route-reviewer, 9997580). This is the
+  // shape the accepted restart arming repair depends on.
+  const h = harness('claude')
+  h.proof({ held: false, binding: 'watch-a\0session-a' })   // no completedTurnNow, as JSONL now reports
+  h.pane('❯\n? for shortcuts')                              // a cleared, ready pane
+  assert.equal((await h.inspect()).reason, 'local-idle-threshold')
+  h.advance(25 * 60_000)
+  const verdict = await h.inspect()
+  assert.equal(verdict.held, false, verdict.reason)
+  assert.equal(verdict.reason, 'local-idle-confirmed')
+})

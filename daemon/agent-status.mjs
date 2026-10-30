@@ -72,6 +72,9 @@ export function createAgentStatus({
   // reasoning phases show no pane spinner at all, so the pane would
   // otherwise flip a mid-turn verdict idle within two scans.
   const openTurn = new Map()
+  // Agents whose confirmed idle rests on the present-tense store reading
+  // rather than on a completion this daemon watched.
+  const presentTenseReady = new Set()
   // Local work/idle evidence belongs to this activity machine. Delivery to
   // the server and passive liveness probes never advance the work clock.
   const local = new Map()
@@ -132,6 +135,7 @@ export function createAgentStatus({
   }
 
   function invalidateIdle(agentId = null) {
+    if (agentId) presentTenseReady.delete(agentId); else presentTenseReady.clear()
     const entries = agentId ? [local.get(agentId)].filter(Boolean) : local.values()
     for (const facts of entries) {
       facts.idleSince = null
@@ -290,6 +294,13 @@ export function createAgentStatus({
     const endsCompleted = !facts?.completed && caughtUp && proof.completedTurnNow === true
     const completedQuiet = (recorded || endsCompleted) && !openTurn.has(agent.id)
       && paneAllowsCompletedTurn(harnessForAgent(agent).kind, pane)
+    // Which condition actually made it ready. A cleared pane establishes
+    // readiness on its own, so "no recorded completion" does NOT mean the
+    // present-tense reading was what did it -- and demanding that reading of
+    // every such case broke the quiet-ready path for harnesses that
+    // deliberately never supply it (pic-route-reviewer, 9997580).
+    if (completedQuiet && endsCompleted) presentTenseReady.add(agent.id)
+    else presentTenseReady.delete(agent.id)
     const ready = paneReadyForInput(harnessForAgent(agent).kind, pane) || !!completedQuiet
     const admitted = getAdmit()({
       agentId: agent.id,
@@ -404,12 +415,11 @@ export function createAgentStatus({
     }
     if (openTurn.has(agentId)) return hold('harness-turn-open')
     if (facts.activity !== STATUS.IDLE || !facts.confirmedIdle || facts.idleSince == null) return hold('local-idle-unconfirmed')
-    // With no recorded completion, the only thing that could have confirmed
-    // idle is the present-tense reading, so it has to still hold at the last
-    // gate. Checking the binding alone let a store that had stopped ending on
+    // When the present-tense reading is what confirmed idle, it has to still
+    // hold at the last gate. Checking the binding alone let a store that had stopped ending on
     // a completed turn pass on a stale readiness (pic-route-reviewer,
     // 9997095). Asked after the other refusals so each keeps its own reason.
-    if (getTranscriptEvidence && !facts.completed && latestProof.completedTurnNow !== true) {
+    if (getTranscriptEvidence && presentTenseReady.has(agentId) && latestProof.completedTurnNow !== true) {
       invalidateIdle(agentId)
       return hold('transcript-completion-lost')
     }
