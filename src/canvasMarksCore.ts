@@ -851,7 +851,10 @@ export function declaredFigureDescriptors(
   onBadDeclaration: (message: string) => void = () => {},
 ): FigureDescriptor[] {
   const figures: FigureDescriptor[] = []
-  const seen = new Set<string>()
+  // Registered names are taken first: both resolvers would publish to the same
+  // `<name>_marks`, and the page would show whichever wrote last with no sign
+  // that two grids were fighting over it.
+  const seen = new Set<string>(FIGURE_DESCRIPTORS.map(f => f.ojsName))
   for (const el of Array.from(doc.querySelectorAll(DECLARED_FIGURE_SELECTOR))) {
     const ojsName = (el.getAttribute('data-ojs-name') || '').trim()
     const where = `canvas-marks figure "${ojsName || '(unnamed)'}"`
@@ -862,9 +865,13 @@ export function declaredFigureDescriptors(
       continue
     }
     if (seen.has(ojsName)) {
+      const registered = FIGURE_DESCRIPTORS.some(f => f.ojsName === ojsName)
       onBadDeclaration(
-        `${where}: a second figure on this page declares the same data-ojs-name; ` +
-          `names are the OJS variables the grids publish, so they must differ`,
+        registered
+          ? `${where}: that data-ojs-name already belongs to a figure registered in ` +
+              `canvasMarksCore, which publishes the same OJS names; choose another`
+          : `${where}: a second figure on this page declares the same data-ojs-name; ` +
+              `names are the OJS variables the grids publish, so they must differ`,
       )
       continue
     }

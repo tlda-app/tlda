@@ -770,6 +770,22 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
     true,
     'a duplicate name says the names are the OJS variables',
   )
+
+  // A name a registered figure already owns is the worse collision: both
+  // resolvers would publish the same `<name>_marks` and the page would show
+  // whichever wrote last.
+  const taken: string[] = []
+  const clash = declaredFigureDescriptors(
+    docOf(div({ 'data-ojs-name': 'candy_notation', 'data-guides': '1,0 2,0 3,0 4,1 5,1 6,1' })) as never,
+    (m: string) => taken.push(m),
+  )
+  equal(clash.length, 0, 'a declaration cannot take a registered figure\'s name')
+  equal(taken.length, 1, 'and it is told exactly once')
+  equal(
+    /already belongs to a figure registered/.test(taken[0]),
+    true,
+    'and told that the name is already a registered figure\'s',
+  )
 }
 
 console.log('canvasMarksInput.test.mts: ok')
