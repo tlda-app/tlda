@@ -616,6 +616,12 @@ async function pre() {
       ['apply dependency patches', ['exec', 'patch-package', '--error-on-fail']],
       ['deploy guards', ['run', 'lint:guards']],
     ]) await run(name, 'pnpm', args, { cwd: attempt.candidate, env: buildEnv })
+    if (process.platform === 'darwin' && process.arch === 'arm64' && previewClassroomEntry()) {
+      await run('build and verify Classroom audio dependency', '/bin/sh', [
+        join(attempt.candidate, 'scripts/build-classroom-audio.sh'),
+        join(attempt.candidate, 'node_modules/.cache/classroom-audio/9.0.2-opus-1.6.1'),
+      ], { cwd: attempt.candidate, env: buildEnv })
+    }
     await run('type and client build', 'pnpm', ['run', 'build'], {
       cwd: attempt.candidate, env: { ...buildEnv, NODE_ENV: 'production' },
     })
