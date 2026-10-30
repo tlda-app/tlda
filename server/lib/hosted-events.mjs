@@ -30,12 +30,22 @@ export const HOSTED_TOOLS = [
   { name: 'reply', description: 'Return work to the canonical sender of a message addressed to this worker. Sender and destination come from the server. Reuse request_id and identical content for retries. This sends fleet chat; it does not close a structured task or prove delivery.', inputSchema: { ...schema({ event_id: { type: 'integer', minimum: 1 }, message: { type: 'string', minLength: 1, maxLength: 64000 }, request_id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-zA-Z0-9_-]+$' } }), required: ['event_id', 'message', 'request_id'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
 ]
 
-export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, onTurn, sendChat, documents, queueCli, projectAgent }) {
+export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, onTurn, sendChat, documents, queueCli, projectAgent, log = null }) {
   validateHostedEventsConfig(config)
   const fleetReader = createHostedFleetReader({ fleetStore, now })
   const bindings = new Map(), tokens = new Map(), inflight = new Map(), mutations = new Map()
   const enrollment = config.ownerLabelEnrollment
   const labelTemplate = enrollment?.enabled ? config.bindings.find(row => row.recipientId === enrollment.templateRecipientId) : null
+  // One construction for an owner label's binding, used both when a
+  // conversation enrolls and when a restarting server rebuilds what it already
+  // registered. Two copies of this would drift, and a binding whose `key` does
+  // not match is a recipient whose stored subscriptions cannot be found.
+  function ownerLabelBinding(recipientId, hostedThreadId, selectorHash) {
+    const token = environment[labelTemplate.tokenEnv]
+    return { ...labelTemplate, recipientId, hostedThreadId, token, ownerControlledLabel: true,
+      openaiCloud: { ...labelTemplate.openaiCloud, sessionHash: selectorHash },
+      key: digest(JSON.stringify([config.namespace, recipientId, hostedThreadId, token])) }
+  }
   // A bearer holder must not be able to mint proof of fetching an item. This
   // server-only key intentionally expires all outstanding receipts on restart.
   const receiptKey = randomBytes(32)
@@ -117,7 +127,6 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
           owner: labelTemplate.openaiCloud.owner, selectorHash: fingerprint, recipientId,
           template: labelTemplate, maxMembers: enrollment.maxMembers ?? 50 })
         if (enrolled) {
-          const token = environment[labelTemplate.tokenEnv]
           const hostedThreadId = `owner-label-${labelDigest}`
           conversation = bindings.get(enrolled)
           if (conversation && (!conversation.ownerControlledLabel
@@ -125,9 +134,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
             || conversation.openaiCloud.owner !== labelTemplate.openaiCloud.owner
             || conversation.openaiCloud.sessionHash !== fingerprint)) return deny('owner-label-conflict')
           if (!conversation) {
-            conversation = { ...labelTemplate, recipientId: enrolled, hostedThreadId, token,
-              ownerControlledLabel: true, openaiCloud: { ...labelTemplate.openaiCloud, sessionHash: fingerprint },
-              key: digest(JSON.stringify([config.namespace, enrolled, hostedThreadId, token])) }
+            conversation = ownerLabelBinding(enrolled, hostedThreadId, fingerprint)
             bindings.set(enrolled, conversation)
           }
         }
@@ -172,36 +179,52 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     mutations.set(id, next)
     try { return await next } finally { if (mutations.get(id) === next) mutations.delete(id) }
   }
+  // The subscribe grant: how long a callback is trusted before it has to be
+  // proved again. tlda's own bound, documented at docs/hosted-events.md as
+  // "Grants at most one hour, including for omitted/null ttlMs"; no provider
+  // contract in this repository requires a shorter one.
+  const GRANT_MS = 3600000
+  // Start re-proving a callback this long before its grant runs out. Rows
+  // already past their grant are in the window too: a dead one costs exactly
+  // one challenge and is then dropped.
+  const REFRESH_LEAD_MS = 600000
+
+  // The challenge-response that proves a callback is live, exactly as
+  // subscribe has always performed it. Resolves on success and throws
+  // rpcError(-32015) with the reason otherwise, so the sweep and subscribe
+  // cannot drift into proving different things.
+  async function proveCallback(row) {
+    const challenge = randomBytes(32).toString('base64url')
+    const body = JSON.stringify({ type: 'verification', challenge })
+    let response
+    try {
+      response = await post(row.url, { origins: config.callbackOrigins, headers: webhookHeaders(row, `verify_${randomBytes(16).toString('hex')}`, body, now()), body, signal: AbortSignal.timeout(10000) })
+    } catch (error) { throw rpcError(-32015, 'Callback verification failed', { reason: /timeout/i.test(error.name) ? 'timeout' : 'connection_failed' }) }
+    let echoed
+    try { echoed = JSON.parse(response.body).challenge } catch { /* invalid response */ }
+    if (response.status < 200 || response.status >= 300 || !equal(challenge, echoed)) throw rpcError(-32015, 'Callback verification failed', { reason: 'challenge_failed' })
+  }
+
   async function subscribe(binding, params) {
     exact(params, ['name', 'arguments', 'delivery', 'cursor', 'ttlMs', '_meta'])
     exact(params.delivery, ['mode', 'url', 'secret'])
     const id = subscriptionIdentity(binding, params)
     if (params.cursor != null) throw rpcError(-32602, 'This event has no replay cursor')
     try { signingKey(params.delivery.secret) } catch { throw rpcError(-32602, 'Invalid signing secret') }
-    const ttl = params.ttlMs == null ? 3600000 : params.ttlMs
+    const ttl = params.ttlMs == null ? GRANT_MS : params.ttlMs
     if (!Number.isSafeInteger(ttl) || ttl < 1) throw rpcError(-32602, 'ttlMs must be a positive integer or null')
     return await mutate(binding.key, async () => {
       const other = (await active(binding)).find(row => row.id !== id)
       if (other) throw rpcError(-32602, 'This recipient already has an active callback; unsubscribe it before changing destinations')
       const old = await fleetStore.getHostedEventSubscription(id)
-      const row = { id, recipient_id: binding.recipientId, binding_key: binding.key, url: params.delivery.url, secret: params.delivery.secret, expires_at: now() + Math.min(ttl, 3600000), verified_until: now() + 300000 }
+      const row = { id, recipient_id: binding.recipientId, binding_key: binding.key, url: params.delivery.url, secret: params.delivery.secret, expires_at: now() + Math.min(ttl, GRANT_MS), verified_until: now() + 300000 }
       if (old?.secret !== row.secret && old?.expires_at > now()) {
         row.previous_secret = old.secret; row.previous_until = now() + 60000
       } else if (old?.previous_until > now()) {
         row.previous_secret = old.previous_secret; row.previous_until = old.previous_until
       }
       if (old?.verified_until > now() && old.secret === row.secret) row.verified_until = old.verified_until
-      else {
-        const challenge = randomBytes(32).toString('base64url')
-        const body = JSON.stringify({ type: 'verification', challenge })
-        let response
-        try {
-          response = await post(row.url, { origins: config.callbackOrigins, headers: webhookHeaders(row, `verify_${randomBytes(16).toString('hex')}`, body, now()), body, signal: AbortSignal.timeout(10000) })
-        } catch (error) { throw rpcError(-32015, 'Callback verification failed', { reason: /timeout/i.test(error.name) ? 'timeout' : 'connection_failed' }) }
-        let echoed
-        try { echoed = JSON.parse(response.body).challenge } catch { /* invalid response */ }
-        if (response.status < 200 || response.status >= 300 || !equal(challenge, echoed)) throw rpcError(-32015, 'Callback verification failed', { reason: 'challenge_failed' })
-      }
+      else await proveCallback(row)
       if (!await allowed(binding)) throw rpcError(-32602, 'Recipient access was revoked')
       await fleetStore.putHostedEventSubscription(row)
       return { id, refreshBefore: new Date(row.expires_at).toISOString(), cursor: null, truncated: false }
@@ -299,7 +322,14 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
         continue
       }
       status = response.status
-      if (status >= 200 && status < 300) return { accepted: true, status, eventId: id }
+      if (status >= 200 && status < 300) {
+        // The callback just proved itself by taking a real notification, so
+        // the grant starts again. Without this a busy recipient still loses
+        // its route on the hour, and the only actor that can re-subscribe is
+        // the one that can no longer be reached.
+        await extendGrant(binding, current)
+        return { accepted: true, status, eventId: id }
+      }
       if (status === 410) {
         try {
           await mutate(binding.key, async () => {
@@ -313,6 +343,88 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     }
     return { accepted: false, status, reason: 'callback-not-accepted' }
   }
+  // Put a proved callback back to a full grant. It writes only expires_at, and
+  // only onto the row it read inside the same serialized section, so a
+  // concurrent unsubscribe or a changed destination is never resurrected.
+  async function extendGrant(binding, row) {
+    await mutate(binding.key, async () => {
+      const latest = await fleetStore.getHostedEventSubscription(row.id)
+      if (!latest || latest.binding_key !== binding.key || latest.url !== row.url || latest.secret !== row.secret) return
+      if (latest.expires_at >= now() + GRANT_MS) return
+      await fleetStore.putHostedEventSubscription({ ...latest, expires_at: now() + GRANT_MS })
+    })
+  }
+
+  // Rebuild the owner-label bindings this server already registered. The
+  // subscriptions themselves are durable, but the in-memory binding that finds
+  // them was built from configured entries alone, so after a restart an
+  // enrolled recipient was not even recognized as hosted until its own
+  // conversation came back and re-enrolled -- and a conversation that is only
+  // reachable through that route cannot come back. Every value here is read
+  // from hosted_owner_labels; nothing is derived from a hash that was not
+  // stored, and no callback or selector is guessed.
+  async function rehydrate() {
+    if (!labelTemplate || !enrollment?.enabled) return { restored: 0 }
+    let restored = 0
+    for (const label of await fleetStore.listHostedOwnerLabels(config.namespace)) {
+      if (bindings.has(label.recipientId)) continue
+      if (label.owner !== labelTemplate.openaiCloud?.owner) continue
+      const labelDigest = digest(JSON.stringify([config.namespace, label.owner, label.selectorHash]))
+      if (`fleet:chatgpt-${labelDigest.slice(0, 24)}` !== label.recipientId) continue
+      bindings.set(label.recipientId, ownerLabelBinding(label.recipientId, `owner-label-${labelDigest}`, label.selectorHash))
+      restored++
+    }
+    return { restored }
+  }
+
+  // Re-prove callbacks whose grant is running out, with the same challenge
+  // subscribe uses. A callback that answers keeps its route; one that does not
+  // loses it. This does not extend trust -- it re-earns it -- and it is the
+  // only way a recipient that is reachable ONLY through its callback keeps a
+  // route at all, since renewing requires running and running requires being
+  // notified.
+  async function reproveExpiringCallbacks() {
+    if (!config.callbackOrigins.length) return { proved: 0, dropped: 0, skipped: 0 }
+    let proved = 0, dropped = 0, skipped = 0
+    for (const row of await fleetStore.listAllHostedEventSubscriptions()) {
+      const binding = bindings.get(row.recipient_id)
+      if (!binding || binding.key !== row.binding_key || !await allowed(binding)) { skipped++; continue }
+      if (row.expires_at > now() + GRANT_MS - REFRESH_LEAD_MS) { skipped++; continue }
+      try {
+        await proveCallback(row)
+      } catch (error) {
+        await mutate(binding.key, async () => {
+          const latest = await fleetStore.getHostedEventSubscription(row.id)
+          if (JSON.stringify(latest) === JSON.stringify(row)) await fleetStore.removeHostedEventSubscription(row.id, binding.key)
+        })
+        dropped++
+        log?.info?.(`[hosted-events] dropped callback for ${row.recipient_id}: ${error.data?.reason || error.message}`)
+        continue
+      }
+      await mutate(binding.key, async () => {
+        const latest = await fleetStore.getHostedEventSubscription(row.id)
+        if (!latest || latest.binding_key !== binding.key || latest.url !== row.url || latest.secret !== row.secret) return
+        await fleetStore.putHostedEventSubscription({ ...latest, expires_at: now() + GRANT_MS, verified_until: now() + 300000 })
+      })
+      proved++
+      log?.info?.(`[hosted-events] re-proved callback for ${row.recipient_id}, grant runs to ${new Date(now() + GRANT_MS).toISOString()}`)
+    }
+    return { proved, dropped, skipped }
+  }
+
+  let renewalTimer = null
+  function startRenewalSweep(intervalMs = REFRESH_LEAD_MS / 2) {
+    if (renewalTimer) return
+    renewalTimer = setInterval(() => {
+      reproveExpiringCallbacks().catch(error => log?.warn?.(`[hosted-events] renewal sweep failed: ${error?.message || error}`))
+    }, intervalMs)
+    renewalTimer.unref?.()
+  }
+  function stopRenewalSweep() {
+    if (renewalTimer) clearInterval(renewalTimer)
+    renewalTimer = null
+  }
+
   async function notify(recipientId, source = {}) {
     const binding = bindings.get(recipientId)
     if (!binding) return { ok: false, delivered: false, reason: 'not-a-hosted-recipient' }
@@ -347,6 +459,6 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     const images = name === 'inbox' && documents ? await documents.inboxImages(binding, value.messages, { active: () => allowed(binding) }) : []
     return { content: [{ type: 'text', text: JSON.stringify(value) }, ...images], structuredContent: value, isError: false }
   }
-  return { authenticate, authenticateOwner, resolveRequest, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (bindings.get(id).claudeCloud ? await allowed(bindings.get(id)) : (await active(bindings.get(id))).length > 0), subscribe, unsubscribe, tool, toolResult,
+  return { authenticate, authenticateOwner, resolveRequest, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (bindings.get(id).claudeCloud ? await allowed(bindings.get(id)) : (await active(bindings.get(id))).length > 0), subscribe, unsubscribe, tool, toolResult, rehydrate, reproveExpiringCallbacks, startRenewalSweep, stopRenewalSweep,
     tools: binding => [...HOSTED_TOOLS.filter(tool => tool.name !== 'reply' || !binding.fleetChat), ...(binding.claudeCloud ? [TURN_TOOL] : []), ...messaging.tools(binding), ...fleetReader.tools(binding), ...(documents?.tools(binding) || [])], notify, publicBinding }
 }

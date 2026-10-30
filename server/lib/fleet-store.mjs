@@ -3369,6 +3369,25 @@ export class FleetStore {
     return !!row && !row.revoked_at;
   }
 
+  // Every live owner label, so a restarting server can rebuild the in-memory
+  // bindings it already registered instead of waiting for each conversation to
+  // come back and re-enroll. Revoked and dead rows stay out.
+  listHostedOwnerLabels(namespace) {
+    return this.db.prepare('SELECT namespace, owner, selector_hash, recipient_id, template_json FROM hosted_owner_labels WHERE namespace = ? AND revoked_at IS NULL ORDER BY created_at')
+      .all(namespace)
+      .map(row => ({ namespace: row.namespace, owner: row.owner, selectorHash: row.selector_hash,
+        recipientId: row.recipient_id, template: JSON.parse(row.template_json) }))
+      .filter(row => { const agent = this.getAgent(row.recipientId); return !!agent && !agent.dead; });
+  }
+
+  // Every stored callback, for the re-verification sweep. It reads rows the
+  // sweep must consider, including ones already past expires_at, because the
+  // sweep decides what to do with them.
+  listAllHostedEventSubscriptions() {
+    return this.db.prepare('SELECT record_json FROM hosted_event_subscriptions ORDER BY id')
+      .all().map(row => JSON.parse(row.record_json));
+  }
+
   upsertAgent(agent, { allowProtectedAgentFields = false } = {}) {
     try {
       if (!allowProtectedAgentFields) {

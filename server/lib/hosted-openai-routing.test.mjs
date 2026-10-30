@@ -368,3 +368,40 @@ test('pre-enrollment fingerprint is read-only and exposes no raw provider metada
   }
   assert.equal(f.config.bindings[0].openaiCloud, undefined, 'reading a fingerprint never enrolls a conversation')
 })
+
+test('an owner label and its callback survive a server restart', async t => {
+  // The subscription was always durable; the in-memory binding that finds it
+  // was not. So after a restart an enrolled recipient was not recognized as
+  // hosted at all, and only its own conversation coming back could restore it
+  // -- which a recipient reachable only through that route cannot do.
+  const f = await setup(t, enableLabels)
+  const enrolled = (await f.call('hosted_binding', {}, { conversation: 'a-real-conversation' })).body.result.structuredContent
+  assert.match(enrolled.recipient_id, /^fleet:chatgpt-[a-f0-9]{24}$/)
+
+  const subscribed = await f.rpc('events/subscribe', eventParams(enrolled.recipient_id.slice(6), 'label'), { conversation: 'a-real-conversation' })
+  assert.equal(subscribed.status, 200)
+  assert.equal(f.store.listAllHostedEventSubscriptions().length, 1)
+
+  // A fresh service over the same store is what a restart leaves behind.
+  const restarted = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
+  assert.equal(restarted.configured(enrolled.recipient_id), false, 'the gap this repairs')
+
+  const { restored } = await restarted.rehydrate()
+  assert.equal(restored, 1)
+  assert.equal(restarted.configured(enrolled.recipient_id), true)
+  assert.equal(await restarted.hasRoute(enrolled.recipient_id), true,
+    'the rebuilt binding must find the subscription stored under the original key')
+
+  // Rehydrating again is a no-op, and it never touches a configured binding.
+  assert.deepEqual(await restarted.rehydrate(), { restored: 0 })
+  for (const row of f.config.bindings) assert.equal(restarted.configured(row.recipientId), true)
+})
+
+test('a revoked or dead owner label is not restored', async t => {
+  const f = await setup(t, enableLabels)
+  const enrolled = (await f.call('hosted_binding', {}, { conversation: 'a-conversation-that-ends' })).body.result.structuredContent
+  f.store.db.prepare('UPDATE hosted_owner_labels SET revoked_at = ? WHERE recipient_id = ?').run(new Date().toISOString(), enrolled.recipient_id)
+  const restarted = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
+  assert.deepEqual(await restarted.rehydrate(), { restored: 0 })
+  assert.equal(restarted.configured(enrolled.recipient_id), false)
+})

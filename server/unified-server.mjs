@@ -4169,6 +4169,7 @@ const cloudCliQueue = createCliQueue()
 const cloudMachineWake = serverRuntimeConfig.cloudMachines ? createCloudMachineWake({ machines: serverRuntimeConfig.cloudMachines, fleetStore, queueCli: cloudCliQueue }) : null
 const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serverRuntimeConfig.hostedEvents, {
   fleetStore,
+  log: console,
   projectAgent: agentWithDaemonCapabilities,
   onRead: (agent, event_ids) => broadcastEvent('read-receipt', { agent, event_ids }),
   onClaim: async agentId => broadcastState(await fleetStore.getAgent(agentId)),
@@ -4183,6 +4184,18 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
     environment: getActiveEnvName(), uploadsDir: RESOLVED_UPLOAD_DIR,
     sendChat: payload => dispatchInternalChat(payload, { hostedDocumentCompletionOwner: payload.from }) }),
 }) : null
+// An owner label's subscriptions outlive a restart but the in-memory binding
+// that reads them did not, so an enrolled recipient was not recognized as
+// hosted until its own conversation came back -- which a recipient reachable
+// only through that route cannot do. Rebuild them from the store, then keep
+// proved callbacks alive instead of letting the grant lapse on a recipient
+// that has no other way to renew it.
+if (hostedEvents) {
+  hostedEvents.rehydrate()
+    .then(({ restored }) => { if (restored) console.log(`[hosted-events] restored ${restored} owner-label binding(s) from the store`) })
+    .catch(error => console.warn(`[hosted-events] owner-label restore failed: ${error?.message || error}`))
+  hostedEvents.startRenewalSweep()
+}
 // The message broker: how agents are notified (docs/messaging-broker.md).
 // Not awaited: an unreachable broker must not hold up startup. Until it
 // connects, a notification is held (heldNotifications) and released once it
@@ -9831,7 +9844,10 @@ async function dispatchFleetWsMessage(ws, msg) {
       const hostedConfigured = hostedEvents?.configured(to) || false
       const hostedRoute = hostedConfigured && await hostedEvents.hasRoute(to)
       // Its notice is queued into a cloud session, like a hosted Claude one.
-      const cloudRouted = !!(await cloudMachineWake?.route(to))
+      // A route carrying a `problem` answers, but cannot start a turn. Claiming
+      // it off-broker skips the broker path for a recipient nothing can reach.
+      const cloudRoute = await cloudMachineWake?.route(to)
+      const cloudRouted = !!cloudRoute && !cloudRoute.problem
       const localAttachmentCopy = needsLocalAttachmentCopy({ completionOwner, recipientId: to, hostedConfigured, daemonRoute })
       const deliveryBlockReason = (() => {
         if (!recipientAgent || recipientAgent.human || to === SERVER_OWNER_ID) return null
@@ -10053,7 +10069,8 @@ async function dispatchFleetWsMessage(ws, msg) {
       if (!observer || observer.dead || observer.human) continue
       observersNotified.add(observed.recipient)
       if (observed.delivery === 'notified') {
-        const offBroker = !!hostedEvents?.configured(observed.recipient) || !!(await cloudMachineWake?.route(observed.recipient))
+        const observedCloudRoute = await cloudMachineWake?.route(observed.recipient)
+        const offBroker = !!hostedEvents?.configured(observed.recipient) || (!!observedCloudRoute && !observedCloudRoute.problem)
         wakeRequests.push({ to: observed.recipient, addressed: false, offBroker, text: await chatWakeText(text, observed.recipient, from), asker: from, traceId, source: { sourceEventId: eventId, priority: basePriority } })
       } else {
         queueDirectSubscriptionBatchWake({ delivery: reserveSubscriptionBatch(observed), eventId, text, from, traceId, priority: basePriority, unreadCheck: false })
@@ -10116,7 +10133,34 @@ async function dispatchFleetWsMessage(ws, msg) {
     }
     // Awaited in sequence, which is exactly what the synchronous version did:
     // each wake ran to completion before the next began.
-    for (const wake of wakeRequests.filter(w => w.offBroker)) await requestWake(wake.to, wake.text, wake.asker, wake.traceId, wake.source)
+    //
+    // Its result is read, which it was not. A hosted or cloud recipient's
+    // notice can fail for reasons the server already holds -- no active
+    // callback, a session the row never joined, a dispatcher that refused --
+    // and discarding that left the sender a receipt saying `queued` and the
+    // reason in a trace nobody looks at. These calls run after `reply`, so the
+    // receipt in hand cannot change; the durable record can, and is what the
+    // sender reads afterwards.
+    const offBrokerFailures = new Map()
+    for (const wake of wakeRequests.filter(w => w.offBroker)) {
+      const result = await requestWake(wake.to, wake.text, wake.asker, wake.traceId, wake.source)
+      if (!result || result.ok === true || result.skipped) continue
+      offBrokerFailures.set(wake.to, {
+        delivery: 'accepted',
+        reason: `notification not delivered: ${result.reason || result.status || 'the hosted route refused it'}`,
+      })
+    }
+    if (offBrokerFailures.size) {
+      const apply = entries => Array.isArray(entries)
+        ? entries.map(entry => offBrokerFailures.has(entry?.recipient) && !entry.notified_at
+          ? { ...entry, ...offBrokerFailures.get(entry.recipient) } : entry)
+        : entries
+      await patchEventMetadata(eventId, metadata => ({
+        ...metadata,
+        ...(metadata.recipient_delivery ? { recipient_delivery: apply(metadata.recipient_delivery) } : {}),
+        ...(metadata.subscription_deliveries ? { subscription_deliveries: apply(metadata.subscription_deliveries) } : {}),
+      }), { broadcast: false })
+    }
 
     // Plan mode approval routing: if Skip sends an affirmative/negative and
     // there's a pending plan approval for the targeted agent (or any agent),

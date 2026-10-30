@@ -20,6 +20,8 @@
 export const FLEET_STORE_METHODS = Object.freeze([
   'resolveHostedOwnerLabel',
   'hostedOwnerLabelActive',
+  'listHostedOwnerLabels',
+  'listAllHostedEventSubscriptions',
   'getHostedEventSubscription',
   'listHostedEventSubscriptions',
   'putHostedEventSubscription',

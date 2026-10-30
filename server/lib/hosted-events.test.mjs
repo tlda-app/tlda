@@ -690,3 +690,68 @@ test('request-metadata observations stay inside the trace store bounds', () => {
   for (let i = 0; i < 20; i++) fixedTrace(observation(null))
   assert.equal(fixed.get('hosted-request-meta:' + recipient).events.length, 20)
 })
+
+test('an accepted delivery renews the grant that carried it', async t => {
+  // Without this, a recipient reachable only through its callback loses the
+  // route on the hour, and the one actor that could re-subscribe is the one
+  // that can no longer be notified.
+  const f = await fixture(t)
+  await f.service.subscribe(f.binding, { ...params(), ttlMs: 60000 })
+  const before = f.store.listHostedEventSubscriptions(recipient, f.binding.key)[0]
+  assert.ok(before.expires_at <= Date.now() + 60000)
+  const result = await f.service.notify(recipient, { sourceEventId: await f.insert('something to read') })
+  assert.equal(result.deliveries[0].accepted, true)
+  const after = f.store.listHostedEventSubscriptions(recipient, f.binding.key)[0]
+  assert.ok(after.expires_at > before.expires_at, 'the grant should start again')
+  assert.ok(after.expires_at > Date.now() + 59 * 60_000, 'and it should be a full grant')
+  assert.equal(after.url, before.url)
+  assert.equal(after.secret, before.secret)
+})
+
+test('a callback near the end of its grant is re-proved, and a dead one is dropped', async t => {
+  // The sweep re-earns trust with the same challenge subscribe uses. It does
+  // not assume the callback is still there, and it does not retry past that
+  // one challenge.
+  for (const [name, answer] of [['live', 200], ['dead', 500]]) {
+    const probes = []
+    const post = async (url, request) => {
+      const body = JSON.parse(request.body)
+      probes.push(body.type)
+      if (body.type !== 'verification') return { status: 202, body: '' }
+      return answer === 200
+        ? { status: 200, body: JSON.stringify({ challenge: body.challenge }) }
+        : { status: answer, body: '' }
+    }
+    const f = await fixture(t, { post: async (url, request) => {
+      const body = JSON.parse(request.body)
+      // The subscribe challenge must succeed; only the sweep's sees `answer`.
+      if (probes.length === 0 && body.type === 'verification') { probes.push('subscribe'); return { status: 200, body: JSON.stringify({ challenge: body.challenge }) } }
+      return post(url, request)
+    } })
+    await f.service.subscribe(f.binding, { ...params(), ttlMs: 60000 })
+    const before = f.store.listHostedEventSubscriptions(recipient, f.binding.key)[0]
+
+    const outcome = await f.service.reproveExpiringCallbacks()
+    const rows = f.store.listHostedEventSubscriptions(recipient, f.binding.key)
+    if (name === 'live') {
+      assert.deepEqual({ proved: outcome.proved, dropped: outcome.dropped }, { proved: 1, dropped: 0 })
+      assert.equal(rows.length, 1)
+      assert.ok(rows[0].expires_at > before.expires_at)
+      assert.equal(rows[0].url, before.url)
+      assert.equal(rows[0].secret, before.secret)
+    } else {
+      assert.deepEqual({ proved: outcome.proved, dropped: outcome.dropped }, { proved: 0, dropped: 1 })
+      assert.equal(rows.length, 0, 'a callback that cannot answer loses its route')
+    }
+    assert.equal(probes.filter(value => value === 'verification').length, 1, 'exactly one challenge, no retries')
+  }
+})
+
+test('the sweep leaves a grant with plenty of time alone', async t => {
+  const f = await fixture(t)
+  await f.service.subscribe(f.binding, { ...params(), ttlMs: null })
+  const before = f.store.listHostedEventSubscriptions(recipient, f.binding.key)[0]
+  const outcome = await f.service.reproveExpiringCallbacks()
+  assert.deepEqual({ proved: outcome.proved, dropped: outcome.dropped, skipped: outcome.skipped }, { proved: 0, dropped: 0, skipped: 1 })
+  assert.deepEqual(f.store.listHostedEventSubscriptions(recipient, f.binding.key)[0], before)
+})
