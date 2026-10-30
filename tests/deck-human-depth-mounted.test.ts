@@ -7,17 +7,17 @@ import { registerHooks } from 'node:module'
 registerHooks({ load(url, context, next) {
   const module = (source: string) => ({ format: 'module' as const, shortCircuit: true, source })
   if (url.endsWith('.css')) return module('')
-  if (url.includes('/tldraw/dist') || url.includes('/tldraw/src/index')) return module('export const HTMLContainer=()=>null, useEditor=()=>null, useValue=()=>null, stopEventPropagation=()=>{}')
+  if (url.includes('/tldraw/dist') || url.includes('/tldraw/src/index')) return module('export const HTMLContainer=()=>null, useEditor=()=>null, useValue=()=>null, stopEventPropagation=event=>event.stopPropagation()')
   if (url.endsWith('/src/activeConfig.ts')) return module("export const ACTIVE_CONFIG={name:'testing'}, PAGES_FROM='store', STORE_HTTP='https://tlda.test'")
   if (url.endsWith('/src/authToken.ts')) return module('export const appendToken=url=>url')
   if (/\/src\/useYjsSync\.tsx?$/.test(url)) return module('export const onBuildProgressSignal=()=>()=>{}')
   if (url.endsWith('/src/preferences.ts')) return module(`
-    export const getPref=()=>({}), setPref=()=>{globalThis.depthHarness.writes++}, subscribePref=()=>()=>{},
+    export const getPref=()=>globalThis.depthHarness.choices, setPref=()=>{globalThis.depthHarness.writes++}, subscribePref=fn=>globalThis.depthHarness.subscribe('prefs',fn),
       whenPrefsLoaded=()=>globalThis.depthHarness.prefsReady, loadPrefs=async()=>{};
   `)
   if (url.endsWith('/src/fleet/fleet-data.mjs')) return module(`
     const h=globalThis.depthHarness;
-    export const init=async()=>{}, subscribe=(channel,filter,fn)=>h.subscribe(channel,fn),
+    export const init=async()=>{}, subscribe=(channel,filter,fn)=>h.subscribe(channel,fn), getFleetHttpBase=()=> 'https://tlda.test',
       getAgents=()=>h.agents, getAgent=id=>h.agents.find(a=>a.id===id), getAgentTotals=()=>({}),
       getTasks=()=>[], getItems=()=>[], getHumanId=()=>h.identity.id, getHumanName=()=>h.identity.name,
       isIdentityResolved=()=>h.identity.identityResolved, needsIdentity=()=>h.identity.needsIdentity,
@@ -42,7 +42,7 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   const human = 'fleet:existing-human'
   const harness = {
     identity: { id: human as string | null, name: 'existing-human', identityResolved: true, needsIdentity: false },
-    agents: [] as any[], lookups: [] as string[][], writes: 0, prefsReady,
+    agents: [] as any[], lookups: [] as string[][], writes: 0, prefsReady, choices: {} as Record<string, unknown>,
     subscribe(channel: string, fn: (event: any) => void) {
       if (!subscribers.has(channel)) subscribers.set(channel, new Set())
       subscribers.get(channel)!.add(fn)
@@ -55,7 +55,7 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   const revision = '1'.repeat(40)
   globalThis.fetch = async () => {
     await sourceReady
-    return new Response('## A {#a}\n\n- Main\n', { headers: { 'X-TLDA-Source-Revision': revision } })
+    return new Response('## A {#a}\n\n- Main\n\n## B {#b}\n\n- More\n', { headers: { 'X-TLDA-Source-Revision': revision } })
   }
   const React = await import('react')
   Object.assign(globalThis, { React })
@@ -64,10 +64,22 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   const { DeckWorkflowControls } = await import('../src/DeckWorkflow')
   const root = createRoot(document.getElementById('root')!)
   t.after(async () => { await act(async () => root.unmount()); globalThis.fetch = originalFetch; globalThis.setInterval = originalSetInterval; dom.window.close() })
-  const doc = { name: 'deck', pages: [{ source: { file: 'deck.qmd' }, shapeId: 'shape:deck' }], slideInfo: [{ slides: [{ id: 'a', title: 'A' }], build: { sourceRevision: revision } }] } as any
-  await act(async () => root.render(createElement(DeckWorkflowControls, { document: doc, currentSlide: 0, deckLoads: 0 })))
+  const doc = { name: 'deck', pages: [{ source: { file: 'deck.qmd' }, shapeId: 'shape:deck' }], slideInfo: [{ slides: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }], build: { sourceRevision: revision } }] } as any
+  await act(async () => root.render(createElement(DeckWorkflowControls, {
+    document: doc, slideCorners: [{ index: 0, x: 800, y: 100 }, { index: 1, x: 800, y: 600 }], deckLoads: 0,
+    arrangementControl: createElement('button', { 'aria-label': 'Return to deck preview' }, 'Preview'),
+  })))
   const selects = () => [...document.querySelectorAll<HTMLSelectElement>('.deck-workflow-controls select')]
+  const menus = () => [...document.querySelectorAll<HTMLDetailsElement>('.deck-workflow-controls details')]
+  const cornerLabels = () => [...document.querySelectorAll('.deck-slide-depth > summary')].map(node => node.textContent)
   const statuses = () => [...document.querySelectorAll('[role="status"]')].map(node => node.textContent).join(' ')
+  assert.equal(selects().length, 3, 'one deck selector and a selector for each slide')
+  assert.ok(menus().every(menu => !menu.open), 'options begin collapsed')
+  assert.deepEqual(cornerLabels(), ['4⌄', '4⌄'], 'default effective depth remains show-all')
+  const corner = document.querySelector<HTMLElement>('.deck-slide-depth')!
+  assert.equal(corner.style.left, '796px')
+  assert.equal(corner.style.top, '104px')
+  assert.ok(document.querySelector('.deck-options-toolbar > button[aria-label="Return to deck preview"]'), 'arrangement control remains outside the collapsed menu')
   const pending = statuses()
   await act(async () => { resolvePrefs(); resolveSource() })
   console.log('ready source/prefs, missing own row:', JSON.stringify({ disabled: selects().map(node => node.disabled), status: statuses(), lookups: harness.lookups }))
@@ -85,6 +97,29 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   assert.ok(selects().every(node => !node.disabled))
   assert.equal(statuses(), '')
   await act(async () => {
+    const selected = { depth: 2, revision, order: ['b', 'a', 'removed'], source: { a: '## A\n', b: '## B\n', removed: '## Removed\n' } }
+    harness.choices = { deck: { global: selected, slides: { b: { ...selected, depth: 3 } } } }
+    harness.emit('prefs', {})
+  })
+  assert.deepEqual(cornerLabels(), ['2⌄', '3⌄'], 'each corner shows its own inherited or overridden depth')
+  assert.ok(menus().every(menu => !menu.open))
+  const marker = document.querySelector('[aria-label="Slide notices available"]')!
+  assert.ok(marker && !marker.closest('.bookLayersPopup'), 'notice marker remains outside the collapsed popup')
+  assert.match(statuses(), /Reviewed slides removed.*Removed/)
+  assert.match(statuses(), /Reviewed slide order changed/)
+  const deckMenu = document.querySelector<HTMLDetailsElement>('.deck-options')!
+  deckMenu.open = true
+  window.document.body.dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true }))
+  assert.equal(deckMenu.open, false, 'outside pointer dismisses the popup')
+  let escapedKeys = 0
+  const onKey = () => { escapedKeys++ }
+  window.addEventListener('keydown', onKey)
+  await act(async () => corner.querySelector('summary')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: ' ', bubbles: true })))
+  window.removeEventListener('keydown', onKey)
+  assert.equal(escapedKeys, 0, 'menu keyboard input does not advance the deck')
+  await act(async () => { harness.choices = {}; harness.emit('prefs', {}) })
+  assert.deepEqual(cornerLabels(), ['4⌄', '4⌄'])
+  await act(async () => {
     harness.agents = []
     harness.emit('agents', { agents: [] })
     await new Promise(resolve => setTimeout(resolve, 35))
@@ -99,7 +134,7 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   })
   assert.ok(selects().every(node => !node.disabled))
   // No automatic preference change, and synthetic changes remain untrusted.
-  await act(async () => selects()[0].dispatchEvent(new dom.window.Event('change', { bubbles: true })))
+  await act(async () => selects().forEach(select => select.dispatchEvent(new dom.window.Event('change', { bubbles: true }))))
   assert.equal(harness.writes, 0)
   await act(async () => {
     harness.agents = [{ id: 'fleet:agent', human: false }]
