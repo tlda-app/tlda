@@ -31,7 +31,7 @@ function idle() {
 // a duplicate first, then a publish expecting a last message id other than the
 // stream's last is refused (10070), then `refuse` may refuse it (a full stream).
 // `interpose` stores another publisher's record after the given one.
-function slowBroker({ refuse = () => false, interpose = () => false, failWith = () => null } = {}) {
+function slowBroker({ refuse = () => false, interpose = () => false, failWith = () => null, hold = () => null } = {}) {
   const published = []
   const stored = []
   const subscription = idle()
@@ -47,7 +47,8 @@ function slowBroker({ refuse = () => false, interpose = () => false, failWith = 
     publish(subject, payload, options) {
       const record = { subject, n: JSON.parse(payload).n, msgID: options?.msgID }
       published.push(record)
-      return sleep(ROUND_TRIP_MS).then(() => {
+      const held = hold(record)
+      return (held ? held : sleep(ROUND_TRIP_MS)).then(() => {
         const stream = subject.split('.')[0]
         const inStream = stored.filter(r => r.subject.split('.')[0] === stream)
         if (inStream.some(r => r.msgID === record.msgID)) return { duplicate: true }
@@ -167,4 +168,68 @@ test('an acknowledgement that times out is retried at once, not after a backoff'
   assert.ok(timedOut, 'the broker did time one acknowledgement out')
   assert.deepEqual(broker.stored.map(r => r.n), [...Array(6).keys()], 'stored in buffer order, once each')
   assert.ok(elapsed < 1000, `drained in ${elapsed}ms; the old backoff waited 1000ms before even retrying`)
+})
+
+test('the flush drops the state records a newer one has replaced, and keeps every event', async t => {
+  // Measured on mini:testing, 2026-10-30: 1,547 of 2,826 waiting records were
+  // copies the broker discards on arrival, one subject holding 161, while
+  // replies to the server waited behind them.
+  const broker = slowBroker()
+  const daemon = transport(t, broker)
+  for (let n = 0; n < 5; n++) daemon.send({ type: 'process-liveness', agent_id: 'fleet:a', n })
+  for (let n = 5; n < 8; n++) daemon.send({ type: 'process-liveness', agent_id: 'fleet:b', n })
+  daemon.send({ type: 'activity-event', n: 8 })
+  daemon.send({ type: 'activity-event', n: 9 })
+  assert.equal(daemon.bufferDepth(), 10, 'nothing is deleted on the write path')
+
+  await daemon.start()
+  const started = Date.now()
+  while (daemon.bufferDepth() > 0 && Date.now() - started < 10_000) await sleep(5)
+  assert.equal(daemon.bufferDepth(), 0)
+  assert.deepEqual(broker.stored.map(r => r.n).sort((a, b) => a - b), [4, 7, 8, 9],
+    'the newest per state subject and both events')
+})
+
+test('a window that failed early, retried, and superseded meanwhile loses no distinct record', async t => {
+  // pic-route-reviewer's reproduction of the two defects in the withdrawn
+  // attempt (10005652, 10006427): an acknowledgement times out, later
+  // publishes of that window stay in flight, a retry window republishes the
+  // same rows, and a state record supersedes one of them in the middle. Both
+  // earlier versions deleted a row whose publish was in flight; this one
+  // deletes nothing on the write path, so the case has nowhere to go wrong.
+  let release
+  let failures = 0
+  const held = new Promise(resolve => { release = resolve })
+  const broker = slowBroker({
+    failWith: record => (record.n === 0 && failures < 2 ? (failures += 1, new TimeoutError()) : null),
+    hold: record => (record.n === 0 ? null : held.then(() => sleep(1))),
+  })
+  const daemon = transport(t, broker)
+  daemon.send({ type: 'process-liveness', agent_id: 'fleet:a', n: 0 })
+  daemon.send({ type: 'process-liveness', agent_id: 'fleet:b', n: 1 })
+  daemon.send({ type: 'activity-event', n: 2 })
+  await daemon.start()
+  const started = Date.now()
+  while (broker.published.filter(r => r.n === 0).length < 2 && Date.now() - started < 5_000) await sleep(5)
+  await sleep(30)
+
+  daemon.send({ type: 'process-liveness', agent_id: 'fleet:b', n: 3 })
+  release()
+  while (daemon.bufferDepth() > 0 && Date.now() - started < 10_000) await sleep(5)
+  assert.equal(daemon.bufferDepth(), 0, 'everything drains')
+  assert.ok(broker.stored.some(r => r.n === 2), 'the event survived every collapse')
+  const fleetB = broker.stored.filter(r => r.subject.includes('fleet:b')).map(r => r.n)
+  assert.ok(fleetB.includes(3), `the newest fleet:b state reached the broker, saw ${JSON.stringify(fleetB)}`)
+})
+
+test('the collapse is restricted to state records', async t => {
+  // Without the restriction, two events on one durable subject would look
+  // like replaceable copies of each other and one would be deleted unsent.
+  const broker = slowBroker()
+  const daemon = transport(t, broker)
+  for (let n = 0; n < 4; n++) daemon.send({ type: 'activity-event', n })
+  await daemon.start()
+  const started = Date.now()
+  while (daemon.bufferDepth() > 0 && Date.now() - started < 10_000) await sleep(5)
+  assert.deepEqual(broker.stored.map(r => r.n), [0, 1, 2, 3], 'every event is delivered, in order')
 })

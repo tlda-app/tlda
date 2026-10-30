@@ -60,12 +60,40 @@ export class BrokerBuffer {
       payload TEXT NOT NULL,
       created_at INTEGER NOT NULL
     )`)
-    this._insert = this.db.prepare('INSERT INTO broker_buffer (subject, msg_id, payload, created_at) VALUES (?, ?, ?, ?)')
+    // `state` marks a record whose subject keeps only its newest value. The
+    // caller passes it from the route the delivery policy already computes;
+    // the buffer itself knows nothing about what state means.
+    if (!this.db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get('broker_buffer', 'state')) {
+      this.db.exec('ALTER TABLE broker_buffer ADD COLUMN state INTEGER NOT NULL DEFAULT 0')
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_broker_buffer_state_subject ON broker_buffer(state, subject)')
+    this._insert = this.db.prepare('INSERT INTO broker_buffer (subject, msg_id, payload, created_at, state) VALUES (?, ?, ?, ?, ?)')
     this._head = this.db.prepare('SELECT id, subject, msg_id, payload, created_at FROM broker_buffer ORDER BY id LIMIT ?')
     this._delete = this.db.prepare('DELETE FROM broker_buffer WHERE id = ?')
     this._count = this.db.prepare('SELECT COUNT(*) AS c FROM broker_buffer')
+    // Every state record a newer one on its own subject has replaced. Both
+    // ends already keep only the newest: the STATUS stream is configured
+    // max_msgs_per_subject = 1, so the broker discards the earlier record as
+    // the later one arrives, and daemon/delivery-policy.mjs says of
+    // STATE_TYPES that "every one but the newest per agent is superseded
+    // before anything reads it". Carrying the earlier copy spends the one
+    // publish pipeline on a record its destination throws away while real
+    // events and replies to the server wait behind it: measured on
+    // mini:testing, 2026-10-30, 1,547 of 2,826 waiting records were such
+    // copies, one subject holding 161 of them.
+    //
+    // Nothing else deletes a row, and this deletes only a record already
+    // replaced -- never an event, which is why being wrong about whether a
+    // row's publish is in flight cannot destroy anything anyone would read.
+    this._collapseState = this.db.prepare(`
+      DELETE FROM broker_buffer
+      WHERE state = 1
+        AND id NOT IN (SELECT MAX(id) FROM broker_buffer WHERE state = 1 GROUP BY subject)
+    `)
   }
-  add(subject, msgId, payload) { this._insert.run(subject, msgId, payload, Date.now()) }
+  add(subject, msgId, payload, { state = false } = {}) { this._insert.run(subject, msgId, payload, Date.now(), state ? 1 : 0) }
+  /** Drop every state record a newer one on its subject has replaced. */
+  collapseState() { return this._collapseState.run().changes }
   head(limit = 100) { return this._head.all(limit) }
   remove(id) { this._delete.run(id) }
   depth() { return this._count.get().c }
@@ -112,7 +140,7 @@ export function createDaemonBrokerTransport({
   function subjectFor(message) {
     const route = daemonRoute(message)
     if (route.kind === 'durable') return { durable: true, subject: upSubject(daemonKey, route.cls) }
-    if (route.kind === 'state') return { durable: true, subject: statusSubject(daemonKey, route.key, message.type) }
+    if (route.kind === 'state') return { durable: true, state: true, subject: statusSubject(daemonKey, route.key, message.type) }
     return { durable: false, subject: liveSubject(daemonKey) }
   }
 
@@ -151,6 +179,12 @@ export function createDaemonBrokerTransport({
     flushing = Promise.resolve().then(async () => {
       try {
         for (;;) {
+          // Before choosing what to send: drop the state records a newer one
+          // has already replaced. This is the only deletion that happens
+          // outside an acknowledgement, and the write path performs none, so
+          // there is no in-flight row to protect and no window to reason
+          // across (pic-route-reviewer, 10005652 and 10006427).
+          buffer.collapseState()
           const head = buffer.head(publishWindow)
           if (!head.length || !connected) return
           const stream = streamOf(head[0].subject)
@@ -208,10 +242,10 @@ export function createDaemonBrokerTransport({
   return {
     /** True when the message was buffered (durable) or published (live). */
     send(message) {
-      const { durable, subject } = subjectFor(message)
+      const { durable, state, subject } = subjectFor(message)
       const payload = JSON.stringify(message)
       if (durable) {
-        buffer.add(subject, message.operation_id || null, payload)
+        buffer.add(subject, message.operation_id || null, payload, { state })
         void flush()
         return true
       }
