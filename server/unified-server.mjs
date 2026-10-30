@@ -93,7 +93,7 @@ import { agentNodesInMessageFilter } from './lib/message-filter-sql.mjs'
 import { parseAgentSelector as parseUnifiedAgentSelector } from '../shared/unified-filter-grammar.mjs'
 import { daemonHelloDecision } from '../shared/daemon-identity.mjs'
 import { resolveServerIsolation } from '../shared/server-identity.mjs'
-import { initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore } from './lib/project-store.mjs'
+import { initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, liveProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore } from './lib/project-store.mjs'
 import { projectRevisionStatus } from './lib/source-lifecycle.mjs'
 import { createSourceGitStore } from './lib/source-git-store.mjs'
 import { sendDaemonHelloProjectHeads } from './lib/daemon-hello-project-heads.mjs'
@@ -118,6 +118,7 @@ import projectRoutes from './routes/projects.mjs'
 import { createInFlightRequestTracker } from './lib/in-flight-request-tracker.mjs'
 import { markdownResponseTiming } from './lib/markdown-response-timing.mjs'
 import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, requireClassroomDocumentAccess, requireClassroomDocumentReader, serveReceivedClassroomSubmission } from './routes/classroom.mjs'
+import { createClassroomSubmissionFiles } from './lib/classroom-submission-files.mjs'
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
 import { mayUseFleetSocket, sendFleetPush } from './lib/fleet-socket-access.mjs'
@@ -4144,6 +4145,8 @@ initAuth()
 
 // Express app
 const app = express()
+const classroomSubmissionFiles = createClassroomSubmissionFiles(liveProjectDir)
+app.locals.classroomSubmissionFiles = classroomSubmissionFiles
 const serverRuntimeConfig = loadServerConfig()
 const serveCourseContent = serverRuntimeConfig.serveCourseContent !== false
 const requireFleetAuthentication = serverRuntimeConfig.requireFleetAuthentication === true
@@ -6672,6 +6675,7 @@ app.use('/api/projects', projectRoutes)
 // the module open one too — including several at once, which SQLite refuses.
 app.use('/api/classroom', createClassroomRouter({
   store: classroomStore,
+  submissionFiles: classroomSubmissionFiles,
   readerUrls: app.locals.classroomReaderUrls,
   readRoomRecords: async roomId => {
     const name = roomId.startsWith('doc-') ? roomId.slice(4) : roomId
