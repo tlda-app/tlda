@@ -777,12 +777,22 @@ export class PermissionLedger {
       sessionKind,
       sessionPath,
     }
+    let relocatedSessionPath = false
+    if (sessionPath && existing.sessionPath && sessionPath !== existing.sessionPath
+      && sessionKind === 'claude' && existing.sessionKind === 'claude'
+      && normalizedSessionId === normalizeSessionIdForLedger(existing.sessionId)
+      && path.basename(sessionPath) === `${normalizedSessionId}.jsonl`
+      && path.basename(existing.sessionPath) === `${normalizedSessionId}.jsonl`) {
+      try { fs.statSync(existing.sessionPath) } catch (error) {
+        if (error.code === 'ENOENT') relocatedSessionPath = fs.statSync(sessionPath).isFile()
+      }
+    }
     for (const [field, value] of Object.entries(incoming)) {
       const normalized = value == null || value === '' ? null : String(value)
       const current = field === 'sessionId'
         ? normalizeSessionIdForLedger(existing[field])
         : (existing[field] == null || existing[field] === '' ? null : String(existing[field]))
-      if (normalized && current && normalized !== current) {
+      if (normalized && current && normalized !== current && !(field === 'sessionPath' && relocatedSessionPath)) {
         throw new Error(`daemon ledger identity conflict for ${key}: ${field} existing=${current} incoming=${normalized}`)
       }
     }
@@ -790,7 +800,7 @@ export class PermissionLedger {
       UPDATE permission_grants SET
         session_id = COALESCE(?, session_id),
         session_kind = COALESCE(session_kind, ?),
-        session_path = COALESCE(session_path, ?),
+        session_path = CASE WHEN ? THEN ? ELSE COALESCE(session_path, ?) END,
         tmux_session = COALESCE(?, tmux_session),
         model = COALESCE(model, ?),
         machine_id = COALESCE(machine_id, ?),
@@ -804,6 +814,8 @@ export class PermissionLedger {
     `).run(
       normalizedSessionId || null,
       sessionKind || null,
+      relocatedSessionPath ? 1 : 0,
+      sessionPath || null,
       sessionPath || null,
       tmuxSession || null,
       model || null,

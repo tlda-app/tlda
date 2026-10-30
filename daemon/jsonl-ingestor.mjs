@@ -7,6 +7,7 @@ import path from 'path'
 import { ledgerSessionId, tailLedgerSessionInput } from '../agent-runtime/ledger-session-tail.mjs'
 import { terminalChatFromShapes } from '../agent-runtime/terminal-chat-authorship.mjs'
 import { codexRolloutIsTopLevel } from '../agent-runtime/resolve-transcript.mjs'
+import { agentConfigDirForSessionPath, resolveClaudeSessionBase } from '../agent-launch/resume.mjs'
 import { harnessFactsToEnvelope } from '../agent-runtime/codex-activity.mjs'
 import {
   ACTIVITY_HEALTH_BOUNDARIES,
@@ -401,6 +402,7 @@ export function createJsonlIngestor({
   jsonlTailIdleMs = 10 * 60 * 1000,
   nowMs = () => Date.now(),
   random = Math.random,
+  resolveSessionBase = resolveClaudeSessionBase,
   museSessionsRoot = path.join(os.homedir(), '.local', 'share', 'muse', 'sessions'),
   museSessionIndexPath = path.join(os.homedir(), '.local', 'share', 'muse', 'session-index.db'),
   getAdmit = null,
@@ -1059,11 +1061,49 @@ export function createJsonlIngestor({
   }
 
   async function syncSessionWatchersOnce(input) {
-    const agentList = Array.isArray(input) ? input : (input?.agentList || [])
-    const requestedPaths = Array.isArray(input?.paths) ? input.paths : null
-    const agentsByPath = agentBySessionPath(agentList)
+    let agentList = Array.isArray(input) ? input : (input?.agentList || [])
+    let requestedPaths = Array.isArray(input?.paths) ? input.paths : null
     const listedSessions = await listSessions()
     const liveTmuxSessions = new Set(listedSessions?.sessions || [])
+
+    // Account-center changes can move the exact session file while its ledger
+    // path still names the old center. Use the resume resolver, never a newest
+    // file or a larger watch root. Ownership and fresh turn evidence are still
+    // established by the normal tail below.
+    agentList = agentList.map(agent => {
+      if (agent.dead || agent.human || agent.metadata?.kind !== 'claude' || !agent.session_id
+        || !agent.session_path || !liveTmuxSessions.has(agent.tmux_session)
+        || (agent.daemon_key && agent.daemon_key !== daemonKey)) return agent
+      try { fs.statSync(agent.session_path); return agent } catch (error) {
+        if (error.code !== 'ENOENT') return agent // Normal attach reports the stat failure.
+      }
+      try {
+        const { found } = resolveSessionBase(agent.session_id, {
+          configuredAgentConfigDir: agentConfigDirForSessionPath(agent.session_path),
+        })
+        const recoveredPath = found?.sessionPath
+        if (!recoveredPath || path.basename(recoveredPath) !== `${agent.session_id}.jsonl`
+          || !transcriptPathAllowed(recoveredPath)) return agent
+        // The ledger permits only a missing-path relocation of the same exact
+        // Claude session; all other identity conflicts continue to refuse.
+        permissionLedger?.setSessionSync?.(agent.id, {
+          sessionId: agent.session_id, sessionKind: 'claude', sessionPath: recoveredPath,
+        })
+        const previous = pathWatchers.get(path.resolve(agent.session_path))
+        if (previous) retireJsonlTail(previous, 'bound session file moved to its owning account center')
+        log.info(`recovered bound Claude transcript: agent=${agent.id} session=${agent.session_id} path=${recoveredPath}`)
+        if (requestedPaths?.includes(agent.session_path)) requestedPaths = [...requestedPaths, recoveredPath]
+        return { ...agent, session_path: recoveredPath }
+      } catch (error) {
+        log.error(`bound transcript recovery failed: agent=${agent.id} session=${agent.session_id} path=${agent.session_path}: ${error.message}`)
+        return agent
+      }
+    })
+    const agentsByPath = agentBySessionPath(agentList)
+    if (input?.desiredLiveOnly) requestedPaths = agentList
+      .filter(agent => agent.session_path && liveTmuxSessions.has(agent.tmux_session)
+        && (!agent.daemon_key || agent.daemon_key === daemonKey))
+      .map(agent => path.resolve(agent.session_path))
 
     retainJsonlRootWatchers()
 
@@ -1981,18 +2021,7 @@ export function createJsonlIngestor({
 
   async function reconcileDesiredTails() {
     if (_shuttingDown || !isServerReady()) return
-    const agentList = getAgents() || []
-    const listedSessions = await listSessions()
-    const liveTmuxSessions = new Set(listedSessions?.sessions || [])
-    const paths = agentList
-      .filter(agent =>
-        agent?.session_path &&
-        agent.tmux_session &&
-        liveTmuxSessions.has(agent.tmux_session) &&
-        (!agent.daemon_key || agent.daemon_key === daemonKey)
-      )
-      .map(agent => path.resolve(agent.session_path))
-    await sessionWatcherSyncRunner.sync({ agentList, paths })
+    await sessionWatcherSyncRunner.sync({ agentList: getAgents() || [], desiredLiveOnly: true })
   }
 
   return {
