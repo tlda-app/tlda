@@ -50,7 +50,8 @@ const SHIPPED_PATHS = [
   'bin/build-worker.mjs', 'bin/reclaim-build-caches.mjs', 'dist',
   'mcp-server/lib/document-reader.mjs', 'mcp-server/lib/document-tools.mjs',
   'mcp-server/lib/view-result.mjs', 'mcp-server/lib/deck-capture.mjs', 'mcp-server/lib/document-view.mjs',
-  'mcp-server/lib/thread-filter-normalize.mjs', 'mcp-server/lib/capture-failure.mjs', 'mcp-server/format-annotation.mjs',
+  'mcp-server/lib/thread-filter-normalize.mjs', 'mcp-server/lib/capture-failure.mjs',
+  'mcp-server/lib/tool-output.mjs', 'mcp-server/format-annotation.mjs',
   'src/fleet/thread-markdown.mjs', 'src/fleet/chat-card-markdown.mjs', 'src/fleet/build-failure-retention.mjs',
 ]
 
