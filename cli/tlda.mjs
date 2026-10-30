@@ -84,6 +84,7 @@ import {
 } from '../agent-launch/permission-ledger.mjs'
 import { createLocalAgentLedger } from '../agent-launch/local-agent-ledger.mjs'
 import { MintStore } from '../daemon/mint-store.mjs'
+import { resolveWakeModelOverride } from '../daemon/wake-model.mjs'
 import { restartMcpTarget, restartMcpErrorDisposition, RESTART_MCP_MAX_ATTEMPTS, RESTART_MCP_CALL_TIMEOUT_MS } from './lib/restart-mcp-target.mjs'
 import { listRuntimeSessionNames, sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { NO_CAP, agentCapCommandPlan, awakeLocalAgentBindings, countAwakeLocalAgents } from '../daemon/agent-cap.mjs'
@@ -5762,11 +5763,20 @@ export async function runFleetSpawn(spawnArgs, {
         agentId: stored.fleetId || null,
         cwd: stored.launchRecipe?.cwd || null,
         model: stored.launchRecipe?.model || null,
+        facts: stored,
       }
     } finally {
       mintStore.close()
     }
-    assertWakeModelMatches({ name, mintId: restored.identifier, requestedModel: explicitModelArg, recipeModel: restored.model })
+    if (explicitModelArg && explicitModelArg !== restored.model && !parseBotMintId(restored.identifier)) {
+      resolveWakeModelOverride({
+        facts: restored.facts,
+        requestedModel: explicitModelArg,
+        config: withDaemonModelAliases({}, readDaemonConfigForCwd(restored.cwd, defaultDaemonConfigPath(configDir))),
+      })
+    } else {
+      assertWakeModelMatches({ name, mintId: restored.identifier, requestedModel: explicitModelArg, recipeModel: restored.model })
+    }
     // The daemon has taken `permissionGrant` on wake since wake-permission-profile
     // existed; this call is the wire that was never connected, so `--permissions`
     // on wake resolved to nothing at all. The daemon writes the ledger from what
@@ -5774,6 +5784,7 @@ export async function runFleetSpawn(spawnArgs, {
     const result = await lifecycleImpl('wake', {
       mint_id: restored.identifier,
       wait_until_complete: true,
+      ...(explicitModelArg && explicitModelArg !== restored.model ? { model: explicitModelArg } : {}),
       ...(explicitPermissionArg ? { permissionGrant: explicitPermissionArg } : {}),
     }, { onEvent: printMintLifecycleEvent })
     if (!result?.ok) throw new Error(result?.error || result?.reason || `wake failed for ${name}`)
@@ -6636,6 +6647,9 @@ ${daemonProfileHelpBlock()}
 mint starts a FRESH agent; enlist adopts an already-running external session (kind
 required); wake brings back an existing hibernating agent. All are local-operator gated
 by machine access, and write the child grant to the daemon ledger.
+For an existing Claude session, wake --model may explicitly select another configured
+Claude-native model for that launch, preserving the session and durable grant. Hibernate
+the old runtime first. Without an override, wake replays the saved model recipe.
 
 message is BREAK-GLASS and does two things, one of which does not work yet:
   It DOES reach an agent on this machine when the server is unreachable, because it

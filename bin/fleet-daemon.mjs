@@ -158,6 +158,7 @@ import { createDaemonMintCore, launchNeedsIdentityDiscovery, recordedMintIdentit
 import { MintStore } from '../daemon/mint-store.mjs'
 import { createDaemonWakeCore } from '../daemon/wake-core.mjs'
 import { compileWakePermissionProfile } from '../daemon/wake-permission-profile.mjs'
+import { resolveWakeModelOverride, assertWakeModelGrant, validateWakeModelContinuation } from '../daemon/wake-model.mjs'
 import { createLagProfiler } from '../server/lib/lag-profiler.mjs'
 import { createContinuousProfiler } from '../server/lib/continuous-profiler.mjs'
 import {
@@ -2010,17 +2011,21 @@ const wakeMint = createDaemonWakeCore({
     kind: facts.launchRecipe?.kind,
     harness: facts.launchRecipe?.modelSpec?.harness,
   }, async slot => {
+    const ledgerGrant = facts.fleetId ? (permissionLedger.get(facts.fleetId)?.permissionGrant || null) : null
     const wakePermission = compileWakePermissionProfile({
       facts,
       wakeParams,
-      ledgerGrant: facts.fleetId ? (permissionLedger.get(facts.fleetId)?.permissionGrant || null) : null,
+      ledgerGrant,
       loadDaemonLaunchConfig,
       readDaemonConfigForCwd,
       withDaemonModelAliases,
       compilePermissionGrant,
     })
+    const modelOverride = resolveWakeModelOverride({ facts, requestedModel: wakeParams.model, config: wakePermission.config })
+    assertWakeModelGrant({ ...wakePermission, override: modelOverride, permissionGrant: ledgerGrant })
     const processFact = await launchMintProcess({
       ...(facts.launchRecipe || {}),
+      ...modelOverride,
       config: wakePermission.config || facts.launchRecipe?.config,
       mintId: facts.mintId,
       fleetId: facts.fleetId,
@@ -2277,6 +2282,12 @@ async function rpcWake(params = {}) {
   // looking for a flag they have no way to read.
   const retired = retiredRefusal(facts, identifier)
   if (retired) throw retired
+  if (params.model && params.model !== facts?.launchRecipe?.model) {
+    const cwd = facts?.launchRecipe?.cwd
+    const config = withDaemonModelAliases(loadDaemonLaunchConfig(), readDaemonConfigForCwd(cwd))
+    const permissionGrant = facts?.fleetId ? permissionLedger.get(facts.fleetId)?.permissionGrant : null
+    await validateWakeModelContinuation({ facts, requestedModel: params.model, config, permissionGrant, processAlive: mintProcessAlive })
+  }
   // Recovery for an agent that never joined. Was codex-only, which meant a
   // muse agent that missed discovery at mint time could never get it back --
   // waking it did not repair the route. Every muse agent minted before this
