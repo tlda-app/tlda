@@ -30,10 +30,8 @@ deepgramBridgeUrl: ws://tlda-voice.internal:8180
 # and every byte of his audio was proxied through the app server.
 deepgramDirectUrl: wss://tlda-voice.cormorant-matrix.ts.net
 
-# PIC is public through Tailscale Funnel. The shared read token admits the book
-# and common classroom surface; the RW token remains the instructor capability.
-# Student-owned data has the additional classroom enrollment-token checks in the
-# classroom and sync routes.
+# Shared bearer admission is separate from per-person classroom membership.
+# Classroom and sync routes enforce the classroom enrollment-token checks.
 tokenGating: true
 
 # Take tokens only from TLDA_TOKEN_READ/TLDA_TOKEN_RW (`fly secrets`), never

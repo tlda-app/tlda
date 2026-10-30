@@ -188,9 +188,8 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // wiped markdown-chip files out from under their chips. Absent = this machine's
   // ~/.config/tlda/uploads, which is correct where nothing is ephemeral.
   'uploadDir',
-  // Turn token auth off entirely. True where the server is gated at the NETWORK
-  // layer instead — the Fly boxes sit behind Tailscale, and the tailnet IS the
-  // auth posture (Skip's chosen model).
+  // True enables the configured shared bearer check; false disables it.
+  // The network boundary is a separate deployment setting.
   'tokenGating',
   // Take the read/RW tokens ONLY from the environment (`fly secrets`), never from
   // this machine's tokens.json, and refuse to start if neither is present. True on

@@ -36,9 +36,8 @@ deepgramDirectUrl: wss://tlda-voice.cormorant-matrix.ts.net
 # app. A tailscale-auth link is what was asked for and this is what makes one
 # possible. `live` — the box Skip works on — is configured the same way.
 #
-# The consequence to know: anyone on this tailnet gets RW here (validateToken
-# answers 'rw' when gating is off). That is correct for a candidate surface that
-# no student can reach, and it is exactly why this box must never be funneled.
+# With gating off, shared bearer admission resolves to the operator identity;
+# classroom membership is checked separately. This box must never be funneled.
 # If TS_FUNNEL is ever set on it, this line has to change in the same commit.
 tokenGating: false
 

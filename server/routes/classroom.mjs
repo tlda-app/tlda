@@ -1156,10 +1156,9 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   // photographed and included with ordinary markdown image syntax, so the .qmd
   // cannot travel alone.
   //
-  // Accepting one means materialising it as a qmd project, because that is what
-  // renders the work to HTML pages — which is what the side-by-side marking view
-  // already reads. So `contentRef` stays a document key and nothing downstream
-  // has to learn a new shape.
+  // The student's plugin build supplies the markable page; pic renders nothing.
+  // This receiver still uses a project-shaped record and a document-key
+  // `contentRef` to store the accepted snapshot and locate it downstream.
   const receiveSubmissionArchive = (req, res, assignmentId, studentId) => {
     const assignment = store.getAssignment(assignmentId)
     if (!assignment) return res.status(404).json({ error: 'Assignment not found' })
@@ -1204,21 +1203,9 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
           sourceManifest: files.map(file => file.path).sort(),
         })
         if (!accepted?.body?.ok) throw new Error(accepted?.body?.error || accepted?.body?.status || 'source snapshot was not accepted')
-        // AND MATERIALISE IT, because the room's git tree is not what anything
-        // downstream reads. `sourceDir(contentRef)` is: the build runner takes
-        // it as `srcDir`, the marking view reads what that render produced, and
-        // the instructor export walks it directly.
-        //
-        // This is not a second authority over the bytes. The room submit above
-        // is what makes them a revision; this is the working tree that revision
-        // is materialised into, which every ordinary project has for the same
-        // reason.
-        //
-        // It was here until `83cd0b0d6` swapped source materialisation for the
-        // room submit and did not put it back. Measured on a fixture after that:
-        // the settle commits within five seconds and `source/` is still empty a
-        // minute later, so a submission that uploaded 200 and read back fine
-        // exported as nothing but a README — no qmd, no photo.
+        // Materialize the accepted snapshot for the instructor export, which
+        // reads sourceDir(contentRef) directly. The room submit above versions
+        // the bytes; this working tree supplies the stored files, not a render.
         // Replace the working tree with the accepted snapshot. Writing its
         // members over the previous tree leaves omitted files from an earlier
         // submission behind, so a removed photo would still be exported.
@@ -1235,9 +1222,8 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
           : null
         const submission = store.submit({ assignmentId, studentId, contentRef, answerIds: inspection.answerIds, pagePath })
         settled = true
-        // The record is written before the render is asked for: a build that
-        // fails leaves the work stored and re-renderable, where waiting on the
-        // build would lose it.
+        // Acknowledge only after the accepted snapshot, exported files and
+        // submission record have been stored. No render is requested here.
         res.json({ ...submission, qmdPath: inspection.qmdPath, answerIds: inspection.answerIds })
       } catch (error) {
         console.error(`[classroom] could not store submission ${contentRef}:`, error)
