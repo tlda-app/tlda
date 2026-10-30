@@ -538,7 +538,9 @@ function bufferHistoricalActivity(agentId, evts) {
 
 // ---------- JSONL ingestion ----------
 function currentJsonlBindingAgents() {
-  return projectJsonlAgentsFromProcessBindings(permissionLedger.listProcessBindings(), {
+  // Summaries, not grants: this is the daemon's hot read, and nothing
+  // downstream of it looks at a permission grant.
+  return projectJsonlAgentsFromProcessBindings(permissionLedger.listProcessBindingSummaries(), {
     daemonKey: `${MACHINE_ID}:${ACTIVE_ENV}`,
   })
 }
@@ -592,7 +594,7 @@ jsonlIngestor = createJsonlIngestor({
 })
 
 jsonlBindingReconciler = createJsonlProcessBindingReconciler({
-  listProcessBindings: () => permissionLedger.listProcessBindings(),
+  listProcessBindings: () => permissionLedger.listProcessBindingSummaries(),
   sync: agents => jsonlIngestor.sync(agents),
   daemonKey: `${MACHINE_ID}:${ACTIVE_ENV}`,
   log,
@@ -1299,7 +1301,7 @@ const agentStatus = createAgentStatus({
   sendMsg,
   log,
   listSessions: rpcListSessions,
-  getAgents: () => permissionLedger.listProcessBindings()
+  getAgents: () => permissionLedger.listProcessBindingSummaries()
     .filter(row => row.daemonKey === `${MACHINE_ID}:${ACTIVE_ENV}`)
     .map(row => ({
       id: row.id,
@@ -1332,7 +1334,7 @@ function isAgyAgent(agentId) {
 const agentLiveness = createAgentLiveness({
   log,
   sendMsg,
-  getBindings: () => permissionLedger.listProcessBindings()
+  getBindings: () => permissionLedger.listProcessBindingSummaries()
     .filter(row => row.daemonKey === `${MACHINE_ID}:${ACTIVE_ENV}`)
     .map(row => ({ id: row.id, tmuxSession: row.tmuxSession })),
   checkProcesses: async bindings => {
@@ -1363,7 +1365,7 @@ const admitEvidence = createEvidenceAdmission({ liveness: agentLiveness, activit
 const remoteEvidence = createRemoteEvidence({
   log,
   admit: admitEvidence,
-  isBound: agentId => permissionLedger.listProcessBindings().some(row =>
+  isBound: agentId => permissionLedger.listProcessBindingSummaries().some(row =>
     row.id === agentId && row.daemonKey === `${MACHINE_ID}:${ACTIVE_ENV}`),
 })
 

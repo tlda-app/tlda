@@ -79,6 +79,49 @@ test('point lookup decodes only its selected row and leaves roster reads unchang
   assert.equal(decoded.length, 101)
 })
 
+test('the binding read returns the same rows without their grants, and parses none', t => {
+  // The daemon's hot read. `getAgents` for the jsonl ingestor, the Goose and
+  // Gemini supervisors, the status scan and inspectIdle all resolve to it, and
+  // none of them looks at a permission grant. Measured on the live ledger
+  // (6,582 rows, 2026-10-30): selecting and parsing every grant costs 219 to
+  // 731ms per call against 80 to 185ms without, synchronously, which is what
+  // put an ephemeral RPC reply behind the server's 8s capture-pane timeout.
+  const { ledger, add } = createLedger(t)
+  add('fleet:one', { session: 'fleet-one' })
+  add('fleet:two', { session: 'fleet-two', daemon: 'machine:preview' })
+  add('fleet:unbound', { session: null })
+  add('fleet:gone', { dead: 1 })
+
+  const parseRow = ledger.parseRow.bind(ledger)
+  const parsed = []
+  ledger.parseRow = row => { if (row) parsed.push(row.id); return parseRow(row) }
+
+  const summaries = ledger.listProcessBindingSummaries()
+  assert.deepEqual(parsed, [], 'the binding read must not decode a grant')
+  assert.deepEqual(summaries.map(row => row.id), ['fleet:one', 'fleet:two'])
+  for (const row of summaries) {
+    assert.equal(Object.hasOwn(row, 'permissionGrant'), false, `${row.id} carries a grant`)
+  }
+
+  const full = ledger.listProcessBindings()
+  assert.deepEqual(summaries, full.map(({ permissionGrant, ...binding }) => binding),
+    'the two reads must agree on every binding field')
+})
+
+test('one corrupt grant does not stop the daemon reading which processes exist', t => {
+  // listProcessBindings refuses the whole read for an invalid grant, which is
+  // right when the caller is about to authorize something. The daemon asking
+  // which agents have processes is not authorizing anything, and losing every
+  // process fact over one malformed row would be the wrong failure.
+  const { ledger, add } = createLedger(t)
+  add('fleet:valid', { session: 'fleet-valid' })
+  add('fleet:invalid-json', { session: 'fleet-invalid', grant: '{' })
+
+  assert.throws(() => ledger.listProcessBindings(), SyntaxError)
+  assert.deepEqual(ledger.listProcessBindingSummaries().map(row => row.id),
+    ['fleet:invalid-json', 'fleet:valid'])
+})
+
 test('invalid selected grants still fail; unrelated corrupt rows do not fail a point lookup', t => {
   const { ledger, add } = createLedger(t)
   add('fleet:valid')

@@ -511,6 +511,23 @@ export class PermissionLedger {
       WHERE tmux_session IS NOT NULL AND dead = 0
       ORDER BY id
     `)
+    // The same rows as `_list` without the permission grant. Reading a binding
+    // and reading a grant are different questions, and the daemon asks the
+    // first one several times a second: `getAgents` for the jsonl ingestor,
+    // the Goose and Gemini supervisors, the status scan and inspectIdle all
+    // resolve to a process-binding read. Measured on the live ledger
+    // (6,582 rows, 5,744 of them one daemon's, 2026-10-30): selecting and
+    // parsing every grant costs 219 to 731ms per call against 80 to 185ms
+    // without it, and that work is synchronous, so an ephemeral RPC reply
+    // waits behind it and the server's 8s capture-pane timeout fires.
+    this._listBindings = this.db.prepare(`
+      SELECT id, updated_at, source,
+        friendly_name, session_id, session_kind, session_path, tmux_session, model,
+        machine_id, env_name, daemon_key, terminal_capability, cwd, last_seen
+      FROM permission_grants
+      WHERE tmux_session IS NOT NULL AND dead = 0
+      ORDER BY id
+    `)
     this._getProcessBinding = this.db.prepare(`
       SELECT id, permission_grant, updated_at, source,
         friendly_name, session_id, session_kind, session_path, tmux_session, model,
@@ -549,6 +566,16 @@ export class PermissionLedger {
     return this._list.all().map(row => this.parseRow(row))
   }
 
+  // Process bindings without their permission grants, for callers that ask
+  // about processes rather than about permission. A row from here has no
+  // `permissionGrant` key at all, deliberately: a caller that needs the grant
+  // must use `listProcessBindings` or `get`, and runtime adoption does
+  // (bin/fleet-daemon.mjs reads `binding.permissionGrant` when it adopts a
+  // session), so it must never be moved to this read.
+  listProcessBindingSummaries() {
+    return this._listBindings.all().map(row => this.parseBindingRow(row))
+  }
+
   getProcessBinding(id, daemonKey) {
     // parseRow maps an empty daemon key to null; it cannot match a string key.
     if (typeof id !== 'string' || typeof daemonKey !== 'string' || !daemonKey) return null
@@ -563,8 +590,15 @@ export class PermissionLedger {
     }
     const grant = normalizeLedgerGrant(parsed)
     return {
-      id: row.id,
+      ...this.parseBindingRow(row),
       permissionGrant: grant.permissionGrant,
+    }
+  }
+
+  parseBindingRow(row) {
+    if (!row) return null
+    return {
+      id: row.id,
       updatedAt: row.updated_at,
       source: row.source || 'ledger',
       friendlyName: row.friendly_name || null,
