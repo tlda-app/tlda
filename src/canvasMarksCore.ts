@@ -770,6 +770,12 @@ export const DECLARED_FIGURE_SELECTOR = `.${DECLARED_FIGURE_CLASS}[data-ojs-name
 const OJS_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /**
+ * More ticks than this is not an axis anyone reads off a plot, and building
+ * the array is the expensive part of a bad declaration.
+ */
+export const MAX_LATTICE_TICKS = 10000
+
+/**
  * Put author-declared guide points into the order `pairGuideDots` pairs
  * against: the low band first, then the high band, each in DESCENDING x.
  * That is the order the hand-written descriptors above are already in —
@@ -801,16 +807,28 @@ export function orderGuideRows(points: VPoint[]): VPoint[] {
   return [...low, ...high]
 }
 
-/** `"1,0 2,0; 3,1"` — whitespace or semicolons between points, comma inside. */
+/**
+ * `"1,0 2,0; 3,1"` — whitespace or semicolons between points, comma inside.
+ *
+ * A point is exactly two coordinates and both have to be there. `"1,"` used
+ * to pass as `{x: 1, y: 0}`, because `Number("")` is 0, and `"1,0,999"` used
+ * to pass as its first two — in both cases the figure calibrates against a
+ * position the author never wrote, which moves every dot on the grid and
+ * looks like data rather than like a mistake.
+ */
 export function parseGuidePoints(raw: string): VPoint[] {
   const points = raw
     .split(/[;\s]+/)
     .map(s => s.trim())
     .filter(Boolean)
     .map(pair => {
-      const [x, y] = pair.split(',').map(Number)
+      const parts = pair.split(',')
+      if (parts.length !== 2 || parts.some(part => part.trim() === '')) {
+        throw new Error(`data-guides: "${pair}" is not an x,y point — each point is exactly two coordinates`)
+      }
+      const [x, y] = parts.map(Number)
       if (!Number.isFinite(x) || !Number.isFinite(y)) {
-        throw new Error(`"${pair}" is not an x,y guide point`)
+        throw new Error(`data-guides: "${pair}" is not an x,y point — both coordinates have to be numbers`)
       }
       return { x, y }
     })
@@ -822,13 +840,31 @@ export function parseGuidePoints(raw: string): VPoint[] {
  * an omitted or empty value is a continuous axis that passes values
  * through untouched.
  */
-export function parseLatticeTicks(raw: string | null | undefined): number[] | null {
+export function parseLatticeTicks(
+  raw: string | null | undefined,
+  attribute = 'the tick list',
+): number[] | null {
   const text = (raw || '').trim()
   if (!text) return null
   const range = text.match(/^(-?\d+)\s*:\s*(-?\d+)$/)
   if (range) {
     const from = Number(range[1])
     const to = Number(range[2])
+    // Past the safe integers, `v += 1` does not advance, so the loop below
+    // would spin forever -- and it runs inside the synchronous scan, so it
+    // takes the whole page with it, not just this grid. A range nobody could
+    // mean is refused rather than counted.
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to)) {
+      throw new Error(
+        `${attribute}: "${text}" is out of range — an axis runs between whole numbers up to ${Number.MAX_SAFE_INTEGER}`,
+      )
+    }
+    const span = Math.abs(to - from) + 1
+    if (span > MAX_LATTICE_TICKS) {
+      throw new Error(
+        `${attribute}: "${text}" asks for ${span} ticks and the most an axis takes is ${MAX_LATTICE_TICKS}`,
+      )
+    }
     const step = to >= from ? 1 : -1
     const ticks: number[] = []
     for (let v = from; step > 0 ? v <= to : v >= to; v += step) ticks.push(v)
@@ -836,7 +872,12 @@ export function parseLatticeTicks(raw: string | null | undefined): number[] | nu
   }
   const ticks = text.split(/[,\s]+/).filter(Boolean).map(Number)
   if (!ticks.length || ticks.some(v => !Number.isFinite(v))) {
-    throw new Error(`"${text}" is not a tick list or an n:m range`)
+    throw new Error(`${attribute}: "${text}" is not a tick list or an n:m range`)
+  }
+  if (ticks.length > MAX_LATTICE_TICKS) {
+    throw new Error(
+      `${attribute}: "${text}" lists ${ticks.length} ticks and the most an axis takes is ${MAX_LATTICE_TICKS}`,
+    )
   }
   return ticks
 }
@@ -851,28 +892,50 @@ export function declaredFigureDescriptors(
   onBadDeclaration: (message: string) => void = () => {},
 ): FigureDescriptor[] {
   const figures: FigureDescriptor[] = []
-  // Registered names are taken first: both resolvers would publish to the same
-  // `<name>_marks`, and the page would show whichever wrote last with no sign
-  // that two grids were fighting over it.
-  const seen = new Set<string>(FIGURE_DESCRIPTORS.map(f => f.ojsName))
-  for (const el of Array.from(doc.querySelectorAll(DECLARED_FIGURE_SELECTOR))) {
-    const ojsName = (el.getAttribute('data-ojs-name') || '').trim()
+  const elements = Array.from(doc.querySelectorAll(DECLARED_FIGURE_SELECTOR))
+
+  // A NAME USED TWICE IS UNUSABLE, whichever declaration is otherwise sound.
+  // The container selector finds an element by its name, so if one element
+  // carries a name and a second one does too, the selector cannot say which
+  // the descriptor meant -- and would hand the accepted declaration the
+  // REJECTED one's figure, which is a grid calibrated against someone else's
+  // picture. Both are refused, so the author fixes the name rather than
+  // wondering why their dots land in the wrong places.
+  const nameCounts = new Map<string, number>()
+  for (const el of elements) {
+    const raw = el.getAttribute('data-ojs-name') || ''
+    nameCounts.set(raw, (nameCounts.get(raw) || 0) + 1)
+  }
+  const reportedDuplicate = new Set<string>()
+
+  for (const el of elements) {
+    // NOT trimmed: the name goes into an attribute selector, so a padded
+    // spelling would be accepted here and then match no element at all.
+    const ojsName = el.getAttribute('data-ojs-name') || ''
     const where = `canvas-marks figure "${ojsName || '(unnamed)'}"`
     if (!OJS_NAME.test(ojsName)) {
       onBadDeclaration(
-        `${where}: data-ojs-name must be a plain identifier such as "georgia_sample"`,
+        `${where}: data-ojs-name must be a plain identifier such as "georgia_sample", ` +
+          `with no spaces around it`,
       )
       continue
     }
-    if (seen.has(ojsName)) {
-      const registered = FIGURE_DESCRIPTORS.some(f => f.ojsName === ojsName)
+    if (FIGURE_DESCRIPTORS.some(f => f.ojsName === ojsName)) {
       onBadDeclaration(
-        registered
-          ? `${where}: that data-ojs-name already belongs to a figure registered in ` +
-              `canvasMarksCore, which publishes the same OJS names; choose another`
-          : `${where}: a second figure on this page declares the same data-ojs-name; ` +
-              `names are the OJS variables the grids publish, so they must differ`,
+        `${where}: that data-ojs-name already belongs to a figure registered in ` +
+          `canvasMarksCore, which publishes the same OJS names; choose another`,
       )
+      continue
+    }
+    if ((nameCounts.get(ojsName) || 0) > 1) {
+      if (!reportedDuplicate.has(ojsName)) {
+        reportedDuplicate.add(ojsName)
+        onBadDeclaration(
+          `${where}: ${nameCounts.get(ojsName)} figures on this page declare that ` +
+            `data-ojs-name, so none of them can be told apart; names are the OJS ` +
+            `variables the grids publish, and they must differ`,
+        )
+      }
       continue
     }
     try {
@@ -885,13 +948,12 @@ export function declaredFigureDescriptors(
         ojsName,
         guideRows: parseGuidePoints(guides),
         lattice: {
-          x: parseLatticeTicks(el.getAttribute('data-x-ticks')),
-          y: parseLatticeTicks(el.getAttribute('data-y-ticks')),
+          x: parseLatticeTicks(el.getAttribute('data-x-ticks'), 'data-x-ticks'),
+          y: parseLatticeTicks(el.getAttribute('data-y-ticks'), 'data-y-ticks'),
         },
         annotate: el.getAttribute('data-annotate') === 'true',
         labelBy: el.getAttribute('data-label-by') === 'x' ? 'x' : undefined,
       })
-      seen.add(ojsName)
     } catch (e) {
       onBadDeclaration(`${where}: ${e instanceof Error ? e.message : String(e)}`)
     }

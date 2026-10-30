@@ -32,6 +32,7 @@ const {
   parseGuidePoints,
   parseLatticeTicks,
   declaredFigureDescriptors,
+  MAX_LATTICE_TICKS,
   waitForValue,
   figureScreenCorners,
   publishOjsValue,
@@ -748,13 +749,12 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
       div({ 'data-ojs-name': 'has space', 'data-guides': '1,0 2,0 3,0 4,1 5,1 6,1' }),
       div({ 'data-ojs-name': 'no_guides' }),
       div({ 'data-ojs-name': 'ok_one', 'data-guides': '1,0 2,0 3,0 4,1 5,1 6,1' }),
-      div({ 'data-ojs-name': 'ok_one', 'data-guides': '1,0 2,0 3,0 4,1 5,1 6,1' }),
     ) as never,
     (m: string) => complaints.push(m),
   )
   equal(bad.length, 1, 'only the one sound declaration is attached')
   equal(bad[0].ojsName, 'ok_one', 'and it is the sound one')
-  equal(complaints.length, 3, 'each bad declaration is reported once')
+  equal(complaints.length, 2, 'each bad declaration is reported once')
   equal(
     complaints.every(m => /canvas-marks figure/.test(m)),
     true,
@@ -764,11 +764,6 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
     complaints.some(m => /data-guides is required/.test(m)),
     true,
     'a missing guides attribute says which attribute is missing',
-  )
-  equal(
-    complaints.some(m => /same data-ojs-name/.test(m)),
-    true,
-    'a duplicate name says the names are the OJS variables',
   )
 
   // A name a registered figure already owns is the worse collision: both
@@ -786,6 +781,80 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
     true,
     'and told that the name is already a registered figure\'s',
   )
+}
+
+// --- the three defects pic-route-reviewer found on e91889e96 ---------
+//
+// Each of these passed silently before, and each is the kind that looks
+// like data rather than like a mistake.
+{
+  // 1. A range past the safe integers used to spin forever, because `v += 1`
+  //    does not advance there. It runs inside the synchronous scan, so it
+  //    took the whole page with it. Refused, and quickly.
+  const started = Date.now()
+  throws(
+    () => parseLatticeTicks('9007199254740992:9007199254740993', 'data-x-ticks'),
+    'out of range',
+    'a range past the safe integers is refused',
+  )
+  equal(Date.now() - started < 1000, true, 'and refused at once rather than spun on')
+  throws(
+    () => parseLatticeTicks(`1:${MAX_LATTICE_TICKS + 2}`, 'data-x-ticks'),
+    'the most an axis takes',
+    'an absurdly long range is refused with both numbers',
+  )
+  equal(parseLatticeTicks('1:3')!.join(','), '1,2,3', 'and an ordinary range still expands')
+  equal(parseLatticeTicks('1:10')!.length, 10, 'as does the one the docs use')
+  throws(
+    () => parseLatticeTicks('one,two', 'data-y-ticks'),
+    'data-y-ticks',
+    'a nonsense axis names the attribute it came from',
+  )
+
+  // 2. Incomplete and overlong guide points used to be accepted, because
+  //    Number("") is 0 and the extra coordinate was dropped.
+  throws(() => parseGuidePoints('1, 2,0 3,0 4,1 5,1 6,1'), 'exactly two coordinates',
+    'a point missing a coordinate is refused')
+  throws(() => parseGuidePoints('1,0,999 2,0 3,0 4,1 5,1 6,1'), 'exactly two coordinates',
+    'a point with a third coordinate is refused')
+  throws(() => parseGuidePoints('1,x 2,0 3,0 4,1 5,1 6,1'), 'have to be numbers',
+    'a point whose coordinate is not a number is refused')
+  equal(
+    parseGuidePoints('1,0 2,0 3,0 4,1 5,1 6,1').length, 6,
+    'and six sound points still parse',
+  )
+
+  // 3. A name on two elements used to let the SECOND, accepted declaration
+  //    resolve the FIRST, rejected element's image — a grid calibrated
+  //    against someone else's picture. Both are now refused.
+  const div = (attrs: Record<string, string>) => ({
+    getAttribute: (k: string) => (k in attrs ? attrs[k] : null),
+  })
+  const docOf = (...divs: unknown[]) => ({ querySelectorAll: () => divs })
+  const complaints: string[] = []
+  const figs = declaredFigureDescriptors(
+    docOf(
+      div({ 'data-ojs-name': 'same', 'data-guides': 'broken' }),
+      div({ 'data-ojs-name': 'same', 'data-guides': '1,0 2,0 3,0 4,1 5,1 6,1' }),
+      div({ 'data-ojs-name': 'fine', 'data-guides': '1,0 2,0 3,0 4,1 5,1 6,1' }),
+    ) as never,
+    (m: string) => complaints.push(m),
+  )
+  equal(figs.length, 1, 'an ambiguous name produces no descriptor at all')
+  equal(figs[0].ojsName, 'fine', 'and the unambiguous figure beside it is unharmed')
+  equal(complaints.length, 1, 'the ambiguous name is reported once, not once per element')
+  equal(/2 figures on this page declare/.test(complaints[0]), true,
+    'and the complaint says how many carry it')
+
+  // A padded name used to be trimmed into something its own selector could
+  // never find, leaving a grid that parsed and then matched no element.
+  const padded: string[] = []
+  const none = declaredFigureDescriptors(
+    docOf(div({ 'data-ojs-name': ' padded ', 'data-guides': '1,0 2,0 3,0 4,1 5,1 6,1' })) as never,
+    (m: string) => padded.push(m),
+  )
+  equal(none.length, 0, 'a padded name is refused rather than silently trimmed')
+  equal(/no spaces around it/.test(padded[0]), true, 'and the author is told why')
 }
 
 console.log('canvasMarksInput.test.mts: ok')
