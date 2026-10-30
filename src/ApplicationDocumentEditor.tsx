@@ -25,6 +25,7 @@ export interface ApplicationDocumentEditorProps extends Omit<SvgDocumentEditorPr
 /** Route policy is resolved above the shared editor; credential and layer mechanics are unchanged. */
 export function ApplicationDocumentEditor({ onEditorMount, studentWorkAssignment, ...props }: ApplicationDocumentEditorProps) {
   const { document } = props
+  const classroomControls = USES_DOCUMENT_ROUTE_CONTROLS || !!studentWorkAssignment
   const editorRef = useRef<Editor | null>(null)
   const [editorMounted, setEditorMounted] = useState(0)
   const handleEditorMount = useCallback((editor: Editor | null) => {
@@ -50,7 +51,7 @@ export function ApplicationDocumentEditor({ onEditorMount, studentWorkAssignment
     />}
   />
   const controls: DocumentControls = {
-    canvas: USES_DOCUMENT_ROUTE_CONTROLS
+    canvas: classroomControls
       ? <ClassroomDocumentControls document={document} panel={panel} />
       : <WorkspaceDocumentControls document={document} panel={panel} />,
     beforePanels: ({ editor }) => <>
@@ -64,10 +65,10 @@ export function ApplicationDocumentEditor({ onEditorMount, studentWorkAssignment
         <MarkingSticky pairs={activeMarkingPairs} editor={editor} context={markingContext} />
       )}
     </>,
-    pills: state => USES_DOCUMENT_ROUTE_CONTROLS
+    pills: state => classroomControls
       ? <ClassroomDocumentPills {...state} routeScoped={IS_APP_DOCUMENT_ROUTE} />
       : <WorkspaceDocumentPills {...state} />,
-    afterPills: state => USES_DOCUMENT_ROUTE_CONTROLS
+    afterPills: state => classroomControls
       ? <ClassroomDocumentOverlays {...state} />
       : <WorkspaceDocumentOverlays {...state} />,
   }
