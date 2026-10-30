@@ -1,0 +1,200 @@
+import express from 'express'
+import { createServer } from 'node:http'
+import { WebSocketServer } from 'ws'
+import fs from 'node:fs/promises'
+import { join, relative, sep, isAbsolute } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { ClassroomStore } from './lib/classroom-store.mjs'
+import { initAuth } from './lib/auth.mjs'
+import { classroomFiles } from './lib/classroom-files.mjs'
+import { createClassroomSubmissionFiles } from './lib/classroom-submission-files.mjs'
+import { classroomReaderCors, classroomReaderUrls, classroomSocketOriginAllowed, requestOrigin, approvedReaderOrigins } from './lib/classroom-reader-session.mjs'
+import { classroomPrincipal, createClassroomRouter, requireClassroomDocumentAccess, serveReceivedClassroomSubmission } from './routes/classroom-api.mjs'
+import { canonicalizeDocsRequest } from './lib/classroom-doc-assets.mjs'
+import { privateClassroomDocs } from './lib/private-classroom-docs.mjs'
+import { resolvePublishedAssetPath } from './lib/site-lib-asset.mjs'
+import { privatePageCapturePolicy, privatePageIdentityHeaders } from './lib/private-page-policy.mjs'
+import { injectBridge, injectSlidesBridge } from './lib/html-injector.mjs'
+import { createRecordingRouter, recordingDecidesByRoom } from './routes/recordings.mjs'
+import { roomAccessFor } from './lib/room-access.mjs'
+import { studentOverlayRoomOwner } from '../shared/classroom-rooms.mjs'
+import { initSyncRooms, getOrCreateRoom, getRoomRecords, getShapesAt, listActiveRooms, assertTypedRoomRecord, flushAllRooms, closeAllRooms } from './lib/sync-rooms.mjs'
+import { readBuildInfo } from './lib/build-info.mjs'
+
+/** A Classroom-only process: explicit storage, existing persons and room schema. */
+export function createClassroomBackend({ database, filesRoot, roomsRoot, readerUrls = [], buildInfoPath }) {
+  for (const [key, value] of Object.entries({ database, filesRoot, roomsRoot })) {
+    if (typeof value !== 'string' || !isAbsolute(value)) throw new Error(`Classroom requires an explicit absolute ${key}`)
+  }
+  const readers = classroomReaderUrls(readerUrls)
+  // The existing operator gate remains separate from Classroom membership.
+  // Never inherit a development server's gate-off grant on this private backend.
+  initAuth({ tokenGating: true, tokensFromEnvironmentOnly: true })
+  const store = new ClassroomStore(database)
+  const files = classroomFiles({ filesRoot, roomsRoot, store })
+  initSyncRooms(roomsRoot)
+  const app = express()
+  app.disable('x-powered-by')
+  app.locals.classroomStore = store
+  app.locals.classroomReaderUrls = readers
+  app.locals.classroomSubmissionFiles = createClassroomSubmissionFiles(files.projectDir)
+  app.use(classroomReaderCors(app.locals.classroomReaderUrls))
+  app.use(express.json({ limit: '50mb' }))
+  const principalFor = req => (app.locals.resolveClassroomPrincipal || classroomPrincipal)(req, store)
+  const readRecords = async roomId => {
+    files.roomDirectory(roomId)
+    if (!listActiveRooms().includes(roomId)) {
+      // An export must report an unreadable retained snapshot rather than
+      // accepting the room loader's recovery to an empty room as complete.
+      JSON.parse(await fs.readFile(join(files.roomDirectory(roomId), 'sync-snapshot.json'), 'utf8'))
+    }
+    return getRoomRecords(roomId, null)
+  }
+  app.use('/api/classroom', createClassroomRouter({
+    store, submissionFiles: app.locals.classroomSubmissionFiles,
+    projectDir: files.projectDir, sourceDir: files.sourceDir,
+    readerUrls: app.locals.classroomReaderUrls,
+    resolvePrincipal: req => principalFor(req),
+    resolveSubmissionBuild: files.submissionBuild,
+    readRoomRecords: readRecords,
+    listFeedbackRooms: async studentId => {
+      const suffix = `::student::${studentId}`
+      const rooms = new Set(listActiveRooms().filter(room => room.endsWith(suffix)))
+      for (const entry of await fs.readdir(roomsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !entry.name.endsWith(suffix)) continue
+        try { await fs.access(join(files.roomDirectory(entry.name), 'sync-snapshot.json')) }
+        catch (error) { if (error.code === 'ENOENT') continue; throw error }
+        rooms.add(`doc-${entry.name}`)
+      }
+      return [...rooms]
+    },
+    putRoomRecords: async (roomId, records) => {
+      files.roomDirectory(roomId)
+      for (const record of records) assertTypedRoomRecord(record, roomId)
+      const room = await getOrCreateRoom(roomId)
+      await room.updateStore(store => {
+        for (const record of records) {
+          const pageId = record.parentId
+          if (typeof pageId === 'string' && pageId.startsWith('page:') && !store.get(pageId)) {
+            store.put({ id: pageId, typeName: 'page', name: 'Page 1', index: 'a1', meta: {} })
+          }
+          store.put(record)
+        }
+      })
+      return records.map(record => record.id).filter(id => room.getRecord(id))
+    },
+  }))
+
+  const privateDocs = privateClassroomDocs({ store, projectsDir: filesRoot, readProject: files.readProject, allowReaderShell: false })
+  app.use('/docs', canonicalizeDocsRequest, serveReceivedClassroomSubmission, privateDocs)
+  app.use('/docs', async (req, res) => {
+    const { name, filePath } = req.docsAsset
+    const outputRoot = join(files.projectDir(name), 'output')
+    const filename = await resolvePublishedAssetPath(outputRoot, filePath)
+    if (!filename) return res.status(404).json({ error: 'Not found' })
+    res.set('Cache-Control', 'private, no-store')
+    if (!/\.html?$/i.test(filename)) return res.sendFile(filename, { dotfiles: 'allow' })
+    const bytes = await fs.readFile(filename)
+    const html = bytes.toString('utf8')
+    const policy = privatePageCapturePolicy({ store, principal: principalFor(req),
+      parentOrigins: [...new Set([requestOrigin(req), ...approvedReaderOrigins(req)])],
+      documentKey: name, file: filePath, resolvedFile: relative(outputRoot, filename).split(sep).join('/'), bytes, pages: files.readPages(name) })
+    res.set(privatePageIdentityHeaders(policy))
+    return res.type('html').send(/<div\b[^>]*\bclass=["'][^"']*\breveal\b/i.test(html)
+      ? injectSlidesBridge(html) : injectBridge(html, `/docs/${encodeURIComponent(name)}/`, '', { privatePageCapture: policy }))
+  })
+
+  const projects = express.Router()
+  projects.param('name', (req, res, next, name) => {
+    try { files.documentName(name) } catch { return res.status(404).json({ error: 'Not found' }) }
+    if (!files.knownDocument(name)) return res.status(404).json({ error: 'Classroom document not found' })
+    return next()
+  })
+  projects.get('/:name', async (req, res, next) => {
+    const name = req.params.name
+    const sendMetadata = (_req, _res, pages) => res.json({ name,
+      title: files.readProject(name)?.title || name, format: files.readProject(name)?.format || 'html',
+      ...files.submissionBuild(name), tocAvailable: files.hasToc(name),
+      pageInfo: pages, pageFiles: pages.map(page => page.file) })
+    req.docsAsset = { name, filePath: 'page-info.json' }
+    const received = store.submissionDocumentOwner(name)
+    if (received?.received) {
+      if (!store.mayReadStudentWork(principalFor(req), received)) return res.status(403).json({ error: 'This submitted work is private to its entitled classroom readers' })
+      res.set('Cache-Control', 'private, no-store')
+      return sendMetadata(req, res, files.readPages(name))
+    }
+    return privateClassroomDocs({ store, projectsDir: filesRoot, readProject: files.readProject, allowReaderShell: false, sendPages: sendMetadata })(req, res, next)
+  })
+  projects.use('/:name', (req, res, next) => {
+    if (recordingDecidesByRoom(req)) return next()
+    return requireClassroomDocumentAccess(req, res, next)
+  })
+  projects.use((req, res, next) => {
+    if (req.method === 'POST' && /^\/[^/]+\/recording$/.test(req.path)
+      && !/^[A-Za-z0-9_-]{1,128}$/.test(String(req.body?.id || ''))) return res.status(400).json({ error: 'Invalid recording id' })
+    next()
+  })
+  const recordings = createRecordingRouter({ projectDir: files.projectDir, readProject: files.readProject })
+  recordings.param('id', (_req, res, next, id) => /^[A-Za-z0-9_-]{1,128}$/.test(id) ? next() : res.status(400).json({ error: 'Invalid recording id' }))
+  projects.use(recordings)
+  projects.get('/:name/shapes', async (req, res) => {
+    const roomId = `doc-${req.params.name}`
+    if (roomAccessFor({ roomId, principal: principalFor(req), classroomStore: store }) === 'deny') return res.status(403).json({ error: 'This annotation room is private' })
+    return res.json(await getRoomRecords(roomId, req.query.type || null))
+  })
+  projects.get('/:name/shapes/at/:timestamp', async (req, res) => {
+    const roomId = `doc-${req.params.name}`
+    if (roomAccessFor({ roomId, principal: principalFor(req), classroomStore: store }) === 'deny') return res.status(403).json({ error: 'This annotation room is private' })
+    const timestamp = Number(req.params.timestamp)
+    if (!Number.isSafeInteger(timestamp) || timestamp <= 0) return res.status(400).json({ error: 'Invalid timestamp (unix ms)' })
+    return res.json(await getShapesAt(req.params.name, timestamp))
+  })
+  app.use('/api/projects', projects)
+  app.get(['/api/health', '/health'], (_req, res) => {
+    try { store.db.prepare('SELECT 1').get(); res.json({ status: 'ok', service: 'classroom' }) }
+    catch { res.status(503).json({ status: 'error', service: 'classroom', error: 'Classroom database unavailable' }) }
+  })
+  app.get('/api/build-info', (_req, res) => {
+    const info = readBuildInfo(buildInfoPath)
+    return res.status(info.status).json(info.ok ? { ...info.buildInfo, service: 'classroom' } : { error: info.error })
+  })
+  app.use((_req, res) => res.status(404).json({ error: 'Not found' }))
+  app.use((error, _req, res, _next) => {
+    console.error('[classroom]', error)
+    if (!res.headersSent) res.status(error.status || 500).json({ error: `Classroom request failed: ${error.message}` })
+  })
+  const server = createServer(app)
+  const sync = new WebSocketServer({ noServer: true })
+  server.on('upgrade', async (req, socket, head) => {
+    const refuse = status => { socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`) }
+    try {
+      const url = new URL(req.url, `http://${req.headers.host}`)
+      if (!url.pathname.startsWith('/sync/')) return refuse('404 Not Found')
+      req.app = app
+      req.query = { classroomToken: url.searchParams.get('classroomToken') }
+      if (!req.query.classroomToken && !classroomSocketOriginAllowed(req)) return refuse('403 Forbidden')
+      const roomId = decodeURIComponent(url.pathname.slice(6))
+      files.roomDirectory(roomId)
+      const overlay = studentOverlayRoomOwner(roomId)
+      const document = (overlay?.bookRoomId || roomId).replace(/^doc-/, '')
+      if (!files.knownDocument(document)) return refuse('404 Not Found')
+      const access = roomAccessFor({ roomId, principal: principalFor(req), classroomStore: store })
+      if (access === 'deny') return refuse('403 Forbidden')
+      const room = await getOrCreateRoom(roomId)
+      sync.handleUpgrade(req, socket, head, ws => room.handleSocketConnect({
+        sessionId: url.searchParams.get('sessionId') || randomUUID(), socket: ws, isReadonly: access === 'read',
+      }))
+    } catch (error) {
+      console.error('[classroom] sync admission failed:', error.message)
+      refuse('400 Bad Request')
+    }
+  })
+  return { app, server, store, files, async close() {
+    for (const client of sync.clients) client.terminate()
+    await flushAllRooms()
+    closeAllRooms()
+    await new Promise(resolve => { server.closeAllConnections(); server.close(resolve) })
+    sync.close()
+    store.close()
+  } }
+}

@@ -73,6 +73,7 @@ PREVIEW_COURSE_PROJECT="${IMAC_PREVIEW_COURSE_PROJECT:-index}"
 # Each process selects its environment from its own daemon declaration. The
 # config-apply caller's --env must not select the environment of every loop.
 for name in TLDA_ENV PORT TLDA_CONFIG_DIR TLDA_FLEET_DB PROJECTS_DIR TLDA_STATIC_DIR TLDA_LIVE_STORE_URL \
+    TLDA_CLASSROOM_DB TLDA_CLASSROOM_FILES_DIR TLDA_CLASSROOM_ROOMS_DIR TLDA_CLASSROOM_READER_URLS \
     TLDA_PREVIEW_COPY_RECEIVE TLDA_PREVIEW_COPY_PORT TLDA_PREVIEW_COPY_HOST TLDA_PREVIEW_PROJECT \
     TLDA_PREVIEW_INTEGRATION TLDA_PREVIEW_ARTIFACT_STORE TLDA_PREVIEW_COURSE_PROJECT \
     TLDA_PREVIEW_DESTINATION TLDA_PREVIEW_HOST TLDA_PREVIEW_STATE \
@@ -125,10 +126,14 @@ node scripts/install-private-environment-url.mjs \
 
 # Preview owns a separate database and must not compete for testing's streams.
 # Its broker is enabled by the existing private preview server declaration.
-PREVIEW_BROKER=$(TLDA_CONFIG_DIR="$DATA/preview-store/config" node --input-type=module <<'NODE'
+PREVIEW_MODE=$(TLDA_CONFIG_DIR="$DATA/preview-store/config" node --input-type=module <<'NODE'
 import { loadServerConfig } from './shared/config.mjs'
 let broker
-try { broker = loadServerConfig().broker }
+try {
+  const config = loadServerConfig()
+  if (config.serverEntry === 'classroom') { console.log('classroom'); process.exit(0) }
+  broker = config.broker
+}
 catch { console.error('role-start: preview server configuration could not be read and validated'); process.exit(1) }
 if (broker && (broker.url !== 'nats://127.0.0.1:4224' || broker.clientWebsocketUrl !== 'ws://127.0.0.1:4225'
   || broker.user !== 'tlda-server' || broker.passwordEnv !== 'TLDA_BROKER_PASSWORD')) {
@@ -137,7 +142,11 @@ if (broker && (broker.url !== 'nats://127.0.0.1:4224' || broker.clientWebsocketU
 console.log(broker ? '1' : '0')
 NODE
 ) || exit 1
-case "$PREVIEW_BROKER" in 0|1) ;; *) echo "role-start: FATAL: could not determine preview broker declaration" >&2; exit 1 ;; esac
+case "$PREVIEW_MODE" in
+  0|1) PREVIEW_BROKER="$PREVIEW_MODE" ;;
+  classroom) PREVIEW_BROKER=0 ;;
+  *) echo "role-start: FATAL: could not determine preview entry and broker declaration" >&2; exit 1 ;;
+esac
 
 for pidfile in "$ROLE"/run/*.pid; do
   [ -e "$pidfile" ] || continue
@@ -294,9 +303,17 @@ fi
 launch testing "unified-server.mjs --i-am-tlda-cli (testing)" \
   "$TESTING_SECRETS cd '$CHECKOUT/server' && PORT=5176 TLDA_CONFIG_DIR='$DATA/tlda-config' TLDA_FLEET_DB='$DATA/tlda-config/fleet.db' PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_COPY_RECEIVE=1 TLDA_PREVIEW_COPY_PORT=5181 TLDA_PREVIEW_COPY_HOST=127.0.0.1 TLDA_STATIC_DIR='$DATA/static-site' $TESTING_PREVIEW TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
   5176
-launch preview "unified-server.mjs --i-am-tlda-cli (preview)" \
-  "$PREVIEW_SECRETS cd '$CHECKOUT/server' && PORT=5179 TLDA_CONFIG_DIR='$DATA/preview-store/config' TLDA_FLEET_DB='$DATA/preview-store/config/fleet.db' PROJECTS_DIR='$DATA/preview-store/projects' TLDA_STATIC_DIR='$DATA/preview-store/static-site' TLDA_LIVE_STORE_URL=http://127.0.0.1:5176 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
-  5179
+if [ "$PREVIEW_MODE" = classroom ]; then
+  # The existing preview loop is the sole writer of these existing room files.
+  # Command substitution assigns validated reader JSON as data, never as shell.
+  launch preview "classroom-server.mjs --i-am-tlda-cli (preview)" \
+    "cd '$CHECKOUT' && TLDA_CLASSROOM_READER_URLS=\$(TLDA_CONFIG_DIR='$DATA/preview-store/config' node --input-type=module -e 'import { loadServerConfig } from \"./shared/config.mjs\"; console.log(JSON.stringify(loadServerConfig().classroomReaderUrls || []))') && export TLDA_CLASSROOM_READER_URLS && PORT=5179 TLDA_CLASSROOM_DB='$DATA/preview-store/config/classroom.db' TLDA_CLASSROOM_FILES_DIR='$DATA/preview-store/projects' TLDA_CLASSROOM_ROOMS_DIR='$DATA/preview-store/projects' exec node --import tsx server/classroom-server.mjs --i-am-tlda-cli" \
+    5179
+else
+  launch preview "unified-server.mjs --i-am-tlda-cli (preview)" \
+    "$PREVIEW_SECRETS cd '$CHECKOUT/server' && PORT=5179 TLDA_CONFIG_DIR='$DATA/preview-store/config' TLDA_FLEET_DB='$DATA/preview-store/config/fleet.db' PROJECTS_DIR='$DATA/preview-store/projects' TLDA_STATIC_DIR='$DATA/preview-store/static-site' TLDA_LIVE_STORE_URL=http://127.0.0.1:5176 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
+    5179
+fi
 launch static "serve-static-dir.mjs" \
   "cd '$CHECKOUT/server' && PORT=5180 TLDA_STATIC_DIR='$DATA/static-site' exec node serve-static-dir.mjs" \
   5180

@@ -312,7 +312,7 @@ function loadConfig() {
   return cfg
 }
 function stoppedRole() {
-  const markers = ['unified-server.mjs', 'serve-static-dir.mjs', 'build-executor.mjs', 'preview-integration-watch.mjs', 'deepgram-sdk-bridge.mjs', 'nats-server']
+  const markers = ['unified-server.mjs', 'classroom-server.mjs', 'serve-static-dir.mjs', 'build-executor.mjs', 'preview-integration-watch.mjs', 'deepgram-sdk-bridge.mjs', 'nats-server']
   const commands = execFileSync('ps', ['-axo', 'command='], { encoding: 'utf8' })
   if (markers.some(marker => commands.includes(marker))) throw new Error('held recovery requires all role processes and writer descendants stopped')
   for (const port of [4222, 4223, 4224, 4225, 5176, 5179, 5180, 5181, 7711, 7712, 8180]) {
@@ -354,13 +354,21 @@ async function response(url) {
   return result
 }
 async function json(url) { return (await response(url)).json() }
+function previewClassroomEntry() {
+  const require = createRequire(join(checkout, 'package.json'))
+  return require('yaml').parse(readFileSync(join(role, 'config/deployments/imac-preview/server.yaml'), 'utf8'))?.serverEntry === 'classroom'
+}
 async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty = true) {
+  const classroom = previewClassroomEntry()
   const origins = ['http://127.0.0.1:5176', 'http://127.0.0.1:5179', cfg.testingOrigin, cfg.previewOrigin]
   for (const origin of origins) {
     const info = await json(`${origin}/api/build-info`)
     if (info.gitSha !== sha || info.sha !== sha || info.dirty !== expectedDirty || info.branch !== 'main') throw new Error(`${origin} serves gitSha=${info.gitSha}, sha=${info.sha}, branch=${info.branch}, dirty=${info.dirty}; wanted ${sha}, main, dirty=${expectedDirty}`)
     const health = await json(`${origin}/api/health`)
-    if (health.ok !== true || health.store !== 'up') throw new Error(`${origin} health: ${JSON.stringify(health)}`)
+    const selectedClassroom = classroom && (origin === 'http://127.0.0.1:5179' || origin === cfg.previewOrigin)
+    if (selectedClassroom
+      ? info.service !== 'classroom' || health.service !== 'classroom' || health.status !== 'ok'
+      : health.ok !== true || health.store !== 'up') throw new Error(`${origin} health: ${JSON.stringify(health)}`)
   }
   const executor = await json('http://127.0.0.1:7711/health')
   if (executor.ok !== true || executor.revision !== sha) throw new Error(`executor health: ${JSON.stringify(executor)}; wanted ${sha}`)
@@ -369,7 +377,7 @@ async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty =
     if (!identity(pid)) throw new Error(`${name} listener pid ${pid} is absent`)
     if (requireNewProcesses && attempt.oldPids[name] === pid) throw new Error(`${name} kept its old listener pid ${pid}`)
     const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim()
-    const expected = { testing: 'unified-server.mjs', preview: 'unified-server.mjs', static: 'serve-static-dir.mjs', executor: 'bin/build-executor.mjs', voice: 'bin/deepgram-runtime/deepgram-sdk-bridge.mjs' }[name]
+    const expected = { testing: 'unified-server.mjs', preview: classroom ? 'classroom-server.mjs' : 'unified-server.mjs', static: 'serve-static-dir.mjs', executor: 'bin/build-executor.mjs', voice: 'bin/deepgram-runtime/deepgram-sdk-bridge.mjs' }[name]
     if (!command.includes(expected)) throw new Error(`${name} pid ${pid} runs ${command}, wanted ${expected}`)
   }
   await new Promise((accept, reject) => {
@@ -404,7 +412,10 @@ function brokersAt(tree) {
     const file = join(role, 'config/deployments/imac-preview/server.yaml')
     const require = createRequire(join(tree, 'package.json'))
     let declared
-    try { declared = require('yaml').parse(readFileSync(file, 'utf8'))?.broker }
+    try {
+      const config = require('yaml').parse(readFileSync(file, 'utf8'))
+      declared = config?.serverEntry === 'classroom' ? null : config?.broker
+    }
     catch { throw new Error('preview broker declaration could not be read; refusing lifecycle transition') }
     if (declared) {
       brokers.push({ name: 'preview-broker', port: 4224, server: 'preview', healthUrl: 'http://127.0.0.1:5179/api/health' })

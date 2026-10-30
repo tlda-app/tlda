@@ -135,6 +135,7 @@ import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-eve
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
 import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot, assertTypedRoomRecord } from './lib/sync-rooms.mjs'
+import { emitShapeChangedDebounced } from './lib/webhooks.mjs'
 import { classroomRoomAccess } from '../shared/classroom-rooms.mjs'
 import { roomAccessFor } from './lib/room-access.mjs'
 import * as tldaFeedback from './lib/tlda-feedback.mjs'
@@ -412,6 +413,7 @@ const classroomStore = new ClassroomStore()
 await traceStartupPhase('init-project-store', () => initProjectStore(PROJECTS_DIR))
 initSyncRooms(PROJECTS_DIR, {
   onSignalFailure: reportSyncSignalFailure,
+  onShapeChanged: emitShapeChangedDebounced,
 })
 initBuildDispatcher()
 

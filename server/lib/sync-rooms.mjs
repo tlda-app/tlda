@@ -13,7 +13,6 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from '
 import { readFile, writeFile, rename, mkdir, appendFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { gzipSync, gunzipSync } from 'node:zlib'
-import { emitShapeChangedDebounced } from './webhooks.mjs'
 import { mathNoteProps } from '../../shared/shapes/math-note-schema.mjs'
 import { avStickyProps } from '../../shared/shapes/av-sticky-schema.mjs'
 import { htmlSnapshotProps } from '../../shared/shapes/html-snapshot-schema.mjs'
@@ -570,6 +569,9 @@ let projectsDir = ''
 /** @type {((failure: object) => void | Promise<void>) | null} */
 let signalFailureReporter = null
 
+/** @type {((docName: string, changes: object[]) => void) | null} */
+let shapeChangeReporter = null
+
 
 /** @type {Map<string, Set<(event: object) => void>>} */
 const changeListeners = new Map()
@@ -577,11 +579,12 @@ const changeListeners = new Map()
 /**
  * Initialize the sync rooms module with the projects directory.
  * @param {string} dir - Path to server/projects/ directory
- * @param {{ onSignalFailure?: (failure: object) => void | Promise<void> }} options
+ * @param {{ onSignalFailure?: (failure: object) => void | Promise<void>, onShapeChanged?: (docName: string, changes: object[]) => void }} options
  */
 export function initSyncRooms(dir, options = {}) {
   projectsDir = dir
   signalFailureReporter = typeof options.onSignalFailure === 'function' ? options.onSignalFailure : null
+  shapeChangeReporter = typeof options.onShapeChanged === 'function' ? options.onShapeChanged : null
   // Unref'd, so a test that forgets to stop it still exits.
   if (options.evictIdleRooms !== false) startRoomEvictionSweep()
 }
@@ -658,9 +661,9 @@ function notifyChangeListeners(docName, changes) {
   for (const cb of listeners) {
     try { cb(event) } catch {}
   }
-  // Emit webhook to fleet (debounced, annotations fire immediately)
+  // The owning application supplies any notification transport.
   if (changes && changes.length > 0) {
-    emitShapeChangedDebounced(docName, changes)
+    shapeChangeReporter?.(docName, changes)
   }
 }
 

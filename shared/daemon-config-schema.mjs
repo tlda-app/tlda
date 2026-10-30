@@ -73,6 +73,8 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // app, and is a static file in that deployment's dist-overrides/ — two copies
   // of one name, which is worth knowing when you change either.
   'appName',
+  // Explicit backend entry for a deployment; absence keeps the writing server.
+  'serverEntry',
   // Omit public course files while retaining private classroom document reads.
   'serveCourseContent',
   // Explicit app-served deck projects whose R startup waits for Run Code.
@@ -321,6 +323,9 @@ export function diskHealthConfig(value = {}) {
 export function validateServerConfigTopLevel(root, label = 'server config') {
   const config = validateTopLevelKeys(root, SERVER_CONFIG_TOP_LEVEL_KEYS, label)
   diskHealthConfig(config.diskHealth)
+  if (config.serverEntry !== undefined && !['unified', 'classroom'].includes(config.serverEntry)) {
+    throw new Error(`${label}: serverEntry must be unified or classroom`)
+  }
   if (config.deferLiveRProjects !== undefined && (!Array.isArray(config.deferLiveRProjects)
     || config.deferLiveRProjects.some(name => typeof name !== 'string' || !name.trim()))) {
     throw new Error(`${label}: deferLiveRProjects must be an array of nonempty project names`)

@@ -35,6 +35,15 @@ test('preview broker addition, unchanged apply and removal need no hosted bindin
   assert.throws(() => validateMacRoleConfigChange(preview, { ...next, tokenGating: false }), /preserve every unrelated/)
 })
 
+test('preview entry selection preserves unrelated configuration and rejects arbitrary programs', () => {
+  const before = { tokenGating: true, classroomReaderUrls: ['https://reader.example.test/'] }
+  const after = { ...before, serverEntry: 'classroom' }
+  assert.deepEqual(validateMacRoleConfigChange(before, after), { added: [], serverEntryChanged: true })
+  assert.deepEqual(validateMacRoleConfigChange(after, before), { added: [], serverEntryChanged: true })
+  assert.throws(() => validateMacRoleConfigChange(before, { ...after, tokenGating: false }), /preserve every unrelated/)
+  assert.throws(() => validateMacRoleConfigChange(before, { ...before, serverEntry: 'other-program' }), /serverEntry/)
+})
+
 test('role voice apply can remove only the direct endpoint and keeps the local bridge', () => {
   const current = { ...structuredClone(before), deepgramBridgeUrl: 'ws://127.0.0.1:8180', deepgramDirectUrl: 'wss://voice.example.test' }
   const proposed = structuredClone(current)

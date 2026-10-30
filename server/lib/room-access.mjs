@@ -7,7 +7,7 @@
 // that lives in a room: a sticky's recording is in the layer it was written
 // in, and is as visible as that layer.
 
-import { classroomRoomAccess } from '../../shared/classroom-rooms.mjs'
+import { classroomRoomAccess, studentOverlayRoomOwner } from '../../shared/classroom-rooms.mjs'
 import { isTokenGatingEnabled } from './auth.mjs'
 
 /**
@@ -21,12 +21,18 @@ export function roomAccessFor({ roomId, principal = null, classroomStore = null 
     ? (classroomStore.submissionDocumentOwner(room)
       || classroomStore.submissionDocumentOwner(room.replace(/^doc-/, '')))
     : null
+  const overlay = studentOverlayRoomOwner(room)
+  const overlayOwner = overlay && classroomStore
+    ? classroomStore.getStudent(overlay.studentId) || classroomStore.getInstructor(overlay.studentId)
+    : null
+  const privateCourse = submission?.courseId || overlayOwner?.courseId
   return classroomRoomAccess({
     roomId: room,
     principal,
     submissionOwnerId: submission?.studentId ?? null,
-    isInstructorMember: principal && submission
-      ? classroomStore.isInstructorOf(principal, submission.courseId)
+    isInstructorMember: privateCourse
+      ? classroomStore.isInstructorOf(principal, privateCourse)
+      : overlay ? false
       : principal?.role === 'instructor' && principal.courseId
         ? !!classroomStore?.isInstructorOf(principal, principal.courseId)
         : false,

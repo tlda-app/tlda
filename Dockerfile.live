@@ -254,6 +254,7 @@ RUN npm install --production
 COPY server/lib/ ./server/lib/
 COPY server/routes/ ./server/routes/
 COPY server/unified-server.mjs ./server/
+COPY server/classroom-server.mjs server/classroom-app.mjs ./server/
 COPY server/qualifications-default.json ./server/qualifications-default.json
 COPY server/build-info.json ./server/build-info.json
 COPY shared/ ./shared/

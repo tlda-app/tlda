@@ -36,9 +36,7 @@ let tokenRw = null
 let tokenAgent = null
 let gatingEnabled = false
 
-export function initAuth() {
-  const serverConfig = loadServerConfig()
-
+export function initAuth(serverConfig = loadServerConfig()) {
   tokenRead = null
   tokenRw = null
   tokenAgent = null

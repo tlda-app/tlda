@@ -31,6 +31,7 @@ import { pathToFileURL } from 'node:url'
 // alarm earns a mute.
 const ENTRYPOINTS = [
   'server/unified-server.mjs',
+  'server/classroom-server.mjs',
   'bin/build-worker.mjs',
   'scripts/install-fly-config.mjs',
 ]
@@ -42,6 +43,7 @@ const ENTRYPOINTS = [
 // failure mode it exists to stop.
 const SHIPPED_PATHS = [
   'server/lib', 'server/routes', 'server/unified-server.mjs',
+  'server/classroom-server.mjs', 'server/classroom-app.mjs',
   'server/qualifications-default.json', 'server/build-info.json',
   'shared', 'scripts', 'config/deployments',
   'agent-launch', 'agent-runtime', 'daemon', 'migrations', 'cli/lib',

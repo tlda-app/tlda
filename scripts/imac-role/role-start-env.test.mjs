@@ -13,7 +13,7 @@ import vm from 'node:vm'
 // role-stop.sh, whose pkill patterns are machine-wide.
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const start = join(checkout, 'scripts/imac-role/role-start.sh')
-const WATCHED = ['TLDA_ENV', 'QUARTO_R', 'TLDA_PREVIEW_INTEGRATION', 'TLDA_PREVIEW_ARTIFACT_STORE', 'TLDA_PREVIEW_COURSE_PROJECT', 'TLDA_PREVIEW_PROJECT', 'TLDA_BUILD_UTILITY_SMALL', 'TLDA_LAUNCH_TOKEN', 'TLDA_LAUNCH_TOKEN_X', 'IMAC_SNEAK', 'OWNER_TOKEN', 'TLDA_BROKER_PASSWORD']
+const WATCHED = ['TLDA_ENV', 'QUARTO_R', 'TLDA_PREVIEW_INTEGRATION', 'TLDA_PREVIEW_ARTIFACT_STORE', 'TLDA_PREVIEW_COURSE_PROJECT', 'TLDA_PREVIEW_PROJECT', 'TLDA_BUILD_UTILITY_SMALL', 'TLDA_LAUNCH_TOKEN', 'TLDA_LAUNCH_TOKEN_X', 'IMAC_SNEAK', 'OWNER_TOKEN', 'TLDA_BROKER_PASSWORD', 'TLDA_CLASSROOM_DB', 'TLDA_CLASSROOM_FILES_DIR', 'TLDA_CLASSROOM_ROOMS_DIR', 'TLDA_CLASSROOM_READER_URLS', 'TLDA_FLEET_DB', 'PROJECTS_DIR']
 
 function scratchRole(t, imacEnv) {
   const home = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'role-start-env-')))
@@ -28,7 +28,7 @@ function scratchRole(t, imacEnv) {
   write(join(role, 'bin/role-ports.sh'), 'ROLE_BROKER_PORTS="4222 4223"\nROLE_APP_PORTS="5176 5179 5180 5181 7711 8180"\nrequire_ports_free() { return 0; }\nwait_for_ports_free() { return 0; }\nwait_for_ports_bound() { return 0; }\n')
   const probe = join(home, 'probe.log')
   const report = WATCHED.map(name => `${name}=\${${name}-unset}`).join(' ')
-  write(join(role, 'venv/bin/node'), `#!/bin/sh\nif [ "\${1-}" = --input-type=module ]; then if grep -q '^broker:' "$TLDA_CONFIG_DIR/server.yaml"; then echo 1; else echo 0; fi; exit 0; fi\necho "port=\${PORT-none} args=$* ${report}" >> '${probe}'\nexit 0\n`, 0o755)
+  write(join(role, 'venv/bin/node'), `#!/bin/sh\nif [ "\${1-}" = --input-type=module ]; then if [ "\${2-}" = -e ]; then echo '["https://reader.example.test/"]'; elif grep -q '^serverEntry: classroom' "$TLDA_CONFIG_DIR/server.yaml"; then echo classroom; elif grep -q '^broker:' "$TLDA_CONFIG_DIR/server.yaml"; then echo 1; else echo 0; fi; exit 0; fi\necho "port=\${PORT-none} args=$* ${report}" >> '${probe}'\nexit 0\n`, 0o755)
   t.after(() => {
     for (const file of fs.existsSync(join(role, 'run')) ? fs.readdirSync(join(role, 'run')) : []) {
       if (!file.endsWith('.pid')) continue
@@ -55,7 +55,7 @@ const value = (line, name) => line.match(new RegExp(`${name}=(\\S+)`))[1]
 
 test('the actual preview declaration reader distinguishes absent, valid and incorrectly shared brokers', t => {
   const h = scratchRole(t, 'IMAC_QUARTO_R=$R\n')
-  const source = fs.readFileSync(start, 'utf8').match(/PREVIEW_BROKER=\$\([\s\S]*?<<'NODE'\n([\s\S]*?)\nNODE/)?.[1]
+  const source = fs.readFileSync(start, 'utf8').match(/PREVIEW_MODE=\$\([\s\S]*?<<'NODE'\n([\s\S]*?)\nNODE/)?.[1]
   assert.ok(source)
   const file = join(h.role, 'config/deployments/imac-preview/server.yaml')
   const read = text => {
@@ -64,6 +64,9 @@ test('the actual preview declaration reader distinguishes absent, valid and inco
       encoding: 'utf8', env: { ...process.env, TLDA_CONFIG_DIR: dirname(file) } })
   }
   assert.equal(read('tokenGating: true\n').stdout.trim(), '0')
+  assert.equal(read('serverEntry: classroom\n').stdout.trim(), 'classroom')
+  assert.equal(read('serverEntry: unified\n').stdout.trim(), '0')
+  assert.equal(read('serverEntry: arbitrary-program\n').status, 1)
   const broker = { url: 'nats://127.0.0.1:4224', clientWebsocketUrl: 'ws://127.0.0.1:4225', user: 'tlda-server', passwordEnv: 'TLDA_BROKER_PASSWORD', maxBytes: 268435456, maxAge: '168h', duplicateWindow: '2m', ackWait: '30s' }
   const good = read(JSON.stringify({ broker }))
   assert.equal(good.status, 0, good.stderr)
@@ -103,6 +106,23 @@ test('without the opt-in flags the launcher keeps the whole-book trigger and def
   assert.equal(value(lines.testing, 'TLDA_PREVIEW_INTEGRATION'), 'unset')
   assert.equal(value(lines.executor, 'TLDA_BUILD_UTILITY_SMALL'), 'unset')
   assert.equal(value(lines.watcher, 'TLDA_PREVIEW_COURSE_PROJECT'), 'index')
+})
+
+test('declared Classroom replaces only the existing preview entry with its existing roots', async t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\n')
+  fs.writeFileSync(join(h.role, 'config/deployments/imac-preview/server.yaml'), 'serverEntry: classroom\n')
+  const result = run(h, { TLDA_CLASSROOM_DB: '/stale/classroom.db', TLDA_CLASSROOM_FILES_DIR: '/stale/files', TLDA_CLASSROOM_ROOMS_DIR: '/stale/rooms' })
+  assert.equal(result.status, 0, result.stderr)
+  const lines = await seen(h, PROCESSES)
+  assert.match(lines.testing, /args=.*unified-server\.mjs/)
+  assert.match(lines.preview, /args=.*classroom-server\.mjs/)
+  assert.equal(value(lines.preview, 'TLDA_CLASSROOM_DB'), join(h.role, 'data/preview-store/config/classroom.db'))
+  for (const key of ['TLDA_CLASSROOM_FILES_DIR', 'TLDA_CLASSROOM_ROOMS_DIR']) assert.equal(value(lines.preview, key), join(h.role, 'data/preview-store/projects'))
+  assert.equal(value(lines.preview, 'TLDA_CLASSROOM_READER_URLS'), '["https://reader.example.test/"]')
+  for (const key of ['TLDA_FLEET_DB', 'PROJECTS_DIR', 'TLDA_BROKER_PASSWORD']) assert.equal(value(lines.preview, key), 'unset')
+  for (const name of ['testing', 'executor', 'watcher']) {
+    for (const key of ['TLDA_CLASSROOM_DB', 'TLDA_CLASSROOM_FILES_DIR', 'TLDA_CLASSROOM_ROOMS_DIR', 'TLDA_CLASSROOM_READER_URLS']) assert.equal(value(lines[name], key), 'unset', `${key} does not reach ${name}`)
+  }
 })
 
 test('a credential in config/secrets reaches the testing server alone, and never a command line', async t => {
