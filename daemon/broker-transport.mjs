@@ -25,6 +25,9 @@ export const BUFFER_BACKPRESSURE_RESUME_AT = 1000
 // observed on 2026-10-26 (Mini daemon, iMac broker), 100 records ahead is 15s,
 // past the 10s a tool call allows.
 export const PUBLISH_WINDOW = 32
+// How soon a window whose acknowledgement timed out is published again. A slow
+// round trip is not a refusal, so this does not back off (see flush).
+export const ACK_TIMEOUT_RETRY_MS = 250
 
 // JetStream's refusal of a publish whose expected last message id is not the
 // stream's last (nats-server JSStreamWrongLastMsgIDErr).
@@ -36,8 +39,8 @@ function streamOf(subject) {
 }
 
 async function loadNatsClient() {
-  const [{ wsconnect }, { jetstream }] = await Promise.all([import('@nats-io/nats-core'), import('@nats-io/jetstream')])
-  return { wsconnect, jetstream }
+  const [core, { jetstream }] = await Promise.all([import('@nats-io/nats-core'), import('@nats-io/jetstream')])
+  return { wsconnect: core.wsconnect, jetstream, TimeoutError: core.TimeoutError }
 }
 
 export function brokerUrlForServer(serverUrl, token) {
@@ -102,6 +105,9 @@ export function createDaemonBrokerTransport({
   let retryTimer = null
   let retryDelayMs = 1000
   let lastPublishError = null
+  // The client's own timeout class, kept from the loaded module: a timeout is
+  // told apart from a refusal by type, never by the wording of its message.
+  let timeoutError = null
 
   function subjectFor(message) {
     const route = daemonRoute(message)
@@ -171,13 +177,26 @@ export function createDaemonBrokerTransport({
         }
       } catch (error) {
         const message = error?.message || String(error)
+        // A backoff doubling to 30s is right for a broker that is not there:
+        // retrying hard against a refusal helps nobody. It is wrong for an
+        // acknowledgement that did not arrive in time, which says the round
+        // trip was slow, not that the broker is unavailable -- and the daemon
+        // keeps receiving records through the wait, so every one of them
+        // leaves more to do than before. Measured on mini:testing,
+        // 2026-10-30, with records arriving at 4.8/s and draining at 4.3/s:
+        // held records went 93, 520, 762, 2,150 across four of these, every
+        // one of them a timeout. Republishing is safe at any time because
+        // each row carries its own duplicate-check id, so a row the broker
+        // already stored is answered as a duplicate.
+        const slowAck = timeoutError ? error instanceof timeoutError : false
+        const delayMs = slowAck ? ACK_TIMEOUT_RETRY_MS : retryDelayMs
         // Said once per distinct reason, not once per attempt.
-        if (message !== lastPublishError) log.warn?.(`[broker] publish failed, ${buffer.depth()} record(s) held; retrying from ${retryDelayMs}ms: ${message}`)
+        if (message !== lastPublishError) log.warn?.(`[broker] publish failed, ${buffer.depth()} record(s) held; retrying from ${delayMs}ms: ${message}`)
         lastPublishError = message
         if (!retryTimer && !closed) {
-          retryTimer = setTimeout(() => { retryTimer = null; void flush() }, retryDelayMs)
+          retryTimer = setTimeout(() => { retryTimer = null; void flush() }, delayMs)
           retryTimer.unref?.()
-          retryDelayMs = Math.min(retryDelayMs * 2, 30_000)
+          if (!slowAck) retryDelayMs = Math.min(retryDelayMs * 2, 30_000)
         }
       } finally {
         flushing = null
@@ -214,7 +233,8 @@ export function createDaemonBrokerTransport({
     buffered(limit = 100) { return buffer.head(limit) },
     flush,
     async start() {
-      const { wsconnect, jetstream } = await loadClient()
+      const { wsconnect, jetstream, TimeoutError } = await loadClient()
+      timeoutError = TimeoutError || null
       // The first connection is retried here rather than inside the client, so
       // a daemon that cannot reach the broker says why (refused, TLS, 401 from
       // /nats) instead of waiting in silence. Said once per distinct reason.

@@ -9,6 +9,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { TimeoutError } from '@nats-io/nats-core'
+
 import { createDaemonBrokerTransport } from './broker-transport.mjs'
 
 const ROUND_TRIP_MS = 50
@@ -29,7 +31,7 @@ function idle() {
 // a duplicate first, then a publish expecting a last message id other than the
 // stream's last is refused (10070), then `refuse` may refuse it (a full stream).
 // `interpose` stores another publisher's record after the given one.
-function slowBroker({ refuse = () => false, interpose = () => false } = {}) {
+function slowBroker({ refuse = () => false, interpose = () => false, failWith = () => null } = {}) {
   const published = []
   const stored = []
   const subscription = idle()
@@ -51,6 +53,8 @@ function slowBroker({ refuse = () => false, interpose = () => false } = {}) {
         if (inStream.some(r => r.msgID === record.msgID)) return { duplicate: true }
         const expected = options?.expect?.lastMsgID
         if (expected !== undefined && inStream.at(-1)?.msgID !== expected) throw Object.assign(new Error(`wrong last msg ID: ${inStream.at(-1)?.msgID}`), { code: 10070 })
+        const failure = failWith(record, published.length)
+        if (failure) throw failure
         if (refuse(record, published.length)) throw new Error(`refused ${record.n}`)
         stored.push(record)
         if (interpose(record)) stored.push({ subject: 'up.imac:testing.other', n: 'other', msgID: `other-${record.n}` })
@@ -58,7 +62,7 @@ function slowBroker({ refuse = () => false, interpose = () => false } = {}) {
       })
     },
   }
-  return { published, stored, loadClient: async () => ({ wsconnect: async () => nc, jetstream: () => js }) }
+  return { published, stored, loadClient: async () => ({ wsconnect: async () => nc, jetstream: () => js, TimeoutError }) }
 }
 
 function transport(t, broker) {
@@ -137,4 +141,30 @@ test('a window stops where the stream changes, and the next one starts unconditi
   assert.equal(daemon.bufferDepth(), 0)
   assert.deepEqual(broker.stored.map(r => r.n), [0, 1, 2, 3])
   assert.ok(broker.published.every(r => broker.published.filter(p => p.n === r.n).length === 1), 'nothing refused or sent twice')
+})
+
+test('an acknowledgement that times out is retried at once, not after a backoff', async t => {
+  // A timeout says the round trip was slow, not that the broker refused.
+  // Backing off 1s, 2s, 4s while records keep arriving is what turned four
+  // slow acknowledgements into 2,150 held records on mini:testing,
+  // 2026-10-30. The error is told apart by the client's own exported class,
+  // not by the wording of its message, so this throws the real one.
+  let timedOut = false
+  const broker = slowBroker({
+    failWith: record => {
+      if (record.n !== 0 || timedOut) return null
+      timedOut = true
+      return new TimeoutError()
+    },
+  })
+  const daemon = transport(t, broker)
+  for (let n = 0; n < 6; n++) daemon.send({ type: 'activity-event', n })
+  await daemon.start()
+  const started = Date.now()
+  while (daemon.bufferDepth() > 0 && Date.now() - started < 10_000) await sleep(5)
+  const elapsed = Date.now() - started
+  assert.equal(daemon.bufferDepth(), 0, 'the retry delivers everything')
+  assert.ok(timedOut, 'the broker did time one acknowledgement out')
+  assert.deepEqual(broker.stored.map(r => r.n), [...Array(6).keys()], 'stored in buffer order, once each')
+  assert.ok(elapsed < 1000, `drained in ${elapsed}ms; the old backoff waited 1000ms before even retrying`)
 })
