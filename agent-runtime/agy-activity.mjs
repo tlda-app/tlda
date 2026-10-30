@@ -130,6 +130,79 @@ function textField(buf, field) {
   return hit ? hit.bytes.toString('utf8') : null
 }
 
+// agy's native tools, mapped onto the names and argument shapes the rest of
+// the app already renders -- the same translation codex-activity.mjs performs
+// for Codex (`exec` to Bash, `read_file` to Read, `apply_patch` to Edit, and
+// `{cmd, workdir}` to `{command, workdir}`). Without it an agy card is the raw
+// Gemini tool name over a blob of Gemini's own argument JSON, while every
+// other harness produces the cards the app was built to show.
+//
+// The map covers the vocabulary measured across all 50 conversation databases
+// on this machine on 2026-10-30, by call count: run_command 373, read_file
+// 296, manage_task 150, view_file 126, search_web 118, grep_search 30,
+// write_to_file 15, write_file 12, edit_file 11, list_dir 6, find_by_name 5,
+// replace_file_content 4. An unmapped tool keeps its own name and arguments
+// rather than being guessed at.
+//
+// MCP calls are not here: they already arrive as `<server>__<tool>` and become
+// `tlda/inbox` and friends, which the pretty-print set recognizes as they are.
+const AGY_NATIVE_NAME_MAP = Object.freeze({
+  run_command: 'Bash',
+  read_file: 'Read',
+  view_file: 'Read',
+  write_file: 'Write',
+  write_to_file: 'Write',
+  edit_file: 'Edit',
+  replace_file_content: 'Edit',
+  grep_search: 'Grep',
+  find_by_name: 'Glob',
+  list_dir: 'Glob',
+  search_web: 'WebSearch',
+})
+
+// Deliberately NOT mapped, because the name would promise a card the data
+// cannot fill:
+//   manage_task  -- agy's task status operations, not a todo list; a TodoWrite
+//                   card is built from `todos`, which agy never sends.
+//   schedule     -- ScheduleWakeup is a pretty-print tool whose card carries a
+//                   result over the wire, and agy supplies none, so the card
+//                   would render empty. Renaming without a matching shape is
+//                   worse than leaving the tool under its own name.
+
+const firstOf = (args, ...keys) => { for (const key of keys) if (args[key] != null && args[key] !== '') return args[key]; return undefined }
+const withDefined = entries => Object.fromEntries(Object.entries(entries).filter(([, value]) => value !== undefined))
+
+// agy's arguments in our shape. `toolSummary` and `toolAction` are agy's own
+// human labels for the call and are kept, because the card's one-line text is
+// built from them.
+export function agyNativeToolInput(name, args) {
+  if (!args || typeof args !== 'object') return args
+  const keep = withDefined({ toolSummary: args.toolSummary, toolAction: args.toolAction })
+  switch (name) {
+    case 'run_command':
+      return { ...keep, ...withDefined({ command: firstOf(args, 'CommandLine', 'command'), workdir: firstOf(args, 'Cwd') }) }
+    case 'read_file':
+    case 'view_file':
+      return { ...keep, ...withDefined({ file_path: firstOf(args, 'AbsolutePath', 'Path'), offset: firstOf(args, 'StartLine'), limit: firstOf(args, 'EndLine') }) }
+    case 'write_file':
+    case 'write_to_file':
+      return { ...keep, ...withDefined({ file_path: firstOf(args, 'TargetFile', 'Path'), content: firstOf(args, 'CodeContent', 'Content') }) }
+    case 'edit_file':
+    case 'replace_file_content':
+      return { ...keep, ...withDefined({ file_path: firstOf(args, 'TargetFile', 'Path'), old_string: firstOf(args, 'TargetContent', 'Target'), new_string: firstOf(args, 'ReplacementContent', 'Replacement') }) }
+    case 'grep_search':
+      return { ...keep, ...withDefined({ pattern: firstOf(args, 'Query'), path: firstOf(args, 'SearchPath'), glob: firstOf(args, 'Includes') }) }
+    case 'find_by_name':
+      return { ...keep, ...withDefined({ pattern: firstOf(args, 'Pattern'), path: firstOf(args, 'SearchDirectory') }) }
+    case 'list_dir':
+      return { ...keep, ...withDefined({ pattern: '*', path: firstOf(args, 'DirectoryPath') }) }
+    case 'search_web':
+      return { ...keep, ...withDefined({ query: firstOf(args, 'query', 'Query'), domain: firstOf(args, 'domain') }) }
+    default:
+      return args
+  }
+}
+
 // Map one agy step row to activity events matching extractActivityEvents:
 //   assistant text → { tool: '_text', arg: text, ts }
 //   tool call      → { tool, arg, ts, id, input }
@@ -162,12 +235,14 @@ export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(
   if (!rawName) return events
   const base = toolBaseName(rawName)
   if (isNoise && isNoise(base)) return events
-  const tool = humanToolName(rawName)
-  const arg = args
-    ? (args.toolSummary || args.toolAction || args.AbsolutePath || args.DirectoryPath || args.command || args.pattern || args.query || args.text || '')
+  const mapped = AGY_NATIVE_NAME_MAP[rawName]
+  const tool = mapped || humanToolName(rawName)
+  const input = mapped ? agyNativeToolInput(rawName, args) : args
+  const arg = input
+    ? (input.toolSummary || input.toolAction || input.command || input.file_path || input.pattern || input.query || input.path || input.text || '')
     : ''
   const evt = { tool, arg: String(arg), ts, id }
-  if (args && Object.keys(args).length > 0) evt.input = args
+  if (input && Object.keys(input).length > 0) evt.input = input
   events.push(evt)
   return events
 }
