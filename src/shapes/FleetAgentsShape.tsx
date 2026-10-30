@@ -537,6 +537,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
         try {
           const result = mintOutcome(await getSpawnMailbox(mailboxId))
           if (cancelled || result.status === 'spawning') return
+          if (result.status === 'error') setSpawnError(result.errorMessage || 'Mint failed before the agent joined.')
           setOptimisticAgents(rows => rows.map(row => row.optimisticId === optimisticId ? { ...row, ...result } : row))
         } catch (error: any) {
           if (cancelled) return
@@ -553,8 +554,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const requestMint = useCallback((opt: OptimisticAgent) => {
     spawnAgent(opt.model || undefined, opt.project, opt.name, opt.modelOptions || {})
       .then((result: any) => {
+        const outcome = mintOutcome(result)
+        if (outcome.status === 'error') setSpawnError(outcome.errorMessage || 'Mint failed before the agent joined.')
         setOptimisticAgents(rows => rows.map(row => row.optimisticId === opt.optimisticId
-          ? { ...row, ...mintOutcome(result) } : row))
+          ? { ...row, ...outcome } : row))
       })
       .catch((error: any) => {
         const message = String(error?.message || error || 'Mint failed')
