@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import YAML from 'yaml'
 import { configHash, prepareReaderTransition } from '../../scripts/fly-reader-config.mjs'
@@ -12,15 +12,38 @@ function run(command, args, options = {}) {
   try { return (execFileSync(command, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...options }) ?? '').toString().trim() }
   catch (error) { throw new Error(`${command} ${args[0]} failed (exit ${error.status ?? 'unknown'}): ${String(error.stderr || 'no diagnostic stderr').slice(0, 1800)}`) }
 }
-const git = (root, ...args) => run('git', ['-C', root, ...args])
+const git = (root, ...args) => {
+  const env = { ...process.env }
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_QUARANTINE_PATH', 'GIT_COMMON_DIR']) delete env[key]
+  return run('git', ['-C', root, ...args], { env })
+}
 const machines = app => JSON.parse(run('fly', ['machine', 'list', '--app', app, '--json']))
 const appMachines = app => machines(app).filter(machine => machine.config?.metadata?.fly_process_group === 'app')
+function machineSettings(config) {
+  const value = { ...config, metadata: { ...config.metadata } }
+  delete value.image
+  // Fly rewrites these observed deployment-provenance labels on image updates.
+  // Process group, platform, guest, mounts, environment and all other keys stay pinned.
+  for (const key of ['fly_builder_id', 'fly_flyctl_version', 'fly_release_id', 'fly_release_version']) delete value.metadata[key]
+  return value
+}
 function remote(app, machine, code) {
   return run('fly', ['ssh', 'console', '--quiet', '--app', app, '--machine', machine,
     '-C', `node --input-type=module -e ${quote(code)}`], { stdio: ['ignore', 'pipe', 'pipe'] })
 }
 const readPair = (app, machine) => JSON.parse(remote(app, machine,
   `import {readFileSync} from 'node:fs';const dir='/root/.config/tlda';process.stdout.write(JSON.stringify(Object.fromEntries(['server.yaml','daemon.yaml'].map(f=>[f,readFileSync(dir+'/'+f).toString('base64')]))));`))
+
+export function verifyFlyReaderPrecondition(operation) {
+  const current = appMachines(operation.app)
+  if (current.length !== 1 || current[0].id !== operation.machine.id || current[0].state !== 'started'
+    || !isDeepStrictEqual(current[0].config, operation.machine.config)) throw new Error('Selected app machine changed before the reader cutover')
+  const actual = readPair(operation.app, operation.machine.id)
+  if (configHash(Buffer.from(actual['server.yaml'], 'base64')) !== operation.transition.expectedServer
+    || configHash(Buffer.from(actual['daemon.yaml'], 'base64')) !== operation.transition.expectedDaemon) {
+    throw new Error('Installed pair changed before reader cutover; fixed precondition was not refreshed')
+  }
+}
 
 async function verifyServing(base, sha) {
   let last = 'no response observed'
@@ -74,49 +97,44 @@ export async function applyFlyReaderConfig({ file, expectedServer, expectedDaemo
     after: YAML.parse(server.toString()).classroomReaderUrls }))
   if (dryRun) { console.log('Dry run: no installed files, machines, deployment refs or source declarations changed'); return }
   const operation = join(applyLog.directory, `${applyLog.id}-fly-readers.json`)
-  writeFileSync(operation, JSON.stringify({ version: 1, deployment, app, canonicalRepo: root, sourceRevision: sha,
-    previousRevision: old, machine, transition }), { flag: 'wx', mode: 0o600 })
+  const request = JSON.stringify({ version: 1, deployment, app, canonicalRepo: root, sourceRevision: sha,
+    previousRevision: old, machine, transition, deployRoot, healthBase,
+    originalConfig: join(applyLog.directory, `${applyLog.id}-original-machine.json`), applyLog })
+  writeFileSync(operation, request, { flag: 'wx', mode: 0o600 })
   const originalConfig = join(applyLog.directory, `${applyLog.id}-original-machine.json`)
   writeFileSync(originalConfig, JSON.stringify(machine.config), { flag: 'wx', mode: 0o600 })
-  try {
-    if (git(root, 'rev-parse', 'HEAD') !== sha || !readFileSync(source).equals(server)
-      || !readFileSync(join(dirname(source), 'daemon.yaml')).equals(daemon)) throw new Error('Prepared source changed before apply')
-    const current = appMachines(app)
-    if (current.length !== 1 || current[0].id !== machine.id || JSON.stringify(current[0].config) !== JSON.stringify(machine.config)) throw new Error('Selected Fly machine changed before apply')
-    const result = spawnSync(join(deployRoot, deployment, 'hooks/pre-receive'), [], {
-      cwd: root, env: { ...process.env, GIT_DIR: join(root, '.git'), TLDA_READER_CONFIG_APPLY: operation }, stdio: 'inherit',
-    })
-    if (result.status !== 0) throw new Error(`Guarded reader configuration cutover exited ${result.status ?? 'without a status'}`)
-    const actual = readPair(app, machine.id)
-    if (configHash(Buffer.from(actual['server.yaml'], 'base64')) !== transition.serverHash
-      || configHash(Buffer.from(actual['daemon.yaml'], 'base64')) !== expectedDaemon) throw new Error('Installed pair did not reach the prepared hashes')
-    await verifyServing(healthBase, sha)
-    for (const base of YAML.parse(server.toString()).classroomReaderUrls) {
-      const origin = new URL(base).origin
-      const response = await fetch(healthBase + '/api/classroom/me', { method: 'OPTIONS', headers: { Origin: origin }, signal: AbortSignal.timeout(10000) })
-      if (response.status !== 204 || response.headers.get('access-control-allow-origin') !== origin
-        || response.headers.get('access-control-allow-credentials') !== 'true') throw new Error(`Loaded reader transport did not admit ${origin}`)
-    }
-    git(join(deployRoot, deployment), 'update-ref', 'refs/heads/main', sha, old)
-    console.log('Fly reader configuration applied: installed pair, served revision, health and configured credentialed origins verified')
-  } catch (error) {
-    try {
-      await rollbackReaderConfig({ app, machine, transition, originalConfig, applyLog, healthBase, old })
-      console.error('Apply failed; original installed pair and original app machine configuration restored before old-image startup')
-    } catch (rollback) {
-      throw new Error(`${error.message}. Rollback could not be verified: ${rollback.message}. Retained operation: ${operation}; original machine configuration: ${originalConfig}`)
-    }
-    throw error
+  if (git(root, 'rev-parse', 'HEAD') !== sha || !readFileSync(source).equals(server)
+    || !readFileSync(join(dirname(source), 'daemon.yaml')).equals(daemon)) throw new Error('Prepared source changed before apply')
+  verifyFlyReaderPrecondition(JSON.parse(request))
+  const result = spawnSync(join(deployRoot, deployment, 'hooks/pre-receive'), [], {
+    cwd: root, env: { ...process.env, GIT_DIR: join(root, '.git'), TLDA_READER_CONFIG_APPLY: operation,
+      TLDA_READER_CONFIG_APPLY_HASH: configHash(request) }, stdio: 'inherit',
+  })
+  if (result.status !== 0) throw new Error(`Guarded reader configuration apply exited ${result.status ?? 'without a status'}. Retained private operation: ${operation}`)
+}
+
+/** Called by the receiver while its existing deploy lock is still held. */
+export async function completeFlyReaderConfig(operation) {
+  const { app, machine, transition, healthBase, sourceRevision: sha, previousRevision: old, deployRoot, deployment } = operation
+  const actual = readPair(app, machine.id)
+  if (configHash(Buffer.from(actual['server.yaml'], 'base64')) !== transition.serverHash
+    || configHash(Buffer.from(actual['daemon.yaml'], 'base64')) !== transition.expectedDaemon) throw new Error('Installed pair did not reach the prepared hashes')
+  await verifyServing(healthBase, sha)
+  for (const base of YAML.parse(Buffer.from(transition.server, 'base64').toString()).classroomReaderUrls) {
+    const origin = new URL(base).origin
+    const response = await fetch(healthBase + '/api/classroom/me', { method: 'OPTIONS', headers: { Origin: origin }, signal: AbortSignal.timeout(10000) })
+    if (response.status !== 204 || response.headers.get('access-control-allow-origin') !== origin
+      || response.headers.get('access-control-allow-credentials') !== 'true') throw new Error(`Loaded reader transport did not admit ${origin}`)
   }
+  git(join(deployRoot, deployment), 'update-ref', 'refs/heads/main', sha, old)
+  console.log('Fly reader configuration applied: installed pair, served revision, health and configured credentialed origins verified')
 }
 
 /** A stopped app gets an attended maintenance boot, never an old-image boot on new YAML. */
-async function rollbackReaderConfig({ app, machine, transition, originalConfig, applyLog, healthBase, old }) {
+export async function rollbackReaderConfig({ app, machine, transition, originalConfig, applyLog, healthBase, previousRevision: old }) {
   const current = appMachines(app)
   if (current.length !== 1 || current[0].id !== machine.id) throw new Error('App machine identity changed; refusing to restore a different machine')
-  const originalRest = { ...machine.config }, currentRest = { ...current[0].config }
-  delete originalRest.image; delete currentRest.image
-  if (!isDeepStrictEqual(originalRest, currentRest)) throw new Error('App machine settings changed outside the image cutover; refusing to overwrite unrelated settings')
+  if (!isDeepStrictEqual(machineSettings(machine.config), machineSettings(current[0].config))) throw new Error('App machine settings changed outside the image cutover; refusing to overwrite unrelated settings')
   let maintenance = false
   if (current[0].state !== 'started') {
     const config = { ...current[0].config, init: { exec: ['/bin/sleep', '600'] }, restart: { policy: 'no' } }
@@ -144,5 +162,19 @@ async function rollbackReaderConfig({ app, machine, transition, originalConfig, 
   const finalPair = readPair(app, machine.id), finalMachines = appMachines(app)
   if (configHash(Buffer.from(finalPair['server.yaml'], 'base64')) !== transition.expectedServer
     || configHash(Buffer.from(finalPair['daemon.yaml'], 'base64')) !== transition.expectedDaemon
-    || finalMachines.length !== 1 || !isDeepStrictEqual(finalMachines[0].config, machine.config)) throw new Error('Final rollback state differs from the original pair or machine configuration')
+    || finalMachines.length !== 1 || finalMachines[0].config.image !== machine.config.image
+    || !isDeepStrictEqual(machineSettings(finalMachines[0].config), machineSettings(machine.config))) throw new Error('Final rollback state differs from the original pair, image or machine settings')
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    const [step, file] = process.argv.slice(2), bytes = readFileSync(file)
+    if (configHash(bytes) !== process.env.TLDA_READER_CONFIG_APPLY_HASH) throw new Error('Reader operation changed after preparation')
+    const operation = JSON.parse(bytes)
+    if (step === 'complete') await completeFlyReaderConfig(operation)
+    else if (step === 'rollback') {
+      await rollbackReaderConfig(operation)
+      console.log('Rollback verified: old installed YAML restored before old-image startup; original revision and health verified')
+    } else throw new Error('Unknown internal reader-apply step')
+  } catch (error) { console.error(error.message); process.exitCode = 1 }
 }
