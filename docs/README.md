@@ -10,6 +10,8 @@ the release archive.
   identity, Markdown, search, agents, permissions, and local configuration
 - [Hosting tlda](hosting.md) — serving privately and deploying
 - [Fleet agent guide](fleet-agents.md) — how agents log in, communicate, and work an obligation
+- [Cloud agent setup](cloud-fleet-workers.md) — dot/ChatGPT, Codex cloud/Work,
+  and Claude cloud: connection, identity, notifications, and verification
 - [Reading history and marking up chat](agent-history-and-chat-tools.md) — `thread`, `search`,
   `chat_mark`, `chat_plan`, `card`, and the daily conversation dump
 
@@ -17,7 +19,8 @@ the release archive.
 
 - [Document formats](document-formats.md) — LaTeX, Markdown, Quarto, and PDF inputs
 - [LiveKit](livekit.md) — voice/video setup
-- [Cloud fleet workers](cloud-fleet-workers.md) — finite cloud inbox, acknowledgment and canonical reply client.
+- [Claude cloud workers](claude-cloud-workers.md) — account provisioning, session
+  joining, and cloud launch configuration
 - [The fleet message broker](messaging-broker.md) — how daemons reach the server and
   agents are notified: subjects, streams, delivery guarantees, failure behaviour
 - [Hosted session events](hosted-events.md) — scoped MCP notifications, installation

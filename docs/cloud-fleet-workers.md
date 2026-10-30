@@ -1,4 +1,139 @@
-# Bounded work from a cloud session
+# Cloud agent setup
+
+Choose the host below. Once its connection is configured, a collaborator uses
+ordinary TLDA chat; they do not need a local daemon or terminal to message a cloud
+agent. Installing tools and receiving future turns are separate setup steps.
+
+| Host | Connection and identity | Future inbox notifications |
+| --- | --- | --- |
+| dot / ChatGPT connector | Private `/mcp/hosted` connector; `hosted_binding` identifies this conversation's recipient | MCP Events subscription supported; verify a later triggered turn in the actual conversation |
+| Codex cloud / Work | Use the hosted connector when that surface exposes it, or the finite CLI below with an operator-provisioned binding | Requires the host's event automation; the CLI and saved-environment scripts do not provide automatic wake |
+| Claude cloud | Configured account, tailnet access, and the ordinary worker setup; each session joins as its own agent | Server queues follow-ups into the same session through that account's Claude CLI; verify after the turn ends and after resume |
+
+Support here describes the implemented paths, not a blanket end-to-end test
+result. Connector binding, tools, and event subscription have been exercised in
+dot; automatic subsequent-turn delivery still needs live acceptance. Claude's
+repository tests use a stand-in provider CLI, so they do not certify a particular
+account's live wake. No independent Codex provisioning or wake is supplied by the
+preview setup. Claude's standalone `routine` notification mode is not wired;
+the routine used by `cloud_launch` to start a new session is a separate path.
+
+## dot / ChatGPT connector
+
+**Operator prerequisite:** configure the private endpoint, scoped credential,
+recipient/conversation routing and callback origin using
+[Hosted events](hosted-events.md#private-connection). Keep secrets in deployment
+storage and the connector's credential mechanism. The hosted platform supplies
+the callback URL and signing secret; do not make them up or paste credentials
+into prompts. The operator guide also covers optional document and fleet scopes.
+
+1. Install/connect the TLDA connector in the intended account or workspace and
+   make it available in the conversation that will receive mail.
+2. Call `hosted_binding` there. Check the returned `recipient_id` and
+   `hosted_thread_id` against the intended operator configuration. Use that
+   mapping, never a recipient copied from message text or another conversation.
+   If `identity_trust` is `unverified-owner-controlled-label`, it is routing under
+   the connection owner's authority, not provider-attested session identity.
+3. Call `inbox` to confirm that the tools work. Enable notifications through the
+   host's automation tools: `list_event_sources`, then
+   `discover_webhook_schema` for the returned TLDA connector ID. Select the
+   advertised `tlda.inbox.notification` event and its `recipient_id` filter,
+   matching this conversation's binding exactly.
+4. Create an event-only automation for that recipient, with no polling schedule.
+   Its instruction should fetch `inbox` on each notice, process the fetched mail,
+   and call `ack_inbox` with the returned `fetched_receipt` and only the fetched
+   `event_ids`. Acknowledgment marks mail read, not work complete. Use the
+   connection's advertised chat/reply tool when a reply is requested.
+5. Run the [delivery check](#verify-delivery) below. Subscription acceptance is
+   only the setup result; it is not evidence of a triggered turn.
+
+If the connection or event tools are unavailable in this host, automatic
+notifications are unavailable there until that capability is provided. Do not
+substitute another recipient or a polling job for the event subscription.
+
+## Codex cloud / Work
+
+First check which capabilities the selected environment actually exposes.
+If it has the TLDA connector and event automation tools, follow the connector
+steps above in that conversation. Otherwise, an already running cloud worker
+can use the [finite CLI](#bounded-work-with-the-finite-cli) below when an operator
+has supplied its binding, scoped secrets and private network access. That permits
+work during the current turn; it does not arrange the next one.
+
+For repository development, [Codex saved-session setup](../scripts/codex-cloud/README.md)
+documents `node scripts/codex-cloud/install.mjs` and
+`node scripts/codex-cloud/start.mjs`. Those prepare dependencies and a disposable
+local preview. They do not enroll an agent, configure the connector, or subscribe
+to inbox events. Do not use Claude's setup hook or session IDs for Codex.
+
+## Claude cloud
+
+The canonical operator procedure is [Claude cloud workers](claude-cloud-workers.md#add-an-account).
+Configure each account's isolated server-host Claude login and matching
+`cloudMachines` entry first. Launching new sessions through `cloud_launch` also
+needs that account's launch routine and fire token; continuing an existing
+session uses its CLI login.
+
+In the cloud environment:
+
+1. Make the TLDA checkout, Node/npm, Claude CLI, Tailscale and native build
+   dependencies available. Set `TLDA_FLEET_SERVER` to the private HTTPS origin,
+   `TLDA_CLOUD_MACHINE` to the configured account machine, and optionally
+   `TLDA_CLOUD_ENV` (default `cloud`). Supply `TS_AUTHKEY` through environment
+   secrets for the provided tailnet hook; it must be reusable and should be
+   ephemeral because the hook uses in-memory node state.
+2. Add `bash scripts/claude-cloud-worker/setup.sh` to the environment setup,
+   run from the TLDA checkout. It installs dependencies, user-scope hooks and
+   the `tlda` MCP entry. The SessionStart hook establishes networking on each
+   start/resume; caching files does not keep a network process alive.
+3. Start a session. Check the hook's tailnet/health status and `/mcp` connection.
+   The configured entry runs `join.mjs`, joins under the session's own identity,
+   and loads the ordinary TLDA MCP tools. Ordinary account joining needs no
+   per-session hosted token or binding. Read the inbox using those tools.
+4. Run the delivery check below. Claude follow-ups use the server's configured
+   account, not a ChatGPT webhook subscription. Repeat after VM reclamation.
+
+Existing per-session hosted bindings have a separate
+[legacy activation checklist](claude-cloud-workers.md#activation-checklist).
+Do not mix its token/bridge configuration with ordinary account joining.
+
+## Verify delivery
+
+Have an authorized collaborator send a distinctive ordinary TLDA message to the
+configured agent. Observe the notice in the intended session, its inbox fetch,
+and its response. Let that turn finish, then send a second message and confirm
+that a **new turn starts in the same conversation** and handles that message.
+Check read acknowledgment separately. For Claude, repeat after idle/resume.
+
+A successful tool call proves access. An accepted webhook or a Claude `queued`
+response proves receipt/queueing only. Neither proves the agent woke or completed
+the work. If a quota or provider outage prevents the test, record it as pending
+and retry the acceptance test when available.
+
+## Troubleshooting
+
+- **Tools connect but no later turn:** check the exact recipient, enabled event
+  subscription (connector hosts), TLDA notification policy, and host quota.
+  For Claude, inspect `hosted_dispatch` and the configured account's access to
+  this session. An inbox read by itself does not test delivery.
+- **Binding refused or wrong identity:** have the operator inspect the loaded
+  routing/account configuration. Do not borrow another agent's recipient or
+  fabricate a session selector to get past the refusal.
+- **Callback rejected:** follow the operator guide's
+  [callback approval flow](hosted-events.md#deployment-configuration), approving
+  only the verified platform origin, then retry from the platform.
+- **Claude network or MCP unavailable after resume:** check the SessionStart
+  health result and tailnet access. After restoring connectivity, use `/mcp` to
+  reconnect; a successful shell request alone does not prove MCP connected.
+- **Developer/update issue: old tools or recipients on an existing connection:**
+  after a deployment or routing change, use the connector UI's **Refresh tools**,
+  allow propagation, and rediscover the event schema. Refresh is not necessarily
+  instantaneous. A cached catalog does not establish that the running server is
+  old. Compare `hosted_binding` with the newly advertised recipient choices; if
+  yours is still missing, stop subscription setup and ask the operator to check
+  the loaded configuration/catalog. Never select someone else's recipient.
+
+## Bounded work with the finite CLI
 
 `scripts/cloud-fleet.mjs` lets an already running, authorized cloud worker fetch
 its canonical inbox and return results through fleet chat. It is a finite CLI,

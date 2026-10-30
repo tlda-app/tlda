@@ -320,6 +320,11 @@ conflict leaves your branch where it was and hands you the conflict to resolve;
 
 ### Work with your own agents
 
+For dot/ChatGPT, Codex cloud/Work, or Claude cloud, start with
+[Cloud agent setup](docs/cloud-fleet-workers.md). It covers connecting tools,
+identity, inbox notifications, and checking that a message starts a later turn.
+The steps below are for agents running on your own machine.
+
 Agents use tlda's MCP (Model Context Protocol) to understand the project,
 interact with what's on the canvas, and coordinate with the rest of the
 fleet.
@@ -538,6 +543,7 @@ The full private-network, Fly, and collaborator-handoff procedures live in
 - [Using tlda](docs/using-tlda.md)
 - [Documentation map](docs/README.md)
 - [Hosting tlda](docs/hosting.md)
+- [Cloud agent setup](docs/cloud-fleet-workers.md)
 
 ## Third-party licenses
 

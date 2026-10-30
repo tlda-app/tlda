@@ -6,8 +6,9 @@ callback. Mail remains in the canonical fleet `events` and `recipients` tables.
 The hosted platform owns session execution; this route needs no local daemon or
 fabricated process presence.
 
-This is a bounded integration surface, with local tests but no claim of a proven
-ChatGPT installation or automatic hosted-child resumption. A webhook's successful
+Start with [Cloud agent setup](cloud-fleet-workers.md) for the host-specific
+connection and notification checklist. This page is the operator/protocol reference.
+Local tests do not establish automatic hosted-child resumption. A webhook's successful
 HTTP response proves callback receipt only. It does not prove that a turn began,
 mail was read, or work completed.
 
@@ -28,8 +29,8 @@ in the browser connection flow. Those one-time approvals must not become a
 per-message task creation or relay step for ordinary TLDA users.
 
 The remaining sections are an administrator/developer reference. Their protocol
-details and commands are not an end-user onboarding flow. Missing live installation
-and automatic-resumption proof mean this adapter alone does not yet establish
+details and commands are not an end-user onboarding flow. Installation without
+automatic-resumption proof means this adapter alone does not establish
 classroom readiness. For bounded work during an existing cloud turn, see
 [Cloud fleet workers](cloud-fleet-workers.md).
 
@@ -47,8 +48,8 @@ header. Optional discovery headers use `mcp.discovery_extra_headers`.
 The tunnel control-plane API key is a separate credential. Restrict tunnel access
 to the intended team workspace and recipient binding.
 
-This supports a proposed connection with no browser OAuth and a privately injected
-upstream credential; it is not a verified installation of this MCP Events adapter.
+This supports a connection with no browser OAuth and a privately injected
+upstream credential; configuration alone does not verify an installation.
 Verify actual `server/discover`, tools, and event subscription in the intended
 hosted surface before claiming success. A legacy `initialize` probe is insufficient.
 Keep secrets in deployment storage, never URLs, prompts, or this repository.
