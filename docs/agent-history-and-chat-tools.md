@@ -29,8 +29,11 @@ working directory, and parent directories must already exist. An existing file
 is replaced only after the complete text has been written. A write failure
 returns an error naming the path and reason; it never falls back to returning
 the text. Tool errors remain visible and do not overwrite the destination.
-Output changes delivery, not the tool's actions: for example, use `inbox(peek:
-true, output: ...)` when the read must not acknowledge mail. With `inbox(drain:
+For normal `inbox` reads, file delivery completes before acknowledgment; a failed
+write leaves the fetched messages unread so the call can be retried. Any later
+acknowledgment failure is reported alongside the saved path. Use `inbox(peek:
+true, output: ...)` when even a successful read must not acknowledge mail.
+Other tools keep their existing actions. With `inbox(drain:
 true)`, output saves the usual drain receipt; the drained messages remain in
 the file named by that receipt.
 

@@ -60,8 +60,12 @@ export function withToolOutput(handler, { hosted = false } = {}) {
       if (hosted && destination) throw new Error(`Cannot write output ${JSON.stringify(output)}: hosted MCP has no access to the caller's filesystem; use the local MCP for file output`)
     } catch (error) { return outputFailure(error) }
     const deferred = request.params.name === 'view' && destination
-    const result = await handler({ ...request, params: { ...request.params,
+    let delivered = false
+    const deliverToolOutput = destination && request.params.name === 'inbox'
+      ? async result => { delivered = true; return outputResult(result, destination) }
+      : undefined
+    const result = await handler({ ...request, deliverToolOutput, params: { ...request.params,
       arguments: deferred ? { ...args, output: destination } : args } })
-    return deferred ? result : outputResult(result, destination)
+    return deferred || delivered ? result : outputResult(result, destination)
   }
 }

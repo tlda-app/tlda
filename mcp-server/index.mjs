@@ -3579,7 +3579,7 @@ const handleToolWithOutput = withToolOutput(async (request) => {
   }
 
   // Dispatch to fleet tools
-  const fleetContext = { threadId, toolUseId };
+  const fleetContext = { threadId, toolUseId, deliverToolOutput: request.deliverToolOutput };
   if (name === 'chat_plan' && args?.deck) {
     try {
       const resolved = await resolveDeckForRead(args.deck);

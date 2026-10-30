@@ -3420,8 +3420,15 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     _activeToolEnv = requestedEnv;
     try {
       const resolvedEnv = activeEnvName();
-      const result = await handleFleetTool(name, scopedArgs);
-      return annotateEnvResult(result, resolvedEnv);
+      let outputDelivered = false;
+      const scopedContext = context.deliverToolOutput ? { ...context,
+        deliverToolOutput: async result => {
+          outputDelivered = true;
+          return context.deliverToolOutput(annotateEnvResult(result, resolvedEnv));
+        },
+      } : context;
+      const result = await handleFleetTool(name, scopedArgs, scopedContext);
+      return outputDelivered ? result : annotateEnvResult(result, resolvedEnv);
     } finally {
       _activeToolEnv = previous;
     }
@@ -5091,7 +5098,20 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       resolveTheoremRefs,
       resolveImages: resolveInboxImages,
     })));
-    let text = formatInboxText({ mode: view, task: data.task || null, tasks: data.tasks || null, messages, counts: data.counts || null, briefSeen: _inboxBriefSeen });
+    const briefUpdates = new Map();
+    const briefSeen = context.deliverToolOutput ? {
+      get: id => briefUpdates.has(id) ? briefUpdates.get(id) : _inboxBriefSeen.get(id),
+      set: (id, brief) => briefUpdates.set(id, brief),
+    } : _inboxBriefSeen;
+    let text = formatInboxText({ mode: view, task: data.task || null, tasks: data.tasks || null, messages, counts: data.counts || null, briefSeen });
+    // File delivery must finish before either acknowledgment consumes mail.
+    // A path preflight is insufficient: writing or renaming can still fail.
+    const delivered = context.deliverToolOutput
+      ? await context.deliverToolOutput({ content: formatInboxContent({ text, messages }) })
+      : null;
+    if (delivered?.isError) return delivered;
+    if (delivered) for (const [id, brief] of briefUpdates) _inboxBriefSeen.set(id, brief);
+    if (delivered) text = '';
     if (!args?.peek && data.messages?.length) {
       try {
         await mcpFleetTransport.ephemeral('ack-inbox', {
@@ -5112,6 +5132,10 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       } catch (e) {
         text += `\n\n⚠️ Parent fallback acknowledgement failed; these messages may be offered again: ${e.message}`;
       }
+    }
+    if (delivered) {
+      if (text) delivered.content[0].text += text;
+      return delivered;
     }
     return { content: formatInboxContent({ text, messages }) };
   }
