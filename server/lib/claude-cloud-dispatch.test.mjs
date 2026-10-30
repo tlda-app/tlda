@@ -162,6 +162,42 @@ test('CLI refusal and wrong-session responses are distinguished from queue accep
   })
 })
 
+test('CLI refusals retain safe session and exit facts without private provider text or retries', async t => {
+  for (const [error, expected] of [
+    ['Unable to get organization UUID', 'organization identifier could not be obtained'],
+    [{ message: 'OAuth token lacks a scope this endpoint accepts' }, 'provider reported insufficient credential scope'],
+    ['cloud session session_existing is archived and cannot accept new messages', 'CLI reported that the session is archived'],
+    ['Session session_existing not found', 'CLI reported that the session was not found'],
+    ['Session not found: session_existing', 'CLI reported that the session was not found'],
+    ['Session expired. Please run /login to sign in again.', 'CLI reported an expired sign-in'],
+    ["Couldn't verify your organization's policy for cloud sessions. Check your network connection and try again.", 'unclassified provider refusal'],
+    ['Cloud session expired.', 'unclassified provider refusal'],
+    ['Unable to determine whether session is archived: upstream service unavailable', 'unclassified provider refusal'],
+    ['Session session_other not found', 'unclassified provider refusal'],
+    ['private submitted context', 'unclassified provider refusal'],
+    [{ unexpected: 'private submitted context' }, 'unclassified provider refusal'],
+  ]) await t.test(expected, async sub => {
+    const f = await setup(sub)
+    let calls = 0
+    const adapter = createClaudeCloudDispatcher({
+      bindings: [{ recipientId, mode: 'cli', sessionId: 'session_existing', accountContext: 'account' }], fleetStore: f.store,
+      queueCli: async () => { calls++; return { exitCode: 1,
+        stdout: JSON.stringify({ ok: false, session_id: 'session_existing', error }), stderr: 'private credential' } },
+    })
+    const result = await adapter.notify(recipientId, f.eventId)
+    assert.equal(result.state, 'refused')
+    assert.equal(result.sessionId, 'session_existing')
+    assert.equal(result.exitCode, 1)
+    assert.equal(result.reason, `Claude CLI refused session_existing (exit 1): ${expected}`)
+    assert.equal(result.executionVerified, false)
+    assert.ok(result.updatedAt)
+    assert.doesNotMatch(JSON.stringify(result), /private|OAuth|\/login/)
+    assert.equal(await f.store.isUnreadPending(f.eventId, recipientId), true)
+    assert.equal((await adapter.notify(recipientId, f.eventId)).duplicate, true)
+    assert.equal(calls, 1)
+  })
+})
+
 test('one owner can share an account context, but a cloud session belongs to one binding', () => {
   const bindings = [recipientId, 'fleet:other'].map((id, i) => ({ recipientId: id, mode: 'cli', sessionId: `session_existing${i}`, accountContext: 'same-account' }))
   assert.doesNotThrow(() => createClaudeCloudDispatcher({ bindings, queueCli() {} }))

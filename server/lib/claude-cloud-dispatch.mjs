@@ -9,6 +9,18 @@ const sessionUrl = id => `https://claude.ai/code/${id.replace(/^cse_/, 'session_
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const unknown = reason => ({ state: 'unknown', reason, executionVerified: false })
 
+// Native failures may include credentials or submitted context. Keep only a
+// fixed classification; never persist the provider's error text or stderr.
+function cliRefusal(error, sessionId) {
+  const text = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : ''
+  if (text === 'Unable to get organization UUID') return 'organization identifier could not be obtained'
+  if (text === 'OAuth token lacks a scope this endpoint accepts') return 'provider reported insufficient credential scope'
+  if (text === `cloud session ${sessionId} is archived and cannot accept new messages`) return 'CLI reported that the session is archived'
+  if (text === `Session ${sessionId} not found` || text === `Session not found: ${sessionId}`) return 'CLI reported that the session was not found'
+  if (text === 'Session expired. Please run /login to sign in again.') return 'CLI reported an expired sign-in'
+  return 'unclassified provider refusal'
+}
+
 function noticeName(name, id) {
   const clean = value => [...String(value || '').replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, 20).join('')
   return clean(name) || clean(id) || 'unknown'
@@ -72,7 +84,11 @@ export function createClaudeCloudDispatcher({ bindings, fleetStore, queueCli, fi
         if (body?.ok === true && sessionId(body.session_id) && canonicalSession(body.session_id) === canonicalSession(route.sessionId) && response.exitCode === 0) {
           result = { state: 'queued', sessionId: route.sessionId, sessionUrl: sessionUrl(route.sessionId), executionVerified: false }
         } else if (body?.ok === false && body.session_id === route.sessionId) {
-          result = { state: 'refused', reason: 'CLI refused the configured session; inspect the account-owned session', executionVerified: false }
+          const refusal = cliRefusal(body.error, route.sessionId)
+          const exitCode = Number.isInteger(response.exitCode) ? response.exitCode : null
+          result = { state: 'refused', sessionId: route.sessionId, exitCode,
+            reason: `Claude CLI refused ${route.sessionId} (exit ${exitCode ?? 'unavailable'}): ${refusal}`,
+            executionVerified: false }
         } else result = unknown('CLI did not prove whether the message was queued; no automatic retry')
       } else {
         const response = await fireRoutine({ tokenRef: route.tokenRef,
