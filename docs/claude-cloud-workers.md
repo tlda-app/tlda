@@ -33,19 +33,27 @@ cannot read or continue sessions. See the provider's
 [follow-up command](https://code.claude.com/docs/en/claude-code-on-the-web#send-follow-ups-from-the-cli)
 and [routine token scope](https://platform.claude.com/docs/en/api/claude-code/routines-fire).
 
-1. On the server host, sign in to the additional account in its own absolute
-   `CLAUDE_CONFIG_DIR`. Use a new directory; preserve the first account's login.
-   Select the intended account and organization in the authorization flow.
+1. Choose a new absolute account configuration directory on the server host;
+   preserve the first account's directory and login. The role apply below checks
+   the new directory using the same isolated environment as cloud follow-ups,
+   without inherited OAuth tokens, API keys or session identity. Its dry run
+   reports when native account authorization is missing. An inference token or
+   routine-fire token does not replace that login.
 
-   ```sh
-   CLAUDE_CONFIG_DIR=/srv/claude/team claude auth login --claudeai
-   CLAUDE_CONFIG_DIR=/srv/claude/team claude auth status --json
-   ```
-
-   Check `loggedIn`, `configDirectory`, account and organization. Run this
-   without an inherited `CLAUDE_CODE_OAUTH_TOKEN`, API key or other account's
-   credential override: an inherited token can make an empty directory appear
-   authenticated. Check the first account still reports its original account.
+   Run the actual apply from the account owner's interactive session with
+   `--authorize-cloud-account` naming the new machine. That explicit selection
+   allows the provider's `claude auth login --claudeai` in its isolated directory.
+   A directory already created by status/preparation is allowed when it contains
+   no previous account profile or credentials. Aliases of existing account roots
+   and symlinked account files are refused. Existing authenticated directories
+   are reused without login; unauthenticated prior account state is never
+   silently replaced, including partial credentials left by a canceled login.
+   Select the intended account and workspace in the browser flow. The apply
+   confirms native login, configuration directory and organization before any
+   role settings or processes change. Canceled or incomplete authorization stops
+   there. The native login remains in its isolated directory if a later role
+   configuration transition fails; that transition does not revoke the account's
+   authorization. Existing-session access still needs the check in step 5.
 
 2. In that account's cloud environment, configure `TLDA_FLEET_SERVER` as the
    server's tailnet origin, `TLDA_CLOUD_MACHINE=claude-cloud-team` and optionally
@@ -81,8 +89,8 @@ and [routine token scope](https://platform.claude.com/docs/en/api/claude-code/ro
    ```sh
    read -r TLDA_LAUNCH_TOKEN_TEAM < /private/path/team-routine-token
    export TLDA_LAUNCH_TOKEN_TEAM
-   tlda config apply --env testing --only imac-role --from /private/path/reviewed-server.yaml --dry-run
-   tlda config apply --env testing --only imac-role --from /private/path/reviewed-server.yaml
+   tlda config apply --env testing --only imac-role --from /private/path/reviewed-server.yaml --authorize-cloud-account claude-cloud-team --dry-run
+   tlda config apply --env testing --only imac-role --from /private/path/reviewed-server.yaml --authorize-cloud-account claude-cloud-team
    unset TLDA_LAUNCH_TOKEN_TEAM
    ```
 

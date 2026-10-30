@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, openSync, closeSync, realpathSync, mkdirSync, chmodSync, lstatSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, dirname, basename, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawn } from 'node:child_process'
@@ -7,10 +7,91 @@ import { createConnection } from 'node:net'
 import YAML from 'yaml'
 import { requireTeachingOperation } from '../../shared/teaching-guard.mjs'
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
+import { cliEnvironment } from '../../server/lib/claude-cloud-executors.mjs'
 
 const loops = ['testing', 'preview', 'static', 'executor', 'preview-integration', 'voice']
 const delay = ms => new Promise(done => setTimeout(done, ms))
 const json = file => JSON.parse(readFileSync(file, 'utf8'))
+
+// Resolve absent leaves through their nearest existing parent too, so a new
+// directory reached through an alias cannot overlap another declared account.
+function accountLocation(account) {
+  let parent = resolve(account)
+  const missing = []
+  while (!existsSync(parent)) {
+    if (isSymlink(parent)) throw new Error(`Claude account directory ${account} contains a dangling alias`)
+    missing.unshift(basename(parent))
+    parent = dirname(parent)
+  }
+  const existing = realpathSync(parent)
+  if (!lstatSync(existing).isDirectory()) throw new Error(`Claude account directory ${account} must be a real directory`)
+  return join(existing, ...missing)
+}
+
+// Only newly declared account contexts may enter the provider's login flow.
+// Reuse the continuation executor's environment so a setup token inherited from
+// an agent cannot make an unsigned account directory appear authenticated.
+export function prepareNewCloudAccounts(config, names, { dryRun = false, environment = process.env,
+  authorizeAccount, interactive = !!(process.stdin.isTTY && process.stdout.isTTY), run = execFileSync, log = console.log } = {}) {
+  if (authorizeAccount !== undefined && !names.includes(authorizeAccount)) throw new Error('--authorize-cloud-account must name a newly declared cloud account machine')
+  let authorized = false
+  for (const name of names) {
+    const account = config.cloudMachines[name].accountContext
+    if (isSymlink(account)) throw new Error(`Claude account directory ${account} must not be a symlink`)
+    if (existsSync(account) && lstatSync(account).uid !== process.getuid?.()) throw new Error(`Claude account directory ${account} is not owned by this operator`)
+    const location = accountLocation(account)
+    const others = [...Object.values(config.cloudMachines || {}).map(machine => machine.accountContext),
+      ...(config.hostedEvents?.bindings || []).map(binding => binding.claudeCloud?.accountContext)]
+      .filter(other => other && other !== account)
+    if (others.some(other => accountLocation(other) === location)) throw new Error(`Claude account directory ${account} aliases an existing account; its credentials were left unchanged`)
+    for (const file of ['.claude.json', '.credentials.json']) {
+      if (isSymlink(join(account, file))) throw new Error(`Claude account file ${join(account, file)} must not be a symlink; its credentials were left unchanged`)
+    }
+    // Provider-created bootstrap files are valid preparation. An existing
+    // credential/profile that no longer authenticates must not be replaced.
+    let hasAccountProfile = false
+    if (existsSync(join(account, '.claude.json'))) {
+      try { hasAccountProfile = !!json(join(account, '.claude.json')).oauthAccount }
+      catch { throw new Error(`Claude account profile in ${account} could not be read; its credentials were left unchanged`) }
+    }
+    const hasCredentials = existsSync(join(account, '.credentials.json'))
+    const env = cliEnvironment(account, environment)
+    const status = () => {
+      let raw, exitCode = 0
+      try { raw = run('claude', ['auth', 'status', '--json'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 }) }
+      catch (error) {
+        if (error.status !== 1 || !error.stdout) {
+          const outcome = Number.isInteger(error.status) ? `exit ${error.status}` : error.code === 'ENOENT' ? 'claude executable not found' : 'no completed CLI answer'
+          throw new Error(`Claude account status could not be read for ${account} (${outcome}); no role settings or processes changed`)
+        }
+        exitCode = error.status
+        raw = error.stdout
+      }
+      let value
+      try { value = JSON.parse(String(raw)) } catch { /* report facts without private CLI output */ }
+      if (typeof value?.loggedIn !== 'boolean' || value.configDirectory !== account) throw new Error(`Claude account status did not confirm configuration directory ${account}; no role settings or processes changed`)
+      if (value.loggedIn && exitCode !== 0) throw new Error(`Claude account status reported a sign-in with exit ${exitCode} for ${account}; no role settings or processes changed`)
+      if (value.loggedIn && (value.authMethod !== 'claude.ai' || typeof value.orgId !== 'string' || !value.orgId.trim())) throw new Error(`Claude account ${account} has a sign-in but did not confirm a native claude.ai organization; its credentials were left unchanged`)
+      return value
+    }
+    let current = status()
+    if (!current.loggedIn) {
+      if (hasAccountProfile || hasCredentials) throw new Error(`Claude reports no native login for ${account}, but prior account state exists; it was not reauthorized or replaced`)
+      log(`Cloud machine ${name} needs native Claude account authorization in ${account}; routine-fire and inference tokens do not provide this login.`)
+      if (dryRun) continue
+      if (authorizeAccount !== name) throw new Error(`Native Claude authorization for ${account} was not requested. Select --authorize-cloud-account ${name} on the same tlda config apply command; no role settings or processes changed`)
+      if (!interactive) throw new Error(`Native Claude authorization for ${account} needs the owner's interactive session. Run the same tlda config apply command there; no role settings or processes changed`)
+      log('Complete the provider browser sign-in using the intended account and workspace. Only this selected account directory is authorized for login.')
+      try { run('claude', ['auth', 'login', '--claudeai'], { env, stdio: 'inherit' }) }
+      catch { throw new Error(`Claude account authorization did not complete for ${account}; no role settings or processes changed`) }
+      authorized = true
+      current = status()
+      if (!current.loggedIn) throw new Error(`Claude still reports no native login in ${account}; no role settings or processes changed`)
+    }
+    log(`Native Claude sign-in confirmed for ${name} in ${account}, organization ${current.orgId}; existing-session access still requires verification.`)
+  }
+  return authorized
+}
 
 export function macRoleConfigTarget(role, envName = 'testing') {
   if (envName === 'testing') return { name: 'testing', source: join(role, 'config/deployments/imac-testing/server.yaml'), installed: join(role, 'data/tlda-config/server.yaml'), origin: 'http://127.0.0.1:5176' }
@@ -448,7 +529,7 @@ async function verifyRole(role, sha, configs, environment, priorPids = null, { k
   return current
 }
 
-export async function applyMacRoleConfig({ role, envName = 'testing', file, dryRun, applyLog, environment = process.env, teaching = {} }) {
+export async function applyMacRoleConfig({ role, envName = 'testing', file, dryRun, applyLog, environment = process.env, teaching = {}, authorizeAccount }) {
   const target = macRoleConfigTarget(role, envName)
   if (!dryRun) await requireTeachingOperation('config-apply', teaching)
   const checkout = realpathSync(join(role, 'checkout'))
@@ -509,7 +590,19 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   for (const name of addedMachines) console.log(`  Add cloud machine ${name} for its isolated Claude account`)
   for (const binding of removed) console.log(`  Remove hosted binding ${binding.recipientId} / ${binding.hostedThreadId}; its native cloud join must already be verified`)
   console.log('Restart scope: testing, preview, static, executor, preview-integration, voice and declared brokers. No launchd or network changes.')
+  const newAccounts = addedMachines.filter(name => {
+    const account = newConfig.cloudMachines[name].accountContext
+    return !Object.values(oldConfig.cloudMachines || {}).some(machine => machine.accountContext === account)
+      && !oldConfig.hostedEvents?.bindings?.some(binding => binding.claudeCloud?.accountContext === account)
+  })
+  const authorized = prepareNewCloudAccounts(newConfig, newAccounts, { dryRun, environment, authorizeAccount })
   if (dryRun) { console.log('Dry run: no configuration files or processes changed.'); return }
+  if (authorized) {
+    // Browser consent can take time. Recheck the disruption guard and the
+    // exact prepared source before taking a lock or changing role authority.
+    await requireTeachingOperation('config-apply', teaching)
+    if (git(['rev-parse', 'HEAD']) !== sha || readFileSync(source, 'utf8') !== before || (file && readFileSync(file, 'utf8') !== after)) throw new Error('Role source changed during Claude authorization; rerun config apply. No role settings or processes changed')
+  }
   const lock = join(role, 'run/config-apply.lock')
   const fd = openSync(lock, 'wx', 0o600)
   try {

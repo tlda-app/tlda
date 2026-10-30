@@ -4,10 +4,106 @@ import { chmodSync, existsSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import YAML from 'yaml'
-import { macRoleConfigTarget, validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift } from './config-apply-mac-role.mjs'
+import { macRoleConfigTarget, validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift, prepareNewCloudAccounts } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
+
+test('new-account dry run detects missing native login without authorizing or inheriting agent credentials', () => {
+  const accountContext = '/srv/claude/team', calls = [], logs = []
+  const config = { cloudMachines: { team: { accountContext } } }
+  const run = (command, argv, options) => {
+    calls.push({ command, argv, options })
+    throw Object.assign(new Error('private credential'), { status: 1,
+      stdout: JSON.stringify({ loggedIn: false, authMethod: 'none', configDirectory: accountContext }) })
+  }
+  assert.equal(prepareNewCloudAccounts(config, ['team'], { dryRun: true, run, log: s => logs.push(s),
+    environment: { PATH: '/bin', HOME: '/home/operator', CLAUDE_CODE_OAUTH_TOKEN: 'private credential', ANTHROPIC_API_KEY: 'private credential', CLAUDE_CODE_SESSION_ID: 'parent-session' } }), false)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].command, 'claude')
+  assert.deepEqual(calls[0].argv, ['auth', 'status', '--json'])
+  assert.deepEqual(calls[0].options.env, { PATH: '/bin', HOME: '/home/operator', CLAUDE_CONFIG_DIR: accountContext })
+  assert.match(logs.join('\n'), /needs native Claude account authorization/)
+  assert.doesNotMatch(logs.join('\n'), /private credential|sign-in confirmed/)
+  assert.throws(() => prepareNewCloudAccounts(config, ['team'], { interactive: true, run, log() {} }), /authorization.*was not requested/)
+  assert.throws(() => prepareNewCloudAccounts(config, ['team'], { authorizeAccount: 'team', interactive: false, run, log() {} }), /owner's interactive session/)
+  assert.equal(calls.length, 3, 'neither implicit nor noninteractive apply starts login')
+})
+
+test('new-account apply uses native browser authorization and checks the same isolated account afterward', () => {
+  const accountContext = '/srv/claude/team', calls = [], config = { cloudMachines: { team: { accountContext }, original: { accountContext: '/srv/claude/personal' } } }
+  let loggedIn = false
+  const run = (_command, argv, options) => {
+    calls.push(argv)
+    assert.equal(options.env.CLAUDE_CONFIG_DIR, accountContext)
+    if (argv[1] === 'login') { assert.equal(options.stdio, 'inherit'); loggedIn = true; return }
+    return JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none', orgId: loggedIn ? 'team-org' : undefined, configDirectory: accountContext })
+  }
+  assert.equal(prepareNewCloudAccounts(config, ['team'], { authorizeAccount: 'team', interactive: true, run, log() {} }), true)
+  assert.deepEqual(calls, [['auth', 'status', '--json'], ['auth', 'login', '--claudeai'], ['auth', 'status', '--json']])
+  calls.length = 0
+  assert.equal(prepareNewCloudAccounts(config, ['team'], { interactive: true, run, log() {} }), false)
+  assert.deepEqual(calls, [['auth', 'status', '--json']], 'existing native login is reused without rotation')
+  calls.length = 0
+  prepareNewCloudAccounts(config, [], { run, log() {} })
+  assert.equal(calls.length, 0, 'unrelated account/configuration changes do not run authentication')
+})
+
+test('native account preparation rejects uncertain status and canceled authorization without private output', () => {
+  const accountContext = '/srv/claude/team', config = { cloudMachines: { team: { accountContext } } }
+  for (const body of ['private credential', JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', orgId: 'org', configDirectory: '/other' }),
+    JSON.stringify({ loggedIn: true, authMethod: 'api_key', configDirectory: accountContext }),
+    JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', configDirectory: accountContext })]) {
+    assert.throws(() => prepareNewCloudAccounts(config, ['team'], { interactive: true, log() {}, run(_command, argv) {
+      assert.equal(argv[1], 'status', 'invalid status must not start login')
+      return body
+    } }), error => !/private credential/.test(error.message))
+  }
+  assert.throws(() => prepareNewCloudAccounts(config, ['team'], { authorizeAccount: 'team', interactive: true, log() {}, run(_command, argv) {
+    if (argv[1] === 'login') throw new Error('private credential')
+    return JSON.stringify({ loggedIn: false, configDirectory: accountContext })
+  } }), /authorization did not complete.*no role settings or processes changed/)
+  assert.throws(() => prepareNewCloudAccounts(config, ['team'], { authorizeAccount: 'team', interactive: true, log() {}, run() {
+    return JSON.stringify({ loggedIn: false, configDirectory: accountContext })
+  } }), /still reports no native login/)
+})
+
+test('new native account authorization rejects filesystem aliases and prior account state, but admits prepared bootstrap state', t => {
+  const root = mkdtempSync(join(tmpdir(), 'claude-account-custody-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const original = join(root, 'original'), prepared = join(root, 'team')
+  mkdirSync(original); mkdirSync(prepared)
+  const retained = JSON.stringify({ oauthAccount: { organizationUuid: 'original-org' } })
+  writeFileSync(join(original, '.claude.json'), retained)
+  symlinkSync(root, join(root, 'parent-alias'))
+  symlinkSync(original, join(root, 'account-alias'))
+  const config = account => ({ cloudMachines: { original: { accountContext: original }, team: { accountContext: account } } })
+  const noCalls = () => { throw new Error('auth must not run for an alias') }
+  for (const account of [original + '/.', join(root, 'parent-alias/original'), join(root, 'account-alias')]) {
+    assert.throws(() => prepareNewCloudAccounts(config(account), ['team'], { authorizeAccount: 'team', interactive: true, run: noCalls, log() {} }), /aliases an existing account|must not be a symlink/)
+  }
+  symlinkSync(join(original, '.claude.json'), join(prepared, '.claude.json'))
+  assert.throws(() => prepareNewCloudAccounts(config(prepared), ['team'], { authorizeAccount: 'team', run: noCalls, log() {} }), /must not be a symlink/)
+  rmSync(join(prepared, '.claude.json'))
+  let logins = 0, loggedIn = false
+  const run = (_command, argv) => {
+    if (argv[1] === 'login') { logins++; loggedIn = true; return }
+    return JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none', orgId: loggedIn ? 'team-org' : undefined, configDirectory: prepared })
+  }
+  assert.throws(() => prepareNewCloudAccounts(config(prepared), ['team'], { interactive: true, run, log() {} }), /was not requested/, 'an existing undeclared directory is not implicit authorization')
+  writeFileSync(join(prepared, '.claude.json'), retained)
+  assert.throws(() => prepareNewCloudAccounts(config(prepared), ['team'], { authorizeAccount: 'team', interactive: true, run, log() {} }), /prior account state exists/)
+  writeFileSync(join(prepared, '.claude.json'), JSON.stringify({ firstStartTime: 'bootstrap', machineID: 'bootstrap' }))
+  writeFileSync(join(prepared, '.credentials.json'), 'private retained credentials')
+  assert.throws(() => prepareNewCloudAccounts(config(prepared), ['team'], { authorizeAccount: 'team', interactive: true, run, log() {} }), /prior account state exists/)
+  rmSync(join(prepared, '.credentials.json'))
+  mkdirSync(join(prepared, 'backups'))
+  assert.equal(logins, 0)
+  assert.equal(prepareNewCloudAccounts(config(prepared), ['team'], { authorizeAccount: 'team', interactive: true, run, log() {} }), true, 'the actual Team preparation shape is explicitly authorizable')
+  assert.equal(logins, 1)
+  assert.equal(readFileSync(join(original, '.claude.json'), 'utf8'), retained)
+  assert.throws(() => prepareNewCloudAccounts(config(prepared), ['team'], { authorizeAccount: 'original', run, log() {} }), /must name a newly declared/)
+})
 
 test('role apply selects only the declared testing or preview configuration', () => {
   const role = '/srv/tlda'
