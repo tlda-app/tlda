@@ -246,10 +246,14 @@ normal browser: HTTP checks are deployment evidence, not user-visible proof.
 
 ## Stopping or recovering a push
 
-Killing the `git push` client does not stop the deploy: `git-receive-pack` and
-the hook are re-parented to `ppid 1` and continue unwatched. Check parentage
-before killing anything (`ppid 1` is an orphan; a live parent chain is someone's
-running deploy), and kill the receive-pack tree, not the client.
+Killing only the `git push` client is not a deployment cancellation. The
+testing receiver's installed pre-receive hook and its child survived both
+SIGTERM and SIGINT sent to a local-path push client in an isolated Git
+receiver, stopped at admission before forwarding. This establishes client-only
+signal behavior, not what a signal to the entire process group or a disconnect
+during remote cutover would do. Inspect the receiver's operation state and
+served revision before retrying. Parent PID alone proves neither supervision
+nor orphan status.
 
 The receiver can be cancelled and recovered on its own machine:
 
