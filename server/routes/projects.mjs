@@ -270,11 +270,14 @@ router.get('/', requireRead, async (req, res) => {
   const projects = readableProjects(req, await listProjectsWithLifecycleStatus())
   const names = new Set(projects.map(project => project.name))
   const parents = req.app.locals.projectPickerParents?.() || {}
-  res.json({ projects: projects.map(project => ({
-    ...project,
-    ...(Object.hasOwn(parents, project.name)
-      ? { pickerParent: names.has(parents[project.name]) ? parents[project.name] : null } : {}),
-  })) })
+  res.json({ projects: projects.map(project => {
+    const parent = project.parentProject || parents[project.name]
+    return {
+      ...project,
+      ...(project.parentProject ? { parentProject: names.has(project.parentProject) ? project.parentProject : null } : {}),
+      ...(parent !== undefined ? { pickerParent: names.has(parent) ? parent : null } : {}),
+    }
+  }) })
 })
 
 // Also declared before `router.use('/:name', …)`, so it carries the gate too.
@@ -620,6 +623,7 @@ router.get('/:name', async (req, res) => {
   // channel that already carries mainFile rather than a second call.
   res.json({
     ...project,
+    ...(project.parentProject && !projectReadFilter(req)(project.parentProject) ? { parentProject: null } : {}),
     buildStatus: durableStatus.status,
     buildQueued: buildIsQueued(req.params.name, durableStatus),
     // Whether the build wrote a table of contents. A deck's build removes it on
@@ -1025,6 +1029,49 @@ router.patch('/:name/star', requireOperatorWrite, async (req, res) => {
     res.json({ ok: true, starred: project.starred, archived: project.archived })
   } catch (e) {
     res.status(404).json({ error: e.message })
+  }
+})
+
+// Parentage is project metadata, independent of source ownership and activation.
+// Serialize parent edits together so concurrent edits cannot create a cycle.
+const parentAssociationLock = Symbol('project-parent-association')
+router.patch('/:name/parent', requireOperatorWrite, async (req, res) => {
+  const { parentProject, expectedParent } = req.body || {}
+  const validName = value => typeof value === 'string' && value.length > 0
+    && value !== '.' && value !== '..' && !/[/\\]/.test(value)
+  if ((parentProject !== null && !validName(parentProject))
+    || (expectedParent !== null && typeof expectedParent !== 'string')) {
+    return res.status(400).json({ error: 'parentProject and expectedParent must each be a project name or null' })
+  }
+  try {
+    const result = await serializeProjectStoreOperation(parentAssociationLock, async () => {
+      const project = await readProject(req.params.name)
+      if (!project) return { status: 404, error: 'Project not found' }
+      if ((project.parentProject || null) !== expectedParent) {
+        return { status: 409, error: 'Parent association changed',
+          parentProject: project.parentProject && projectReadFilter(req)(project.parentProject) ? project.parentProject : null }
+      }
+      const seen = new Set([project.name])
+      let ancestor = parentProject
+      while (ancestor) {
+        if (!validName(ancestor)) return { status: 409, error: 'Parent project has an invalid parent association' }
+        if (seen.has(ancestor)) return { status: 409, error: 'Parent association would create a cycle' }
+        seen.add(ancestor)
+        if (!projectReadFilter(req)(ancestor)) return { status: 404, error: 'Parent project not found' }
+        const parent = await readProject(ancestor)
+        if (!parent) return { status: 404, error: 'Parent project not found' }
+        ancestor = parent.parentProject
+      }
+      if ((project.parentProject || null) === parentProject) return { parentProject, changed: false }
+      await updateProject(project.name, { parentProject })
+      // Never emit project-changed: that signal starts daemon source recovery.
+      emitGlobalEvent('project-parent-changed', { name: project.name })
+      return { parentProject, changed: true }
+    })
+    const { status = 200, ...body } = result
+    res.status(status).json({ ok: status === 200, ...body })
+  } catch (error) {
+    res.status(500).json({ error: error.message })
   }
 })
 

@@ -3766,6 +3766,10 @@ async function reportDaemonEventFailure(msg, operation, error) {
 
 // Tell browsers to refresh their project list when project state changes.
 onGlobalEvent(async (event) => {
+  if (event?.type === 'project-parent-changed') {
+    broadcastEvent('projects-updated', { name: event.name })
+    return
+  }
   if (event?.type === 'source-edit') {
     await pushFilteredEvent(event)
   }

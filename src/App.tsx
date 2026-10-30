@@ -998,6 +998,8 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const directoryParents = Object.fromEntries(projectChoices
     .filter(project => project.pickerParent !== undefined)
     .map(project => [project.name, project.pickerParent]))
+  const associatedParentKeys = new Set(projectChoices.flatMap(project => project.parentProject ? [project.parentProject] : []))
+  const associatedKeys = new Set([...associatedParentKeys, ...projectChoices.filter(project => project.parentProject).map(project => project.name)])
   const [telemetryUrl, setTelemetryUrl] = useState<string | null>(null)
   const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set())
   const [starredKeys, setStarredKeys] = useState<Set<string>>(new Set(
@@ -1171,7 +1173,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   // no row (archived, hidden) renders no container — it cannot anchor one.
   const anchoredByOwner: Record<string, BookCollection> = Object.fromEntries(
     effectiveCollections
-      .filter(collection => baseEntriesByKey[collection.owner])
+      .filter(collection => baseEntriesByKey[collection.owner] && !associatedKeys.has(collection.owner))
       .map(collection => [collection.owner, collection]),
   )
   // Without directory metadata, linked members live under their containers. A
@@ -1791,7 +1793,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
               if (row.kind === 'container') return renderContainerRow(row.owner, row.collection, row.depth)
               if (row.kind === 'unlinked') return renderUnlinkedRow(row.owner, row.member)
               if (row.kind === 'child') return renderProjectRow(row.key, row.config, `book:${row.owner}:${row.key}`, ' book-child-row', row.memberTitle)
-              return renderProjectRow(row.key, row.config, row.key, '', undefined, row.depth)
+              return renderProjectRow(row.key, row.config, row.key, '', associatedParentKeys.has(row.key) ? row.key : undefined, row.depth)
             })}
           </div>
         </div>
