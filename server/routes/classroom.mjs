@@ -4,7 +4,7 @@ import { extractToken, resolveIdentity, requireRead } from '../lib/auth.mjs'
 import { approvedReaderOrigins, requestOrigin, embeddedClassroomToken, installClassroomReaderSessionRoutes, sendClassroomReaderRefusal, validatedReaderReturn } from '../lib/classroom-reader-session.mjs'
 import { injectBridge } from '../lib/html-injector.mjs'
 import { privatePageCapturePolicy, privatePageIdentityHeaders } from '../lib/private-page-policy.mjs'
-import { join } from 'node:path'
+import { join, extname } from 'node:path'
 import { zipSync, unzipSync } from 'fflate'
 import { buildClassroomExport } from '../lib/classroom-export.mjs'
 import { readProject, projectDir, liveProjectDir, sourceDir, sourceLifecycleStore } from '../lib/project-store.mjs'
@@ -333,7 +333,7 @@ export async function serveReceivedClassroomSubmission(req, res, next) {
     res.set(privatePageIdentityHeaders(capturePolicy))
     return res.type('html').send(injectBridge(bytes.toString('utf8'), `/docs/${encodeURIComponent(name)}/`, '', { privatePageCapture: capturePolicy }))
   }
-  return res.type(entryPath).send(Buffer.from(files[entryPath]))
+  return res.type(extname(entryPath) || 'application/octet-stream').send(Buffer.from(files[entryPath]))
 }
 
 // Rendered classroom work and its page metadata are read as the entitled

@@ -134,6 +134,15 @@ test('retained data survives migration and unregistered intake stays private and
   const assetResponse = await request(resourceUrl)
   assert.equal(assetResponse.status, 200)
   assert.equal(digest(Buffer.from(await assetResponse.arrayBuffer())), digest(entries[resource]))
+  for (const [extension, mime] of [['js', /^(?:text|application)\/javascript\b/], ['css', /^text\/css\b/]]) {
+    const member = Object.keys(entries).find(name => name.endsWith(`.${extension}`))
+    assert.ok(member, `The real hand-in needs a ${extension} dependency for this check`)
+    const url = `/docs/${receipt.contentRef}/${submissionFiles.pagePath(receipt.archiveFile, member).split('/').map(encodeURIComponent).join('/')}`
+    const response = await request(url)
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get('content-type'), mime)
+    assert.equal(digest(Buffer.from(await response.arrayBuffer())), digest(entries[member]))
+  }
   const downloaded = await request(receipt.archiveUrl)
   assert.equal(downloaded.status, 200)
   assert.equal(digest(Buffer.from(await downloaded.arrayBuffer())), digest(archive))
