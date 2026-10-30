@@ -71,6 +71,7 @@ import {
   publishOjsValue,
   waitForValue,
   FIGURE_DESCRIPTORS,
+  declaredFigureDescriptors,
   findFigureImage,
   type FigureDescriptor,
   GROUP_COLORS,
@@ -284,12 +285,70 @@ export function attachCanvasMarksInput(
   const detaches = FIGURE_DESCRIPTORS.map(fig =>
     attachFigure(editor, shapeId, iframe, fig),
   )
+  // Figures the DOCUMENT declares. Same reason attachFigure waits rather
+  // than reading once: a reveal deck is still building its slide DOM when
+  // the iframe fires `load`, so the declaring divs may not exist yet, and
+  // a single scan here would silently find none on a cold load.
+  const stopDeclaredScan = watchDeclaredFigures(iframe, fig => {
+    detaches.push(attachFigure(editor, shapeId, iframe, fig))
+  })
   const teardownAll = () => {
+    stopDeclaredScan()
     for (const d of detaches) d()
     attached.delete(iframe)
   }
   attached.set(iframe, teardownAll)
   return teardownAll
+}
+
+/**
+ * Keep watching for the figures the DOCUMENT declares, and attach each the
+ * first time it appears.
+ *
+ * Declarations arrive with the slide DOM, which a reveal deck is still
+ * building when the iframe fires `load`, so this scans on the same cadence
+ * attachFigure waits on rather than reading the document once. It keeps
+ * scanning for the whole budget instead of stopping at the first match,
+ * because a deck declares several grids on different slides and they do not
+ * all exist at the same moment. Already-attached names are never attached
+ * twice; a declaration that is malformed is reported once, with the
+ * attribute that is wrong, and then ignored.
+ */
+function watchDeclaredFigures(
+  iframe: HTMLIFrameElement,
+  onFigure: (fig: FigureDescriptor) => void,
+): () => void {
+  const attachedNames = new Set<string>()
+  const reported = new Set<string>()
+  let left = FIGURE_WAIT_ATTEMPTS
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let stopped = false
+
+  const scan = () => {
+    if (stopped) return
+    const doc = iframe.contentDocument
+    if (doc?.body) {
+      const declared = declaredFigureDescriptors(doc, message => {
+        if (reported.has(message)) return
+        reported.add(message)
+        console.error(`[canvas-marks] ${message}`)
+        log.metric('canvas-marks', 'declared figure rejected', { message })
+      })
+      for (const fig of declared) {
+        if (attachedNames.has(fig.ojsName)) continue
+        attachedNames.add(fig.ojsName)
+        onFigure(fig)
+      }
+    }
+    if (--left <= 0) return
+    timer = setTimeout(scan, FIGURE_WAIT_INTERVAL_MS)
+  }
+  scan()
+
+  return () => {
+    stopped = true
+    if (timer) clearTimeout(timer)
+  }
 }
 
 /**
@@ -312,7 +371,7 @@ function attachFigure(
   const doc = iframe.contentDocument
   if (!doc?.body) return () => {}
 
-  const probeFigure = () => findFigureImage(doc, fig.selector)
+  const probeFigure = () => findFigureImage(doc, fig.selector, fig.containerSelector)
 
   let inner: (() => void) | null = null
   const cancel = waitForValue(
@@ -321,6 +380,23 @@ function attachFigure(
       inner = attachResolvedFigure(editor, shapeId, iframe, fig, image, source)
     },
     () => {
+      // A DECLARED figure is never silent here. The declaration is the
+      // marker: the author wrapped a figure in this div, so an empty div
+      // is their chunk not producing an image, and saying nothing would
+      // leave them with a grid that simply does not draw.
+      if (fig.containerSelector) {
+        log.metric('canvas-marks', 'declared figure has no image', {
+          shapeId,
+          figure: fig.key,
+        })
+        console.error(
+          `[canvas-marks] the div declaring "${fig.ojsName}" still holds no image after ` +
+            `${(FIGURE_WAIT_ATTEMPTS * FIGURE_WAIT_INTERVAL_MS) / 1000}s; the grid is not drawable. ` +
+            `Its chunk has to produce an image (an svg figure), and the div has to wrap that chunk.`,
+          { shapeId, containerSelector: fig.containerSelector },
+        )
+        return
+      }
       // Two-tier silence, unchanged: a page that never held the exercise
       // says nothing; the exercise's own page without its figure is a
       // selector bug and says so, now after waiting rather than at once.

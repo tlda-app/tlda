@@ -631,16 +631,32 @@ export type FigureDescriptor = {
   annotate: boolean
   /** Use the snapped card coordinate for labels; omission keeps stroke slots. */
   labelBy?: 'x'
+  /**
+   * A CSS selector for the element the figure sits inside, when the figure
+   * was declared by the document rather than registered here. The image is
+   * then looked up inside that element, so the declaration — not a filename
+   * — says which image is drawable. Absent for the built-in figures, which
+   * are still found by `selector` anywhere on the page.
+   */
+  containerSelector?: string
 }
 
 /** Reveal leaves later slides' images in data-src until navigation. */
 export function findFigureImage(
   doc: Pick<Document, 'querySelector' | 'baseURI'>,
   selector: string,
+  containerSelector?: string,
 ): { image: HTMLImageElement; source: string } | null {
-  const image = doc.querySelector<HTMLImageElement>(
-    `img[src*="${selector}"], img[data-src*="${selector}"]`,
-  )
+  const query = selector
+    ? `img[src*="${selector}"], img[data-src*="${selector}"]`
+    : 'img[src], img[data-src]'
+  let root: Pick<Document, 'querySelector'> = doc
+  if (containerSelector) {
+    const within = doc.querySelector(containerSelector)
+    if (!within) return null
+    root = within as unknown as Pick<Document, 'querySelector'>
+  }
+  const image = root.querySelector<HTMLImageElement>(query)
   if (!image) return null
   const source = image.getAttribute('src') || image.getAttribute('data-src')
   // Read the SVG for calibration without eagerly loading later-slide images.
@@ -718,3 +734,160 @@ export const CANDY_ROLE_FIGURES: FigureDescriptor[] = [
 export const FIGURE_DESCRIPTORS: FigureDescriptor[] = [
   BERKELEY_FIGURE, CANDY_FIGURE, ...CANDY_ROLE_FIGURES,
 ]
+
+/**
+ * A FIGURE THE DOCUMENT DECLARES, instead of one registered above.
+ *
+ * Every descriptor above names one figure by its filename and hard-codes
+ * its guide positions, so a new deck or chapter could not have a drawable
+ * grid without editing this file and deploying the app. The author already
+ * knows all of it — they drew the six anchor circles — so they say it where
+ * they draw them, in a fenced div around the figure's own chunk:
+ *
+ *     ::: {.canvas-marks data-ojs-name="georgia_sample"
+ *          data-guides="1,0 2,0 3,0 4,1 5,1 6,1"
+ *          data-x-ticks="1:10" data-y-ticks="0,1"}
+ *     ```{r}
+ *     #| label: georgia-sample-grid
+ *     ...ggplot with six invisible anchor points at those positions...
+ *     ```
+ *     :::
+ *
+ * Quarto passes those attributes through to the rendered HTML unchanged,
+ * and the image is then found INSIDE the declaring div, so the declaration
+ * rather than a filename says which image is drawable.
+ *
+ * GUIDE ORDER IS NOT THE AUTHOR'S PROBLEM. `pairGuideDots` wants the six
+ * points in a particular order that mirrors how it sorts the circles out
+ * of the SVG, which is the trap the Candy descriptor's comment is mostly
+ * about. The author writes the points in any order they like and
+ * `orderGuideRows` puts them in the order the pairing expects.
+ */
+export const DECLARED_FIGURE_CLASS = 'canvas-marks'
+export const DECLARED_FIGURE_SELECTOR = `.${DECLARED_FIGURE_CLASS}[data-ojs-name]`
+
+/** A name OJS can actually bind, so `<name>_marks` is a usable variable. */
+const OJS_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/**
+ * Put author-declared guide points into the order `pairGuideDots` pairs
+ * against: the low band first, then the high band, each in DESCENDING x.
+ * That is the order the hand-written descriptors above are already in —
+ * Candy's `3,0 2,0 1,0 6,1 5,1 4,1` is exactly this — so one pairing rule
+ * still serves both, and the ordering rule lives in one place instead of
+ * in each author's head.
+ */
+export function orderGuideRows(points: VPoint[]): VPoint[] {
+  if (points.length !== 6) {
+    throw new Error(`expected 6 guide points, found ${points.length}`)
+  }
+  const ys = [...points].map(p => p.y).sort((a, b) => a - b)
+  let gapAt = 0
+  let widest = -Infinity
+  for (let i = 1; i < ys.length; i++) {
+    if (ys[i] - ys[i - 1] > widest) {
+      widest = ys[i] - ys[i - 1]
+      gapAt = i - 1
+    }
+  }
+  const byX = (a: VPoint, b: VPoint) => b.x - a.x
+  const low = points.filter(p => p.y <= ys[gapAt]).sort(byX)
+  const high = points.filter(p => p.y > ys[gapAt]).sort(byX)
+  if (low.length !== 3 || high.length !== 3) {
+    throw new Error(
+      `guide points do not split 3 low and 3 high (low=${low.length}, high=${high.length})`,
+    )
+  }
+  return [...low, ...high]
+}
+
+/** `"1,0 2,0; 3,1"` — whitespace or semicolons between points, comma inside. */
+export function parseGuidePoints(raw: string): VPoint[] {
+  const points = raw
+    .split(/[;\s]+/)
+    .map(s => s.trim())
+    .filter(Boolean)
+    .map(pair => {
+      const [x, y] = pair.split(',').map(Number)
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        throw new Error(`"${pair}" is not an x,y guide point`)
+      }
+      return { x, y }
+    })
+  return orderGuideRows(points)
+}
+
+/**
+ * `"1:10"` is the inclusive integer range, `"0,1"` an explicit list, and
+ * an omitted or empty value is a continuous axis that passes values
+ * through untouched.
+ */
+export function parseLatticeTicks(raw: string | null | undefined): number[] | null {
+  const text = (raw || '').trim()
+  if (!text) return null
+  const range = text.match(/^(-?\d+)\s*:\s*(-?\d+)$/)
+  if (range) {
+    const from = Number(range[1])
+    const to = Number(range[2])
+    const step = to >= from ? 1 : -1
+    const ticks: number[] = []
+    for (let v = from; step > 0 ? v <= to : v >= to; v += step) ticks.push(v)
+    return ticks
+  }
+  const ticks = text.split(/[,\s]+/).filter(Boolean).map(Number)
+  if (!ticks.length || ticks.some(v => !Number.isFinite(v))) {
+    throw new Error(`"${text}" is not a tick list or an n:m range`)
+  }
+  return ticks
+}
+
+/**
+ * Read every figure this document declares. A malformed declaration is
+ * reported with the attribute that is wrong and then skipped, so one bad
+ * grid does not take the page's other grids down with it.
+ */
+export function declaredFigureDescriptors(
+  doc: Pick<Document, 'querySelectorAll'>,
+  onBadDeclaration: (message: string) => void = () => {},
+): FigureDescriptor[] {
+  const figures: FigureDescriptor[] = []
+  const seen = new Set<string>()
+  for (const el of Array.from(doc.querySelectorAll(DECLARED_FIGURE_SELECTOR))) {
+    const ojsName = (el.getAttribute('data-ojs-name') || '').trim()
+    const where = `canvas-marks figure "${ojsName || '(unnamed)'}"`
+    if (!OJS_NAME.test(ojsName)) {
+      onBadDeclaration(
+        `${where}: data-ojs-name must be a plain identifier such as "georgia_sample"`,
+      )
+      continue
+    }
+    if (seen.has(ojsName)) {
+      onBadDeclaration(
+        `${where}: a second figure on this page declares the same data-ojs-name; ` +
+          `names are the OJS variables the grids publish, so they must differ`,
+      )
+      continue
+    }
+    try {
+      const guides = el.getAttribute('data-guides')
+      if (!guides) throw new Error('data-guides is required: six "x,y" points')
+      figures.push({
+        key: `declared:${ojsName}`,
+        selector: '',
+        containerSelector: `.${DECLARED_FIGURE_CLASS}[data-ojs-name="${ojsName}"]`,
+        ojsName,
+        guideRows: parseGuidePoints(guides),
+        lattice: {
+          x: parseLatticeTicks(el.getAttribute('data-x-ticks')),
+          y: parseLatticeTicks(el.getAttribute('data-y-ticks')),
+        },
+        annotate: el.getAttribute('data-annotate') === 'true',
+        labelBy: el.getAttribute('data-label-by') === 'x' ? 'x' : undefined,
+      })
+      seen.add(ojsName)
+    } catch (e) {
+      onBadDeclaration(`${where}: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  return figures
+}

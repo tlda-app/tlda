@@ -28,6 +28,10 @@ const {
   FIGURE_DESCRIPTORS,
   GUIDE_DATA_ROWS,
   dotOwner,
+  orderGuideRows,
+  parseGuidePoints,
+  parseLatticeTicks,
+  declaredFigureDescriptors,
   waitForValue,
   figureScreenCorners,
   publishOjsValue,
@@ -656,6 +660,116 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
     equal(live(mod, 'berkeley_marks'), 1, 'berkeley has one')
     equal(live(mod, 'candy_marks'), 1, 'candy has one')
   }
+}
+
+
+// --- figures the document declares ------------------------------------
+//
+// The point of these is that an author gets the same calibration from a
+// declaration that the hard-coded descriptors get, without having to know
+// the order `pairGuideDots` wants its rows in.
+{
+  // Candy's own guide points, written the way an author would write them:
+  // left to right, bottom row then top. The ordering rule is the code's job.
+  const authorOrder = '1,0 2,0 3,0 4,1 5,1 6,1'
+  const asDeclared = parseGuidePoints(authorOrder)
+  equal(
+    asDeclared.map((p: { x: number; y: number }) => `${p.x},${p.y}`).join(' '),
+    CANDY_FIGURE.guideRows.map((p: { x: number; y: number }) => `${p.x},${p.y}`).join(' '),
+    'a declaration reorders to exactly the hand-written Candy rows',
+  )
+
+  // The control that matters: same circles, same resolved person.
+  const circles = [
+    { cx: 10, cy: 100, r: 8 }, { cx: 20, cy: 100, r: 8 }, { cx: 30, cy: 100, r: 8 },
+    { cx: 40, cy: 10, r: 8 }, { cx: 50, cy: 10, r: 8 }, { cx: 60, cy: 10, r: 8 },
+  ]
+  const declaredFit = fitAffine(pairGuideDots(circles, asDeclared))
+  const builtinFit = fitAffine(pairGuideDots(circles, CANDY_FIGURE.guideRows))
+  close(viewBoxToData(declaredFit, 50, 10).x, 5, 1e-9, 'declared grid resolves person 5')
+  close(
+    viewBoxToData(declaredFit, 50, 10).x,
+    viewBoxToData(builtinFit, 50, 10).x,
+    1e-12,
+    'declared and registered calibration agree',
+  )
+
+  // A scrambled declaration is the same declaration.
+  equal(
+    parseGuidePoints('5,1 1,0 6,1 3,0 4,1 2,0').map((p: { x: number; y: number }) => `${p.x},${p.y}`).join(' '),
+    asDeclared.map((p: { x: number; y: number }) => `${p.x},${p.y}`).join(' '),
+    'guide points may be written in any order',
+  )
+  throws(() => parseGuidePoints('1,0 2,0 3,0'), 'expected 6', 'too few guide points is refused')
+  throws(() => parseGuidePoints('1,0 2,0 3,0 4,0 5,1 6,1'), 'do not split', 'a lopsided split is refused')
+  throws(() => orderGuideRows([{ x: 1, y: 0 }]), 'expected 6', 'orderGuideRows wants six')
+}
+
+// Lattice declarations: a range, a list, and a continuous axis.
+{
+  equal(parseLatticeTicks('1:10')!.join(','), '1,2,3,4,5,6,7,8,9,10', 'n:m is the inclusive range')
+  equal(parseLatticeTicks('0,1')!.join(','), '0,1', 'a comma list is the list')
+  equal(parseLatticeTicks('')  , null, 'an empty axis is continuous')
+  equal(parseLatticeTicks(null), null, 'an absent axis is continuous')
+  equal(snapToLattice(9.6, parseLatticeTicks('1:10')), 10, 'a declared lattice snaps like a registered one')
+  equal(snapToLattice(3.7, parseLatticeTicks(null)), 3.7, 'a continuous axis passes values through')
+  throws(() => parseLatticeTicks('one,two'), 'not a tick list', 'a nonsense axis says so')
+}
+
+// Reading declarations off a document, and refusing bad ones by name.
+{
+  const div = (attrs: Record<string, string>) => ({
+    getAttribute: (k: string) => (k in attrs ? attrs[k] : null),
+  })
+  const docOf = (...divs: unknown[]) => ({ querySelectorAll: () => divs })
+
+  const good = declaredFigureDescriptors(docOf(div({
+    'data-ojs-name': 'georgia_sample',
+    'data-guides': '1,0 2,0 3,0 4,1 5,1 6,1',
+    'data-x-ticks': '1:10',
+    'data-y-ticks': '0,1',
+    'data-label-by': 'x',
+  })) as never)
+  equal(good.length, 1, 'one declared figure is read')
+  equal(good[0].ojsName, 'georgia_sample', 'the declared name is the OJS base')
+  equal(good[0].key, 'declared:georgia_sample', 'a declared figure owns its own rows and labels')
+  equal(good[0].annotate, false, 'annotations are off unless asked for')
+  equal(good[0].labelBy, 'x', 'label-by is carried through')
+  equal(good[0].lattice.x!.length, 10, 'the x range became ten ticks')
+  equal(
+    good[0].containerSelector,
+    '.canvas-marks[data-ojs-name="georgia_sample"]',
+    'the image is looked up inside the declaring div',
+  )
+
+  const complaints: string[] = []
+  const bad = declaredFigureDescriptors(
+    docOf(
+      div({ 'data-ojs-name': 'has space', 'data-guides': '1,0 2,0 3,0 4,1 5,1 6,1' }),
+      div({ 'data-ojs-name': 'no_guides' }),
+      div({ 'data-ojs-name': 'ok_one', 'data-guides': '1,0 2,0 3,0 4,1 5,1 6,1' }),
+      div({ 'data-ojs-name': 'ok_one', 'data-guides': '1,0 2,0 3,0 4,1 5,1 6,1' }),
+    ) as never,
+    (m: string) => complaints.push(m),
+  )
+  equal(bad.length, 1, 'only the one sound declaration is attached')
+  equal(bad[0].ojsName, 'ok_one', 'and it is the sound one')
+  equal(complaints.length, 3, 'each bad declaration is reported once')
+  equal(
+    complaints.every(m => /canvas-marks figure/.test(m)),
+    true,
+    'every complaint names the figure it is about',
+  )
+  equal(
+    complaints.some(m => /data-guides is required/.test(m)),
+    true,
+    'a missing guides attribute says which attribute is missing',
+  )
+  equal(
+    complaints.some(m => /same data-ojs-name/.test(m)),
+    true,
+    'a duplicate name says the names are the OJS variables',
+  )
 }
 
 console.log('canvasMarksInput.test.mts: ok')
