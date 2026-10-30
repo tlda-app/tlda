@@ -7,6 +7,7 @@ import { createGitProjectSync, safeRefPart } from './git-project-sync.mjs'
 import { createRemoteGitBridge } from './remote-git-bridge.mjs'
 import { historySeedRef } from '../shared/history-seed-ref.mjs'
 import { createGitRemotes } from '../shared/git-remotes.mjs'
+import { nearestEnclosingProjects } from '../shared/project-picker.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { createSourceTimingLog } from '../shared/source-timing-log.mjs'
 import { createStagedIndexWatcher } from './staged-index-watcher.mjs'
@@ -1402,7 +1403,17 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       const alreadyLinked = Boolean(existing && checkoutIdentity(existing.sourceDir) === checkoutIdentity(sourceDir))
       return { linked: alreadyLinked, alreadyLinked, sourceDir: existing?.sourceDir || null, binding: existing }
     },
-    bindingRecords: records,
+    bindingRecords: () => {
+      const bindings = records()
+      const parents = nearestEnclosingProjects(bindings.map(binding => ({
+        project: binding.project, sourceDir: path.resolve(binding.sourceDir),
+      })))
+      return bindings.map(binding => {
+        const candidates = parents.get(binding.project) || []
+        // Equal-root bindings do not establish a unique parent.
+        return candidates.length > 1 ? binding : { ...binding, pickerParent: candidates[0] || null }
+      })
+    },
     boundProjectNames: () => records().map(item => item.project),
     // Live answer to "does this binding have a runtime" — the read that did
     // not exist during the 2026-09-29 outage, when a skipped binding was

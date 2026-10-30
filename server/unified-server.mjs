@@ -689,12 +689,16 @@ function recordDaemonSourceBindings(daemonKey, reported) {
       project: binding.project,
       daemonKey,
       reportedAt,
+      // Display metadata only. Older daemons omit it; directories stay local.
+      ...((binding.pickerParent === null || typeof binding.pickerParent === 'string')
+        ? { pickerParent: binding.pickerParent } : {}),
       ...(binding.kind === 'git' ? { kind: 'git' } : {}),
       ...(binding.kind === 'git' && typeof binding.remote === 'string' ? { remote: binding.remote } : {}),
       ...(binding.kind === 'git' && ['fast-forward', 'auto-merge', 'tlda-project'].includes(binding.mirrorMode) ? { mirrorMode: binding.mirrorMode } : {}),
     }
   }
   writeSourceBindingRegistry(registry)
+  broadcastEvent('projects-updated', {})
 }
 
 function sourceBindingsForProject(project) {
@@ -6661,6 +6665,20 @@ app.locals.fleetStore = fleetStore
 app.locals.sendDaemonEphemeral = sendDaemonEphemeral
 app.locals.sourceRoomDaemon = sourceRoomDaemon
 app.locals.sendProjectSourceDaemon = sendProjectSourceDaemon
+app.locals.projectPickerParents = () => {
+  const parents = {}
+  const byProject = new Map()
+  for (const binding of Object.values(readSourceBindingRegistry().bindings || {})) {
+    if (!Object.hasOwn(binding, 'pickerParent')) continue
+    const candidates = byProject.get(binding.project) || new Set()
+    candidates.add(binding.pickerParent)
+    byProject.set(binding.project, candidates)
+  }
+  for (const [project, candidates] of byProject) {
+    if (candidates.size === 1) parents[project] = [...candidates][0]
+  }
+  return parents
+}
 app.locals.adoptClickedSourceDocument = (project, path) => adoptClickedSourceDocument({
   project, path, bindings: sourceBindingsForProject(project),
   isConnected: key => daemonConnections.has(key),

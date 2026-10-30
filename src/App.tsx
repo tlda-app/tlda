@@ -14,7 +14,8 @@ import { SHAPE_RENDER_ERROR_EVENT, dispatchBuildFailureReport, errorFromShapeRen
 import { BookViewer } from './BookViewer'
 import { DocumentWithLayers } from './classroom/DocumentWithLayers'
 import { IdentityPicker } from './IdentityPicker'
-import { getHeldFleetAgents, searchFleet, sendMessage, useFleetAgents, useFleetIdentity } from './fleet-data-adapter'
+import { getHeldFleetAgents, searchFleet, sendMessage, useFleetAgents, useFleetIdentity, useFleetProjectChoices } from './fleet-data-adapter'
+import { projectPickerRows } from '../shared/project-picker.mjs'
 import { subscribeChat } from './fleet/chat-subscription.mjs'
 import { convertChatEvent } from './fleet/convert-chat-event.mjs'
 import { sendViewingContext } from './fleet/fleet-data.mjs'
@@ -993,6 +994,10 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const agents = useFleetAgents()
   const agentRows = useMemo(() => sortFleetAgentDirectoryRowsByRecency(getFleetAgentDirectoryRows(agents)), [agents])
   const [meta, setMeta] = useState<ProjectMeta>({})
+  const projectChoices = useFleetProjectChoices()
+  const directoryParents = Object.fromEntries(projectChoices
+    .filter(project => project.pickerParent !== undefined)
+    .map(project => [project.name, project.pickerParent]))
   const [telemetryUrl, setTelemetryUrl] = useState<string | null>(null)
   const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set())
   const [starredKeys, setStarredKeys] = useState<Set<string>>(new Set(
@@ -1169,12 +1174,12 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       .filter(collection => baseEntriesByKey[collection.owner])
       .map(collection => [collection.owner, collection]),
   )
-  // Linked members live under their containers, not as top-level rows. A
+  // Without directory metadata, linked members live under their containers. A
   // member of several collections renders under each and still leaves the top
   // level. Unlinked members have no project row anywhere; they render only as
   // container children below, never dropped.
   const groupedNames = Object.values(anchoredByOwner).flatMap(collection =>
-    collection.members.filter(member => member.state === 'linked').map(member => member.name),
+    collection.members.filter(member => member.state === 'linked' && !Object.hasOwn(directoryParents, member.name)).map(member => member.name),
   )
 
   const rowMatches = (key: string, config: DocConfig, extra?: string) =>
@@ -1201,18 +1206,21 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     | { kind: 'container'; owner: string; collection: BookCollection }
     | { kind: 'child'; owner: string; key: string; config: DocConfig; memberTitle: string }
     | { kind: 'unlinked'; owner: string; member: { name: string; title: string; item: string; state: string } }
+  const directoryVisibleKeys = new Set(projectPickerRows(baseEntries.map(([key]) => key), directoryParents,
+    key => rowMatches(key, baseEntriesByKey[key])).map(row => row.project))
   const orderedRows: IndexRow[] = baseEntries.flatMap(([key, config]): IndexRow[] => {
     const rows: IndexRow[] = []
     const collection = anchoredByOwner[key]
     // One entry for the book: the container replaces the owner project row
     // rather than sitting beside it. The owner as a project is not openable
     // from the index — a book is not a project and keeps no project row.
-    const showContainer = !!collection && containerMatches(collection)
+    const showContainer = !!collection && (containerMatches(collection) || directoryVisibleKeys.has(key))
     if (showContainer) {
       rows.push({ kind: 'container', owner: key, collection })
       if (expandedBooks.has(key)) {
         for (const member of collection.members) {
           if (member.state === 'linked') {
+            if (Object.hasOwn(directoryParents, member.name)) continue
             const childConfig = baseEntriesByKey[member.name]
             if (childConfig && rowMatches(member.name, childConfig, member.title)) {
               rows.push({ kind: 'child', owner: key, key: member.name, config: childConfig, memberTitle: member.title })
@@ -1223,7 +1231,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
         }
       }
     }
-    if (!showContainer && !groupedNames.includes(key) && rowMatches(key, config)) rows.push({ kind: 'project', key, config })
+    if (!showContainer && !groupedNames.includes(key) && directoryVisibleKeys.has(key)) rows.push({ kind: 'project', key, config })
     return rows
   })
   // The primary book pins above everything else: its container, its chapters,
@@ -1235,12 +1243,22 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     effectiveCollections.filter(collection => collection.primary).map(collection => collection.owner),
   )
   const rowAnchor = (row: IndexRow): string => row.kind === 'project' ? row.key : row.owner
-  const renderedRows: IndexRow[] = primaryOwners.size === 0
+  const bookOrderedRows: IndexRow[] = primaryOwners.size === 0
     ? orderedRows
     : [...orderedRows.filter(row => primaryOwners.has(rowAnchor(row))), ...orderedRows.filter(row => !primaryOwners.has(rowAnchor(row)))]
+  const directoryRows = projectPickerRows([...new Set(bookOrderedRows.map(rowAnchor))], directoryParents)
+  const rowsByAnchor = new Map<string, IndexRow[]>()
+  for (const row of bookOrderedRows) {
+    const anchor = rowAnchor(row)
+    const rows = rowsByAnchor.get(anchor) || []
+    rows.push(row)
+    rowsByAnchor.set(anchor, rows)
+  }
+  const renderedRows = directoryRows.flatMap(({ project, depth }) =>
+    (rowsByAnchor.get(project) || []).map(row => ({ ...row, depth })))
 
   const visibleEntries = renderedRows
-    .filter((row): row is Extract<IndexRow, { kind: 'project' | 'child' }> => row.kind === 'project' || row.kind === 'child')
+    .filter(row => row.kind === 'project' || row.kind === 'child')
     .map(row => [row.key, row.config] as [string, DocConfig])
   const visibleProjectNames = visibleEntries.map(([key]) => key)
   const visibleProjectKey = visibleProjectNames.join('\n')
@@ -1572,7 +1590,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     })
   }
 
-  const renderProjectRow = (key: string, config: DocConfig, reactKey: string, extraClass = '', displayName?: string) => {
+  const renderProjectRow = (key: string, config: DocConfig, reactKey: string, extraClass = '', displayName?: string, depth = 0) => {
     // A collection-derivation failure surfaces on its owner row unless the
     // server already reports the project broken — it is never hidden behind
     // a healthy sync state, and server breakage keeps its own message.
@@ -1598,7 +1616,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
         onPointerCancel={() => { pointerStart.current = null; setDragPreview(null) }}
         onClick={() => onRowClick(key, config)}
       >
-        <div className="project-index-name">
+        <div className="project-index-name" style={depth ? { paddingLeft: 10 + depth * 18 } : undefined}>
           {isBroken && <span className="picker-health-dot" title={health.error || 'Sync error'} />}
           <a href={`?project=${key}`} onClick={e => e.preventDefault()}>{displayName || config.name || key}</a>
           <span className="picker-date">{relativeTime(meta[key]?.lastBuild || config.lastBuild)}{displayName && displayName !== key ? ` · ${key}` : ''}</span>
@@ -1650,7 +1668,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     )
   }
 
-  const renderContainerRow = (owner: string, collection: BookCollection) => {
+  const renderContainerRow = (owner: string, collection: BookCollection, depth = 0) => {
     const expanded = expandedBooks.has(owner)
     const displayTitle = collection.title || 'Untitled'
     // The container carries the errors the suppressed owner row used to: a
@@ -1670,7 +1688,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
         onClick={() => onOpenBook(collection)}
         title={`Open ${displayTitle} as a continuous book (from ${owner}@${collection.manifestRev.slice(0, 8)})`}
       >
-        <div className="project-index-name">
+        <div className="project-index-name" style={depth ? { paddingLeft: 10 + depth * 18 } : undefined}>
           <span
             className="book-container-fold"
             onClick={(e) => { e.stopPropagation(); toggleBook(owner) }}
@@ -1770,10 +1788,10 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
           </div>
           <div className="project-index-rows">
             {renderedRows.map(row => {
-              if (row.kind === 'container') return renderContainerRow(row.owner, row.collection)
+              if (row.kind === 'container') return renderContainerRow(row.owner, row.collection, row.depth)
               if (row.kind === 'unlinked') return renderUnlinkedRow(row.owner, row.member)
               if (row.kind === 'child') return renderProjectRow(row.key, row.config, `book:${row.owner}:${row.key}`, ' book-child-row', row.memberTitle)
-              return renderProjectRow(row.key, row.config, row.key)
+              return renderProjectRow(row.key, row.config, row.key, '', undefined, row.depth)
             })}
           </div>
         </div>

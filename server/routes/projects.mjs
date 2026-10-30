@@ -267,7 +267,14 @@ function projectReadFilter(req) {
 }
 
 router.get('/', requireRead, async (req, res) => {
-  res.json({ projects: readableProjects(req, await listProjectsWithLifecycleStatus()) })
+  const projects = readableProjects(req, await listProjectsWithLifecycleStatus())
+  const names = new Set(projects.map(project => project.name))
+  const parents = req.app.locals.projectPickerParents?.() || {}
+  res.json({ projects: projects.map(project => ({
+    ...project,
+    ...(Object.hasOwn(parents, project.name)
+      ? { pickerParent: names.has(parents[project.name]) ? parents[project.name] : null } : {}),
+  })) })
 })
 
 // Also declared before `router.use('/:name', …)`, so it carries the gate too.

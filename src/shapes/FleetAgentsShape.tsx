@@ -22,7 +22,8 @@ import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
-import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjects, useFleetIdentity, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetIdentity, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
+import { projectPickerRows } from '../../shared/project-picker.mjs'
 import { dropPillOnTarget } from './FleetPillShape'
 import { deleteFleetPill } from './fleet-pill-forensics'
 import { markFleetPillActive, markFleetPillInactive, transientFleetPillProps } from './fleet-pill-transient'
@@ -631,7 +632,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const { id: userId } = useFleetIdentity()
   // Live project list — re-fetches on the server's `projects-updated` event so a
   // newly-created project shows up here without a manual reload.
-  const projectList = useFleetProjects()
+  const projectChoices = useFleetProjectChoices()
+  const projectList = useMemo(() => projectChoices.map(project => project.name), [projectChoices])
+  const projectParents = useMemo(() => Object.fromEntries(projectChoices.map(project => [project.name, project.pickerParent])), [projectChoices])
   const parsedSpawn = useMemo(() => parseMintInput(spawnDoc), [spawnDoc])
   const spawnAvailabilityProject = parsedSpawn.project || currentDoc
   const spawnModelInfo = useAvailableSpawnModels(userId, { project: spawnAvailabilityProject })
@@ -650,10 +653,12 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     () => activeSpawnOptions(selectedModelOptions, parsedSpawn.options || {}),
     [selectedModelOptions, parsedSpawn.options],
   )
-  const { pos: segPos, candidates: segCandidates } = useMemo(
+  const { pos: segPos, candidates: rawCandidates } = useMemo(
     () => getSegmentCandidates(spawnDoc, projectList, spawnModels, activeOptionSpecs),
     [spawnDoc, projectList, spawnModels, activeOptionSpecs],
   )
+  const projectCandidateRows = useMemo(() => projectPickerRows(projectList, projectParents, project => rawCandidates.includes(project)), [projectList, projectParents, rawCandidates])
+  const segCandidates = segPos === 1 ? projectCandidateRows.filter(row => rawCandidates.includes(row.project)).map(row => row.project) : rawCandidates
   const projectInvalid = useMemo(
     () => projectUnresolvable(spawnDoc, projectList, currentDoc),
     [spawnDoc, projectList, currentDoc],
@@ -1017,11 +1022,13 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                     <span className="fleet-agents-mint-empty">asking daemon…</span>
                   ) : spawnModelInfo.error && segPos === 3 ? (
                     <span className="fleet-agents-mint-empty">models unavailable</span>
-                  ) : segCandidates.length ? segCandidates.map((candidate) => (
+                  ) : segCandidates.length ? (segPos === 1 ? projectCandidateRows : segCandidates.map(project => ({ project, depth: 0 }))).map(({ project: candidate, depth }) => (
                     <button
                       key={candidate}
                       type="button"
                       className={'fleet-agents-mint-choice' + (segCandidates[dropdownIdx] === candidate ? ' is-active' : '')}
+                      style={segPos === 1 ? { marginLeft: depth * 14, flexBasis: `calc(100% - ${depth * 14}px)` } : undefined}
+                      disabled={!rawCandidates.includes(candidate)}
                       onMouseEnter={() => setDropdownIdx(segCandidates.indexOf(candidate))}
                       onMouseDown={(e) => { e.preventDefault(); acceptCandidate(candidate) }}
                     >{candidate}</button>
