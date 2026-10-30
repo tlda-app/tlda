@@ -4,8 +4,8 @@
 # takes the same name from dist-overrides/manifest.webmanifest.
 appName: PIC
 
-# Public course files live on Pages. Keep the app shell until its Pages
-# classroom entry is available; private submitted/solution documents stay here.
+# Public course files live on the course website. Pic provides the classroom
+# submission/sync backend; it does not build or serve public course content.
 serveCourseContent: false
 requireFleetAuthentication: true
 classroomCourseUrl: https://qtm285.github.io/static/
