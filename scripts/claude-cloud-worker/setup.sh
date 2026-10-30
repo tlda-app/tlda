@@ -12,6 +12,13 @@ HOOK="$HOME/.claude/hooks/tlda-tailnet.sh"
 SETTINGS="$HOME/.claude/settings.json"
 PROXY=http://localhost:1055
 
+# join.mjs and the MCP server it starts import the repo's npm dependencies.
+# Lifecycle scripts are skipped because the root prepare script builds the web
+# client, which the MCP server does not use and which aborts in the cloud
+# container. What the MCP server does need from them is run explicitly: the
+# root postinstall's patches, and better-sqlite3's native addon.
+(cd "$REPO" && npm ci --ignore-scripts --no-audit --no-fund && npx patch-package --error-on-fail && npm rebuild better-sqlite3)
+
 mkdir -p "$(dirname "$HOOK")"
 install -m 0755 "$REPO/scripts/claude-cloud-worker/tailnet-hook.sh" "$HOOK"
 
