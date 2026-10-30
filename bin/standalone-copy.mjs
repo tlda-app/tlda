@@ -136,7 +136,9 @@ function hrefsInHtml(html) {
 function hrefsInCss(css) {
   const found = new Set()
   for (const m of css.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)) found.add(m[1])
-  for (const m of css.matchAll(/@import\s+['"]([^'"]+)['"]/g)) found.add(m[1])
+  // Minified CSS writes `@import"./x.css"` with no space, so the space is
+  // optional here; requiring it lost the deck theme's own font stylesheet.
+  for (const m of css.matchAll(/@import\s*['"]([^'"]+)['"]/g)) found.add(m[1])
   return [...found]
 }
 
