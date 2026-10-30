@@ -32,7 +32,7 @@ function remote(app, machine, code) {
     '-C', `node --input-type=module -e ${quote(code)}`], { stdio: ['ignore', 'pipe', 'pipe'] })
 }
 const readPair = (app, machine) => JSON.parse(remote(app, machine,
-  `import {readFileSync} from 'node:fs';const dir='/root/.config/tlda';process.stdout.write(JSON.stringify(Object.fromEntries(['server.yaml','daemon.yaml'].map(f=>[f,readFileSync(dir+'/'+f).toString('base64')]))));`))
+  `import {readFileSync} from 'node:fs';const dir='/app/server/persist/tlda-config';process.stdout.write(JSON.stringify(Object.fromEntries(['server.yaml','daemon.yaml'].map(f=>[f,readFileSync(dir+'/'+f).toString('base64')]))));`))
 
 export function verifyFlyReaderPrecondition(operation) {
   const current = appMachines(operation.app)
@@ -157,7 +157,7 @@ export async function rollbackReaderConfig({ app, machine, transition, originalC
   if (serverHash === transition.serverHash) {
     // The immutable new-image payload retains this operation's exact preimage.
     // Neither private YAML nor credentials travel in command arguments.
-    const code = `import {readFileSync} from 'node:fs';import {applyReaderTransition} from '/app/scripts/fly-reader-config.mjs';const t=JSON.parse(readFileSync('/opt/tlda/reader-transition.json'));console.log(JSON.stringify(applyReaderTransition('/root/.config/tlda',t,{reverse:true})));`
+    const code = `import {readFileSync} from 'node:fs';import {applyReaderTransition} from '/app/scripts/fly-reader-config.mjs';const t=JSON.parse(readFileSync('/opt/tlda/reader-transition.json'));console.log(JSON.stringify(applyReaderTransition('/app/server/persist/tlda-config',t,{reverse:true})));`
     remote(app, machine.id, code)
   }
   const restored = readPair(app, machine.id)
