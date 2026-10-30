@@ -55,13 +55,21 @@ authority before recovery startup and verifies recovery. It does not change
 code, secrets, network exposure or supervision. A dry run changes no role file
 or process. Code deployment remains the existing guarded Git deployment.
 
+The same scoped apply accepts removal of the retired `notifications` section
+alone, for either `--env testing` or `--env preview-store`. It refuses adding or
+changing that section, mixing the removal with another setting change, or
+retiring it when the declared and installed sections differ. Notification
+acknowledgment uses `broker.ackWait`; retirement does not change that setting.
+Apply the cleaned private declaration and verify the installed configuration
+before removing the old section's acceptance from the server schema. The role's
+startup copies its private declarations again, so editing only an installed
+copy does not retire the setting.
+
 A `broker`-only change is also accepted, alone, with the same readback and
-rollback. The schema checks its shape; nothing in this release reads it. It is
-installed before the broker cutover (tlda#17, `docs/messaging-broker.md` on the
-broker branch), so the server before the cutover and the one after it start on
-the same file. Applying it changes no secret and starts no broker: the
-password variable and `nats-server` are the operator's, at the cutover. The
-section the cutover expects:
+rollback. The server reads this section to construct its notification broker
+and daemon link. The role start script starts the declared broker; verification
+checks its health. Applying the section changes no password: the existing
+credential file belongs to the operator. The broker section's shape is:
 
 ```yaml
 broker:
