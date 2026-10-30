@@ -62,8 +62,10 @@ export async function serializePrivatePage(doc, signal, resourcesFactory, select
     if (!selectedCopy || !selected.isConnected) throw new Error('The selected exercise is no longer available.')
     clone.querySelector('body').replaceChildren(selectedCopy)
   }
-  for (const body of clone.querySelectorAll('.callout-collapse')) body.classList.add('show')
-  for (const header of clone.querySelectorAll('.callout-header.collapsed')) { header.classList.remove('collapsed'); header.setAttribute('aria-expanded', 'true') }
+  if (!selected) {
+    for (const body of clone.querySelectorAll('.callout-collapse')) body.classList.add('show')
+    for (const header of clone.querySelectorAll('.callout-header.collapsed')) { header.classList.remove('collapsed'); header.setAttribute('aria-expanded', 'true') }
+  }
   // Retain the submitted form's visible answer content, without controls or
   // submission behavior. No form or executable child enters the reply.
   for (const field of clone.querySelectorAll('input,textarea,select')) {
@@ -177,7 +179,10 @@ export async function serializePrivatePage(doc, signal, resourcesFactory, select
   check()
   const cssW = Math.ceil(selected ? selected.getBoundingClientRect().width : doc.documentElement.clientWidth || host.innerWidth)
   if (!Number.isFinite(cssW) || cssW <= 0) throw new Error('The submitted page has no measurable width.')
-  const cssH = await tools.measuredHeight(doc, html, cssW, signal)
+  // Marking retains the already measurable callout's live layout. The normal
+  // measurement helper inserts a temporary iframe into its supplied document;
+  // that is appropriate only in the isolated full-page export frame.
+  const cssH = selected ? Math.ceil(selected.getBoundingClientRect().height) : await tools.measuredHeight(doc, html, cssW, signal)
   check()
   if (!Number.isFinite(cssH) || cssH <= 0) throw new Error('The submitted page has no measurable height.')
   return { html, cssW, cssH, linked: [], answerIds: [...clone.querySelectorAll('[id^="ans-"]')].map(element => element.id) }

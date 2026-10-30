@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import Database from 'better-sqlite3'
@@ -13,6 +13,7 @@ import { createClassroomBackend } from '../server/classroom-app.mjs'
 import { syncSchema, flushAllRooms } from '../server/lib/sync-rooms.mjs'
 import { studentOverlayRoomId } from '../shared/classroom-rooms.mjs'
 import { transitionMacRoleConfig } from '../cli/lib/config-apply-mac-role.mjs'
+import { classroomFfmpegBinary } from '../server/lib/recording-audio-clip.mjs'
 
 const snapshot = process.env.CLASSROOM_INTAKE_DB_SNAPSHOT
 const builtZip = process.env.CLASSROOM_INTAKE_BUILT_ZIP
@@ -291,14 +292,28 @@ test('independent Classroom receives a real hand-in and refuses other persons wi
     const publishedAudio = await request(lecturePath + '/audio', 'owner', { headers: { range: 'bytes=0-31' } })
     assert.equal(publishedAudio.status, 206); assert.ok((await publishedAudio.arrayBuffer()).byteLength)
     const intervalAudio = join(filesRoot, publicDocument, 'recordings', 'publication', `${lectureId}.audio`)
-    const decoded = execFileSync(process.env.FFMPEG || 'ffmpeg', ['-v', 'error', '-i', intervalAudio,
+    const ffmpeg = classroomFfmpegBinary()
+    const decoded = execFileSync(ffmpeg, ['-v', 'error', '-i', intervalAudio,
       '-f', 's16le', '-ac', '1', '-ar', '16000', 'pipe:1'], { maxBuffer: 16 * 1024 * 1024 })
     const decodedMs = decoded.length / (16000 * 2) * 1000
     assert.ok(decodedMs > 0 && decodedMs <= interval.endMs + 100, `Decoded interval duration ${decodedMs} ms`)
+    const ffprobe = dirname(ffmpeg) === '.' ? 'ffprobe' : join(dirname(ffmpeg), 'ffprobe')
+    const packets = JSON.parse(execFileSync(ffprobe, ['-v', 'error', '-show_packets', '-show_entries',
+      'packet=pts_time,duration_time', '-of', 'json', rawLecturePath], { encoding: 'utf8' })).packets
+    const selectedPackets = packets.map(packet => ({ start: Number(packet.pts_time) * 1000,
+      end: (Number(packet.pts_time) + Number(packet.duration_time)) * 1000 }))
+      .filter(packet => Number.isFinite(packet.start) && Number.isFinite(packet.end)
+        && packet.start < interval.endMs && packet.end > interval.startMs)
+    assert.ok(selectedPackets.length > 0, 'The selected source interval contains actual audio packets')
+    const availableTimelineMs = Math.min(interval.endMs, Math.max(...selectedPackets.map(packet => packet.end))) - interval.startMs
+    const format = JSON.parse(execFileSync(ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', intervalAudio], { encoding: 'utf8' })).format
+    const outputTimelineMs = Number(format.duration) * 1000
+    assert.ok(Number.isFinite(outputTimelineMs) && Math.abs(outputTimelineMs - availableTimelineMs) <= 80,
+      `The clip timeline ${outputTimelineMs} ms must preserve the source packet span ${availableTimelineMs} ms, including its gaps`)
     assert.equal(digest(fs.readFileSync(rawLecturePath)), rawBeforePublish, 'Publication never replaces the raw audio')
     assert.equal(digest(fs.readFileSync(join(filesRoot, sticky.props.doc, 'recordings', `${sticky.props.recordingId}.json`))), digest(originalMeta))
     assert.equal(digest(fs.readFileSync(join(filesRoot, sticky.props.doc, 'recordings', `${sticky.props.recordingId}.audio`))), digest(audioBytes))
-    t.diagnostic(JSON.stringify({ intervalMs: interval.endMs, decodedMs, originalAudioSha256: rawBeforePublish,
+    t.diagnostic(JSON.stringify({ intervalMs: interval.endMs, decodedMs, availableTimelineMs, outputTimelineMs, originalAudioSha256: rawBeforePublish,
       publishedAudioSha256: digest(fs.readFileSync(intervalAudio)), rawUnchanged: true }))
     for (const who of ['foreign', 'anonymous']) {
       const denied = await request(lecturePath, who); assert.equal(denied.status, 403); await denied.arrayBuffer()

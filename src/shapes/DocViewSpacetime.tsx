@@ -34,6 +34,7 @@ import {
   type TimeControlsMode,
 } from '../recording/docViewPlayback'
 import type { DocViewPlayback } from '../recording/useDocViewPlayback'
+import { RecordingDocumentContext } from '../recording/RecordingDocumentContext'
 import './DocViewSpacetime.css'
 
 /** The replayed document, in the doc-view's frame. */
@@ -49,14 +50,14 @@ export function DocViewSpacetimeBody({ playback, height }: { playback: DocViewPl
   }
   return (
     <div className="docview-spacetime-canvas" style={{ height }}>
-      <Tldraw
+      <RecordingDocumentContext.Provider value={meta?.doc || null}><Tldraw
         store={store}
         shapeUtils={shapeUtils}
         licenseKey={LICENSE_KEY}
         hideUi
         forceMobile
         onMount={onEditorMount}
-      />
+      /></RecordingDocumentContext.Provider>
     </div>
   )
 }

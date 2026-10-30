@@ -25,6 +25,7 @@ import { solutionOffsetForSavedMarking } from '../classroom/markingSnapshot'
 import type { StickyAnchor } from '../classroom/stickyAnchor'
 import { PDF_EXPORT_OPTIONS, STICKY_PLAYER_OVERRIDES, registerStickyPlayer, stickyPlayerBackground } from '../sticky/playerEditors'
 import { ExportPlayback } from '../recording/exportPlayback'
+import { RecordingDocumentContext } from '../recording/RecordingDocumentContext'
 
 /**
  * The document's utils with culling off.
@@ -355,7 +356,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
       data-native-marking={nativeMarking ? 'true' : undefined} style={{ width: w, height: h }}>
       <div className="tlda-av-sticky-ink" style={{ height: inkH, background: marked && playerEditor ? stickyPlayerBackground(playerEditor) : undefined }}>
         {store && shapeUtils ? (
-          <InPlayer.Provider value={{ events: meta?.events ?? [], currentMs, playing }}>
+          <RecordingDocumentContext.Provider value={doc}><InPlayer.Provider value={{ events: meta?.events ?? [], currentMs, playing }}>
             <Tldraw
               store={store}
               user={playerUser}
@@ -367,7 +368,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
               components={PLAYER_COMPONENTS}
               onMount={player => { playback.onEditorMount(player); setPlayerEditor(player) }}
             />
-          </InPlayer.Provider>
+          </InPlayer.Provider></RecordingDocumentContext.Provider>
         ) : (
           <span className="tlda-av-sticky-status" role={loadError || !recordingId ? 'alert' : 'status'}>
             {loadError || (!recordingId ? 'This feedback has no recording reference.'

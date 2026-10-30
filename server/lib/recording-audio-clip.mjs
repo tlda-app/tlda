@@ -1,20 +1,34 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const FFMPEG_BIN = process.env.FFMPEG || 'ffmpeg'
 
-function runFfmpeg(args) {
+function runFfmpeg(args, binary = FFMPEG_BIN) {
   return new Promise((resolve, reject) => {
-    const child = spawn(FFMPEG_BIN, args)
+    const child = spawn(binary, args)
     let stderr = ''
     child.stderr.on('data', (chunk) => { stderr += chunk.toString() })
     child.on('error', reject)
     child.on('close', (code) => {
       if (code === 0) resolve()
-      else reject(new Error(`${FFMPEG_BIN} exited ${code}: ${stderr.slice(-500)}`))
+      else reject(new Error(`${binary} exited ${code}: ${stderr.slice(-500)}`))
     })
   })
+}
+
+/** The independent Darwin Classroom role carries its reviewed candidate-local runtime. */
+export function classroomFfmpegBinary({ env = process.env, platform = process.platform, arch = process.arch } = {}) {
+  if (env.FFMPEG) return env.FFMPEG
+  return platform === 'darwin' && arch === 'arm64'
+    ? fileURLToPath(new URL('../../node_modules/.cache/classroom-audio/9.0.2-opus-1.6.1/prefix/bin/ffmpeg', import.meta.url))
+    : 'ffmpeg'
+}
+
+export function createClassroomAudioMaterializer() {
+  const binary = classroomFfmpegBinary()
+  return (directory, id, interval) => materializeRecordingAudioClip(directory, id, interval, args => runFfmpeg(args, binary))
 }
 
 export async function materializeRecordingAudioClip(

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { installPrivateExercisePreparation, installPrivatePageCapture, serializePrivatePage, sameCaptureIdentity } from '../shared/private-page-capture.mjs'
 import { privatePageCaptureScript } from '../server/lib/private-page-capture.mjs'
+import { snapshotResources } from '../shared/html-snapshot-resources.mjs'
 
 const identity = { documentKey: 'submission', file: 'work.html', resolvedFile: 'work.html', pageSha256: 'a'.repeat(64), build: null }
 const requestId = '01234567-89ab-4cde-8fab-0123456789ab'
@@ -62,7 +63,7 @@ test('selected snapshot carries only the exact callout and never changes the act
   }).window
   await tick()
   const target = host.document.getElementById('ans-exr-one')
-  target.getBoundingClientRect = () => ({ width: 480 })
+  target.getBoundingClientRect = () => ({ width: 480, height: 200 })
   for (const image of target.querySelectorAll('img')) {
     Object.defineProperty(image, 'complete', { value: true }); Object.defineProperty(image, 'naturalWidth', { value: 30 })
   }
@@ -78,8 +79,37 @@ test('selected snapshot carries only the exact callout and never changes the act
     const copy = await serializePrivatePage(host.document, new AbortController().signal, resources, target)
     assert.equal(copy.cssW, 480); assert.equal(copy.cssH, 200)
     assert.deepEqual(sources, ['https://backend.example/docs/submission/answer.png'])
-    assert.match(copy.html, /Exact answer/); assert.match(copy.html, /callout-collapse show/)
+    assert.match(copy.html, /Exact answer/); assert.doesNotMatch(copy.html, /callout-collapse show/)
     assert.doesNotMatch(copy.html, /Other student material|other.png|loading="lazy"/)
     assert.equal(host.document.documentElement.outerHTML, before)
   } finally { host.close() }
+})
+
+test('selected capture uses real resource helpers without even transient reader DOM mutation', async () => {
+  const host = new JSDOM('<div class="callout" id="ans-exr-one"><p>Retained answer</p></div>', {
+    url: 'https://backend.example/docs/submission/work.html',
+  }).window
+  await tick()
+  const target = host.document.getElementById('ans-exr-one')
+  target.getBoundingClientRect = () => ({ width: 480, height: 200 })
+  const changes = []
+  const observe = new host.MutationObserver(records => changes.push(...records))
+  observe.observe(host.document.body, { childList: true, subtree: true, attributes: true })
+  try {
+    const before = host.document.documentElement.outerHTML
+    const result = await serializePrivatePage(host.document, new AbortController().signal, snapshotResources, target)
+    await tick()
+    assert.equal(result.cssH, 200); assert.equal(changes.length, 0)
+    assert.equal(host.document.documentElement.outerHTML, before)
+    // Positive control: the actual legacy measuring helper inserts/removes a
+    // frame. Observing final HTML alone would miss precisely this mutation.
+    const abort = new AbortController()
+    const measured = snapshotResources(host).measuredHeight(host.document, result.html, 480, abort.signal).catch(error => {
+      assert.match(error.message, /cancelled/)
+    })
+    await tick(); abort.abort()
+    await measured; await tick()
+    assert.ok(changes.some(record => [...record.addedNodes].some(node => node.nodeName === 'IFRAME')))
+    assert.equal(host.document.documentElement.outerHTML, before)
+  } finally { observe.disconnect(); host.close() }
 })

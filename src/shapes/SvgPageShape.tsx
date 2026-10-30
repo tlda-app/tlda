@@ -22,6 +22,7 @@ import { ProjectContext } from '../PanelContext'
 import { SPATIAL_MAP_ZOOM } from '../spatialDocumentWorld'
 import { getOptionalVisibilityViewport, useVisibilityViewportId } from './useIsInViewport'
 import { fetchCachedSvgPage } from '../pageSvgCache'
+import { scaleSvgPage } from '../svgPageSurface'
 
 export class SvgPageShapeUtil extends BaseBoxShapeUtil<any> {
   static override type = 'svg-page' as const
@@ -365,11 +366,7 @@ function SvgPageComponent({ shape }: { shape: any }) {
 
     // Scale the SVG to fill the shape bounds
     const svgEl = el.querySelector('svg')
-    if (svgEl) {
-      svgEl.setAttribute('width', '100%')
-      svgEl.setAttribute('height', '100%')
-      svgEl.style.display = 'block'
-    }
+    scaleSvgPage(svgEl)
 
     // Inject space characters between positioned SVG text fragments so native
     // browser text selection produces readable text (with word breaks).

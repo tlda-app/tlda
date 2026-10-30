@@ -318,7 +318,9 @@ node scripts/imac-role/role-client-refresh.mjs prepare --baseline <copy of live 
 
 It refuses unless the only differences are `app.html` plus added, non-map
 `assets/` files equal to the build's bytes, and unless the shell's private
-config is unchanged. It prints the baseline and prepared roots.
+config is unchanged except for the destination's explicit `frontend` selection
+(`tlda` or `classroom`). Backend endpoints and every other field must remain
+unchanged. It prints the baseline and prepared roots.
 
 Transfer the prepared tree beside the live one (for example with `rsync -a
 --delay-updates` to `static-site.<name>-incoming`). Then, on the role machine,

@@ -6,8 +6,9 @@ import { HtmlSnapshotShapeUtil } from '../shapes/HtmlSnapshotShape'
 import { ZoomableImageShapeUtil } from '../shapes/ZoomableImageShape'
 import { SvgFigureShapeUtil } from '../shapes/SvgFigureShape'
 import { ClassroomMathNoteShapeUtil } from './ClassroomMathNoteShape'
+import { ClassroomSvgPageShapeUtil } from './ClassroomSvgPageShape'
 
-const visible = [ClassroomPageShapeUtil, AvStickyShapeUtil, HtmlSnapshotShapeUtil, ZoomableImageShapeUtil, SvgFigureShapeUtil, ClassroomMathNoteShapeUtil]
+const visible = [ClassroomPageShapeUtil, ClassroomSvgPageShapeUtil, AvStickyShapeUtil, HtmlSnapshotShapeUtil, ZoomableImageShapeUtil, SvgFigureShapeUtil, ClassroomMathNoteShapeUtil]
 const rendered = new Set<string>(visible.map(Util => Util.type))
 
 /** Preserve the existing room schema without mounting unrelated writing/fleet UI. */

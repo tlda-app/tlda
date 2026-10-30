@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { assemblePublishedSitePreview, patchStagedTreeForDestination } from '../server/lib/publish-copy.mjs'
+import { prepare } from '../scripts/imac-role/role-client-refresh.mjs'
 
 const site = process.env.CLASSROOM_FRONTEND_SITE
 const distDir = fileURLToPath(new URL('../dist', import.meta.url))
@@ -19,7 +20,7 @@ test('ordinary real-course refresh preserves the declared Classroom frontend and
   const documentEntries = Object.entries(JSON.parse(await readFile(join(site, 'manifest.json'), 'utf8')).documents)
   assert.equal(documentEntries.length, 1)
   const document = { name: documentEntries[0][0], record: documentEntries[0][1] }
-  const config = async (name, frontend) => {
+  const config = async (name, frontend, host = name, backend = 'backend') => {
     const dir = join(root, name)
     await mkdir(dir)
     await writeFile(join(dir, 'server.yaml'), '')
@@ -27,12 +28,12 @@ test('ordinary real-course refresh preserves the declared Classroom frontend and
   default: reader
   values:
     reader:
-      database: https://backend.example
-      store: https://backend.example
+      database: https://${backend}.example
+      store: https://${backend}.example
       licenseKey: ""
       pages: files
       basePath: /
-      publicationUrl: https://${name}.example/
+      publicationUrl: https://${host}.example/
 ${frontend ? `      frontend: ${frontend}\n` : ''}`)
     return dir
   }
@@ -55,6 +56,14 @@ ${frontend ? `      frontend: ${frontend}\n` : ''}`)
   await assemblePublishedSitePreview({ siteDir: site, into: control, distDir,
     configDir: writingConfig, document, courseId: 'course-test' })
   assert.ok((await readFile(join(control, 'app.html'), 'utf8')).includes(writingEntry))
+  const clientConfig = await config('client-transition', 'classroom', 'writing')
+  const prepared = join(root, 'client-only-prepared')
+  const refreshed = await prepare({ baseline: control, dist: distDir, configDir: clientConfig, into: prepared })
+  assert.ok((await readFile(join(prepared, 'app.html'), 'utf8')).includes(classroomEntry))
+  assert.ok(refreshed.added.every(file => file.startsWith('assets/')))
+  const foreignConfig = await config('wrong-backend-destination', 'classroom', 'writing', 'other-backend')
+  await assert.rejects(prepare({ baseline: control, dist: distDir, configDir: foreignConfig,
+    into: join(root, 'refused-client-only') }), /private config differs/)
   const before = await readFile(join(into, 'app.html'))
   await assert.rejects(patchStagedTreeForDestination({ staging: into, distDir, configDir: classroomConfig,
     publicationConfigDir: writingConfig, document }), /same frontend/)

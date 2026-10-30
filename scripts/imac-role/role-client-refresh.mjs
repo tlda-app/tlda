@@ -6,7 +6,7 @@
 //            the live tree and a client build, and refuse unless the only
 //            differences are app.html plus added, non-map assets/ files that
 //            equal the build's bytes and the shell's private config is
-//            unchanged.
+//            unchanged, apart from its explicitly declared frontend selection.
 //   swap     (on the serving machine) retain the live tree under its root
 //            hash, then put the incoming tree in its place with the existing
 //            swapPreviewCopyIntoPlace, holding the same locks the preview
@@ -77,7 +77,12 @@ export async function prepare({ baseline, dist, configDir, into }) {
     const added = clientOnlyDifference(before, after, await previewManifest(dist))
     const oldConfig = shellConfig(await readFile(join(baseline, 'app.html'), 'utf8'))
     const newConfig = shellConfig(await readFile(join(into, 'app.html'), 'utf8'))
-    if (JSON.stringify(newConfig) !== JSON.stringify(oldConfig)) throw new Error(`the shell's private config differs from the baseline's; ${configDir} is not this tree's configuration`)
+    // Frontend is the selected client composition, not backend authority. Its
+    // validated destination declaration may change during a client-only
+    // cutover; every endpoint, credential policy and other config field must
+    // still equal the served baseline exactly.
+    const withoutFrontend = ({ frontend: _selection, ...authority }) => authority
+    if (JSON.stringify(withoutFrontend(newConfig)) !== JSON.stringify(withoutFrontend(oldConfig))) throw new Error(`the shell's private config differs from the baseline's; ${configDir} is not this tree's configuration`)
     if (await root(baseline) !== before.rootSha256) throw new Error(`baseline ${baseline} changed while preparing`)
     return { baselineRoot: before.rootSha256, preparedRoot: after.rootSha256, prepared: into, files: after.files.length, added }
   } catch (error) {

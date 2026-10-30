@@ -22,7 +22,7 @@ import { initSyncRooms, getOrCreateRoom, getRoomRecords, getShapesAt, listActive
 import { readBuildInfo } from './lib/build-info.mjs'
 import { readDocumentManifest } from './lib/document-manifest.mjs'
 import { classroomRecordingCourse } from './lib/classroom-recording-access.mjs'
-import { materializeRecordingAudioClip } from './lib/recording-audio-clip.mjs'
+import { createClassroomAudioMaterializer } from './lib/recording-audio-clip.mjs'
 
 /** A Classroom-only process: explicit storage, existing persons and room schema. */
 export function createClassroomBackend({ database, filesRoot, roomsRoot, readerUrls = [], buildInfoPath }) {
@@ -167,7 +167,7 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, readerU
     next()
   })
   const recordings = createRecordingRouter({ projectDir: files.projectDir, readProject: files.readProject,
-    standaloneClassroom: true, materializeAudioClip: materializeRecordingAudioClip })
+    standaloneClassroom: true, materializeAudioClip: createClassroomAudioMaterializer() })
   recordings.param('id', (_req, res, next, id) => /^[A-Za-z0-9_-]{1,128}$/.test(id) ? next() : res.status(400).json({ error: 'Invalid recording id' }))
   projects.use(recordings)
   projects.get('/:name/shapes', async (req, res) => {
