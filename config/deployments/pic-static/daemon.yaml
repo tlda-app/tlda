@@ -1,7 +1,6 @@
 # Daemon/environment authority for the pic-static file-server deployment.
 #
-# Same story as server.yaml beside it: nothing reads this — there is no
-# daemon, no fleet store, no task doc on a file server. It exists only so
-# the entrypoint's config check passes and the boot continues to the
-# static branch.
+# The shared entrypoint requires and installs this file beside server.yaml
+# before starting unified-server. This empty object declares no environment
+# overrides; it does not establish that the deployment has no fleet store.
 {}

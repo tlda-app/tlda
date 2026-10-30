@@ -49,10 +49,9 @@ export const DAEMON_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   'agentCap',
   'terminalInputAllowed',
   // Named subscription sets, in the `{ default, values }` form `models:` and
-  // `environments:` use. Additive only — an agent's reachability comes from the
-  // floor in shared/subscriptions.mjs, not from here, so a machine without this
-  // key (or without a daemon.yaml at all, which is the Fly server) still
-  // notifies everyone.
+  // `environments:` use. Added to the ordinary direct/group slots at mint by
+  // shared/subscriptions.mjs. Delivery matches persisted subscription rows;
+  // there is no enforced floor, and an agent may unsubscribe from any slot.
   'subscriptions',
   // The reread notice (docs/spec/reread-notice.md): `{ text, surfaces,
   // editExtensions }`, read by getRereadNotice(). Absent = Skip's test verbatim
@@ -159,9 +158,9 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   'cloudMachines',
   // The message broker (tlda#17): `{ url, maxBytes, maxAge, duplicateWindow,
   // ackWait }` required, `user` + `passwordEnv` and `clientWebsocketUrl`
-  // optional. Nothing in this release reads it. It ships before the server
-  // that does, like `cloudMachines`, so the broker section can be installed
-  // first and both that server and the one before it start on the same file.
+  // optional. unified-server constructs the notification broker and daemon
+  // broker link from this section. Without it, mail remains readable in the
+  // inbox but agents receive no broker notifications and daemons cannot connect.
   'broker',
   // IANA zone name (e.g. "America/New_York") that human-readable times render
   // in. DISPLAY ONLY — stored timestamps stay UTC. Read by getDisplayTimeZone()

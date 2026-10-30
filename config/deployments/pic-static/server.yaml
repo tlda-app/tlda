@@ -1,8 +1,6 @@
 # Server settings for the pic-static file-server deployment.
 #
-# The box is not a tlda server: the entrypoint serves the static directory
-# directly and never starts unified-server, so none of these settings are
-# read. This file exists only because the entrypoint requires it to boot
-# (it refuses to start without server.yaml + daemon.yaml for the named
-# deployment). Keep it empty-shaped rather than deleting it.
+# The shared entrypoint requires and installs both configuration files and
+# starts unified-server. This empty object declares no server overrides;
+# the deployment name does not select a static-only entrypoint.
 {}

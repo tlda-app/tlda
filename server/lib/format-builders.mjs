@@ -3,9 +3,9 @@
  * adapter runs inside.
  *
  * Each builder copies source → output, generates page-info.json, and returns a
- * document manifest. It does NOT update the project record, publish the
- * manifest or signal a reload: `buildDocument()` owns those, and this file said
- * otherwise until the cutover moved them.
+ * document manifest. HTML and slides builders also report project build status
+ * through the build reporter. `buildDocument()` owns manifest publication and
+ * the common completion path, including finalization and reload notification.
  */
 
 import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, cpSync } from 'fs'

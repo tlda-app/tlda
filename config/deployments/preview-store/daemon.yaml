@@ -41,9 +41,8 @@ environments:
       # document assets and shape sync
       store: https://pic.cormorant-matrix.ts.net:8443
 
-      # Same host as the site, so the licence bound to
-      # *.cormorant-matrix.ts.net covers it -- which is the whole reason this is
-      # a port rather than a box. Same key as every other box on this tailnet
+      # The licence covers *.cormorant-matrix.ts.net; it does not require the
+      # preview store to share a hostname. Same key as other boxes on this tailnet
       # (config/deployments/pic/daemon.yaml); it is a client-side value shipped
       # to every browser, not a secret.
       #
