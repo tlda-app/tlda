@@ -169,10 +169,10 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, readerU
   })
   const recordings = createRecordingRouter({ projectDir: files.projectDir, readProject: files.readProject,
     standaloneClassroom: true, materializeAudioClip: createClassroomAudioMaterializer(),
-    sendRecordedSvg: async (req, res, recording, next) => {
+    sendRecordedSvg: async (req, res, recording, next, interval = null) => {
       try {
         const name = req.params.name
-        const retained = await retainedRecordingSvg({ filesRoot, documentKey: name, recording,
+        const retained = await retainedRecordingSvg({ filesRoot, documentKey: name, recording, interval,
           shapeId: req.query.shape, version: req.query.version })
         // Reuse the current exact page/solution gate as well as the recording
         // gate above. A saved recording never grants another page or project.

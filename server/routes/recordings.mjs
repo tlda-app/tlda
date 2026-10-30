@@ -359,7 +359,7 @@ export function createRecordingRouter({ projectDir, readProject, materializeAudi
       const dir = recordingsDir(req.params.name)
       const publication = readRecordingPublication(dir, req.params.id)
       if (publication?.state !== 'published') return res.status(404).json({ error: 'Recording not found' })
-      return sendRecordedSvg(req, res, clipRecordingData(readRecordingMeta(dir, req.params.id), publication), next)
+      return sendRecordedSvg(req, res, readRecordingMeta(dir, req.params.id), next, publication)
     })
   }
 

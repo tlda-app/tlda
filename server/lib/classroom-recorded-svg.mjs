@@ -12,9 +12,9 @@ async function directories(root) {
 }
 
 /** Read an existing immutable build. No source lookup, build or latest fallback. */
-export async function retainedRecordingSvg({ filesRoot, documentKey, recording, shapeId, version }) {
+export async function retainedRecordingSvg({ filesRoot, documentKey, recording, shapeId, version, interval = null }) {
   if (recording?.doc !== documentKey || !/^[a-f0-9]{7,40}$/i.test(version || '')) throw unavailable('The saved SVG page has no matching recording document/version.')
-  const identities = recordedSvgPages(recording, shapeId).filter(page => page.shapeId === shapeId
+  const identities = recordedSvgPages(recording, shapeId, interval).filter(page => page.shapeId === shapeId
     && page.version === version)
   if (!identities.length) throw unavailable('This SVG page/version is not present in the readable saved recording.')
   const unique = [...new Map(identities.map(page => [JSON.stringify(page), page])).values()]
