@@ -128,6 +128,7 @@ import { createHeldNotifications } from './lib/held-notifications.mjs'
 import { startDaemonBrokerLink } from './lib/daemon-broker-link.mjs'
 import { createCliQueue, createRoutineFire } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
+import { cloudLoginRouteForAgent } from './lib/cloud-login-route.mjs'
 import { createCloudJoin } from './lib/cloud-join.mjs'
 import { createCloudSessionReader } from './lib/claude-cloud-session-access.mjs'
 import { createCloudLaunch } from './lib/cloud-launch.mjs'
@@ -8099,6 +8100,9 @@ async function dispatchFleetWsMessage(ws, msg) {
           let replayRoute
           try {
             replayRoute = loginDaemonRouteProof(msg)
+            // Compared against the recorded route, so it has to be the route
+            // normal login would have recorded for this agent.
+            if (replayRoute) replayRoute = cloudLoginRouteForAgent(replayRoute, await fleetStore.getAgent(msg.agent_id), serverRuntimeConfig.cloudMachines || {})
           } catch (e) {
             sendFleetResponseFrame(ws, { id, error: { message: e.message || String(e) } })
             msg._fleetReplied = true
@@ -8677,11 +8681,9 @@ async function dispatchFleetWsMessage(ws, msg) {
       // ownership-verified operator correction), not a stale client setting.
       if (existing.metadata?.cloud_session_id && Object.hasOwn(serverRuntimeConfig.cloudMachines || {}, existing.metadata.cloud_machine)) {
         const account = existing.metadata.cloud_machine
-        const requestedMachine = routeProof.daemon_key.split(':')[0]
-        if (!Object.hasOwn(serverRuntimeConfig.cloudMachines, requestedMachine)) {
-          error('A joined cloud session cannot log in through a local machine route'); return
-        }
-        routeProof = { ...routeProof, daemon_key: `${account}:${routeProof.daemon_key.split(':')[1]}` }
+        try {
+          routeProof = cloudLoginRouteForAgent(routeProof, existing, serverRuntimeConfig.cloudMachines || {})
+        } catch (e) { error(e.message || String(e)); return }
         if (metadata?.cloud_machine !== undefined && metadata.cloud_machine !== account) {
           error('Login cannot change a joined cloud account association'); return
         }
