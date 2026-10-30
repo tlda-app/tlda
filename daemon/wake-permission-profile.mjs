@@ -1,3 +1,15 @@
+import { isDeepStrictEqual } from 'node:util'
+
+export function assertWakeModelPermissionRequest({ facts = {}, wakeParams = {}, ledgerGrant = null } = {}) {
+  if (!wakeParams.model || wakeParams.model === facts.launchRecipe?.model) return
+  const requestedGrants = ['permissionGrant', 'permission_grant']
+    .filter(key => Object.hasOwn(wakeParams, key))
+    .map(key => wakeParams[key])
+  if (!ledgerGrant || requestedGrants.some(grant => !isDeepStrictEqual(grant, ledgerGrant))) {
+    throw Object.assign(new Error('wake refused: model continuation must preserve the existing durable grant; change permissions in a separate operation'), { permanent: true })
+  }
+}
+
 // The durable grant is the daemon permission ledger row. The launch recipe holds
 // what was ASKED FOR at mint and what the spawner clamp allowed at that instant,
 // and it is never rewritten — so reading it ahead of the ledger made every later
@@ -13,6 +25,7 @@ export function compileWakePermissionProfile({
   withDaemonModelAliases,
   compilePermissionGrant,
 } = {}) {
+  assertWakeModelPermissionRequest({ facts, wakeParams, ledgerGrant })
   const cwd = facts.launchRecipe?.cwd || facts.processState?.cwd || process.cwd()
   const permissionGrant = wakeParams.permissionGrant
     || wakeParams.permission_grant

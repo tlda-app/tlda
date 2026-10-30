@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { resolveLaunchModelSpec } from '../agent-launch/models.mjs'
 import { resolveClaudeSessionBase } from '../agent-launch/resume.mjs'
 import { compilePermissionGrant, permissionSetLte } from '../server/lib/permission-grants.mjs'
+import { assertWakeModelPermissionRequest } from './wake-permission-profile.mjs'
 
 // An explicit selection changes this launch, never the durable mint recipe.
 // An ordinary wake (including an assertion of its saved alias) still replays
@@ -62,9 +63,10 @@ export function assertWakeModelGrant({ override, permissionGrant, permissionSet,
   }
 }
 
-export async function validateWakeModelContinuation({ facts, requestedModel, config, permissionGrant, processAlive } = {}) {
+export async function validateWakeModelContinuation({ facts, requestedModel, wakeParams = {}, config, permissionGrant, processAlive } = {}) {
   const override = resolveWakeModelOverride({ facts, requestedModel, config })
   if (!override) return
+  assertWakeModelPermissionRequest({ facts, wakeParams: { ...wakeParams, model: requestedModel }, ledgerGrant: permissionGrant })
   const cwd = facts.launchRecipe.cwd
   assertWakeModelGrant({ override, permissionGrant, permissionSet: permissionGrant ? compilePermissionGrant(config, permissionGrant, { cwd }) : null, config, cwd })
   if (await processAlive(facts)) {

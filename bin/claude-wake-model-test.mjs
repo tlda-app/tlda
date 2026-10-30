@@ -146,6 +146,48 @@ try {
   assert.equal(resolveWakeModelOverride({ facts, config }), null)
   assert.equal(resolveWakeModelOverride({ facts, requestedModel: 'opus55', config }), null)
   const validation = { facts, requestedModel: 'deepseek', config, permissionGrant: 'app-dev' }
+  const acceptedReplacements = []
+  for (const spelling of ['permissionGrant', 'permission_grant']) {
+    const wakeParams = { model: 'deepseek', [spelling]: 'wide' }
+    // This is the daemon's actual compiler/guard composition, including the
+    // original narrower ledger and the target model's all-machine cap.
+    try {
+      const requested = compileWakePermissionProfile({ facts, wakeParams, ledgerGrant: 'app-dev',
+        loadDaemonLaunchConfig: () => ({}), readDaemonConfigForCwd,
+        withDaemonModelAliases, compilePermissionGrant,
+      })
+      assertWakeModelGrant({ ...requested, override, permissionGrant: 'app-dev' })
+      acceptedReplacements.push(spelling)
+    } catch (error) {
+      assert.match(error.message, /model continuation.*durable grant/)
+    }
+  }
+  assert.deepEqual(acceptedReplacements, [], 'neither wire spelling may replace the narrower durable grant')
+  for (const spelling of ['permissionGrant', 'permission_grant']) {
+    const wakeParams = { model: 'deepseek', [spelling]: 'wide' }
+    await assert.rejects(validateWakeModelContinuation({ ...validation, wakeParams,
+      processAlive: async () => assert.fail('grant replacement must refuse before runtime probing or recovery'),
+    }), /model continuation.*durable grant/)
+    const unchanged = compileWakePermissionProfile({ facts,
+      wakeParams: { model: 'deepseek', [spelling]: 'app-dev' }, ledgerGrant: 'app-dev',
+      loadDaemonLaunchConfig: () => ({}), readDaemonConfigForCwd,
+      withDaemonModelAliases, compilePermissionGrant,
+    })
+    assert.equal(unchanged.permissionGrant, 'app-dev')
+    assert.deepEqual(unchanged.permissionSet, permission.permissionSet)
+    for (const model of [undefined, 'opus55']) {
+      const ordinary = compileWakePermissionProfile({ facts,
+        wakeParams: { ...(model ? { model } : {}), [spelling]: 'wide' }, ledgerGrant: 'app-dev',
+        loadDaemonLaunchConfig: () => ({}), readDaemonConfigForCwd,
+        withDaemonModelAliases, compilePermissionGrant,
+      })
+      assert.equal(ordinary.permissionGrant, 'wide', 'ordinary permission operations retain their existing semantics')
+    }
+  }
+  await assert.rejects(validateWakeModelContinuation({ ...validation,
+    wakeParams: { permissionGrant: 'app-dev', permission_grant: 'wide' },
+    processAlive: async () => assert.fail('the second wire spelling must not hide behind the first'),
+  }), /model continuation.*durable grant/)
   await assert.rejects(validateWakeModelContinuation({ ...validation, processAlive: async () => true }), /existing runtime is still alive/)
   await validateWakeModelContinuation({ ...validation, processAlive: async () => false })
   await assert.rejects(validateWakeModelContinuation({ ...validation, requestedModel: 'other', processAlive: async () => assert.fail('incompatible selectors must refuse before probing the runtime') }), /Claude-native/)

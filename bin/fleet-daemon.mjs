@@ -2286,7 +2286,7 @@ async function rpcWake(params = {}) {
     const cwd = facts?.launchRecipe?.cwd
     const config = withDaemonModelAliases(loadDaemonLaunchConfig(), readDaemonConfigForCwd(cwd))
     const permissionGrant = facts?.fleetId ? permissionLedger.get(facts.fleetId)?.permissionGrant : null
-    await validateWakeModelContinuation({ facts, requestedModel: params.model, config, permissionGrant, processAlive: mintProcessAlive })
+    await validateWakeModelContinuation({ facts, requestedModel: params.model, wakeParams: params, config, permissionGrant, processAlive: mintProcessAlive })
   }
   // Recovery for an agent that never joined. Was codex-only, which meant a
   // muse agent that missed discovery at mint time could never get it back --
