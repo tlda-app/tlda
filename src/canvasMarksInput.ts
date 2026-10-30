@@ -1086,12 +1086,21 @@ function attachResolvedFigure(
       publishOjsValue(mainModule, marksName, value, ownMarks)
       lastPushedJson = JSON.stringify(value)
     }
+    // ONCE, not on every push, and on its own. Redefining a value retriggers
+    // everything that reads it, so publishing this beside the marks would
+    // recompute the source control on every dot and snap a reader who had
+    // chosen typed entry back to drawing in the middle of typing. It also
+    // fails on its own: a page that never mentions this name should not lose
+    // its live table because defining it did not work.
     try {
-      // ONCE, not on every push. Redefining a value retriggers everything
-      // that reads it, so publishing this beside the marks would recompute
-      // the source control on every dot and snap a reader who had chosen
-      // typed entry back to drawing in the middle of typing.
       publishOjsValue(mainModule, connectedName, true, ownConnected)
+    } catch (error: unknown) {
+      console.error(`[canvas-marks] could not define ${connectedName}; the page cannot tell it is live`, {
+        shapeId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+    try {
       defineFresh(currentValue())
     } catch (error: unknown) {
       log.metric('canvas-marks', 'marks define failed', { shapeId, figure: fig.key })
