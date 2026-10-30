@@ -112,6 +112,15 @@ const MINIFIED = /\.min\.js$/
 // a product site that has not been looked at yet.
 
 const ALLOWED = {
+  'tests/classroom-backend-retained-data.test.mjs': {
+    count: 2,
+    category: 'tooling',
+    reason: 'Drives the independent Classroom /sync/<room> endpoint: one client measures the actual '
+      + 'HTTP upgrade admission/refusal, and one speaks tldraw TLSocketRoom connect/schema/diff frames '
+      + 'to verify hydration of a retained returned sticky. Fleet transport carries fleet envelopes, '
+      + 'acknowledgments and replay, not this tldraw sync protocol; routing either client through it '
+      + 'would replace the wire being tested and cannot measure these server-side boundaries.',
+  },
   'tests/deepgram-recording-clock.test.mjs': {
     count: 1,
     category: 'tooling',
