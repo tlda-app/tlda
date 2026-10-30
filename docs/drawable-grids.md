@@ -99,6 +99,39 @@ Then read the drawn rows or the typed ones according to that choice. Both
 paths should reach the same R data frame, so every figure and number
 downstream is written once.
 
+## Saying the sampling mechanism in card terms
+
+A drawable grid is worth having because the reader *is* the mechanism: the
+dots they put down are the sample, and everything the page computes is
+computed from those dots. That only teaches anything if the page says, in
+the reader's own terms, what the mechanism is. On a grid whose x axis is a
+person, the terms are cards.
+
+The population is a deck: one card per person, numbered left to right along
+the x axis. A sample is a hand dealt off that deck. The estimator is
+whatever the lesson computes from the hand. The sampling distribution is
+what you get by dealing again, and again — which is why the grid is worth
+redrawing rather than described once.
+
+So the instructions beside a grid name the card, not the coordinate:
+
+- **Good:** "One dot per person. Left to right is their card number; up is
+  salty, down is fruity." The reader knows which card they are marking and
+  what the mark means.
+- **Bad:** "Place a point at (j, y)." That is the coordinate, not the
+  mechanism, and it tells the reader nothing about what the dot stands for.
+
+Say the same thing in the same words wherever the lesson refers to the
+mechanism — the instructions on the slide, the typed-entry help, and the
+prose that introduces the estimator. The reader should be able to carry one
+picture through the whole lesson.
+
+Both versions get this for free, because both are made from one source: the
+instructions are page content, not something the app adds, so they read the
+same in the app and in the standalone copy. The only sentence that differs
+is the one the standalone copy adds under the grid to say that drawing needs
+the app.
+
 ## The two versions
 
 The app version is the document as tlda serves it: drawing works, typed
