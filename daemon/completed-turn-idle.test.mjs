@@ -537,3 +537,30 @@ test('agy idle evidence holds while the newest row is still being written', asyn
     assert.equal((await h.inspect()).reason, 'agy-conversation-step-in-flight')
   } finally { h.cleanup() }
 })
+
+test('a cancelled or failed agy tool row does not park the reader in front of it', async () => {
+  // pic-route-reviewer, 9990857: settling is not succeeding. Across the settled
+  // corpus only statuses 3, 6 and 7 survive, and 55 of 61 status-6 rows and all
+  // 29 status-7 rows sit mid-conversation with work continuing after them.
+  // Treating every non-3 row as still being written would stop the cursor at a
+  // cancelled tool call forever and that agent could never be released.
+  for (const settledButNotDone of [6, 7]) {
+    const h = agyHarness()
+    try {
+      const start = h.now()
+      h.write([
+        userStep(0, start),
+        assistantStep(1, start + 100, { requestsTool: true }),
+        toolStep(2, start + 200, 'read_file', settledButNotDone),
+        assistantStep(3, start + 300, { requestsTool: true }),
+        toolStep(4, start + 400),
+        assistantStep(5, start + 500, { prose: 'That one failed; the second worked. It says 42.' }),
+      ])
+      h.tick()
+      assert.equal(h.lastSeen.get('fleet:a'), 5, `status ${settledButNotDone} must not stop the cursor`)
+      h.advance(25 * 60_000)
+      const verdict = await h.inspect()
+      assert.equal(verdict.held, false, `${settledButNotDone}: ${verdict.reason}`)
+    } finally { h.cleanup() }
+  }
+})

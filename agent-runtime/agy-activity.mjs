@@ -32,12 +32,26 @@ export const AGY_STEP_NOTICE = 101
 // hundred bytes and no planner prose or tool request, then grows to several
 // kilobytes and settles at status 3; a tool row appears at status 1 or 2 and
 // settles the same way. NOT ONE row changed again after it reached status 3.
-// So status 3 is the finality this reader needs, and a row short of it must be
-// left alone: its prose may be written before the tool request that follows it,
-// which is exactly a half-written turn that reads as a finished one.
+// A row caught short of that can show prose with no tool request, which is the
+// exact shape of a finished turn, so a completion requires status 3.
+//
+// Settling is not the same as succeeding. Across the 50 settled conversation
+// databases on this machine only three statuses survive at all -- 3, and 6 and
+// 7 on tool rows -- and the latter two sit mid-conversation with work
+// continuing after them: 55 of 61 status-6 rows and all 29 status-7 rows are
+// followed by later rows. Treating every non-3 row as still being written
+// would park the reader in front of a cancelled tool call forever and that
+// agent could never be released (pic-route-reviewer, 9990857). Statuses 8, 1
+// and 2 appear nowhere in a settled conversation, so they are the transient
+// ones and waiting on them always ends.
+//
+// Position is NOT finality: 3 of those 41 live changes were to a row that
+// already had a higher idx above it, so "something came after it" does not
+// mean a row is done.
 export const AGY_STEP_DONE = 3
-export function agyStepIsFinal(step) {
-  return step?.status === AGY_STEP_DONE
+const AGY_SETTLED_STATUSES = Object.freeze([AGY_STEP_DONE, 6, 7])
+export function agyStepIsSettled(step) {
+  return AGY_SETTLED_STATUSES.includes(step?.status)
 }
 
 // Typed read of the step payload (protobuf wire format, no .proto file). The
@@ -212,7 +226,7 @@ export function agyStepSearchEntry(step, { agentId, sessionId }) {
 // column is not the test either: 3 is set on user, assistant, system and
 // finished tool rows alike, including on all six of those notices.
 export function agyStepCompletesTurn(step) {
-  if (step?.step_type !== AGY_STEP_ASSISTANT || !agyStepIsFinal(step)) return false
+  if (step?.step_type !== AGY_STEP_ASSISTANT || step.status !== AGY_STEP_DONE) return false
   const response = nested(step.step_payload, 20)
   if (!response) return false
   const prose = (textField(response, 1) || '').trim()
@@ -362,8 +376,10 @@ export function agyActivityTick(agents, deps) {
       if (!rows.length) continue
       // Stop at the first row agy is still writing. Consuming it would move the
       // cursor past content that has not arrived, so the turn it belongs to
-      // would never be seen whole. It is read again on the next tick.
-      const inFlight = rows.findIndex(r => !agyStepIsFinal(r))
+      // would never be seen whole. It is read again on the next tick. A row
+      // that settled as cancelled or failed is not still being written and the
+      // reader passes straight over it.
+      const inFlight = rows.findIndex(r => !agyStepIsSettled(r))
       if (inFlight === 0) continue
       if (inFlight > 0) rows = rows.slice(0, inFlight)
       if (!submit(entriesFor(rows))) continue
@@ -418,7 +434,7 @@ export function agyIdleEvidence(agent, { lastSeen, home = os.homedir(), transcri
     db = new Database(dbPath, { readonly: true })
     const newest = db.prepare('SELECT idx, status FROM steps ORDER BY idx DESC LIMIT 1').get()
     if (newest?.idx == null) return hold('agy-conversation-empty')
-    if (!agyStepIsFinal(newest)) return hold('agy-conversation-step-in-flight')
+    if (!agyStepIsSettled(newest)) return hold('agy-conversation-step-in-flight')
     if (newest.idx !== cursor) return hold('agy-conversation-not-caught-up')
   } catch {
     return hold('agy-conversation-unreadable')
