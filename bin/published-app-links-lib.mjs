@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { lstatSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { injectFileAppSwitch } from './presentation-switch.mjs'
-import { markAppReaderShell } from './app-link-access.mjs'
+import { injectFileAppSwitch } from '../server/lib/presentation-switch.mjs'
+import { markAppReaderShell } from '../server/lib/app-link-access.mjs'
 
 const block = /<!--tlda-file-app-switch-->[\s\S]*?<!--\/tlda-file-app-switch-->/g
 const marker = /<meta\b[^>]*\bname=["']tlda-app-reader["'][^>]*>/gi

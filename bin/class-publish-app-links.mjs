@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertAppLinksState, assertStagedAppLinks,
-  preparePublishedAppLinks, siteGit, stagePublishedAppLinks } from '../server/lib/published-app-links.mjs'
+  preparePublishedAppLinks, siteGit, stagePublishedAppLinks } from './published-app-links-lib.mjs'
 
 const [site, remote, ref, url, ...flags] = process.argv.slice(2)
 try {
@@ -15,7 +15,7 @@ try {
   const destination = resolve(site), stageOnly = flags.includes('--stage-only')
   const app = dirname(dirname(fileURLToPath(import.meta.url)))
   const implementation = ['bin/class-publish', 'bin/class-publish-app-links.mjs',
-    'server/lib/published-app-links.mjs', 'server/lib/presentation-switch.mjs',
+    'bin/published-app-links-lib.mjs', 'server/lib/presentation-switch.mjs',
     'server/lib/app-link-access.mjs', 'shared/classroom-token-read.mjs']
     .map(file => [file, readFileSync(join(app, file))])
   const verifyImplementation = () => {

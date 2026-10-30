@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { appLinksSiteState, assertStagedAppLinks, preparePublishedAppLinks, stagePublishedAppLinks } from '../server/lib/published-app-links.mjs'
+import { appLinksSiteState, assertStagedAppLinks, preparePublishedAppLinks, stagePublishedAppLinks } from './published-app-links-lib.mjs'
 
 const [courseArg, siteArg, ...extra] = process.argv.slice(2)
 assert.ok(courseArg && siteArg && !extra.length, 'supply the course checkout and real publication repository')
