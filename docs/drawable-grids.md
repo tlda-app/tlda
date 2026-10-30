@@ -38,11 +38,18 @@ out of the SVG, not off the screen.
 
 | Attribute | Meaning |
 | --- | --- |
-| `data-ojs-name` | **Required.** The base name the grid publishes under. A plain identifier. |
-| `data-guides` | **Required.** The six anchor points, as `x,y` pairs. Any order; three low and three high. |
-| `data-x-ticks`, `data-y-ticks` | Where marks snap. `1:10` is the inclusive range, `0,1` a list, omitted a continuous axis that passes positions through. |
+| `data-ojs-name` | **Required.** The base name the grid publishes under. A plain identifier, written exactly — no surrounding spaces, not a name another grid on the page uses, and not one of the figures registered in `canvasMarksCore`. |
+| `data-guides` | **Required.** The six anchor points, as `x,y` pairs. Any order; three low and three high. Each point is exactly two numbers. |
+| `data-x-ticks`, `data-y-ticks` | Where marks snap. `1:10` is the inclusive range, `0,1` a list, omitted a continuous axis that passes positions through. Range ends are whole numbers and an axis takes at most 10000 ticks. |
 | `data-annotate` | `"true"` draws group-mean annotations on the figure. Off by default. |
 | `data-label-by` | `"x"` numbers each dot by its snapped x coordinate rather than by drawing order. |
+
+A declaration that breaks one of those rules is refused, named in the
+browser console with the attribute that is wrong, and skipped; the page's
+other grids are unaffected. The rules are strict on purpose. Every one of
+them was something that used to be quietly accepted and then produced a
+grid calibrated against the wrong thing — which arrives looking like the
+reader's data rather than like a mistake.
 
 **Why six anchors, and why they can be invisible.** They are calibration.
 The resolver fits an affine map from their positions in the figure's SVG to
