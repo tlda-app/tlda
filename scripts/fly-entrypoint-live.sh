@@ -45,6 +45,9 @@ set -- /opt/tlda/config/deployments "$TLDA_DEPLOYMENT" /root/.config/tlda
 if [ -n "${TLDA_PREVIEW_DEPLOYMENT:-}" ]; then
   set -- "$@" "$TLDA_PREVIEW_DEPLOYMENT" "$PERSIST/preview-store/config"
 fi
+if [ -f /opt/tlda/reader-transition.json ]; then
+  set -- "$@" --reader-transition /opt/tlda/reader-transition.json
+fi
 node /app/scripts/install-fly-config.mjs "$@"
 
 # Public branding assets remain part of the shared image, separate from the

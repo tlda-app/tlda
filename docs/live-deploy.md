@@ -388,6 +388,34 @@ privilege. The agent-side copy is `~/.config/tlda/credentials/pic-agent-token`
 `Authorization: Bearer $(cat ~/.config/tlda/credentials/pic-agent-token)`;
 without it `GET /api/projects` returns 401.
 
+## Apply a reviewed Fly reader-origin change
+
+The existing configuration interface supports the bounded `classroomReaderUrls`
+transition. Prepare the deployment-owned complete pair, pin the installed
+server and daemon hashes before changing anything, and inspect the dry run:
+
+```sh
+tlda config apply --only fly-readers --from <deploy-root>/config/deployments/<deployment>/server.yaml \
+  --expect-server <installed-server-sha256> --expect-daemon <installed-daemon-sha256> --dry-run
+```
+
+The same command without `--dry-run` uses the selected deployment's existing
+guarded receiver from canonical main. It permits only the exact reviewed reader
+value; all other server bytes and every daemon byte must match. The image carries
+that operation's fixed precondition, and boot checks the complete installed pair
+before atomically replacing the server file. Ordinary deployments retain their
+value-preserving adoption and unrelated-drift refusal. The guarded preflight
+checks the actual old-to-new pair instead of comparing the new source to itself.
+
+The attended apply retains the original app-machine configuration and exact old
+server bytes in its private operation evidence. If cutover or verification fails,
+it restores the old installed pair before starting the old image. A stopped app
+uses a bounded maintenance boot for that restoration; the edge is unchanged.
+Unexpected machine identity or unrelated configuration drift refuses rollback and
+reports the retained operation rather than overwriting it. Success requires the
+installed hashes, served revision, health and configured credentialed origins;
+the actual admitted reader journey remains a separate surface check.
+
 ## Type-checking before a push
 
 The root `tsconfig.json` is a solution file with `"files": []` and only

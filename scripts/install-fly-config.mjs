@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import YAML from 'yaml'
 import { validateDaemonConfigTopLevel, validateServerConfigTopLevel, validateStrictEnvironments } from '../shared/daemon-config-schema.mjs'
+import { applyReaderTransition, configHash, validateReaderTransition } from './fly-reader-config.mjs'
 
 const files = ['server.yaml', 'daemon.yaml']
 
@@ -53,7 +54,9 @@ function rejectTemplateValues(value, file) {
 }
 
 /** Value-preserving adoption only. Never overwrite an unreviewed installed edit. */
-export function installFlyConfig(privateRoot, instances, { dryRun = false } = {}) {
+export function installFlyConfig(privateRoot, instances, { dryRun = false, readerTransition = null } = {}) {
+  if (readerTransition) validateReaderTransition(readerTransition)
+  let transitionMatched = false
   const destinations = new Set()
   const plan = instances.map(({ deployment, installed }) => {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(deployment)) throw new Error('Invalid private deployment name')
@@ -66,7 +69,12 @@ export function installFlyConfig(privateRoot, instances, { dryRun = false } = {}
     if (present.length) {
       const current = completePair(destination)
       for (const file of files) {
-        if (!isDeepStrictEqual(source[file].value, current[file].value)) {
+        if (readerTransition?.deployment === deployment) {
+          if (file === 'server.yaml' && !source[file].bytes.equals(Buffer.from(readerTransition.server, 'base64'))) throw new Error('Reader transition does not match the declared server bytes')
+          if (file === 'daemon.yaml' && configHash(source[file].bytes) !== readerTransition.expectedDaemon) throw new Error('Reader transition cannot change the declared daemon bytes')
+          applyReaderTransition(destination, readerTransition, { dryRun: true })
+          transitionMatched = true
+        } else if (!isDeepStrictEqual(source[file].value, current[file].value)) {
           throw new Error(`Private source/installed drift for ${deployment}/${file}; refusing to replace installed values`)
         }
       }
@@ -75,12 +83,17 @@ export function installFlyConfig(privateRoot, instances, { dryRun = false } = {}
     }
     return { deployment, destination, source, initialize: !present.length, existed: existsSync(destination) }
   })
+  if (readerTransition && (!transitionMatched || plan.some(item => item.initialize))) throw new Error('Reader transition requires existing complete pairs and its exact selected deployment')
   // Equivalent accepted pairs need no write, including when comments differ.
   // Prepare every fresh pair beside its destination before publishing any of
   // them. Renaming a complete directory prevents a failed file write leaving
   // half a pair. Existing nonempty state is never replaced by initialization.
   const prepared = [], published = []
   if (!dryRun) try {
+    if (readerTransition) {
+      const item = plan.find(item => item.deployment === readerTransition.deployment)
+      applyReaderTransition(item.destination, readerTransition)
+    }
     for (const item of plan.filter(item => item.initialize)) {
       mkdirSync(dirname(item.destination), { recursive: true })
       const staged = mkdtempSync(join(dirname(item.destination), '.tlda-config-'))
@@ -108,11 +121,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const args = process.argv.slice(2)
     const dryRun = args.at(-1) === '--dry-run'
     if (dryRun) args.pop()
+    let readerTransition = null
+    const transitionAt = args.indexOf('--reader-transition')
+    if (transitionAt >= 0) {
+      if (transitionAt !== args.length - 2) throw new Error('Reader transition must be the final named argument')
+      readerTransition = JSON.parse(readFileSync(args[transitionAt + 1], 'utf8'))
+      args.splice(transitionAt, 2)
+    }
     const [root, deployment, installed, preview, previewInstalled] = args
     if (![3, 5].includes(args.length)) throw new Error('Usage: install-fly-config.mjs <private-root> <deployment> <installed-dir> [<preview-deployment> <preview-installed-dir>] [--dry-run]')
     const instances = [{ deployment, installed }]
     if (preview) instances.push({ deployment: preview, installed: previewInstalled })
-    console.log(JSON.stringify(installFlyConfig(root, instances, { dryRun })))
+    console.log(JSON.stringify(installFlyConfig(root, instances, { dryRun, readerTransition })))
   } catch (error) {
     console.error(`[entrypoint] FATAL: ${error.message}`)
     process.exitCode = 1
