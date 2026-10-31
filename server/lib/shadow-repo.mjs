@@ -1236,6 +1236,15 @@ export async function compileHistoricalDvi({ srcDir, mainFile }) {
   }
 
   const synctexPath = join(compileDir, `${texBase}.synctex.gz`)
+  // USE THESE PATHS. Do not rebuild one from the project's `mainFile` or
+  // `texBase`: every name here is derived from the root this compile was
+  // actually handed, which across a rename is NOT the document's current
+  // name. Five defects came from callers reconstructing a name instead --
+  // the reconstructed path does not exist, and each consumer's `existsSync`
+  // guard turned that into silence: a skipped SyncTeX lookup leaving the
+  // compare column unaligned, a null page count leaving it no layout, a
+  // warned-and-swallowed extraction, and a `.bbl` read that reported a
+  // bibliography missing when it was there under its former name.
   return {
     texBase,
     compileDir,
@@ -1316,7 +1325,11 @@ export async function ensureShadowDvi(name, hash7) {
         const lookupPath = join(cacheDir, `${texBase}-lookup.json`)
         if (synctexPath && !existsSync(lookupPath)) {
           try {
-            const texFilePath = join(tmpSrc, mainFile)
+            // The checked-out root under the name THIS revision gives it.
+            // With today's name across a rename this path does not exist, the
+            // extractor fails, and the catch below downgrades it to a warning
+            // -- the lookup silently absent and the column unaligned.
+            const texFilePath = join(tmpSrc, historicalRoot)
             await execAsync(
               `node "${join(SCRIPTS_DIR, 'extract-synctex-lookup.mjs')}" "${texFilePath}" "${lookupPath}"`,
               { timeout: 30000 },

@@ -354,11 +354,23 @@ const RECIPES = [
             `the current toolchain does not reproduce this render, so no coherent .bbl can be supplied`,
           )
         }
-        const freshBbl = join(compileDir, `${texBase}.bbl`)
+        // Named for the root that was actually compiled. Built from today's
+        // texBase this looked for `main.bbl` beside a `bregman-lower-bound.bbl`
+        // and threw "this version has no bibliography" -- loud, and false.
+        const freshBbl = join(compileDir, `${basename(historicalRoot, '.tex')}.bbl`)
         if (!existsSync(freshBbl)) {
+          // What the compile actually produced, since the reader's next
+          // question is whether the bibliography is missing or merely
+          // named something else. Saying "this version has no
+          // bibliography" without looking sent that reader after a lost
+          // .bib across a rename that had not lost anything.
+          const produced = readdirSync(compileDir).filter(entry => entry.endsWith('.bbl')).sort()
           throw new Error(
-            `[ensure] no ${target} for ${ctx.name}@${ctx.version}: ` +
-            `a recompile equal outside the preamble comment produced no .bbl, so this version has no bibliography`,
+            `[ensure] no ${target} for ${ctx.name}@${ctx.version}: a recompile equal outside the ` +
+            `preamble comment produced no ${basename(freshBbl)} in ${compileDir} ` +
+            `(document root at this revision: ${historicalRoot}; ` +
+            `.bbl files it did produce: ${produced.length ? produced.join(', ') : 'none'}), ` +
+            `so this version has no bibliography for this target`,
           )
         }
         const cachedSynctex = artifactPath(ctx, `${texBase}.synctex.gz`)
@@ -550,7 +562,7 @@ async function buildHistoricalDvi(ctx) {
     // former name across a rename. See `historicalMainFile`.
     const historicalRoot = await historicalMainFile(ctx.name, ctx.version, mainFile, tmpSrc)
     // Directory-aware, loud-on-failure compile (shared with shadow-repo).
-    const { dviPath, synctexPath, compileDir } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile: historicalRoot })
+    const { dviPath, synctexPath, compileDir, logPath } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile: historicalRoot })
 
     // Delete any preserved .bbl BEFORE the new DVI lands (same atomic-pair
     // reasoning as the live publish): a failure or crash between the copies
@@ -601,9 +613,14 @@ async function buildHistoricalDvi(ctx) {
       }
     }
 
+    // The compile's own log, as it reported it. Rebuilt by hand from today's
+    // texBase this named `main.log` while the compile had written
+    // `bregman-lower-bound.log`, so the match below never ran, `pages` stayed
+    // null, and the sidecar was written with no count -- a historical version
+    // that compiled, rendered and then had no measured layout. The compiler
+    // already says where its log is; ask it rather than reconstruct the name.
     let pages = null
-    const logPath = join(tmpSrc, dirname(mainFile), `${texBase}.log`)
-    if (existsSync(logPath)) {
+    if (logPath && existsSync(logPath)) {
       const raw = readFileSync(logPath, 'utf8')
       const joined = raw.split('\n').reduce((acc, line) => {
         if (acc.length > 0 && acc[acc.length - 1].length === 79) {
