@@ -136,7 +136,13 @@ export function createSvgShapes(editor: Editor, document: SvgDocument): boolean 
   const stalePages = editor.getCurrentPageShapes()
     .filter(s => (s.type as string) === 'svg-page' && !expectedIds.has(s.id))
   if (stalePages.length > 0) {
-    editor.deleteShapes(stalePages.map(s => s.id))
+    // Page shapes are created locked, and `deleteShapes` silently drops locked
+    // ids (`Editor._getUnlockedShapeIds`), so this sweep removed nothing: a
+    // document that lost pages kept every surplus frame forever, and they
+    // render blank because their page assets 404. Same lock interaction as
+    // `sendDocumentPagesToBack` above, and the same narrow bypass. Measured on
+    // a 34-page document holding 88 page shapes, 54 of them past the end.
+    editor.run(() => editor.deleteShapes(stalePages.map(s => s.id)), { ignoreShapeLock: true })
   }
 
   // Find which pages are missing (snapshot may have partial set)
