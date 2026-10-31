@@ -979,7 +979,19 @@ export function createGitProjectSync({
       const parentBuildTree = parent
         ? parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', parent])).stdout)
         : null
-      if (!extraTrailers && parent && parentBuildTree === namedBuildTree
+      // A room overlays on the accepted inputs while its proposal is still
+      // building. Repeating that overlay creates a new commit timestamp, not
+      // new inputs. Reuse the proposal when both actual trees are unchanged;
+      // otherwise one browser save queues duplicate builds until acceptance.
+      let sameBuildInputs = parentBuildTree === namedBuildTree
+      if (!sameBuildInputs && parentBuildTree && namedBuildTree) {
+        const [previous, next] = await Promise.all([
+          git(['rev-parse', `${parentBuildTree}^{tree}`]),
+          git(['rev-parse', `${namedBuildTree}^{tree}`]),
+        ])
+        sameBuildInputs = previous.stdout.trim() === next.stdout.trim()
+      }
+      if (!extraTrailers && parent && sameBuildInputs
           && (!acceptedParent || await isAncestor(acceptedParent, parent))
           && (await git(['rev-parse', `${parent}^{tree}`])).stdout.trim() === tree) {
         return { commit: parent, tree, roots, members: [...members], dropped, changed: false }

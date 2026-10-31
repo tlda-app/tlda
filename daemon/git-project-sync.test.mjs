@@ -502,6 +502,62 @@ test('a book-owned-only edit submits a revision naming the moved build tree', as
   assert.equal(submitted.length, 2)
 })
 
+test('a room submits identical build inputs once while server acceptance is pending', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-room-same-build-inputs-'))
+  const remote = join(root, 'server.git')
+  const checkout = join(root, 'checkout')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  await git(checkout, ['remote', 'add', 'tlda', remote])
+  writeFileSync(join(checkout, 'main.tex'), 'first text\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'base'])
+  const base = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
+  const tree = (await git(checkout, ['rev-parse', `${base}^{tree}`])).stdout.trim()
+  const accepted = (await git(checkout, ['commit-tree', tree, '-p', base, '-m', 'accepted source', '-m', `Tlda-Build-Tree: ${base}`])).stdout.trim()
+  await git(checkout, ['push', 'tlda', `${accepted}:refs/tlda/source/paper`])
+  await git(checkout, ['fetch', 'tlda', '+refs/tlda/source/paper:refs/tlda/fetched/paper'])
+  const submitted = []
+  let overlayCount = 0
+  const sync = createGitProjectSync({
+    sourceDir: checkout,
+    project: 'paper',
+    daemonId: 'source-room:paper',
+    bindingId: 'binding-a',
+    remote: 'tlda',
+    documentRoots: ['main.tex'],
+    preserveAcceptedBuildTree: true,
+    onSubmitted: value => submitted.push(value),
+    runGit: async (args, options = {}) => {
+      // Different wall-clock seconds make different commit objects even when
+      // an overlay's bytes and parent are identical, as on the live room path.
+      const overlay = args[0] === 'commit-tree' && args.includes('tlda build tree for a room submission')
+      const env = { ...process.env, ...options.env }
+      if (overlay) env.GIT_COMMITTER_DATE = new Date(1800000000000 + ++overlayCount * 1000).toISOString()
+      return execFile('git', args, { cwd: checkout, encoding: 'utf8', timeout: 30000, ...options, env })
+    },
+  })
+  await sync.standOnWorkBranch()
+  writeFileSync(join(checkout, 'main.tex'), 'browser edit\n')
+  const first = await sync.editClusterSettled()
+  assert.equal(first.status, 'SubmittedToBuildQueue')
+  const second = await sync.editClusterSettled()
+  assert.equal(second.status, 'already-submitted')
+  assert.equal(second.revision, first.revision)
+  assert.equal(submitted.length, 1, 'unchanged room inputs do not queue another build before acceptance')
+  assert.ok(overlayCount >= 2, 'the control actually made distinct overlay commit objects')
+  assert.equal((await git(remote, ['rev-parse', 'refs/tlda/source/paper'])).stdout.trim(), accepted)
+
+  // A later genuine edit must still submit while the same old head is current.
+  writeFileSync(join(checkout, 'main.tex'), 'another browser edit\n')
+  const changed = await sync.editClusterSettled()
+  assert.equal(changed.status, 'SubmittedToBuildQueue')
+  assert.notEqual(changed.revision, first.revision)
+  assert.equal(submitted.length, 2)
+})
+
 test('a work branch that is really the revision chain is migrated, and its history is kept', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-work-branch-migrate-'))
   const remote = join(root, 'server.git')
