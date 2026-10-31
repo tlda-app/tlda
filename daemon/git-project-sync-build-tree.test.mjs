@@ -339,6 +339,61 @@ test('a later browser save advances a clean native sibling checkpoint without lo
   assert.equal((await git(['status', '--porcelain'])).trim(), '')
 })
 
+test('successive accepted browser checkpoints reach a clean checkout even when their full histories fork', async t => {
+  const { checkout, git, sync, full, accepted } = await setup(t, { room: false })
+  const env = { ...process.env, GIT_INDEX_FILE: join(checkout, '.git', 'browser-checkpoint.index') }
+  async function browserCheckpoint(text, parent) {
+    const blobFile = join(checkout, '.git', 'browser-checkpoint-text')
+    writeFileSync(blobFile, text)
+    const blob = (await git(['hash-object', '-w', blobFile])).trim()
+    // Pending room saves can overlay the same accepted full inputs while
+    // their accepted SOURCE revisions continue in order.
+    await git(['read-tree', full], { env })
+    await git(['update-index', '--cacheinfo', `100644,${blob},main.qmd`], { env })
+    const inputs = (await git(['commit-tree', (await git(['write-tree'], { env })).trim(),
+      '-p', full, '-m', 'Browser full-input checkpoint'])).trim()
+    await git(['read-tree', parent], { env })
+    await git(['update-index', '--cacheinfo', `100644,${blob},main.qmd`], { env })
+    const source = (await git(['commit-tree', (await git(['write-tree'], { env })).trim(),
+      '-p', parent, '-p', inputs, '-m', `Accepted browser save\n\n${buildTreeMessageBody(inputs)}`])).trim()
+    await git(['push', 'tlda', `${source}:refs/tlda/source/deck`])
+    return { inputs, source }
+  }
+  const first = await browserCheckpoint(`${original}\nSolo typing: one two`, accepted)
+  assert.equal((await sync.headChanged(first.source)).status, 'advanced')
+  const firstHead = (await git(['rev-parse', 'HEAD'])).trim()
+  const secondText = `${original}\nSolo typing: one two three four.\n`
+  const second = await browserCheckpoint(secondText, first.source)
+  // The ordinary Git merge is a false conflict: both input checkpoints
+  // inserted the same paragraph relative to their older common base.
+  await assert.rejects(git(['merge-tree', '--write-tree', firstHead, second.inputs]), error => error.code === 1)
+  writeFileSync(join(checkout, 'assets/style.scss'), 'Unpublished native style.\n')
+  assert.equal((await sync.headChanged(second.source)).status, 'observed')
+  assert.equal((await git(['rev-parse', 'HEAD'])).trim(), firstHead)
+  assert.equal(readFileSync(join(checkout, 'assets/style.scss'), 'utf8'), 'Unpublished native style.\n')
+  writeFileSync(join(checkout, 'assets/style.scss'), 'body { color: black; }\n')
+  assert.equal((await sync.headChanged(second.source)).status, 'advanced')
+  assert.equal(readFileSync(join(checkout, 'main.qmd'), 'utf8'), secondText)
+  await git(['merge-base', '--is-ancestor', firstHead, 'HEAD'])
+  await git(['merge-base', '--is-ancestor', second.inputs, 'HEAD'])
+  assert.equal((await git(['status', '--porcelain'])).trim(), '')
+  assert.equal((await git(['rev-parse', 'refs/tlda/project/deck'])).trim(), second.source)
+  for (const file of ['chapter.qmd', 'assets/style.scss', 'theme.scss', 'bin/pre-render.mjs']) {
+    assert.equal(await git(['ls-tree', 'HEAD', '--', file]), await git(['ls-tree', full, '--', file]), file)
+  }
+  // A clean tree with independent committed native work is different: its
+  // content must still go through a genuine merge, never the adoption proof.
+  writeFileSync(join(checkout, 'main.qmd'), `${original}\nNative competing paragraph.\n`)
+  await git(['add', 'main.qmd'])
+  await git(['-c', 'commit.gpgsign=false', 'commit', '-m', 'Independent native edit'])
+  const nativeHead = (await git(['rev-parse', 'HEAD'])).trim()
+  const third = await browserCheckpoint(`${original}\nSolo typing: one two three four five.\n`, second.source)
+  assert.equal((await sync.headChanged(third.source)).status, 'conflicted')
+  assert.equal((await git(['rev-parse', 'HEAD'])).trim(), nativeHead)
+  assert.match(readFileSync(join(checkout, 'main.qmd'), 'utf8'), /Native competing paragraph/)
+  assert.equal((await git(['status', '--porcelain'])).trim(), '')
+})
+
 test('native settle refuses when the accepted ref names no commit at all', async t => {
   const { checkout, git, sync } = await setup(t)
   // The ref the accepted build tree is read from can genuinely go away — this

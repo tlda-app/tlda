@@ -2246,7 +2246,20 @@ export function createGitProjectSync({
     // inputs as an ancestor of the incoming build. Preserve both histories
     // when adopting its descendant, rather than stranding later browser saves.
     const equivalentAncestor = !direct && fullInputs && await containsBuildInputs(target, head)
-    if (!direct && !equivalentAncestor) return false
+    // Successive room proposals can overlay the same older full-input base,
+    // so their build commits may be siblings although their accepted source
+    // revisions form one chain. A checkout still holding exactly the inputs
+    // of its last mirrored source has no independent work to merge. Prove
+    // that source is on the incoming accepted history before adopting its
+    // continuation; equality of source closure trees alone is insufficient.
+    let acceptedContinuation = false
+    if (!direct && !equivalentAncestor && fullInputs && local && await isAncestor(local, fetched)) {
+      const priorInputs = parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', local])).stdout)
+      acceptedContinuation = Boolean(priorInputs &&
+        (await git(['rev-parse', `${head}^{tree}`])).stdout.trim() ===
+        (await git(['rev-parse', `${priorInputs}^{tree}`])).stdout.trim())
+    }
+    if (!direct && !equivalentAncestor && !acceptedContinuation) return false
     // Staged AND unstaged, against HEAD. Untracked files are deliberately not
     // counted: they are not part of the project's history, and a fast-forward
     // does not touch them.
@@ -2255,7 +2268,7 @@ export function createGitProjectSync({
     } catch {
       return false
     }
-    if (equivalentAncestor) {
+    if (equivalentAncestor || acceptedContinuation) {
       const tree = (await git(['rev-parse', `${target}^{tree}`])).stdout.trim()
       target = (await git(['commit-tree', tree, '-p', head, '-p', target,
         '-m', 'Adopt accepted inputs across equivalent checkpoints'])).stdout.trim()
