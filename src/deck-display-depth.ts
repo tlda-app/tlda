@@ -1,4 +1,4 @@
-import { effectiveDepth, sourceSlideOrder } from '../shared/deck-workflow.mjs'
+import { effectiveDepth, sourceAtDepth, sourceSlideOrder } from '../shared/deck-workflow.mjs'
 
 export type Depth = 2 | 3 | 4
 export type DepthSelection = { depth: Depth; source: Record<string, string | null>; revision?: string; order?: string[] }
@@ -6,6 +6,25 @@ export type DeckDepthChoice = { global?: DepthSelection; slides?: Record<string,
 
 export function depthSelections(choice: DeckDepthChoice): DepthSelection[] {
   return [choice.global, ...Object.values(choice.slides || {})].filter(Boolean) as DepthSelection[]
+}
+
+export function depthContentNotices(choice: DeckDepthChoice, sources: Record<string, string | null>, slides: Array<{ id?: string }>) {
+  const changed: string[] = []
+  const unavailable: string[] = []
+  slides.forEach((slide, index) => {
+    const id = slide.id || ''
+    const selected = choice.slides?.[id] || choice.global
+    if (!selected) return
+    const label = `${index + 1} (depth ${selected.depth})`
+    // Generated slides (including Quarto's title slide) may have no source
+    // heading. Missing attribution is not evidence that content changed.
+    if (sources[id] == null || selected.source[id] == null) unavailable.push(label)
+    else if (selected.source[id] !== sourceAtDepth(sources[id], selected.depth)) changed.push(label)
+  })
+  return [
+    ...(changed.length ? [`Content changed at or above your selected depth: slide ${changed.join(', ')}.`] : []),
+    ...(unavailable.length ? [`Slide source comparison unavailable: slide ${unavailable.join(', ')} has no mapped source in the current deck or your depth selection.`] : []),
+  ]
 }
 
 export function depthSequenceNotices(choice: DeckDepthChoice, source: string, slides: Array<{ id?: string; title?: string; sourceLine?: number }>) {

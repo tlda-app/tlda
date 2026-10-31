@@ -10,7 +10,7 @@ import { onBuildProgressSignal } from './useYjsSync'
 import { deckLayout, deckArrangementOptions, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
 import type { SvgDocument } from './loaders/types'
 import { effectiveDepth, bindWalkthroughs, slideSources, sourceAtDepth, sourceSlideOrder } from '../shared/deck-workflow.mjs'
-import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice, depthSelections, depthSequenceNotices, type DeckDepthChoice, type Depth, type DepthSelection } from './deck-display-depth'
+import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice, depthContentNotices, depthSelections, depthSequenceNotices, type DeckDepthChoice, type Depth, type DepthSelection } from './deck-display-depth'
 import './classroom/BookLayersControl.css'
 import './DeckWorkflow.css'
 
@@ -120,11 +120,7 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
   })
   const save = (next: DeckDepthChoice) => setPref('deck-display-depths', { ...getPref('deck-display-depths'), [document.name]: next })
   const human = identity.identityResolved && !identity.needsIdentity && ownAgent?.id === identity.id && ownAgent?.human === true
-  const changes = source.loaded ? slides.flatMap((slide, index) => {
-    const selected = choice.slides?.[slide.id || ''] || choice.global
-    return selected && (sources[slide.id || ''] == null || selected.source[slide.id || ''] !== sourceAtDepth(sources[slide.id || ''], selected.depth))
-      ? [`${index + 1} (depth ${selected.depth})`] : []
-  }) : []
+  const contentNotices = source.loaded ? depthContentNotices(choice, sources, slides) : []
   const sequenceNotices = source.loaded ? depthSequenceNotices(choice, source.source, slides) : []
   const disabledReasons: string[] = []
   if (!ready) disabledReasons.push('Loading your display-depth preferences.')
@@ -139,7 +135,7 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
   else if (!rendered.loaded) disabledReasons.push(rendered.error || 'Loading the rendered source for your depth selection.')
   const disabled = disabledReasons.length > 0
   const notices = [
-    ...(changes.length ? [`Content changed at or above your selected depth: slide ${changes.join(', ')}.`] : []),
+    ...contentNotices,
     ...sequenceNotices,
     ...(dependencyNotice ? [dependencyNotice] : []),
   ]

@@ -76,7 +76,7 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   assert.equal(selects().length, 3, 'one deck selector and a selector for each slide')
   assert.ok(menus().every(menu => !menu.open), 'options begin collapsed')
   assert.deepEqual(cornerLabels(), ['4⌄', '4⌄'], 'default effective depth remains show-all')
-  const corner = document.querySelector<HTMLElement>('.deck-slide-depth')!
+  let corner = document.querySelector<HTMLElement>('.deck-slide-depth')!
   assert.equal(corner.style.left, '796px')
   assert.equal(corner.style.top, '104px')
   assert.ok(document.querySelector('.deck-options-toolbar > button[aria-label="Return to deck preview"]'), 'arrangement control remains outside the collapsed menu')
@@ -96,6 +96,46 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   console.log('own human row arrived without remount:', JSON.stringify({ disabled: selects().map(node => node.disabled), status: statuses() }))
   assert.ok(selects().every(node => !node.disabled))
   assert.equal(statuses(), '')
+  // The production source loader, preference subscription and notice rendering
+  // must distinguish absent title-slide attribution from a content difference.
+  const { slideSources, sourceAtDepth, sourceSlideOrder } = await import('../shared/deck-workflow.mjs')
+  const deckSource = '---\ntitle: Lesson\n---\n\n## A {#a}\n\n- Main\n\n## B {#b}\n\n- More\n'
+  const generatedSlides = [{ id: 'title-slide', title: 'Lesson', sourceLine: null }, ...doc.slideInfo[0].slides]
+  const generatedDoc = { ...doc, slideInfo: [{ ...doc.slideInfo[0], slides: generatedSlides }] }
+  const baseline = (depth: 2 | 3 | 4) => ({ depth, revision, order: sourceSlideOrder(deckSource, generatedSlides), source: Object.fromEntries(Object.entries(slideSources(deckSource, generatedSlides)).map(([id, text]) => [id, text == null ? null : sourceAtDepth(text, depth)])) })
+  const loadedFetch = globalThis.fetch
+  let currentSource = deckSource
+  const head = '2'.repeat(40)
+  globalThis.fetch = async input => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/source-changes')) return Response.json({ base: revision, head, changed: [], deleted: [] })
+    const retained = url.searchParams.has('revision')
+    return new Response(retained ? deckSource : currentSource, { headers: { 'X-TLDA-Source-Revision': retained ? revision : head } })
+  }
+  let reload = 1
+  const reloadDeck = () => root.render(createElement(DeckWorkflowControls, { document: generatedDoc, slideCorners: [], deckLoads: reload++ }))
+  for (const depth of [2, 3, 4] as const) {
+    await act(async () => {
+      harness.choices = JSON.parse(JSON.stringify({ deck: { global: baseline(depth) } }))
+      harness.emit('prefs', {})
+      reloadDeck()
+    })
+    assert.doesNotMatch(statuses(), /Content changed/)
+    assert.match(statuses(), /comparison unavailable: slide 1/)
+  }
+  currentSource = deckSource.replace('Main', 'Visible edit')
+  await act(async () => reloadDeck())
+  assert.match(statuses(), /Content changed.*slide 2/)
+  // Even a second reload of the same head preserves the older reviewed build.
+  await act(async () => reloadDeck())
+  assert.match(statuses(), /Content changed.*slide 2/)
+  globalThis.fetch = loadedFetch
+  await act(async () => {
+    harness.choices = {}
+    harness.emit('prefs', {})
+    root.render(createElement(DeckWorkflowControls, { document: doc, slideCorners: [{ index: 0, x: 800, y: 100 }, { index: 1, x: 800, y: 600 }], deckLoads: reload++ }))
+  })
+  corner = document.querySelector<HTMLElement>('.deck-slide-depth')!
   await act(async () => {
     const selected = { depth: 2, revision, order: ['b', 'a', 'removed'], source: { a: '## A\n', b: '## B\n', removed: '## Removed\n' } }
     harness.choices = { deck: { global: selected, slides: { b: { ...selected, depth: 3 } } } }

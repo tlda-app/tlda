@@ -1,9 +1,46 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
-import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice, depthSelections, depthSequenceNotices, type DeckDepthChoice } from '../src/deck-display-depth'
+import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice, depthContentNotices, depthSelections, depthSequenceNotices, type DeckDepthChoice } from '../src/deck-display-depth'
 import { deckLayout } from '../src/loaders/deckLayout'
 import { slideSources, sourceAtDepth, sourceSlideOrder } from '../shared/deck-workflow.mjs'
+import { parseRevealSlides } from '../server/lib/slides-parser.mjs'
+
+test('unmapped generated title slides are unavailable, not changed, at every review depth', () => {
+  const source = '---\ntitle: Lesson\n---\n\n## A {#a}\n\n- Main\n  - Detail\n'
+  const { slides } = parseRevealSlides('<div class="reveal"><div class="slides"><section id="title-slide" class="quarto-title-block"><h1>Lesson</h1></section><section id="a" class="slide level2"><h2>A</h2></section></div></div>')
+  const sources = slideSources(source, slides)
+  assert.equal(sources['title-slide'], null)
+  for (const depth of [2, 3, 4] as const) {
+    const selected = { depth, revision: 'old', order: sourceSlideOrder(source, slides), source: Object.fromEntries(Object.entries(sources).map(([id, text]) => [id, text == null ? null : sourceAtDepth(text, depth)])) }
+    // Preferences survive relink/reload; a different revision ID is not content.
+    const choice: DeckDepthChoice = JSON.parse(JSON.stringify({ global: selected }))
+    const notices = depthContentNotices(choice, slideSources(source, slides), slides)
+    assert.equal(notices.length, 1)
+    assert.match(notices[0], /comparison unavailable: slide 1/)
+    assert.doesNotMatch(notices.join(' '), /Content changed/)
+    const changed = slideSources(source.replace('## A', '## Changed'), slides)
+    assert.match(depthContentNotices(choice, changed, slides).join(' '), /Content changed.*slide 2/)
+    const accepted = { ...selected, revision: 'new', source: Object.fromEntries(Object.entries(changed).map(([id, text]) => [id, text == null ? null : sourceAtDepth(text, depth)])) }
+    assert.doesNotMatch(depthContentNotices({ global: accepted }, changed, slides).join(' '), /Content changed/)
+    // A slide override accepts only that slide, never an unrelated baseline.
+    assert.doesNotMatch(depthContentNotices({ global: selected, slides: { a: accepted } }, changed, slides).join(' '), /Content changed/)
+    assert.match(depthContentNotices({ global: selected, slides: { 'title-slide': accepted } }, changed, slides).join(' '), /Content changed.*slide 2/)
+    const details = slideSources(source.replace('Detail', 'Edited detail'), slides)
+    assert.equal(depthContentNotices(choice, details, slides).some(text => text.startsWith('Content changed')), depth === 4)
+  }
+})
+
+test('missing saved or current mapping stays explicitly unavailable, while mapped baselines still detect changes', () => {
+  const slides = [{ id: 'a' }, { id: 'b' }]
+  const source = { a: '## A', b: '## B' }
+  const choice: DeckDepthChoice = { global: { depth: 4, revision: 'retained-build', source: { a: null, b: '## Earlier B' } } }
+  assert.match(depthContentNotices(choice, source, slides).join(' '), /Content changed.*slide 2/)
+  assert.match(depthContentNotices(choice, source, slides).join(' '), /comparison unavailable: slide 1/)
+  assert.match(depthContentNotices({ global: { depth: 4, source: {} } }, source, slides).join(' '), /comparison unavailable/)
+  assert.match(depthContentNotices(choice, { a: null, b: null }, slides).join(' '), /comparison unavailable/)
+  assert.deepEqual(depthContentNotices({}, source, slides), [])
+})
 
 test('presentation depth hides only explicit bullet levels and keeps source/figures/descriptions', () => {
   const dom = new JSDOM('<div class="reveal"><section class="slide" id="s"><h2>Title</h2><div class="figure-description"><ul><li id="description">Authored description</li></ul></div><figure id="figure"><img src="plot.svg"></figure><ul id="main"><li>Main<ul id="sub"><li>Sub</li></ul></li></ul></section></div>')
