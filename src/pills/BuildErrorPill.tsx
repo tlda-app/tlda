@@ -6,7 +6,8 @@
  * signal — a build's error status is a stable property that must survive
  * reconnect/restart, so it lives in convergent Yjs state and the badge reads it
  * reactively. Errors with source locations retarget subscribed document viewers
- * without opening an editor or changing the layout. Persists until the next
+ * without opening an editor or changing the layout; an error in a file with no
+ * synctex table (a .qmd) opens a card of its rendered page at the line instead. Persists until the next
  * build writes a clean (error-free) sentinel.
  */
 import { useState, useEffect, useRef, useContext } from 'react'
@@ -14,10 +15,25 @@ import { useEditor } from 'tldraw'
 import type { TLShapeId } from 'tldraw'
 import { ProjectContext } from '../PanelContext'
 import { showBuildErrorInReferenceDocviews } from '../docviewReference'
+import { buildErrorPlaceCard } from '../buildErrorPlace'
+import { createDocCardBeside } from '../shapes/InlineDocShape'
+import { fetchDocumentManifest } from '../loaders/documentFormatLoader'
+import { documentBase, joinServedBase } from '../pageSource'
 import type { BuildError } from '../useYjsSync'
 import { distinctErrors, splitErrorMessage } from './build-error-message.mjs'
 import { useOutsidePointerDown, within } from '../outside-pointerdown'
 import './BuildErrorPill.css'
+
+async function buildErrorPlaceCardFor(projectName: string, err: BuildError) {
+  try {
+    const base = documentBase(projectName)
+    const served = /^https?:\/\//.test(base) ? base : joinServedBase(import.meta.env.BASE_URL, base)
+    const manifest = await fetchDocumentManifest(served)
+    return buildErrorPlaceCard(err, manifest.pages || [], served)
+  } catch {
+    return null
+  }
+}
 
 export function BuildErrorPill() {
   const editor = useEditor()
@@ -101,8 +117,16 @@ export function BuildErrorPill() {
               <div
                 key={i}
                 className={'build-error-item' + (hasLine ? ' clickable' : '')}
-                onClick={hasLine && doc ? () => {
-                  void showBuildErrorInReferenceDocviews(editor, doc.projectName, err)
+                onClick={hasLine && doc ? (e) => {
+                  const item = (e.currentTarget as HTMLElement).getBoundingClientRect()
+                  const list = listRef.current?.getBoundingClientRect() ?? item
+                  void showBuildErrorInReferenceDocviews(editor, doc.projectName, err).then(async shown => {
+                    if (shown) return
+                    // No synctex placement (a .qmd or .md source): open the
+                    // rendered page at the line, as a place chip in chat does.
+                    const card = await buildErrorPlaceCardFor(doc.projectName, err)
+                    if (card) createDocCardBeside(editor, list, item, card)
+                  })
                 } : undefined}
               >
                 {hasLine && <span className="build-error-loc">{(err.file || '').split('/').pop()}:{err.line}{err.lineEnd != null && err.lineEnd !== err.line ? `-${err.lineEnd}` : ''}</span>}
