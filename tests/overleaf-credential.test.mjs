@@ -23,6 +23,7 @@ test('existing Keychain is queried through its helper without exposing output or
     assert.deepEqual(args, ['credential-osxkeychain', 'get'])
     assert.equal(opts.input, request.replace('\n\n', '\nusername=git\n\n'))
     assert.equal(opts.env.GIT_TERMINAL_PROMPT, '0')
+    assert.equal(opts.timeout, undefined, 'do not cut off pending macOS consent with a helper timeout')
     return { status: 0, stdout: `username=git\npassword=${dummy}\nextra=private\n` }
   }
   assert.equal(credential('get', request, {}, run), `username=git\npassword=${dummy}\n\n`)
@@ -32,7 +33,7 @@ test('existing Keychain is queried through its helper without exposing output or
     assert.equal(credential('get', request, {}, () => result, message => messages.push(message)), '')
     assert.equal(messages.length, 1)
     assert.match(messages[0], /absent from this process/)
-    assert.match(messages[0], result.status === 0 ? /returned no matching credential/ : /unavailable or failed/)
+    assert.match(messages[0], result.status === 0 ? /returned no matching credential/ : /unavailable, denied, interrupted, or failed/)
     assert.equal(messages[0].includes(dummy), false)
   }
 })

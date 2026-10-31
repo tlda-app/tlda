@@ -19,10 +19,9 @@ export function credential(operation, input, env = process.env, run = spawnSync,
     const result = run('git', ['credential-osxkeychain', 'get'], {
       input: 'protocol=https\nhost=git.overleaf.com\nusername=git\n\n',
       encoding: 'utf8', env: { ...env, GIT_TERMINAL_PROMPT: '0' },
-      timeout: 10000,
     })
     if (result.status !== 0) {
-      report('OVERLEAF_TOKEN absent from this process; macOS Keychain helper unavailable or failed. Credential presence elsewhere is unknown.')
+      report('OVERLEAF_TOKEN absent from this process; macOS Keychain helper did not complete successfully (unavailable, denied, interrupted, or failed). This does not establish absent or rejected credentials.')
       return ''
     }
     password = result.stdout?.split('\n').find(line => line.startsWith('password='))?.slice(9)

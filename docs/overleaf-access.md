@@ -7,13 +7,33 @@ Keep Overleaf as a secondary remote. Do not change the primary remote, upstream
 tracking, or default push destination to Overleaf; use an explicit destination.
 
 [Overleaf's Git authentication documentation](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration/git-integration-authentication-tokens)
-specifies username `git` and a Git token. `bin/git-credential-overleaf.mjs`
+specifies username `git` and a Git token. In a Keychain-only runtime, prefer the
+existing standard helper, selected for this invocation without changing the
+persistent Git configuration:
+
+```sh
+GIT_TERMINAL_PROMPT=0 git \
+  -c credential.helper= \
+  -c credential.https://git.overleaf.com.helper=osxkeychain \
+  -c credential.https://git.overleaf.com.username=git \
+  ls-remote https://git.overleaf.com/PROJECT_ID
+```
+
+macOS may show an Allow dialog for the existing Keychain item. While that dialog
+is pending, report **pending OS consent**, not missing or rejected credentials.
+Do not replace or recreate the item, change its security settings, or terminate
+the helper merely because consent is taking time. A completed denial is distinct
+from a pending dialog. Git's terminal-prompt setting does not dismiss OS consent.
+
+The optional adapter `bin/git-credential-overleaf.mjs`
 consumes `OVERLEAF_TOKEN` from the current process, or asks the existing macOS
 Keychain helper for service `git.overleaf.com`, account `git`. It returns nothing
 for other hosts, protocols or usernames, and ignores store/erase requests.
-It does not provision credentials or change Git configuration.
+It does not provision credentials or change Git configuration. It adds environment
+token support and read-only helper operations; it need not replace a functioning
+standard Keychain route and cannot bypass an OS consent requirement.
 
-For an already authorized operation, use this command-local route, replacing
+For an already authorized operation using the adapter, use this command-local route, replacing
 the helper path and project placeholder with the actual checked paths:
 
 ```sh
