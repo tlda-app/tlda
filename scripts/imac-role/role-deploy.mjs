@@ -6,7 +6,6 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createConnection } from 'node:net'
-import { createRequire } from 'node:module'
 
 const [mode, roleArg] = process.argv.slice(2)
 const role = resolve(roleArg || join(homedir(), 'apps/tlda'))
@@ -425,9 +424,34 @@ async function response(url) {
   return result
 }
 async function json(url) { return (await response(url)).json() }
+// The two facts this receiver needs from the preview deployment's
+// server.yaml, read as text. Parsing with the checkout's own yaml package
+// made preflight depend on that checkout's node_modules — true of a
+// built checkout, false of a fresh second root's seed clone, whose first
+// deploy was refused on the missing module before anything stopped. The
+// launcher judges the same two keys from the same text shape (top-level
+// scalars and sections), so receiver and launcher stay in agreement.
+function previewYamlFacts(text) {
+  const lines = text.split('\n')
+  const scalar = name => {
+    const line = lines.find(candidate => new RegExp(`^${name}:`).test(candidate))
+    if (!line) return null
+    return line.slice(name.length + 1).trim().replace(/^(['"])(.*)\1$/, '$2')
+  }
+  const brokerIndex = lines.findIndex(candidate => /^broker:/.test(candidate))
+  let brokerDeclared = false
+  if (brokerIndex !== -1) {
+    const rest = lines[brokerIndex].slice('broker:'.length).trim()
+    // A flow mapping on the same line, or an indented block immediately
+    // under the key (the next non-blank line), declares a broker; a bare
+    // `broker:` followed by another top-level key does not.
+    const next = lines.slice(brokerIndex + 1).find(candidate => candidate.trim() !== '')
+    brokerDeclared = rest.startsWith('{') || (rest === '' && !!next && /^[ \t]/.test(next))
+  }
+  return { serverEntry: scalar('serverEntry'), brokerDeclared }
+}
 function previewClassroomEntry() {
-  const require = createRequire(join(checkout, 'package.json'))
-  return require('yaml').parse(readFileSync(join(role, 'config/deployments/imac-preview/server.yaml'), 'utf8'))?.serverEntry === 'classroom'
+  return previewYamlFacts(readFileSync(join(role, 'config/deployments/imac-preview/server.yaml'), 'utf8')).serverEntry === 'classroom'
 }
 async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty = false) {
   const plan = verifyPlan(cfg)
@@ -485,11 +509,10 @@ function brokersAt(tree) {
   // drain it even though those releases still support the testing broker.
   if (mine.includes('preview') && readFileSync(join(tree, 'scripts/imac-role/role-start.sh'), 'utf8').includes('start_broker preview-broker')) {
     const file = join(role, 'config/deployments/imac-preview/server.yaml')
-    const require = createRequire(join(tree, 'package.json'))
     let declared
     try {
-      const config = require('yaml').parse(readFileSync(file, 'utf8'))
-      declared = config?.serverEntry === 'classroom' ? null : config?.broker
+      const facts = previewYamlFacts(readFileSync(file, 'utf8'))
+      declared = facts.serverEntry === 'classroom' ? null : facts.brokerDeclared
     }
     catch { throw new Error('preview broker declaration could not be read; refusing lifecycle transition') }
     if (declared) {

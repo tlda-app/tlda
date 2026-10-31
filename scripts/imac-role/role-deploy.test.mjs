@@ -346,6 +346,17 @@ test('held recovery preparation failure restores held attempt; cutover failure r
   }
 })
 
+test('previewYamlFacts reads the entry and broker declaration as text, with no yaml package', t => {
+  const h = fixture(t), c = controls(h)
+  t.after(() => c.close())
+  const facts = text => c.context.previewYamlFacts(text)
+  assert.deepEqual({ ...facts('serverEntry: classroom\n') }, { serverEntry: 'classroom', brokerDeclared: false })
+  assert.deepEqual({ ...facts('serverEntry: "classroom"\nbroker:\n  url: nats://127.0.0.1:4224\n') }, { serverEntry: 'classroom', brokerDeclared: true })
+  assert.deepEqual({ ...facts('broker: {}\n') }, { serverEntry: null, brokerDeclared: true }, 'a flow mapping declares a broker')
+  assert.deepEqual({ ...facts('broker:\nother:\n  x: 1\n') }, { serverEntry: null, brokerDeclared: false }, 'a bare broker key before another section declares nothing')
+  assert.deepEqual({ ...facts('name: preview\n') }, { serverEntry: null, brokerDeclared: false })
+})
+
 test('verifyPlan scopes verification to the declared listener subset', t => {
   const h = fixture(t), c = controls(h)
   t.after(() => c.close())
