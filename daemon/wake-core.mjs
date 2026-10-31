@@ -200,15 +200,18 @@ export function createDaemonWakeCore({
       } catch (error) {
         resumeError = error
       }
-      // Two errors end the loop after one attempt, for opposite reasons.
+      // Terminal errors end the loop after one attempt.
       // Permanent (stale session: the transcript is in no config base) will
       // fail identically on every attempt — retrying it is the storm, not
       // diligence. A cap refusal is transient (a slot can free a second
       // later) but names its own reason, so hammering it is equally
       // pointless: report what it said and let the caller decide. The launch
       // layer marks the first `.permanent`, the daemon the second
-      // `cap-refused`; anything else keeps the existing retry behavior.
-      if (resumeError?.permanent || resumeError?.code === 'cap-refused') break
+      // `cap-refused`. The runtime gate has already exhausted its observation
+      // deadline when it gives up; retrying that verdict forever hides failure
+      // from the CLI and its supervisor. Other errors keep retrying as before.
+      if (resumeError?.permanent || resumeError?.code === 'cap-refused'
+        || resumeError?.code === 'launch-runtime-unobserved') break
       runtimeConfirmed = await processAlive(latestProcess === facts.processState ? facts : { ...facts, processState: latestProcess })
       if (runtimeConfirmed) break
       if (attempt + 1 < attempts) {
@@ -228,7 +231,8 @@ export function createDaemonWakeCore({
       // bases searched, and a cap refusal already names its count and
       // ceiling; wrapping either in the generic runtime sentence would bury
       // the diagnosis it carries. Re-raise it as the wake's verdict.
-      if (resumeError?.permanent || resumeError?.code === 'cap-refused') throw resumeError
+      if (resumeError?.permanent || resumeError?.code === 'cap-refused'
+        || resumeError?.code === 'launch-runtime-unobserved') throw resumeError
       const detail = resumeError?.message ? `: ${resumeError.message}` : ''
       throw new Error(`wake did not produce a live runtime for ${facts.mintId}${detail}`)
     }

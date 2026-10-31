@@ -72,14 +72,20 @@ export async function uniqueSessionName(base, { tmuxSocket = process.env.TMUX_SO
   }
 }
 
+function isHarnessRuntime(args) {
+  // A shell can mention the command it will run without having started it.
+  // Match the executable (including Node harness launchers), as the census does.
+  return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?(agy|claude|codex|goose|muse(?:-bin-[\w.-]+)?)(?:\.exe)?(?:\s|$)/.test(args)
+    || /^(?:[^\s]*[/\\])?node(?:\.exe)?(?:\s|$).*?\.mjs\b/.test(args)
+}
+
 export function runtimeStateFromProcessList(panePids, psText) {
   const { children, argsByPid } = parseProcessTree(psText)
   // FIRST match in traversal order, not a uniqueness requirement -- unlike the
   // harness resolvers, which share the walk but demand exactly one.
   for (const pid of walkSubtree(panePids, children)) {
     const args = argsByPid.get(pid) || ''
-    if (/(?:^|\s|[/\\])(agy|claude|codex|goose|muse(?:-bin-[\w.-]+)?)(?:\.exe)?(?:\s|$)/.test(args)
-      || /(?:^|\s|[/\\])node(?:\.exe)?(?:\s|$).*?\.mjs\b/.test(args)) {
+    if (isHarnessRuntime(args)) {
       const envValue = name => {
         const match = args.match(
           new RegExp(`(?:^|\\s)(?:mcp_servers\\.tlda\\.env\\.)?${name}=(?:"([^"]+)"|'([^']+)'|([^\\s]+))`),
@@ -239,8 +245,7 @@ export function runtimeSessionsFromProcessList(paneText, psText) {
     // Match the executable, not a harness name mentioned in a shell command.
     const runtime = walkSubtree(pids, children).some(pid => {
       const args = argsByPid.get(pid) || ''
-      return /^(?:[^\s]*[/\\])?(agy|claude|codex|goose|muse(?:-bin-[\w.-]+)?)(?:\.exe)?(?:\s|$)/.test(args)
-        || /^(?:[^\s]*[/\\])?node(?:\.exe)?(?:\s|$).*?\.mjs\b/.test(args)
+      return isHarnessRuntime(args)
     })
     if (runtime) names.push(session)
     else if (pids.some(pid => !argsByPid.has(pid))) {

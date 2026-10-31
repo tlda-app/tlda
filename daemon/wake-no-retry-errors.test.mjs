@@ -82,3 +82,21 @@ test('a transient resume error keeps retrying', async () => {
   assert.match(error.message, /did not produce a live runtime/)
   assert.match(error.message, /tmux hiccup/)
 })
+
+test('an exhausted runtime observation deadline ends even a CLI wake and keeps its evidence', async () => {
+  let attempts = 0
+  const failure = Object.assign(new Error(
+    'wake gave up waiting for a verified harness runtime in fleet-probe after 300000ms. '
+    + 'Runtime sessions: (none). Uncertain probes: (none). Observed at 2026-10-31T00:00:00.000Z.',
+  ), { code: 'launch-runtime-unobserved' })
+  const wake = createDaemonWakeCore({
+    store: { resolve: () => facts },
+    // The second probe must not override the gate's exhausted verification.
+    processAlive: async () => attempts > 0,
+    resumeSession: async () => { attempts += 1; throw failure },
+    retryPolicy: () => ({ attempts: 6, delayMs: 100 }),
+    sleep: async () => assert.fail('an exhausted verification must return to the caller'),
+  })
+  await assert.rejects(wake({ fleet_id: 'fleet:abc', wait_until_complete: true }), error => error === failure)
+  assert.equal(attempts, 1)
+})
