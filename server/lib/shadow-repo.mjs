@@ -920,6 +920,73 @@ export async function historicalRepoDir(name, ref) {
 }
 
 /**
+ * Which file was this document's root at a historical version.
+ *
+ * **A document that was renamed becomes unreadable in its own history without
+ * this.** The historical compile is handed the project's *current* `mainFile`,
+ * so at any revision older than a rename that file does not exist, latexmk
+ * reports `Could not find file 'main.tex'`, and the viewer shows `Shadow
+ * unavailable` with an empty compare column -- while the manuscript sits in
+ * the checked-out tree the whole time under its former name. Measured on
+ * `bregman-duality`, whose `main.tex` was carried in from
+ * `bregman-lower-bound.tex` on 30 October: every revision before that, back to
+ * 9 April, rendered nothing.
+ *
+ * Asked, not guessed. The tree is already checked out, so the first question
+ * is whether today's root is simply there -- true for every revision after the
+ * rename, and no git call. Only when it is absent does this walk the rename
+ * chain git itself reports for that path, and the name it picks still has to
+ * exist in the tree before it is used.
+ *
+ * No similarity threshold, and deliberately so. Rename *detection* compares
+ * contents and needs a cutoff: across this rename plus the edits that followed
+ * it the two files are 35% similar, under git's 50% default, so a detector
+ * would miss it and a lowered cutoff would be a number nobody can justify.
+ * Asking which of the document's own former names is present asks a question
+ * with one answer. Measured over all 2,256 revisions of `bregman-duality`:
+ * 2,255 carry exactly one of the two names, none carries both, and the one
+ * carrying neither is an empty tree with no document to render at all.
+ */
+export async function historicalMainFile(name, version, mainFile, srcDir) {
+  if (existsSync(join(srcDir, mainFile))) return mainFile
+
+  // The names this root has had, newest rename first. Walked from the accepted
+  // head rather than from `version`, because `--follow` needs to start where
+  // the path exists and at `version` it does not.
+  const tried = [mainFile]
+  let renames = []
+  try {
+    const git = await (await sourceLifecycleStore(name)).gitRepository()
+    const head = await git.head(name)
+    if (head) {
+      const { stdout } = await execAsync(
+        `git --git-dir "${git.gitDir}" log --follow --diff-filter=R --name-status --format=%x00 "${head}" -- "${mainFile}"`,
+        { timeout: 15000 },
+      )
+      renames = stdout.split('\n')
+        .map(line => line.split('\t'))
+        .filter(parts => parts.length === 3 && /^R\d*$/.test(parts[0]))
+        .map(parts => parts[1])
+    }
+  } catch (error) {
+    throw new Error(
+      `Cannot resolve the document root for ${name}@${version}: ${mainFile} is not in that revision, ` +
+      `and its earlier names could not be read from the accepted source history (${error.message})`,
+    )
+  }
+
+  for (const former of renames) {
+    tried.push(former)
+    if (existsSync(join(srcDir, former))) return former
+  }
+
+  throw new Error(
+    `No document root in ${name}@${version}: tried ${tried.join(', ')}, and that revision holds none of them. ` +
+    `Its tree carries ${readdirSync(srcDir).length} top-level entries.`,
+  )
+}
+
+/**
  * Get the source files at a given ref. Extracts via git archive into a temp dir.
  * Returns the temp dir path. Caller is responsible for cleanup.
  *
@@ -1202,7 +1269,14 @@ export async function ensureShadowDvi(name, hash7) {
       try {
         mkdirSync(cacheDir, { recursive: true })
         // Directory-aware, loud-on-failure compile (shared with ensure.mjs).
-        const { dviPath, synctexPath, logPath, compileDir } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile })
+        // The root as this revision names it: today's name when it is there,
+        // its former name across a rename. The artifacts this writes into the
+        // cache keep TODAY's basename, because that is what every reader of
+        // this cache asks for; only the names read out of the compile
+        // directory follow the historical root.
+        const historicalRoot = await historicalMainFile(name, hash7, mainFile, tmpSrc)
+        const historicalBase = basename(historicalRoot, '.tex')
+        const { dviPath, synctexPath, logPath, compileDir } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile: historicalRoot })
         // Delete any preserved .bbl BEFORE the new DVI lands (same atomic-pair
         // reasoning as the live publish): a failure or crash between the copies
         // must leave a missing .bbl for the recipe to backfill, never the
@@ -1222,7 +1296,7 @@ export async function ensureShadowDvi(name, hash7) {
         // contract as buildHistoricalDvi in ensure.mjs): .bbl-only regions
         // compare .bbl bytes with .bbl-line geometry. Bib-less targets
         // produce no .bbl; nothing is written for them.
-        const bblSrc = join(compileDir, `${texBase}.bbl`)
+        const bblSrc = join(compileDir, `${historicalBase}.bbl`)
         if (existsSync(bblSrc)) {
           // Atomic tmp+rename (same shape as ensure.mjs): a failed copy
           // must never leave truncated bytes at the final path.

@@ -35,7 +35,7 @@ import {
   existsSync, statSync, mkdirSync, readFileSync, writeFileSync, readdirSync,
   copyFileSync, renameSync, rmSync,
 } from 'fs'
-import { join, dirname, resolve } from 'path'
+import { join, dirname, resolve, basename } from 'path'
 import { fileURLToPath } from 'url'
 import { availableParallelism, tmpdir } from 'os'
 
@@ -329,12 +329,15 @@ const RECIPES = [
       if (!ctx.version) {
         throw new Error(`[ensure] ${target} is historical-only; live .bbl is published to the source mirror (rebuild required)`)
       }
-      const { checkoutSource, compileHistoricalDvi } = await import('./shadow-repo.mjs')
+      const { checkoutSource, compileHistoricalDvi, historicalMainFile } = await import('./shadow-repo.mjs')
       const mainFile = await targetMainFile(ctx.name, texBase)
       const cachedDvi = readFileSync(artifactPath(ctx, `${texBase}.dvi`))
       const tmpSrc = await checkoutSource(ctx.name, ctx.version)
       try {
-        const { compileDir, dviPath, synctexPath } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile })
+        // The root as this revision names it: today's name when it is there,
+        // its former name across a rename. See `historicalMainFile`.
+        const historicalRoot = await historicalMainFile(ctx.name, ctx.version, mainFile, tmpSrc)
+        const { compileDir, dviPath, synctexPath } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile: historicalRoot })
         const freshDvi = readFileSync(dviPath)
         // Gate 1 compares every byte outside the preamble comment
         // (DVItype §17: uninterpreted); other files compare raw.
@@ -533,7 +536,7 @@ function dviPageCount(dviPath) {
  * save DVI + synctex.gz to ctx.outDir, extract lookup.json.
  */
 async function buildHistoricalDvi(ctx) {
-  const { checkoutSource, compileHistoricalDvi } = await import('./shadow-repo.mjs')
+  const { checkoutSource, compileHistoricalDvi, historicalMainFile } = await import('./shadow-repo.mjs')
 
   const texBase = ctx.texBase
   const mainFile = await targetMainFile(ctx.name, texBase)
@@ -543,8 +546,11 @@ async function buildHistoricalDvi(ctx) {
 
   const tmpSrc = await checkoutSource(ctx.name, ctx.version)
   try {
+    // The root as this revision names it: today's name when it is there, its
+    // former name across a rename. See `historicalMainFile`.
+    const historicalRoot = await historicalMainFile(ctx.name, ctx.version, mainFile, tmpSrc)
     // Directory-aware, loud-on-failure compile (shared with shadow-repo).
-    const { dviPath, synctexPath, compileDir } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile })
+    const { dviPath, synctexPath, compileDir } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile: historicalRoot })
 
     // Delete any preserved .bbl BEFORE the new DVI lands (same atomic-pair
     // reasoning as the live publish): a failure or crash between the copies
@@ -568,7 +574,7 @@ async function buildHistoricalDvi(ctx) {
     // Preserve the generated bibliography alongside the DVI: .bbl-only
     // regions compare .bbl bytes with .bbl-line geometry. Bib-less targets
     // produce no .bbl; nothing is written for them.
-    const bblSrc = join(compileDir, `${texBase}.bbl`)
+    const bblSrc = join(compileDir, `${basename(historicalRoot, '.tex')}.bbl`)
     if (existsSync(bblSrc)) {
       // Atomic tmp+rename (same shape as the PDF publish in this module): a failed
       // copy must never leave truncated bytes at the final path.
@@ -577,7 +583,11 @@ async function buildHistoricalDvi(ctx) {
       renameSync(`${bblDest}.partial`, bblDest)
     }
 
-    const srcTexFile = join(tmpSrc, mainFile)
+    // The checked-out root under the name this revision gives it. With
+    // today's name across a rename this path does not exist, the guard below
+    // is false, and the lookup is skipped WITHOUT a word -- which is the
+    // SyncTeX alignment gone and nothing said about it.
+    const srcTexFile = join(tmpSrc, historicalRoot)
     const lookupPath = artifactPath(ctx, `${texBase}-lookup.json`)
     if (synctexPath && existsSync(srcTexFile)) {
       try {
