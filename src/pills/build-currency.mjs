@@ -17,6 +17,9 @@
  *   stale-queued   diverged while its build is waiting for a slot
  *   stale-dead     diverged with no build running (a save has no
  *                  following build, as far as display can tell)
+ *   source-only    diverged because the latest save's build settled as
+ *                  `not_required` — it rendered nothing, so these pages
+ *                  remain the current ones for it
  *   failed         the newest revision's build settled as failed
  *   unbuilt        saves exist but nothing rendered yet
  *   unknown        neither side is known
@@ -153,6 +156,23 @@ export function describeBuildCurrency({
         loud: false,
         label: `newer save building · ${base}`,
         title: 'These pages lag the latest save; a build for it is running.',
+      }
+    }
+    // `not_required` is a settled build outcome, not a missing one: the build
+    // ran and replaced no output, so the save published source this document
+    // does not render from. The previous revision's pages are the current ones
+    // for it, and divergence here is expected. Display can tell the difference
+    // because `buildStatus` arrives in the same project record as the saved
+    // revision — without this branch a fully rendered document is called STALE
+    // on the strength of a revision that was never going to produce a render.
+    // Left to `stale-dead` when a build is queued, since the server also writes
+    // a transient `not_required` before the aggregate settles.
+    if (status === 'not_required' && !queued) {
+      return {
+        state: 'source-only',
+        loud: false,
+        label: `latest save produced no render · ${base}`,
+        title: 'The latest save\u2019s build ran and rendered nothing, so these pages are the current ones for it.',
       }
     }
     return {
