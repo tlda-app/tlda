@@ -90,6 +90,35 @@ export async function fetchShadowVersions(projectName: string, limit = 9999): Pr
 }
 
 /**
+ * The project's accepted source revisions, newest first.
+ *
+ * Separate from `fetchShadowVersions` because the two histories are different
+ * records and neither contains the other: builds begin when a project was
+ * linked, while the source history goes back as far as the writing. A paper
+ * carried into tlda after months of work has revisions no build list mentions,
+ * and those are the ones the scrubber could not reach.
+ *
+ * Throws rather than returning an empty list, so "this project has no earlier
+ * revisions" and "the server could not tell me" stay distinguishable.
+ */
+export async function fetchSourceRevisions(projectName: string, limit = 200): Promise<ShadowVersion[]> {
+  const res = await fetch(`${serverBase}/api/projects/${projectName}/history/source-revisions?limit=${limit}`)
+  if (!res.ok) {
+    let detail = ''
+    try {
+      const body = await res.json()
+      if (body?.error) detail = `: ${body.error}`
+    } catch { /* non-JSON error body; the status alone must do */ }
+    throw new Error(`Source revisions unavailable (${res.status})${detail}`)
+  }
+  const data = await res.json()
+  if (!Array.isArray(data.versions)) {
+    throw new Error('Source revisions unavailable: the reply carried no versions array')
+  }
+  return data.versions as ShadowVersion[]
+}
+
+/**
  * Get the URL for a shadow snapshot's SVG page (page is 1-based).
  */
 export function shadowSnapshotPageUrl(projectName: string, hash: string, page: number): string {

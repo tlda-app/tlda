@@ -80,12 +80,22 @@ interface Props {
   onRealign?: () => void
   /** Changelog data for space-time dots overlay */
   changelog?: { commits: ChangelogCommit[]; totalPages: number }
+  /* The project's accepted source revisions, newest first, or null while they
+     have not arrived. The slider's own axis spans builds, which begin when the
+     project was linked; a paper carried in after months of work has earlier
+     revisions the slider cannot reach, and this is how they are chosen.
+     Compared the same way a build is: the column renders that revision beside
+     the current document. */
+  sourceRevisions?: ShadowVersion[] | null
+  sourceRevisionsError?: string | null
+  onSelectSourceRevision?: (version: ShadowVersion) => void
 }
 
 export function ShadowHistoryOverlay({
   timeBounds, activeVersion, loading, layoutError, onScrubTime, onStep, onClose, onRealign, onJumpOldest, changelog,
   onToggleWholeDocumentDiff, wholeDocumentDiffVisible, wholeDocumentDiffLoading, wholeDocumentDiffError,
   onToggleEditBridge, bridgeVisible, bridgeLoading, bridgeError, bridgeBuildCount,
+  sourceRevisions, sourceRevisionsError, onSelectSourceRevision,
 }: Props) {
   const resolvedSliderVal = activeVersion
     ? timestampToSliderPos(activeVersion.timestamp, timeBounds)
@@ -145,6 +155,16 @@ export function ShadowHistoryOverlay({
     onScrubTime(commit.timestamp)
   }, [onScrubTime])
 
+  // The selected revision is identified by hash, so the control keeps showing
+  // which one is compared after the version label has moved on.
+  const activeSourceRevision = sourceRevisions?.some(r => r.hash === activeVersion?.hash)
+    ? activeVersion?.hash ?? ''
+    : ''
+  const handleSourceRevision = useCallback((event: React.ChangeEvent<HTMLSelectElement>) => {
+    const chosen = sourceRevisions?.find(r => r.hash === event.target.value)
+    if (chosen && onSelectSourceRevision) onSelectSourceRevision(chosen)
+  }, [sourceRevisions, onSelectSourceRevision])
+
   return (
     <div
       className={`shadow-scrubber-container${!isCurrent ? ' active' : ''}`}
@@ -194,6 +214,29 @@ export function ShadowHistoryOverlay({
         >›</button>
 
         <span className="shadow-scrubber-label">{labelText}</span>
+
+        {/* Skip, 2026-09-12: the compare affordances "can just be on the same
+            control as the scrubber for versions". Choosing a source revision
+            is one of them, so it sits here rather than in a panel of its own. */}
+        {onSelectSourceRevision && (sourceRevisions?.length || sourceRevisionsError) && (
+          <select
+            className="shadow-scrubber-source-revision"
+            value={activeSourceRevision}
+            disabled={!sourceRevisions?.length}
+            onChange={handleSourceRevision}
+            title={sourceRevisionsError
+              || 'Compare against a revision of the source, including revisions older than the first build'}
+          >
+            <option value="">
+              {sourceRevisionsError ? 'Source revisions unavailable' : 'Source revision…'}
+            </option>
+            {(sourceRevisions ?? []).map(revision => (
+              <option key={revision.hash} value={revision.hash}>
+                {`${timeShort(revision.timestamp)} · ${revision.hash.slice(0, 7)}${revision.message ? ` · ${revision.message.slice(0, 60)}` : ''}`}
+              </option>
+            ))}
+          </select>
+        )}
 
         {onToggleWholeDocumentDiff && (
           <button

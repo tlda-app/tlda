@@ -16,8 +16,8 @@ import { createHash } from 'crypto'
 const execAsync = promisify(execCb)
 const execFileAsync = promisify(execFileCb)
 import { requireRead, requireOperatorWrite } from '../lib/auth.mjs'
-import { readProject, outputDir, projectDir, sourceDir as getSourceDir, validateSourceFilePath } from '../lib/project-store.mjs'
-import { listVersions, listVersionRange, versionAt, versionTimestamp, checkoutSource, getShadowRepoDir, getTimeBounds, adjacentVersion, ensureShadowDvi } from '../lib/shadow-repo.mjs'
+import { readProject, outputDir, projectDir, sourceDir as getSourceDir, sourceLifecycleStore, validateSourceFilePath } from '../lib/project-store.mjs'
+import { listVersions, listVersionRange, versionAt, versionTimestamp, checkoutSource, getShadowRepoDir, historicalRepoDir, getTimeBounds, adjacentVersion, ensureShadowDvi } from '../lib/shadow-repo.mjs'
 import { ensure, historicalCtx } from '../lib/ensure.mjs'
 import { announcePageJson } from '../../shared/pagination-announce.mjs'
 import { broadcastSignal, putShape, upsertShape } from '../lib/sync-rooms.mjs'
@@ -145,12 +145,20 @@ function _parseDiffOutput(diffText) {
   return { addTexts, delTexts }
 }
 
+// Measured, not chosen: latexdiff on the two ends of a real manuscript --
+// `bregman-duality`'s `main.tex` at 6013 lines against its 2324-line
+// successor, with these same flags -- takes 45.4 s. The 30 s this carried
+// refused that pair by timeout, and a timeout arrives as a bare failure with
+// nothing to say which comparison was too large. Adjacent builds, which is
+// what the overlay usually compares, finish in seconds and are unaffected.
+const LATEXDIFF_TIMEOUT_MS = 180000
+
 export async function runLatexdiffFiles(oldPath, newPath, opts = {}) {
   try {
     const { stdout } = await execFileAsync(
       'latexdiff',
       ['--math-markup=0', oldPath, newPath],
-      { timeout: 30000, maxBuffer: 10 * 1024 * 1024, ...opts },
+      { timeout: LATEXDIFF_TIMEOUT_MS, maxBuffer: 10 * 1024 * 1024, ...opts },
     )
     return stdout
   } catch (e) {
@@ -460,7 +468,7 @@ router.get('/shadow/source', requireRead, async (req, res) => {
   }
 
   try {
-    const repoDir = getShadowRepoDir(name)
+    const repoDir = await historicalRepoDir(name, version)
     const { stdout } = await execFileAsync(
       'git',
       ['show', `${version}:${file}`],
@@ -632,6 +640,46 @@ router.get('/shadow', requireRead, async (req, res) => {
     }
   } catch (e) {
     res.status(500).json({ error: e.message })
+  }
+})
+
+/**
+ * GET /source-revisions?limit=<n> — the project's accepted source revisions,
+ * newest first, as the same `{ hash, timestamp, message }` rows `/shadow`
+ * returns for builds.
+ *
+ * **The scrubber's own list cannot answer this.** `/shadow` lists builds, and
+ * a project's builds begin when it was linked, so on `bregman-duality` that
+ * list reaches 2026-10-31 and the manuscript it was assembled from, written
+ * from April onward, is not in it at all. This route reads the accepted source
+ * history instead, which is the one that goes back as far as the writing does.
+ *
+ * Ancestry of the accepted head, so every row named here is a revision the
+ * comparison routes will accept: `/source-changes` admits only revisions in
+ * the accepted history, and `historicalRepoDir` extracts from the same
+ * repository this walks.
+ */
+router.get('/source-revisions', requireRead, async (req, res) => {
+  const { name } = req.params
+  if (!await readProject(name)) return res.status(404).json({ error: 'Project not found' })
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 2000)
+  try {
+    const git = await (await sourceLifecycleStore(name)).gitRepository()
+    const head = await git.head(name)
+    if (!head) return res.json({ versions: [], head: null })
+    const { stdout } = await execFileAsync(
+      'git',
+      ['--git-dir', git.gitDir, 'log', '--format=%H %at %s', '-n', String(limit), head],
+      { encoding: 'utf8', timeout: 15000, maxBuffer: 10 * 1024 * 1024 },
+    )
+    const versions = stdout.trim().split('\n').filter(Boolean).map(line => {
+      const [hash, unixTime, ...messageParts] = line.split(' ')
+      return { hash, timestamp: parseInt(unixTime, 10) * 1000, message: messageParts.join(' ') }
+    })
+    res.set('Cache-Control', 'no-store')
+    res.json({ versions, head })
+  } catch (e) {
+    res.status(503).json({ error: `Source revisions unavailable for ${name}: ${e.message}` })
   }
 })
 
@@ -1037,7 +1085,15 @@ router.post('/diff-region', requireRead, async (req, res) => {
 
 
   const srcDir = getSourceDir(name)
-  const repoDir = getShadowRepoDir(name)
+  // The version may be a build in the shadow repo or a revision in this
+  // project's accepted source history, so ask which repository holds it
+  // rather than assuming the build history (see `historicalRepoDir`).
+  let repoDir
+  try {
+    repoDir = await historicalRepoDir(name, hash7)
+  } catch (e) {
+    return res.status(404).json({ error: e.message })
+  }
 
   // 2-4. Once per distinct .tex input in the region: read FULL current and
   // historical sources, run latexdiff on the FULL pair. One latexdiff per

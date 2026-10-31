@@ -336,3 +336,26 @@
   opacity: 0.5;
   font-size: 9px;
 }
+
+/* Source-revision picker — the scrubber's own type and spacing, so it reads as
+   part of the control rather than a second one bolted beside it. */
+.shadow-scrubber-source-revision {
+  flex: none;
+  max-width: 170px;
+  border: none;
+  background: rgba(148, 163, 184, 0.15);
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.shadow-scrubber-source-revision:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.28);
+}
+.shadow-scrubber-source-revision:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

@@ -581,6 +581,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
   const {
     shadowTimeBounds, shadowActiveVersion, shadowLoading, shadowVisible,
     shadowColumnX, shadowYOffset, shadowLayoutError, shadowChangelog,
+    shadowSourceRevisions, shadowSourceRevisionsError,
     hideShadowOverlay, handleShadowScrubTime, handleShadowStep, handleShadowScrubVersion, realignShadow,
   } = useShadowOverlay(editorRef, document, projectName, shapeIdSetRef, shapeIdsArrayRef, updateCameraBoundsRef, bridgeColumnOffsetApplied, editorMounted, bridgeDeckGapApplied)
 
@@ -1289,6 +1290,9 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
           bridgeError={bridgeError}
           bridgeBuildCount={bridgeBuilds.length}
           changelog={shadowChangelog.commits.length > 0 ? shadowChangelog : undefined}
+          sourceRevisions={shadowSourceRevisions}
+          sourceRevisionsError={shadowSourceRevisionsError}
+          onSelectSourceRevision={handleShadowScrubVersion}
         />
       )}
       <div className="build-pills-row">

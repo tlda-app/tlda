@@ -15,7 +15,7 @@ import { useWorkshopEffects } from '../workshopEffects'
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import type { TLShapeId, Editor } from 'tldraw'
 import { useValue } from 'tldraw'
-import { fetchShadowTimeBounds, fetchAdjacentShadowVersion, fetchShadowMeta, versionAtTime } from '../historyStore'
+import { fetchShadowTimeBounds, fetchAdjacentShadowVersion, fetchShadowMeta, fetchSourceRevisions, versionAtTime } from '../historyStore'
 import type { ShadowVersion, ShadowTimeBounds } from '../historyStore'
 import type { ChangelogCommit } from '../overlays/SpaceTimeDots'
 import type { SvgDocument } from '../svgDocumentLoader'
@@ -205,6 +205,29 @@ export function useShadowOverlay(
   }, [projectName, workshopEffects])
 
   useEffect(() => { fetchBounds() }, [fetchBounds])
+
+  // The project's accepted source revisions, for comparing against a revision
+  // older than the first build. Fetched when history is actually open, because
+  // a closed scrubber has nothing to offer them to. A failure is carried as a
+  // message rather than an empty list: a project with no earlier revisions and
+  // a server that could not say are different answers, and the control says
+  // which one it got.
+  const [sourceRevisions, setSourceRevisions] = useState<ShadowVersion[] | null>(null)
+  const [sourceRevisionsError, setSourceRevisionsError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!visible || !workshopEffects) return
+    let cancelled = false
+    setSourceRevisionsError(null)
+    fetchSourceRevisions(projectName).then(
+      revisions => { if (!cancelled) setSourceRevisions(revisions) },
+      error => {
+        if (cancelled) return
+        setSourceRevisions(null)
+        setSourceRevisionsError(error instanceof Error ? error.message : String(error))
+      },
+    )
+    return () => { cancelled = true }
+  }, [visible, projectName, workshopEffects])
 
   // Startup cleanup: sweep orphan shadow shapes left over from previous sessions.
   // Runs 1.5s after mount to ensure Yjs has synced and the editor is available.
@@ -597,6 +620,8 @@ export function useShadowOverlay(
     shadowYOffset,
     shadowLayoutError: shadowLayoutError ?? alignmentError,
     shadowChangelog: changelog,
+    shadowSourceRevisions: sourceRevisions,
+    shadowSourceRevisionsError: sourceRevisionsError,
     showShadowOverlay: show,
     hideShadowOverlay: hide,
     toggleShadowOverlay: toggle,

@@ -862,15 +862,72 @@ export async function listVersionRange(name, from, to) {
   }).filter(v => v.message !== 'init')
 }
 
+/** True only when git reads this repository and finds `ref` as a commit. */
+async function repoHasCommit(repoDir, ref) {
+  try {
+    await execAsync(`git -C "${repoDir}" cat-file -e "${ref}^{commit}"`, { timeout: 10000 })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Which repository holds a historical version of this project.
+ *
+ * **This is how far into the past the viewer can see.** Every historical
+ * artifact -- the compare column's rendered pages, its measured page counts,
+ * its SyncTeX lookup, and the deletion side of the latexdiff overlay -- is
+ * extracted by `checkoutSource` below, so whichever repository that function
+ * reads is the whole of the comparison's reach.
+ *
+ * The shadow repo is a record of builds, and a project's builds begin when it
+ * was linked, not when its writing did. On `bregman-duality` the shadow
+ * history reaches 2026-10-31 while the accepted source history reaches April,
+ * so a manuscript revision from August was unreachable -- not because the
+ * viewer lacked a way to draw the comparison, but because this lookup was
+ * pointed at one of the two repositories.
+ *
+ * Asked in this order rather than assumed, so a ref the shadow repo holds is
+ * still read from the shadow repo exactly as before: that tree is the bytes a
+ * build actually rendered from, which an accepted revision's tree need not be.
+ *
+ * Throws naming both repositories and which answer each gave. A caller that
+ * cannot find a version needs to know where it was looked for.
+ */
+export async function historicalRepoDir(name, ref) {
+  const shadowDir = shadowRepoDir(name)
+  const shadowPresent = existsSync(join(shadowDir, '.git'))
+  if (shadowPresent && await repoHasCommit(shadowDir, ref)) return shadowDir
+
+  let sourceGitDir
+  try {
+    sourceGitDir = (await (await sourceLifecycleStore(name)).gitRepository()).gitDir
+  } catch (error) {
+    throw new Error(
+      `No version ${ref} for ${name}: the build history at ${shadowDir} ` +
+      `${shadowPresent ? 'does not contain it' : 'does not exist'}, and its accepted ` +
+      `source history could not be opened (${error.message})`,
+    )
+  }
+  if (await repoHasCommit(sourceGitDir, ref)) return sourceGitDir
+
+  throw new Error(
+    `No version ${ref} for ${name}: not in the build history at ${shadowDir} ` +
+    `(${shadowPresent ? 'read, ref absent' : 'absent'}), and not in the accepted ` +
+    `source history at ${sourceGitDir}`,
+  )
+}
+
 /**
  * Get the source files at a given ref. Extracts via git archive into a temp dir.
  * Returns the temp dir path. Caller is responsible for cleanup.
+ *
+ * The ref may name a build in the shadow repo or a revision in the project's
+ * accepted source history; see `historicalRepoDir`.
  */
 export async function checkoutSource(name, ref) {
-  const repoDir = shadowRepoDir(name)
-  if (!existsSync(join(repoDir, '.git'))) {
-    throw new Error(`Shadow repo not found for ${name}`)
-  }
+  const repoDir = await historicalRepoDir(name, ref)
 
   const tmpDir = join(tmpdir(), `tlda-shadow-${name}-${ref.slice(0, 7)}-${Date.now()}`)
   mkdirSync(tmpDir, { recursive: true })
