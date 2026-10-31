@@ -189,6 +189,7 @@ It is never committed. Each value reaches only the processes that use it:
 | `IMAC_EXECUTOR_BUILD_UTILITY_SMALL` | executor | `1` runs small builds at utility priority (`TLDA_BUILD_UTILITY_SMALL`). |
 | `IMAC_TESTING_PREVIEW_INTEGRATION` | testing | `1` makes any member build re-assemble the preview course (`TLDA_PREVIEW_INTEGRATION`, with the artifact store under `data/executor-cache`). Otherwise testing is given `TLDA_PREVIEW_PROJECT=qtm285-book`, the whole-book trigger. The two are exclusive, as in `build-dispatch.mjs`. |
 | `IMAC_PREVIEW_COURSE_PROJECT` | testing (with integration), preview-integration watcher | The assembled course's project; default `index`. |
+| `IMAC_ROLE_LISTENERS` | the coordinator, `role-start.sh`, `role-stop.sh` (read as text by all three) | Which listeners this root owns: a space-separated subset of `testing preview static executor voice`. Absent means all five — the pre-split single root, behavior unchanged. Quote a multi-word value (`IMAC_ROLE_LISTENERS="testing static executor voice"`): `role-start.sh` sources this file, and an unquoted second word would run as a command there even though the text readers judge the line itself. An unknown or repeated name refuses the deploy and the boot, naming it. |
 
 Values must be plain words or paths, and the flags must be `1` or unset; anything else
 stops the boot with the variable's name. The coordinator reads `imac.env` as text at the start of
@@ -221,6 +222,45 @@ is a separate approved step before another candidate can deploy.
 The pin does not retrofit an existing legacy attempt. Installation of this
 mechanism must refuse an active or unresolved deployment before changing the
 installed coordinator or its private operation configuration.
+
+## Two roots: testing and Preview deployed independently
+
+The same machinery runs as two roots on one box: `~/apps/tlda` (testing,
+static, executor, voice, the preview-copy receiver and the
+preview-integration watcher) and `~/apps/tlda-preview` (the standalone
+Classroom server alone). Each root has its own `deploy.git` pin, checkout,
+lock, stamps and `recover`; a push to one never stops, swaps or verifies
+the other, and each root may run a different revision. What separates
+them is one declaration per root, `IMAC_ROLE_LISTENERS` in its private
+`config/imac.env`: the coordinator verifies only the declared subset's
+origins, listeners and input files, `role-start.sh` starts only that
+subset (an installed copy resolves its root from its own path, like
+`role-stop.sh`), and `role-stop.sh` waits on and clears only that
+subset's ports. `install` accepts exactly the two canonical roots.
+
+Bring-up is staged so no step changes two things at once:
+
+1. Deploy the parameterization to the existing root with no
+   `IMAC_ROLE_LISTENERS` declared. Absent means all five listeners:
+   behavior is identical to the pre-split role.
+2. Install the second root (`role-deploy.mjs install` at
+   `~/apps/tlda-preview`) with its own `config/deploy.json` (its
+   `previewOrigin` only), `config/deployments/imac-preview/`, and
+   `IMAC_ROLE_LISTENERS=preview` in its `config/imac.env`. Do not start
+   it: port 5179 is still the first root's.
+3. In one supervised sitting: declare
+   `IMAC_ROLE_LISTENERS="testing static executor voice"` in the first
+   root and push it (its start no longer launches the Classroom server,
+   freeing 5179); move `data/preview-store` to the second root's `data/`
+   while nothing serves it; then make the second root's first push and
+   verify the public :8443 surface. Rollback is the same steps reversed:
+   stop the second root, move the store back, remove the first root's
+   declaration and push it.
+
+At no point do both roots start the same listener, and moving a listener
+between roots stays that supervised two-step, never one push. The design
+and its ownership reasoning are in
+[`docs/spec/independent-role-deploys.md`](../../docs/spec/independent-role-deploys.md).
 
 ## Message broker
 

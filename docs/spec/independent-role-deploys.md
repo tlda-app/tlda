@@ -115,17 +115,51 @@ other's and deploy), never one push.
 1. Whether independence means *different revisions* per role — this
    proposal — or only independent restart/redeploy at a shared revision.
    The two-root shape gives both; the shared-revision reading needs
-   less, but keeps the two pins coupled by convention.
+   less, but keeps the two pins coupled by convention. **Decided
+   2026-10-31: different revisions per role.**
 2. Whether static and voice follow testing (proposed) or are expected
    to outlive a testing outage for Preview's sake. Nothing in Preview
-   consumes them today.
+   consumes them today. **Open** — the staged bring-up below uses the
+   proposed split; it needs confirmation before the supervised switch,
+   not before landing the parameterizations.
 3. Which root owns the published static tree. The preview-copy receiver
    and the static listener move with that ownership, not with their
    senders: keeping the tree in testing (proposed) leaves course-site
    publication coupled to testing's pin; giving it to the Preview root
    makes the published site survive a testing rollback, at the cost of
-   the senders publishing across roots.
+   the senders publishing across roots. **Open**, same position as (2).
 
-**Not built.** This is the design to approve before any second lifecycle
-exists; the receiver parameterizations in (2)–(4) are ordinary reviewed
-commits once the shape is accepted.
+### implementation status, and the staged sequence
+
+Built, on the review branch only — nothing is deployed or installed
+anywhere. Each root declares its listener subset as
+`IMAC_ROLE_LISTENERS` in its private `config/imac.env` (absent = all
+five, today's behavior byte for byte). The coordinator
+(`role-deploy.mjs`: `declaredListeners`, `deploymentInputs`,
+`verifyPlan`), the launcher and the stop script all read that one line
+as text and scope verification, starts, ports and pinned inputs to it;
+`role-start.sh` installed in a root's `bin/` resolves that root from
+its own path; `install` accepts exactly `~/apps/tlda` and
+`~/apps/tlda-preview`. The rehearsal harness proves the split at byte
+level: two fixture roots, deploy and roll back one while the other's
+checkout, installed scripts, configuration and action log are
+unchanged (`two roots: deploying and rolling back one leaves the other
+untouched` in `scripts/imac-role/role-deploy-rollback.test.mjs`), plus
+subset boot/stop tests in `role-start-env.test.mjs` and
+`role-stop-scope.test.mjs`.
+
+Landing and deployment, in order, each step separately authorized:
+
+0. The repair packet's receiver migration first (overlay retirement,
+   loopback source, Fly entry) — it changes the receiver both roots
+   will install.
+1. Land the parameterizations; deploy to the existing root with no
+   declaration. Identical behavior; this is the rollback-safe step.
+2. `install` the Preview root without starting it.
+3. The supervised switch (needs open choices 2–3 confirmed): declare
+   the testing-side subset and push, move `data/preview-store` while
+   nothing serves it, first push to the Preview root, verify :8443.
+   Rollback reverses it.
+
+The operator runbook form of this sequence is "Two roots" in
+[`scripts/imac-role/README.md`](../../scripts/imac-role/README.md).
