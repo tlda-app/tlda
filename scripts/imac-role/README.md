@@ -185,7 +185,7 @@ It is never committed. Each value reaches only the processes that use it:
 
 | Variable | Reaches | Meaning |
 | --- | --- | --- |
-| `IMAC_QUARTO_R` | every process (as `QUARTO_R`) | Required. The R that carries the course packages. Boot stops if it is unset or not executable. |
+| `IMAC_QUARTO_R` | every process (as `QUARTO_R`) | The R that carries the course packages. Required when the root owns `testing` or `executor` (the listeners that render); boot stops then if it is unset or not executable. A root owning neither needs none. |
 | `IMAC_EXECUTOR_BUILD_UTILITY_SMALL` | executor | `1` runs small builds at utility priority (`TLDA_BUILD_UTILITY_SMALL`). |
 | `IMAC_TESTING_PREVIEW_INTEGRATION` | testing | `1` makes any member build re-assemble the preview course (`TLDA_PREVIEW_INTEGRATION`, with the artifact store under `data/executor-cache`). Otherwise testing is given `TLDA_PREVIEW_PROJECT=qtm285-book`, the whole-book trigger. The two are exclusive, as in `build-dispatch.mjs`. |
 | `IMAC_PREVIEW_COURSE_PROJECT` | testing (with integration), preview-integration watcher | The assembled course's project; default `index`. |

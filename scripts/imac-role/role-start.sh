@@ -49,36 +49,15 @@ export PATH="$ROLE/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/
 # A value that is required and absent, or that is not a plain word or path, stops
 # the boot with the name, rather than starting a role that quietly differs.
 #
-#   IMAC_QUARTO_R                         every process (required)
+#   IMAC_QUARTO_R                         the rendering processes (required when this root owns testing or the executor)
 #   IMAC_EXECUTOR_BUILD_UTILITY_SMALL     executor only: 1 to run small builds at utility priority
 #   IMAC_TESTING_PREVIEW_INTEGRATION      testing only: 1 to assemble the preview course from members
 #   IMAC_PREVIEW_COURSE_PROJECT           the project that integration assembles (default index)
-for name in IMAC_QUARTO_R IMAC_EXECUTOR_BUILD_UTILITY_SMALL IMAC_TESTING_PREVIEW_INTEGRATION IMAC_PREVIEW_COURSE_PROJECT; do
-  eval "value=\${$name:-}"
-  case "$value" in
-    *[!A-Za-z0-9_./-]*) echo "role-start: FATAL: $name in $ROLE/config/imac.env must be a plain word or path" >&2; exit 1 ;;
-  esac
-done
-if [ -z "${IMAC_QUARTO_R:-}" ] || [ ! -x "$IMAC_QUARTO_R" ]; then
-  echo "role-start: FATAL: IMAC_QUARTO_R in $ROLE/config/imac.env must name the R that carries the course packages (got '${IMAC_QUARTO_R:-}')" >&2
-  exit 1
-fi
-for name in IMAC_EXECUTOR_BUILD_UTILITY_SMALL IMAC_TESTING_PREVIEW_INTEGRATION; do
-  eval "value=\${$name:-}"
-  case "$value" in
-    ""|1) ;;
-    *) echo "role-start: FATAL: $name in $ROLE/config/imac.env must be 1 or unset (got '$value')" >&2; exit 1 ;;
-  esac
-done
-PREVIEW_COURSE_PROJECT="${IMAC_PREVIEW_COURSE_PROJECT:-index}"
-
-# Which listeners this root owns (IMAC_ROLE_LISTENERS in imac.env,
-# space-separated; absent means all five — the pre-split single root). The
-# receiver reads the same declaration, so what starts here is what a deploy
-# verifies, and the other root's listeners are never started, waited on or
-# cleared from here. Read as text, not from the sourced value above: an
-# unquoted multi-word value does not survive sourcing, and the receiver and
-# role-stop read the same line as text — all three must judge it alike.
+#   IMAC_ROLE_LISTENERS                   which listeners this root owns (below)
+#
+# Which listeners this root owns is read FIRST, because what else is
+# required depends on it: a root is never made to provision inputs for
+# listeners it does not run. (Full account where the set is used, below.)
 ROLE_LISTENERS=$(sed -n 's/^[[:space:]]*\(export[[:space:]]*\)*IMAC_ROLE_LISTENERS=//p' "$ROLE/config/imac.env" | tail -n 1 | tr -d "\"'")
 [ -n "$ROLE_LISTENERS" ] || ROLE_LISTENERS="testing preview static executor voice"
 seen_listeners=""
@@ -92,6 +71,35 @@ for listener_name in $ROLE_LISTENERS; do
 done
 [ -n "$seen_listeners" ] || { echo "role-start: FATAL: IMAC_ROLE_LISTENERS in $ROLE/config/imac.env names no listeners" >&2; exit 1; }
 owns_listener() { case " $ROLE_LISTENERS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
+for name in IMAC_QUARTO_R IMAC_EXECUTOR_BUILD_UTILITY_SMALL IMAC_TESTING_PREVIEW_INTEGRATION IMAC_PREVIEW_COURSE_PROJECT; do
+  eval "value=\${$name:-}"
+  case "$value" in
+    *[!A-Za-z0-9_./-]*) echo "role-start: FATAL: $name in $ROLE/config/imac.env must be a plain word or path" >&2; exit 1 ;;
+  esac
+done
+# R renders documents — the testing server (in-process history renders) and
+# the build executor. A root owning neither (the Preview root) boots without
+# one; the receiver judges the same way before it stops anything.
+if { owns_listener testing || owns_listener executor; } && { [ -z "${IMAC_QUARTO_R:-}" ] || [ ! -x "$IMAC_QUARTO_R" ]; }; then
+  echo "role-start: FATAL: IMAC_QUARTO_R in $ROLE/config/imac.env must name the R that carries the course packages (got '${IMAC_QUARTO_R:-}')" >&2
+  exit 1
+fi
+for name in IMAC_EXECUTOR_BUILD_UTILITY_SMALL IMAC_TESTING_PREVIEW_INTEGRATION; do
+  eval "value=\${$name:-}"
+  case "$value" in
+    ""|1) ;;
+    *) echo "role-start: FATAL: $name in $ROLE/config/imac.env must be 1 or unset (got '$value')" >&2; exit 1 ;;
+  esac
+done
+PREVIEW_COURSE_PROJECT="${IMAC_PREVIEW_COURSE_PROJECT:-index}"
+
+# The listener set (read above, before the values it gates): the receiver
+# reads the same declaration, so what starts here is what a deploy
+# verifies, and the other root's listeners are never started, waited on or
+# cleared from here. It is read as text, not from the sourced value: an
+# unquoted multi-word value does not survive sourcing, and the receiver
+# and role-stop read the same line as text — all three judge it alike.
 
 # Nothing inherited from whatever launched this script, and nothing imac.env
 # exports under these names, may reach a process. Each is given below, inline, to
@@ -121,8 +129,9 @@ done
 # document IN THE SERVER PROCESS (server/lib/historical-quarto.mjs), so every
 # version of every course chapter and deck was unrenderable there while live
 # builds passed: scrubbing back gave an empty second column and no reason.
-# Exported for the whole role so each loop renders with the same R.
-export QUARTO_R="$IMAC_QUARTO_R"
+# Exported for the whole role so each loop renders with the same R. A root
+# with no rendering listener has no R to export.
+case "${IMAC_QUARTO_R:-}" in ?*) export QUARTO_R="$IMAC_QUARTO_R" ;; esac
 export NODE_ENV=production
 export HOST=127.0.0.1
 export TLDA_PROMOTION_SOURCE_URL="https://pic-preview.cormorant-matrix.ts.net"

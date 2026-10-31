@@ -13,8 +13,10 @@ import ts from 'typescript'
 // bodies in a vm with verification and build steps replaced; Layer B drives real
 // `git push --force` and `git pack-objects | git index-pack` between scratch
 // repositories. It checks the coordinator's state transitions. It does not show
-// that old code boots on the live role, nor that the real role scripts, ports,
-// HTTPS verification or `install` work: see the final test for the unproved list.
+// that old code boots on the live role, nor that the real role scripts, ports
+// or HTTPS verification work. `install` IS rehearsed for real below (the
+// second-root test runs the actual install subprocess from its documented
+// seed); a first-root install over a live legacy role is not.
 // Limits: `pre()` is never run inside a real receive-pack quarantine environment, and a ref abort
 // with no hold pin (an unheld ref-abort) is not rehearsed; only the held one is.
 // The scratch role's role-stop.sh/role-start.sh are inert markers; the real ones
@@ -387,12 +389,92 @@ test('two roots: deploying and rolling back one leaves the other untouched', asy
   try {
     assert.deepEqual(cP.context.loadConfig().listeners, ['preview'])
     assert.ok(cP.context.inputFiles().every(path => !path.includes('imac-testing')), 'the Preview root pins no testing deployment')
+    assert.ok(cP.context.inputFiles().every(path => !path.includes('deepgram')), 'the Preview root pins no voice secret it never uses')
   } finally { cP.close() }
   const cT = controls(hT, hT.shas.X, hT.shas.C)
   try {
     assert.deepEqual(cT.context.loadConfig().listeners, ['testing', 'static', 'executor', 'voice'])
-    assert.ok(cT.context.inputFiles().every(path => !path.includes('imac-preview')), 'the testing-side root pins no Preview deployment')
+    // The testing root DOES pin its own copy of the imac-preview deployment:
+    // its server and watcher read it as the publication destination on every
+    // build. Pinning bytes this root consumes does not recouple revisions —
+    // the Preview root pins its own copy under its own pin.
+    assert.ok(cT.context.inputFiles().some(path => path.includes('imac-preview')), 'the testing-side root pins the preview destination config it reads')
+    assert.ok(cT.context.inputFiles().some(path => path.includes('deepgram')), 'the voice-owning root pins the voice secret')
   } finally { cT.close() }
+})
+
+test('second-root install: a Preview root installs from exactly its documented seed, then deploys and rolls back alone', async t => {
+  // The D2 first-use proof: the REAL install command, run as a subprocess
+  // against a scratch HOME, from only what the runbook seeds a Preview root
+  // with — its own checkout and stamp, its preview deployment pair as the
+  // untracked migration source, the current role scripts, a deploy.json
+  // naming only its origin, and an imac.env declaring only `preview`.
+  // No R, no voice secret, no testing deployment anywhere.
+  const hT = fixture(t)
+  const testingExposure = exposure(hT)
+  const root2 = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'tlda-second-root-')))
+  t.after(() => fs.rmSync(root2, { recursive: true, force: true }))
+  const env2 = isolatedEnv(root2)
+  for (const dir of ['home', 'tmp']) fs.mkdirSync(join(root2, dir))
+  fs.writeFileSync(join(root2, 'gitconfig'), '[user]\n\tname = Rehearsal\n\temail = rehearsal@example.invalid\n[init]\n\tdefaultBranch = main\n')
+  const git2 = (path, ...args) => execFileSync('git', ['-C', path, ...args], { env: env2, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  const roleP = join(root2, 'home/apps/tlda-preview')
+  const checkoutP = join(roleP, 'checkout')
+  fs.mkdirSync(join(roleP, 'bin'), { recursive: true })
+  fs.mkdirSync(join(roleP, 'run'), { recursive: true })
+  fs.mkdirSync(join(roleP, 'config'), { recursive: true })
+  execFileSync('git', ['clone', '--local', hT.seed, checkoutP], { env: env2, stdio: 'pipe' })
+  git2(checkoutP, 'checkout', '-B', 'main', hT.shas.B)
+  // The operator-fetched main the bootstrap ref names carries the real
+  // receiver bytes being installed; the seed's inert copy does not.
+  fs.writeFileSync(join(checkoutP, 'scripts/imac-role/role-deploy.mjs'), source)
+  git2(checkoutP, 'add', 'scripts/imac-role/role-deploy.mjs')
+  git2(checkoutP, 'commit', '-m', 'operator-fetched main for bootstrap')
+  const B2 = git2(checkoutP, 'rev-parse', 'HEAD')
+  git2(checkoutP, 'update-ref', 'refs/deploy/bootstrap', B2)
+  fs.mkdirSync(join(checkoutP, 'server'), { recursive: true })
+  fs.writeFileSync(join(checkoutP, 'server/build-info.json'), JSON.stringify({ gitSha: B2, sha: B2, ref: 'main', branch: 'main', dirty: false, checkoutPath: checkoutP, builtAt: '2026-01-01T00:00:00.000Z' }))
+  fs.mkdirSync(join(checkoutP, 'config/deployments/imac-preview'), { recursive: true })
+  fs.writeFileSync(join(checkoutP, 'config/deployments/imac-preview/server.yaml'), 'serverEntry: classroom\n')
+  fs.writeFileSync(join(checkoutP, 'config/deployments/imac-preview/daemon.yaml'), 'scratch: imac-preview/daemon.yaml\n')
+  for (const name of ['role-start.sh', 'role-stop.sh', 'role-ports.sh']) fs.copyFileSync(join(dirname(script.pathname), name), join(roleP, 'bin', name))
+  fs.writeFileSync(join(roleP, 'config/deploy.json'), JSON.stringify({ previewOrigin: 'https://preview.example.invalid', verifySeconds: 1 }))
+  fs.writeFileSync(join(roleP, 'config/imac.env'), 'IMAC_ROLE_LISTENERS=preview\n')
+  fs.writeFileSync(join(roleP, 'run/preview.child.pid'), '123')
+  const installAt = role => spawnSync(process.execPath, [script.pathname, 'install', role], { encoding: 'utf8', timeout: 60_000, env: env2 })
+
+  // Negative control first: a non-canonical root is refused by name.
+  const refused = installAt(join(root2, 'home/apps/elsewhere'))
+  assert.notEqual(refused.status, 0)
+  assert.match(refused.stdout + refused.stderr, /installation requires a canonical role root/)
+
+  const installed = installAt(roleP)
+  assert.equal(installed.status, 0, installed.stdout + installed.stderr)
+  assert.match(installed.stdout + installed.stderr, /installed guarded remote/)
+  const repoP = join(roleP, 'deploy.git')
+  assert.deepEqual(git2(repoP, 'for-each-ref', '--format=%(refname)').split('\n').filter(Boolean), ['refs/deploy/base'], 'main is absent so the first push runs the hook')
+  assert.equal(git2(repoP, 'rev-parse', 'refs/deploy/base'), B2)
+  for (const hook of ['pre-receive', 'post-receive', 'reference-transaction']) assert.ok(fs.existsSync(join(repoP, 'hooks', hook)), `${hook} installed`)
+  assert.equal(fs.readFileSync(join(roleP, 'config/deployments/imac-preview/server.yaml'), 'utf8'), 'serverEntry: classroom\n', 'the preview deployment was copied into deployment-owned storage')
+  assert.equal(fs.existsSync(join(roleP, 'config/deployments/imac-testing')), false, 'no testing deployment was created or required')
+  assert.equal(fs.readFileSync(join(roleP, 'bin/role-deploy.mjs'), 'utf8'), source, 'the installed receiver is the fetched main\'s bytes')
+
+  // First deploy and an independent rollback on the installed root, through
+  // the same harness controls as every other rehearsal here. Install above
+  // ran with the real scripts, as documented; the deploy rehearsal now
+  // swaps in the harness's inert markers, because this harness never runs
+  // the real role scripts (they act on machine-wide ports).
+  for (const [name, text] of Object.entries(INERT)) fs.writeFileSync(join(roleP, 'bin', name), text)
+  const hP = { root: root2, role: roleP, repo: repoP, checkout: checkoutP, seed: hT.seed, env: env2, git: git2, actions: join(roleP, 'actions'), guarded: [], keyFile: true, t, shas: hT.shas, config: { previewOrigin: 'https://preview.example.invalid', verifySeconds: 1 } }
+  await receive(hP, B2, hT.shas.C)
+  accept(hP, B2, hT.shas.C)
+  assertState(hP, hT.shas.C)
+  await receive(hP, hT.shas.C, hT.shas.X)
+  accept(hP, hT.shas.C, hT.shas.X)
+  assertState(hP, hT.shas.X)
+  assert.equal(head(hT), hT.shas.B, 'the testing root still runs its own revision')
+  assert.equal(actionsOf(hT), '', 'the testing root ran no stop or start')
+  assert.deepEqual(exposure(hT), testingExposure, 'the testing root\'s scripts and configuration are byte-identical')
 })
 
 test('refuses a target without loopback receiver support and a target with a whitespace error, before stopping anything', async t => {

@@ -82,7 +82,9 @@ test('the actual preview declaration reader distinguishes absent, valid and inco
 test('a Preview-only root starts only its declared listener set', async t => {
   // The split shape: this root runs the Classroom server alone, without the
   // testing or broker machinery beside it.
-  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\nIMAC_ROLE_LISTENERS=preview\n')
+  // No IMAC_QUARTO_R at all: a root that renders nothing is not made to
+  // provision an R (or, per the receiver's input set, a voice secret).
+  const h = scratchRole(t, 'IMAC_ROLE_LISTENERS=preview\n')
   fs.writeFileSync(join(h.role, 'config/deployments/imac-preview/server.yaml'), 'serverEntry: classroom\n')
   const booted = run(h)
   assert.equal(booted.status, 0, booted.stderr)
@@ -347,7 +349,7 @@ test('the coordinator and the launcher judge the private configuration the same 
     vm.runInContext(source.slice(start, end), context)
     try { context.checkRoleConfiguration(); return true } catch { return false }
   }
-  for (const [name, env, accepted] of [
+  for (const [name, env, accepted, setup] of [
     ['complete', 'IMAC_QUARTO_R=$R\nIMAC_EXECUTOR_BUILD_UTILITY_SMALL=1\nIMAC_TESTING_PREVIEW_INTEGRATION=1\nIMAC_PREVIEW_COURSE_PROJECT=index\n', true],
     ['R only, quoted', 'export IMAC_QUARTO_R="$R"\n', true],
     ['no R', '', false],
@@ -355,8 +357,14 @@ test('the coordinator and the launcher judge the private configuration the same 
     ['R that is not executable', 'IMAC_QUARTO_R=/etc/hosts\n', false],
     ['flag that is not 1', 'IMAC_QUARTO_R=$R\nIMAC_EXECUTOR_BUILD_UTILITY_SMALL=2\n', false],
     ['quote in a value', 'IMAC_QUARTO_R=$R\nIMAC_PREVIEW_COURSE_PROJECT="in\'dex"\n', false],
+    // R is required only by the listeners that render. A Preview-only root
+    // boots without one; a testing-owning root still may not.
+    ['preview only, no R', 'IMAC_ROLE_LISTENERS=preview\n', true, h => fs.writeFileSync(join(h.role, 'config/deployments/imac-preview/server.yaml'), 'serverEntry: classroom\n')],
+    ['testing only, no R', 'IMAC_ROLE_LISTENERS=testing\n', false],
+    ['executor only, no R', 'IMAC_ROLE_LISTENERS=executor\n', false],
   ]) {
     const h = scratchRole(t, env)
+    if (setup) setup(h)
     assert.equal(judge(h), accepted, `coordinator: ${name}`)
     const booted = run(h)
     assert.equal(booted.status === 0, accepted, `launcher: ${name}: ${booted.stderr}`)

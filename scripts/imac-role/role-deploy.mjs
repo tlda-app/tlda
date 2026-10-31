@@ -240,12 +240,16 @@ function declaredListeners(values = imacEnvValues()) {
   return KNOWN_LISTENERS.filter(name => names.includes(name))
 }
 // The deployment config pairs this root installs and pins: imac-testing backs
-// the testing server, imac-preview the preview server. A root pins no
-// deployment yaml it does not boot from.
+// the testing server, imac-preview the preview server. A testing-owning
+// root ALSO pins imac-preview: its server and its preview-integration
+// watcher read that directory on every publication (TLDA_PREVIEW_DESTINATION
+// in role-start.sh), so it is a consumed input of this root even though the
+// Preview SERVICE is the other root's. Pinning bytes this root reads does
+// not recouple the two roots' revisions.
 function deploymentInputs(listeners = declaredListeners()) {
   const owned = []
-  if (listeners.includes('testing')) owned.push('imac-testing')
-  if (listeners.includes('preview')) owned.push('imac-preview')
+  if (listeners.includes('testing')) owned.push('imac-testing', 'imac-preview')
+  else if (listeners.includes('preview')) owned.push('imac-preview')
   return owned.flatMap(name => ['server.yaml', 'daemon.yaml'].map(file => join(role, 'config/deployments', name, file)))
 }
 // What one verification of this root must see: only its own origins and
@@ -268,14 +272,19 @@ function verifyPlan(cfg) {
 function checkRoleConfiguration() {
   const file = join(role, 'config/imac.env')
   const values = imacEnvValues()
-  declaredListeners(values)
+  const listeners = declaredListeners(values)
   for (const name of ['IMAC_QUARTO_R', 'IMAC_EXECUTOR_BUILD_UTILITY_SMALL', 'IMAC_TESTING_PREVIEW_INTEGRATION', 'IMAC_PREVIEW_COURSE_PROJECT']) {
     if (name in values && !/^[A-Za-z0-9_./-]*$/.test(values[name])) throw new Error(`${name} in ${file} must be a plain word or path`)
   }
-  const r = values.IMAC_QUARTO_R || ''
-  let usable = r.startsWith('/')
-  try { if (usable) { accessSync(r, constants.X_OK); usable = statSync(r).isFile() } } catch { usable = false }
-  if (!usable) throw new Error(`IMAC_QUARTO_R in ${file} must name the R that carries the course packages as an absolute path to an executable file (got '${r}')`)
+  // R renders documents: the testing server (in-process history renders) and
+  // the build executor need it. A root owning neither — the Preview root —
+  // is not made to provision an R it never runs.
+  if (listeners.includes('testing') || listeners.includes('executor')) {
+    const r = values.IMAC_QUARTO_R || ''
+    let usable = r.startsWith('/')
+    try { if (usable) { accessSync(r, constants.X_OK); usable = statSync(r).isFile() } } catch { usable = false }
+    if (!usable) throw new Error(`IMAC_QUARTO_R in ${file} must name the R that carries the course packages as an absolute path to an executable file (got '${r}')`)
+  }
   for (const name of ['IMAC_EXECUTOR_BUILD_UTILITY_SMALL', 'IMAC_TESTING_PREVIEW_INTEGRATION']) {
     if (name in values && !['', '1'].includes(values[name])) throw new Error(`${name} in ${file} must be 1 or unset (got '${values[name]}')`)
   }
@@ -298,9 +307,13 @@ function legacyOverlayStatus(status, stamp) {
   return lines.length === receiverPaths.length && lines.every(line => permitted.includes(line))
 }
 function inputFiles(listeners = declaredListeners()) {
+  // The Deepgram key is the voice bridge's credential: only a voice-owning
+  // root pins it. A Preview root is never made to hold a dummy secret for a
+  // listener it does not run.
+  const voiceInputs = listeners.includes('voice') ? [join(role, 'config/deepgram.key')] : []
   return deploymentInputs(listeners)
     .concat(['role-start.sh', 'role-stop.sh', 'role-ports.sh'].map(file => join(role, 'bin', file)),
-      [join(role, 'config/imac.env'), join(role, 'config/deepgram.key'), configPath])
+      [join(role, 'config/imac.env'), ...voiceInputs, configPath])
 }
 // The outer deployment owns one schedule and evaluator. The installer distributes
 // byte-identical copies here and pins both in the existing private deploy config.
@@ -849,12 +862,17 @@ async function install() {
     const oldCount = script.split(from).length - 1
     const newCount = script.split(to).length - 1
     if (oldCount === 1 && newCount === 0) script = script.replace(from, to)
-    else if (oldCount !== 0 || newCount !== 1) throw new Error(`installed role-start has an ambiguous deployment config path: ${from}`)
+    // Already in the current form: a fresh root seeded with the current
+    // launcher needs no rewrite. The imac-preview path legitimately occurs
+    // more than once there (the testing server and the watcher both read
+    // the destination directory); what must never appear is the old
+    // checkout-relative form beside it, or neither form at all.
+    else if (oldCount !== 0 || newCount === 0) throw new Error(`installed role-start has an ambiguous deployment config path: ${from} (old form ×${oldCount}, current form ×${newCount})`)
   }
   const moves = []
   const ownedDeployments = []
-  if (declaredListeners().includes('testing')) ownedDeployments.push('imac-testing')
-  if (declaredListeners().includes('preview')) ownedDeployments.push('imac-preview')
+  if (declaredListeners().includes('testing')) ownedDeployments.push('imac-testing', 'imac-preview')
+  else if (declaredListeners().includes('preview')) ownedDeployments.push('imac-preview')
   for (const name of ownedDeployments) for (const file of ['server.yaml', 'daemon.yaml']) {
     const source = join(checkout, 'config/deployments', name, file)
     const target = join(role, 'config/deployments', name, file)
