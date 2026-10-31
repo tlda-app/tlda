@@ -213,6 +213,36 @@ test('role-port listeners whose pidfiles were refused stay running through the p
   assert.equal(result.stderr.split('\n').filter(line => line.includes(`names pid ${legacy}`)).length, 1, 'each pidfile is reported once')
 })
 
+test('role-stop waits on and clears only its declared listener subset', NEED_LSOF, async t => {
+  const [previewPort, testingPort, broker] = [await freePort(), await freePort(), await freePort()]
+  const r = role(t, { appPorts: [previewPort, testingPort], brokerPorts: [broker] })
+  // Declare the subset the way a split root does, and point the (fixture)
+  // port mapping at this test's ports: preview owns the first only.
+  fs.mkdirSync(join(r.root, 'config'), { recursive: true })
+  fs.writeFileSync(join(r.root, 'config/imac.env'), 'IMAC_ROLE_LISTENERS=preview\n')
+  fs.appendFileSync(join(r.root, 'bin/role-ports.sh'), `\nports_for_listeners() { echo ${previewPort}; }\nbroker_ports_for_listeners() { echo; }\n`)
+  const mine = listener(t, { cwd: join(r.checkout, 'server'), port: previewPort, label: 'classroom-server.mjs' })
+  const otherRoots = listener(t, { cwd: join(r.checkout, 'server'), port: testingPort, label: 'unified-server.mjs' })
+  await bound(previewPort)
+  await bound(testingPort)
+  const result = stop(r)
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  // The stop ran synchronously; give this process a turn to reap the child it
+  // spawned before judging liveness by signal 0.
+  for (const deadline = Date.now() + 5_000; alive(mine) && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(alive(mine), false, 'this root\'s declared listener is stopped')
+  assert.equal(alive(otherRoots), true, 'a listener outside the declared subset is neither waited on nor killed, even from the same checkout')
+})
+
+test('role-stop refuses an unknown listener in the declaration', NEED_LSOF, async t => {
+  const r = role(t, { appPorts: [await freePort()], brokerPorts: [await freePort()] })
+  fs.mkdirSync(join(r.root, 'config'), { recursive: true })
+  fs.writeFileSync(join(r.root, 'config/imac.env'), 'IMAC_ROLE_LISTENERS=preview bogus\n')
+  const result = stop(r)
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /names unknown listener 'bogus'/)
+})
+
 // The PATH each role script runs its port checks under. macOS keeps lsof in
 // /usr/sbin, so a PATH without it blinds every check while reading clean.
 const rolePath = name => [...fs.readFileSync(join(here, name), 'utf8').matchAll(/^export PATH="(\$ROLE[^"]*)"$/gm)].map(m => m[1])

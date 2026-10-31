@@ -25,6 +25,24 @@ if [ -z "${ROLE_APP_PORTS:-}" ] || [ -z "${ROLE_BROKER_PORTS:-}" ]; then
   echo "role-stop: FATAL: $ROLE/bin/role-ports.sh does not define ROLE_APP_PORTS and ROLE_BROKER_PORTS; install role-ports.sh from the same checkout as this script" >&2
   exit 1
 fi
+# When this root declares a listener subset in its private imac.env, stop only
+# ever waits on or clears THAT subset's ports: the other root's listeners are
+# expected to stay bound and are none of this stop's business. The value is
+# read, never sourced. Absent (every pre-split install) the full tables above
+# apply unchanged.
+ROLE_LISTENERS=$(sed -n 's/^[[:space:]]*\(export[[:space:]]*\)*IMAC_ROLE_LISTENERS=//p' "$ROLE/config/imac.env" 2>/dev/null | tail -n 1 | tr -d "\"'")
+if [ -n "$ROLE_LISTENERS" ]; then
+  for stop_listener in $ROLE_LISTENERS; do
+    case "$stop_listener" in
+      testing|preview|static|executor|voice) ;;
+      *) echo "role-stop: FATAL: IMAC_ROLE_LISTENERS in $ROLE/config/imac.env names unknown listener '$stop_listener'" >&2; exit 1 ;;
+    esac
+  done
+  # shellcheck disable=SC2086
+  ROLE_APP_PORTS=$(ports_for_listeners $ROLE_LISTENERS)
+  # shellcheck disable=SC2086
+  ROLE_BROKER_PORTS=$(broker_ports_for_listeners $ROLE_LISTENERS)
+fi
 # --keep-broker stops every writer and leaves the message broker running, so a
 # rollback can check it holds nothing undelivered (role-broker-drain.sh) with
 # nothing left to add to it. A plain stop follows.

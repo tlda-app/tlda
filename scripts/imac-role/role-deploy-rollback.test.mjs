@@ -218,7 +218,7 @@ function controls(h, from, to, { failCandidate = false, corruptStaged = null, dr
   const context = vm.createContext({ ...fs, ...guardedFs, readFileSync, join, dirname, resolve, createHash, execFileSync: execGuarded,
     role: h.role, repo: h.repo, checkout: h.checkout, lock: join(h.role, 'run/deploy.json'),
     configPath: join(h.role, 'config/deploy.json'), gitEnv: { ...h.env },
-    zero: '0'.repeat(40), receiverPaths, listeners,
+    zero: '0'.repeat(40), receiverPaths, listeners, KNOWN_LISTENERS: listeners,
     rollingBack: false, stage: '', abortReason: undefined, logFd: undefined, childGroups: new Set(), recentOutput: '',
     process: { pid: process.pid, ppid: 1, env: {}, on() {}, stderr: { on() {} }, argv: [] },
     setInterval: () => 0, clearInterval() {}, console, URL,
@@ -346,6 +346,53 @@ test('accept C, roll back to X and post, roll forward to C', async t => {
     assert.deepEqual(leftovers(h), [])
     assertState(h, C)
   })
+})
+
+test('two roots: deploying and rolling back one leaves the other untouched', async t => {
+  // Two independent fixtures are two independent roots: the testing-side root
+  // declares every listener except preview; the Preview root declares only
+  // preview. Each root's coordinator is containment-guarded to its own tree,
+  // and every cross-root assertion below is byte-level.
+  const hT = fixture(t)
+  fs.appendFileSync(join(hT.role, 'config/imac.env'), 'IMAC_ROLE_LISTENERS=testing static executor voice\n')
+  const hP = fixture(t)
+  fs.appendFileSync(join(hP.role, 'config/imac.env'), 'IMAC_ROLE_LISTENERS=preview\n')
+  const changedBytes = h => h.guarded.length
+
+  // 1. Deploy the candidate to the Preview root alone.
+  await receive(hP, hP.shas.B, hP.shas.C)
+  accept(hP, hP.shas.B, hP.shas.C)
+  assertState(hP, hP.shas.C)
+  assert.equal(head(hT), hT.shas.B, 'the testing root still runs the revision it ran')
+  assert.equal(actionsOf(hT), '', 'the testing root ran no stop or start')
+  assert.equal(changedBytes(hT), 0, 'the testing root saw no write from the Preview deploy')
+  assert.deepEqual(strays(hT), [])
+
+  // 2. Deploy the candidate to the testing root, then roll it back, while the
+  // Preview root keeps serving the candidate.
+  const previewExposure = exposure(hP)
+  const previewActions = actionsOf(hP)
+  await receive(hT, hT.shas.B, hT.shas.C)
+  accept(hT, hT.shas.B, hT.shas.C)
+  assertState(hT, hT.shas.C)
+  await receive(hT, hT.shas.C, hT.shas.X)
+  accept(hT, hT.shas.C, hT.shas.X)
+  assertState(hT, hT.shas.X)
+  assert.equal(head(hP), hP.shas.C, 'the Preview root still serves the candidate revision')
+  assert.equal(actionsOf(hP), previewActions, 'the Preview root did not stop or restart for the testing rollback')
+  assert.deepEqual(exposure(hP), previewExposure, 'the Preview root\'s installed scripts and configuration are byte-identical')
+
+  // 3. Each root loads only its own declared listener set.
+  const cP = controls(hP, hP.shas.C, hP.shas.X)
+  try {
+    assert.deepEqual(cP.context.loadConfig().listeners, ['preview'])
+    assert.ok(cP.context.inputFiles().every(path => !path.includes('imac-testing')), 'the Preview root pins no testing deployment')
+  } finally { cP.close() }
+  const cT = controls(hT, hT.shas.X, hT.shas.C)
+  try {
+    assert.deepEqual(cT.context.loadConfig().listeners, ['testing', 'static', 'executor', 'voice'])
+    assert.ok(cT.context.inputFiles().every(path => !path.includes('imac-preview')), 'the testing-side root pins no Preview deployment')
+  } finally { cT.close() }
 })
 
 test('refuses a target without loopback receiver support and a target with a whitespace error, before stopping anything', async t => {

@@ -97,6 +97,7 @@ function controls(h, { failCandidate = false, failStop = false, failRestore = fa
     configPath: join(h.role, 'config/deploy.json'), gitEnv: { ...process.env },
     zero: '0'.repeat(40), receiverPaths: ['server/routes/preview-copy.mjs', 'server/routes/preview-copy.test.mjs'],
     listeners: ['testing', 'preview', 'static', 'executor', 'voice'],
+    KNOWN_LISTENERS: ['testing', 'preview', 'static', 'executor', 'voice'],
     rollingBack: false, stage: '', abortReason: undefined, logFd: undefined,
     process: { pid: process.pid, ppid: 1, env: {}, on() {}, stderr: { on() {} } },
     setInterval: () => 0, clearInterval() {}, console, URL,
@@ -343,6 +344,32 @@ test('held recovery preparation failure restores held attempt; cutover failure r
       assert.equal(c.events.includes('rollback start'), false)
     } finally { c.close() }
   }
+})
+
+test('verifyPlan scopes verification to the declared listener subset', t => {
+  const h = fixture(t), c = controls(h)
+  t.after(() => c.close())
+  const all = c.context.verifyPlan({ testingOrigin: 'https://testing.example.invalid', previewOrigin: 'https://preview.example.invalid' })
+  assert.deepEqual([...all.origins], ['http://127.0.0.1:5176', 'https://testing.example.invalid', 'http://127.0.0.1:5179', 'https://preview.example.invalid'])
+  assert.deepEqual([all.executor, all.voice, all.assets], [true, true, true])
+  const previewOnly = c.context.verifyPlan({ listeners: ['preview'], previewOrigin: 'https://preview.example.invalid' })
+  assert.deepEqual([...previewOnly.origins], ['http://127.0.0.1:5179', 'https://preview.example.invalid'])
+  assert.deepEqual([previewOnly.executor, previewOnly.voice, previewOnly.assets], [false, false, false])
+  const testingOnly = c.context.verifyPlan({ listeners: ['testing', 'static', 'executor', 'voice'], testingOrigin: 'https://testing.example.invalid' })
+  assert.deepEqual([...testingOnly.origins], ['http://127.0.0.1:5176', 'https://testing.example.invalid'])
+  assert.deepEqual([testingOnly.executor, testingOnly.voice, testingOnly.assets], [true, true, true])
+})
+
+test('loadConfig reads the listener set from imac.env and requires only its origins', t => {
+  const h = fixture(t), c = controls(h)
+  t.after(() => c.close())
+  fs.writeFileSync(join(h.role, 'config/imac.env'), `IMAC_QUARTO_R=${join(h.role, 'R')}\nIMAC_ROLE_LISTENERS=preview\n`)
+  fs.writeFileSync(join(h.role, 'config/deploy.json'), JSON.stringify({ previewOrigin: 'https://preview.example.invalid', verifySeconds: 1 }))
+  assert.deepEqual(c.context.loadConfig().listeners, ['preview'], 'a preview-only root needs no testing origin')
+  assert.deepEqual(c.context.declaredListeners(), ['preview'])
+  assert.ok(c.context.inputFiles().every(path => !path.includes('imac-testing')), 'a preview-only root pins no testing deployment yaml')
+  fs.writeFileSync(join(h.role, 'config/imac.env'), `IMAC_QUARTO_R=${join(h.role, 'R')}\nIMAC_ROLE_LISTENERS=preview bogus\n`)
+  assert.throws(() => c.context.loadConfig(), /IMAC_ROLE_LISTENERS/, 'an unknown listener is refused naming the declaration')
 })
 
 test('interrupted held preparation recovers the retained stopped attempt without clearing it', async t => {

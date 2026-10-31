@@ -9,7 +9,14 @@
 # by copying. Edit in the repo and reinstall, never fork on the box.
 set -u
 
-ROLE="$HOME/apps/tlda"
+# Installed copies live in a role root's bin/ and run THAT root, the way
+# role-stop.sh already resolves itself: two roots (testing, Preview) share this
+# one script without either hardcoding the other's home. Run from the repo
+# (tests, development) it keeps the historical testing root.
+case "$0" in
+  */bin/role-start.sh) ROLE=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd -P) || { echo "role-start: cannot resolve role root from $0" >&2; exit 1; } ;;
+  *) ROLE="$HOME/apps/tlda" ;;
+esac
 CHECKOUT="$ROLE/checkout"
 DATA="$ROLE/data"
 KEEP_BROKER="${1:-}"
@@ -65,6 +72,27 @@ for name in IMAC_EXECUTOR_BUILD_UTILITY_SMALL IMAC_TESTING_PREVIEW_INTEGRATION; 
 done
 PREVIEW_COURSE_PROJECT="${IMAC_PREVIEW_COURSE_PROJECT:-index}"
 
+# Which listeners this root owns (IMAC_ROLE_LISTENERS in imac.env,
+# space-separated; absent means all five — the pre-split single root). The
+# receiver reads the same declaration, so what starts here is what a deploy
+# verifies, and the other root's listeners are never started, waited on or
+# cleared from here. Read as text, not from the sourced value above: an
+# unquoted multi-word value does not survive sourcing, and the receiver and
+# role-stop read the same line as text — all three must judge it alike.
+ROLE_LISTENERS=$(sed -n 's/^[[:space:]]*\(export[[:space:]]*\)*IMAC_ROLE_LISTENERS=//p' "$ROLE/config/imac.env" | tail -n 1 | tr -d "\"'")
+[ -n "$ROLE_LISTENERS" ] || ROLE_LISTENERS="testing preview static executor voice"
+seen_listeners=""
+for listener_name in $ROLE_LISTENERS; do
+  case "$listener_name" in
+    testing|preview|static|executor|voice) ;;
+    *) echo "role-start: FATAL: IMAC_ROLE_LISTENERS in $ROLE/config/imac.env names unknown listener '$listener_name' (known: testing preview static executor voice)" >&2; exit 1 ;;
+  esac
+  case " $seen_listeners " in *" $listener_name "*) echo "role-start: FATAL: IMAC_ROLE_LISTENERS in $ROLE/config/imac.env names '$listener_name' twice" >&2; exit 1 ;; esac
+  seen_listeners="$seen_listeners $listener_name"
+done
+[ -n "$seen_listeners" ] || { echo "role-start: FATAL: IMAC_ROLE_LISTENERS in $ROLE/config/imac.env names no listeners" >&2; exit 1; }
+owns_listener() { case " $ROLE_LISTENERS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
 # Nothing inherited from whatever launched this script, and nothing imac.env
 # exports under these names, may reach a process. Each is given below, inline, to
 # the one process that owns it; the IMAC_* settings above are the only way to turn
@@ -108,8 +136,11 @@ for d in tlda-config preview-store/config preview-store/projects preview-store/u
 done
 mkdir -p "$ROLE/run"
 
+OWNED_DEPLOYMENTS=""
+owns_listener testing && OWNED_DEPLOYMENTS="$OWNED_DEPLOYMENTS imac-testing:$DATA/tlda-config"
+owns_listener preview && OWNED_DEPLOYMENTS="$OWNED_DEPLOYMENTS imac-preview:$DATA/preview-store/config"
 for f in server.yaml daemon.yaml; do
-  for dep in "imac-testing:$DATA/tlda-config" "imac-preview:$DATA/preview-store/config"; do
+  for dep in $OWNED_DEPLOYMENTS; do
     src="$ROLE/config/deployments/${dep%%:*}/$f"
     if [ ! -f "$src" ]; then
       echo "role-start: FATAL: $src is missing" >&2
@@ -118,14 +149,18 @@ for f in server.yaml daemon.yaml; do
     cp "$src" "${dep##*:}/$f"
   done
 done
-echo "role-start: installed imac-testing + imac-preview configs"
+echo "role-start: installed deployment configs for this root's listeners ($ROLE_LISTENERS)"
 
 cd "$CHECKOUT" || exit 1
-node scripts/install-private-environment-url.mjs \
-  "$DATA/tlda-config/daemon.yaml" "$DATA/tlda-config/server.yaml" || exit 1
+if owns_listener testing; then
+  node scripts/install-private-environment-url.mjs \
+    "$DATA/tlda-config/daemon.yaml" "$DATA/tlda-config/server.yaml" || exit 1
+fi
 
 # Preview owns a separate database and must not compete for testing's streams.
 # Its broker is enabled by the existing private preview server declaration.
+# A root that does not own preview never reads that declaration.
+if owns_listener preview; then
 PREVIEW_MODE=$(TLDA_CONFIG_DIR="$DATA/preview-store/config" node --input-type=module <<'NODE'
 import { loadServerConfig } from './shared/config.mjs'
 let broker
@@ -147,6 +182,10 @@ case "$PREVIEW_MODE" in
   classroom) PREVIEW_BROKER=0 ;;
   *) echo "role-start: FATAL: could not determine preview entry and broker declaration" >&2; exit 1 ;;
 esac
+else
+  PREVIEW_MODE=off
+  PREVIEW_BROKER=0
+fi
 
 for pidfile in "$ROLE"/run/*.pid; do
   [ -e "$pidfile" ] || continue
@@ -172,10 +211,13 @@ done
 # onto an occupied port crash-loops EADDRINUSE: refuse to boot at all unless
 # every role port is free (5181 is the copy receiver inside testing).
 # shellcheck disable=SC2086
-START_BROKER_PORTS="4222 4223"
-[ "$PREVIEW_BROKER" = 1 ] && START_BROKER_PORTS="$ROLE_BROKER_PORTS"
+# Only this root's own ports gate its boot; the other root's listeners are
+# expected to be bound and are none of this start's business.
+START_APP_PORTS=$(ports_for_listeners $ROLE_LISTENERS)
+START_BROKER_PORTS=$(broker_ports_for_listeners $ROLE_LISTENERS)
 [ "$KEEP_BROKER" = --keep-broker ] && START_BROKER_PORTS=""
-require_ports_free $START_BROKER_PORTS $ROLE_APP_PORTS || exit 1
+# shellcheck disable=SC2086
+require_ports_free $START_BROKER_PORTS $START_APP_PORTS || exit 1
 
 launch() {
   name="$1"; child="$2"; cmd="$3"; port="$4"
@@ -207,7 +249,16 @@ launch() {
 # A checkout without the example predates the broker (a rollback to older
 # code), and runs no broker.
 BROKER_TEMPLATE="$CHECKOUT/config/examples/nats-server.conf"
-if [ -f "$BROKER_TEMPLATE" ]; then
+# This root runs a broker only for a server it owns that declares one: the
+# testing broker with the testing listener, the preview broker when the
+# preview declaration enables it. A root owning neither needs no nats-server,
+# no password file and no broker ports.
+WANT_BROKER=0
+owns_listener testing && WANT_BROKER=1
+[ "$PREVIEW_BROKER" = 1 ] && WANT_BROKER=1
+if [ "$WANT_BROKER" = 0 ]; then
+  BROKER_STATE="no broker (this root owns no broker listener)"
+elif [ -f "$BROKER_TEMPLATE" ]; then
   NATS_SERVER=$(command -v nats-server) || { echo "role-start: FATAL: this checkout needs the message broker and nats-server is not on PATH ($PATH)" >&2; exit 1; }
   BROKER_PASSWORD_FILE="$ROLE/config/secrets/TLDA_BROKER_PASSWORD"
   if [ ! -f "$BROKER_PASSWORD_FILE" ] || [ -L "$BROKER_PASSWORD_FILE" ]; then
@@ -259,7 +310,7 @@ if [ -f "$BROKER_TEMPLATE" ]; then
     return 1
   fi
   }
-  start_broker broker 4222 4223 || exit 1
+  if owns_listener testing; then start_broker broker 4222 4223 || exit 1; fi
   if [ "$PREVIEW_BROKER" = 1 ]; then start_broker preview-broker 4224 4225 || exit 1; fi
   unset broker_password
   BROKER_STATE="broker running"
@@ -300,37 +351,45 @@ if [ "$PREVIEW_BROKER" = 1 ]; then
   PREVIEW_SECRETS="export TLDA_BROKER_PASSWORD=\$(cat '$ROLE/config/secrets/TLDA_BROKER_PASSWORD');"
 fi
 
+if owns_listener testing; then
 launch testing "unified-server.mjs --i-am-tlda-cli (testing)" \
   "$TESTING_SECRETS cd '$CHECKOUT/server' && PORT=5176 TLDA_CONFIG_DIR='$DATA/tlda-config' TLDA_FLEET_DB='$DATA/tlda-config/fleet.db' PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_COPY_RECEIVE=1 TLDA_PREVIEW_COPY_PORT=5181 TLDA_PREVIEW_COPY_HOST=127.0.0.1 TLDA_STATIC_DIR='$DATA/static-site' $TESTING_PREVIEW TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
   5176
-if [ "$PREVIEW_MODE" = classroom ]; then
+fi
+if owns_listener preview && [ "$PREVIEW_MODE" = classroom ]; then
   # The existing preview loop is the sole writer of these existing room files.
   # Command substitution assigns validated reader JSON as data, never as shell.
   launch preview "classroom-server.mjs --i-am-tlda-cli (preview)" \
     "cd '$CHECKOUT' && TLDA_CLASSROOM_READER_URLS=\$(TLDA_CONFIG_DIR='$DATA/preview-store/config' node --input-type=module -e 'import { loadServerConfig } from \"./shared/config.mjs\"; console.log(JSON.stringify(loadServerConfig().classroomReaderUrls || []))') && export TLDA_CLASSROOM_READER_URLS && PORT=5179 TLDA_CLASSROOM_DB='$DATA/preview-store/config/classroom.db' TLDA_CLASSROOM_FILES_DIR='$DATA/preview-store/projects' TLDA_CLASSROOM_ROOMS_DIR='$DATA/preview-store/projects' exec node --import tsx server/classroom-server.mjs --i-am-tlda-cli" \
     5179
-else
+elif owns_listener preview; then
   launch preview "unified-server.mjs --i-am-tlda-cli (preview)" \
     "$PREVIEW_SECRETS cd '$CHECKOUT/server' && PORT=5179 TLDA_CONFIG_DIR='$DATA/preview-store/config' TLDA_FLEET_DB='$DATA/preview-store/config/fleet.db' PROJECTS_DIR='$DATA/preview-store/projects' TLDA_STATIC_DIR='$DATA/preview-store/static-site' TLDA_LIVE_STORE_URL=http://127.0.0.1:5176 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
     5179
 fi
+if owns_listener static; then
 launch static "serve-static-dir.mjs" \
   "cd '$CHECKOUT/server' && PORT=5180 TLDA_STATIC_DIR='$DATA/static-site' exec node serve-static-dir.mjs" \
   5180
+fi
+if owns_listener executor; then
 launch executor "bin/build-executor.mjs" \
   "cd '$CHECKOUT' && TLDA_BUILD_EXECUTOR_ROOT='$DATA/executor-cache' TLDA_BUILD_EXECUTOR_PORT=7711 TLDA_BUILD_EXECUTOR_HOST=127.0.0.1 $EXECUTOR_UTILITY exec node bin/build-executor.mjs" \
   7711
+fi
 
 # The preview-integration watch loop: polls member artifact selections and
 # refreshes the preview file tree when the integration moves. Same core as the
 # testing server's post-publish hook; the lockfile plus skip-if-unchanged make
 # the two triggers overlap-safe. Holds no port (polls the filesystem and POSTs
 # to the loopback receiver), so the port wait below is a no-op for it.
+if owns_listener testing; then
 WATCH_PREVIEW=""
 [ "${IMAC_TESTING_PREVIEW_INTEGRATION:-}" = 1 ] && WATCH_PREVIEW="TLDA_PREVIEW_INTEGRATION=1"
 launch preview-integration "bin/preview-integration-watch.mjs" \
   "cd '$CHECKOUT' && TLDA_CONFIG_DIR='$DATA/tlda-config' PROJECTS_DIR='$DATA/projects' $WATCH_PREVIEW TLDA_PREVIEW_ARTIFACT_STORE='$DATA/executor-cache' TLDA_PREVIEW_COURSE_PROJECT=$PREVIEW_COURSE_PROJECT TLDA_STATIC_DIR='$DATA/static-site' TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 TLDA_PREVIEW_STATE='$DATA/static-site.integration-state.json' exec node bin/preview-integration-watch.mjs" \
   0
+fi
 
 # The Deepgram bridge, on loopback behind `tailscale serve /voice`. This box
 # cannot hold TCP to the Fly voice box (it picks a direct path to the Fly
@@ -339,12 +398,16 @@ launch preview-integration "bin/preview-integration-watch.mjs" \
 # The key is read from a mode-600 file inside the loop, so it never appears on
 # a command line. Voice is not the app: a missing key leaves the app booting
 # and says plainly that voice is off.
-if [ -s "$ROLE/config/deepgram.key" ]; then
-  launch voice "deepgram-sdk-bridge.mjs (loopback :8180)" \
-    "cd '$CHECKOUT' && DEEPGRAM_API_KEY=\$(cat '$ROLE/config/deepgram.key') exec node bin/deepgram-runtime/deepgram-sdk-bridge.mjs --port 8180 --host 127.0.0.1" \
-    8180
-  echo "role-start: the six app loops are running, $BROKER_STATE; publish with role-serve.sh, check with role-status.sh"
-else
-  echo "role-start: VOICE IS OFF — $ROLE/config/deepgram.key is missing or empty, so the Deepgram bridge was not started" >&2
-  echo "role-start: the other five app loops are running, $BROKER_STATE; publish with role-serve.sh, check with role-status.sh"
+VOICE_STATE=""
+if owns_listener voice; then
+  if [ -s "$ROLE/config/deepgram.key" ]; then
+    launch voice "deepgram-sdk-bridge.mjs (loopback :8180)" \
+      "cd '$CHECKOUT' && DEEPGRAM_API_KEY=\$(cat '$ROLE/config/deepgram.key') exec node bin/deepgram-runtime/deepgram-sdk-bridge.mjs --port 8180 --host 127.0.0.1" \
+      8180
+    VOICE_STATE="voice bridge running"
+  else
+    echo "role-start: VOICE IS OFF — $ROLE/config/deepgram.key is missing or empty, so the Deepgram bridge was not started" >&2
+    VOICE_STATE="voice off (no Deepgram key in this root)"
+  fi
 fi
+echo "role-start: this root's loops ($ROLE_LISTENERS) are running, $BROKER_STATE${VOICE_STATE:+, $VOICE_STATE}; publish with role-serve.sh, check with role-status.sh"

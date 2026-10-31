@@ -25,7 +25,7 @@ function scratchRole(t, imacEnv) {
   for (const name of ['imac-testing', 'imac-preview']) for (const file of ['server.yaml', 'daemon.yaml']) write(join(role, 'config/deployments', name, file), `${name}\n`)
   fs.mkdirSync(join(role, 'checkout/server'), { recursive: true })
   fs.mkdirSync(join(role, 'log'), { recursive: true })
-  write(join(role, 'bin/role-ports.sh'), 'ROLE_BROKER_PORTS="4222 4223"\nROLE_APP_PORTS="5176 5179 5180 5181 7711 8180"\nrequire_ports_free() { return 0; }\nwait_for_ports_free() { return 0; }\nwait_for_ports_bound() { return 0; }\n')
+  write(join(role, 'bin/role-ports.sh'), 'ROLE_BROKER_PORTS="4222 4223"\nROLE_APP_PORTS="5176 5179 5180 5181 7711 8180"\nports_for_listeners() { echo "$ROLE_APP_PORTS"; }\nbroker_ports_for_listeners() { echo "$ROLE_BROKER_PORTS"; }\nrequire_ports_free() { return 0; }\nwait_for_ports_free() { return 0; }\nwait_for_ports_bound() { return 0; }\n')
   const probe = join(home, 'probe.log')
   const report = WATCHED.map(name => `${name}=\${${name}-unset}`).join(' ')
   write(join(role, 'venv/bin/node'), `#!/bin/sh\nif [ "\${1-}" = --input-type=module ]; then if [ "\${2-}" = -e ]; then echo '["https://reader.example.test/"]'; elif grep -q '^serverEntry: classroom' "$TLDA_CONFIG_DIR/server.yaml"; then echo classroom; elif grep -q '^broker:' "$TLDA_CONFIG_DIR/server.yaml"; then echo 1; else echo 0; fi; exit 0; fi\necho "port=\${PORT-none} args=$* ${report}" >> '${probe}'\nexit 0\n`, 0o755)
@@ -77,6 +77,29 @@ test('the actual preview declaration reader distinguishes absent, valid and inco
   const invalid = read('broker: [ secret-sentinel')
   assert.equal(invalid.status, 1)
   assert.doesNotMatch(invalid.stderr, /secret-sentinel/)
+})
+
+test('a Preview-only root starts only its declared listener set', async t => {
+  // The split shape: this root runs the Classroom server alone, without the
+  // testing or broker machinery beside it.
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\nIMAC_ROLE_LISTENERS=preview\n')
+  fs.writeFileSync(join(h.role, 'config/deployments/imac-preview/server.yaml'), 'serverEntry: classroom\n')
+  const booted = run(h)
+  assert.equal(booted.status, 0, booted.stderr)
+  await seen(h, { preview: PROCESSES.preview })
+  const launched = fs.readFileSync(h.probe, 'utf8')
+  assert.ok(!launched.includes(PROCESSES.testing), 'the testing server is not launched')
+  assert.ok(!launched.includes(PROCESSES.executor), 'the executor is not launched')
+  assert.ok(!launched.includes(PROCESSES.watcher), 'the preview-integration watcher is not launched')
+  assert.ok(fs.existsSync(join(h.role, 'data/preview-store/config/server.yaml')), 'the preview deployment is installed')
+  assert.equal(fs.existsSync(join(h.role, 'data/tlda-config/server.yaml')), false, 'the testing deployment is not installed')
+})
+
+test('a root refuses an unknown listener in its declaration', t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\nIMAC_ROLE_LISTENERS=preview bogus\n')
+  const booted = run(h)
+  assert.notEqual(booted.status, 0)
+  assert.match(booted.stderr, /names unknown listener 'bogus'/)
 })
 
 test('settings from imac.env reach only the processes that own them', async t => {
@@ -310,14 +333,17 @@ test('the coordinator and the launcher judge the private configuration the same 
   // The coordinator reads imac.env as text before it stops anything; the launcher
   // checks again when it boots. They must agree on what is acceptable.
   const source = fs.readFileSync(join(checkout, 'scripts/imac-role/role-deploy.mjs'), 'utf8')
-  const start = source.indexOf('function checkRoleConfiguration(')
-  let depth = 0, end = start
-  for (let i = source.indexOf('{', start); i < source.length; i++) {
+  // checkRoleConfiguration judges through the shared imac.env parser and the
+  // listener declaration now; extract them with it.
+  const start = source.indexOf('function imacEnvValues(')
+  const judgeStart = source.indexOf('function checkRoleConfiguration(')
+  let depth = 0, end = judgeStart
+  for (let i = source.indexOf('{', judgeStart); i < source.length; i++) {
     if (source[i] === '{') depth++
     if (source[i] === '}' && --depth === 0) { end = i + 1; break }
   }
   const judge = h => {
-    const context = vm.createContext({ ...fs, join, role: h.role })
+    const context = vm.createContext({ ...fs, join, role: h.role, KNOWN_LISTENERS: ['testing', 'preview', 'static', 'executor', 'voice'] })
     vm.runInContext(source.slice(start, end), context)
     try { context.checkRoleConfiguration(); return true } catch { return false }
   }

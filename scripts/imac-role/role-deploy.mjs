@@ -20,7 +20,12 @@ gitEnv.PATH = `${role}/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$
 const zero = '0'.repeat(40)
 // The two files the retired receiver overlay patched; see legacyOverlayStatus.
 const receiverPaths = ['server/routes/preview-copy.mjs', 'server/routes/preview-copy.test.mjs']
-const listeners = ['testing', 'preview', 'static', 'executor', 'voice']
+// Every listener a role root can own. Which of them THIS root owns is declared
+// in its private imac.env (IMAC_ROLE_LISTENERS, space-separated; absent means
+// all five, the pre-split single root). Two roots on one box — testing and
+// Preview — run this same receiver against disjoint sets, so a deploy to one
+// never starts, verifies or rolls back the other's processes or pin.
+const KNOWN_LISTENERS = ['testing', 'preview', 'static', 'executor', 'voice']
 let logFd, attempt, abortReason, rollingBack = false, stage = 'receive', childGroups = new Set()
 let recentOutput = ''
 
@@ -209,13 +214,61 @@ function restoreRoleScripts() {
 // anything: not the candidate's launcher, which an older candidate would run as a real
 // boot. The launcher checks the same rules again when it starts. A line the text cannot
 // show, such as a conditional assignment, is left to that second check.
-function checkRoleConfiguration() {
+function imacEnvValues() {
   const file = join(role, 'config/imac.env')
   const values = {}
+  // A root mid-install may not have its private env yet; absence reads as no
+  // values (checkRoleConfiguration names what is actually required, later).
+  if (!existsSync(file)) return values
   for (const line of readFileSync(file, 'utf8').split('\n')) {
     const match = line.match(/^\s*(?:export\s+)?(IMAC_[A-Z0-9_]+)=(.*?)\s*$/)
     if (match) values[match[1]] = match[2].replace(/^(["'])(.*)\1$/, '$2')
   }
+  return values
+}
+// This root's declared listener set. Absent or empty means every known
+// listener (the pre-split single root); a present value must name a non-empty
+// duplicate-free subset, or the deployment is refused naming the file.
+function declaredListeners(values = imacEnvValues()) {
+  const raw = values.IMAC_ROLE_LISTENERS
+  if (raw === undefined || raw.trim() === '') return [...KNOWN_LISTENERS]
+  const names = raw.trim().split(/\s+/)
+  const bad = names.filter(name => !KNOWN_LISTENERS.includes(name))
+  if (bad.length || new Set(names).size !== names.length) {
+    throw new Error(`IMAC_ROLE_LISTENERS in ${join(role, 'config/imac.env')} must be a duplicate-free subset of ${KNOWN_LISTENERS.join(' ')} (got '${raw}')`)
+  }
+  return KNOWN_LISTENERS.filter(name => names.includes(name))
+}
+// The deployment config pairs this root installs and pins: imac-testing backs
+// the testing server, imac-preview the preview server. A root pins no
+// deployment yaml it does not boot from.
+function deploymentInputs(listeners = declaredListeners()) {
+  const owned = []
+  if (listeners.includes('testing')) owned.push('imac-testing')
+  if (listeners.includes('preview')) owned.push('imac-preview')
+  return owned.flatMap(name => ['server.yaml', 'daemon.yaml'].map(file => join(role, 'config/deployments', name, file)))
+}
+// What one verification of this root must see: only its own origins and
+// listeners, so verifying one root never fails on the other root's state.
+function verifyPlan(cfg) {
+  const mine = cfg.listeners || KNOWN_LISTENERS
+  const origins = []
+  if (mine.includes('testing')) origins.push('http://127.0.0.1:5176', cfg.testingOrigin)
+  if (mine.includes('preview')) origins.push('http://127.0.0.1:5179', cfg.previewOrigin)
+  return {
+    listeners: mine,
+    origins,
+    executor: mine.includes('executor'),
+    voice: mine.includes('voice'),
+    // The served-client comparison needs the testing origin and the built
+    // client; only the testing root serves that client as its own surface.
+    assets: mine.includes('testing'),
+  }
+}
+function checkRoleConfiguration() {
+  const file = join(role, 'config/imac.env')
+  const values = imacEnvValues()
+  declaredListeners(values)
   for (const name of ['IMAC_QUARTO_R', 'IMAC_EXECUTOR_BUILD_UTILITY_SMALL', 'IMAC_TESTING_PREVIEW_INTEGRATION', 'IMAC_PREVIEW_COURSE_PROJECT']) {
     if (name in values && !/^[A-Za-z0-9_./-]*$/.test(values[name])) throw new Error(`${name} in ${file} must be a plain word or path`)
   }
@@ -244,8 +297,8 @@ function legacyOverlayStatus(status, stamp) {
   const permitted = receiverPaths.flatMap(path => [` M ${path}`, `M  ${path}`])
   return lines.length === receiverPaths.length && lines.every(line => permitted.includes(line))
 }
-function inputFiles() {
-  return ['imac-testing', 'imac-preview'].flatMap(name => ['server.yaml', 'daemon.yaml'].map(file => join(role, 'config/deployments', name, file)))
+function inputFiles(listeners = declaredListeners()) {
+  return deploymentInputs(listeners)
     .concat(['role-start.sh', 'role-stop.sh', 'role-ports.sh'].map(file => join(role, 'bin', file)),
       [join(role, 'config/imac.env'), join(role, 'config/deepgram.key'), configPath])
 }
@@ -271,7 +324,7 @@ async function checkTeaching(phase, sha) {
 function snapshot() {
   const status = git(checkout, ['status', '--porcelain', '--untracked-files=all'])
   const permitted = []
-  for (const target of inputFiles().slice(0, 4)) {
+  for (const target of deploymentInputs()) {
     const relative = target.slice(join(role, 'config').length + 1)
     const source = join(checkout, 'config', relative)
     if (existsSync(source) && digest(source) === digest(target)) permitted.push(`?? config/${relative}`)
@@ -286,7 +339,9 @@ function snapshot() {
 }
 function loadConfig() {
   const cfg = readJson(configPath)
-  for (const key of ['testingOrigin', 'previewOrigin']) {
+  cfg.listeners = declaredListeners()
+  for (const [key, listener] of [['testingOrigin', 'testing'], ['previewOrigin', 'preview']]) {
+    if (!cfg.listeners.includes(listener)) continue
     const url = new URL(cfg[key])
     if (url.protocol !== 'https:' || url.origin !== cfg[key]) {
       throw new Error(`${key} must be an HTTPS origin without credentials, path, or query`)
@@ -362,9 +417,9 @@ function previewClassroomEntry() {
   return require('yaml').parse(readFileSync(join(role, 'config/deployments/imac-preview/server.yaml'), 'utf8'))?.serverEntry === 'classroom'
 }
 async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty = false) {
-  const classroom = previewClassroomEntry()
-  const origins = ['http://127.0.0.1:5176', 'http://127.0.0.1:5179', cfg.testingOrigin, cfg.previewOrigin]
-  for (const origin of origins) {
+  const plan = verifyPlan(cfg)
+  const classroom = plan.listeners.includes('preview') && previewClassroomEntry()
+  for (const origin of plan.origins) {
     const info = await json(`${origin}/api/build-info`)
     if (info.gitSha !== sha || info.sha !== sha || info.dirty !== expectedDirty || info.branch !== 'main') throw new Error(`${origin} serves gitSha=${info.gitSha}, sha=${info.sha}, branch=${info.branch}, dirty=${info.dirty}; wanted ${sha}, main, dirty=${expectedDirty}`)
     const health = await json(`${origin}/api/health`)
@@ -373,9 +428,11 @@ async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty =
       ? info.service !== 'classroom' || health.service !== 'classroom' || health.status !== 'ok'
       : health.ok !== true || health.store !== 'up') throw new Error(`${origin} health: ${JSON.stringify(health)}`)
   }
-  const executor = await json('http://127.0.0.1:7711/health')
-  if (executor.ok !== true || executor.revision !== sha) throw new Error(`executor health: ${JSON.stringify(executor)}; wanted ${sha}`)
-  for (const name of listeners) {
+  if (plan.executor) {
+    const executor = await json('http://127.0.0.1:7711/health')
+    if (executor.ok !== true || executor.revision !== sha) throw new Error(`executor health: ${JSON.stringify(executor)}; wanted ${sha}`)
+  }
+  for (const name of plan.listeners) {
     const pid = pidFromFile(join(role, 'run', `${name}.child.pid`))
     if (!identity(pid)) throw new Error(`${name} listener pid ${pid} is absent`)
     if (requireNewProcesses && attempt.oldPids[name] === pid) throw new Error(`${name} kept its old listener pid ${pid}`)
@@ -383,13 +440,14 @@ async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty =
     const expected = { testing: 'unified-server.mjs', preview: classroom ? 'classroom-server.mjs' : 'unified-server.mjs', static: 'serve-static-dir.mjs', executor: 'bin/build-executor.mjs', voice: 'bin/deepgram-runtime/deepgram-sdk-bridge.mjs' }[name]
     if (!command.includes(expected)) throw new Error(`${name} pid ${pid} runs ${command}, wanted ${expected}`)
   }
-  await new Promise((accept, reject) => {
+  if (plan.voice) await new Promise((accept, reject) => {
     const socket = createConnection({ host: '127.0.0.1', port: 8180 })
     socket.setTimeout(3000, () => { socket.destroy(); reject(new Error('voice listener timed out at 127.0.0.1:8180')) })
     socket.once('error', reject)
     socket.once('connect', () => { socket.destroy(); accept() })
   })
   for (const broker of brokersAt(checkout)) await verifyBroker(requireNewProcesses, broker)
+  if (!plan.assets) return
   const html = await (await response(`${cfg.testingOrigin}/`)).text()
   const scripts = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/g)].map(match => match[1])
   const modules = scripts.filter(path => /\/assets\/.+\.js(?:\?|$)/.test(path))
@@ -408,10 +466,11 @@ function brokerAt(tree) { return existsSync(join(tree, 'config/examples/nats-ser
 function brokerExpected() { return brokerAt(checkout) }
 function brokersAt(tree) {
   if (!brokerAt(tree)) return []
-  const brokers = [{ name: 'broker', port: 4222, server: 'testing', healthUrl: 'http://127.0.0.1:5176/api/health' }]
+  const mine = declaredListeners()
+  const brokers = mine.includes('testing') ? [{ name: 'broker', port: 4222, server: 'testing', healthUrl: 'http://127.0.0.1:5176/api/health' }] : []
   // Older releases cannot start the second instance. Moving back to one must
   // drain it even though those releases still support the testing broker.
-  if (readFileSync(join(tree, 'scripts/imac-role/role-start.sh'), 'utf8').includes('start_broker preview-broker')) {
+  if (mine.includes('preview') && readFileSync(join(tree, 'scripts/imac-role/role-start.sh'), 'utf8').includes('start_broker preview-broker')) {
     const file = join(role, 'config/deployments/imac-preview/server.yaml')
     const require = createRequire(join(tree, 'package.json'))
     let declared
@@ -466,7 +525,7 @@ async function verify(sha, cfg, requireNewProcesses = false, expectedDirty = fal
   let failure
   do {
     checkAbort()
-    try { await verifyOnce(sha, cfg, requireNewProcesses, expectedDirty); emit(`verified: server, preview, executor, voice listener, ${brokerExpected() ? 'broker' : 'no broker (checkout has none)'} and served client at ${sha}`); return }
+    try { await verifyOnce(sha, cfg, requireNewProcesses, expectedDirty); emit(`verified: this role's listeners (${verifyPlan(cfg).listeners.join(' ')}), ${brokerExpected() ? 'broker' : 'no broker (checkout has none)'}${verifyPlan(cfg).assets ? ' and served client' : ''} at ${sha}`); return }
     catch (error) { failure = error; emit(`verification observation: ${error.message}`) }
     await new Promise(done => setTimeout(done, 1000))
   } while (Date.now() < deadline)
@@ -580,7 +639,7 @@ async function pre() {
     attempt.rollbackStartHold = hold || null
     attempt.oldPids = attempt.recoveryOf
       ? readJson(attempt.recoveryOf.retainAt).oldPids || {}
-      : Object.fromEntries(listeners.map(name => [name, pidFromFile(join(role, 'run', `${name}.child.pid`))])
+      : Object.fromEntries(declaredListeners().map(name => [name, pidFromFile(join(role, 'run', `${name}.child.pid`))])
         .concat(['broker', 'preview-broker'].filter(name => existsSync(brokerPidFile(name))).map(name => [name, pidFromFile(brokerPidFile(name))])))
     save()
     if (attempt.recoveryOf) stoppedRole()
@@ -613,14 +672,15 @@ async function pre() {
     const receiver = readFileSync(join(attempt.candidate, 'server/routes/preview-copy.mjs'), 'utf8')
     if (!receiver.includes('TLDA_PREVIEW_COPY_HOST') || !receiver.includes('peerCheckFor')) throw new Error('candidate receiver lacks required loopback support')
     writeFileSync(join(attempt.candidate, 'server/build-info.json'), `${JSON.stringify({ gitSha: sha, sha, ref: 'main', branch: 'main', dirty: false, checkoutPath: checkout, builtAt: new Date().toISOString() }, null, 2)}\n`)
-    const buildEnv = { ...gitEnv, NODE_ENV: 'development', TLDA_CONFIG_DIR: join(role, 'config/deployments/imac-testing'), TLDA_ENV: 'testing' }
+    const buildConfigDir = join(role, 'config/deployments', declaredListeners().includes('testing') ? 'imac-testing' : 'imac-preview')
+    const buildEnv = { ...gitEnv, NODE_ENV: 'development', TLDA_CONFIG_DIR: buildConfigDir, TLDA_ENV: 'testing' }
     for (const [name, args] of [
       ['install pinned dependencies', ['install', '--frozen-lockfile', '--ignore-scripts']],
       ['rebuild native dependencies', ['rebuild']],
       ['apply dependency patches', ['exec', 'patch-package', '--error-on-fail']],
       ['deploy guards', ['run', 'lint:guards']],
     ]) await run(name, 'pnpm', args, { cwd: attempt.candidate, env: buildEnv })
-    if (process.platform === 'darwin' && process.arch === 'arm64' && previewClassroomEntry()) {
+    if (process.platform === 'darwin' && process.arch === 'arm64' && declaredListeners().includes('preview') && previewClassroomEntry()) {
       await run('build and verify Classroom audio dependency', '/bin/sh', [
         join(attempt.candidate, 'scripts/build-classroom-audio.sh'),
         join(attempt.candidate, 'node_modules/.cache/classroom-audio/9.0.2-opus-1.6.1'),
@@ -774,7 +834,10 @@ async function abortedRef() {
   rmSync(lock)
 }
 async function install() {
-  if (role !== join(homedir(), 'apps/tlda')) throw new Error('installation requires the canonical role root ~/apps/tlda')
+  // The two canonical role roots: testing's and Preview's. Each installs the
+  // same guarded machinery against its own checkout, remote and lock.
+  const canonicalRoots = [join(homedir(), 'apps/tlda'), join(homedir(), 'apps/tlda-preview')]
+  if (!canonicalRoots.includes(role)) throw new Error(`installation requires a canonical role root (${canonicalRoots.join(' or ')}), got ${role}`)
   if (existsSync(repo) || existsSync(lock)) throw new Error('deploy repository or unresolved attempt already exists; refusing to overwrite')
   loadConfig()
   const start = join(role, 'bin/role-start.sh')
@@ -789,7 +852,10 @@ async function install() {
     else if (oldCount !== 0 || newCount !== 1) throw new Error(`installed role-start has an ambiguous deployment config path: ${from}`)
   }
   const moves = []
-  for (const name of ['imac-testing', 'imac-preview']) for (const file of ['server.yaml', 'daemon.yaml']) {
+  const ownedDeployments = []
+  if (declaredListeners().includes('testing')) ownedDeployments.push('imac-testing')
+  if (declaredListeners().includes('preview')) ownedDeployments.push('imac-preview')
+  for (const name of ownedDeployments) for (const file of ['server.yaml', 'daemon.yaml']) {
     const source = join(checkout, 'config/deployments', name, file)
     const target = join(role, 'config/deployments', name, file)
     if (!existsSync(source)) throw new Error(`private config migration source missing: ${source}`)

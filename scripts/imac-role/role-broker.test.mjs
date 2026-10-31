@@ -76,6 +76,7 @@ function verifier(role, port, healthUrl) {
   const context = vm.createContext({
     readFileSync: fs.readFileSync, existsSync: fs.existsSync, execFileSync, createConnection, createRequire, join, fetch, AbortSignal,
     role, checkout: repoRoot, brokerPort: port, testingHealthUrl: healthUrl, attempt: { oldPids: {} }, abortReason: undefined, console,
+    KNOWN_LISTENERS: ['testing', 'preview', 'static', 'executor', 'voice'],
   })
   vm.runInContext(functions, context)
   context.identity = pid => { try { process.kill(pid, 0); return 'live' } catch { return '' } }

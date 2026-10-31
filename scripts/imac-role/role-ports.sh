@@ -18,6 +18,33 @@
 ROLE_BROKER_PORTS="4222 4223 4224 4225"
 ROLE_APP_PORTS="5176 5179 5180 5181 7711 8180"
 
+# The ports one declared listener set binds, so a root that owns a subset of
+# the listeners only ever waits on or clears its own ports. 5181 is the
+# preview-copy receiver, served from inside the testing process.
+ports_for_listeners() {
+  pf_out=""
+  for pf_name in "$@"; do
+    case "$pf_name" in
+      testing) pf_out="$pf_out 5176 5181" ;;
+      preview) pf_out="$pf_out 5179" ;;
+      static) pf_out="$pf_out 5180" ;;
+      executor) pf_out="$pf_out 7711" ;;
+      voice) pf_out="$pf_out 8180" ;;
+    esac
+  done
+  echo $pf_out
+}
+broker_ports_for_listeners() {
+  pf_out=""
+  for pf_name in "$@"; do
+    case "$pf_name" in
+      testing) pf_out="$pf_out 4222 4223" ;;
+      preview) pf_out="$pf_out 4224 4225" ;;
+    esac
+  done
+  echo $pf_out
+}
+
 # Every check below asks lsof. Without it each one silently answers "nothing
 # listens": a port held by the old role reads free, and a listener that came up
 # never reads bound. Refuse instead, naming the PATH that was searched.
