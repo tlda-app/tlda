@@ -90,7 +90,7 @@ function fixture(t, { pin, brokerAtC = false } = {}) {
   const role = join(root, 'role'), seed = join(root, 'seed')
   fs.mkdirSync(seed)
   git(seed, 'init', '-b', 'main')
-  const receiver = (value, far) => [`export const value = ${value} // TLDA_PREVIEW_COPY_HOST peerCheckFor`,
+  const receiver = (value, far, markers = true) => [`export const value = ${value}${markers ? ' // TLDA_PREVIEW_COPY_HOST peerCheckFor' : ''}`,
     ...Array.from({ length: 10 }, (_, i) => `// filler ${i + 2}`), `// far ${far}`].join('\n') + '\n'
   const write = (path, text) => { fs.mkdirSync(dirname(join(seed, path)), { recursive: true }); fs.writeFileSync(join(seed, path), text) }
   const commit = (name, files) => {
@@ -100,16 +100,19 @@ function fixture(t, { pin, brokerAtC = false } = {}) {
     return git(seed, 'rev-parse', 'HEAD')
   }
   write('.gitignore', 'dist/\nserver/build-info.json\n')
-  // X2 differs from every later commit in a receiver line outside the overlay's hunk context.
-  const X2 = commit('x2', { ...Object.fromEntries(receiverPaths.map(path => [path, receiver(1, 0)])), ...scriptFiles() })
+  // X2 predates the loopback receiver support: its receiver files carry no loopback markers.
+  const X2 = commit('x2', { ...Object.fromEntries(receiverPaths.map(path => [path, receiver(1, 0, false)])), ...scriptFiles() })
   const X = commit('x', Object.fromEntries(receiverPaths.map(path => [path, receiver(1, 1)])))
   for (const path of receiverPaths) write(path, receiver(2, 1))
   const patch = git(seed, 'diff', '--binary') + '\n'
   for (const path of receiverPaths) write(path, receiver(1, 1))
   const W = commit('w: trailing whitespace', { 'notes.txt': 'trailing   \n' })
   const B = commit('b', { 'notes.txt': 'clean\n', 'b.txt': 'b\n' })
-  // With brokerAtC, C is a broker release: it ships the broker's config example.
-  const C = commit('c', { 'c.txt': 'c\n', ...(brokerAtC ? { 'config/examples/nats-server.conf': 'listen: 127.0.0.1:@PORT@\n' } : {}) })
+  // C carries the receiver change committed (the overlay bytes landed), so a
+  // deploy from the legacy overlaid checkout at B can retire the overlay.
+  // With brokerAtC, C is also a broker release: it ships the broker's config example.
+  const C = commit('c', { 'c.txt': 'c\n', ...Object.fromEntries(receiverPaths.map(path => [path, receiver(2, 1)])),
+    ...(brokerAtC ? { 'config/examples/nats-server.conf': 'listen: 127.0.0.1:@PORT@\n' } : {}) })
   const repo = join(role, 'deploy.git'), checkout = join(role, 'checkout')
   execFileSync('git', ['clone', '--bare', '--local', seed, repo], { env, stdio: 'pipe' })
   git(repo, 'update-ref', 'refs/heads/main', B)
@@ -130,8 +133,7 @@ function fixture(t, { pin, brokerAtC = false } = {}) {
   let keyFile = true
   try { fs.writeFileSync(join(role, 'config/deepgram.key'), '') } catch (error) { if (error.code !== 'EPERM') throw error; keyFile = false }
   for (const name of ['imac-testing', 'imac-preview']) for (const file of ['server.yaml', 'daemon.yaml']) fs.writeFileSync(join(role, 'config/deployments', name, file), `scratch: ${name}/${file}\n`)
-  const config = { testingOrigin: 'https://testing.example.invalid', previewOrigin: 'https://preview.example.invalid', verifySeconds: 1,
-    receiverOverlay: { name: 'receiver', file: 'config/overlays/receiver.patch', sha256: sha256(patch) } }
+  const config = { testingOrigin: 'https://testing.example.invalid', previewOrigin: 'https://preview.example.invalid', verifySeconds: 1 }
   if (pin) config.rollbackStartHold = pin(C, X)
   fs.writeFileSync(join(role, 'config/deploy.json'), JSON.stringify(config))
   for (const name of listeners) fs.writeFileSync(join(role, 'run', `${name}.child.pid`), '123')
@@ -141,6 +143,7 @@ function fixture(t, { pin, brokerAtC = false } = {}) {
   fs.writeFileSync(join(checkout, 'dist/index.html'), 'built control')
   return h
 }
+// The legacy before state: the stamp the retired overlay receiver wrote.
 function stamp(h, sha) {
   fs.writeFileSync(join(h.checkout, 'server/build-info.json'), JSON.stringify({ gitSha: sha, sha, ref: 'main', branch: 'main', dirty: true,
     receiverOverlay: { name: 'receiver', sha256: sha256(h.patch) }, checkoutPath: h.checkout, builtAt: '2026-01-01T00:00:00.000Z' }))
@@ -209,7 +212,7 @@ function controls(h, from, to, { failCandidate = false, corruptStaged = null, dr
     emit: message => events.push(message), identity: () => 'test identity', alive: () => false,
     stdin: async () => [[from, to, 'refs/heads/main']],
     verifyOnce: async () => events.push('verify-before'),
-    verify: async (sha, cfg, requireNew = false, dirty = true) => events.push(`verify ${sha.slice(0, 7)} newProcesses=${requireNew} dirty=${dirty}`),
+    verify: async (sha, cfg, requireNew = false, dirty = false) => events.push(`verify ${sha.slice(0, 7)} newProcesses=${requireNew} dirty=${dirty}`),
     startChild: () => ({ stdin: { end() {} }, stdout: { pipe() {} }, result: Promise.resolve() }),
     run: async (name, executable, args) => {
       context.stage = name
@@ -259,8 +262,19 @@ function assertState(h, sha) {
   assert.equal(h.git(h.checkout, 'symbolic-ref', '--short', 'HEAD'), 'main')
   const info = JSON.parse(fs.readFileSync(join(h.checkout, 'server/build-info.json'), 'utf8'))
   assert.equal(info.gitSha, sha)
+  assert.equal(info.dirty, false)
+  assert.equal('receiverOverlay' in info, false)
+  assert.equal(h.git(h.checkout, 'status', '--porcelain', '--untracked-files=all'), '', 'checkout is clean: no overlay was applied')
+}
+// The restored pre-retirement checkout keeps its overlaid files and legacy stamp.
+function assertLegacyState(h, sha) {
+  assert.equal(head(h), sha)
+  assert.equal(h.git(h.checkout, 'symbolic-ref', '--short', 'HEAD'), 'main')
+  const info = JSON.parse(fs.readFileSync(join(h.checkout, 'server/build-info.json'), 'utf8'))
+  assert.equal(info.gitSha, sha)
   assert.equal(info.dirty, true)
-  assert.equal(h.git(h.checkout, 'diff', '--binary', 'HEAD', '--', ...receiverPaths), h.patch.trim(), 'receiver overlay applied exactly')
+  assert.equal(info.receiverOverlay.name, 'receiver')
+  assert.equal(h.git(h.checkout, 'diff', '--binary', 'HEAD', '--', ...receiverPaths), h.patch.trim(), 'legacy receiver overlay intact')
 }
 async function contained(h, body) {
   const before = { exposure: exposure(h), strays: strays(h) }
@@ -297,7 +311,7 @@ test('accept C, roll back to X and post, roll forward to C', async t => {
     assert.equal(actionsOf(h).slice(actionsBeforeRollback.length), 'stop\nstart\n')
     assert.deepEqual(rolled.events.filter(e => ['stop role and release ports', 'start candidate role'].includes(e)), ['stop role and release ports', 'start candidate role'])
     assert.equal(rolled.events.filter(e => e.startsWith('verify ')).length, 1)
-    assert.match(rolled.events.find(e => e.startsWith('verify ')), new RegExp(`verify ${X.slice(0, 7)} newProcesses=true dirty=true`))
+    assert.match(rolled.events.find(e => e.startsWith('verify ')), new RegExp(`verify ${X.slice(0, 7)} newProcesses=true dirty=false`))
     assertState(h, X)
     assert.equal(leftovers(h).length, 1, 'the previous checkout (C) is held until post')
     accept(h, C, X)
@@ -315,7 +329,7 @@ test('accept C, roll back to X and post, roll forward to C', async t => {
   })
 })
 
-test('refuses a target whose receiver files differ and a target with a whitespace error, before stopping anything', async t => {
+test('refuses a target without loopback receiver support and a target with a whitespace error, before stopping anything', async t => {
   const h = fixture(t)
   const { B, C, X2, W } = h.shas
   await receive(h, B, C)
@@ -323,7 +337,7 @@ test('refuses a target whose receiver files differ and a target with a whitespac
   await contained(h, async () => {
     const actionsBefore = actionsOf(h), stampBefore = fs.readFileSync(join(h.checkout, 'server/build-info.json'), 'utf8')
     for (const [name, target, message] of [
-      ['receiver files differ', X2, /do not match named input/],
+      ['receiver lacks loopback support', X2, /candidate receiver lacks required loopback support/],
       ['whitespace error present in the target but fixed in C', W, /diff --check/],
     ]) {
       const c = controls(h, C, target)
@@ -342,6 +356,63 @@ test('refuses a target whose receiver files differ and a target with a whitespac
   })
 })
 
+test('a deploy.json still naming the retired receiverOverlay is refused at load, before anything is prepared', async t => {
+  const h = fixture(t)
+  const { B, C } = h.shas
+  fs.writeFileSync(join(h.role, 'config/deploy.json'), JSON.stringify({ ...h.config,
+    receiverOverlay: { name: 'receiver', file: 'config/overlays/receiver.patch', sha256: sha256(h.patch) } }))
+  const actionsBefore = actionsOf(h)
+  const c = controls(h, B, C)
+  try {
+    await assert.rejects(c.context.pre(), /receiverOverlay is retired/)
+    assert.equal(c.events.includes('clone candidate'), false)
+    assert.equal(c.events.includes('stop role and release ports'), false)
+  } finally { c.close() }
+  assert.equal(actionsOf(h), actionsBefore)
+  assert.equal(fs.existsSync(lockPath(h)), false)
+  assert.deepEqual(leftovers(h), [])
+  assertLegacyState(h, B)
+})
+
+test('a canonical checkout dirty beyond the exact legacy overlay is refused, before anything is stopped', async t => {
+  const h = fixture(t)
+  const { B, C } = h.shas
+  // A modified file outside the overlay's two paths: no longer the legacy shape.
+  fs.appendFileSync(join(h.checkout, 'b.txt'), 'hand edit\n')
+  const actionsBefore = actionsOf(h)
+  const c = controls(h, B, C)
+  try {
+    await assert.rejects(c.context.pre(), /canonical checkout has unreviewed changes/)
+    assert.equal(c.events.includes('stop role and release ports'), false)
+    assert.equal(c.events.includes('start candidate role'), false)
+  } finally { c.close() }
+  assert.equal(actionsOf(h), actionsBefore)
+  assert.equal(fs.existsSync(lockPath(h)), false)
+  assert.deepEqual(leftovers(h), [])
+})
+
+test('legacy overlay bytes that differ from the candidate receiver files are refused before the stop', async t => {
+  const h = fixture(t)
+  const { B } = h.shas
+  // A candidate whose committed receiver files are not the overlay bytes.
+  for (const path of receiverPaths) fs.writeFileSync(join(h.seed, path), fs.readFileSync(join(h.seed, path), 'utf8').replace('value = 2', 'value = 3'))
+  h.git(h.seed, 'add', '.')
+  h.git(h.seed, 'commit', '-m', 'different receiver bytes')
+  const D = h.git(h.seed, 'rev-parse', 'HEAD')
+  fetchInto(h, D)
+  const actionsBefore = actionsOf(h)
+  const c = controls(h, B, D)
+  try {
+    await assert.rejects(c.context.pre(), /candidate .* differs from the overlaid checkout copy/)
+    assert.equal(c.events.includes('stop role and release ports'), false)
+    assert.equal(c.events.includes('start candidate role'), false)
+  } finally { c.close() }
+  assert.equal(actionsOf(h), actionsBefore)
+  assert.equal(fs.existsSync(lockPath(h)), false)
+  assert.deepEqual(leftovers(h), [])
+  assertLegacyState(h, B)
+})
+
 test('a failed rollback cutover without a hold restores C and starts it', async t => {
   const h = fixture(t)
   const { B, C, X } = h.shas
@@ -353,7 +424,7 @@ test('a failed rollback cutover without a hold restores C and starts it', async 
     try {
       await assert.rejects(c.context.pre(), /candidate control failed/)
       const order = c.events.filter(e => ['stop role and release ports', 'start candidate role', 'rollback stop', 'rollback start'].includes(e) || e.startsWith('verify '))
-      assert.deepEqual(order, ['stop role and release ports', 'start candidate role', 'rollback stop', 'rollback start', `verify ${C.slice(0, 7)} newProcesses=false dirty=true`])
+      assert.deepEqual(order, ['stop role and release ports', 'start candidate role', 'rollback stop', 'rollback start', `verify ${C.slice(0, 7)} newProcesses=false dirty=false`])
     } finally { c.close() }
     assert.equal(actionsOf(h).slice(actionsBefore.length), 'stop\nstop\nstart\n')
     assert.equal(fs.existsSync(lockPath(h)), false)
@@ -524,7 +595,7 @@ test('a failed cutover onto a broker release rolls back through the drain gate',
     try { await assert.rejects(c.context.pre(), /candidate control failed/) } finally { c.close() }
     assert.equal(actionsOf(h).slice(before.length), 'stop\nstop --keep-broker\ndrain\nstop\nstart\n')
     assert.equal(fs.existsSync(lockPath(h)), false)
-    assertState(h, B)
+    assertLegacyState(h, B)
   })
 })
 
@@ -556,7 +627,7 @@ test('a failed cutover whose broker still holds work is held, not restored, unti
     const done = controls(h, B, C)
     try { await done.context.recover() } finally { done.close() }
     assert.equal(fs.existsSync(lockPath(h)), false)
-    assertState(h, B)
+    assertLegacyState(h, B)
   })
 })
 

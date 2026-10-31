@@ -18,6 +18,7 @@ const gitEnv = { ...process.env }
 for (const key of Object.keys(gitEnv)) if (key.startsWith('GIT_')) delete gitEnv[key]
 gitEnv.PATH = `${role}/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH || ''}`
 const zero = '0'.repeat(40)
+// The two files the retired receiver overlay patched; see legacyOverlayStatus.
 const receiverPaths = ['server/routes/preview-copy.mjs', 'server/routes/preview-copy.test.mjs']
 const listeners = ['testing', 'preview', 'static', 'executor', 'voice']
 let logFd, attempt, abortReason, rollingBack = false, stage = 'receive', childGroups = new Set()
@@ -226,24 +227,27 @@ function checkRoleConfiguration() {
     if (name in values && !['', '1'].includes(values[name])) throw new Error(`${name} in ${file} must be 1 or unset (got '${values[name]}')`)
   }
 }
-function overlay(cfg = readJson(configPath)) {
-  const item = cfg.receiverOverlay
-  if (!item || !/^[a-z0-9][a-z0-9-]*$/.test(item.name || '') || !/^[a-f0-9]{64}$/.test(item.sha256 || '')) throw new Error('receiverOverlay requires an explicit name, file and SHA-256')
-  const path = resolve(role, item.file || '')
-  if (!path.startsWith(join(role, 'config/overlays') + '/')) throw new Error('receiver overlay must be an operator-supplied file under role/config/overlays')
-  if (digest(path) !== item.sha256) throw new Error(`receiver overlay ${item.name} differs from its declared SHA-256`)
-  const names = execFileSync('git', ['apply', '--numstat', path], { env: gitEnv, encoding: 'utf8' }).trim().split('\n').map(line => line.split('\t')[2])
-  if (names.length !== receiverPaths.length || receiverPaths.some(name => !names.includes(name))) throw new Error(`receiver overlay ${item.name} touches unexpected files: ${names.join(', ')}`)
-  return { ...item, path, patch: readFileSync(path, 'utf8').trim() }
-}
-function checkOverlay(tree, item) {
-  const actual = git(tree, ['diff', '--binary', 'HEAD', '--', ...receiverPaths])
-  if (actual !== item.patch) throw new Error(`receiver changes in ${tree} do not match named input ${item.name} (${item.sha256})`)
+// The receiver overlay is retired: the loopback preview-copy change it carried
+// is committed in main, so a candidate builds from source alone and the
+// checkout stays clean. One legacy before state remains readable exactly
+// once: a canonical checkout whose only changes are the overlay's two files,
+// under a stamp that names the overlay. snapshot() accepts that shape, and
+// pre() then requires the candidate's copies of those files to be
+// byte-identical to the overlaid ones, proving the overlay bytes are what
+// landed. That deploy writes a clean stamp, so the legacy shape can never
+// match again.
+function legacyOverlayStatus(status, stamp) {
+  if (stamp.dirty !== true || !stamp.receiverOverlay
+    || typeof stamp.receiverOverlay.name !== 'string' || !stamp.receiverOverlay.name
+    || !/^[a-f0-9]{64}$/.test(stamp.receiverOverlay.sha256 || '')) return false
+  const lines = status.split('\n').filter(Boolean)
+  const permitted = receiverPaths.flatMap(path => [` M ${path}`, `M  ${path}`])
+  return lines.length === receiverPaths.length && lines.every(line => permitted.includes(line))
 }
 function inputFiles() {
   return ['imac-testing', 'imac-preview'].flatMap(name => ['server.yaml', 'daemon.yaml'].map(file => join(role, 'config/deployments', name, file)))
     .concat(['role-start.sh', 'role-stop.sh', 'role-ports.sh'].map(file => join(role, 'bin', file)),
-      [join(role, 'config/imac.env'), join(role, 'config/deepgram.key'), overlay().path, configPath])
+      [join(role, 'config/imac.env'), join(role, 'config/deepgram.key'), configPath])
 }
 // The outer deployment owns one schedule and evaluator. The installer distributes
 // byte-identical copies here and pins both in the existing private deploy config.
@@ -266,20 +270,19 @@ async function checkTeaching(phase, sha) {
 }
 function snapshot() {
   const status = git(checkout, ['status', '--porcelain', '--untracked-files=all'])
-  const item = overlay()
-  const permitted = receiverPaths.flatMap(path => [` M ${path}`, `M  ${path}`])
+  const permitted = []
   for (const target of inputFiles().slice(0, 4)) {
     const relative = target.slice(join(role, 'config').length + 1)
     const source = join(checkout, 'config', relative)
     if (existsSync(source) && digest(source) === digest(target)) permitted.push(`?? config/${relative}`)
   }
-  if (status.split('\n').filter(Boolean).some(line => !permitted.includes(line))) throw new Error(`canonical checkout has unreviewed changes:\n${status}`)
-  checkOverlay(checkout, item)
   const sha = git(checkout, ['rev-parse', 'HEAD'])
   if (git(checkout, ['symbolic-ref', '--short', 'HEAD']) !== 'main') throw new Error('canonical checkout must be on main')
   const stamp = readJson(join(checkout, 'server/build-info.json'))
-  if (stamp.gitSha !== sha || stamp.sha !== sha || (stamp.dirty && !status)) throw new Error(`stamp disagrees with checkout ${sha}: gitSha=${stamp.gitSha}, sha=${stamp.sha}, dirty=${stamp.dirty}`)
-  return { sha, dirty: Boolean(stamp.dirty), status, scripts: scriptDigests(join(role, 'bin')), files: Object.fromEntries(inputFiles().map(path => [path, digest(path)])), stamp: digest(join(checkout, 'server/build-info.json')) }
+  const legacy = legacyOverlayStatus(status, stamp)
+  if (!legacy && status.split('\n').filter(Boolean).some(line => !permitted.includes(line))) throw new Error(`canonical checkout has unreviewed changes:\n${status}`)
+  if (stamp.gitSha !== sha || stamp.sha !== sha || Boolean(stamp.dirty) !== legacy) throw new Error(`stamp disagrees with checkout ${sha}: gitSha=${stamp.gitSha}, sha=${stamp.sha}, dirty=${stamp.dirty}`)
+  return { sha, dirty: legacy, status, scripts: scriptDigests(join(role, 'bin')), files: Object.fromEntries(inputFiles().map(path => [path, digest(path)])), stamp: digest(join(checkout, 'server/build-info.json')) }
 }
 function loadConfig() {
   const cfg = readJson(configPath)
@@ -308,7 +311,7 @@ function loadConfig() {
       throw new Error('heldSourceRecovery requires an exact attempt hash and same-role recovery path')
     }
   }
-  overlay(cfg)
+  if (cfg.receiverOverlay !== undefined) throw new Error('receiverOverlay is retired: the loopback preview-copy change is committed in main, so remove receiverOverlay from deploy.json before deploying')
   return cfg
 }
 function stoppedRole() {
@@ -358,7 +361,7 @@ function previewClassroomEntry() {
   const require = createRequire(join(checkout, 'package.json'))
   return require('yaml').parse(readFileSync(join(role, 'config/deployments/imac-preview/server.yaml'), 'utf8'))?.serverEntry === 'classroom'
 }
-async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty = true) {
+async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty = false) {
   const classroom = previewClassroomEntry()
   const origins = ['http://127.0.0.1:5176', 'http://127.0.0.1:5179', cfg.testingOrigin, cfg.previewOrigin]
   for (const origin of origins) {
@@ -458,7 +461,7 @@ async function verifyBroker(requireNewProcesses, broker = { name: 'broker', port
   const health = await json(healthUrl)
   if (health.broker !== 'up') throw new Error(`${server} server reports broker=${JSON.stringify(health.broker ?? null)} at ${healthUrl}; wanted "up" (its server.yaml broker section and TLDA_BROKER_PASSWORD must match this broker)`)
 }
-async function verify(sha, cfg, requireNewProcesses = false, expectedDirty = true) {
+async function verify(sha, cfg, requireNewProcesses = false, expectedDirty = false) {
   const deadline = Date.now() + cfg.verifySeconds * 1000
   let failure
   do {
@@ -592,11 +595,12 @@ async function pre() {
     const packed = await Promise.allSettled([producer.result, consumer.result])
     for (const result of packed) if (result.status === 'rejected') throw result.reason
     await run('checkout candidate main', 'git', ['-C', attempt.candidate, 'checkout', '-B', 'main', sha])
-    const item = overlay(cfg)
-    emit(`overlay: ${item.name}, SHA-256 ${item.sha256}`)
-    await run('validate named receiver overlay', 'git', ['-C', attempt.candidate, 'apply', '--check', item.path])
-    await run('apply named receiver overlay', 'git', ['-C', attempt.candidate, 'apply', item.path])
-    checkOverlay(attempt.candidate, item)
+    if (attempt.before.dirty) {
+      for (const path of receiverPaths) {
+        if (digest(join(checkout, path)) !== digest(join(attempt.candidate, path))) throw new Error(`legacy receiver overlay: candidate ${path} differs from the overlaid checkout copy; the overlay bytes must be committed unchanged before the overlay can retire`)
+      }
+      emit('legacy receiver overlay: candidate receiver files match the overlaid checkout bytes')
+    }
     await run('diff whitespace and conflict check', 'git', ['-C', attempt.candidate, 'diff', '--check', attempt.before.sha, sha])
     let conflictScan
     try { conflictScan = git(attempt.candidate, ['grep', '-I', '-n', '-E', '^(<<<<<<<|=======|>>>>>>>)', 'HEAD', '--', '.']) }
@@ -607,8 +611,8 @@ async function pre() {
     if (!files.some(file => file.startsWith('server/'))) throw new Error('candidate has no server .mjs files to validate')
     for (const file of files) await run(`syntax ${file}`, process.execPath, ['--check', join(attempt.candidate, file)])
     const receiver = readFileSync(join(attempt.candidate, 'server/routes/preview-copy.mjs'), 'utf8')
-    if (!receiver.includes('TLDA_PREVIEW_COPY_HOST') || !receiver.includes('peerCheckFor')) throw new Error('named receiver overlay lacks required loopback support')
-    writeFileSync(join(attempt.candidate, 'server/build-info.json'), `${JSON.stringify({ gitSha: sha, sha, ref: 'main', branch: 'main', dirty: true, receiverOverlay: { name: item.name, sha256: item.sha256 }, checkoutPath: checkout, builtAt: new Date().toISOString() }, null, 2)}\n`)
+    if (!receiver.includes('TLDA_PREVIEW_COPY_HOST') || !receiver.includes('peerCheckFor')) throw new Error('candidate receiver lacks required loopback support')
+    writeFileSync(join(attempt.candidate, 'server/build-info.json'), `${JSON.stringify({ gitSha: sha, sha, ref: 'main', branch: 'main', dirty: false, checkoutPath: checkout, builtAt: new Date().toISOString() }, null, 2)}\n`)
     const buildEnv = { ...gitEnv, NODE_ENV: 'development', TLDA_CONFIG_DIR: join(role, 'config/deployments/imac-testing'), TLDA_ENV: 'testing' }
     for (const [name, args] of [
       ['install pinned dependencies', ['install', '--frozen-lockfile', '--ignore-scripts']],
@@ -636,8 +640,7 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
 `], { cwd: attempt.candidate, env: buildEnv })
     if (!existsSync(join(attempt.candidate, 'dist/index.html'))) throw new Error('client build did not produce dist/index.html')
     const builtStatus = git(attempt.candidate, ['status', '--porcelain', '--untracked-files=all'])
-    if (builtStatus.split('\n').filter(Boolean).some(line => !receiverPaths.map(path => ` M ${path}`).includes(line))) throw new Error(`candidate build changed source outside receiver overlay:\n${builtStatus}`)
-    checkOverlay(attempt.candidate, item)
+    if (builtStatus) throw new Error(`candidate build changed source:\n${builtStatus}`)
     emit(`candidate role scripts: ${JSON.stringify(candidateScripts(attempt.candidate))}`)
     if (JSON.stringify(snapshot()) !== JSON.stringify(attempt.before)) throw new Error('current checkout or deployment inputs changed while preparing; refusing cutover')
     checkAbort()
@@ -794,9 +797,8 @@ async function install() {
     moves.push({ source, target })
   }
   const status = git(checkout, ['status', '--porcelain', '--untracked-files=all']).split('\n').filter(Boolean)
-  const permitted = moves.map(item => `?? ${item.source.slice(checkout.length + 1)}`).concat(receiverPaths.flatMap(path => [` M ${path}`, `M  ${path}`]))
-  if (status.some(line => !permitted.includes(line))) throw new Error(`unreviewed code overlay before installation:\n${status.join('\n')}`)
-  checkOverlay(checkout, overlay())
+  const permitted = moves.map(item => `?? ${item.source.slice(checkout.length + 1)}`)
+  if (status.some(line => !permitted.includes(line))) throw new Error(`unreviewed changes before installation:\n${status.join('\n')}`)
   if (git(checkout, ['symbolic-ref', '--short', 'HEAD']) !== 'main') throw new Error('canonical checkout must be on main before installation')
   const sha = git(checkout, ['rev-parse', 'HEAD'])
   const stamp = readJson(join(checkout, 'server/build-info.json'))

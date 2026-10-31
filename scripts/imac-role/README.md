@@ -84,14 +84,20 @@ and verification window. These domains are placeholders:
 {
   "testingOrigin": "https://testing.example.com",
   "previewOrigin": "https://preview.example.com:8443",
-  "verifySeconds": 240,
-  "receiverOverlay": {
-    "name": "receiver-loopback",
-    "file": "config/overlays/receiver-loopback.patch",
-    "sha256": "<64-character SHA-256 of the operator-supplied patch>"
-  }
+  "verifySeconds": 240
 }
 ```
+
+The `receiverOverlay` key is retired: the loopback preview-copy change it
+patched in is committed in main. A `deploy.json` that still names it is
+refused at load. Migrate in deploy order: push the main carrying this
+receiver first (the old receiver applies its overlay to that candidate and
+installs this receiver from it), then remove `receiverOverlay` from
+`deploy.json`, then push the main carrying the loopback receiver in
+source. That second deploy proves the candidate's receiver files are
+byte-identical to the overlaid copies, then runs clean. After retirement,
+revisions whose receiver predates the loopback change are refused as
+deploy or forced-rollback targets on this role.
 
 Origins have no trailing slash, credentials, query, or path. This mechanism
 preserves existing origins, tokens, publication selection, and concurrency.

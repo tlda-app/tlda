@@ -43,14 +43,10 @@ function fixture(t, swapped = true) {
   fs.writeFileSync(join(seed, '.gitignore'), 'dist/\nserver/build-info.json\n')
   const paths = ['server/routes/preview-copy.mjs', 'server/routes/preview-copy.test.mjs']
   const old = 'export const value = 1 // TLDA_PREVIEW_COPY_HOST peerCheckFor\n'
-  const next = old.replace('= 1', '= 2')
   for (const path of paths) fs.writeFileSync(join(seed, path), old)
   git(seed, 'add', '.')
   git(seed, 'commit', '-m', 'old source')
   const fromSha = git(seed, 'rev-parse', 'HEAD')
-  for (const path of paths) fs.writeFileSync(join(seed, path), next)
-  const patch = git(seed, 'diff', '--binary') + '\n'
-  for (const path of paths) fs.writeFileSync(join(seed, path), old)
   git(seed, 'checkout', '-b', 'candidate-source')
   fs.writeFileSync(join(seed, 'candidate.txt'), 'candidate\n')
   git(seed, 'add', '.')
@@ -64,7 +60,7 @@ function fixture(t, swapped = true) {
   clone(checkout, swapped ? 'candidate-source' : 'main')
   if (swapped) clone(previous, 'main')
   fs.mkdirSync(join(role, 'bin'))
-  fs.mkdirSync(join(role, 'config/overlays'), { recursive: true })
+  fs.mkdirSync(join(role, 'config'), { recursive: true })
   fs.mkdirSync(join(role, 'run'))
   fs.mkdirSync(join(role, 'deploy.git/deploy-logs'), { recursive: true })
   const actions = join(role, 'actions')
@@ -72,12 +68,10 @@ function fixture(t, swapped = true) {
   for (const [name, text] of Object.entries(INERT)) fs.writeFileSync(join(role, 'bin', name), text)
   fs.writeFileSync(join(role, 'R'), '#!/bin/sh\n', { mode: 0o755 })
   fs.writeFileSync(join(role, 'config/imac.env'), `IMAC_QUARTO_R=${join(role, 'R')}\n`)
-  fs.writeFileSync(join(role, 'config/overlays/receiver.patch'), patch)
   const config = { testingOrigin: 'https://testing.example.invalid', previewOrigin: 'https://preview.example.invalid', verifySeconds: 1,
-    receiverOverlay: { name: 'receiver', file: 'config/overlays/receiver.patch', sha256: createHash('sha256').update(patch).digest('hex') },
     rollbackStartHold: { fromSha, candidateSha } }
   fs.writeFileSync(join(role, 'config/deploy.json'), JSON.stringify(config))
-  const attempt = { sha: candidateSha, before: { sha: fromSha, dirty: true, scripts: INERT_HASHES }, phase: 'cutover',
+  const attempt = { sha: candidateSha, before: { sha: fromSha, dirty: false, scripts: INERT_HASHES }, phase: 'cutover',
     pid: 0, signature: null, parent: 0, parentSignature: null, previous, candidate,
     log: join(role, 'deploy.git/deploy-logs/attempt.log'), rollbackStartHold: config.rollbackStartHold }
   fs.writeFileSync(attempt.log, '')
@@ -97,7 +91,7 @@ function command(h, mode, ...args) {
 // are controlled here; recover/ref/post below also use the actual isolated CLI.
 function controls(h, { failCandidate = false, failStop = false, failRestore = false } = {}) {
   const events = []
-  const before = { sha: h.fromSha, dirty: true, scripts: INERT_HASHES }
+  const before = { sha: h.fromSha, dirty: false, scripts: INERT_HASHES }
   const context = vm.createContext({ ...fs, join, dirname, resolve, createHash, execFileSync,
     role: h.role, repo: join(h.role, 'deploy.git'), checkout: h.checkout, lock: h.lock,
     configPath: join(h.role, 'config/deploy.json'), gitEnv: { ...process.env },

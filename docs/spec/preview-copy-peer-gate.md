@@ -97,5 +97,24 @@ Nothing here changes the secret check, the archive limits, the member-path
 rules, or the swap. It changes which address the receiver binds and which family
 of peers it trusts, and only that.
 
-**Not built.** The overlay works and `role-deploy.mjs` re-applies and
-re-verifies it across a deploy, so there is no outage pressure behind this.
+**Built as a review candidate, not yet landed or deployed.** The receiver
+retirement and the source change deploy in that order, because the old
+installed receiver coordinates the first deploy and can only apply its
+overlay to a candidate whose receiver files do not yet carry the loopback
+change: first a main whose `role-deploy.mjs` no longer applies or pins an
+overlay (deployed by the old receiver, which installs the new receiver
+from that candidate), then remove `receiverOverlay` from `deploy.json`,
+then the main whose receiver files carry the loopback change in source
+(`Accept a loopback peer for same-host preview copies`). The new receiver
+refuses a `deploy.json` still naming `receiverOverlay` at load, builds
+candidates from source alone with a clean stamp, and on that second deploy
+requires the candidate's receiver files to be byte-identical to the
+overlaid copies before anything stops. Each refusal in that sequence
+happens before anything stops. One consequence to accept with it: after
+retirement, a forced push to a revision whose receiver predates the
+loopback change is refused, because without the overlay it could not bind
+the loopback receiver this role uses — pre-loopback revisions stop being
+deployable rollback targets on the iMac role. Until the candidate is
+landed and deployed, the overlay still works and `role-deploy.mjs` on the
+iMac still re-applies and re-verifies it across a deploy, so there is no
+outage pressure behind this.
