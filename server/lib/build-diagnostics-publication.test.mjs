@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -41,6 +41,45 @@ test('a new failure without a LaTeX log cannot report a previous attempt\'s TeX 
   publishBuildDiagnostics('paper', null, 'outer failure', { alreadyPublished: true })
   assert.match((await extractBuildErrors('paper')).errors[0].message, /Current failure/)
 })
+
+for (const obstruction of ['directory', 'permissions']) {
+  test(`failed stale-log removal (${obstruction}) preserves the root failure and excludes old TeX errors`, async t => {
+    if (obstruction === 'permissions' && (process.getuid?.() === 0 || process.platform === 'win32')) {
+      t.skip('requires POSIX permission enforcement for an unprivileged user')
+      return
+    }
+    const root = mkdtempSync(join(tmpdir(), 'tlda-stale-log-removal-'))
+    await initProjectStore(root)
+    createProject({ name: 'paper', mainFile: 'main.tex' })
+    const live = projectDir('paper')
+    t.after(async () => {
+      chmodSync(live, 0o755)
+      await closeProjectStore()
+      rmSync(root, { recursive: true, force: true })
+    })
+    writeFileSync(join(live, 'build.log'), '[build] old pipeline failure\n')
+    if (obstruction === 'directory') mkdirSync(join(live, 'latex.log'))
+    else {
+      writeFileSync(join(live, 'latex.log'), '! Old TeX failure\n')
+      chmodSync(live, 0o555) // Existing build.log remains writable; unlink cannot succeed.
+    }
+    const result = publishBuildDiagnostics('paper', null, 'new source materialization failure')
+    assert.equal(result.wrote, 'build.log')
+    const current = await extractBuildErrors('paper')
+    assert.equal(current.errors[0].message, 'new source materialization failure')
+    assert.ok(current.errors.some(error => error.message.startsWith('Could not remove retained latex.log;')))
+    assert.ok(current.errors.every(error => !error.message.includes('Old TeX failure')))
+    assert.equal(existsSync(join(live, 'latex.log')), true)
+    chmodSync(live, 0o755)
+    rmSync(join(live, 'latex.log'), { recursive: true, force: true })
+    const instance = join(root, 'next-instance')
+    mkdirSync(instance)
+    writeFileSync(join(instance, 'latex.log'), '! Current TeX failure\n')
+    writeFileSync(join(instance, 'build.log'), '[build] current pipeline failure\n')
+    publishBuildDiagnostics('paper', instance)
+    assert.match((await extractBuildErrors('paper')).errors[0].message, /Current TeX failure/)
+  })
+}
 
 test('a failed build hands over its diagnostics and none of its artifacts', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-diag-live-'))

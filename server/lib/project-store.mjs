@@ -1152,6 +1152,10 @@ async function buildLogErrors(name) {
   }
 }
 
+// Written only when diagnostic publication cannot remove a previous attempt's
+// LaTeX log. Keep the root failure readable even when that file remains on disk.
+export const STALE_LATEX_LOG_ERROR_PREFIX = '[build] Could not remove retained latex.log; ignoring it for this attempt: '
+
 /**
  * Extract structured errors and warnings from a LaTeX log file.
  * Returns { errors: [{ message, line?, file? }], warnings: string[] }
@@ -1163,6 +1167,11 @@ async function buildLogErrors(name) {
 export async function extractBuildErrors(name, options = {}) {
   const project = await readProject(name)
   if (!project) return { errors: [], warnings: [], logMissing: true }
+
+  const buildLog = await readTextOrNull(join(projectDir(name), 'build.log'))
+  if (buildLog?.split('\n').some(line => line.startsWith(STALE_LATEX_LOG_ERROR_PREFIX))) {
+    return buildLogErrors(name)
+  }
 
   // latex.log is preserved by build-runner after latexmk runs, and carried out
   // of a failed build's instance by publishBuildDiagnostics.

@@ -229,6 +229,7 @@ export function createBuildQueue({
     let budgetExceeded = false
     let budgetTimer = null
     let relays = Promise.resolve()
+    let acceptingMessages = true
     let lastHeard = now()
     activeCount += 1
 
@@ -263,6 +264,14 @@ export function createBuildQueue({
     }
 
     function relay(message, channel) {
+      // A transport can finish while an async delivery (for example staging a
+      // diagnostic RPC) is still pending. Its callback belongs to this exact
+      // submission, never a later retry of the same revision.
+      if (!acceptingMessages || !running.has(row.id) || store.get(job.name, job.sourceRevision)?.id !== row.id) {
+        if (message?.t === 'rpc') channel?.send?.(failedBuildRpcResult(message.id,
+          new Error(`build submission ${row.id} for ${job.name} is no longer accepting messages`)))
+        return
+      }
       // ANY message is proof the worker's event loop is running. In particular,
       // heartbeats do not depend on a renderer producing stdout.
       lastHeard = now()
@@ -287,6 +296,11 @@ export function createBuildQueue({
     }
 
     async function onExit(code, signal, output) {
+      if (!acceptingMessages) return
+      // Close admission BEFORE capturing the relay chain. Previously a late
+      // RPC could append to a different promise after this await started and
+      // mutate the project after settlement and re-admission.
+      acceptingMessages = false
       if (stallTimer) clearInterval(stallTimer)
       if (budgetTimer) clearTimeout(budgetTimer)
       await relays

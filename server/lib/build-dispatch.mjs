@@ -26,7 +26,7 @@ import { reasonWithStack } from './child-output.mjs'
 import { boundPreviewIntegrationOptions, refreshPreviewFromIntegration } from './preview-integration.mjs'
 import { broadcastSignal, putShape, updateShape, emitGlobalEvent, getOrCreateRoom } from './sync-rooms.mjs'
 import { parse as parseYaml } from 'yaml'
-import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
+import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject, STALE_LATEX_LOG_ERROR_PREFIX } from './project-store.mjs'
 import { listArtifactCacheMisses } from './build-artifacts.mjs'
 import { DOC_VERSION_SENTINEL_ID, writeSentinel } from './sentinel.mjs'
 import { atomicWrite } from '../../shared/atomic-write.mjs'
@@ -701,8 +701,14 @@ export function publishBuildDiagnostics(name, instanceProject, failureReason = n
   // this, an early failure's build.log is masked by an older latex.log on every
   // subsequent /build/errors read. An acknowledged worker publication keeps
   // its own log when only the outer failure detail arrives later.
+  let staleLatexLogError = null
   if (!copied.includes('latex.log') && !options.alreadyPublished) {
-    rmSync(join(liveProject, 'latex.log'), { force: true })
+    try {
+      rmSync(join(liveProject, 'latex.log'), { force: true })
+    } catch (error) {
+      staleLatexLogError = error
+      console.error(`[build] could not remove retained latex.log for ${name}: ${error.message}`)
+    }
   }
 
   // Before the instance is removed, and for the same reason as the logs: it
@@ -737,10 +743,14 @@ export function publishBuildDiagnostics(name, instanceProject, failureReason = n
   // it and append the outer failure: that is the only error after an inner
   // build which reached `Build complete` but failed at publication or IPC.
   let wrote = null
-  if (failureReason) {
+  if (failureReason || staleLatexLogError) {
     try {
       const buildLog = join(liveProject, 'build.log')
-      const block = `[build] ${failureReason}\n`
+      // Write the original reason and cleanup failure together. The latter is
+      // also the read-precedence marker while the stale LaTeX log remains;
+      // the next publication replaces this build.log and its marker.
+      const block = (failureReason ? `[build] ${failureReason}\n` : '')
+        + (staleLatexLogError ? `${STALE_LATEX_LOG_ERROR_PREFIX}${staleLatexLogError.message}\n` : '')
       if (copied.includes('build.log')) {
         const separator = readFileSync(buildLog, 'utf8').endsWith('\n') ? '' : '\n'
         appendFileSync(buildLog, `${separator}${block}`)
