@@ -3,6 +3,8 @@
 Resolve the requested source checkout and Overleaf project ID before any Git
 operation. Use a credential-free HTTPS URL on `git.overleaf.com`; do not dump
 remote configuration that might contain embedded credentials.
+Keep Overleaf as a secondary remote. Do not change the primary remote, upstream
+tracking, or default push destination to Overleaf; use an explicit destination.
 
 [Overleaf's Git authentication documentation](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration/git-integration-authentication-tokens)
 specifies username `git` and a Git token. `bin/git-credential-overleaf.mjs`
@@ -41,6 +43,8 @@ Do not create or rotate a token to diagnose them.
 For a push, use the same command-local options with the authorized destination
 and explicit source/destination refspec. Preserve existing hooks and the approval
 reference described in [Overleaf push approval](overleaf-push-approval.md).
+The reference belongs to the explicitly approved push, not each commit. A request
+to finish the work alone is not permission to push it to Overleaf.
 Fetch the destination afterward and compare the requested file contents with
 the intended version; a successful push or matching ref alone does not prove
 the handoff contents. Website labels, compilation and collaborator visibility
