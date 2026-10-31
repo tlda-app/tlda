@@ -1,42 +1,12 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process'
-import fs from 'node:fs'
 import os from 'node:os'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const TEST_DIRS = ['bin', 'tests', 'test', 'scripts', 'server', 'shared', 'daemon', 'packages', 'mcp-server']
-const TEST_FILE = /(?:^|[-.])test\.(?:mjs|js|ts)$/
-// Tests that live outside TEST_DIRS or carry the .mts extension, which TEST_FILE does not match.
-const EXTRA_TEST_FILES = ['src/classroom/ownAssignmentPdf.test.mts', 'tests/shadow-overlay-deck-offset.test.tsx']
+import { ROOT, discoverTests } from './lib/discover-tests.mjs'
+
 const DEFAULT_TIMEOUT_MS = 120_000
 const DEFAULT_OUTPUT_LIMIT = 12_000
-
-function discoverTests(root = ROOT) {
-  const files = []
-  const visit = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'scratch' || entry.name === '.git') {
-        continue
-      }
-      const full = path.join(dir, entry.name)
-      if (entry.isDirectory()) {
-        visit(full)
-      } else if (entry.isFile() && TEST_FILE.test(entry.name)) {
-        files.push(path.relative(root, full))
-      }
-    }
-  }
-
-  for (const dir of TEST_DIRS) {
-    const full = path.join(root, dir)
-    if (fs.existsSync(full)) visit(full)
-  }
-  for (const file of EXTRA_TEST_FILES) if (fs.existsSync(path.join(root, file))) files.push(file)
-  return files.sort()
-}
 
 function parsePositiveInteger(name, fallback) {
   const value = Number(process.env[name])

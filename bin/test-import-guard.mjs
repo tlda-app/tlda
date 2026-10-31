@@ -14,38 +14,20 @@
 // imports is enough to catch the whole class — a test rotted into non-existence
 // by a deletion elsewhere.
 //
-// This does NOT check that tests pass, or that anything runs them. As of writing,
-// 194 test files are discovered by the full suite runner; the release gate still
-// runs five until the red suite is triaged.
+// This does NOT check that tests pass, or that anything runs them. That is the
+// suite runner's job, and the two used to disagree about which files even
+// existed: this guard carried its own copy of the runner's directory allowlist
+// and extension pattern, so it was blind to the same 125 tracked test files the
+// runner could not see. A guard against silence that shares the silent set is
+// not a second opinion. It now asks bin/lib/discover-tests.mjs, so there is one
+// answer to what a test is.
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const DIRS = ['bin', 'tests', 'test', 'scripts', 'server', 'shared', 'daemon', 'packages', 'mcp-server']
-const IS_TEST = /(?:^|[-.])test\.(?:mjs|js|ts)$/
+import { ROOT, discoverTests } from './lib/discover-tests.mjs'
 
-const files = []
-function visit(dir) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'scratch' || entry.name === '.git') {
-      continue
-    }
-    const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) {
-      visit(full)
-    } else if (entry.isFile() && IS_TEST.test(entry.name)) {
-      files.push(full)
-    }
-  }
-}
-
-for (const dir of DIRS) {
-  const full = path.join(ROOT, dir)
-  if (!fs.existsSync(full)) continue
-  visit(full)
-}
+const files = discoverTests().map((file) => path.join(ROOT, file))
 
 const broken = []
 for (const file of files) {
@@ -53,7 +35,15 @@ for (const file of files) {
   for (const match of src.matchAll(/^\s*import\s[^'"]*['"](\.[^'"]+)['"]/gm)) {
     const spec = match[1]
     const target = path.resolve(path.dirname(file), spec)
-    const candidates = [target, target + '.mjs', target + '.js', target + '.ts', path.join(target, 'index.mjs')]
+    // Every extension discovery now admits, plus the directory-index form.
+    // Resolving fewer than the runner runs would report a working import as
+    // broken: the .mts and .tsx tests the old allowlist hid import siblings
+    // with those extensions.
+    const candidates = [
+      target,
+      ...['.mjs', '.cjs', '.js', '.ts', '.mts', '.cts', '.tsx', '.jsx'].map((ext) => target + ext),
+      ...['index.mjs', 'index.js', 'index.ts', 'index.tsx'].map((name) => path.join(target, name)),
+    ]
     if (!candidates.some(c => fs.existsSync(c))) {
       broken.push(`${path.relative(ROOT, file)} imports ${spec}, which does not exist`)
     }
