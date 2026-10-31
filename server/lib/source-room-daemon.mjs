@@ -948,9 +948,15 @@ export function createSourceRoomDaemon({
 
   async function flushCurrentRoom(room) {
     if (room.writeError || room.blocked || room.submission?.state === 'submitting') return
+    // Stage timings for the browser-save path, so one real edit can be
+    // located by stage (flush received -> reconcile -> queue) from the log
+    // alone instead of by inference across three machines' clocks.
+    const stage0 = Date.now()
     const lifecycle = await sourceLifecycleStore(room.project)
     const accepted = await (await lifecycle.gitRepository()).head(room.project)
+    const stageHead = Date.now()
     const reconciled = await reconcileRoomToRevision(room, lifecycle, accepted)
+    const stageReconcile = Date.now()
     if (!reconciled.ok || room.guardedPending || room.blocked || room.writeError) return
     // Undo can restore the accepted text while HEAD still holds a failed edit.
     // Settle that revert through Git so it builds and replaces the failed state.
@@ -982,6 +988,7 @@ export function createSourceRoomDaemon({
       submission.state = 'queued'
       rememberPublishedText(room, submission.contentHash)
       persistRoom(room)
+      log.info?.(`[source-room] ${room.project}:${room.filePath} flush stages: head ${stageHead - stage0}ms, reconcile ${stageReconcile - stageHead}ms, queue ${Date.now() - stageReconcile}ms (total ${Date.now() - stage0}ms to queued)`)
       broadcast(room, { type: 'status', status: 'queued', sourceRevision: room.heldRevision, building: true })
     } catch (error) {
       await scheduleRetry(room, error?.message || String(error))
@@ -1101,6 +1108,7 @@ export function createSourceRoomDaemon({
       if (message?.type === 'update' && typeof message.update === 'string') {
         Y.applyUpdate(room.ydoc, new Uint8Array(Buffer.from(message.update, 'base64')), CLIENT_ORIGIN)
       } else if (message?.type === 'flush') {
+        log.info?.(`[source-room] ${room.project}:${room.filePath} flush received ${new Date().toISOString()}`)
         void flushRoom(room)
       }
     })
