@@ -4629,7 +4629,12 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
 
     // ---- Durable report / close path ----
     if (summary) {
-      const closeRequested = args.close === true || args.pass === true;
+      // An explicit `close: false` is a stated negative and wins. `pass` is the
+      // legacy self-review flag and says nothing about closing, so a reviewer
+      // recording a PASS verdict on a task it means to leave open must not have
+      // it closed underneath them — which is what happened to
+      // fleet:9eac-mvtxajoy on 2026-10-31, closing a live publication packet.
+      const closeRequested = args.close !== false && (args.close === true || args.pass === true);
       if (closeRequested && !targetTaskId && task.metadata?.requires_approval && !args.approval_id) {
         return { content: [{ type: 'text', text: `This task requires Skip's approval to close. Get approval in chat, then call report({ summary: "...", close: true, approval_id: <id> }) with the message ID shown in brackets (e.g. id:332656).` }] };
       }
