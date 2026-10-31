@@ -418,6 +418,90 @@ test('an item settle carries missing book-owned paths from its base into the sub
   assert.ok(!paths.includes('old.qmd'), 'the settle retains ordinary closure deletions')
 })
 
+// A change confined to a book-owned path leaves the closure tree identical:
+// the revision carries the base bytes for that path, and the edit reaches a
+// build only through the build tree the new revision names. filteredProjectCommit
+// creates that revision (the 2026-10-10 build-tree-move gate); settle must not
+// then suppress its push as 'equal-tree' by comparing closure trees alone.
+// Measured live 2026-10-31: an edit to shared/shared-style.qmd settled into a
+// local revision naming the new build tree and was never pushed, so no build
+// ever saw it and every later settle repeated the same full closure scan.
+test('a book-owned-only edit submits a revision naming the moved build tree', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-settle-book-owned-move-'))
+  const remote = join(root, 'server.git')
+  const checkout = join(root, 'checkout')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  await git(checkout, ['remote', 'add', 'tlda', remote])
+  const write = (file, content) => {
+    const target = join(checkout, file)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, content)
+  }
+  write('shared/shared-code.qmd', 'shared source from base\n')
+  write('chapter.qmd', '{{< include shared/shared-code.qmd >}}\nchapter body\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'book base'])
+  // A second commit, so the first settle's working commit has a first parent:
+  // book-level entries are carried from that parent, and against a root
+  // commit there is no parent to carry from, which would leave the shared
+  // file out of the first revision for an unrelated reason.
+  write('chapter.qmd', '{{< include shared/shared-code.qmd >}}\nchapter body\nmore body\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'base item tree'])
+  const base = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
+  await git(checkout, ['push', 'tlda', `${base}:refs/tlda/source/book-item`])
+  await git(checkout, ['update-ref', 'refs/tlda/applied/binding-a', base])
+  await git(checkout, ['fetch', 'tlda', '+refs/tlda/source/book-item:refs/tlda/fetched/book-item'])
+
+  const submitted = []
+  const sync = createGitProjectSync({
+    sourceDir: checkout,
+    project: 'book-item',
+    daemonId: 'daemon-a',
+    bindingId: 'binding-a',
+    remote: 'tlda',
+    documentRoots: ['chapter.qmd'],
+    onSubmitted: value => submitted.push(value),
+  })
+  await sync.standOnWorkBranch()
+
+  write('chapter.qmd', '{{< include shared/shared-code.qmd >}}\nchapter body\nmore body\nnew line\n')
+  const first = await sync.editClusterSettled()
+  assert.equal(first.status, 'SubmittedToBuildQueue')
+  // Server acceptance: the proposal becomes the shared head.
+  await git(remote, ['update-ref', 'refs/tlda/source/book-item', first.revision, base])
+  const mirrored = await sync.headChanged(first.revision)
+  assert.equal(mirrored.status, 'observed')
+
+  write('shared/shared-code.qmd', 'shared source edited\n')
+  const second = await sync.editClusterSettled()
+  assert.equal(second.status, 'SubmittedToBuildQueue', 'a book-owned-only edit must still reach the build queue')
+  assert.notEqual(second.revision, first.revision)
+  assert.equal(submitted.length, 2)
+  assert.equal(
+    (await git(remote, ['rev-parse', second.proposalRef])).stdout.trim(), second.revision,
+    'the new revision reached the remote as a proposal',
+  )
+  const buildTreeOf = async revision => {
+    const message = (await git(remote, ['log', '-1', '--format=%B', revision])).stdout
+    return message.match(/^Tlda-Build-Tree: ([0-9a-f]{40})$/m)?.[1] ?? null
+  }
+  const secondBuildTree = await buildTreeOf(second.revision)
+  assert.ok(secondBuildTree, 'the new revision names a build tree')
+  assert.notEqual(secondBuildTree, await buildTreeOf(first.revision), 'and it is not the build tree already accepted')
+  assert.equal(
+    (await git(remote, ['show', `${secondBuildTree}:shared/shared-code.qmd`])).stdout, 'shared source edited\n',
+    'a build assembling from the named tree sees the edited shared bytes',
+  )
+
+  const third = await sync.editClusterSettled()
+  assert.equal(third.status, 'already-submitted', 'an unchanged checkout submits nothing further')
+  assert.equal(submitted.length, 2)
+})
+
 test('a work branch that is really the revision chain is migrated, and its history is kept', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-work-branch-migrate-'))
   const remote = join(root, 'server.git')

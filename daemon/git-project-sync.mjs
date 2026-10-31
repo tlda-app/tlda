@@ -1546,12 +1546,33 @@ export function createGitProjectSync({
         git(['rev-parse', `${shared}^{tree}`]),
       ])
       if (oursTree.stdout.trim() === sharedTree.stdout.trim()) {
-        const previousTree = previousProposal && (await git(['rev-parse', `${previousProposal}^{tree}`])).stdout.trim()
-        // Restoring accepted bytes supersedes a different local proposal too.
-        // Only an unchanged proposal is a no-op; an undo must reach the queue.
-        if (!previousTree || previousTree === oursTree.stdout.trim()) {
-          outcome('equal-tree', committed.revision)
-          return { ok: true, status: 'equal-tree', revision: committed.revision, dropped: committed.dropped }
+        // Equal CLOSURE trees are not yet a no-op: a change confined to files
+        // the closure carries from the base (book-owned paths) reaches a build
+        // only through the build tree the revision names, and
+        // filteredProjectCommit creates a fresh revision exactly when that
+        // build tree moves. Suppressing its push here discarded the revision
+        // it made — measured 2026-10-31, an edit to shared/shared-style.qmd
+        // settled locally and never reached the server, and every later
+        // settle repeated the full closure scan to the same end. A revision
+        // naming no build tree builds from its own tree.
+        const effectiveBuildTree = async revision => {
+          try {
+            const named = parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', revision])).stdout)
+            return (await git(['rev-parse', `${named || revision}^{tree}`])).stdout.trim()
+          } catch { return `unreadable:${revision}` }
+        }
+        const [oursBuild, sharedBuild] = await Promise.all([
+          effectiveBuildTree(committed.revision),
+          effectiveBuildTree(shared),
+        ])
+        if (oursBuild === sharedBuild) {
+          const previousTree = previousProposal && (await git(['rev-parse', `${previousProposal}^{tree}`])).stdout.trim()
+          // Restoring accepted bytes supersedes a different local proposal too.
+          // Only an unchanged proposal is a no-op; an undo must reach the queue.
+          if (!previousTree || previousTree === oursTree.stdout.trim()) {
+            outcome('equal-tree', committed.revision)
+            return { ok: true, status: 'equal-tree', revision: committed.revision, dropped: committed.dropped }
+          }
         }
       }
     }
