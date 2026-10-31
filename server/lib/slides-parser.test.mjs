@@ -37,6 +37,15 @@ test('slides parse in order with titles, ids and addresses', () => {
   assert.deepEqual([width, height], [1290, 1000])
 })
 
+test('only the generated title class identifies metadata source, including in page info', () => {
+  const { slides } = parseRevealSlides(DECK)
+  assert.equal(slides[0].sourceKind, 'title-metadata')
+  assert.ok(slides.slice(1).every(slide => slide.sourceKind === undefined))
+  assert.equal(deckPageInfo(DECK, 'deck.html').slides[0].sourceKind, 'title-metadata')
+  const ordinary = DECK.replace('class="quarto-title-block"', 'class="slide no-quarto-title-block"')
+  assert.equal(parseRevealSlides(ordinary).slides[0].sourceKind, undefined)
+})
+
 test('grouped fragments count once per shared index; frames add the base state', () => {
   const { slides } = parseRevealSlides(DECK)
   const byId = Object.fromEntries(slides.map(s => [s.id, s]))

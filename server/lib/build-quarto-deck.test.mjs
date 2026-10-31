@@ -55,6 +55,8 @@ test('linkedDeck recognizes a single reveal page as a deck', () => {
     assert.equal(deck.view.capabilities.presentation, true)
     assert.equal(deck.pages.length, 1)
     assert.equal(deck.pages[0].slides.length, 3)
+    assert.equal(deck.pages[0].slides[0].sourceKind, 'title-metadata')
+    assert.ok(deck.pages[0].slides.slice(1).every(slide => slide.sourceKind === undefined))
     assert.deepEqual(
       deck.pages[0].slides.map(slide => slide.title),
       ['Deck Title', 'One', 'Two'],

@@ -110,9 +110,10 @@ function readDeckDimensions(html) {
  * (the unfragmented base state), matching what the linearizer walk reports
  * per slide at runtime. `sourceLine` is the slide's topmost stamped block or
  * null when the render carries no stamps; `sourceLineIsHeading` says whether
- * that stamp sits on the heading (null when unstamped).
+ * that stamp sits on the heading (null when unstamped). `sourceKind` identifies
+ * generated title blocks from their class, never from a guessed slide ID.
  */
-function slideEntry(index, indexh, indexv, title, id, inner) {
+function slideEntry(index, indexh, indexv, title, id, inner, cls) {
   const fragmentSteps = countFragmentSteps(inner)
   const stamp = firstSourceStamp(inner)
   return {
@@ -123,12 +124,13 @@ function slideEntry(index, indexh, indexv, title, id, inner) {
     frames: fragmentSteps + 1,
     sourceLine: stamp?.line ?? null,
     sourceLineIsHeading: stamp ? stamp.isHeading : null,
+    ...(cls.split(/\s+/).includes('quarto-title-block') ? { sourceKind: 'title-metadata' } : {}),
   }
 }
 
 /**
  * @param {string} html - Full reveal.js HTML content
- * @returns {{ slides: Array<{index: number, indexh: number, indexv: number, title: string, id: string, fragmentSteps: number, frames: number, sourceLine: number|null, sourceLineIsHeading: boolean|null}>, width: number, height: number }}
+ * @returns {{ slides: Array<{index: number, indexh: number, indexv: number, title: string, id: string, fragmentSteps: number, frames: number, sourceLine: number|null, sourceLineIsHeading: boolean|null, sourceKind?: string}>, width: number, height: number }}
  */
 export function parseRevealSlides(html) {
   const slides = []
@@ -220,7 +222,7 @@ export function parseRevealSlides(html) {
           let title = ''
           const h1Match = afterSection.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/)
           if (h1Match) title = h1Match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
-          slides.push(slideEntry(slideIndex++, indexh, indexv, title, id, sectionInner(ei, depth)))
+          slides.push(slideEntry(slideIndex++, indexh, indexv, title, id, sectionInner(ei, depth), cls))
         } else {
           // Wrapper section — starts a new horizontal group
           indexh++
@@ -233,7 +235,7 @@ export function parseRevealSlides(html) {
         let title = ''
         const h1Match = afterSection.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/)
         if (h1Match) title = h1Match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
-        slides.push(slideEntry(slideIndex++, indexh, indexv, title, id, sectionInner(ei, depth)))
+        slides.push(slideEntry(slideIndex++, indexh, indexv, title, id, sectionInner(ei, depth), cls))
         indexv++
       }
     } else {
@@ -286,6 +288,7 @@ export function deckPageInfo(html, filename) {
       frames: s.frames,
       sourceLine: s.sourceLine,
       sourceLineIsHeading: s.sourceLineIsHeading,
+      ...(s.sourceKind ? { sourceKind: s.sourceKind } : {}),
     })),
   }
 }

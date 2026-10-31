@@ -36,6 +36,8 @@ export interface DeckSlide {
   title?: string
   id?: string
   sourceLine?: number
+  /** Generated title slides use document metadata rather than a source heading. */
+  sourceKind?: 'title-metadata'
   /** Testing writing view only: room above this slide for its exact walkthrough. */
   walkthroughHeight?: number
   /**

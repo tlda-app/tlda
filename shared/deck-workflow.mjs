@@ -1,5 +1,6 @@
 import MarkdownIt from 'markdown-it'
 import htmlInline from 'markdown-it/lib/rules_inline/html_inline.mjs'
+import { parse as parseYaml } from 'yaml'
 
 export const DECK_DEPTH_PREF = 'deck-display-depths'
 const WALKTHROUGH = /^[ \t]{0,3}<!--\s*working-spec\b([^]*?)-->/gm
@@ -146,12 +147,32 @@ export function slideSources(source, slides) {
   const lines = clean.split('\n')
   const headings = sourceHeadings(source)
   return Object.fromEntries(slides.map(slide => {
+    if (slide.sourceKind === 'title-metadata') return [slide.id, titleMetadataSource(source)]
     const heading = headings.find(token => headingForSlide(token, lines, slide))
     if (!heading) return [slide.id, null]
     const start = heading.map[0]
     const next = headings.find(token => token.map[0] > start)?.map[0] ?? lines.length
     return [slide.id, lines.slice(start, next).join('\n')]
   }))
+}
+
+function titleMetadataSource(source) {
+  const text = String(source).replace(/^\uFEFF/, '')
+  const startsMetadata = /^---[ \t]*\r?\n/.test(text)
+  const match = startsMetadata ? text.match(/^---[ \t]*\r?\n([\s\S]*?)^(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/m) : null
+  if (startsMetadata && !match) return null
+  try {
+    const metadata = match ? parseYaml(match[1]) : {}
+    if (metadata != null && (typeof metadata !== 'object' || Array.isArray(metadata))) return null
+    // Any root metadata can feed a title template. External metadata and assets
+    // remain covered by the revision-based dependency comparison. Use a fence
+    // so depth filtering never hides YAML lists or literal HTML in title values.
+    const json = JSON.stringify(metadata || {}, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value)
+    return `\`\`\`json\n${json}\n\`\`\``
+  } catch {
+    return null
+  }
 }
 
 export function mayWriteDeckDepth(ws, user) {

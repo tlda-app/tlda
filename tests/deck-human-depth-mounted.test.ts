@@ -97,10 +97,10 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   assert.ok(selects().every(node => !node.disabled))
   assert.equal(statuses(), '')
   // The production source loader, preference subscription and notice rendering
-  // must distinguish absent title-slide attribution from a content difference.
+  // must compare generated title metadata without a permanent notice.
   const { slideSources, sourceAtDepth, sourceSlideOrder } = await import('../shared/deck-workflow.mjs')
   const deckSource = '---\ntitle: Lesson\n---\n\n## A {#a}\n\n- Main\n\n## B {#b}\n\n- More\n'
-  const generatedSlides = [{ id: 'title-slide', title: 'Lesson', sourceLine: null }, ...doc.slideInfo[0].slides]
+  const generatedSlides = [{ id: 'title-slide', title: 'Lesson', sourceLine: null, sourceKind: 'title-metadata' }, ...doc.slideInfo[0].slides]
   const generatedDoc = { ...doc, slideInfo: [{ ...doc.slideInfo[0], slides: generatedSlides }] }
   const baseline = (depth: 2 | 3 | 4) => ({ depth, revision, order: sourceSlideOrder(deckSource, generatedSlides), source: Object.fromEntries(Object.entries(slideSources(deckSource, generatedSlides)).map(([id, text]) => [id, text == null ? null : sourceAtDepth(text, depth)])) })
   const loadedFetch = globalThis.fetch
@@ -120,9 +120,11 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
       harness.emit('prefs', {})
       reloadDeck()
     })
-    assert.doesNotMatch(statuses(), /Content changed/)
-    assert.match(statuses(), /comparison unavailable: slide 1/)
+    assert.equal(statuses(), '')
   }
+  currentSource = deckSource.replace('title: Lesson', 'title: Changed lesson')
+  await act(async () => reloadDeck())
+  assert.match(statuses(), /Content changed.*slide 1/)
   currentSource = deckSource.replace('Main', 'Visible edit')
   await act(async () => reloadDeck())
   assert.match(statuses(), /Content changed.*slide 2/)

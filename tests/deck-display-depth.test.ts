@@ -6,19 +6,19 @@ import { deckLayout } from '../src/loaders/deckLayout'
 import { slideSources, sourceAtDepth, sourceSlideOrder } from '../shared/deck-workflow.mjs'
 import { parseRevealSlides } from '../server/lib/slides-parser.mjs'
 
-test('unmapped generated title slides are unavailable, not changed, at every review depth', () => {
+test('generated title metadata compares without a persistent notice at every review depth', () => {
   const source = '---\ntitle: Lesson\n---\n\n## A {#a}\n\n- Main\n  - Detail\n'
   const { slides } = parseRevealSlides('<div class="reveal"><div class="slides"><section id="title-slide" class="quarto-title-block"><h1>Lesson</h1></section><section id="a" class="slide level2"><h2>A</h2></section></div></div>')
   const sources = slideSources(source, slides)
-  assert.equal(sources['title-slide'], null)
+  assert.match(sources['title-slide'], /Lesson/)
   for (const depth of [2, 3, 4] as const) {
     const selected = { depth, revision: 'old', order: sourceSlideOrder(source, slides), source: Object.fromEntries(Object.entries(sources).map(([id, text]) => [id, text == null ? null : sourceAtDepth(text, depth)])) }
     // Preferences survive relink/reload; a different revision ID is not content.
     const choice: DeckDepthChoice = JSON.parse(JSON.stringify({ global: selected }))
     const notices = depthContentNotices(choice, slideSources(source, slides), slides)
-    assert.equal(notices.length, 1)
-    assert.match(notices[0], /comparison unavailable: slide 1/)
-    assert.doesNotMatch(notices.join(' '), /Content changed/)
+    assert.deepEqual(notices, [])
+    const titleChanged = slideSources(source.replace('title: Lesson', 'title: Changed lesson'), slides)
+    assert.match(depthContentNotices(choice, titleChanged, slides).join(' '), /Content changed.*slide 1/)
     const changed = slideSources(source.replace('## A', '## Changed'), slides)
     assert.match(depthContentNotices(choice, changed, slides).join(' '), /Content changed.*slide 2/)
     const accepted = { ...selected, revision: 'new', source: Object.fromEntries(Object.entries(changed).map(([id, text]) => [id, text == null ? null : sourceAtDepth(text, depth)])) }
@@ -29,6 +29,25 @@ test('unmapped generated title slides are unavailable, not changed, at every rev
     const details = slideSources(source.replace('Detail', 'Edited detail'), slides)
     assert.equal(depthContentNotices(choice, details, slides).some(text => text.startsWith('Content changed')), depth === 4)
   }
+})
+
+test('title metadata keeps all inputs visible at every depth and ignores YAML presentation changes', () => {
+  const slides = [{ id: 'generated', sourceKind: 'title-metadata' }]
+  const source = '---\ntitle: "<!-- literal title -->"\nauthor:\n  - First\n  - Second\nsubtitle: Subtitle\ndate: 2026-10-31\n---\n\n## Body\n'
+  const baseline = slideSources(source, slides).generated
+  for (const depth of [2, 3, 4] as const) {
+    for (const value of ['literal title', 'First', 'Second', 'Subtitle', '2026-10-31']) {
+      assert.notEqual(sourceAtDepth(baseline, depth), sourceAtDepth(slideSources(source.replace(value, 'Changed'), slides).generated, depth))
+    }
+    assert.equal(sourceAtDepth(baseline, depth), sourceAtDepth(slideSources(source.replace('subtitle: Subtitle', 'subtitle: "Subtitle" # formatting only'), slides).generated, depth))
+  }
+  assert.equal(slideSources('---\ntitle: [invalid\n---\n', slides).generated, null)
+  assert.equal(slideSources('---\ntitle: unclosed', slides).generated, null)
+  assert.equal(slideSources('## Body\n', slides).generated, '```json\n{}\n```')
+  assert.equal(slideSources('---\n---\n## Body\n', slides).generated, '```json\n{}\n```')
+  // Neither a familiar ID nor missing source stamps identify a title block.
+  assert.equal(slideSources('## Body\n', [{ id: 'title-slide', sourceLine: null }])['title-slide'], null)
+  assert.equal(slideSources('## Authored {#title-slide}\n', [{ id: 'title-slide' }])['title-slide'], '## Authored {#title-slide}\n')
 })
 
 test('missing saved or current mapping stays explicitly unavailable, while mapped baselines still detect changes', () => {
