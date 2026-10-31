@@ -868,6 +868,18 @@ export async function readSourceFileAsync(name, filePath) {
   return readFile(full, 'utf8')
 }
 
+// The same file as bytes, for a caller that must not decode it. Reading a
+// tracked binary as UTF-8 does not mislabel it, it rewrites it: every byte
+// that is not valid UTF-8 becomes a three-byte replacement character.
+// Measured on 2026-10-30 against a 3,011,384-byte PDF in project source,
+// served through the text path: 5,116,755 bytes out, a different SHA-256, and
+// a file no reader can open.
+export async function readSourceFileBytesAsync(name, filePath) {
+  const full = sourceFilePath(name, filePath)
+  if (!await pathExists(full)) return null
+  return readFile(full)
+}
+
 /**
  * Delete a source file. Returns true if the file existed and was removed.
  */

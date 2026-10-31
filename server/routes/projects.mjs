@@ -29,7 +29,7 @@ import { roomAccessFor } from '../lib/room-access.mjs'
 import {
   createProject, readProject, updateProject, listProjects,
   readProjectMeta,
-  listSourceFiles, hashSourceFiles, readSourceFileAsync, writeSourceFileAsync, deleteSourceFileAsync, readBuildLogAsync, buildLogModifiedAsync, sourceDir as getSourceDir, outputDir as getOutputDir,
+  listSourceFiles, hashSourceFiles, readSourceFileAsync, readSourceFileBytesAsync, writeSourceFileAsync, deleteSourceFileAsync, readBuildLogAsync, buildLogModifiedAsync, sourceDir as getSourceDir, outputDir as getOutputDir,
   extractBuildErrors, extractPipelineWarningsAsync, getProjectsDir, projectDir as getProjectDir,
   projectPartsRoot, readProjectPartsManifest, writeProjectPartsManifest, referencedSourcePaths,
   projectDocumentRoots,
@@ -1332,10 +1332,79 @@ router.get('/:name/markdown-preview', requireRead, async (req, res) => {
 })
 
 // Read a specific source file's content
+// A tracked file whose bytes are not text is served as bytes. Reading one as
+// UTF-8 rewrites it rather than mislabelling it -- every byte that is not
+// valid UTF-8 becomes a three-byte replacement character -- so a project's
+// own PDF, figure or archive came back through this route destroyed. Measured
+// on 2026-10-30: a 3,011,384-byte PDF in source returned 5,116,755 bytes of
+// `text/plain` under a different SHA-256, and the natural /docs URL 404s
+// because that route serves the build's output directory rather than source.
+//
+// Text behaviour is unchanged, deliberately: every existing caller of this
+// route reads text and the editor depends on exactly what it returns today,
+// so the binary path is chosen by extension and nothing else moves. An
+// extension this does not know stays on the text path it has always used.
+const SOURCE_BINARY_TYPES = Object.freeze({
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.zip': 'application/zip',
+  '.gz': 'application/gzip',
+  '.tgz': 'application/gzip',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.eot': 'application/vnd.ms-fontobject',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.sqlite': 'application/vnd.sqlite3',
+  '.parquet': 'application/vnd.apache.parquet',
+})
+
+export function sourceBinaryContentType(filePath) {
+  const name = String(filePath || '').toLowerCase()
+  const dot = name.lastIndexOf('.')
+  if (dot < 0) return null
+  return SOURCE_BINARY_TYPES[name.slice(dot)] || null
+}
+
 router.get('/:name/source/:file', requireRead, async (req, res) => {
   const project = await readProject(req.params.name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
   try {
+    const binaryType = sourceBinaryContentType(req.params.file)
+    if (binaryType && !req.query.revision) {
+      // Accepted source first, disk second, in the same order the text path
+      // below uses. Reading disk directly would serve whatever the checkout
+      // happens to hold, which is not the accepted revision whenever a newer
+      // one has been admitted and not yet materialised -- the authority has to
+      // be the same for a PDF as for a .tex (pic-route-reviewer, 10016037).
+      // `readCurrentFile` already answers in bytes; only the text path decodes.
+      const current = await (await sourceLifecycleStore(req.params.name)).readCurrentFile(req.params.file)
+      const bytes = current
+        ? current.content
+        : await readSourceFileBytesAsync(req.params.name, req.params.file)
+      if (bytes === null || bytes === undefined) return res.status(404).json({ error: 'File not found' })
+      if (current) res.set('X-TLDA-Source-Revision', current.sourceRevision)
+      res.set('Content-Type', binaryType)
+      res.set('Content-Length', String(bytes.length))
+      // RFC 5987 only: a bare `filename=` carries the name in the header's own
+      // Latin-1 character set, so a Greek or Cyrillic basename is either
+      // mangled or rejected outright. The encoded form is understood by every
+      // browser that matters and is correct for any name.
+      res.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(basename(req.params.file))}`)
+      return res.send(bytes)
+    }
     if (req.query.revision) {
       const send = req.app?.locals?.sendProjectSourceDaemon
       if (!send) return res.status(503).json({ error: 'project source daemon routing is not configured' })
