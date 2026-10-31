@@ -117,14 +117,20 @@ export function createDaemonWakeCore({
       if (delayMs > 0) await sleep(delayMs)
     }
 
-    let alive = await processAlive(facts)
-    if (alive && retry.confirmExisting) {
-      for (let attempt = 1; attempt < confirmAttempts; attempt += 1) {
-        await wait(attempt)
-        alive = await processAlive(facts)
-        if (!alive) break
+    // Newly launched bots can exit during imports just as an existing bot can
+    // disappear during a wake. Both must satisfy the same confirmation policy.
+    const confirmRuntime = async currentFacts => {
+      let confirmed = await processAlive(currentFacts)
+      if (confirmed && retry.confirmExisting) {
+        for (let attempt = 1; attempt < confirmAttempts; attempt += 1) {
+          await wait(attempt)
+          confirmed = await processAlive(currentFacts)
+          if (!confirmed) break
+        }
       }
+      return confirmed
     }
+    let alive = await confirmRuntime(facts)
     if (alive) {
       if (!params.takeover_existing) {
         // `processAlive` answers "is a harness runtime in that tmux session",
@@ -212,7 +218,7 @@ export function createDaemonWakeCore({
       // from the CLI and its supervisor. Other errors keep retrying as before.
       if (resumeError?.permanent || resumeError?.code === 'cap-refused'
         || resumeError?.code === 'launch-runtime-unobserved') break
-      runtimeConfirmed = await processAlive(latestProcess === facts.processState ? facts : { ...facts, processState: latestProcess })
+      runtimeConfirmed = await confirmRuntime(latestProcess === facts.processState ? facts : { ...facts, processState: latestProcess })
       if (runtimeConfirmed) break
       if (attempt + 1 < attempts) {
         params.onLifecycleEvent?.('wake-deferred', {

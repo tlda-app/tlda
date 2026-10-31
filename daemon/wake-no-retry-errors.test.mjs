@@ -100,3 +100,36 @@ test('an exhausted runtime observation deadline ends even a CLI wake and keeps i
   await assert.rejects(wake({ fleet_id: 'fleet:abc', wait_until_complete: true }), error => error === failure)
   assert.equal(attempts, 1)
 })
+
+test('a bot that exits just after launch cannot bypass its existing confirmation policy', async () => {
+  let attempts = 0
+  let launchProbes = 0
+  const failure = Object.assign(new Error('wake gave up waiting for a verified harness runtime after 300000ms'),
+    { code: 'launch-runtime-unobserved' })
+  const wake = createDaemonWakeCore({
+    store: { resolve: () => facts, updateProcessState: (mintId, processState) => ({ ...facts, processState }) },
+    processAlive: async () => attempts === 1 && ++launchProbes === 1,
+    resumeSession: async () => {
+      if (++attempts === 2) throw failure
+      return { tmux_session: 'fleet-probe' }
+    },
+    retryPolicy: () => ({ attempts: 6, delayMs: 100, confirmExisting: true }),
+    sleep: async () => {},
+  })
+  await assert.rejects(wake({ fleet_id: 'fleet:abc', wait_until_complete: true }), error => error === failure)
+  assert.equal(attempts, 2)
+})
+
+test('a newly launched bot uses the same confirmation count and delays as an existing bot', async () => {
+  let started = false
+  const delays = []
+  const wake = createDaemonWakeCore({
+    store: { resolve: () => facts, updateProcessState: (mintId, processState) => ({ ...facts, processState }) },
+    processAlive: async () => started,
+    resumeSession: async () => { started = true; return { tmux_session: 'fleet-probe' } },
+    retryPolicy: () => ({ attempts: 6, delayMs: 100, confirmExisting: true }),
+    sleep: async delay => delays.push(delay),
+  })
+  assert.equal((await wake({ fleet_id: 'fleet:abc', wait_until_complete: true })).ok, true)
+  assert.deepEqual(delays, [1000, 2000, 4000, 8000, 16000])
+})
