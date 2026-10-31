@@ -20,10 +20,9 @@ to one, the other is untouched; roll one back, the other keeps serving.
 
 - **Testing root** (`~/apps/tlda`, unchanged location): unified server
   (5176), static (5180), build executor (7711), voice bridge (8180), the
-  testing broker (4222), the preview-copy receiver (5181, it receives
-  *for* Preview but is fed by testing's build path), and the
-  preview-integration watcher. This is the server Skip teaches from; its
-  deploy cadence becomes its own.
+  testing broker (4222), the preview-copy receiver (5181 — see the
+  ownership note below), and the preview-integration watcher. This is the
+  server Skip teaches from; its deploy cadence becomes its own.
 - **Preview root** (`~/apps/tlda-preview`): the standalone classroom
   server (5179, public :8443) and, only if its `server.yaml` ever declares
   one, the preview broker (4224). It already runs from its own data
@@ -31,11 +30,33 @@ to one, the other is untouched; roll one back, the other keeps serving.
   (`config/deployments/imac-preview`); what it does not have today is its
   own checkout and receiver.
 
-The executor stays with testing: Preview's classroom server does not
-build submissions — received archives render through the testing side's
-existing path, and the preview-integration watcher that publishes course
-content into Preview is also testing's. If Preview ever needs to build
-while testing is down, that is a new requirement, not this proposal.
+The executor stays with testing, and Classroom does not need it — there
+are two different things called rendering here, and they must not be
+conflated. A **received** submission (`archive_file IS NOT NULL` in the
+store) is never rendered by any server: the student's plugin supplies the
+built page, and the server inspects, persists and serves it
+(`receiveSubmissionArchive` in `server/routes/classroom-api.mjs`). The
+standalone classroom entry runs no build workers by design, and the
+hand-in → mark → return → student-reopen journey was exercised live on
+Preview with testing untouched. What only the writing server has is the
+rerun of a **project-backed** submission's failed build
+(`rerunFailedRevision` in `server/lib/build-dispatch.mjs`, wired in
+through `server/routes/classroom.mjs` and absent from the standalone
+entry, which can only report the retained build journal), plus template
+freezing and handout derivation. Those stay testing capabilities in this
+proposal; wanting them in the Preview root would be a new requirement,
+not part of independence. Publishing *course artifacts* is a third path,
+not a submission path at all: the preview-integration watcher and the
+build dispatcher send built trees to the preview-copy receiver.
+
+The receiver's home follows **writer/data authority, not its senders**:
+it atomically swaps each received tree into `TLDA_STATIC_DIR`, so it owns
+that published tree's contents, and it belongs in whichever root owns
+that tree and the static listener serving it — today the testing root
+(`$DATA/static-site`, served on 5180). Its senders are merely loopback
+clients and would reach it unchanged across roots on one box. Moving the
+receiver without moving the tree and its static listener would split a
+writer from its data; moving all three is the real choice, listed below.
 
 ### what already supports it
 
@@ -98,10 +119,12 @@ other's and deploy), never one push.
 2. Whether static and voice follow testing (proposed) or are expected
    to outlive a testing outage for Preview's sake. Nothing in Preview
    consumes them today.
-3. Whether the preview-copy receiver (5181) stays in the testing root
-   that feeds it (proposed) or moves to the Preview root it publishes
-   into. Staying keeps one writer path; moving makes Preview's content
-   pipeline survive a testing rollback.
+3. Which root owns the published static tree. The preview-copy receiver
+   and the static listener move with that ownership, not with their
+   senders: keeping the tree in testing (proposed) leaves course-site
+   publication coupled to testing's pin; giving it to the Preview root
+   makes the published site survive a testing rollback, at the cost of
+   the senders publishing across roots.
 
 **Not built.** This is the design to approve before any second lifecycle
 exists; the receiver parameterizations in (2)–(4) are ordinary reviewed
