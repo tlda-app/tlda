@@ -322,10 +322,17 @@ function renewTabLease(tab = null) {
 // to check liveness and warn it before parking.
 export const TOUCH_DIR = join(PW_RUNTIME_DIR, 'pw-touch')
 function touchFile() { return join(TOUCH_DIR, `${myTabKey()}.json`) }
-function touchMine() {
+// My own touch record, or null. selectMyTab reads `lastUrl` back out of it:
+// the marker stamped into title/URL is page-controlled state (see
+// resolveMyTab), so the URL my tab was last confirmed at is also kept here,
+// where the app under test cannot erase it.
+function readMyTouch() {
+  try { return JSON.parse(readFileSync(touchFile(), 'utf8')) } catch { return null }
+}
+function touchMine(extra = {}) {
   try {
     mkdirSync(TOUCH_DIR, { recursive: true })
-    writeFileSync(touchFile(), JSON.stringify({ id: who(), key: myTabKey(), session: SESSION, ts: Date.now() }))
+    writeFileSync(touchFile(), JSON.stringify({ ...(readMyTouch() || {}), id: who(), key: myTabKey(), session: SESSION, ts: Date.now(), ...extra }))
     renewTabLease()
   } catch (e) { console.error(`pw: WARN last-touch stamp failed: ${e.message}`) }
 }
@@ -1213,7 +1220,7 @@ function reclaimTabs(tabs, { maxIdleMs = PW_STALE_TAB_MS, aggressive = false } =
 // about:blank while they were awake and using it. The claim and the record are
 // the same event, so they are written in the same place.
 function claimCurrentWindow() {
-  const out = pw(['eval', `() => { document.title = 'pwtab=${myTabKey()}'; return 'PWCLAIM_OK'; }`]).stdout || ''
+  const out = pw(['eval', `() => { document.title = 'pwtab=${myTabKey()}'; window.name = 'pwtab:${myTabKey()}'; return 'PWCLAIM_OK'; }`]).stdout || ''
   if (!out.includes('PWCLAIM_OK')) return false
   touchMine()
   return true
@@ -1240,11 +1247,30 @@ function isMine(t) {
   return tabMarkerKey(t) === myTabKey() || (!!t.url && t.url.includes(marker)) || (!!t.title && t.title.includes(marker))
 }
 
-function findMyTab(tabs) {
-  const marker = myMarker()
-  return tabs.find(t => tabMarkerKey(t) === myTabKey())
+// Which tab is key's. The marker is stamped into the title and the goto URL,
+// and BOTH are page-controlled: an app that sets document.title or redirects
+// without preserving unknown query parameters (the fleet app does both)
+// erases it on the first navigation, after which the next verb used to claim
+// a fresh blank tab and orphan the navigated one. The fallbacks keep a
+// navigated tab findable without ever guessing at someone else's:
+//   1. the recorded last-confirmed URL, only when exactly one tab is at it;
+//   2. (in selectMyTab, not here) window.name, which survives same-tab
+//      navigation and is invisible to the app.
+// A live marker always beats the recorded URL, and an ambiguous recorded URL
+// resolves nothing.
+export function resolveMyTab(tabs, { key, lastUrl = null } = {}) {
+  const marker = `pwtab=${key}`
+  const marked = tabs.find(t => tabMarkerKey(t) === key)
     || tabs.find(t => !!t.url && t.url.includes(marker))
     || tabs.find(t => !!t.title && t.title.includes(marker))
+  if (marked) return marked
+  if (!lastUrl) return undefined
+  const atUrl = tabs.filter(t => t.url === lastUrl)
+  return atUrl.length === 1 ? atUrl[0] : undefined
+}
+
+function findMyTab(tabs) {
+  return resolveMyTab(tabs, { key: myTabKey(), lastUrl: readMyTouch()?.lastUrl || null })
 }
 
 // `tab-list` can come back EMPTY during the intermittent snapshot hang even
@@ -1294,47 +1320,59 @@ function selectMyTab() {
     // daemon stayed wedged past its budget. Reading that as "pool exhausted" is
     // exactly what spawned the stray. Fail clean; the agent retries when idle.
     if (tabs.length === 0) return null
-    let free = freeParkedWindow(tabs)
-    if (!free) {
-      const pressure = memoryPressure()
-      const atLimit = tabs.length >= PW_MAX_TABS_PER_SESSION
-      const underPressure = Number.isFinite(pressure) && pressure >= PW_BLOCK_OPEN_PRESSURE
-      if (atLimit || underPressure) {
-        const reclaimed = reclaimTabs(tabs, { aggressive: underPressure })
-        if (reclaimed.length) {
-          console.error(`pw: reclaimed ${reclaimed.length} stale/error tab(s) before creating new browser load`)
-          tabs = stableTabs()
-          free = freeParkedWindow(tabs)
+    // Before claiming anything: the CURRENT tab may be mine with its marker
+    // erased by navigation (title and URL query are both page-controlled).
+    // window.name survives same-tab navigation and no app writes it, so a
+    // read-only probe of the current tab settles it without selecting
+    // through anyone else's tabs. A miss falls through to the claim below.
+    const current = tabs.find(t => t.current)
+    if (current && !isFreeParkedWindow(current)) {
+      const out = pw(['eval', '() => window.name']).stdout || ''
+      if (out.includes(`pwtab:${myTabKey()}`)) mine = current
+    }
+    if (!mine) {
+      let free = freeParkedWindow(tabs)
+      if (!free) {
+        const pressure = memoryPressure()
+        const atLimit = tabs.length >= PW_MAX_TABS_PER_SESSION
+        const underPressure = Number.isFinite(pressure) && pressure >= PW_BLOCK_OPEN_PRESSURE
+        if (atLimit || underPressure) {
+          const reclaimed = reclaimTabs(tabs, { aggressive: underPressure })
+          if (reclaimed.length) {
+            console.error(`pw: reclaimed ${reclaimed.length} stale/error tab(s) before creating new browser load`)
+            tabs = stableTabs()
+            free = freeParkedWindow(tabs)
+          }
         }
       }
+      if (free) {
+        // Reuse a parked window from the pool — no window.open, so NO raise. This
+        // is the common path once the fleet has warmed up: agents recycle windows
+        // freed by agents that finished or were reaped.
+        pw(['tab-select', String(free.index)], { stdio: 'ignore' })
+        claimCurrentWindow()
+      } else {
+        // Pool exhausted — open a fresh TAB. `tab-new` can't be popup-blocked the
+        // way window.open was; it becomes the current tab, so stamp my marker into
+        // its title exactly as the parked-window-reuse path above does. The confirm
+        // loop below re-selects by marker if tab-new's focus lagged.
+        assertCanCreateBrowserLoad({ tabCount: tabs.length, action: `create another tab in session "${SESSION}"` })
+        pw(['tab-new'], { stdio: 'ignore' })
+        claimCurrentWindow()
+      }
+      mine = findMyTab(listTabs())
     }
-    if (free) {
-      // Reuse a parked window from the pool — no window.open, so NO raise. This
-      // is the common path once the fleet has warmed up: agents recycle windows
-      // freed by agents that finished or were reaped.
-      pw(['tab-select', String(free.index)], { stdio: 'ignore' })
-      claimCurrentWindow()
-    } else {
-      // Pool exhausted — open a fresh TAB. `tab-new` can't be popup-blocked the
-      // way window.open was; it becomes the current tab, so stamp my marker into
-      // its title exactly as the parked-window-reuse path above does. The confirm
-      // loop below re-selects by marker if tab-new's focus lagged.
-      assertCanCreateBrowserLoad({ tabCount: tabs.length, action: `create another tab in session "${SESSION}"` })
-      pw(['tab-new'], { stdio: 'ignore' })
-      claimCurrentWindow()
-    }
-    mine = findMyTab(listTabs())
   }
   if (!mine) return null
   // stableTabs already told us which tab is current. Re-listing immediately
   // made every command pay for a second identical daemon round trip.
-  if (mine.current) { renewTabLease(mine.index); return mine.index }
+  if (mine.current) { touchMine({ lastUrl: mine.url, lastIndex: mine.index }); renewTabLease(mine.index); return mine.index }
   pw(['tab-select', String(mine.index)], { stdio: 'ignore' })
   spawnSync('sleep', ['0.15'])
   for (let i = 0; i < 8; i++) {
     const cur = findMyTab(listTabs())
     if (!cur) return null
-    if (cur.current) { renewTabLease(cur.index); return cur.index } // confirmed: my page is the current one
+    if (cur.current) { touchMine({ lastUrl: cur.url, lastIndex: cur.index }); renewTabLease(cur.index); return cur.index } // confirmed: my page is the current one
     pw(['tab-select', String(cur.index)], { stdio: 'ignore' })
     spawnSync('sleep', ['0.15'])
   }
@@ -1344,6 +1382,17 @@ function selectMyTab() {
 }
 
 // ---- verb rewriting ----
+
+// After a goto, the navigation may have erased the marker (a redirect
+// dropping the query, the app setting its own title). My tab is still the
+// current one under the lock, so record where it actually landed and stamp
+// window.name, which survives later same-tab navigation — that pair is what
+// resolveMyTab and the selectMyTab probe look for on the next verb.
+function restampAfterGoto() {
+  const landed = listTabs().find(t => t.current)
+  if (landed) touchMine({ lastUrl: landed.url, lastIndex: landed.index })
+  pw(['eval', `() => { window.name = 'pwtab:${myTabKey()}'; return 'PWNAME_OK'; }`], { stdio: 'ignore' })
+}
 
 // Keep my tab markable: inject pwtab=<key> (and pw=1) into http(s) goto URLs so
 // the tab stays identifiable after the agent navigates. Non-http URLs untouched.
@@ -1793,7 +1842,7 @@ export async function cmdPw(args, repoRoot) {
     console.log(`browser: ${open === null ? 'UNKNOWN — daemon not answering; try `tlda-dev pw reap`' : open ? 'up' : 'down'} (session "${SESSION}")`)
     if (open) {
       const tabs = listTabs()
-      const mine = tabs.find(isMine)
+      const mine = findMyTab(tabs)
       const parked = tabs.filter(isFreeParkedWindow)
       const tabDecision = pwCanCreateTab({ tabCount: tabs.length, pressure })
       const reuse = parked.length ? `; ${parked.length} parked reusable` : ''
@@ -1870,7 +1919,7 @@ export async function cmdPw(args, repoRoot) {
     let missExit = 0
     try {
       const tabs = stableTabs()
-      const mine = tabs.find(isMine)
+      const mine = findMyTab(tabs)
       if (mine) {
         // Park, don't close: navigating to about:blank tears down the TLDraw
         // page (reclaims its memory) and clears the marker, returning the window
@@ -1964,12 +2013,14 @@ export async function cmdPw(args, repoRoot) {
     } else if (verb === 'setup') {
       try {
         code = forward('goto', rewriteGoto([pwSetupUrl(rest)]))
+        if (code === 0) restampAfterGoto()
       } catch (error) {
         console.error(error.message)
         code = 2
       }
     } else if (verb === 'goto') {
       code = forward('goto', rewriteGoto(rest))
+      if (code === 0) restampAfterGoto()
     } else if (verb === 'screenshot') {
       waitForRender()
       const rewritten = rewriteScreenshot(rest)
