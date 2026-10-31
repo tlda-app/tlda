@@ -20,6 +20,10 @@ primary_region = "sjc"
   # Complete private YAML is staged by the guarded receiver from deployment-owned
   # configuration. This selects that private pair, not the public examples.
   TLDA_DEPLOYMENT = "pic"
+  # Server entry selector (scripts/fly-entrypoint-live.sh). "unified" preserves
+  # current behaviour including the preview ports below. The Classroom cutover
+  # sets this to "classroom" as its own guarded deployment.
+  TLDA_SERVER_ENTRY = "unified"
   # The tailnet node name, and therefore the URL: pic.example-tailnet.ts.net.
   # Live and stable carry this as a `fly secrets` value; it is not a secret, and an
   # unset one silently collides with live's default of `tlda-fly`, so it is

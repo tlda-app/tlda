@@ -41,6 +41,12 @@ if [ -z "${TLDA_DEPLOYMENT:-}" ]; then
   echo "[entrypoint] FATAL: TLDA_DEPLOYMENT is not set" >&2
   exit 1
 fi
+TLDA_SERVER_ENTRY="${TLDA_SERVER_ENTRY:-unified}"
+case "$TLDA_SERVER_ENTRY" in
+  unified|classroom) echo "[entrypoint] server entry: $TLDA_SERVER_ENTRY" ;;
+  *) echo "[entrypoint] FATAL: TLDA_SERVER_ENTRY must be unified or classroom, got: $TLDA_SERVER_ENTRY" >&2; exit 1 ;;
+esac
+export TLDA_SERVER_ENTRY
 set -- /opt/tlda/config/deployments "$TLDA_DEPLOYMENT" /root/.config/tlda
 if [ -n "${TLDA_PREVIEW_DEPLOYMENT:-}" ]; then
   set -- "$@" "$TLDA_PREVIEW_DEPLOYMENT" "$PERSIST/preview-store/config"
@@ -165,7 +171,7 @@ fi
 # (fleet.db is otherwise hardcoded to ~/.config/tlda/fleet.db in
 # server/lib/fleet-store.mjs), PROJECTS_DIR (project trees AND each room's
 # sync-snapshot.json), and PORT. Sharing any one of them shares that state.
-if [ -n "${TLDA_PREVIEW_DEPLOYMENT:-}" ]; then
+if [ -n "${TLDA_PREVIEW_DEPLOYMENT:-}" ] && [ "$TLDA_SERVER_ENTRY" = "unified" ]; then
   PREVIEW_SRC="/opt/tlda/config/deployments/$TLDA_PREVIEW_DEPLOYMENT"
   PREVIEW_DIR="$PERSIST/preview-store"
   PREVIEW_PORT="${TLDA_PREVIEW_STORE_PORT:-5179}"
@@ -222,7 +228,7 @@ if [ -n "${TLDA_PREVIEW_DEPLOYMENT:-}" ]; then
   ) &
 fi
 
-if [ -n "${TLDA_STATIC_DIR:-}" ]; then
+if [ -n "${TLDA_STATIC_DIR:-}" ] && [ "$TLDA_SERVER_ENTRY" = "unified" ]; then
   STATIC_PORT="${TLDA_STATIC_PORT:-5180}"
   echo "[entrypoint] preview file server over $TLDA_STATIC_DIR on 127.0.0.1:$STATIC_PORT"
   (
@@ -316,4 +322,10 @@ cd /app/server
 # dependency (server/package.json) so `npm install --production` puts it in the image.
 # --i-am-tlda-cli authorizes launching the server directly (the guard otherwise
 # refuses and tells you to use `tlda server start`). This is how the CLI launches it.
+if [ "$TLDA_SERVER_ENTRY" = "classroom" ]; then
+  export TLDA_CLASSROOM_DB="${TLDA_CLASSROOM_DB:-/root/.config/tlda/classroom.db}"
+  export TLDA_CLASSROOM_FILES_DIR="${TLDA_CLASSROOM_FILES_DIR:-$PERSIST/projects}"
+  export TLDA_CLASSROOM_ROOMS_DIR="${TLDA_CLASSROOM_ROOMS_DIR:-$PERSIST/data}"
+  exec node --import tsx classroom-server.mjs --i-am-tlda-cli
+fi
 exec node --import tsx unified-server.mjs --i-am-tlda-cli
