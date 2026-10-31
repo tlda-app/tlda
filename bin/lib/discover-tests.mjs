@@ -44,8 +44,25 @@ export const TEST_FILE = /(?:^|[-.])test\.(?:mjs|cjs|js|ts|mts|cts|tsx|jsx)$/
 const NOT_SOURCE = ['server/projects/']
 
 export function discoverTests(root = ROOT) {
+  // `git ls-files` run outside a work tree does NOT fail: it exits 0 and prints
+  // nothing. So catching an exception is not enough -- measured on 2026-10-31
+  // against a clone with its `.git` moved aside, where this function returned an
+  // empty array and both callers announced success having checked nothing:
+  //
+  //   test-import-guard: 0 test files, all relative imports resolve   (exit 0)
+  //
+  // That is the defect this module exists to remove, reintroduced one layer
+  // down: a guard that reports a clean result because it looked at nothing. The
+  // work tree is therefore asserted before the question is asked, and an empty
+  // answer is refused rather than returned, because this repository having no
+  // test files is not a state that can be true.
   let tracked
   try {
+    const insideWorkTree = execFileSync('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim()
+    if (insideWorkTree !== 'true') throw new Error(`not a Git work tree (rev-parse said ${JSON.stringify(insideWorkTree)})`)
     tracked = execFileSync('git', ['-C', root, 'ls-files', '-z'], {
       encoding: 'utf8',
       maxBuffer: 1 << 28,
@@ -57,7 +74,15 @@ export function discoverTests(root = ROOT) {
     throw new Error(
       `test discovery needs the file list from Git and could not get it: ${e?.message || e}\n` +
       `  root: ${root}\n` +
-      `  reproduce with: git -C ${root} ls-files -z`,
+      `  reproduce with: git -C ${root} rev-parse --is-inside-work-tree && git -C ${root} ls-files -z`,
+    )
+  }
+
+  if (!tracked.replace(/\0/g, '').trim()) {
+    throw new Error(
+      `test discovery got an empty file list from Git, which cannot be right for this repository\n` +
+      `  root: ${root}\n` +
+      `  reproduce with: git -C ${root} ls-files -z | head -c 200`,
     )
   }
 
