@@ -468,7 +468,8 @@ test('second-root install: a Preview root installs from exactly its documented s
   // the real role scripts (they act on machine-wide ports).
   for (const [name, text] of Object.entries(INERT)) fs.writeFileSync(join(roleP, 'bin', name), text)
   const hP = { root: root2, role: roleP, repo: repoP, checkout: checkoutP, seed: hT.seed, env: env2, git: git2, actions: join(roleP, 'actions'), guarded: [], keyFile: true, t, shas: hT.shas, config: { previewOrigin: 'https://preview.example.invalid', verifySeconds: 1 } }
-  await receive(hP, B2, hT.shas.C)
+  const first = await receive(hP, B2, hT.shas.C)
+  assert.equal(first.events.includes('verify-before'), false, 'a never-started root has no serving state for preflight to verify, and none is demanded')
   accept(hP, B2, hT.shas.C)
   assertState(hP, hT.shas.C)
   await receive(hP, hT.shas.C, hT.shas.X)

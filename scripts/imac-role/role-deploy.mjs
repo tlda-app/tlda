@@ -682,6 +682,13 @@ async function pre() {
         .concat(['broker', 'preview-broker'].filter(name => existsSync(brokerPidFile(name))).map(name => [name, pidFromFile(brokerPidFile(name))])))
     save()
     if (attempt.recoveryOf) stoppedRole()
+    // The before-verification proves the state being replaced is healthy, so
+    // cutover never masks breakage and rollback has a known-good target. A
+    // root that has never started has no serving state to prove: no
+    // pidfile for any declared listener. Pidfiles present but processes
+    // dead is the opposite case — that root DID run, and verification
+    // must refuse as before.
+    else if (declaredListeners().every(name => !(name in attempt.oldPids))) emit('preflight: this root has never started (no listener pidfiles); no serving state to verify before its first deploy')
     else await verifyOnce(attempt.before.sha, cfg, false, attempt.before.dirty)
     await run('clone candidate', 'git', ['clone', '--local', '--no-checkout', checkout, attempt.candidate])
     stage = 'copy quarantined objects'
