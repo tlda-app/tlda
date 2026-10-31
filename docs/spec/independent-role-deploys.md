@@ -119,15 +119,15 @@ other's and deploy), never one push.
    2026-10-31: different revisions per role.**
 2. Whether static and voice follow testing (proposed) or are expected
    to outlive a testing outage for Preview's sake. Nothing in Preview
-   consumes them today. **Open** — the staged bring-up below uses the
-   proposed split; it needs confirmation before the supervised switch,
-   not before landing the parameterizations.
+   consumes them today. **Settled 2026-10-31: testing retains the
+   static listener, voice and the build executor.**
 3. Which root owns the published static tree. The preview-copy receiver
    and the static listener move with that ownership, not with their
-   senders: keeping the tree in testing (proposed) leaves course-site
-   publication coupled to testing's pin; giving it to the Preview root
-   makes the published site survive a testing rollback, at the cost of
-   the senders publishing across roots. **Open**, same position as (2).
+   senders: keeping the tree in testing leaves course-site publication
+   coupled to testing's pin; giving it to the Preview root would make
+   the published site survive a testing rollback, at the cost of the
+   senders publishing across roots. **Settled 2026-10-31: the tree, the
+   receiver and the static listener stay together in testing.**
 
 ### implementation status, and the staged sequence
 
@@ -156,10 +156,9 @@ Landing and deployment, in order, each step separately authorized:
 1. Land the parameterizations; deploy to the existing root with no
    declaration. Identical behavior; this is the rollback-safe step.
 2. `install` the Preview root without starting it.
-3. The supervised switch (needs open choices 2–3 confirmed): declare
-   the testing-side subset and push, move `data/preview-store` while
-   nothing serves it, first push to the Preview root, verify :8443.
-   Rollback reverses it.
+3. The supervised switch: declare the testing-side subset and push,
+   move `data/preview-store` while nothing serves it, first push to
+   the Preview root, verify :8443. Rollback reverses it.
 
 The operator runbook form of this sequence is "Two roots" in
 [`scripts/imac-role/README.md`](../../scripts/imac-role/README.md).
