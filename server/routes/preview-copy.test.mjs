@@ -7,7 +7,7 @@ import express from 'express'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createPreviewCopyReceiver, isFlyPrivate, previewCopyReceiverConfig, startPreviewCopyReceiver } from './preview-copy.mjs'
+import { createPreviewCopyReceiver, isFlyPrivate, isLoopbackPeer, peerCheckFor, previewCopyReceiverConfig, startPreviewCopyReceiver } from './preview-copy.mjs'
 import { sendPreviewCopy } from '../lib/publish-copy.mjs'
 
 test('a peer is on the private network and nothing else is', () => {
@@ -38,6 +38,48 @@ test('with no private address to bind, the receiver refuses to start and says no
 
 test('a deployment that says nothing about copies starts no receiver', async () => {
   assert.equal(await startPreviewCopyReceiver(previewCopyReceiverConfig({})), null)
+})
+
+test('the peer check follows the binding, and loopback is loopback in every form', () => {
+  assert.equal(isLoopbackPeer('127.0.0.1'), true)
+  assert.equal(isLoopbackPeer('127.1.2.3'), true)
+  assert.equal(isLoopbackPeer('::1'), true)
+  assert.equal(isLoopbackPeer('::ffff:127.0.0.1'), true)
+  assert.equal(isLoopbackPeer('fdaa:45::2'), false)
+  assert.equal(isLoopbackPeer('203.0.113.9'), false)
+  assert.equal(isLoopbackPeer(undefined), false)
+  assert.equal(peerCheckFor('127.0.0.1'), isLoopbackPeer)
+  assert.equal(peerCheckFor('::1'), isLoopbackPeer)
+  assert.equal(peerCheckFor('fdaa:45:76e5:a7b:818:69c9:8d77:2'), isFlyPrivate,
+    'a Fly-bound socket keeps the Fly check, exactly as it always did')
+})
+
+test('a box that is not on Fly names its own bind address, and Fly still works', () => {
+  const named = previewCopyReceiverConfig({ TLDA_PREVIEW_COPY_RECEIVE: '1', TLDA_PREVIEW_COPY_HOST: '127.0.0.1', FLY_PRIVATE_IP: 'fdaa:45::2' })
+  assert.equal(named.host, '127.0.0.1', 'the explicit host wins over the Fly address')
+  const fly = previewCopyReceiverConfig({ TLDA_PREVIEW_COPY_RECEIVE: '1', FLY_PRIVATE_IP: 'fdaa:45::2' })
+  assert.equal(fly.host, 'fdaa:45::2', 'a Fly box with no explicit host behaves as it always did')
+  const neither = previewCopyReceiverConfig({ TLDA_PREVIEW_COPY_RECEIVE: '1' })
+  assert.equal(neither.host, '', 'with neither set there is still nothing to bind')
+})
+
+test('a loopback-bound receiver takes a real copy from its own machine, secret still required', async () => {
+  const staticDir = join(mkdtempSync(join(tmpdir(), 'preview-loopback-')), 'site')
+  mkdirSync(staticDir, { recursive: true })
+  const from = mkdtempSync(join(tmpdir(), 'preview-loopback-build-'))
+  writeFileSync(join(from, 'page-info.json'), '[{"file":"book/a.html"}]')
+  mkdirSync(join(from, 'book'), { recursive: true })
+  writeFileSync(join(from, 'book', 'a.html'), 'same-box page')
+
+  const server = await startPreviewCopyReceiver({ staticDir, secret: 'shhh', port: 0, host: '127.0.0.1' })
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/api/preview-copy`
+    const sent = await sendPreviewCopy({ from, url, secret: 'shhh' })
+    assert.equal(sent.files, 2)
+    assert.equal(readFileSync(join(staticDir, 'book', 'a.html'), 'utf8'), 'same-box page')
+    const refused = await fetch(url, { method: 'POST', headers: { 'x-tlda-preview-copy': 'wrong' }, body: 'x', duplex: 'half' })
+    assert.equal(refused.status, 401, 'the secret gate stands on loopback too')
+  } finally { server.close() }
 })
 
 test('what is sent is only the changed files and its complete manifest', async () => {

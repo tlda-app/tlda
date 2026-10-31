@@ -44,6 +44,13 @@ import { previewManifest, swapPreviewCopyIntoPlace } from '../lib/publish-copy.m
  *
  * The caller's address is still checked, for the case this socket is reachable
  * some other way, but the binding is what makes the claim true.
+ *
+ * A BOX THAT IS NOT ON FLY binds loopback instead. The sender is on the same
+ * machine (the testing server and its receiver share the iMac), so the socket
+ * answers 127.0.0.1 and nothing else, and the peer check accepts loopback.
+ * That is the same posture by the same mechanism: the binding is what makes
+ * the claim true, and loopback is unreachable from every network, including
+ * through a Funnel that fronts some other port. The secret is still required.
  */
 
 // The served directory is spliced into no shell here, but it is renamed over,
@@ -109,6 +116,21 @@ export function isFlyPrivate(address) {
   return String(address || '').replace(/^::ffff:/, '').startsWith('fdaa:')
 }
 
+/** Loopback, in every form a socket address takes. */
+export function isLoopbackPeer(address) {
+  const bare = String(address || '').replace(/^::ffff:/, '')
+  return bare === '::1' || bare === 'localhost' || bare.startsWith('127.')
+}
+
+/**
+ * The peer check follows the binding: a socket answering loopback takes copies
+ * from loopback, anything else takes them from Fly's private network. The
+ * second branch is every Fly deployment behaving exactly as it always did.
+ */
+export function peerCheckFor(host) {
+  return isLoopbackPeer(host) ? isLoopbackPeer : isFlyPrivate
+}
+
 /** What this deployment says about receiving copies, or null if it does not. */
 export function previewCopyReceiverConfig(env = process.env) {
   if (!env.TLDA_PREVIEW_COPY_RECEIVE) return null
@@ -116,11 +138,13 @@ export function previewCopyReceiverConfig(env = process.env) {
     staticDir: env.TLDA_STATIC_DIR || '/app/server/persist/static-site',
     secret: env.TLDA_PREVIEW_COPY_SECRET || '',
     port: Number(env.TLDA_PREVIEW_COPY_PORT || 5181),
-    // Fly puts this machine's 6PN address here. Binding it rather than every
-    // interface is the whole security posture of this listener, so an absent
-    // one is a refusal to start rather than a fallback: on this box the
+    // Fly puts this machine's 6PN address in FLY_PRIVATE_IP. A box that is not
+    // on Fly names its own private address in TLDA_PREVIEW_COPY_HOST instead
+    // (127.0.0.1 when the sender shares the machine). Binding it rather than
+    // every interface is the whole security posture of this listener, so an
+    // absent one is a refusal to start rather than a fallback: on this box the
     // fallback would be the funnelled interfaces.
-    host: env.FLY_PRIVATE_IP || '',
+    host: env.TLDA_PREVIEW_COPY_HOST || env.FLY_PRIVATE_IP || '',
   }
 }
 
@@ -136,13 +160,13 @@ export async function startPreviewCopyReceiver(config, { log = console } = {}) {
   const { staticDir, secret, port, host } = config
   if (!host) {
     throw new Error(
-      'this deployment says it receives preview copies, but FLY_PRIVATE_IP is unset, so there is no private ' +
-      'address to bind and binding every interface would put the receiver on whatever this box publishes. ' +
-      'Nothing is listening.',
+      'this deployment says it receives preview copies, but FLY_PRIVATE_IP is unset and TLDA_PREVIEW_COPY_HOST ' +
+      'names no address either, so there is no private address to bind and binding every interface would put ' +
+      'the receiver on whatever this box publishes. Nothing is listening.',
     )
   }
   const app = express()
-  app.use(createPreviewCopyReceiver({ staticDir, secret, log }))
+  app.use(createPreviewCopyReceiver({ staticDir, secret, log, isPeer: peerCheckFor(host) }))
   const server = await new Promise((resolve, reject) => {
     const s = app.listen(port, host, () => resolve(s))
     s.on('error', reject)
