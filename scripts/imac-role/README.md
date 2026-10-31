@@ -245,9 +245,19 @@ Bring-up is staged so no step changes two things at once:
    behavior is identical to the pre-split role.
 2. Install the second root (`role-deploy.mjs install` at
    `~/apps/tlda-preview`) with its own `config/deploy.json` (its
-   `previewOrigin` only), `config/deployments/imac-preview/`, and
-   `IMAC_ROLE_LISTENERS=preview` in its `config/imac.env`. Do not start
-   it: port 5179 is still the first root's.
+   `previewOrigin` only, plus the same teaching-guard pins and their
+   helper/schedule files), `config/deployments/imac-preview/`, and
+   `IMAC_ROLE_LISTENERS=preview` in its `config/imac.env`. The seed is
+   the whole of what a never-started root needs, learned at the real
+   bring-up: a stamped checkout at the fetched main with
+   `refs/deploy/bootstrap` pointing at it, the current role scripts in
+   `bin/`, an empty `log/` directory (the start loops append there and
+   nothing creates it), the `TLDA_TOKEN_*` lines its processes read
+   from `imac.env`, and a checkout that can actually run — installed
+   dependencies and a built `dist/`, copied from a built checkout at
+   the same revision — because a failed first deploy rolls back to
+   starting exactly that seed. Do not start it: port 5179 is still the
+   first root's.
 3. In one supervised sitting: declare
    `IMAC_ROLE_LISTENERS="testing static executor voice"` in the first
    root and push it (its start no longer launches the Classroom server,

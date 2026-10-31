@@ -131,8 +131,14 @@ other's and deploy), never one push.
 
 ### implementation status, and the staged sequence
 
-Built, on the review branch only — nothing is deployed or installed
-anywhere. Each root declares its listener subset as
+**Deployed 2026-10-31.** Both roots serve `295a83061` on the iMac:
+testing at `~/apps/tlda` (declared `testing static executor voice`),
+Preview at `~/apps/tlda-preview` (declared `preview`), each with its
+own pin, checkout and receiver, `dirty:false` on both origins. The
+rollout followed the sequence below; three never-started-root defects
+(refused safely in preflight each time) were fixed and rehearsed on
+the way, and the install rehearsal caught a fourth in `install`
+itself. What follows is the record of the design as built. Each root declares its listener subset as
 `IMAC_ROLE_LISTENERS` in its private `config/imac.env` (absent = all
 five, today's behavior byte for byte). The coordinator
 (`role-deploy.mjs`: `declaredListeners`, `deploymentInputs`,
