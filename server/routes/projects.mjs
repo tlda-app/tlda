@@ -1020,6 +1020,23 @@ router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {
   }
 })
 
+// Correct a project's display title.
+//
+// The title is recorded once at creation and is never re-derived from the
+// document, so a renamed paper keeps its original title everywhere the project
+// is listed. This is the only way to bring the two back into agreement.
+router.patch('/:name/title', requireOperatorWrite, async (req, res) => {
+  const title = typeof req.body?.title === 'string' ? req.body.title.trim() : ''
+  if (!title) return res.status(400).json({ error: 'title must be a non-empty string' })
+  try {
+    const project = await updateProject(req.params.name, { title })
+    if (!project) return res.status(404).json({ error: `Project ${req.params.name} not found` })
+    res.json({ ok: true, title: project.title })
+  } catch (e) {
+    res.status(404).json({ error: e.message })
+  }
+})
+
 router.patch('/:name/star', requireOperatorWrite, async (req, res) => {
   try {
     const { starred } = req.body
