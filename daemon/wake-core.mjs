@@ -107,7 +107,8 @@ export function createDaemonWakeCore({
     }
 
     const retry = retryPolicy?.(facts) || {}
-    const attempts = params.wait_until_complete ? Infinity : Math.max(1, Number(retry.attempts) || 1)
+    const retryAttempts = Math.max(1, Number(retry.attempts) || 1)
+    const attempts = params.wait_until_complete ? Infinity : retryAttempts
     const confirmAttempts = Math.max(1, Number(retry.confirmAttempts) || Number(retry.attempts) || 1)
     const delayForAttempt = attempt => params.wait_until_complete
       ? Math.min(30_000, 500 * (2 ** Math.min(attempt, 6)))
@@ -220,6 +221,13 @@ export function createDaemonWakeCore({
         || resumeError?.code === 'launch-runtime-unobserved') break
       runtimeConfirmed = await confirmRuntime(latestProcess === facts.processState ? facts : { ...facts, processState: latestProcess })
       if (runtimeConfirmed) break
+      if (retry.confirmExisting && !resumeError && attempt + 1 >= retryAttempts) {
+        const session = latestProcess?.tmux_session || latestProcess?.tmuxSession || '(no session returned)'
+        resumeError = new Error(`wake failed for ${facts.mintId} after ${attempt + 1} attempts: `
+          + `the last launch returned ${session}, but no live runtime remained through confirmation. `
+          + `Observed at ${new Date().toISOString()}.`)
+        break
+      }
       if (attempt + 1 < attempts) {
         params.onLifecycleEvent?.('wake-deferred', {
           local_agent_id: facts.mintId,

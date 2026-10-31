@@ -133,3 +133,20 @@ test('a newly launched bot uses the same confirmation count and delays as an exi
   assert.equal((await wake({ fleet_id: 'fleet:abc', wait_until_complete: true })).ok, true)
   assert.deepEqual(delays, [1000, 2000, 4000, 8000, 16000])
 })
+
+test('persistent bot confirmation failures exhaust the configured attempts instead of retrying forever', async () => {
+  let attempts = 0
+  const wake = createDaemonWakeCore({
+    store: { resolve: () => facts },
+    processAlive: async () => false,
+    resumeSession: async () => {
+      if (++attempts > 6) throw Object.assign(new Error('test guard: unbounded retry'), { permanent: true })
+      return { tmux_session: 'fleet-probe' }
+    },
+    retryPolicy: () => ({ attempts: 6, delayMs: 100, confirmExisting: true }),
+    sleep: async () => {},
+  })
+  await assert.rejects(wake({ fleet_id: 'fleet:abc', wait_until_complete: true }),
+    /after 6 attempts:.*fleet-probe.*no live runtime.*Observed at/)
+  assert.equal(attempts, 6)
+})
