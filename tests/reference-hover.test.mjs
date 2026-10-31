@@ -88,7 +88,7 @@ test('unreadable, missing, malformed and mismatched references report failure wi
 
 // Exercise the actual component effect with its real renderer and record
 // converter. This is a DOM regression test, not native-app acceptance.
-function mountHover(fetcher, events = []) {
+function mountHover(fetcher, events = [], previewBounds = null) {
   const source = readFileSync(new URL('../src/shapes/FleetChatShape.tsx', import.meta.url), 'utf8')
   const start = source.indexOf('    const logEl = chatLogEl', source.indexOf('const hoverTimerRef'))
   const end = source.indexOf('\n  }, [chatLogEl', start)
@@ -96,6 +96,12 @@ function mountHover(fetcher, events = []) {
   const body = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 })
   const dom = new JSDOM('<div id="log"><a class="ref-chip" data-token="chat#101"><span>chat#101</span></a></div>')
   const { document, Node } = dom.window
+  if (previewBounds) {
+    const getBounds = dom.window.HTMLElement.prototype.getBoundingClientRect
+    dom.window.HTMLElement.prototype.getBoundingClientRect = function () {
+      return this.classList.contains('chip-hover-popover') ? previewBounds : getBounds.call(this)
+    }
+  }
   const chip = document.querySelector('a')
   let hovered = true
   const matches = chip.matches.bind(chip)
@@ -212,5 +218,18 @@ test('legacy message references show their record time without intercepting unre
   ui.chip.dataset.token = '«tlda#doc:chapter»'
   ui.enter(); await ui.tick()
   assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+  ui.cleanup()
+})
+
+test('a preview at the viewport edge stays within reach instead of clipping its message', async () => {
+  const ui = mountHover(async () => json({ event: original }), [], {
+    left: 900, right: 1400, top: -100, bottom: 100, width: 500, height: 200,
+  })
+  ui.enter(); await ui.tick()
+  const popover = ui.document.querySelector('.chip-hover-popover')
+  assert.equal(popover.style.left, '516px') // jsdom viewport is 1024px wide
+  assert.equal(popover.style.top, '8px')
+  assert.equal(popover.style.bottom, 'auto')
+  assert.equal(popover.style.boxSizing, 'border-box')
   ui.cleanup()
 })

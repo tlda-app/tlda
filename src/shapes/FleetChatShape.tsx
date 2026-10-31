@@ -4851,7 +4851,18 @@ function FleetChatInner({ shape }: { shape: any }) {
     // data-token, so we don't maintain a second hover handler.
     function mountChipPreview(popover: HTMLDivElement) {
       popover.addEventListener('mouseleave', () => popover.remove())
+      popover.style.boxSizing = 'border-box'
+      popover.style.maxWidth = `${Math.max(0, Math.min(w, window.innerWidth - 16))}px`
       document.body.appendChild(popover)
+      const bounds = popover.getBoundingClientRect()
+      if (bounds.right > window.innerWidth - 8 || bounds.left < 8) {
+        popover.style.left = `${Math.max(8, window.innerWidth - bounds.width - 8)}px`
+      }
+      if (bounds.top < 8) {
+        popover.style.bottom = 'auto'
+        popover.style.top = '8px'
+        popover.style.maxHeight = `${Math.max(0, Math.min(200, window.innerHeight - 16))}px`
+      }
     }
 
     async function onChipOver(e: MouseEvent) {
