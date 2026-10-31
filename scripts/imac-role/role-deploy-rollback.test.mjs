@@ -440,7 +440,9 @@ test('second-root install: a Preview root installs from exactly its documented s
   for (const name of ['role-start.sh', 'role-stop.sh', 'role-ports.sh']) fs.copyFileSync(join(dirname(script.pathname), name), join(roleP, 'bin', name))
   fs.writeFileSync(join(roleP, 'config/deploy.json'), JSON.stringify({ previewOrigin: 'https://preview.example.invalid', verifySeconds: 1 }))
   fs.writeFileSync(join(roleP, 'config/imac.env'), 'IMAC_ROLE_LISTENERS=preview\n')
-  fs.writeFileSync(join(roleP, 'run/preview.child.pid'), '123')
+  // No pidfiles: this root has never started, and its first deploy must not
+  // be made to invent one. (Seeding a dummy pid here is what hid the
+  // old-pid capture's intolerance of a never-started root.)
   const installAt = role => spawnSync(process.execPath, [script.pathname, 'install', role], { encoding: 'utf8', timeout: 60_000, env: env2 })
 
   // Negative control first: a non-canonical root is refused by name.

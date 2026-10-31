@@ -652,7 +652,10 @@ async function pre() {
     attempt.rollbackStartHold = hold || null
     attempt.oldPids = attempt.recoveryOf
       ? readJson(attempt.recoveryOf.retainAt).oldPids || {}
-      : Object.fromEntries(declaredListeners().map(name => [name, pidFromFile(join(role, 'run', `${name}.child.pid`))])
+      // A root that has never started (a fresh second root's first deploy)
+      // has no pidfiles yet: absence is simply "no old process", the same
+      // guard the broker entries below already use — not a failed read.
+      : Object.fromEntries(declaredListeners().filter(name => existsSync(join(role, 'run', `${name}.child.pid`))).map(name => [name, pidFromFile(join(role, 'run', `${name}.child.pid`))])
         .concat(['broker', 'preview-broker'].filter(name => existsSync(brokerPidFile(name))).map(name => [name, pidFromFile(brokerPidFile(name))])))
     save()
     if (attempt.recoveryOf) stoppedRole()
