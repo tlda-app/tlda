@@ -65,7 +65,8 @@ variable names are gone — nothing reads them, and there is no alias.
 | `TLDA_TOKEN`, `TLDA_TOKEN_RW`, `TLDA_TOKEN_READ`, `TLDA_TOKEN_AGENT` | Secrets (`fly secrets`). A token in an image layer is a token in the repository. `TLDA_TOKEN_AGENT` is the agents' own credential: same operator admission as the other two, a separate value so it rotates and revokes without touching them. |
 | `DEEPGRAM_API_KEY` | Secret, and it belongs to the *bridge* process on the voice box, not to this server. |
 | `TS_AUTHKEY`, `CODEX_AUTH_JSON` | Secrets consumed by the entrypoint before any app code runs. |
-| `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `MYSCRIPT_APP_KEY`, `MYSCRIPT_HMAC_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `OVERLEAF_TOKEN`, `TLDA_FRIEND_GIT_TOKEN`, `TLDA_FRIEND_GIT_REMOTE`, `GRAFANA_ADMIN_PASSWORD` | Secrets. |
+| `OVERLEAF_TOKEN` | Existing Overleaf Git token consumed by `bin/git-credential-overleaf.mjs` through Git's credential pipe; absent here does not imply absent from Keychain. See [Overleaf access](../docs/overleaf-access.md). |
+| `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `MYSCRIPT_APP_KEY`, `MYSCRIPT_HMAC_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `TLDA_FRIEND_GIT_TOKEN`, `TLDA_FRIEND_GIT_REMOTE`, `GRAFANA_ADMIN_PASSWORD` | Secrets. |
 
 ## 3. Not deployment configuration — out of scope, listed so nothing looks missed
 

@@ -1,5 +1,9 @@
 # Overleaf push approval
 
+For existing credentials and command-local Git authentication, see
+[Overleaf access](overleaf-access.md). Missing helper configuration is not proof
+that no credential exists.
+
 `bin/overleaf-pre-push.mjs` is a Git pre-push helper, installed per repository.
 Having the helper in an app checkout does not itself install a hook. It requires
 a tlda chat reference for each push to Overleaf or an explicitly classified

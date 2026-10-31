@@ -1,0 +1,55 @@
+# Existing Overleaf Git access
+
+Resolve the requested source checkout and Overleaf project ID before any Git
+operation. Use a credential-free HTTPS URL on `git.overleaf.com`; do not dump
+remote configuration that might contain embedded credentials.
+
+[Overleaf's Git authentication documentation](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration/git-integration-authentication-tokens)
+specifies username `git` and a Git token. `bin/git-credential-overleaf.mjs`
+consumes `OVERLEAF_TOKEN` from the current process, or asks the existing macOS
+Keychain helper for service `git.overleaf.com`, account `git`. It returns nothing
+for other hosts, protocols or usernames, and ignores store/erase requests.
+It does not provision credentials or change Git configuration.
+
+For an already authorized operation, use this command-local route, replacing
+the helper path and project placeholder with the actual checked paths:
+
+```sh
+GIT_TERMINAL_PROMPT=0 git \
+  -c credential.helper= \
+  -c 'credential.https://git.overleaf.com.helper=!node /path/to/tlda/bin/git-credential-overleaf.mjs' \
+  ls-remote https://git.overleaf.com/PROJECT_ID
+```
+
+The empty helper entry excludes unrelated configured helpers for this invocation.
+No secret appears in the URL or argv. Never run the credential helper or
+`git credential fill` directly in a logged shell: stdout is Git's credential
+pipe. Do not enable credential or HTTP tracing. Use only a boolean presence
+check for the environment route:
+
+```sh
+node -e 'console.log({OVERLEAF_TOKEN_present: Boolean(process.env.OVERLEAF_TOKEN)})'
+```
+
+An absent variable does not establish absent credentials. A missing macOS helper
+or an inaccessible Keychain means this route is unavailable in this process.
+A username prompt with no helper configured means the route was not connected.
+Authentication rejection, wrong project, network failure and explicit permission
+denial are separate failures; report the observed operation and sanitized error.
+Do not create or rotate a token to diagnose them.
+
+For a push, use the same command-local options with the authorized destination
+and explicit source/destination refspec. Preserve existing hooks and the approval
+reference described in [Overleaf push approval](overleaf-push-approval.md).
+Fetch the destination afterward and compare the requested file contents with
+the intended version; a successful push or matching ref alone does not prove
+the handoff contents. Website labels, compilation and collaborator visibility
+need their own verification and are not established by Git authentication.
+
+`node --test tests/overleaf-credential.test.mjs` exercises dummy credentials and
+the Git credential protocol without remote transport. It does not establish
+installed helper availability, Keychain accessibility, token validity, project
+permissions or publication. After landing, the local owner must exercise the
+command above in the actual agent runtime against the resolved project, then
+verify the authorized operation's remote contents. No persistent auth change
+is required.
