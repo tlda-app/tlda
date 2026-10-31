@@ -4004,22 +4004,14 @@ async function cmdStatus() {
   const statusColor = data.status === 'success' ? green : data.status === 'error' ? red : dim
   console.log(`Project: ${bold(name)}`)
   console.log(`  Status: ${statusColor(data.status)}`)
+  if (data.sourceRevision) console.log(`  Revision: ${data.sourceRevision} (submission ${data.acceptSeq})`)
   if (data.phase) console.log(`  Phase: ${data.phase}`)
-  if (data.lastBuild) console.log(`  Last build (completed): ${data.lastBuild}`)
+  if (data.lastBuild) console.log(`  Build timestamp: ${data.lastBuild}`)
   if (data.log) {
-    // Which build this log belongs to is the question people actually have, and
-    // `Last build` cannot answer it -- it names the last COMPLETED build, so
-    // while one is running it points at an earlier one. The status does answer
-    // it: `building` and `finalizing` are the two in-flight states. The log's
-    // mtime used to be the test, and it labelled every finished build IN
-    // FLIGHT, because the log is written after `lastBuild` is stamped and a
-    // failed build never moves `lastBuild` at all.
-    const live = data.status === 'building' || data.status === 'finalizing'
-    console.log(live
-      ? `\nBuild log (IN FLIGHT, written ${data.logModified}):`
-      : data.logModified
-        ? `\nBuild log (from the completed build, written ${data.logModified}):`
-        : '\nBuild log:')
+    // Lifecycle status and the retained log have separate publication times.
+    // Neither status nor mtime proves which revision produced this file.
+    console.log(data.logModified ? `\nRetained build log (written ${data.logModified}):` : '\nRetained build log:')
+    if (data.status === 'building') console.log('A build is in progress; this log may be from an earlier attempt.')
     console.log(data.log)
   }
 }
@@ -4077,11 +4069,13 @@ async function cmdErrors() {
   if (data.building) {
     const phase = data.phase ? ` (${data.phase})` : ''
     console.log(data.queued ? `[queued${phase}: waiting for the executor, not started...]` : `[building${phase}...]`)
+    console.log('Retained diagnostics may be from an earlier attempt.')
   } else if (data.lastBuild) {
     const ago = Math.round((Date.now() - new Date(data.lastBuild).getTime()) / 1000)
     const stamp = ago < 60 ? `${ago}s ago` : ago < 3600 ? `${Math.round(ago / 60)}m ago` : `${Math.round(ago / 3600)}h ago`
-    console.log(`Last build: ${stamp} (${data.status})`)
+    console.log(`Build timestamp: ${stamp} (current status: ${data.status})`)
   }
+  if (data.sourceRevision) console.log(`Revision: ${data.sourceRevision} (submission ${data.acceptSeq}, ${data.status})`)
   if (data.errors?.length > 0) {
     console.log(red(`${data.errors.length} error(s):`))
     for (const e of data.errors) console.log(red(`  ${e}`))

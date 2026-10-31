@@ -2070,10 +2070,8 @@ router.get('/:name/build/status', requireRead, async (req, res) => {
     acceptSeq: durableStatus.acceptSeq,
     lastBuild: project.lastBuild,
     log: buildLog,
-    // `lastBuild` is the last COMPLETED build, so during a run it names an
-    // earlier one and the log beside it may belong to either. This says when the
-    // log was last written: newer than `lastBuild` means you are reading the
-    // build in flight.
+    // File observation time, not revision provenance: a queued/running attempt
+    // can coexist with the previous attempt's retained log.
     logModified,
     errors,
     warnings,

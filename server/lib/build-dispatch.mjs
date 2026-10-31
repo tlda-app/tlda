@@ -697,6 +697,14 @@ export function publishBuildDiagnostics(name, instanceProject, failureReason = n
     copied.push(file)
   }
 
+  // Replacing this attempt's diagnostics also replaces their absence. Without
+  // this, an early failure's build.log is masked by an older latex.log on every
+  // subsequent /build/errors read. An acknowledged worker publication keeps
+  // its own log when only the outer failure detail arrives later.
+  if (!copied.includes('latex.log') && !options.alreadyPublished) {
+    rmSync(join(liveProject, 'latex.log'), { force: true })
+  }
+
   // Before the instance is removed, and for the same reason as the logs: it
   // exists nowhere else. Unlike the logs it is not diagnostics -- it is the work
   // this build actually completed, and discarding it is what made repeated

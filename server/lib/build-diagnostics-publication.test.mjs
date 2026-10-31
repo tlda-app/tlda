@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { publishBuildDiagnostics } from './build-dispatch.mjs'
-import { closeProjectStore, createProject, initProjectStore, projectDir } from './project-store.mjs'
+import { closeProjectStore, createProject, extractBuildErrors, initProjectStore, projectDir } from './project-store.mjs'
 
 // A failed build's instance: it has a log explaining the failure, and it also
 // has the half-built source/output that must NOT reach the live project.
@@ -21,6 +21,26 @@ function failedInstance(root, name) {
   writeFileSync(join(project, 'build.log'), '[build] LaTeX produced 1 error(s)\n')
   return project
 }
+
+test('a new failure without a LaTeX log cannot report a previous attempt\'s TeX errors', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-early-diagnostics-'))
+  await initProjectStore(root)
+  t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
+  createProject({ name: 'paper', mainFile: 'main.tex' })
+  const live = projectDir('paper')
+  writeFileSync(join(live, 'latex.log'), '! Old failure\nl.3 old\n')
+  assert.match((await extractBuildErrors('paper')).errors[0].message, /Old failure/)
+  publishBuildDiagnostics('paper', null, 'could not materialize source revision')
+  const current = await extractBuildErrors('paper')
+  assert.equal(current.logMissing, false)
+  assert.deepEqual(current.errors, [{ message: 'could not materialize source revision' }])
+
+  // A worker already published this attempt's TeX log; an outer failure must
+  // preserve it, including when the final IPC failure arrives without an instance.
+  writeFileSync(join(live, 'latex.log'), '! Current failure\nl.4 current\n')
+  publishBuildDiagnostics('paper', null, 'outer failure', { alreadyPublished: true })
+  assert.match((await extractBuildErrors('paper')).errors[0].message, /Current failure/)
+})
 
 test('a failed build hands over its diagnostics and none of its artifacts', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-diag-live-'))

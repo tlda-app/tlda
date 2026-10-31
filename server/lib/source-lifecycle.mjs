@@ -216,9 +216,26 @@ export function createSourceLifecycleStore({ root, project = 'project', onStatus
       const value = journal()
       const existing = value.revisionLifecycle[sourceRevision]
       // The actor arrives at publish, which runs after admission: an admit-time
-      // row exists without one, and the publish-time call fills it in. First
-      // writer still wins for the row itself; the actor is the one field that
-      // may arrive late. A row with neither actor field predates recording.
+      // row exists without one, and the publish-time call fills it in. Duplicate
+      // admission preserves the attempt; a newer submission starts another.
+      // A row with neither actor field predates recording.
+      if (existing && acceptSeq > existing.acceptSeq) {
+        // A terminal queue row can be re-admitted with a new submission id.
+        // Keep revision metadata, but do not let the previous attempt's failure
+        // make errors --wait return while this attempt is queued or running.
+        const updatedAt = new Date().toISOString()
+        const revision = { ...existing }
+        delete revision.version
+        value.revisionLifecycle[sourceRevision] = {
+          ...revision,
+          acceptSeq,
+          build: { state: 'pending', result: null, updatedAt },
+          updatedAt,
+        }
+        atomicJson(operationsPath, value)
+        notifyStatus(value, name)
+        return value.revisionLifecycle[sourceRevision]
+      }
       if (existing) {
         if (actor && existing.actor == null && existing.actorUnknown == null) {
           const updatedAt = new Date().toISOString()

@@ -49,3 +49,32 @@ test('a build behind another is queued, still reads building, and stops being qu
   assert.equal(isRevisionQueued('second', 'r2'), false, 'once started it is no longer queued')
   assert.equal((await statusOf('second')).status, 'building')
 })
+
+test('retrying a failed revision reports building while waiting for an executor slot', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-retry-queued-'))
+  await initProjectStore(root)
+  t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
+  createProject({ name: 'paper', mainFile: 'main.tex' })
+  createProject({ name: 'occupant', mainFile: 'main.tex' })
+  const workers = {}
+  const store = new BuildQueueStore(':memory:')
+  t.after(() => store.close())
+  const dispatcher = createDispatcherWithOptions({
+    start(job, handlers) { workers[job.name] = handlers; return { cancel() {} } },
+  }, { store, maxConcurrency: 1 })
+  const first = await dispatcher.admitBuild('paper', { revision: 'r1', daemonId: 'd1' })
+  await workers.paper.onExit(1)
+  assert.equal((await statusOf('paper')).status, 'error')
+  await dispatcher.admitBuild('occupant', { revision: 'r2', daemonId: 'd1' })
+  const retry = await dispatcher.admitBuild('paper', { revision: 'r1', daemonId: 'd1' }, { retryTerminal: true })
+  assert.ok(retry.id > first.id)
+  assert.equal(queued('paper', 'r1', dispatcher), true)
+  const status = await statusOf('paper')
+  assert.equal(status.status, 'building')
+  assert.equal(status.acceptSeq, retry.id)
+  await workers.occupant.onExit(0)
+  assert.equal(queued('paper', 'r1', dispatcher), false)
+  assert.equal((await statusOf('paper')).status, 'building')
+  await workers.paper.onExit(1)
+  assert.equal((await statusOf('paper')).status, 'error')
+})

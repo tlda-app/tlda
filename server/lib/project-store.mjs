@@ -970,16 +970,10 @@ export async function readBuildLogAsync(name) {
 /**
  * When the build log was last written.
  *
- * WHY THIS IS NEEDED. `lastBuild` is the last COMPLETED build, so while a build
- * is running it names an earlier one -- and the log beside it may be that
- * earlier build's, or the running one's, with nothing in the response saying
- * which. On 2026-09-13 three people read a stale failure as current, one of them
- * twice: it reports the last time things worked, which is indistinguishable from
- * current state precisely when every build is failing.
- *
- * The log file's mtime answers it, because a running build appends as it goes.
- * Newer than `lastBuild` means you are reading the build in flight; not newer
- * means you are reading the one that finished.
+ * This is a file observation, not the revision that produced the log. Lifecycle
+ * admission precedes diagnostic publication, so a build in progress may still
+ * have an older attempt's log. `lastBuild` is also written at build start on
+ * the LaTeX path; comparing these timestamps cannot establish provenance.
  */
 export async function buildLogModifiedAsync(name) {
   const logPath = join(projectsDir, name, 'build.log')

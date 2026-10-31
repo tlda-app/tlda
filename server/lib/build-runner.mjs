@@ -822,7 +822,7 @@ function clearBiberParCache(parCacheDir, addLog) {
   }
 }
 
-async function compileLaTeX(ctx) {
+export async function compileLaTeX(ctx) {
   const { name, srcDir, buildDir, projDir, texBase, texDir, addLog, run } = ctx
   const cacheDir = join(projDir, 'build-cache')
 
@@ -940,6 +940,8 @@ async function compileLaTeX(ctx) {
   const bblPath = join(buildDir, `${texBase}.bbl`)
   const bcfPath = join(buildDir, `${texBase}.bcf`)
   const logPath = join(buildDir, `${texBase}.log`)
+  let bibliographyTool = null
+  let citationRecoveryAttempted = false
   if (existsSync(logPath)) {
     const logText = readFileSync(logPath, 'utf8')
     const bibliographyReason = bibliographyRunReason({
@@ -952,6 +954,7 @@ async function compileLaTeX(ctx) {
         ? `biber --output-directory="${buildDir}" "${texBase}"`
         : `BIBINPUTS="${texDir}:${srcDir}:" BSTINPUTS="${texDir}:${srcDir}:" bibtex "${texBase}"`
       const bibTool = useBiblatex ? 'biber' : 'bibtex'
+      bibliographyTool = bibTool
       // Remove stale .bbl — if we're here, citations are broken anyway.
       // Prevents format-switch corruption (biblatex↔bibtex cached .bbl).
       if (existsSync(bblPath)) unlinkSync(bblPath)
@@ -1000,9 +1003,9 @@ async function compileLaTeX(ctx) {
       } catch (e) {
         addLog(`pdflatex exited with warnings after ${bibTool} (continuing): ${e.message.split('\n')[0]}`)
       }
-      // If biber still failed, check the output for raw cite keys and warn
+      // Report the tool actually invoked, including the no-.bcf BibTeX path.
       if (bibFailed) {
-        addLog('⚠ Citations may show as raw keys — biber could not process the bibliography')
+        addLog(`⚠ Citations may show as raw keys — ${bibTool} could not process the bibliography`)
       }
     }
   }
@@ -1017,9 +1020,8 @@ async function compileLaTeX(ctx) {
       } catch {}
     }
 
-    // After second pass, re-read log. If MANY citations are undefined (>5),
-    // it's likely biber corruption, not just a few missing keys.
-    // Run one more pass first, then nuclear clean only on mass failure.
+    // Many undefined citations trigger another pass, then Biber recovery when
+    // its control file exists. The count alone does not establish the cause.
     const postSecondLog = readFileSync(logPath, 'utf8')
     const undefinedCites = (postSecondLog.match(/Citation .* undefined/g) || []).length
     if (undefinedCites > 5) {
@@ -1028,7 +1030,9 @@ async function compileLaTeX(ctx) {
       const finalLog = readFileSync(logPath, 'utf8')
       const stillUndefined = (finalLog.match(/Citation .* undefined/g) || []).length
       if (stillUndefined > 5 && existsSync(bcfPath)) {
-        addLog(`${stillUndefined} citations still undefined — clearing PAR cache and retrying`)
+        addLog(`${stillUndefined} citations still undefined — clearing PAR cache and retrying biber`)
+        bibliographyTool = 'biber'
+        citationRecoveryAttempted = true
         // Keep the .bcf (biber's input); clear only stale biber outputs.
         for (const ext of ['.bbl', '.blg', '.run.xml']) {
           const f = join(buildDir, `${texBase}${ext}`)
@@ -1041,16 +1045,18 @@ async function compileLaTeX(ctx) {
         try {
           await run(bibCmd2, { cwd: buildDir, timeout: 60000, env: biberEnv })
           await run(cmd, { cwd: texDir, timeout: 120000, env })
-          addLog('Citation recovery succeeded')
+          addLog('biber recovery command completed — checking citations')
         } catch (e) {
-          addLog(`Citation recovery failed: ${e.message?.split('\n')[0]}`)
+          addLog(`biber recovery failed: ${e.message?.split('\n')[0]}`)
         }
       }
 
       const recoveredLog = readFileSync(logPath, 'utf8')
       const unresolvedAfterRecovery = (recoveredLog.match(/Citation .* undefined/g) || []).length
       if (unresolvedAfterRecovery > 5) {
-        throw new Error(`${unresolvedAfterRecovery} undefined citations after biber recovery`)
+        const attempt = citationRecoveryAttempted ? 'biber recovery'
+          : bibliographyTool ? `${bibliographyTool} and LaTeX passes` : 'LaTeX passes (no bibliography tool ran)'
+        throw new Error(`${unresolvedAfterRecovery} undefined citations after ${attempt}`)
       }
     }
   }
