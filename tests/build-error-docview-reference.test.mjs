@@ -50,9 +50,16 @@ test('reference updates reach only docviews subscribed to ref and preserve their
   ])
 })
 
-test('bottom-right build-error click only retargets ref docviews and does not open an editor', () => {
+// A click on a located error must arrive at the location (chat#9648324). It
+// retargets an open ref docview; with none open, a TeX error centers the
+// canvas on its place and a .qmd error opens a card of its rendered page. It
+// never opens an editor.
+test('bottom-right build-error click goes to the location and does not open an editor', () => {
   const source = readFileSync(new URL('../src/pills/BuildErrorPill.tsx', import.meta.url), 'utf8')
   assert.match(source, /showBuildErrorInReferenceDocviews\(editor, doc\.projectName, err\)/)
+  assert.match(source, /createDocCardBeside\(/)
   assert.doesNotMatch(source, /openInEditor/)
   assert.doesNotMatch(source, /createShape|fleet-source-editor|source-editor/)
+  const reference = readFileSync(new URL('../src/docviewReference.ts', import.meta.url), 'utf8')
+  assert.match(reference, /centerOnPoint\(/)
 })

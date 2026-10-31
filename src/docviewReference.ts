@@ -1,7 +1,7 @@
 import type { Editor } from 'tldraw'
 import type { BuildError } from './useYjsSync'
 import { loadLookup } from './synctexLookup'
-import { lookupSourceLine, SYNCTEX_VIEWBOX_OFFSET } from './synctexAnchor'
+import { lookupSourceLine, pdfToEditorCanvas, SYNCTEX_VIEWBOX_OFFSET } from './synctexAnchor'
 import { PDF_HEIGHT } from './layoutConstants'
 import { buildErrorReferenceFromPosition, updateReferenceDocviews } from '../shared/docview-reference.mjs'
 
@@ -27,5 +27,12 @@ export async function showBuildErrorInReferenceDocviews(
     pageHeight: PDF_HEIGHT,
   }) as DocviewReference | null
   if (!reference) return false
-  return updateReferenceDocviews(editor, reference) > 0
+  if (updateReferenceDocviews(editor, reference) > 0) return true
+  // No ref docview is open: go to the place on the canvas instead, as a
+  // reference clicked in chat does. A click on a located error must arrive
+  // somewhere (Skip, chat#9648324: "it doesn't do shit").
+  const at = entry ? pdfToEditorCanvas(editor, entry.page, entry.x, entry.y) : null
+  if (!at) return false
+  editor.centerOnPoint({ x: at.canvasX, y: at.canvasY }, { animation: { duration: 300 } })
+  return true
 }
