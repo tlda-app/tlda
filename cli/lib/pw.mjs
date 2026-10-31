@@ -1343,6 +1343,31 @@ export function releaseMissVerdict({ found, tabCount, sessionState, session }) {
 // whatever page was previously current (observed: a screenshot landing on a
 // stray blank tab). Returns the confirmed index, or null if unresolved (the
 // caller must NOT forward on null — see the forwarded-verb path).
+// Verify the marker-erased tab at my recorded index is still mine, and
+// return it confirmed-current, or null. Select and CONFIRM by index first,
+// then read the stamp: eval runs against the current tab, so probing before
+// the selection lands could read some other tab's window.name. A stamp read
+// from the confirmed candidate, matched against the nonce only my record
+// holds, is the only acceptance. Shared by selectMyTab (before claiming a
+// fresh tab) and release (before reporting nothing to park): a page that
+// erased the stamp makes the probe miss, never lets another tab be taken
+// for mine.
+function probeMyTab(tabs) {
+  const touch = readMyTouch()
+  const candidate = probeCandidate(tabs, { key: myTabKey(), lastIndex: touch?.lastIndex ?? null })
+  if (!candidate || !touch?.tabNonce) return null
+  let confirmed = candidate.current ? candidate : null
+  for (let i = 0; i < 8 && !confirmed; i++) {
+    pw(['tab-select', String(candidate.index)], { stdio: 'ignore' })
+    spawnSync('sleep', ['0.15'])
+    const now = listTabs().find(t => t.index === candidate.index)
+    if (now?.current) confirmed = now
+  }
+  if (!confirmed) return null
+  const out = pw(['eval', '() => window.name']).stdout || ''
+  return isMyStamp(out, myTabKey(), touch.tabNonce) ? confirmed : null
+}
+
 function selectMyTab() {
   touchMine() // refresh idle clock — every verb runs through here
   let tabs = stableTabs()
@@ -1354,32 +1379,8 @@ function selectMyTab() {
     // exactly what spawned the stray. Fail clean; the agent retries when idle.
     if (tabs.length === 0) return null
     // Before claiming anything: my tab may be present with its marker erased
-    // by navigation (title and URL query are both page-controlled). Probe
-    // exactly one candidate — the tab at my recorded index, never one that
-    // declares another owner — and accept it only if its window.name still
-    // carries this claim's nonce stamp. window.name is page-writable, so
-    // the stamp is matched against the nonce in my record, never against a
-    // title or URL; a page that erased it makes the probe miss and the
-    // claim below take a fresh tab. A miss selects nothing as mine.
-    const touch = readMyTouch()
-    const candidate = probeCandidate(tabs, { key: myTabKey(), lastIndex: touch?.lastIndex ?? null })
-    if (candidate && touch?.tabNonce) {
-      // Select and CONFIRM by index first, then read the stamp: eval runs
-      // against the current tab, so probing before the selection lands
-      // could read some other tab's window.name. A stamp read from the
-      // confirmed candidate is the only acceptance.
-      let confirmed = candidate.current ? candidate : null
-      for (let i = 0; i < 8 && !confirmed; i++) {
-        pw(['tab-select', String(candidate.index)], { stdio: 'ignore' })
-        spawnSync('sleep', ['0.15'])
-        const now = listTabs().find(t => t.index === candidate.index)
-        if (now?.current) confirmed = now
-      }
-      if (confirmed) {
-        const out = pw(['eval', '() => window.name']).stdout || ''
-        if (isMyStamp(out, myTabKey(), touch.tabNonce)) mine = confirmed
-      }
-    }
+    // by navigation (title and URL query are both page-controlled).
+    mine = probeMyTab(tabs)
     if (!mine) {
       let free = freeParkedWindow(tabs)
       if (!free) {
@@ -1894,10 +1895,15 @@ export async function cmdPw(args, repoRoot) {
     if (open) {
       const tabs = listTabs()
       const mine = findMyTab(tabs)
+      // Status does not probe (probing selects a tab), so after an app
+      // erases the marker it cannot certify ownership — but it must not
+      // report "none mine" while the recorded tab is right there. Name the
+      // recorded tab as recorded; verbs re-verify it by nonce before use.
+      const unmarked = !mine ? probeCandidate(tabs, { key: myTabKey(), lastIndex: readMyTouch()?.lastIndex ?? null }) : null
       const parked = tabs.filter(isFreeParkedWindow)
       const tabDecision = pwCanCreateTab({ tabCount: tabs.length, pressure })
       const reuse = parked.length ? `; ${parked.length} parked reusable` : ''
-      console.log(`tabs:    ${tabs.length} open${mine ? ` (mine: #${mine.index})` : ' (none mine yet)'}${reuse}${tabDecision.ok ? '' : ` (new load blocked: ${tabDecision.reason})`}`)
+      console.log(`tabs:    ${tabs.length} open${mine ? ` (mine: #${mine.index})` : unmarked ? ` (recorded tab #${unmarked.index} present, marker erased)` : ' (none mine yet)'}${reuse}${tabDecision.ok ? '' : ` (new load blocked: ${tabDecision.reason})`}`)
       if (mine) console.log(`url:     ${mine.url}`)
     }
     return
@@ -1970,7 +1976,11 @@ export async function cmdPw(args, repoRoot) {
     let missExit = 0
     try {
       const tabs = stableTabs()
-      const mine = findMyTab(tabs)
+      // Marker first, then the same nonce probe selectMyTab uses: a tab
+      // whose marker the app erased is still mine to park, and reporting
+      // "no window of mine" while it sits there would leak it (and the
+      // touch/lease with it) instead of returning it to the pool.
+      const mine = findMyTab(tabs) || probeMyTab(tabs)
       if (mine) {
         // Park, don't close: navigating to about:blank tears down the TLDraw
         // page (reclaims its memory) and clears the marker, returning the window
