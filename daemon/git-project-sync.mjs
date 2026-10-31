@@ -176,6 +176,10 @@ export function createGitProjectSync({
   // recovery settle can both be queued for one save and both run through this
   // chain; the second yields the same revision and must not push it again.
   let lastSubmittedRevision = null
+  // Diagnostic counter so consecutive settle outcomes for this project can
+  // be grouped in the log (a settle that keeps returning without pushing
+  // is otherwise indistinguishable from progress there).
+  let settleCycle = 0
   let configuredRoots = []
   function setDocumentRoots(values = []) {
     configuredRoots = [...new Set(values
@@ -1497,6 +1501,9 @@ export function createGitProjectSync({
   }
 
   async function settle({ explicitOperation = 'unknown' } = {}) {
+    const cycle = ++settleCycle
+    const settleT0 = Date.now()
+    const outcome = (status, revision = null) => log.info?.(`${project}: settle cycle ${cycle} (${explicitOperation}) outcome=${status} revision=${revision ? revision.slice(0, 12) : '-'} in ${Date.now() - settleT0}ms`)
     await adoptWorkBranch()
     // Skip, 2026-08-25: "if you have a daemon-managed branch checked out — it
     // commits, and pushes, and all that shit. otherwise it doesn't."
@@ -1515,10 +1522,11 @@ export function createGitProjectSync({
     // under and nothing to be dirty against. Gating it would stop the browser
     // source editor's path outright, which is the opposite of the repair.
     const branchStatus = await workBranchStatus()
-    if (!branchStatus.ok) return branchStatus
+    if (!branchStatus.ok) { outcome(`branch:${branchStatus.status || 'refused'}`); return branchStatus }
     const previousProposal = await rev(localRef)
     const committed = await commitSettledTree()
-    if (!committed.ok) return committed
+    if (!committed.ok) { outcome(`commit:${committed.status || 'failed'}`); return committed }
+    outcome(`committed members=${committed.members?.length ?? '-'} dropped=${committed.dropped?.length ?? 0} prevProposal=${previousProposal ? previousProposal.slice(0, 12) : '-'}`, committed.revision)
     // Revision-level submit idempotency: one save submits once. This runs
     // inside the serialized chain, so a recovery settle queued behind a watch
     // settle reaches here only after the watch settle has committed — and
@@ -1528,6 +1536,7 @@ export function createGitProjectSync({
     // until headChanged runs. Recorded only on ok, so a failed push (throw)
     // or a WrongHead-derived refusal still retries on the next settle.
     if (committed.revision === lastSubmittedRevision) {
+      outcome('already-submitted', committed.revision)
       return { ok: true, status: 'already-submitted', revision: committed.revision, dropped: committed.dropped }
     }
     const shared = await rev(fetchedRef) || await rev(appliedRef)
@@ -1541,6 +1550,7 @@ export function createGitProjectSync({
         // Restoring accepted bytes supersedes a different local proposal too.
         // Only an unchanged proposal is a no-op; an undo must reach the queue.
         if (!previousTree || previousTree === oursTree.stdout.trim()) {
+          outcome('equal-tree', committed.revision)
           return { ok: true, status: 'equal-tree', revision: committed.revision, dropped: committed.dropped }
         }
       }
@@ -1554,6 +1564,7 @@ export function createGitProjectSync({
     // hands back the chain tip when the tree is the same), so it is the value
     // that makes that next settle 'already-submitted' instead of a duplicate.
     if (submitted?.ok) lastSubmittedRevision = submitted.revision || committed.revision
+    outcome(submitted?.ok ? 'pushed' : `push:${submitted?.status || 'failed'}`, submitted?.revision || committed.revision)
     return { ...submitted, dropped: committed.dropped }
   }
 
