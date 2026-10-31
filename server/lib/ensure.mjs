@@ -686,7 +686,34 @@ async function buildSvgPageNow(ctx, pageNum, target) {
   }
 }
 
-/** Extract lookup.json from <texBase>.synctex.gz. */
+/**
+ * Extract lookup.json from <texBase>.synctex.gz.
+ *
+ * **Not a backfill for old caches, whatever it looks like.** This recipe and
+ * the inline extraction in `buildHistoricalDvi` arrived in the same commit,
+ * 02a1fc71f on 2026-04-22, so the class of cache it would be backfilling --
+ * one built before the inline write existed -- has never existed. Measured on
+ * `bregman-duality`, 2026-10-31: of 49 shadow versions, 48 had never been
+ * compiled and one had both its synctex and its lookup. None had a synctex
+ * without a lookup, which is the only state that reaches here.
+ *
+ * What does reach here is an inline extraction that FAILED, since that one is
+ * wrapped in a try/catch that warns and continues. So this is a second line of
+ * defence, not a migration -- and it is wrong in the same way the first one
+ * was: `texStub` and `synctexDest` below are built from the project's CURRENT
+ * `mainFile`, which across a rename is not what that revision called its
+ * document root. The known cause of inline failure was exactly that rename
+ * case, now fixed, so this path's own version of the bug is currently
+ * unreachable rather than harmless.
+ *
+ * Repairing it is not the one-line change the others were: this recipe works
+ * from `ctx.outDir` and never checks out the tree, so it cannot ask
+ * `historicalMainFile` which name exists at the revision -- that function
+ * answers by looking in the tree. Learning the historical root without the
+ * tree needs a mechanism this file does not have, which is a design question
+ * rather than a fix. Left as found, deliberately, with the reason written
+ * down.
+ */
 async function buildLookup(ctx, target) {
   const { texBase } = decodeTarget(target)
   const mainFile = await targetMainFile(ctx.name, texBase)
