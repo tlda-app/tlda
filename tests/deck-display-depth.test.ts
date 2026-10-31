@@ -61,6 +61,21 @@ test('missing saved or current mapping stays explicitly unavailable, while mappe
   assert.deepEqual(depthContentNotices({}, source, slides), [])
 })
 
+test('unavailable comparison identifies current mapping, saved baseline, or both without blaming depth', () => {
+  const slides = [{ id: 'a' }]
+  const selected = { depth: 3 as const, source: { a: '## A' } }
+  assert.deepEqual(depthContentNotices({ global: selected }, { a: null }, slides), [
+    'Slide source comparison unavailable: slide 1 (depth 3): current source mapping missing.',
+  ])
+  const missingBaseline = { ...selected, source: { a: null } }
+  assert.deepEqual(depthContentNotices({ global: missingBaseline }, { a: '## A' }, slides), [
+    'Slide source comparison unavailable: slide 1 (depth 3): saved baseline missing.',
+  ])
+  assert.deepEqual(depthContentNotices({ global: missingBaseline }, { a: null }, slides), [
+    'Slide source comparison unavailable: slide 1 (depth 3): current source mapping and saved baseline missing.',
+  ])
+})
+
 test('presentation depth hides only explicit bullet levels and keeps source/figures/descriptions', () => {
   const dom = new JSDOM('<div class="reveal"><section class="slide" id="s"><h2>Title</h2><div class="figure-description"><ul><li id="description">Authored description</li></ul></div><figure id="figure"><img src="plot.svg"></figure><ul id="main"><li>Main<ul id="sub"><li>Sub</li></ul></li></ul></section></div>')
   const doc = dom.window.document

@@ -18,12 +18,17 @@ export function depthContentNotices(choice: DeckDepthChoice, sources: Record<str
     const label = `${index + 1} (depth ${selected.depth})`
     // Generated slides (including Quarto's title slide) may have no source
     // heading. Missing attribution is not evidence that content changed.
-    if (sources[id] == null || selected.source[id] == null) unavailable.push(label)
-    else if (selected.source[id] !== sourceAtDepth(sources[id], selected.depth)) changed.push(label)
+    if (sources[id] == null || selected.source[id] == null) {
+      const missing = [
+        ...(sources[id] == null ? ['current source mapping'] : []),
+        ...(selected.source[id] == null ? ['saved baseline'] : []),
+      ]
+      unavailable.push(`${label}: ${missing.join(' and ')} missing`)
+    } else if (selected.source[id] !== sourceAtDepth(sources[id], selected.depth)) changed.push(label)
   })
   return [
     ...(changed.length ? [`Content changed at or above your selected depth: slide ${changed.join(', ')}.`] : []),
-    ...(unavailable.length ? [`Slide source comparison unavailable: slide ${unavailable.join(', ')} has no mapped source in the current deck or your depth selection.`] : []),
+    ...(unavailable.length ? [`Slide source comparison unavailable: slide ${unavailable.join('; slide ')}.`] : []),
   ]
 }
 
