@@ -29,6 +29,7 @@ import { StudentWork } from './classroom/StudentWork'
 import { isSubmissionRef } from './classroom/submissionRoute'
 import { PAGES_FROM, STORE_HTTP } from './activeConfig'
 import { fetchBookCollections, fetchDocConfig, fetchManifest, joinServedBase, type BookCollection, type BookCollectionError, type DocConfig } from './pageSource'
+import { previewHtmlOpeningLinksInNewTabs } from './previewLinkTarget'
 import type { BookMember, DerivedCollectionMember } from './BookContext'
 import { resolveBookMembers } from './bookCollection'
 import { LOG_AGE_CURVE, SpaceTimeDots, type ChangelogCommit } from './overlays/SpaceTimeDots'
@@ -569,7 +570,24 @@ function DocumentApp() {
           <div className="markdown-preview-notice" role="status">
             <strong>Read-only</strong> — {state.file}. This file is outside the document's rendered pages; editing and annotations are unavailable.
           </div>
-          <iframe title={state.title} sandbox="" srcDoc={state.html} />
+          <iframe
+            title={state.title}
+            // A link in here could not be followed at all. `sandbox=""`
+            // forbids navigation, so a click left the frame at
+            // `chrome-error://chromewebdata/` -- reproduced on 2026-10-30 on
+            // both links of a Refine response, while the same URL opened at
+            // browser top level loaded Chrome's PDF viewer. The destination
+            // was never the problem, so no better URL could have fixed it.
+            //
+            // Popups, and only popups: a click opens a new tab and the preview
+            // stays where it was. Scripts, forms and top-level navigation
+            // remain forbidden, so nothing in the document can act on its own
+            // and a new tab needs a real click. Without
+            // `allow-popups-to-escape-sandbox` the opened tab would inherit
+            // this frame's opaque origin and fail the same way.
+            sandbox="allow-popups allow-popups-to-escape-sandbox"
+            srcDoc={previewHtmlOpeningLinksInNewTabs(state.html)}
+          />
         </div>
       )
     case 'loading':
