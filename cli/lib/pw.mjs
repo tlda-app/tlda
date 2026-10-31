@@ -322,12 +322,36 @@ function renewTabLease(tab = null) {
 // to check liveness and warn it before parking.
 export const TOUCH_DIR = join(PW_RUNTIME_DIR, 'pw-touch')
 function touchFile() { return join(TOUCH_DIR, `${myTabKey()}.json`) }
-// My own touch record, or null. selectMyTab reads `lastUrl` back out of it:
-// the marker stamped into title/URL is page-controlled state (see
-// resolveMyTab), so the URL my tab was last confirmed at is also kept here,
-// where the app under test cannot erase it.
+// My own touch record, or null. selectMyTab reads two identity fields back
+// out of it: `lastIndex` (where my tab was last confirmed) and `tabNonce`
+// (the per-claim secret stamped into that tab's window.name). Together they
+// are the durable tab identity: the index says where to look, the nonce —
+// read back from the tab itself — proves it is still the tab I claimed. A
+// URL proves neither (any tab can sit at it), so URLs play no part in
+// ownership.
 function readMyTouch() {
   try { return JSON.parse(readFileSync(touchFile(), 'utf8')) } catch { return null }
+}
+// This claim's nonce, minting and recording one on first use. It dies with
+// the touch record (release/park), so a later claim never matches a stamp
+// left on a recycled tab by an earlier claim of mine.
+function myTabNonce() {
+  const existing = readMyTouch()?.tabNonce
+  if (existing) return existing
+  const nonce = createHash('sha256').update(`${Date.now()}-${process.pid}-${Math.random()}`).digest('hex').slice(0, 16)
+  touchMine({ tabNonce: nonce })
+  return nonce
+}
+// The exact window.name stamp a tab of mine carries, and the check used on
+// probe output. window.name is page-writable state — a page can overwrite
+// or erase it — so it is only ever evidence when read back from the tab at
+// my recorded index and matched against the nonce only my record holds. A
+// page that erases it makes my tab unfindable (fresh claim), never lets
+// another tab be mistaken for mine.
+export function tabStamp(key, nonce) { return nonce ? `pwtab:${key}:${nonce}` : null }
+export function isMyStamp(probeOutput, key, nonce) {
+  const stamp = tabStamp(key, nonce)
+  return !!stamp && typeof probeOutput === 'string' && probeOutput.includes(stamp)
 }
 function touchMine(extra = {}) {
   try {
@@ -1220,7 +1244,7 @@ function reclaimTabs(tabs, { maxIdleMs = PW_STALE_TAB_MS, aggressive = false } =
 // about:blank while they were awake and using it. The claim and the record are
 // the same event, so they are written in the same place.
 function claimCurrentWindow() {
-  const out = pw(['eval', `() => { document.title = 'pwtab=${myTabKey()}'; window.name = 'pwtab:${myTabKey()}'; return 'PWCLAIM_OK'; }`]).stdout || ''
+  const out = pw(['eval', `() => { document.title = 'pwtab=${myTabKey()}'; window.name = '${tabStamp(myTabKey(), myTabNonce())}'; return 'PWCLAIM_OK'; }`]).stdout || ''
   if (!out.includes('PWCLAIM_OK')) return false
   touchMine()
   return true
@@ -1247,30 +1271,39 @@ function isMine(t) {
   return tabMarkerKey(t) === myTabKey() || (!!t.url && t.url.includes(marker)) || (!!t.title && t.title.includes(marker))
 }
 
-// Which tab is key's. The marker is stamped into the title and the goto URL,
-// and BOTH are page-controlled: an app that sets document.title or redirects
-// without preserving unknown query parameters (the fleet app does both)
-// erases it on the first navigation, after which the next verb used to claim
-// a fresh blank tab and orphan the navigated one. The fallbacks keep a
-// navigated tab findable without ever guessing at someone else's:
-//   1. the recorded last-confirmed URL, only when exactly one tab is at it;
-//   2. (in selectMyTab, not here) window.name, which survives same-tab
-//      navigation and is invisible to the app.
-// A live marker always beats the recorded URL, and an ambiguous recorded URL
-// resolves nothing.
-export function resolveMyTab(tabs, { key, lastUrl = null } = {}) {
+// Which tab is key's, by live marker only. The marker is stamped into the
+// title and the goto URL, and BOTH are page-controlled: an app that sets
+// document.title or redirects without preserving unknown query parameters
+// (the fleet app does both) erases it on the first navigation. What finds
+// the tab after that is NOT its URL — a URL is not ownership, and matching
+// one claimed another agent's tab that happened to sit at the recorded
+// address. It is the durable identity in the touch record: probeCandidate
+// names the one tab selectMyTab may probe, and the probe reads that tab's
+// window.name stamp back and matches it against the recorded nonce.
+export function resolveMyTab(tabs, { key } = {}) {
   const marker = `pwtab=${key}`
-  const marked = tabs.find(t => tabMarkerKey(t) === key)
+  return tabs.find(t => tabMarkerKey(t) === key)
     || tabs.find(t => !!t.url && t.url.includes(marker))
     || tabs.find(t => !!t.title && t.title.includes(marker))
-  if (marked) return marked
-  if (!lastUrl) return undefined
-  const atUrl = tabs.filter(t => t.url === lastUrl)
-  return atUrl.length === 1 ? atUrl[0] : undefined
+}
+
+// The single tab a nonce probe may examine: the tab at my recorded index,
+// and only while it does not declare another owner. A tab carrying someone
+// else's marker is never probed and never claimed, whatever its URL or
+// index; a free parked window is pool stock, claimed through the pool path
+// instead. The candidate is a place to LOOK, not a claim — selectMyTab
+// accepts it only when its window.name carries my stamp.
+export function probeCandidate(tabs, { key, lastIndex = null } = {}) {
+  if (!Number.isInteger(lastIndex)) return undefined
+  const candidate = tabs.find(t => t.index === lastIndex)
+  if (!candidate || isFreeParkedWindow(candidate)) return undefined
+  const owner = tabMarkerKey(candidate)
+  if (owner && owner !== key) return undefined
+  return candidate
 }
 
 function findMyTab(tabs) {
-  return resolveMyTab(tabs, { key: myTabKey(), lastUrl: readMyTouch()?.lastUrl || null })
+  return resolveMyTab(tabs, { key: myTabKey() })
 }
 
 // `tab-list` can come back EMPTY during the intermittent snapshot hang even
@@ -1320,15 +1353,32 @@ function selectMyTab() {
     // daemon stayed wedged past its budget. Reading that as "pool exhausted" is
     // exactly what spawned the stray. Fail clean; the agent retries when idle.
     if (tabs.length === 0) return null
-    // Before claiming anything: the CURRENT tab may be mine with its marker
-    // erased by navigation (title and URL query are both page-controlled).
-    // window.name survives same-tab navigation and no app writes it, so a
-    // read-only probe of the current tab settles it without selecting
-    // through anyone else's tabs. A miss falls through to the claim below.
-    const current = tabs.find(t => t.current)
-    if (current && !isFreeParkedWindow(current)) {
-      const out = pw(['eval', '() => window.name']).stdout || ''
-      if (out.includes(`pwtab:${myTabKey()}`)) mine = current
+    // Before claiming anything: my tab may be present with its marker erased
+    // by navigation (title and URL query are both page-controlled). Probe
+    // exactly one candidate — the tab at my recorded index, never one that
+    // declares another owner — and accept it only if its window.name still
+    // carries this claim's nonce stamp. window.name is page-writable, so
+    // the stamp is matched against the nonce in my record, never against a
+    // title or URL; a page that erased it makes the probe miss and the
+    // claim below take a fresh tab. A miss selects nothing as mine.
+    const touch = readMyTouch()
+    const candidate = probeCandidate(tabs, { key: myTabKey(), lastIndex: touch?.lastIndex ?? null })
+    if (candidate && touch?.tabNonce) {
+      // Select and CONFIRM by index first, then read the stamp: eval runs
+      // against the current tab, so probing before the selection lands
+      // could read some other tab's window.name. A stamp read from the
+      // confirmed candidate is the only acceptance.
+      let confirmed = candidate.current ? candidate : null
+      for (let i = 0; i < 8 && !confirmed; i++) {
+        pw(['tab-select', String(candidate.index)], { stdio: 'ignore' })
+        spawnSync('sleep', ['0.15'])
+        const now = listTabs().find(t => t.index === candidate.index)
+        if (now?.current) confirmed = now
+      }
+      if (confirmed) {
+        const out = pw(['eval', '() => window.name']).stdout || ''
+        if (isMyStamp(out, myTabKey(), touch.tabNonce)) mine = confirmed
+      }
     }
     if (!mine) {
       let free = freeParkedWindow(tabs)
@@ -1366,13 +1416,13 @@ function selectMyTab() {
   if (!mine) return null
   // stableTabs already told us which tab is current. Re-listing immediately
   // made every command pay for a second identical daemon round trip.
-  if (mine.current) { touchMine({ lastUrl: mine.url, lastIndex: mine.index }); renewTabLease(mine.index); return mine.index }
+  if (mine.current) { touchMine({ lastIndex: mine.index }); renewTabLease(mine.index); return mine.index }
   pw(['tab-select', String(mine.index)], { stdio: 'ignore' })
   spawnSync('sleep', ['0.15'])
   for (let i = 0; i < 8; i++) {
     const cur = findMyTab(listTabs())
     if (!cur) return null
-    if (cur.current) { touchMine({ lastUrl: cur.url, lastIndex: cur.index }); renewTabLease(cur.index); return cur.index } // confirmed: my page is the current one
+    if (cur.current) { touchMine({ lastIndex: cur.index }); renewTabLease(cur.index); return cur.index } // confirmed: my page is the current one
     pw(['tab-select', String(cur.index)], { stdio: 'ignore' })
     spawnSync('sleep', ['0.15'])
   }
@@ -1385,13 +1435,14 @@ function selectMyTab() {
 
 // After a goto, the navigation may have erased the marker (a redirect
 // dropping the query, the app setting its own title). My tab is still the
-// current one under the lock, so record where it actually landed and stamp
-// window.name, which survives later same-tab navigation — that pair is what
-// resolveMyTab and the selectMyTab probe look for on the next verb.
+// current one under the lock, so record its index and stamp window.name
+// with this claim's nonce — window.name survives later same-tab navigation
+// (though a page may overwrite it), and that index+nonce pair is what the
+// selectMyTab probe verifies on the next verb.
 function restampAfterGoto() {
   const landed = listTabs().find(t => t.current)
-  if (landed) touchMine({ lastUrl: landed.url, lastIndex: landed.index })
-  pw(['eval', `() => { window.name = 'pwtab:${myTabKey()}'; return 'PWNAME_OK'; }`], { stdio: 'ignore' })
+  if (landed) touchMine({ lastIndex: landed.index })
+  pw(['eval', `() => { window.name = '${tabStamp(myTabKey(), myTabNonce())}'; return 'PWNAME_OK'; }`], { stdio: 'ignore' })
 }
 
 // Keep my tab markable: inject pwtab=<key> (and pw=1) into http(s) goto URLs so
