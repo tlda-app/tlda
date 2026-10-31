@@ -363,7 +363,7 @@ export function createSourceRoomDaemon({
   async function createRoom(project, filePath) {
     const room = restoredRoom(project, filePath)
     const { paths, ydoc, ytext } = room
-    let sharedGitStarted = false
+    let sharedGitInFlight = false
     try {
       if (room.writeError) throw new Error(`${project}:${filePath}: retained room could not save its working file: ${room.writeError}`)
       const disk = workingValue(paths.working)
@@ -412,12 +412,13 @@ export function createSourceRoomDaemon({
     // binding, so an omitted `documentRoots` would retain a stale persisted
     // list. The branch decides a room's roots.
     gitSync.bindSource(project, join(paths.root, 'working'), { mainFile: projectRecord?.mainFile || null, documentRoots: [] })
-      sharedGitStarted = true
+      sharedGitInFlight = true
       // Hydrate and reconcile retained room text before it can publish. Startup
       // recovery/settle would otherwise submit the old checkout first.
       await gitSync.sync(projectRecord ? [projectRecord] : [], { prepareOnly: true })
       const stood = await standRoomOnProjectBranch(project, join(paths.root, 'working'))
       if (!stood?.ok) throw new Error(`${project}: ${stood?.reason || stood?.status || 'could not stand on project branch'}`)
+      sharedGitInFlight = false
       const lifecycle = await sourceLifecycleStore(project)
       const currentRevision = await (await lifecycle.gitRepository()).head(project)
       let bootstrapEmpty = false
@@ -435,8 +436,16 @@ export function createSourceRoomDaemon({
           throw new Error(`${project}:${filePath}: unrecorded local text has no verified settled base; room and disk values are retained`)
         }
       }
-      if (currentRevision) await gitSync.headChanged(project, currentRevision)
-      await reconcileOpenRooms(project, lifecycle, currentRevision)
+      if (currentRevision) {
+        sharedGitInFlight = true
+        await gitSync.headChanged(project, currentRevision)
+        sharedGitInFlight = false
+      }
+      const openRooms = await reconcileOpenRooms(project, lifecycle, currentRevision)
+      // Opening this file must not fail because a different file is held.
+      // Each failed room has already retained its bytes and reported its own
+      // error. The requested room still has to pass reconciliation below.
+      if (!openRooms.ok) log.error?.(`[source-room] ${openRooms.error}`)
     // Reconcile a restored room against the revision that is current NOW.
     //
     // Without this a room is frozen at the moment it was first opened. Both
@@ -463,7 +472,10 @@ export function createSourceRoomDaemon({
       recoverSubmission(room)
       return room
     } catch (error) {
-      if (sharedGitStarted) for (const open of rooms.values()) if (open.project === project) holdRoomError(open, error)
+      // A failure in the shared checkout can affect every room. A file-local
+      // base check cannot: opening an invalid include used to persist its error
+      // onto every healthy editor and silently prevent their later saves.
+      if (sharedGitInFlight) for (const open of rooms.values()) if (open.project === project) holdRoomError(open, error)
       ydoc.destroy()
       throw error
     }
@@ -1119,18 +1131,22 @@ export function createSourceRoomDaemon({
 
   async function headChanged(project, revision) {
     return serializedPublication(project, async () => {
+      let lifecycle, currentRevision, result
       try {
-        const lifecycle = await sourceLifecycleStore(project)
-        const currentRevision = await (await lifecycle.gitRepository()).head(project)
-        const result = currentRevision
+        lifecycle = await sourceLifecycleStore(project)
+        currentRevision = await (await lifecycle.gitRepository()).head(project)
+        result = currentRevision
           ? await gitSyncManagerForProject(project).headChanged(project, currentRevision)
           : { ok: true }
-        await reconcileOpenRooms(project, lifecycle, currentRevision)
-        return result
       } catch (error) {
         for (const room of rooms.values()) if (room.project === project) holdRoomError(room, error)
         throw error
       }
+      const reconciled = await reconcileOpenRooms(project, lifecycle, currentRevision)
+      // Reconciliation holds and reports each failing file itself. Preserve
+      // that failure for the caller without applying it to unrelated rooms.
+      if (!reconciled.ok) throw new Error(reconciled.error)
+      return result
     })
   }
 
@@ -1181,7 +1197,7 @@ export function createSourceRoomDaemon({
         failure ||= error?.message || String(error)
       }
     }
-    if (failure) throw new Error(failure)
+    return failure ? { ok: false, error: failure } : { ok: true }
   }
 
   /**
