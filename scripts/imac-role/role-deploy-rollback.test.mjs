@@ -22,9 +22,26 @@ import ts from 'typescript'
 
 const script = new URL('./role-deploy.mjs', import.meta.url)
 const source = fs.readFileSync(script, 'utf8')
-const parsed = ts.createSourceFile('role-deploy.mjs', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
-const functions = parsed.statements.filter(node => ts.isFunctionDeclaration(node) && node.name.text !== 'install')
-  .map(node => node.getText(parsed)).join('\n')
+const functionsFrom = text => {
+  const parsed = ts.createSourceFile('role-deploy.mjs', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  return parsed.statements.filter(node => ts.isFunctionDeclaration(node) && node.name.text !== 'install')
+    .map(node => node.getText(parsed)).join('\n')
+}
+const functions = functionsFrom(source)
+// The receiver as it was before the overlay retirement, read from this
+// repository's own history: the parent of the commit that removed the
+// overlay requirement. The migration rehearsal below runs a deploy under
+// that installed code, because the old receiver is what coordinates the
+// first post-retirement deploy on the real role.
+function preRetirementSource() {
+  const root = resolve(dirname(script.pathname), '../..')
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+  const hit = git('log', '-1', '--format=%H', '-S', 'receiverOverlay requires an explicit name', '--', 'scripts/imac-role/role-deploy.mjs').trim()
+  assert.ok(hit, 'the commit that retired the overlay is in this checkout history (a full-history checkout is required)')
+  const text = git('show', `${hit}^:scripts/imac-role/role-deploy.mjs`)
+  assert.ok(text.includes('function overlay('), 'the parent of the retirement commit carries the overlay receiver')
+  return text
+}
 const receiverPaths = ['server/routes/preview-copy.mjs', 'server/routes/preview-copy.test.mjs']
 const listeners = ['testing', 'preview', 'static', 'executor', 'voice']
 
@@ -80,7 +97,7 @@ function strays(h) {
 }
 const exposure = h => ({ bin: hashTree(join(h.role, 'bin')), config: hashTree(join(h.role, 'config')) })
 
-function fixture(t, { pin, brokerAtC = false } = {}) {
+function fixture(t, { pin, brokerAtC = false, legacyConfig = false } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'tlda-rollback-rehearsal-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const env = isolatedEnv(root)
@@ -134,6 +151,8 @@ function fixture(t, { pin, brokerAtC = false } = {}) {
   try { fs.writeFileSync(join(role, 'config/deepgram.key'), '') } catch (error) { if (error.code !== 'EPERM') throw error; keyFile = false }
   for (const name of ['imac-testing', 'imac-preview']) for (const file of ['server.yaml', 'daemon.yaml']) fs.writeFileSync(join(role, 'config/deployments', name, file), `scratch: ${name}/${file}\n`)
   const config = { testingOrigin: 'https://testing.example.invalid', previewOrigin: 'https://preview.example.invalid', verifySeconds: 1 }
+  // The pre-retirement role's config: the overlay pin the old receiver requires.
+  if (legacyConfig) config.receiverOverlay = { name: 'receiver', file: 'config/overlays/receiver.patch', sha256: sha256(patch) }
   if (pin) config.rollbackStartHold = pin(C, X)
   fs.writeFileSync(join(role, 'config/deploy.json'), JSON.stringify(config))
   for (const name of listeners) fs.writeFileSync(join(role, 'run', `${name}.child.pid`), '123')
@@ -153,7 +172,7 @@ function stamp(h, sha) {
 // command and every git path is confined to the scratch container; the build
 // steps, verifyOnce and verify are replaced; `run` executes only git, the
 // scratch inert role scripts and `node --check` on scratch files.
-function controls(h, from, to, { failCandidate = false, corruptStaged = null, driftDuringStop = null, failWriterStop = null } = {}) {
+function controls(h, from, to, { failCandidate = false, corruptStaged = null, driftDuringStop = null, failWriterStop = null, sourceText = null } = {}) {
   const events = []
   const inside = path => { const full = resolve(String(path)); return full === h.root || full.startsWith(h.root + sep) }
   const need = (what, path) => { if (!inside(path)) throw new Error(`containment: ${what} outside the scratch container: ${path}`); return path }
@@ -204,7 +223,7 @@ function controls(h, from, to, { failCandidate = false, corruptStaged = null, dr
     process: { pid: process.pid, ppid: 1, env: {}, on() {}, stderr: { on() {} }, argv: [] },
     setInterval: () => 0, clearInterval() {}, console, URL,
   })
-  vm.runInContext(functions, context)
+  vm.runInContext(sourceText ? functionsFrom(sourceText) : functions, context)
   Object.assign(context, {
     // Rollback controls keep admission inert; deployment _utils exercises the
     // actual teaching evaluator and receiver through real Git pushes.
@@ -411,6 +430,90 @@ test('legacy overlay bytes that differ from the candidate receiver files are ref
   assert.equal(fs.existsSync(lockPath(h)), false)
   assert.deepEqual(leftovers(h), [])
   assertLegacyState(h, B)
+})
+
+// The migration the retirement actually takes on the role: the OLD installed
+// receiver coordinates the first deploy (it can only apply its overlay to a
+// candidate without the loopback change in source), that candidate installs
+// the new receiver, the operator removes receiverOverlay from deploy.json,
+// and the new receiver then deploys the loopback source over the legacy
+// checkout. A is B plus the new receiver as its role script; D is A plus the
+// loopback receiver bytes committed.
+function migrationCommits(h) {
+  h.git(h.seed, 'checkout', '-b', 'migration', h.shas.B)
+  for (const [path, text] of Object.entries(scriptFiles({ 'role-deploy.mjs': source }))) fs.writeFileSync(join(h.seed, path), text)
+  h.git(h.seed, 'add', '.')
+  h.git(h.seed, 'commit', '-m', 'new receiver, receiver files unchanged')
+  const A = h.git(h.seed, 'rev-parse', 'HEAD')
+  for (const path of receiverPaths) fs.writeFileSync(join(h.seed, path), fs.readFileSync(join(h.seed, path), 'utf8').replace('value = 1', 'value = 2'))
+  h.git(h.seed, 'add', '.')
+  h.git(h.seed, 'commit', '-m', 'loopback receiver in source')
+  const D = h.git(h.seed, 'rev-parse', 'HEAD')
+  h.git(h.seed, 'branch', '-f', 'main', D)
+  fetchInto(h, D)
+  return { A, D }
+}
+
+test('migration: the old installed receiver deploys the new receiver, then the new receiver retires the overlay', async t => {
+  const h = fixture(t, { legacyConfig: true })
+  const { B } = h.shas
+  const old = preRetirementSource()
+  const { A, D } = migrationCommits(h)
+  assertLegacyState(h, B)
+  // Step 1: old receiver code coordinates the deploy and applies its overlay.
+  const step1 = await receive(h, B, A, { sourceText: old })
+  assert.ok(step1.events.includes('apply named receiver overlay'), 'the old receiver applied the overlay to the receiver-only candidate')
+  assert.equal(sha256(fs.readFileSync(join(h.role, 'bin/role-deploy.mjs'))), sha256(source), 'that deploy installed the new receiver script')
+  accept(h, B, A)
+  assertLegacyState(h, A)
+  // The operator config step between the two deploys.
+  const cfgPath = join(h.role, 'config/deploy.json')
+  const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
+  delete cfg.receiverOverlay
+  fs.writeFileSync(cfgPath, JSON.stringify(cfg))
+  // Step 2: the new receiver deploys the loopback source over the legacy checkout.
+  const step2 = await receive(h, A, D)
+  assert.ok(step2.events.some(e => e.includes('legacy receiver overlay: candidate receiver files match')), 'the legacy bytes were proved against the candidate')
+  accept(h, A, D)
+  assertState(h, D)
+  assert.deepEqual(leftovers(h), [])
+})
+
+test('migration: pushing the loopback source straight at the old receiver is refused before anything stops', async t => {
+  const h = fixture(t, { legacyConfig: true })
+  const { B } = h.shas
+  const old = preRetirementSource()
+  const { D } = migrationCommits(h)
+  const actionsBefore = actionsOf(h)
+  const c = controls(h, B, D, { sourceText: old })
+  try {
+    await assert.rejects(c.context.pre(), /apply/, 'the overlay no longer applies to a candidate that already carries the change')
+    assert.equal(c.events.includes('stop role and release ports'), false)
+    assert.equal(c.events.includes('start candidate role'), false)
+  } finally { c.close() }
+  assert.equal(actionsOf(h), actionsBefore)
+  assert.equal(fs.existsSync(lockPath(h)), false)
+  assert.deepEqual(leftovers(h), [])
+  assertLegacyState(h, B)
+})
+
+test('migration: skipping the deploy.json edit is refused by the new receiver at load, before anything stops', async t => {
+  const h = fixture(t, { legacyConfig: true })
+  const { B } = h.shas
+  const old = preRetirementSource()
+  const { A, D } = migrationCommits(h)
+  await receive(h, B, A, { sourceText: old })
+  accept(h, B, A)
+  const actionsBefore = actionsOf(h)
+  const c = controls(h, A, D)
+  try {
+    await assert.rejects(c.context.pre(), /receiverOverlay is retired/)
+    assert.equal(c.events.includes('clone candidate'), false, 'refused at config load, before preparation')
+    assert.equal(c.events.includes('stop role and release ports'), false)
+  } finally { c.close() }
+  assert.equal(actionsOf(h), actionsBefore)
+  assert.equal(fs.existsSync(lockPath(h)), false)
+  assertLegacyState(h, A)
 })
 
 test('a failed rollback cutover without a hold restores C and starts it', async t => {
