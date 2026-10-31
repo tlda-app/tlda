@@ -11,11 +11,20 @@
 // leaving the real document without a usable base: a base inside a comment, a
 // base inside CSS text, `data-target` read as `target`, and an href-only base
 // left untouched. What matters is the element the browser ends up with.
+//
+// In `tests/` rather than beside the source, following
+// tests/shadow-overlay-deck-offset.test.tsx: `src` is the browser project,
+// type-checked by `tsc -b` with `types: ["vite/client"]` and no node types, so
+// `node:test`, `node:assert` and an untyped `jsdom` do not compile there. That
+// is not a lint nicety -- it rejected the deploy of 480dea27a outright. `tests`
+// is in the suite runner's TEST_DIRS and `src` is not, so this file is also
+// actually discovered by `node bin/run-test-suite.mjs`, which the version under
+// `src` never was.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 
-import { previewHtmlOpeningLinksInNewTabs } from './previewLinkTarget'
+import { previewHtmlOpeningLinksInNewTabs } from '../src/previewLinkTarget'
 
 // The function asks `globalThis` for the parser the browser would use; under
 // Node there is none, so the test supplies the same implementation it asserts
