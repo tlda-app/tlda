@@ -530,6 +530,15 @@ export function createSourceRoomDaemon({
            sameValue(disk, headValue) && !sameValue(disk, incoming) && room.workingRevision !== guard.revision)) {
         throw new Error(`${room.project}:${room.filePath}: working file and retained room text differ without a common materialized base; both values are retained`)
       }
+      // A commit for another file can change this checkout's guarded HEAD.
+      // It does not choose a side for an already-held, marker-free draft.
+      // Explicit resolution materialization clears the hold before returning
+      // here; identical accepted bytes also leave nothing to resolve.
+      if (room.blocked && !room.guardedPending && !sameValue(current, incoming)) {
+        room.heldRevision = revision || null
+        persistRoom(room)
+        return { ok: true, conflicted: true, held: true, pending: true, incoming }
+      }
       if (guard.present && guard.revision !== revision && !sameValue(current, incoming)) {
         const laterOrdinary = Boolean(room.submission && !sameValue(current, headValue))
         room.heldRevision = revision || null
@@ -984,9 +993,15 @@ export function createSourceRoomDaemon({
       await clearAlignedRoom(room, reconciled.incoming, accepted)
       return
     }
+    if (room.submission?.state === 'queued' && room.submission.submittedRevision
+        && room.submission.expectedRevision === (accepted || null)
+        && sameValue(roomValue(room), { present: room.submission.workingPresent, text: room.submission.content })) return
     room.queued = false
-    if (!room.submission) room.submission = newSubmission(room)
+    if (!room.submission || !sameValue(roomValue(room), {
+      present: room.submission.workingPresent, text: room.submission.content,
+    })) room.submission = newSubmission(room)
     const submission = room.submission
+    submission.expectedRevision = accepted || null
     if (submission.state === 'retry_wait' && submission.nextAttemptAt && Date.parse(submission.nextAttemptAt) > Date.now()) {
       armSubmission(room, Date.parse(submission.nextAttemptAt) - Date.now())
       return
@@ -1003,10 +1018,25 @@ export function createSourceRoomDaemon({
       room.sourceManifest = sourceManifest
       persistRoom(room)
       const gitSync = gitSyncManagerForProject(room.project)
-      if (room.workingPresent) await trackRoomFile(room.project, room.paths.working)
-      gitSync.queuePaths(room.project, [room.filePath])
+      const submitted = await gitSync.submitRoomFiles(room.project, {
+        files: submission.workingPresent ? [{ path: room.filePath, content: Buffer.from(submission.content) }] : [],
+        deletedFiles: submission.workingPresent ? [] : [room.filePath],
+        expectedRevision: accepted || null,
+        hasExpectedRevision: true,
+        materialize: false,
+      })
+      if (!submitted?.ok) throw new Error(submitted?.reason || `${room.project}: save was refused (${submitted?.status || 'unknown'})`)
       submission.state = 'queued'
+      submission.submittedRevision = submitted.revision
       rememberPublishedText(room, submission.contentHash)
+      // Socket edits can continue while Git is constructing the snapshot.
+      // Keep them dirty and arm their own ordinary save, rather than treating
+      // the older submitted bytes as the current buffer.
+      if (!sameValue(roomValue(room), { present: submission.workingPresent, text: submission.content })) {
+        room.submission = newSubmission(room)
+        room.queued = true
+        armSubmission(room, pushDelayMs)
+      }
       persistRoom(room)
       log.info?.(`[source-room] ${room.project}:${room.filePath} flush stages: head ${stageHead - stage0}ms, reconcile ${stageReconcile - stageHead}ms, queue ${Date.now() - stageReconcile}ms (total ${Date.now() - stage0}ms to queued)`)
       broadcast(room, { type: 'status', status: 'queued', sourceRevision: room.heldRevision, building: true })
@@ -1206,48 +1236,6 @@ export function createSourceRoomDaemon({
       }
     }
     return failure ? { ok: false, error: failure } : { ok: true }
-  }
-
-  /**
-   * Stage a file the room wrote, so the settle can see it.
-   *
-   * `settledCommit` stages TRACKED changes only -- `d60d18573` removed `add -A`
-   * because the app does not stage files in a repository it does not own, and
-   * the accepted cost is that a person's new file waits for their `git add`.
-   * A room has no author to run it: its tree is a projection of a Yjs document.
-   * So a project whose FIRST file came from the editor stalled at
-   * `empty-checkout` forever -- nothing tracked, empty tree, refused on every
-   * settle.
-   *
-   * `track-path` is the verb that already exists for this, and it is the same
-   * one the adopt-a-root path uses. It refuses anything outside the repository
-   * and is a no-op for a file already tracked, so this is safe to call on every
-   * flush. Deletions still ride the settle's `add -u`; a person's checkout is
-   * untouched, because nothing here runs against one.
-   */
-  async function trackRoomFile(project, absolutePath) {
-    let answer
-    try {
-      answer = await gitSyncManagerForProject(project)
-        .remoteOperation(project, 'track-path', { path: absolutePath })
-    } catch (error) {
-      throw new Error(`${project}: could not stage ${absolutePath}: ${error?.message || error}`)
-    }
-    // ANSWERED IS NOT STAGED. `trackPath` returns `{ inRepo: false }` WITHOUT
-    // throwing when the path does not textually match git's `--show-toplevel`
-    // -- a realpath difference is enough -- so a try/catch alone reports success
-    // while the file sits untracked. Caught while writing this: the file stayed
-    // `?? main.md` and nothing raised.
-    //
-    // THROWN, not logged. The bytes are already persisted to the room's tree and
-    // its Yjs document, so nothing is lost by failing here, and `flushRoom`'s
-    // catch schedules a retry. Warning and carrying on is what makes a caller
-    // answer `queued` for a file that can never be committed -- the document
-    // then never appears and the only trace is a log line nobody reads.
-    if (!answer?.tracked) {
-      throw new Error(`${project}: ${absolutePath} was not staged (${JSON.stringify(answer)}) — it cannot become a revision`)
-    }
-    return answer
   }
 
   async function clearAlignedRoom(room, incoming, revision) {

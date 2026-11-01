@@ -90,7 +90,7 @@ export function describeRecoveryProbeFailure({ project, sourceDir, error, observ
     + `(recovery probe failed at ${when}): ${detail}`
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, recoveryOperation = 'unknown', syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, automaticEdits = true, recoveryOperation = 'unknown', syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
   const recordSourceTiming = createSourceTimingLog(log)
 
@@ -188,6 +188,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   function finishStartup(runtime) {
+    // A source-room owner reconciles its durable drafts before submitting an
+    // explicit snapshot. Startup must not publish the retained working tree.
+    if (!automaticEdits) return Promise.resolve(runtime)
     if (!runtimeIsActive(runtime)) return Promise.resolve(runtime)
     if (runtime.startupRecovery) return runtime.startupRecovery
     if (runtime.startupStarted) return Promise.resolve(runtime)
@@ -340,7 +343,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       recoverySweepInFlight = false
     }
   }
-  const recoveryTimer = fetchViewing ? setInterval(() => { void recoverySweep() }, Math.max(250, Number(recoverySweepMs) || 1500)) : null
+  const recoveryTimer = automaticEdits && fetchViewing ? setInterval(() => { void recoverySweep() }, Math.max(250, Number(recoverySweepMs) || 1500)) : null
   recoveryTimer?.unref?.()
 
   function load() { try { return JSON.parse(fs.readFileSync(bindingsFile, 'utf8')) || {} } catch { return {} } }
@@ -784,7 +787,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // No await separates this check from watcher creation and insertion.
     // A removed reservation therefore cannot publish a runtime after teardown.
     try { assertCurrentStart(item, reservation) } catch (error) { cluster.close(); throw error }
-    try {
+    if (automaticEdits) try {
       watcher = createRuntimeSourceWatcher({
         sourceDir: item.sourceDir,
         watchedMembers,
@@ -998,8 +1001,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     runtimes.delete(project)
     runtime?.cancelBranchRefusal()
     runtime?.cluster.close()
-    runtime?.indexWatcher.close()
-    runtime?.watcher.close()
+    runtime?.indexWatcher?.close()
+    runtime?.watcher?.close()
     if (runtime?.remoteTimer) clearInterval(runtime.remoteTimer)
     recoveryProbeFailures.delete(project)
     delete all[project]
@@ -1075,6 +1078,13 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // A cold source room must observe this head before publishing its retained
     // checkout. The room owner reconciles text after this mirror operation.
     const runtime = await start(item, { prepareOnly: preserveAcceptedBuildTree })
+    if (!automaticEdits) {
+      // Persisted room text includes genuine held drafts. Neither the open
+      // cluster nor post-mirror dirt is permission to publish those bytes.
+      const result = await runtime.sync.headChanged(revision)
+      await runtime.refreshWatchedMembers()
+      return result
+    }
     const result = await runtime.cluster.serializeMirror(
       () => runtime.sync.headChanged(revision),
       // Ordinary settles capture tracked edits, including staged additions.
@@ -1148,12 +1158,12 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
    * pin check and this call. No watcher settle is scheduled here: the submit
    * is synchronous and its revision is recorded, so the watcher's echo dedups.
    */
-  async function submitRoomFiles(project, { files = [], deletedFiles = [], expectedRevision = undefined, hasExpectedRevision = false, canMaterialize = null, onMaterialized = null } = {}) {
+  async function submitRoomFiles(project, { files = [], deletedFiles = [], expectedRevision = undefined, hasExpectedRevision = false, canMaterialize = null, onMaterialized = null, materialize = true } = {}) {
     const item = record(project)
     if (!item) throw new Error(`project ${project} is not bound on this daemon`)
     if (item.sourceOwner) throw new Error(`projection ${project} has no room files; source owner ${item.sourceOwner} owns the checkout`)
     const runtime = await start(item)
-    const result = await runtime.sync.submitRoomFiles({ files, deletedFiles, expectedRevision, hasExpectedRevision, canMaterialize, onMaterialized })
+    const result = await runtime.sync.submitRoomFiles({ files, deletedFiles, expectedRevision, hasExpectedRevision, canMaterialize, onMaterialized, materialize })
     await runtime.refreshWatchedMembers()
     return result
   }
@@ -1354,6 +1364,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   function queuePaths(project, paths = []) {
+    if (!automaticEdits) throw new Error(`${project}: the source-room owner must submit reconciled file snapshots`)
     const runtime = runtimes.get(project)
     if (!runtime) throw new Error(`project ${project} is not watched on this daemon`)
     for (const rel of paths) runtime.cluster.note(path.join(runtime.item.sourceDir, rel))
@@ -1368,12 +1379,12 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const closing = [...runtimes.values()]
     // Invalidate the entire batch before the first asynchronous watcher close.
     runtimes.clear()
-    for (const runtime of closing) runtime.indexWatcher.close()
+    for (const runtime of closing) runtime.indexWatcher?.close()
     for (const runtime of closing) {
       runtime.cancelBranchRefusal()
       runtime.cluster.close()
       if (runtime.remoteTimer) clearInterval(runtime.remoteTimer)
-      await runtime.watcher.close()
+      await runtime.watcher?.close()
     }
   }
 

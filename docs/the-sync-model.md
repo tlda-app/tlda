@@ -140,6 +140,15 @@ A room is brought up to date by exactly one function,
 - it was **closed** and is being reopened — `createRoom` reconciles the restored
   snapshot against the revision that is current now
 
+Persisting a room is not permission to publish it: the working tree also holds
+unresolved drafts. The room owner reconciles an ordinary save and submits that
+file's immutable snapshot through `submitRoomFiles`, pinned to the accepted
+revision. The snapshot leaves live typing intact and preserves other drafts in
+local history without publishing them. Explicit resolution requests still
+materialize their chosen files. The source-room manager therefore has no
+independent filesystem, index, startup or mirror-triggered publication; normal
+machine checkout managers keep their automatic edit settlement.
+
 **It merges, it does not overwrite.** A room can hold text the person typed and
 has not saved; a three-way merge against the revision the room was holding keeps
 both sides and marks the room blocked if they genuinely conflict.

@@ -37,8 +37,10 @@ function setup(t) {
       sync: async () => { if (syncError) throw new Error(syncError) },
       standOnWorkBranch: async () => ({ ok: true }),
       headChanged: async () => ({ ok: true }),
-      remoteOperation: async () => ({ tracked: true }),
-      queuePaths: (_project, paths) => queued.push(...paths),
+      submitRoomFiles: async (_project, { files, deletedFiles }) => {
+        queued.push(...files.map(file => file.path), ...deletedFiles)
+        return { ok: true, revision }
+      },
     }),
     serializedPublication: async (_project, operation) => operation(),
     pushDelayMs: 60000,

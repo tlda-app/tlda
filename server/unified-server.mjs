@@ -321,6 +321,9 @@ function sourceRoomGitManager(project) {
     bindingsFile: join(getProjectDir(project), '.source-room', 'git-bindings.json'),
     daemonId: sourceRoomDaemonKey(project),
     preserveAcceptedBuildTree: true,
+    // Room persistence includes unpublished conflicts. Only its reconciled
+    // file transaction may publish; disk/index/startup/mirror are not choices.
+    automaticEdits: false,
     // This manager owns only persisted source-room edit transactions. Machine
     // daemon recovery has no such origin evidence and stays unknown.
     recoveryOperation: 'edit',

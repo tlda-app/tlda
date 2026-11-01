@@ -1676,7 +1676,8 @@ export function createGitProjectSync({
     }
   }
 
-  async function submitRoomFiles({ files = [], deletedFiles = [], expectedRevision = undefined, hasExpectedRevision = false, canMaterialize = null, onMaterialized = null } = {}) {
+  async function submitRoomFiles({ files = [], deletedFiles = [], expectedRevision = undefined, hasExpectedRevision = false, canMaterialize = null, onMaterialized = null, materialize = true } = {}) {
+    if (!materialize && !hasExpectedRevision) throw new Error('a room snapshot requires a fixed accepted revision')
     if (canMaterialize !== null && typeof canMaterialize !== 'function') throw new Error('canMaterialize must be a synchronous function')
     if (onMaterialized !== null && typeof onMaterialized !== 'function') throw new Error('onMaterialized must be a synchronous function')
     const mayMaterialize = change => {
@@ -1720,7 +1721,7 @@ export function createGitProjectSync({
     // Accepted equality alone cannot prove effect — the room may hold pending
     // Y under a request for accepted X, and that request must still write X
     // with Y preserved in the baseline. Read-only either way.
-    if (hasExpectedRevision && pin !== null) {
+    if (materialize && hasExpectedRevision && pin !== null) {
       try {
         const entries = new Map()
         for (const record of (await git(['ls-tree', '-r', '-z', pin])).stdout.split('\0').filter(Boolean)) {
@@ -1815,7 +1816,7 @@ export function createGitProjectSync({
     // request covers are carried through the request overlay, and anything
     // else refuses. Anything unguarded chains on the baseline.
     const requested = new Set([...files.map(file => file.path), ...deletedFiles])
-    const needMerge = Boolean(hasExpectedRevision && pin !== null && baseline && baseline !== pin)
+    const needMerge = Boolean(materialize && hasExpectedRevision && pin !== null && baseline && baseline !== pin)
     let seed = baseline
     let seedTree = null
     const parents = []
@@ -1827,6 +1828,10 @@ export function createGitProjectSync({
       seed = baseline
       parents.push(baseline)
     }
+    // An ordinary snapshot publishes only its approved paths over the fixed
+    // accepted head. Other durable room drafts remain preservation history,
+    // never implicit resolutions or part of this proposal's source tree.
+    if (!materialize) seed = pin
     if (!needMerge) {
       if (seed) seedTree = (await git(['rev-parse', `${seed}^{tree}`])).stdout.trim()
       else seedTree = EMPTY_TREE
@@ -2002,7 +2007,7 @@ export function createGitProjectSync({
       // the baseline snapshot — is left untouched on disk. The real index is
       // brought to the candidate afterwards with the existing `reset --mixed`
       // (same gate as `commitSettledTree`), which touches no workdir bytes.
-      if (await currentBranchRef() === workBranchRef) {
+      if (materialize && await currentBranchRef() === workBranchRef) {
         // Requested paths: the explicit instruction wins unconditionally — no
         // changed-set filter. A requested path the baseline captured at
         // request bytes may have drifted after the snapshot; the request
@@ -2127,6 +2132,7 @@ export function createGitProjectSync({
         // status reports MM. Disk untouched.
         await git(['reset', '-q', '--mixed'])
       }
+      if (!materialize && await currentBranchRef() === workBranchRef) await git(['reset', '-q', '--mixed'])
       // THE SUBMITTED IDENTITY, not the branch commit. The settle path dedups on the revision it
       // pushes; this compared the candidate, so a watcher echo of a room submit could resubmit the
       // same revision under a different comparison.
