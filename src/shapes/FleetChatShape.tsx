@@ -7944,6 +7944,10 @@ function FleetChatInner({ shape }: { shape: any }) {
         // that preventDefaults every contextmenu in its subtree, so without
         // this a real `<a href>` loses Copy Link. Stopping here, inside the
         // panel, leaves tldraw's menu untouched everywhere else.
+        // Its canvas also synthesizes a context menu from right-pointer-up,
+        // so the link's pointer gesture must stay inside the panel too.
+        onPointerDown={(event) => { if (event.button === 2) allowNativeLinkContextMenu(event) }}
+        onPointerUp={(event) => { if (event.button === 2) allowNativeLinkContextMenu(event) }}
         onContextMenu={allowNativeLinkContextMenu}
         className={`fleet-shape fleet-chat-shape${shape.type === MINI_CHAT_TYPE ? ' mini-chat-shape' : ''}${readabilityProfile.faint ? ' fleet-faint' : ''}${penActive ? ' fleet-pen-mode' : ''}${highlighterActive ? ' fleet-highlight-mode' : ''}`}
         style={{
