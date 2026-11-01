@@ -94,7 +94,7 @@ function mountHover(fetcher, events = [], previewBounds = null) {
   const end = source.indexOf('\n  }, [chatLogEl', start)
   assert.ok(start > 0 && end > start)
   const body = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 })
-  const dom = new JSDOM('<div id="log"><a class="ref-chip" data-token="chat#101"><span>chat#101</span></a></div>')
+  const dom = new JSDOM('<div id="log"><a class="ref-chip" data-token="chat#101"><span>chat#101</span></a></div>', { url: 'https://app.example.test/?project=course' })
   const { document, Node } = dom.window
   if (previewBounds) {
     const getBounds = dom.window.HTMLElement.prototype.getBoundingClientRect
@@ -117,6 +117,7 @@ function mountHover(fetcher, events = [], previewBounds = null) {
     renderChatLine, convertChatEvent, fetch: fetcher,
     ...preview,
     loadReferencePreview: (...args) => preview.loadReferencePreview(...args, fetcher),
+    loadDocumentLinkPreview: (...args) => preview.loadDocumentLinkPreview(...args, fetcher),
   }
   const cleanup = new Function(...Object.keys(deps), body)(...Object.values(deps))
   const fire = (type, relatedTarget = null, target = chip) => target.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, relatedTarget }))
@@ -232,4 +233,44 @@ test('a preview at the viewport edge stays within reach instead of clipping its 
   assert.equal(popover.style.bottom, 'auto')
   assert.equal(popover.style.boxSizing, 'border-box')
   ui.cleanup()
+})
+
+test('document hover distinguishes a real page from a missing page without changing its source location', async () => {
+  for (const status of [200, 404]) {
+    const requests = []
+    const ui = mountHover(async (url, options) => {
+      requests.push({ url, options })
+      return { ok: status === 200, status }
+    })
+    ui.chip.className = 'ref-chip ref-chip-doc ref-chip-place'
+    delete ui.chip.dataset.token
+    ui.chip.dataset.docUrl = '/docs/course/chapters/lesson.html'
+    ui.chip.dataset.line = '42'
+    ui.enter(); await ui.tick()
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].url, 'https://app.example.test/docs/course/chapters/lesson.html#L42')
+    assert.equal(requests[0].options.method, 'HEAD')
+    assert.equal(requests[0].options.credentials, 'same-origin')
+    assert.equal(ui.chip.dataset.linkState, status === 200 ? 'available' : 'unavailable')
+    assert.match(ui.document.querySelector('.chip-hover-popover').textContent, status === 200 ? /Document available/ : /unavailable \(HTTP 404\)/)
+    assert.equal(ui.chip.dataset.docUrl, '/docs/course/chapters/lesson.html')
+    assert.equal(ui.chip.dataset.line, '42')
+    ui.leave(); await ui.tick()
+    assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+    ui.cleanup()
+  }
+})
+
+test('a document check does not request external, credential-bearing or historical rendering paths', async () => {
+  let calls = 0
+  for (const href of ['https://elsewhere.example.test/docs/course/lesson.html', '/docs/course/history/shadow-abcdef0/quarto/lesson.html', '/docs/course/lesson.html?token=private', 'https://user:secret@app.example.test/docs/course/lesson.html', '/docs/course/%zz.html']) {
+    const result = await preview.loadDocumentLinkPreview(href, 'https://app.example.test/', () => { calls++; throw Error('Unexpected request') })
+    assert.equal(result.state, 'unknown')
+    assert.doesNotMatch(result.html, /private|secret/)
+  }
+  assert.equal(calls, 0)
+  const result = await preview.loadDocumentLinkPreview('/docs/course/lesson.html', 'https://app.example.test/', async () => { throw Error('Network unavailable') })
+  assert.equal(result.state, 'unknown')
+  assert.match(result.html, /Availability check failed: Network unavailable/)
+  assert.doesNotMatch(result.html, /Document unavailable/)
 })

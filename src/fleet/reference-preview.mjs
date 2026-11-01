@@ -46,3 +46,40 @@ export async function loadReferencePreview(eventRef, searchRef, liveEvents, ctx,
     return `<div class="reference-preview-unavailable">Reference ${esc(reference.canonical)} unavailable (${esc(error.message)}).</div>`
   }
 }
+
+/** Check only a hovered current document, never a writer/rendering endpoint. */
+export function documentLinkTarget(value, baseUrl) {
+  try {
+    const base = new URL(baseUrl)
+    const target = new URL(value, base)
+    if (target.origin !== base.origin || !/^https?:$/.test(target.protocol)
+      || !target.pathname.startsWith('/docs/')
+      || target.username || target.password || target.search) return null
+    return target.href
+  } catch { return null }
+}
+
+export async function loadDocumentLinkPreview(value, baseUrl, fetcher = fetch) {
+  const destination = documentLinkTarget(value, baseUrl)
+  if (!destination) return { state: 'unknown', html: '<div>Document availability cannot be checked here.</div>' }
+  const result = (state, label) => ({ state, destination, label,
+    html: `<div class="document-link-destination">${esc(destination)}</div><div${state === 'unavailable' ? ' class="reference-preview-unavailable"' : ''}>${esc(label)}</div>` })
+  let path
+  try { path = decodeURIComponent(new URL(destination).pathname) }
+  catch { return result('unknown', 'Document address could not be decoded.') }
+  if (path.includes('/history/'))
+    return result('unknown', 'Historical document availability was not checked.')
+  let state = 'unknown'
+  let label = 'Could not check document availability.'
+  try {
+    const response = await fetcher(destination, {
+      method: 'HEAD', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    })
+    state = response.ok ? 'available' : 'unavailable'
+    label = response.ok ? 'Document available.' : `Document unavailable (HTTP ${response.status}).`
+  } catch (error) {
+    label = `Availability check failed: ${error?.name === 'TimeoutError' ? 'request timed out after 5 seconds' : error?.message || 'network request failed'}.`
+  }
+  return result(state, label)
+}

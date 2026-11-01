@@ -82,7 +82,7 @@ import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequest, threadWindow } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
 import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../../shared/canonical-references.mjs'
-import { loadReferencePreview, referenceTimeHtml, renderReferencePreview } from '../fleet/reference-preview.mjs'
+import { loadDocumentLinkPreview, loadReferencePreview, referenceTimeHtml, renderReferencePreview } from '../fleet/reference-preview.mjs'
 import { isTerminalAvailableForAgent } from '../fleet/fleet-chat-visibility.mjs'
 import type { Suggestion } from '../fleet-data-adapter'
 import { dropPillOnTarget, chatInsertBus, filterDropPreview, chipContentStore } from './FleetPillShape'
@@ -4867,7 +4867,7 @@ function FleetChatInner({ shape }: { shape: any }) {
 
     async function onChipOver(e: MouseEvent) {
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
-      const chip = (e.target as HTMLElement).closest('.ref-chip[data-token], .apply-ref[data-token]') as HTMLElement | null
+      const chip = (e.target as HTMLElement).closest('.ref-chip[data-token], .apply-ref[data-token], .ref-chip-place[data-doc-url]') as HTMLElement | null
       if (!chip) return
       if (e.relatedTarget instanceof Node && chip.contains(e.relatedTarget)) return
       // Don't handle annotation chips here (they use AnnotationViewer)
@@ -4879,6 +4879,20 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (hoverSeq !== chipHoverSeq) return
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
       if (!chip.matches(':hover')) return
+      if (chip.classList.contains('ref-chip-place')) {
+        const href = (chip.dataset.docUrl || '') + (chip.dataset.line ? `#L${chip.dataset.line}` : '')
+        const result = await loadDocumentLinkPreview(href, window.location.href)
+        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !chip.matches(':hover')) return
+        chip.dataset.linkState = result.state
+        const popover = document.createElement('div')
+        popover.className = 'chip-hover-popover fleet-chat-shape'
+        popover.innerHTML = result.html
+        const chipRect = chip.getBoundingClientRect()
+        Object.assign(popover.style, { position: 'fixed', left: `${chipRect.left}px`,
+          bottom: `${window.innerHeight - chipRect.top + 4}px`, zIndex: '10000' })
+        mountChipPreview(popover)
+        return
+      }
       const token = chip.getAttribute('data-token') || ''
       const canonicalEvent = parseCanonicalEventReference(chip.dataset.canonicalEventRef || token)
       const canonicalSearch = parseCanonicalSearchReference(token)
@@ -4980,7 +4994,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
 
     function onChipOut(e: MouseEvent) {
-      const chip = (e.target as HTMLElement).closest('.ref-chip[data-token], .apply-ref[data-token]')
+      const chip = (e.target as HTMLElement).closest('.ref-chip[data-token], .apply-ref[data-token], .ref-chip-place[data-doc-url]')
       if (!chip) return
       const related = e.relatedTarget as HTMLElement | null
       if (related instanceof Node && chip.contains(related)) return

@@ -3513,6 +3513,13 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   max-height: 200px;
   overflow-y: auto;
 }
+.document-link-destination {
+  overflow-wrap: anywhere;
+}
+.ref-chip-place[data-link-state="unavailable"],
+.chip-hover-popover .reference-preview-unavailable {
+  color: var(--red, #e55);
+}
 .fleet-chat-shape .ref-chip .ref-chip-preview {
   display: none;
   position: absolute;
