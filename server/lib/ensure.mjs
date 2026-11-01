@@ -431,6 +431,20 @@ const RECIPES = [
   },
 
   // ── <texBase>-lookup.json ─────────────────────────────────────────────────
+  // Declared for its DEPENDENCY, not for a build of its own: naming the
+  // synctex here is what makes asking for a lookup pull the whole chain, and
+  // `isStale` treats a historical dvi or synctex as stale while its lookup is
+  // missing or deficient. So the ordinary repair for an absent lookup is a
+  // full recompile, which writes it inline from the document root that
+  // revision actually carries.
+  //
+  // There used to be a second extraction here, described as a backfill for
+  // caches predating the inline write. No such cache ever existed -- this
+  // recipe and the inline write arrived in the same commit, 02a1fc71f -- and
+  // it rebuilt the .tex path from the project's CURRENT mainFile, so across a
+  // rename it retried a failed extraction with a worse input than the attempt
+  // that had just failed. Measured on `bregman-duality`: of 49 shadow
+  // versions, none was in the only state that reached it.
   {
     match: /^.+-lookup\.json$/,
     deps: (target) => {
@@ -438,7 +452,14 @@ const RECIPES = [
       return [`${texBase}.synctex.gz`]
     },
     build: async (ctx, target) => {
-      await buildLookup(ctx, target)
+      // Reached only when the chain above ran and still produced no usable
+      // lookup, which the inline extraction now refuses to do quietly.
+      throw new Error(
+        `[ensure] ${target} is missing for ${ctx.name}${ctx.version ? '@' + ctx.version : ''} after its ` +
+        `synctex was built: the lookup is written by the historical compile, from the document root that ` +
+        `revision carries, and there is no second way to produce it. Expected it at ` +
+        `${artifactPath(ctx, target)}.`,
+      )
     },
   },
 
@@ -602,6 +623,11 @@ async function buildHistoricalDvi(ctx) {
     const srcTexFile = join(tmpSrc, historicalRoot)
     const lookupPath = artifactPath(ctx, `${texBase}-lookup.json`)
     if (synctexPath && existsSync(srcTexFile)) {
+      // Loud. This used to warn and continue, which left a version that
+      // compiled and rendered and had no line mapping -- the compare column
+      // placed against nothing, with the reason in a log nobody reads. The
+      // lookup is not an optional extra of a historical build; it is the
+      // half that makes the render navigable.
       try {
         await execAsync(
           `node "${join(SCRIPTS_DIR, 'extract-synctex-lookup.mjs')}" "${srcTexFile}" "${lookupPath}"`,
@@ -609,7 +635,12 @@ async function buildHistoricalDvi(ctx) {
         )
         console.log(`[ensure] ${texBase}-lookup.json ready for ${ctx.name}@${ctx.version}`)
       } catch (e) {
-        console.warn(`[ensure] lookup extraction failed for ${ctx.name}@${ctx.version}: ${e.message.split('\n')[0]}`)
+        throw new Error(
+          `[ensure] could not extract ${texBase}-lookup.json for ${ctx.name}@${ctx.version}: ` +
+          `the document root at that revision is ${historicalRoot} (read from ${srcTexFile}), ` +
+          `its synctex is ${synctexPath}, and extract-synctex-lookup.mjs reported: ` +
+          `${String(e?.stderr || e?.message || e).trim().split('\n').slice(0, 5).join(' / ')}`,
+        )
       }
     }
 
@@ -683,67 +714,6 @@ async function buildSvgPageNow(ctx, pageNum, target) {
     } catch (e) {
       console.warn(`[ensure] image patching failed for ${ctx.name} ${texBase} p${pageNum}: ${e.message.split('\n')[0]}`)
     }
-  }
-}
-
-/**
- * Extract lookup.json from <texBase>.synctex.gz.
- *
- * **Not a backfill for old caches, whatever it looks like.** This recipe and
- * the inline extraction in `buildHistoricalDvi` arrived in the same commit,
- * 02a1fc71f on 2026-04-22, so the class of cache it would be backfilling --
- * one built before the inline write existed -- has never existed. Measured on
- * `bregman-duality`, 2026-10-31: of 49 shadow versions, 48 had never been
- * compiled and one had both its synctex and its lookup. None had a synctex
- * without a lookup, which is the only state that reaches here.
- *
- * What does reach here is an inline extraction that FAILED, since that one is
- * wrapped in a try/catch that warns and continues. So this is a second line of
- * defence, not a migration -- and it is wrong in the same way the first one
- * was: `texStub` and `synctexDest` below are built from the project's CURRENT
- * `mainFile`, which across a rename is not what that revision called its
- * document root. The known cause of inline failure was exactly that rename
- * case, now fixed, so this path's own version of the bug is currently
- * unreachable rather than harmless.
- *
- * Repairing it is not the one-line change the others were: this recipe works
- * from `ctx.outDir` and never checks out the tree, so it cannot ask
- * `historicalMainFile` which name exists at the revision -- that function
- * answers by looking in the tree. Learning the historical root without the
- * tree needs a mechanism this file does not have, which is a design question
- * rather than a fix. Left as found, deliberately, with the reason written
- * down.
- */
-async function buildLookup(ctx, target) {
-  const { texBase } = decodeTarget(target)
-  const mainFile = await targetMainFile(ctx.name, texBase)
-  const synctexFile = artifactPath(ctx, `${texBase}.synctex.gz`)
-  const lookupPath = artifactPath(ctx, target)
-
-  // The extractor expects the .tex file alongside the synctex. Write a
-  // stub at outDir so paths resolve.
-  const texStub = join(ctx.outDir, mainFile)
-  const texStubDir = dirname(texStub)
-  mkdirSync(texStubDir, { recursive: true })
-
-  const stubCreated = !existsSync(texStub)
-  if (stubCreated) writeFileSync(texStub, '')
-
-  const synctexDest = join(ctx.outDir, dirname(mainFile), `${texBase}.synctex.gz`)
-  const synctexLinked = synctexDest !== synctexFile && !existsSync(synctexDest)
-  if (synctexLinked) {
-    try { copyFileSync(synctexFile, synctexDest) } catch {}
-  }
-
-  try {
-    await execAsync(
-      `node "${join(SCRIPTS_DIR, 'extract-synctex-lookup.mjs')}" "${texStub}" "${lookupPath}"`,
-      { timeout: 30000 },
-    )
-    console.log(`[ensure] ${target} ready for ${ctx.name}${ctx.version ? '@' + ctx.version : ''}`)
-  } finally {
-    if (stubCreated) { try { rmSync(texStub) } catch {} }
-    if (synctexLinked) { try { rmSync(synctexDest) } catch {} }
   }
 }
 
