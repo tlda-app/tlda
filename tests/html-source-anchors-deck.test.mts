@@ -14,6 +14,7 @@ test('deck anchors use the selected horizontal slide, source spans, and visible 
     </section></div>`)
   const doc = dom.window.document
   for (const [i, slide] of [...doc.querySelectorAll('.scroll-page')].entries()) {
+    ;(slide as HTMLElement).style.setProperty('--tlda-section-top', '0px')
     Object.defineProperty(slide, 'getBoundingClientRect', { value: () => ({ left: i * 1500, right: i * 1500 + 1000, width: 1000, top: 0 }) })
     for (const el of slide.querySelectorAll<HTMLElement>('[data-source-line]')) {
       Object.defineProperty(el, 'getBoundingClientRect', { value: () => ({ left: i * 1500 + 50, top: el.tagName === 'P' ? 400 : 100 }) })
@@ -55,6 +56,7 @@ test('writing source spans use the originating view and accumulated overflowing 
   const preview = { ...shape, id: 'shape:preview', props: { ...shape.props, url: '/slides.html?_tldaDeck=1' } }
   const bounds = { x: -4000, y: 50, w: 1000, h: 6300 }
   for (const [i, slide] of [...dom.window.document.querySelectorAll('.scroll-page')].entries()) {
+    ;(slide as HTMLElement).style.setProperty('--tlda-section-top', '0px')
     const top = [0, 2000, 5300][i], height = [1000, 2300, 1000][i]
     Object.defineProperty(slide, 'getBoundingClientRect', { value: () => ({ left: 0, right: 1000, width: 1000, top, bottom: top + height }) })
     const p = slide.querySelector('p')!

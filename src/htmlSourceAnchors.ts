@@ -1,4 +1,4 @@
-import { htmlIframeElements } from './htmlIframeRegistry'
+import { htmlIframeElements, htmlIframeLayoutReady } from './htmlIframeRegistry'
 import type { SourceLocation } from './sourceLocation'
 import { normalizeSourceFile, type SourceLocationReason } from './sourceLocation'
 
@@ -182,6 +182,10 @@ function htmlAnchorContext(
       anchor: unanchoredHtmlAnchor('missing-iframe', file, shapeId),
     }
   }
+  if (!htmlIframeLayoutReady(iframe)) return {
+    ok: false as const,
+    anchor: unanchoredHtmlAnchor('missing-iframe', file, shapeId),
+  }
 
   const pageY = boundsValue(bounds, 'y')
   const pageX = boundsValue(bounds, 'x')
@@ -234,6 +238,7 @@ export function htmlSourceLineAnchorAtCanvasPoint(
   shape: { id: string; props?: { h?: number; source?: string; url?: string } },
   bounds: any,
   point: { x: number; y: number },
+  followCurrentFragment = true,
 ): HtmlSourceLineAnchor | null {
   if (!shape.props?.url?.includes('_tldaDeck=1')) return htmlSourceLineAnchorAtCanvasY(shape, bounds, point.y)
   const context = htmlAnchorContext(shape, bounds)
@@ -255,7 +260,7 @@ export function htmlSourceLineAnchorAtCanvasPoint(
   const fragmentAnchor = currentFragment?.matches(SOURCE_LINE_SELECTOR)
     ? currentFragment : currentFragment?.querySelector<HTMLElement>(SOURCE_LINE_SELECTOR)
   const fragmentLine = fragmentAnchor && sourceLineOfElement(fragmentAnchor)
-  if (fragmentLine) return {
+  if (followCurrentFragment && fragmentLine) return {
     anchored: true, file: sourceFileOfElement(fragmentAnchor!, context.file),
     line: fragmentLine, page: 0, shapeId: context.shapeId,
   }

@@ -30,7 +30,7 @@ import { getViewerId } from './useYjsSync'
 import { htmlPageReloadUrl } from './html-page-navigation-helpers'
 import { watchHtmlPageReload, remapOnLateHtmlLoad, cancelHtmlReloadWatches, type HtmlReloadWatch } from './htmlReloadWatch'
 import { FORMATS_WITH_OWN_PAGE_INFO, HTML_PAGE_FORMATS } from '../shared/document-formats.mjs'
-import { resolveAnnotationSourceAnchor, type AnnotationSourceAnchor } from './annotationSourceAnchor'
+import { captureDeckClusterAnchorPositions, resolveAnnotationSourceAnchor, type AnnotationSourceAnchor } from './annotationSourceAnchor'
 import { fetchCachedSvgPage } from './pageSvgCache'
 import {
   getVisibilityMode, subscribeVisibility,
@@ -115,6 +115,7 @@ function placePendingNotes(editor: Editor) {
 export async function remapAnnotations(
   editor: Editor,
   document: SvgDocument,
+  skippedDeckClusters?: ReadonlySet<string>,
 ): Promise<{ failed: number; total: number }> {
   const allShapes = editor.getCurrentPageShapes()
 
@@ -185,6 +186,7 @@ export async function remapAnnotations(
 
   // Clustered shapes: resolve anchor once, compute delta, apply to all
   for (const [cid, shapes] of clusters) {
+    if (skippedDeckClusters?.has(cid)) continue
     const firstMeta = shapes[0].meta as AnnotationMeta
     const anchor = firstMeta.sourceAnchor
     const oldAnchorX = firstMeta.anchorCanvasX
@@ -430,7 +432,7 @@ function isHtmlPageShapeRecord(record: unknown): record is HtmlPageShapeRecord {
   return candidate.typeName === 'shape' && candidate.type === 'html-page' && !!candidate.props && typeof candidate.props === 'object'
 }
 
-async function reloadHtmlPages(editor: Editor, document: SvgDocument, requestReload: (shapeId: string, url: string, sourceUrl: string) => void, isCurrent?: () => boolean | void): Promise<ReloadResult> {
+async function reloadHtmlPages(editor: Editor, document: SvgDocument, requestReload: (shapeId: string, url: string, sourceUrl: string) => void, isCurrent?: () => boolean | void, skippedDeckClusters?: ReadonlySet<string>): Promise<ReloadResult> {
   const timestamp = Date.now()
 
   const pageShapeIds = new Set(document.pages.map(page => page.shapeId))
@@ -487,13 +489,13 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument, requestRel
     return { failedPages: [], puts, refreshed, tPuts }
   }
 
-  const remapResult = await remapAnnotations(editor, document)
+  const remapResult = await remapAnnotations(editor, document, skippedDeckClusters)
   // Any frame that had not loaded by the bound still gets its remap when it
   // does. Deliberately not awaited: the reload result should not wait on a
   // document that may never arrive.
   const late = remapOnLateHtmlLoad(
     watches,
-    () => { void remapAnnotations(editor, document) },
+    () => { void remapAnnotations(editor, document, skippedDeckClusters) },
     () => !editor.isDisposed && isCurrent?.() !== false,
   )
   // Stop holding the editor's disposable once every wait has settled, so a long
@@ -660,10 +662,11 @@ export async function reloadPages(
     // Same shape as the count refresh the SVG path does below, and for the same
     // reason.
     const previousCount = document.pages.length
+    const skippedDeckClusters = await captureDeckClusterAnchorPositions(editor, document)
     await reconcileSlideLayout(editor, document, beforeHtmlReplacement)
     if (beforeHtmlReplacement?.() === false) return { failedPages: [] }
     if (!requestHtmlReload) throw new Error('No local HTML reload handler is mounted')
-    const result = await reloadHtmlPages(editor, document, requestHtmlReload, beforeHtmlReplacement)
+    const result = await reloadHtmlPages(editor, document, requestHtmlReload, beforeHtmlReplacement, skippedDeckClusters)
     if (telemetry) {
       try {
         const puts = result.puts ?? []
@@ -691,11 +694,12 @@ export async function reloadPages(
   if (HTML_PAGE_FORMATS.has(document.format || '')) {
     const gen = (htmlLayoutGeneration.get(editor) ?? 0) + 1
     htmlLayoutGeneration.set(editor, gen)
+    const skippedDeckClusters = await captureDeckClusterAnchorPositions(editor, document)
     const reconciled = await reconcileHtmlPageLayout(editor, document, gen)
     if (editor.isDisposed || htmlLayoutGeneration.get(editor) !== gen) return { failedPages: [] }
     if (beforeHtmlReplacement?.() === false) return { failedPages: [] }
     if (!requestHtmlReload) throw new Error('No local HTML reload handler is mounted')
-    const result = await reloadHtmlPages(editor, document, requestHtmlReload, beforeHtmlReplacement)
+    const result = await reloadHtmlPages(editor, document, requestHtmlReload, beforeHtmlReplacement, skippedDeckClusters)
     return reconciled ? { ...result, layoutChanged: true } : result
   }
 

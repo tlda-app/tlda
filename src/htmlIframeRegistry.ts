@@ -77,6 +77,17 @@ function loadedUrl(iframe: HTMLIFrameElement): string {
   }
 }
 
+/** A deck's load event precedes its canvas strip layout. The existing section
+ * offset is written only after applyDeckLayout has placed every slide. Native
+ * Reveal scroll-page coordinates must not answer for the laid-out canvas. */
+export function htmlIframeLayoutReady(iframe: HTMLIFrameElement): boolean {
+  if (!loadedUrl(iframe).includes('_tldaDeck=1')) return true
+  const pages = iframe.contentDocument?.querySelectorAll<HTMLElement>('.scroll-page')
+  return !!pages?.length && Array.from(pages).every(page =>
+    page.style.getPropertyValue('--tlda-section-top') !== '',
+  )
+}
+
 /** A failed update leaves the previous frame visible, and cancels its own wait. */
 export function noteHtmlIframeUpdateFailed(shapeId: string, url: string) {
   const waiters = loadWaiters.get(shapeId)
@@ -93,23 +104,37 @@ export function noteHtmlIframeUpdateFailed(shapeId: string, url: string) {
  * Record that this shape's iframe finished loading, and release anyone waiting
  * for that particular document. Called from the iframe's own `load` handler.
  */
-export function noteHtmlIframeLoaded(shapeId: string, iframe: HTMLIFrameElement, register = true) {
+export function noteHtmlIframeLoaded(shapeId: string, iframe: HTMLIFrameElement, register = true): () => void {
   // A page drawn in two places has two frames; only the one laid out answers
   // where a line is. The caller says whether this is that one.
   if (register) htmlIframeElements.set(shapeId, iframe)
-  const url = loadedUrl(iframe)
-  lastLoadedUrl.set(shapeId, url)
-
-  const waiters = loadWaiters.get(shapeId)
-  if (!waiters) return
-  for (const waiter of [...waiters]) {
-    // An empty `url` means "any load for this shape"; a set one must match, so a
-    // stale navigation cannot satisfy a later reload.
-    if (waiter.url && !sameReload(waiter.url, url)) continue
-    waiters.delete(waiter)
-    waiter.settle(true)
+  const complete = () => {
+    const url = loadedUrl(iframe)
+    lastLoadedUrl.set(shapeId, url)
+    const waiters = loadWaiters.get(shapeId)
+    if (!waiters) return
+    for (const waiter of [...waiters]) {
+      if (waiter.url && !sameReload(waiter.url, url)) continue
+      waiters.delete(waiter)
+      waiter.settle(true)
+    }
+    if (waiters.size === 0) loadWaiters.delete(shapeId)
   }
-  if (waiters.size === 0) loadWaiters.delete(shapeId)
+  if (htmlIframeLayoutReady(iframe)) { complete(); return () => {} }
+
+  // Observe the existing layout's style writes, not a timer or a fragment
+  // step: an offscreen Writing copy may never report another fragment.
+  const doc = iframe.contentDocument
+  const Observer = doc?.defaultView?.MutationObserver
+  if (!doc || !Observer) return () => {}
+  const observer = new Observer(() => {
+    if (iframe.contentDocument !== doc) { observer.disconnect(); return }
+    if (!htmlIframeLayoutReady(iframe)) return
+    observer.disconnect()
+    complete()
+  })
+  observer.observe(doc.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['style'] })
+  return () => observer.disconnect()
 }
 
 /**

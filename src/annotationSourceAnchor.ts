@@ -1,5 +1,5 @@
-import type { Editor, TLShapeId } from 'tldraw'
-import { htmlSourceLineAnchorAtCanvasY, htmlSourceLineCanvasPosition, type HtmlSourceLineAnchor } from './htmlSourceAnchors'
+import type { Editor, TLShapeId, TLShapePartial } from 'tldraw'
+import { htmlSourceLineAnchorAtCanvasPoint, htmlSourceLineCanvasPosition, type HtmlSourceLineAnchor } from './htmlSourceAnchors'
 import { getSourceAnchor, canvasToPdf, pdfToCanvas, resolvAnchor, type SourceAnchor } from './synctexAnchor'
 import { unanchoredSourceLocation, type SourceLocationReason } from './sourceLocation'
 import { hasSourceMapping } from '../shared/document-formats.mjs'
@@ -22,7 +22,7 @@ export type ResolvedAnnotationAnchor =
 type HtmlPageSourceShape = {
   id: TLShapeId
   type: 'html-page'
-  props: { source: string; h?: number }
+  props: { source: string; h?: number; url?: string }
 }
 
 function isHtmlPageSourceShape(shape: unknown): shape is HtmlPageSourceShape {
@@ -80,7 +80,7 @@ export async function annotationSourceAnchorAtCanvasPoint(
   // a different coordinate space. That yields no anchor, or a main.tex line the
   // note is nowhere near.
   const htmlPage = htmlPageAtCanvasPoint(editor, x, y)
-  if (htmlPage) return htmlSourceLineAnchorAtCanvasY(htmlPage.shape, htmlPage.bounds, y)
+  if (htmlPage) return htmlSourceLineAnchorAtCanvasPoint(htmlPage.shape, htmlPage.bounds, { x, y }, false)
 
   // Ask whether this document HAS source mapping, rather than whether it is
   // absent from the set of html-paged formats. Those were the same question
@@ -125,4 +125,26 @@ export async function resolveAnnotationSourceAnchor(
   if (!pdfPos) return null
   const canvasPos = pdfToCanvas(pdfPos.page, pdfPos.x, pdfPos.y, document.pages)
   return canvasPos ? { anchored: true, canvasX: canvasPos.x, canvasY: canvasPos.y } : null
+}
+
+/** Rebase the existing cluster source-position metadata against the old render,
+ * without moving ink. The reload holds clusters whose old position is unknown. */
+export async function captureDeckClusterAnchorPositions(editor: Editor, document: AnchorDocument) {
+  const positions = new Map<string, number | null>()
+  const updates: TLShapePartial[] = []
+  for (const shape of editor.getCurrentPageShapes()) {
+    const meta = shape.meta as { clusterId?: string; sourceAnchor?: AnnotationSourceAnchor }
+    const anchor = meta.sourceAnchor
+    if (!meta.clusterId || !anchor || anchor.anchored === false || !('shapeId' in anchor) || !anchor.shapeId) continue
+    const page = htmlPageForSource(editor, anchor)
+    if (!page?.shape.props.url?.includes('_tldaDeck=1')) continue
+    if (!positions.has(meta.clusterId)) {
+      const resolved = await resolveAnnotationSourceAnchor(editor, document, anchor)
+      positions.set(meta.clusterId, resolved?.anchored ? resolved.canvasY : null)
+    }
+    const y = positions.get(meta.clusterId)
+    if (y != null && shape.meta.anchorCanvasY !== y) updates.push({ id: shape.id, type: shape.type, meta: { ...shape.meta, anchorCanvasY: y } })
+  }
+  if (updates.length) editor.run(() => editor.updateShapes(updates), { history: 'ignore' })
+  return new Set([...positions].filter(([, y]) => y === null).map(([id]) => id))
 }

@@ -787,6 +787,8 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
     () => document.documentElement.dataset.theme === 'dark'
   )
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const layoutReadyCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => { layoutReadyCleanupRef.current?.() }, [])
   const [frameEpoch, setFrameEpoch] = useState(0)
   // The same page can be drawn twice: on the canvas, and in a doc-view panel's
   // own viewport. Each copy has its own frame and its own folds open or shut,
@@ -1069,7 +1071,8 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
     // reload path needs to know its own navigation finished, not merely that
     // some load happened. A failed load finished too: holding its waiters to
     // the bound would stall every remap behind a document that already answered.
-    noteHtmlIframeLoaded(shape.id, iframe, ownsPageLayoutRef.current)
+    layoutReadyCleanupRef.current?.()
+    layoutReadyCleanupRef.current = noteHtmlIframeLoaded(shape.id, iframe, ownsPageLayoutRef.current)
     readPageInert(iframe)
     applyIframeDarkMode(iframe, isDark)
     applyIframeGestalt(iframe, gestaltRef.current)
@@ -2049,6 +2052,10 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
                 showNavigateToast(editor, shape.id, `Could not update this page. The previous version is still visible.\n${error}`)
               }}
               onDispose={(frame) => {
+                if (!iframeRef.current || iframeRef.current === frame) {
+                  layoutReadyCleanupRef.current?.()
+                  layoutReadyCleanupRef.current = null
+                }
                 if (htmlIframeElements.get(shape.id) === frame) htmlIframeElements.delete(shape.id)
                 detachRglSyncRef.current?.()
                 detachRglSyncRef.current = null
