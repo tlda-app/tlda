@@ -688,6 +688,18 @@ async function sourceMembershipContext(project, owned) {
  * membership. Membership is roots plus their closure, so filtering the input to
  * the thing that determines roots is circular: a document not already a member
  * could never become one.
+ *
+ * **These are CANDIDATES, not the project's declared roots, and the difference
+ * is big enough to mislead.** This walks the source directory and returns every
+ * file that looks like a document root, which on a project carrying an author's
+ * working checkout means `.bak-before-deletion.tex`, `.outlines/*.md` and
+ * anything else root-shaped that happens to be lying there. Measured on
+ * `bregman-duality`, 2026-10-31: **1,579 candidates against 2 declared roots**,
+ * `main.tex` and `outline.md`. The declared roots are `project.documentRoots`;
+ * read those when you want to know what the document is. Reading this instead
+ * nearly killed a repair that depends on the document closure, because a
+ * closure over 1,579 roots is the whole checkout and scoping to it does
+ * nothing.
  */
 export async function projectDocumentRoots(name) {
   const dir = sourceDir(name)
