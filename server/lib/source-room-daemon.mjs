@@ -464,6 +464,9 @@ export function createSourceRoomDaemon({
         broadcast(room, { type: 'update', update: Buffer.from(update).toString('base64') })
         if (origin === SERVER_ORIGIN) return
         room.workingPresent = true
+        // A new ordinary edit supersedes a guarded pending proposal; it does
+        // not make the same choice for a genuine reconciliation conflict.
+        if (room.guardedPending) room.blocked = false
         room.guardedPending = false
         room.guardError = null
         try { noteLocalChange(room) } catch (error) { holdRoomError(room, error) }
@@ -796,7 +799,10 @@ export function createSourceRoomDaemon({
       broadcast(room, { type: 'status', status: 'error', sourceRevision: room.heldRevision, error: room.writeError })
       return
     }
-    room.blocked = hasConflictMarkers(room.ytext.toString())
+    const markers = hasConflictMarkers(room.ytext.toString())
+    // Conflicting drafts deliberately carry no markers. Further typing edits
+    // the held draft; only the existing resolution carrier chooses a side.
+    room.blocked = room.blocked || markers
     if (room.blocked) {
       persistRoom(room)
       // BLOCKED IS NOT SILENT. This returned here and told nobody, so a room
@@ -815,7 +821,9 @@ export function createSourceRoomDaemon({
       // Nothing here resolves anything. It enters the SAME hold-and-report path
       // a conflicting merge already uses, so the file is marked in the editor
       // and the person can clear it with the resolution control that exists.
-      void noteRoomIsHolding(room, `${room.filePath} still contains conflict markers`)
+      void noteRoomIsHolding(room, markers
+        ? `${room.filePath} still contains conflict markers`
+        : `${room.filePath} still requires a conflict resolution choice`)
       broadcast(room, { type: 'status', status: 'conflict', file: room.filePath, sourceRevision: room.heldRevision })
       return
     }
