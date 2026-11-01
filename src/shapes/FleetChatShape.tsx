@@ -82,7 +82,7 @@ import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequest, threadWindow } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
 import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../../shared/canonical-references.mjs'
-import { loadDocumentLinkPreview, loadReferencePreview, referenceTimeHtml, renderReferencePreview } from '../fleet/reference-preview.mjs'
+import { loadDocumentLinkPreview, loadReferencePreview, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview } from '../fleet/reference-preview.mjs'
 import { isTerminalAvailableForAgent } from '../fleet/fleet-chat-visibility.mjs'
 import type { Suggestion } from '../fleet-data-adapter'
 import { dropPillOnTarget, chatInsertBus, filterDropPreview, chipContentStore } from './FleetPillShape'
@@ -4778,6 +4778,12 @@ function FleetChatInner({ shape }: { shape: any }) {
     const logEl = chatLogEl
     if (!logEl) return
     let chipHoverSeq = 0
+    const referenceHoverSelector = '.ref-chip[data-token], .apply-ref[data-token], .ref-chip-place[data-doc-url]'
+    function findHoverTarget(target: HTMLElement) {
+      // A reference owns its label, even when that label contains a link.
+      return target.closest(referenceHoverSelector)
+        || (target.closest('.doc-link, .ref-chip, .apply-ref') ? null : target.closest('a[href]'))
+    }
 
     function onMouseOver(e: MouseEvent) {
       const target = (e.target as HTMLElement).closest('.doc-link') as HTMLElement | null
@@ -4867,7 +4873,7 @@ function FleetChatInner({ shape }: { shape: any }) {
 
     async function onChipOver(e: MouseEvent) {
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
-      const chip = (e.target as HTMLElement).closest('.ref-chip[data-token], .apply-ref[data-token], .ref-chip-place[data-doc-url]') as HTMLElement | null
+      const chip = findHoverTarget(e.target as HTMLElement) as HTMLElement | null
       if (!chip) return
       if (e.relatedTarget instanceof Node && chip.contains(e.relatedTarget)) return
       // Don't handle annotation chips here (they use AnnotationViewer)
@@ -4887,6 +4893,18 @@ function FleetChatInner({ shape }: { shape: any }) {
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
         popover.innerHTML = result.html
+        const chipRect = chip.getBoundingClientRect()
+        Object.assign(popover.style, { position: 'fixed', left: `${chipRect.left}px`,
+          bottom: `${window.innerHeight - chipRect.top + 4}px`, zIndex: '10000' })
+        mountChipPreview(popover)
+        return
+      }
+      if (chip.tagName === 'A' && !chip.hasAttribute('data-token')) {
+        const html = renderLinkDestinationPreview(chip.getAttribute('href') || '', window.location.href)
+        if (!html) return
+        const popover = document.createElement('div')
+        popover.className = 'chip-hover-popover fleet-chat-shape'
+        popover.innerHTML = html
         const chipRect = chip.getBoundingClientRect()
         Object.assign(popover.style, { position: 'fixed', left: `${chipRect.left}px`,
           bottom: `${window.innerHeight - chipRect.top + 4}px`, zIndex: '10000' })
@@ -4994,7 +5012,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
 
     function onChipOut(e: MouseEvent) {
-      const chip = (e.target as HTMLElement).closest('.ref-chip[data-token], .apply-ref[data-token], .ref-chip-place[data-doc-url]')
+      const chip = findHoverTarget(e.target as HTMLElement)
       if (!chip) return
       const related = e.relatedTarget as HTMLElement | null
       if (related instanceof Node && chip.contains(related)) return

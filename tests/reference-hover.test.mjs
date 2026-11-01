@@ -274,3 +274,56 @@ test('a document check does not request external, credential-bearing or historic
   assert.match(result.html, /Availability check failed: Network unavailable/)
   assert.doesNotMatch(result.html, /Document unavailable/)
 })
+
+test('ordinary navigation hover shows its destination without fetching, rewriting or claiming availability', async () => {
+  for (const href of ['/docs/course/app/lesson.html#section', 'https://docs.example.test/docs/authoring/lesson.html']) {
+    let requests = 0
+    const ui = mountHover(() => { requests++; throw Error('Unexpected navigation preflight') })
+    ui.chip.className = 'chat-link'
+    delete ui.chip.dataset.token
+    ui.chip.setAttribute('href', href)
+    ui.chip.title = 'Keep the authored caption'
+    ui.enter(); await ui.tick()
+    const popover = ui.document.querySelector('.chip-hover-popover')
+    assert.ok(popover, 'Ordinary navigation needs a hover preview')
+    assert.equal(popover.textContent, new URL(href, 'https://app.example.test/').href)
+    assert.doesNotMatch(popover.textContent, /available|unavailable/)
+    assert.equal(requests, 0)
+    assert.equal(ui.chip.getAttribute('href'), href)
+    assert.equal(ui.chip.title, 'Keep the authored caption')
+    ui.leave(); await ui.tick()
+    assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+    ui.cleanup()
+  }
+})
+
+test('destination feedback omits URL credentials and escapes the displayed address', () => {
+  const html = preview.renderLinkDestinationPreview('https://reader:password@example.test/guide?project=course&token=private&classroomToken=student#access_token=fragment', 'https://app.example.test/')
+  const text = new JSDOM(html).window.document.body.textContent
+  assert.doesNotMatch(html, /reader|password|private|student|fragment/)
+  assert.match(text, /https:\/\/example.test\/guide\?project=course/)
+  assert.match(html, /&amp;/)
+  for (const value of ['#section', 'mailto:reader@example.test', 'javascript:alert(1)', ''])
+    assert.equal(preview.renderLinkDestinationPreview(value, 'https://app.example.test/'), null)
+})
+
+test('reference and annotation wrappers retain precedence over links inside their labels', async () => {
+  for (const kind of ['reference', 'annotation']) {
+    const ui = mountHover(async () => json({ event: original }))
+    ui.chip.className = ''
+    delete ui.chip.dataset.token
+    ui.chip.href = 'https://docs.example.test/guide'
+    const wrapper = ui.document.createElement('span')
+    wrapper.className = kind === 'reference' ? 'ref-chip' : 'doc-link'
+    if (kind === 'reference') wrapper.dataset.token = 'chat#101'
+    ui.chip.replaceWith(wrapper)
+    wrapper.appendChild(ui.chip)
+    const matches = wrapper.matches.bind(wrapper)
+    wrapper.matches = selector => selector === ':hover' ? true : matches(selector)
+    ui.enter(); await ui.tick()
+    const popover = ui.document.querySelector('.chip-hover-popover')
+    if (kind === 'reference') assert.equal(popover?.querySelector('time')?.dateTime, original.timestamp)
+    else assert.equal(popover, null)
+    ui.cleanup()
+  }
+})

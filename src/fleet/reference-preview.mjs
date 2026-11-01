@@ -83,3 +83,26 @@ export async function loadDocumentLinkPreview(value, baseUrl, fetcher = fetch) {
   }
   return result(state, label)
 }
+
+/** Show where an ordinary link goes, without requesting or changing it. */
+export function renderLinkDestinationPreview(value, baseUrl) {
+  if (!value || value.startsWith('#')) return null
+  let destination
+  try { destination = new URL(value, baseUrl) } catch { return null }
+  if (!/^https?:$/.test(destination.protocol)) return null
+  destination.username = ''
+  destination.password = ''
+  const hideCredentials = params => {
+    let changed = false
+    for (const key of [...params.keys()]) {
+      if (!/^(token|classroomToken|access_token|refresh_token)$/i.test(key)) continue
+      params.set(key, '[hidden]')
+      changed = true
+    }
+    return changed
+  }
+  hideCredentials(destination.searchParams)
+  const fragment = new URLSearchParams(destination.hash.slice(1))
+  if (hideCredentials(fragment)) destination.hash = fragment.toString()
+  return `<div class="document-link-destination">${esc(destination.href)}</div>`
+}

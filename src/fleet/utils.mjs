@@ -6,7 +6,7 @@ import { marked as _markedFallback } from 'marked'
 import { getAgents, getAgent } from './fleet-data.mjs'
 import { getActiveMacros } from '../katexMacros.ts'
 import { baseMacros } from '../../shared/katex-base-macros.mjs'
-import { myTldaUrl } from './tldaUrl.mjs'
+import { isTldaUrl, myTldaUrl } from './tldaUrl.mjs'
 import { pretty_name_plain_text } from '../../shared/pretty_name.mjs'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
 import { rewriteBareLocalPaths } from '../../shared/chat-local-link-safety.mjs'
@@ -485,6 +485,7 @@ function docAppNavigationLink(href) {
 
 function docPlaceChip(href, label) {
   if (isDocAppRoute(href)) return null
+  if (/^https?:\/\//i.test(href) && !isTldaUrl(href)) return null
   const m = String(href).match(DOC_PLACE_RE)
   if (!m) return null
   const [, url, project, version, file, line] = m

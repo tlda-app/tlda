@@ -260,3 +260,25 @@ test('a passage route still renders as a place chip', () => {
   assert.equal(chip?.textContent?.includes('the passage'), true)
   assert.equal(body.querySelector('a.chat-link'), null)
 })
+
+test('an external documentation address remains its original link rather than a local place', () => {
+  const route = 'https://docs.example.test/docs/authoring/lesson.html#L42'
+  const body = rendered(`[the external guide](${route} "Authoring guide")`)
+  const link = body.querySelector('a')
+  assert.equal(link?.getAttribute('href'), route)
+  assert.equal(link?.getAttribute('title'), 'Authoring guide')
+  assert.equal(link?.target, '_blank')
+  assert.equal(body.querySelector('.ref-chip-place'), null)
+  assert.equal(yank(`[the external guide](${route} "Authoring guide")`, selectText(body, 'the external guide'), body), `[the external guide](${route} "Authoring guide")`)
+  const bare = rendered(route)
+  assert.equal(bare.querySelector('a')?.getAttribute('href'), route)
+  assert.equal(bare.querySelector('.ref-chip-place'), null)
+})
+
+test('an absolute same-instance passage still opens as the same source-line place', () => {
+  const body = rendered('[the passage](http://localhost/docs/course/lesson.html#L42)')
+  const chip = body.querySelector('.ref-chip-place')
+  assert.equal(chip?.dataset.docUrl, '/docs/course/lesson.html')
+  assert.equal(chip?.dataset.line, '42')
+  assert.equal(body.querySelector('a'), null)
+})
