@@ -137,8 +137,6 @@ import { useWholeDocumentDiff } from './hooks/useWholeDocumentDiff'
 import { ShadowHistoryOverlay } from './overlays/ShadowHistoryOverlay'
 import { PlaybackPill } from './pills/PlaybackPill'
 import { SlidesNavigator } from './SlidesNavigator'
-import { isDeckWritingShape } from './loaders/deckWriting'
-import { spatialDeckStripInView } from './shapes/document-pages'
 import { isPhoneViewport } from './phoneViewport'
 
 // Shape sync server = the active config's STORE (ws); tldraw license = the active
@@ -1583,7 +1581,6 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
               const tool = editor.getCurrentToolId()
               localStorage.setItem(sessionKey, JSON.stringify({
                 camera: { x: cam.x, y: cam.y, z: cam.z },
-                deckWritingView: isDeckWritingShape(spatialDeckStripInView(editor)?.shape),
                 pageId: editor.getCurrentPageId(),
                 tool,
                 proofMode: proofModeRef.current,
@@ -1596,7 +1593,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
             try {
               const raw = localStorage.getItem(sessionKey)
               if (!raw) return null
-              return JSON.parse(raw) as { camera?: { x: number; y: number; z: number }; deckWritingView?: boolean; pageId?: string; tool?: string; proofMode?: boolean; panelsLocal?: boolean }
+              return JSON.parse(raw) as { camera?: { x: number; y: number; z: number }; pageId?: string; tool?: string; proofMode?: boolean; panelsLocal?: boolean }
             } catch { return null }
           }
 
@@ -1641,11 +1638,12 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
                 if (initialCamera.hasPosition) {
                   editor.setCamera({ x: initialCamera.x, y: initialCamera.y, z: initialCamera.z })
                 }
-              } else if (session?.camera && (!isPresentation || (
-                session.deckWritingView &&
-                !new URLSearchParams(window.location.search).has('slide') &&
-                editor.getCurrentPageShapes().some(isDeckWritingShape)
-              ))) {
+              } else if (session?.camera && (!isPresentation ||
+                !new URLSearchParams(window.location.search).has('slide')
+              )) {
+                // A resumed Preview has a camera too: fitting its saved slide
+                // again discards pans made to reveal the HUD band above it.
+                // Explicit slide/camera links still own their landing.
                 editor.setCamera(session.camera)
               }
               // Reader pages may start at the HTML loader's provisional height.

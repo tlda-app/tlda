@@ -214,7 +214,8 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   /** Bumped each time the deck announces itself, i.e. once per deck frame load. */
   const [deckLoads, setDeckLoads] = useState(0)
   const totalSlides = document.deckLayout?.rects?.length || document.pages.length
-  const pendingRemoteFragmentsRef = useRef(new Map<string, number>())
+  const pendingFragmentsRef = useRef(new Map<string, { current: number; resume?: boolean }>())
+  const resumedFragmentKeysRef = useRef(new Set<string>())
   const applyingRemoteFragmentRef = useRef(false)
   const applyingRemoteSlideRef = useRef(false)
   // The viewer's current slide key for incoming fragment sync (no address on
@@ -449,12 +450,33 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         if (e.source && reporting?.contentWindow && e.source !== reporting.contentWindow) return
         const boxes = controlBoxes()
         const key = fragmentKeyForReport(e.data, boxes.some(b => b.indexh !== undefined))
-        fragmentState.set(key, { total, current })
-        const pending = pendingRemoteFragmentsRef.current.get(key)
-        if (pending !== undefined && pending !== current) {
-          if (reconcileFragment(shapeId, key, pending)) return
+        const storageKey = `${deckPositionKey(document.name)}:fragment:${key}`
+        // The iframe's first report after a browser reload starts at zero.
+        // Resume this tab's step through the existing reconciliation path,
+        // before that transient report can replace the saved step. Later zero
+        // reports are real backwards navigation and must be saved as zero.
+        if (!embedded && !resumedFragmentKeysRef.current.has(storageKey)) {
+          resumedFragmentKeysRef.current.add(storageKey)
+          const saved = Number.parseInt(readStoredSlide(storageKey) ?? '', 10)
+          if (Number.isFinite(saved) && getRole() !== 'viewer' &&
+              !new URLSearchParams(window.location.search).has('slide') &&
+              !pendingFragmentsRef.current.has(key)) {
+            pendingFragmentsRef.current.set(key, { current: Math.max(0, Math.min(saved, total)), resume: true })
+          }
         }
-        pendingRemoteFragmentsRef.current.delete(key)
+        fragmentState.set(key, { total, current })
+        const pending = pendingFragmentsRef.current.get(key)
+        if (pending && pending.current !== current) {
+          if (pending.resume && reporting?.contentWindow) {
+            // Readiness can report zero more than once. An absolute goto is
+            // idempotent; repeating a relative Next could overshoot the step.
+            reporting.contentWindow.postMessage({ type: 'tlda-fragment-goto', ...addressFromKey(key), current: pending.current }, '*')
+            return
+          }
+          if (reconcileFragment(shapeId, key, pending.current)) return
+        }
+        pendingFragmentsRef.current.delete(key)
+        if (!embedded) storeSlide(storageKey, current)
         const here = boxes[currentSlide]
         if (here && key === fragmentKeyForBox(here)) {
           setFragmentInfo({ current, total })
@@ -466,14 +488,14 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     }
     window.addEventListener('message', handler)
     return () => window.removeEventListener('message', handler)
-  }, [currentSlide, controlBoxes])
+  }, [currentSlide, controlBoxes, document.name, embedded])
 
   useEffect(() => {
     return onSlideFragment((signal) => {
       if (getRole() !== 'viewer') return
       const key = currentKeyRef.current ?? signal.shapeId
       applyingRemoteFragmentRef.current = true
-      pendingRemoteFragmentsRef.current.set(key, signal.current)
+      pendingFragmentsRef.current.set(key, { current: signal.current })
       const applied = reconcileFragment(signal.shapeId, key, signal.current)
       if (applied) {
         const fs = fragmentState.get(key)

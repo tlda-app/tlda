@@ -5,6 +5,18 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { registerHooks } from 'node:module'
+
+// Depth-control chrome is unrelated to the navigator's iframe protocol. Keep
+// its app-wide subscriptions out of this mounted navigator regression.
+registerHooks({ load(url, context, next) {
+  if (url.endsWith('/src/DeckWorkflow.tsx')) return {
+    format: 'module', shortCircuit: true,
+    source: 'export const DeckWorkflowControls=({arrangementControl})=>arrangementControl ?? null',
+  }
+  if (url.endsWith('.css')) return { format: 'module', source: '', shortCircuit: true }
+  return next(url, context)
+} })
 
 function deckDocument() {
   return {
@@ -25,8 +37,14 @@ function deckDocument() {
 test('a staging frame\'s fragment report cannot overwrite the deck\'s remembered fragment step', async (t) => {
   const { JSDOM } = await import('jsdom')
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true, url: 'https://tlda.test/' })
+  Object.assign(dom.window, { __TLDA_CONFIG__: {
+    name: 'test', database: { http: 'https://example.test', ws: 'wss://example.test' },
+    store: { http: 'https://example.test', ws: 'wss://example.test' },
+    licenseKey: '', pages: 'store', basePath: '/',
+  } })
   Object.assign(globalThis, {
     window: dom.window, document: dom.window.document, location: dom.window.location,
+    localStorage: dom.window.localStorage, sessionStorage: dom.window.sessionStorage,
     Event: dom.window.Event, Blob: dom.window.Blob, MutationObserver: dom.window.MutationObserver,
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
@@ -35,6 +53,9 @@ test('a staging frame\'s fragment report cannot overwrite the deck\'s remembered
   })
   Object.defineProperty(globalThis, 'navigator', { configurable: true,
     value: { userAgent: 'Mozilla/5.0 Chrome/125 Safari/537.36', maxTouchPoints: 0, sendBeacon: () => true } })
+  const originalSetInterval = globalThis.setInterval
+  globalThis.setInterval = dom.window.setInterval.bind(dom.window) as any
+  t.after(() => { globalThis.setInterval = originalSetInterval })
   const React = await import('react')
   ;(globalThis as any).React = React
   const { act, createElement } = React
@@ -67,6 +88,7 @@ test('a staging frame\'s fragment report cannot overwrite the deck\'s remembered
     getViewportScreenBounds: () => ({ width: 1200, height: 800 }),
     getViewportPageBounds: () => ({ minX: -camera.x, maxX: -camera.x + 1200 / camera.z, minY: -camera.y, maxY: -camera.y + 800 / camera.z }),
     getCamera: () => camera,
+    pageToScreen: ({ x, y }: { x: number; y: number }) => ({ x: (x + camera.x) * camera.z, y: (y + camera.y) * camera.z }),
     setCamera: (target: typeof camera) => { camera = target; cameraCalls.push(target); for (const listen of listeners) listen() },
     store: { get: () => null, listen: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) } },
   }
@@ -105,4 +127,34 @@ test('a staging frame\'s fragment report cannot overwrite the deck\'s remembered
   await writingExtent()
   const goto = messages.find(m => m.type === 'tlda-fragment-goto') as { current?: number } | undefined
   assert.equal(goto?.current, 1, 'the foreign frame\'s report did not replace the remembered fragment step')
+
+  const storageKey = `tlda-deck-slide:${doc.name}:fragment:${writing.id}#0,0`
+  assert.equal(window.sessionStorage.getItem(storageKey), '1', 'the actual frame saves its paused step')
+  await act(async () => root.render(null))
+  await act(async () => root.render(createElement(SlidesNavigator as any, { editor, document: doc })))
+  messages.length = 0
+  await report(0)
+  assert.ok(messages.some(m => m.type === 'tlda-fragment-goto' && (m as { current?: number }).current === 1), 'a fresh frame resumes the saved step')
+  assert.equal(window.sessionStorage.getItem(storageKey), '1', 'the transient initial zero cannot erase the paused step')
+  messages.length = 0
+  await report(0)
+  assert.ok(messages.some(m => m.type === 'tlda-fragment-goto' && (m as { current?: number }).current === 1), 'repeated readiness targets the same absolute step')
+  assert.ok(!messages.some(m => m.type === 'tlda-fragment-next'), 'repeated readiness cannot over-advance with relative Next')
+  await report(1)
+  await report(0)
+  assert.equal(window.sessionStorage.getItem(storageKey), '0', 'an intentional previous-fragment step saves zero')
+
+  await act(async () => root.render(null))
+  await act(async () => root.render(createElement(SlidesNavigator as any, { editor, document: doc })))
+  messages.length = 0
+  await report(0)
+  assert.ok(!messages.some(m => m.type === 'tlda-fragment-next'), 'a saved zero is not replayed as a stale positive step')
+
+  await report(1)
+  await act(async () => root.render(null))
+  window.history.replaceState(null, '', '?slide=1')
+  await act(async () => root.render(createElement(SlidesNavigator as any, { editor, document: doc })))
+  messages.length = 0
+  await report(0)
+  assert.ok(!messages.some(m => m.type === 'tlda-fragment-next'), 'an explicit slide link keeps precedence over fragment resume')
 })
