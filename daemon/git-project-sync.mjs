@@ -1970,7 +1970,9 @@ export function createGitProjectSync({
       } else {
         const members = [...files.map(file => file.path), ...deletedFiles]
         let body = actorMessageBody(members)
-        if (hasExpectedRevision) body = `${body}\n${formatGuardedSourcePinTrailer(pin)}`
+        // The proposal carries its publication pin below. An ordinary room
+        // checkpoint is not a whole-file resolution in the working checkout.
+        if (hasExpectedRevision && materialize) body = `${body}\n${formatGuardedSourcePinTrailer(pin)}`
         const args = ['commit-tree', tree, '-m', 'tlda settled edit cluster', '-m', body]
         for (const parent of parents) args.push('-p', parent)
         candidate = (await git(args)).stdout.trim()

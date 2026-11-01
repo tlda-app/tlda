@@ -151,4 +151,47 @@ test('real room manager never publishes a held file through watch, index, startu
   assert.match(await git('show', `${accepted}:doc.qmd`), /Ordinary writing after resolution\./)
   assert.equal(room.blocked, false)
   await git('merge-base', '--is-ancestor', incoming, accepted)
+
+  // Conflict handling must still work after an ordinary snapshot has moved
+  // the shared working branch. A guarded proposal is not an explicit choice
+  // for a different, later same-line collision.
+  const nextBase = accepted
+  const nextIncomingText = room.ytext.toString().replace('Ordinary writing after resolution.', 'Next incoming sentence.')
+  room.ydoc.transact(() => {
+    const from = room.ytext.toString().indexOf('Ordinary writing after resolution.')
+    room.ytext.delete(from, 'Ordinary writing after resolution.'.length)
+    room.ytext.insert(from, 'Next browser sentence.')
+  })
+  writeFileSync(incomingFile, nextIncomingText)
+  const nextBlob = await git('hash-object', '-w', incomingFile)
+  await indexedGit('read-tree', nextBase)
+  await indexedGit('update-index', '--cacheinfo', `100644,${nextBlob},doc.qmd`)
+  const nextTree = await indexedGit('write-tree')
+  const nextInputs = await git('commit-tree', nextTree, '-p', nextBase, '-m', 'Next native inputs')
+  accepted = await git('commit-tree', nextTree, '-p', nextBase, '-p', nextInputs, '-m', `Next native source\n\n${buildTreeMessageBody(nextInputs)}`)
+  await git('push', remote, `${accepted}:refs/tlda/source/paper`)
+  await daemon.headChanged('paper', accepted)
+  assert.equal(room.blocked, true, 'ordinary snapshot history cannot bypass the next genuine collision')
+  const secondChoice = room.ytext.toString()
+  acceptProposals = true
+  assert.equal((await daemon.submitFiles('paper', { expectedRevision: accepted, files: [{ path: 'doc.qmd', content: secondChoice }] })).status, 202)
+  await daemon.headChanged('paper', accepted)
+  assert.equal(room.blocked, false)
+  const thirdBase = accepted
+  const thirdIncomingText = secondChoice.replace('Next browser sentence.', 'Third incoming sentence.')
+  room.ydoc.transact(() => {
+    const from = room.ytext.toString().indexOf('Next browser sentence.')
+    room.ytext.delete(from, 'Next browser sentence.'.length)
+    room.ytext.insert(from, 'Third browser sentence.')
+  })
+  writeFileSync(incomingFile, thirdIncomingText)
+  const thirdBlob = await git('hash-object', '-w', incomingFile)
+  await indexedGit('read-tree', thirdBase)
+  await indexedGit('update-index', '--cacheinfo', `100644,${thirdBlob},doc.qmd`)
+  const thirdTree = await indexedGit('write-tree')
+  const thirdInputs = await git('commit-tree', thirdTree, '-p', thirdBase, '-m', 'Third native inputs')
+  accepted = await git('commit-tree', thirdTree, '-p', thirdBase, '-p', thirdInputs, '-m', `Third native source\n\n${buildTreeMessageBody(thirdInputs)}`)
+  await git('push', remote, `${accepted}:refs/tlda/source/paper`)
+  await daemon.headChanged('paper', accepted)
+  assert.equal(room.blocked, true, 'new typing after an explicit resolution still receives a real three-way conflict judgment')
 })

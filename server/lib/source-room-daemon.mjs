@@ -539,23 +539,24 @@ export function createSourceRoomDaemon({
         persistRoom(room)
         return { ok: true, conflicted: true, held: true, pending: true, incoming }
       }
-      if (guard.present && guard.revision !== revision && !sameValue(current, incoming)) {
-        const laterOrdinary = Boolean(room.submission && !sameValue(current, headValue))
+      // A later ordinary edit is judged against the incoming text below. A
+      // guarded checkpoint only holds the untouched explicit request; it must
+      // not turn a new competing edit into an automatic choice of our side.
+      const laterOrdinary = Boolean(room.submission && !sameValue(current, headValue))
+      if (guard.present && guard.revision !== revision && !sameValue(current, incoming) && !laterOrdinary) {
         room.heldRevision = revision || null
-        room.guardedPending = !laterOrdinary
-        room.blocked = laterOrdinary ? hasConflictMarkers(current.text) : guard.pin !== (revision || null)
-        room.guardError = !laterOrdinary && room.blocked
+        room.guardedPending = true
+        room.blocked = guard.pin !== (revision || null)
+        room.guardError = room.blocked
           ? `guarded working revision ${guard.revision} pins ${guard.pin ?? 'absent head'}, but accepted head is ${revision || 'absent'}; current text is retained`
           : null
-        if (!laterOrdinary) {
-          if (sameValue(current, headValue)) {
-            room.workingRevision = guard.revision
-            room.baseVerified = true
-          }
-          if (room.timer) clearTimeout(room.timer)
-          room.timer = null
-          persistRoom(room, { writeWorking: false })
-        } else persistRoom(room)
+        if (sameValue(current, headValue)) {
+          room.workingRevision = guard.revision
+          room.baseVerified = true
+        }
+        if (room.timer) clearTimeout(room.timer)
+        room.timer = null
+        persistRoom(room, { writeWorking: false })
         return { ok: true, pending: true, held: room.blocked, error: room.guardError, incoming }
       }
       // A delayed accepted-head notice cannot roll back a later local commit.
