@@ -1212,21 +1212,113 @@ router.get('/:name/source-head', requireRead, async (req, res) => {
   }
 })
 
+/**
+ * The document closure at one revision, or null when the revision's own tree
+ * already is that closure.
+ *
+ * **An accepted revision needs no work, and that is not an optimisation, it is
+ * what accepting means.** The daemon submits the closure and nothing else, so
+ * an accepted revision's tree IS the document. A plain commit from the
+ * author's checkout is the other case: `cf27f37a` on `bregman-duality` carries
+ * 1,899 paths -- `.DS_Store`, Playwright screenshots, `.outlines/` drafts,
+ * `.bak-` files -- of which the document is two. Comparing that tree against
+ * an accepted one reported about 1,898 deletions, and every one of them was a
+ * file that had never been part of the document. Told to a man checking
+ * whether agents had wrecked his paper, that is the worst sentence this
+ * surface can produce, and it is false.
+ *
+ * Nothing here computes a closure of its own. `scanTexDependencyClosure` and
+ * `scanMarkdownDependencyClosure` already do it from a directory, and
+ * extracting a tree to scan the extraction is the move the daemon's project
+ * sync already makes. Membership of the accepted set is read exactly the way
+ * this file's build-status route reads it, from the lifecycle journal.
+ *
+ * A declared root absent at this revision contributes nothing rather than
+ * failing: a document that did not exist yet is a fact about that revision,
+ * not an error. A root that was merely RENAMED is resolved to the name the
+ * revision carries, so its closure is found rather than silently empty.
+ */
+async function documentClosureAt(name, project, revision, lifecycle) {
+  const accepted = lifecycle.listRevisionLifecycles(name)
+    .some(entry => entry.sourceRevision === revision)
+  if (accepted) return null
+
+  const declared = (project.documentRoots || [])
+    .map(root => (typeof root === 'string' ? root : root?.path))
+    .filter(Boolean)
+  if (declared.length === 0) return null
+
+  const { checkoutSource, historicalMainFile } = await import('../lib/shadow-repo.mjs')
+  const { scanTexDependencyClosure } = await import('../../shared/tex-deps.mjs')
+  const { scanMarkdownDependencyClosure } = await import('../../shared/markdown-deps.mjs')
+
+  const tree = await checkoutSource(name, revision)
+  try {
+    const closure = new Set()
+    const pending = []
+    for (const root of declared) {
+      try {
+        pending.push(await historicalMainFile(name, revision, root, tree))
+      } catch {
+        // Absent at this revision. Not an error: it is simply not part of the
+        // document as this revision had it.
+      }
+    }
+    const scanned = new Set()
+    while (pending.length) {
+      const document = pending.shift()
+      if (scanned.has(document)) continue
+      scanned.add(document)
+      closure.add(document)
+      const found = /\.tex$/i.test(document)
+        ? scanTexDependencyClosure(document, tree)
+        : scanMarkdownDependencyClosure(document, tree)
+      for (const file of found.files) {
+        closure.add(file)
+        if (/\.(tex|md|markdown|qmd)$/i.test(file) && !scanned.has(file)) pending.push(file)
+      }
+    }
+    return closure
+  } finally {
+    await rm(tree, { recursive: true, force: true })
+  }
+}
+
 // The accepted Git tree is the source closure, including figure inputs/media.
 router.get('/:name/source-changes', requireRead, async (req, res) => {
   const { base, head } = req.query
   if (![base, head].every(revision => typeof revision === 'string' && /^[0-9a-f]{40}$/i.test(revision))) {
     return res.status(400).json({ error: 'base and head must be full source revision hashes' })
   }
-  if (!await readProject(req.params.name)) return res.status(404).json({ error: 'Project not found' })
+  const project = await readProject(req.params.name)
+  if (!project) return res.status(404).json({ error: 'Project not found' })
   try {
-    const git = await (await sourceLifecycleStore(req.params.name)).gitRepository()
+    const lifecycle = await sourceLifecycleStore(req.params.name)
+    const git = await lifecycle.gitRepository()
     const accepted = await git.head(req.params.name)
     if (!await git.isAncestor(base, accepted) || !await git.isAncestor(head, accepted)) {
       return res.status(409).json({ error: `Cannot compare ${base} to ${head}: both revisions must belong to this project's accepted source history` })
     }
+    const { changed, deleted } = await git.diffRevisions(base, head)
+
+    // Scoped to the document on BOTH sides. A path reported as changed has to
+    // be part of the document as `head` has it; a path reported as deleted has
+    // to have been part of it as `base` had it. A file that was never in the
+    // document therefore cannot be reported as removed from it -- the claim is
+    // not softened or counted down, it is not made. A null closure means that
+    // side's tree already is the document, which is what an accepted revision's
+    // tree is.
+    const [headClosure, baseClosure] = await Promise.all([
+      documentClosureAt(req.params.name, project, head, lifecycle),
+      documentClosureAt(req.params.name, project, base, lifecycle),
+    ])
     res.set('Cache-Control', 'no-store')
-    res.json({ base, head, ...await git.diffRevisions(base, head) })
+    res.json({
+      base,
+      head,
+      changed: headClosure ? changed.filter(path => headClosure.has(path)) : changed,
+      deleted: baseClosure ? deleted.filter(path => baseClosure.has(path)) : deleted,
+    })
   } catch (error) {
     res.status(503).json({ error: `Source comparison unavailable: ${error.message}` })
   }

@@ -51,9 +51,22 @@ export function depthSequenceNotices(choice: DeckDepthChoice, source: string, sl
   return [...notices]
 }
 
+/**
+ * Bounded on purpose: this joins names into one sentence, so without a limit
+ * it gets less readable the more it has to say, and a comparison against an
+ * old revision could hand the reader a sentence of a thousand filenames. The
+ * count is the part that carries at any size; the names help only while they
+ * can still be read.
+ */
+const NOTICE_NAMES = 12
+
 export function dependencyChangeNotice(root: string, changes: Array<{ changed: string[]; deleted: string[] }>) {
   const paths = [...new Set(changes.flatMap(diff => [...diff.changed, ...diff.deleted]))].filter(path => path !== root).sort()
-  return paths.length ? `Source dependencies changed since your depth selection: ${paths.join(', ')}. Figures or other visible content may have changed; slide attribution is unavailable.` : ''
+  if (!paths.length) return ''
+  const shown = paths.slice(0, NOTICE_NAMES).join(', ')
+  const rest = paths.length - NOTICE_NAMES
+  const listed = rest > 0 ? `${paths.length} source dependencies changed since your depth selection, including ${shown}, and ${rest} more` : `Source dependencies changed since your depth selection: ${shown}`
+  return `${listed}. Figures or other visible content may have changed; slide attribution is unavailable.`
 }
 
 /** Presentation CSS only. Source, descriptions and reader content stay intact. */
