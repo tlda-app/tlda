@@ -33,6 +33,7 @@ test('materializes only the bounded interval as a private WebM asset', async () 
       '-i', source,
       '-ss', '2.5',
       '-t', '5.5',
+      '-af', 'aresample=async=1:first_pts=0',
       '-vn',
       '-c:a', 'libopus',
       join(dir, 'publication', 'lecture-1.audio.pending.webm'),

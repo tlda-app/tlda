@@ -53,6 +53,8 @@ export async function materializeRecordingAudioClip(
       '-i', source,
       '-ss', String(startMs / 1000),
       '-t', String((endMs - startMs) / 1000),
+      // Preserve timestamp gaps as silence on the same clock as the recorded ink.
+      '-af', 'aresample=async=1:first_pts=0',
       '-vn',
       '-c:a', 'libopus',
       pending,
