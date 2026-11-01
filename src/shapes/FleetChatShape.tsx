@@ -3709,6 +3709,8 @@ function FleetChatInner({ shape }: { shape: any }) {
   // The chat owns its subscription-fed event buffer.
   const chatEventBufferKey = dnfFilter ? `chat:${shape.id}` : null
   const liveEvents = useFleetEvents(dnfFilter, frameId, chatEventBufferKey)
+  const liveEventsRef = useRef(liveEvents)
+  useLayoutEffect(() => { liveEventsRef.current = liveEvents }, [liveEvents])
   // A sender or recipient the tab does not hold would show as a bare ID; fetch it.
   useEffect(() => {
     const ids: string[] = []
@@ -4912,10 +4914,11 @@ function FleetChatInner({ shape }: { shape: any }) {
         return
       }
       const token = chip.getAttribute('data-token') || ''
+      const hoverEvents = liveEventsRef.current
       const canonicalEvent = parseCanonicalEventReference(chip.dataset.canonicalEventRef || token)
       const canonicalSearch = parseCanonicalSearchReference(token)
       if (canonicalEvent || canonicalSearch) {
-        const rendered = await loadReferencePreview(canonicalEvent, canonicalSearch, liveEvents, ctxRef.current)
+        const rendered = await loadReferencePreview(canonicalEvent, canonicalSearch, hoverEvents, ctxRef.current)
         if (hoverSeq !== chipHoverSeq || !chip.isConnected || !chip.matches(':hover')) return
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
@@ -4961,7 +4964,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       const highlightLine = lineMatch ? lineMatch[1] : null
       const refBody = refId.replace(/^(msg|activity|tool):/, '').replace(/:line\d+$/, '')
       // Legacy timestamp references can only be resolved in the loaded events.
-      const matchEvent = liveEvents.find((ev: any) => {
+      const matchEvent = hoverEvents.find(ev => {
         const isActivity = !!ev._activity
         if (chipType === 'activity' && !isActivity) return false
         if (chipType === 'msg' && isActivity) return false
@@ -4977,13 +4980,13 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (!matchEvent) {
         rendered = '<div class="reference-preview-unavailable">Reference unavailable in loaded messages.</div>'
       } else if (matchEvent._activity && ctxRef.current) {
-        const matchIdx = liveEvents.indexOf(matchEvent)
+        const matchIdx = hoverEvents.indexOf(matchEvent)
         const agentId = matchEvent.from
         let start = matchIdx
-        while (start > 0 && liveEvents[start - 1]._activity && liveEvents[start - 1].from === agentId) start--
+        while (start > 0 && hoverEvents[start - 1]._activity && hoverEvents[start - 1].from === agentId) start--
         let end = matchIdx
-        while (end < liveEvents.length - 1 && liveEvents[end + 1]._activity && liveEvents[end + 1].from === agentId) end++
-        const group = liveEvents.slice(start, end + 1)
+        while (end < hoverEvents.length - 1 && hoverEvents[end + 1]._activity && hoverEvents[end + 1].from === agentId) end++
+        const group = hoverEvents.slice(start, end + 1)
         const { renderActivityGroup } = await import('../fleet/activity-render.mjs')
         if (hoverSeq !== chipHoverSeq) return
         rendered = referenceTimeHtml(matchEvent) + `<div class="chat-activity-inline-wrap">${renderActivityGroup(group.length > 0 ? group : [matchEvent], ctxRef.current)}</div>`
@@ -5039,7 +5042,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
       document.querySelector('.chip-hover-popover')?.remove()
     }
-  }, [chatLogEl, doc, refResolver, w, liveEvents, shape.id])
+  }, [chatLogEl, doc, refResolver, w, shape.id])
 
   // Native capture-phase drop handler — intercepts OS file drops (from Finder etc.)
   // on the chat shape before tldraw can create a canvas image shape. A file only

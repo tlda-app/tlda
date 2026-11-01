@@ -94,6 +94,8 @@ function mountHover(fetcher, events = [], previewBounds = null) {
   const end = source.indexOf('\n  }, [chatLogEl', start)
   assert.ok(start > 0 && end > start)
   const body = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 })
+  const dependencyList = source.slice(end).match(/^\n  }, (\[[^\n]+\])\)/)?.[1]
+  assert.ok(dependencyList, 'Read the production effect dependency list')
   const dom = new JSDOM('<div id="log"><a class="ref-chip" data-token="chat#101"><span>chat#101</span></a></div>', { url: 'https://app.example.test/?project=course' })
   const { document, Node } = dom.window
   if (previewBounds) {
@@ -113,16 +115,30 @@ function mountHover(fetcher, events = [], previewBounds = null) {
     hoverTimerRef: { current: null }, chipHoverSeqRef: { current: 0 },
     dragCoordinator: { isActive: false }, hasActiveFleetPill: () => false,
     setTimeout: timer, clearTimeout: fn => { timers = timers.filter(t => t !== fn) },
-    parseCanonicalEventReference, parseCanonicalSearchReference, liveEvents: events, ctxRef: { current: ctx }, w: 500,
+    parseCanonicalEventReference, parseCanonicalSearchReference, liveEvents: events, liveEventsRef: { current: events }, ctxRef: { current: ctx }, w: 500,
+    refResolver: null, shape: { id: 'shape:hover-test' },
     renderChatLine, convertChatEvent, fetch: fetcher,
     ...preview,
     loadReferencePreview: (...args) => preview.loadReferencePreview(...args, fetcher),
     loadDocumentLinkPreview: (...args) => preview.loadDocumentLinkPreview(...args, fetcher),
   }
-  const cleanup = new Function(...Object.keys(deps), body)(...Object.values(deps))
+  const mount = () => new Function(...Object.keys(deps), body)(...Object.values(deps))
+  const readDependencies = () => new Function(...Object.keys(deps), `return ${dependencyList}`)(...Object.values(deps))
+  let dependencies = readDependencies()
+  let cleanup = mount()
   const fire = (type, relatedTarget = null, target = chip) => target.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, relatedTarget }))
   return {
-    document, chip, cleanup, fire,
+    document, chip, cleanup: () => cleanup(), fire,
+    updateEvents(next) {
+      deps.liveEvents = next
+      deps.liveEventsRef.current = next
+      const nextDependencies = readDependencies()
+      if (nextDependencies.some((value, i) => !Object.is(value, dependencies[i]))) {
+        cleanup()
+        cleanup = mount()
+      }
+      dependencies = nextDependencies
+    },
     leave() { hovered = false; fire('mouseout') },
     enter() { hovered = true; fire('mouseover') },
     async tick() { const pending = timers; timers = []; pending.forEach(fn => fn()); await new Promise(resolve => setImmediate(resolve)) },
@@ -295,6 +311,32 @@ test('ordinary navigation hover shows its destination without fetching, rewritin
     assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
     ui.cleanup()
   }
+})
+
+test('incoming traffic preserves pending and visible hovers and later references use current events', async () => {
+  const first = convertChatEvent({ ...original })
+  const later = convertChatEvent({ ...original, text: 'Latest accepted text.' })
+  const ui = mountHover(() => { throw Error('The current loaded reference must not fetch') }, [first])
+  ui.chip.className = 'chat-link'
+  delete ui.chip.dataset.token
+  ui.chip.href = 'https://docs.example.test/guide'
+  ui.enter()
+  ui.updateEvents([first, convertChatEvent({ ...amendment })])
+  await ui.tick()
+  const popover = ui.document.querySelector('.chip-hover-popover')
+  assert.ok(popover, 'Incoming traffic must not cancel the pending hover')
+  ui.updateEvents([later])
+  assert.equal(ui.document.querySelector('.chip-hover-popover'), popover, 'Incoming traffic must not remove the visible preview')
+  ui.leave(); await ui.tick()
+  ui.chip.className = 'ref-chip'
+  ui.chip.dataset.token = 'chat#101'
+  ui.enter(); await ui.tick()
+  assert.match(ui.document.querySelector('.chip-hover-popover').textContent, /Latest accepted text/)
+  ui.leave(); await ui.tick()
+  ui.chip.dataset.token = '«tlda#msg:101»'
+  ui.enter(); await ui.tick()
+  assert.match(ui.document.querySelector('.chip-hover-popover').textContent, /Latest accepted text/)
+  ui.cleanup()
 })
 
 test('destination feedback omits URL credentials and escapes the displayed address', () => {
