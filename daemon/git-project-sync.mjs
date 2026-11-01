@@ -1970,8 +1970,9 @@ export function createGitProjectSync({
       } else {
         const members = [...files.map(file => file.path), ...deletedFiles]
         let body = actorMessageBody(members)
-        // The proposal carries its publication pin below. An ordinary room
-        // checkpoint is not a whole-file resolution in the working checkout.
+        // Only an explicit materializing request is a guarded whole-file
+        // choice. Automatic snapshots keep the fixed tree base below, but
+        // publish through ordinary ancestry checks after earlier saves land.
         if (hasExpectedRevision && materialize) body = `${body}\n${formatGuardedSourcePinTrailer(pin)}`
         const args = ['commit-tree', tree, '-m', 'tlda settled edit cluster', '-m', body]
         for (const parent of parents) args.push('-p', parent)
@@ -1997,7 +1998,7 @@ export function createGitProjectSync({
       )
       const roomRevision = await filteredProjectCommit(candidate, {
         namesBuildTree: true,
-        extraTrailers: hasExpectedRevision ? formatGuardedSourcePinTrailer(pin) : null,
+        extraTrailers: hasExpectedRevision && materialize ? formatGuardedSourcePinTrailer(pin) : null,
         buildTreeCommit,
         baseTreeCommit: buildTreeBase || baseline,
       })
@@ -2143,7 +2144,7 @@ export function createGitProjectSync({
         // would name a commit the caller never submitted.
         return { ok: true, status: 'already-submitted', revision: roomRevision.commit, dropped: [] }
       }
-      const submitted = await pushRevision(roomRevision.commit, { members: [...files.map(file => file.path), ...deletedFiles], exact: hasExpectedRevision, buildTree: buildTreeCommit || candidate, explicitOperation: 'edit' })
+      const submitted = await pushRevision(roomRevision.commit, { members: [...files.map(file => file.path), ...deletedFiles], exact: hasExpectedRevision && materialize, buildTree: buildTreeCommit || candidate, explicitOperation: 'edit' })
       if (submitted?.ok) lastSubmittedRevision = roomRevision.commit
       return { ...submitted, dropped: [] }
     } finally {
