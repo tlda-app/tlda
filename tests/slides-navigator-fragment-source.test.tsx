@@ -148,7 +148,8 @@ test('a staging frame\'s fragment report cannot overwrite the deck\'s remembered
   await act(async () => root.render(createElement(SlidesNavigator as any, { editor, document: doc })))
   messages.length = 0
   await report(0)
-  assert.ok(!messages.some(m => m.type === 'tlda-fragment-next'), 'a saved zero is not replayed as a stale positive step')
+  assert.ok(!messages.some(m => m.type === 'tlda-fragment-next' ||
+    (m.type === 'tlda-fragment-goto' && Number((m as { current?: number }).current) > 0)), 'a saved zero is not replayed as a stale positive step')
 
   await report(1)
   await act(async () => root.render(null))
@@ -156,5 +157,5 @@ test('a staging frame\'s fragment report cannot overwrite the deck\'s remembered
   await act(async () => root.render(createElement(SlidesNavigator as any, { editor, document: doc })))
   messages.length = 0
   await report(0)
-  assert.ok(!messages.some(m => m.type === 'tlda-fragment-next'), 'an explicit slide link keeps precedence over fragment resume')
+  assert.ok(!messages.some(m => m.type === 'tlda-fragment-next' || m.type === 'tlda-fragment-goto'), 'an explicit slide link keeps precedence over fragment resume')
 })
