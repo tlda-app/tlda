@@ -1095,7 +1095,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 
   const writeSource = async (nextFullText: string, seq: number) => {
     if (!doc?.projectName || !file) return
-    if (nextFullText === savedTextRef.current) {
+    // A reopened room initializes this ref from its retained draft, which can
+    // still be held. An explicit conflict choice must reach the pinned write.
+    if (nextFullText === savedTextRef.current && !conflictFiles.includes(normalizeFile(file))) {
       setStatus('ready')
       setStatusText(trackedAnchorStatusText(sourceWindowRef.current))
       return

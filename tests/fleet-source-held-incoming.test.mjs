@@ -58,6 +58,37 @@ function heldEditor({ response, refusal } = {}) {
 const revision = 'a'.repeat(40)
 const incoming = (pin = revision) => ({ ok: true, headers: new Headers(pin ? { 'X-TLDA-Source-Revision': pin } : {}), text: async () => 'ACCEPTED INCOMING TEXT' })
 
+for (const conflicted of [true, false]) test(`unchanged restored text ${conflicted ? 'still submits an explicit held resolution' : 'keeps the ordinary no-op'}`, async () => {
+  const from = source.indexOf('  const writeSource = async (')
+  const to = source.indexOf('\n  // Replace the buffer', from)
+  assert.ok(from >= 0 && to > from)
+  const body = source.slice(from, to)
+    .replace('(nextFullText: string, seq: number)', '(nextFullText, seq)')
+    .replace('catch (err: any)', 'catch (err)')
+  const writes = []
+  const file = 'decks/power.qmd'
+  const bindings = {
+    doc: { projectName: 'power' }, file,
+    normalizeFile: value => value,
+    savedTextRef: { current: 'RESTORED HELD TEXT' },
+    conflictFiles: conflicted ? [file] : [],
+    setStatus() {}, setStatusText() {},
+    trackedAnchorStatusText: () => '',
+    sourceWindowRef: { current: { targetLine: 1 } },
+    loadedSourceRevisionRef: { current: revision },
+    writeSourceFile: async (...args) => { writes.push(args); return { sourceRevision: revision } },
+    saveSeqRef: { current: 1 },
+    setHeldConflictFile() {},
+    conflictRawTextRef: { current: '' }, fullSourceRef: { current: '' },
+    setSourceHasConflictMarkers() {}, hasConflictMarkers: () => false,
+    sourceWindowForText: () => ({ targetLine: 1 }),
+  }
+  const write = new Function(...Object.keys(bindings), `${body}; return writeSource`)(...Object.values(bindings))
+  await write('RESTORED HELD TEXT', 1)
+  assert.deepEqual(writes, conflicted ? [[file, 'RESTORED HELD TEXT', revision]] : [],
+    'a held choice is a publication request even when the reopened buffer has not been typed into')
+})
+
 test('held theirs submits accepted bytes with their revision, without replacing the local buffer', async () => {
   const editor = heldEditor({ response: incoming() })
   editor.apply('theirs')
