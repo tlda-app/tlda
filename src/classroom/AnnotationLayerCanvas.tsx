@@ -5,7 +5,7 @@ import { recordingElapsedMs } from '../recording/recorder'
 import { markingLayerCaptures } from './markingCapture'
 import { useAnchoredStickies } from './stickyAnchor'
 import { getStickySession, subscribeStickySession } from '../sticky/stickySession'
-import { isMarkingSolutionSnapshot } from './markingSnapshot'
+import { markingSolutionSnapshot } from './markingSnapshot'
 import './StudentAnnotationOverlay.css'
 
 // A student's own annotation layer, over the book.
@@ -82,9 +82,8 @@ class LayerWithoutCollaboratorCursor extends CollaboratorCursorOverlayUtil {
 
 function nativeSolutionCopyIds(): ReadonlySet<string | undefined> {
   const sticky = getStickySession()
-  return new Set(sticky.marks
-    ? sticky.seed.filter(shape => isMarkingSolutionSnapshot(shape, sticky.marks!.problemId.replace(/^ans-/, ''))).map(shape => shape.id)
-    : [])
+  const solution = sticky.marks && markingSolutionSnapshot(sticky.seed, sticky.marks.problemId.replace(/^ans-/, ''))
+  return new Set(solution ? [solution.id] : [])
 }
 
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { isMarkingSolutionSnapshot, solutionOffsetForSavedMarking } from '../src/classroom/markingSnapshot'
+import { markingSolutionSnapshot, solutionOffsetForSavedMarking } from '../src/classroom/markingSnapshot'
 
 const recorded = [
   { type: 'html-snapshot', x: 512, props: { label: 'Solution exr-one' } },
@@ -31,8 +31,16 @@ test('incomplete or ambiguous snapshot pairs cannot supply a placement', () => {
 
 test('a student name beginning with Solution remains an answer, while the known exercise supplies the solution identity', () => {
   const answer = { ...recorded[1], props: { label: 'Solution entry student' } }
-  assert.equal(isMarkingSolutionSnapshot(recorded[0], 'exr-one'), true)
-  assert.equal(isMarkingSolutionSnapshot(recorded[0], 'exr-other'), false)
-  assert.equal(isMarkingSolutionSnapshot(answer, 'exr-one'), false)
+  assert.equal(markingSolutionSnapshot([recorded[0], answer], 'exr-one'), recorded[0])
+  assert.equal(markingSolutionSnapshot([recorded[0], answer], 'exr-other'), null)
   assert.equal(solutionOffsetForSavedMarking(1234, 496, [recorded[0], answer, recorded[2]], 'exr-one'), -16)
+})
+
+test('a student name equal to the generated solution label hides neither copy and leaves saved placement unchanged', () => {
+  const answer = { ...recorded[1], props: { label: 'Solution exr-one' } }
+  const pair = [recorded[0], answer, recorded[2]]
+  const before = JSON.stringify(pair)
+  assert.equal(markingSolutionSnapshot(pair, 'exr-one'), null)
+  assert.equal(solutionOffsetForSavedMarking(1234, 496, pair, 'exr-one'), null)
+  assert.equal(JSON.stringify(pair), before)
 })

@@ -1,16 +1,17 @@
-/** The saved solution stays in the recording; the book displays its native callout. */
-export function isMarkingSolutionSnapshot(shape: { type?: unknown; props?: unknown }, exerciseId: string): boolean {
-  return shape.type === 'html-snapshot'
-    && (shape.props as { label?: unknown } | undefined)?.label === `Solution ${exerciseId}`
+/** An ambiguous label cannot identify a copy to hide or move. */
+export function markingSolutionSnapshot<T extends { type?: unknown; props?: unknown }>(records: T[], exerciseId: string): T | null {
+  const solutions = records.filter(shape => shape.type === 'html-snapshot'
+    && (shape.props as { label?: unknown } | undefined)?.label === `Solution ${exerciseId}`)
+  return solutions.length === 1 ? solutions[0] : null
 }
 
 /** Recover only a known automatic wrap position, never a deliberate drag. */
 export function solutionOffsetForSavedMarking(currentX: number, originX: number, records: Array<{ type?: unknown; x?: unknown; props?: unknown }>, exerciseId: string): number | null {
   const snapshots = records.filter(record => record.type === 'html-snapshot')
-  const solutions = snapshots.filter(record => isMarkingSolutionSnapshot(record, exerciseId))
-  const answers = snapshots.filter(record => !isMarkingSolutionSnapshot(record, exerciseId))
-  if (solutions.length !== 1 || answers.length !== 1) return null
-  const solutionX = solutions[0].x
+  const solution = markingSolutionSnapshot(snapshots, exerciseId)
+  const answers = snapshots.filter(record => record !== solution)
+  if (!solution || answers.length !== 1) return null
+  const solutionX = solution.x
   const answerX = answers[0].x
   if (typeof solutionX !== 'number' || !Number.isFinite(solutionX)
     || typeof answerX !== 'number' || !Number.isFinite(answerX)
