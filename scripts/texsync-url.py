@@ -60,7 +60,7 @@ def editor_arguments(editor, file, line, column):
 def main():
     try:
         file, line, column = source_address(sys.argv[1])
-        mounts = subprocess.check_output(["/sbin/mount", "-t", "nfs"], text=True) if SOURCE_HOST or not os.path.isfile(file) else ""
+        mounts = subprocess.check_output(["/sbin/mount", "-t", "nfs"], text=True) if SOURCE_HOST else ""
         file = mounted_source(file, mounts, SOURCE_HOST)
         subprocess.Popen(editor_arguments(EDITOR_COMMAND, file, line, column))
     except (ValueError, OSError, subprocess.SubprocessError, IndexError) as error:
