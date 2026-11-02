@@ -4710,6 +4710,12 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   color: var(--text, #a8a8c0);
   box-shadow: none;
 }
+.fleet-source-editor .fleet-btn-group.fleet-writing-controls {
+  top: 6px;
+  right: 28px;
+  transform: none;
+  flex-direction: row;
+}
 .fleet-source-editor-status {
   position: absolute;
   left: 0;

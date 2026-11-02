@@ -2021,7 +2021,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       onWheel={handleWheel}
       onScrollCapture={handleSourceScroll}
     >
-      <FleetPanelButtonGroup editor={editor} shape={shape}>
+      <FleetPanelButtonGroup editor={editor} shape={shape} className={shape.meta?.fleetLayout === 'writing' ? 'fleet-writing-controls' : ''}>
         <button
           type="button"
           className={`fleet-layout-btn${followSource ? ' active' : ''}`}
