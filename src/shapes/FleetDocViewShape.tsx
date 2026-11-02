@@ -530,6 +530,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
     <div
       ref={containerRef}
       className={`fleet-docview fleet-shape${strokeActive ? ' fleet-stroke-active' : ''}`}
+      data-document-view={documentView || undefined}
       style={{ width: w, height: h, position: 'relative' }}
       onPointerDown={stopEventPropagation}
       onWheelCapture={documentView ? event => {

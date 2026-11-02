@@ -1096,7 +1096,8 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
       // A DocView is another viewport of this deck. Mirror the canonical
       // frame's confirmed fragment state, so the clicker advances the copy
       // the writer can actually see as well as the canvas behind the HUD.
-      if (viewportId && e.data?.type === 'tlda-fragment-state' && e.data.shapeId === shape.id &&
+      if (viewportId && iframeRef.current?.closest('.fleet-docview[data-document-view="true"]') &&
+          e.data?.type === 'tlda-fragment-state' && e.data.shapeId === shape.id &&
           e.source === slideIframe(shape.id)?.contentWindow && e.source !== iframeRef.current?.contentWindow) {
         iframeRef.current?.contentWindow?.postMessage({
           type: 'tlda-fragment-goto', indexh: e.data.indexh, indexv: e.data.indexv, current: e.data.current,
