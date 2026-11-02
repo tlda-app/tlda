@@ -12,7 +12,8 @@
  * Non-fatal by contract: a failed refresh logs and leaves the served tree
  * alone, exactly like the trigger it replaces.
  */
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cp, rm } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -159,7 +160,7 @@ export async function preparePreviewIntegration({ courseDir, projectsDir, storeR
   }
 }
 
-function copyCourseAssetsToBook(courseDir, bookDir, assets, log) {
+async function copyCourseAssetsToBook(courseDir, bookDir, assets, log) {
   const skipped = []
   for (const rel of assets) {
     const source = join(courseDir, rel)
@@ -171,7 +172,7 @@ function copyCourseAssetsToBook(courseDir, bookDir, assets, log) {
     }
     const destination = join(bookDir, rel)
     mkdirSync(dirname(destination), { recursive: true })
-    cpSync(source, destination)
+    await cp(source, destination)
   }
   return skipped
 }
@@ -214,19 +215,21 @@ export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = []
     if (!Array.isArray(carriedPages)) throw new Error('Previous static page metadata must be an array')
     // Carry the issued publication before overlaying selected ready output.
     // Keeping its metadata too prevents preserved pages becoming orphan files.
-    cpSync(previous, staticDir, { recursive: true, dereference: true })
+    // Integration also runs in the writing server, whose event loop forwards
+    // voice audio. Yield while carrying the full previously served tree.
+    await cp(previous, staticDir, { recursive: true, dereference: true })
   }
   mkdirSync(staticDir, { recursive: true })
   const bookDir = join(staticDir, 'book')
-  if (!previousStaticDir) rmSync(bookDir, { recursive: true, force: true })
+  if (!previousStaticDir) await rm(bookDir, { recursive: true, force: true })
   mkdirSync(bookDir, { recursive: true })
   for (const entry of readdirSync(linkedBookDir)) {
-    cpSync(join(linkedBookDir, entry), join(bookDir, entry), { recursive: true })
+    await cp(join(linkedBookDir, entry), join(bookDir, entry), { recursive: true })
   }
   let skippedAssets = []
   if (assets.length) {
     if (!courseDir || !existsSync(courseDir)) throw new Error('preview integration assets require an existing courseDir')
-    skippedAssets = copyCourseAssetsToBook(courseDir, bookDir, assets, log)
+    skippedAssets = await copyCourseAssetsToBook(courseDir, bookDir, assets, log)
   }
   const renderer = join(courseDir, 'bin', 'render-landing-page.py')
   const index = join(courseDir, 'index.qmd')
@@ -377,7 +380,7 @@ export async function installPreparedPreview({ spec, items, outputs, contentTime
     const incoming = join(work, 'incoming'), linkedBookDir = join(work, 'linked')
     // Carry issued bytes before review, including recorded-resource paths. The
     // writer never adopts an omitted destination file after this stage.
-    if (existsSync(staticDir)) cpSync(staticDir, incoming, { recursive: true, dereference: true })
+    if (existsSync(staticDir)) await cp(staticDir, incoming, { recursive: true, dereference: true })
     else mkdirSync(incoming, { recursive: true })
     const selected = items || []
     if (!selected.length) throw new Error('The prepared preview has no retained members')
@@ -417,7 +420,7 @@ export async function installPreparedPreview({ spec, items, outputs, contentTime
     if (installed.rootSha256 !== manifest.rootSha256) throw new Error(`Installed preview differs from its prepared tree: ${installed.rootSha256} versus ${manifest.rootSha256}`)
     return { delivered: true, root: installed.rootSha256, files: installed.files.length, skipped: [...skipped, ...half.skippedAssets], landingLinksNotCarried: half.missingLinks }
   } finally {
-    try { if (work) rmSync(work, { recursive: true, force: true }) }
+    try { if (work) await rm(work, { recursive: true, force: true }) }
     finally { await release() }
   }
 }
@@ -568,7 +571,7 @@ export async function runPreviewIntegration({
           // Content and generated entry pages are assembled below. Keep the
           // installed shell and supporting files, including its dynamic assets.
           if (['static', 'app', '.tlda-preview-manifest.json', 'index.html'].includes(entry.name)) continue
-          cpSync(join(staticDir, entry.name), join(staging, entry.name), { recursive: true, dereference: true })
+          await cp(join(staticDir, entry.name), join(staging, entry.name), { recursive: true, dereference: true })
         }
       }
       writeFileSync(join(staging, 'index.html'), ROOT_REDIRECT)
@@ -618,7 +621,7 @@ export async function runPreviewIntegration({
       return { delivered: true, root: sent.rootSha256, files: sent.files, members: prepared.linkedMembers, skipped, landingLinksNotCarried: staticHalf.missingLinks }
     } finally {
       if (process.env.TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR === '1') log(`[preview-integration] work dir kept: ${workDir}`)
-      else rmSync(workDir, { recursive: true, force: true })
+      else await rm(workDir, { recursive: true, force: true })
     }
   }
 }
