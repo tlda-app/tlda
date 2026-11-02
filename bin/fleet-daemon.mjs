@@ -1314,6 +1314,18 @@ let gooseSupervisor
 let agySupervisor
 const alivenessCache = new Map()
 
+function statusProcessBinding(row) {
+  return row ? {
+    id: row.id,
+    daemonKey: row.daemonKey,
+    friendly_name: row.friendlyName,
+    tmux_session: row.tmuxSession,
+    session_id: row.sessionId,
+    runtimeKind: row.sessionKind,
+    metadata: { kind: row.sessionKind, model: row.model },
+  } : null
+}
+
 const agentStatus = createAgentStatus({
   tmuxArgs: TMUX_ARGS,
   sendMsg,
@@ -1321,15 +1333,8 @@ const agentStatus = createAgentStatus({
   listSessions: rpcListSessions,
   getAgents: () => permissionLedger.listProcessBindingSummaries()
     .filter(row => row.daemonKey === `${MACHINE_ID}:${ACTIVE_ENV}`)
-    .map(row => ({
-      id: row.id,
-      daemonKey: row.daemonKey,
-      friendly_name: row.friendlyName,
-      tmux_session: row.tmuxSession,
-      session_id: row.sessionId,
-      runtimeKind: row.sessionKind,
-      metadata: { kind: row.sessionKind, model: row.model },
-    })),
+    .map(statusProcessBinding),
+  getAgent: agentId => statusProcessBinding(permissionLedger.getProcessBindingSummary(agentId, `${MACHINE_ID}:${ACTIVE_ENV}`)),
   harnessForAgent: harnessRuntime.harnessForAgent,
   isConnected: () => _serverReady && brokerLink.connected,
   statusScanMs: getStatusScanMs(),

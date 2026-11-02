@@ -583,6 +583,11 @@ export class PermissionLedger {
     return this.parseRow(this._getProcessBinding.get(id, daemonKey))
   }
 
+  getProcessBindingSummary(id, daemonKey) {
+    if (typeof id !== 'string' || typeof daemonKey !== 'string' || !daemonKey) return null
+    return this.parseBindingRow(this._getProcessBinding.get(id, daemonKey))
+  }
+
   parseRow(row) {
     if (!row) return null
     const parsed = {

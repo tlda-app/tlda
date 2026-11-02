@@ -30,7 +30,7 @@ if (process.env.AUTO_HIBERNATION_BASELINE_REF) {
   ;({ createAgentStatus } = await originalModule('daemon/agent-status.mjs'))
 }
 
-function activityHarness({ advanceClock = () => {}, kind = 'codex', initialPane = 'reasoning quietly' } = {}) {
+function activityHarness({ advanceClock = () => {}, kind = 'codex', initialPane = 'reasoning quietly', pointLookup = false, onList = () => {} } = {}) {
   let time = 1_000_000
   let pane = initialPane
   let duringCapture = null
@@ -38,7 +38,8 @@ function activityHarness({ advanceClock = () => {}, kind = 'codex', initialPane 
   const agents = [{ id: 'fleet:a', tmux_session: 'fleet-a', session_id: 'session-a' }]
   const sent = []
   const status = createAgentStatus({
-    getAgents: () => agents,
+    getAgents: () => { onList(); return agents },
+    ...(pointLookup ? { getAgent: id => agents.find(agent => agent.id === id) } : {}),
     getAdmit: () => admit,
     harnessForAgent: () => ({ kind }),
     isConnected: () => true,
@@ -62,6 +63,19 @@ function activityHarness({ advanceClock = () => {}, kind = 'codex', initialPane 
     inspect: () => status.inspectIdle('fleet:a', 1200, 'fleet-a'),
   }
 }
+
+test('targeted activity and idle checks do not enumerate unrelated bindings', async () => {
+  const h = activityHarness({
+    kind: 'claude', initialPane: '❯\n? for shortcuts', pointLookup: true,
+    onList: () => { throw new Error('unrelated binding table enumerated') },
+  })
+  h.evidence('thinking', 'turn-1')
+  h.evidence('idle', 'turn-1')
+  h.advance(1_200_000)
+  assert.equal((await h.inspect()).held, false)
+  h.agents[0].session_id = 'replacement-session'
+  assert.equal((await h.inspect()).held, true, 'a changed targeted binding invalidates previous idle')
+})
 
 test('25 minutes with no messages or output holds a live open turn', async t => {
   // Fake Date too: the original implementation has no injected clock. The

@@ -39,6 +39,7 @@ test('point lookup preserves exact ID/daemon and live non-NULL-session membershi
   add('')
   add('123')
   const rows = ledger.listProcessBindings()
+  const summaries = ledger.listProcessBindingSummaries()
   const cases = [
     ['fleet:live', 'machine:testing'], ['fleet:dead', 'machine:testing'],
     ['fleet:unbound', 'machine:testing'], ['fleet:empty-session', 'machine:testing'],
@@ -52,11 +53,16 @@ test('point lookup preserves exact ID/daemon and live non-NULL-session membershi
     assert.deepEqual(ledger.getProcessBinding(id, daemon),
       rows.find(row => row.id === id && row.daemonKey === daemon) || null,
       JSON.stringify([id, daemon]))
+    assert.deepEqual(ledger.getProcessBindingSummary(id, daemon),
+      summaries.find(row => row.id === id && row.daemonKey === daemon) || null,
+      JSON.stringify([id, daemon]))
   }
   assert.equal(ledger.getProcessBinding('fleet:empty-session', 'machine:testing').tmuxSession, null)
   for (const invalid of [undefined, null, 123, false, {}, new String('fleet:live')]) {
     assert.equal(ledger.getProcessBinding(invalid, 'machine:testing'), null)
     assert.equal(ledger.getProcessBinding('fleet:live', invalid), null)
+    assert.equal(ledger.getProcessBindingSummary(invalid, 'machine:testing'), null)
+    assert.equal(ledger.getProcessBindingSummary('fleet:live', invalid), null)
   }
 })
 
@@ -120,6 +126,7 @@ test('one corrupt grant does not stop the daemon reading which processes exist',
   assert.throws(() => ledger.listProcessBindings(), SyntaxError)
   assert.deepEqual(ledger.listProcessBindingSummaries().map(row => row.id),
     ['fleet:invalid-json', 'fleet:valid'])
+  assert.equal(ledger.getProcessBindingSummary('fleet:invalid-json', 'machine:testing').id, 'fleet:invalid-json')
 })
 
 test('invalid selected grants still fail; unrelated corrupt rows do not fail a point lookup', t => {

@@ -38,6 +38,7 @@ export function createAgentStatus({
   sendMsg,
   log,
   getAgents,
+  getAgent = agentId => getAgents().find(row => row.id === agentId),
   getAdmit,
   getTranscriptEvidence = null,
   harnessForAgent,
@@ -85,7 +86,7 @@ export function createAgentStatus({
   const local = new Map()
 
   function factsFor(agentId) {
-    const agent = getAgents().find(row => row.id === agentId)
+    const agent = getAgent(agentId)
     if (!isObservableDaemonProcessBinding(agent)) return null
     const binding = `${agent.tmux_session}\0${agent.session_id || ''}`
     let facts = local.get(agentId)
@@ -410,7 +411,7 @@ export function createAgentStatus({
   // Called after a fresh process probe, even for a disarmed candidate. Work
   // admitted while capture is in flight must win over that capture's answer.
   async function inspectIdle(agentId, thresholdSeconds, tmuxSession) {
-    const agent = getAgents().find(row => row.id === agentId)
+    const agent = getAgent(agentId)
     const facts = factsFor(agentId)
     const hold = reason => ({
       held: true, reason, observedAtMs: now(),
