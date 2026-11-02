@@ -456,10 +456,15 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     var intrinsicGraphicText = 'svg,canvas,.modebar,.plotly-notifier';
     var intrinsicMathText = 'math,.katex,.MathJax,.MathJax_Display,mjx-container';
     var renderedMathSelector = '.katex-display, .katex, .math.display, .MathJax, .MathJax_Display, mjx-container, math';
+    var assistiveMathSelector = 'mjx-assistive-mml, .MJX_Assistive_MathML';
     function isVisibleLayoutElement(element) {
       for (var current = element; current; current = current.parentElement) {
         var currentStyle = getComputedStyle(current);
         var opacity = parseFloat(currentStyle.opacity);
+        // MathJax inserts visually clipped MathML for screen readers beside
+        // its visible rendering. It remains in the accessibility tree, but
+        // its text ranges are not visible slide content.
+        if (current.matches && current.matches(assistiveMathSelector)) return false;
         if (currentStyle.display === 'none' || currentStyle.visibility === 'hidden' || currentStyle.visibility === 'collapse' || currentStyle.contentVisibility === 'hidden' || opacity === 0) return false;
         if (current === document.documentElement) break;
       }
@@ -565,12 +570,32 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       if (widenedRequest && block.matches && block.matches('.math.display') && block.parentElement && block.parentElement.closest(candidatesSelector)) continue;
       var style = getComputedStyle(block);
       if (style.display === 'none' || style.visibility === 'hidden') continue;
+      var listItemHasOwnParagraph = false;
+      if (pictureLayoutRequest && block.tagName === 'LI' && block.querySelectorAll) {
+        listItemHasOwnParagraph = Array.from(block.querySelectorAll('p')).some(function(paragraph) {
+          return paragraph.closest && paragraph.closest('li') === block;
+        });
+      }
       var words = [];
       var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
       var node;
       while ((node = walker.nextNode())) {
         var hidden = node.parentElement ? node.parentElement.closest('[aria-hidden="true"]') : null;
         if (hidden && hidden !== root) continue;
+        if (pictureLayoutRequest && node.parentElement) {
+          var owner = node.parentElement;
+          if (!isVisibleLayoutElement(owner)) continue;
+          // Deck wrapping describes prose, not child bullets or the stacked
+          // glyph rows used to typeset a display equation. Paragraphs measure
+          // their own wraps; list items retain their bullet record without
+          // duplicating the paragraph's line count.
+          if (owner.closest && owner.closest(renderedMathSelector)) continue;
+          if (block.tagName === 'LI') {
+            var ownerListItem = owner.closest ? owner.closest('li') : null;
+            if (ownerListItem && ownerListItem !== block) continue;
+            if (listItemHasOwnParagraph && owner.closest && owner.closest('p')) continue;
+          }
+        }
         // Chapter views use readable block text, not wrapped word lines. One
         // Range per text node establishes the same visibility without paying
         // one layout query per word. Deck/export callers keep wrapped lines.
@@ -610,7 +635,9 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         var closedHost = block.closest('.callout-collapse');
         if (closedHost && getComputedStyle(closedHost).display === 'none') closedCallout = closedHost;
       }
-      if (lines.length || closedCallout) {
+      var visibleListItem = pictureLayoutRequest && block.tagName === 'LI'
+        && !!String(block.textContent || '').trim() && isVisibleLayoutElement(block);
+      if (lines.length || closedCallout || visibleListItem) {
         // A widened request (the chapter view passes a candidate selector;
         // the deck walk never does) gets two additions on the block shape:
         //   - tables join cells with " | " and rows with " / ", because a
@@ -625,7 +652,9 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         // keys, so deck measurement output is byte-identical field for
         // field, not merely compatible.
         var viewRequest = typeof candidatesSelector === 'string' && candidatesSelector !== '';
-        var blockText = (viewRequest ? tldaReadableBlockText(block) : (block.textContent || '')).replace(/\\s+/g, ' ').trim();
+        var blockText = (pictureLayoutRequest
+          ? visibleDomText(block)
+          : (viewRequest ? tldaReadableBlockText(block) : (block.textContent || ''))).replace(/\\s+/g, ' ').trim();
         if (viewRequest && block.tagName === 'TABLE' && typeof block.querySelectorAll === 'function') {
           var rows = [];
           var trs = block.querySelectorAll('tr');

@@ -73,13 +73,17 @@ function layoutText(textContent, parentElement, rects) {
   return { nodeType: 3, textContent, parentElement, rects }
 }
 
-function measureLayout(source, { root, blocks = [], pictures = [], mathNodes = [], textNodes = [] }) {
+function measureLayout(source, { root, blocks = [], pictures = [], mathNodes = [], textNodes = [], fragments = [] }) {
   const nodesByContainer = new Map([[root, textNodes]])
   for (const block of blocks) nodesByContainer.set(block, block.textNodes ?? [])
+  for (const fragment of fragments) nodesByContainer.set(fragment, fragment.textNodes ?? [])
+  const visualIdentities = new WeakMap()
+  let nextVisualIdentity = 1
   root.querySelectorAll = selector => {
     if (selector === deckCandidates) return blocks
     if (selector === 'img, svg, canvas') return pictures
     if (selector === mathTextSelector) return mathNodes
+    if (selector === '.fragment.visible') return fragments
     return []
   }
   return vm.runInNewContext(`(${source})(null, true)`, {
@@ -102,9 +106,19 @@ function measureLayout(source, { root, blocks = [], pictures = [], mathNodes = [
         return {
           setStart: next => { node = next },
           setEnd: () => {},
+          selectNodeContents: next => { node = next },
           getClientRects: () => node?.rects ?? [],
         }
       },
+    },
+    tldaVisualIdentity: element => {
+      if (!element) return null
+      let identity = visualIdentities.get(element)
+      if (!identity) {
+        identity = nextVisualIdentity++
+        visualIdentities.set(element, identity)
+      }
+      return identity
     },
     Array,
     Math,
@@ -170,6 +184,115 @@ test('the browser measurement groups words by their rendered rows', () => {
   }])
 })
 
+test('delivery layout measurements ignore clipped assistive MathML but keep visible math bounds', () => {
+  const proseText = layoutText('The displayed estimate is', null, [{ left: 20, right: 150, top: 30, bottom: 42, width: 130, height: 12 }])
+  const fragmentText = layoutText('visible equation glyphs', null, [{ left: 120, right: 320, top: 30, bottom: 42, width: 200, height: 12 }])
+  const assistiveText = layoutText('assistive MathML beyond the slide', null, [{ left: 980, right: 1059, top: 30, bottom: 42, width: 79, height: 12 }])
+  const proseOwner = layoutElement('span')
+  const visibleOwner = layoutElement('span')
+  const visibleMath = layoutElement('mjx-container', {
+    rect: { left: 110, right: 330, top: 25, bottom: 48, width: 220, height: 23 },
+    children: [visibleOwner],
+  })
+  const assistiveMath = layoutElement('math', {
+    rect: { left: 980, right: 1059, top: 25, bottom: 48, width: 79, height: 23 },
+  })
+  const assistiveHost = layoutElement('mjx-assistive-mml', { children: [assistiveMath] })
+  const paragraph = layoutElement('p', { children: [proseOwner, visibleMath, assistiveHost] })
+  paragraph.textContent = 'The displayed estimate is visible and assistive math'
+  paragraph.textNodes = [proseText, fragmentText, assistiveText]
+  const fragment = layoutElement('div', {
+    classes: ['fragment', 'visible'],
+    attributes: { 'data-fragment-index': '0' },
+    children: [paragraph],
+  })
+  fragment.textNodes = [proseText, fragmentText, assistiveText]
+  proseText.parentElement = proseOwner
+  fragmentText.parentElement = visibleOwner
+  assistiveText.parentElement = assistiveMath
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [fragment],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [paragraph],
+    mathNodes: [visibleMath, assistiveMath],
+    textNodes: [proseText, fragmentText, assistiveText],
+    fragments: [fragment],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [
+    { left: 20, right: 150, top: 30, bottom: 42 },
+    { left: 120, right: 320, top: 30, bottom: 42 },
+  ])
+  assert.equal(measured.overflowXPx, 0)
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextFragments)), [{
+    index: 'index:0', tag: 'div', text: 'The displayed estimate is visible equation glyphs',
+  }])
+  assert.equal(measured.blocks[0].text, 'The displayed estimate is visible equation glyphs')
+})
+
+test('delivery wrap lines exclude nested list items and display-math baselines', () => {
+  const ownText = layoutText('Parent point', null, [layoutRect(10, 20)])
+  const childText = layoutText('Nested point', null, [layoutRect(30, 40)])
+  const numeratorText = layoutText('numerator', null, [layoutRect(55, 65)])
+  const denominatorText = layoutText('denominator', null, [layoutRect(75, 85)])
+  const wrapLineOne = layoutText('A genuinely wrapped sentence', null, [layoutRect(100, 110)])
+  const wrapLineTwo = layoutText('continues on the next line', null, [layoutRect(120, 130)])
+  const ownOwner = layoutElement('span')
+  const childOwner = layoutElement('span')
+  const numeratorOwner = layoutElement('span')
+  const denominatorOwner = layoutElement('span')
+  const wrapOwnerOne = layoutElement('span')
+  const wrapOwnerTwo = layoutElement('span')
+  const ownParagraph = layoutElement('p', { children: [ownOwner] })
+  ownParagraph.textContent = 'Parent point'
+  ownParagraph.textNodes = [ownText]
+  const childParagraph = layoutElement('p', { children: [childOwner] })
+  childParagraph.textContent = 'Nested point'
+  childParagraph.textNodes = [childText]
+  const childListItem = layoutElement('li', { children: [childParagraph] })
+  childListItem.textContent = 'Nested point'
+  childListItem.textNodes = [childText]
+  childListItem.querySelectorAll = selector => selector === 'p' ? [childParagraph] : []
+  const nestedList = layoutElement('ul', { children: [childListItem] })
+  const parentListItem = layoutElement('li', { children: [ownParagraph, nestedList] })
+  parentListItem.textContent = 'Parent point Nested point'
+  parentListItem.textNodes = [ownText, childText, numeratorText, denominatorText]
+  parentListItem.querySelectorAll = selector => selector === 'p' ? [ownParagraph, childParagraph] : []
+  const math = layoutElement('mjx-container', { children: [numeratorOwner, denominatorOwner] })
+  const equationParagraph = layoutElement('p', { children: [math] })
+  equationParagraph.textContent = 'numerator denominator'
+  equationParagraph.textNodes = [numeratorText, denominatorText]
+  const wrappedParagraph = layoutElement('p', { children: [wrapOwnerOne, wrapOwnerTwo] })
+  wrappedParagraph.textContent = 'A genuinely wrapped sentence continues on the next line'
+  wrappedParagraph.textNodes = [wrapLineOne, wrapLineTwo]
+  ownText.parentElement = ownOwner
+  childText.parentElement = childOwner
+  numeratorText.parentElement = numeratorOwner
+  denominatorText.parentElement = denominatorOwner
+  wrapLineOne.parentElement = wrapOwnerOne
+  wrapLineTwo.parentElement = wrapOwnerTwo
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [parentListItem, equationParagraph, wrappedParagraph],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [parentListItem, ownParagraph, childListItem, childParagraph, equationParagraph, wrappedParagraph],
+    mathNodes: [math],
+    textNodes: [ownText, childText, numeratorText, denominatorText, wrapLineOne, wrapLineTwo],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks.map(block => [block.tag, block.lines]))), [
+    ['li', []], ['p', ['Parent point']], ['li', []], ['p', ['Nested point']],
+    ['p', ['A genuinely wrapped sentence', 'continues on the next line']],
+  ])
+})
+
 test('the deck layout request measures picture boxes and leaves default payloads unchanged', () => {
   const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
   const source = injectedFunction(html, 'tldaMeasureRenderedLines')
@@ -180,6 +303,7 @@ test('the deck layout request measures picture boxes and leaves default payloads
     textContent: textNode.textContent,
     closest: () => null,
     querySelector: () => null,
+    querySelectorAll: () => [],
     getBoundingClientRect: () => ({ top: 40, bottom: 60, left: 0, right: 200, width: 200, height: 20 }),
   }
   const image = {
@@ -192,8 +316,11 @@ test('the deck layout request measures picture boxes and leaves default payloads
   }
   const root = {
     tagName: 'SECTION',
+    getBoundingClientRect: () => ({ left: 0, right: 1000, top: 0, bottom: 1000, width: 1000, height: 1000 }),
     querySelectorAll: selector => selector === 'img, svg, canvas'
       ? [image]
+      : selector === '.fragment.visible'
+        ? []
       : selector === mathTextSelector
         ? []
         : [block],
@@ -214,9 +341,11 @@ test('the deck layout request measures picture boxes and leaves default payloads
       createRange: () => ({
         setStart: () => {},
         setEnd: () => {},
+        selectNodeContents: () => {},
         getClientRects: () => [{ top: 45, bottom: 55, height: 10, width: 20 }],
       }),
     },
+    tldaVisualIdentity: () => 1,
     Array,
     Math,
   })
@@ -228,7 +357,11 @@ test('the deck layout request measures picture boxes and leaves default payloads
     tag: 'img',
     id: 'deck-photo',
     alt: 'A deck photo',
-    layoutRect: { top: 10, bottom: 30 },
+    kind: 'picture',
+    figureIndex: null,
+    pictureIndex: 1,
+    elementIdentity: 1,
+    layoutRect: { x: 0, y: 10, left: 0, right: 80, top: 10, bottom: 30, width: 80, height: 20 },
   }])
   const defaultMeasurement = run(false)
   assert.equal('layoutRect' in defaultMeasurement.blocks[0], false)
@@ -263,7 +396,7 @@ test('a picture above later text in one paragraph uses the text range, not the p
   })
 
   assert.equal(measured.blocks.length, 1)
-  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [{ top: 80, bottom: 90 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [{ left: 0, right: 20, top: 80, bottom: 90 }])
   assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(measured.visibleTextRects, measured.pictures))), [])
 })
 
@@ -344,7 +477,7 @@ test('picture lint includes visibly rendered text with aria-hidden', () => {
   })
 
   assert.equal(measured.blocks.length, 0, 'the existing exported-block path still omits aria-hidden block text')
-  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [{ top: 10, bottom: 20 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [{ left: 0, right: 20, top: 10, bottom: 20 }])
   assert.deepEqual(JSON.parse(JSON.stringify(measured.pictures.map(picture => picture.id))), ['photo-below-aria-hidden-text'])
   assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(measured.visibleTextRects, measured.pictures))), [
     'WARNING: Picture 1 is not above all text on this slide.',
@@ -371,7 +504,7 @@ test('picture lint includes a visibly rendered picture with aria-hidden', () => 
     textNodes: [textNode],
   })
 
-  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [{ top: 10, bottom: 20 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [{ left: 0, right: 20, top: 10, bottom: 20 }])
   assert.deepEqual(JSON.parse(JSON.stringify(measured.pictures.map(picture => picture.id))), ['aria-hidden-photo-below-copy'])
   assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(measured.visibleTextRects, measured.pictures))), [
     'WARNING: Picture 1 is not above all text on this slide.',
@@ -411,7 +544,7 @@ test('picture lint excludes text and pictures in an opacity-zero fragment state'
   })
 
   const firstFrame = measure()
-  assert.deepEqual(JSON.parse(JSON.stringify(firstFrame.visibleTextRects)), [{ top: 80, bottom: 90 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(firstFrame.visibleTextRects)), [{ left: 0, right: 20, top: 80, bottom: 90 }])
   assert.deepEqual(JSON.parse(JSON.stringify(firstFrame.pictures.map(picture => picture.id))), ['visible-photo'])
   assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(firstFrame.visibleTextRects, firstFrame.pictures))), [])
 
