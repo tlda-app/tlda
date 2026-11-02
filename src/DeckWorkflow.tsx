@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { HTMLContainer, stopEventPropagation, useEditor, useValue } from 'tldraw'
 import { ACTIVE_CONFIG, PAGES_FROM, STORE_HTTP } from './activeConfig'
 import { appendToken } from './authToken'
@@ -50,7 +50,7 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
     return () => window.document.removeEventListener('pointerdown', dismiss, true)
   }, [])
   const page = document.pages[0]
-  const slides = document.slideInfo?.[0]?.slides || []
+  const slides = useMemo(() => document.slideInfo?.[0]?.slides || [], [document.slideInfo])
   const [sourceReload, setSourceReload] = useState(0)
   useEffect(() => onBuildProgressSignal(() => setSourceReload(value => value + 1)), [])
   const root = page?.source?.file || ''
@@ -110,8 +110,10 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
     return () => frames.forEach(clearDeckDepths)
   }, [choice, page?.shapeId, deckLoads])
 
-  const sources = source.loaded ? slideSources(source.source, slides) as Record<string, string | null> : {}
-  const shownSources = rendered.loaded ? slideSources(rendered.source, slides) as Record<string, string | null> : {}
+  // Camera movement repositions these controls every frame; unchanged source
+  // comparisons must not parse the whole deck again on those renders.
+  const sources = useMemo(() => source.loaded ? slideSources(source.source, slides) as Record<string, string | null> : {}, [source.loaded, source.source, slides])
+  const shownSources = useMemo(() => rendered.loaded ? slideSources(rendered.source, slides) as Record<string, string | null> : {}, [rendered.loaded, rendered.source, slides])
   const selection = (depth: Depth): DepthSelection => ({
     depth,
     revision: rendered.revision,
@@ -120,8 +122,8 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
   })
   const save = (next: DeckDepthChoice) => setPref('deck-display-depths', { ...getPref('deck-display-depths'), [document.name]: next })
   const human = identity.identityResolved && !identity.needsIdentity && ownAgent?.id === identity.id && ownAgent?.human === true
-  const contentNotices = source.loaded ? depthContentNotices(choice, sources, slides) : []
-  const sequenceNotices = source.loaded ? depthSequenceNotices(choice, source.source, slides) : []
+  const contentNotices = useMemo(() => source.loaded ? depthContentNotices(choice, sources, slides) : [], [source.loaded, choice, sources, slides])
+  const sequenceNotices = useMemo(() => source.loaded ? depthSequenceNotices(choice, source.source, slides) : [], [source.loaded, choice, source.source, slides])
   const disabledReasons: string[] = []
   if (!ready) disabledReasons.push('Loading your display-depth preferences.')
   if (!human) {

@@ -5,10 +5,10 @@
 # Cmd-click on rendered content in the viewer opens the source file in Zed
 # at the corresponding line. This works via a custom URL scheme:
 #
-#   texsync://file/absolute/path/to/file.tex:42
+#   texsync://file/absolute/path/to/file.tex:42[:column]
 #
 # Three pieces:
-#   1. A shell script that parses the URL and calls zed (~/bin/texsync-url.sh)
+#   1. A Python handler that parses the URL and calls the selected editor
 #   2. A minimal macOS app that registers the URL scheme and invokes the script
 #   3. Registration with Launch Services so macOS knows to route texsync:// URLs
 #
@@ -48,33 +48,15 @@ echo "  Script: $SCRIPT_PATH"
 
 mkdir -p "$(dirname "$SCRIPT_PATH")"
 
-# Detect editor family for goto-line syntax
-EDITOR_BASE="$(basename "$EDITOR_CMD")"
-case "$EDITOR_BASE" in
-  code|cursor|codium|windsurf)
-    # VS Code family: needs -g flag for goto
-    OPEN_LINE="${EDITOR_CMD} -g \"\${file}:\${line}\"" ;;
-  vim|nvim|vi)
-    # Vim family: +line before filename
-    OPEN_LINE="${EDITOR_CMD} +\"\${line}\" \"\${file}\"" ;;
-  *)
-    # Zed, Sublime, etc.: file:line works directly
-    OPEN_LINE="${EDITOR_CMD} \"\${file}:\${line}\"" ;;
-esac
-
-cat > "$SCRIPT_PATH" << SCRIPT
-#!/bin/bash
-url="\$1"
-
-# Parse texsync://file/path:line
-pathline="\${url#texsync://file}"
-
-# Split on last colon
-file="\${pathline%:*}"
-line="\${pathline##*:}"
-
-${OPEN_LINE}
-SCRIPT
+# Keep the handler portable to an editing machine that sees the linked
+# checkout through an existing NFS mount, rather than the daemon's path.
+python3 - "$EDITOR_CMD" "$SCRIPT_PATH" "$(dirname "$0")/texsync-url.py" <<'PY'
+import json, pathlib, sys
+editor, destination, template = sys.argv[1:]
+source = pathlib.Path(template).read_text()
+source = source.replace('#!/usr/bin/env python3', '#!' + sys.executable, 1)
+pathlib.Path(destination).write_text(source.replace('EDITOR_COMMAND = "zed"', 'EDITOR_COMMAND = ' + json.dumps(editor), 1))
+PY
 chmod +x "$SCRIPT_PATH"
 
 # --- 2. Build the macOS app bundle ---

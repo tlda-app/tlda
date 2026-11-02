@@ -1,4 +1,5 @@
 import { attachBrowsePencilGestures } from '../tools/browsePencilGestures'
+import { attachHtmlSourceClick } from '../htmlSourceClick'
 import {
   BaseBoxShapeUtil,
   HTMLContainer,
@@ -1985,12 +1986,18 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
       // Same-origin rendered pages expose their surface directly. Cross-origin
       // pages retain their native controls and do not expose a DOM to us.
       const doc = iframe.contentDocument
-      if (doc) detach = attachBrowsePencilGestures(editor, doc, iframe)
+      if (doc) {
+        const pencil = attachBrowsePencilGestures(editor, doc, iframe)
+        const source = project?.projectName && shape.props.source
+          ? attachHtmlSourceClick(doc, project.projectName, shape.props.source)
+          : () => {}
+        detach = () => { pencil(); source() }
+      }
     }
     iframe.addEventListener('load', attach)
     attach()
     return () => { iframe.removeEventListener('load', attach); detach?.() }
-  }, [editor, isNearViewport, routedElsewhere, urlWithParams, loadFailed, frameEpoch])
+  }, [editor, isNearViewport, routedElsewhere, urlWithParams, loadFailed, frameEpoch, project?.projectName, shape.props.source])
 
   // Re-request a placeholder's document. A failure can be transient — a reload
   // that landed mid-publish — so the placeholder offers the retry rather than
