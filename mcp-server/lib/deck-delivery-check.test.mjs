@@ -1,0 +1,171 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { checkDeckSource, checkDeckStates, formatDeckDeliveryCheck } from './deck-delivery-check.mjs'
+
+function themeIssues(code) {
+  return checkDeckSource({
+    sourceFile: 'deck.qmd',
+    sourceContents: [{ file: 'deck.qmd', content: '' }],
+    configLayers: [],
+    rChunks: [{ file: 'deck.qmd', line: 1, code, include: true }],
+    classScssPresent: true,
+  }).filter(issue => issue.rule === 'plot-theme')
+}
+
+function picture(kind, index, x, y, width, height, elementIdentity = index) {
+  return {
+    kind,
+    figureIndex: kind === 'figure' ? index : null,
+    pictureIndex: index,
+    elementIdentity,
+    layoutRect: { x, y, width, height },
+  }
+}
+
+function state(frame, pictures, figureFragmentText = []) {
+  return {
+    slideIndex: 1,
+    frame,
+    box: { x: 0, w: 1000 },
+    ruleEvidence: {
+      complete: true,
+      blocks: [],
+      pictures,
+      visibleTextFragments: [],
+      figureFragmentText,
+      boldText: [],
+      overflowPx: 0,
+      overflowXPx: 0,
+    },
+  }
+}
+
+function checkStates(first, second) {
+  return checkDeckStates({
+    slides: [{ index: 0, frames: 2 }],
+    states: [state(1, first), state(2, second)],
+  })
+}
+
+test('a literal false theme_set does not certify the following plot', () => {
+  const issues = themeIssues('if(FALSE) theme_set(class.theme()); ggplot(d)')
+  assert.ok(issues.some(issue => issue.kind === 'missing-proof'))
+  assert.ok(!issues.some(issue => issue.kind === 'violation'))
+})
+
+test('a plot in a literal false branch is ignored', () => {
+  const issues = themeIssues('theme_set(class.theme()); if(FALSE) { ggplot(d) + whitebg.theme() }; ggplot(d)')
+  assert.deepEqual(issues, [])
+})
+
+test('accepted class.theme helper internals remain opaque', () => {
+  const classIssues = themeIssues('class.theme <- function() whitebg.theme() + theme(); ggplot(d) + class.theme()')
+  const simplifiedIssues = themeIssues('simplified.theme <- function() whitebg.theme() + theme(); ggplot(d) + simplified.theme()')
+  assert.deepEqual(classIssues, [])
+  assert.deepEqual(simplifiedIssues, [])
+})
+
+test('a caller modifier applies to a simple plot-returning helper', () => {
+  const issues = themeIssues('makeplot <- function() ggplot(d); makeplot() + class.theme()')
+  assert.deepEqual(issues, [])
+})
+
+test('a later complete theme override is not hidden by an allowed modifier', () => {
+  const issues = themeIssues('ggplot(d) + class.theme() + theme_bw()')
+  assert.ok(issues.some(issue => issue.kind === 'violation'))
+})
+
+test('a direct prohibited plot modifier remains a source violation', () => {
+  const issues = themeIssues('ggplot(d) + whitebg.theme()')
+  assert.ok(issues.some(issue => issue.kind === 'violation'))
+})
+
+test('a conditional theme_set cannot certify a later plot', () => {
+  const issues = themeIssues('if (useFancy) theme_set(class.theme()); ggplot(d)')
+  assert.ok(issues.some(issue => issue.kind === 'missing-proof'))
+})
+
+test('a conditional plot modifier is reported as uncertain instead of a definite violation', () => {
+  const allowed = themeIssues('ggplot(d) + if (useFancy) class.theme()')
+  const disallowed = themeIssues('ggplot(d) + if (useFancy) theme_bw()')
+  assert.ok(allowed.some(issue => issue.kind === 'missing-proof'))
+  assert.ok(disallowed.some(issue => issue.kind === 'missing-proof'))
+  assert.ok(!disallowed.some(issue => issue.kind === 'violation'))
+})
+
+test('an unrecognized theme helper in theme_set remains unproven beside an allowed helper', () => {
+  const issues = themeIssues('theme_set(class.theme() + custom.theme()); ggplot(d)')
+  assert.ok(issues.some(issue => issue.kind === 'missing-proof'))
+})
+
+test('a narrow standalone picture is included in the width rule', () => {
+  const result = checkDeckStates({
+    slides: [{ index: 0, frames: 1 }],
+    states: [state(1, [picture('picture', 1, 100, 100, 200, 150)])],
+  })
+  assert.ok(result.issues.some(issue => issue.rule === 'figure-width' && issue.kind === 'violation'))
+})
+
+test('measured equation text inside a figure fragment fails the figure-only rule', () => {
+  const result = checkDeckStates({
+    slides: [{ index: 0, frames: 1 }],
+    states: [state(1, [picture('figure', 1, 50, 50, 900, 200)], [{ index: '1', text: 'x = 2' }])],
+  })
+  assert.ok(result.issues.some(issue => issue.rule === 'figure-fragments' && issue.kind === 'violation'))
+})
+
+test('different identities at the same row and slot produce missing proof, not a movement violation', () => {
+  const result = checkStates(
+    [picture('figure', 1, 50, 40, 900, 200)],
+    [picture('figure', 2, 50, 340, 900, 200)],
+  )
+  assert.ok(result.issues.some(issue => issue.rule === 'figure-geometry' && issue.kind === 'missing-proof'))
+  assert.ok(!result.issues.some(issue => issue.rule === 'figure-geometry' && issue.kind === 'violation'))
+})
+
+test('the same figure identity is compared for geometry across states', () => {
+  const stable = checkStates(
+    [picture('figure', 4, 50, 40, 900, 200, 22)],
+    [picture('figure', 9, 50, 40, 900, 200, 22)],
+  )
+  assert.deepEqual(stable.issues.filter(issue => issue.rule === 'figure-geometry'), [])
+
+  const moved = checkStates(
+    [picture('figure', 4, 50, 40, 900, 200, 22)],
+    [picture('figure', 9, 80, 40, 850, 200, 22)],
+  )
+  assert.ok(moved.issues.some(issue => issue.rule === 'figure-geometry' && issue.kind === 'violation'))
+})
+
+test('independent one-sided visual additions and removals remain allowed', () => {
+  const base = picture('figure', 4, 50, 40, 550, 200)
+  const independent = picture('figure', 9, 600, 40, 350, 200)
+  const added = checkStates([base], [base, independent])
+  const removed = checkStates([base, independent], [base])
+  assert.deepEqual(added.issues.filter(issue => issue.rule === 'figure-geometry'), [])
+  assert.deepEqual(removed.issues.filter(issue => issue.rule === 'figure-geometry'), [])
+})
+
+test('the report names the static limits of plot-theme source analysis', () => {
+  const report = formatDeckDeliveryCheck({
+    identity: { project: 'control', deckFile: 'deck.html', sourceRevision: 'r', buildId: 'b', artifactId: 'a' },
+    issues: [],
+    observations: { expectedStates: 1, measuredStates: 1, wrappedBlocks: [], bulletCounts: [] },
+    selection: { slides: [{}], stateCount: 1, fullDeck: true },
+    totalSlides: 1,
+  })
+  assert.match(report, /R plot-theme source analysis is static/)
+  assert.match(report, /computed final ggplot theme is not proved/)
+})
+
+test('the report does not claim wrapping was checked when no state was measured', () => {
+  const report = formatDeckDeliveryCheck({
+    identity: { project: 'control', deckFile: 'deck.html', sourceRevision: 'r', buildId: 'b', artifactId: 'a' },
+    issues: [{ kind: 'missing-proof', rule: 'rendered-measurements', where: 'slide 1 frame 1', message: 'measurements unavailable' }],
+    observations: { expectedStates: 1, measuredStates: 0, wrappedBlocks: [], bulletCounts: [] },
+    selection: { slides: [{}], stateCount: 1, fullDeck: true },
+    totalSlides: 1,
+  })
+  assert.match(report, /Rendered wrapping: not measured/)
+  assert.doesNotMatch(report, /no text block wraps/i)
+})

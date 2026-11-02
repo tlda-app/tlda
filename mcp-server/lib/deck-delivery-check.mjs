@@ -107,9 +107,135 @@ function calledNames(source) {
   return [...String(source).matchAll(/(?<![\w.$:])([A-Za-z.][\w.]*)\s*\(/g)].map(m => ({ name: m[1], at: m.index }))
 }
 
+function matchingDelimiter(source, start) {
+  const open = source[start]
+  const close = { '(': ')', '{': '}', '[': ']' }[open]
+  if (!close) return -1
+  let depth = 0
+  for (let index = start; index < source.length; index++) {
+    if (source[index] === open) depth++
+    else if (source[index] === close && --depth === 0) return index
+  }
+  return -1
+}
+
+function skipWhitespace(source, start) {
+  let index = start
+  while (/\s/.test(source[index] || '')) index++
+  return index
+}
+
+function readRBody(source, start) {
+  const bodyStart = skipWhitespace(source, start)
+  if (source[bodyStart] === '{') {
+    const close = matchingDelimiter(source, bodyStart)
+    if (close >= 0) return { start: bodyStart, end: close + 1, braced: true }
+  }
+  return { start: bodyStart, end: expressionEnd(source, bodyStart), braced: false }
+}
+
+function ifBranches(source) {
+  const branches = []
+  const re = /\bif\s*\(/g
+  let match
+  while ((match = re.exec(String(source))) !== null) {
+    const open = source.indexOf('(', match.index)
+    const close = matchingDelimiter(source, open)
+    if (close < 0) continue
+    const condition = source.slice(open + 1, close).trim()
+    const truth = /^(?:TRUE|1)$/.test(condition) ? true
+      : /^(?:FALSE|0)$/.test(condition) ? false : null
+    const thenBody = readRBody(source, close + 1)
+    let afterThen = thenBody.end
+    if (source[afterThen] === ';') afterThen++
+    const elseKeyword = skipWhitespace(source, afterThen)
+    const hasElse = source.startsWith('else', elseKeyword)
+      && !/[A-Za-z0-9._]/.test(source[elseKeyword + 4] || '')
+    const elseBody = hasElse ? readRBody(source, elseKeyword + 4) : null
+    branches.push({ start: match.index, truth, thenBody, elseKeyword: hasElse ? elseKeyword : null, elseBody })
+    re.lastIndex = close + 1
+  }
+  return branches
+}
+
+function blankRangesPreservingLines(source, ranges) {
+  const out = String(source).split('')
+  for (const { start, end } of ranges) {
+    for (let index = start; index < end; index++) if (out[index] !== '\n') out[index] = ' '
+  }
+  return out.join('')
+}
+
+function pruneLiteralIfBranches(source) {
+  const dead = []
+  for (const branch of ifBranches(source)) {
+    if (branch.truth === false) {
+      dead.push({ start: branch.start, end: branch.elseBody ? branch.elseBody.start : branch.thenBody.end })
+    } else if (branch.truth === true && branch.elseBody) {
+      dead.push({ start: branch.elseKeyword, end: branch.elseBody.end })
+    }
+  }
+  return blankRangesPreservingLines(source, dead)
+}
+
+function dynamicControlRanges(source) {
+  const ranges = []
+  for (const branch of ifBranches(source)) {
+    if (branch.truth !== null) continue
+    ranges.push(branch.thenBody)
+    if (branch.elseBody) ranges.push(branch.elseBody)
+  }
+  for (const re of [/\b(?:for|while)\s*\(/g, /\brepeat\b/g]) {
+    let match
+    while ((match = re.exec(String(source))) !== null) {
+      const bodyStart = re.source.includes('repeat')
+        ? match.index + match[0].length
+        : (() => {
+            const open = source.indexOf('(', match.index)
+            const close = matchingDelimiter(source, open)
+            return close < 0 ? source.length : close + 1
+          })()
+      ranges.push(readRBody(source, bodyStart))
+    }
+  }
+  return ranges
+}
+
+function insideRanges(index, ranges) {
+  return ranges.some(range => index >= range.start && index < range.end)
+}
+
 function themeCalls(source) {
-  return [...String(source).matchAll(/(?:ggplot2\s*::\s*)?theme_set\s*\(\s*([A-Za-z.][\w.]*)/g)]
-    .map(m => ({ theme: m[1], at: m.index }))
+  const calls = []
+  const re = /(?:ggplot2\s*::\s*)?theme_set\s*\(/g
+  let match
+  while ((match = re.exec(String(source))) !== null) {
+    const open = source.indexOf('(', match.index)
+    const close = matchingDelimiter(source, open)
+    if (close < 0) continue
+    const argument = source.slice(open + 1, close)
+    const name = argument.match(/^\s*(?:[A-Za-z.][\w.]*\s*::\s*)?([A-Za-z.][\w.]*)/)?.[1] || null
+    calls.push({ theme: name, argument, at: match.index, end: close + 1 })
+    re.lastIndex = close + 1
+  }
+  return calls
+}
+
+const COMPLETE_THEME_FUNCTIONS = new Set([
+  'theme_bw', 'theme_gray', 'theme_grey', 'theme_classic', 'theme_light',
+  'theme_dark', 'theme_minimal', 'theme_void', 'theme_linedraw', 'theme_test',
+])
+
+function themeModifierCalls(source) {
+  return [...String(source).matchAll(/(?<![\w.$:])(?:[A-Za-z.][\w.]*\s*::\s*)?([A-Za-z.][\w.]*)\s*\(/g)]
+    .filter(match => match[1] !== 'theme_set'
+      && (match[1] === 'whitebg.theme' || match[1].endsWith('.theme') || match[1].startsWith('theme_')))
+    .map(match => ({ name: match[1], at: match.index }))
+}
+
+function allowedThemeCall(source) {
+  const uncertain = dynamicControlRanges(source)
+  return themeModifierCalls(source).some(call => ALLOWED_THEMES.has(call.name) && !insideRanges(call.at, uncertain))
 }
 
 function hasPlotCall(source) {
@@ -158,20 +284,111 @@ function plotExpression(source, start) {
   return source.slice(start, expressionEnd(source, start))
 }
 
-function plottedCalls(source, initialTheme) {
-  const themeSets = themeCalls(source)
+function staticThemeCalls(source) {
+  const uncertain = dynamicControlRanges(source)
+  return themeCalls(source).filter(call => !insideRanges(call.at, uncertain))
+}
+
+function plottedCalls(source, initialTheme, callerAllowedTheme = false) {
+  const uncertain = dynamicControlRanges(source)
+  const themeSets = staticThemeCalls(source)
   return [...String(source).matchAll(/(?:ggplot2\s*::\s*)?(?:ggplot|qplot)\s*\(/g)].map(call => {
     const active = themeSets.filter(set => set.at < call.index).at(-1)?.theme || initialTheme
     const expression = plotExpression(source, call.index)
     return {
       at: call.index,
       activeTheme: active,
-      explicitTheme: /\b(?:class\.theme|simplified\.theme)\b/.test(expression),
+      expression,
+      callerAllowedTheme,
+      uncertainControl: insideRanges(call.index, uncertain),
     }
   })
 }
 
-function findEffectiveThemeIssues(chunks) {
+function plotThemeFinding(plot) {
+  const modifiers = themeModifierCalls(plot.expression)
+  const dynamicModifiers = dynamicControlRanges(plot.expression)
+  const rejectedCalls = modifiers.filter(call => call.name === 'whitebg.theme' || COMPLETE_THEME_FUNCTIONS.has(call.name))
+  const rejected = rejectedCalls.find(call => !insideRanges(call.at, dynamicModifiers)) || rejectedCalls[0]
+  if (rejected) {
+    const uncertain = plot.uncertainControl || insideRanges(rejected.at, dynamicModifiers)
+    return {
+      kind: uncertain ? 'missing-proof' : 'violation',
+      rule: 'plot-theme',
+      message: uncertain
+        ? `A possible disallowed ${rejected.name}() plot modifier is inside dynamic R control flow; source inspection cannot establish whether that branch contributes a rendered plot.`
+        : `Parsed plot source contains disallowed ${rejected.name}(). This is a static source finding; R was not executed and the final computed theme was not inspected.`,
+    }
+  }
+  if (modifiers.some(call => insideRanges(call.at, dynamicModifiers))) {
+    return {
+      kind: 'missing-proof',
+      rule: 'plot-theme',
+      message: 'A plot theme modifier is conditional; static analysis cannot establish which theme reaches the rendered plot.',
+    }
+  }
+  const unknown = modifiers.find(call => !ALLOWED_THEMES.has(call.name))
+  if (unknown) {
+    return {
+      kind: 'missing-proof',
+      rule: 'plot-theme',
+      message: `The plot source calls unrecognized theme helper ${unknown.name}(); static analysis cannot establish its effect on the final ggplot theme.`,
+    }
+  }
+  if (modifiers.some(call => ALLOWED_THEMES.has(call.name))
+    || ALLOWED_THEMES.has(plot.activeTheme)
+    || plot.callerAllowedTheme) return null
+  return {
+    kind: 'missing-proof',
+    rule: 'plot-theme',
+    message: plot.uncertainControl
+      ? 'A plot is inside dynamic R control flow without a direct allowed theme modifier; source inspection cannot establish its active theme.'
+      : 'The parsed plot expression has no allowed class.theme/simplified.theme modifier, and source order does not establish one as active. R is not executed by this check.',
+  }
+}
+
+function themeSetFinding(set, uncertainControl) {
+  const modifiers = themeModifierCalls(set.argument)
+  const dynamicModifiers = dynamicControlRanges(set.argument)
+  const rejectedCalls = modifiers.filter(call => call.name === 'whitebg.theme' || COMPLETE_THEME_FUNCTIONS.has(call.name))
+  const rejected = rejectedCalls.find(call => !insideRanges(call.at, dynamicModifiers)) || rejectedCalls[0]
+    || (set.theme === 'whitebg.theme' || COMPLETE_THEME_FUNCTIONS.has(set.theme) ? { name: set.theme } : null)
+  if (rejected) {
+    const uncertain = uncertainControl || (Number.isInteger(rejected.at) && insideRanges(rejected.at, dynamicModifiers))
+    return {
+      kind: uncertain ? 'missing-proof' : 'violation',
+      rule: 'plot-theme',
+      message: uncertain
+        ? `A possible disallowed ${rejected.name}() theme_set is inside dynamic R control flow; its effect cannot be established statically.`
+        : `Parsed source sets a disallowed ${rejected.name}() plot theme. This is a static source finding; R was not executed and the final computed theme was not inspected.`,
+    }
+  }
+  if (modifiers.some(call => insideRanges(call.at, dynamicModifiers))) {
+    return {
+      kind: 'missing-proof',
+      rule: 'plot-theme',
+      message: 'theme_set() contains a conditional theme modifier; static analysis cannot establish which theme reaches later plots.',
+    }
+  }
+  const unknown = modifiers.find(call => !ALLOWED_THEMES.has(call.name))
+  if (unknown) {
+    return {
+      kind: 'missing-proof',
+      rule: 'plot-theme',
+      message: `theme_set() includes unrecognized theme helper ${unknown.name}(); static analysis cannot establish its effect on later plots.`,
+    }
+  }
+  if (set.theme && !ALLOWED_THEMES.has(set.theme)) {
+    return {
+      kind: 'missing-proof',
+      rule: 'plot-theme',
+      message: `theme_set() uses unrecognized theme ${set.theme}; static analysis cannot establish its effect on later plots.`,
+    }
+  }
+  return null
+}
+
+function findStaticThemeIssues(chunks) {
   const issues = []
   let activeTheme = null
   const definitions = []
@@ -188,43 +405,54 @@ function findEffectiveThemeIssues(chunks) {
     }
     return false
   }
-  const inspectFunction = (name, use, plotContext = false, seen = new Set(), themeAtUse = activeTheme) => {
+  const inspectFunction = (name, use, plotContext = false, seen = new Set(), themeAtUse = activeTheme, callerAllowedTheme = false, callerUncertain = false) => {
+    if (ALLOWED_THEMES.has(name) || name === 'whitebg.theme') return
     if (seen.has(name)) return
     seen.add(name)
     const def = definitionBefore(name, use)
     if (!def) return
-    const establishedPlotContext = plotContext || isPlotCode(def.body, { order: def.order, at: def.bodyStart })
-    if (/(?:base\s*::\s*)?source\s*\(/.test(def.body)) {
-      issues.push({ kind: 'missing-proof', rule: 'plot-theme', where: `${def.file}:${def.line}`, message: `Function ${name} executes source(); its R file is not expanded at the rendered revision.` })
+    const body = pruneLiteralIfBranches(def.body)
+    const bodyDynamic = dynamicControlRanges(body)
+    const establishedPlotContext = plotContext || isPlotCode(body, { order: def.order, at: def.bodyStart })
+    if (/(?:base\s*::\s*)?source\s*\(/.test(body)) {
+      issues.push({ kind: 'missing-proof', rule: 'plot-theme', where: `${def.file}:${def.line}`, message: `Function ${name} calls source(); static analysis does not expand that R file at the rendered source revision.` })
     }
-    if (/\bwhitebg\.theme\s*\(/.test(def.body)) {
-      issues.push({
-        kind: establishedPlotContext ? 'violation' : 'missing-proof',
-        rule: 'plot-theme',
-        where: `${def.file}:${def.line}`,
-        message: establishedPlotContext
-          ? `Function ${name} calls whitebg.theme() on a plotted code path used at ${use.file}:${use.line}.`
-          : `Function ${name} calls whitebg.theme() and is used at ${use.file}:${use.line}, but the source does not establish that the result is a rendered plot.`,
-      })
+    const functionPlots = plottedCalls(body, themeAtUse, callerAllowedTheme)
+    let matchedWhiteCall = false
+    for (const plot of functionPlots) {
+      if (/\bwhitebg\.theme\s*\(/.test(plot.expression)) matchedWhiteCall = true
+      const finding = plotThemeFinding({ ...plot, uncertainControl: plot.uncertainControl || callerUncertain })
+      if (finding) issues.push({ ...finding, where: `${def.file}:${def.line}` })
     }
-    for (const call of themeCalls(def.body)) {
-      if (call.theme === 'whitebg.theme') {
-        issues.push({ kind: 'violation', rule: 'plot-theme', where: `${def.file}:${def.line}`, message: `Function ${name} sets whitebg.theme() and is used at ${use.file}:${use.line}.` })
+    if (establishedPlotContext && /\bwhitebg\.theme\s*\(/.test(body) && !matchedWhiteCall) {
+      issues.push({ kind: 'missing-proof', rule: 'plot-theme', where: `${def.file}:${def.line}`, message: `Function ${name} calls whitebg.theme(), but static source analysis cannot establish whether it contributes a complete plot theme or only a helper modifier.` })
+    }
+    for (const set of themeCalls(body)) {
+      if (set.theme === 'whitebg.theme' || (set.theme && !ALLOWED_THEMES.has(set.theme))) {
+        const uncertain = insideRanges(set.at, bodyDynamic) || callerUncertain
+        const finding = themeSetFinding(set, uncertain)
+        if (finding) issues.push({ ...finding, where: `${def.file}:${def.line}` })
       }
     }
-    for (const plot of plottedCalls(def.body, themeAtUse)) {
-      if (plot.explicitTheme || ALLOWED_THEMES.has(plot.activeTheme)) continue
-      issues.push({ kind: 'missing-proof', rule: 'plot-theme', where: `${def.file}:${def.line}`, message: `Plot code in ${name} has no class.theme/simplified.theme modifier, and no allowed theme_set() is active when it is called at ${use.file}:${use.line}.` })
-    }
-    for (const call of calledNames(def.body)) {
+    for (const call of calledNames(body)) {
       const nested = definitionBefore(call.name, use)
-      if (nested) inspectFunction(call.name, use, establishedPlotContext, seen, themeAtUse)
+      if (!nested) continue
+      const expression = plotExpression(body, call.at)
+      inspectFunction(
+        call.name,
+        use,
+        establishedPlotContext,
+        new Set(seen),
+        themeAtUse,
+        callerAllowedTheme || allowedThemeCall(expression),
+        callerUncertain || insideRanges(call.at, bodyDynamic),
+      )
     }
   }
 
   for (let order = 0; order < chunks.length; order++) {
     const chunk = chunks[order]
-    const clean = blankStringsAndComments(chunk.code)
+    const clean = pruneLiteralIfBranches(blankStringsAndComments(chunk.code))
     const defs = findFunctionDefinitions(clean)
     for (const def of defs) definitions.push({ ...def, order, file: chunk.file, line: lineAt(clean, def.start, chunk.line) })
     const top = withoutRanges(clean, defs)
@@ -233,43 +461,56 @@ function findEffectiveThemeIssues(chunks) {
       const def = definitionBefore(use.name, callSite)
       return def && isPlotCode(def.body, callSite)
     }))
+    const dynamicRanges = dynamicControlRanges(top)
     for (const sourceCall of top.matchAll(/(?<![\w.$:])(?:base\s*::\s*)?source\s*\(/g)) {
-      issues.push({ kind: 'missing-proof', rule: 'plot-theme', where: `${chunk.file}:${lineAt(top, sourceCall.index, chunk.line)}`, message: 'Executed source() code is not expanded at the rendered revision, so its plot theme cannot be checked.' })
-    }
-    const whiteCalls = [...top.matchAll(/\bwhitebg\.theme\s*\(/g)]
-    for (const call of whiteCalls) {
-      issues.push({
-        kind: plotContext ? 'violation' : 'missing-proof',
-        rule: 'plot-theme',
-        where: `${chunk.file}:${lineAt(top, call.index, chunk.line)}`,
-        message: plotContext
-          ? 'Executed plotted R code calls whitebg.theme().'
-          : 'Executed R code calls whitebg.theme(), but its contribution to a rendered plot is not established.',
-      })
+      issues.push({ kind: 'missing-proof', rule: 'plot-theme', where: `${chunk.file}:${lineAt(top, sourceCall.index, chunk.line)}`, message: 'A source() call is present; the imported R file is not expanded by this static source check.' })
     }
 
     const activeBeforeChunk = activeTheme
     const activeCalls = calledNames(top)
     for (const use of activeCalls) {
       const known = definitionBefore(use.name, { order, at: use.at })
-      if (known && use.name !== 'whitebg.theme') {
-        const themeAtUse = themeCalls(top).filter(set => set.at < use.at).at(-1)?.theme || activeBeforeChunk
-        inspectFunction(use.name, { ...chunk, order, at: use.at, line: lineAt(top, use.at, chunk.line) }, plotContext, new Set(), themeAtUse)
+      if (!known || ALLOWED_THEMES.has(use.name) || use.name === 'whitebg.theme') continue
+      const callExpression = plotExpression(top, use.at)
+      const functionIsPlot = isPlotCode(known.body, { order, at: use.at })
+      if (functionIsPlot) {
+        const conditionalModifiers = dynamicControlRanges(callExpression)
+        for (const modifier of themeModifierCalls(callExpression)) {
+          if (ALLOWED_THEMES.has(modifier.name)) continue
+          const uncertain = insideRanges(use.at, dynamicRanges) || insideRanges(modifier.at, conditionalModifiers)
+          const finding = modifier.name === 'whitebg.theme' || COMPLETE_THEME_FUNCTIONS.has(modifier.name)
+            ? { kind: uncertain ? 'missing-proof' : 'violation', rule: 'plot-theme', message: uncertain
+              ? `A possible disallowed ${modifier.name}() modifier on a plot-helper call is inside dynamic R control flow; its effect cannot be established statically.`
+              : `Parsed plot-helper call is followed by disallowed ${modifier.name}(). R was not executed by this check.` }
+            : { kind: 'missing-proof', rule: 'plot-theme', message: `Plot-helper call uses unrecognized theme helper ${modifier.name}(); static analysis cannot establish its effect.` }
+          issues.push({ ...finding, where: `${chunk.file}:${lineAt(top, use.at, chunk.line)}` })
+        }
       }
+      const themeAtUse = staticThemeCalls(top).filter(set => set.at < use.at).at(-1)?.theme || activeBeforeChunk
+      inspectFunction(
+        use.name,
+        { ...chunk, order, at: use.at, line: lineAt(top, use.at, chunk.line) },
+        plotContext,
+        new Set(),
+        themeAtUse,
+        allowedThemeCall(callExpression),
+        insideRanges(use.at, dynamicRanges),
+      )
     }
 
     for (const plot of plottedCalls(top, activeBeforeChunk)) {
-      if (plot.explicitTheme || ALLOWED_THEMES.has(plot.activeTheme)) continue
-      issues.push({ kind: 'missing-proof', rule: 'plot-theme', where: `${chunk.file}:${lineAt(top, plot.at, chunk.line)}`, message: 'A ggplot call has no class.theme/simplified.theme modifier, and no allowed theme_set() is active at that point in the executed source.' })
+      const finding = plotThemeFinding(plot)
+      if (finding) issues.push({ ...finding, where: `${chunk.file}:${lineAt(top, plot.at, chunk.line)}` })
     }
 
     const themeSets = themeCalls(top)
     for (const set of themeSets) {
-      if (set.theme === 'whitebg.theme') {
-        issues.push({ kind: 'violation', rule: 'plot-theme', where: `${chunk.file}:${lineAt(top, set.at, chunk.line)}`, message: 'Executed R code sets whitebg.theme().' })
-      }
+      const uncertain = insideRanges(set.at, dynamicRanges)
+      const finding = themeSetFinding(set, uncertain)
+      if (finding) issues.push({ ...finding, where: `${chunk.file}:${lineAt(top, set.at, chunk.line)}` })
     }
-    if (themeSets.length) activeTheme = themeSets.at(-1).theme
+    const definiteSets = staticThemeCalls(top)
+    if (definiteSets.length) activeTheme = definiteSets.at(-1).theme
   }
   return issues
 }
@@ -338,7 +579,7 @@ export function checkDeckSource({ sourceFile, sourceContents, configLayers, rChu
   }
 
   const chunks = Array.isArray(rChunks) ? rChunks : (sourceContents || []).flatMap(item => /\.(?:qmd|md|markdown)$/i.test(item.file) ? extractRChunks(item.file, item.content) : [])
-  issues.push(...findEffectiveThemeIssues(chunks))
+  issues.push(...findStaticThemeIssues(chunks))
   return issues
 }
 
@@ -529,7 +770,7 @@ function boxesIntersectVertically(a, b) {
 }
 
 function pictureRows(pictures) {
-  const boxes = (pictures || []).filter(p => p?.kind === 'figure').map(p => p?.layoutRect).filter(rect => rect
+  const boxes = (pictures || []).map(p => p?.layoutRect).filter(rect => rect
     && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)
     && rect.width > 1 && rect.height > 1)
     .map(rect => ({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }))
@@ -547,23 +788,32 @@ function pictureRows(pictures) {
 }
 
 function figureSlots(pictures) {
-  const byIndex = new Map()
+  const byIdentity = new Map()
   for (const picture of pictures || []) {
-    if (picture?.kind !== 'figure') continue
     const rect = picture.layoutRect
-    if (!Number.isInteger(picture.figureIndex) || !rect
+    const identityKey = Number.isInteger(picture?.elementIdentity)
+      ? `element:${picture.elementIdentity}`
+      : null
+    if (!identityKey || !rect
       || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) continue
-    const prior = byIndex.get(picture.figureIndex)
-    byIndex.set(picture.figureIndex, prior ? {
+    const prior = byIdentity.get(identityKey)
+    byIdentity.set(identityKey, prior ? {
+      identityKey,
       figureIndex: picture.figureIndex,
+      pictureIndex: picture.pictureIndex,
       x: Math.min(prior.x, rect.x),
       y: Math.min(prior.y, rect.y),
       width: Math.max(prior.x + prior.width, rect.x + rect.width) - Math.min(prior.x, rect.x),
       height: Math.max(prior.y + prior.height, rect.y + rect.height) - Math.min(prior.y, rect.y),
-    } : { figureIndex: picture.figureIndex, x: rect.x, y: rect.y, width: rect.width, height: rect.height })
+    } : {
+      identityKey,
+      figureIndex: picture.kind === 'figure' ? picture.figureIndex : null,
+      pictureIndex: picture.kind === 'picture' ? picture.pictureIndex : null,
+      x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+    })
   }
   const rows = []
-  for (const box of [...byIndex.values()].sort((a, b) => a.y - b.y || a.x - b.x)) {
+  for (const box of [...byIdentity.values()].sort((a, b) => a.y - b.y || a.x - b.x)) {
     const row = rows.find(candidate => candidate.some(existing => boxesIntersectVertically(existing, box)))
     if (row) row.push(box)
     else rows.push([box])
@@ -643,12 +893,15 @@ export function checkDeckStates({ slides, states }) {
       }
       const figures = pictureRows(evidence.pictures)
       let figureGeometryComplete = true
-      for (const picture of evidence.pictures.filter(item => item?.kind === 'figure')) {
+      for (const picture of evidence.pictures) {
         const rect = picture.layoutRect
-        if (!Number.isInteger(picture.figureIndex) || !rect
+        const hasStableIdentity = picture?.kind === 'figure'
+          ? Number.isInteger(picture.figureIndex) && Number.isInteger(picture.elementIdentity)
+          : picture?.kind === 'picture' && Number.isInteger(picture.pictureIndex) && Number.isInteger(picture.elementIdentity)
+        if (!hasStableIdentity || !rect
           || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) {
           figureGeometryComplete = false
-          issues.push({ kind: 'missing-proof', rule: 'figure-geometry', where: label, message: 'A rendered figure has no stable identity or measurable box.' })
+          issues.push({ kind: 'missing-proof', rule: 'figure-geometry', where: label, message: 'A rendered visual has no stable identity or measurable box.' })
         }
       }
       const currentFigureSlots = figureSlots(evidence.pictures)
@@ -662,30 +915,21 @@ export function checkDeckStates({ slides, states }) {
             issues.push({ kind: 'violation', rule: 'figure-geometry', where: label, message: `Figure slot ${current.row}.${current.slot} moved or changed size between captured states (previous ${previous.x},${previous.y} ${previous.width}×${previous.height}px; current ${current.x},${current.y} ${current.width}×${current.height}px). Keep replacement figures in the same positions and sizes.` })
           }
         }
-        const previousByIndex = new Map(priorFigureSlots.map(box => [box.figureIndex, box]))
+        const previousByIdentity = new Map(priorFigureSlots.map(box => [box.identityKey, box]))
         for (const current of currentFigureSlots) {
-          const previous = previousByIndex.get(current.figureIndex)
-          if (previous) compare(previous, current)
-        }
-        const countByRow = slots => slots.reduce((counts, box) => counts.set(box.row, (counts.get(box.row) || 0) + 1), new Map())
-        const previousRowCounts = countByRow(priorFigureSlots)
-        const currentRowCounts = countByRow(currentFigureSlots)
-        for (const current of currentFigureSlots) {
-          if (matchedCurrent.has(current) || previousRowCounts.get(current.row) !== currentRowCounts.get(current.row)) continue
-          const previous = priorFigureSlots.find(box => !matchedPrevious.has(box)
-            && box.row === current.row && box.slot === current.slot)
+          const previous = previousByIdentity.get(current.identityKey)
           if (previous) compare(previous, current)
         }
         const unresolvedPrevious = priorFigureSlots.filter(box => !matchedPrevious.has(box))
         const unresolvedCurrent = currentFigureSlots.filter(box => !matchedCurrent.has(box))
         if (unresolvedPrevious.length && unresolvedCurrent.length) {
-          const describe = boxes => boxes.map(box => `${box.row}.${box.slot} (figure ${box.figureIndex}, ${box.x},${box.y} ${box.width}×${box.height}px)`).join('; ')
-          issues.push({ kind: 'missing-proof', rule: 'figure-geometry', where: label, message: `The reader cannot identify comparable replacement slots for every visible figure. Previous unmatched slot(s): ${describe(unresolvedPrevious)}. Current unmatched slot(s): ${describe(unresolvedCurrent)}. A change in figure count alone does not establish a geometry violation.` })
+          const describe = boxes => boxes.map(box => `${box.row}.${box.slot} (${box.identityKey}, ${box.x},${box.y} ${box.width}×${box.height}px)`).join('; ')
+          issues.push({ kind: 'missing-proof', rule: 'figure-geometry', where: label, message: `The reader cannot establish a replacement relationship for every unmatched visual. Position and row/slot alone do not identify replacements. Previous unmatched slot(s): ${describe(unresolvedPrevious)}. Current unmatched slot(s): ${describe(unresolvedCurrent)}.` })
         }
       }
       priorFigureSlots = figureGeometryComplete ? currentFigureSlots : null
       for (const box of currentFigureSlots) {
-        observations.figureGeometry.push({ slide: slideNumber, frame: state.frame, figure: box.slot, row: box.row, ...box })
+        observations.figureGeometry.push({ slide: slideNumber, frame: state.frame, visual: box.slot, row: box.row, ...box })
       }
       if (figures.length) {
         const slideWidth = Number(state.box?.w)
@@ -720,6 +964,7 @@ export function formatDeckDeliveryCheck({ identity, issues, observations, select
     `project ${identity.project} · ${identity.deckFile}`,
     `source ${identity.sourceRevision} · build ${identity.buildId} · artifact ${identity.artifactId}`,
     `scope ${selection.slides.length}/${totalSlides} slides · ${selection.stateCount} captured states${selection.fullDeck ? ' · full deck' : ' · partial selection'}`,
+    'R plot-theme source analysis is static: R is not executed, and the computed final ggplot theme is not proved.',
   ]
   if (failures.length) lines.push('', 'Failures:', ...failures.map(issue => `- ${issue.kind}: ${issue.where} — ${issue.message}`))
   const wraps = observations?.wrappedBlocks || []

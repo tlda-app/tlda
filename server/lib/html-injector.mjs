@@ -364,6 +364,21 @@ const FAULT_BEACON_SCRIPT = `
 `
 
 const RENDERED_LINE_MEASUREMENT_BRIDGE = `
+  // Identity survives repeated state measurements in this document. A new DOM
+  // element receives a different key, so layout position never invents a
+  // replacement relationship.
+  var tldaVisualIdentityMap = new WeakMap();
+  var tldaVisualIdentityNext = 1;
+  function tldaVisualIdentity(element) {
+    if (!element) return null;
+    var identity = tldaVisualIdentityMap.get(element);
+    if (!identity) {
+      identity = tldaVisualIdentityNext++;
+      tldaVisualIdentityMap.set(element, identity);
+    }
+    return identity;
+  }
+
   // The text an agent reads for a block, for a widened (chapter view) request only. KaTeX puts
   // every formula in the DOM three times -- MathML text, the TeX source in an annotation, and a
   // hidden visual copy -- so textContent runs them together ("E[X]=..x..." beside the TeX beside
@@ -449,15 +464,27 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       }
       return true;
     }
-    function visibleDomText(element, excludeMath, fragmentBoundary) {
+    function isIntrinsicGraphicText(owner) {
+      var graphic = owner.closest && owner.closest(intrinsicGraphicText);
+      if (!graphic) return false;
+      var math = owner.closest && owner.closest(intrinsicMathText);
+      if (math && math.contains(graphic)) {
+        // MathJax can render a separate equation as SVG. Its visible glyph
+        // text is still slide text unless the equation is inside another
+        // graphic, where it is an intrinsic label of that graphic.
+        var outerGraphic = math.parentElement && math.parentElement.closest(intrinsicGraphicText);
+        if (!outerGraphic) return false;
+      }
+      return true;
+    }
+    function visibleDomText(element, fragmentBoundary) {
       var values = [];
       var walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
       var node;
       while ((node = walker.nextNode())) {
         var owner = node.parentElement;
         var value = String(node.textContent || '').replace(/\\s+/g, ' ').trim();
-        var excludedText = excludeMath ? intrinsicGraphicText + ',' + intrinsicMathText : intrinsicGraphicText;
-        if (!value || !owner || (owner.closest && owner.closest(excludedText)) || !isVisibleLayoutElement(owner)) continue;
+        if (!value || !owner || isIntrinsicGraphicText(owner) || !isVisibleLayoutElement(owner)) continue;
         if (fragmentBoundary && owner.closest && owner.closest('.fragment.visible') !== fragmentBoundary) continue;
         var range = document.createRange();
         range.selectNodeContents(node);
@@ -629,7 +656,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         // Measure each fragment's own text separately from visible nested
         // fragments, while keeping grouped Reveal steps together by index.
         if (!isVisibleLayoutElement(fragment)) continue;
-        var fragmentText = visibleDomText(fragment, false, fragment);
+        var fragmentText = visibleDomText(fragment, fragment);
         if (!fragmentText) continue;
         var fragmentAttr = fragment.getAttribute('data-fragment-index');
         visibleTextFragments.push({
@@ -682,6 +709,8 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           alt: tag === 'img' && picture.getAttribute ? picture.getAttribute('alt') : null,
           kind: figureBox ? 'figure' : 'picture',
           figureIndex: figureBox ? figureBoxIndices.get(figureBox) : null,
+          pictureIndex: pictureIndex + 1,
+          elementIdentity: tldaVisualIdentity(figureBox || picture),
           layoutRect: {
             x: pictureRect.left - slideRect.left,
             y: pictureRect.top - slideRect.top,
@@ -739,7 +768,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           return rect && rect.width > 1 && rect.height > 1;
         });
         if (!hasVisibleGraphic) continue;
-        var fragmentText = visibleDomText(figureFragment, true);
+        var fragmentText = visibleDomText(figureFragment);
         if (!fragmentText) continue;
         var figureFragmentAttr = figureFragment.getAttribute('data-fragment-index');
         figureFragmentText.push({

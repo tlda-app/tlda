@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 8
+export const WALK_VERSION = 9
 
 export interface LinearLayoutRect {
   left: number
@@ -74,6 +74,10 @@ export interface LinearPicture {
   kind: 'figure' | 'picture'
   /** Stable document-order index for this figure box within the slide. */
   figureIndex: number | null
+  /** Stable document-order index for this rendered image/svg/canvas element. */
+  pictureIndex: number
+  /** Same measured DOM element across states; different nodes are not replacements by position alone. */
+  elementIdentity: number
   /** Visible bounds in the addressed slide frame, in clone viewport CSS px. */
   layoutRect?: LinearPictureLayoutRect | null
 }
@@ -351,6 +355,11 @@ async function measureFrame(driver: CloneDriver): Promise<{
       && Array.isArray(data.measurement?.visibleTextFragments)
       && Array.isArray(data.measurement?.figureFragmentText)
       && Array.isArray(data.measurement?.boldText)
+      && data.measurement.pictures.every(picture => picture && (
+        Number.isInteger(picture.elementIdentity)
+        && (picture.kind === 'figure' ? Number.isInteger(picture.figureIndex)
+          : picture.kind === 'picture' && Number.isInteger(picture.pictureIndex))
+      ))
       && Number.isFinite(data.measurement?.overflowPx)
       && Number.isFinite(data.measurement?.overflowXPx),
     overflowPx: Number.isFinite(data.measurement?.overflowPx) ? Number(data.measurement?.overflowPx) : null,

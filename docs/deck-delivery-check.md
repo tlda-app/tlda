@@ -39,32 +39,45 @@ or block a person from reading, editing, or building a deck.
 
 - The exact source used for the rendered build binds the Reveal deck to
   `class.scss`; that file must also be readable at the same source revision.
-- Executed R plot code uses `class.theme` or `simplified.theme` rather than
-  `whitebg.theme`. A helper definition is considered only when the parsed
-  source shows it being called.
+- Static inspection of parsed, eval-enabled R chunks checks plot modifiers and
+  source-order `theme_set()` calls. Literal `if(FALSE)` and `if(0)` branches are
+  ignored. `class.theme` and `simplified.theme` are trusted opaque helper
+  contracts; a caller modifier may cover a simple plot-returning helper. Known
+  complete alternative themes such as `whitebg.theme()` and `theme_bw()` fail.
+  Unknown theme helpers and conditional theme changes return missing proof.
+  This check does not execute R or establish the computed final ggplot theme.
 - Rendered text is not bold, and multiple text fragment groups do not remain
   visible together.
 - A figure fragment contains figures only. Visible DOM text inside it is
-  reported; text inside SVG, canvas, or math graphics is treated as intrinsic
-  to the graphic. Synchronized text may use a separate parallel fragment
-  sequence.
-- Figure geometry is compared for the same rendered element or a replacement
-  occupying the same measurable row/slot. A changed figure count is not itself
-  a violation; when the capture cannot identify comparable replacement slots,
-  the check reports missing proof. A row spanning half the slide width or less
-  fails; side-by-side figures in one row are measured together by their visible
-  bounds.
+  reported, including KaTeX/MathJax equations (also when MathJax renders an
+  equation as SVG). Text intrinsic to a containing SVG or canvas graphic is
+  excluded. Synchronized text may use a separate parallel fragment sequence.
+- Figure geometry is compared only for the same measured DOM identity (the
+  containing figure element or the standalone visual element). Position or
+  row/slot alone never establishes that two different elements are replacements;
+  unmatched visuals on both sides return missing proof. A one-sided independent
+  addition or removal is allowed. Standalone images, SVGs, and canvases are
+  included in width and geometry measurements. A row spanning half the slide
+  width or less fails; side-by-side visuals in one row are measured together by
+  their visible bounds.
 - The reader reports measured slide overflow, text wrapping, and visible bullet
   counts. It reports bullet counts for human review without applying an
   unsettled automatic threshold.
 
 ## Limits
 
-The check evaluates the rendered states and source it can identify at the
-recorded build revision. It does not judge mathematical correctness, story
-quality, or whether a rare exception is justified. Sentence boundaries in
-math-heavy slide text are not reliable enough for an automatic sentence count,
-so producers and reviewers still apply that part of the two-sentence rule.
-County-specific legend and axis-label directions are not global checks.
-Executed R `source()` calls are reported as missing proof because the reader
-does not expand external R files at the pinned revision.
+The plot-theme source check is a conservative static analysis of a limited set
+of R forms; it does not interpret R, prove that source-order code ran, or compute
+the final theme object. Literal false branches are removed, allowed helper
+names are trusted without inspecting their implementation, and simple caller
+modifiers are propagated into plot-returning helpers. Unknown helper semantics,
+conditional theme changes, dynamic evaluation, and R `source()` calls are
+reported as missing proof. The rendered image still needs visual inspection to
+establish how its theme appears.
+
+The rendered check evaluates captured states at the recorded build revision.
+It does not judge mathematical correctness, story quality, or whether a rare
+exception is justified. Sentence boundaries in math-heavy slide text are not
+reliable enough for an automatic sentence count, so producers and reviewers
+still apply that part of the two-sentence rule. County-specific legend and
+axis-label directions are not global checks.
