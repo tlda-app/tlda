@@ -91,3 +91,22 @@ test('FleetHUD feeds the registered viewport camera into the production sync dec
   )
   assert.match(syncBlock, /syncCanvasClipPanelViewportCamera\(viewportId, nextCamera\)/)
 })
+
+test('Writing panes stay in place through main-camera pan and zoom; margin layouts still track the document', () => {
+  const wm = createFleetHudWMCore()
+  for (const flowAxis of ['x', 'y']) {
+    for (const mainCamera of [{ x: 0, y: 0, z: 1 }, { x: 1000, y: -5000, z: 0.4 }]) {
+      configureFleetHudOverlayLayer(wm, {
+        panOffset: 16016, cameraY: -79920, flowAxis, screenFixed: true,
+        mainCamera, baseCamera: { x: 0, y: 0, z: 1 },
+      })
+      assert.deepEqual(readFleetHudOverlayLayer(wm).camera, { x: 16016, y: -79920, z: 1 })
+    }
+    configureFleetHudOverlayLayer(wm, {
+      panOffset: 16016, cameraY: -79920, flowAxis,
+      mainCamera: { x: 1000, y: -5000, z: 1 }, baseCamera: { x: 0, y: 0, z: 1 },
+    })
+    assert.notDeepEqual(readFleetHudOverlayLayer(wm).camera, { x: 16016, y: -79920, z: 1 },
+      'positive control: existing margin layouts must ride the document on their cross axis')
+  }
+})

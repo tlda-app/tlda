@@ -13,7 +13,7 @@ export type FleetLayoutShapePlan = {
   y: number
   isLocked: boolean
   props: Record<string, any>
-  meta?: { fleetLayoutOffset: { x: number; y: number } }
+  meta?: { fleetLayoutOffset: { x: number; y: number }; fleetLayout?: 'writing' }
 }
 
 export type FleetLayoutPlan = {
@@ -95,7 +95,10 @@ export function planFleetLayoutShapes(input: FleetLayoutPlanInput): FleetLayoutP
     ...plan,
     shapes: plan.shapes.map(shape => ({
       ...shape,
-      meta: { fleetLayoutOffset: { x: input.dx, y: input.dy ?? 0 } },
+      meta: {
+        fleetLayoutOffset: { x: input.dx, y: input.dy ?? 0 },
+        ...(input.variant === 'writing' ? { fleetLayout: 'writing' as const } : {}),
+      },
     })),
   }
 }
