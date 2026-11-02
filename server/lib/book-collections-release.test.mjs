@@ -7,11 +7,8 @@ import { initProjectStore, closeProjectStore, createProject, sourceLifecycleStor
 import { deriveBookCollections } from './book-collections.mjs'
 import { bookItemProjectName } from '../../shared/quarto-project-config.mjs'
 
-// The book view decides release the way the course does. These run the real
-// derivation over the course's current files, copied from qtm285-1 at 39883d731: its
-// real _quarto.yml and bin/generate-index.py, and the real front matter of its
-// chapters (bodies omitted; the rule reads only the front matter). No fixture is
-// modelled on the earlier calendar data.
+// Authoring navigation derives the course's structure independently of its
+// publication rule. Existing course samples include ready and unmarked chapters.
 const COURSE = new URL('./fixtures/course-release/', import.meta.url)
 const course = path => readFileSync(new URL(path, COURSE), 'utf8')
 // The carrier's name is the test's own; the deployment would name its book in configuration.
@@ -59,23 +56,17 @@ async function withCourse(t, { generateIndex = course('bin/generate-index.py'), 
   const { collections, errors } = await deriveBookCollections({ primary: CARRIER })
   return { book: collections.find(collection => collection.owner === CARRIER), errors }
 }
-const released = (book, item) => book.members.find(member => member.item === item)?.released
-
-test("a member is released when its own document is marked ready, by the course's current rule", async t => {
+test('authoring navigation includes linked chapters regardless of publication readiness', async t => {
   const { book, errors } = await withCourse(t)
   assert.deepEqual(errors, [])
-  for (const item of CHAPTERS.ready) assert.equal(released(book, item), true, item)
-  for (const item of CHAPTERS.unmarked) assert.equal(released(book, item), false, `${item} has no ready line`)
-  // A manifest item with no project and no document is not ready by omission.
-  assert.equal(released(book, 'chapters/chapter-point-and-interval-estimates.qmd'), false)
-  // Structure follows its members.
-  assert.equal(released(book, 'index.qmd'), true)
-  assert.equal(released(book, 'part1-moments.qmd'), true, 'a part that heads a released chapter')
-  assert.ok(book.members.some(member => member.released === false), 'the view is not all-released')
+  for (const item of [...CHAPTERS.ready, ...CHAPTERS.unmarked]) {
+    assert.equal(book.members.find(member => member.item === item)?.state, 'linked', item)
+  }
+  assert.ok(book.members.every(member => !Object.hasOwn(member, 'released')))
 })
 
-test('a rule that cannot be read releases nothing, structure included, and says why', async t => {
-  for (const [label, generateIndex, pattern] of [
+test('missing or incompatible publication scripts cannot break the authoring book index', async t => {
+  for (const [label, generateIndex] of [
     ['no generate-index.py at all', null, /bin\/generate-index\.py is absent/],
     ['an empty file', '   \n', /generate-index\.py is empty/],
     ['a script from before the ready rule (calendar data only)', "SCHEDULE_DATES = ['Th Aug 27']\nSCHEDULE_CONTENT = [('session', '[B](chapters/b.qmd)')]\n", /unsupported release rule.*READY_LINE/],
@@ -85,23 +76,20 @@ test('a rule that cannot be read releases nothing, structure included, and says 
   ]) {
     await t.test(label, async sub => {
       const { book, errors } = await withCourse(sub, { generateIndex })
-      assert.ok(book, 'the book still stands, so the view can say what is wrong')
-      assert.equal(book.members.filter(member => member.released).length, 0, 'nothing is released')
-      assert.equal(released(book, 'index.qmd'), false)
-      assert.equal(errors.length, 1)
-      assert.equal(errors[0].owner, CARRIER)
-      assert.match(errors[0].cause, /release rule unreadable, so no member is released/)
-      assert.match(errors[0].cause, pattern)
+      assert.ok(book)
+      assert.deepEqual(errors, [])
+      for (const item of [...CHAPTERS.ready, ...CHAPTERS.unmarked]) {
+        assert.equal(book.members.find(member => member.item === item)?.state, 'linked', item)
+      }
+      assert.ok(book.members.every(member => !Object.hasOwn(member, 'released')))
     })
   }
 })
 
-test('a release error is reported for a carrier the view presents, not for a copy that coalesces into it', async t => {
-  // Two carriers with the same manifest and members, neither with a readable rule:
-  // the view shows one book. Its error is reported; the copy's is not.
+test('repeated authoring carriers coalesce without publication diagnostics', async t => {
   const { book, errors } = await withCourse(t, { generateIndex: null, copies: ['course-book-copy'] })
   assert.ok(book)
-  assert.deepEqual(errors.map(error => error.owner), [CARRIER], 'one error, for the book that is presented')
+  assert.deepEqual(errors, [])
 })
 
 test('with no primary named the collections still derive and the result says so', async t => {

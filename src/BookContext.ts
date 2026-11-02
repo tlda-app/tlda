@@ -23,8 +23,6 @@ export interface DerivedCollectionMember {
   item: string
   level: 'part' | 'chapter'
   linked: boolean
-  // Mirrors the served member flag; absent reads as released.
-  released?: boolean
 }
 
 export interface BookContextValue {

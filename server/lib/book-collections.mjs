@@ -28,7 +28,6 @@ import { coalesceInflight } from '../../shared/inflight-coalesce.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { CONFIG_DIR, loadServerConfig } from '../../shared/config.mjs'
 import { bookItemProjectName, bookItemTitle, bookRootsFrom, bookRootLevelsFrom } from '../../shared/quarto-project-config.mjs'
-import { annotateReleased, documentReady, readReleaseRule } from './book-release.mjs'
 
 // Git spawns are ~8.5ms per file and one owner costs one batched spawn; the
 // scan still fans out over every project with an accepted revision, so it runs
@@ -104,58 +103,7 @@ export function servedMemberTitle(name) {
   }
 }
 
-/**
- * The members whose own document is ready, by the course rule at `revision`.
- *
- * `releasedSet` holds only items proven ready. Every failure to read leaves an
- * item out of it and adds an entry to `errors` (`{ owner, revision, cause }`),
- * so the view can say why a member is hidden. A member whose document is simply
- * absent or unmarked is not an error: not ready by omission is the rule.
- */
-async function readMemberReadiness({ name, revision, items, members, memberSources }) {
-  const releasedSet = new Set()
-  const errors = []
-  const fail = cause => errors.push({ owner: name, revision, cause })
-  let rule
-  let carrier
-  try {
-    const store = await sourceLifecycleStore(name)
-    carrier = await store.readRevisionFiles(revision, ['bin/generate-index.py', ...items])
-    const text = carrier.get('bin/generate-index.py')?.toString('utf8') || null
-    if (!text) throw new Error('bin/generate-index.py is absent at this revision, so the course release rule cannot be read')
-    rule = readReleaseRule(text)
-  } catch (error) {
-    fail(`release rule unreadable, so no member is released: ${error?.message || error}`)
-    return { releasedSet, errors, closed: true }
-  }
-  const readLinked = async member => {
-    const memberStore = await sourceLifecycleStore(member.name)
-    const status = projectRevisionStatus(memberStore.listRevisionLifecycles(member.name))
-    if (!status?.sourceRevision) return null
-    return (await memberStore.readRevisionFiles(status.sourceRevision, [member.item])).get(member.item)?.toString('utf8') ?? null
-  }
-  const sourceOf = member => {
-    // A linked member's document is in its own project; anything else can only be
-    // the carrier's own file, and is not ready when that file is not there. Many
-    // carriers list the same members, so one scan reads each member's document once.
-    if (member.state !== 'linked') return Promise.resolve(carrier.get(member.item)?.toString('utf8') ?? null)
-    const key = `${member.name}\0${member.item}`
-    if (!memberSources.has(key)) memberSources.set(key, readLinked(member))
-    return memberSources.get(key)
-  }
-  for (let i = 0; i < members.length; i += SCAN_PARALLELISM) {
-    await Promise.all(members.slice(i, i + SCAN_PARALLELISM).map(async member => {
-      try {
-        if (documentReady(await sourceOf(member), rule)) releasedSet.add(member.item)
-      } catch (error) {
-        fail(`${member.item}: release unreadable, so it is not released: ${error?.message || error}`)
-      }
-    }))
-  }
-  return { releasedSet, errors }
-}
-
-async function deriveOne(name, records, boundProjects, memberSources = new Map(), primary = configuredPrimaryBook()) {
+async function deriveOne(name, records, boundProjects, primary = configuredPrimaryBook()) {
   let status
   try {
     status = projectRevisionStatus((await sourceLifecycleStore(name)).listRevisionLifecycles(name))
@@ -195,20 +143,8 @@ async function deriveOne(name, records, boundProjects, memberSources = new Map()
       state: resolved.state,
     })
   }
-  // Release follows the course's own rule: a member is released when its own
-  // document is marked ready, and the accepted values come from the course's
-  // generate-index.py, both read at the revision being viewed. Failing closed is
-  // the point: a rule that cannot be read, or a member whose document cannot be
-  // read, releases nothing for it and says why. The old posture kept everything
-  // when the rule could not be read, which published every chapter at once.
-  const { releasedSet, errors: releaseErrors, closed } = await readMemberReadiness({ name, revision, items, members, memberSources })
-  // With the rule unreadable nothing is released, structure included: index.qmd
-  // and the parts follow the members, and there is no member to follow.
-  const flags = closed ? null : annotateReleased(items, levels, releasedSet)
-  for (const member of members) member.released = flags ? flags.get(member.item) === true : false
   const owner = records.get(name)
   const collection = { owner: name, manifestRev: revision, manifestConfigRevision: config.configRevision, title: owner?.titleEdited ? owner.title : bookTitleFrom(config?.parsed), members }
-  if (releaseErrors.length) return { collection, errors: releaseErrors }
   return { collection }
 }
 
@@ -375,32 +311,20 @@ export async function deriveBookCollections({ primary } = {}) {
 }
 
 async function scanBookCollections(records, boundProjects, primaryOwner) {
-  const memberSources = new Map()
   const names = [...records.keys()].filter(name => !records.get(name)?.archived)
   const survivors = []
   const errors = []
-  // A release-rule error belongs to a collection the book view presents. Carriers
-  // that coalesce into another (single-chapter projects, test copies) are not
-  // presented, so their errors are not reported; a manifest that cannot be read at
-  // all is still an error for its owner, since nothing presents it.
-  const releaseErrors = []
   for (let i = 0; i < names.length; i += SCAN_PARALLELISM) {
-    const batch = await Promise.all(names.slice(i, i + SCAN_PARALLELISM).map(name => deriveOne(name, records, boundProjects, memberSources, primaryOwner)))
+    const batch = await Promise.all(names.slice(i, i + SCAN_PARALLELISM).map(name => deriveOne(name, records, boundProjects, primaryOwner)))
     for (const row of batch) {
       if (!row) continue
-      // Two independent ifs, not if/else: a collection can stand alongside
-      // non-fatal errors (today: a release rule or a member document that could
-      // not be read, so those members are held back and the reason is shown).
       if (row.collection) survivors.push(row.collection)
-      if (row.errors) releaseErrors.push(...row.errors)
-      else if (row.error) errors.push(row.error)
+      if (row.error) errors.push(row.error)
     }
   }
   const collections = coalesceRepeatedCarriers(survivors, primaryOwner)
     .map(collection => ({ ...collection, primary: Boolean(primaryOwner) && collection.owner === primaryOwner }))
   collections.sort((a, b) => a.owner.localeCompare(b.owner))
-  const presented = new Set(collections.map(collection => collection.owner))
-  errors.push(...releaseErrors.filter(error => presented.has(error.owner)))
   errors.sort((a, b) => a.owner.localeCompare(b.owner))
   return {
     collections, errors, primaryOwner: primaryOwner || null,

@@ -144,10 +144,6 @@ export interface BookCollectionMember {
   title: string
   level: 'part' | 'chapter'
   state: 'linked' | 'no-project' | 'root-mismatch' | 'unbound'
-  // Whether the course schedule has released this member through today.
-  // Optional so a collection served from before the marking reads as
-  // released; only an explicit false drops the member.
-  released?: boolean
 }
 
 export interface BookCollection {

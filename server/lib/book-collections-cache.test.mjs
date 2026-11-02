@@ -91,8 +91,7 @@ test('real collection reads reuse scans and invalidate navigation inputs', async
     await updateProject('b', { titleEdited: false })
     assert.equal((await measure()).result.collections[0].members.find(member => member.name === 'b').title, 'Published B')
 
-    // A new accepted source revision changes both order and release state.
-    // Release is the course's rule: a member is released when its own document is ready.
+    // A new accepted source revision changes the book's navigation order.
     for (const owner of owners) {
       const revision = await owner.git.acceptRevision({ project: owner.name, parent: owner.revision, files: [
         { path: '_quarto.yml', content: 'book:\n  chapters:\n    - chapters/b.qmd\n    - chapters/a.qmd\n' },
@@ -100,7 +99,7 @@ test('real collection reads reuse scans and invalidate navigation inputs', async
       ] })
       owner.lifecycle.recordRevisionAdmission(owner.name, revision, 2)
     }
-    // Release now follows the member's own document: b is marked ready.
+    // Member acceptance still participates in cache invalidation.
     const b = await sourceLifecycleStore('b')
     const bRevision = await (await b.gitRepository()).acceptRevision({ project: 'b', files: [
       { path: 'chapters/b.qmd', content: '---\ntitle: B\nready: true\n---\nBody.\n' },
@@ -109,14 +108,14 @@ test('real collection reads reuse scans and invalidate navigation inputs', async
     // Concurrent identical cold reads share one scan and have isolated results.
     spawns = 0
     const concurrent = await Promise.all([deriveBookCollections(), deriveBookCollections()])
-    // b now has a revision: read its config trailer and config, then its own
-    // source once for all 12 carriers, never once per carrier.
-    assert.equal(spawns, cold.spawns + 3)
+    // b now has a revision: read its config trailer and config, without reading
+    // member bodies or publication scripts to decide authoring access.
+    assert.equal(spawns, cold.spawns + 2)
     assert.deepEqual(concurrent[0], concurrent[1])
     assert.notEqual(concurrent[0], concurrent[1])
     assert.deepEqual(bookNeighboursForMember('a', concurrent[0].collections), { prev: 'b', next: null })
-    assert.equal(cold.result.collections[0].members.find(member => member.name === 'b').released, false)
-    assert.equal(concurrent[0].collections[0].members.find(member => member.name === 'b').released, true)
+    assert.equal(cold.result.collections[0].members.find(member => member.name === 'b').state, 'linked')
+    assert.equal(concurrent[0].collections[0].members.find(member => member.name === 'b').state, 'linked')
     assert.equal((await measure()).spawns, 0)
 
     // Change binding input while an uncached scan is actually reading Git.
