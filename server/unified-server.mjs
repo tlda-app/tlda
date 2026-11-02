@@ -8344,6 +8344,19 @@ async function dispatchFleetWsMessage(ws, msg) {
     const parentAgentId = msg.parent_agent_id || null
     if (!parentAgentId) { error('subagent-observed requires parent_agent_id'); return }
     const parent = await fleetStore.getAgent?.(parentAgentId)
+    if (msg.child_agent_id) {
+      const child = await fleetStore.getAgent(msg.child_agent_id)
+      if (!parent || !child || child.parent_agent_id !== parent.id) {
+        error('observed native child does not belong to the named parent')
+        return
+      }
+      if (child.metadata?.native_subagent !== true) {
+        await fleetStore.updateAgentMeta(child.id, { native_subagent: true })
+        broadcastState(child.id)
+      }
+      reply({ ok: true, agent: agentWithDaemonCapabilities(await fleetStore.getAgent(child.id)) })
+      return
+    }
     if (!parent || parent.dead) { error(`subagent parent "${parentAgentId}" is not live`); return }
 
     const childAgentId = mintFleetId()
@@ -8368,7 +8381,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       dead: false,
       human: false,
       is_manager: false,
-      metadata: null,
+      metadata: { native_subagent: true },
     }
     await fleetStore.upsertAgent(child)
     // A native subagent is minted here rather than through a shell reservation,

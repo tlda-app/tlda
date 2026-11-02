@@ -484,6 +484,7 @@ export function createJsonlIngestor({
     _museHistorySaveTimer = setTimeout(() => { _museHistorySaveTimer = null; saveMuseHistory() }, 2000)
   }
   const nativeSubagentDescriptors = new Map()
+  const reportedNativeSubagents = new Set()
   const pendingNativeSubagentPaths = new Set()
 
   // Cursor keys this daemon owns, mapped to their fleet id. The only reader is
@@ -1024,6 +1025,17 @@ export function createJsonlIngestor({
     if (!descriptor) return null
     const entry = cursors[sessionId] || (cursors[sessionId] = {})
     if (entry.nativeSubagent?.agent_id) {
+      const childId = entry.nativeSubagent.agent_id
+      if (!reportedNativeSubagents.has(childId)) {
+        const result = await sendMsgWithReply({
+          type: 'subagent-observed',
+          operation_id: `subagent-provenance:${childId}`,
+          parent_agent_id: entry.nativeSubagent.parent_agent_id,
+          child_agent_id: childId,
+        })
+        if (result?.agent?.id !== childId) throw new Error('native child provenance was not confirmed')
+        reportedNativeSubagents.add(childId)
+      }
       return {
         ...descriptor,
         agentId: entry.nativeSubagent.agent_id,
@@ -1046,6 +1058,7 @@ export function createJsonlIngestor({
     })
     const child = result?.agent
     if (!child?.id) throw new Error('subagent-observed returned no child agent')
+    reportedNativeSubagents.add(child.id)
     entry.nativeSubagent = {
       agent_id: child.id,
       parent_agent_id: parentAgentId,

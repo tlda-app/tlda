@@ -290,6 +290,44 @@ function assertTailCount(harness, expected) {
 }
 
 {
+  const childThreadId = '019fa554-0000-7000-8000-000000000021'
+  const sessionKey = `rollout-2026-07-28T15-00-00-${childThreadId}`
+  const observed = []
+  const harness = createHarness({
+    jsonlFileName: `${sessionKey}.jsonl`,
+    initialFileContent: `${JSON.stringify({ type: 'session_meta', payload: {
+      id: childThreadId,
+      parent_thread_id: '019fa554-0000-7000-8000-000000000020',
+      thread_source: 'subagent',
+    } })}\n{}\n`,
+    initialCursors: {
+      [sessionKey]: {
+        offset: 0,
+        owner: { state: 'mine', daemon_key: 'mini:default', fleet_id: 'fleet:cached-child' },
+        nativeSubagent: { agent_id: 'fleet:cached-child', parent_agent_id: 'fleet:cached-parent' },
+      },
+    },
+    sendMsgWithReply: async message => {
+      observed.push(message)
+      return { ok: true, agent: { id: 'fleet:cached-child' } }
+    },
+  })
+  try {
+    await harness.sync('cached-native-provenance')
+    assert.deepEqual(observed, [{
+      type: 'subagent-observed',
+      operation_id: 'subagent-provenance:fleet:cached-child',
+      parent_agent_id: 'fleet:cached-parent',
+      child_agent_id: 'fleet:cached-child',
+    }])
+    await harness.sync('cached-native-provenance-again')
+    assert.equal(observed.length, 1, 'cached provenance is confirmed once per daemon run')
+  } finally {
+    harness.cleanup()
+  }
+}
+
+{
   const agents = projectJsonlAgentsFromProcessBindings([
     { id: 'fleet:jsonl-owner', ...fullBinding() },
     { id: 'fleet:other-env', ...fullBinding({ daemonKey: 'mini:other', tmuxSession: 'other' }) },

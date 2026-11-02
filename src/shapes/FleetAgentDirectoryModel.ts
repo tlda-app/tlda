@@ -198,7 +198,8 @@ export function fleetAgentExactName(agent: any): string {
 }
 
 export function isNativeFleetSubagent(agent: any): boolean {
-  return !!agent?.parent_agent_id && agent?.route_present === false
+  return !!agent?.parent_agent_id
+    && (agent?.metadata?.native_subagent === true || agent?.route_present === false)
 }
 
 export function fleetAgentVisibleName(agent: any): string {

@@ -139,6 +139,18 @@ assert.deepEqual(noMintTree.visibleAgents.map(agent => agent.id), [parent.id, in
 assert.equal(noMintTree.childCounts.has(parent.id), false)
 assert.equal(fleetAgentVisibleName(independentlyMinted), 'independent-mint')
 
+const routedNative = {
+  ...sleepingChild,
+  route_present: true,
+  metadata: { native_subagent: true },
+}
+const routedFamily = projectFleetAgentDirectoryFolding([parent, routedNative, independentlyMinted])
+assert.equal(routedFamily.childCounts.get(parent.id), 1)
+assert.deepEqual(routedFamily.visibleAgents.map(agent => agent.id), [parent.id, independentlyMinted.id])
+assert.equal(fleetAgentVisibleName(routedNative), ':Nash')
+const orphanFamily = projectFleetAgentDirectoryFolding([routedNative])
+assert.deepEqual(orphanFamily.visibleAgents.map(agent => agent.id), [routedNative.id])
+
 const sleepingFamily = projectFleetAgentDirectoryFolding([parent, sleepingChild])
 assert.deepEqual(sleepingFamily.visibleAgents.map(agent => agent.id), [parent.id])
 assert.equal(sleepingFamily.foldedParentIds.has(parent.id), true)

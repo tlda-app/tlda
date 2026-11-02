@@ -223,12 +223,34 @@ export function FleetAgentDirectoryRow({
   knownProjects?: readonly string[]
   onCycleState?: (e: React.PointerEvent | PointerEvent) => void
   onControlPointerDown?: (e: React.PointerEvent) => void
-  onHibernate?: (e: React.SyntheticEvent) => void
+  onHibernate?: (e: React.SyntheticEvent) => Promise<any>
   onAgentPointerDown?: (e: React.PointerEvent, row: FleetAgentDirectoryRowModel) => void
   onAgentPointerUp?: (e: React.PointerEvent, row: FleetAgentDirectoryRowModel) => void
   onLabelPointerDown?: (e: React.PointerEvent, label: string, row: FleetAgentDirectoryRowModel) => void
   onLabelPointerUp?: (e: React.PointerEvent, label: string, row: FleetAgentDirectoryRowModel) => void
 }) {
+  const [hibernatePending, setHibernatePending] = useState(false)
+  const [hibernateMessage, setHibernateMessage] = useState('')
+  const hibernateInFlight = useRef(false)
+  const requestHibernate = async (event: React.SyntheticEvent) => {
+    event.stopPropagation()
+    if (!onHibernate || hibernateInFlight.current) return
+    hibernateInFlight.current = true
+    setHibernatePending(true)
+    setHibernateMessage('')
+    try {
+      const result = await onHibernate(event)
+      if (result?.queued) setHibernateMessage('Hibernation queued; waiting for connection.')
+      else if (result?.held || result?.unknown || result?.ok !== true) {
+        setHibernateMessage(`Could not hibernate ${row.exactName}: ${result?.error || result?.reason || 'no confirmed result'}`)
+      } else setHibernateMessage('Hibernation requested; waiting for status.')
+    } catch (error) {
+      setHibernateMessage(`Could not hibernate ${row.exactName}: ${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      hibernateInFlight.current = false
+      setHibernatePending(false)
+    }
+  }
   const isNativeChild = isNativeFleetSubagent(row.agent)
   const hasChildren = childCount > 0
   const stateLabel = expanded ? 'details' : hasChildren && !childrenFolded ? 'subtree' : 'collapsed'
@@ -368,14 +390,21 @@ export function FleetAgentDirectoryRow({
                 className="fleet-agents-detail-hibernate"
                 style={{ color: row.color, opacity: row.nameOpacity }}
                 onPointerDown={(e) => { e.stopPropagation(); e.preventDefault() }}
-                onClick={(e) => { e.stopPropagation(); onHibernate?.(e) }}
-                aria-label="Hibernate agent"
-                title="Hibernate agent"
+                onClick={requestHibernate}
+                disabled={hibernatePending}
+                aria-busy={hibernatePending}
+                aria-label={hibernatePending ? 'Hibernating agent' : 'Hibernate agent'}
+                title={hibernatePending ? 'Hibernating agent' : 'Hibernate agent'}
               >
-                Zz
+                {hibernatePending ? '…' : 'Zz'}
               </button>
             )}
           </div>
+          {hibernateMessage && !row.dimmed && (
+            <div className="fleet-agents-detail-message" role="status" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+              {hibernateMessage}
+            </div>
+          )}
           {tasks.slice(2).map((task, index) => (
             <div className="fleet-agents-detail-task-row" key={task.id || `${task.title || task.description}:${index + 2}`}>
               <FleetAgentTaskRow task={task} index={index + 2} />
