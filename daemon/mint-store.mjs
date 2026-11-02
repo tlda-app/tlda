@@ -146,6 +146,20 @@ export class MintStore {
     return mintRow(row)
   }
 
+  list() {
+    return this.db.prepare('SELECT * FROM daemon_mints').all().map(mintRow)
+  }
+
+  updateWorkingDirectories(mintId, { launchCwd, processCwd }) {
+    return this.db.transaction(() => {
+      const facts = this.get(mintId)
+      if (!facts) throw new Error(`no daemon mint facts for ${mintId}`)
+      if (launchCwd !== undefined && facts.launchRecipe) this.updateLaunchRecipe(mintId, { ...facts.launchRecipe, cwd: launchCwd })
+      if (processCwd !== undefined && facts.processState) this.updateProcessState(mintId, { ...facts.processState, cwd: processCwd })
+      return this.get(mintId)
+    })()
+  }
+
   getByFleetId(fleetId) {
     const row = this.db.prepare('SELECT * FROM daemon_mints WHERE fleet_id = ?').get(fleetId)
     return mintRow(row)

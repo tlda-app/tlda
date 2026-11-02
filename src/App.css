@@ -631,6 +631,26 @@ body.tlda-pan-mode iframe {
   padding-right: 4px;
 }
 
+.project-name-dialog {
+  width: min(26rem, calc(100vw - 3rem));
+  padding: 20px;
+  border: 1px solid #94a3b8;
+  border-radius: 8px;
+  background: var(--color-panel, #fff);
+  color: var(--color-text, #1e293b);
+  font: inherit;
+}
+.project-name-dialog::backdrop { background: #0006; }
+.project-name-dialog form { margin-bottom: 18px; }
+.project-name-dialog label { display: grid; gap: 6px; margin-bottom: 8px; }
+.project-name-dialog input { padding: 7px; font: inherit; color: inherit; background: transparent; border: 1px solid #94a3b8; border-radius: 4px; }
+.project-name-dialog button { padding: 6px 10px; font: inherit; cursor: pointer; }
+.project-name-path { overflow-wrap: anywhere; font-size: 0.8rem; }
+.tl-theme__dark .project-name-dialog { background: #1e293b; color: #e2e8f0; }
+.project-name-controls { position: absolute; top: 4px; right: 0; }
+.project-index-name:has(.project-name-controls) > a { padding-right: 26px; }
+.project-name-controls > .project-row-action { width: 24px; height: 24px; }
+
 .project-row-action {
   display: inline-flex;
   align-items: center;

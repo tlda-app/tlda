@@ -103,6 +103,17 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   const runtimes = new Map()
+  const movingProjects = new Set()
+  const projectOperations = new Map()
+  async function withProjectOperation(project, operation) {
+    if (movingProjects.has(project)) throw new Error(`${project}: its checkout directory is being renamed`)
+    projectOperations.set(project, (projectOperations.get(project) || 0) + 1)
+    try { return await operation() } finally {
+      const remaining = projectOperations.get(project) - 1
+      if (remaining) projectOperations.set(project, remaining)
+      else projectOperations.delete(project)
+    }
+  }
   const starts = new Map()
   const repositoryStarts = new Map()
   const repositoryRecoveries = new Map()
@@ -826,7 +837,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       if (!runtimeIsActive(runtime) || !remoteBridge || runtime.remoteTimer) return
       runtime.remoteTimer = setInterval(
         () => {
-          if (runtimeIsActive(runtime)) void remoteBridge.poll().catch(error => log.warn(`${item.project}: remote Git poll failed: ${error.message}`))
+          if (runtimeIsActive(runtime)) void withProjectOperation(item.project, () => remoteBridge.poll()).catch(error => log.warn(`${item.project}: remote Git poll failed: ${error.message}`))
         },
         Math.max(15, Number(item.pollSeconds) || 60) * 1000,
       )
@@ -860,7 +871,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         // ordinary settle compares trees and captures any outstanding edit.
         await settleEditCluster({ trigger: 'startup' })
         if (!runtimeIsActive(runtime)) return runtime
-        if (remoteBridge) await remoteBridge.poll()
+        if (remoteBridge) await withProjectOperation(item.project, () => remoteBridge.poll())
         outcome = 'returned'
         return runtime
       } catch (error) {
@@ -875,6 +886,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   function start(item, { prepareOnly = false, deferRemotePoll = false } = {}) {
+    if (movingProjects.has(item.project)) return Promise.reject(new Error(`${item.project}: its checkout directory is being renamed`))
     if (closed || !bindingIsCurrent(item)) return Promise.reject(cancelledStart(item.project))
     if (item.sourceOwner) {
       return Promise.reject(new Error(`projection ${item.project} has no runtime; source owner ${item.sourceOwner} is the sole watcher`))
@@ -894,7 +906,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       if (!prepareOnly) return finishStartup(runtime)
       if (!deferRemotePoll) {
         runtime.startRemotePolling()
-        if (runtime.remoteBridge) await runtime.remoteBridge.poll()
+        if (runtime.remoteBridge) await withProjectOperation(item.project, () => runtime.remoteBridge.poll())
       }
       return runtime
     })
@@ -1008,6 +1020,121 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     delete all[project]
     save(all)
     return { unlinked: true, project, sourceDir: existingDir }
+  }
+
+  async function renameDirectory(project, directoryName, { onMoved = null } = {}) {
+    if (typeof directoryName !== 'string' || !directoryName.trim() || directoryName !== directoryName.trim()
+      || directoryName === '.' || directoryName === '..' || /[/\\\0]/.test(directoryName)) {
+      throw new Error('Directory name must be a single non-empty name without slashes')
+    }
+    const item = record(project)
+    if (!item) throw new Error(`${project}: no linked checkout on this machine`)
+    if (item.sourceOwner) throw new Error(`${project}: its checkout belongs to ${item.sourceOwner}; rename that project’s directory`)
+    const from = await fs.promises.realpath(item.sourceDir)
+    const to = path.join(path.dirname(from), directoryName)
+    if (from === to) return { renamed: false, project, sourceDir: from }
+    try {
+      await fs.promises.lstat(to)
+      throw new Error(`Cannot rename ${from} to ${to}: destination already exists`)
+    } catch (error) { if (error.code !== 'ENOENT') throw error }
+    const all = load()
+    const current = all[project]
+    if (!current || checkoutIdentity(typeof current === 'string' ? current : current.sourceDir) !== from) {
+      throw new Error(`${project}: checkout binding changed; directory ${from} was not renamed`)
+    }
+    const affected = records().filter(binding => {
+      const relative = path.relative(from, checkoutIdentity(binding.sourceDir))
+      return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
+    })
+    const destinations = new Map(affected.map(binding => [binding.project,
+      path.join(to, path.relative(from, checkoutIdentity(binding.sourceDir)))]))
+    for (const binding of affected) {
+      const runtime = runtimes.get(binding.project)
+      if (movingProjects.has(binding.project) || projectOperations.has(binding.project) || starts.has(binding.project) || runtime?.settleInFlight || runtime?.startupRecovery || runtime?.cluster.state().mirrorDepth) {
+        throw new Error(`${binding.project}: source synchronization is busy; directory ${from} was not renamed. Try again after synchronization finishes.`)
+      }
+    }
+    for (const binding of affected) movingProjects.add(binding.project)
+    const move = async (source, destination) => {
+      const git = await fs.promises.stat(path.join(source, '.git'))
+      if (git.isFile()) await rawExecFile('git', ['worktree', 'move', source, destination], { cwd: source })
+      else {
+        const { stdout } = await rawExecFile('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: source, encoding: 'utf8' })
+        const worktrees = stdout.split('\0').filter(field => field.startsWith('worktree '))
+          .map(field => field.slice('worktree '.length)).filter(directory => directory !== source)
+          .map(directory => {
+            const relative = path.relative(source, directory)
+            return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+              ? path.join(destination, relative) : directory
+          })
+        await fs.promises.rename(source, destination)
+        try { await rawExecFile('git', ['worktree', 'repair', ...worktrees], { cwd: destination }) }
+        catch (error) {
+          await fs.promises.rename(destination, source)
+          await rawExecFile('git', ['worktree', 'repair'], { cwd: source })
+          throw error
+        }
+      }
+    }
+    let moved = false
+    let moveError = null
+    try {
+      for (const binding of affected) {
+        const runtime = runtimes.get(binding.project)
+        runtimes.delete(binding.project)
+        bindingGenerations.delete(binding.project)
+        runtime?.cancelBranchRefusal()
+        runtime?.cluster.close()
+        runtime?.indexWatcher?.close()
+        await runtime?.watcher?.close()
+        if (runtime?.remoteTimer) clearInterval(runtime.remoteTimer)
+      }
+      await move(from, to)
+      moved = true
+      const next = { ...all }
+      for (const binding of affected) {
+        const previous = all[binding.project]
+        next[binding.project] = {
+          ...(typeof previous === 'string' ? {} : previous),
+          sourceDir: destinations.get(binding.project),
+        }
+      }
+      let restoreAgentDirectories = null
+      try {
+        if (!isDeepStrictEqual(load(), all)) throw new Error('Source bindings changed during the directory move; retry the rename')
+        restoreAgentDirectories = onMoved?.()
+        save(next)
+      } catch (error) {
+        const failures = [error]
+        try { restoreAgentDirectories?.() } catch (restoreError) { failures.push(restoreError) }
+        try { await move(to, from); moved = false } catch (restoreError) { failures.push(restoreError) }
+        if (failures.length > 1) throw new AggregateError(failures, `${project}: rename failed and rollback was incomplete; directory is ${moved ? to : from}: ${failures.map(failure => failure.message).join('; ')}`)
+        throw error
+      }
+    } catch (error) {
+      moveError = error
+      throw error
+    } finally {
+      for (const binding of affected) movingProjects.delete(binding.project)
+      // Restart at the binding's current path, including after a refused move.
+      const restartFailures = []
+      for (const binding of affected) {
+        const current = record(binding.project)
+        if (!current || current.sourceOwner) continue
+        try {
+          if (!(await fs.promises.stat(current.sourceDir)).isDirectory()) throw new Error('checkout directory is absent')
+          const runtime = await start(current, { prepareOnly: true, deferRemotePoll: true })
+          void finishStartup(runtime).catch(error => reportSourceStartupWarning(runtime.item, error.message))
+        } catch (error) {
+          restartFailures.push(new Error(`${binding.project} at ${current.sourceDir}: ${error.message}`, { cause: error }))
+        }
+      }
+      if (restartFailures.length) throw new AggregateError(
+        [...(moveError ? [moveError] : []), ...restartFailures],
+        `${project}: directory ${moved ? `was renamed to ${to}` : `remains at ${from}`}, but source watching could not restart for ${restartFailures.map(error => error.message).join('; ')}`,
+      )
+    }
+    return { renamed: true, project, previousSourceDir: from, sourceDir: to, projects: affected.map(binding => binding.project) }
   }
 
   async function sync(projects = [], { prepareOnly = false } = {}) {
@@ -1396,16 +1523,17 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     assertCanBindSource,
     bindSource,
     unbindSource,
+    renameDirectory,
     sync,
-    headChanged,
-    pollRemote,
-    standOnWorkBranch,
-    remoteOperation,
-    submit,
-    submitRoomFiles,
-    publishRevision,
-    settleSourceOwner,
-    pushHistorySeed,
+    headChanged: (project, ...args) => withProjectOperation(project, () => headChanged(project, ...args)),
+    pollRemote: (project, ...args) => withProjectOperation(project, () => pollRemote(project, ...args)),
+    standOnWorkBranch: (project, ...args) => withProjectOperation(project, () => standOnWorkBranch(project, ...args)),
+    remoteOperation: (project, ...args) => withProjectOperation(project, () => remoteOperation(project, ...args)),
+    submit: (project, ...args) => withProjectOperation(project, () => submit(project, ...args)),
+    submitRoomFiles: (project, ...args) => withProjectOperation(project, () => submitRoomFiles(project, ...args)),
+    publishRevision: (project, ...args) => withProjectOperation(project, () => publishRevision(project, ...args)),
+    settleSourceOwner: (project, ...args) => withProjectOperation(project, () => settleSourceOwner(project, ...args)),
+    pushHistorySeed: (project, ...args) => withProjectOperation(project, () => pushHistorySeed(project, ...args)),
     queuePaths,
     sourceFileForAbsolutePath,
     getSourceDir: project => record(project)?.sourceDir || null,

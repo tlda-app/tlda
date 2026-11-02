@@ -54,6 +54,28 @@ test('project title can be corrected, persists, and refuses an empty or non-stri
     assert.equal(ok.status, 200)
     assert.deepEqual(await ok.json(), { ok: true, title: 'A Trivial Generalization' })
     assert.equal((await (await fetch(`${base}/fixture`)).json()).title, 'A Trivial Generalization')
+    assert.equal((await (await fetch(`${base}/fixture`)).json()).titleEdited, true)
+
+    // Directory operations use the owning daemon and pin the binding the form
+    // actually read, rather than moving a lookalike on another machine.
+    const directory = { sourceDir: '/workspace/paper', directoryName: 'paper', bindingId: 'binding-paper' }
+    const requests = []
+    app.locals.sendProjectSourceDaemon = async (name, operation, params) => {
+      requests.push({ name, operation, params })
+      if (operation === 'project-source-directory') return directory
+      return { renamed: true, sourceDir: '/workspace/new-paper' }
+    }
+    assert.deepEqual(await (await fetch(`${base}/fixture/directory`)).json(), directory)
+    const move = body => fetch(`${base}/fixture/directory`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })
+    assert.equal((await move({ directoryName: '../elsewhere', expectedSourceDir: directory.sourceDir, bindingId: directory.bindingId })).status, 400)
+    assert.equal((await move({ directoryName: 'new-paper', expectedSourceDir: directory.sourceDir })).status, 400)
+    const moved = await move({ directoryName: 'new-paper', expectedSourceDir: directory.sourceDir, bindingId: directory.bindingId })
+    assert.equal(moved.status, 200)
+    assert.deepEqual(requests.at(-1), { name: 'fixture', operation: 'project-source-rename-directory', params: {
+      directoryName: 'new-paper', expectedSourceDir: directory.sourceDir, bindingId: directory.bindingId,
+    } })
 
     // An unknown project is a 404, not a silent success.
     assert.equal((await fetch(`${base}/no-such-project/title`, {

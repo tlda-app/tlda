@@ -1009,6 +1009,31 @@ router.get('/:name/parts/:partId/markdown', requireRead, async (req, res) => {
   }
 })
 
+// Read and rename the linked checkout through its owning machine.
+router.get('/:name/directory', requireRead, async (req, res) => {
+  try {
+    if (!await readProject(req.params.name)) return res.status(404).json({ error: 'Project not found' })
+    const send = req.app?.locals?.sendProjectSourceDaemon
+    if (!send) return res.status(503).json({ error: 'Project source daemon routing is not configured' })
+    res.json(await send(req.params.name, 'project-source-directory'))
+  } catch (error) { res.status(409).json({ error: error.message }) }
+})
+
+router.patch('/:name/directory', requireOperatorWrite, async (req, res) => {
+  const { directoryName, expectedSourceDir, bindingId } = req.body || {}
+  if (typeof directoryName !== 'string' || !directoryName.trim() || directoryName !== directoryName.trim()
+    || directoryName === '.' || directoryName === '..' || /[/\\\0]/.test(directoryName)
+    || typeof expectedSourceDir !== 'string' || !expectedSourceDir || typeof bindingId !== 'string' || !bindingId) {
+    return res.status(400).json({ error: 'A directory name without slashes and the current source directory are required' })
+  }
+  try {
+    if (!await readProject(req.params.name)) return res.status(404).json({ error: 'Project not found' })
+    const send = req.app?.locals?.sendProjectSourceDaemon
+    if (!send) return res.status(503).json({ error: 'Project source daemon routing is not configured' })
+    res.json({ ok: true, ...await send(req.params.name, 'project-source-rename-directory', { directoryName, expectedSourceDir, bindingId }) })
+  } catch (error) { res.status(409).json({ error: error.message }) }
+})
+
 // Archive/unarchive project
 router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {
   try {
@@ -1029,7 +1054,7 @@ router.patch('/:name/title', requireOperatorWrite, async (req, res) => {
   const title = typeof req.body?.title === 'string' ? req.body.title.trim() : ''
   if (!title) return res.status(400).json({ error: 'title must be a non-empty string' })
   try {
-    const project = await updateProject(req.params.name, { title })
+    const project = await updateProject(req.params.name, { title, titleEdited: true })
     if (!project) return res.status(404).json({ error: `Project ${req.params.name} not found` })
     res.json({ ok: true, title: project.title })
   } catch (e) {

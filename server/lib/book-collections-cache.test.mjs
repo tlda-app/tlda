@@ -84,6 +84,13 @@ test('real collection reads reuse scans and invalidate navigation inputs', async
     changed = await measure()
     assert.equal(changed.result.collections[0].members.find(member => member.name === 'b').title, 'Published B')
 
+    // An explicit project rename must survive both the served document title
+    // and the collection cache. Unedited titles keep the existing derivation.
+    await updateProject('b', { title: 'Renamed B', titleEdited: true })
+    assert.equal((await measure()).result.collections[0].members.find(member => member.name === 'b').title, 'Renamed B')
+    await updateProject('b', { titleEdited: false })
+    assert.equal((await measure()).result.collections[0].members.find(member => member.name === 'b').title, 'Published B')
+
     // A new accepted source revision changes both order and release state.
     // Release is the course's rule: a member is released when its own document is ready.
     for (const owner of owners) {

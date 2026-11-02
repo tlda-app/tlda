@@ -770,6 +770,17 @@ export class PermissionLedger {
     return row
   }
 
+  setWorkingDirectorySync(id, cwd) {
+    const previous = this.get(id)
+    if (!previous) throw new Error(`cannot relocate missing daemon ledger entry ${id}`)
+    this.db.prepare('UPDATE permission_grants SET cwd = ? WHERE id = ?').run(cwd, id)
+    const row = this.get(id)
+    if (processBindingSignature(row) !== processBindingSignature(previous)) {
+      this.notifyProcessBindingChange({ id, row, previous })
+    }
+    return row
+  }
+
   setSessionSync(id, {
     sessionId,
     sessionKind,

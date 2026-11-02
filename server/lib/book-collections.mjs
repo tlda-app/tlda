@@ -188,7 +188,7 @@ async function deriveOne(name, records, boundProjects, memberSources = new Map()
       // A linked member shows the title its own page shows; anything else
       // shows the record or the stem, since no built page of THIS item exists
       // to read one from.
-      title: resolved.state === 'linked'
+      title: resolved.record?.titleEdited ? resolved.record.title : resolved.state === 'linked'
         ? (servedMemberTitle(resolved.name) || resolved.record?.title || bookItemTitle(item))
         : (resolved.record?.title || bookItemTitle(item)),
       level: levels.get(item) || 'chapter',
@@ -206,7 +206,8 @@ async function deriveOne(name, records, boundProjects, memberSources = new Map()
   // and the parts follow the members, and there is no member to follow.
   const flags = closed ? null : annotateReleased(items, levels, releasedSet)
   for (const member of members) member.released = flags ? flags.get(member.item) === true : false
-  const collection = { owner: name, manifestRev: revision, manifestConfigRevision: config.configRevision, title: bookTitleFrom(config?.parsed), members }
+  const owner = records.get(name)
+  const collection = { owner: name, manifestRev: revision, manifestConfigRevision: config.configRevision, title: owner?.titleEdited ? owner.title : bookTitleFrom(config?.parsed), members }
   if (releaseErrors.length) return { collection, errors: releaseErrors }
   return { collection }
 }

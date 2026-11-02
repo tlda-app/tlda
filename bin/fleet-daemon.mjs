@@ -102,6 +102,7 @@ import { createDaemonGitExecutor } from '../daemon/git-executor.mjs'
 import { rebuildLinkedProject } from '../daemon/project-rebuild.mjs'
 import { requireTeachingOperation } from '../shared/teaching-guard.mjs'
 import { resolveMintCwd } from '../daemon/mint-cwd.mjs'
+import { prepareProjectAgentDirectoryMove } from '../daemon/project-agent-directory-move.mjs'
 import { createJsonlIngestor } from '../daemon/jsonl-ingestor.mjs'
 import { actionForSymptom, notificationIsStale, performNotificationSymptomAction, suggestRestartDue } from '../daemon/notification-symptom-action.mjs'
 import { clearChannelGap, noteChannelGapNoOp } from '../daemon/channel-unreachable.mjs'
@@ -1091,6 +1092,23 @@ async function rpcUnlinkProjectSource({ project, sourceDir }) {
   })
   if (!registration?.ok) throw new Error('server did not confirm source binding registration')
   applyProjectWorldOwnership('local-source-unlink')
+  return result
+}
+
+async function rpcRenameProjectDirectory({ project, directoryName, expectedSourceDir, bindingId }) {
+  const current = sourceSync.getSourceDir(project)
+  const binding = sourceSync.bindingRecords().find(item => item.project === project)
+  if (!current || current !== expectedSourceDir || binding?.bindingId !== bindingId) {
+    throw new Error(`${project}: checkout binding changed (expected ${expectedSourceDir}, current ${current || 'unbound'}); reopen project settings before renaming`)
+  }
+  const onMoved = prepareProjectAgentDirectoryMove({ sourceDir: current, directoryName, envName: ACTIVE_ENV, mintStore, permissionLedger })
+  const result = await sourceSync.renameDirectory(project, directoryName, { onMoved })
+  try {
+    const registration = await sendMsgWithReply({ type: 'source-bindings-set', source_bindings: sourceSync.bindingRecords() })
+    if (!registration?.ok) throw new Error('server did not confirm the updated binding')
+  } catch (error) {
+    throw new Error(`${project}: directory is now ${result.sourceDir} and its local binding and watcher were updated, but server registration failed: ${error.message}. Reopen project settings to read the current directory before another rename.`)
+  }
   return result
 }
 
@@ -2475,6 +2493,13 @@ machineRpc.register({
   ...localArtifacts.handlers,
   'mirror-shadow-ref': shadowMirror.mirrorShadowRef,
   'project-git-remote': ({ project, operation, ...params }) => sourceSync.remoteOperation(project, operation, params),
+  'project-source-directory': ({ project }) => {
+    const sourceDir = sourceSync.getSourceDir(project)
+    if (!sourceDir) throw new Error(`${project}: no linked checkout on this machine`)
+    const binding = sourceSync.bindingRecords().find(item => item.project === project)
+    return { sourceDir, directoryName: path.basename(sourceDir), bindingId: binding.bindingId }
+  },
+  'project-source-rename-directory': rpcRenameProjectDirectory,
 })
 
 function startLocalLifecycleRpc() {

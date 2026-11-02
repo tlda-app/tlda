@@ -713,7 +713,7 @@ function sourceBindingsForProject(project) {
 }
 
 async function sendProjectSourceDaemon(project, operation, params = {}) {
-  const bindings = sourceBindingsForProject(project)
+  const bindings = sourceBindingsForProject(project).filter(binding => !params.bindingId || binding.bindingId === params.bindingId)
   if (!bindings.length) throw new Error(`Project ${project} has no source checkout binding`)
   const failures = []
   for (const binding of bindings) {
