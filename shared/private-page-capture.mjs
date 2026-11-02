@@ -10,7 +10,7 @@ export function sameCaptureIdentity(a, b) {
 }
 
 /** Document-local complete capture; called only inside an admitted private frame. */
-export async function serializePrivatePage(doc, signal, resourcesFactory, selected = null) {
+export async function serializePrivatePage(doc, signal, resourcesFactory, selected = null, carryPdfPages = false) {
   const host = doc.defaultView
   if (!host || host.document !== doc) throw new Error('The submitted page is no longer available.')
   const check = () => { if (signal.aborted) throw new Error('Submitted page capture was cancelled.') }
@@ -25,7 +25,8 @@ export async function serializePrivatePage(doc, signal, resourcesFactory, select
     check(); if (Date.now() > deadline) throw new Error('Submitted page mathematics timed out.'); await pause()
   }
   const scope = selected || doc
-  if (scope.querySelector('canvas,iframe,object,embed,video,audio,foreignObject,animate,animateMotion,animateTransform,set,.tlda-mermaid-placeholder')) throw new Error('The submitted page contains unsupported embedded content.')
+  if (scope.querySelector('canvas,iframe,object,video,audio,foreignObject,animate,animateMotion,animateTransform,set,.tlda-mermaid-placeholder')
+    || (scope.querySelector('embed') && (!selected || !carryPdfPages))) throw new Error('The submitted page contains unsupported embedded content.')
   for (const image of selected ? selected.querySelectorAll('img') : doc.images) {
     if (!selected) image.loading = 'eager' // This frame is isolated for export, never the active reader.
     while (!image.complete) { check(); if (Date.now() > deadline) throw new Error('A submitted page image timed out.'); await pause() }
@@ -33,13 +34,13 @@ export async function serializePrivatePage(doc, signal, resourcesFactory, select
   }
   check()
   const base = doc.baseURI
-  const loadBlob = async ref => {
+  const loadBlob = async (ref, redirect = 'follow') => {
     check()
     const url = new URL(ref, base)
     if (!['http:', 'https:', 'data:'].includes(url.protocol)) throw new Error('A submitted resource uses an unsupported URL.')
     // Resources use the admitted frame's ordinary authenticated context. Never
     // carry credentials to another origin or include a transport URL in errors.
-    const response = await host.fetch(url.href, { credentials: url.origin === host.location.origin ? 'same-origin' : 'omit', signal })
+    const response = await host.fetch(url.href, { credentials: url.origin === host.location.origin ? 'same-origin' : 'omit', signal, redirect })
     if (!response.ok) throw new Error(`A submitted page resource returned HTTP ${response.status}.`)
     return response.blob()
   }
@@ -61,6 +62,25 @@ export async function serializePrivatePage(doc, signal, resourcesFactory, select
     // The live reader, including its collapse state and images, is read-only.
     if (!selectedCopy || !selected.isConnected) throw new Error('The selected exercise is no longer available.')
     clone.querySelector('body').replaceChildren(selectedCopy)
+  }
+  // Only a capable marking caller receives PDF bytes. The live reader stays
+  // untouched; its clone carries a placeholder until the existing PDF renderer
+  // produces every page in the parent. Other active embeds remain refused.
+  const pdfs = []
+  for (const embed of clone.querySelectorAll('embed')) {
+    const url = new URL(embed.getAttribute('src') || '', base)
+    const root = decodeURIComponent(new URL(doc.location.href).pathname).split('/').slice(0, 3).join('/') + '/'
+    const normalized = new URL(decodeURIComponent(url.pathname), url.origin).pathname
+    if (url.origin !== host.location.origin || !normalized.startsWith(root)
+      || !/\.pdf$/i.test(url.pathname) || url.search || url.hash || url.username || url.password)
+      throw new Error('The submitted PDF is outside this admitted document output.')
+    const blob = await loadBlob(url.href, 'error')
+    if (blob.type.split(';')[0].trim().toLowerCase() !== 'application/pdf') throw new Error('The submitted PDF resource did not return PDF bytes.')
+    const placeholder = doc.createElement('span')
+    placeholder.id = `tlda-carried-pdf-${host.crypto.randomUUID()}`
+    placeholder.style.display = 'block'
+    embed.replaceWith(placeholder)
+    pdfs.push({ id: placeholder.id, data: await tools.dataUri(new host.Blob([blob], { type: 'application/pdf' })) })
   }
   if (!selected) {
     for (const body of clone.querySelectorAll('.callout-collapse')) body.classList.add('show')
@@ -185,7 +205,7 @@ export async function serializePrivatePage(doc, signal, resourcesFactory, select
   const cssH = selected ? Math.ceil(selected.getBoundingClientRect().height) : await tools.measuredHeight(doc, html, cssW, signal)
   check()
   if (!Number.isFinite(cssH) || cssH <= 0) throw new Error('The submitted page has no measurable height.')
-  return { html, cssW, cssH, linked: [], answerIds: [...clone.querySelectorAll('[id^="ans-"]')].map(element => element.id) }
+  return { html, cssW, cssH, linked: [], answerIds: [...clone.querySelectorAll('[id^="ans-"]')].map(element => element.id), ...(pdfs.length ? { pdfs } : {}) }
 }
 
 /** The single read-only marking operation on an already admitted reader frame. */
@@ -234,11 +254,11 @@ export function installPrivateExercisePreparation(policy, serialize, resourcesFa
         return rect
       }
       const rect = rectangle()
-      const snapshot = await serialize(document, controller.signal, resourcesFactory, selected)
+      const { pdfs, ...snapshot } = await serialize(document, controller.signal, resourcesFactory, selected, message.carryPdfPages === true)
       if (controller.signal.aborted) throw new Error('Exercise preparation was cancelled or timed out.')
       const settled = rectangle()
       if (Object.keys(rect).some(key => Math.abs(rect[key] - settled[key]) > 1)) throw new Error('The selected callout moved while its copy was prepared; try again.')
-      reply({ ok: true, snapshot, rect: settled })
+      reply({ ok: true, snapshot, rect: settled, ...(pdfs?.length ? { pdfs } : {}) })
     } catch (error) {
       let detail = typeof error?.message === 'string' ? error.message : 'The selected exercise could not be prepared.'
       detail = detail.replace(/https?:\/\/[^\s"'<>]+/gi, '[resource]')

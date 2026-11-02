@@ -21,9 +21,9 @@ test('selection is parent/origin/pin bound and leaves one-shot whole-page captur
   target.getBoundingClientRect = () => ({ left: 31, top: 71, width: 480, height: 120 })
   const policy = { parentOrigins: ['https://reader.example'], identity }
   let selectedCalls = 0, fullCalls = 0
-  host.eval(`(${installPrivateExercisePreparation.toString()})`)(policy, async (doc, signal, resources, selected) => {
+  host.eval(`(${installPrivateExercisePreparation.toString()})`)(policy, async (doc, signal, resources, selected, carryPdfPages) => {
     selectedCalls++; assert.equal(doc, host.document); assert.equal(selected, target)
-    return { html: '<p>inert diagnostic</p>', cssW: 480, cssH: 120, linked: [] }
+    return { html: '<p>inert diagnostic</p>', cssW: 480, cssH: 120, linked: [], ...(carryPdfPages ? { pdfs: [{ id: 'carried-input', data: 'carried-bytes' }] } : {}) }
   }, null, sameCaptureIdentity)
   host.eval(`(${installPrivatePageCapture.toString()})`)(policy, async () => { fullCalls++; return { html: 'whole page' } }, null, sameCaptureIdentity)
   const send = (patch = {}, origin = 'https://reader.example', source = parent) => host.dispatchEvent(new host.MessageEvent('message', {
@@ -42,12 +42,17 @@ test('selection is parent/origin/pin bound and leaves one-shot whole-page captur
     assert.equal(selectedCalls, 1)
     assert.deepEqual(JSON.parse(JSON.stringify(replies.at(-1).value.rect)), { x: 31, y: 71, w: 480, h: 120 })
     assert.equal(replies.at(-1).origin, 'https://reader.example')
+    assert.equal(replies.at(-1).value.pdfs, undefined)
+    send({ carryPdfPages: true }); await tick()
+    assert.equal(selectedCalls, 2)
+    assert.equal(replies.at(-1).value.pdfs[0].data, 'carried-bytes')
+    assert.equal(replies.at(-1).value.snapshot.pdfs, undefined, 'PDF inputs are not stored as unfinished snapshot properties')
     const header = host.document.createElement('div'); header.className = 'callout-header collapsed'; target.prepend(header)
-    send(); await tick(); assert.equal(replies.at(-1).value.ok, false); assert.equal(selectedCalls, 1)
+    send(); await tick(); assert.equal(replies.at(-1).value.ok, false); assert.equal(selectedCalls, 2)
     assert.match(replies.at(-1).value.error, /Open the selected callout/)
     header.remove()
     target.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 })
-    send(); await tick(); assert.equal(replies.at(-1).value.ok, false); assert.equal(selectedCalls, 1)
+    send(); await tick(); assert.equal(replies.at(-1).value.ok, false); assert.equal(selectedCalls, 2)
     send({ type: 'tlda-private-page-capture' }); await tick()
     send({ type: 'tlda-private-page-capture' }); await tick()
     assert.equal(fullCalls, 1, 'selected requests do not consume or repeat full-page capture')
@@ -111,5 +116,45 @@ test('selected capture uses real resource helpers without even transient reader 
     await measured; await tick()
     assert.ok(changes.some(record => [...record.addedNodes].some(node => node.nodeName === 'IFRAME')))
     assert.equal(host.document.documentElement.outerHTML, before)
+  } finally { observe.disconnect(); host.close() }
+})
+
+test('PDF marking carries admitted bytes without mutating the reader or accepting active embeds', async () => {
+  const host = new JSDOM('<div class="callout" id="ans-exr-one"><p>Before PDF</p><embed src="answer.pdf"><p>After PDF</p></div>', {
+    url: 'https://backend.example/docs/submission/received/receipt/work.html',
+  }).window
+  await tick()
+  const target = host.document.getElementById('ans-exr-one')
+  target.getBoundingClientRect = () => ({ width: 480, height: 200 })
+  const calls = [], changes = []
+  const observe = new host.MutationObserver(records => changes.push(...records))
+  observe.observe(host.document.body, { childList: true, subtree: true, attributes: true })
+  let mime = 'application/pdf'
+  host.CSSStyleSheet.prototype.replaceSync = function (text) { this.insertRule(text) }
+  host.fetch = async (url, init) => { calls.push({ url, init }); return { ok: true, blob: async () => new host.Blob(['%PDF-retained-original'], { type: mime }) } }
+  const capture = capable => serializePrivatePage(host.document, new AbortController().signal, snapshotResources, target, capable)
+  try {
+    const before = host.document.documentElement.outerHTML
+    await assert.rejects(capture(false), /unsupported embedded content/, 'old callers still refuse PDF embeds')
+    const copied = await capture(true)
+    assert.equal(copied.pdfs.length, 1)
+    assert.equal(host.atob(copied.pdfs[0].data.split(',')[1]), '%PDF-retained-original')
+    assert.match(copied.html, /Before PDF/); assert.match(copied.html, /After PDF/)
+    assert.doesNotMatch(copied.html, /<embed|answer\.pdf|%PDF/)
+    assert.equal(new host.DOMParser().parseFromString(copied.html, 'text/html').getElementById(copied.pdfs[0].id).tagName, 'SPAN')
+    assert.equal(calls[0].url, 'https://backend.example/docs/submission/received/receipt/answer.pdf')
+    assert.equal(calls[0].init.credentials, 'same-origin'); assert.equal(calls[0].init.redirect, 'error')
+    await tick(); assert.equal(changes.length, 0); assert.equal(host.document.documentElement.outerHTML, before)
+    const embed = target.querySelector('embed')
+    for (const ref of ['https://attacker.example/answer.pdf', '/docs/another/answer.pdf', '../../../another/answer.pdf', 'answer.pdf?classroomToken=secret', 'active.html']) {
+      embed.src = ref
+      const count = calls.length
+      await assert.rejects(capture(true), /outside this admitted document/)
+      assert.equal(calls.length, count, 'outside inputs are refused before fetching')
+    }
+    embed.src = 'answer.pdf'; mime = 'text/html'
+    await assert.rejects(capture(true), /did not return PDF bytes/)
+    embed.replaceWith(host.document.createElement('iframe'))
+    await assert.rejects(capture(true), /unsupported embedded content/)
   } finally { observe.disconnect(); host.close() }
 })

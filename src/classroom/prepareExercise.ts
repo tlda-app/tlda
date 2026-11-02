@@ -3,6 +3,7 @@ import { assertRecordedPdfResources } from '../sticky/pdfAssets'
 import type { HtmlSnapshot } from '../sticky/htmlSnapshot'
 import type { CaptureIdentity } from './privatePageCapture'
 import { isPrivateTransportUrl, privateCredentials } from './privateTransport'
+import { preparePdfAnswer } from './preparePdfAnswer'
 
 export interface PreparedExercise {
   snapshot: HtmlSnapshot
@@ -33,26 +34,29 @@ export function prepareExercise(frame: HTMLIFrameElement, identity: CaptureIdent
   if (!source) return Promise.reject(new Error('The exercise reader is unavailable.'))
   const requestId = crypto.randomUUID()
   return new Promise((resolve, reject) => {
-    let finished = false
-    const request = { type: 'tlda-private-exercise-prepare', version: 1, requestId, identity, exerciseId }
+    const rendering = new AbortController()
+    let finished = false, preparing = false
+    const request = { type: 'tlda-private-exercise-prepare', version: 1, requestId, identity, exerciseId, carryPdfPages: true }
     const finish = (error?: Error, value?: PreparedExercise) => {
       if (finished) return
       finished = true; clearTimeout(timer)
       window.removeEventListener('message', receive); signal.removeEventListener('abort', cancel)
       frame.removeEventListener('load', changed)
-      if (error) { source.postMessage({ ...request, cancel: true }, url.origin); reject(error) }
+      if (error) { rendering.abort(); source.postMessage({ ...request, cancel: true }, url.origin); reject(error) }
       else resolve(value!)
     }
     const cancel = () => finish(new Error('Exercise preparation was cancelled.'))
     const changed = () => finish(new Error('The exercise reader navigated during preparation.'))
     const timer = setTimeout(() => finish(new Error('Exercise preparation timed out.')), 35000)
-    const receive = (event: MessageEvent) => {
+    const receive = async (event: MessageEvent) => {
       const value = event.data
       if (event.source !== source || event.origin !== url.origin || value?.type !== 'tlda-private-exercise-prepared'
         || value.version !== 1 || value.requestId !== requestId) return
       if (!sameCaptureIdentity(value.identity, identity) || value.exerciseId !== exerciseId)
         return finish(new Error('The prepared exercise no longer matches this page.'))
       if (!value.ok) return finish(new Error(value.error || 'The exercise could not be prepared.'))
+      if (preparing || finished) return
+      preparing = true
       try {
         const { snapshot, rect } = value
         if (!snapshot || typeof snapshot.html !== 'string' || snapshot.linked?.length !== 0
@@ -60,7 +64,8 @@ export function prepareExercise(frame: HTMLIFrameElement, identity: CaptureIdent
           || !rect || !['x', 'y', 'w', 'h'].every(key => Number.isFinite(rect[key])) || rect.w <= 0 || rect.h <= 0)
           throw new Error('The exercise returned incomplete carried content or geometry.')
         assertRecordedPdfResources(snapshot.html)
-        finish(undefined, { snapshot, rect })
+        const carried = await preparePdfAnswer(snapshot, value.pdfs, rendering.signal)
+        finish(undefined, { snapshot: carried, rect })
       } catch (error) { finish(error as Error) }
     }
     window.addEventListener('message', receive); signal.addEventListener('abort', cancel, { once: true })
