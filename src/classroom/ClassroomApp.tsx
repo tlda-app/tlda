@@ -26,6 +26,7 @@ import { ClassroomLecture } from './ClassroomLecture'
 import { blobToDataUrl, getImageDimensions } from '../loaders/imageLoader'
 import { PAGE_GAP } from '../layoutConstants'
 import { ClassroomNavigation } from './ClassroomNavigation'
+import { solutionEntry } from './solutionEntry'
 
 export interface ClassroomPage { documentKey: string; file: string; width?: number; height?: number; title?: string; sourceUrl?: string; anchor?: string }
 const params = () => new URLSearchParams(window.location.search)
@@ -140,13 +141,10 @@ export function ClassroomApp() {
       // The server applies the same submitted/enrolled solution entitlement.
       await classroomApi.mySubmission(row.id)
     }
-    const file = row.bookPageFile.replace(/^_book\//, '')
-    const response = await fetch(`${STORE_HTTP}/docs/${encodeURIComponent(row.solutionsDocKey)}/page-info.json`)
-    if (!response.ok) throw new Error(`The solution page metadata returned HTTP ${response.status}.`)
-    const pages = await response.json()
-    const recorded = Array.isArray(pages) && pages.find(page => page.file === file)
-    if (!recorded) throw new Error('The recorded solution page is not available to this reader.')
-    setPage({ documentKey: row.solutionsDocKey, ...recorded, file })
+    setPage(await solutionEntry(row, { storeBase: STORE_HTTP,
+      privateDocument: page?.documentKey === row.solutionsDocKey && !page.sourceUrl ? page.documentKey : undefined,
+      publicationBase: ACTIVE_CONFIG.pages === 'files' ? new URL(FILES_BASE, window.location.href).href : undefined }))
+    setError('')
   }
   const upload = async (file: File) => {
     setBusy(true); setError('')
@@ -206,7 +204,8 @@ export function ClassroomApp() {
         return <td key={assignment.id}><button type="button" disabled={!cell?.contentRef} onClick={() => { setStudentId(row.id); setAssignmentId(assignment.id); reload() }}>{cell?.state === 'not-submitted' || !cell ? 'Not handed in' : cell.state}</button></td>
       })}</tr>)}</tbody></table></section>}
     {page && <ClassroomDocument key={`${page.documentKey}/${page.file}`} page={page} identity={identity} assignment={assignment}
-      submission={submission} status={status} onStudent={setStudentId} onPage={setPage} />}
+      submission={submission} status={status} onStudent={setStudentId} onPage={setPage}
+      onOpenSolution={() => assignment ? openSolutions(assignment) : Promise.resolve()} />}
   </main></ClassroomReaderConnection>
 }
 
@@ -220,9 +219,9 @@ function SyncedLayer({ roomId, documentEditor, target, onEditor, visible = true 
     shapeVisibility={annotationVisibility} visible={visible} isWriteTarget={target} onEditorMount={editor => { setEditor(editor); onEditor?.(editor) }} />
 }
 
-export function ClassroomDocument({ page, identity, assignment, submission, status, onStudent, onPage }: {
+export function ClassroomDocument({ page, identity, assignment, submission, status, onStudent, onPage, onOpenSolution }: {
   page: ClassroomPage; identity: ClassroomIdentity | null; assignment?: Assignment; submission: Submission | null; status: CourseStatus | null;
-  onStudent: (studentId: string) => void; onPage: (page: ClassroomPage) => void;
+  onStudent: (studentId: string) => void; onPage: (page: ClassroomPage) => void; onOpenSolution: () => Promise<void>;
 }) {
   const [editor, setEditor] = useState<Editor | null>(null)
   const [mine, setMine] = useState<Editor | null>(null)
@@ -323,7 +322,7 @@ export function ClassroomDocument({ page, identity, assignment, submission, stat
       <select aria-label="Write layer" value={target} onChange={event => setTarget(event.target.value as 'mine' | 'common')}><option value="mine">Mine</option>{commonEnabled && <option value="common">Class</option>}</select>
     </div>}
     {editor && !media && identity?.role === 'instructor' && assignment && status && mine && <ClassroomMarking editor={editor} pageShapeId={shapeId} page={page} assignment={assignment}
-      submission={submission} status={status} onStudent={onStudent} onPage={onPage} />}
+      submission={submission} status={status} onStudent={onStudent} onOpenSolution={onOpenSolution} />}
     {editor && identity && page.sourceUrl && (!media || mediaReady) && <ClassroomLecture doc={page.documentKey} documentEditor={editor} mine={mine} mineRoom={mineRoom} instructor={identity.role === 'instructor'} />}
     <StickyBar roomId={roomId} documentEditor={editor} targetEditor={target === 'mine' ? mine : common}
       targetRoomId={target === 'mine' ? mineRoom : roomId} mineEditor={mine} mineRoomId={mineRoom} targetMine={targetMine} readerRole={identity?.role || null} />

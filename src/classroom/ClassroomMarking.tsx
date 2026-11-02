@@ -13,6 +13,8 @@ import { enableMarkingSelection, showMarkingStudent, hasWrappedMarking } from '.
 import { saveSticky } from '../sticky/stickySession'
 import { exercisePageIdentity, prepareExercise, type PreparedExercise } from './prepareExercise'
 import type { ClassroomPage } from './ClassroomApp'
+import { preparePublishedExercise } from './preparePublishedExercise'
+import { FILES_BASE } from '../pageSource'
 
 const pageUrl = (page: ClassroomPage) => `${STORE_HTTP}/docs/${encodeURIComponent(page.documentKey)}/${page.file.split('/').map(encodeURIComponent).join('/')}`
 
@@ -46,9 +48,9 @@ function place(frame: HTMLIFrameElement, rect: PreparedExercise['rect'], editor:
   return { x: top.x, y: top.y, pagePerCss: scale / editor.getZoomLevel() }
 }
 
-export function ClassroomMarking({ editor, pageShapeId, page, assignment, submission, status, onStudent, onPage }: {
+export function ClassroomMarking({ editor, pageShapeId, page, assignment, submission, status, onStudent, onOpenSolution }: {
   editor: Editor; pageShapeId: TLShapeId; page: ClassroomPage; assignment: Assignment; submission: Submission | null; status: CourseStatus;
-  onStudent: (student: string) => void; onPage: (page: ClassroomPage) => void;
+  onStudent: (student: string) => void; onOpenSolution: () => Promise<void>;
 }) {
   const [problems, setProblems] = useState<ProblemsView | null>(null)
   const [problemId, setProblemId] = useState(new URLSearchParams(window.location.search).get('problem') || '')
@@ -118,9 +120,10 @@ export function ClassroomMarking({ editor, pageShapeId, page, assignment, submis
     const prepare = async () => {
       const frame = htmlIframeElements.get(pageShapeId) || (await wait.loaded ? htmlIframeElements.get(pageShapeId) : null)
       if (!frame) throw new Error('The marking page is not loaded.')
-      const identity = await exercisePageIdentity(pageUrl(page), abort.signal)
       const solutionPage = page.documentKey === assignment.solutionsDocKey
-      const selected = await prepareExercise(frame, identity, solutionPage ? exerciseId : problemId, abort.signal)
+      const selected = page.sourceUrl && solutionPage
+        ? await preparePublishedExercise(frame, page.sourceUrl, new URL(FILES_BASE, window.location.href).href, exerciseId, abort.signal)
+        : await prepareExercise(frame, await exercisePageIdentity(pageUrl(page), abort.signal), solutionPage ? exerciseId : problemId, abort.signal)
       const positioned = place(frame, selected.rect, editor)
       const answerPage = { documentKey: submission.contentRef, file: submission.pagePath! }
       const answer = solutionPage ? await withSubmissionFrame(answerPage, abort.signal, async answerFrame => {
@@ -147,7 +150,7 @@ export function ClassroomMarking({ editor, pageShapeId, page, assignment, submis
       const next = event.target.value; void saveSticky().then(saved => { if (saved) setProblemId(next) })
     }}>{problems?.problems.map(problem => <option key={problem.problemId} value={problem.problemId}>{problem.problemId.replace(/^ans-/, '')}</option>)}</select></label>
       {submission && assignment.solutionsDocKey && assignment.bookPageFile && page.documentKey !== assignment.solutionsDocKey
-        && <button type="button" onClick={() => onPage({ documentKey: assignment.solutionsDocKey!, file: assignment.bookPageFile!.replace(/^_book\//, '') })}>Open solution</button>}
+        && <button type="button" onClick={() => void onOpenSolution().catch(failure => setError(failure.message))}>Open solution</button>}
       {error && <span role="alert">{error}<button type="button" onClick={() => retry(value => value + 1)}>Retry answer</button></span>}
     </div>
     <MarkingSticky classroom editor={editor} pairs={pair ? [pair] : []} context={problemId ? { exerciseId: problemId.replace(/^ans-/, ''), navigation } : null} />
