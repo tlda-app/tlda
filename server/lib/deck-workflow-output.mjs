@@ -53,8 +53,12 @@ export function associateFigureDescriptions(html) {
       const slide = description.closest('section')
       const id = description.id || `tlda-figure-description-${index + 1}`
       if (!description.id) setAttribute(description, 'id', id)
+      // Visually hidden, not display:none: the description is the figures'
+      // screen-reader text (aria-describedby target), so it stays in the
+      // accessibility tree while taking no slide layout space.
       const style = description.getAttribute('style') || ''
-      setAttribute(description, 'style', style ? `${style.replace(/;?\s*$/, ';')}display:none` : 'display:none')
+      const hidden = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap'
+      setAttribute(description, 'style', style ? `${style.replace(/;?\s*$/, ';')}${hidden}` : hidden)
       if (!groups.has(slide)) groups.set(slide, [])
       groups.get(slide).push({ id, node: description })
     }

@@ -23,7 +23,7 @@ function tipDecode(s) {
 
 test('figure descriptions leave slide layout but stay reachable as hover tips', () => {
   const out = associateFigureDescriptions(HTML)
-  assert.match(out, /class="figure-description"[^>]*style="[^"]*display:\s*none/, 'description is hidden from layout')
+  assert.match(out, /class="figure-description"[^>]*style="[^"]*position:\s*absolute[^"]*clip-path:\s*inset\(50%\)/, 'description is visually hidden but stays in the accessibility tree')
   const tip = out.match(/data-tip="([^"]+)"/)?.[1]
   assert.ok(tip, 'figure carries a data-tip payload')
   assert.equal(tipDecode(tip), 'Two dots mark the 2020 rates.')
