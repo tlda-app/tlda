@@ -76,6 +76,13 @@ test('project title can be corrected, persists, and refuses an empty or non-stri
     assert.deepEqual(requests.at(-1), { name: 'fixture', operation: 'project-source-rename-directory', params: {
       directoryName: 'new-paper', expectedSourceDir: directory.sourceDir, bindingId: directory.bindingId,
     } })
+    assert.equal((await move({ destinationDir: 'relative/path', expectedSourceDir: directory.sourceDir, bindingId: directory.bindingId })).status, 400)
+    assert.equal((await move({ directoryName: 'paper', destinationDir: '/course/_projects/paper', expectedSourceDir: directory.sourceDir, bindingId: directory.bindingId })).status, 400)
+    const relocated = await move({ destinationDir: '/course/_projects/paper', expectedSourceDir: directory.sourceDir, bindingId: directory.bindingId })
+    assert.equal(relocated.status, 200)
+    assert.deepEqual(requests.at(-1), { name: 'fixture', operation: 'project-source-rename-directory', params: {
+      destinationDir: '/course/_projects/paper', expectedSourceDir: directory.sourceDir, bindingId: directory.bindingId,
+    } })
 
     // An unknown project is a 404, not a silent success.
     assert.equal((await fetch(`${base}/no-such-project/title`, {

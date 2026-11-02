@@ -3,9 +3,9 @@ import path from 'node:path'
 
 // Capture paths before the move, while aliases still resolve. Only current
 // working directories change: session identity, transcript paths and grants stay.
-export function prepareProjectAgentDirectoryMove({ sourceDir, directoryName, envName, mintStore, permissionLedger }) {
+export function prepareProjectAgentDirectoryMove({ sourceDir, directoryName, destinationDir = null, envName, mintStore, permissionLedger }) {
   const from = fs.realpathSync(sourceDir)
-  const to = path.join(path.dirname(from), directoryName)
+  const to = destinationDir === null ? path.join(path.dirname(from), directoryName) : path.resolve(destinationDir)
   const relocated = cwd => {
     if (!cwd) return undefined
     let canonical

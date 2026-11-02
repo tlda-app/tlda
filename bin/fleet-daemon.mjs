@@ -1095,14 +1095,14 @@ async function rpcUnlinkProjectSource({ project, sourceDir }) {
   return result
 }
 
-async function rpcRenameProjectDirectory({ project, directoryName, expectedSourceDir, bindingId }) {
+async function rpcRenameProjectDirectory({ project, directoryName, destinationDir = null, expectedSourceDir, bindingId }) {
   const current = sourceSync.getSourceDir(project)
   const binding = sourceSync.bindingRecords().find(item => item.project === project)
   if (!current || current !== expectedSourceDir || binding?.bindingId !== bindingId) {
     throw new Error(`${project}: checkout binding changed (expected ${expectedSourceDir}, current ${current || 'unbound'}); reopen project settings before renaming`)
   }
-  const onMoved = prepareProjectAgentDirectoryMove({ sourceDir: current, directoryName, envName: ACTIVE_ENV, mintStore, permissionLedger })
-  const result = await sourceSync.renameDirectory(project, directoryName, { onMoved })
+  const onMoved = prepareProjectAgentDirectoryMove({ sourceDir: current, directoryName, destinationDir, envName: ACTIVE_ENV, mintStore, permissionLedger })
+  const result = await sourceSync.renameDirectory(project, directoryName, { onMoved, destinationDir })
   try {
     const registration = await sendMsgWithReply({ type: 'source-bindings-set', source_bindings: sourceSync.bindingRecords() })
     if (!registration?.ok) throw new Error('server did not confirm the updated binding')

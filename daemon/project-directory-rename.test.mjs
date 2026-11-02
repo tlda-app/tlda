@@ -45,6 +45,27 @@ async function setup(t, worktree = false) {
 }
 
 for (const worktree of [false, true]) {
+  test(`move ${worktree ? 'linked Git worktree' : 'repository'} under a course preserves branch, untracked work and binding`, async t => {
+    const s = await setup(t, worktree)
+    const before = s.manager.bindingRecords()[0]
+    const refs = await git(s.source, 'show-ref')
+    const parent = path.join(s.root, 'course', '_projects')
+    await mkdir(parent, { recursive: true })
+    const destinationDir = path.join(parent, 'paper')
+    const result = await s.manager.renameDirectory('paper', undefined, { destinationDir })
+    assert.equal(result.sourceDir, destinationDir)
+    assert.equal(await git(destinationDir, 'show-ref'), refs)
+    assert.equal(await git(destinationDir, 'branch', '--show-current'), 'tlda/paper')
+    assert.equal(await readFile(path.join(destinationDir, 'scratch.txt'), 'utf8'), 'Untracked content\n')
+    assert.equal(s.manager.bindingRecords()[0].bindingId, before.bindingId)
+    assert.deepEqual(s.manager.watchedProjects(), [{ project: 'paper', sourceDir: destinationDir }])
+    await assert.rejects(stat(s.source), { code: 'ENOENT' })
+    await writeFile(path.join(destinationDir, 'main.md'), '# Subsequent edit\n')
+    await git(destinationDir, 'add', 'main.md')
+    await git(destinationDir, 'commit', '-qm', 'edit after course move')
+    assert.equal(await git(destinationDir, 'show', 'HEAD:main.md'), '# Subsequent edit')
+  })
+
   test(`rename preserves ${worktree ? 'linked Git worktree' : 'Git checkout'}, refs, all files, and binding identity`, async t => {
     const s = await setup(t, worktree)
     const before = s.manager.bindingRecords()[0]
@@ -76,6 +97,10 @@ test('invalid names and occupied destinations leave the binding and files in pla
   for (const name of ['', ' ', '.', '..', '../escape', 'nested/name', 'nested\\name', ' name']) {
     await assert.rejects(s.manager.renameDirectory('paper', name), /Directory name/)
   }
+  for (const destinationDir of ['', 'relative/path', 1, '/path\0bad']) {
+    await assert.rejects(s.manager.renameDirectory('paper', undefined, { destinationDir }), /absolute destination/)
+  }
+  await assert.rejects(s.manager.renameDirectory('paper', 'name', { destinationDir: '/other/path' }), /without a directory name/)
   await mkdir(path.join(s.root, 'occupied'))
   await assert.rejects(s.manager.renameDirectory('paper', 'occupied'), /destination already exists/)
   assert.equal(await readFile(s.bindingsFile, 'utf8'), before)
@@ -85,15 +110,18 @@ test('invalid names and occupied destinations leave the binding and files in pla
 
 test('a failed binding write rolls a linked worktree move back and restarts its watcher', async t => {
   const s = await setup(t, true)
+  const parent = path.join(s.root, 'course', '_projects')
+  await mkdir(parent, { recursive: true })
+  const destinationDir = path.join(parent, 'rolled-back')
   const original = fs.renameSync
   t.mock.method(fs, 'renameSync', (from, to) => {
     if (to === s.bindingsFile) throw new Error('Binding write refused for test')
     return original(from, to)
   })
-  await assert.rejects(s.manager.renameDirectory('paper', 'rolled-back'), /Binding write refused/)
+  await assert.rejects(s.manager.renameDirectory('paper', undefined, { destinationDir }), /Binding write refused/)
   assert.equal(s.manager.getSourceDir('paper'), s.source)
   assert.equal(await git(s.source, 'show', 'HEAD:main.md'), '# Document')
-  await assert.rejects(stat(path.join(s.root, 'rolled-back')), { code: 'ENOENT' })
+  await assert.rejects(stat(destinationDir), { code: 'ENOENT' })
   assert.deepEqual(s.manager.watchedProjects(), [{ project: 'paper', sourceDir: s.source }])
 })
 
@@ -137,7 +165,9 @@ test('moving a repository repairs its nested and external linked worktrees', asy
   const external = path.join(s.root, 'external')
   await git(s.source, 'worktree', 'add', '-b', 'external', external)
   await git(s.source, 'worktree', 'add', '-b', 'nested', path.join(s.source, 'nested'))
-  const result = await s.manager.renameDirectory('paper', 'moved-repository')
+  const parent = path.join(s.root, 'course', '_projects')
+  await mkdir(parent, { recursive: true })
+  const result = await s.manager.renameDirectory('paper', undefined, { destinationDir: path.join(parent, 'moved-repository') })
   assert.equal(await git(path.join(result.sourceDir, 'nested'), 'show', 'HEAD:main.md'), '# Document')
   assert.equal(await git(external, 'show', 'HEAD:main.md'), '# Document')
   const registrations = await git(result.sourceDir, 'worktree', 'list', '--porcelain')
@@ -184,8 +214,11 @@ test('directory rename carries agent cwd through wake and leaves session identit
     ledger.setSyncForTest(`fleet:${id}`, { permissionGrant: 'app-dev', source: 'test' })
     ledger.setSessionSync(`fleet:${id}`, { cwd: s.source, envName: env, sessionId: `session-${id}`, sessionKind: 'codex', tmuxSession: `test-${id}`, daemonKey: `machine:${env}`, machineId: 'machine' })
   }
-  const onMoved = prepareProjectAgentDirectoryMove({ sourceDir: s.source, directoryName: 'agents-moved', envName: 'testing', mintStore: mints, permissionLedger: ledger })
-  const result = await s.manager.renameDirectory('paper', 'agents-moved', { onMoved })
+  const parent = path.join(s.root, 'course', '_projects')
+  await mkdir(parent, { recursive: true })
+  const destinationDir = path.join(parent, 'agents-moved')
+  const onMoved = prepareProjectAgentDirectoryMove({ sourceDir: s.source, destinationDir, envName: 'testing', mintStore: mints, permissionLedger: ledger })
+  const result = await s.manager.renameDirectory('paper', undefined, { onMoved, destinationDir })
   assert.equal(mints.get('ours').launchRecipe.cwd, result.sourceDir)
   assert.equal(mints.get('ours').processState.cwd, result.sourceDir)
   assert.equal(mints.get('ours').sessionPath, '/sessions/ours.jsonl')

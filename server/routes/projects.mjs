@@ -20,7 +20,7 @@ import { execFile } from 'child_process'
 import { createHash, randomUUID } from 'crypto'
 import { access, mkdir, readFile, readdir, rm, unlink, writeFile } from 'fs/promises'
 import { existsSync, readFileSync, readdirSync, mkdirSync, statSync, writeFileSync } from 'fs'
-import { join, basename, dirname, resolve, sep } from 'path'
+import { join, basename, dirname, resolve, sep, isAbsolute } from 'path'
 import { promisify } from 'util'
 import { configuredReadToken, requireRead, requireOperatorWrite } from '../lib/auth.mjs'
 import { requireTeachingOperation, teachingOverrideFromRequest } from '../../shared/teaching-guard.mjs'
@@ -1020,17 +1020,22 @@ router.get('/:name/directory', requireRead, async (req, res) => {
 })
 
 router.patch('/:name/directory', requireOperatorWrite, async (req, res) => {
-  const { directoryName, expectedSourceDir, bindingId } = req.body || {}
-  if (typeof directoryName !== 'string' || !directoryName.trim() || directoryName !== directoryName.trim()
-    || directoryName === '.' || directoryName === '..' || /[/\\\0]/.test(directoryName)
-    || typeof expectedSourceDir !== 'string' || !expectedSourceDir || typeof bindingId !== 'string' || !bindingId) {
-    return res.status(400).json({ error: 'A directory name without slashes and the current source directory are required' })
+  const { directoryName, destinationDir = null, expectedSourceDir, bindingId } = req.body || {}
+  const validDestination = destinationDir !== null
+    ? typeof destinationDir === 'string' && isAbsolute(destinationDir) && destinationDir === destinationDir.trim()
+      && !destinationDir.includes('\0') && !directoryName
+    : typeof directoryName === 'string' && !!directoryName.trim() && directoryName === directoryName.trim()
+      && directoryName !== '.' && directoryName !== '..' && !/[/\\\0]/.test(directoryName)
+  if (!validDestination || typeof expectedSourceDir !== 'string' || !expectedSourceDir || typeof bindingId !== 'string' || !bindingId) {
+    return res.status(400).json({ error: 'One directory name or absolute destination, and the current source directory and binding, are required' })
   }
   try {
     if (!await readProject(req.params.name)) return res.status(404).json({ error: 'Project not found' })
     const send = req.app?.locals?.sendProjectSourceDaemon
     if (!send) return res.status(503).json({ error: 'Project source daemon routing is not configured' })
-    res.json({ ok: true, ...await send(req.params.name, 'project-source-rename-directory', { directoryName, expectedSourceDir, bindingId }) })
+    res.json({ ok: true, ...await send(req.params.name, 'project-source-rename-directory', {
+      ...(destinationDir === null ? { directoryName } : { destinationDir }), expectedSourceDir, bindingId,
+    }) })
   } catch (error) { res.status(409).json({ error: error.message }) }
 })
 

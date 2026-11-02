@@ -1022,16 +1022,20 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     return { unlinked: true, project, sourceDir: existingDir }
   }
 
-  async function renameDirectory(project, directoryName, { onMoved = null } = {}) {
-    if (typeof directoryName !== 'string' || !directoryName.trim() || directoryName !== directoryName.trim()
-      || directoryName === '.' || directoryName === '..' || /[/\\\0]/.test(directoryName)) {
+  async function renameDirectory(project, directoryName, { onMoved = null, destinationDir = null } = {}) {
+    if (destinationDir !== null && (typeof destinationDir !== 'string' || !path.isAbsolute(destinationDir)
+      || destinationDir !== destinationDir.trim() || destinationDir.includes('\0') || directoryName)) {
+      throw new Error('A move requires one absolute destination directory, without a directory name')
+    }
+    if (destinationDir === null && (typeof directoryName !== 'string' || !directoryName.trim() || directoryName !== directoryName.trim()
+      || directoryName === '.' || directoryName === '..' || /[/\\\0]/.test(directoryName))) {
       throw new Error('Directory name must be a single non-empty name without slashes')
     }
     const item = record(project)
     if (!item) throw new Error(`${project}: no linked checkout on this machine`)
     if (item.sourceOwner) throw new Error(`${project}: its checkout belongs to ${item.sourceOwner}; rename that project’s directory`)
     const from = await fs.promises.realpath(item.sourceDir)
-    const to = path.join(path.dirname(from), directoryName)
+    const to = destinationDir === null ? path.join(path.dirname(from), directoryName) : path.resolve(destinationDir)
     if (from === to) return { renamed: false, project, sourceDir: from }
     try {
       await fs.promises.lstat(to)
