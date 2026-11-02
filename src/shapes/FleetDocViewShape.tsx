@@ -189,6 +189,18 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
   const sources = parseSources(sourcesRaw)
 
   const mainEditor = (window as any).__tldraw_editor__ as Editor | undefined
+  useEffect(() => {
+    const element = containerRef.current
+    if (!documentView || !mainEditor || !element) return
+    const onWheel = (event: WheelEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('.fleet-docview-body')) return
+      event.preventDefault()
+      event.stopPropagation()
+      dispatchMainCanvasWheel(mainEditor, event)
+    }
+    element.addEventListener('wheel', onWheel, { capture: true, passive: false })
+    return () => element.removeEventListener('wheel', onWheel, true)
+  }, [documentView, mainEditor])
   const targetShapeBounds = useValue('docview-target-shape-bounds', (): ClipBounds | null => {
     if (!mainEditor || !targetShapeId) return null
     const bounds = mainEditor.getShapePageBounds(targetShapeId)
@@ -533,12 +545,6 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
       data-document-view={documentView || undefined}
       style={{ width: w, height: h, position: 'relative' }}
       onPointerDown={stopEventPropagation}
-      onWheelCapture={documentView ? event => {
-        if (!mainEditor || !(event.target as HTMLElement).closest('.fleet-docview-body')) return
-        event.preventDefault()
-        event.stopPropagation()
-        dispatchMainCanvasWheel(mainEditor, event.nativeEvent)
-      } : undefined}
     >
       {/* Sources filter overlay — covers the whole shape */}
       {showSources && (
