@@ -83,7 +83,7 @@ class LayerWithoutCollaboratorCursor extends CollaboratorCursorOverlayUtil {
 function nativeSolutionCopyIds(): ReadonlySet<string | undefined> {
   const sticky = getStickySession()
   return new Set(sticky.marks
-    ? sticky.seed.filter(shape => isMarkingSolutionSnapshot(shape)).map(shape => shape.id)
+    ? sticky.seed.filter(shape => isMarkingSolutionSnapshot(shape, sticky.marks!.problemId.replace(/^ans-/, ''))).map(shape => shape.id)
     : [])
 }
 

@@ -1,14 +1,14 @@
 /** The saved solution stays in the recording; the book displays its native callout. */
-export function isMarkingSolutionSnapshot(shape: { type?: unknown; props?: unknown }): boolean {
+export function isMarkingSolutionSnapshot(shape: { type?: unknown; props?: unknown }, exerciseId: string): boolean {
   return shape.type === 'html-snapshot'
-    && String((shape.props as { label?: unknown } | undefined)?.label ?? '').startsWith('Solution ')
+    && (shape.props as { label?: unknown } | undefined)?.label === `Solution ${exerciseId}`
 }
 
 /** Recover only a known automatic wrap position, never a deliberate drag. */
-export function solutionOffsetForSavedMarking(currentX: number, originX: number, records: Array<{ type?: unknown; x?: unknown; props?: unknown }>): number | null {
+export function solutionOffsetForSavedMarking(currentX: number, originX: number, records: Array<{ type?: unknown; x?: unknown; props?: unknown }>, exerciseId: string): number | null {
   const snapshots = records.filter(record => record.type === 'html-snapshot')
-  const solutions = snapshots.filter(isMarkingSolutionSnapshot)
-  const answers = snapshots.filter(record => !isMarkingSolutionSnapshot(record))
+  const solutions = snapshots.filter(record => isMarkingSolutionSnapshot(record, exerciseId))
+  const answers = snapshots.filter(record => !isMarkingSolutionSnapshot(record, exerciseId))
   if (solutions.length !== 1 || answers.length !== 1) return null
   const solutionX = solutions[0].x
   const answerX = answers[0].x

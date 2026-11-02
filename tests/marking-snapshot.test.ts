@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { solutionOffsetForSavedMarking } from '../src/classroom/markingSnapshot'
+import { isMarkingSolutionSnapshot, solutionOffsetForSavedMarking } from '../src/classroom/markingSnapshot'
 
 const recorded = [
   { type: 'html-snapshot', x: 512, props: { label: 'Solution exr-one' } },
@@ -10,21 +10,29 @@ const recorded = [
 
 test('a saved translated pair can recover its original solution offset without changing the recording', () => {
   const before = JSON.stringify(recorded)
-  assert.equal(solutionOffsetForSavedMarking(1234, 496, recorded), -16)
-  assert.equal(solutionOffsetForSavedMarking(496, 496, recorded), -16)
+  assert.equal(solutionOffsetForSavedMarking(1234, 496, recorded, 'exr-one'), -16)
+  assert.equal(solutionOffsetForSavedMarking(496, 496, recorded, 'exr-one'), -16)
   assert.equal(JSON.stringify(recorded), before)
 })
 
 test('a deliberately moved sticky is not restored to the automatic position', () => {
-  assert.equal(solutionOffsetForSavedMarking(1500, 496, recorded), null)
-  assert.equal(solutionOffsetForSavedMarking(494.99, 496, recorded), null)
+  assert.equal(solutionOffsetForSavedMarking(1500, 496, recorded, 'exr-one'), null)
+  assert.equal(solutionOffsetForSavedMarking(494.99, 496, recorded, 'exr-one'), null)
 })
 
 test('fractional page settling does not leave a returned pair over the native header', () => {
-  assert.equal(solutionOffsetForSavedMarking(495.45, 496, recorded), -16)
+  assert.equal(solutionOffsetForSavedMarking(495.45, 496, recorded, 'exr-one'), -16)
 })
 
 test('incomplete or ambiguous snapshot pairs cannot supply a placement', () => {
-  assert.equal(solutionOffsetForSavedMarking(1234, 496, recorded.slice(0, 1)), null)
-  assert.equal(solutionOffsetForSavedMarking(1234, 496, [...recorded, recorded[0]]), null)
+  assert.equal(solutionOffsetForSavedMarking(1234, 496, recorded.slice(0, 1), 'exr-one'), null)
+  assert.equal(solutionOffsetForSavedMarking(1234, 496, [...recorded, recorded[0]], 'exr-one'), null)
+})
+
+test('a student name beginning with Solution remains an answer, while the known exercise supplies the solution identity', () => {
+  const answer = { ...recorded[1], props: { label: 'Solution entry student' } }
+  assert.equal(isMarkingSolutionSnapshot(recorded[0], 'exr-one'), true)
+  assert.equal(isMarkingSolutionSnapshot(recorded[0], 'exr-other'), false)
+  assert.equal(isMarkingSolutionSnapshot(answer, 'exr-one'), false)
+  assert.equal(solutionOffsetForSavedMarking(1234, 496, [recorded[0], answer, recorded[2]], 'exr-one'), -16)
 })

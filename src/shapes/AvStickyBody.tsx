@@ -309,7 +309,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
     if (exporting || nested || !marked || !anchor || anchor.dx !== undefined || !meta) return
     const current = editor.getShape(shape.id as TLShapeId)
     if (!current) return
-    const dx = solutionOffsetForSavedMarking(current.x, originX, [...shapesAt(meta.events, meta.duration_ms).values()])
+    const dx = solutionOffsetForSavedMarking(current.x, originX, [...shapesAt(meta.events, meta.duration_ms).values()], anchor.exerciseId)
     if (dx === null) return
     editor.store.mergeRemoteChanges(() => {
       editor.store.update(shape.id as TLShapeId, record => ({
