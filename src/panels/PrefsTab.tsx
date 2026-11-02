@@ -10,7 +10,6 @@ import {
   setPref,
   subscribePref,
 } from '../preferences'
-import { setBackend as setVoiceBackend } from '../voice.mjs'
 import { downloadEmergencyDump } from '../emergencyDump'
 import { NOTE_COLORS } from '../shapes/MathNoteShape'
 import { CurveEditor } from '../components/CurveEditor'
@@ -584,7 +583,7 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
         onToggle={toggleSection}
       >
         <PrefSubsection title="Backend">
-          <select value={selectedVoiceBackend} onChange={e => { setPref('voice-backend', e.target.value); setVoiceBackend(e.target.value) }} className="prefs-select">
+          <select value={selectedVoiceBackend} onChange={e => setPref('voice-backend', e.target.value)} className="prefs-select">
             {/* Off and Browser are always here — they run in the page. The
                 server-dependent ones appear once the list is known, and until
                 then say which kind of not-knowing this is, disabled, without

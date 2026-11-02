@@ -1687,6 +1687,12 @@ export function setVoiceTarget(textarea, targetHandle) {
     if (_backend === 'deepgram') {
       // The bridge was told the new epoch by advanceSpeechEpoch() above.
       resetDeepgramTextState({ ignoreUntilUtteranceEnd: true })
+    } else if (wasRecording && _recognition) {
+      // Browser callbacks belong to the old target's epoch. Retire that
+      // recognizer so onend starts one for the new target; otherwise every
+      // subsequent result is rejected while the HUD still says mic live.
+      _editStopped = true
+      _recognition.stop()
     }
     if (textarea) {
       const onEdit = (event) => { if (!_filling) enterEdit(event || 'unknown') }
@@ -2420,7 +2426,7 @@ function _setupRecognition() {
   _recognition.onend = () => {
     if (_recognition !== myRecognition) return
     if (_recording) {
-      const unexpectedStop = !_editStopped
+      const unexpectedStop = !_editStopped && _speechEpoch === myEpoch
       const dropStartedAt = Date.now()
       // Commit any pending interim to left so it survives the restart
       if (_state === 'speech' && _interim) {
@@ -4521,9 +4527,14 @@ export const __test = {
     _voiceLogs.length = 0
   },
 }
+let _backendSelection = 0
 export async function setBackend(be) {
   if (be === 'whisper') be = 'whisper-stream' // prefs dropdown uses the short name
   if (be === 'deepgram' || be === 'deepgram-sdk') be = 'deepgram'
+  if (!['', 'none', 'chrome', 'whisper-stream', 'deepgram'].includes(be)) return
+  // A later choice owns the switch even if it chooses the current backend or
+  // Off. An older start response must not undo it or restart capture twice.
+  const selection = ++_backendSelection
   // Explicit "off": no backend enabled. Stop any recording and go silent.
   if (be === '' || be === 'none') {
     if (_recording) stopRecording()
@@ -4532,7 +4543,6 @@ export async function setBackend(be) {
     showHud('off', '#9370db')
     return
   }
-  if (be !== 'chrome' && be !== 'whisper-stream' && be !== 'deepgram') return
   if (be === _backend) return
   if (be === 'chrome' && !SpeechRecognition) return
   // Lazy-start the target backend on demand. init only starts the backend it
@@ -4541,19 +4551,24 @@ export async function setBackend(be) {
   if (be === 'deepgram') {
     try {
       const res = await fetch('/api/voice/deepgram-sdk/start', { method: 'POST' })
-      setDirectBridgeUrl((await res.json())?.directUrl)
+      const result = await res.json()
+      if (selection !== _backendSelection) return
+      setDirectBridgeUrl(result?.directUrl)
     } catch (err) {
       // Not swallowed: failing here means we did not learn which machine to send
       // his audio to, and the connect below will use the same-origin proxy. That
       // is a route change worth being able to see in a log.
       console.warn('voice: deepgram lazy-start request failed', err)
     }
+    if (selection !== _backendSelection) return
     _deepgramAvailable = true
   }
   if (be === 'whisper-stream') {
     try {
       await fetch('/api/voice/whisper/start', { method: 'POST' })
+      if (selection !== _backendSelection) return
     } catch (err) {
+      if (selection !== _backendSelection) return
       console.warn('voice: whisper lazy-start request failed', err)
       showHud('voice: whisper unavailable', '#c8956a')
       fadeHud(2000)
