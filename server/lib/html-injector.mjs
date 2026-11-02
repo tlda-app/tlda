@@ -457,14 +457,14 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     var intrinsicMathText = 'math,.katex,.MathJax,.MathJax_Display,mjx-container';
     var renderedMathSelector = '.katex-display, .katex, .math.display, .MathJax, .MathJax_Display, mjx-container, math';
     var displayMathSelector = '.katex-display, .math.display, .MathJax_Display, mjx-container[display="true"], math[display="block"]';
-    var assistiveMathSelector = 'mjx-assistive-mml, .MJX_Assistive_MathML';
+    var assistiveMathSelector = 'mjx-assistive-mml, .MJX_Assistive_MathML, .katex-mathml';
     function isVisibleLayoutElement(element) {
       for (var current = element; current; current = current.parentElement) {
         var currentStyle = getComputedStyle(current);
         var opacity = parseFloat(currentStyle.opacity);
-        // MathJax inserts visually clipped MathML for screen readers beside
-        // its visible rendering. It remains in the accessibility tree, but
-        // its text ranges are not visible slide content.
+        // MathJax and KaTeX insert visually clipped MathML for screen readers
+        // beside their visible rendering. It remains in the accessibility
+        // tree, but its text ranges are not visible slide content.
         if (current.matches && current.matches(assistiveMathSelector)) return false;
         if (currentStyle.display === 'none' || currentStyle.visibility === 'hidden' || currentStyle.visibility === 'collapse' || currentStyle.contentVisibility === 'hidden' || opacity === 0) return false;
         if (current === document.documentElement) break;

@@ -200,10 +200,11 @@ test('the browser measurement groups words by their rendered rows', () => {
   }])
 })
 
-test('delivery layout measurements ignore clipped assistive MathML but keep visible math bounds', () => {
+test('delivery layout measurements ignore clipped MathJax and KaTeX assistive MathML but keep visible math bounds', () => {
   const proseText = layoutText('The displayed estimate is', null, [{ left: 20, right: 150, top: 30, bottom: 42, width: 130, height: 12 }])
   const fragmentText = layoutText('visible equation glyphs', null, [{ left: 120, right: 320, top: 30, bottom: 42, width: 200, height: 12 }])
   const assistiveText = layoutText('assistive MathML beyond the slide', null, [{ left: 980, right: 1059, top: 30, bottom: 42, width: 79, height: 12 }])
+  const katexAssistiveText = layoutText('duplicate KaTeX MathML beyond the slide', null, [{ left: 980, right: 1059, top: 30, bottom: 42, width: 79, height: 12 }])
   const proseOwner = layoutElement('span')
   const visibleOwner = layoutElement('span')
   const visibleMath = layoutElement('mjx-container', {
@@ -214,18 +215,29 @@ test('delivery layout measurements ignore clipped assistive MathML but keep visi
     rect: { left: 980, right: 1059, top: 25, bottom: 48, width: 79, height: 23 },
   })
   const assistiveHost = layoutElement('mjx-assistive-mml', { children: [assistiveMath] })
-  const paragraph = layoutElement('p', { children: [proseOwner, visibleMath, assistiveHost] })
+  const katexMathmlOwner = layoutElement('mi')
+  const katexMathml = layoutElement('math', {
+    rect: { left: 980, right: 1059, top: 25, bottom: 48, width: 79, height: 23 },
+    children: [katexMathmlOwner],
+  })
+  const katexMathmlHost = layoutElement('span', {
+    classes: ['katex-mathml'],
+    style: { width: '1px', height: '1px', overflow: 'hidden', clipPath: 'inset(50%)' },
+    children: [katexMathml],
+  })
+  const paragraph = layoutElement('p', { children: [proseOwner, visibleMath, assistiveHost, katexMathmlHost] })
   paragraph.textContent = 'The displayed estimate is visible and assistive math'
-  paragraph.textNodes = [proseText, fragmentText, assistiveText]
+  paragraph.textNodes = [proseText, fragmentText, assistiveText, katexAssistiveText]
   const fragment = layoutElement('div', {
     classes: ['fragment', 'visible'],
     attributes: { 'data-fragment-index': '0' },
     children: [paragraph],
   })
-  fragment.textNodes = [proseText, fragmentText, assistiveText]
+  fragment.textNodes = [proseText, fragmentText, assistiveText, katexAssistiveText]
   proseText.parentElement = proseOwner
   fragmentText.parentElement = visibleOwner
   assistiveText.parentElement = assistiveMath
+  katexAssistiveText.parentElement = katexMathmlOwner
   const root = layoutElement('section', {
     rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
     children: [fragment],
@@ -234,8 +246,8 @@ test('delivery layout measurements ignore clipped assistive MathML but keep visi
   const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
     root,
     blocks: [paragraph],
-    mathNodes: [visibleMath, assistiveMath],
-    textNodes: [proseText, fragmentText, assistiveText],
+    mathNodes: [visibleMath, assistiveMath, katexMathml],
+    textNodes: [proseText, fragmentText, assistiveText, katexAssistiveText],
     fragments: [fragment],
   })
 
