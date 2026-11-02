@@ -45,6 +45,9 @@ function layoutElement(tagName, { id = '', classes = [], style = {}, rect = layo
       return selector.split(',').some(part => {
         const term = part.trim()
         if (term === '[aria-hidden="true"]') return this.getAttribute('aria-hidden') === 'true'
+        const attributeSelector = term.match(/^([a-z][a-z0-9-]*)\[([a-z][a-z0-9-]*)="([^"]*)"\]$/i)
+        if (attributeSelector) return this.tagName.toLowerCase() === attributeSelector[1].toLowerCase()
+          && this.getAttribute(attributeSelector[2]) === attributeSelector[3]
         if (term.startsWith('.')) return term.slice(1).split('.').every(name => classes.includes(name))
         return this.tagName.toLowerCase() === term.toLowerCase()
       })
@@ -262,7 +265,7 @@ test('delivery wrap lines exclude nested list items and display-math baselines',
   parentListItem.textContent = 'Parent point Nested point'
   parentListItem.textNodes = [ownText, childText, numeratorText, denominatorText]
   parentListItem.querySelectorAll = selector => selector === 'p' ? [ownParagraph, childParagraph] : []
-  const math = layoutElement('mjx-container', { children: [numeratorOwner, denominatorOwner] })
+  const math = layoutElement('mjx-container', { attributes: { display: 'true' }, children: [numeratorOwner, denominatorOwner] })
   const equationParagraph = layoutElement('p', { children: [math] })
   equationParagraph.textContent = 'numerator denominator'
   equationParagraph.textNodes = [numeratorText, denominatorText]
@@ -290,6 +293,52 @@ test('delivery wrap lines exclude nested list items and display-math baselines',
   assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks.map(block => [block.tag, block.lines]))), [
     ['li', []], ['p', ['Parent point']], ['li', []], ['p', ['Nested point']],
     ['p', ['A genuinely wrapped sentence', 'continues on the next line']],
+  ])
+})
+
+test('delivery wrap measurement keeps inline math wraps and ignores display math baselines', () => {
+  const proseText = layoutText('The estimate uses', null, [layoutRect(10, 20)])
+  const katexText = layoutText('x', null, [layoutRect(10, 20)])
+  const mathMlText = layoutText('+', null, [layoutRect(10, 20)])
+  const inlineMjxText = layoutText('wraps', null, [layoutRect(30, 40)])
+  const numeratorText = layoutText('numerator', null, [layoutRect(50, 60)])
+  const denominatorText = layoutText('denominator', null, [layoutRect(70, 80)])
+  const proseOwner = layoutElement('span')
+  const katexOwner = layoutElement('span')
+  const mathMlOwner = layoutElement('mi')
+  const inlineMjxOwner = layoutElement('mi')
+  const numeratorOwner = layoutElement('mi')
+  const denominatorOwner = layoutElement('mi')
+  const katex = layoutElement('span', { classes: ['katex'], children: [katexOwner] })
+  const inlineMathMl = layoutElement('math', { children: [mathMlOwner] })
+  const inlineMjx = layoutElement('mjx-container', { children: [inlineMjxOwner] })
+  const displayMath = layoutElement('mjx-container', {
+    attributes: { display: 'true' },
+    children: [numeratorOwner, denominatorOwner],
+  })
+  const paragraph = layoutElement('p', { children: [proseOwner, katex, inlineMathMl, inlineMjx, displayMath] })
+  paragraph.textContent = 'The estimate uses x + wraps numerator denominator'
+  paragraph.textNodes = [proseText, katexText, mathMlText, inlineMjxText, numeratorText, denominatorText]
+  proseText.parentElement = proseOwner
+  katexText.parentElement = katexOwner
+  mathMlText.parentElement = mathMlOwner
+  inlineMjxText.parentElement = inlineMjxOwner
+  numeratorText.parentElement = numeratorOwner
+  denominatorText.parentElement = denominatorOwner
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [paragraph],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [paragraph],
+    mathNodes: [katex, inlineMathMl, inlineMjx, displayMath],
+    textNodes: [proseText, katexText, mathMlText, inlineMjxText, numeratorText, denominatorText],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks.map(block => block.lines))), [
+    ['The estimate uses x +', 'wraps'],
   ])
 })
 

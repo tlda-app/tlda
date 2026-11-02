@@ -456,6 +456,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     var intrinsicGraphicText = 'svg,canvas,.modebar,.plotly-notifier';
     var intrinsicMathText = 'math,.katex,.MathJax,.MathJax_Display,mjx-container';
     var renderedMathSelector = '.katex-display, .katex, .math.display, .MathJax, .MathJax_Display, mjx-container, math';
+    var displayMathSelector = '.katex-display, .math.display, .MathJax_Display, mjx-container[display="true"], math[display="block"]';
     var assistiveMathSelector = 'mjx-assistive-mml, .MJX_Assistive_MathML';
     function isVisibleLayoutElement(element) {
       for (var current = element; current; current = current.parentElement) {
@@ -589,7 +590,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           // glyph rows used to typeset a display equation. Paragraphs measure
           // their own wraps; list items retain their bullet record without
           // duplicating the paragraph's line count.
-          if (owner.closest && owner.closest(renderedMathSelector)) continue;
+          if (owner.closest && owner.closest(displayMathSelector)) continue;
           if (block.tagName === 'LI') {
             var ownerListItem = owner.closest ? owner.closest('li') : null;
             if (ownerListItem && ownerListItem !== block) continue;
