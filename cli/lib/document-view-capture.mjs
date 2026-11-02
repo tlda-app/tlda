@@ -35,7 +35,7 @@
  * run's PNG is deleted so a failed capture cannot be served.
  */
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -520,7 +520,13 @@ async function main() {
   }
 }
 
-const invoked = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+let invoked = false
+try {
+  // Node resolves this module's symlink; resolve argv the same way for direct launches.
+  invoked = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
+} catch {
+  // An import may have no filesystem entry point (for example, node --eval).
+}
 if (invoked) {
   // An error that escapes main (a browser that will not launch) must still end on
   // the `failed:` line the caller reads, not a bare crash trace.
