@@ -15,6 +15,8 @@ import Database from 'better-sqlite3'
 import { parser as jsonlParser } from 'stream-json/jsonl/parser.js'
 import { extractCodexStatusFacts, parseCodexRecord } from '../agent-runtime/codex-activity.mjs'
 import { createClaudeStatusState, extractClaudeStatusFacts } from '../agent-runtime/claude-status.mjs'
+import { createTranscriptStatusState, applyTranscriptStatusFacts } from '../agent-runtime/transcript-status.mjs'
+import { createMuseStatusState, extractMuseStatusFacts } from '../agent-runtime/muse-status.mjs'
 import { createMuseRecordParser, museLoginMarkerFromRecord, parseMuseRecord } from '../agent-runtime/muse-activity.mjs'
 import {
   extractIdentityFromRecord,
@@ -319,7 +321,7 @@ export function museHistoryOperationStamper({ harnessKind, jsonlPath, recordKey 
   return { operationIdFor: index => `muse-history:${sessionId}:${recordKey}:${index}` }
 }
 
-export function extractRecordOutputs({ agentId, sessionId, harnessKind, terminalChat, backfillSearch, jsonlPath, claudeStatusState }, record) {
+export function extractRecordOutputs({ agentId, sessionId, harnessKind, terminalChat, backfillSearch, jsonlPath, claudeStatusState, museStatusState, transcriptStatusState }, record) {
   const outputs = []
   const museMarker = harnessKind === 'muse' ? museLoginMarkerFromRecord(record) : null
   const identity = museMarker ? { marker: museMarker } : extractIdentityFromRecord(record)
@@ -327,7 +329,9 @@ export function extractRecordOutputs({ agentId, sessionId, harnessKind, terminal
   // Codex turn/tool edges for the daemon's status machine. Facts only — the
   // parent maps them to evidence envelopes (and skips them on catchup replay).
   const statusFacts = harnessKind === 'codex' ? extractCodexStatusFacts(record)
-    : harnessKind === 'claude' && claudeStatusState ? extractClaudeStatusFacts(record, claudeStatusState, sessionId) : null
+    : harnessKind === 'claude' && claudeStatusState ? extractClaudeStatusFacts(record, claudeStatusState, sessionId)
+      : harnessKind === 'muse' && museStatusState ? extractMuseStatusFacts(record, museStatusState) : null
+  if (transcriptStatusState) applyTranscriptStatusFacts(transcriptStatusState, statusFacts)
   const ev = parseRecordForHarness(harnessKind, record)
   if (ev) {
     const activity = defaultActivityExtractor.extractActivityEvents([ev],
@@ -342,7 +346,7 @@ export function extractRecordOutputs({ agentId, sessionId, harnessKind, terminal
   }
   // The final outcome follows activity from the SAME record, so rendered text
   // cannot overwrite a harness-declared completion with a generic heartbeat.
-  if (statusFacts) outputs.push({ type: harnessKind === 'codex' ? 'codexStatus' : 'claudeStatus', facts: statusFacts })
+  if (statusFacts) outputs.push({ type: `${harnessKind}Status`, facts: statusFacts })
 
   if (terminalChat) {
     const chat = terminalChatFromRecord(record, ev)
@@ -811,7 +815,8 @@ function maybeSendFlush(w) {
   if (w.inFlightSeq || w.queue.length > 0) return
   const offset = w.pendingFlushOffset
   w.pendingFlushOffset = null
-  send({ type: 'flush', watchId: w.watchId, sessionId: w.sessionId, jsonlPath: w.jsonlPath, offset })
+  send({ type: 'flush', watchId: w.watchId, sessionId: w.sessionId, jsonlPath: w.jsonlPath, offset,
+    completedTurnNow: w.transcriptStatusState.completed })
 }
 
 function watcherIdle(w) {
@@ -859,7 +864,7 @@ function enqueueRecord(w, record, recordKey) {
   const daemonReceivedAtMs = Date.now()
   const outputs = extractRecordOutputsWithState(w, record, w.nativeTaskState)
   for (const output of outputs) {
-    if (output.type === 'codexStatus' || output.type === 'claudeStatus') output.recordKey = recordKey
+    if (output.type === 'codexStatus' || output.type === 'claudeStatus' || output.type === 'museStatus') output.recordKey = recordKey
     if (output.type !== 'activity') continue
     for (const event of output.events || []) {
       event.daemonReceivedAtMs = daemonReceivedAtMs
@@ -894,6 +899,8 @@ function startWatch(msg) {
     pendingFlushOffset: null,
     nativeTaskState: createNativeTaskState(),
     claudeStatusState: createClaudeStatusState(),
+    museStatusState: createMuseStatusState(),
+    transcriptStatusState: createTranscriptStatusState(),
     drainRequests: [],
     paused: false,
     stopped: false,
@@ -923,7 +930,11 @@ function startWatch(msg) {
   tail.on('error', e => send({ type: 'warn', watchId: w.watchId, sessionId: w.sessionId, jsonlPath: w.jsonlPath, warning: `tail stream error: ${e?.message || e}` }))
   tail.pipe(parser)
   watchers.set(w.watchId, w)
-  tail.start()
+  // Only a live, independently owned session needs cold completion evidence.
+  // Read the skipped prefix once in this IO worker, without emitting history.
+  // The existing parser then continues from exactly that offset.
+  primeTranscriptStatus(w, msg.primeStatus ? msg.startOffset : 0)
+    .then(() => w.stopped ? undefined : tail.start())
     .then(() => send({ type: 'started', watchId: w.watchId, sessionId: w.sessionId, jsonlPath: w.jsonlPath }))
     .catch(e => {
       if (!w.stopped) {
@@ -931,6 +942,31 @@ function startWatch(msg) {
         stopWatch(w.watchId, 'start failed')
       }
     })
+}
+
+export async function primeTranscriptStatus(w, end) {
+  if (!(end > 0) || !['claude', 'codex', 'muse'].includes(w.harnessKind)) return
+  const input = fs.createReadStream(w.jsonlPath, { end: end - 1, encoding: 'utf8' })
+  const lines = createInterface({ input, crlfDelay: Infinity })
+  let failure = null
+  input.on('error', error => { failure = error; lines.close() })
+  let count = 0
+  try {
+    for await (const line of lines) {
+      if (w.stopped) return
+      if (!line.trim()) continue
+      const record = JSON.parse(line)
+      const facts = w.harnessKind === 'codex' ? extractCodexStatusFacts(record)
+        : w.harnessKind === 'claude' ? extractClaudeStatusFacts(record, w.claudeStatusState, w.sessionId)
+          : extractMuseStatusFacts(record, w.museStatusState)
+      applyTranscriptStatusFacts(w.transcriptStatusState, facts)
+      if (++count % 500 === 0) await yieldToEventLoop()
+    }
+    if (failure) throw failure
+  } finally {
+    lines.close()
+    input.destroy()
+  }
 }
 
 function ackBatch(msg) {

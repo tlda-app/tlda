@@ -352,6 +352,7 @@ export function createJsonlIngesterMessageHandler({
       return
     }
     if (msg.type === 'flush') {
+      pw.statusSnapshot = { offset: msg.offset, completed: msg.completedTurnNow === true }
       if (!pw.lastDeliveryOk) {
         log.warn(`not advancing cursor for ${path.basename(pw.jsonlPath)}; activity delivery failed`)
         return
@@ -1183,7 +1184,11 @@ export function createJsonlIngestor({
             continue jsonlLoop
           }
           pw.harnessKind = harness.kind
+          const wasLive = pw.desiredLive
           pw.desiredLive = !!agent && liveTmuxSessions.has(agent.tmux_session)
+          if (!wasLive && pw.desiredLive && !nativeSubagent) {
+            retireJsonlTail(pw, 'session became live; initialize current turn evidence')
+          }
           pw.terminalChat = terminalChatForTail(harness, nativeSubagent)
           pw.backfillSearch = !!harness.backfillSearch
           const acknowledgedOffset = Number(cursors[fileSessionId]?.offset ?? pw.lastSavedOffset ?? 0)
@@ -1478,6 +1483,7 @@ export function createJsonlIngestor({
         agentId: initialAgentId,
         harnessKind: harness.kind,
         startOffset,
+        primeStatus: desiredLive && !nativeSubagent,
         terminalChat: terminalChatForTail(harness, nativeSubagent),
         backfillSearch: !!harness.backfillSearch,
       })
@@ -1654,7 +1660,7 @@ export function createJsonlIngestor({
           // Best-effort: a missed beat must never fail the batch.
           sendMsg({ type: 'heartbeat', agent: agentId })
         }
-      } else if (output.type === 'codexStatus' || output.type === 'claudeStatus') {
+      } else if (output.type === 'codexStatus' || output.type === 'claudeStatus' || output.type === 'museStatus') {
         // Turn/tool edges move the status machine only on the live tail.
         // Catchup replays old records; admitting them would rewrite today's
         // verdicts from yesterday's turns (record-ts staleness at admission
@@ -1980,15 +1986,13 @@ export function createJsonlIngestor({
         if (fs.readSync(file, last, 0, 1, stat.size - 1) !== 1 || last[0] !== 10) return hold('transcript-record-incomplete')
       } finally { fs.closeSync(file) }
     } catch { return hold('transcript-unreadable') }
-    // No `completedTurnNow` here, deliberately. A Claude or Codex transcript
-    // can only be classified by the stateful streaming extractor, and a cold
-    // agent has no stream for that state to have come from; a flag
-    // accumulated from the stream goes stale the moment newer input arrives
-    // after a close, and a tail read without the extractor means re-deriving
-    // the record grammar where being wrong releases a working agent
-    // (pic-route-reviewer, 9997095). These harnesses take the narrow restart
-    // repair instead: they are released once they do any work again.
-    return { held: false, binding: `${pw.watchId}\0${pw.sessionId}` }
+    // The worker uses the same stateful extractors for the skipped prefix and
+    // live records. Its snapshot is usable only at the exact acknowledged
+    // EOF checked above; a newer byte invalidates it before any idle decision.
+    const snapshot = pw.statusSnapshot
+    return { held: false, binding: `${pw.watchId}\0${pw.sessionId}`,
+      completedTurnNow: snapshot?.offset === (cursors[pw.sessionId]?.offset ?? pw.lastSavedOffset)
+        && snapshot?.completed === true }
   }
 
   function teardown() {

@@ -119,6 +119,21 @@ test('a recovered watcher still holds while unread bytes remain', async t => {
   assert.equal(h.ingestor.inspectIdleEvidence(owner).reason, 'transcript-not-caught-up')
 })
 
+test('cold completion is pinned to a flushed EOF and invalidated by newer bytes', async t => {
+  const h = setup(t)
+  await h.ingestor.reconcileDesiredTails()
+  const watch = h.sent.find(message => message.type === 'watch')
+  assert.equal(watch.primeStatus, true)
+  assert.equal(h.ingestor.inspectIdleEvidence(owner).completedTurnNow, false)
+  h.child.emit('message', { type: 'flush', watchId: watch.watchId, offset: 3, completedTurnNow: true })
+  assert.equal(h.ingestor.inspectIdleEvidence(owner).completedTurnNow, true)
+  fs.appendFileSync(h.newPath, '{}\n')
+  assert.equal(h.ingestor.inspectIdleEvidence(owner).held, true)
+  h.child.emit('message', { type: 'flush', watchId: watch.watchId, offset: 6, completedTurnNow: false })
+  assert.equal(h.ingestor.inspectIdleEvidence(owner).held, false)
+  assert.equal(h.ingestor.inspectIdleEvidence(owner).completedTurnNow, false)
+})
+
 test('one failed recovery leaves its binding held and other live tails attach', async t => {
   const h = setup(t, { resolverFails: true })
   const otherId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'

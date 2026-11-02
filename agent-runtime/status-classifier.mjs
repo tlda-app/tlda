@@ -131,7 +131,7 @@ export function classifyPane(harnessKind, pane, prevState = null, now = 0) {
 // Which character starts the harness's composer line. Codex draws `›`, Claude
 // draws `❯`, agy draws `>`; goose has no composer we drive, so it has no
 // entry rather than a guessed one.
-const COMPOSER_PROMPT = Object.freeze({ codex: '›', claude: '❯', agy: '>' })
+const COMPOSER_PROMPT = Object.freeze({ codex: '›', claude: '❯', muse: '❯', agy: '>' })
 
 const BUSY_MARKERS = Object.freeze([
   'Working', 'Transmuting', 'Thinking', 'esc to interrupt', 'ESC to interrupt',
@@ -276,10 +276,15 @@ export function paneReadyForInput(harnessKind, pane = '') {
 // A correlated, positively completed turn may leave its conversation visible.
 // This is only a veto scan: it cannot establish idle without that completion.
 export function paneAllowsCompletedTurn(harnessKind, pane = '') {
-  if (harnessKind !== 'claude' && harnessKind !== 'codex' && harnessKind !== 'agy') return false
+  if (!['claude', 'codex', 'muse', 'agy'].includes(harnessKind)) return false
   const classified = classifyPane(harnessKind, pane)
   if (classified.thinking || classified.compacting || classified.approval || dialogAwaitingKeypress(pane)) return false
-  const lines = String(pane).split('\n').map(stripGhostSpans).join('\n').replace(ANSI_RE, '')
+  // Muse 1.4 uses its muted foreground on the composer hint, not SGR 2.
+  // Remove only that span immediately following the prompt, never grey text
+  // elsewhere in a dialog, transcript, or a real multiline draft.
+  const source = harnessKind === 'muse' ? String(pane).split('\n').map(line =>
+    line.replace(/(❯\x1b\[0m\s*)\x1b\[38;2;103;108;116m[^\x1b]*(?:\x1b\[0m|\x1b\[39m)/, '$1')).join('\n') : pane
+  const lines = String(source).split('\n').map(stripGhostSpans).join('\n').replace(ANSI_RE, '')
     .split('\n').map(line => line.trim()).filter(line => line && !/^─+$/.test(line))
   const prompt = COMPOSER_PROMPT[harnessKind]
   const at = lines.findLastIndex(line => line.startsWith(prompt))
@@ -292,6 +297,8 @@ export function paneAllowsCompletedTurn(harnessKind, pane = '') {
   // else. A live turn -- working or awaiting approval -- puts `esc to cancel`
   // in that footer, which classifyPane already rejected above as thinking.
   if (harnessKind === 'agy') return footer.length === 1 && AGY_IDLE_FOOTER_RE.test(footer[0])
+  if (harnessKind === 'muse') return footer.length === 1
+    && /^muse-[\w.-]+\s+·\s+(?:low|medium|high|xhigh|max|ultra)\s+·\s+.+\s+·\s+(?:YOLO|Auto|Ask)$/i.test(footer[0])
   return footer.length > 0 && footer.length <= 2 && footer.every(line =>
     /^GPT-[\w.:-]+\s+(?:low|medium|high|xhigh|max|ultra)\s+·/.test(line)
     || /^\d+% context left(?:\s+·\s+\? for shortcuts)?$/.test(line)
