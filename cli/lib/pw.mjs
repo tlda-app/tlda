@@ -545,8 +545,11 @@ export function classifyPlaywrightProcessLine(line, session = CANONICAL_SESSION,
   // A browser process is recognized by its engine's main executable and the
   // session's profile. Chromium helpers carry --type=; WebKit's run as XPC
   // services under other executables, so only the main process matches.
+  const isChromiumMain =
+    command.includes('Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing') ||
+    command.includes('Google Chrome.app/Contents/MacOS/Google Chrome')
   const browserEngine =
-    command.includes('Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing') && !command.includes('--type=') ? 'chromium'
+    isChromiumMain && !command.includes('--type=') ? 'chromium'
     : command.includes('Playwright.app/Contents/MacOS/Playwright') ? 'webkit'
     : null
   // Chromium's profile carries its channel (ud-shared-2-chrome-for-testing);

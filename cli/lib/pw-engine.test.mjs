@@ -13,6 +13,9 @@ const daemonDir = '/Users/u/Library/Caches/ms-playwright/daemon/e9044018ee20ff1b
 // The pool Chrome's main process as ps printed it on the Mini (2026-10-25).
 const chrome = (session) => `21480 21395 /Users/u/Library/Caches/ms-playwright/chromium-1232/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --disable-field-trial-config --user-data-dir=${daemonDir}/ud-${session}-chrome-for-testing --remote-debugging-pipe`
 const chromeHelper = `21490 21480 /Users/u/Library/Caches/ms-playwright/chromium-1232/chrome-mac-arm64/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Helpers/Google Chrome for Testing Helper (Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Renderer) --type=renderer --user-data-dir=${daemonDir}/ud-shared-chrome-for-testing`
+const stableChrome = (session, hash = 'e9044018ee20ff1b', pid = 41480, ppid = 41395) => `${pid} ${ppid} /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --disable-field-trial-config --user-data-dir=/Users/u/Library/Caches/ms-playwright/daemon/${hash}/ud-${session}-chrome-for-testing --remote-debugging-pipe`
+const stableChromeHelper = `41490 41480 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer) --type=renderer --user-data-dir=${daemonDir}/ud-shared-chrome-for-testing`
+const personalChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/u/Library/Application Support/Google/Chrome --remote-debugging-pipe'
 // WebKit's main process; playwright-cli names its profile ud-<session>-webkit.
 const webkit = (session) => `31480 31395 /Users/u/Library/Caches/ms-playwright/webkit-2336/Playwright.app/Contents/MacOS/Playwright --inspector-pipe --user-data-dir=${daemonDir}/ud-${session}-webkit --no-startup-window`
 
@@ -37,6 +40,20 @@ test('the pool Chrome is still its session\'s browser, and its helpers are not',
   assert.equal(p.engine, 'chromium')
   assert.equal(p.sessionEngine, 'chromium')
   assert.equal(classifyPlaywrightProcessLine(chromeHelper, 'shared'), null)
+})
+
+test('installed Google Chrome is recognized only with the managed session profile', () => {
+  const p = classifyPlaywrightProcessLine(stableChrome('shared-2'), 'shared-2')
+  assert.equal(p?.kind, 'browser')
+  assert.equal(p.engine, 'chromium')
+  assert.equal(p.sessionEngine, 'chromium')
+  assert.equal(p.hash, 'e9044018ee20ff1b')
+  assert.equal(classifyPlaywrightProcessLine(stableChrome('shared-2'), 'shared'), null)
+  const wrongEngine = classifyPlaywrightProcessLine(stableChrome('shared-webkit'), 'shared-webkit')
+  assert.equal(wrongEngine?.engine, 'chromium')
+  assert.equal(wrongEngine?.sessionEngine, 'webkit')
+  assert.equal(classifyPlaywrightProcessLine(stableChromeHelper, 'shared'), null)
+  assert.equal(classifyPlaywrightProcessLine(`1 1 ${personalChrome}`, 'shared'), null)
 })
 
 test('one session never claims another session\'s browser', () => {
@@ -126,6 +143,17 @@ test('a complete snapshot keeps the WebKit owner through pw_run.sh and kills onl
   const plan = planAlienReap({ ok: true, procs: [wkBrowser, wkDaemon, strayDaemon], parentOf }, HASH)
   assert.equal(plan.refused, null)
   assert.deepEqual(plan.kill.map(k => k.pid), [70000])
+})
+
+test('the reaper keeps installed Chrome only for the canonical workspace and its owning daemon', () => {
+  const browser = classifyPlaywrightProcessLine(stableChrome('shared', HASH, 41480, 41395), 'shared')
+  const otherWorkspace = classifyPlaywrightProcessLine(stableChrome('shared', 'aaaaaaaaaaaaaaaa', 51480, 51395), 'shared')
+  const daemon = { kind: 'daemon', pid: 41395, ppid: 1, command: 'node cliDaemon.js shared' }
+  const otherDaemon = { kind: 'daemon', pid: 51395, ppid: 1, command: 'node cliDaemon.js shared --other-workspace' }
+  const parentOf = new Map([[41395, 1], [41480, 41395], [51395, 1], [51480, 51395]])
+  const plan = planAlienReap({ ok: true, procs: [browser, otherWorkspace, daemon, otherDaemon], parentOf }, HASH)
+  assert.equal(plan.keep.pid, 41480)
+  assert.deepEqual(plan.kill.map(k => k.pid), [51480, 51395])
 })
 
 test('a missing intermediate ps row kills nothing, and says which row', () => {
