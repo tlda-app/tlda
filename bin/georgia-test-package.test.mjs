@@ -13,6 +13,8 @@ function fixture(t) {
   const siteDir = join(dir, 'site')
   mkdirSync(join(georgiaDir, 'handoff', 'conversation'), { recursive: true })
   mkdirSync(join(georgiaDir, 'data'), { recursive: true })
+  mkdirSync(join(georgiaDir, 'homework'), { recursive: true })
+  writeFileSync(join(georgiaDir, 'homework', 'homework-06.qmd'), '# HW6\n')
   mkdirSync(join(deckOutputDir, 'georgia-oct29_files'), { recursive: true })
   mkdirSync(join(siteDir, 'static', 'book'), { recursive: true })
   writeFileSync(join(deckOutputDir, 'georgia-oct29.html'), '<html>deck</html>')
@@ -34,6 +36,20 @@ test('plan stages only inside the georgia-handoff package dir', t => {
   assert.ok(kinds.has('copy') && kinds.has('render-md'))
   assert.ok(plan.files.some(f => f.to.endsWith(join('decks', 'georgia-oct29.html'))))
   assert.ok(plan.files.some(f => f.to.endsWith(join('handoff', 'referenced-materials.html'))))
+  assert.ok(plan.files.some(f => f.to.endsWith(join('homework', 'homework-06.qmd'))))
+})
+
+test('plan stages rendered course originals when an originals dir is given', t => {
+  const dirs = fixture(t)
+  const originalsDir = join(dirs.georgiaDir, '..', 'originals')
+  mkdirSync(join(originalsDir, 'Lecture6_files'), { recursive: true })
+  writeFileSync(join(originalsDir, 'Lecture6.html'), '<html>L6</html>')
+  writeFileSync(join(originalsDir, 'Lecture6_files', 'fig.svg'), 'svg')
+  const plan = planGeorgiaTestPackage({ ...dirs, originalsDir })
+  assert.ok(plan.files.some(f => f.to.endsWith(join('originals', 'Lecture6.html'))))
+  assert.ok(plan.files.some(f => f.to.endsWith(join('originals', 'Lecture6_files', 'fig.svg'))))
+  const bare = planGeorgiaTestPackage(dirs)
+  assert.ok(!bare.files.some(f => f.to.includes(join('originals', ''))))
 })
 
 test('plan refuses a missing deck build output', t => {

@@ -37,6 +37,7 @@ const HANDOFF_MD = [
 ]
 const HANDOFF_COPY = ['georgia-2020-turnout-by-race-county.xlsx']
 const DATA_COPY = ['ga_turnout_2024_county_race.csv']
+const HOMEWORK_COPY = ['homework-06.qmd']
 const DATA_MD = ['ga_turnout_2024_provenance.md']
 
 function walkFiles(dir) {
@@ -49,7 +50,7 @@ function walkFiles(dir) {
   return out
 }
 
-export function planGeorgiaTestPackage({ georgiaDir, deckOutputDir, siteDir }) {
+export function planGeorgiaTestPackage({ georgiaDir, deckOutputDir, siteDir, originalsDir }) {
   for (const [label, dir] of [['georgia-dir', georgiaDir], ['site-dir', siteDir]]) {
     if (!dir || !existsSync(dir)) throw new Error(`${label} missing: ${dir}`)
   }
@@ -88,6 +89,16 @@ export function planGeorgiaTestPackage({ georgiaDir, deckOutputDir, siteDir }) {
     const from = join(georgiaDir, 'data', name)
     if (existsSync(from)) add(from, join('data', name.replace(/\.md$/, '.html')), 'render-md')
   }
+  for (const name of HOMEWORK_COPY) {
+    const from = join(georgiaDir, 'homework', name)
+    if (existsSync(from)) add(from, join('homework', name), 'copy')
+  }
+  if (originalsDir) {
+    if (!existsSync(originalsDir)) throw new Error(`originals-dir missing: ${originalsDir}`)
+    for (const p of walkFiles(originalsDir)) {
+      add(p, join('originals', relative(originalsDir, p)), 'copy')
+    }
+  }
   files.push({ from: null, to: join(packageDir, 'index.html'), kind: 'index' })
   return { packageDir, files }
 }
@@ -106,7 +117,7 @@ const ORIGINAL_LINKS = [
 
 export function packageIndexHtml(plan) {
   const items = plan.files
-    .filter(f => f.kind !== 'index' && !f.to.includes('georgia-oct29_files'))
+    .filter(f => f.kind !== 'index' && !f.to.includes('_files/') && !f.to.includes('_files\\'))
     .map(f => {
       const rel = relative(plan.packageDir, f.to).split('\\').join('/')
       return `<li><a href="${rel}">${rel}</a></li>`
@@ -141,7 +152,7 @@ async function main() {
   const georgiaDir = arg('georgia-dir')
   const deckOutputDir = arg('deck-output-dir')
   const siteDir = arg('site-dir')
-  const plan = planGeorgiaTestPackage({ georgiaDir, deckOutputDir, siteDir })
+  const plan = planGeorgiaTestPackage({ georgiaDir, deckOutputDir, siteDir, originalsDir: arg('originals-dir') })
 
   const { execFileSync } = await import('node:child_process')
   const { mkdirSync, copyFileSync, writeFileSync, mkdtempSync, rmSync } = await import('node:fs')
