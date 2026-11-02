@@ -1048,7 +1048,7 @@ export async function fetchSharedDocs(): Promise<Array<{ doc: string; title: str
  * changes; this re-fetches `/api/projects` on that event so the spawn form's
  * project list updates without a manual reload.
  */
-export interface FleetProjectChoice { name: string; pickerParent?: string | null; parentProject?: string | null }
+export interface FleetProjectChoice { name: string; pickerParent?: string | null; parentProject?: string | null; archived?: boolean }
 
 export function useFleetProjectChoices(): FleetProjectChoice[] {
   const [projects, setProjects] = useState<FleetProjectChoice[]>([])
@@ -1058,7 +1058,9 @@ export function useFleetProjectChoices(): FleetProjectChoice[] {
       .then(r => r.ok ? r.json() : { projects: [] })
       .then((data: any) => {
         const list = Array.isArray(data) ? data : (data.projects || [])
-        setProjects(list.map((p: any) => ({ name: p.name, pickerParent: p.pickerParent, parentProject: p.parentProject }))
+        const associationParents = new Set(list.filter((p: any) => !p.archived).map((p: any) => p.parentProject))
+        setProjects(list.filter((p: any) => !p.archived || associationParents.has(p.name))
+          .map((p: any) => ({ name: p.name, pickerParent: p.pickerParent, parentProject: p.parentProject, archived: p.archived }))
           .sort((a: FleetProjectChoice, b: FleetProjectChoice) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
       })
       .catch(e => console.warn('[fleet] projects fetch failed:', e.message))
