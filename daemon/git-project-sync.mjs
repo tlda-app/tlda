@@ -1087,6 +1087,7 @@ export function createGitProjectSync({
   }
 
   async function settledCommit({ extraAdd = [] } = {}) {
+    const previousHead = await rev(workBranchRef)
     const head = await rev('HEAD')
     const indexPath = path.resolve(sourceDir, (await git(['rev-parse', '--git-path', 'index'])).stdout.trim())
     const tmpIndex = path.join(os.tmpdir(), `tlda-settle-${projectPart}-${process.pid}-${Date.now()}.index`)
@@ -1141,11 +1142,11 @@ export function createGitProjectSync({
       if (!/^[0-9a-f]{40}$/.test(tree)) {
         throw new Error(`${project}: write-tree produced no tree id (${JSON.stringify(tree)}) — the staged index was unreadable, so nothing was committed`)
       }
-      if (head && (await git(['rev-parse', `${head}^{tree}`])).stdout.trim() === tree) return { commit: head, members }
+      if (head && (await git(['rev-parse', `${head}^{tree}`])).stdout.trim() === tree) return { commit: head, members, previousHead }
       if (!head && tree === EMPTY_TREE) return null
       const args = ['commit-tree', tree, '-m', 'tlda settled edit cluster', '-m', actorMessageBody(members)]
       if (head) args.push('-p', head)
-      return { commit: (await git(args)).stdout.trim(), members }
+      return { commit: (await git(args)).stdout.trim(), members, previousHead }
     } finally {
       await fs.promises.rm(tmpIndex, { force: true })
     }
@@ -1175,7 +1176,7 @@ export function createGitProjectSync({
       : new Set()
     const settledState = await settledCommit({ extraAdd: diskMembers.filter(file => untracked.has(file)) })
     if (!settledState) return { ok: false, status: 'empty-checkout' }
-    const { commit: settled, members } = settledState
+    const { commit: settled, members, previousHead } = settledState
     let buildTreeCommit = null
     let acceptedParent = null
     if (preserveAcceptedBuildTree) {
@@ -1240,8 +1241,20 @@ export function createGitProjectSync({
     // the library, and would make one library edit trigger rebuilds across every book root,
     // which the spec forbids by name.
     const filtered = await filteredProjectCommit(settled, { namesBuildTree: true, buildTreeCommit, acceptedParent })
+    // A person's merge can finish while the closure is being computed. Publish
+    // only if their branch still names the HEAD whose index we captured; an
+    // unconditional update here discarded completed main→item merges.
+    try {
+      await git(['update-ref', workBranchRef, settled, previousHead || '0'.repeat(40)])
+    } catch (error) {
+      const currentHead = await rev(workBranchRef)
+      if (currentHead !== previousHead) {
+        return { ok: false, status: 'checkout-head-changed', previousHead, currentHead,
+          reason: `${project}: its branch moved from ${previousHead || 'unborn'} to ${currentHead || 'unborn'} while source was settling; the newer branch and index were preserved. The next edit will settle that branch.` }
+      }
+      throw error
+    }
     await git(['update-ref', localRef, filtered.commit])
-    await git(['update-ref', workBranchRef, settled])
     // Bring the author's index up to the commit we just made under them.
     //
     // settledCommit stages into a COPY of their index, deliberately, so that

@@ -10,6 +10,59 @@ import { createGitProjectSync } from './git-project-sync.mjs'
 const execFile = promisify(execFileCb)
 async function git(cwd, args) { return execFile('git', args, { cwd, encoding: 'utf8', timeout: 30000 }) }
 
+test('a main merge completed during settle keeps its history and index, then the next settle publishes it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-main-merge-during-settle-'))
+  const checkout = join(root, 'checkout')
+  const upstream = join(root, 'main-worktree')
+  const remote = join(root, 'server.git')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'Merge continuity test'])
+  await git(checkout, ['config', 'user.email', 'merge@example.test'])
+  writeFileSync(join(checkout, 'main.tex'), '\\input{chapter}\n')
+  writeFileSync(join(checkout, 'chapter.tex'), 'old shared input\n')
+  writeFileSync(join(checkout, 'notes.txt'), 'notes\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-qm', 'base'])
+  await git(checkout, ['checkout', '-b', 'tlda/paper'])
+  writeFileSync(join(checkout, 'notes.txt'), 'draft notes\n')
+  await git(checkout, ['commit', '-qam', 'independent draft'])
+  await git(checkout, ['worktree', 'add', upstream, 'main'])
+  writeFileSync(join(upstream, 'chapter.tex'), 'latest shared input\n')
+  await git(upstream, ['commit', '-qam', 'shared input on main'])
+  writeFileSync(join(checkout, 'main.tex'), '\\input{chapter}\nA pending authored edit.\n')
+  let merged = null
+  let mergedIndex = null
+  const submitted = []
+  const sync = createGitProjectSync({
+    sourceDir: checkout, project: 'paper', daemonId: 'merge-test', bindingId: 'paper',
+    remote, documentRoots: ['main.tex'], onSubmitted: value => submitted.push(value),
+    runGit: async (args, options = {}) => {
+      if (!merged && args[0] === 'update-ref' && args[1] === 'refs/heads/tlda/paper') {
+        await git(checkout, ['merge', '--no-edit', 'main'])
+        merged = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
+        mergedIndex = (await git(checkout, ['ls-files', '--stage'])).stdout
+      }
+      return execFile('git', args, { cwd: checkout, encoding: 'utf8', timeout: 30000, ...options })
+    },
+  })
+  const raced = await sync.editClusterSettled()
+  assert.ok(merged, 'the actual Git merge must run during the captured settle')
+  assert.equal(raced.status, 'checkout-head-changed')
+  assert.equal(raced.ok, false)
+  assert.equal((await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim(), merged)
+  assert.equal((await git(checkout, ['ls-files', '--stage'])).stdout, mergedIndex)
+  assert.equal(submitted.length, 0, 'the obsolete source projection must not reach the server')
+  await assert.rejects(git(checkout, ['rev-parse', '--verify', 'refs/tlda/project/paper']))
+  const next = await sync.editClusterSettled()
+  assert.equal(next.status, 'SubmittedToBuildQueue')
+  await git(checkout, ['merge-base', '--is-ancestor', merged, 'HEAD'])
+  await git(checkout, ['merge-base', '--is-ancestor', 'main', 'HEAD'])
+  assert.equal((await git(checkout, ['show', 'HEAD:chapter.tex'])).stdout, 'latest shared input\n')
+  assert.equal((await git(checkout, ['show', 'HEAD:main.tex'])).stdout, '\\input{chapter}\nA pending authored edit.\n')
+  assert.equal((await git(checkout, ['show', 'HEAD:notes.txt'])).stdout, 'draft notes\n')
+})
+
 test('concurrent project pushes from one checkout use immutable owning remotes', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-project-concurrent-remotes-'))
   const checkout = join(root, 'checkout')
