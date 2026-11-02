@@ -418,11 +418,9 @@ function getFleetHudDiagnostic(editor: Editor) {
 
 function FleetHudEmptyDiagnostic({
   diagnostic,
-  hasLayout,
   onDismiss,
 }: {
   diagnostic: ReturnType<typeof getFleetHudDiagnostic>
-  hasLayout: boolean
   onDismiss: () => void
 }) {
   const devices = diagnostic.sameUserDevices.length > 0
@@ -434,17 +432,13 @@ function FleetHudEmptyDiagnostic({
       <div className="fleet-hud-diagnostic" role="status" aria-live="polite">
         <button className="fleet-hud-guide-dismiss" type="button" onClick={onDismiss} aria-label="Dismiss fleet guide">×</button>
         <div className="fleet-hud-diagnostic-title">
-          {hasLayout ? 'Talk to someone else' : 'Set up your workspace'}
+          Set up your workspace
         </div>
         <div className="fleet-hud-diagnostic-body">
-          {hasLayout ? (
-            <p>In <strong>Agents</strong>, find the person or agent you want. Drag their name onto a chat panel.</p>
-          ) : (
-            <div className="fleet-hud-guide-step">
-              <FleetBasestarGlyph size={28} />
-              <p><strong>Drag left on the ship button</strong> in the bottom right, then release over a layout.</p>
-            </div>
-          )}
+          <div className="fleet-hud-guide-step">
+            <FleetBasestarGlyph size={28} />
+            <p><strong>Drag left on the ship button</strong> in the bottom right, then release over a layout.</p>
+          </div>
           <details className="fleet-hud-technical-details">
             <summary>Technical details</summary>
             <p>This browser's fleet panels are scoped to this identity and device.</p>
@@ -1821,7 +1815,6 @@ export function FleetHUD({
       return (
         <FleetHudEmptyDiagnostic
           diagnostic={getFleetHudDiagnostic(mainEditor)}
-          hasLayout={false}
           onDismiss={dismissGuide}
         />
       )
@@ -1829,15 +1822,10 @@ export function FleetHUD({
     return null
   }
 
-  // Collapsed: nothing — FleetIconPill in the build-pills-row handles show/hide
+  // Once panels exist, the setup guide must not cover their controls.
+  // FleetIconPill in the build-pills-row handles show/hide.
   if (!expanded) {
-    return !guideActive ? null : (
-      <FleetHudEmptyDiagnostic
-        diagnostic={getFleetHudDiagnostic(mainEditor)}
-        hasLayout={true}
-        onDismiss={dismissGuide}
-      />
-    )
+    return null
   }
 
   const activeFleetBounds = readMaintainedFleetBounds() || fleetBounds
@@ -1975,13 +1963,6 @@ export function FleetHUD({
   })
   return (
     <>
-      {guideActive && (
-        <FleetHudEmptyDiagnostic
-          diagnostic={getFleetHudDiagnostic(mainEditor)}
-          hasLayout={true}
-          onDismiss={dismissGuide}
-        />
-      )}
       <div
         className="fleet-hud-wrap"
         ref={hudRef}
