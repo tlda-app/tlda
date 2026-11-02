@@ -288,8 +288,8 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
       .catch(e => console.warn('[doc-view] proof-info fetch failed:', e.message))
   }, [doc?.projectName, doc?.format])
 
-  // Track main editor viewport for proof source — useValue can't track cross-editor
-  // reactive reads, so poll the main editor's viewport on camera changes.
+  // Track the main viewport across editors. The Writing preset also follows
+  // strip geometry and viewport changes without requiring a camera move.
   const [mainViewportY, setMainViewportY] = useState(0)
   const [documentBounds, setDocumentBounds] = useState<ClipBounds | null>(null)
   useEffect(() => {
@@ -303,21 +303,33 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
         // This preset puts the editor beside the slide. Fitting the whole main
         // viewport also shrinks its side margins into the viewer, leaving a
         // second gap between the rendered slide and the editor.
-        setDocumentBounds({ x: writing?.x ?? vp.x, y: vp.y, w: writing?.w ?? vp.w, h: vp.h })
+        const next = { x: writing?.x ?? vp.x, y: vp.y, w: writing?.w ?? vp.w, h: vp.h }
+        setDocumentBounds(previous => previous && previous.x === next.x && previous.y === next.y && previous.w === next.w && previous.h === next.h
+          ? previous : next)
       }
     }
     update()
-    // Listen for ANY store change and check if camera moved —
-    // camera record keys vary across tldraw versions
+    // Geometry can change at a stationary camera. Equal bounds retain their
+    // identity, so a WM/store notification cannot create a render feedback loop.
     let lastCamera = mainEditor.getCamera()
     const unsub = mainEditor.store.listen(() => {
       const cam = mainEditor.getCamera()
-      if (cam.x !== lastCamera.x || cam.y !== lastCamera.y || cam.z !== lastCamera.z) {
+      if (writingLayoutDocument || cam.x !== lastCamera.x || cam.y !== lastCamera.y || cam.z !== lastCamera.z) {
         lastCamera = cam
         update()
       }
     })
-    return unsub
+    if (writingLayoutDocument) {
+      window.addEventListener('resize', update)
+      window.visualViewport?.addEventListener('resize', update)
+    }
+    return () => {
+      unsub()
+      if (writingLayoutDocument) {
+        window.removeEventListener('resize', update)
+        window.visualViewport?.removeEventListener('resize', update)
+      }
+    }
   }, [mainEditor, sourcesRaw, documentView, writingLayoutDocument])
 
   // --- Compute display bounds (priority: errors > ref > proof) ---
