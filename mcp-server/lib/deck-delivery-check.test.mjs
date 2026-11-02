@@ -75,6 +75,12 @@ test('a later complete theme override is not hidden by an allowed modifier', () 
   assert.ok(issues.some(issue => issue.kind === 'violation'))
 })
 
+test('an unclassified complete theme stays missing-proof instead of adding a style ban', () => {
+  const issues = themeIssues('ggplot(d) + theme_void()')
+  assert.ok(issues.some(issue => issue.kind === 'missing-proof'))
+  assert.ok(!issues.some(issue => issue.kind === 'violation'))
+})
+
 test('a direct prohibited plot modifier remains a source violation', () => {
   const issues = themeIssues('ggplot(d) + whitebg.theme()')
   assert.ok(issues.some(issue => issue.kind === 'violation'))

@@ -42,9 +42,10 @@ or block a person from reading, editing, or building a deck.
 - Static inspection of parsed, eval-enabled R chunks checks plot modifiers and
   source-order `theme_set()` calls. Literal `if(FALSE)` and `if(0)` branches are
   ignored. `class.theme` and `simplified.theme` are trusted opaque helper
-  contracts; a caller modifier may cover a simple plot-returning helper. Known
-  complete alternative themes such as `whitebg.theme()` and `theme_bw()` fail.
-  Unknown theme helpers and conditional theme changes return missing proof.
+  contracts; a caller modifier may cover a simple plot-returning helper.
+  `whitebg.theme()` and the independently identified `theme_bw()` override fail.
+  Other unrecognized theme helpers and conditional theme changes return missing
+  proof.
   This check does not execute R or establish the computed final ggplot theme.
 - Rendered text is not bold, and multiple text fragment groups do not remain
   visible together.

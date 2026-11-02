@@ -221,10 +221,7 @@ function themeCalls(source) {
   return calls
 }
 
-const COMPLETE_THEME_FUNCTIONS = new Set([
-  'theme_bw', 'theme_gray', 'theme_grey', 'theme_classic', 'theme_light',
-  'theme_dark', 'theme_minimal', 'theme_void', 'theme_linedraw', 'theme_test',
-])
+const COMPLETE_THEME_FUNCTIONS = new Set(['theme_bw'])
 
 function themeModifierCalls(source) {
   return [...String(source).matchAll(/(?<![\w.$:])(?:[A-Za-z.][\w.]*\s*::\s*)?([A-Za-z.][\w.]*)\s*\(/g)]
