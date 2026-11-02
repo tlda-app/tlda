@@ -72,6 +72,10 @@ if [ -z "$REPO_ROOT" ]; then
 fi
 
 LINT="$REPO_ROOT/bin/tlda-lint-suppress.mjs"
+GENERATED_GUARD="$REPO_ROOT/bin/check-generated-output.py"
+if [ -f "$GENERATED_GUARD" ]; then
+  python3 "$GENERATED_GUARD" || exit $?
+fi
 if [ -x "$LINT" ] || [ -f "$LINT" ]; then
   node "$LINT" --block 1>/dev/null
   exit $?
