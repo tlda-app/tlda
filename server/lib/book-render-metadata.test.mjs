@@ -6,11 +6,12 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { bookRenderMetadata, readLinkedBookRenderMetadata, withBookRenderMetadata } from './book-render-metadata.mjs'
-import { closeProjectStore, createProject, initProjectStore, readQuartoConfigAtRevision, sourceLifecycleStore } from './project-store.mjs'
+import { closeProjectStore, createProject, initProjectStore, readQuartoConfigAtRevision, sourceLifecycleStore, outputDir } from './project-store.mjs'
 import { buildTreeMessageBody } from '../../shared/build-tree-trailers.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
 import { deriveBookCollections } from './book-collections.mjs'
 import { stringify as stringifyYaml } from 'yaml'
+import { createDocumentManifest, writeDocumentManifest } from './document-manifest.mjs'
 
 test('metadata and collection use the 28-member named build tree, not the 24-member proposal config', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'book-config-build-tree-'))
@@ -190,13 +191,31 @@ test('the immutable source resolver requires manifest membership, absence, exact
   assert.equal(input.heading, '# Heading {.unnumbered}')
   await assert.rejects(read(['chapters/elsewhere.qmd']), /not an absent, independently linked/)
   await assert.rejects(read(['index.qmd']), /not an absent, independently linked/)
-  await assert.rejects(read(['chapters/unknown.qmd']), /no bound, root-matching.*no-project/)
-  await assert.rejects(read(['chapters/mismatch.qmd']), /no bound, root-matching.*root-mismatch/)
+  await assert.rejects(read(['chapters/unknown.qmd']), /no readable, root-matching.*no-project/)
+  await assert.rejects(read(['chapters/mismatch.qmd']), /no readable, root-matching.*root-mismatch/)
   await assert.rejects(read(['chapters/unavailable.qmd']), /accepted metadata is unavailable.*no accepted revision/)
   const untitled = await sourceLifecycleStore('untitled')
   const untitledRevision = await (await untitled.gitRepository()).acceptRevision({ project: 'untitled', files: [{ path: 'chapters/untitled.qmd', content: 'Only body text.' }], message: 'untitled' })
   untitled.recordRevisionAdmission('untitled', untitledRevision, 1)
   await assert.rejects(read(['chapters/untitled.qmd']), /no readable title or first H1/)
   bind(['index'])
-  await assert.rejects(read(['chapters/member.qmd']), /no bound, root-matching.*unbound/)
+  await assert.rejects(read(['chapters/member.qmd']), /no readable, root-matching.*unbound/)
+  rmSync(bindingPath)
+  await assert.rejects(read(['chapters/member.qmd']), /no readable, root-matching.*linked/,
+    'the legacy display fallback does not authorize metadata without a retained page')
+  writeFileSync(bindingPath, '{not-json')
+  await assert.rejects(read(['chapters/member.qmd']), /no readable, root-matching.*linked/)
+  bind([])
+  await assert.rejects(read(['chapters/member.qmd']), /no readable, root-matching.*linked/)
+  const out = outputDir('member')
+  mkdirSync(out, { recursive: true })
+  writeFileSync(join(out, 'member.html'), '<h1>Retained member</h1>')
+  writeDocumentManifest(out, createDocumentManifest({ format: 'qmd', mainFile: 'chapters/member.qmd' },
+    [{ file: 'member.html', width: 1041, height: 1000, source: { file: 'chapters/member.qmd' } }],
+    { view: { kind: 'html-pages', capabilities: { presentation: true, sourceMapping: true, searchableText: true } } }))
+  const [closedInput] = await read(['chapters/member.qmd'])
+  assert.deepEqual(closedInput, input, 'unlinking an editing checkout keeps the same accepted metadata')
+  bind(['index'])
+  assert.deepEqual((await read(['chapters/member.qmd']))[0], input,
+    'positive registry evidence for another project does not change the retained-page read')
 })

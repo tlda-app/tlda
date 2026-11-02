@@ -7,6 +7,7 @@ import { join } from 'node:path'
 
 import { coalesceRepeatedCarriers, bookNeighboursForMember, boundProjectSet, primaryManifestError, resolveBookMember, servedMemberTitle } from './book-collections.mjs'
 import { setProjectPathOverride } from './project-store.mjs'
+import { createDocumentManifest, writeDocumentManifest } from './document-manifest.mjs'
 
 function record(name, { mainFile = null, roots = [], archived = false, built = null, created = '2026-09-01T00:00:00.000Z' } = {}) {
   return {
@@ -102,6 +103,47 @@ test('a live registry with nothing bound falls back through the candidate name',
   assert.equal(resolveBookMember(ITEM, { owner: 'book', records: new Map(), boundProjects }).state, 'no-project')
   const elsewhere = new Map([['chapter-sampling', record('chapter-sampling', { mainFile: 'chapters/other.qmd' })]])
   assert.equal(resolveBookMember(ITEM, { owner: 'book', records: elsewhere, boundProjects }).state, 'root-mismatch')
+})
+
+test('a closed item remains linked only through its own root-matching retained page', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'closed-book-item-'))
+  setProjectPathOverride('chapter-sampling', dir)
+  setProjectPathOverride('another-project', join(dir, 'other'))
+  t.after(() => {
+    setProjectPathOverride('chapter-sampling', null)
+    setProjectPathOverride('another-project', null)
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const records = new Map([['chapter-sampling', record('chapter-sampling', { mainFile: ITEM })]])
+  const options = { records, boundProjects: new Set(['another-project']) }
+  const out = join(dir, 'output')
+  mkdirSync(join(out, 'chapters'), { recursive: true })
+  const page = { file: 'chapters/sampling.html', width: 1041, height: 1000, source: { file: ITEM } }
+  const writeManifest = source => writeDocumentManifest(out, createDocumentManifest(
+    { format: 'qmd', mainFile: ITEM }, [{ ...page, source: { file: source } }],
+    { view: { kind: 'html-pages', capabilities: { presentation: true, sourceMapping: true, searchableText: true } } },
+  ))
+  assert.equal(resolveBookMember(ITEM, options).state, 'unbound')
+  const otherOut = join(dir, 'other', 'output')
+  mkdirSync(otherOut, { recursive: true })
+  writeFileSync(join(otherOut, 'another.html'), '<h1>Another project</h1>')
+  writeDocumentManifest(otherOut, createDocumentManifest({ format: 'qmd', mainFile: ITEM },
+    [{ ...page, file: 'another.html' }],
+    { view: { kind: 'html-pages', capabilities: { presentation: true, sourceMapping: true, searchableText: true } } }))
+  records.set('another-project', record('another-project', { mainFile: ITEM }))
+  assert.equal(resolveBookMember(ITEM, options).state, 'unbound', 'another bound project with a retained page is not this item')
+  writeManifest(ITEM)
+  assert.equal(resolveBookMember(ITEM, options).state, 'unbound', 'a manifest alone is not a page')
+  writeFileSync(join(out, page.file), '<h1>Sampling</h1>')
+  writeManifest('chapters/other.qmd')
+  assert.equal(resolveBookMember(ITEM, options).state, 'unbound', 'a different root cannot stand in for this item')
+  writeManifest(ITEM)
+  assert.equal(resolveBookMember(ITEM, options).state, 'linked')
+  records.get('chapter-sampling').archived = true
+  assert.equal(resolveBookMember(ITEM, options).state, 'no-project', 'archive visibility is unchanged')
+  delete records.get('chapter-sampling').archived
+  rmSync(join(out, page.file))
+  assert.equal(resolveBookMember(ITEM, options).state, 'unbound', 'reclaimed output is no longer readable')
 })
 
 test('boundProjectSet: null unless at least one binding is reported', async () => {

@@ -3,7 +3,7 @@ import { dirname, posix } from 'node:path'
 import MarkdownIt from 'markdown-it'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../../shared/quarto-project-config.mjs'
-import { boundProjectSet, resolveBookMember } from './book-collections.mjs'
+import { boundProjectSet, hasRetainedBookPage, resolveBookMember } from './book-collections.mjs'
 import { listProjects, readProject, readQuartoConfigAtRevision, sourceLifecycleStore } from './project-store.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
@@ -75,10 +75,12 @@ export async function readLinkedBookRenderMetadata(name, sourceRevision, paths) 
   const result = []
   for (const path of new Set(paths)) {
     const member = resolveBookMember(path, { records, boundProjects })
-    // Unlike the legacy collection display, preparation requires positive
-    // binding evidence before it may create a temporary source-shaped file.
-    if (member.state !== 'linked' || !boundProjects?.has(member.name)) {
-      throw new Error(`[quarto] ${name}: ${path} has no bound, root-matching linked project (${member.state})`)
+    // A closed editing checkout retains its page and accepted source. The
+    // member's own root identity and accepted revision supply this metadata;
+    // a machine-local checkout binding supplies neither.
+    if (member.state !== 'linked'
+      || (!boundProjects?.has(member.name) && !hasRetainedBookPage(member.name, path))) {
+      throw new Error(`[quarto] ${name}: ${path} has no readable, root-matching linked project (${member.state})`)
     }
     const memberStore = await sourceLifecycleStore(member.name)
     const accepted = projectRevisionStatus(memberStore.listRevisionLifecycles(member.name)).sourceRevision

@@ -18,7 +18,8 @@
  *
  * The manifest item's own project is authoritative. Another project's root
  * path, build date, or live binding cannot transfer that membership. Missing
- * records and bindings remain visible as unlinked items in manifest order.
+ * records and unreadable unbound items remain visible as unlinked items in
+ * manifest order. A closed editing checkout keeps its own retained page.
  */
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -28,6 +29,8 @@ import { coalesceInflight } from '../../shared/inflight-coalesce.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { CONFIG_DIR, loadServerConfig } from '../../shared/config.mjs'
 import { bookItemProjectName, bookItemTitle, bookRootsFrom, bookRootLevelsFrom } from '../../shared/quarto-project-config.mjs'
+import { readDocumentManifest } from './document-manifest.mjs'
+import { resolveContainedPath } from './path-containment.mjs'
 
 // Git spawns are ~8.5ms per file and one owner costs one batched spawn; the
 // scan still fans out over every project with an accepted revision, so it runs
@@ -75,13 +78,30 @@ export function boundProjectSet() {
   }
 }
 
+// Closing a local editing checkout does not close its published page. Read
+// only this item's own output, with the root and page declared by its builder.
+export function hasRetainedBookPage(name, item) {
+  try {
+    const out = outputDir(name)
+    const manifest = readDocumentManifest(out)
+    return !!manifest?.pages.some(page =>
+      (page.source?.file || manifest.source?.root) === item
+      && statSync(resolveContainedPath(out, page.file)).isFile())
+  } catch {
+    // Unreadable output cannot establish readability; retain the unbound row.
+    return false
+  }
+}
+
 /** Resolve the manifest item's own project, without substituting another carrier. */
 export function resolveBookMember(item, { records, boundProjects }) {
   const name = bookItemProjectName(item)
   const record = records.get(name) || null
   if (!record || record.archived) return { name, record, state: 'no-project' }
   if (!rootBound(record, item)) return { name, record, state: 'root-mismatch' }
-  if (boundProjects && !boundProjects.has(name)) return { name, record, state: 'unbound' }
+  if (boundProjects && !boundProjects.has(name) && !hasRetainedBookPage(name, item)) {
+    return { name, record, state: 'unbound' }
+  }
   return { name, record, state: 'linked' }
 }
 
