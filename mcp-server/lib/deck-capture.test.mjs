@@ -106,7 +106,10 @@ test('capture-only slide navigation centers the clone before reporting its box',
   const captureBranchEnd = bridgeSource.indexOf('setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);', captureBranchStart)
   assert.notEqual(captureBranchEnd, -1, 'capture branch must report the measured slide after scrolling')
   const captureBranch = bridgeSource.slice(captureBranchStart, captureBranchEnd)
-  assert.match(captureBranch, /scrolled\.scrollIntoView\(\{\s*behavior:\s*'instant',\s*block:\s*'center',\s*inline:\s*'center',?\s*\}\)/)
+  assert.match(captureBranch, /scrollSlideForCapture\(gotoTargetSection \|\|/)
+  const helperStart = bridgeSource.indexOf('function scrollSlideForCapture(section)')
+  assert.notEqual(helperStart, -1, 'capture scroll helper must exist')
+  assert.match(bridgeSource.slice(helperStart), /section\.scrollIntoView\(\{\s*behavior:\s*'instant',\s*block:\s*'center',\s*inline:\s*'center',?\s*\}\)/)
 })
 
 test('ranges select 1-based slides; unknown slides error', () => {

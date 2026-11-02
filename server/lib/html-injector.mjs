@@ -2138,6 +2138,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // The page the parent last addressed: { section, index }. The only legitimate
   // moves in the strip are the parent's gotos, so this is where reveal belongs.
   var deckHeld = null;
+  // Freshness counter for delayed capture fragment-gotos: a newer request
+  // supersedes a still-settling one, whose delayed half must not step or
+  // report for a slide the clone no longer addresses.
+  var captureGotoSeq = 0;
   var walkthroughHeights = {};
 
   // The pages reveal actually built, in the order it built them.
@@ -2910,6 +2914,64 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       }, '*');
     }
 
+    // Capture clone only: scroll the addressed section into the clone
+    // viewport. Callers do this BEFORE applying a fragment count, never
+    // at report time: Reveal's scroll view derives fragment progress from
+    // scroll position (onScroll -> syncScrollPosition activates the
+    // fragment trigger whose scroll band holds scrollTop), so a scroll
+    // after fragments are stepped re-derives and can revert their state.
+    // The walk grows the clone iframe when a slide's overflowed content
+    // outgrows it; that height change re-lays the scroll pages, so the
+    // scroll position a goto established points at a different page and
+    // the section's box becomes a document offset instead of a viewport
+    // position. Scrolling here re-establishes the position; the caller
+    // then waits for the scroll to settle and applies the fragment count,
+    // which steps fragments directly without scrolling. Live decks never
+    // carry the capture flag, and a laid-out strip still never scrolls.
+    // Never throws: a failed scroll leaves the box as measured and the
+    // capture invoker refuses honestly.
+    function scrollSlideForCapture(section) {
+      if (!captureHold || deckLayoutStyle || !section) return;
+      try {
+        if (section.scrollIntoView) section.scrollIntoView({
+          behavior: 'instant',
+          block: 'center',
+          inline: 'center',
+        });
+      } catch (scrollError) { /* the reported box shows where the slide lies */ }
+    }
+
+    // Capture-only second half of tlda-fragment-goto, run after the scroll
+    // settle: verify the clone still addresses the requested section
+    // before stepping fragments or reporting. A superseded request (a
+    // newer capture goto arrived during the settle) does nothing; the
+    // newer request owns the clone and its report. A stale current-slide
+    // pointer gets one bounded re-address and settle. A target that is
+    // still wrong after that retry is never stepped and never reported:
+    // the walk's navigation timeout is the honest outcome, not another
+    // slide measured under this request's name. The delayed report
+    // rechecks freshness and target again, because a superseding address
+    // can land between stepping and reporting.
+    function applyCaptureFragmentGoto(gotoData, gotoCount, gotoTarget, gotoSeq, retried) {
+      if (gotoSeq !== captureGotoSeq) return;
+      var current = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
+      if (gotoTarget && current !== gotoTarget) {
+        if (!retried) {
+          addressFragmentTarget(gotoData);
+          setTimeout(function() { applyCaptureFragmentGoto(gotoData, gotoCount, gotoTarget, gotoSeq, true); }, 50);
+        }
+        return;
+      }
+      goToVisibleFragmentCount(gotoCount);
+      setTimeout(function() {
+        if (gotoSeq !== captureGotoSeq) return;
+        var now = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
+        if (gotoTarget && now !== gotoTarget) return;
+        reportFragmentState(gotoData.requestId);
+        reportSlideHeight();
+      }, 50);
+    }
+
     // Report fragment state to parent (for SlidesNavigator)
     function reportFragmentState(requestId) {
       if (window.parent === window) return;
@@ -3142,11 +3204,32 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       }
       if (e.data.type === 'tlda-fragment-goto') {
         addressFragmentTarget(e.data);
-        goToVisibleFragmentCount(parseInt(e.data.current || '0', 10) || 0);
-        setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);
-        setTimeout(reportSlideHeight, 50);
+        if (captureHold && !deckLayoutStyle) {
+          // Capture clone: re-establish the scroll position BEFORE the
+          // fragment count is applied (see scrollSlideForCapture). The
+          // addressed section is the one addressFragmentTarget just held;
+          // Reveal's own current slide can still be the previous one. The
+          // settle lets the scroll view process the scroll (and re-derive
+          // whatever fragment state it maps to the new position) before
+          // applyCaptureFragmentGoto verifies the target and sets the
+          // requested count directly.
+          var gotoData = e.data;
+          var gotoCount = parseInt(e.data.current || '0', 10) || 0;
+          var gotoTarget = deckHeld && deckHeld.section;
+          var gotoSeq = ++captureGotoSeq;
+          scrollSlideForCapture(gotoTarget || (Reveal.getCurrentSlide && Reveal.getCurrentSlide()));
+          setTimeout(function() { applyCaptureFragmentGoto(gotoData, gotoCount, gotoTarget, gotoSeq, false); }, 50);
+        } else {
+          goToVisibleFragmentCount(parseInt(e.data.current || '0', 10) || 0);
+          setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);
+          setTimeout(reportSlideHeight, 50);
+        }
       }
       if (e.data.type === 'tlda-slide-goto') {
+        // A new capture address supersedes any fragment-goto still
+        // settling: invalidate its freshness token so its delayed half
+        // cannot re-address the clone back to the older slide.
+        if (captureHold) captureGotoSeq++;
         var gotoH = e.data.indexh || 0;
         var gotoV = e.data.indexv || 0;
         // The deck strip does not scroll: the CSS above makes
@@ -3189,14 +3272,13 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         // deck never scrolls, see above), so reader scroll is untouched
         // either way. The +50ms report below carries the resulting box.
         if (e.data.scrollIntoView === true && !deckLayoutStyle) {
-          try {
-            var scrolled = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
-            if (scrolled && scrolled.scrollIntoView) scrolled.scrollIntoView({
-              behavior: 'instant',
-              block: 'center',
-              inline: 'center',
-            });
-          } catch (scrollError) { /* report still goes out; the box shows where we are */ }
+          // Scroll the section this goto addressed, not Reveal's current
+          // slide: in the scroll-view strip setCurrentScrollPage sets the
+          // address without moving Reveal's pointer (see
+          // whenCurrentSlideImagesLoaded's target), so getCurrentSlide()
+          // can still be the previous slide and the scroll would centre
+          // the wrong page.
+          scrollSlideForCapture(gotoTargetSection || (Reveal.getCurrentSlide && Reveal.getCurrentSlide()));
         }
         // Capture hold only (the scrollIntoView flag is walk-only): answer
         // when the addressed slide's images have loaded, not 50 ms after the
