@@ -28,7 +28,7 @@ function layoutRect(top, bottom, width = 20) {
   return { top, bottom, left: 0, right: width, width, height: bottom - top }
 }
 
-function layoutElement(tagName, { id = '', classes = [], style = {}, rect = layoutRect(0, 10), attributes = {}, children = [] } = {}) {
+function layoutElement(tagName, { id = '', classes = [], style = {}, rect = layoutRect(0, 10), clientRects = null, attributes = {}, children = [] } = {}) {
   const element = {
     tagName: tagName.toUpperCase(),
     id,
@@ -39,8 +39,10 @@ function layoutElement(tagName, { id = '', classes = [], style = {}, rect = layo
     attributes,
     children,
     rect,
+    clientRects,
     getAttribute(name) { return this.attributes[name] ?? null },
     getBoundingClientRect() { return this.rect },
+    getClientRects() { return this.clientRects ?? [this.rect] },
     matches(selector) {
       return selector.split(',').some(part => {
         const term = part.trim()
@@ -66,7 +68,17 @@ function layoutElement(tagName, { id = '', classes = [], style = {}, rect = layo
       }
       return null
     },
-    querySelectorAll() { return [] },
+    querySelectorAll(selector) {
+      const matches = []
+      const visit = parent => {
+        for (const child of parent.children) {
+          if (child.matches(selector)) matches.push(child)
+          visit(child)
+        }
+      }
+      visit(this)
+      return matches
+    },
   }
   for (const child of children) child.parentElement = element
   return element
@@ -79,6 +91,7 @@ function layoutText(textContent, parentElement, rects) {
 function measureLayout(source, { root, blocks = [], pictures = [], mathNodes = [], textNodes = [], fragments = [] }) {
   const nodesByContainer = new Map([[root, textNodes]])
   for (const block of blocks) nodesByContainer.set(block, block.textNodes ?? [])
+  for (const mathNode of mathNodes) nodesByContainer.set(mathNode, mathNode.textNodes ?? [])
   for (const fragment of fragments) nodesByContainer.set(fragment, fragment.textNodes ?? [])
   const visualIdentities = new WeakMap()
   let nextVisualIdentity = 1
@@ -309,16 +322,21 @@ test('delivery wrap measurement keeps inline math wraps and ignores display math
   const inlineMjxOwner = layoutElement('mi')
   const numeratorOwner = layoutElement('mi')
   const denominatorOwner = layoutElement('mi')
-  const katex = layoutElement('span', { classes: ['katex'], children: [katexOwner] })
-  const inlineMathMl = layoutElement('math', { children: [mathMlOwner] })
-  const inlineMjx = layoutElement('mjx-container', { children: [inlineMjxOwner] })
+  const katex = layoutElement('span', { classes: ['katex'], rect: layoutRect(10, 20), children: [katexOwner] })
+  const inlineMathMl = layoutElement('math', { rect: layoutRect(10, 20), children: [mathMlOwner] })
+  const inlineMjx = layoutElement('mjx-container', { rect: layoutRect(30, 40), children: [inlineMjxOwner] })
   const displayMath = layoutElement('mjx-container', {
+    rect: layoutRect(50, 80),
     attributes: { display: 'true' },
     children: [numeratorOwner, denominatorOwner],
   })
   const paragraph = layoutElement('p', { children: [proseOwner, katex, inlineMathMl, inlineMjx, displayMath] })
   paragraph.textContent = 'The estimate uses x + wraps numerator denominator'
   paragraph.textNodes = [proseText, katexText, mathMlText, inlineMjxText, numeratorText, denominatorText]
+  katex.textNodes = [katexText]
+  inlineMathMl.textNodes = [mathMlText]
+  inlineMjx.textNodes = [inlineMjxText]
+  displayMath.textNodes = [numeratorText, denominatorText]
   proseText.parentElement = proseOwner
   katexText.parentElement = katexOwner
   mathMlText.parentElement = mathMlOwner
@@ -339,6 +357,58 @@ test('delivery wrap measurement keeps inline math wraps and ignores display math
 
   assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks.map(block => block.lines))), [
     ['The estimate uses x +', 'wraps'],
+  ])
+})
+
+test('delivery wrap measurement keeps inline fractions atomic and follows inline box fragments', () => {
+  const proseText = layoutText('The estimate uses today', null, [layoutRect(12, 28)])
+  const numeratorText = layoutText('a', null, [layoutRect(8, 16)])
+  const denominatorText = layoutText('b', null, [layoutRect(24, 32)])
+  const proseOwner = layoutElement('span')
+  const numeratorOwner = layoutElement('mi')
+  const denominatorOwner = layoutElement('mi')
+  const fraction = layoutElement('mjx-container', {
+    rect: layoutRect(8, 32, 40),
+    clientRects: [layoutRect(8, 32, 40)],
+    attributes: { display: 'false' },
+    children: [numeratorOwner, denominatorOwner],
+  })
+  fraction.textNodes = [numeratorText, denominatorText]
+  const atomicParagraph = layoutElement('p', { children: [proseOwner, fraction] })
+  atomicParagraph.textContent = 'The estimate uses today a b'
+  atomicParagraph.textNodes = [proseText, numeratorText, denominatorText]
+  proseText.parentElement = proseOwner
+  numeratorText.parentElement = numeratorOwner
+  denominatorText.parentElement = denominatorOwner
+
+  const wrapText = layoutText('long inline expression', null, [layoutRect(100, 116)])
+  const wrapOwner = layoutElement('span')
+  const fragmentedKatex = layoutElement('span', {
+    classes: ['katex'],
+    rect: layoutRect(100, 132),
+    clientRects: [layoutRect(100, 116), layoutRect(116, 132)],
+    children: [wrapOwner],
+  })
+  fragmentedKatex.textNodes = [wrapText]
+  const wrapParagraph = layoutElement('p', { children: [fragmentedKatex] })
+  wrapParagraph.textContent = 'long inline expression'
+  wrapParagraph.textNodes = [wrapText]
+  wrapText.parentElement = wrapOwner
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [atomicParagraph, wrapParagraph],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [atomicParagraph, wrapParagraph],
+    mathNodes: [fraction, fragmentedKatex],
+    textNodes: [proseText, numeratorText, denominatorText, wrapText],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks.map(block => block.lines))), [
+    ['The estimate uses today a b'],
+    ['long inline expression', 'long inline expression'],
   ])
 })
 

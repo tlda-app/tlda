@@ -563,6 +563,16 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       }
       return rects;
     }
+    function outerInlineMathContainer(element, block) {
+      if (element.closest && element.closest(displayMathSelector)) return null;
+      if (block.matches && block.matches(displayMathSelector)) return null;
+      var container = null;
+      for (var current = element; current && current !== block; current = current.parentElement) {
+        if (current.matches && current.matches(displayMathSelector)) return null;
+        if (current.matches && current.matches(renderedMathSelector)) container = current;
+      }
+      return container;
+    }
     for (var blockIndex = 0; blockIndex < candidates.length; blockIndex++) {
       var block = candidates[blockIndex];
       if (block.closest('svg') || block.querySelector('svg')) continue;
@@ -578,6 +588,42 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         });
       }
       var words = [];
+      // Inline fractions expose numerator and denominator text on separate baselines.
+      // Use their outer inline box once per fragment, while leaving display math out.
+      var inlineMathContainers = [];
+      var inlineMathContainerSet = new Set();
+      if (pictureLayoutRequest && block.querySelectorAll) {
+        var mathCandidates = block.matches && block.matches(renderedMathSelector) ? [block] : [];
+        mathCandidates = mathCandidates.concat(Array.from(block.querySelectorAll(renderedMathSelector)));
+        for (var mathCandidateIndex = 0; mathCandidateIndex < mathCandidates.length; mathCandidateIndex++) {
+          var mathContainer = outerInlineMathContainer(mathCandidates[mathCandidateIndex], block);
+          if (!mathContainer || inlineMathContainerSet.has(mathContainer) || !isVisibleLayoutElement(mathContainer)) continue;
+          if (block.tagName === 'LI') {
+            var mathListItem = mathContainer.closest ? mathContainer.closest('li') : null;
+            if (mathListItem && mathListItem !== block) continue;
+            if (listItemHasOwnParagraph && mathContainer.closest && mathContainer.closest('p')) continue;
+          }
+          inlineMathContainerSet.add(mathContainer);
+          inlineMathContainers.push(mathContainer);
+        }
+      }
+      var measuredInlineMathContainers = new Set();
+      function appendInlineMathWords(container) {
+        if (!container || measuredInlineMathContainers.has(container)) return;
+        measuredInlineMathContainers.add(container);
+        var rects = Array.from(container.getClientRects ? container.getClientRects() : []).filter(function(rect) {
+          return rect.width > 1 && rect.height > 1 && Number.isFinite(rect.top) && Number.isFinite(rect.bottom);
+        });
+        if (!rects.length && container.getBoundingClientRect) {
+          var box = container.getBoundingClientRect();
+          if (box && box.width > 1 && box.height > 1 && Number.isFinite(box.top) && Number.isFinite(box.bottom)) rects.push(box);
+        }
+        if (!rects.length) return;
+        var mathText = visibleDomText(container) || '[inline math]';
+        rects.forEach(function(rect) {
+          words.push({ word: mathText, center: rect.top + rect.height / 2, height: rect.height });
+        });
+      }
       var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
       var node;
       while ((node = walker.nextNode())) {
@@ -596,6 +642,13 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
             if (ownerListItem && ownerListItem !== block) continue;
             if (listItemHasOwnParagraph && owner.closest && owner.closest('p')) continue;
           }
+          var ownerMath = owner.closest ? owner.closest(renderedMathSelector) : null;
+          if (ownerMath) {
+            var inlineMathContainer = outerInlineMathContainer(ownerMath, block);
+            if (inlineMathContainer && inlineMathContainerSet.has(inlineMathContainer)) appendInlineMathWords(inlineMathContainer);
+            continue;
+          }
+          if (owner.closest && owner.closest(displayMathSelector)) continue;
         }
         // Chapter views use readable block text, not wrapped word lines. One
         // Range per text node establishes the same visibility without paying
@@ -617,6 +670,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           });
         }
       }
+      inlineMathContainers.forEach(appendInlineMathWords);
       var lines = [];
       words.forEach(function(word) {
         var line = lines.find(function(candidate) {
