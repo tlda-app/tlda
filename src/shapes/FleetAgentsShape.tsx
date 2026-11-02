@@ -642,6 +642,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const projectChoices = useFleetProjectChoices()
   const projectList = useMemo(() => projectChoices.map(project => project.name), [projectChoices])
   const projectParents = useMemo(() => Object.fromEntries(projectChoices.map(project => [project.name, project.pickerParent])), [projectChoices])
+  const projectAssociations = useMemo(() => Object.fromEntries(projectChoices
+    .filter(project => project.parentProject)
+    .map(project => [project.name, project.parentProject])), [projectChoices])
   const bookCollections = useFleetBookCollections()
   const parsedSpawn = useMemo(() => parseMintInput(spawnDoc), [spawnDoc])
   const spawnAvailabilityProject = parsedSpawn.project || currentDoc
@@ -669,8 +672,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // item's checkout: the book leads the list and its items follow in manifest
   // order. Outside the book the directory rule still applies.
   const projectCandidateRows = useMemo(
-    () => bookPickerRows(projectList, projectParents, bookCollections, project => rawCandidates.includes(project)),
-    [projectList, projectParents, bookCollections, rawCandidates],
+    () => bookPickerRows(projectList, projectParents, bookCollections, project => rawCandidates.includes(project), projectAssociations),
+    [projectList, projectParents, bookCollections, rawCandidates, projectAssociations],
   )
   const segCandidates = segPos === 1 ? projectCandidateRows.filter(row => rawCandidates.includes(row.project)).map(row => row.project) : rawCandidates
   const projectInvalid = useMemo(

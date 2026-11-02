@@ -1156,8 +1156,17 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   // `report-*`, so listing them turns the project index into a task list.
   // Base entries carry every structural filter but no search and no book
   // grouping yet — search and grouping apply when rows render below.
-  const baseEntries = Object.entries({ ...manifest, ...restoredProjects })
+  const documentEntries = Object.entries({ ...manifest, ...restoredProjects })
     .filter(([key]) => !hiddenKeys.has(key) && !key.startsWith('report-'))
+  // An archived document may still name a live association. Render only its
+  // group label, never restore or open that archived document as the course.
+  const associationOnlyKeys = new Set([...associatedParentKeys].filter(parent =>
+    !documentEntries.some(([key]) => key === parent)
+    && documentEntries.some(([key]) => directoryParents[key] === parent)))
+  const baseEntries: [string, DocConfig][] = [
+    ...documentEntries,
+    ...[...associationOnlyKeys].map(key => [key, { name: key, pages: 0, basePath: '' }] as [string, DocConfig]),
+  ]
     .sort(([keyA, configA], [keyB, configB]) => {
       const starA = starredKeys.has(keyA) || !!configA.starred
       const starB = starredKeys.has(keyB) || !!configB.starred
@@ -1275,11 +1284,19 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     rows.push(row)
     rowsByAnchor.set(anchor, rows)
   }
-  const renderedRows = directoryRows.flatMap(({ project, depth }) =>
+  let foldedDepth = Infinity
+  const visibleDirectoryRows = directoryRows.filter(({ project, depth }) => {
+    if (!search.trim() && depth > foldedDepth) return false
+    foldedDepth = Infinity
+    if (!search.trim() && associationOnlyKeys.has(project) && !expandedBooks.has(project)) foldedDepth = depth
+    return true
+  })
+  const renderedRows = visibleDirectoryRows.flatMap(({ project, depth }) =>
     (rowsByAnchor.get(project) || []).map(row => ({ ...row, depth })))
 
   const visibleEntries = renderedRows
     .filter(row => row.kind === 'project' || row.kind === 'child')
+    .filter(row => !associationOnlyKeys.has(row.key))
     .map(row => [row.key, row.config] as [string, DocConfig])
   const visibleProjectNames = visibleEntries.map(([key]) => key)
   const visibleProjectKey = visibleProjectNames.join('\n')
@@ -1703,6 +1720,28 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     )
   }
 
+  const renderAssociationRow = (key: string, depth: number) => {
+    const expanded = expandedBooks.has(key) || !!search.trim()
+    const count = documentEntries.filter(([name]) => directoryParents[name] === key).length
+    return (
+      <div key={`association:${key}`} className="project-index-row book-container-row"
+        role="button" tabIndex={0} aria-expanded={expanded}
+        aria-label={`${expanded ? 'Fold' : 'Unfold'} ${key} projects`}
+        onClick={() => toggleBook(key)}
+        onKeyDown={event => {
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleBook(key) }
+        }}>
+        <div className="project-index-name" style={depth ? { paddingLeft: 10 + depth * 18 } : undefined}>
+          <span className="book-container-fold">{expanded ? '▾' : '▸'}</span>
+          <span>{key}</span>
+          <span className="picker-date">{count} projects</span>
+        </div>
+        <ProjectAgentCell rows={projectAgents[key] || []} selectedAgentId={selectedAgentId}
+          onSelectAgent={row => setSelectedAgentId(row.id || row.exactName)} />
+      </div>
+    )
+  }
+
   const renderContainerRow = (owner: string, collection: BookCollection, depth = 0) => {
     const expanded = expandedBooks.has(owner)
     const displayTitle = collection.title || 'Untitled'
@@ -1827,6 +1866,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
           </div>
           <div className="project-index-rows">
             {renderedRows.map(row => {
+              if (row.kind === 'project' && associationOnlyKeys.has(row.key)) return renderAssociationRow(row.key, row.depth)
               if (row.kind === 'container') return renderContainerRow(row.owner, row.collection, row.depth)
               if (row.kind === 'unlinked') return renderUnlinkedRow(row.owner, row.member)
               if (row.kind === 'child') return renderProjectRow(row.key, row.config, `book:${row.owner}:${row.key}`, ' book-child-row', row.memberTitle)

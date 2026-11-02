@@ -86,6 +86,18 @@ test('with no primary book nothing is reordered, because nothing says which book
   assert.deepEqual(bookPickerRows(projects, parents, undefined), projectPickerRows(projects, parents))
 })
 
+test('explicit course associations keep mint choices under their parent instead of an old book carrier', () => {
+  const collections = [{ owner: 'old-book', primary: true,
+    members: [{ name: 'chapter', state: 'linked' }, { name: 'other-chapter', state: 'linked' }] }]
+  const projects = ['old-book', 'course', 'chapter', 'other-chapter']
+  assert.deepEqual(bookPickerRows(projects, {}, collections, () => true, { chapter: 'course' }), [
+    { project: 'old-book', depth: 0 },
+    { project: 'other-chapter', depth: 1 },
+    { project: 'course', depth: 0 },
+    { project: 'chapter', depth: 1 },
+  ])
+})
+
 test('a primary book whose own project is gone still orders its items', () => {
   // The carrier can be a project the picker cannot offer — it may be archived
   // or filtered away. Its items must not vanish with it.

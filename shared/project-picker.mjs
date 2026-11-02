@@ -48,15 +48,16 @@ export function projectPickerRows(projects, parents, matches = () => true) {
  * named primary there is nothing to say which is the live book, so nothing is
  * reordered and the directory rule stands.
  */
-export function bookPickerRows(projects, parents, collections, matches = () => true) {
+export function bookPickerRows(projects, parents, collections, matches = () => true, associations = {}) {
   const primary = (collections || []).find(collection => collection?.primary)
   if (!primary) return projectPickerRows(projects, parents, matches)
   const names = new Set(projects)
   const members = [...new Set(primary.members
-    .filter(member => member.state === 'linked' && names.has(member.name) && member.name !== primary.owner)
+    .filter(member => member.state === 'linked' && names.has(member.name) && member.name !== primary.owner
+      && !Object.hasOwn(associations, member.name))
     .map(member => member.name))]
   const memberSet = new Set(members)
-  const bookParents = { ...parents }
+  const bookParents = { ...parents, ...associations }
   for (const member of members) bookParents[member] = primary.owner
   // The book leads the list rather than nesting under whatever directory
   // encloses its checkout.
