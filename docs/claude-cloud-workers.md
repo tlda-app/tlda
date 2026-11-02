@@ -179,9 +179,11 @@ budget; the rest is left for node startup, the import and the handshake.
   such as a retired row): the launcher removes the record and exits, naming
   what the server said, and the next start takes the full join. A retired agent
   does not keep serving.
-- The server does not answer within the budget (the tailnet still coming up):
-  the launcher serves as the recorded id and keeps confirming, exiting as above
-  on a definite answer. Only in this case does the worker act, by its channel
+- The server does not answer, within the budget or at all (the tailnet still
+  coming up, or a request that was never acknowledged): the launcher serves as
+  the recorded id and keeps confirming, every 10 seconds after an unanswered
+  attempt, until the server confirms or answers definitely, exiting as above on
+  a definite answer. Only in this case does the worker act, by its channel
   login, before the server has agreed.
 
 The id is recorded rather than derived from the session id because a row

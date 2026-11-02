@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { WebSocketServer } from 'ws'
-import { CONFIRM_BUDGET_MS, confirmJoinedIdentity, forgetJoinedIdentity, readJoinedIdentity, recordJoinedIdentity } from './join.mjs'
+import { CONFIRM_BUDGET_MS, CONFIRM_RETRY_MS, confirmJoinedIdentity, forgetJoinedIdentity, readJoinedIdentity, recordJoinedIdentity } from './join.mjs'
 
 const repo = fileURLToPath(new URL('../..', import.meta.url))
 const settings = { sessionId: 'session_jointest', machine: 'claude-cloud-test', server: 'http://127.0.0.1:1', envName: 'cloud' }
@@ -48,9 +48,12 @@ async function fleetServer(t, identity) {
     response.statusCode = 404; response.end()
   })
   const sockets = new WebSocketServer({ server: http })
+  let asked = 0
   sockets.on('connection', socket => socket.on('message', raw => {
     const message = JSON.parse(raw)
     if (message.type !== 'cloud-identity') return
+    // `silentFirst`: the first request is never answered, so its ack times out.
+    if (identity.silentFirst && ++asked === 1) return
     socket.send(JSON.stringify(identity.error ? { id: message.id, error: { message: identity.error } } : { id: message.id, result: { ok: true, ...identity } }))
   }))
   await new Promise(done => http.listen(0, '127.0.0.1', done))
@@ -114,4 +117,14 @@ test('with the server unreachable, a recorded start still answers the handshake 
   assert.ok(message.result?.serverInfo, JSON.stringify(message))
   assert.ok(elapsed >= CONFIRM_BUDGET_MS && elapsed < 28000, `the handshake took ${elapsed}ms; stderr:\n${run.stderr}`)
   assert.match(run.stderr, new RegExp(`no answer from the server within ${CONFIRM_BUDGET_MS / 1000}s; serving as fleet:recorded, recorded at the last join, while confirming`))
+})
+
+test('a confirmation the server did not answer inside the budget is tried again until the server confirms', { timeout: 90000 }, async t => {
+  const run = startRecorded(t, await fleetServer(t, { agent_id: 'fleet:recorded', joined: true, silentFirst: true }))
+  const { message } = await run.answered
+  assert.ok(message.result?.serverInfo, JSON.stringify(message))
+  const deadline = Date.now() + 5000 + CONFIRM_RETRY_MS + 15000
+  while (!/server confirms fleet:recorded/.test(run.stderr) && Date.now() < deadline) await new Promise(done => setTimeout(done, 200))
+  assert.match(run.stderr, new RegExp(`the server did not answer \\(.*\\); serving as fleet:recorded unconfirmed, confirming again in ${CONFIRM_RETRY_MS / 1000}s`))
+  assert.match(run.stderr, /tlda cloud join: server confirms fleet:recorded/, `never confirmed; stderr:\n${run.stderr}`)
 })

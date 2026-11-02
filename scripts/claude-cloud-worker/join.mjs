@@ -26,6 +26,8 @@ const CONNECT_WAIT_MS = 20000
 export const CONFIRM_BUDGET_MS = 18000
 // How long a confirmation still in flight after the budget keeps waiting.
 const CONFIRM_WAIT_MS = 180000
+// After a confirmation the server did not answer, while serving unconfirmed.
+export const CONFIRM_RETRY_MS = 10000
 const IDENTITY_FILE = 'identity.json'
 
 export function cloudJoinSettings(environment = process.env) {
@@ -140,15 +142,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ])
       if (outcome.error?.definite) refused(outcome.error)
       process.env.FLEET_ID = recorded
+      // Serving unconfirmed, by either route, keeps confirming until the server
+      // answers: a confirmation exits on a definite answer as above, and one the
+      // server did not answer is tried again.
+      const keepConfirming = pending => pending.then(
+        fleetId => console.error(`tlda cloud join: server confirms ${fleetId}`),
+        error => {
+          if (error.definite) return refused(error)
+          console.error(`tlda cloud join: the server did not answer (${error.message}); serving as ${recorded} unconfirmed, confirming again in ${CONFIRM_RETRY_MS / 1000}s`)
+          setTimeout(() => keepConfirming(confirmJoinedIdentity(settings, recorded)), CONFIRM_RETRY_MS)
+        })
       if (outcome.fleetId) {
         console.error(`tlda cloud join: server confirms ${recorded}; serving (session ${settings.sessionId}, route ${process.env.FLEET_DAEMON_KEY})`)
       } else if (outcome.error) {
-        console.error(`tlda cloud join: the server did not answer (${outcome.error.message}); serving as ${recorded}, recorded at the last join, unconfirmed`)
+        keepConfirming(Promise.reject(outcome.error))
       } else {
         console.error(`tlda cloud join: no answer from the server within ${CONFIRM_BUDGET_MS / 1000}s; serving as ${recorded}, recorded at the last join, while confirming`)
-        confirm.then(
-          fleetId => console.error(`tlda cloud join: server confirms ${fleetId}`),
-          error => error.definite ? refused(error) : console.error(`tlda cloud join: the server did not answer (${error.message}); serving continues unconfirmed`))
+        keepConfirming(confirm)
       }
       await import('../../mcp-server/index.mjs')
     } else {
