@@ -639,7 +639,11 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const { id: userId } = useFleetIdentity()
   // Live project list — re-fetches on the server's `projects-updated` event so a
   // newly-created project shows up here without a manual reload.
-  const projectChoices = useFleetProjectChoices()
+  const allProjectChoices = useFleetProjectChoices()
+  const projectChoices = useMemo(() => {
+    const parents = new Set(allProjectChoices.filter(project => !project.archived).map(project => project.parentProject))
+    return allProjectChoices.filter(project => !project.archived || parents.has(project.name))
+  }, [allProjectChoices])
   const projectList = useMemo(() => projectChoices.filter(project => !project.archived).map(project => project.name), [projectChoices])
   const projectContextNames = useMemo(() => projectChoices.map(project => project.name), [projectChoices])
   const projectParents = useMemo(() => Object.fromEntries(projectChoices.map(project => [project.name, project.pickerParent])), [projectChoices])
