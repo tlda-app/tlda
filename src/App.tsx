@@ -1038,8 +1038,9 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const requestedHistoriesRef = useRef(new Set<string>())
   const [dragPreview, setDragPreview] = useState<{ key: string; action: ProjectAction; dx: number } | null>(null)
   const parsedSearch = useMemo(() => parseProjectSearchQuery(search), [search])
-  // Manifest-derived book collections, fetched once per index load like the
-  // manifest itself. A collection's container IS its owner's index entry —
+  // Manifest-derived book collections. Refresh when returning to the index
+  // so a repaired server error does not remain in an already-open picker.
+  // A collection's container IS its owner's index entry —
   // the owner project row is suppressed wherever the container renders, so
   // the book appears exactly once, folded or unfolded.
   const [bookCollections, setBookCollections] = useState<BookCollection[]>([])
@@ -1048,8 +1049,15 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const [expandedBooks, setExpandedBooks] = useState<Set<string>>(new Set())
   const primariesOpened = useRef(false)
   useEffect(() => {
-    fetchBookCollections()
+    let active = true
+    let pending = false
+    const refresh = () => {
+      if (pending) return
+      pending = true
+      void fetchBookCollections()
       .then(data => {
+        if (!active) return
+        setBookCollectionsError(null)
         setBookCollections(data.collections)
         setBookCollectionErrors(data.errors)
         // The primary book opens itself: the reader asked for the book, not
@@ -1061,7 +1069,20 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
           if (primaries.length) setExpandedBooks(prev => new Set([...prev, ...primaries]))
         }
       })
-      .catch(e => setBookCollectionsError(e instanceof Error ? e.message : String(e)))
+      .catch(e => { if (active) setBookCollectionsError(e instanceof Error ? e.message : String(e)) })
+      .finally(() => { pending = false })
+    }
+    const onVisibility = () => { if (document.visibilityState === 'visible') refresh() }
+    refresh()
+    window.addEventListener('focus', refresh)
+    window.addEventListener('pageshow', refresh)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      active = false
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('pageshow', refresh)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [])
 
   useEffect(() => {
@@ -1203,12 +1224,15 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       .filter(collection => baseEntriesByKey[collection.owner] && !associatedKeys.has(collection.owner))
       .map(collection => [collection.owner, collection]),
   )
-  // Without directory metadata, linked members live under their containers. A
+  // The primary book keeps its linked members in manifest order, including
+  // chapters whose checkouts also have a directory parent. Other collections
+  // defer to directory grouping. A
   // member of several collections renders under each and still leaves the top
   // level. Unlinked members have no project row anywhere; they render only as
   // container children below, never dropped.
   const groupedNames = Object.values(anchoredByOwner).flatMap(collection =>
-    collection.members.filter(member => member.state === 'linked' && !Object.hasOwn(directoryParents, member.name)).map(member => member.name),
+    collection.members.filter(member => member.state === 'linked'
+      && (collection.primary || !Object.hasOwn(directoryParents, member.name))).map(member => member.name),
   )
 
   const rowMatches = (key: string, config: DocConfig, extra?: string) =>
@@ -1235,7 +1259,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     | { kind: 'container'; owner: string; collection: BookCollection }
     | { kind: 'child'; owner: string; key: string; config: DocConfig; memberTitle: string }
     | { kind: 'unlinked'; owner: string; member: { name: string; title: string; item: string; state: string } }
-  const directoryVisibleKeys = new Set(projectPickerRows(baseEntries.map(([key]) => key), directoryParents,
+  const directoryVisibleKeys = new Set(projectPickerRows(baseEntries.filter(([key]) => !groupedNames.includes(key)).map(([key]) => key), directoryParents,
     key => rowMatches(key, baseEntriesByKey[key])).map(row => row.project))
   const orderedRows: IndexRow[] = baseEntries.flatMap(([key, config]): IndexRow[] => {
     const rows: IndexRow[] = []
@@ -1249,7 +1273,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       if (expandedBooks.has(key)) {
         for (const member of collection.members) {
           if (member.state === 'linked') {
-            if (Object.hasOwn(directoryParents, member.name)) continue
+            if (!collection.primary && Object.hasOwn(directoryParents, member.name)) continue
             const childConfig = baseEntriesByKey[member.name]
             if (childConfig && rowMatches(member.name, childConfig, member.title)) {
               rows.push({ kind: 'child', owner: key, key: member.name, config: childConfig, memberTitle: member.title })
@@ -1721,7 +1745,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
 
   const renderAssociationRow = (key: string, depth: number) => {
     const expanded = expandedBooks.has(key) || !!search.trim()
-    const count = documentEntries.filter(([name]) => directoryParents[name] === key).length
+    const count = documentEntries.filter(([name]) => directoryParents[name] === key && !groupedNames.includes(name)).length
     return (
       <div key={`association:${key}`} className="project-index-row book-container-row"
         role="button" tabIndex={0} aria-expanded={expanded}
