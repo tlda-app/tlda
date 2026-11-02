@@ -106,6 +106,7 @@ interface CanvasClipPanelProps {
   wmSurface?: CanvasClipWMSurface
   fullViewport?: boolean
   disableCulling?: boolean
+  fullDetail?: boolean
   shapePredicate?: (shape: TLShape) => boolean
   customGestureActiveRef?: { current: boolean }
   requestedShapeIds?: string[]
@@ -164,6 +165,7 @@ export function CanvasClipPanel({
   wmSurface,
   fullViewport = false,
   disableCulling = false,
+  fullDetail = false,
   readOnly = false,
   onEditorMount,
   requestedShapeIds,
@@ -617,7 +619,7 @@ export function CanvasClipPanel({
   if (!bounds && !wmSurface) return null
 
   const viewportEl = (
-    <VisibilityViewportProvider viewportId={viewportId} keepMounted={disableCulling}>
+    <VisibilityViewportProvider viewportId={viewportId} keepMounted={disableCulling} fullDetail={fullDetail}>
       <TldrawViewport
         id={viewportId}
         camera={camera}

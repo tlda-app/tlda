@@ -18,12 +18,17 @@ export type VisibilityViewportId = TLViewportId
 interface VisibilityViewportContextValue {
   viewportId?: VisibilityViewportId
   keepMounted?: boolean
+  fullDetail?: boolean
 }
 
 const VisibilityViewportContext = createContext<VisibilityViewportContextValue>({})
 
 export function useVisibilityViewportId(): VisibilityViewportId | undefined {
   return useContext(VisibilityViewportContext).viewportId
+}
+
+export function useViewportFullDetail(): boolean {
+  return useContext(VisibilityViewportContext).fullDetail ?? false
 }
 
 const FLEET_HUD_OPEN_BODY_CLASS = 'fleet-hud-open'
@@ -62,13 +67,15 @@ export function FleetHudRenderGate({ children, shapeType }: { children: ReactNod
 export function VisibilityViewportProvider({
   viewportId,
   keepMounted = false,
+  fullDetail = false,
   children,
 }: {
   viewportId?: VisibilityViewportId
   keepMounted?: boolean
+  fullDetail?: boolean
   children: ReactNode
 }) {
-  return createElement(VisibilityViewportContext.Provider, { value: { viewportId, keepMounted } }, children)
+  return createElement(VisibilityViewportContext.Provider, { value: { viewportId, keepMounted, fullDetail } }, children)
 }
 
 export function getOptionalVisibilityViewport(editor: Editor, viewportId: TLViewportId) {

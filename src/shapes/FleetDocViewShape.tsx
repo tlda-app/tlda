@@ -814,6 +814,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
             panelWidth={w}
             maxHeightFraction={1}
             readOnly
+            fullDetail={documentView}
             wheelToMain={documentView}
             viewportId={docviewSurface.viewportId}
             wmSurface={{ wm: docviewSurface.wm, surfaceId: docviewSurface.surfaceId, layerId: docviewSurface.layerId }}

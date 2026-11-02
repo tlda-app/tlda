@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import vm from 'node:vm'
+import { JSDOM } from 'jsdom'
 import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
 import { EMBEDDED_PAGE_CHROME_CSS } from '../../shared/html-snapshot-resources.mjs'
 
@@ -92,5 +93,41 @@ test('every published executable is inert on a plain visit and active on a canva
         assert.equal(touched, embedded, 'plain visits have no effects; the same script must activate for a canvas request')
       }
     }
+  }
+})
+
+test('app deck resize notifications reach wrapper subscribers without re-entering window layout', () => {
+  const html = '<html><head></head><body class="quarto"><div class="reveal"></div></body></html>'
+  const output = injectSlidesBridge(html)
+  const head = [...output.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .map(match => match[1]).find(script => script.includes('Object.keys(sessionStorage)'))
+  assert.ok(head, 'the actual pre-initialize head script must be exercised')
+  for (const appDeck of [true, false]) {
+    const dom = new JSDOM(html, { url: `https://example.test/deck${appDeck ? '?_tldaDeck=1' : ''}`, runScripts: 'outside-only' })
+    new vm.Script(head).runInContext(dom.getInternalVMContext())
+    const { window } = dom
+    const wrapper = window.document.querySelector('.reveal')
+    window.Reveal = { getRevealElement: () => wrapper }
+    let windowLayouts = 0, wrapperNotifications = 0
+    wrapper.addEventListener('resize', () => { wrapperNotifications += 1 })
+    window.addEventListener('resize', () => {
+      windowLayouts += 1
+      // The measured Reveal path emits a bubbling layout notification from
+      // the wrapper. Bound the counterfactual recursion so a regression fails.
+      if (windowLayouts < 3) wrapper.dispatchEvent(new window.Event('resize', { bubbles: true }))
+    })
+    window.dispatchEvent(new window.Event('resize'))
+    assert.equal(windowLayouts, appDeck ? 1 : 3)
+    assert.equal(wrapperNotifications, appDeck ? 1 : 2,
+      'the wrapper subscribers still receive the layout notification')
+    const unrelated = window.document.createElement('div')
+    window.document.body.appendChild(unrelated)
+    let unrelatedNotifications = 0
+    window.addEventListener('resize', event => {
+      if (event.target === unrelated) unrelatedNotifications += 1
+    })
+    unrelated.dispatchEvent(new window.Event('resize', { bubbles: true }))
+    assert.equal(unrelatedNotifications, 1, 'unrelated element events still reach window subscribers')
+    dom.window.close()
   }
 })

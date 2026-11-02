@@ -3220,6 +3220,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 const SLIDES_HEAD_SCRIPT = `
 <script>
 (function() {
+  // Reveal's layout notification bubbles from its wrapper. It is not a native
+  // window resize: feeding it back into Reveal's window listener re-enters
+  // layout. Install before Reveal binds, while retaining wrapper subscribers.
+  if (new URLSearchParams(window.location.search).get('_tldaDeck') === '1') {
+    window.addEventListener('resize', function(event) {
+      if (typeof Reveal !== 'undefined' && Reveal.getRevealElement &&
+          event.target === Reveal.getRevealElement()) event.stopImmediatePropagation();
+    });
+  }
   try {
     Object.keys(sessionStorage).forEach(function(k) {
       if (k.indexOf('reveal') !== -1 || k.indexOf('Reveal') !== -1) {

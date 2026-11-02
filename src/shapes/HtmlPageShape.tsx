@@ -31,7 +31,7 @@ import {
   recordHtmlNavigationStart,
 } from '../html-page-navigation-history'
 import { spatialLodLevelForZoom } from '../spatialDocumentWorld'
-import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId } from './useIsInViewport'
+import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId, useViewportFullDetail } from './useIsInViewport'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { deckLayout, deckArrangementOptions, DECK_FRAME_OUTSET, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
 import { isDeckNavActive, isDeckPresentationActive, postDeckNavActive, slideIframe } from '../deckNavHandshake'
@@ -698,16 +698,18 @@ function SpatialLodHtmlPage({ shape }: { shape: any }) {
   const exporting = useContext(ExportPlayback)
   const editor = useEditor()
   const viewportId = useVisibilityViewportId()
+  const fullDetail = useViewportFullDetail()
   const level = useValue(
     `spatial-lod-html-${shape.id}`,
     () => {
+      if (fullDetail) return 'full' as const
       if (!viewportId && isDeckPresentationActive(editor, shape.id)) return 'full' as const
       if (!viewportId) return spatialLodLevelForZoom(editor.getZoomLevel())
       const viewport = getOptionalVisibilityViewport(editor, viewportId)
       if (!viewport) return 'map' as const
       return spatialLodLevelForZoom(viewport.camera.z)
     },
-    [editor, shape.id, viewportId],
+    [editor, shape.id, viewportId, fullDetail],
   )
   if (!exporting && level === 'map') {
     return <HTMLContainer><MapPagePlaceholder shape={shape} /></HTMLContainer>
