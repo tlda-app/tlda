@@ -1124,7 +1124,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
             <button
               className={'fleet-agents-spawn-btn' + (spawnInvalid ? ' is-disabled' : '')}
               title={spawnTooltip}
-              onPointerUp={(e) => {
+              onClick={(e) => {
                 e.stopPropagation()
                 submitSpawn()
               }}
