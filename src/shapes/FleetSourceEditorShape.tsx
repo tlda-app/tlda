@@ -58,7 +58,7 @@ import { clearChromeCondition, setChromeCondition } from '../chrome/conditions'
 import { htmlIframeElements } from '../htmlIframeRegistry'
 import { htmlDocumentHasSourceFile, htmlSourceLineAnchorAtCanvasPoint, htmlSourceLineCanvasPosition, type HtmlSourceLineAnchor } from '../htmlSourceAnchors'
 import { PDF_HEIGHT, PDF_WIDTH } from '../layoutConstants'
-import { getPref, subscribePref } from '../preferences'
+import { getPref, setPref, subscribePref } from '../preferences'
 import { readabilityStyleVars } from '../readabilityProfile'
 import { loadLookup, type LookupData } from '../synctexLookup'
 import {
@@ -490,7 +490,7 @@ type HtmlCenteringEditor = {
 // to the nearest marked line.
 const HTML_LINE_SEARCH = 60
 
-function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null | undefined, file: string, line: number, direction = 1, preferredShapeId?: string) {
+function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null | undefined, file: string, line: number, direction = 1, preferredShapeId?: string, followedSlide?: { current: string | null }) {
   if (!mainEditor || mainEditor.getCameraOptions?.().isLocked) return null
   const shapes = [...(mainEditor.getCurrentPageShapes?.() || [])]
   if (preferredShapeId) shapes.sort((a, b) => Number(b.id === preferredShapeId) - Number(a.id === preferredShapeId))
@@ -522,16 +522,20 @@ function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null |
   const deck = shape.props?.url?.includes('_tldaDeck=1')
   const horizontalDeck = deck && !shape.props?.url?.includes('_tldaWriting=1')
   if (deck && positioned.slide) {
-    const { indexh, indexv, fragmentCount } = positioned.slide
+    const { indexh, indexv } = positioned.slide
     const target = htmlIframeElements.get(shape.id)?.contentWindow
+    const key = `${shape.id}:${indexh}:${indexv}`
+    // Moving within one slide must preserve both its framing and the manual
+    // fragment position. Follow changes slides only at a source boundary.
+    if (followedSlide?.current === key) return positioned
+    if (followedSlide) followedSlide.current = key
     target?.postMessage({ type: 'tlda-slide-goto', indexh, indexv }, '*')
-    if (fragmentCount !== undefined) {
-      target?.postMessage({ type: 'tlda-fragment-goto', indexh, indexv, current: fragmentCount }, '*')
-    }
   }
   mainEditor.setCamera?.({
     x: horizontalDeck ? -positioned.canvasX + viewportW / (2 * camera.z) : camera.x,
-    y: horizontalDeck ? camera.y : -positioned.canvasY + viewportH / (2 * camera.z),
+    y: deck && positioned.slide
+      ? -positioned.slide.canvasTop + 40 / camera.z
+      : -positioned.canvasY + viewportH / (2 * camera.z),
     z: camera.z,
   }, { animation: { duration: 0 } })
   return positioned
@@ -579,6 +583,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const doc = useContext(ProjectContext)
   const styleVars = useFleetStyleVars()
   const useVim = useSyncExternalStore(subscribeVimMode, getVimMode)
+  const followSource = useSyncExternalStore(subscribePref, () => getPref('source-editor-follow'))
   const containerRef = useRef<HTMLDivElement>(null)
   const cmHostRef = useRef<HTMLDivElement>(null)
   const cmViewRef = useRef<EditorView | null>(null)
@@ -605,6 +610,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   } as TrackedSourceAnchor))
   const trackedAnchorRef = useRef(trackedAnchor)
   const sourceScrollUntilRef = useRef(0)
+  const followedSlideRef = useRef<string | null>(null)
   const sourceScrollRafRef = useRef<number | null>(null)
   const sourceDrivenPositionRef = useRef<string | null>(null)
   const [vimMode, setVimModeState] = useState('normal')
@@ -1694,6 +1700,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   }
   const handleWheel = (e: any) => {
     stopEventPropagation(e)
+    if (!followSource) return
     if (e.ctrlKey || !e.deltaY) return
     const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
     const currentLine = trackedAnchor.line || sourceWindowRef.current.targetLine || shape.props.line || 1
@@ -1708,11 +1715,13 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     sourceScrollUntilRef.current = Date.now() + 500
   }
   const handleSourceScroll = (e: any) => {
+    if (!followSource) return
     const view = cmViewRef.current
     if (!view || e.target !== view.scrollDOM || Date.now() >= sourceScrollUntilRef.current) return
     if (sourceScrollRafRef.current !== null) cancelAnimationFrame(sourceScrollRafRef.current)
     sourceScrollRafRef.current = requestAnimationFrame(() => {
       sourceScrollRafRef.current = null
+      if (!getPref('source-editor-follow')) return
       const view = cmViewRef.current
       if (!view || statusRef.current === 'dirty' || statusRef.current === 'syncing') return
       const rect = view.scrollDOM.getBoundingClientRect()
@@ -1721,7 +1730,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       const line = atEnd ? view.state.doc.lines : view.state.doc.lineAt(block.from).number
       const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
       const originatingShapeId = htmlSourceAnchorForViewport(mainEditor)?.shapeId || trackedAnchorRef.current.shapeId
-      const htmlEntry = centerDocumentOnHtmlSourceLine(mainEditor, file, line, atEnd ? -1 : 1, originatingShapeId)
+      const htmlEntry = centerDocumentOnHtmlSourceLine(mainEditor, file, line, atEnd ? -1 : 1, originatingShapeId, followedSlideRef)
       if (!htmlEntry) return
       // Do not feed this camera move back through scrollIntoView. The user's
       // native scroll (and selection) remains authoritative.
@@ -2010,7 +2019,20 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       onWheel={handleWheel}
       onScrollCapture={handleSourceScroll}
     >
-      <FleetPanelButtonGroup editor={editor} shape={shape} />
+      <FleetPanelButtonGroup editor={editor} shape={shape}>
+        <button
+          type="button"
+          className={`fleet-layout-btn${followSource ? ' active' : ''}`}
+          aria-label="Follow editor scrolling"
+          aria-pressed={followSource}
+          onPointerDown={stopEventPropagation}
+          onClick={() => {
+            followedSlideRef.current = null
+            setPref('source-editor-follow', !followSource)
+          }}
+          title="Follow editor scrolling"
+        >↳</button>
+      </FleetPanelButtonGroup>
       {showVersionPicker && (
         <label
           className="fleet-source-editor-version-picker"

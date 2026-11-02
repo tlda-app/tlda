@@ -31,6 +31,7 @@ function variantContentW(
   gap: number,
 ): number {
   if (variant === 'single-chat') return singleChatViewportPanelSize(vp).w
+  if (variant === 'writing') return vp.w - 32
   if (variant === 'two-chat') return columnW * 2 + gap
   // Every layout's document-adjacent column is THE inner column, and it is one
   // width. Skip, 2026-08-25: "all inner column widths are supposed to be the

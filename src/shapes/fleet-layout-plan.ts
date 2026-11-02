@@ -4,7 +4,7 @@ import { singleChatViewportPanelSize } from './fleet-layout-sizing'
 import type { Axis } from './document-flow-axis'
 import type { FleetNudgeGridGuide } from './fleet-nudge-grid'
 
-export type FleetLayoutVariant = 'single-chat' | 'two-chat' | '3-col' | '2x2' | 'big-chat' | 'both-margins'
+export type FleetLayoutVariant = 'single-chat' | 'two-chat' | '3-col' | '2x2' | 'big-chat' | 'both-margins' | 'writing'
 
 export type FleetLayoutShapePlan = {
   id: string
@@ -124,6 +124,24 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
     makeSlotId,
     filters: [filter1, filter2, filter3, filter4],
   } = input
+
+  if (variant === 'writing') {
+    const width = Math.max(1, Math.floor((input.viewport.w - 32 - gap) / 2))
+    return {
+      shapes: [
+        panelShape('fleet-docview', {
+          id: makeSlotId('docview'), x: anchorX, y: anchorY, isLocked: false,
+          props: { w: width, h: totalH, sources: '["document"]', title: 'Document' },
+        }, myId, myDevice),
+        panelShape('fleet-source-editor', {
+          id: makeSlotId('source-editor'), x: anchorX + width + gap, y: anchorY, isLocked: false,
+          props: { w: width, h: totalH, file: '', line: 1, title: 'Source' },
+        }, myId, myDevice),
+      ],
+      dispatchHudReset: false,
+      permanentGuides: [],
+    }
+  }
 
   if (variant === 'single-chat') {
     const size = singleChatViewportPanelSize(input.viewport)

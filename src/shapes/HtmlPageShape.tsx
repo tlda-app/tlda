@@ -33,7 +33,7 @@ import { spatialLodLevelForZoom } from '../spatialDocumentWorld'
 import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId } from './useIsInViewport'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { deckLayout, deckArrangementOptions, DECK_FRAME_OUTSET, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
-import { isDeckNavActive, isDeckPresentationActive, postDeckNavActive } from '../deckNavHandshake'
+import { isDeckNavActive, isDeckPresentationActive, postDeckNavActive, slideIframe } from '../deckNavHandshake'
 import { clearHtmlTextSelection, recordHtmlTextSelection } from '../htmlSelection'
 import { attachRglFigureSync } from '../rglFigureSync'
 import { attachCanvasMarksInput } from '../canvasMarksInput'
@@ -1093,6 +1093,16 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
   // when multiple postMessages arrive between React re-renders
   useEffect(() => {
     const handler = (e: MessageEvent) => {
+      // A DocView is another viewport of this deck. Mirror the canonical
+      // frame's confirmed fragment state, so the clicker advances the copy
+      // the writer can actually see as well as the canvas behind the HUD.
+      if (viewportId && e.data?.type === 'tlda-fragment-state' && e.data.shapeId === shape.id &&
+          e.source === slideIframe(shape.id)?.contentWindow && e.source !== iframeRef.current?.contentWindow) {
+        iframeRef.current?.contentWindow?.postMessage({
+          type: 'tlda-fragment-goto', indexh: e.data.indexh, indexv: e.data.indexv, current: e.data.current,
+        }, '*')
+        return
+      }
       // Only this copy's own frame speaks to it. Every frame showing this page
       // posts under the same shape id, so the id alone let each copy act on
       // the other's reports.
@@ -1599,7 +1609,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         const step = Number(e.data.current) || 0
         const indexh = Number(e.data.indexh) || 0
         const indexv = Number(e.data.indexv) || 0
-        htmlFrameAddresses.set(shape.id, { indexh, indexv, current: step })
+        if (ownsPageLayout) htmlFrameAddresses.set(shape.id, { indexh, indexv, current: step })
         if (step > 0) htmlFragmentStates.set(shape.id, { step, indexh, indexv })
         // Restore after a same-document reload: the fresh document reports
         // frame zero even though the presenter was further in. Replay the

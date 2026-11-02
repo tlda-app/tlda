@@ -851,6 +851,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
         PageMenu: null,
         SharePanel: null,
         MainMenu: null,
+        CursorChatBubble: null,
         // Phone: drop the TLDraw/Format toolbar entirely — most tools aren't usable
         // on a phone (Skip's call). The phone control scheme is the bottom-right
         // button cluster instead. iPad/tablet presentation keeps normal chrome.
@@ -1013,6 +1014,10 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
 
   // Override toolbar to replace note with math-note
   const overrides = useMemo(() => ({
+    actions: (_editor: Editor, actions: any) => {
+      delete actions['open-cursor-chat']
+      return actions
+    },
     tools: (_editor: Editor, tools: any) => {
       // Add math-note tool definition
       tools['math-note'] = {

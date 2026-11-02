@@ -66,6 +66,7 @@ const LAYOUT_PRESETS: { id: LayoutId; title: string }[] = [
   { id: '2x2', title: '2×2: agents + search | four chats' },
   { id: 'big-chat', title: 'Big chat: large chat over source editor' },
   { id: 'both-margins', title: 'Both margins: chat + docview | document | source editor' },
+  { id: 'writing', title: 'Writing: document viewer | source editor' },
 ]
 
 /** Mini SVG diagram showing the layout arrangement */
@@ -106,6 +107,12 @@ function LayoutIcon({ id, size = 20 }: { id: LayoutId; size?: number }) {
   )
 
   const layouts: Record<LayoutId, React.JSX.Element> = {
+    'writing': (
+      <>
+        <rect x={0} y={0} width={s * 0.48} height={s} rx={r} fill={dv} opacity={0.5} />
+        {editorEl(s * 0.52, 0, s * 0.48, s)}
+      </>
+    ),
     'single-chat': (
       <>
         <rect x={s*0.18} y={s*0.12} width={s*0.42} height={s*0.76} rx={r} fill={ch} />

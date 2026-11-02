@@ -2548,6 +2548,26 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       return;
     }
 
+    // App deck views retain figure descriptions for assistive technology,
+    // without the visible hover payloads carried by existing builds.
+    if (deckMode) {
+      document.querySelectorAll('[data-tip], [title]').forEach(function(node) {
+        if (!node.closest('figure, .r-stack, .cell-output-display') &&
+            !node.matches('img, svg, canvas, video') &&
+            !node.querySelector('figure, .r-stack, img, svg, canvas, video')) return;
+        var title = node.getAttribute('title');
+        if (title && !node.hasAttribute('aria-label')) node.setAttribute('aria-label', title);
+        node.removeAttribute('data-tip');
+        node.removeAttribute('title');
+      });
+      document.querySelectorAll('figure svg > title, .cell-output-display svg > title').forEach(function(title) {
+        var description = document.createElementNS('http://www.w3.org/2000/svg', 'desc');
+        Array.from(title.attributes).forEach(function(attribute) { description.setAttribute(attribute.name, attribute.value); });
+        description.textContent = title.textContent;
+        title.replaceWith(description);
+      });
+    }
+
     // MathJax can lay out the scroll-view deck after navigation has settled.
     // Reveal collapses stretch figures during that pass; restore them before
     // it returns so a capture cannot paint between layout and a later timer.

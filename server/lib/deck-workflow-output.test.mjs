@@ -16,17 +16,11 @@ const HTML = `<!DOCTYPE html><html><body>
 </div></div>
 </body></html>`
 
-function tipDecode(s) {
-  const b64 = s.replace(/-/g, '+').replace(/_/g, '/')
-  return Buffer.from(b64, 'base64').toString('utf8')
-}
-
-test('figure descriptions leave slide layout but stay reachable as hover tips', () => {
+test('figure descriptions leave slide layout but remain accessible without hover tips', () => {
   const out = associateFigureDescriptions(HTML)
   assert.match(out, /class="figure-description"[^>]*style="[^"]*position:\s*absolute[^"]*clip-path:\s*inset\(50%\)/, 'description is visually hidden but stays in the accessibility tree')
-  const tip = out.match(/data-tip="([^"]+)"/)?.[1]
-  assert.ok(tip, 'figure carries a data-tip payload')
-  assert.equal(tipDecode(tip), 'Two dots mark the 2020 rates.')
+  assert.doesNotMatch(out, /data-tip=/, 'figure has no visible hover payload')
+  assert.match(out, /Two dots mark the 2020 rates\./, 'description text is retained')
   assert.match(out, /aria-describedby="tlda-figure-description-1"/, 'aria association preserved')
   assert.match(out, /Visible text stays\./, 'unrelated slide content untouched')
 })

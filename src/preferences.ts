@@ -142,6 +142,7 @@ const DEFAULTS = {
   // mode; this is the third boundary, for when you stop without doing either.
   // Seconds of no typing before the editor commits on its own.
   'source-write-idle-sec': 4 as number,
+  'source-editor-follow': true as boolean,
   // Preferences panel disclosure state. Kept server-backed so touch-only
   // devices don't need localStorage access to recover usable panel space.
   'prefs-open-sections': ['account', 'appearance', 'voice', 'radio'] as string[],

@@ -69,3 +69,17 @@ test('big-chat source remains intentionally above the deck without clamping', ()
   assert.equal(source.y + source.h, 15)
   assert.ok(projected.every(shape => shape.y + shape.h <= 15))
 })
+
+test('writing places only a document viewer left of a full-height source editor', () => {
+  for (const flow of ['x', 'y']) {
+    const shapes = layout('writing', flow, 80000)
+    assert.deepEqual(shapes.map(shape => shape.type), ['fleet-docview', 'fleet-source-editor'])
+    const [viewer, source] = shapes
+    assert.ok(viewer.x + viewer.props.w < source.x)
+    assert.equal(viewer.y, source.y)
+    assert.equal(viewer.props.h, source.props.h)
+    assert.equal(viewer.props.sources, '["document"]')
+    assert.ok(viewer.props.w + source.props.w + 12 <= 1200)
+    assert.deepEqual(project(shapes, flow), project(layout('writing', flow, 0), flow), 'owner lane does not change screen placement')
+  }
+})

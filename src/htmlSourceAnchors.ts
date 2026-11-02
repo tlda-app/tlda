@@ -330,7 +330,7 @@ export function htmlSourceLineCanvasPosition(
   file?: string,
 ): (Extract<HtmlSourceLineAnchor, { anchored: true }> & {
   canvasX: number; canvasY: number
-  slide?: { indexh: number; indexv: number; fragmentCount?: number }
+  slide?: { indexh: number; indexv: number; canvasTop: number; fragmentCount?: number }
 }) | Exclude<HtmlSourceLineAnchor, { anchored: true }> | null {
   const context = htmlAnchorContext(shape, bounds)
   if (!context) return null
@@ -385,6 +385,7 @@ export function htmlSourceLineCanvasPosition(
     ...(section ? { slide: {
       indexh: Number(section.getAttribute('data-index-h')),
       indexv: Number(section.getAttribute('data-index-v') || 0),
+      canvasTop: context.pageY + (slideRect?.top ?? rect.top) * (context.pageH / (context.iframeH || context.pageH || 1)),
       ...(fragmentIndex !== null && fragmentIndex !== undefined ? { fragmentCount: Number(fragmentIndex) + 1 } : {}),
     } } : {}),
   }

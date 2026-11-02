@@ -33,9 +33,7 @@ export function prepareWalkthroughRender(projectDir, root) {
 
 /** Associate the existing description with the whole realized figure/sequence.
  * Patch opening tags only: do not serialize or restyle unrelated authored HTML.
- * Descriptions leave slide layout (Skip: plot descriptions as tooltips, not
- * visible slide text) and ride on their figures as data-tip payloads for the
- * deck extension's existing hover script, in its unpadded base64url encoding.
+ * Descriptions leave slide layout and remain as nonvisual accessibility text.
  */
 export function associateFigureDescriptions(html) {
   if (!html.includes('figure-description')) return html
@@ -65,14 +63,10 @@ export function associateFigureDescriptions(html) {
     for (const [slide, descriptions] of groups) {
       const candidates = [...slide.querySelectorAll('figure, .r-stack, img, svg, canvas, video')]
         .filter(node => !descriptions.some(description => description.node.contains(node)) && node.closest('section') === slide)
-      const tipText = descriptions.map(d => (d.node.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n\n')
       for (const figure of candidates.filter(node => !candidates.some(parent => parent !== node && parent.contains(node)))) {
         const ids = new Set((figure.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean))
         descriptions.forEach(description => ids.add(description.id))
         setAttribute(figure, 'aria-describedby', [...ids].join(' '))
-        if (tipText && !figure.hasAttribute('data-tip')) {
-          setAttribute(figure, 'data-tip', Buffer.from(tipText, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''))
-        }
         if (figure.classList.contains('r-stack') && !figure.hasAttribute('role')) setAttribute(figure, 'role', 'figure')
       }
     }

@@ -802,7 +802,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   const containerStyle: React.CSSProperties = {
     position: 'fixed',
     inset: 0,
-    zIndex: 999,
+    zIndex: 'var(--tlda-z-top-control)',
     pointerEvents: 'none',
     userSelect: 'none',
     WebkitUserSelect: 'none',

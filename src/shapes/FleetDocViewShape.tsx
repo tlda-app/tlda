@@ -28,7 +28,7 @@ import {
 import { fleetDocviewProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import type { Editor, TLPageId } from 'tldraw'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { CanvasClipPanel, type ClipBounds } from '../CanvasClipPanel'
+import { CanvasClipPanel, dispatchMainCanvasWheel, type ClipBounds } from '../CanvasClipPanel'
 import { ProjectContext } from '../PanelContext'
 import { useBook } from '../BookContext'
 import { PDF_HEIGHT } from '../layoutConstants'
@@ -55,7 +55,7 @@ const DEFAULT_W = 300
 const DEFAULT_H = 250
 const DEFAULT_REF_SOURCES = '["ref"]'
 
-const ALL_SOURCES = ['ref', 'proof', 'errors'] as const
+const ALL_SOURCES = ['ref', 'proof', 'errors', 'document'] as const
 type Source = typeof ALL_SOURCES[number]
 function parseSources(s: string | undefined): Source[] {
   try {
@@ -177,7 +177,8 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
     targetShapeId: targetShapeIdRaw,
     useFullBounds: useFullBoundsRaw,
   } = shape.props
-  const targetShapeId = resolveDocViewTargetShapeId({
+  const documentView = parseSources(sourcesRaw).includes('document')
+  const targetShapeId = documentView ? '' : resolveDocViewTargetShapeId({
     format: doc?.format,
     pages: doc?.pages || [],
     page,
@@ -287,28 +288,31 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
   // Track main editor viewport for proof source — useValue can't track cross-editor
   // reactive reads, so poll the main editor's viewport on camera changes.
   const [mainViewportY, setMainViewportY] = useState(0)
+  const [documentBounds, setDocumentBounds] = useState<ClipBounds | null>(null)
   useEffect(() => {
-    if (!sources.includes('proof') || !mainEditor) return
+    if ((!sources.includes('proof') && !documentView) || !mainEditor) return
     const update = () => {
       const vp = mainEditor.getViewportPageBounds()
       setMainViewportY(vp.y + vp.h / 2)
+      if (documentView) setDocumentBounds({ x: vp.x, y: vp.y, w: vp.w, h: vp.h })
     }
     update()
     // Listen for ANY store change and check if camera moved —
     // camera record keys vary across tldraw versions
-    let lastCamY = mainEditor.getCamera().y
+    let lastCamera = mainEditor.getCamera()
     const unsub = mainEditor.store.listen(() => {
       const cam = mainEditor.getCamera()
-      if (cam.y !== lastCamY) {
-        lastCamY = cam.y
+      if (cam.x !== lastCamera.x || cam.y !== lastCamera.y || cam.z !== lastCamera.z) {
+        lastCamera = cam
         update()
       }
     })
     return unsub
-  }, [mainEditor, sourcesRaw])
+  }, [mainEditor, sourcesRaw, documentView])
 
   // --- Compute display bounds (priority: errors > ref > proof) ---
   const bounds = useValue('docview-bounds', (): ClipBounds | null => {
+    if (documentView) return documentBounds
     // Errors: highest priority when active
     if (doc?.pages?.length && sources.includes('errors') && resolvedErrors.length > 0) {
       const item = resolvedErrors[Math.min(errorIndex, resolvedErrors.length - 1)]
@@ -391,7 +395,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
 
     // Only ref, no proof source
     return refBounds
-  }, [doc, sources, label, page, yTop, yBottom, proofInfo, mainEditor, mainViewportY, resolvedErrors, errorIndex, targetShapeBounds])
+  }, [doc, sources, label, page, yTop, yBottom, proofInfo, mainEditor, mainViewportY, resolvedErrors, errorIndex, targetShapeBounds, documentView, documentBounds])
 
   // Prefetch SVG for the page the bounds point to — the clip panel needs it
   // loaded in svgTextStore even if the page is outside the main viewport.
@@ -429,6 +433,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
   }, [boundsPageIdx, doc])
 
   const activeSource: Source | null =
+    documentView ? 'document' :
     (sources.includes('errors') && resolvedErrors.length > 0) ? 'errors' :
     (sources.includes('ref') && (label || page > 0)) ? 'ref' :
     sources.includes('proof') ? 'proof' : null
@@ -469,6 +474,13 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
 
   const docviewSurface = useMemo<FleetDocviewSurfaceState | null>(() => {
     if (!mainEditor || !bounds) return null
+    if (documentView) {
+      return createFleetDocviewSurface({
+        wm: getEditorWMCore(mainEditor), shapeId: shape.id,
+        bounds, pageBounds: bounds, panelWidth: w, panelHeight: panelH,
+        userId: shape.props.userId, deviceId: shape.props.deviceId, source: 'document',
+      })
+    }
     if (targetShapeId && targetShapePageBounds) {
       return createFleetDocviewSurface({
         wm: getEditorWMCore(mainEditor),
@@ -498,7 +510,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
       deviceId: shape.props.deviceId,
       source: activeSource,
     })
-  }, [mainEditor, shape.id, shape.props.userId, shape.props.deviceId, bounds, targetShapeId, targetShapePageBounds, boundsPageIdx, doc, w, panelH, activeSource])
+  }, [mainEditor, shape.id, shape.props.userId, shape.props.deviceId, bounds, targetShapeId, targetShapePageBounds, boundsPageIdx, doc, w, panelH, activeSource, documentView])
 
   // No unmount cleanup: the layer is keyed by `shape.id` in the editor-scoped
   // core, so it belongs to the shape and not to this renderer. The fleet HUD
@@ -520,6 +532,12 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
       className={`fleet-docview fleet-shape${strokeActive ? ' fleet-stroke-active' : ''}`}
       style={{ width: w, height: h, position: 'relative' }}
       onPointerDown={stopEventPropagation}
+      onWheelCapture={documentView ? event => {
+        if (!mainEditor || !(event.target as HTMLElement).closest('.fleet-docview-body')) return
+        event.preventDefault()
+        event.stopPropagation()
+        dispatchMainCanvasWheel(mainEditor, event.nativeEvent)
+      } : undefined}
     >
       {/* Sources filter overlay — covers the whole shape */}
       {showSources && (
@@ -551,7 +569,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
                 }}
               />
               <span>
-                {src === 'ref' ? 'References' : src === 'proof' ? 'Proof tracker' : 'Build errors'}
+                {src === 'ref' ? 'References' : src === 'proof' ? 'Proof tracker' : src === 'document' ? 'Current document' : 'Build errors'}
               </span>
             </label>
           ))}
@@ -794,7 +812,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
       >
         {replaying ? (
           <DocViewSpacetimeBody playback={playback} height={panelH} />
-        ) : bounds && docviewSurface && mainEditor && (targetShapeId || svgReady) ? (
+        ) : bounds && docviewSurface && mainEditor && (documentView || targetShapeId || svgReady) ? (
           <CanvasClipPanel
             mainEditor={mainEditor}
             bounds={bounds}

@@ -58,7 +58,7 @@ function isEditableWheelTarget(target: Element) {
   return !!target.closest('input, textarea, select, button, a, [contenteditable="true"], [role="button"]')
 }
 
-function dispatchMainCanvasWheel(mainEditor: Editor, e: WheelEvent) {
+export function dispatchMainCanvasWheel(mainEditor: Editor, e: WheelEvent) {
   mainEditor.focus({ focusContainer: false })
   mainEditor.dispatch({
     type: 'wheel',
