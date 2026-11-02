@@ -455,6 +455,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     var pictureLayoutRequest = includePictureLayout === true;
     var intrinsicGraphicText = 'svg,canvas,.modebar,.plotly-notifier';
     var intrinsicMathText = 'math,.katex,.MathJax,.MathJax_Display,mjx-container';
+    var renderedMathSelector = '.katex-display, .katex, .math.display, .MathJax, .MathJax_Display, mjx-container, math';
     function isVisibleLayoutElement(element) {
       for (var current = element; current; current = current.parentElement) {
         var currentStyle = getComputedStyle(current);
@@ -479,6 +480,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     }
     function visibleDomText(element, fragmentBoundary) {
       var values = [];
+      var mathWithVisibleText = new Set();
       var walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
       var node;
       while ((node = walker.nextNode())) {
@@ -490,12 +492,30 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         range.selectNodeContents(node);
         if (!Array.from(range.getClientRects()).some(function(rect) { return rect.width > 1 && rect.height > 1; })) continue;
         values.push(value);
+        for (var current = owner; current; current = current.parentElement) {
+          if (current.matches && current.matches(renderedMathSelector)) mathWithVisibleText.add(current);
+          if (current === element) break;
+        }
+      }
+      var mathNodes = (element.matches && element.matches(renderedMathSelector) ? [element] : [])
+        .concat(Array.from(element.querySelectorAll(renderedMathSelector)));
+      for (var mathIndex = 0; mathIndex < mathNodes.length; mathIndex++) {
+        var math = mathNodes[mathIndex];
+        if (!isVisibleLayoutElement(math) || mathWithVisibleText.has(math)) continue;
+        if (fragmentBoundary && math.closest && math.closest('.fragment.visible') !== fragmentBoundary) continue;
+        var outerMath = math.parentElement && math.parentElement.closest ? math.parentElement.closest(renderedMathSelector) : null;
+        if (outerMath) continue;
+        var outerGraphic = math.parentElement && math.parentElement.closest ? math.parentElement.closest(intrinsicGraphicText) : null;
+        if (outerGraphic) continue;
+        var mathRect = math.getBoundingClientRect ? math.getBoundingClientRect() : null;
+        if (!mathRect || !(mathRect.width > 1 && mathRect.height > 1)
+            || !Number.isFinite(mathRect.top) || !Number.isFinite(mathRect.bottom)) continue;
+        values.push('[visible standalone math; rendered glyph text unavailable]');
       }
       return values.join(' ').replace(/\\s+/g, ' ').trim();
     }
     function visibleTextLayoutRects() {
       var rects = [];
-      var mathSelector = '.katex-display, .katex, .math.display, .MathJax, .MathJax_Display, mjx-container, math';
       var mathWithVisibleText = new Set();
       var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       var textNode;
@@ -516,7 +536,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         });
         if (visibleRects.length) {
           for (var current = owner; current; current = current.parentElement) {
-            if (current.matches && current.matches(mathSelector)) mathWithVisibleText.add(current);
+            if (current.matches && current.matches(renderedMathSelector)) mathWithVisibleText.add(current);
             if (current === root) break;
           }
         }
@@ -524,11 +544,11 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       // MathJax's SVG output can have no text node with a rendered range.
       // Its visible container box is the text bound in that case. Prefer one
       // outer math box and skip math SVGs when pictures are measured below.
-      var mathNodes = root.querySelectorAll(mathSelector);
+      var mathNodes = root.querySelectorAll(renderedMathSelector);
       for (var mathIndex = 0; mathIndex < mathNodes.length; mathIndex++) {
         var math = mathNodes[mathIndex];
         if (!isVisibleLayoutElement(math) || mathWithVisibleText.has(math)) continue;
-        var outerMath = math.parentElement && math.parentElement.closest ? math.parentElement.closest(mathSelector) : null;
+        var outerMath = math.parentElement && math.parentElement.closest ? math.parentElement.closest(renderedMathSelector) : null;
         if (outerMath && outerMath !== root) continue;
         var mathRect = math.getBoundingClientRect ? math.getBoundingClientRect() : null;
         if (mathRect && mathRect.width > 1 && mathRect.height > 1 && Number.isFinite(mathRect.top) && Number.isFinite(mathRect.bottom)) {

@@ -50,9 +50,10 @@ or block a person from reading, editing, or building a deck.
 - Rendered text is not bold, and multiple text fragment groups do not remain
   visible together.
 - A figure fragment contains figures only. Visible DOM text inside it is
-  reported, including KaTeX/MathJax equations (also when MathJax renders an
-  equation as SVG). Text intrinsic to a containing SVG or canvas graphic is
-  excluded. Synchronized text may use a separate parallel fragment sequence.
+  reported, including KaTeX/MathJax equations. A visible standalone MathJax
+  container is reported even when it renders only SVG paths with no text nodes.
+  Text intrinsic to a containing SVG or canvas graphic is excluded. Synchronized
+  text may use a separate parallel fragment sequence.
 - Figure geometry is compared only for the same measured DOM identity (the
   containing figure element or the standalone visual element). Position or
   row/slot alone never establishes that two different elements are replacements;

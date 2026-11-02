@@ -70,6 +70,16 @@ test('a caller modifier applies to a simple plot-returning helper', () => {
   assert.deepEqual(issues, [])
 })
 
+test('a disallowed theme_set override inside a plot helper remains a violation beside an allowed theme', () => {
+  const issues = themeIssues('makeplot <- function() { theme_set(class.theme() + theme_bw()); ggplot(d) }; makeplot()')
+  assert.ok(issues.some(issue => issue.kind === 'violation'))
+})
+
+test('an allowed theme_set inside a plot helper remains accepted', () => {
+  const issues = themeIssues('makeplot <- function() { theme_set(class.theme()); ggplot(d) }; makeplot()')
+  assert.deepEqual(issues, [])
+})
+
 test('a later complete theme override is not hidden by an allowed modifier', () => {
   const issues = themeIssues('ggplot(d) + class.theme() + theme_bw()')
   assert.ok(issues.some(issue => issue.kind === 'violation'))
@@ -118,6 +128,15 @@ test('measured equation text inside a figure fragment fails the figure-only rule
     states: [state(1, [picture('figure', 1, 50, 50, 900, 200)], [{ index: '1', text: 'x = 2' }])],
   })
   assert.ok(result.issues.some(issue => issue.rule === 'figure-fragments' && issue.kind === 'violation'))
+})
+
+test('standalone path-only math evidence fails the figure-only rule', () => {
+  const marker = '[visible standalone math; rendered glyph text unavailable]'
+  const result = checkDeckStates({
+    slides: [{ index: 0, frames: 1 }],
+    states: [state(1, [picture('figure', 1, 50, 50, 900, 200)], [{ index: '1', text: marker }])],
+  })
+  assert.ok(result.issues.some(issue => issue.rule === 'figure-fragments' && issue.kind === 'violation' && issue.message.includes(marker)))
 })
 
 test('different identities at the same row and slot produce missing proof, not a movement violation', () => {

@@ -425,11 +425,9 @@ function findStaticThemeIssues(chunks) {
       issues.push({ kind: 'missing-proof', rule: 'plot-theme', where: `${def.file}:${def.line}`, message: `Function ${name} calls whitebg.theme(), but static source analysis cannot establish whether it contributes a complete plot theme or only a helper modifier.` })
     }
     for (const set of themeCalls(body)) {
-      if (set.theme === 'whitebg.theme' || (set.theme && !ALLOWED_THEMES.has(set.theme))) {
-        const uncertain = insideRanges(set.at, bodyDynamic) || callerUncertain
-        const finding = themeSetFinding(set, uncertain)
-        if (finding) issues.push({ ...finding, where: `${def.file}:${def.line}` })
-      }
+      const uncertain = insideRanges(set.at, bodyDynamic) || callerUncertain
+      const finding = themeSetFinding(set, uncertain)
+      if (finding) issues.push({ ...finding, where: `${def.file}:${def.line}` })
     }
     for (const call of calledNames(body)) {
       const nested = definitionBefore(call.name, use)

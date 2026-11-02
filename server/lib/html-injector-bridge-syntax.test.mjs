@@ -48,6 +48,102 @@ function injectedScripts() {
   return found
 }
 
+function renderedLineMeasurementBridge() {
+  const src = readFileSync(INJECTOR, 'utf8')
+  const marker = 'const RENDERED_LINE_MEASUREMENT_BRIDGE = `'
+  const start = src.indexOf(marker)
+  assert.notEqual(start, -1, 'RENDERED_LINE_MEASUREMENT_BRIDGE not found')
+  const contentStart = start + marker.length
+  const end = src.indexOf('\n`', contentStart)
+  assert.notEqual(end, -1, 'RENDERED_LINE_MEASUREMENT_BRIDGE is unterminated')
+  return new vm.Script('`' + src.slice(contentStart, end) + '`').runInNewContext({})
+}
+
+function fakeElement(tagName, classNames, rect) {
+  const classes = new Set(classNames)
+  return {
+    tagName: tagName.toUpperCase(),
+    classList: { contains: name => classes.has(name) },
+    parentElement: null,
+    matches(selector) {
+      return String(selector).split(',').some(part => {
+        const token = part.trim()
+        const tag = token.match(/^[a-z][a-z0-9-]*/i)?.[0]
+        const requiredClasses = [...token.matchAll(/\.([a-z0-9_-]+)/gi)].map(match => match[1])
+        return (!tag || tag.toLowerCase() === this.tagName.toLowerCase())
+          && requiredClasses.every(name => classes.has(name))
+      })
+    },
+    closest(selector) {
+      for (let current = this; current; current = current.parentElement) {
+        if (current.matches(selector)) return current
+      }
+      return null
+    },
+    contains(other) {
+      for (let current = other; current; current = current.parentElement) if (current === this) return true
+      return false
+    },
+    getBoundingClientRect() { return rect },
+    getAttribute() { return null },
+    querySelectorAll() { return [] },
+  }
+}
+
+function measurePathOnlyMath({ nestedInGraphic = false } = {}) {
+  const slideRect = { left: 0, top: 0, right: 1000, bottom: 600, width: 1000, height: 600 }
+  const html = fakeElement('html', [], slideRect)
+  const slide = fakeElement('section', ['present'], slideRect)
+  slide.parentElement = html
+  const figure = fakeElement('figure', [], { left: 40, top: 40, right: 960, bottom: 300, width: 920, height: 260 })
+  figure.parentElement = slide
+  const fragment = fakeElement('div', ['fragment', 'visible'], slideRect)
+  fragment.parentElement = figure
+  const image = fakeElement('img', [], { left: 50, top: 50, right: 950, bottom: 260, width: 900, height: 210 })
+  image.parentElement = fragment
+  const outerGraphic = nestedInGraphic ? fakeElement('svg', [], image.getBoundingClientRect()) : null
+  if (outerGraphic) outerGraphic.parentElement = fragment
+  const math = fakeElement('mjx-container', [], { left: 300, top: 100, right: 430, bottom: 132, width: 130, height: 32 })
+  math.parentElement = outerGraphic || fragment
+  const mathSvg = fakeElement('svg', [], math.getBoundingClientRect())
+  mathSvg.parentElement = math
+  const path = fakeElement('path', [], math.getBoundingClientRect())
+  path.parentElement = mathSvg
+  mathSvg.querySelectorAll = selector => selector === 'path' ? [path] : []
+
+  const mathSelector = '.katex-display, .katex, .math.display, .MathJax, .MathJax_Display, mjx-container, math'
+  const graphics = [image, ...(outerGraphic ? [outerGraphic] : []), mathSvg]
+  const query = selector => {
+    if (selector === mathSelector) return [math]
+    if (selector === 'img, svg, canvas') return graphics
+    return []
+  }
+  fragment.querySelectorAll = query
+  slide.querySelectorAll = selector => {
+    if (selector === 'h1, h2, h3, h4, li, p') return []
+    if (selector === '.fragment.visible') return [fragment]
+    if (selector === 'figure, .quarto-figure, .cell-output-display') return [figure]
+    return query(selector)
+  }
+  const document = {
+    body: slide,
+    documentElement: html,
+    title: 'MathJax path-only control',
+    querySelector: () => slide,
+    createTreeWalker: () => ({ nextNode: () => null }),
+  }
+  const window = { location: { href: 'https://deck.invalid/slide' }, addEventListener() {} }
+  const style = { display: 'block', visibility: 'visible', contentVisibility: 'visible', opacity: '1', fontWeight: '400' }
+  const script = `${renderedLineMeasurementBridge()}\ntldaMeasureRenderedLines(null, true, true)`
+  const measurement = new vm.Script(script).runInNewContext({
+    window,
+    document,
+    NodeFilter: { SHOW_TEXT: 4 },
+    getComputedStyle: () => style,
+  })
+  return { measurement, pathCount: mathSvg.querySelectorAll('path').length }
+}
+
 test('every injected script is syntactically valid JavaScript', () => {
   const scripts = injectedScripts()
   // A zero here would pass vacuously, which is the failure this whole file is
@@ -130,4 +226,15 @@ test('app deck resize notifications reach wrapper subscribers without re-enterin
     assert.equal(unrelatedNotifications, 1, 'unrelated element events still reach window subscribers')
     dom.window.close()
   }
+})
+
+test('a path-only standalone MathJax equation beside a figure is measured as figure-fragment text', () => {
+  const standalone = measurePathOnlyMath()
+  assert.equal(standalone.pathCount, 1)
+  assert.match(standalone.measurement.figureFragmentText[0]?.text || '', /visible standalone math/)
+  assert.match(standalone.measurement.visibleTextFragments[0]?.text || '', /rendered glyph text unavailable/)
+
+  const intrinsic = measurePathOnlyMath({ nestedInGraphic: true })
+  assert.equal(intrinsic.pathCount, 1)
+  assert.equal(intrinsic.measurement.figureFragmentText.length, 0)
 })
