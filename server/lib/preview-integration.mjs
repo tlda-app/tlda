@@ -13,7 +13,7 @@
  * alone, exactly like the trigger it replaces.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { cp, rm } from 'node:fs/promises'
+import { cp, readFile, rm, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -270,9 +270,9 @@ export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = []
   // the existing bridge. Each assembly starts from retained member output.
   for (const page of selectedPages) {
     const path = join(staticDir, page.file)
-    const html = readFileSync(path, 'utf8')
+    const html = await readFile(path, 'utf8')
     assertNoWalkthrough(html)
-    writeFileSync(path, page.variant === 'slides'
+    await writeFile(path, page.variant === 'slides'
       ? injectSlidesBridge(html, { publication: true })
       : injectBridge(html, '', '', { publication: true }))
   }
