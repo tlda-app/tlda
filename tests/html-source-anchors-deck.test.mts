@@ -37,7 +37,7 @@ test('deck anchors use the selected horizontal slide, source spans, and visible 
     assert.ok(source?.anchored)
     assert.equal(source.canvasX, 2020, 'source moves to the horizontal slide center')
     assert.equal(source.canvasY, 430, 'nested offsetTop is not the document position')
-    assert.deepEqual(source.slide, { indexh: 1, indexv: 2, fragmentCount: 1 })
+    assert.deepEqual(source.slide, { indexh: 1, indexv: 2, canvasTop: 30, fragmentCount: 1 })
     doc.querySelector('.fragment')!.classList.add('visible')
     const shown = htmlSourceLineAnchorAtCanvasPoint(shape, bounds, { x: 2020, y: 600 })
     assert.equal(shown?.anchored && shown.line, 110, 'revealed fragment becomes a reading anchor')
@@ -77,7 +77,7 @@ test('writing source spans use the originating view and accumulated overflowing 
     assert.equal(write.shapeId, shape.id)
     assert.equal(write.canvasX, -3500)
     assert.equal(write.canvasY, 5550)
-    assert.deepEqual(write.slide, { indexh: 2, indexv: 0, fragmentCount: 2 })
+    assert.deepEqual(write.slide, { indexh: 2, indexv: 0, canvasTop: 5350, fragmentCount: 2 })
     assert.equal(shouldReuseTrackedSourceAnchor({ file: 'slides.qmd', line: 310, shapeId: preview.id, source: 'html-page', anchored: true },
       { file: 'slides.qmd', line: 310, shapeId: shape.id, source: 'html-page', anchored: true }, 2), false)
   } finally { htmlIframeElements.delete(shape.id); dom.window.close() }

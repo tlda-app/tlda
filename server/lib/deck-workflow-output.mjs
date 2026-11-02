@@ -56,7 +56,7 @@ export function associateFigureDescriptions(html) {
       // accessibility tree while taking no slide layout space.
       const style = description.getAttribute('style') || ''
       const hidden = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap'
-      setAttribute(description, 'style', style ? `${style.replace(/;?\s*$/, ';')}${hidden}` : hidden)
+      if (!style.endsWith(hidden)) setAttribute(description, 'style', style ? `${style.replace(/;?\s*$/, ';')}${hidden}` : hidden)
       if (!groups.has(slide)) groups.set(slide, [])
       groups.get(slide).push({ id, node: description })
     }

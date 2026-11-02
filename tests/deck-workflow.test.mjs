@@ -80,12 +80,18 @@ test('agent sockets and mismatched humans cannot write another human depth', () 
   assert.equal(mayWriteDeckDepth({ _tldaHumanId: 'h', _tldaAgentId: 'agent' }, 'h'), false)
 })
 
-test('realized whole sequence retains the same description text and authored visibility', () => {
+test('realized whole sequence retains description text as nonvisual accessibility content', () => {
   const html = '<div class="reveal"><div class="slides"><section id="s" class="slide"><h2>Title</h2><div id="description" class="figure-description"><p>Exact whole-sequence description.</p></div><div class="r-stack" aria-describedby="existing"><img src="a.svg"><img class="fragment" src="b.svg"></div><ul><li>Lesson meaning stays here.</li></ul></section></div></div>'
   const output = associateFigureDescriptions(html)
   const dom = new JSDOM(output)
   try {
-    assert.equal(dom.window.document.getElementById('description').outerHTML, '<div id="description" class="figure-description"><p>Exact whole-sequence description.</p></div>')
+    const description = dom.window.document.getElementById('description')
+    assert.equal(description.innerHTML, '<p>Exact whole-sequence description.</p>')
+    assert.equal(description.className, 'figure-description')
+    assert.equal(description.style.position, 'absolute')
+    assert.equal(description.style.clipPath, 'inset(50%)')
+    assert.equal(description.style.display, '', 'the accessibility description is not display:none')
+    assert.equal(dom.window.document.querySelector('[data-tip]'), null)
     assert.equal(dom.window.document.querySelector('.r-stack').getAttribute('aria-describedby'), 'existing description')
     assert.equal(dom.window.document.querySelector('.r-stack').getAttribute('role'), 'figure')
     assert.ok(output.includes('<ul><li>Lesson meaning stays here.</li></ul>'))
