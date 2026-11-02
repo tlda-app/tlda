@@ -7,7 +7,6 @@ export function attachHtmlSourceClick(doc: Document, projectName: string, source
     const target = event.target as Element | null
     if (!target?.closest || target.closest('input,textarea,select,[contenteditable="true"]')) return
     const block = target.closest<HTMLElement>('[data-source-line], [id^="line-"]')
-      || target.closest('.scroll-page')?.querySelector<HTMLElement>('[data-source-line], [id^="line-"]')
     if (!block) return
     const line = Number(block.dataset.sourceLine || block.id.match(/^line-(\d+)$/)?.[1])
     if (!Number.isInteger(line) || line < 1) return

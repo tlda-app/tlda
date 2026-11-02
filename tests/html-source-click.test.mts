@@ -3,7 +3,7 @@ import test from 'node:test'
 import { JSDOM } from 'jsdom'
 
 test('Cmd-click opens the clicked Quarto include through its current linked checkout', async () => {
-  const dom = new JSDOM('<div class="scroll-page"><h2 data-source-line="10">First</h2></div><div class="scroll-page"><p data-source-file="shared/a b.qmd" data-source-line="42" data-source-column="7"><span id="passage">Second</span></p></div>')
+  const dom = new JSDOM('<div class="scroll-page"><h2 data-source-line="10">First</h2></div><div class="scroll-page"><p data-source-file="shared/a b.qmd" data-source-line="42" data-source-column="7"><span id="passage">Second</span></p><div id="unmarked">Unmapped passage</div></div>')
   const oldWindow = globalThis.window
   const oldFetch = globalThis.fetch
   const calls: string[] = []
@@ -25,6 +25,11 @@ test('Cmd-click opens the clicked Quarto include through its current linked chec
     const target = dom.window.document.getElementById('passage')!
     target.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }))
     assert.equal(calls.length, 0, 'ordinary document interaction is unchanged')
+    const unmarked = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })
+    dom.window.document.getElementById('unmarked')!.dispatchEvent(unmarked)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls.length, 0, 'an unmarked passage cannot fall back to a different marked block')
+    assert.equal(unmarked.defaultPrevented, false)
     const jump = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })
     target.dispatchEvent(jump)
     await new Promise(resolve => setImmediate(resolve))
