@@ -1028,7 +1028,7 @@ export function createJsonlIngestor({
       const childId = entry.nativeSubagent.agent_id
       if (!reportedNativeSubagents.has(childId)) {
         const result = await sendMsgWithReply({
-          type: 'subagent-observed',
+          type: 'native-subagent-provenance',
           operation_id: `subagent-provenance:${childId}`,
           parent_agent_id: entry.nativeSubagent.parent_agent_id,
           child_agent_id: childId,

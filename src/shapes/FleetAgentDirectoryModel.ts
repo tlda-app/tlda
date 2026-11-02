@@ -202,6 +202,29 @@ export function isNativeFleetSubagent(agent: any): boolean {
     && (agent?.metadata?.native_subagent === true || agent?.route_present === false)
 }
 
+export function projectFleetAgentDirectoryContext(agents: any[], showDead = false): { agents: any[]; missingParentIds: string[] } {
+  const byId = new Map(agents.map(agent => [agent.id, agent]))
+  const listedIds = new Set(agents.filter(agent => fleetAgentListed(agent, showDead)).map(agent => agent.id))
+  const missingParentIds = new Set<string>()
+  const visit = (agent: any, seen = new Set<string>()) => {
+    if (!isNativeFleetSubagent(agent) || seen.has(agent.id)) return
+    seen.add(agent.id)
+    const parent = byId.get(agent.parent_agent_id)
+    if (!parent) {
+      missingParentIds.add(agent.parent_agent_id)
+      return
+    }
+    if (parent.metadata?.hidden) return
+    listedIds.add(parent.id)
+    visit(parent, seen)
+  }
+  for (const agent of agents) if (listedIds.has(agent.id)) visit(agent)
+  return {
+    agents: agents.filter(agent => listedIds.has(agent.id)),
+    missingParentIds: [...missingParentIds],
+  }
+}
+
 export function fleetAgentVisibleName(agent: any): string {
   if (!isNativeFleetSubagent(agent)) return agent?.pretty_name ?? agent?.friendly_name ?? agent?.id ?? ''
   const exactName = fleetAgentExactName(agent)

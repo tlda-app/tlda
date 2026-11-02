@@ -5,6 +5,7 @@ import {
   fleetAgentVisibleName,
   formatFleetAgentActivityHealthForAgent,
   projectFleetAgentDirectoryFolding,
+  projectFleetAgentDirectoryContext,
   toFleetAgentDirectoryRow,
 } from '../src/shapes/FleetAgentDirectoryModel.ts'
 import {
@@ -150,6 +151,16 @@ assert.deepEqual(routedFamily.visibleAgents.map(agent => agent.id), [parent.id, 
 assert.equal(fleetAgentVisibleName(routedNative), ':Nash')
 const orphanFamily = projectFleetAgentDirectoryFolding([routedNative])
 assert.deepEqual(orphanFamily.visibleAgents.map(agent => agent.id), [routedNative.id])
+const missingParent = projectFleetAgentDirectoryContext([routedNative, independentlyMinted])
+assert.deepEqual(missingParent.missingParentIds, [parent.id])
+const deadParent = { ...parent, dead: true, runtime_status: { kind: 'ai', status: 'dead' } }
+const context = projectFleetAgentDirectoryContext([deadParent, routedNative, independentlyMinted])
+assert.equal(context.agents.find(agent => agent.id === parent.id).dead, true)
+const formerFamily = projectFleetAgentDirectoryFolding(context.agents)
+assert.deepEqual(formerFamily.visibleAgents.map(agent => agent.id), [parent.id, independentlyMinted.id])
+assert.equal(formerFamily.childCounts.get(parent.id), 1)
+assert.deepEqual(projectFleetAgentDirectoryFolding(context.agents, { [parent.id]: false }).visibleAgents.map(agent => agent.id), [parent.id, routedNative.id, independentlyMinted.id])
+assert.deepEqual(projectFleetAgentDirectoryContext([deadParent, independentlyMinted]).agents.map(agent => agent.id), [independentlyMinted.id])
 
 const sleepingFamily = projectFleetAgentDirectoryFolding([parent, sleepingChild])
 assert.deepEqual(sleepingFamily.visibleAgents.map(agent => agent.id), [parent.id])

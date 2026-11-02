@@ -50,8 +50,8 @@ import {
   projectFleetAgentDirectoryFolding,
   toFleetAgentDirectoryRow,
 } from './FleetAgentDirectoryRow'
-import { fleetAgentListed, fleetTableDeadRowToAgent } from './FleetAgentDirectoryModel'
-import { getFleetHttpBase, getSpawnMailbox } from '../fleet/fleet-data.mjs'
+import { fleetTableDeadRowToAgent, projectFleetAgentDirectoryContext } from './FleetAgentDirectoryModel'
+import { getFleetHttpBase, getSpawnMailbox, ensureFleetAgentsHeld } from '../fleet/fleet-data.mjs'
 import { confirmedMintAgent, mintOutcome, type MintOutcome } from '../fleet/mint-outcome'
 
 
@@ -628,6 +628,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     const liveIds = new Set(agents.map((a: any) => a.id))
     return [...agents, ...deadAgents.filter((a: any) => a && !liveIds.has(a.id))]
   }, [agents, showDead, deadAgents])
+  const directoryContext = useMemo(() => projectFleetAgentDirectoryContext(listedAgents, showDead), [listedAgents, showDead])
+  useEffect(() => {
+    if (!frameId?.startsWith('shape:')) ensureFleetAgentsHeld(directoryContext.missingParentIds)
+  }, [directoryContext, frameId])
 
   // Spawn input — always visible, fetches projects for autocomplete.
   // Starts empty/ghosted; the ghost shows the currently viewed project.
@@ -758,8 +762,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     const now = Date.now()
     const liveIds = new Set<string>()
     const list: any[] = []
-    for (const a of listedAgents) {
-      if (!fleetAgentListed(a, showDead)) continue
+    for (const a of directoryContext.agents) {
       const ts = a.last_active ? new Date(a.last_active).getTime() : 0
       // The band IS the displayed time bucket — same value the row shows.
       const band = formatFleetAgentRelativeTime(ts)
@@ -817,7 +820,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       families.push(family)
     }
     return families.flat()
-  }, [listedAgents, showDead, sortKey, sortAsc])
+  }, [listedAgents, directoryContext, sortKey, sortAsc])
 
   // Playback has its own fixed roster; live panels use server-provided totals
   // that remain stable as virtualized pages materialize.

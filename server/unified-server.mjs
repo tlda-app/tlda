@@ -8340,11 +8340,11 @@ async function dispatchFleetWsMessage(ws, msg) {
     return
   }
 
-  if (type === 'subagent-observed') {
+  if (type === 'subagent-observed' || type === 'native-subagent-provenance') {
     const parentAgentId = msg.parent_agent_id || null
     if (!parentAgentId) { error('subagent-observed requires parent_agent_id'); return }
     const parent = await fleetStore.getAgent?.(parentAgentId)
-    if (msg.child_agent_id) {
+    if (type === 'native-subagent-provenance') {
       const child = await fleetStore.getAgent(msg.child_agent_id)
       if (!parent || !child || child.parent_agent_id !== parent.id) {
         error('observed native child does not belong to the named parent')
@@ -11907,7 +11907,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     return
   }
 
-  if (type === 'subagent-observed' || type === 'native-subagent-notification-ack') {
+  if (type === 'subagent-observed' || type === 'native-subagent-provenance' || type === 'native-subagent-notification-ack') {
     await handleFleetWsMessage(ws, msg)
     return
   }

@@ -1,7 +1,7 @@
 // Muse's durable run terminal, rather than assistant text or a vanished
 // spinner, closes a turn. Pending intents and execution tasks veto completion.
 export function createMuseStatusState() {
-  return { runId: null, pendingIntents: new Set(), tasks: new Set() }
+  return { runId: null, pendingIntents: new Set(), tasks: new Set(), namingTasks: new Set() }
 }
 
 export function extractMuseStatusFacts(record, state) {
@@ -39,6 +39,13 @@ export function extractMuseStatusFacts(record, state) {
   }
   if (type === 'runtime.session' && p.kind === 'task' || type === 'runtime.session.task') {
     if (typeof e.task_id !== 'string') return unknown()
+    // The harness allocates a session name outside its execution run; its
+    // retained stream may never carry a terminal for that bookkeeping task.
+    if (e.kind === 'proposed' && e.task_kind === 'session_name.allocate') state.namingTasks.add(e.task_id)
+    if (state.namingTasks.has(e.task_id)) {
+      if (['completed', 'failed', 'cancelled', 'rejected', 'timed_out'].includes(e.kind)) state.namingTasks.delete(e.task_id)
+      return null
+    }
     if (['proposed', 'accepted', 'scheduled', 'started', 'side_effect_intent'].includes(e.kind)) state.tasks.add(e.task_id)
     else if (['completed', 'failed', 'cancelled', 'rejected', 'timed_out'].includes(e.kind)) state.tasks.delete(e.task_id)
     return work()

@@ -283,7 +283,7 @@ export function paneAllowsCompletedTurn(harnessKind, pane = '') {
   // Remove only that span immediately following the prompt, never grey text
   // elsewhere in a dialog, transcript, or a real multiline draft.
   const source = harnessKind === 'muse' ? String(pane).split('\n').map(line =>
-    line.replace(/(❯\x1b\[0m\s*)\x1b\[38;2;103;108;116m[^\x1b]*(?:\x1b\[0m|\x1b\[39m)/, '$1')).join('\n') : pane
+    line.replace(/(❯(?:\x1b\[0m)?\s*)\x1b\[38;2;103;108;116m[^\x1b]*(?:\x1b\[0m|\x1b\[39m)/, '$1')).join('\n') : pane
   const lines = String(source).split('\n').map(stripGhostSpans).join('\n').replace(ANSI_RE, '')
     .split('\n').map(line => line.trim()).filter(line => line && !/^─+$/.test(line))
   const prompt = COMPOSER_PROMPT[harnessKind]

@@ -315,7 +315,7 @@ function assertTailCount(harness, expected) {
   try {
     await harness.sync('cached-native-provenance')
     assert.deepEqual(observed, [{
-      type: 'subagent-observed',
+      type: 'native-subagent-provenance',
       operation_id: 'subagent-provenance:fleet:cached-child',
       parent_agent_id: 'fleet:cached-parent',
       child_agent_id: 'fleet:cached-child',

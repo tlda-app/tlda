@@ -42,7 +42,7 @@ function prettyFleetAgentLabel(label: string): { value: string; title: string } 
 }
 
 type FleetAgentMetadataChip = {
-  kind: 'model' | 'option' | 'permission' | 'subscription'
+  kind: 'model' | 'option' | 'permission' | 'subscription' | 'status'
   glyph: string
   value: string
   title: string
@@ -256,7 +256,7 @@ export function FleetAgentDirectoryRow({
   const stateLabel = expanded ? 'details' : hasChildren && !childrenFolded ? 'subtree' : 'collapsed'
   const nextLabel = expanded ? 'collapse' : hasChildren && childrenFolded ? 'show subagents' : 'show details'
   const controlGlyph = expanded ? '▴' : hasChildren && childrenFolded ? '▸' : hasChildren ? '▾›' : '›'
-  const canHibernate = !!onHibernate && !isNativeChild && !row.dimmed
+  const canHibernate = !!onHibernate && !isNativeChild && !row.dimmed && !row.agent?.dead
   const folderLabel = fleetAgentFolderLabel(row, knownProjects)
   const folderAliases = new Set(
     [folderLabel?.label, folderLabel?.value, row.project, row.cwdLabel, row.cwd].filter(Boolean),
@@ -462,6 +462,7 @@ export function FleetAgentDirectoryNameColumn({
       onPointerUp={(e) => onAgentPointerUp?.(e, row)}
     >
       <PrettyName prettyName={row.prettyName} slotWidth={15} />
+      {row.agent?.dead && <FleetAgentMetadataChipView compact chip={{ kind: 'status', glyph: '', value: 'dead', title: 'Dead agent; retained for browsing its history and children' }} />}
     </span>
   )
 }
