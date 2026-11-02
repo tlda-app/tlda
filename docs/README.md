@@ -18,6 +18,8 @@ the release archive.
 ## Operator reference
 
 - [Document formats](document-formats.md) — LaTeX, Markdown, Quarto, and PDF inputs
+- [Slide deck delivery check](deck-delivery-check.md) — the opt-in, exact-build
+  `deck_read(check:true)` path for producer delivery checks
 - [Drawable grids](drawable-grids.md) — figures readers enter data onto by drawing,
   how a document declares one, and how to produce the standalone copy that still
   runs when tlda does not

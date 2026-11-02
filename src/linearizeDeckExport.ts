@@ -39,11 +39,21 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 7
+export const WALK_VERSION = 8
 
 export interface LinearLayoutRect {
+  left: number
+  right: number
   top: number
   bottom: number
+}
+
+export interface LinearPictureLayoutRect extends LinearLayoutRect {
+  /** Bounds relative to the addressed slide, used to compare states. */
+  x: number
+  y: number
+  width: number
+  height: number
 }
 
 export interface LinearBlock {
@@ -53,15 +63,37 @@ export interface LinearBlock {
   lines: string[]
 }
 
-/** Vertical bounds of one visible rendered text range in the slide frame. */
+/** Visible bounds of one rendered text range in the addressed viewport. */
 export type LinearTextRect = LinearLayoutRect
 
 export interface LinearPicture {
   tag: string
   id: string | null
   alt: string | null
-  /** Vertical bounds in the addressed slide frame. */
-  layoutRect?: LinearLayoutRect | null
+  /** A figure/output box, or a standalone picture without figure semantics. */
+  kind: 'figure' | 'picture'
+  /** Stable document-order index for this figure box within the slide. */
+  figureIndex: number | null
+  /** Visible bounds in the addressed slide frame, in clone viewport CSS px. */
+  layoutRect?: LinearPictureLayoutRect | null
+}
+
+export interface LinearTextFragment {
+  /** Reveal's shared fragment index; auto-indexed elements use a stable walk key. */
+  index: string
+  tag: string
+  text: string
+}
+
+export interface LinearFigureFragmentText {
+  index: string
+  text: string
+}
+
+export interface LinearBoldText {
+  tag: string
+  text: string
+  weight: number
 }
 
 export interface LinearFigure {
@@ -82,6 +114,15 @@ export interface LinearFrame {
   blocks: LinearBlock[]
   warnings: string[]
   figures: LinearFigure[]
+  pictures: LinearPicture[]
+  visibleTextFragments: LinearTextFragment[]
+  figureFragmentText: LinearFigureFragmentText[]
+  boldText: LinearBoldText[]
+  ruleEvidenceComplete: boolean
+  /** Positive CSS px means visible content extends below the authored slide box. */
+  overflowPx: number | null
+  /** Positive CSS px means visible content extends beyond the slide horizontally. */
+  overflowXPx: number | null
   /** Addressed slide's box in clone-viewport CSS px at measure time, or null
    * when the bridge predates the field. A capture invoker clips to this box
    * and must refuse when it is not fully inside the viewport. */
@@ -103,7 +144,18 @@ export interface LinearizeCaptureFrame {
   cloneW: number
   cloneH: number
   /** Published only after capture release and the settled text remeasurement. */
-  sample?: { blocks: LinearBlock[]; warnings: string[]; figureCount: number }
+  sample?: {
+    blocks: LinearBlock[]
+    warnings: string[]
+    figureCount: number
+    pictures: LinearPicture[]
+    visibleTextFragments: LinearTextFragment[]
+    figureFragmentText: LinearFigureFragmentText[]
+    boldText: LinearBoldText[]
+    ruleEvidenceComplete: boolean
+    overflowPx: number | null
+    overflowXPx: number | null
+  }
 }
 
 export interface LinearizeStage {
@@ -254,11 +306,30 @@ export function pictureOrderWarnings(textRects: LinearTextRect[], pictures: Line
   })
 }
 
-async function measureFrame(driver: CloneDriver): Promise<{ blocks: LinearBlock[]; warnings: string[] }> {
+async function measureFrame(driver: CloneDriver): Promise<{
+  blocks: LinearBlock[]
+  warnings: string[]
+  pictures: LinearPicture[]
+  visibleTextFragments: LinearTextFragment[]
+  figureFragmentText: LinearFigureFragmentText[]
+  boldText: LinearBoldText[]
+  ruleEvidenceComplete: boolean
+  overflowPx: number | null
+  overflowXPx: number | null
+}> {
   const requestId = `linearize-${++driver.requestId}`
   const answer = driver.nextMessage<{
     requestId?: string | null
-    measurement?: { blocks?: LinearBlock[]; visibleTextRects?: LinearTextRect[]; pictures?: LinearPicture[] }
+    measurement?: {
+      blocks?: LinearBlock[]
+      visibleTextRects?: LinearTextRect[]
+      pictures?: LinearPicture[]
+      visibleTextFragments?: LinearTextFragment[]
+      figureFragmentText?: LinearFigureFragmentText[]
+      boldText?: LinearBoldText[]
+      overflowPx?: number
+      overflowXPx?: number
+    }
   }>(
     'tlda-rendered-lines', 15_000,
   )
@@ -268,7 +339,23 @@ async function measureFrame(driver: CloneDriver): Promise<{ blocks: LinearBlock[
   const blocks = Array.isArray(data.measurement?.blocks) ? data.measurement.blocks : []
   const textRects = Array.isArray(data.measurement?.visibleTextRects) ? data.measurement.visibleTextRects : []
   const pictures = Array.isArray(data.measurement?.pictures) ? data.measurement.pictures : []
-  return { blocks, warnings: pictureOrderWarnings(textRects, pictures) }
+  return {
+    blocks,
+    warnings: pictureOrderWarnings(textRects, pictures),
+    pictures,
+    visibleTextFragments: Array.isArray(data.measurement?.visibleTextFragments) ? data.measurement.visibleTextFragments : [],
+    figureFragmentText: Array.isArray(data.measurement?.figureFragmentText) ? data.measurement.figureFragmentText : [],
+    boldText: Array.isArray(data.measurement?.boldText) ? data.measurement.boldText : [],
+    ruleEvidenceComplete: Array.isArray(data.measurement?.blocks)
+      && Array.isArray(data.measurement?.pictures)
+      && Array.isArray(data.measurement?.visibleTextFragments)
+      && Array.isArray(data.measurement?.figureFragmentText)
+      && Array.isArray(data.measurement?.boldText)
+      && Number.isFinite(data.measurement?.overflowPx)
+      && Number.isFinite(data.measurement?.overflowXPx),
+    overflowPx: Number.isFinite(data.measurement?.overflowPx) ? Number(data.measurement?.overflowPx) : null,
+    overflowXPx: Number.isFinite(data.measurement?.overflowXPx) ? Number(data.measurement?.overflowXPx) : null,
+  }
 }
 
 function readSlideBox(data: { slideBox?: unknown }): LinearFrame['slideBox'] {
@@ -460,6 +547,13 @@ export async function collectDeckLinear(
             blocks: measured.blocks,
             warnings: measured.warnings,
             figures,
+            pictures: measured.pictures,
+            visibleTextFragments: measured.visibleTextFragments,
+            figureFragmentText: measured.figureFragmentText,
+            boldText: measured.boldText,
+            ruleEvidenceComplete: measured.ruleEvidenceComplete,
+            overflowPx: measured.overflowPx,
+            overflowXPx: measured.overflowXPx,
             slideBox,
           })
           if (hold) {
@@ -483,10 +577,30 @@ export async function collectDeckLinear(
             // landing between the pre-hold measure and the screenshot otherwise
             // ships stale text with fresh pixels, one state behind.
             const remeasured = await stage('capture-remeasure', () => measureFrame(driver))
-            frames[frames.length - 1].blocks = remeasured.blocks
-            frames[frames.length - 1].warnings = remeasured.warnings
+            Object.assign(frames[frames.length - 1], {
+              blocks: remeasured.blocks,
+              warnings: remeasured.warnings,
+              pictures: remeasured.pictures,
+              visibleTextFragments: remeasured.visibleTextFragments,
+              figureFragmentText: remeasured.figureFragmentText,
+              boldText: remeasured.boldText,
+              ruleEvidenceComplete: remeasured.ruleEvidenceComplete,
+              overflowPx: remeasured.overflowPx,
+              overflowXPx: remeasured.overflowXPx,
+            })
             if (!title && remeasured.blocks.length > 0) title = remeasured.blocks[0].text
-            entry.sample = { blocks: remeasured.blocks, warnings: remeasured.warnings, figureCount: figures.length }
+            entry.sample = {
+              blocks: remeasured.blocks,
+              warnings: remeasured.warnings,
+              figureCount: figures.length,
+              pictures: remeasured.pictures,
+              visibleTextFragments: remeasured.visibleTextFragments,
+              figureFragmentText: remeasured.figureFragmentText,
+              boldText: remeasured.boldText,
+              ruleEvidenceComplete: remeasured.ruleEvidenceComplete,
+              overflowPx: remeasured.overflowPx,
+              overflowXPx: remeasured.overflowXPx,
+            }
           }
         }
         if (wantedFrames && f + 1 >= Math.max(...wantedFrames)) break

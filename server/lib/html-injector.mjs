@@ -438,6 +438,8 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     var candidates = root.querySelectorAll(candidatesSelector || 'h1, h2, h3, h4, li, p');
     var widenedRequest = typeof candidatesSelector === 'string' && candidatesSelector !== '';
     var pictureLayoutRequest = includePictureLayout === true;
+    var intrinsicGraphicText = 'svg,canvas,.modebar,.plotly-notifier';
+    var intrinsicMathText = 'math,.katex,.MathJax,.MathJax_Display,mjx-container';
     function isVisibleLayoutElement(element) {
       for (var current = element; current; current = current.parentElement) {
         var currentStyle = getComputedStyle(current);
@@ -446,6 +448,23 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         if (current === document.documentElement) break;
       }
       return true;
+    }
+    function visibleDomText(element, excludeMath, fragmentBoundary) {
+      var values = [];
+      var walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      var node;
+      while ((node = walker.nextNode())) {
+        var owner = node.parentElement;
+        var value = String(node.textContent || '').replace(/\\s+/g, ' ').trim();
+        var excludedText = excludeMath ? intrinsicGraphicText + ',' + intrinsicMathText : intrinsicGraphicText;
+        if (!value || !owner || (owner.closest && owner.closest(excludedText)) || !isVisibleLayoutElement(owner)) continue;
+        if (fragmentBoundary && owner.closest && owner.closest('.fragment.visible') !== fragmentBoundary) continue;
+        var range = document.createRange();
+        range.selectNodeContents(node);
+        if (!Array.from(range.getClientRects()).some(function(rect) { return rect.width > 1 && rect.height > 1; })) continue;
+        values.push(value);
+      }
+      return values.join(' ').replace(/\\s+/g, ' ').trim();
     }
     function visibleTextLayoutRects() {
       var rects = [];
@@ -458,7 +477,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         var owner = textNode.parentElement;
         // SVG is measured as a picture; its internal labels belong to that
         // image. Text siblings in an SVG-containing block still count.
-        if (!/\\S/.test(text) || !owner || (owner.closest && owner.closest('svg')) || !isVisibleLayoutElement(owner)) continue;
+        if (!/\\S/.test(text) || !owner || (owner.closest && owner.closest('svg,canvas')) || !isVisibleLayoutElement(owner)) continue;
         var range = document.createRange();
         range.setStart(textNode, 0);
         range.setEnd(textNode, text.length);
@@ -466,7 +485,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           return rect.width > 1 && rect.height > 1 && Number.isFinite(rect.top) && Number.isFinite(rect.bottom);
         });
         visibleRects.forEach(function(rect) {
-          rects.push({ top: rect.top, bottom: rect.bottom });
+          rects.push({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
         });
         if (visibleRects.length) {
           for (var current = owner; current; current = current.parentElement) {
@@ -486,7 +505,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         if (outerMath && outerMath !== root) continue;
         var mathRect = math.getBoundingClientRect ? math.getBoundingClientRect() : null;
         if (mathRect && mathRect.width > 1 && mathRect.height > 1 && Number.isFinite(mathRect.top) && Number.isFinite(mathRect.bottom)) {
-          rects.push({ top: mathRect.top, bottom: mathRect.bottom });
+          rects.push({ left: mathRect.left, right: mathRect.right, top: mathRect.top, bottom: mathRect.bottom });
         }
       }
       return rects;
@@ -599,8 +618,53 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     var measurement = { url: window.location.href, title: document.title, blocks: blocks };
     if (pictureLayoutRequest) {
       measurement.visibleTextRects = visibleTextLayoutRects();
+      // Delivery checks use rendered evidence only: source strings can sit in
+      // comments, hidden chunks, or an unused helper. These are the actual
+      // text fragments visible in this addressed state, after Reveal settled.
+      var visibleTextFragments = [];
+      var fragmentNodes = root.querySelectorAll('.fragment.visible');
+      var slideRect = root.getBoundingClientRect();
+      for (var fragmentIndex = 0; fragmentIndex < fragmentNodes.length; fragmentIndex++) {
+        var fragment = fragmentNodes[fragmentIndex];
+        // Measure each fragment's own text separately from visible nested
+        // fragments, while keeping grouped Reveal steps together by index.
+        if (!isVisibleLayoutElement(fragment)) continue;
+        var fragmentText = visibleDomText(fragment, false, fragment);
+        if (!fragmentText) continue;
+        var fragmentAttr = fragment.getAttribute('data-fragment-index');
+        visibleTextFragments.push({
+          index: fragmentAttr == null ? 'auto:' + fragmentIndex : 'index:' + fragmentAttr,
+          tag: (fragment.tagName || '').toLowerCase(),
+          text: fragmentText,
+        });
+      }
+      measurement.visibleTextFragments = visibleTextFragments;
+
+      // Native heading weight is layout, not inline emphasis. Capture other
+      // rendered bold text, including strong/b tags and explicit CSS weight.
+      var boldText = [];
+      var boldWalker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      var boldNode;
+      while ((boldNode = boldWalker.nextNode())) {
+        var boldOwner = boldNode.parentElement;
+        var boldValue = String(boldNode.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (!boldValue || !boldOwner || (boldOwner.closest && boldOwner.closest('h1,h2,h3,h4,h5,h6,svg,.katex,.MathJax,mjx-container'))) continue;
+        if (!isVisibleLayoutElement(boldOwner)) continue;
+        var boldWeight = parseFloat(getComputedStyle(boldOwner).fontWeight);
+        if (!Number.isFinite(boldWeight) || boldWeight < 600) continue;
+        var boldRange = document.createRange();
+        boldRange.selectNodeContents(boldNode);
+        if (!Array.from(boldRange.getClientRects()).some(function(rect) { return rect.width > 1 && rect.height > 1; })) continue;
+        boldText.push({ tag: (boldOwner.tagName || '').toLowerCase(), text: boldValue, weight: boldWeight });
+      }
+      measurement.boldText = boldText;
+
       var pictures = [];
       var pictureNodes = root.querySelectorAll('img, svg, canvas');
+      var figureSelector = 'figure, .quarto-figure, .cell-output-display';
+      var figureBoxes = (root.matches && root.matches(figureSelector) ? [root] : [])
+        .concat(Array.from(root.querySelectorAll(figureSelector)));
+      var figureBoxIndices = new Map(figureBoxes.map(function(box, index) { return [box, index + 1]; }));
       for (var pictureIndex = 0; pictureIndex < pictureNodes.length; pictureIndex++) {
         var picture = pictureNodes[pictureIndex];
         var tag = (picture.tagName || '').toLowerCase();
@@ -609,16 +673,81 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         if (picture.parentElement && picture.parentElement.closest && picture.parentElement.closest('svg')) continue;
         if (tag === 'svg' && picture.closest && picture.closest('.katex, .math, .MathJax, .MathJax_Display, mjx-container')) continue;
         if (!isVisibleLayoutElement(picture)) continue;
+        var figureBox = picture.closest && picture.closest('figure, .quarto-figure, .cell-output-display');
         var pictureRect = picture.getBoundingClientRect ? picture.getBoundingClientRect() : null;
         if (!pictureRect || pictureRect.width < 2 || pictureRect.height < 2) continue;
         pictures.push({
           tag: tag,
           id: picture.id || null,
           alt: tag === 'img' && picture.getAttribute ? picture.getAttribute('alt') : null,
-          layoutRect: { top: pictureRect.top, bottom: pictureRect.bottom },
+          kind: figureBox ? 'figure' : 'picture',
+          figureIndex: figureBox ? figureBoxIndices.get(figureBox) : null,
+          layoutRect: {
+            x: pictureRect.left - slideRect.left,
+            y: pictureRect.top - slideRect.top,
+            left: pictureRect.left,
+            right: pictureRect.right,
+            top: pictureRect.top,
+            bottom: pictureRect.bottom,
+            width: pictureRect.width,
+            height: pictureRect.height,
+          },
         });
       }
       measurement.pictures = pictures;
+
+      // Scroll extents include hidden Reveal fragments. Measure the visible
+      // text ranges and graphics in this settled state against the slide box.
+      var visibleContentRects = measurement.visibleTextRects.concat(pictures.map(function(picture) {
+        var rect = picture.layoutRect;
+        return {
+          left: slideRect.left + rect.x,
+          right: slideRect.left + rect.x + rect.width,
+          top: slideRect.top + rect.y,
+          bottom: slideRect.top + rect.y + rect.height,
+        };
+      }));
+      if (slideRect.width > 0 && slideRect.height > 0
+          && [slideRect.left, slideRect.right, slideRect.top, slideRect.bottom].every(Number.isFinite)) {
+        var overflowX = 0;
+        var overflowY = 0;
+        visibleContentRects.forEach(function(rect) {
+          overflowX = Math.max(overflowX, slideRect.left - rect.left, rect.right - slideRect.right);
+          overflowY = Math.max(overflowY, slideRect.top - rect.top, rect.bottom - slideRect.bottom);
+        });
+        measurement.overflowXPx = Math.max(0, overflowX);
+        measurement.overflowPx = Math.max(0, overflowY);
+      } else {
+        measurement.overflowXPx = null;
+        measurement.overflowPx = null;
+      }
+
+      // A plot's Reveal fragment may contain graphics only. Prose synchronized
+      // with it belongs in a separate parallel fragment sequence. SVG/canvas
+      // labels are intrinsic to the graphic and deliberately excluded here.
+      var figureFragmentText = [];
+      var visibleFragments = root.querySelectorAll('.fragment.visible');
+      for (var figureFragmentIndex = 0; figureFragmentIndex < visibleFragments.length; figureFragmentIndex++) {
+        var figureFragment = visibleFragments[figureFragmentIndex];
+        var graphicSelector = 'img, svg, canvas';
+        var graphics = (figureFragment.matches && figureFragment.matches(graphicSelector) ? [figureFragment] : [])
+          .concat(Array.from(figureFragment.querySelectorAll(graphicSelector)));
+        var hasVisibleGraphic = graphics.some(function(graphic) {
+          if ((graphic.tagName || '').toLowerCase() === 'svg' && graphic.closest && graphic.closest('.katex, .math, .MathJax, .MathJax_Display, mjx-container')) return false;
+          if (!isVisibleLayoutElement(graphic)) return false;
+          var rect = graphic.getBoundingClientRect ? graphic.getBoundingClientRect() : null;
+          return rect && rect.width > 1 && rect.height > 1;
+        });
+        if (!hasVisibleGraphic) continue;
+        var fragmentText = visibleDomText(figureFragment, true);
+        if (!fragmentText) continue;
+        var figureFragmentAttr = figureFragment.getAttribute('data-fragment-index');
+        figureFragmentText.push({
+          index: figureFragmentAttr == null ? 'auto:' + figureFragmentIndex : 'index:' + figureFragmentAttr,
+          text: fragmentText,
+        });
+      }
+      measurement.figureFragmentText = figureFragmentText;
     }
     return measurement;
   }

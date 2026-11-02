@@ -7,11 +7,13 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { parseRevealSlides } from '../../server/lib/slides-parser.mjs';
 import { readerCompanionPage, READER_COMPANION_FILE } from '../../server/lib/reader-companion.mjs';
+import { checkDeckSource, checkDeckStates, formatDeckDeliveryCheck, readDeckRuleSources } from './deck-delivery-check.mjs';
 import {
   artifactIdFor,
   assembleDeckReadBlocks,
   captureArtifactsRoot,
   captureRefusal,
+  DECK_IMAGE_MAX_BYTES,
   deckDocPath,
   extractSlidesBridge,
   findReusableCapture,
@@ -47,7 +49,7 @@ export function createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   startOperationMailbox, operationMailboxStartedResult, deliverOperationMailboxCompletion,
   pinRenderedRevision = false }) {
   const getActiveEnvName = () => typeof environment === 'function' ? environment() : environment;
-async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo } = {}) {
+async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, pinRevision = pinRenderedRevision } = {}) {
   let info = suppliedInfo;
   try {
     if (!info) info = await serverFetch(`/api/projects/${projectName}?include=page-info`);
@@ -89,7 +91,7 @@ async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo } 
   return {
     deckFile: entry.file,
     sourceFile: entry?.source?.file || null,
-    sourceRevision: (pinRenderedRevision ? entry?.build?.sourceRevision : info?.sourceRevision) || 'unknown',
+    sourceRevision: (pinRevision ? entry?.build?.sourceRevision : info?.sourceRevision) || 'unknown',
     buildId: entry?.build?.buildId || 'unknown',
     pageEntry: entry,
     deckHtml,
@@ -257,13 +259,21 @@ function viewUploadCache(recordPath, artifactId) {
   const deckCapturesInFlight = new Map();
 
   async function runDeckRead(project, args, { forView = false, info } = {}) {
+    if (args?.check !== undefined && typeof args.check !== 'boolean') {
+      return { content: [{ type: 'text', text: 'deck_read: check must be a boolean.' }], isError: true };
+    }
+    const deliveryCheck = args?.check === true;
     let resolved;
     try {
-      resolved = await resolveDeckForRead(project, { deckFile: args?.deckFile, info });
+      resolved = await resolveDeckForRead(project, { deckFile: args?.deckFile, info, pinRevision: deliveryCheck || pinRenderedRevision });
     } catch (e) {
       return { content: [{ type: 'text', text: e.message }], isError: true };
     }
-    const selection = resolveSelection(resolved.slides, { range: args?.range, title: args?.title, slideId: args?.slideId, fragments: args?.fragments });
+    const hasSlideSelector = args?.range !== undefined || args?.title !== undefined || args?.slideId !== undefined;
+    const selectionArgs = deliveryCheck && !hasSlideSelector
+      ? { range: `1-${resolved.slides.length}`, fragments: args?.fragments }
+      : { range: args?.range, title: args?.title, slideId: args?.slideId, fragments: args?.fragments };
+    const selection = resolveSelection(resolved.slides, selectionArgs);
     if (selection.error) {
       const extra = selection.candidates
         ? `\nCandidates:\n${selection.candidates.map(c => `- slide ${c.slideIndex}${c.title !== undefined ? ` ${JSON.stringify(c.title)}` : ''}${c.slideId !== undefined ? ` id "${c.slideId}"` : ''} (h${c.indexh}v${c.indexv})`).join('\n')}`
@@ -271,6 +281,9 @@ function viewUploadCache(recordPath, artifactId) {
       return { content: [{ type: 'text', text: `deck_read: ${selection.error}${extra}` }], isError: true };
     }
     const wantedSlides = selection.slides.map(s => s.index + 1);
+    const fullDeck = selection.slides.length === resolved.slides.length
+      && selection.slides.every((slide, index) => slide.index === index)
+      && selection.frames === null;
     // Artifact identity: served bytes + bridge + walk + runner + capture
     // opts. Any unknown refuses: reuse must never serve states it cannot pin.
     // The capture opts come from the request's resolution (default full, which
@@ -282,6 +295,8 @@ function viewUploadCache(recordPath, artifactId) {
       return { content: [{ type: 'text', text: `deck_read: ${e.message}` }], isError: true };
     }
     const resolution = args?.resolution ?? 'full';
+    const framesDesc = selection.frames ? `frames ${selection.frames.join(',')}` : 'all fragment states';
+    const resDesc = resolution === 'full' ? 'full resolution' : `resolution ${resolution}`;
     const bridge = extractSlidesBridge(resolved.deckHtml);
     if (!bridge) {
       return { content: [{ type: 'text', text: `deck_read: served deck "${resolved.deckFile}" carries no recognizable slides bridge; refusing unpinned capture.` }], isError: true };
@@ -312,11 +327,14 @@ function viewUploadCache(recordPath, artifactId) {
     if (unsupported) {
       return { content: [{ type: 'text', text: `deck_read: cannot capture deck "${resolved.deckFile}" in project "${project}": ${unsupported}` }], isError: true };
     }
+    const inFlightKey = forView ? null : JSON.stringify([project, resolved.deckFile, identity.deckBytes, wantedSlides, selection.frames || null, resolution]);
     const recordPath = pointerRecordPath(CONFIG_DIR, getActiveEnvName());
     // Ready path: one manifest covering every requested (slide, frame),
     // served pinned to the artifact walked — never merged with live
     // overview metadata. Any gap falls through to preparation.
     const reusable = findReusableCapture(loadPointerRecord(recordPath), identity);
+    let reusableCaptureMiss = false;
+    let reusableMissReason = '';
     if (reusable) {
       try {
         const bySlide = new Map();
@@ -329,12 +347,69 @@ function viewUploadCache(recordPath, artifactId) {
           const n = slide.index + 1;
           const have = (bySlide.get(n) || []).sort((a, b) => a.frame - b.frame);
           const total = have.length ? have[0].totalFrames : slide.frames;
+          if (deliveryCheck && total !== slide.frames) {
+            reusableCaptureMiss = true;
+            reusableMissReason = `slide ${n} capture advertises ${total} frames, but the rendered deck has ${slide.frames}`;
+            throw new Error(reusableMissReason);
+          }
           const want = selection.frames || Array.from({ length: total }, (_, i) => i + 1);
           const haveFrames = new Set(have.map(st => st.frame));
-          if (!want.every(f => haveFrames.has(f))) throw new Error('incomplete');
+          if (!want.every(f => haveFrames.has(f))) {
+            reusableCaptureMiss = true;
+            reusableMissReason = `slide ${n} is missing one or more requested reader frames`;
+            throw new Error(reusableMissReason);
+          }
           const wantSet = new Set(want);
           states.push(...have.filter(st => wantSet.has(st.frame)));
         }
+        if (deliveryCheck) {
+          const pngStates = states.map(st => {
+            const file = reusable?.pngDir ? path.join(reusable.pngDir, st.pngFile) : null;
+            let bytes = 0;
+            try { bytes = file ? fs.statSync(file).size : 0 } catch { /* reported as missing proof below */ }
+            return { ...st, pngBytes: bytes };
+          });
+          const source = await readDeckRuleSources({
+            serverFetch, project, sourceRevision: identity.sourceRevision, sourceFile: identity.sourceFile,
+          }).catch(error => ({
+            issues: [{ kind: 'missing-proof', rule: 'source-revision', where: identity.sourceFile || 'deck source', message: error.message }],
+            sourceContents: [], configLayers: [], rChunks: [], classScssPresent: false,
+          }));
+          const sourceIssues = [...source.issues, ...checkDeckSource({
+            sourceFile: identity.sourceFile,
+            sourceContents: source.sourceContents,
+            configLayers: source.configLayers,
+            rChunks: source.rChunks,
+            classScssPresent: source.classScssPresent,
+          })];
+          const renderedSlides = selection.slides.map(slide => ({ index: slide.index, frames: slide.frames }));
+          const rendered = checkDeckStates({ slides: renderedSlides, states: pngStates });
+          for (const state of pngStates) {
+            if (state.pngBytes <= 0 || state.pngBytes > DECK_IMAGE_MAX_BYTES) {
+              rendered.issues.push({ kind: 'missing-proof', rule: 'capture-image', where: `slide ${state.slideIndex} frame ${state.frame}`, message: state.pngBytes <= 0
+                ? 'The exact reader capture image is missing from the artifact store.'
+                : `The exact reader capture image is ${state.pngBytes} bytes, over the reader's ${DECK_IMAGE_MAX_BYTES}-byte image limit.` });
+            }
+          }
+          const issues = [...sourceIssues, ...rendered.issues];
+          const checkSelection = { slides: selection.slides, stateCount: states.length, fullDeck };
+          const checkIdentity = { ...identity, artifactId: reusable.artifactId };
+          const text = formatDeckDeliveryCheck({ identity: checkIdentity, issues, observations: rendered.observations, selection: checkSelection, totalSlides: resolved.slides.length });
+          process.stderr.write(`[mcp] deck_read check ${issues.length ? 'failed' : 'passed'}: ${project} slides ${wantedSlides.join(',')} (${states.length} states)\n`);
+          return {
+            content: [{ type: 'text', text }],
+            isError: issues.length > 0,
+            structuredContent: {
+              status: issues.length ? 'FAIL' : fullDeck ? 'PASS' : 'PARTIAL',
+              identity: checkIdentity,
+              selection: { slides: wantedSlides, stateCount: states.length, fullDeck, totalSlides: resolved.slides.length },
+              issues,
+              observations: rendered.observations,
+            },
+            provenance: { artifactId: reusable.artifactId, identity: reusable.identity, selection, capturedAt: reusable.capturedAt },
+          };
+        }
+
         const t0 = Date.now();
         const bytesByKey = new Map();
         for (const st of states) {
@@ -349,8 +424,45 @@ function viewUploadCache(recordPath, artifactId) {
         return { content, uploadCache: viewUploadCache(recordPath, reusable.artifactId),
           provenance: { artifactId: reusable.artifactId, identity: reusable.identity, selection, capturedAt: reusable.capturedAt } };
       } catch (e) {
-        process.stderr.write(`[mcp] deck_read reusable artifact unusable, preparing: ${e.message}\n`);
+        if (deliveryCheck && !reusableCaptureMiss) {
+          return { content: [{ type: 'text', text: `deck_read check could not inspect its reusable artifact: ${e.message || String(e)}` }], isError: true };
+        }
+        process.stderr.write(deliveryCheck
+          ? `[mcp] deck_read check reusable artifact incomplete: ${e.message}\n`
+          : `[mcp] deck_read reusable artifact unusable, preparing: ${e.message}\n`);
       }
+    }
+    if (deliveryCheck) {
+      const inFlight = inFlightKey ? deckCapturesInFlight.get(inFlightKey) : null;
+      if (inFlight && JSON.stringify(inFlight.identity) === JSON.stringify(identity)) {
+        return operationMailboxStartedResult(inFlight.mailbox, {
+          extra: `project: ${project}\nselection: slides ${wantedSlides.join(',')} (${framesDesc}, ${resDesc})\nThis call attached to the existing reader capture; no new capture was started. After its completion message, repeat this same call with check:true to receive the delivery-check verdict.`,
+        });
+      }
+      const issue = {
+        kind: 'missing-proof',
+        rule: 'capture-coverage',
+        where: `${project}/${resolved.deckFile}`,
+        message: reusable
+          ? `The existing reader capture is incomplete (${reusableMissReason}); check:true will not start a new capture. Prepare this exact build through the ordinary reader, wait for completion, then repeat deck_read with check:true.`
+          : inFlight
+            ? 'A reader capture with the same deck bytes is running, but its source/build identity does not match this check; check:true will not attach to it or start another capture. Prepare the exact current build through the ordinary reader, wait for completion, then repeat deck_read with check:true.'
+            : 'No reusable reader capture matches this exact deck build and requested frames; check:true will not start a capture. Prepare this exact build through the ordinary reader, wait for completion, then repeat deck_read with check:true.',
+      };
+      const checkIdentity = { ...identity, artifactId: null };
+      const checkSelection = { slides: selection.slides, stateCount: 0, fullDeck };
+      const text = formatDeckDeliveryCheck({ identity: checkIdentity, issues: [issue], observations: {}, selection: checkSelection, totalSlides: resolved.slides.length });
+      return {
+        content: [{ type: 'text', text }],
+        isError: true,
+        structuredContent: {
+          status: 'MISSING_PROOF',
+          identity: checkIdentity,
+          selection: { slides: wantedSlides, stateCount: 0, fullDeck, totalSlides: resolved.slides.length },
+          issues: [issue],
+          observations: {},
+        },
+      };
     }
     // Miss path: restricted classes refuse (captures persist box-locally,
     // never to network storage); everything else prepares asynchronously.
@@ -358,8 +470,6 @@ function viewUploadCache(recordPath, artifactId) {
     // preparation always takes the mailbox.
     const refused = captureRefusal({ projectName: project, pageEntry: resolved.pageEntry });
     if (refused) return { content: [{ type: 'text', text: `deck_read: ${refused}` }], isError: true };
-    const framesDesc = selection.frames ? `frames ${selection.frames.join(',')}` : 'all fragment states';
-    const resDesc = resolution === 'full' ? 'full resolution' : `resolution ${resolution}`;
     // A repeat of the same call while its capture is still running ATTACHES to
     // that capture: same mailbox, same receipt, nothing restarted. Measured
     // 2026-10-21 (qa-deck-recovery, two models independently): the receipt
@@ -368,11 +478,10 @@ function viewUploadCache(recordPath, artifactId) {
     // silently discarded the running one, and both concluded the tool was
     // broken. The failure looked like success. Keyed on the resolved deck and
     // the exact selection, which is what the capture is keyed on.
-    const inFlightKey = forView ? null : JSON.stringify([project, resolved.deckFile, identity.deckBytes, wantedSlides, selection.frames || null, resolution]);
     const inFlight = inFlightKey ? deckCapturesInFlight.get(inFlightKey) : null;
     if (inFlight) {
       return operationMailboxStartedResult(inFlight.mailbox, {
-        extra: `project: ${project}\nselection: slides ${wantedSlides.join(',')} (${framesDesc}, ${resDesc})\nThis capture is already running (started ${Math.round((Date.now() - inFlight.startedAt) / 1000)} s ago) and this call attached to it; nothing was restarted. Do not call again until its completion message arrives in chat; that message says when to repeat this call to read the images.`,
+        extra: `project: ${project}\nselection: slides ${wantedSlides.join(',')} (${framesDesc}, ${resDesc})\nThis capture is already running (started ${Math.round((Date.now() - inFlight.startedAt) / 1000)} s ago) and this call attached to it; nothing was restarted. Do not call again until its completion message arrives in chat; that message says when to repeat this call${deliveryCheck ? ' to receive the delivery-check verdict' : ' to read the images'}.`,
       });
     }
     const mailbox = forView ? null : startOperationMailbox('deck-capture', {
@@ -386,7 +495,7 @@ function viewUploadCache(recordPath, artifactId) {
       return { content: [{ type: 'text', text: 'deck_read: no active agent; mailbox preparation unavailable.' }], isError: true };
     }
     const startedAt = Date.now();
-    if (inFlightKey) deckCapturesInFlight.set(inFlightKey, { mailbox, startedAt });
+    if (inFlightKey) deckCapturesInFlight.set(inFlightKey, { mailbox, startedAt, identity });
     const selectionSpec = wantedSlides.join(',');
     const fragmentsSpec = selection.frames ? selection.frames.join(',') : null;
     const preparation = (async () => {
@@ -485,7 +594,7 @@ function viewUploadCache(recordPath, artifactId) {
           states: result.states.length,
           bytes: newBytes,
           coldMs: Date.now() - startedAt,
-          message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${result.states.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same deck_read call (same resolution) to receive the images.`,
+          message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${result.states.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same deck_read call (same resolution)${deliveryCheck ? ' with check:true to receive the delivery-check verdict' : ' to receive the images'}.`,
         });
       } catch (e) {
         if (forView) throw e;
@@ -506,7 +615,7 @@ function viewUploadCache(recordPath, artifactId) {
     })();
     if (forView) return preparation;
     return operationMailboxStartedResult(mailbox, {
-      extra: `project: ${project}\nselection: slides ${selectionSpec} (${framesDesc}, ${resDesc})\nThe capture is running. Do not call again until its completion message arrives in chat; a repeat call before then attaches to this capture and starts nothing new. The completion message says when to repeat this call to read the images.`,
+      extra: `project: ${project}\nselection: slides ${selectionSpec} (${framesDesc}, ${resDesc})\nThe capture is running. Do not call again until its completion message arrives in chat; a repeat call before then attaches to this capture and starts nothing new. The completion message says when to repeat this call${deliveryCheck ? ' with check:true to receive the delivery-check verdict' : ' to read the images'}.`,
     });
   }
 

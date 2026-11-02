@@ -321,6 +321,17 @@ async function main() {
           captured.text = renderedFrameText(entry.sample.blocks)
           captured.blockCount = entry.sample.blocks.length
           captured.figureCount = entry.sample.figureCount
+          captured.ruleEvidence = {
+            blocks: entry.sample.blocks,
+            warnings: entry.sample.warnings,
+            pictures: entry.sample.pictures,
+            visibleTextFragments: entry.sample.visibleTextFragments,
+            figureFragmentText: entry.sample.figureFragmentText,
+            boldText: entry.sample.boldText,
+            complete: entry.sample.ruleEvidenceComplete,
+            overflowPx: entry.sample.overflowPx,
+            overflowXPx: entry.sample.overflowXPx,
+          }
           sampled.add(entry.key)
         }
         if (seen.has(entry.key)) continue
@@ -447,6 +458,19 @@ async function main() {
           st.text = renderedFrameText(f.blocks)
           st.blockCount = f.blocks.length
           st.figureCount = f.figures.length
+          if (!st.ruleEvidence) {
+            st.ruleEvidence = {
+              blocks: f.blocks,
+              warnings: f.warnings,
+              pictures: f.pictures,
+              visibleTextFragments: f.visibleTextFragments,
+              figureFragmentText: f.figureFragmentText,
+              boldText: f.boldText,
+              complete: f.ruleEvidenceComplete,
+              overflowPx: f.overflowPx,
+              overflowXPx: f.overflowXPx,
+            }
+          }
         }
         break
       }
