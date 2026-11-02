@@ -616,7 +616,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     const activate = (event: MessageEvent) => {
       if (event.source !== window || event.data?.type !== 'tlda-slide-activate') return
       if (event.data.projectName && event.data.projectName !== document.name) return
-      if (typeof event.data.slideId === 'string') {
+      if (typeof event.data.slideId === 'string' && event.data.slideId.length > 0) {
         const slides = document.slideInfo?.flatMap(info => info.slides ?? []) ?? []
         if (slides.length > 0) {
           const slide = slides.find(item => item.id === event.data.slideId)
