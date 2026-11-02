@@ -1,7 +1,8 @@
-/** An ambiguous label cannot identify a copy to hide or move. */
+/** Only a complete, unambiguous solution/answer pair identifies a copy to hide or move. */
 export function markingSolutionSnapshot<T extends { type?: unknown; props?: unknown }>(records: T[], exerciseId: string): T | null {
-  const solutions = records.filter(shape => shape.type === 'html-snapshot'
-    && (shape.props as { label?: unknown } | undefined)?.label === `Solution ${exerciseId}`)
+  const snapshots = records.filter(shape => shape.type === 'html-snapshot')
+  if (snapshots.length !== 2) return null
+  const solutions = snapshots.filter(shape => (shape.props as { label?: unknown } | undefined)?.label === `Solution ${exerciseId}`)
   return solutions.length === 1 ? solutions[0] : null
 }
 

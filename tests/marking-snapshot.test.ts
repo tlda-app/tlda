@@ -44,3 +44,12 @@ test('a student name equal to the generated solution label hides neither copy an
   assert.equal(solutionOffsetForSavedMarking(1234, 496, pair, 'exr-one'), null)
   assert.equal(JSON.stringify(pair), before)
 })
+
+test('a private page carrying only the answer never identifies it as a solution, even when its name matches', () => {
+  const answer = { ...recorded[1], props: { label: 'Solution exr-one' } }
+  const records = [answer, recorded[2]]
+  const before = JSON.stringify(records)
+  assert.equal(markingSolutionSnapshot(records, 'exr-one'), null)
+  assert.equal(solutionOffsetForSavedMarking(1234, 496, records, 'exr-one'), null)
+  assert.equal(JSON.stringify(records), before)
+})
