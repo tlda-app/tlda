@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util'
 import YAML from 'yaml'
 import { configHash, prepareReaderTransition } from '../../scripts/fly-reader-config.mjs'
 import { installFlyConfig } from '../../scripts/install-fly-config.mjs'
+import { requireTeachingOperation } from '../../shared/teaching-guard.mjs'
 
 const quote = text => `'${String(text).replaceAll("'", "'\\''")}'`
 function run(command, args, options = {}) {
@@ -19,6 +20,7 @@ const git = (root, ...args) => {
 }
 const machines = app => JSON.parse(run('fly', ['machine', 'list', '--app', app, '--json']))
 const appMachines = app => machines(app).filter(machine => machine.config?.metadata?.fly_process_group === 'app')
+const PIC_CLASSROOM_FIELDS = ['TLDA_SERVER_ENTRY', 'TLDA_CLASSROOM_DB', 'TLDA_CLASSROOM_FILES_DIR', 'TLDA_CLASSROOM_ROOMS_DIR']
 function machineSettings(config) {
   const value = { ...config, metadata: { ...config.metadata } }
   delete value.image
@@ -26,6 +28,44 @@ function machineSettings(config) {
   // Process group, platform, guest, mounts, environment and all other keys stay pinned.
   for (const key of ['fly_builder_id', 'fly_flyctl_version', 'fly_release_id', 'fly_release_version']) delete value.metadata[key]
   return value
+}
+function changedMachineFields(expected, observed) {
+  const fields = [...new Set([...Object.keys(expected), ...Object.keys(observed)])]
+    .filter(key => key !== 'env' && !isDeepStrictEqual(expected[key], observed[key]))
+  for (const key of new Set([...Object.keys(expected.env || {}), ...Object.keys(observed.env || {})])) {
+    if (!isDeepStrictEqual(expected.env?.[key], observed.env?.[key])) fields.push(`env.${key}`)
+  }
+  return fields.sort().join(', ') || 'none'
+}
+/** Pin only the existing Pic entry's four reviewed selector/storage settings. */
+export function prepareFlyReaderMachineSettings(config, flyConfig, deployment) {
+  if (deployment !== 'pic') return machineSettings(config)
+  const env = { ...config.env }
+  for (const name of PIC_CLASSROOM_FIELDS) {
+    const matches = [...flyConfig.matchAll(new RegExp(`^\\s*${name}\\s*=\\s*("[^"\\\\]*")\\s*$`, 'gm'))]
+    if (matches.length !== 1) throw new Error(`Pic reader cutover requires one explicit ${name} in its reviewed Fly declaration`)
+    env[name] = JSON.parse(matches[0][1])
+  }
+  if (env.TLDA_SERVER_ENTRY !== 'classroom'
+    || !['TLDA_CLASSROOM_DB', 'TLDA_CLASSROOM_FILES_DIR', 'TLDA_CLASSROOM_ROOMS_DIR'].every(name => env[name].startsWith('/'))) {
+    throw new Error('Pic reader cutover requires the Classroom entry and explicit absolute storage paths')
+  }
+  return machineSettings({ ...config, env })
+}
+/** A proposed snapshot cannot authorize changes beyond the four entry fields. */
+export function validateFlyReaderMachineSettings(config, proposed, deployment) {
+  const original = machineSettings(config)
+  // Retained pre-selector operations remain restricted to their original state.
+  if (!proposed || isDeepStrictEqual(proposed, original)) return original
+  if (deployment !== 'pic') throw new Error('Only the Pic reader cutover may change its four entry settings')
+  const env = { ...config.env }
+  for (const name of PIC_CLASSROOM_FIELDS) {
+    if (typeof proposed.env?.[name] !== 'string') throw new Error(`Prepared machine settings require ${name}`)
+    env[name] = proposed.env[name]
+  }
+  const scoped = machineSettings({ ...config, env })
+  if (!isDeepStrictEqual(proposed, scoped)) throw new Error(`Prepared machine settings change fields outside the four Pic entry settings: ${changedMachineFields(scoped, proposed)}`)
+  return scoped
 }
 function remote(app, machine, code) {
   return run('fly', ['ssh', 'console', '--quiet', '--app', app, '--machine', machine,
@@ -63,8 +103,9 @@ async function verifyServing(base, sha) {
       const value = await build.json()
       const health = await fetch(base + '/api/health', { signal: AbortSignal.timeout(5000) })
       const status = await health.json()
-      if (build.ok && value.gitSha === sha && health.ok && status.ok) return
-      last = `build HTTP ${build.status}, served ${value.gitSha || 'unidentified'}; health HTTP ${health.status}, ok ${status.ok}`
+      const healthy = status.service === 'classroom' ? status.status === 'ok' : status.ok === true
+      if (build.ok && value.gitSha === sha && health.ok && healthy) return
+      last = `build HTTP ${build.status}, served ${value.gitSha || 'unidentified'}; health HTTP ${health.status}, service ${status.service || 'unified'}, status ${status.status ?? status.ok}`
     } catch (error) { last = error.message }
     await new Promise(resolve => setTimeout(resolve, 1000))
   } while (Date.now() < end)
@@ -72,7 +113,7 @@ async function verifyServing(base, sha) {
 }
 
 /** The selected declaration and configured receiver choose the destination together. */
-export async function applyFlyReaderConfig({ file, expectedServer, expectedDaemon, dryRun, applyLog }) {
+export async function applyFlyReaderConfig({ file, expectedServer, expectedDaemon, dryRun, applyLog, teaching = {} }) {
   if (!file) throw new Error('Fly reader apply requires --from <deployment-owned server.yaml> and both --expect-server / --expect-daemon hashes')
   const source = realpathSync(file), deployment = basename(dirname(source))
   const privateRoot = dirname(dirname(source)), deployRoot = dirname(dirname(privateRoot))
@@ -82,13 +123,15 @@ export async function applyFlyReaderConfig({ file, expectedServer, expectedDaemo
   const root = fileURLToPath(new URL('../../', import.meta.url)).replace(/\/$/, '')
   const branch = git(root, 'symbolic-ref', '--short', 'HEAD'), sha = git(root, 'rev-parse', 'HEAD')
   if (branch !== 'main') throw new Error('Fly reader apply runs only from canonical main; worktrees are for source checks')
-  const flyConfig = readFileSync(join(root, `fly.${deployment}.toml`), 'utf8')
+  const flyConfig = git(root, 'show', `${sha}:fly.${deployment}.toml`)
   const app = flyConfig.match(/^app\s*=\s*"([a-z0-9-]+)"\s*$/m)?.[1]
   const selected = flyConfig.match(/^\s*TLDA_DEPLOYMENT\s*=\s*"([a-z0-9-]+)"\s*$/m)?.[1]
   if (!app || selected !== deployment) throw new Error('The existing Fly configuration does not select this private deployment')
+  if (!dryRun && deployment !== 'pic') await requireTeachingOperation('config-apply', { ...teaching, target: deployment })
   const selectedMachines = appMachines(app)
   if (selectedMachines.length !== 1 || selectedMachines[0].state !== 'started') throw new Error('Reader apply requires exactly one running app machine; edge machines are excluded')
   const machine = selectedMachines[0], captured = readPair(app, machine.id)
+  const targetMachineSettings = prepareFlyReaderMachineSettings(machine.config, flyConfig, deployment)
   const server = readFileSync(source), daemon = readFileSync(join(dirname(source), 'daemon.yaml'))
   const transition = prepareReaderTransition({ deployment, server,
     oldServer: Buffer.from(captured['server.yaml'], 'base64'), daemon: Buffer.from(captured['daemon.yaml'], 'base64'), expectedServer, expectedDaemon })
@@ -108,7 +151,7 @@ export async function applyFlyReaderConfig({ file, expectedServer, expectedDaemo
   const operation = join(applyLog.directory, `${applyLog.id}-fly-readers.json`)
   const request = JSON.stringify({ version: 1, deployment, app, canonicalRepo: root, sourceRevision: sha,
     previousRevision: old, machine, transition, deployRoot, healthBase,
-    originalConfig: join(applyLog.directory, `${applyLog.id}-original-machine.json`), applyLog })
+    originalConfig: join(applyLog.directory, `${applyLog.id}-original-machine.json`), targetMachineSettings, applyLog })
   writeFileSync(operation, request, { flag: 'wx', mode: 0o600 })
   const originalConfig = join(applyLog.directory, `${applyLog.id}-original-machine.json`)
   writeFileSync(originalConfig, JSON.stringify(machine.config), { flag: 'wx', mode: 0o600 })
@@ -134,6 +177,13 @@ export async function applyFlyReaderConfig({ file, expectedServer, expectedDaemo
 /** Called by the receiver while its existing deploy lock is still held. */
 export async function completeFlyReaderConfig(operation) {
   const { app, machine, transition, healthBase, sourceRevision: sha, previousRevision: old, deployRoot, deployment } = operation
+  const current = appMachines(app)
+  const target = validateFlyReaderMachineSettings(machine.config, operation.targetMachineSettings, deployment)
+  if (current.length !== 1 || current[0].id !== machine.id || current[0].state !== 'started'
+    || !isDeepStrictEqual(machineSettings(current[0].config), target)) {
+    const observed = current[0]
+    throw new Error(`Deployed app machine differs from the exact prepared settings at ${new Date().toISOString()}: expected ${machine.id}, observed ${observed?.id || 'absent'}, state ${observed?.state || 'absent'}, changed fields ${observed ? changedMachineFields(target, machineSettings(observed.config)) : 'machine absent'}`)
+  }
   const actual = readPair(app, machine.id)
   if (configHash(Buffer.from(actual['server.yaml'], 'base64')) !== transition.serverHash
     || configHash(Buffer.from(actual['daemon.yaml'], 'base64')) !== transition.expectedDaemon) throw new Error('Installed pair did not reach the prepared hashes')
@@ -149,10 +199,15 @@ export async function completeFlyReaderConfig(operation) {
 }
 
 /** A stopped app gets an attended maintenance boot, never an old-image boot on new YAML. */
-export async function rollbackReaderConfig({ app, machine, transition, originalConfig, applyLog, healthBase, previousRevision: old }) {
+export async function rollbackReaderConfig({ app, deployment, machine, transition, originalConfig, targetMachineSettings, applyLog, healthBase, previousRevision: old }) {
   const current = appMachines(app)
   if (current.length !== 1 || current[0].id !== machine.id) throw new Error('App machine identity changed; refusing to restore a different machine')
-  if (!isDeepStrictEqual(machineSettings(machine.config), machineSettings(current[0].config))) throw new Error('App machine settings changed outside the image cutover; refusing to overwrite unrelated settings')
+  const observed = machineSettings(current[0].config)
+  const target = validateFlyReaderMachineSettings(machine.config, targetMachineSettings, deployment)
+  if (!isDeepStrictEqual(machineSettings(machine.config), observed)
+    && !isDeepStrictEqual(target, observed)) {
+    throw new Error(`App machine ${machine.id} settings changed outside the exact prepared cutover at ${new Date().toISOString()}; refusing to overwrite unrelated settings. Changed fields against the prepared state: ${changedMachineFields(target, observed)}`)
+  }
   let maintenance = false
   if (current[0].state !== 'started') {
     const config = { ...current[0].config, init: { exec: ['/bin/sleep', '600'] }, restart: { policy: 'no' } }

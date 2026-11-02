@@ -119,7 +119,7 @@ fi
 # takes a consistent backup first; on any failure we restore it and start anyway.
 HIST_DB=/root/.config/tlda/local-history.db
 MERGED_FLAG=/root/.config/tlda/.history-merged
-if [ -f "$HIST_DB" ] && [ ! -f "$MERGED_FLAG" ]; then
+if [ "$TLDA_SERVER_ENTRY" = "unified" ] && [ -f "$HIST_DB" ] && [ ! -f "$MERGED_FLAG" ]; then
   echo "[entrypoint] one-time history merge starting..."
   if node /app/scripts/merge-history.mjs /root/.config/tlda/fleet.db "$HIST_DB"; then
     touch "$MERGED_FLAG"
@@ -291,7 +291,7 @@ fi
 # It is NOT a process supervisor and should not grow into one. A dedicated build
 # machine wants its own process group and its own health check; this is the
 # transitional form for a box that serves and renders at once.
-if [ -n "${TLDA_BUILD_EXECUTOR_ENABLE:-}" ]; then
+if [ "$TLDA_SERVER_ENTRY" = "unified" ] && [ -n "${TLDA_BUILD_EXECUTOR_ENABLE:-}" ]; then
   # Bind the Fly private (6PN) address, resolved here rather than written down.
   #
   # Not the tailnet: tailscale runs `--tun=userspace-networking` on these
@@ -326,6 +326,13 @@ if [ "$TLDA_SERVER_ENTRY" = "classroom" ]; then
   export TLDA_CLASSROOM_DB="${TLDA_CLASSROOM_DB:-/root/.config/tlda/classroom.db}"
   export TLDA_CLASSROOM_FILES_DIR="${TLDA_CLASSROOM_FILES_DIR:-$PERSIST/projects}"
   export TLDA_CLASSROOM_ROOMS_DIR="${TLDA_CLASSROOM_ROOMS_DIR:-$PERSIST/data}"
+  # The installed private declaration is the reader authority for both entries.
+  # Assignment must propagate parser failure rather than export masking it.
+  TLDA_CLASSROOM_READER_URLS="$(node --input-type=module -e '
+    import { loadServerConfig } from "../shared/config.mjs";
+    process.stdout.write(JSON.stringify(loadServerConfig().classroomReaderUrls || []));
+  ')" || exit 1
+  export TLDA_CLASSROOM_READER_URLS
   exec node --import tsx classroom-server.mjs --i-am-tlda-cli
 fi
 exec node --import tsx unified-server.mjs --i-am-tlda-cli

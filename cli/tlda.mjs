@@ -2797,10 +2797,11 @@ function verifyDeclaredLaunchdJobsRunning(jobs) {
 }
 
 async function cmdConfigApply() {
-  if (!hasFlag('dry-run')) await requireTeachingOperation('config-apply', cliTeachingOverride())
-  const applyLog = beginConfigApplyLog(CONFIG_DIR)
   const dryRun = hasFlag('dry-run')
   const only = getFlag('only')
+  // A Fly reader apply checks the guard after resolving its actual deployment.
+  if (!dryRun && only !== 'fly-readers') await requireTeachingOperation('config-apply', cliTeachingOverride())
+  const applyLog = beginConfigApplyLog(CONFIG_DIR)
   if (!only || only === 'mcp') {
     const plan = planMcpConfigApply({ envName: getActiveEnvName(), agentConfigDir: readDaemonConfigForCwd(process.cwd()).agentConfigDir })
     applyMcpConfigPlan(plan, { dryRun })
@@ -2814,7 +2815,7 @@ async function cmdConfigApply() {
   if (only === 'fly-readers') {
     const { applyFlyReaderConfig } = await import('./lib/config-apply-fly-readers.mjs')
     await applyFlyReaderConfig({ file: getFlag('from'), expectedServer: getFlag('expect-server'),
-      expectedDaemon: getFlag('expect-daemon'), dryRun, applyLog })
+      expectedDaemon: getFlag('expect-daemon'), dryRun, applyLog, teaching: cliTeachingOverride() })
     return
   }
   requireLaunchd()
