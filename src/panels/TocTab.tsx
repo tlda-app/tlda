@@ -453,10 +453,10 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
         level: h.level,
         title: h.title,
         nav: () => doc?.format === 'slides'
-          ? window.postMessage({ type: 'tlda-slide-activate', projectName: doc.projectName, index }, '*')
+          ? window.postMessage({ type: 'tlda-slide-activate', projectName: doc.projectName, index, slideId: h.anchor }, '*')
           : handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
         center: () => doc?.format === 'slides'
-          ? window.postMessage({ type: 'tlda-slide-activate', projectName: doc.projectName, index }, '*')
+          ? window.postMessage({ type: 'tlda-slide-activate', projectName: doc.projectName, index, slideId: h.anchor }, '*')
           : handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
         targetFile: h.targetFile,
         page: h.page,

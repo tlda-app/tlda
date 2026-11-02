@@ -616,6 +616,19 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     const activate = (event: MessageEvent) => {
       if (event.source !== window || event.data?.type !== 'tlda-slide-activate') return
       if (event.data.projectName && event.data.projectName !== document.name) return
+      if (typeof event.data.slideId === 'string') {
+        const slides = document.slideInfo?.flatMap(info => info.slides ?? []) ?? []
+        if (slides.length > 0) {
+          const slide = slides.find(item => item.id === event.data.slideId)
+          if (!slide) return
+          const layoutIndex = document.deckLayout?.rects.findIndex(
+            rect => rect.indexh === slide.indexh && rect.indexv === slide.indexv,
+          ) ?? -1
+          const index = layoutIndex >= 0 ? layoutIndex : slides.indexOf(slide)
+          if (index >= 0) goToSlide(index)
+          return
+        }
+      }
       if (!Number.isInteger(event.data.index)) return
       goToSlide(event.data.index)
     }
