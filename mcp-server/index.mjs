@@ -50,6 +50,7 @@ import {
   extractSlidesBridge,
   findReusableCapture,
   fragmentRef,
+  invokedProjectRoot,
   loadPointerRecord,
   pointerRecordPath,
   readRunnerSha,
@@ -353,6 +354,10 @@ function connectShapeStream(projectName, onChange) {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
+// Capture identity (walk version, runner hash, runner spawn) resolves
+// through the invoked entry path so a long-lived process follows a
+// deployed symlink flip instead of the release it started under.
+const INVOKED_PROJECT_ROOT = invokedProjectRoot();
 const SNAPSHOT_PATH = '/tmp/tldraw-snapshot.json';
 const SCREENSHOT_PATH = '/tmp/annotated-view.png';
 
@@ -2557,7 +2562,7 @@ const TOOLS_NEEDING_BUILD = new Set([
 // Handle tool calls
 
 const documentReader = createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
-  configDir: CONFIG_DIR, environment: getActiveEnvName, projectRoot: PROJECT_ROOT,
+  configDir: CONFIG_DIR, environment: getActiveEnvName, projectRoot: INVOKED_PROJECT_ROOT,
   startOperationMailbox, operationMailboxStartedResult, deliverOperationMailboxCompletion });
 const { resolveDeckForRead, runDeckRead } = documentReader;
 
@@ -3460,8 +3465,8 @@ const handleToolWithOutput = withToolOutput(async (request) => {
     let preparedByResolution = null;
     try {
       const bridge = extractSlidesBridge(resolved.deckHtml);
-      const walkVersion = readWalkVersion(PROJECT_ROOT);
-      const runnerSha = readRunnerSha(PROJECT_ROOT);
+      const walkVersion = readWalkVersion(INVOKED_PROJECT_ROOT);
+      const runnerSha = readRunnerSha(INVOKED_PROJECT_ROOT);
       if (bridge && walkVersion != null && runnerSha != null) {
         const record = loadPointerRecord(pointerRecordPath(CONFIG_DIR, getActiveEnvName()));
         const identityFor = (capture) => ({

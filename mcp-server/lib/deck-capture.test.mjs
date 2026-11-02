@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -415,4 +415,30 @@ test('runner sha hashes the runner source', () => {
   const sha = readRunnerSha()
   assert.match(sha, /^[0-9a-f]{64}$/)
   assert.equal(readRunnerSha('/nonexistent-root'), null)
+})
+
+test('invoked project root follows the deployed symlink across a release flip', async () => {
+  const mod = await import('./deck-capture.mjs')
+  assert.equal(typeof mod.invokedProjectRoot, 'function',
+    'capture identity must resolve through the invoked (symlinked) entry path, not the symlink-resolved module directory')
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-invoked-root-'))
+  const release = (name, version) => {
+    const root = join(dir, name)
+    mkdirSync(join(root, 'src'), { recursive: true })
+    mkdirSync(join(root, 'mcp-server'), { recursive: true })
+    writeFileSync(join(root, 'src', 'linearizeDeckExport.ts'), `export const WALK_VERSION = ${version}\n`)
+    return root
+  }
+  const a = release('release-a', 7)
+  const b = release('release-b', 9)
+  const current = join(dir, 'current')
+  symlinkSync(a, current, 'dir')
+  const root = mod.invokedProjectRoot(join(current, 'mcp-server', 'index.mjs'))
+  assert.equal(root, current, 'root keeps the symlink component of the invoked entry path')
+  assert.equal(readWalkVersion(root), 7)
+  rmSync(current)
+  symlinkSync(b, current, 'dir')
+  assert.equal(readWalkVersion(root), 9, 'the same root reads the newly deployed release after the flip')
+  assert.equal(readWalkVersion(mod.invokedProjectRoot(join(dir, 'no-such-entry.mjs'))), readWalkVersion(),
+    'an entry path outside this layout falls back to the module project root')
 })

@@ -13,11 +13,28 @@
 
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = join(HERE, '..', '..')
+
+/**
+ * Project root for capture identity reads and runner spawns. The module
+ * directory is symlink-resolved at load, so a process started from a
+ * deployed `current` symlink stays pinned to the release it started
+ * under. Deriving the root from the invoked entry path (unresolved)
+ * keeps the symlink component: each later read and spawn follows the
+ * live target, matching the release the server now serves. Falls back
+ * to the module root when the entry path is not this layout.
+ */
+export function invokedProjectRoot(entryPath = process.argv?.[1]) {
+  if (entryPath) {
+    const root = join(dirname(resolve(entryPath)), '..')
+    if (existsSync(join(root, 'src', 'linearizeDeckExport.ts'))) return root
+  }
+  return PROJECT_ROOT
+}
 
 export function sha256Hex(text) {
   return createHash('sha256').update(text, 'utf8').digest('hex')
@@ -47,7 +64,7 @@ export function extractSlidesBridge(deckHtml) {
  * (src/linearizeDeckExport.ts `WALK_VERSION`). Null when unreadable —
  * callers treat that as unknown identity and regenerate.
  */
-export function readWalkVersion(projectRoot = PROJECT_ROOT) {
+export function readWalkVersion(projectRoot = invokedProjectRoot()) {
   try {
     const src = readFileSync(join(projectRoot, 'src', 'linearizeDeckExport.ts'), 'utf8')
     const m = src.match(/export const WALK_VERSION = (\d+)/)
@@ -67,7 +84,7 @@ export function readWalkVersion(projectRoot = PROJECT_ROOT) {
  * hashes its own file at run time, so the recorded leg always describes
  * the code that produced the pixels.
  */
-export function readRunnerSha(projectRoot = PROJECT_ROOT) {
+export function readRunnerSha(projectRoot = invokedProjectRoot()) {
   try {
     return sha256Hex(readFileSync(join(projectRoot, 'cli', 'lib', 'deck-capture.mjs'), 'utf8'))
   } catch {
