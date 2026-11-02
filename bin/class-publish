@@ -28,6 +28,11 @@ INDEX=$(cd "$INDEX" && pwd -P)
 COURSE=$(cd "$INDEX/../.." && pwd -P)
 [ "$(basename "$(dirname "$INDEX")")" = _projects ] || die "bound index $INDEX is not inside a course's _projects directory"
 [ -f "$COURSE/bin/publish-item.sh" ] || die "$COURSE has no internal class publisher"
+# The course script must be the function library this wrapper sources. An
+# older executable version run by sourcing would execute its own main body
+# with this wrapper's arguments instead of defining class_publish. Refuse
+# before sourcing, naming both files as found.
+grep -q '^class_publish()' "$COURSE/bin/publish-item.sh" || die "$COURSE/bin/publish-item.sh does not define class_publish(); it is not the publisher library this wrapper sources (the library version lives on the course repository's main). Nothing was run."
 APP=$(python3 -c 'import os,sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$0")
 . "$COURSE/bin/publish-item.sh"
 set -- "$COURSE" "$REMOTE" "$APP/bin/class-publish-spec.mjs"
