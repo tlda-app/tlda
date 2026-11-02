@@ -1976,7 +1976,7 @@ export function FleetHUD({
   return (
     <>
       <div
-        className="fleet-hud-wrap"
+        className={`fleet-hud-wrap${isWritingLayout(mainEditor) ? ' fleet-hud-wrap--writing' : ''}`}
         ref={hudRef}
         style={{ position: 'fixed', inset: 0, width: '100vw', height: '100vh' }}
       >
