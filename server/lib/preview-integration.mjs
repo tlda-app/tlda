@@ -23,7 +23,7 @@ import lockfile from 'proper-lockfile'
 import { atomicWrite } from '../../shared/atomic-write.mjs'
 import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
 import { bookItemProjectName } from '../../shared/quarto-project-config.mjs'
-import { linkBook, retainedLessonOutputs } from './book-link.mjs'
+import { linkBookOffLoop, retainedLessonOutputs } from './book-link.mjs'
 import { describeArtifactMiss, listRootArtifacts, retainedArtifact } from './build-artifacts.mjs'
 import { declaredEntriesOfRevision } from './build-quarto-project.mjs'
 import { ROOT_REDIRECT, publicationRedirect } from './course-publication-build.mjs'
@@ -384,7 +384,7 @@ export async function installPreparedPreview({ spec, items, outputs, contentTime
     else mkdirSync(incoming, { recursive: true })
     const selected = items || []
     if (!selected.length) throw new Error('The prepared preview has no retained members')
-    linkBook({ project: document.name, branch, items: selected, declaredRoots: selected.map(item => item.root), outputs,
+    await linkBookOffLoop({ project: document.name, branch, items: selected, declaredRoots: selected.map(item => item.root), outputs,
       into: linkedBookDir, storeRoot, log })
     const reportPath = join(linkedBookDir, 'link-report.json')
     if (existsSync(reportPath)) {
@@ -542,7 +542,7 @@ export async function runPreviewIntegration({
     const linkedBookDir = join(linkedDir, '_book')
     let report
     try {
-      report = linkBook({
+      report = await linkBookOffLoop({
         project: 'course-publication', branch,
         items: linkable, declaredRoots: linkable.map(item => item.root),
         declaredEntries, outputs: carriedOutputs, into: linkedBookDir, storeRoot, log,

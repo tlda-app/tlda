@@ -106,6 +106,9 @@ async function harness() {
 }
 
 async function firstWatcherPass(h, base) {
+  // This pass includes a fresh linker worker and the full installed client
+  // bundle; keep a bounded deadline without racing their startup/copy cost.
+  const timeoutMs = 30000
   const source = join(h.projectsDir, 'index/source')
   if (!existsSync(source)) symlinkSync(h.courseDir, source)
   const env = { ...process.env, PROJECTS_DIR: h.projectsDir, TLDA_PREVIEW_ARTIFACT_STORE: h.storeRoot,
@@ -122,7 +125,7 @@ async function firstWatcherPass(h, base) {
   })
   child.stderr.on('data', bytes => { error += bytes })
   await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`watcher did not finish its first pass: ${error}`)) }, 15000)
+    const timeout = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`watcher did not finish its first pass within ${timeoutMs}ms:\nstdout:\n${output}\nstderr:\n${error}`)) }, timeoutMs)
     child.once('error', fail => { clearTimeout(timeout); reject(fail) })
     child.once('close', () => { clearTimeout(timeout); resolve() })
   })

@@ -1,5 +1,6 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
+import { Worker } from 'node:worker_threads'
 import { describeArtifactMiss, listArtifacts, resolveArtifact } from './build-artifacts.mjs'
 import { extractHtmlToc } from './html-toc-extractor.mjs'
 import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
@@ -11,6 +12,29 @@ import { resolveContainedPath } from './path-containment.mjs'
 // 799 + 2x121 floor. Measured, not chosen: the embed showed 698 at 800 wide.
 const HTML_PAGE_WIDTH = 1041
 const HTML_PAGE_HEIGHT = 1000
+
+/** Run the same linker without blocking an application's relay event loop. */
+export function linkBookOffLoop({ log = console.log, ...options }) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./book-link-worker.mjs', import.meta.url), { workerData: options })
+    let response = null
+    let failure = null
+    worker.on('message', message => { response = message })
+    worker.on('error', error => { failure = error })
+    worker.on('exit', code => {
+      if (failure) { reject(failure); return }
+      if (code !== 0 || !response) {
+        reject(new Error(`Book linker exited ${code} without a completed report`))
+        return
+      }
+      try {
+        for (const line of response.logs) log(line)
+        if (response.error) throw response.error
+        resolve(response.report)
+      } catch (error) { reject(error) }
+    })
+  })
+}
 
 /**
  * Assemble the retained artifacts into the book. Cheap, and stupid.
