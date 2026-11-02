@@ -8,6 +8,7 @@ import sys
 from urllib.parse import unquote, urlsplit
 
 EDITOR_COMMAND = "zed"
+SOURCE_HOST = None
 
 
 def source_address(url):
@@ -20,15 +21,19 @@ def source_address(url):
     return match[1], match[2], match[3]
 
 
-def mounted_source(file, mounts, exists=os.path.isfile):
-    if exists(file):
-        return file
+def mounted_source(file, mounts, source_host=None, exists=os.path.isfile):
+    if not source_host:
+        if exists(file):
+            return file
+        raise ValueError(f"Source {file} is absent locally; no source host is configured, so NFS exports were not guessed")
     candidates = set()
     for entry in mounts.splitlines():
-        match = re.fullmatch(r"[^ ]+:(/.*?) on (.*?) \(nfs[, )].*", entry)
+        match = re.fullmatch(r"(.+?):(/.*?) on (.*?) \(nfs[, )].*", entry)
         if not match:
             continue
-        remote, local = match.groups()
+        host, remote, local = match.groups()
+        if host != source_host:
+            continue
         remote = remote.rstrip("/")
         if not file.startswith(remote + "/"):
             continue
@@ -38,8 +43,8 @@ def mounted_source(file, mounts, exists=os.path.isfile):
     if len(candidates) == 1:
         return candidates.pop()
     if candidates:
-        raise ValueError(f"Source {file} exists through several NFS mounts: {', '.join(sorted(candidates))}")
-    raise ValueError(f"Source {file} is absent locally and through the existing NFS mounts")
+        raise ValueError(f"Source {file} from {source_host} exists through several NFS mounts: {', '.join(sorted(candidates))}")
+    raise ValueError(f"Source {file} has no existing NFS export/file matching configured host {source_host}")
 
 
 def editor_arguments(editor, file, line, column):
@@ -55,8 +60,8 @@ def editor_arguments(editor, file, line, column):
 def main():
     try:
         file, line, column = source_address(sys.argv[1])
-        mounts = "" if os.path.isfile(file) else subprocess.check_output(["/sbin/mount", "-t", "nfs"], text=True)
-        file = mounted_source(file, mounts)
+        mounts = subprocess.check_output(["/sbin/mount", "-t", "nfs"], text=True) if SOURCE_HOST or not os.path.isfile(file) else ""
+        file = mounted_source(file, mounts, SOURCE_HOST)
         subprocess.Popen(editor_arguments(EDITOR_COMMAND, file, line, column))
     except (ValueError, OSError, subprocess.SubprocessError, IndexError) as error:
         message = f"Could not open the source editor: {error}"

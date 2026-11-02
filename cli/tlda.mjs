@@ -5036,9 +5036,11 @@ async function cmdSetup() {
     console.log(`tlda config setup — one-time setup tasks
 
 Subcommands:
-  editor [--editor CMD]   Install the texsync:// URL handler so Cmd-click
+  editor [--editor CMD] [--source-host HOST]
+                          Install the texsync:// URL handler so Cmd-click
                           opens source in your editor (default: zed)
                           Supported: zed, code, cursor, codium, nvim, vim, sublime
+                          Pin an existing NFS export host with --source-host
 
 Example:
   tlda config setup editor                # set up for Zed

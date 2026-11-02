@@ -15,14 +15,16 @@
 # Prerequisites: Zed (https://zed.dev) installed at /usr/local/bin/zed
 #
 # Usage:
-#   ./scripts/install-texsync.sh [--editor CMD]
+#   ./scripts/install-texsync.sh [--editor CMD] [--source-host HOST]
 #
 # Options:
 #   --editor CMD   Use CMD instead of zed (e.g. "code" for VS Code)
+#   --source-host HOST   Resolve daemon paths only through this existing NFS host
 
 set -euo pipefail
 
 EDITOR_CMD="${EDITOR_CMD:-/usr/local/bin/zed}"
+SOURCE_HOST=""
 APP_DIR="$HOME/Applications/texsync.app"
 SCRIPT_PATH="$HOME/bin/texsync-url.sh"
 
@@ -30,6 +32,7 @@ SCRIPT_PATH="$HOME/bin/texsync-url.sh"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --editor) EDITOR_CMD="$2"; shift 2 ;;
+    --source-host) SOURCE_HOST="$2"; shift 2 ;;
     *) echo "Unknown option: $1"; exit 1 ;;
   esac
 done
@@ -43,6 +46,7 @@ echo "Installing texsync:// URL handler..."
 echo "  Editor: $EDITOR_CMD"
 echo "  App:    $APP_DIR"
 echo "  Script: $SCRIPT_PATH"
+if [[ -n "$SOURCE_HOST" ]]; then echo "  Source host: $SOURCE_HOST"; fi
 
 # --- 1. Install the URL handler script ---
 
@@ -50,12 +54,14 @@ mkdir -p "$(dirname "$SCRIPT_PATH")"
 
 # Keep the handler portable to an editing machine that sees the linked
 # checkout through an existing NFS mount, rather than the daemon's path.
-python3 - "$EDITOR_CMD" "$SCRIPT_PATH" "$(dirname "$0")/texsync-url.py" <<'PY'
+python3 - "$EDITOR_CMD" "$SCRIPT_PATH" "$(dirname "$0")/texsync-url.py" "$SOURCE_HOST" <<'PY'
 import json, pathlib, sys
-editor, destination, template = sys.argv[1:]
+editor, destination, template, source_host = sys.argv[1:]
 source = pathlib.Path(template).read_text()
 source = source.replace('#!/usr/bin/env python3', '#!' + sys.executable, 1)
-pathlib.Path(destination).write_text(source.replace('EDITOR_COMMAND = "zed"', 'EDITOR_COMMAND = ' + json.dumps(editor), 1))
+source = source.replace('EDITOR_COMMAND = "zed"', 'EDITOR_COMMAND = ' + json.dumps(editor), 1)
+source = source.replace('SOURCE_HOST = None', 'SOURCE_HOST = ' + repr(source_host or None), 1)
+pathlib.Path(destination).write_text(source)
 PY
 chmod +x "$SCRIPT_PATH"
 

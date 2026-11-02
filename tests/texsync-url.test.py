@@ -18,17 +18,27 @@ class SourceEditorAddressTests(unittest.TestCase):
     def test_local_and_mounted_checkout(self):
         mounts = "example.invalid:/remote/home on /local/mount (nfs, nodev, nosuid)"
         source = "/remote/home/work/deck.qmd"
-        self.assertEqual(handler.mounted_source(source, mounts, lambda path: path == source), source)
-        self.assertEqual(handler.mounted_source(source, mounts, lambda path: path == "/local/mount/work/deck.qmd"), "/local/mount/work/deck.qmd")
+        self.assertEqual(handler.mounted_source(source, mounts, exists=lambda path: path == source), source)
+        self.assertEqual(handler.mounted_source(source, mounts, "example.invalid", lambda path: path == "/local/mount/work/deck.qmd"), "/local/mount/work/deck.qmd")
         with self.assertRaises(ValueError):
-            handler.mounted_source("/remote/home-other/work/deck.qmd", mounts, lambda path: path.startswith("/local/"))
+            handler.mounted_source("/remote/home-other/work/deck.qmd", mounts, "example.invalid", lambda path: path.startswith("/local/"))
         with self.assertRaises(ValueError):
-            handler.mounted_source(source, mounts, lambda path: False)
+            handler.mounted_source(source, mounts, "example.invalid", lambda path: False)
+
+    def test_wrong_host_same_path_and_missing_pin_do_not_resolve(self):
+        mounts = "wrong.invalid:/remote on /wrong (nfs, nodev)"
+        exists = lambda path: path in ["/remote/file.qmd", "/wrong/file.qmd"]
+        with self.assertRaises(ValueError):
+            handler.mounted_source("/remote/file.qmd", mounts, "owner.invalid", exists)
+        with self.assertRaises(ValueError):
+            handler.mounted_source("/remote/file.qmd", mounts, exists=lambda path: path == "/wrong/file.qmd")
+        mounts += "\nowner.invalid:/remote on /right (nfs, nodev)"
+        self.assertEqual(handler.mounted_source("/remote/file.qmd", mounts, "owner.invalid", lambda path: path in ["/remote/file.qmd", "/wrong/file.qmd", "/right/file.qmd"]), "/right/file.qmd")
 
     def test_ambiguous_mounts_are_not_guessed(self):
-        mounts = "one.invalid:/remote on /one (nfs, nodev)\ntwo.invalid:/remote on /two (nfs, nodev)"
+        mounts = "owner.invalid:/remote on /one (nfs, nodev)\nowner.invalid:/remote on /two (nfs, nodev)"
         with self.assertRaises(ValueError):
-            handler.mounted_source("/remote/file.qmd", mounts, lambda path: path in ["/one/file.qmd", "/two/file.qmd"])
+            handler.mounted_source("/remote/file.qmd", mounts, "owner.invalid", lambda path: path in ["/one/file.qmd", "/two/file.qmd"])
 
     def test_editor_receives_line_and_column_as_one_argument(self):
         self.assertEqual(handler.editor_arguments("/bin/zed", "/a b.qmd", "42", "7"), ["/bin/zed", "/a b.qmd:42:7"])
