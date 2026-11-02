@@ -22,8 +22,8 @@ import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
-import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetIdentity, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
-import { projectPickerRows } from '../../shared/project-picker.mjs'
+import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetBookCollections, useFleetIdentity, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
+import { bookPickerRows } from '../../shared/project-picker.mjs'
 import { dropPillOnTarget } from './FleetPillShape'
 import { deleteFleetPill } from './fleet-pill-forensics'
 import { markFleetPillActive, markFleetPillInactive, transientFleetPillProps } from './fleet-pill-transient'
@@ -638,6 +638,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const projectChoices = useFleetProjectChoices()
   const projectList = useMemo(() => projectChoices.map(project => project.name), [projectChoices])
   const projectParents = useMemo(() => Object.fromEntries(projectChoices.map(project => [project.name, project.pickerParent])), [projectChoices])
+  const bookCollections = useFleetBookCollections()
   const parsedSpawn = useMemo(() => parseMintInput(spawnDoc), [spawnDoc])
   const spawnAvailabilityProject = parsedSpawn.project || currentDoc
   const spawnModelInfo = useAvailableSpawnModels(userId, { project: spawnAvailabilityProject })
@@ -660,7 +661,13 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     () => getSegmentCandidates(spawnDoc, projectList, spawnModels, activeOptionSpecs),
     [spawnDoc, projectList, spawnModels, activeOptionSpecs],
   )
-  const projectCandidateRows = useMemo(() => projectPickerRows(projectList, projectParents, project => rawCandidates.includes(project)), [projectList, projectParents, rawCandidates])
+  // Grouped by the BOOK, not by the directory that happens to enclose each
+  // item's checkout: the book leads the list and its items follow in manifest
+  // order. Outside the book the directory rule still applies.
+  const projectCandidateRows = useMemo(
+    () => bookPickerRows(projectList, projectParents, bookCollections, project => rawCandidates.includes(project)),
+    [projectList, projectParents, bookCollections, rawCandidates],
+  )
   const segCandidates = segPos === 1 ? projectCandidateRows.filter(row => rawCandidates.includes(row.project)).map(row => row.project) : rawCandidates
   const projectInvalid = useMemo(
     () => projectUnresolvable(spawnDoc, projectList, currentDoc),

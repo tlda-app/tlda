@@ -33,3 +33,36 @@ export function projectPickerRows(projects, parents, matches = () => true) {
   for (const project of projects) if (!visited.has(project)) rows.push(...visit(project, 0))
   return rows
 }
+
+/**
+ * Picker rows carrying the book's own structure.
+ *
+ * The directory rule above answers "what encloses this checkout", which is not
+ * the question someone picking a chapter is asking. A book's items are its
+ * items in the order the book declares them, so the primary book's linked
+ * members become its children in manifest order, and the book itself leads the
+ * list. Everything outside the book keeps the directory relationship.
+ *
+ * Only the PRIMARY collection restructures anything. A server carries many
+ * manifests — the live book, stale item copies, test copies — and with none
+ * named primary there is nothing to say which is the live book, so nothing is
+ * reordered and the directory rule stands.
+ */
+export function bookPickerRows(projects, parents, collections, matches = () => true) {
+  const primary = (collections || []).find(collection => collection?.primary)
+  if (!primary) return projectPickerRows(projects, parents, matches)
+  const names = new Set(projects)
+  const members = [...new Set(primary.members
+    .filter(member => member.state === 'linked' && names.has(member.name) && member.name !== primary.owner)
+    .map(member => member.name))]
+  const memberSet = new Set(members)
+  const bookParents = { ...parents }
+  for (const member of members) bookParents[member] = primary.owner
+  // The book leads the list rather than nesting under whatever directory
+  // encloses its checkout.
+  if (names.has(primary.owner)) bookParents[primary.owner] = null
+  const ordered = names.has(primary.owner)
+    ? [primary.owner, ...members, ...projects.filter(project => project !== primary.owner && !memberSet.has(project))]
+    : projects
+  return projectPickerRows(ordered, bookParents, matches)
+}

@@ -66,6 +66,7 @@ import {
   getPlaybackAgents,
 } from './playback-context'
 import { log } from './logger'
+import { fetchBookCollections, type BookCollection } from './pageSource'
 import { noteSnapshot, forgetSnapshot } from './fleet/chat-freeze-probe.mjs'
 import { getLastEventId } from './fleet/fleet-data.mjs'
 import { loadPrefs } from './preferences'
@@ -1075,6 +1076,40 @@ export function useFleetProjectChoices(): FleetProjectChoice[] {
   }, [refetch])
 
   return projects
+}
+
+/**
+ * The server's live book collections, kept fresh on the same `projects-updated`
+ * event the project list uses: linking or unlinking an item changes which
+ * members resolve, so the picker's book structure has to move with it.
+ *
+ * An empty list on failure is deliberate HERE and nowhere else. The index page
+ * must say so loudly when it cannot read its books, because a bookless index
+ * looks complete and is not. The mint picker has somewhere honest to fall back
+ * to: with no collections it groups by bound directory, exactly as it did
+ * before books existed, and every project stays selectable.
+ */
+export function useFleetBookCollections(): BookCollection[] {
+  const [collections, setCollections] = useState<BookCollection[]>([])
+
+  const refetch = useCallback(() => {
+    fetchBookCollections()
+      .then(data => setCollections(data.collections))
+      .catch(e => log.warn('[fleet] book collections fetch failed:', e instanceof Error ? e.message : String(e)))
+  }, [])
+
+  useEffect(() => {
+    refetch()
+    let unsub: (() => void) | null = null
+    let cancelled = false
+    ensureInit().then(() => {
+      if (cancelled) return
+      unsub = subscribe('projects', null, refetch)
+    })
+    return () => { cancelled = true; unsub?.() }
+  }, [refetch])
+
+  return collections
 }
 
 export function useFleetProjects(): string[] {
