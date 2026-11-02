@@ -67,3 +67,29 @@ test('disconnected focus-out reports retained edits rather than syncing', () => 
   assert.match(e.statuses.at(-1), /Not connected.*new edits remain.*fixture socket closed/)
   assert.ok(!e.statuses.includes('syncing'))
 })
+
+test('selecting the voice target preserves Vim search focus inside the editor', () => {
+  const searchInput = {}, outside = {}, content = {}
+  const document = { activeElement: searchInput }
+  const view = {
+    state: { readOnly: false },
+    dom: { contains: node => node === searchInput || node === content },
+    focus: () => { document.activeElement = content },
+  }
+  const voiceSessionRef = { current: null }
+  let accumulator
+  const bindings = {
+    document, voiceSessionRef, voiceUpdateRef: { current: () => {} }, voiceStopRef: { current: () => {} },
+    setVoiceAccumulator: value => { accumulator = value },
+  }
+  const helper = between('  const activateVoiceEditor =', '\n  useEffect(() => {\n    const onUpdate = voiceUpdateRef.current')
+  const js = ts.transpileModule(helper, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+  const activate = new Function(...Object.keys(bindings), `${js}; return activateVoiceEditor`)(...Object.values(bindings))
+  activate(view)
+  assert.equal(document.activeElement, searchInput, 'Vim must keep receiving the query keystrokes')
+  assert.equal(voiceSessionRef.current.view, view, 'voice targeting still updates')
+  assert.equal(accumulator.label, 'editor')
+  document.activeElement = outside
+  activate(view)
+  assert.equal(document.activeElement, content, 'positive control: activating from outside still focuses the editor')
+})

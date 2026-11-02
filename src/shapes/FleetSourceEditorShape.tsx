@@ -693,7 +693,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const activateVoiceEditor = (view: EditorView | null, label = 'editor') => {
     if (!view || view.state.readOnly) return
     voiceSessionRef.current = { view }
-    view.focus()
+    // Vim search owns an input inside this view. Keep that input focused while
+    // updating the voice target instead of closing it by refocusing content.
+    if (!view.dom.contains(document.activeElement)) view.focus()
     setVoiceAccumulator({
       applyEdit: voiceUpdateRef.current!,
       getCursor: () => voiceSessionRef.current?.view.state.selection.main.head ?? 0,
