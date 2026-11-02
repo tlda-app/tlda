@@ -1090,9 +1090,10 @@ export function createGitProjectSync({
     const previousHead = await rev(workBranchRef)
     const head = await rev('HEAD')
     const indexPath = path.resolve(sourceDir, (await git(['rev-parse', '--git-path', 'index'])).stdout.trim())
+    const previousIndex = fs.existsSync(indexPath) ? await fs.promises.readFile(indexPath) : null
     const tmpIndex = path.join(os.tmpdir(), `tlda-settle-${projectPart}-${process.pid}-${Date.now()}.index`)
     try {
-      if (fs.existsSync(indexPath)) await fs.promises.copyFile(indexPath, tmpIndex)
+      if (previousIndex) await fs.promises.writeFile(tmpIndex, previousIndex)
       const env = { ...process.env, GIT_INDEX_FILE: tmpIndex }
       // `-u` is the untracked exclusion: `add -A -- .` swept every untracked file
       // in the checkout — scratch files, editor droppings, anything they had not
@@ -1142,11 +1143,11 @@ export function createGitProjectSync({
       if (!/^[0-9a-f]{40}$/.test(tree)) {
         throw new Error(`${project}: write-tree produced no tree id (${JSON.stringify(tree)}) — the staged index was unreadable, so nothing was committed`)
       }
-      if (head && (await git(['rev-parse', `${head}^{tree}`])).stdout.trim() === tree) return { commit: head, members, previousHead }
+      if (head && (await git(['rev-parse', `${head}^{tree}`])).stdout.trim() === tree) return { commit: head, members, previousHead, indexPath, previousIndex }
       if (!head && tree === EMPTY_TREE) return null
       const args = ['commit-tree', tree, '-m', 'tlda settled edit cluster', '-m', actorMessageBody(members)]
       if (head) args.push('-p', head)
-      return { commit: (await git(args)).stdout.trim(), members, previousHead }
+      return { commit: (await git(args)).stdout.trim(), members, previousHead, indexPath, previousIndex }
     } finally {
       await fs.promises.rm(tmpIndex, { force: true })
     }
@@ -1176,7 +1177,7 @@ export function createGitProjectSync({
       : new Set()
     const settledState = await settledCommit({ extraAdd: diskMembers.filter(file => untracked.has(file)) })
     if (!settledState) return { ok: false, status: 'empty-checkout' }
-    const { commit: settled, members, previousHead } = settledState
+    const { commit: settled, members, previousHead, indexPath, previousIndex } = settledState
     let buildTreeCommit = null
     let acceptedParent = null
     if (preserveAcceptedBuildTree) {
@@ -1241,41 +1242,61 @@ export function createGitProjectSync({
     // the library, and would make one library edit trigger rebuilds across every book root,
     // which the spec forbids by name.
     const filtered = await filteredProjectCommit(settled, { namesBuildTree: true, buildTreeCommit, acceptedParent })
-    // A person's merge can finish while the closure is being computed. Publish
-    // only if their branch still names the HEAD whose index we captured; an
-    // unconditional update here discarded completed main→item merges.
+    // The branch CAS also needs Git's index lock through index publication.
+    // Otherwise a merge can start after the CAS and lose its staged result to
+    // our later reset. Compare the captured index after taking the lock so a
+    // person's intervening staging is preserved too.
+    const updatesAuthorIndex = await currentBranchRef() === workBranchRef
+    const indexLockPath = `${indexPath}.lock`
+    const publicationIndex = path.join(os.tmpdir(), `tlda-publish-${projectPart}-${process.pid}-${Date.now()}.index`)
+    let indexLock = null
+    let indexPublished = false
     try {
-      await git(['update-ref', workBranchRef, settled, previousHead || '0'.repeat(40)])
-    } catch (error) {
-      const currentHead = await rev(workBranchRef)
-      if (currentHead !== previousHead) {
-        return { ok: false, status: 'checkout-head-changed', previousHead, currentHead,
-          reason: `${project}: its branch moved from ${previousHead || 'unborn'} to ${currentHead || 'unborn'} while source was settling; the newer branch and index were preserved. The next edit will settle that branch.` }
+      if (updatesAuthorIndex) {
+        try {
+          indexLock = await fs.promises.open(indexLockPath, 'wx')
+        } catch (error) {
+          if (error.code !== 'EEXIST') throw error
+          return { ok: false, status: 'checkout-index-locked',
+            reason: `${project}: Git already holds ${indexLockPath}; the source branch and author index were not changed.` }
+        }
+        if (await rev('MERGE_HEAD')) return { ok: false, status: 'merge-in-progress' }
+        const currentHead = await rev(workBranchRef)
+        if (currentHead !== previousHead) {
+          return { ok: false, status: 'checkout-head-changed', previousHead, currentHead,
+            reason: `${project}: its branch moved from ${previousHead || 'unborn'} to ${currentHead || 'unborn'} while source was settling; the newer branch and index were preserved.` }
+        }
+        const currentIndex = fs.existsSync(indexPath) ? await fs.promises.readFile(indexPath) : null
+        if (await currentBranchRef() !== workBranchRef
+          || (previousIndex === null ? currentIndex !== null : !currentIndex?.equals(previousIndex))) {
+          return { ok: false, status: 'checkout-index-changed',
+            reason: `${project}: the checkout branch or index changed while source was settling; the newer branch and author index were preserved.` }
+        }
+        await git(['read-tree', settled], { env: { ...process.env, GIT_INDEX_FILE: publicationIndex } })
+        await indexLock.writeFile(await fs.promises.readFile(publicationIndex))
       }
-      throw error
+      try {
+        await git(['update-ref', workBranchRef, settled, previousHead || '0'.repeat(40)])
+      } catch (error) {
+        const currentHead = await rev(workBranchRef)
+        if (currentHead !== previousHead) {
+          return { ok: false, status: 'checkout-head-changed', previousHead, currentHead,
+            reason: `${project}: its branch moved from ${previousHead || 'unborn'} to ${currentHead || 'unborn'} while source was settling; the newer branch and index were preserved. The next edit will settle that branch.` }
+        }
+        throw error
+      }
+      if (indexLock) {
+        await fs.promises.rename(indexLockPath, indexPath)
+        indexPublished = true
+      }
+      await git(['update-ref', localRef, filtered.commit])
+    } finally {
+      if (indexLock) {
+        await indexLock.close()
+        if (!indexPublished) await fs.promises.rm(indexLockPath, { force: true })
+      }
+      await fs.promises.rm(publicationIndex, { force: true })
     }
-    await git(['update-ref', localRef, filtered.commit])
-    // Bring the author's index up to the commit we just made under them.
-    //
-    // settledCommit stages into a COPY of their index, deliberately, so that
-    // settling never disturbs what they have staged. The consequence is that
-    // after the branch moves, their real index still holds the pre-edit blob:
-    // index differs from HEAD and the working tree differs from the index, so
-    // `git status` reports `MM` and `git checkout` still refuses. Moving the
-    // branch without this leaves the checkout exactly as unusable as before,
-    // which is the entire symptom — caught by the property test, not by reading.
-    //
-    // `reset --mixed` and nothing else: it rewrites the index to HEAD and does
-    // not touch the working tree, so no edit of theirs is at risk. Nothing
-    // tracked is lost because the commit it resets to is the one that just
-    // captured the whole tracked tree, and untracked files are outside what
-    // `--mixed` looks at.
-    //
-    // Only when HEAD really is this branch. settle() guarantees that for a
-    // person's checkout, but the app-owned working tree is exempt from that gate
-    // and may be sitting anywhere, and resetting an index against a branch the
-    // tree is not on would be a corruption rather than a repair.
-    if (await currentBranchRef() === workBranchRef) await git(['reset', '-q', '--mixed'])
     // A normal checkout builds its branch. A native room builds the accepted
     // inputs with its source delta. Neither is the revision's identity.
     return {

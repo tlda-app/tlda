@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile as execFileCb } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -38,7 +38,7 @@ test('a main merge completed during settle keeps its history and index, then the
     sourceDir: checkout, project: 'paper', daemonId: 'merge-test', bindingId: 'paper',
     remote, documentRoots: ['main.tex'], onSubmitted: value => submitted.push(value),
     runGit: async (args, options = {}) => {
-      if (!merged && args[0] === 'update-ref' && args[1] === 'refs/heads/tlda/paper') {
+      if (!merged && args[0] === 'commit-tree') {
         await git(checkout, ['merge', '--no-edit', 'main'])
         merged = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
         mergedIndex = (await git(checkout, ['ls-files', '--stage'])).stdout
@@ -61,6 +61,85 @@ test('a main merge completed during settle keeps its history and index, then the
   assert.equal((await git(checkout, ['show', 'HEAD:chapter.tex'])).stdout, 'latest shared input\n')
   assert.equal((await git(checkout, ['show', 'HEAD:main.tex'])).stdout, '\\input{chapter}\nA pending authored edit.\n')
   assert.equal((await git(checkout, ['show', 'HEAD:notes.txt'])).stdout, 'draft notes\n')
+})
+
+test('a merge starting after the settle CAS cannot overwrite or lose the author index', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-settle-index-lock-'))
+  const checkout = join(root, 'checkout')
+  const upstream = join(root, 'upstream')
+  const remote = join(root, 'remote.git')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  writeFileSync(join(checkout, 'main.tex'), '\\input{chapter}\n')
+  writeFileSync(join(checkout, 'chapter.tex'), 'old shared input\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-qm', 'base'])
+  await git(checkout, ['checkout', '-b', 'tlda/paper'])
+  writeFileSync(join(checkout, 'main.tex'), '\\input{chapter}\nAuthored edit.\n')
+  await git(checkout, ['commit', '-qam', 'authored edit'])
+  await git(checkout, ['worktree', 'add', upstream, 'main'])
+  writeFileSync(join(upstream, 'chapter.tex'), 'latest shared input\n')
+  await git(upstream, ['commit', '-qam', 'shared input on main'])
+  const authorIndex = (await git(checkout, ['ls-files', '--stage'])).stdout
+  let attempted = false
+  const sync = createGitProjectSync({
+    sourceDir: checkout, project: 'paper', daemonId: 'merge-test', bindingId: 'paper',
+    remote, documentRoots: ['main.tex'],
+    runGit: async (args, options = {}) => {
+      const result = await execFile('git', args, { cwd: checkout, encoding: 'utf8', timeout: 30000, ...options })
+      if (!attempted && args[0] === 'update-ref' && args[1] === 'refs/heads/tlda/paper') {
+        attempted = true
+        const indexPath = (await git(checkout, ['rev-parse', '--git-path', 'index'])).stdout.trim()
+        assert.ok(existsSync(join(checkout, `${indexPath}.lock`)), 'Git index lock must span the successful CAS')
+        await assert.rejects(git(checkout, ['merge', '--no-commit', 'main']), error => /index\.lock|Unable to write index/.test(error.stderr))
+        assert.equal((await git(checkout, ['ls-files', '--stage'])).stdout, authorIndex)
+      }
+      return result
+    },
+  })
+  assert.equal((await sync.editClusterSettled()).status, 'SubmittedToBuildQueue')
+  assert.ok(attempted, 'a real Git merge must be attempted after the successful branch CAS')
+  assert.equal((await git(checkout, ['diff', '--cached', '--name-only'])).stdout, '')
+  await git(checkout, ['merge', '--no-edit', 'main'])
+  await git(checkout, ['merge-base', '--is-ancestor', 'main', 'HEAD'])
+  assert.equal(readFileSync(join(checkout, 'chapter.tex'), 'utf8'), 'latest shared input\n')
+  assert.equal(readFileSync(join(checkout, 'main.tex'), 'utf8'), '\\input{chapter}\nAuthored edit.\n')
+})
+
+test('staging during closure computation preserves the newer author index without publishing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-settle-staging-'))
+  const checkout = join(root, 'checkout')
+  const remote = join(root, 'remote.git')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'tlda/paper', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  writeFileSync(join(checkout, 'main.tex'), 'Original.\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-qm', 'base'])
+  const head = (await git(checkout, ['rev-parse', 'HEAD'])).stdout
+  writeFileSync(join(checkout, 'main.tex'), 'First edit.\n')
+  let stagedIndex = null
+  const sync = createGitProjectSync({
+    sourceDir: checkout, project: 'paper', daemonId: 'merge-test', bindingId: 'paper',
+    remote, documentRoots: ['main.tex'],
+    runGit: async (args, options = {}) => {
+      if (stagedIndex === null && args[0] === 'commit-tree') {
+        writeFileSync(join(checkout, 'main.tex'), 'Newly staged authored edit.\n')
+        await git(checkout, ['add', 'main.tex'])
+        stagedIndex = (await git(checkout, ['ls-files', '--stage'])).stdout
+      }
+      return execFile('git', args, { cwd: checkout, encoding: 'utf8', timeout: 30000, ...options })
+    },
+  })
+  assert.equal((await sync.editClusterSettled()).status, 'checkout-index-changed')
+  assert.ok(stagedIndex)
+  assert.equal((await git(checkout, ['rev-parse', 'HEAD'])).stdout, head)
+  assert.equal((await git(checkout, ['ls-files', '--stage'])).stdout, stagedIndex)
+  assert.equal((await git(checkout, ['show', ':main.tex'])).stdout, 'Newly staged authored edit.\n')
+  await assert.rejects(git(checkout, ['rev-parse', '--verify', 'refs/tlda/project/paper']))
 })
 
 test('concurrent project pushes from one checkout use immutable owning remotes', async () => {
