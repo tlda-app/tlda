@@ -273,7 +273,9 @@ async function wsIdentityAttempt(type, requestId, wsPeer, wsUrl, msg, { api, tim
     },
     onMessage: (data) => {
       if (data?.id !== requestId) return
-      if (data.error) finish(new Error(data.error.message || data.error))
+      // The server answered and refused: a definite answer, unlike a socket
+      // that never connected or an ack that never came.
+      if (data.error) finish(Object.assign(new Error(data.error.message || data.error), { serverRefused: true }))
       else finish(null, data.result || { ok: true })
     },
     onClose: () => finish(new Error(lastError || `${type} connection to ${wsUrl} closed during ${stage}`)),
@@ -376,7 +378,7 @@ export async function wsCloudIdentity(sessionId, machine, { api = resolveApi(), 
   const peer = 'unbound-cloud-session'
   const wsUrl = `${wsForm(api)}/ws/fleet?agent=${peer}`
   const result = await wsIdentityAttempt('cloud-identity', requestId, peer, wsUrl, { type: 'cloud-identity', id: requestId, session_id: sessionId, machine }, { api, timeoutMs, attempt: 1 })
-  if (!/^fleet:[\w-]+$/.test(result?.agent_id || '')) throw new Error(`cloud-identity returned no fleet id: ${JSON.stringify(result)}`)
+  if (!/^fleet:[\w-]+$/.test(result?.agent_id || '')) throw Object.assign(new Error(`cloud-identity returned no fleet id: ${JSON.stringify(result)}`), { serverRefused: true })
   return { fleetId: result.agent_id, joined: result.joined === true }
 }
 

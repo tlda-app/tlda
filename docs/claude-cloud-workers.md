@@ -164,7 +164,28 @@ On startup `scripts/claude-cloud-worker/join.mjs`:
    later joins skip this, so subscriptions stay as the agent left them, and a
    first join interrupted after its claim is completed by the next start;
 3. sets `FLEET_ID` and `FLEET_DAEMON_KEY=claude-cloud-example:cloud` and loads
-   the ordinary `mcp-server`, whose login sets the agent's daemon route.
+   the ordinary `mcp-server`, whose login sets the agent's daemon route;
+4. records the fleet id the server gave in `~/.config/tlda-cloud/identity.json`.
+
+A later start of the same session and machine reads that record and asks the
+server (`cloud-identity`) to confirm it before loading the MCP server, which
+reads `FLEET_ID` at load and logs in on its channel at once. Claude Code allows a
+stdio server 30 seconds and does not retry, so the confirmation has an 18-second
+budget; the rest is left for node startup, the import and the handshake.
+
+- The server confirms (about 0.65s when reachable): the launcher serves as the
+  recorded id. Nothing acts as that id before the server agrees.
+- The server answers anything else (another id, a row not joined, or a refusal
+  such as a retired row): the launcher removes the record and exits, naming
+  what the server said, and the next start takes the full join. A retired agent
+  does not keep serving.
+- The server does not answer within the budget (the tailnet still coming up):
+  the launcher serves as the recorded id and keeps confirming, exiting as above
+  on a definite answer. Only in this case does the worker act, by its channel
+  login, before the server has agreed.
+
+The id is recorded rather than derived from the session id because a row
+migrated from a hosted binding keeps its own id.
 
 The server refuses an unconfigured machine, a rejoin under a different machine
 than the row recorded, a derived id on a row that did not join from that

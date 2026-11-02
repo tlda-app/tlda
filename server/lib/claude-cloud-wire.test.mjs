@@ -594,11 +594,12 @@ test('a Claude cloud session joins as an ordinary agent over the fleet socket an
     assert.equal(parseCloudNotice(call.stdin).eventId, chat.event_ids[0])
     assert.equal(chat.receipts[0].delivery, 'queued')
 
-    // The same session starting again rejoins the same row without minting.
+    // The same session starting again confirms the id recorded at its join
+    // before serving; nothing is minted again.
     first.kill('SIGTERM')
     const second = launch()
-    await until('the session rejoining', () => /rejoined as /.test(second.stderrText))
-    assert.match(second.stderrText, new RegExp(`rejoined as ${id}`))
+    await until('the session confirming its recorded identity', () => /server confirms /.test(second.stderrText))
+    assert.match(second.stderrText, new RegExp(`server confirms ${id}; serving`))
 
     // A derived id never takes over a row that is not that session's, and a
     // retired one is not revived by its session coming back.
@@ -671,6 +672,15 @@ test('a row migrated from a hosted binding rejoins under its own id and is woken
       await sleep(50)
     }
     assert.ok(traced.some(entry => entry.operation === 'cloud-machine.notify'), JSON.stringify(traced.map(entry => entry.operation)))
+
+    // Its id is not the one the session derives, so a later start must serve
+    // under the id the server gave it, not a local derivation.
+    const { cloudSessionFleetId } = await import('../../shared/cloud-session-identity.mjs')
+    assert.notEqual(cloudSessionFleetId(SESSION_M), MIGRATED)
+    first.kill('SIGTERM')
+    const second = launch()
+    await until('the migrated row confirming its recorded identity', () => /server confirms /.test(second.stderrText))
+    assert.match(second.stderrText, new RegExp(`server confirms ${MIGRATED}; serving`))
   } catch (error) {
     error.message += '\nLauncher stderr:\n' + children.map(child => child.stderrText).join('\n---\n') + '\nDisposable unified-server log:\n' + d.log()
     throw error
