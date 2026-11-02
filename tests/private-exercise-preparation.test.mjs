@@ -121,7 +121,7 @@ test('selected capture uses real resource helpers without even transient reader 
 
 test('PDF marking carries admitted bytes without mutating the reader or accepting active embeds', async () => {
   const host = new JSDOM('<div class="callout" id="ans-exr-one"><p>Before PDF</p><embed src="answer.pdf"><p>After PDF</p></div>', {
-    url: 'https://backend.example/docs/submission/received/receipt/work.html',
+    url: 'https://backend.example/docs/submission/received/01234567-89ab-4cde-8fab-0123456789ab/work.html',
   }).window
   await tick()
   const target = host.document.getElementById('ans-exr-one')
@@ -142,11 +142,15 @@ test('PDF marking carries admitted bytes without mutating the reader or acceptin
     assert.match(copied.html, /Before PDF/); assert.match(copied.html, /After PDF/)
     assert.doesNotMatch(copied.html, /<embed|answer\.pdf|%PDF/)
     assert.equal(new host.DOMParser().parseFromString(copied.html, 'text/html').getElementById(copied.pdfs[0].id).tagName, 'SPAN')
-    assert.equal(calls[0].url, 'https://backend.example/docs/submission/received/receipt/answer.pdf')
+    assert.equal(calls[0].url, 'https://backend.example/docs/submission/received/01234567-89ab-4cde-8fab-0123456789ab/answer.pdf')
     assert.equal(calls[0].init.credentials, 'same-origin'); assert.equal(calls[0].init.redirect, 'error')
     await tick(); assert.equal(changes.length, 0); assert.equal(host.document.documentElement.outerHTML, before)
     const embed = target.querySelector('embed')
-    for (const ref of ['https://attacker.example/answer.pdf', '/docs/another/answer.pdf', '../../../another/answer.pdf', 'answer.pdf?classroomToken=secret', 'active.html']) {
+    embed.src = 'figures/nested/answer.pdf'
+    const nested = await capture(true)
+    assert.equal(nested.pdfs.length, 1)
+    assert.equal(calls.at(-1).url, 'https://backend.example/docs/submission/received/01234567-89ab-4cde-8fab-0123456789ab/figures/nested/answer.pdf')
+    for (const ref of ['../aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/answer.pdf', '/docs/submission/received/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/answer.pdf', 'figures/%2e%2e/%2e%2e/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/answer.pdf', 'https://attacker.example/answer.pdf', '/docs/another/answer.pdf', '../../../another/answer.pdf', 'answer.pdf?classroomToken=secret', 'active.html']) {
       embed.src = ref
       const count = calls.length
       await assert.rejects(capture(true), /outside this admitted document/)
@@ -154,6 +158,12 @@ test('PDF marking carries admitted bytes without mutating the reader or acceptin
     }
     embed.src = 'answer.pdf'; mime = 'text/html'
     await assert.rejects(capture(true), /did not return PDF bytes/)
+    mime = 'application/pdf'
+    host.history.replaceState(null, '', '/docs/submission/chapters/work.html')
+    embed.src = '../figures/answer.pdf'
+    const ordinary = await capture(true)
+    assert.equal(ordinary.pdfs.length, 1)
+    assert.equal(calls.at(-1).url, 'https://backend.example/docs/submission/figures/answer.pdf', 'ordinary documents keep their output root')
     embed.replaceWith(host.document.createElement('iframe'))
     await assert.rejects(capture(true), /unsupported embedded content/)
   } finally { observe.disconnect(); host.close() }

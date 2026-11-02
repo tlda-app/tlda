@@ -69,7 +69,11 @@ export async function serializePrivatePage(doc, signal, resourcesFactory, select
   const pdfs = []
   for (const embed of clone.querySelectorAll('embed')) {
     const url = new URL(embed.getAttribute('src') || '', base)
-    const root = decodeURIComponent(new URL(doc.location.href).pathname).split('/').slice(0, 3).join('/') + '/'
+    const page = decodeURIComponent(new URL(doc.location.href).pathname).split('/')
+    // A student's contentRef survives re-uploads; each received UUID is one
+    // immutable ZIP. Carry only that receipt, including its nested assets.
+    const received = page[3] === 'received' && /^[a-f0-9-]{36}$/.test(page[4])
+    const root = page.slice(0, received ? 5 : 3).join('/') + '/'
     const normalized = new URL(decodeURIComponent(url.pathname), url.origin).pathname
     if (url.origin !== host.location.origin || !normalized.startsWith(root)
       || !/\.pdf$/i.test(url.pathname) || url.search || url.hash || url.username || url.password)
