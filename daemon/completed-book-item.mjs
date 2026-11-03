@@ -27,8 +27,10 @@ export async function inspectCompletedBookItem({ project, book, acceptedRevision
   if (common !== course.common) throw new Error(`${project}: its checkout and ${book} do not share course Git history`)
   if (branch !== `tlda/${project}`) throw new Error(`${project}: completion requires its existing editing branch tlda/${project}, but ${sourceDir} is on ${branch}`)
   if (status) throw new Error(`${project}: completion refused because ${sourceDir} has unsaved or untracked work: ${status}`)
-  await git(sourceDir, 'merge-base', '--is-ancestor', acceptedRevision, revision)
-    .catch(() => { throw new Error(`${project}: accepted source ${acceptedRevision} is not contained in item branch ${branch} at ${revision}`) })
+  // An accepted revision is a project-revision commit with the branch head it
+  // was formed from as a parent, so it contains the branch, never the reverse.
+  await git(sourceDir, 'merge-base', '--is-ancestor', revision, acceptedRevision)
+    .catch(() => { throw new Error(`${project}: item branch ${branch} at ${revision} has commits not contained in accepted source ${acceptedRevision}`) })
   await git(sourceDir, 'merge-base', '--is-ancestor', revision, 'refs/heads/main')
     .catch(() => { throw new Error(`${project}: item branch ${branch} at ${revision} has not been merged into course main`) })
   return { book, branch, revision, courseBindingId: course.bindingId }
