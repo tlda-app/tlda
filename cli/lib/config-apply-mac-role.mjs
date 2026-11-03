@@ -9,7 +9,6 @@ import { requireTeachingOperation } from '../../shared/teaching-guard.mjs'
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 import { cliEnvironment } from '../../server/lib/claude-cloud-executors.mjs'
 
-const loops = ['testing', 'preview', 'static', 'executor', 'preview-integration', 'voice']
 const delay = ms => new Promise(done => setTimeout(done, ms))
 const json = file => JSON.parse(readFileSync(file, 'utf8'))
 
@@ -97,6 +96,28 @@ export function macRoleConfigTarget(role, envName = 'testing') {
   if (envName === 'testing') return { name: 'testing', source: join(role, 'config/deployments/imac-testing/server.yaml'), installed: join(role, 'data/tlda-config/server.yaml'), origin: 'http://127.0.0.1:5176' }
   if (envName === 'preview-store') return { name: 'preview', source: join(role, 'config/deployments/imac-preview/server.yaml'), installed: join(role, 'data/preview-store/config/server.yaml'), origin: 'http://127.0.0.1:5179' }
   throw new Error('imac-role config apply supports only the testing and preview-store environments')
+}
+
+/** Read the same existing listener declaration as role-start/role-stop. */
+export function macRoleListeners(role) {
+  const text = readFileSync(join(role, 'config/imac.env'), 'utf8')
+  const matches = [...text.matchAll(/^\s*(?:export\s+)?IMAC_ROLE_LISTENERS=(.*)$/gm)]
+  const declared = matches.at(-1)?.[1].replace(/["']/g, '').trim()
+  const listeners = (declared || 'testing preview static executor voice').split(/\s+/)
+  if (listeners.some(name => !['testing', 'preview', 'static', 'executor', 'voice'].includes(name))
+    || new Set(listeners).size !== listeners.length) throw new Error('IMAC_ROLE_LISTENERS must name distinct supported listeners')
+  return listeners
+}
+
+export function macRoleLoops(listeners) {
+  return ['testing', 'preview', 'static', 'executor', 'preview-integration', 'voice'].filter(name =>
+    listeners.includes(name === 'preview-integration' ? 'testing' : name))
+}
+
+export function assertMacRoleCheckout(role, runningRoot = fileURLToPath(new URL('../..', import.meta.url))) {
+  const checkout = realpathSync(join(role, 'checkout'))
+  if (realpathSync(runningRoot) !== checkout) throw new Error(`Role configuration must run from its canonical checkout ${checkout}; this CLI runs from ${realpathSync(runningRoot)}`)
+  return checkout
 }
 
 export function validateHostedRoleAddition(before, after) {
@@ -187,6 +208,15 @@ export function validateCloudLaunchChange(before, after) {
 
 export function validateMacRoleConfigChange(before, after) {
   if (isDeepStrictEqual(before, after)) { validateServerConfigTopLevel(after); return { added: [] } }
+  if (!isDeepStrictEqual(before.classroomPublicationManifest, after.classroomPublicationManifest)) {
+    validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
+    const { classroomPublicationManifest: _oldManifest, ...oldRest } = before
+    const { classroomPublicationManifest: _newManifest, ...newRest } = after
+    if (after.serverEntry !== 'classroom' || !isDeepStrictEqual(oldRest, newRest)) {
+      throw new Error('Publication manifest apply requires the Classroom entry and must preserve every unrelated role setting')
+    }
+    return { added: [], publicationManifestChanged: true }
+  }
   if (!isDeepStrictEqual(before.serverEntry, after.serverEntry)) {
     validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
     const { serverEntry: _oldEntry, ...oldRest } = before
@@ -434,13 +464,13 @@ export function runScript(role, name, environment = process.env, args = []) {
   })
 }
 
-function pids(role) {
-  const brokerLoops = ['testing', 'preview-store'].flatMap(envName => {
+function pids(role, listeners) {
+  const brokerLoops = ['testing', 'preview-store'].filter(envName => listeners.includes(envName === 'testing' ? 'testing' : 'preview')).flatMap(envName => {
     const target = macRoleConfigTarget(role, envName)
     const config = YAML.parse(readFileSync(target.source, 'utf8'))
     return config?.broker && !(envName === 'preview-store' && config.serverEntry === 'classroom') ? [envName === 'testing' ? 'broker' : 'preview-broker'] : []
   })
-  return Object.fromEntries([...loops, ...brokerLoops].flatMap(name => ['', '.child'].map(suffix => {
+  return Object.fromEntries([...macRoleLoops(listeners), ...brokerLoops].flatMap(name => ['', '.child'].map(suffix => {
     const file = join(role, 'run', `${name}${suffix}.pid`)
     const pid = existsSync(file) ? Number(readFileSync(file, 'utf8').split('\n')[0]) : null
     if (!Number.isInteger(pid) || pid <= 1) throw new Error(`${name}${suffix}: no valid pid in ${file}`)
@@ -475,14 +505,20 @@ async function verifyBindings(origin, config, environment) {
   }
 }
 
-async function verifyRole(role, sha, configs, environment, priorPids = null, { keepBroker = false } = {}) {
-  const previewConfig = configs.find(([origin]) => origin === 'http://127.0.0.1:5179')?.[1]
-    || YAML.parse(readFileSync(macRoleConfigTarget(role, 'preview-store').source, 'utf8'))
+export async function verifyRole(role, sha, configs, environment, priorPids = null, {
+  keepBroker = false, readPids = pids, readProcess = execFileSync, requestJSON = fetchJSON, request = fetch,
+} = {}) {
+  const listeners = macRoleListeners(role)
+  const ownedConfigs = ['testing', 'preview-store'].filter(envName => listeners.includes(envName === 'testing' ? 'testing' : 'preview')).map(envName => {
+    const target = macRoleConfigTarget(role, envName)
+    return configs.find(([origin]) => origin === target.origin) || [target.origin, YAML.parse(readFileSync(target.source, 'utf8'))]
+  })
+  const previewConfig = ownedConfigs.find(([origin]) => origin === 'http://127.0.0.1:5179')?.[1]
   const classroom = previewConfig?.serverEntry === 'classroom'
-  const current = pids(role)
+  const current = readPids(role, listeners)
   for (const [name, pid] of Object.entries(current)) {
     if (priorPids?.[name] === pid && !(keepBroker && /^(?:preview-)?broker(?:\.|$)/.test(name))) throw new Error(`${name} still has old pid ${pid}`)
-    const command = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).trim()
+    const command = readProcess('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).trim()
     const expected = /^(?:preview-)?broker(?:\.|$)/.test(name) ? 'nats-server'
       : name.startsWith('testing') ? 'unified-server.mjs'
       : name.startsWith('preview.') || name === 'preview' ? (classroom ? 'classroom-server.mjs' : 'unified-server.mjs')
@@ -494,48 +530,56 @@ async function verifyRole(role, sha, configs, environment, priorPids = null, { k
     }
   }
   const cfg = json(join(role, 'config/deploy.json'))
-  for (const origin of ['http://127.0.0.1:5176', 'http://127.0.0.1:5179', cfg.testingOrigin, cfg.previewOrigin]) {
-    const info = await fetchJSON(origin + '/api/build-info')
-    if (info.gitSha !== sha || info.branch !== 'main') throw new Error(`${origin} serves ${info.gitSha} on ${info.branch}; expected main ${sha}`)
-    const health = await fetchJSON(origin + '/api/health')
-    const selectedClassroom = classroom && (origin === 'http://127.0.0.1:5179' || origin === cfg.previewOrigin)
-    if (selectedClassroom
-      ? info.service !== 'classroom' || health.service !== 'classroom' || health.status !== 'ok'
-      : health.ok !== true || health.store !== 'up') throw new Error(`${origin} store is not healthy`)
-    const configured = configs.find(([localOrigin]) => origin === localOrigin ||
-      origin === (localOrigin === 'http://127.0.0.1:5176' ? cfg.testingOrigin : cfg.previewOrigin))
-    if (configured && !selectedClassroom) {
-      const problem = brokerHealthProblem(configured[1], health, configured[0] === 'http://127.0.0.1:5176' ? 'testing' : 'preview')
-      if (problem) throw new Error(`${origin}: ${problem}`)
+  for (const [localOrigin, config] of ownedConfigs) {
+    const publicOrigin = localOrigin === 'http://127.0.0.1:5176' ? cfg.testingOrigin : cfg.previewOrigin
+    if (typeof publicOrigin !== 'string' || !publicOrigin) throw new Error(`Role deployment has no public origin for ${localOrigin}`)
+    for (const origin of new Set([localOrigin, publicOrigin])) {
+      const info = await requestJSON(origin + '/api/build-info')
+      if (info.gitSha !== sha || info.branch !== 'main') throw new Error(`${origin} serves ${info.gitSha} on ${info.branch}; expected main ${sha}`)
+      const health = await requestJSON(origin + '/api/health')
+      const selectedClassroom = localOrigin === 'http://127.0.0.1:5179' && config.serverEntry === 'classroom'
+      if (selectedClassroom
+        ? info.service !== 'classroom' || health.service !== 'classroom' || health.status !== 'ok'
+        : health.ok !== true || health.store !== 'up') throw new Error(`${origin} store is not healthy`)
+      if (!selectedClassroom) {
+        const problem = brokerHealthProblem(config, health, localOrigin === 'http://127.0.0.1:5176' ? 'testing' : 'preview')
+        if (problem) throw new Error(`${origin}: ${problem}`)
+      }
     }
   }
-  const executor = await fetchJSON('http://127.0.0.1:7711/health')
-  if (executor.ok !== true || executor.revision !== sha) throw new Error(`Executor is not healthy at ${sha}`)
-  const staticResponse = await fetch('http://127.0.0.1:5180/', { signal: AbortSignal.timeout(5000) })
-  await staticResponse.body?.cancel()
-  if (!staticResponse.ok) throw new Error(`Static reader returned HTTP ${staticResponse.status}`)
-  await new Promise((accept, reject) => {
-    const socket = createConnection({ host: '127.0.0.1', port: 8180 })
-    socket.setTimeout(3000, () => { socket.destroy(); reject(new Error('Voice port 8180 timed out')) })
-    socket.once('error', reject)
-    socket.once('connect', () => { socket.destroy(); accept() })
-  })
-  for (const [origin, config] of configs) {
+  if (listeners.includes('executor')) {
+    const executor = await requestJSON('http://127.0.0.1:7711/health')
+    if (executor.ok !== true || executor.revision !== sha) throw new Error(`Executor is not healthy at ${sha}`)
+  }
+  if (listeners.includes('static')) {
+    const staticResponse = await request('http://127.0.0.1:5180/', { signal: AbortSignal.timeout(5000) })
+    await staticResponse.body?.cancel()
+    if (!staticResponse.ok) throw new Error(`Static reader returned HTTP ${staticResponse.status}`)
+  }
+  if (listeners.includes('voice')) {
+    await new Promise((accept, reject) => {
+      const socket = createConnection({ host: '127.0.0.1', port: 8180 })
+      socket.setTimeout(3000, () => { socket.destroy(); reject(new Error('Voice port 8180 timed out')) })
+      socket.once('error', reject)
+      socket.once('connect', () => { socket.destroy(); accept() })
+    })
+  }
+  for (const [origin, config] of ownedConfigs) {
     const target = macRoleConfigTarget(role, origin === 'http://127.0.0.1:5176' ? 'testing' : 'preview-store')
     if (!isDeepStrictEqual(YAML.parse(readFileSync(target.installed, 'utf8')), config)) throw new Error(`Installed ${target.name} role configuration differs from the requested configuration`)
     if (config.serverEntry !== 'classroom') await verifyBindings(origin, config, environment)
   }
-  console.log(`Verified all six role loops, declared brokers, stores, executor, static reader, voice listener and configured hosted bindings at ${sha}`)
+  console.log(`Verified role listeners ${listeners.join(', ')}, their loops and configured services at ${sha}`)
   return current
 }
 
-export async function applyMacRoleConfig({ role, envName = 'testing', file, dryRun, applyLog, environment = process.env, teaching = {}, authorizeAccount }) {
+export async function applyMacRoleConfig({ role, envName = 'testing', file, dryRun, applyLog, environment = process.env, teaching = {}, authorizeAccount, readGit = null }) {
   const target = macRoleConfigTarget(role, envName)
   if (!dryRun) await requireTeachingOperation('config-apply', teaching)
-  const checkout = realpathSync(join(role, 'checkout'))
-  const runningRoot = realpathSync(fileURLToPath(new URL('../..', import.meta.url)))
-  if (runningRoot !== checkout) throw new Error(`Role configuration must run from its canonical checkout ${checkout}; this CLI runs from ${runningRoot}`)
-  const git = args => execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8' }).trim()
+  const checkout = assertMacRoleCheckout(role)
+  const listeners = macRoleListeners(role)
+  if (!listeners.includes(target.name)) throw new Error(`Selected role does not own the ${target.name} listener; nothing changed`)
+  const git = readGit || (args => execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8' }).trim())
   if (git(['symbolic-ref', '--short', 'HEAD']) !== 'main') throw new Error('Role checkout must be on main')
   const sha = git(['rev-parse', 'HEAD'])
   if (existsSync(join(role, 'run/deploy.json'))) throw new Error('An unresolved role deployment prevents config apply')
@@ -545,8 +589,9 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   const { source, installed } = target
   const before = readFileSync(source, 'utf8'), after = file ? readFileSync(file, 'utf8') : before
   const oldConfig = YAML.parse(before), newConfig = YAML.parse(after)
-  const { added, removed = [], addedMachines = [], launchChanged = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false, voiceDirectCleared = false, serverEntryChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
+  const { added, removed = [], addedMachines = [], launchChanged = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false, voiceDirectCleared = false, serverEntryChanged = false, publicationManifestChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
   if (serverEntryChanged && target.name !== 'preview') throw new Error('Server entry apply is limited to the existing preview role; testing keeps its unified entry')
+  if (publicationManifestChanged && target.name !== 'preview') throw new Error('Publication manifest apply is limited to the existing preview role')
   // A launch routine's fire token, taken from this apply's own environment, is
   // written to its own secret file; each file's prior content (or absence) is
   // held in memory for rollback.
@@ -556,6 +601,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
     launchChanged.length ? readFileSync(join(role, 'config/imac.env'), 'utf8') : '')
   const liveConfig = YAML.parse(readFileSync(installed, 'utf8'))
   if (!isDeepStrictEqual(liveConfig.serverEntry, oldConfig.serverEntry)) throw new Error('Declared and installed server entries differ before apply')
+  if (!isDeepStrictEqual(liveConfig.classroomPublicationManifest, oldConfig.classroomPublicationManifest)) throw new Error('Declared and installed publication manifest paths differ before apply')
   if (!isDeepStrictEqual(liveConfig.hostedEvents, oldConfig.hostedEvents)) throw new Error('Declared and installed hosted bindings differ before apply')
   if (!isDeepStrictEqual(liveConfig.cloudMachines, oldConfig.cloudMachines)) throw new Error('Declared and installed cloud machines differ before apply')
   if (!isDeepStrictEqual(liveConfig.diskHealth, oldConfig.diskHealth)) throw new Error('Declared and installed disk health settings differ before apply')
@@ -583,13 +629,14 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   if (ownerLabelEnrollmentChanged) console.log('  Change owner-controlled label policy only. Labels are unverified: the same bearer can select other labels or use a fresh label after revocation while capacity remains.')
   if (voiceDirectCleared) console.log('  Remove the browser direct voice URL only; retain the configured bridge and use the authenticated same-origin relay. An app restart interrupts that relay.')
   if (serverEntryChanged) console.log(`  Select ${newConfig.serverEntry || 'unified'} for the existing preview server only; retain its existing database, files, rooms and origin.`)
+  if (publicationManifestChanged) console.log(`  Set the existing Preview Classroom publication manifest input to ${newConfig.classroomPublicationManifest || '(absent)'}; no publication or association record is changed.`)
   for (const binding of newConfig.hostedEvents?.bindings || []) {
     if (binding.openaiCloud && !oldConfig.hostedEvents?.bindings.find(row => row.recipientId === binding.recipientId)?.openaiCloud) console.log(`  Configure OpenAI conversation for ${binding.recipientId}`)
   }
   for (const binding of added) console.log(`  Add hosted binding ${binding.recipientId} / ${binding.hostedThreadId}; credential variable ${binding.tokenEnv}`)
   for (const name of addedMachines) console.log(`  Add cloud machine ${name} for its isolated Claude account`)
   for (const binding of removed) console.log(`  Remove hosted binding ${binding.recipientId} / ${binding.hostedThreadId}; its native cloud join must already be verified`)
-  console.log('Restart scope: testing, preview, static, executor, preview-integration, voice and declared brokers. No launchd or network changes.')
+  console.log(`Restart scope in ${role}: ${macRoleLoops(listeners).join(', ')} and their declared brokers. No launchd or network changes.`)
   const newAccounts = addedMachines.filter(name => {
     const account = newConfig.cloudMachines[name].accountContext
     return !Object.values(oldConfig.cloudMachines || {}).some(machine => machine.accountContext === account)

@@ -4,7 +4,8 @@ import { chmodSync, existsSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import YAML from 'yaml'
-import { macRoleConfigTarget, validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift, prepareNewCloudAccounts } from './config-apply-mac-role.mjs'
+import { fileURLToPath } from 'node:url'
+import { macRoleConfigTarget, macRoleListeners, macRoleLoops, assertMacRoleCheckout, applyMacRoleConfig, verifyRole, validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift, prepareNewCloudAccounts } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
@@ -138,6 +139,111 @@ test('preview entry selection preserves unrelated configuration and rejects arbi
   assert.deepEqual(validateMacRoleConfigChange(after, before), { added: [], serverEntryChanged: true })
   assert.throws(() => validateMacRoleConfigChange(before, { ...after, tokenGating: false }), /preserve every unrelated/)
   assert.throws(() => validateMacRoleConfigChange(before, { ...before, serverEntry: 'other-program' }), /serverEntry/)
+})
+
+test('Preview publication input apply changes only its optional local path', () => {
+  const before = { serverEntry: 'classroom', tokenGating: true, classroomReaderUrls: ['https://reader.example.test/'] }
+  const after = { ...before, classroomPublicationManifest: '/srv/publication/manifest.json' }
+  assert.deepEqual(validateMacRoleConfigChange(before, after), { added: [], publicationManifestChanged: true })
+  assert.deepEqual(validateMacRoleConfigChange(after, before), { added: [], publicationManifestChanged: true })
+  assert.throws(() => validateMacRoleConfigChange(before, { ...after, tokenGating: false }), /preserve every unrelated/)
+  assert.throws(() => validateMacRoleConfigChange({ tokenGating: true }, { tokenGating: true, classroomPublicationManifest: '/srv/manifest.json' }), /Classroom entry/)
+  for (const path of ['', 'https://reader.example/manifest.json', 'manifest.json', null, 42, '/srv/manifest\n.json']) {
+    assert.throws(() => validateMacRoleConfigChange(before, { ...before, classroomPublicationManifest: path }), /absolute local path/)
+  }
+})
+
+function previewRole(t) {
+  const role = mkdtempSync(join(tmpdir(), 'config-preview-role-'))
+  t.after(() => rmSync(role, { recursive: true, force: true }))
+  for (const directory of ['config/deployments/imac-preview', 'data/preview-store/config', 'bin', 'run']) mkdirSync(join(role, directory), { recursive: true })
+  writeFileSync(join(role, 'config/imac.env'), "IMAC_ROLE_LISTENERS='preview'\n")
+  writeFileSync(join(role, 'config/deploy.json'), JSON.stringify({ previewOrigin: 'https://preview.example.test' }))
+  const config = { serverEntry: 'classroom', tokenGating: true, classroomReaderUrls: ['https://reader.example.test/'] }
+  const target = macRoleConfigTarget(role, 'preview-store')
+  writeFileSync(target.source, YAML.stringify(config)); writeFileSync(target.installed, YAML.stringify(config))
+  for (const script of ['role-stop.sh', 'role-start.sh', 'role-ports.sh']) {
+    writeFileSync(join(role, 'bin', script), '#!/bin/sh\nexit 99\n')
+  }
+  return { role, config, target }
+}
+
+test('role ownership preserves unsplit defaults and separates Preview from testing loops', t => {
+  const { role } = previewRole(t)
+  assert.deepEqual(macRoleListeners(role), ['preview'])
+  assert.deepEqual(macRoleLoops(macRoleListeners(role)), ['preview'])
+  writeFileSync(join(role, 'config/imac.env'), "export IMAC_ROLE_LISTENERS='testing static executor voice'\n")
+  assert.deepEqual(macRoleLoops(macRoleListeners(role)), ['testing', 'static', 'executor', 'preview-integration', 'voice'])
+  writeFileSync(join(role, 'config/imac.env'), '')
+  assert.deepEqual(macRoleLoops(macRoleListeners(role)), ['testing', 'preview', 'static', 'executor', 'preview-integration', 'voice'])
+  for (const value of ['preview preview', 'unknown', 'preview; touch /srv/no']) {
+    writeFileSync(join(role, 'config/imac.env'), `IMAC_ROLE_LISTENERS='${value}'\n`)
+    assert.throws(() => macRoleListeners(role), /distinct supported/)
+  }
+})
+
+test('selected role refuses a different canonical checkout before any configuration or lifecycle mutation', async t => {
+  const { role, target } = previewRole(t)
+  const wrongCheckout = join(role, 'other-checkout')
+  mkdirSync(wrongCheckout); symlinkSync(wrongCheckout, join(role, 'checkout'))
+  const before = readFileSync(target.source, 'utf8')
+  assert.throws(() => assertMacRoleCheckout(role), /canonical checkout/)
+  await assert.rejects(applyMacRoleConfig({ role, envName: 'preview-store', dryRun: true }), /canonical checkout/)
+  assert.equal(readFileSync(target.source, 'utf8'), before)
+  assert.deepEqual(readdirSync(join(role, 'run')), [])
+})
+
+test('selected Preview path-only dry run reads the normal declaration and changes no files or processes', async t => {
+  const { role, config, target } = previewRole(t)
+  const runtimeRoot = fileURLToPath(new URL('../..', import.meta.url))
+  symlinkSync(runtimeRoot, join(role, 'checkout'))
+  const file = join(role, 'requested.yaml')
+  writeFileSync(file, YAML.stringify({ ...config, classroomPublicationManifest: '/srv/static-site/manifest.json' }))
+  const prior = [target.source, target.installed, file, join(role, 'config/imac.env')].map(path => readFileSync(path, 'utf8'))
+  const calls = []
+  // Simulate the main-branch Git read only. The canonical-root check, file
+  // readers, schema, apply planner and early dry-run return are the real path.
+  await applyMacRoleConfig({ role, envName: 'preview-store', file, dryRun: true,
+    readGit: args => { calls.push(args); return args[0] === 'symbolic-ref' ? 'main' : 'a'.repeat(40) } })
+  assert.deepEqual(calls, [['symbolic-ref', '--short', 'HEAD'], ['rev-parse', 'HEAD']])
+  assert.deepEqual([target.source, target.installed, file, join(role, 'config/imac.env')].map(path => readFileSync(path, 'utf8')), prior)
+  assert.deepEqual(readdirSync(join(role, 'run')), [])
+  await assert.rejects(applyMacRoleConfig({ role, envName: 'testing', dryRun: true }), /does not own the testing listener/)
+})
+
+test('Preview verification reads only Preview processes, configuration and origins, and detects a wrong revision', async t => {
+  const { role, config, target } = previewRole(t), sha = 'a'.repeat(40)
+  const requests = [], processes = []
+  const options = {
+    readPids: (selected, listeners) => { assert.equal(selected, role); assert.deepEqual(listeners, ['preview']); return { preview: 200, 'preview.child': 201 } },
+    readProcess: (command, args) => { processes.push([command, args]); return '/srv/role/checkout/server/classroom-server.mjs' },
+    requestJSON: async url => { requests.push(url); return url.endsWith('/api/build-info')
+      ? { gitSha: sha, branch: 'main', service: 'classroom' } : { status: 'ok', service: 'classroom' } },
+    request: () => { throw new Error('Preview must not probe the static listener') },
+  }
+  await verifyRole(role, sha, [[target.origin, config]], {}, null, options)
+  assert.equal(processes.length, 2)
+  assert.deepEqual(requests, ['http://127.0.0.1:5179/api/build-info', 'http://127.0.0.1:5179/api/health',
+    'https://preview.example.test/api/build-info', 'https://preview.example.test/api/health'])
+  await assert.rejects(verifyRole(role, 'b'.repeat(40), [[target.origin, config]], {}, null, options), /expected main/)
+})
+
+test('a selected Preview publication-path transition uses only that role scripts and never drains unchanged brokers', async t => {
+  const { role, config } = previewRole(t), calls = []
+  const marker = join(role, 'calls')
+  for (const script of ['role-stop.sh', 'role-start.sh']) writeFileSync(join(role, 'bin', script), `#!/bin/sh\nprintf '%s\\n' '${script}' >> '${marker}'\n`)
+  const next = { ...config, classroomPublicationManifest: '/srv/static-site/manifest.json' }
+  assert.deepEqual(validateMacRoleConfigChange(config, next), { added: [], publicationManifestChanged: true })
+  const activeBroker = value => Boolean(value.broker && value.serverEntry !== 'classroom')
+  await transitionMacRoleConfig({
+    install: async () => { calls.push('install') },
+    stop: () => runScript(role, 'role-stop.sh', {}), start: () => runScript(role, 'role-start.sh', {}),
+    losesBroker: rollback => rollback ? activeBroker(next) && !activeBroker(config) : activeBroker(config) && !activeBroker(next),
+    drain: async () => { throw new Error('An unchanged broker must never reach drain') },
+    verify: async () => { calls.push('verify') }, restore: async () => { calls.push('restore') },
+  })
+  assert.equal(readFileSync(marker, 'utf8'), 'role-stop.sh\nrole-start.sh\n')
+  assert.deepEqual(calls, ['install', 'verify'])
 })
 
 test('role voice apply can remove only the direct endpoint and keeps the local bridge', () => {
