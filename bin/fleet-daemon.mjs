@@ -53,7 +53,7 @@
  */
 
 import { retiredRefusal } from '../daemon/retired-refusal.mjs'
-import { resolveWakeClaudeCenter } from '../daemon/wake-center.mjs'
+import { recordWakeClaudeCenter, resolveWakeClaudeCenter } from '../daemon/wake-center.mjs'
 import { createRestart } from '../daemon/restart-core.mjs'
 import { WebSocket } from 'ws'
 import { describeDropped } from '../shared/dropped-documents.mjs'
@@ -2367,10 +2367,7 @@ async function rpcWake(params = {}) {
     }
   }
   const out = await wakeMint(params)
-  if (claudeCenter !== undefined && out.resumed) {
-    const current = mintStore.get(facts.mintId)
-    mintStore.updateLaunchRecipe(facts.mintId, { ...current.launchRecipe, claudeCenter })
-  }
+  recordWakeClaudeCenter({ store: mintStore, mintId: facts?.mintId, center: claudeCenter, result: out })
   await announceWakeBaseResolution(out)
   await recordWakeProvisionalSession(facts?.mintId, out)
   return out

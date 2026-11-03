@@ -31,7 +31,7 @@ import * as goose from './harness/goose.mjs'
 import * as muse from './harness/muse.mjs'
 import * as bot from './harness/bot.mjs'
 import { liveIdentityResolverMap } from './live-identity-resolvers.mjs'
-import { resolveClaudeCenterLaunch } from './claude-center.mjs'
+import { assertClaudeCenterModel, resolveClaudeCenterLaunch } from './claude-center.mjs'
 import { randomUUID } from 'node:crypto'
 
 // Whether this launch must DISCOVER its session id after the process starts,
@@ -507,6 +507,7 @@ export async function launchMintProcess(params) {
     acknowledgeNoSecurity: !!params.acknowledgeNoSecurity,
     harnessOptions: modelResolved.spec?.harnessOptions || null,
   })
+  assertClaudeCenterModel({ center: params.claudeCenter, kind: requestedKind, model, harnessOptions: launchPolicy.harnessOptions })
   const resumeId = params.resumeId || params.sessionId || params.session_id || null
   // A resume re-presents an already-observed id — unless the caller is
   // resuming a provisional one (a wake of a never-joined mint, whose only

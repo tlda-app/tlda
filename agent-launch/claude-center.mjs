@@ -48,6 +48,14 @@ export function validateClaudeCenter(center) {
   return center
 }
 
+export function assertClaudeCenterModel({ center, kind = 'claude', model, harnessOptions } = {}) {
+  if (center === undefined) return
+  validateClaudeCenter(center)
+  if (kind !== 'claude' || /^muse-/i.test(model || '') || harnessOptions?.env?.ANTHROPIC_BASE_URL) {
+    throw Object.assign(new Error('Claude account selection requires a native Anthropic model; a provider-routed model cannot consume that account'), { permanent: true })
+  }
+}
+
 export function resolveClaudeCenterLaunch({ agentConfigDir, home = os.homedir(), resume = false, center: requestedCenter } = {}) {
   const center = requestedCenter === undefined ? readClaudeCenter(home) : validateClaudeCenter(requestedCenter)
   const explicit = requestedCenter !== undefined

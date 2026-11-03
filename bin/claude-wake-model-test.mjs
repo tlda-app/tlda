@@ -251,6 +251,12 @@ try {
     else process.env.DEEPSEEK_API_KEY = previousKey
   }
   assert.equal(JSON.stringify(store.get(mintId).launchRecipe), originalRecipe, 'the saved recipe must remain unchanged')
+  // An account selection must check the effective provider launch after a model
+  // override, including a center retained by a later ordinary wake.
+  for (const center of ['team', 'max']) {
+    await assert.rejects(launchMintProcess({ ...lastLaunch, claudeCenter: center }), /provider-routed model/)
+  }
+  assert.equal(launches, 1, 'a routed override with an explicit account must never start a process')
   assert.equal(permissionLedger.get(fleetId).permissionGrant, 'app-dev')
   alive = false
   await wake({ mint_id: mintId })

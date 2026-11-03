@@ -8,9 +8,14 @@ export function resolveWakeClaudeCenter({ facts, requestedCenter } = {}) {
     || !facts?.sessionId || !facts?.sessionPath) {
     throw Object.assign(new Error('Account selection requires an existing Claude-native session'), { permanent: true })
   }
-  const providerEnv = recipe.modelSpec?.harnessOptions?.env || {}
-  if (/^muse-/i.test(recipe.modelSpec?.id || '') || providerEnv.ANTHROPIC_BASE_URL) {
-    throw Object.assign(new Error('Claude account selection is unavailable for a provider-routed model'), { permanent: true })
-  }
   return center
+}
+
+export function recordWakeClaudeCenter({ store, mintId, center, result } = {}) {
+  if (center === undefined) return
+  if (!result?.ok || !result.resumed) {
+    throw new Error(`Account selection did not occur: wake did not resume mint ${mintId}; the requested account was not saved`)
+  }
+  const current = store.get(mintId)
+  store.updateLaunchRecipe(mintId, { ...current.launchRecipe, claudeCenter: center })
 }
