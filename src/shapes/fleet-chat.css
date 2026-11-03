@@ -4742,7 +4742,8 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   white-space: nowrap;
 }
 .fleet-source-editor-status-error,
-.fleet-source-editor-status-dirty {
+.fleet-source-editor-status-dirty,
+.fleet-source-editor-status-syncing {
   background: var(--surface, #161625);
   color: var(--text-bright, #c0c0d4);
   opacity: 1;
