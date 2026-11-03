@@ -364,6 +364,26 @@ prior checkout and attempt record for recovery.
 assets) in the served file-reader tree, `data/static-site`. Every other file
 stays byte for byte.
 
+When preparing on the serving machine while the mirror is active, use one
+composed operation from its canonical checkout:
+
+```sh
+node scripts/imac-role/role-client-refresh.mjs refresh --live <served dir> \
+  --state-path <actual shared integration-state file> --dist dist \
+  --config-dir <the tree's deployment config> --into <new sibling dir> \
+  --retained-dir <retained trees dir>
+```
+
+The state path is required: supply the same path the publisher uses, including
+an explicitly configured `TLDA_PREVIEW_STATE`. It is locked even before that
+file first exists. The operation holds STATE then LIVE across preparation and
+the fixed-root swap, retains the prior tree normally, and releases both locks
+on success or refusal. It changes no process or enabled setting. A member
+build's post-publish hook may wait for the bounded lock acquisition or report
+its existing nonfatal mirror refusal; unchanged completion latency is not
+promised. Review the actual publication declaration before this operation;
+the lock interval grants no course or publication authority.
+
 On the build machine, after `pnpm run build`, assemble the new tree from a copy
 of the live tree:
 
@@ -402,3 +422,8 @@ Rollback retains the tree it replaces, too. Retained trees are not pruned
 automatically. Measured on a 2,180-file, 620 MB tree: about 1 minute to
 prepare, and about 2 minutes to swap, most of it hashing; the renames
 themselves are immediate.
+
+Standalone `swap` and `rollback` retain their externally supplied expected
+roots. Their shared-state path defaults to `<served dir>.integration-state.json`;
+use `--state-path` when the publisher declares another path. They also acquire
+STATE before LIVE and do not skip exclusion when the state file is absent.

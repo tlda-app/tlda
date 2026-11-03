@@ -13,6 +13,8 @@
 //            integration takes.
 //   rollback (on the serving machine) put a retained tree back the same way;
 //            the tree it replaces is retained first.
+//   refresh  prepare and swap within one STATE then LIVE lock interval, using
+//            the operator's explicit shared integration-state path.
 //
 // Each command prints one JSON line describing what it observed.
 import { cp, lstat, mkdir, readFile, rename, rm } from 'node:fs/promises'
@@ -113,35 +115,60 @@ async function retain(live, liveRoot, retainedDir) {
   return target
 }
 
-async function locked(live, work) {
-  const releases = [await lockfile.lock(live, LOCK)]
-  const state = `${live}.integration-state.json`
+async function locked(live, statePath, work) {
+  const releases = []
+  let operationError
   try {
-    if (existsSync(state)) releases.push(await lockfile.lock(state, LOCK))
+    // The publishers take STATE before LIVE. Lock the actual state path even
+    // before its first file exists, so a first publication cannot bypass us.
+    releases.push(await lockfile.lock(statePath, LOCK))
+    releases.push(await lockfile.lock(live, LOCK))
     return await work()
+  } catch (error) {
+    operationError = error
+    throw error
   } finally {
-    for (const release of releases.reverse()) await release()
+    const errors = []
+    for (const release of releases.reverse()) {
+      try { await release() } catch (error) { errors.push(error) }
+    }
+    if (errors.length) {
+      if (operationError) errors.unshift(operationError)
+      throw new AggregateError(errors, `client refresh locks for ${statePath} and ${live}: ${errors.map(error => error.message).join('; ')}`)
+    }
   }
 }
 
-export async function swap({ live, incoming, expectLive, expectIncoming, retainedDir }) {
+export async function swap({ live, incoming, expectLive, expectIncoming, retainedDir, statePath = `${live}.integration-state.json` }) {
   if (!ROOT.test(expectLive) || !ROOT.test(expectIncoming)) throw new Error('swap needs full 64-hex expected live and incoming roots')
-  return locked(live, async () => {
-    await absent(`${live}.previous`, 'an unfinished earlier swap')
-    const liveRoot = await root(live)
-    if (liveRoot !== expectLive) throw new Error(`live ${live} has root ${liveRoot}, expected ${expectLive}; nothing was swapped`)
-    const incomingRoot = await root(incoming)
-    if (incomingRoot !== expectIncoming) throw new Error(`incoming ${incoming} has root ${incomingRoot}, expected ${expectIncoming}; nothing was swapped`)
-    const retained = await retain(live, liveRoot, retainedDir)
-    const started = new Date().toISOString()
-    await swapPreviewCopyIntoPlace({ incoming, staticDir: live })
-    const served = await root(live)
-    if (served !== expectIncoming) throw new Error(`after the swap ${live} has root ${served}, expected ${expectIncoming}; retained ${retained} holds ${liveRoot}`)
-    return { live, previousRoot: liveRoot, retained, liveRoot: served, started, swapped: new Date().toISOString() }
+  return locked(live, statePath, () => swapUnderLock({ live, incoming, expectLive, expectIncoming, retainedDir }))
+}
+
+async function swapUnderLock({ live, incoming, expectLive, expectIncoming, retainedDir }) {
+  await absent(`${live}.previous`, 'an unfinished earlier swap')
+  const liveRoot = await root(live)
+  if (liveRoot !== expectLive) throw new Error(`live ${live} has root ${liveRoot}, expected ${expectLive}; nothing was swapped`)
+  const incomingRoot = await root(incoming)
+  if (incomingRoot !== expectIncoming) throw new Error(`incoming ${incoming} has root ${incomingRoot}, expected ${expectIncoming}; nothing was swapped`)
+  const retained = await retain(live, liveRoot, retainedDir)
+  const started = new Date().toISOString()
+  await swapPreviewCopyIntoPlace({ incoming, staticDir: live })
+  const served = await root(live)
+  if (served !== expectIncoming) throw new Error(`after the swap ${live} has root ${served}, expected ${expectIncoming}; retained ${retained} holds ${liveRoot}`)
+  return { live, previousRoot: liveRoot, retained, liveRoot: served, started, swapped: new Date().toISOString() }
+}
+
+export async function refresh({ live, statePath, dist, configDir, into, retainedDir }) {
+  if (!statePath) throw new Error('refresh requires --state-path naming the mirror publisher\'s actual shared integration-state file')
+  return locked(live, statePath, async () => {
+    const prepared = await prepare({ baseline: live, dist, configDir, into })
+    const swapped = await swapUnderLock({ live, incoming: into, expectLive: prepared.baselineRoot,
+      expectIncoming: prepared.preparedRoot, retainedDir })
+    return { statePath, ...prepared, ...swapped }
   })
 }
 
-export async function rollback({ live, to, expectLive, retainedDir }) {
+export async function rollback({ live, to, expectLive, retainedDir, statePath = `${live}.integration-state.json` }) {
   if (!ROOT.test(to)) throw new Error('rollback needs the full 64-hex root of a retained tree')
   const source = join(retainedDir, to)
   if (await root(source) !== to) throw new Error(`retained ${source} does not hold root ${to}`)
@@ -149,7 +176,7 @@ export async function rollback({ live, to, expectLive, retainedDir }) {
   await absent(incoming, 'a rollback incoming tree')
   await cp(source, incoming, { recursive: true, mode: constants.COPYFILE_FICLONE })
   try {
-    return await swap({ live, incoming, expectLive, expectIncoming: to, retainedDir })
+    return await swap({ live, incoming, expectLive, expectIncoming: to, retainedDir, statePath })
   } finally {
     await rm(incoming, { recursive: true, force: true })
   }
@@ -165,19 +192,23 @@ function options(argv) {
 }
 
 const USAGE = `usage:
+  role-client-refresh.mjs refresh  --live <served dir> --state-path <actual shared integration-state file> --dist <client dist> --config-dir <deployment config> --into <new dir> --retained-dir <dir>
   role-client-refresh.mjs prepare  --baseline <live-tree copy> --dist <client dist> --config-dir <deployment config> --into <new dir>
-  role-client-refresh.mjs swap     --live <served dir> --incoming <dir> --expect-live <root> --expect-incoming <root> --retained-dir <dir>
-  role-client-refresh.mjs rollback --live <served dir> --to <retained root> --expect-live <root> --retained-dir <dir>`
+  role-client-refresh.mjs swap     --live <served dir> --incoming <dir> --expect-live <root> --expect-incoming <root> --retained-dir <dir> [--state-path <shared integration-state file>]
+  role-client-refresh.mjs rollback --live <served dir> --to <retained root> --expect-live <root> --retained-dir <dir> [--state-path <shared integration-state file>]`
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [command, ...rest] = process.argv.slice(2)
-  const action = { prepare, swap, rollback }[command]
+  const action = { prepare, swap, rollback, refresh }[command]
   try {
-    if (!action) throw new Error(USAGE)
-    const args = options(rest)
-    for (const key of ['baseline', 'dist', 'configDir', 'into', 'live', 'incoming', 'retainedDir']) if (args[key]) args[key] = resolve(args[key])
-    if (args.into) await mkdir(dirname(args.into), { recursive: true })
-    console.log(JSON.stringify({ command, ...await action(args) }))
+    if (command === '--help') console.log(USAGE)
+    else {
+      if (!action) throw new Error(USAGE)
+      const args = options(rest)
+      for (const key of ['baseline', 'dist', 'configDir', 'into', 'live', 'incoming', 'retainedDir', 'statePath']) if (args[key]) args[key] = resolve(args[key])
+      if (args.into) await mkdir(dirname(args.into), { recursive: true })
+      console.log(JSON.stringify({ command, ...await action(args) }))
+    }
   } catch (error) {
     console.error(`role-client-refresh ${command || ''}: ${error.message}`)
     process.exitCode = 1
