@@ -55,6 +55,7 @@ import { createGitSyncManager } from '../../daemon/git-sync-manager.mjs'
 import { sourceRoomDaemonKey } from '../../server/lib/source-room-daemon.mjs'
 import { createSourceLifecycleStore } from '../../server/lib/source-lifecycle.mjs'
 import { BuildQueueStore } from '../../server/lib/build-queue-store.mjs'
+import { artifactStoreDir } from '../../server/lib/build-artifacts.mjs'
 
 const DEFAULT_BASE_DIR = join(homedir(), '.config', 'tlda', 'dev-worktree')
 let BASE_DIR = DEFAULT_BASE_DIR
@@ -755,7 +756,7 @@ export function copyPreviewProject({ project, sourceDir, destinationDir, server 
   // Use per-entry replacement: Node's directory-copy shortcut fails on macOS
   // when the existing copy contains read-only Git objects. Keep relative links
   // relative so the copy retains its own inputs and can be copied again.
-  cpSync(sourceDir, destinationDir, {
+  const copyDirectory = (from, to) => cpSync(from, to, {
     recursive: true,
     verbatimSymlinks: true,
     filter: (source, destination) => {
@@ -765,6 +766,10 @@ export function copyPreviewProject({ project, sourceDir, destinationDir, server 
       return true
     },
   })
+  copyDirectory(sourceDir, destinationDir)
+  // Retained builds live beside the project, not inside its copied tree.
+  const artifacts = artifactStoreDir(project, dirname(sourceDir))
+  if (existsSync(artifacts)) copyDirectory(artifacts, artifactStoreDir(project, dirname(destinationDir)))
   // The project keeps its published sentinel and history. Its isolated queue
   // must continue their ordering, rather than issue a new id below that history.
   const lifecycle = createSourceLifecycleStore({ root: join(destinationDir, '.source-lifecycle'), project })

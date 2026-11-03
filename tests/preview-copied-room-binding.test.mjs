@@ -1,12 +1,51 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, symlinkSync, readlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, symlinkSync, readlinkSync, readdirSync, chmodSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { copyPreviewProject } from '../cli/lib/dev-worktree.mjs'
 import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { BuildQueueStore } from '../server/lib/build-queue-store.mjs'
+import { artifactStoreDir, retainArtifact } from '../server/lib/build-artifacts.mjs'
+
+test('copy bootstrap retains every build, selection and provenance across repeated copies', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-preview-copy-artifacts-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const sourceProjects = join(root, 'seed', 'projects')
+  const destinationProjects = join(root, 'preview', 'projects')
+  const sourceDir = join(sourceProjects, 'example')
+  const destinationDir = join(destinationProjects, 'example')
+  const staged = join(root, 'staged')
+  mkdirSync(sourceDir, { recursive: true })
+  mkdirSync(staged)
+  writeFileSync(join(sourceDir, 'deck.qmd'), 'retained source\n')
+  writeFileSync(join(staged, 'payload.txt'), 'retained compiled bytes\n')
+  const builds = []
+  for (const [document, branch, buildId] of [['deck.qmd', 'main', 'first'], ['deck.qmd', 'main', 'second'], ['notes.qmd', 'review', 'third']]) {
+    builds.push(await retainArtifact({ project: 'example', root: document, branch, buildId, fromDir: staged, sourceRevision: 'retained-source', storeRoot: sourceProjects }))
+  }
+  chmodSync(join(builds[0].dir, 'output', 'payload.txt'), 0o444)
+  symlinkSync('payload.txt', join(builds[0].dir, 'output', 'linked.txt'))
+  const extra = await retainArtifact({ project: 'example', root: 'local.qmd', branch: 'local', buildId: 'destination-only', fromDir: staged, sourceRevision: 'local-source', storeRoot: destinationProjects })
+  const inventory = directory => Object.fromEntries(readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+    const path = join(directory, entry.name)
+    if (entry.isDirectory()) return Object.entries(inventory(path)).map(([name, value]) => [join(entry.name, name), value])
+    return [[entry.name, entry.isSymbolicLink() ? { link: readlinkSync(path) } : { bytes: readFileSync(path), mode: statSync(path).mode & 0o777 }]]
+  }))
+  const sourceStore = artifactStoreDir('example', sourceProjects)
+  const destinationStore = artifactStoreDir('example', destinationProjects)
+  const before = inventory(sourceStore)
+  const destinationOnly = inventory(extra.dir)
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    copyPreviewProject({ project: 'example', sourceDir, destinationDir, server: 'http://127.0.0.1:5195' })
+    const copied = inventory(destinationStore)
+    for (const [path, value] of Object.entries(before)) assert.deepEqual(copied[path], value, path)
+    assert.deepEqual(inventory(extra.dir), destinationOnly)
+    assert.deepEqual(inventory(sourceStore), before)
+  }
+})
 
 test('copy bootstrap recopies read-only Git objects and retains destination-only history', t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-preview-copy-git-'))
