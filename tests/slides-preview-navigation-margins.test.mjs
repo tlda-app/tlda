@@ -80,6 +80,7 @@ function scenario({ shared = true, missingBounds = false, viewingWriting = false
     production('goToSlide'), production('showPreview'),
     'globalThis.goToSlide = goToSlide; globalThis.showPreview = showPreview',
   ].join('\n'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  context.console = { warn: (...args) => calls.push({ warn: args[0], detail: args[1] }) }
   runInNewContext(compiled, context)
   return {
     previous: () => context.goToSlide(current - 1),
@@ -117,11 +118,14 @@ test('showPreview carries the margins exactly once', () => {
   assert.equal(run.state().calls.filter(c => c.wrap).length, 1)
 })
 
-test('unavailable slide bounds still navigate, without a carry', () => {
+test('unavailable slide bounds still navigate, uncarried, but never saved as a pan', () => {
   const run = scenario({ missingBounds: true })
   run.previous()
   const { current, calls } = run.state()
   assert.equal(current, 1, 'navigation is not blocked')
   assert.equal(calls.filter(c => c.wrap).length, 0)
-  assert.equal(calls.filter(c => c.suppress).length, 0)
+  const suppressAt = calls.findIndex(c => c.suppress), cameraAt = calls.findIndex(c => 'setCamera' in c)
+  assert.ok(suppressAt >= 0 && suppressAt < cameraAt, 'tracking suppressed before the camera moves even without a carry')
+  const warnAt = calls.findIndex(c => c.warn)
+  assert.ok(warnAt > cameraAt && calls[warnAt].detail.navigated === true, 'the warning reports the actual navigation outcome, after it')
 })

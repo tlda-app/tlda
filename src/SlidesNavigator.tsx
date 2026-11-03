@@ -612,12 +612,20 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     // saved as a deliberate pan. Carry them like the arrangement switches do: the move
     // is immediate because the carry and the HUD's wrap rebase both read the
     // camera this navigation sets, synchronously.
+    // With the panes present but their slide bounds unreadable (null) the move
+    // is still navigation, not a pan: suppress it either way.
     const margins = writing ? undefined : twoMarginViewBeforeSwitch('navigation')
-    if (margins) suppressFleetHudCameraTracking()
+    if (margins !== undefined) suppressFleetHudCameraTracking()
     const navTarget = writing && boxes[currentSlide]
       ? { ...editor.getCamera(), y: editor.getCamera().y + boxes[currentSlide].y - page.y }
       : navigateToSlide(editor, documentForFit(document, grownRectsRef.current), clamped, animate && !margins)
     if (margins && navTarget && page) carryTwoMarginView(margins, page)
+    if (margins === null) {
+      console.warn('[SlidesNavigator] Two-margin margins not carried for slide navigation: loaded slide bounds unavailable', {
+        project: document.name, slide: clamped, navigated: !!navTarget,
+        camera: editor.getCamera(), observedAt: new Date().toISOString(),
+      })
+    }
     if (writing && navTarget) {
       editor.setCamera(navTarget, animate ? { animation: { duration: 350 } } : undefined)
       keepDeckPresentation(editor, page.shapeId, document.pages[0].shapeId)
@@ -778,12 +786,13 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     if (!editor.getCurrentPageShapes().some(shape => isMyFleetShape(shape) && isTwoMarginLayoutShape(shape))) return undefined
     const bounds = getFleetLayoutDocumentBounds(editor, 'both-margins')
     if (!bounds) {
-      console.warn(purpose === 'switch'
-        ? '[SlidesNavigator] Two-margin view switch refused: loaded slide bounds unavailable; camera and layout unchanged'
-        : '[SlidesNavigator] Two-margin margins not carried for slide navigation: loaded slide bounds unavailable; slide changed, margins left in place', {
-        project: document.name, viewedShape: spatialDeckStripInView(editor)?.shape.id,
-        camera: editor.getCamera(), observedAt: new Date().toISOString(),
-      })
+      // Navigation reports its own outcome after the move; a switch is refused here.
+      if (purpose === 'switch') {
+        console.warn('[SlidesNavigator] Two-margin view switch refused: loaded slide bounds unavailable; camera and layout unchanged', {
+          project: document.name, viewedShape: spatialDeckStripInView(editor)?.shape.id,
+          camera: editor.getCamera(), observedAt: new Date().toISOString(),
+        })
+      }
       return null
     }
     return { bounds, camera: editor.getCamera() }
