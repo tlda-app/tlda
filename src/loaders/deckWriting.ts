@@ -3,6 +3,7 @@ import type { SvgDocument } from './types'
 import { deckLayout, type DeckLayout } from './deckLayout'
 import { sameDocumentIgnoringReloadToken } from '../html-page-navigation-helpers'
 import { deckPresentation } from '../deckNavHandshake'
+import type { SpatialLodLevel } from '../spatialDocumentWorld'
 
 export const DECK_WRITING_KIND = 'deck-writing'
 
@@ -55,8 +56,8 @@ export function pageOrArrangementNearViewport(editor: Editor, shape: PageBox, pa
 }
 
 /**
- * The presented deck stays full detail at map zoom (a tall slide's fit), and
- * so does its other arrangement: otherwise that partner renders the map
+ * The presented deck, or its other arrangement. Either keeps a live frame at
+ * map zoom (a tall slide's fit): otherwise the partner renders the map
  * placeholder, drops its frame, and the next switch reloads the deck. Any
  * other deck still unloads at map zoom.
  */
@@ -66,6 +67,17 @@ export function deckArrangementPresented(editor: Editor, shape: PageBox): boolea
   if (presented === shape.id) return true
   if (isDeckWritingShape(shape)) return shape.meta.canonicalDeckShapeId === presented
   return presented === deckWritingShapeId(shape.id)
+}
+
+/**
+ * Canvas detail for a page. The presented shape stays full detail, as before.
+ * Its other arrangement keeps the ordinary zoom level -- the mid-zoom sketch
+ * stays a sketch -- except that map zoom draws the sketch, which keeps the
+ * frame, instead of the placeholder, which drops it.
+ */
+export function deckArrangementLevel(editor: Editor, shape: PageBox, zoomLevel: SpatialLodLevel): SpatialLodLevel {
+  if (deckPresentation(editor)?.shapeId === shape.id) return 'full'
+  return zoomLevel === 'map' && deckArrangementPresented(editor, shape) ? 'mid' : zoomLevel
 }
 
 export function deckWritingUrl(url: string): string {

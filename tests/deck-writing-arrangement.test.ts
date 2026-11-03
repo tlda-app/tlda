@@ -3,7 +3,7 @@ import test from 'node:test'
 import type { Editor } from 'tldraw'
 import type { SvgDocument } from '../src/loaders/types'
 import { deckArrangementOptions, deckLayout } from '../src/loaders/deckLayout'
-import { deckArrangementPresented, deckWritingShapeId, deckWritingUrl, pageOrArrangementNearViewport, reconcileDeckWritingShape } from '../src/loaders/deckWriting'
+import { deckArrangementLevel, deckArrangementPresented, deckWritingShapeId, deckWritingUrl, pageOrArrangementNearViewport, reconcileDeckWritingShape } from '../src/loaders/deckWriting'
 import { keepDeckPresentation, releaseDeckPresentation } from '../src/deckNavHandshake'
 import { documentFlowAxis } from '../src/shapes/document-flow-axis'
 import { isDocumentPageShape, spatialDeckStripInView } from '../src/shapes/document-pages'
@@ -147,4 +147,20 @@ test('the presented deck keeps both arrangements at full detail, and only that d
   releaseDeckPresentation(editor)
   assert.equal(deckArrangementPresented(editor, primary as never), false)
   assert.equal(deckArrangementPresented(editor, writing as never), false)
+})
+
+test('only the presented shape is promoted to full detail; its partner keeps a sketch instead of the map placeholder', () => {
+  const { editor, document, primary, records } = setup()
+  const writing = reconcileDeckWritingShape(editor, document, true)!
+  const other = { ...primary, id: 'shape:other-deck' }
+  records.set(other.id, other)
+  keepDeckPresentation(editor, primary.id, primary.id)
+  assert.equal(deckArrangementLevel(editor, primary as never, 'mid'), 'full', 'presented deck: full detail, as before')
+  assert.equal(deckArrangementLevel(editor, writing as never, 'mid'), 'mid', 'partner keeps the mid-zoom sketch, not promoted')
+  assert.equal(deckArrangementLevel(editor, writing as never, 'full'), 'full')
+  assert.equal(deckArrangementLevel(editor, writing as never, 'map'), 'mid', 'partner keeps its frame at map zoom')
+  assert.equal(deckArrangementLevel(editor, other as never, 'map'), 'map', 'unrelated deck still unloads')
+  releaseDeckPresentation(editor)
+  assert.equal(deckArrangementLevel(editor, primary as never, 'map'), 'map')
+  assert.equal(deckArrangementLevel(editor, writing as never, 'map'), 'map')
 })
