@@ -36,11 +36,11 @@ test('rendered exercise callouts qualify; scripts and escaped examples do not', 
   const options = { project: 'lesson', primaryBook: 'course', checkLocation }
   const plain = await output(t, { html: '<script>const sample = \'<div class="callout-exercise">\'</script><pre>&lt;div class="callout-exercise"&gt;</pre><!-- <div class="callout-exercise"> -->' })
   assert.deepEqual(await courseLocationWarnings({ ...options, outputRoot: plain }), [])
-  assert.equal(calls, 0)
+  assert.equal(calls, 1)
   const exercise = await output(t, { html: '<div class="callout callout-exercise"><h2>Try it</h2></div>' })
   const warnings = await courseLocationWarnings({ ...options, outputRoot: exercise })
   assert.match(warnings[0].message, /exercise callouts outside/)
-  assert.equal(calls, 1)
+  assert.equal(calls, 2)
   const deferred = await output(t, { html: '<template><div class="callout-exercise">Exercise shown on demand</div></template>' })
   assert.equal((await courseLocationWarnings({ ...options, outputRoot: deferred })).length, 1)
 })
@@ -53,4 +53,13 @@ test('inside, unknown, primary and unconfigured cases add no location claim', as
   const mustNotRead = async () => { throw Error('No location read expected') }
   assert.deepEqual(await courseLocationWarnings({ ...options, primaryBook: null, checkLocation: mustNotRead }), [])
   assert.deepEqual(await courseLocationWarnings({ ...options, project: 'course', checkLocation: mustNotRead }), [])
+})
+
+test('inside and unknown locations skip HTML reads; outside still reads it', async t => {
+  const outputRoot = await output(t)
+  await rm(join(outputRoot, 'lesson.html'))
+  const options = { project: 'lesson', primaryBook: 'course', outputRoot }
+  assert.deepEqual(await courseLocationWarnings({ ...options, checkLocation: async () => ({ insideCourse: true }) }), [])
+  assert.deepEqual(await courseLocationWarnings({ ...options, checkLocation: async () => null }), [])
+  await assert.rejects(courseLocationWarnings({ ...options, checkLocation: async () => outside }), /ENOENT/)
 })
