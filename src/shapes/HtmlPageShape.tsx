@@ -1796,6 +1796,11 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         return
       }
       if (e.data?.type === 'tlda-deck-extent' && e.data.shapeId === shape.id) {
+        // The initial main frame is visible before load/fonts publish its ref.
+        // Reply to its own DOM frame; replacements still use the committed ref.
+        const frame = iframeRef.current ?? (!viewportId ? slideIframe(shape.id) : null)
+        const target = frame?.contentWindow
+        if (!target || e.source !== target) return
         // The deck reports its address space; we answer with where each address
         // goes. Reveal gives existence and address, tlda gives position — this
         // exchange is the whole of the coordinate frame. Content heights ride
@@ -1806,7 +1811,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
           height: e.data.height,
           ...deckArrangementOptions(shape.props.url || ''),
         })
-        iframeRef.current?.contentWindow?.postMessage(
+        target.postMessage(
           { type: 'tlda-deck-layout', layout }, '*',
         )
         // The frames are this same layout, drawn as canvas overlays below —
