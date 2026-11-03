@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { WebSocketServer } from 'ws'
 import { CONFIRM_BUDGET_MS, CONFIRM_RETRY_MS, confirmJoinedIdentity, forgetJoinedIdentity, readJoinedIdentity, recordJoinedIdentity } from './join.mjs'
@@ -68,11 +68,11 @@ async function unreachable() {
 }
 
 // The real launcher with a recorded identity, sent the MCP initialize at once.
-function startRecorded(t, server, recorded = 'fleet:recorded') {
+function startRecorded(t, server, recorded = 'fleet:recorded', { nodeArgs = [] } = {}) {
   const home = scratch(t)
   const configDir = join(home, '.config', 'tlda-cloud'); mkdirSync(configDir, { recursive: true })
   recordJoinedIdentity(configDir, { sessionId: 'session_recorded', machine: 'claude-cloud-test' }, recorded)
-  const child = spawn(process.execPath, [join(repo, 'scripts/claude-cloud-worker/join.mjs')], { cwd: repo, stdio: ['pipe', 'pipe', 'pipe'],
+  const child = spawn(process.execPath, [...nodeArgs, join(repo, 'scripts/claude-cloud-worker/join.mjs')], { cwd: repo, stdio: ['pipe', 'pipe', 'pipe'],
     env: { PATH: process.env.PATH, HOME: home, CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: 'session_recorded', TLDA_FLEET_SERVER: server, TLDA_CLOUD_MACHINE: 'claude-cloud-test' } })
   t.after(() => child.kill('SIGKILL'))
   const run = { child, configDir, stderr: '', started: Date.now() }
@@ -116,7 +116,18 @@ test('with the server unreachable, a recorded start still answers the handshake 
   const { message, elapsed } = await run.answered
   assert.ok(message.result?.serverInfo, JSON.stringify(message))
   assert.ok(elapsed >= CONFIRM_BUDGET_MS && elapsed < 28000, `the handshake took ${elapsed}ms; stderr:\n${run.stderr}`)
-  assert.match(run.stderr, new RegExp(`no answer from the server within ${CONFIRM_BUDGET_MS / 1000}s; serving as fleet:recorded, recorded at the last join, while confirming`))
+  assert.match(run.stderr, new RegExp(`no answer from the server within ${CONFIRM_BUDGET_MS / 1000}s of starting; serving as fleet:recorded, recorded at the last join, while confirming`))
+})
+
+test('the budget counts from process start, so a slow node startup does not push the handshake past the limit', { timeout: 60000 }, async t => {
+  // A cold container resume spent 6.3s in node before join.mjs ran; stand in
+  // for that with a preload that blocks for 6s.
+  const slowStart = join(scratch(t), 'slow-start.mjs')
+  writeFileSync(slowStart, 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000)\n')
+  const run = startRecorded(t, await unreachable(), 'fleet:recorded', { nodeArgs: ['--import', pathToFileURL(slowStart).href] })
+  const { message, elapsed } = await run.answered
+  assert.ok(message.result?.serverInfo, JSON.stringify(message))
+  assert.ok(elapsed >= CONFIRM_BUDGET_MS && elapsed < CONFIRM_BUDGET_MS + 4000, `the handshake took ${elapsed}ms; stderr:\n${run.stderr}`)
 })
 
 test('a confirmation the server did not answer inside the budget is tried again until the server confirms', { timeout: 90000 }, async t => {

@@ -16,14 +16,16 @@ const repo = fileURLToPath(new URL('../..', import.meta.url))
 // Claude Code gives a stdio server 30 seconds to start and does not retry it;
 // the SessionStart hook may still be bringing the tailnet up.
 const CONNECT_WAIT_MS = 20000
-// How long a recorded start waits for the server to confirm its identity
-// before serving anyway. The 30s limit also covers node startup, the MCP
-// server's import and the stdio handshake: measured here at under 0.6s, but a
-// stdio connect of 6151ms is on record (mcp-server/fleet-tools.mjs), so 12s,
-// about twice that, is left for them. A confirm against a reachable server
-// measured about 0.65s, so this budget only runs out while the tailnet is
-// still coming up.
-export const CONFIRM_BUDGET_MS = 18000
+// How long after the process starts a recorded start waits for the server to
+// confirm its identity before serving anyway. Counted from process start, not
+// from the confirm, because the 30s limit runs from spawn: on a cold container
+// resume node took 6.3s to reach this file's first write, and the MCP server's
+// import then needed more than 5.9s, against about 0.5s warm. A budget of 18s
+// counted from the confirm left 0.1s on that resume and the handshake missed the
+// limit. 16s from start leaves 14s for the import and handshake, about twice
+// the cold import seen. A confirm against a reachable server measured about
+// 0.65s, so this runs out only while the tailnet is still coming up.
+export const CONFIRM_BUDGET_MS = 16000
 // How long a confirmation still in flight after the budget keeps waiting.
 const CONFIRM_WAIT_MS = 180000
 // After a confirmation the server did not answer, while serving unconfirmed.
@@ -138,7 +140,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const confirm = confirmJoinedIdentity(settings, recorded)
       const outcome = await Promise.race([
         confirm.then(fleetId => ({ fleetId }), error => ({ error })),
-        new Promise(done => setTimeout(() => done({ late: true }), CONFIRM_BUDGET_MS).unref()),
+        new Promise(done => setTimeout(() => done({ late: true }), Math.max(0, CONFIRM_BUDGET_MS - process.uptime() * 1000)).unref()),
       ])
       if (outcome.error?.definite) refused(outcome.error)
       process.env.FLEET_ID = recorded
@@ -157,7 +159,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       } else if (outcome.error) {
         keepConfirming(Promise.reject(outcome.error))
       } else {
-        console.error(`tlda cloud join: no answer from the server within ${CONFIRM_BUDGET_MS / 1000}s; serving as ${recorded}, recorded at the last join, while confirming`)
+        console.error(`tlda cloud join: no answer from the server within ${CONFIRM_BUDGET_MS / 1000}s of starting; serving as ${recorded}, recorded at the last join, while confirming`)
         keepConfirming(confirm)
       }
       await import('../../mcp-server/index.mjs')
