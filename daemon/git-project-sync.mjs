@@ -1750,11 +1750,28 @@ export function createGitProjectSync({
     } catch (error) {
       return { ok: false, status: 'fetch-failed', reason: `cannot fetch the accepted head: ${error?.message || error}` }
     }
-    // Guarded unchanged check: when the pinned revision already carries the
-    // requested bytes AND the active tree already holds them, submit nothing.
-    // Accepted equality alone cannot prove effect — the room may hold pending
-    // Y under a request for accepted X, and that request must still write X
-    // with Y preserved in the baseline. Read-only either way.
+    let adoptingAccepted = false
+    const acceptedEntries = new Map()
+    const requestedWorkingAligned = () => {
+      for (const file of files) {
+        try {
+          const target = path.join(sourceDir, file.path)
+          const stat = fs.lstatSync(target)
+          const wanted = Buffer.isBuffer(file.content) ? file.content : Buffer.from(String(file.content ?? ''))
+          if (!stat.isFile() || !fs.readFileSync(target).equals(wanted)) return false
+          if (acceptedEntries.has(file.path) && (stat.mode & 0o111 ? '100755' : '100644') !== acceptedEntries.get(file.path).mode) return false
+        } catch { return false }
+      }
+      for (const filePath of deletedFiles) {
+        try { fs.lstatSync(path.join(sourceDir, filePath)); return false } catch (error) {
+          if (error.code !== 'ENOENT') return false
+        }
+      }
+      return true
+    }
+    // Already-accepted bytes need no publication. When the active tree differs,
+    // preserve it below before adopting only the requested accepted files.
+    // Equality on the accepted side alone never proves the room is aligned.
     if (materialize && hasExpectedRevision && pin !== null) {
       try {
         const entries = new Map()
@@ -1775,32 +1792,17 @@ export function createGitProjectSync({
           }
         }
         if (pinMatches) {
-          let activeMatches = true
-          for (const file of files) {
-            let disk = null
-            try {
-              const target = path.join(sourceDir, file.path)
-              const stat = fs.lstatSync(target)
-              const mode = stat.mode & 0o111 ? '100755' : '100644'
-              if (stat.isFile() && mode === entries.get(file.path).mode) disk = fs.readFileSync(target)
-            } catch { disk = null }
-            const wanted = Buffer.isBuffer(file.content) ? file.content : Buffer.from(String(file.content ?? ''))
-            if (!disk || !disk.equals(wanted)) { activeMatches = false; break }
-          }
-          if (activeMatches) {
-            for (const filePath of deletedFiles) {
-              try {
-                fs.lstatSync(path.join(sourceDir, filePath))
-                activeMatches = false
-                break
-              } catch (error) { if (error.code !== 'ENOENT') { activeMatches = false; break } }
-            }
-          }
+          const accepted = await rev(fetchedRef)
+          if (accepted !== pin) return { ok: false, status: 'WrongHead', head: accepted }
+          for (const [filePath, entry] of entries) acceptedEntries.set(filePath, entry)
+          const activeMatches = requestedWorkingAligned()
           if (activeMatches) {
             for (const file of files) materialized({ path: file.path, present: true, mode: entries.get(file.path).mode, acceptedRevision: pin, revision: pin, requested: true })
             for (const filePath of deletedFiles) materialized({ path: filePath, present: false, acceptedRevision: pin, revision: pin, requested: true })
+            if (!requestedWorkingAligned()) return { ok: false, status: 'materialization-held', reason: 'the live room retained text that differs from the requested accepted source' }
             return { ok: true, status: 'unchanged', revision: null, dropped: [] }
           }
+          adoptingAccepted = files.length === 1 && deletedFiles.length === 0
         }
       } catch (error) {
         return { ok: false, status: 'pin-unavailable', reason: `the pinned revision ${pin} cannot be read in this checkout: ${error?.message || error}` }
@@ -1850,11 +1852,11 @@ export function createGitProjectSync({
     // request covers are carried through the request overlay, and anything
     // else refuses. Anything unguarded chains on the baseline.
     const requested = new Set([...files.map(file => file.path), ...deletedFiles])
-    const needMerge = Boolean(materialize && hasExpectedRevision && pin !== null && baseline && baseline !== pin)
+    const needMerge = Boolean(!adoptingAccepted && materialize && hasExpectedRevision && pin !== null && baseline && baseline !== pin)
     let seed = baseline
     let seedTree = null
     const parents = []
-    if (hasExpectedRevision && pin !== null) {
+    if (hasExpectedRevision && pin !== null && !adoptingAccepted) {
       parents.push(pin)
       if (!baseline || baseline === pin) seed = pin
       else parents.push(baseline)
@@ -1866,6 +1868,12 @@ export function createGitProjectSync({
     // accepted head. Other durable room drafts remain preservation history,
     // never implicit resolutions or part of this proposal's source tree.
     if (!materialize) seed = pin
+    // Adopting bytes that are already accepted is a local choice, not a
+    // publication or a merge of other drafts. Keep every non-requested HEAD
+    // entry and index entry as it was; the baseline parent retains the replaced
+    // working text, including the selected draft. The pin is not a parent:
+    // adopting one file does not claim its unrelated conflicts were merged.
+    if (adoptingAccepted) seed = baselineState?.previousHead || pin
     if (!needMerge) {
       if (seed) seedTree = (await git(['rev-parse', `${seed}^{tree}`])).stdout.trim()
       else seedTree = EMPTY_TREE
@@ -1977,7 +1985,10 @@ export function createGitProjectSync({
         const shas = (await git(['hash-object', '-w', '--', ...tmpPaths])).stdout.split('\n').map(line => line.trim()).filter(Boolean)
         if (shas.length !== files.length) throw new Error(`${project}: hashing the requested files returned ${shas.length} ids for ${files.length} files`)
         const indexArgs = ['update-index', '--add']
-        for (const [index, file] of files.entries()) indexArgs.push('--cacheinfo', `100644,${shas[index]},${file.path}`)
+        for (const [index, file] of files.entries()) {
+          const mode = adoptingAccepted ? acceptedEntries.get(file.path).mode : '100644'
+          indexArgs.push('--cacheinfo', `${mode},${shas[index]},${file.path}`)
+        }
         try {
           await git(indexArgs, { env })
         } catch (error) {
@@ -2025,19 +2036,20 @@ export function createGitProjectSync({
       //
       // The baseline stays reachable through the branch commit, as before, never through a ref of
       // its own.
-      const { commit: buildTreeCommit, base: buildTreeBase } = await overlayOnBuildTree(
+      const { commit: buildTreeCommit, base: buildTreeBase } = adoptingAccepted ? { commit: null, base: null } : await overlayOnBuildTree(
         hasExpectedRevision && pin !== null ? pin : await rev(fetchedRef),
         files,
         deletedFiles,
       )
-      const roomRevision = await filteredProjectCommit(candidate, {
+      const roomRevision = adoptingAccepted ? null : await filteredProjectCommit(candidate, {
         namesBuildTree: true,
         extraTrailers: hasExpectedRevision && materialize ? formatGuardedSourcePinTrailer(pin) : null,
         buildTreeCommit,
         baseTreeCommit: buildTreeBase || baseline,
       })
-      await git(['update-ref', workBranchRef, candidate])
-      await git(['update-ref', localRef, roomRevision.commit])
+      if (adoptingAccepted && await currentBranchRef() !== workBranchRef) return { ok: false, status: 'not-on-work-branch' }
+      await git(['update-ref', workBranchRef, candidate, ...(adoptingAccepted ? [baselineState?.previousHead || '0'.repeat(40)] : [])])
+      if (!adoptingAccepted) await git(['update-ref', localRef, roomRevision.commit])
       // Materialize narrowly: requested paths unconditionally, plus genuine
       // merged pin-side changes only where the workdir still holds baseline
       // bytes. Every other active file — including edits that arrived after
@@ -2061,13 +2073,16 @@ export function createGitProjectSync({
           for (const file of files) {
             const sha = blobs.get(file.path)
             if (!sha) throw new Error(`${project}: candidate is missing requested path ${file.path}`)
-            stageArgs.push('--cacheinfo', `100644,${sha},${file.path}`)
+            const mode = adoptingAccepted ? acceptedEntries.get(file.path).mode : '100644'
+            stageArgs.push('--cacheinfo', `${mode},${sha},${file.path}`)
           }
           await git(stageArgs)
           for (const file of files) {
             const target = path.join(sourceDir, file.path)
             atomicWrite(target, Buffer.isBuffer(file.content) ? file.content : Buffer.from(String(file.content ?? '')))
-            materialized({ path: file.path, present: true, mode: '100644', revision: candidate, requested: true })
+            const mode = adoptingAccepted ? acceptedEntries.get(file.path).mode : '100644'
+            if (adoptingAccepted) fs.chmodSync(target, mode === '100755' ? 0o755 : 0o644)
+            materialized({ path: file.path, present: true, mode, revision: candidate, requested: true, ...(adoptingAccepted ? { acceptedRevision: pin } : {}) })
           }
         }
         for (const filePath of deletedFiles) {
@@ -2083,7 +2098,7 @@ export function createGitProjectSync({
         // ordinary settle flow.
         const diffBase = baseline || EMPTY_TREE
         const changed = new Set((await git(['diff', '--name-only', '-z', diffBase, candidate, '--'])).stdout.split('\0').filter(Boolean))
-        const pinSide = [...changed].filter(filePath => !requested.has(filePath))
+        const pinSide = adoptingAccepted ? [] : [...changed].filter(filePath => !requested.has(filePath))
         if (pinSide.length) {
           const baseBlobs = new Map()
           const baseModes = new Map()
@@ -2167,9 +2182,13 @@ export function createGitProjectSync({
         // repair `commitSettledTree` makes, with the same gate. Without it the
         // real index still holds pre-baseline entries after the refs move, and
         // status reports MM. Disk untouched.
-        await git(['reset', '-q', '--mixed'])
+        if (!adoptingAccepted) await git(['reset', '-q', '--mixed'])
       }
       if (!materialize && await currentBranchRef() === workBranchRef) await git(['reset', '-q', '--mixed'])
+      if (adoptingAccepted) {
+        if (!requestedWorkingAligned()) return { ok: false, status: 'materialization-held', reason: 'the live room retained text that differs from the requested accepted source' }
+        return { ok: true, status: 'unchanged', revision: null, dropped: [] }
+      }
       // THE SUBMITTED IDENTITY, not the branch commit. The settle path dedups on the revision it
       // pushes; this compared the candidate, so a watcher echo of a room submit could resubmit the
       // same revision under a different comparison.

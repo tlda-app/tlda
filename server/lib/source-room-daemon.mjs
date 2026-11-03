@@ -1240,22 +1240,23 @@ export function createSourceRoomDaemon({
   }
 
   async function clearAlignedRoom(room, incoming, revision) {
-    if (!sameValue(roomValue(room), incoming) || !sameValue(workingValue(room.paths.working), incoming) || room.blocked || room.writeError || room.guardedPending) return
+    if (!sameValue(roomValue(room), incoming) || !sameValue(workingValue(room.paths.working), incoming) || room.blocked || room.writeError || room.guardedPending) return false
     room.submission = null
     room.queued = false
     if (room.timer) clearTimeout(room.timer)
     room.timer = null
     room.heldRevision = revision || null
     persistRoom(room, { writeWorking: false })
-    if (!await noteRoomIsClear(room)) return
+    if (!await noteRoomIsClear(room)) return false
     // Typing is synchronous even while the held-edit store awaits.
     if (!sameValue(roomValue(room), incoming) || !sameValue(workingValue(room.paths.working), incoming) || room.submission || room.blocked || room.writeError || room.guardedPending) {
       const reason = `${room.filePath} changed while accepted-head reporting awaited; current edit is retained`
       announcePending(room, reason)
       await noteRoomIsHolding(room, reason)
-      return
+      return false
     }
     broadcast(room, { type: 'status', status: 'synced', sourceRevision: revision, building: false })
+    return true
   }
 
   function announcePending(room, reason) {
@@ -1392,7 +1393,15 @@ export function createSourceRoomDaemon({
           if (!room) continue
           const file = decoded.find(item => item.path === filePath)
           const incoming = file ? { present: true, text: file.content.toString('utf8') } : { present: false, text: '' }
-          await clearAlignedRoom(room, incoming, normalizedPin)
+          if (!await clearAlignedRoom(room, incoming, normalizedPin)) {
+            const reason = room.writeError || room.guardError
+              || (room.blocked ? 'the live room remains held'
+                : room.guardedPending || room.submission ? 'the live room still has a pending submission'
+                  : !sameValue(roomValue(room), incoming) || !sameValue(workingValue(room.paths.working), incoming)
+                    ? 'the room and working file do not both match the requested accepted source'
+                    : 'the earlier held-edit report could not be cleared')
+            return { status: 409, body: { ok: false, error: `${project}:${filePath}: accepted-source adoption is not confirmed: ${reason}` } }
+          }
         }
       }
       return {
