@@ -13,7 +13,7 @@
  * alone, exactly like the trigger it replaces.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { cp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, readFile, rm, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -469,58 +469,64 @@ export async function readPreviewSelection({ courseDir, courseProject = 'index',
 }
 
 const PREVIEW_WORKDIR_PREFIX = 'tlda-preview-integration-'
-const PREVIEW_WORKDIR_NAME = new RegExp(`^${PREVIEW_WORKDIR_PREFIX}\\d+-\\d+$`)
+/**
+ * A tree this mechanism created carries the suffix in its own name, from
+ * creation through deletion. That is the record of management, and it is
+ * deliberately NOT the lock: `proper-lockfile` registers a `signal-exit`
+ * handler that `rmdirSync`s every held lock on the way out
+ * (`node_modules/proper-lockfile/lib/lockfile.js`, and SIGTERM is in
+ * `signal-exit`'s signal list), so a claim does not survive an ordinary
+ * supervisor stop — it is liveness, not identity. A name survives SIGKILL,
+ * SIGTERM, a lost supervisor and a box restart alike.
+ */
+export const PREVIEW_WORKDIR_MANAGED_SUFFIX = '.managed'
+const PREVIEW_WORKDIR_MANAGED_NAME = new RegExp(`^${PREVIEW_WORKDIR_PREFIX}\\d+-\\d+\\${PREVIEW_WORKDIR_MANAGED_SUFFIX}$`)
+/** The bare name every run used before this mechanism existed. */
+const PREVIEW_WORKDIR_LEGACY_NAME = new RegExp(`^${PREVIEW_WORKDIR_PREFIX}\\d+-\\d+$`)
 /** Written at creation when TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR=1. */
 export const PREVIEW_WORKDIR_KEPT_MARKER = 'kept-deliberately'
 /** Same staleness the state lock above uses, kept fresh by the same updater. */
 export const PREVIEW_WORKDIR_STALE_MS = 120000
 const PREVIEW_WORKDIR_UPDATE_MS = 15000
-/** A run's claim on its staging tree, beside the tree rather than inside it. */
+/** A run's liveness claim on its staging tree, beside the tree not inside it. */
 export const previewWorkDirClaimPath = workDir => `${workDir}.lock`
-/**
- * Marks a tree as this mechanism's to discard, for the span in which it is
- * being removed. The name itself is the evidence, so it survives the claim and
- * the removal both.
- */
-export const PREVIEW_WORKDIR_DISCARDED_SUFFIX = '.discarded'
-const PREVIEW_WORKDIR_DISCARDED_NAME = new RegExp(`^${PREVIEW_WORKDIR_PREFIX}\\d+-\\d+\\${PREVIEW_WORKDIR_DISCARDED_SUFFIX}$`)
 
 /**
  * Take a staging directory and hold it for as long as this run lives.
  *
  * Interruption is the case that matters: a SIGKILL, a SIGTERM or a lost
- * supervisor unwinds nothing, so the `finally` that used to be the only
- * cleanup never runs and a multi-gigabyte tree is stranded. The claim is
- * therefore a lock with an mtime updater, the same mechanism the state lock
- * above and `scripts/imac-role/role-client-refresh.mjs` already rely on: while
- * this process lives the lock is fresh, and when it dies it goes stale on its
- * own. That is what lets `sweepPreviewWorkDirs` tell an abandoned tree from a
- * long run without guessing from the directory's name, whose `Date.now()`
- * stamp says only when a run started and nothing about whether it is still
- * going.
+ * supervisor never runs the `finally` that used to be the only cleanup, so a
+ * multi-gigabyte tree is stranded. Reclaiming it later needs two different
+ * facts, and they need different mechanisms because they fail differently:
+ *
+ * - WHETHER THIS MECHANISM OWNS THE TREE is recorded in the tree's name, which
+ *   nothing can quietly undo. Every tree created here is born with the managed
+ *   suffix, so a tree without it predates this mechanism and is never touched.
+ * - WHETHER A RUN IS STILL WORKING IN IT is a `proper-lockfile` claim with an
+ *   mtime updater, the mechanism the state lock above and
+ *   `scripts/imac-role/role-client-refresh.mjs` already rely on. It is fresh
+ *   while this process lives and absent or stale once it does not.
+ *
+ * Keeping those separate is the point. The claim cannot carry identity: its
+ * library removes held locks in a `signal-exit` handler, so an ordinary
+ * SIGTERM leaves the tree on disk with no claim beside it — identical, to any
+ * later reader, to a tree from before this mechanism existed. Age cannot carry
+ * it either: a long run, an abandoned one and a deliberately kept one are
+ * indistinguishable by the `Date.now()` in the name.
  */
 export async function claimPreviewWorkDir(workRoot, { log = console.log } = {}) {
-  const workDir = join(workRoot, `${PREVIEW_WORKDIR_PREFIX}${Date.now()}-${Math.floor(Math.random() * 1e6)}`)
-  // THE CLAIM IS TAKEN BEFORE THE TREE EXISTS, so that every tree this
-  // mechanism creates carries its claim from the moment it exists. Create the
-  // directory first and there is a window in which it exists with no claim
-  // beside it, which is indistinguishable from a tree predating this
-  // mechanism: a sweep running then would not remove it — `sweepPreviewWorkDirs`
-  // preserves an unclaimed tree as unmanaged — but it could never afterwards
-  // be told from a legacy tree either, so it would never be reclaimed at all.
-  // The cost of that window is reclaimability, not removal.
-  //
-  // No lock in this subsystem closes it: `runPreviewIntegration` holds a lock
-  // on `statePath`, which serializes only callers given the same state path,
-  // while `workRoot` defaults to `tmpdir()` for every run on the box and no
-  // caller overrides it — so two runners configured with different
-  // TLDA_PREVIEW_STATE values share this work root while taking different
-  // locks. Claiming first needs no such argument: `realpath: false` does not
-  // require the target to exist.
+  const workDir = join(workRoot,
+    `${PREVIEW_WORKDIR_PREFIX}${Date.now()}-${Math.floor(Math.random() * 1e6)}${PREVIEW_WORKDIR_MANAGED_SUFFIX}`)
+  // The claim is taken before the tree exists, so no tree this mechanism
+  // creates is ever briefly unclaimed. `realpath: false` does not require the
+  // target to exist. This matters for exclusion, not identity: nothing in this
+  // subsystem serializes two sweeps over one work root, because
+  // `runPreviewIntegration` locks `statePath` — which serializes only callers
+  // given the same state path — while `workRoot` defaults to `tmpdir()` for
+  // every run on the box and no caller overrides it.
   const release = await lockfile.lock(workDir, {
     realpath: false, stale: PREVIEW_WORKDIR_STALE_MS, update: PREVIEW_WORKDIR_UPDATE_MS,
-    // A claim lost because something removed the tree should not also fail the
-    // delivery. Report it.
+    // A claim lost because something removed the tree should not fail delivery.
     onCompromised: error => log(`[preview-integration] staging claim on ${workDir} ended early: ${error?.message || error}`),
   })
   mkdirSync(workDir, { recursive: true })
@@ -534,69 +540,43 @@ export async function claimPreviewWorkDir(workRoot, { log = console.log } = {}) 
     workDir,
     /** Clears the tree unless it was kept, then ends this run's claim. */
     async release() {
-      if (kept) {
+      try {
+        if (kept) log(`[preview-integration] work dir kept: ${workDir}`)
+        else await rm(workDir, { recursive: true, force: true })
+      } catch (error) {
+        // Say what is on the box and what happens next, not just that a call
+        // failed: the reader who meets this line is the one who does not know
+        // whether gigabytes are now stranded.
+        log(`[preview-integration] staging cleanup of ${workDir} failed: ${error?.message || error}.`
+          + ` The tree ${existsSync(workDir) ? 'remains on disk with its managed name; the next preview integration will retry removal' : 'is now absent'}.`)
+      } finally {
         await release().catch(() => {})
-        log(`[preview-integration] work dir kept: ${workDir}`)
-        return
+        await rm(previewWorkDirClaimPath(workDir), { recursive: true, force: true })
       }
-      // THE EVIDENCE THAT THIS TREE IS OURS OUTLIVES ITS REMOVAL, because the
-      // removal is itself interruptible. Releasing the claim first and then
-      // removing leaves a SIGTERM or SIGKILL during the deletion holding a
-      // partially removed tree with neither claim nor marker, which the sweep
-      // must then preserve as unmanaged — the leak this exists to prevent,
-      // moved into the cleanup. One atomic rename puts that evidence in the
-      // name instead, where it survives both the claim and the deletion.
-      const discarded = `${workDir}${PREVIEW_WORKDIR_DISCARDED_SUFFIX}`
-      let target = discarded
-      try {
-        await rename(workDir, discarded)
-      } catch (error) {
-        target = workDir
-        if (error?.code !== 'ENOENT') {
-          log(`[preview-integration] could not mark ${workDir} for discard; removing it under its claim instead: ${error?.message || error}`)
-        }
-      }
-      try {
-        await rm(target, { recursive: true, force: true })
-      } catch (error) {
-        // Keep the claim. With the tree still on disk, the claim is what lets a
-        // later sweep reclaim it, and a `.discarded` tree is reclaimed whether
-        // or not a claim remains.
-        log(`[preview-integration] staging cleanup of ${target} failed; leaving it claimed for a later sweep: ${error?.message || error}`)
-        return
-      }
-      await release().catch(() => {})
-      await rm(previewWorkDirClaimPath(workDir), { recursive: true, force: true })
     },
   }
 }
 
 /**
- * Remove the staging trees this mechanism managed and no run owns any more.
+ * Remove the staging trees this mechanism created that no run is working in.
  *
  * Four populations live under the work root:
  *
- * 1. an active run, whose claim is fresh — kept;
+ * 1. an active run — its tree carries the managed suffix and a fresh claim, so
+ *    it is kept;
  * 2. one deliberately kept, which carries its marker — kept, and the marker is
- *    read before the claim because a kept run that has since exited leaves a
- *    stale claim, so a claim-first reading would reclaim the very evidence
- *    somebody retained;
- * 3. one stranded by an interrupted run, which this mechanism claimed and whose
- *    claim has gone stale — removed, and that is the leak this exists for;
- * 4. one from before this mechanism existed, which has no claim either way —
+ *    read before the claim because a kept run that has since exited leaves no
+ *    live claim at all;
+ * 3. one this mechanism created that no run is in — managed suffix, no live
+ *    claim. REMOVED, whether it was stranded by an interruption before,
+ *    during or after cleanup, because the suffix answers the only question
+ *    that would otherwise be ambiguous;
+ * 4. one from before this mechanism existed, which carries the bare name —
  *    KEPT AND REPORTED. A tree the old code deliberately kept and a tree the
- *    old code stranded are indistinguishable, because neither carries anything
- *    that records which it is, so absence of a claim is not evidence of
- *    abandonment and removing it could destroy retained evidence.
+ *    old code stranded are indistinguishable, so absence of a record is not
+ *    evidence of abandonment and removing it could destroy retained evidence.
  *
- * A tree left behind mid-removal carries the discard suffix, which is positive
- * evidence that this mechanism owned it and was discarding it, so it is removed
- * without consulting a claim at all. That is what keeps an interruption during
- * cleanup from leaking: the ambiguity the unmanaged rule exists to respect
- * never arises for a tree whose own name records the answer.
- *
- * Age is never consulted: a long run, an abandoned one and a kept one all look
- * the same by name.
+ * Age is never consulted.
  *
  * Reporting, not throwing: a run that cannot reclaim an old tree should still
  * deliver the preview.
@@ -613,36 +593,25 @@ export async function sweepPreviewWorkDirs(workRoot, { log = console.log } = {})
   }
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
-    if (PREVIEW_WORKDIR_DISCARDED_NAME.test(entry.name)) {
-      const discarded = join(workRoot, entry.name)
-      try {
-        await rm(discarded, { recursive: true, force: true })
-        swept.push(discarded)
-      } catch (error) {
-        log(`[preview-integration] left discarded staging directory ${discarded} in place: ${error?.message || error}`)
-      }
+    if (PREVIEW_WORKDIR_LEGACY_NAME.test(entry.name)) {
+      unmanaged.push(join(workRoot, entry.name))
       continue
     }
     const claimSuffix = '.lock'
-    const stranded = entry.name.endsWith(claimSuffix) && PREVIEW_WORKDIR_NAME.test(entry.name.slice(0, -claimSuffix.length))
+    const claimOnly = entry.name.endsWith(claimSuffix)
+      && PREVIEW_WORKDIR_MANAGED_NAME.test(entry.name.slice(0, -claimSuffix.length))
       ? join(workRoot, entry.name.slice(0, -claimSuffix.length))
       : null
-    if (!PREVIEW_WORKDIR_NAME.test(entry.name) && !stranded) continue
-    const workDir = stranded || join(workRoot, entry.name)
+    if (!PREVIEW_WORKDIR_MANAGED_NAME.test(entry.name) && !claimOnly) continue
+    const workDir = claimOnly || join(workRoot, entry.name)
     try {
       // A claim whose run was killed between taking it and creating the tree
-      // leaves the claim with nothing under it. Clear it once it is stale.
-      if (stranded && existsSync(workDir)) continue
-      if (!stranded) {
-        if (existsSync(join(workDir, PREVIEW_WORKDIR_KEPT_MARKER))) continue
-        if (!existsSync(previewWorkDirClaimPath(workDir))) {
-          unmanaged.push(workDir)
-          continue
-        }
-      }
-      const held = await lockfile.check(workDir, { realpath: false, stale: PREVIEW_WORKDIR_STALE_MS })
-      if (held) continue
-      if (!stranded) {
+      // leaves the claim with nothing under it. Clear it once it is not live.
+      if (claimOnly && existsSync(workDir)) continue
+      if (!claimOnly && existsSync(join(workDir, PREVIEW_WORKDIR_KEPT_MARKER))) continue
+      const live = await lockfile.check(workDir, { realpath: false, stale: PREVIEW_WORKDIR_STALE_MS })
+      if (live) continue
+      if (!claimOnly) {
         await rm(workDir, { recursive: true, force: true })
         swept.push(workDir)
       }
@@ -652,11 +621,12 @@ export async function sweepPreviewWorkDirs(workRoot, { log = console.log } = {})
     }
   }
   if (swept.length) {
-    log(`[preview-integration] reclaimed ${swept.length} staging ${swept.length === 1 ? 'directory' : 'directories'} no run owns: ${swept.join(', ')}`)
+    log(`[preview-integration] reclaimed ${swept.length} staging ${swept.length === 1 ? 'directory' : 'directories'} no run is working in: ${swept.join(', ')}`)
   }
   if (unmanaged.length) {
     log(`[preview-integration] left ${unmanaged.length} staging ${unmanaged.length === 1 ? 'directory' : 'directories'} in place:`
-      + ` created before this cleanup existed, so nothing records whether they were abandoned or deliberately kept: ${unmanaged.join(', ')}`)
+      + ` created before this cleanup existed, so nothing records whether they were abandoned or deliberately kept.`
+      + ` ${unmanaged.join(', ')}`)
   }
   return swept
 }

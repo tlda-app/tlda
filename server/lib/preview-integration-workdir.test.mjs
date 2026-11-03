@@ -8,13 +8,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import lockfile from 'proper-lockfile'
 import {
-  PREVIEW_WORKDIR_DISCARDED_SUFFIX, PREVIEW_WORKDIR_KEPT_MARKER, PREVIEW_WORKDIR_STALE_MS,
+  PREVIEW_WORKDIR_KEPT_MARKER, PREVIEW_WORKDIR_MANAGED_SUFFIX, PREVIEW_WORKDIR_STALE_MS,
   claimPreviewWorkDir, previewWorkDirClaimPath, sweepPreviewWorkDirs,
 } from './preview-integration.mjs'
 
@@ -27,14 +27,14 @@ function workRoot(t) {
 }
 
 function stagingDirs(root) {
-  return readdirSync(root).filter(name => /^tlda-preview-integration-\d+-\d+$/.test(name)).sort()
+  return readdirSync(root).filter(name => /^tlda-preview-integration-\d+-\d+(\.managed)?$/.test(name)).sort()
 }
 
 /**
- * Claim a staging directory in a child process, then SIGKILL it. Returns the
- * stranded directory, which no `finally` ever ran for.
+ * Kill a child after it stages bytes and starts waiting, before cleanup.
+ * SIGTERM removes its lock via signal-exit; SIGKILL leaves the lock stale.
  */
-function strandedByKill(root, env = {}) {
+function strandedByKill(root, { signal = 'SIGKILL', env = {} } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(here, 'preview-integration-workdir.claim-child.mjs'), root], {
       env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'],
@@ -44,9 +44,9 @@ function strandedByKill(root, env = {}) {
       out += chunk
       if (!out.includes('\n')) return
       const workDir = out.split('\n')[0]
-      child.kill('SIGKILL')
-      child.on('exit', (code, signal) => {
-        if (signal !== 'SIGKILL') return reject(new Error(`fixture exited ${code}/${signal} instead of being killed`))
+      child.kill(signal)
+      child.on('exit', (code, exitSignal) => {
+        if (exitSignal !== signal) return reject(new Error(`the claim holder exited ${code}/${exitSignal} instead of on ${signal}`))
         resolve(workDir)
       })
     })
@@ -91,7 +91,7 @@ test('an active run keeps its staging directory through a concurrent sweep', asy
 
 test('a directory kept by TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR survives the sweep', async t => {
   const root = workRoot(t)
-  const kept = await strandedByKill(root, { TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR: '1' })
+  const kept = await strandedByKill(root, { env: { TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR: '1' } })
   assert.equal(existsSync(join(kept, PREVIEW_WORKDIR_KEPT_MARKER)), true,
     'the kept directory is marked at creation, so an interrupted kept run is still evidence')
   expireClaim(kept)
@@ -142,17 +142,10 @@ test('an unserialized sweep concurrent with a claim disturbs neither', async t =
     assert.equal(swept.includes(claimed.workDir), false, `attempt ${attempt}: it was not reclaimed`)
     assert.equal(await lockfile.check(claimed.workDir, { realpath: false, stale: PREVIEW_WORKDIR_STALE_MS }), true,
       `attempt ${attempt}: the claim is held`)
-    // Also assert the tree is not reported as unmanaged, which is how a tree
-    // created before its claim would be classified.
-    //
-    // WHAT THIS TEST DOES NOT ESTABLISH: it does not prove the claim-before-
-    // mkdir ordering. Reversing that ordering in the product leaves this test
-    // green, because `Promise.all` does not reliably interleave the sweep into
-    // the window between the two. The ordering is sound by construction, and
-    // the window's safety under either ordering is established deterministically
-    // instead, by the two tests below that build the window's state directly: a
-    // claim with no tree under it is left alone, and a tree with no claim is
-    // preserved and reported rather than removed.
+    // This concurrent trial does not prove claim-before-mkdir ordering: it
+    // does not reliably interleave into that window. The source takes the
+    // claim first so a managed tree is never briefly unprotected. The next
+    // tests separately exercise a claim before its tree and legacy trees.
     assert.deepEqual(lines.filter(line => line.includes(claimed.workDir)), [],
       `attempt ${attempt}: the sweep did not report the claimed tree as unmanaged`)
     await claimed.release()
@@ -162,8 +155,13 @@ test('an unserialized sweep concurrent with a claim disturbs neither', async t =
 test('a sweep in the window before the tree exists leaves the claim alone', async t => {
   const root = workRoot(t)
   // The state a run is in between taking its claim and creating its tree.
-  const workDir = join(root, `tlda-preview-integration-${Date.now()}-1`)
-  const release = await lockfile.lock(workDir, { realpath: false, stale: PREVIEW_WORKDIR_STALE_MS, update: 15000 })
+  const workDir = join(root, `tlda-preview-integration-${Date.now()}-1${PREVIEW_WORKDIR_MANAGED_SUFFIX}`)
+  // onCompromised, because this test's own sweep may remove the lock from
+  // under proper-lockfile's mtime updater, whose default handler throws out of
+  // a timer and fails the whole file rather than this test.
+  const release = await lockfile.lock(workDir, {
+    realpath: false, stale: PREVIEW_WORKDIR_STALE_MS, update: 15000, onCompromised: () => {},
+  })
   t.after(() => release().catch(() => {}))
   assert.equal(existsSync(workDir), false, 'the tree does not exist yet')
 
@@ -177,8 +175,12 @@ test('a sweep in the window before the tree exists leaves the claim alone', asyn
 
 test('a claim stranded in that window with no tree under it is cleared once stale', async t => {
   const root = workRoot(t)
-  const workDir = join(root, `tlda-preview-integration-${Date.now()}-2`)
-  await lockfile.lock(workDir, { realpath: false, stale: PREVIEW_WORKDIR_STALE_MS, update: 15000 })
+  const workDir = join(root, `tlda-preview-integration-${Date.now()}-2${PREVIEW_WORKDIR_MANAGED_SUFFIX}`)
+  const release = await lockfile.lock(workDir, {
+    realpath: false, stale: PREVIEW_WORKDIR_STALE_MS, update: 15000, onCompromised: () => {},
+  })
+  // The sweep below removes this stale claim, so stop its updater afterwards.
+  t.after(() => release().catch(() => {}))
   expireClaim(workDir)
 
   assert.deepEqual(await sweepPreviewWorkDirs(root, { log: () => {} }), [],
@@ -233,12 +235,9 @@ test('a tree this mechanism managed is still reclaimed while a legacy tree besid
  * into the cleanup.
  */
 test('a cleanup interrupted by SIGKILL leaves a remnant the next run reclaims', async t => {
-  // WHAT THIS TEST DOES NOT ESTABLISH: it does not pin which part of the
-  // cleanup was interrupted, and it does not discriminate the ordering.
-  // Reversing release() to drop the claim before removing leaves it green,
-  // because the kill lands while the claim is still on disk and the assertion
-  // below accepts a surviving claim as evidence. The ordering is established by
-  // the removal-failure test that follows, which needs no timing at all.
+  // Observe a staged file disappearing before sending the signal, then require
+  // both removed and surviving staged files after exit. This pins the kill to
+  // partial recursive deletion, rather than the window before cleanup starts.
   const root = workRoot(t)
   let remnant = null
   let attempts = 0
@@ -251,21 +250,33 @@ test('a cleanup interrupted by SIGKILL leaves a remnant the next run reclaims', 
         stdio: ['ignore', 'pipe', 'inherit'],
       })
       let out = ''
+      let poll
       child.stdout.on('data', chunk => {
         out += chunk
-        if (out.split('\n').length === 2 && !out.includes('cleaned')) child.kill('SIGKILL')
+        if (poll || !out.includes('\n')) return
+        const workDir = out.split('\n')[0]
+        poll = setInterval(() => {
+          if (existsSync(workDir) && !existsSync(join(workDir, 'linked', 'd0', 'f0'))) child.kill('SIGKILL')
+        }, 1)
       })
       child.on('error', reject)
-      child.on('exit', () => resolve({ workDir: out.split('\n')[0], cleaned: out.includes('cleaned') }))
+      child.on('exit', (code, signal) => {
+        clearInterval(poll)
+        resolve({ workDir: out.split('\n')[0], cleaned: out.includes('cleaned'), code, signal })
+      })
     })
     const left = readdirSync(root)
     if (outcome.cleaned || left.length === 0) continue
+    assert.equal(outcome.signal, 'SIGKILL', 'the owner actually died on SIGKILL')
+    if (!existsSync(outcome.workDir)) continue
+    const remainingFiles = readdirSync(outcome.workDir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).length
+    if (remainingFiles === 0) continue
+    assert.ok(remainingFiles < 2400, 'recursive deletion removed some of the 2400 staged files before the kill')
     remnant = { ...outcome, left }
   }
   assert.ok(remnant, 'observed a cleanup interrupted part-way')
-  assert.ok(remnant.left.some(name => name.endsWith(PREVIEW_WORKDIR_DISCARDED_SUFFIX))
-    || existsSync(previewWorkDirClaimPath(remnant.workDir)),
-  `the remnant ${JSON.stringify(remnant.left)} carries evidence that this mechanism owned it`)
+  assert.ok(remnant.left.some(name => name.endsWith(PREVIEW_WORKDIR_MANAGED_SUFFIX)),
+    `the remnant ${JSON.stringify(remnant.left)} still carries this mechanism's name`)
 
   // The next run reclaims it. Any claim the dead owner still held is stale.
   if (existsSync(previewWorkDirClaimPath(remnant.workDir))) expireClaim(remnant.workDir)
@@ -274,18 +285,7 @@ test('a cleanup interrupted by SIGKILL leaves a remnant the next run reclaims', 
   assert.deepEqual(readdirSync(root), [], 'nothing is left under the work root')
 })
 
-test('a tree marked for discard is reclaimed without consulting a claim', async t => {
-  const root = workRoot(t)
-  const discarded = join(root, `tlda-preview-integration-${Date.now()}-3${PREVIEW_WORKDIR_DISCARDED_SUFFIX}`)
-  mkdirSync(join(discarded, 'linked'), { recursive: true })
-  writeFileSync(join(discarded, 'linked', 'staged.txt'), 'half-removed bytes\n')
-  assert.equal(existsSync(previewWorkDirClaimPath(discarded)), false, 'it carries no claim')
-
-  assert.deepEqual(await sweepPreviewWorkDirs(root, { log: () => {} }), [discarded])
-  assert.deepEqual(readdirSync(root), [])
-})
-
-test('a kept directory is never marked for discard or removed', async t => {
+test('a kept directory survives its own run releasing it, and the sweep', async t => {
   const root = workRoot(t)
   process.env.TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR = '1'
   t.after(() => { delete process.env.TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR })
@@ -294,26 +294,16 @@ test('a kept directory is never marked for discard or removed', async t => {
   await claimed.release()
   assert.equal(existsSync(claimed.workDir), true, 'the kept tree is still there after its run released it')
   assert.equal(existsSync(join(claimed.workDir, PREVIEW_WORKDIR_KEPT_MARKER)), true)
-  assert.equal(existsSync(`${claimed.workDir}${PREVIEW_WORKDIR_DISCARDED_SUFFIX}`), false, 'and was never marked for discard')
   assert.deepEqual(await sweepPreviewWorkDirs(root, { log: () => {} }), [])
   assert.equal(existsSync(claimed.workDir), true)
 })
 
 /**
- * The discriminating control for the ordering, with no timing in it.
- *
- * A removal that cannot complete leaves the same shape an interruption
- * mid-removal does: the tree still on disk, after cleanup began. Make the
- * removal fail and the ordering becomes directly observable — the tree is
- * either already marked as this mechanism's to discard, or it is a bare tree
- * that nothing distinguishes from one predating this mechanism, which the
- * sweep must then preserve forever.
- *
- * No sweep-side rule can recover from that second state, because it is
- * genuinely indistinguishable from a legacy tree. That is why the fix has to
- * keep the evidence on the producing side.
+ * A failed removal must leave the tree identifiable even after release()
+ * drops its liveness claim. Restoring permission then lets the real sweep
+ * demonstrate recovery from that state without relying on a stale lock.
  */
-test('a removal that fails leaves the tree marked for discard, not bare', async t => {
+test('a removal that fails leaves a tree the next run still reclaims', async t => {
   const root = workRoot(t)
   const claimed = await claimPreviewWorkDir(root, { log: () => {} })
   const stuck = join(claimed.workDir, 'linked', 'stuck')
@@ -325,16 +315,46 @@ test('a removal that fails leaves the tree marked for discard, not bare', async 
 
   await claimed.release()
 
-  const left = readdirSync(root).sort()
-  assert.deepEqual(left.filter(name => !name.endsWith('.lock')),
-    [`${claimed.workDir.split('/').pop()}${PREVIEW_WORKDIR_DISCARDED_SUFFIX}`],
-    'the tree the failed removal left behind carries the discard mark')
-  assert.equal(existsSync(claimed.workDir), false, 'and is no longer under its original name')
+  assert.equal(existsSync(claimed.workDir), true, 'the tree the failed removal left behind is still on disk')
+  assert.equal(claimed.workDir.endsWith(PREVIEW_WORKDIR_MANAGED_SUFFIX), true,
+    'and its own name still records that this mechanism created it')
+  chmodSync(stuck, 0o700)
 
-  // And a later sweep reclaims it without consulting a claim, once it can.
-  chmodSync(join(root, left.find(name => name.endsWith(PREVIEW_WORKDIR_DISCARDED_SUFFIX)), 'linked', 'stuck'), 0o700)
-  const swept = await sweepPreviewWorkDirs(root, { log: line => lines.push(line) })
-  assert.deepEqual(swept.map(dir => dir.split('/').pop()),
-    [`${claimed.workDir.split('/').pop()}${PREVIEW_WORKDIR_DISCARDED_SUFFIX}`])
-  assert.deepEqual(readdirSync(root).filter(name => !name.endsWith('.lock')), [])
+  assert.deepEqual(await sweepPreviewWorkDirs(root, { log: line => lines.push(line) }), [claimed.workDir],
+    'so the next run reclaims it, with no claim left to consult')
+  assert.deepEqual(readdirSync(root), [])
+})
+
+/**
+ * The interruption that matters most, and the one every earlier test here
+ * missed: an ordinary supervisor stop.
+ *
+ * `proper-lockfile` registers a `signal-exit` handler that `rmdirSync`s every
+ * held lock, and SIGTERM is in `signal-exit`'s signal list, so a SIGTERM leaves
+ * the staging tree on disk with its claim GONE rather than stale. Were the
+ * record of management carried by the claim, that tree would be
+ * indistinguishable from one predating this mechanism and preserved forever —
+ * the mechanism would work for the rarer SIGKILL and fail for the common stop.
+ */
+test('a tree stranded by SIGTERM is reclaimed, though SIGTERM removes its claim', async t => {
+  const root = workRoot(t)
+  const stranded = await strandedByKill(root, { signal: 'SIGTERM' })
+  assert.equal(existsSync(stranded), true, 'the tree survives the stop')
+  assert.equal(existsSync(previewWorkDirClaimPath(stranded)), false,
+    "and its claim does not: proper-lockfile's signal-exit handler removed it")
+
+  const swept = await sweepPreviewWorkDirs(root, { log: () => {} })
+  assert.deepEqual(swept, [stranded], 'the next run reclaims it on the record in its name')
+  assert.deepEqual(readdirSync(root), [])
+})
+
+test('a kept tree stranded by SIGTERM is still kept, with no claim left either', async t => {
+  const root = workRoot(t)
+  const kept = await strandedByKill(root, { signal: 'SIGTERM', env: { TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR: '1' } })
+  assert.equal(existsSync(join(kept, PREVIEW_WORKDIR_KEPT_MARKER)), true)
+  assert.equal(existsSync(previewWorkDirClaimPath(kept)), false, 'SIGTERM removed the claim here too')
+
+  assert.deepEqual(await sweepPreviewWorkDirs(root, { log: () => {} }), [],
+    'the keep marker is read before any claim, so retention does not depend on one')
+  assert.equal(existsSync(kept), true)
 })

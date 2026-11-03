@@ -1,7 +1,7 @@
 /**
  * Claims a preview staging directory, stages a file in it, prints the path and
- * then waits to be killed. The test's SIGKILL is the interruption under test:
- * nothing here unwinds, exits or releases.
+ * then waits to be killed, before cleanup starts. Neither signal calls our
+ * release(): SIGTERM runs proper-lockfile's exit handler; SIGKILL cannot.
  */
 import { writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
