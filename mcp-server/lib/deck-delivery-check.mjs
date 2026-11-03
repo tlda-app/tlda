@@ -828,6 +828,15 @@ function groupTextFragments(fragments) {
   return groups
 }
 
+/**
+ * Where the text broke, in the producer's own words: each rendered line in
+ * order, numbered, so the phrase that fell past the edge is identified
+ * without the producer re-reading the slide to find it.
+ */
+function describeWrap(lines) {
+  return lines.map((line, index) => `line ${index + 1} "${line}"`).join(' + ')
+}
+
 export function checkDeckStates({ slides, states }) {
   const issues = []
   const observations = { expectedStates: 0, measuredStates: 0, wrappedBlocks: [], bulletCounts: [], figureRows: [], figureGeometry: [] }
@@ -945,8 +954,17 @@ export function checkDeckStates({ slides, states }) {
           }
         }
       }
-      observations.wrappedBlocks.push(...evidence.blocks.filter(block => Array.isArray(block.lines) && block.lines.length > 1)
-        .map(block => ({ slide: slideNumber, frame: state.frame, tag: block.tag, text: block.text, lines: block.lines.length })))
+      // The reader measures each text block's rendered line partition and hands
+      // back the words on every line, so the break point is known here. Carry
+      // the lines themselves: a producer told only that a slide wraps cuts
+      // words at random, while one shown which words fell to the next line
+      // shortens that phrase.
+      const wrapped = evidence.blocks.filter(block => Array.isArray(block.lines) && block.lines.length > 1)
+      observations.wrappedBlocks.push(...wrapped
+        .map(block => ({ slide: slideNumber, frame: state.frame, tag: block.tag, text: block.text, lines: block.lines.length, renderedLines: [...block.lines] })))
+      for (const block of wrapped) {
+        issues.push({ kind: 'violation', rule: 'text-wrapping', where: `${label} <${block.tag}>`, message: `Rendered text wraps onto ${block.lines.length} lines: ${describeWrap(block.lines)}. Shorten this text so it occupies one rendered line.` })
+      }
       const bulletCount = evidence.blocks.filter(block => block.tag === 'li').length
       observations.bulletCounts.push({ slide: slideNumber, frame: state.frame, count: bulletCount })
     }
@@ -972,7 +990,7 @@ export function formatDeckDeliveryCheck({ identity, issues, observations, select
   if (measuredStates === 0) {
     lines.push('', `Rendered wrapping: not measured${expectedStates > 0 ? ` (complete measurements: 0/${expectedStates} states)` : ''}.`)
   } else if (wraps.length) {
-    lines.push('', `Rendered wrapping: detected in ${wraps.length} text-block observation(s); complete measurements: ${measuredStates}/${expectedStates} states. Details are in structuredContent.observations.wrappedBlocks.`)
+    lines.push('', `Rendered wrapping: ${wraps.length} text block(s) wrap; complete measurements: ${measuredStates}/${expectedStates} states. Each one is a text-wrapping failure above, with the words on every rendered line.`)
   } else if (measuredStates < expectedStates) {
     lines.push('', `Rendered wrapping: none detected in ${measuredStates}/${expectedStates} states with complete measurements.`)
   } else {
