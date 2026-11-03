@@ -228,6 +228,31 @@ test('Preview verification reads only Preview processes, configuration and origi
   await assert.rejects(verifyRole(role, 'b'.repeat(40), [[target.origin, config]], {}, null, options), /expected main/)
 })
 
+test('changing the configured manifest path cannot reassign or remove the installed document course', async t => {
+  const { role, config, target } = previewRole(t)
+  symlinkSync(fileURLToPath(new URL('../..', import.meta.url)), join(role, 'checkout'))
+  const current = join(role, 'current.json'), incoming = join(role, 'incoming.json'), file = join(role, 'requested.yaml')
+  const manifest = course => ({ documents: { book: { name: 'book', classroomCourseId: course } } })
+  writeFileSync(current, JSON.stringify(manifest('course')))
+  const configured = { ...config, classroomPublicationManifest: current }
+  writeFileSync(target.source, YAML.stringify(configured)); writeFileSync(target.installed, YAML.stringify(configured))
+  const prior = readFileSync(target.source, 'utf8')
+  const readGit = args => args[0] === 'symbolic-ref' ? 'main' : 'a'.repeat(40)
+  for (const next of [manifest('different'), { documents: {} }]) {
+    writeFileSync(incoming, JSON.stringify(next))
+    writeFileSync(file, YAML.stringify({ ...config, classroomPublicationManifest: incoming }))
+    await assert.rejects(applyMacRoleConfig({ role, envName: 'preview-store', file, dryRun: true, readGit }), /Nothing was replaced/)
+    assert.equal(readFileSync(target.source, 'utf8'), prior)
+    assert.deepEqual(readdirSync(join(role, 'run')), [])
+  }
+  writeFileSync(file, YAML.stringify(config))
+  await assert.rejects(applyMacRoleConfig({ role, envName: 'preview-store', file, dryRun: true, readGit }), /Nothing was replaced/)
+  writeFileSync(incoming, JSON.stringify(manifest('course')))
+  writeFileSync(file, YAML.stringify({ ...config, classroomPublicationManifest: incoming }))
+  await applyMacRoleConfig({ role, envName: 'preview-store', file, dryRun: true, readGit })
+  assert.equal(readFileSync(target.source, 'utf8'), prior)
+})
+
 test('a selected Preview publication-path transition uses only that role scripts and never drains unchanged brokers', async t => {
   const { role, config } = previewRole(t), calls = []
   const marker = join(role, 'calls')
@@ -244,6 +269,30 @@ test('a selected Preview publication-path transition uses only that role scripts
   })
   assert.equal(readFileSync(marker, 'utf8'), 'role-stop.sh\nrole-start.sh\n')
   assert.deepEqual(calls, ['install', 'verify'])
+})
+
+test('a selected apply does not demand another owned server configuration or hosted credentials', async t => {
+  const { role, config, target } = previewRole(t), sha = 'a'.repeat(40)
+  writeFileSync(join(role, 'config/imac.env'), "IMAC_ROLE_LISTENERS='testing preview'\n")
+  const testing = macRoleConfigTarget(role, 'testing')
+  mkdirSync(join(role, 'config/deployments/imac-testing'), { recursive: true })
+  writeFileSync(testing.source, YAML.stringify({ tokenGating: true,
+    hostedEvents: { bindings: [{ recipientId: 'fleet:unselected', hostedThreadId: 'unselected', tokenEnv: 'UNSELECTED_CREDENTIAL' }] } }))
+  // Its installed configuration is deliberately absent: neither equality nor
+  // hosted-binding verification for that unselected server belongs to this apply.
+  writeFileSync(join(role, 'config/deploy.json'), JSON.stringify({ testingOrigin: 'https://testing.example.test', previewOrigin: 'https://preview.example.test' }))
+  const requests = []
+  await verifyRole(role, sha, [[target.origin, config]], {}, null, {
+    readPids: (_role, listeners) => { assert.deepEqual(listeners, ['testing', 'preview']); return { testing: 200, preview: 201 } },
+    readProcess: (_command, args) => args[1] === '200' ? '/srv/checkout/server/unified-server.mjs' : '/srv/checkout/server/classroom-server.mjs',
+    requestJSON: async url => {
+      requests.push(url)
+      return url.endsWith('/api/build-info') ? { gitSha: sha, branch: 'main', service: 'classroom' }
+        : url.includes('5176') || url.includes('testing.example') ? { ok: true, store: 'up', broker: 'off' } : { status: 'ok', service: 'classroom' }
+    },
+  })
+  assert.equal(requests.length, 8, 'Owned origins are still checked without unrelated configuration or credential requirements')
+  assert.equal(existsSync(testing.installed), false)
 })
 
 test('role voice apply can remove only the direct endpoint and keeps the local bridge', () => {

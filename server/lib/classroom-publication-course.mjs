@@ -42,15 +42,21 @@ export function classroomCommonRoomCourse(store, documentKey, manifestPath) {
 
 /** Preview replacement must not reassign the room history its document retains. */
 export function assertPreviewCourseDeclarationsUnchanged(staticDir, incoming) {
-  const read = root => {
-    try { return JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')) }
+  assertPublicationCourseDeclarationsUnchanged(join(staticDir, 'manifest.json'), join(incoming, 'manifest.json'))
+}
+
+/** A new configured file cannot reinterpret the old file's retained rooms. */
+export function assertPublicationCourseDeclarationsUnchanged(currentPath, incomingPath) {
+  const read = path => {
+    if (!path) return null
+    try { return JSON.parse(readFileSync(path, 'utf8')) }
     catch (error) { if (error.code === 'ENOENT') return null; throw error }
   }
-  const current = read(staticDir)
+  const current = read(currentPath)
   if (!current) return
   const declarations = Object.entries(current.documents || {}).filter(([, record]) => record?.classroomCourseId != null)
   if (!declarations.length) return
-  const next = read(incoming)
+  const next = read(incomingPath)
   for (const [name, record] of declarations) {
     const courseId = record.classroomCourseId
     const candidate = next?.documents?.[name]?.classroomCourseId

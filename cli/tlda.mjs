@@ -297,7 +297,7 @@ const VALUE_FLAGS = new Set([
   'session', 'target', 'timeout', 'id', 'worktree', 'port', 'browser',
   'model', 'cwd', 'effort', 'mode', 'name', 'kind',
   'agent-id', 'policy', 'permissions', 'machine', 'limit', 'poll', 'config',
-  'label', 'plist', 'only', 'version', 'project', 'repo', 'into', 'from', 'source-owner', 'authorize-cloud-account',
+  'label', 'plist', 'only', 'version', 'project', 'repo', 'into', 'from', 'source-owner', 'authorize-cloud-account', 'role-root',
   'expect-server', 'expect-daemon',
   'course', 'course-title', 'instructor-preferred-name', 'instructor-pronouns', 'instructor-login', 'instructor-token-file', 'assignment', 'assignment-title', 'due',
   'login', 'student', 'page', 'instructor-token-out',

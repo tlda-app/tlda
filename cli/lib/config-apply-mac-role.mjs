@@ -8,6 +8,7 @@ import YAML from 'yaml'
 import { requireTeachingOperation } from '../../shared/teaching-guard.mjs'
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 import { cliEnvironment } from '../../server/lib/claude-cloud-executors.mjs'
+import { assertPublicationCourseDeclarationsUnchanged } from '../../server/lib/classroom-publication-course.mjs'
 
 const delay = ms => new Promise(done => setTimeout(done, ms))
 const json = file => JSON.parse(readFileSync(file, 'utf8'))
@@ -564,8 +565,9 @@ export async function verifyRole(role, sha, configs, environment, priorPids = nu
       socket.once('connect', () => { socket.destroy(); accept() })
     })
   }
-  for (const [origin, config] of ownedConfigs) {
+  for (const [origin, config] of configs) {
     const target = macRoleConfigTarget(role, origin === 'http://127.0.0.1:5176' ? 'testing' : 'preview-store')
+    if (!listeners.includes(target.name)) throw new Error(`Selected configuration is outside this role's ${listeners.join(', ')} listeners`)
     if (!isDeepStrictEqual(YAML.parse(readFileSync(target.installed, 'utf8')), config)) throw new Error(`Installed ${target.name} role configuration differs from the requested configuration`)
     if (config.serverEntry !== 'classroom') await verifyBindings(origin, config, environment)
   }
@@ -592,6 +594,12 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   const { added, removed = [], addedMachines = [], launchChanged = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false, voiceDirectCleared = false, serverEntryChanged = false, publicationManifestChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
   if (serverEntryChanged && target.name !== 'preview') throw new Error('Server entry apply is limited to the existing preview role; testing keeps its unified entry')
   if (publicationManifestChanged && target.name !== 'preview') throw new Error('Publication manifest apply is limited to the existing preview role')
+  const checkPublicationAssociation = () => {
+    if (publicationManifestChanged && oldConfig.classroomPublicationManifest) {
+      assertPublicationCourseDeclarationsUnchanged(oldConfig.classroomPublicationManifest, newConfig.classroomPublicationManifest)
+    }
+  }
+  checkPublicationAssociation()
   // A launch routine's fire token, taken from this apply's own environment, is
   // written to its own secret file; each file's prior content (or absence) is
   // held in memory for rollback.
@@ -681,6 +689,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
     await transitionMacRoleConfig({
       install: async () => {
         if (readFileSync(source, 'utf8') !== before || (file && readFileSync(file, 'utf8') !== after)) throw new Error('Role configuration changed after its plan was read')
+        checkPublicationAssociation()
         installRoleConfiguration(secretsDir, secrets, () => publish(after))
       },
       stop: ({ keepBroker = false } = {}) => runScript(role, 'role-stop.sh', environment, keepBroker ? ['--keep-broker'] : []),
