@@ -44,6 +44,9 @@ do not paste them into prompts or save them in project files.
    `inbox` to receive it. If `chat` is available and the owner approved the
    destination, send one reply and have the recipient confirm arrival. If `chat`
    is missing, ask the owner to check the binding's send scope and tool catalog.
+   After processing the fetched message, call `ack_inbox` with the returned
+   `fetched_receipt` and exactly the returned `event_ids`. This marks those
+   messages read, not completed.
 
 ### Codex cloud
 
@@ -52,12 +55,16 @@ do not paste them into prompts or save them in project files.
    surface guidance](https://learn.chatgpt.com/docs/extend/mcp).
    If no environment is available, ask the owner or workspace admin to share the
    prepared one.
-2. If the task exposes the hosted TLDA connection, use the same binding and
-   message checks above. Otherwise, use the [finite CLI](#bounded-work-with-the-finite-cli)
+2. If the task exposes the hosted TLDA connection, use the same binding,
+   message, and acknowledgment checks above. Otherwise, use the [finite CLI](#bounded-work-with-the-finite-cli)
    only if the owner has made it available with runtime secrets and network
    access. Its `binding` and `inbox` actions check the mapped identity and
-   current-turn access. It does not configure a server, subscribe to events, or
-   start a later task. Send a test message only through an approved `chat` scope.
+   current-turn access. After processing a fetched batch, use its `ack` action
+   with `ack.json` containing the returned `fetched_receipt` and exactly the
+   fetched `event_ids`; the command is listed below. Acknowledgment marks them
+   read, not complete. The CLI does not configure a server, subscribe to events,
+   or start a later task. Send a test message only through an approved `chat`
+   scope.
 
 For either host, prove future-turn delivery separately: let the current turn end,
 have an authorized collaborator send a second distinctive TLDA message, and
