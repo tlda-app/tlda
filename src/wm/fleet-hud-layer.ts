@@ -96,7 +96,6 @@ export function configureFleetHudOverlayLayer(
 		mainCamera = { x: 0, y: 0, z: 1 },
 		baseCamera = mainCamera,
 		flowAxis = 'y',
-		screenFixed = false,
 	}: {
 		panOffset: number
 		cameraY: number
@@ -104,8 +103,6 @@ export function configureFleetHudOverlayLayer(
 		baseCamera?: Camera
 		/** The axis this document's pages run along. See the note below. */
 		flowAxis?: Axis
-		/** The Writing preset contains its document view, so both panes stay on screen. */
-		screenFixed?: boolean
 	},
 ): void {
 	wm.setCamera(FLEET_HUD_MAIN_CAMERA_LAYER_ID, {
@@ -124,7 +121,7 @@ export function configureFleetHudOverlayLayer(
 	ensureLayer(wm, FLEET_HUD_OVERLAY_LAYER_ID, {
 		policy: {
 			[flowAxis]: 'pin',
-			[crossAxis(flowAxis)]: screenFixed ? 'pin' : 'pan',
+			[crossAxis(flowAxis)]: 'pan',
 			zoom: 'lock',
 		} as { x: AxisTrackPolicy; y: AxisTrackPolicy; zoom: 'lock' },
 	})

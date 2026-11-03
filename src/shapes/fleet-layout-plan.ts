@@ -13,7 +13,7 @@ export type FleetLayoutShapePlan = {
   y: number
   isLocked: boolean
   props: Record<string, any>
-  meta?: { fleetLayoutOffset: { x: number; y: number }; fleetLayout?: 'writing' }
+  meta?: { fleetLayoutOffset: { x: number; y: number } }
 }
 
 export type FleetLayoutPlan = {
@@ -87,17 +87,16 @@ function panelShape(
 }
 
 export function planFleetLayoutShapes(input: FleetLayoutPlanInput): FleetLayoutPlan {
-  const plan = planFleetLayoutInOwnerLane(input)
+  const plan = planFleetLayoutInOwnerLane(input.variant === 'writing' ? { ...input, variant: 'both-margins' } : input)
   // Retain the document-to-owner translation for HUD margin classification.
   // It belongs to the shapes: reallocating a lane later would depend on which
   // other owners are still present, not where these panels were placed.
   return {
     ...plan,
-    shapes: plan.shapes.map(shape => ({
+    shapes: plan.shapes.filter(shape => input.variant !== 'writing' || shape.type === 'fleet-docview' || shape.type === 'fleet-source-editor').map(shape => ({
       ...shape,
       meta: {
         fleetLayoutOffset: { x: input.dx, y: input.dy ?? 0 },
-        ...(input.variant === 'writing' ? { fleetLayout: 'writing' as const } : {}),
       },
     })),
   }
@@ -127,24 +126,6 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
     makeSlotId,
     filters: [filter1, filter2, filter3, filter4],
   } = input
-
-  if (variant === 'writing') {
-    const width = Math.max(1, Math.floor((input.viewport.w - 32 - gap) / 2))
-    return {
-      shapes: [
-        panelShape('fleet-docview', {
-          id: makeSlotId('docview'), x: anchorX, y: anchorY, isLocked: false,
-          props: { w: width, h: totalH, sources: '["document"]', title: 'Document' },
-        }, myId, myDevice),
-        panelShape('fleet-source-editor', {
-          id: makeSlotId('source-editor'), x: anchorX + width + gap, y: anchorY, isLocked: false,
-          props: { w: width, h: totalH, file: '', line: 1, title: 'Source' },
-        }, myId, myDevice),
-      ],
-      dispatchHudReset: false,
-      permanentGuides: [],
-    }
-  }
 
   if (variant === 'single-chat') {
     const size = singleChatViewportPanelSize(input.viewport)

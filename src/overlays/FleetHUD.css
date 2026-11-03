@@ -36,14 +36,6 @@
   pointer-events: none;
 }
 
-/* App reading surfaces must not inherit the opacity selected for drawing.
-   Leave authored drawing/highlight opacity and every other layout intact. */
-.fleet-hud-wrap--writing .tl-shape[data-shape-type="fleet-docview"],
-.fleet-hud-wrap--writing .tl-shape[data-shape-type="fleet-source-editor"],
-.fleet-hud-wrap--writing .fleet-docview .tl-shape[data-shape-type="html-page"] {
-  opacity: 1 !important;
-}
-
 body.fleet-hud-open .bottom-panels {
   z-index: var(--tlda-z-hud-toolbar);
 }

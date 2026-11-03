@@ -31,7 +31,6 @@ function variantContentW(
   gap: number,
 ): number {
   if (variant === 'single-chat') return singleChatViewportPanelSize(vp).w
-  if (variant === 'writing') return vp.w - 32
   if (variant === 'two-chat') return columnW * 2 + gap
   // Every layout's document-adjacent column is THE inner column, and it is one
   // width. Skip, 2026-08-25: "all inner column widths are supposed to be the
@@ -52,7 +51,7 @@ export function fleetLayoutPanelCount(variant: string): number {
 export function buildFleetLayoutPlanInput({
   editor,
   agents,
-  variant,
+  variant: requestedVariant,
   myId,
   myName,
   myDevice,
@@ -74,6 +73,7 @@ export function buildFleetLayoutPlanInput({
   makeSlotId: (slot: string) => string
   viewport?: FleetLayoutViewportBounds
 }): FleetLayoutPlanInput {
+  const variant = requestedVariant === 'writing' ? 'both-margins' : requestedVariant
   const panelCount = fleetLayoutPanelCount(variant)
   const [filter1 = [], filter2 = [], filter3 = [], filter4 = []] = defaultFleetLayoutChatFilters({
     agents,
@@ -202,7 +202,7 @@ export function buildFleetLayoutPlanInput({
   anchorY += dy
 
   return {
-    variant,
+    variant: requestedVariant,
     myId,
     myDevice,
     anchorX,

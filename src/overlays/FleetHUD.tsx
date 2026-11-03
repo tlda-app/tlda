@@ -322,11 +322,6 @@ function ownerFleetPredicate() {
   return (shape: any) => isFleetShapeForOwnerKey(shape, humanId, deviceId)
 }
 
-function isWritingLayout(editor: Editor): boolean {
-  const shapes = editor.getCurrentPageShapes().filter(ownerFleetPredicate())
-  return shapes.length > 0 && shapes.every(shape => shape.meta?.fleetLayout === 'writing')
-}
-
 function logFleetBoundsResult(result: FleetBoundsResult): void {
   if (result.shapeCount === 0) {
     log.debug('fleet-hud', 'getFleetBounds → null: no fleet shapes on page', {})
@@ -819,7 +814,6 @@ export function FleetHUD({
     if (options.resetBaseCamera !== false) hudBaseCameraRef.current = mainEditor.getCamera()
     configureFleetHudOverlayLayer(hudWm, {
       flowAxis: documentPageFlowAxis(mainEditor),
-      screenFixed: isWritingLayout(mainEditor),
       panOffset: anchor.panOffset,
       cameraY: anchor.cameraY,
       mainCamera: mainEditor.getCamera(),
@@ -861,10 +855,6 @@ export function FleetHUD({
     if (!docBounds || !isFinite(docBounds.minLeft) || !isFinite(docBounds.minTop)) return null
     const vp = currentVisibleViewportSize() ?? mainEditor.getViewportScreenBounds()
     const ownedFleetShapes = mainEditor.getCurrentPageShapes().filter(isMyFleetShape)
-    if (isWritingLayout(mainEditor)) {
-      const panels = computeFleetBoundsFromShapes(ownedFleetShapes, id => mainEditor.getShapePageBounds(id), 0).bounds
-      if (panels) return { panOffset: 16 - panels.x, cameraY: FLEET_HUD_DEFAULT_TOP_PAD_PX - panels.y }
-    }
     const isPhoneDefaultLayout = ownedFleetShapes.length === 1 &&
       String(ownedFleetShapes[0].type) === 'fleet-chat' &&
       isPhoneFleetDefaultViewport({
@@ -1435,7 +1425,6 @@ export function FleetHUD({
         logHudAnchorStateChange('camera-update', flowAxis)
         configureFleetHudOverlayLayer(hudWm, {
           flowAxis,
-          screenFixed: isWritingLayout(mainEditor),
           panOffset: hudAnchorRef.current.panOffset,
           cameraY: hudAnchorRef.current.cameraY,
           mainCamera: cam,
@@ -1469,7 +1458,7 @@ export function FleetHUD({
           })
         }
         const hudCameraAnchor = readHudCameraAnchor()
-        if (!isWritingLayout(mainEditor) && hudCameraAnchor && cam.z === lastCam.z && !suppressCameraTracking && isDeliberateReposition(cam, lastCam, flowAxis)) {
+        if (hudCameraAnchor && cam.z === lastCam.z && !suppressCameraTracking && isDeliberateReposition(cam, lastCam, flowAxis)) {
           userPannedRef.current = true
           ignoreSavedAnchorRef.current = false
           const persistedAnchor = fleetHudAnchorForPersistence({
@@ -1926,7 +1915,6 @@ export function FleetHUD({
   if (!baseAnchor) return null
   configureFleetHudOverlayLayer(hudWm, {
     flowAxis: renderFlowAxis,
-    screenFixed: isWritingLayout(mainEditor),
     panOffset: baseAnchor.panOffset,
     cameraY: baseAnchor.cameraY,
     mainCamera: mainEditor.getCamera(),
@@ -1976,7 +1964,7 @@ export function FleetHUD({
   return (
     <>
       <div
-        className={`fleet-hud-wrap${isWritingLayout(mainEditor) ? ' fleet-hud-wrap--writing' : ''}`}
+        className="fleet-hud-wrap"
         ref={hudRef}
         style={{ position: 'fixed', inset: 0, width: '100vw', height: '100vh' }}
       >

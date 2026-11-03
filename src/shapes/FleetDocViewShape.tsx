@@ -50,8 +50,6 @@ import { isFleetDocviewContentShape } from './fleet-docview-shape-predicate'
 import { DocViewSpacetimeBody, DocViewTimeControls } from './DocViewSpacetime'
 import { useDocViewPlayback } from '../recording/useDocViewPlayback'
 import { timeControlsMode, type TimeControlsMode } from '../recording/docViewPlayback'
-import { isDeckWritingShape } from '../loaders/deckWriting'
-import { spatialDeckStripInView } from './document-pages'
 
 const DEFAULT_W = 300
 const DEFAULT_H = 250
@@ -180,7 +178,6 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
     useFullBounds: useFullBoundsRaw,
   } = shape.props
   const documentView = parseSources(sourcesRaw).includes('document')
-  const writingLayoutDocument = documentView && shape.meta?.fleetLayout === 'writing'
   const targetShapeId = documentView ? '' : resolveDocViewTargetShapeId({
     format: doc?.format,
     pages: doc?.pages || [],
@@ -288,8 +285,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
       .catch(e => console.warn('[doc-view] proof-info fetch failed:', e.message))
   }, [doc?.projectName, doc?.format])
 
-  // Track the main viewport across editors. The Writing preset also follows
-  // strip geometry and viewport changes without requiring a camera move.
+  // Track the main viewport across editors.
   const [mainViewportY, setMainViewportY] = useState(0)
   const [documentBounds, setDocumentBounds] = useState<ClipBounds | null>(null)
   useEffect(() => {
@@ -298,39 +294,25 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
       const vp = mainEditor.getViewportPageBounds()
       setMainViewportY(vp.y + vp.h / 2)
       if (documentView) {
-        const strip = writingLayoutDocument ? spatialDeckStripInView(mainEditor) : null
-        const writing = strip && isDeckWritingShape(strip.shape) ? strip.bounds : null
-        // This preset puts the editor beside the slide. Fitting the whole main
-        // viewport also shrinks its side margins into the viewer, leaving a
-        // second gap between the rendered slide and the editor.
-        const next = { x: writing?.x ?? vp.x, y: vp.y, w: writing?.w ?? vp.w, h: vp.h }
+        const next = { x: vp.x, y: vp.y, w: vp.w, h: vp.h }
         setDocumentBounds(previous => previous && previous.x === next.x && previous.y === next.y && previous.w === next.w && previous.h === next.h
           ? previous : next)
       }
     }
     update()
-    // Geometry can change at a stationary camera. Equal bounds retain their
-    // identity, so a WM/store notification cannot create a render feedback loop.
+    // Equal bounds retain their identity instead of causing state churn.
     let lastCamera = mainEditor.getCamera()
     const unsub = mainEditor.store.listen(() => {
       const cam = mainEditor.getCamera()
-      if (writingLayoutDocument || cam.x !== lastCamera.x || cam.y !== lastCamera.y || cam.z !== lastCamera.z) {
+      if (cam.x !== lastCamera.x || cam.y !== lastCamera.y || cam.z !== lastCamera.z) {
         lastCamera = cam
         update()
       }
     })
-    if (writingLayoutDocument) {
-      window.addEventListener('resize', update)
-      window.visualViewport?.addEventListener('resize', update)
-    }
     return () => {
       unsub()
-      if (writingLayoutDocument) {
-        window.removeEventListener('resize', update)
-        window.visualViewport?.removeEventListener('resize', update)
-      }
     }
-  }, [mainEditor, sourcesRaw, documentView, writingLayoutDocument])
+  }, [mainEditor, sourcesRaw, documentView])
 
   // --- Compute display bounds (priority: errors > ref > proof) ---
   const bounds = useValue('docview-bounds', (): ClipBounds | null => {
@@ -500,7 +482,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
       return createFleetDocviewSurface({
         wm: getEditorWMCore(mainEditor), shapeId: shape.id,
         bounds, pageBounds: bounds, panelWidth: w, panelHeight: panelH,
-        anchor: writingLayoutDocument && isDeckWritingShape(spatialDeckStripInView(mainEditor)?.shape) ? 'top' : 'center',
+        anchor: 'center',
         userId: shape.props.userId, deviceId: shape.props.deviceId, source: 'document',
       })
     }
@@ -533,7 +515,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
       deviceId: shape.props.deviceId,
       source: activeSource,
     })
-  }, [mainEditor, shape.id, shape.props.userId, shape.props.deviceId, bounds, targetShapeId, targetShapePageBounds, boundsPageIdx, doc, w, panelH, activeSource, documentView, writingLayoutDocument])
+  }, [mainEditor, shape.id, shape.props.userId, shape.props.deviceId, bounds, targetShapeId, targetShapePageBounds, boundsPageIdx, doc, w, panelH, activeSource, documentView])
 
   // No unmount cleanup: the layer is keyed by `shape.id` in the editor-scoped
   // core, so it belongs to the shape and not to this renderer. The fleet HUD

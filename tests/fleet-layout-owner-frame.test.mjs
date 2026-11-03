@@ -5,7 +5,7 @@ import { computeFleetBoundsFromShapes } from '../src/overlays/fleet-bounds.ts'
 import { computeFleetHudDefaultAnchor, fleetHudNearMarginFarEdge } from '../src/overlays/fleet-hud-anchor.ts'
 
 function layout(variant, flowAxis, dy, totalH = 600) {
-  const dx = variant === 'both-margins' ? 0 : -16000
+  const dx = variant === 'both-margins' || variant === 'writing' ? 0 : -16000
   return planFleetLayoutShapes({
     variant, myId: 'owner', myDevice: 'device',
     anchorX: (flowAxis === 'x' ? -1200 : -700) + dx,
@@ -70,16 +70,12 @@ test('big-chat source remains intentionally above the deck without clamping', ()
   assert.ok(projected.every(shape => shape.y + shape.h <= 15))
 })
 
-test('writing places only a document viewer left of a full-height source editor', () => {
+test('Writing is the existing two-margin layout with only DocView and source retained', () => {
   for (const flow of ['x', 'y']) {
     const shapes = layout('writing', flow, 80000)
-    assert.deepEqual(shapes.map(shape => shape.type), ['fleet-docview', 'fleet-source-editor'])
-    const [viewer, source] = shapes
-    assert.ok(viewer.x + viewer.props.w < source.x)
-    assert.equal(viewer.y, source.y)
-    assert.equal(viewer.props.h, source.props.h)
-    assert.equal(viewer.props.sources, '["document"]')
-    assert.ok(viewer.props.w + source.props.w + 12 <= 1200)
+    const ordinary = layout('both-margins', flow, 80000)
+      .filter(shape => shape.type === 'fleet-docview' || shape.type === 'fleet-source-editor')
+    assert.deepEqual(shapes, ordinary, 'retain the ordinary shape props, sizing, placement and metadata')
     assert.deepEqual(project(shapes, flow), project(layout('writing', flow, 0), flow), 'owner lane does not change screen placement')
   }
 })
