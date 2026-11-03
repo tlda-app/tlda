@@ -433,9 +433,16 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           const viewed: unknown = spatialDeckStripInView(editor)?.shape
           const viewingWriting = isDeckWritingShape(viewed) && viewed.meta.canonicalDeckShapeId === document.pages[0]?.shapeId
           if (!userMovedCamera && !viewingWriting) {
+            const margins = twoMarginViewBeforeSwitch()
+            if (margins === null) return
             lastFitHeightsRef.current = heights
-            const refit = navigateToSlide(editor, documentForFit(document, layout.rects), aimIndex, false)
-            if (refit) lastNavTargetRef.current = refit
+            const fittedDocument = documentForFit(document, layout.rects)
+            const refitBox = slideBoxes(fittedDocument)[aimIndex]
+            const refit = navigateToSlide(editor, fittedDocument, aimIndex, false)
+            if (refit) {
+              lastNavTargetRef.current = refit
+              if (refitBox) carryTwoMarginView(margins, refitBox)
+            }
           }
         }
       }

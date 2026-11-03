@@ -133,7 +133,7 @@ function runRenderInitial({ meta, defaultAnchor }) {
     readStoredAnchor,
     mainEditor: { getShape: () => ({ meta }) },
     getMyAnchorId: () => ANCHOR_ID,
-    documentPageFlowAxis: () => 'x',
+    fleetHudLayoutAxis: () => 'x',
     fleetBounds: PADDED_BOUNDS,
     defaultAnchorForBounds: () => defaultAnchor,
     hudAnchorBoundsOnScreen,
