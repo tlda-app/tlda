@@ -6,14 +6,24 @@ export function attachHtmlSourceClick(doc: Document, projectName: string, source
     if (event.button !== 0 || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
     const target = event.target as Element | null
     if (!target?.closest || target.closest('input,textarea,select,[contenteditable="true"]')) return
-    const block = target.closest<HTMLElement>('[data-source-line], [id^="line-"]')
-    if (!block) return
-    const line = Number(block.dataset.sourceLine || block.id.match(/^line-(\d+)$/)?.[1])
-    if (!Number.isInteger(line) || line < 1) return
-    const file = block.closest('[data-source-file]')?.getAttribute('data-source-file') || sourceFile
-    if (!file) return
     event.preventDefault()
     event.stopImmediatePropagation()
+    const fail = (reason: string) => window.alert(`Could not open this passage in the source editor (${projectName}, ${sourceFile || 'source file unavailable'}): ${reason}`)
+    const block = target.closest<HTMLElement>('[data-source-line], [id^="line-"]')
+    if (!block) {
+      fail('The clicked passage has no source location in this rendered document.')
+      return
+    }
+    const line = Number(block.dataset.sourceLine || block.id.match(/^line-(\d+)$/)?.[1])
+    if (!Number.isInteger(line) || line < 1) {
+      fail(`The clicked passage has an invalid source line: ${block.dataset.sourceLine || block.id}.`)
+      return
+    }
+    const file = block.closest('[data-source-file]')?.getAttribute('data-source-file') || sourceFile
+    if (!file) {
+      fail(`The clicked passage names source line ${line}, but no source file.`)
+      return
+    }
     const column = Number(block.getAttribute('data-source-column'))
     void openInEditor(projectName, file, line, column > 0 ? column : undefined)
   }
