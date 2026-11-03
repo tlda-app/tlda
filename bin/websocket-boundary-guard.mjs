@@ -121,6 +121,14 @@ const ALLOWED = {
       + 'acknowledgments and replay, not this tldraw sync protocol; routing either client through it '
       + 'would replace the wire being tested and cannot measure these server-side boundaries.',
   },
+  'tests/classroom-publication-room.test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'Measures the independent Classroom tldraw /sync/<room> HTTP upgrade admission/refusal '
+      + 'for common and private rooms, observing raw 101/403 responses with explicit origin and '
+      + 'stored-person test headers. Fleet transport carries fleet envelopes, acknowledgments and '
+      + 'replay, not this protocol; it would replace the upgrade boundary being tested.',
+  },
   'tests/deepgram-recording-clock.test.mjs': {
     count: 1,
     category: 'tooling',
