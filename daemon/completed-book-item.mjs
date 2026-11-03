@@ -5,8 +5,10 @@ import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 const git = async (cwd, ...args) => (await run('git', ['-C', cwd, ...args], { maxBuffer: 64 * 1024 * 1024 })).stdout.trim()
+// Path -> "mode type object": a symlink can share a file's blob, and a mode
+// change is a build input, so the object ID alone is not the same entry.
 const treeEntries = async (cwd, revision) => new Map((await git(cwd, 'ls-tree', '-r', '-z', revision)).split('\0').filter(Boolean)
-  .map(line => { const tab = line.indexOf('\t'); return [line.slice(tab + 1), line.slice(0, tab).split(' ')[2]] }))
+  .map(line => { const tab = line.indexOf('\t'); return [line.slice(tab + 1), line.slice(0, tab)] }))
 
 async function courseCheckout(sourceSync, book) {
   const sourceDir = sourceSync.getSourceDir(book)
@@ -37,7 +39,7 @@ export async function inspectCompletedBookItem({ project, book, acceptedRevision
   // accepted after the branch head it descends from, so its files must also be
   // what the item branch carries into course main.
   const [accepted, item] = await Promise.all([treeEntries(sourceDir, acceptedRevision), treeEntries(sourceDir, revision)])
-  const unmerged = [...accepted].filter(([path, blob]) => item.get(path) !== blob).map(([path]) => path)
+  const unmerged = [...accepted].filter(([path, entry]) => item.get(path) !== entry).map(([path]) => path)
   if (unmerged.length) {
     throw new Error(`${project}: accepted source ${acceptedRevision} has ${unmerged.length} file(s) that item branch ${branch} at ${revision} does not carry: ${unmerged.slice(0, 5).join(', ')}${unmerged.length > 5 ? ', …' : ''}`)
   }

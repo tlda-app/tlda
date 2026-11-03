@@ -73,6 +73,17 @@ test('completion refuses accepted work the item branch does not carry', async t 
     /has 1 file\(s\) that item branch tlda\/chapter at .* does not carry: chapter\.qmd/)
 })
 
+test('completion refuses an accepted entry whose mode differs from the item branch', async t => {
+  const i = item(t)
+  git(i.course, 'merge', '--ff-only', 'tlda/chapter')
+  // Same blob as the branch's chapter.qmd, but accepted as an executable file.
+  const blob = git(i.course, 'rev-parse', `${i.itemHead}:chapter.qmd`)
+  const tree = execFileSync('git', ['-C', i.course, 'mktree'], { input: `100755 blob ${blob}\tchapter.qmd\n`, encoding: 'utf8' }).trim()
+  const modeChange = git(i.course, 'commit-tree', tree, '-p', i.acceptedRevision, '-m', 'tlda project revision')
+  await assert.rejects(inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: modeChange, sourceSync: i.sourceSync }),
+    /has 1 file\(s\) that item branch tlda\/chapter at .* does not carry: chapter\.qmd/)
+})
+
 test('explicit Edit recreates the removed clean worktree on its retained branch', async t => {
   const i = item(t)
   git(i.course, 'merge', '--ff-only', 'tlda/chapter')
