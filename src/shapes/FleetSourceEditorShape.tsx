@@ -72,6 +72,7 @@ import { editorWheelLineDelta, htmlShapeForSourceFile, shouldReuseTrackedSourceA
 import { getVimMode, subscribeVimMode } from '../vimMode'
 import { clearVoiceAccumulator, notifyAccumulatorCursorMoved, setVoiceAccumulator } from '../voice.mjs'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
+import { isTwoMarginLayoutShape } from './fleet-layout-plan'
 import './fleet-chat.css'
 
 // Seconds of no typing before the editor commits on its own. This is the
@@ -2014,6 +2015,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 	    <div
 	      ref={containerRef}
 	      className={`fleet-shape fleet-source-editor fleet-chat-shape${reserveStatusBar ? ' fleet-source-editor-with-status' : ''}${showVersionPicker ? ' fleet-source-editor-with-version-picker' : ''}${versionPickerBusy ? ' fleet-source-editor-version-busy' : ''}`}
+      data-fleet-layout={isTwoMarginLayoutShape(shape) ? 'both-margins' : undefined}
       style={{ width: shape.props.w, height: shape.props.h, ...styleVars }}
       onPointerDown={handlePointerDown}
       onPointerMove={stopEventPropagation}

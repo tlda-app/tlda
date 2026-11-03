@@ -13,6 +13,8 @@ export type FleetHudResetDetail = {
 export type FleetHudWrapDetail = {
   dx: number
   dy: number
+  /** Additional screen displacement of the document edge from a new view fit. */
+  screenDx?: number
 }
 
 export type FleetHudToggleDetail = {

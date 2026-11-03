@@ -60,11 +60,12 @@ export function wrapFleetLayoutAroundDocument(
   editor: Editor,
   source: WrapDocumentBounds,
   target: WrapDocumentBounds,
+  includeShape: (shape: TLShape) => boolean = () => true,
 ): FleetLayoutWrapPlan {
   const shapes = new Map<string, TLShape>()
   const panels: FleetLayoutWrapPanel[] = []
   for (const shape of editor.getCurrentPageShapes()) {
-    if (!isMyFleetShape(shape)) continue
+    if (!isMyFleetShape(shape) || !includeShape(shape)) continue
     const bounds = editor.getShapePageBounds(shape.id)
     if (!bounds) continue
     shapes.set(shape.id, shape)

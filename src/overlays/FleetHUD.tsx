@@ -31,7 +31,8 @@ import {
 import { getLayoutReadabilityTokens } from '../readabilityProfile'
 import { isDocumentPageShape, spatialDeckStripInView } from '../shapes/document-pages'
 import { isDeckWritingShape } from '../loaders/deckWriting'
-import { documentPageFlowAxis, getDocumentPageBounds } from '../shapes/fleet-layout-context'
+import { documentPageFlowAxis as documentFlowAxis, getFleetLayoutDocumentBounds } from '../shapes/fleet-layout-context'
+import { fleetLayoutAxis, isTwoMarginLayoutShape } from '../shapes/fleet-layout-plan'
 import { crossAxis, type Axis } from '../shapes/document-flow-axis'
 import { ANCHOR_RULES, hudAnyPanelOnScreen, readStoredAnchor, resolveAnchorAfterFlowFlip, shouldTrackDeckTops, type HudAnchorBounds } from './fleet-hud-anchor-rule'
 import { fleetTouchGestureActiveRef, postTouchTelemetry, setTouchDiagStatus, useFleetGestures } from './useFleetGestures'
@@ -41,6 +42,20 @@ import { shouldSuppressFleetGuide } from '../classroom/classroomSurface'
 import { log } from '../logger'
 import { computeFleetBoundsFromShapes, createFleetBoundsTracker, type FleetBoundsResult } from './fleet-bounds'
 import { computeFleetHudDefaultAnchor, fleetHudNearMarginFarEdge, fleetHudAnchorForPersistence, translateFleetHudAnchorForDocumentWrap, type FleetHudDefaultAnchor } from './fleet-hud-anchor'
+
+function twoMarginHud(editor: Editor): boolean {
+  return editor.getCurrentPageShapes().some(shape => isMyFleetShape(shape) && isTwoMarginLayoutShape(shape))
+}
+
+// The shared two-margin plan keeps its left/right margins in either slide
+// arrangement. Other presets retain the document's ordinary flow policy.
+function fleetHudLayoutAxis(editor: Editor): Axis {
+  return fleetLayoutAxis(twoMarginHud(editor) ? 'both-margins' : undefined, documentFlowAxis(editor))
+}
+
+function getDocumentPageBounds(editor: Editor) {
+  return getFleetLayoutDocumentBounds(editor, twoMarginHud(editor) ? 'both-margins' : undefined)
+}
 
 /**
  * Is the HUD still reachable on the axis it is pinned to?
@@ -546,7 +561,7 @@ export function FleetHUD({
   const lastHudFlowAxisRef = useRef<Axis | null>(null)
   // Crossing between preview and writing arrangements must run the anchor
   // transition even when no document or fleet shape changed.
-  const renderFlowAxis = useValue('fleet-hud-flow-axis', () => documentPageFlowAxis(mainEditor), [mainEditor])
+  const renderFlowAxis = useValue('fleet-hud-flow-axis', () => fleetHudLayoutAxis(mainEditor), [mainEditor])
   // True once the held anchor is his position (saved restore, adopted stored,
   // deliberate pan) rather than a derived default. Distinct from userPannedRef,
   // which arms the heals: a mount-restored anchor must heal (userPanned false)
@@ -787,7 +802,7 @@ export function FleetHUD({
   }, [docShapesReady])
 
   useEffect(() => {
-    logHudAnchorStateChange('hud-state-effect', docShapesReady ? documentPageFlowAxis(mainEditor) : null)
+    logHudAnchorStateChange('hud-state-effect', docShapesReady ? fleetHudLayoutAxis(mainEditor) : null)
   }, [docShapesReady, identityId, deviceReady, mainEditor, logHudAnchorStateChange])
 
   useEffect(() => {
@@ -798,7 +813,7 @@ export function FleetHUD({
         Object.values(changes.removed).some(isDocumentPageRecord) ||
         Object.values(changes.updated).some(([from, to]: any) => isDocumentPageRecord(from) || isDocumentPageRecord(to))
       if (!pageChanged) return
-      logHudAnchorStateChange('document-page-change', documentPageFlowAxis(mainEditor))
+      logHudAnchorStateChange('document-page-change', fleetHudLayoutAxis(mainEditor))
     }, { source: 'all', scope: 'document' })
   }, [mainEditor, logHudAnchorStateChange])
 
@@ -813,7 +828,7 @@ export function FleetHUD({
     hudAnchorRef.current = anchor
     if (options.resetBaseCamera !== false) hudBaseCameraRef.current = mainEditor.getCamera()
     configureFleetHudOverlayLayer(hudWm, {
-      flowAxis: documentPageFlowAxis(mainEditor),
+      flowAxis: fleetHudLayoutAxis(mainEditor),
       panOffset: anchor.panOffset,
       cameraY: anchor.cameraY,
       mainCamera: mainEditor.getCamera(),
@@ -863,7 +878,7 @@ export function FleetHUD({
         pointerCoarse: window.matchMedia?.('(pointer: coarse)').matches || false,
         maxTouchPoints: navigator.maxTouchPoints || 0,
       })
-    const flowAxis = documentPageFlowAxis(mainEditor)
+    const flowAxis = fleetHudLayoutAxis(mainEditor)
     const marginAxis = crossAxis(flowAxis)
     const docNear = marginAxis === 'x' ? docBounds.minLeft : docBounds.minTop
     // The near margin is the shapes between the document and the edge the HUD is
@@ -1017,7 +1032,7 @@ export function FleetHUD({
       // default below.
       const anchored = readStoredAnchor(
         mainEditor.getShape(getMyAnchorId() as TLShapeId)?.meta,
-        documentPageFlowAxis(mainEditor),
+        fleetHudLayoutAxis(mainEditor),
       )
       if (anchored) {
         // A stored anchor that maps the current fleet box fully outside the
@@ -1188,7 +1203,7 @@ export function FleetHUD({
         const baseAnchor = hudAnchorRef.current
         const effectiveAnchor = readHudCameraAnchor()
         if (panelMovedByUser && baseAnchor && effectiveAnchor) {
-          const flowAxis = documentPageFlowAxis(mainEditor)
+          const flowAxis = fleetHudLayoutAxis(mainEditor)
           const anchor = fleetHudAnchorForPersistence({ flowAxis, baseAnchor, effectiveAnchor })
           saveAnchorOffsets(mainEditor, anchor.panOffset, anchor.cameraY, flowAxis)
           hudAnchorPositionedRef.current = true
@@ -1269,7 +1284,7 @@ export function FleetHUD({
     // flow axis. Across the flow the HUD rides the document, so being off screen
     // there just means the document is scrolled away — that is the layout being
     // right, not lost, and re-deriving would throw away a position the user set.
-    const pinnedLost = !hudStillReachable(latestBounds, hudCameraAnchor, documentPageFlowAxis(mainEditor))
+    const pinnedLost = !hudStillReachable(latestBounds, hudCameraAnchor, fleetHudLayoutAxis(mainEditor))
     let lost = pinnedLost
     // A POSITIONED anchor that leaves every panel outside the viewport while
     // a fresh default would show one is the stuck state, not a scrolled
@@ -1404,7 +1419,7 @@ export function FleetHUD({
             hudBaseCameraRef.current = cam
           }
         }
-        const flowAxis = documentPageFlowAxis(mainEditor)
+        const flowAxis = fleetHudLayoutAxis(mainEditor)
         // Pre-grab deck tracking: the held anchor is a derived default, not
         // his position, so re-derive its across-flow component from the live
         // strip-top projection on every camera update. Base is rebased with
@@ -1515,7 +1530,7 @@ export function FleetHUD({
       for (const r of arrivals as any[]) {
         if (isMyAnchor(r)) {
           if (!cameraReady) break
-          const saved = anchorMeta(r.meta, documentPageFlowAxis(mainEditor))
+          const saved = anchorMeta(r.meta, fleetHudLayoutAxis(mainEditor))
           if (!saved) break
           // A late-arriving stored anchor that leaves every panel outside
           // the viewport while a fresh default would show one is the stuck
@@ -1779,13 +1794,14 @@ export function FleetHUD({
         ?? savedAnchor
       if (!base) return
       const next = translateFleetHudAnchorForDocumentWrap({
-        flowAxis: documentPageFlowAxis(mainEditor),
+        flowAxis: fleetHudLayoutAxis(mainEditor),
         baseAnchor: base,
         dx: detail.dx,
         dy: detail.dy,
+        screenDx: detail.screenDx,
       })
       applyHudAnchor(next)
-      saveAnchorOffsets(mainEditor, next.panOffset, next.cameraY, documentPageFlowAxis(mainEditor))
+      saveAnchorOffsets(mainEditor, next.panOffset, next.cameraY, fleetHudLayoutAxis(mainEditor))
       setFleetBounds(resetFleetBoundsTracker())
     }
     window.addEventListener(FLEET_HUD_RESET_EVENT, onReset)

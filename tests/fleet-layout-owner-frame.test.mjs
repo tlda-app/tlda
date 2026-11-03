@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { planFleetLayoutShapes } from '../src/shapes/fleet-layout-plan.ts'
+import { fleetLayoutAxis, isTwoMarginLayoutShape, planFleetLayoutShapes } from '../src/shapes/fleet-layout-plan.ts'
 import { computeFleetBoundsFromShapes } from '../src/overlays/fleet-bounds.ts'
-import { computeFleetHudDefaultAnchor, fleetHudNearMarginFarEdge } from '../src/overlays/fleet-hud-anchor.ts'
+import { computeFleetHudDefaultAnchor, fleetHudNearMarginFarEdge, translateFleetHudAnchorForDocumentWrap } from '../src/overlays/fleet-hud-anchor.ts'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
+import { configureFleetHudOverlayLayer, createFleetHudWMCore, readFleetHudOverlayLayer } from '../src/wm/fleet-hud-layer.ts'
 
 function layout(variant, flowAxis, dy, totalH = 600) {
   const dx = variant === 'both-margins' || variant === 'writing' ? 0 : -16000
@@ -78,4 +82,88 @@ test('Writing is the existing two-margin layout with only DocView and source ret
     assert.deepEqual(shapes, ordinary, 'retain the ordinary shape props, sizing, placement and metadata')
     assert.deepEqual(project(shapes, flow), project(layout('writing', flow, 0), flow), 'owner lane does not change screen placement')
   }
+})
+
+test('two-margin choices use the vertical HUD axis in either document arrangement', () => {
+  for (const variant of ['both-margins', 'writing']) {
+    assert.equal(fleetLayoutAxis(variant, 'x'), 'y', `${variant}: horizontal slides retain side margins`)
+    assert.equal(fleetLayoutAxis(variant, 'y'), 'y', `${variant}: vertical slides retain side margins`)
+  }
+  for (const variant of ['single-chat', 'two-chat', '3-col', '2x2', 'big-chat', undefined]) {
+    for (const axis of ['x', 'y']) assert.equal(fleetLayoutAxis(variant, axis), axis, `${variant}: retain ordinary policy`)
+  }
+})
+
+test('the shared axis moves the real WM layer while the failed horizontal policy does not', () => {
+  // Camera scale retained from the RVS native failure. The input corresponds
+  // to its 160-screen-pixel wheel; use production WM transforms, not a second
+  // implementation of camera arithmetic.
+  const baseCamera = { x: 0, y: 0, z: 0.7882797731568998 }
+  const displacement = flowAxis => {
+    const wm = createFleetHudWMCore()
+    const input = { flowAxis, panOffset: 100, cameraY: 80, baseCamera, mainCamera: baseCamera }
+    configureFleetHudOverlayLayer(wm, input)
+    const before = readFleetHudOverlayLayer(wm).camera
+    configureFleetHudOverlayLayer(wm, { ...input, mainCamera: { ...baseCamera, x: -160 / baseCamera.z } })
+    const after = readFleetHudOverlayLayer(wm).camera
+    return { x: after.x - before.x, y: after.y - before.y }
+  }
+  assert.deepEqual(displacement('x'), { x: 0, y: 0 }, 'counterfactual: reproduce the measured old pin policy')
+  for (const variant of ['both-margins', 'writing']) {
+    for (const axis of ['x', 'y']) {
+      assert.deepEqual(displacement(fleetLayoutAxis(variant, axis)), { x: -160, y: 0 })
+    }
+  }
+})
+
+test('retained layouts do not opt into the new shared plan on reload', () => {
+  assert.equal(isTwoMarginLayoutShape({ meta: {} }), false)
+  assert.equal(isTwoMarginLayoutShape({ meta: { fleetLayout: 'writing' } }), false)
+  for (const variant of ['both-margins', 'writing']) {
+    assert.ok(layout(variant, 'y', 0).every(isTwoMarginLayoutShape))
+  }
+})
+
+test('Preview/Writing wrap preserves deliberate offsets at both document edges and round-trips', () => {
+  // Load the production wrap rule without its browser identity dependency.
+  // This checks coordinate composition with the real HUD anchor; browser
+  // identity admission remains in the wrapper and is not certified here.
+  const module = { exports: {} }
+  const code = ts.transpileModule(readFileSync(new URL('../src/shapes/fleet-layout-wrap.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText
+  runInNewContext(code, { module, exports: module.exports, require: () => ({ isMyFleetShape: () => true }) })
+  const { planFleetLayoutWrap } = module.exports
+  const writing = { x: -3870, y: 0, w: 1290 * 0.3986615678776291, h: 0 }
+  const preview = { x: 23220, y: 0, w: 1290 * 0.7882797731568998, h: 0 }
+  let panels = [
+    { id: 'docview', x: writing.x - 35 - 467, y: -752, w: 467 },
+    { id: 'source', x: writing.x + writing.w + 35, y: -1200, w: 701 },
+  ]
+  const original = panels.map(p => ({ ...p }))
+  let anchor = { panOffset: 4300, cameraY: 1300 }
+  const originalAnchor = { ...anchor }
+  let source = writing
+  let screenNear = 510
+  const epsilon = (a, b) => assert.ok(Math.abs(a - b) < 1e-8, `${a} differs from ${b}`)
+  const offsets = (frame, edge) => [
+    panels[0].x + panels[0].w + anchor.panOffset - edge,
+    panels[1].x + anchor.panOffset - (edge + frame.w),
+  ]
+  const originalOffsets = offsets(source, screenNear)
+  for (const [target, nextNear] of [[preview, 249], [writing, 510]]) {
+    const plan = planFleetLayoutWrap({ panels, source, target })
+    const screenDx = nextNear - screenNear
+    const withoutFit = translateFleetHudAnchorForDocumentWrap({ flowAxis: 'y', baseAnchor: anchor, dx: plan.dx, dy: 0 })
+    const nextAnchor = translateFleetHudAnchorForDocumentWrap({ flowAxis: 'y', baseAnchor: anchor, dx: plan.dx, dy: 0, screenDx })
+    assert.notEqual(withoutFit.panOffset, nextAnchor.panOffset, 'counterfactual: translation alone loses the new screen fit')
+    panels = panels.map(p => ({ ...p, ...plan.moves.find(move => move.id === p.id) }))
+    anchor = nextAnchor
+    offsets(target, nextNear).forEach((value, i) => epsilon(value, originalOffsets[i]))
+    source = target
+    screenNear = nextNear
+  }
+  panels.forEach((panel, i) => { epsilon(panel.x, original[i].x); epsilon(panel.y, original[i].y) })
+  epsilon(anchor.panOffset, originalAnchor.panOffset)
+  epsilon(anchor.cameraY, originalAnchor.cameraY)
 })

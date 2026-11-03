@@ -6,6 +6,19 @@ import type { FleetNudgeGridGuide } from './fleet-nudge-grid'
 
 export type FleetLayoutVariant = 'single-chat' | 'two-chat' | '3-col' | '2x2' | 'big-chat' | 'both-margins' | 'writing'
 
+export function isTwoMarginLayout(variant: unknown): boolean {
+  return variant === 'both-margins' || variant === 'writing'
+}
+
+/** Only a newly selected shared plan opts in; retained layouts are not migrated. */
+export function isTwoMarginLayoutShape(shape: { meta?: Record<string, unknown> }): boolean {
+  return shape.meta?.fleetLayout === 'both-margins'
+}
+
+export function fleetLayoutAxis(variant: unknown, documentAxis: Axis): Axis {
+  return isTwoMarginLayout(variant) ? 'y' : documentAxis
+}
+
 export type FleetLayoutShapePlan = {
   id: string
   type: any
@@ -13,7 +26,7 @@ export type FleetLayoutShapePlan = {
   y: number
   isLocked: boolean
   props: Record<string, any>
-  meta?: { fleetLayoutOffset: { x: number; y: number } }
+  meta?: { fleetLayoutOffset: { x: number; y: number }; fleetLayout?: 'both-margins' }
 }
 
 export type FleetLayoutPlan = {
@@ -97,6 +110,7 @@ export function planFleetLayoutShapes(input: FleetLayoutPlanInput): FleetLayoutP
       ...shape,
       meta: {
         fleetLayoutOffset: { x: input.dx, y: input.dy ?? 0 },
+        ...(isTwoMarginLayout(input.variant) ? { fleetLayout: 'both-margins' as const } : {}),
       },
     })),
   }

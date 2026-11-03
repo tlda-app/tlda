@@ -3,7 +3,10 @@ import { getLayoutReadabilityTokens } from '../readabilityProfile'
 import { isCanvasPageShape, isDocumentPageShape, spatialDeckStripInView } from './document-pages'
 import { CANONICAL_FLOW_LEAD, laneDy, layoutOffset } from './fleet-layout-geometry'
 import { crossAxis, documentFlowAxis, type Axis } from './document-flow-axis'
-import type { FleetLayoutPlanInput, FleetLayoutVariant } from './fleet-layout-plan'
+import { fleetLayoutAxis, isTwoMarginLayout, type FleetLayoutPlanInput, type FleetLayoutVariant } from './fleet-layout-plan'
+import { currentDocumentInfo } from '../loaders/types'
+import { deckLayout } from '../loaders/deckLayout'
+import { isDeckWritingShape } from '../loaders/deckWriting'
 import { defaultFleetLayoutChatFilters, type FleetChatFilter } from './fleet-layout-seeding'
 import { adaptiveInnerColumnWidth, currentVisibleViewportSize, projectedDocumentSpan, singleChatViewportPanelSize } from './fleet-layout-sizing'
 import { fleetLayoutDx } from './fleet-layout-offset-policy'
@@ -89,7 +92,9 @@ export function buildFleetLayoutPlanInput({
   const gap = layoutTokens.gap
   const marginGap = layoutTokens.marginGap
 
-  const flowAxis = documentFlowAxis(editor, getDocumentPageBounds)
+  // Both two-margin choices keep left/right margins and horizontal panning
+  // independently of the arrangement of the slides inside the document.
+  const flowAxis = fleetLayoutAxis(variant, documentFlowAxis(editor, getDocumentPageBounds))
   const marginAxis = crossAxis(flowAxis)
 
   // A layout is sized against the screen dimension on the axis it is PINNED to,
@@ -207,7 +212,11 @@ export function buildFleetLayoutPlanInput({
     myDevice,
     anchorX,
     anchorY,
-    docMaxRight: docBounds.maxRight,
+    // Fleet panels render at 1:1. The gap between margins must use the
+    // document's projected width, rather than its unscaled canvas width.
+    docMaxRight: isTwoMarginLayout(variant)
+      ? docBounds.minLeft + projectedDocumentSpan(point => editor.pageToScreen(point), docBounds, 'x')
+      : docBounds.maxRight,
     docMaxBottom: docBounds.maxBottom,
     flowAxis,
     dx,
@@ -234,6 +243,36 @@ export function getDocumentPageBounds(editor: Editor): DocumentPageBounds | null
 
   const pageShapes = editor.getCurrentPageShapes().filter(isDocumentPageShape)
   return boundsForPageShapes(editor, pageShapes)
+}
+
+/** Two side margins surround the viewed slide, not the entire horizontal strip. */
+export function getFleetLayoutDocumentBounds(editor: Editor, variant: unknown): DocumentPageBounds | null {
+  const bounds = getDocumentPageBounds(editor)
+  if (!bounds || !isTwoMarginLayout(variant)) return bounds
+  const strip = spatialDeckStripInView(editor)
+  // Vertical arrangements already have the width of one slide, regardless of
+  // live overflow heights. Horizontal slide x positions come from the same
+  // loaded address-space layout as the navigator; no iframe readiness gate.
+  if (!strip || isDeckWritingShape(strip.shape)) return bounds
+  const url = String((strip.shape.props as { url?: string }).url || '')
+  const source = String((strip.shape.props as { source?: string }).source || '')
+  const deck = currentDocumentInfo?.slideInfo?.find(info =>
+    (source && info.source?.file === source) ||
+    new URL(url, 'https://tlda.invalid').pathname.endsWith('/' + info.file),
+  )
+  if (!deck?.slides?.length) return null
+  const layout = deckLayout(deck.slides, { width: deck.width, height: deck.height })
+  const viewport = editor.getViewportPageBounds()
+  const cx = (viewport.minX + viewport.maxX) / 2
+  let nearest = layout.rects[0]
+  let distance = Infinity
+  for (const rect of layout.rects) {
+    const x = strip.bounds.x + rect.x
+    const next = Math.max(x - cx, 0, cx - x - rect.width)
+    if (next < distance) { nearest = rect; distance = next }
+  }
+  const minLeft = strip.bounds.x + nearest.x
+  return { pageShapes: [strip.shape], minLeft, minTop: strip.bounds.y, maxRight: minLeft + nearest.width, maxBottom: bounds.maxBottom }
 }
 
 function boundsForPageShapes(editor: Editor, pageShapes: any[]): DocumentPageBounds | null {

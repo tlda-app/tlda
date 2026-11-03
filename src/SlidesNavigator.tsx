@@ -17,6 +17,11 @@ import { DECK_FRAME_OUTSET, deckLayout, documentForFit, fitZoomForBox, withMeasu
 import type { SvgDocument } from './svgDocumentLoader'
 import { isDeckWritingShape, reconcileDeckWritingShape, writingLayoutForDocument } from './loaders/deckWriting'
 import { spatialDeckStripInView } from './shapes/document-pages'
+import { getFleetLayoutDocumentBounds } from './shapes/fleet-layout-context'
+import { isTwoMarginLayoutShape } from './shapes/fleet-layout-plan'
+import { isMyFleetShape } from './shapes/fleet-ownership'
+import { wrapFleetLayoutAroundDocument } from './shapes/fleet-layout-wrap'
+import { dispatchFleetHudWrap } from './wm/editor-host-bridge'
 import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIndex } from './useYjsSync'
 import { getRole } from './viewerRole'
 import { DeckWorkflowControls } from './DeckWorkflow'
@@ -753,7 +758,40 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     }
   }, [handleNext, handlePrev, controlBoxes, currentSlide, goToSlide, deckLoads, writingInView])
 
+  const twoMarginViewBeforeSwitch = () => {
+    if (!editor.getCurrentPageShapes().some(shape => isMyFleetShape(shape) && isTwoMarginLayoutShape(shape))) return undefined
+    const bounds = getFleetLayoutDocumentBounds(editor, 'both-margins')
+    if (!bounds) {
+      console.warn('[SlidesNavigator] Two-margin view switch refused: loaded slide bounds unavailable; camera and layout unchanged', {
+        project: document.name, viewedShape: spatialDeckStripInView(editor)?.shape.id,
+        camera: editor.getCamera(), observedAt: new Date().toISOString(),
+      })
+      return null
+    }
+    return { bounds, camera: editor.getCamera() }
+  }
+
+  const carryTwoMarginView = (
+    from: ReturnType<typeof twoMarginViewBeforeSwitch>,
+    target: { x: number; width: number },
+  ) => {
+    if (!from) return
+    const camera = editor.getCamera()
+    const plan = wrapFleetLayoutAroundDocument(editor,
+      { x: from.bounds.minLeft, y: 0, w: (from.bounds.maxRight - from.bounds.minLeft) * from.camera.z, h: 0 },
+      { x: target.x, y: 0, w: target.width * camera.z, h: 0 },
+      isTwoMarginLayoutShape,
+    )
+    // The wrap preserves each margin's offset; this camera fit can also move
+    // the document edge on screen. Carry that displacement with the anchor,
+    // preserving an already positioned HUD rather than selecting a default.
+    const screenDx = (target.x + camera.x) * camera.z - (from.bounds.minLeft + from.camera.x) * from.camera.z
+    dispatchFleetHudWrap({ dx: plan.dx, dy: plan.dy, screenDx })
+  }
+
   const showWriting = () => {
+    const margins = twoMarginViewBeforeSwitch()
+    if (margins === null) return
     const previewBox = slideBoxes(document)[currentSlide]
     const fragment = previewBox && fragmentState.get(fragmentKeyForBox(previewBox))
     pendingWritingFragmentRef.current = { index: currentSlide, current: fragment?.current || 0 }
@@ -775,15 +813,19 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       x: -shape.x - first.x + (vp.width / z - first.width) / 2,
       y: -shape.y - first.y + DECK_FRAME_OUTSET,
       z,
-    }, { animation: { duration: 350 } })
+    }, margins ? undefined : { animation: { duration: 350 } })
+    carryTwoMarginView(margins, { x: shape.x + first.x, width: first.width })
     keepDeckPresentation(editor, shape.id, presentationShapeId)
   }
 
   const showPreview = () => {
+    const margins = twoMarginViewBeforeSwitch()
+    if (margins === null) return
     const writing = spatialDeckStripInView(editor)?.shape
     const previewBox = slideBoxes(document)[currentSlide]
     const fragment = writing && previewBox && fragmentState.get(fragmentKeyForBox({ ...previewBox, shapeId: writing.id }))
-    goToSlide(currentSlide, true, true)
+    goToSlide(currentSlide, !margins, true)
+    if (previewBox) carryTwoMarginView(margins, previewBox)
     if (previewBox && fragment) {
       slideIframe(previewBox.shapeId)?.contentWindow?.postMessage({
         type: 'tlda-fragment-goto', indexh: previewBox.indexh, indexv: previewBox.indexv, current: fragment.current,

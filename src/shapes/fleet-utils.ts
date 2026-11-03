@@ -35,7 +35,7 @@ import {
 } from './fleet-ownership'
 import {
   buildFleetLayoutPlanInput,
-  getDocumentPageBounds,
+  getFleetLayoutDocumentBounds,
 } from './fleet-layout-context'
 import { laneDy, layoutOffset } from './fleet-layout-geometry'
 import { planFleetLayoutShapes, type FleetLayoutVariant } from './fleet-layout-plan'
@@ -711,7 +711,7 @@ function makeFleetLayoutResult(
 }
 
 function _createFleetLayoutInner(editor: Editor, agents: any[], variant: string, myId: string, myDevice: string, events: any[] = []): FleetLayoutCreateResult {
-  const docBounds = getDocumentPageBounds(editor)
+  const docBounds = getFleetLayoutDocumentBounds(editor, variant)
   if (!docBounds) {
     console.warn('[FleetLayout] Refusing to create default layout before document page bounds are ready')
     return makeFleetLayoutResult(editor, variant, 'document-bounds-missing', myId, myDevice)

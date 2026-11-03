@@ -40,13 +40,15 @@ export function translateFleetHudAnchorForDocumentWrap({
   baseAnchor,
   dx,
   dy,
+  screenDx = 0,
 }: {
   flowAxis: Axis
   baseAnchor: FleetHudDefaultAnchor
   dx: number
   dy: number
+  screenDx?: number
 }): FleetHudDefaultAnchor {
-  return fleetHudAnchorForPersistence({
+  const anchor = fleetHudAnchorForPersistence({
     flowAxis,
     baseAnchor,
     effectiveAnchor: {
@@ -54,6 +56,7 @@ export function translateFleetHudAnchorForDocumentWrap({
       cameraY: baseAnchor.cameraY - dy,
     },
   })
+  return { ...anchor, panOffset: anchor.panOffset + screenDx }
 }
 
 /**

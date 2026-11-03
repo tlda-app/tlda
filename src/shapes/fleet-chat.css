@@ -206,6 +206,11 @@ html.mousemove .fleet-shape:not(.fleet-chat-shape):not(.fleet-search-shape):hove
   opacity: var(--ui-tone-full);
   background: rgba(128, 128, 128, 0.12);
 }
+/* The ordinary source controls remain discoverable in both two-margin choices. */
+.fleet-source-editor[data-fleet-layout="both-margins"] > .fleet-btn-group {
+  opacity: var(--ui-tone-full);
+  transition: none;
+}
 /* Phone: no button panels. You can't move, resize, or delete a panel in the fixed
    phone layout, so the close/layout/traffic buttons are meaningless — hide the
    whole group everywhere. The ONLY real option in this context is the chat's
