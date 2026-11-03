@@ -34,6 +34,7 @@ import { spatialLodLevelForZoom } from '../spatialDocumentWorld'
 import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId, useViewportFullDetail } from './useIsInViewport'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { deckLayout, deckArrangementOptions, DECK_FRAME_OUTSET, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
+import { pageOrArrangementNearViewport } from '../loaders/deckWriting'
 import { isDeckNavActive, isDeckPresentationActive, postDeckNavActive, slideIframe } from '../deckNavHandshake'
 import { clearHtmlTextSelection, recordHtmlTextSelection } from '../htmlSelection'
 import { attachRglFigureSync } from '../rglFigureSync'
@@ -663,14 +664,7 @@ export class HtmlPageShapeUtil extends BaseBoxShapeUtil<any> {
    * does not shift when the pages move further apart — a margin in viewports
    * would have, and did when slides went to half a slide apart.
    */
-  override canCull = (shape: any) => {
-    const viewport = this.editor.getViewportPageBounds()
-    const marginX = shape.props.w * PREFETCH_PAGES
-    const marginY = shape.props.h * PREFETCH_PAGES
-    const nearX = shape.x + shape.props.w > viewport.minX - marginX && shape.x < viewport.maxX + marginX
-    const nearY = shape.y + shape.props.h > viewport.minY - marginY && shape.y < viewport.maxY + marginY
-    return !(nearX && nearY)
-  }
+  override canCull = (shape: any) => !pageOrArrangementNearViewport(this.editor, shape, PREFETCH_PAGES)
 
   component(shape: any) {
     // The capture walks its own clone. Loading the canvas and writing decks
@@ -1004,14 +998,11 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
   // either side, on each axis, whichever way the document runs and however far
   // apart its pages sit. No document type, no early return, nothing to retune
   // when the spacing changes.
-  const isNearMainViewport = useValue('near-viewport-' + shape.id, () => {
-    const viewport = editor.getViewportPageBounds()
-    const marginX = shape.props.w * PREFETCH_PAGES
-    const marginY = shape.props.h * PREFETCH_PAGES
-    const inX = shape.x + shape.props.w > viewport.minX - marginX && shape.x < viewport.maxX + marginX
-    const inY = shape.y + shape.props.h > viewport.minY - marginY && shape.y < viewport.maxY + marginY
-    return inX && inY
-  }, [editor, shape.id, shape.x, shape.y, shape.props.w, shape.props.h])
+  // A deck's Preview and Writing arrangements count as one: switching between
+  // them keeps both frames live instead of reloading the one switched to.
+  const isNearMainViewport = useValue('near-viewport-' + shape.id,
+    () => pageOrArrangementNearViewport(editor, shape, PREFETCH_PAGES),
+    [editor, shape.id, shape.x, shape.y, shape.props.w, shape.props.h])
   const isNearViewport = isTemporaryMarkdownColumn || isInActiveViewport || isNearMainViewport
   // ONE PAGE WHEN THE ROUTE NAMES ONE. An app route to a page of a book
   // (`/docs/<project>/app/<page>`) aims the camera at that page, and every

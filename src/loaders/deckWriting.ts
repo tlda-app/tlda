@@ -25,6 +25,34 @@ export function deckWritingShapeId(canonicalId: string): TLShapeId {
   return `${canonicalId}-writing` as TLShapeId
 }
 
+type PageBox = { id: string; type?: string; x: number; y: number; props: { w: number; h: number }; meta?: unknown }
+
+/** The deck's other arrangement, when it exists. */
+function deckArrangementPartner(editor: Editor, shape: PageBox): PageBox | null {
+  if (isDeckWritingShape(shape)) return (editor.getShape(shape.meta.canonicalDeckShapeId as TLShapeId) as unknown as PageBox) || null
+  const writing: unknown = editor.getShape(deckWritingShapeId(shape.id))
+  return isDeckWritingShape(writing) && writing.meta.canonicalDeckShapeId === shape.id ? writing as unknown as PageBox : null
+}
+
+/**
+ * Within `pages` page-sizes of the viewport on both axes -- or, for a deck,
+ * its other arrangement is. Preview and Writing sit far apart on the canvas;
+ * gating each alone unmounted the frame being left, so every switch reloaded
+ * the whole deck (blank for seconds) and lost its fragment step.
+ */
+export function pageOrArrangementNearViewport(editor: Editor, shape: PageBox, pages: number): boolean {
+  const viewport = editor.getViewportPageBounds()
+  const near = (page: PageBox) => {
+    const marginX = page.props.w * pages
+    const marginY = page.props.h * pages
+    return page.x + page.props.w > viewport.minX - marginX && page.x < viewport.maxX + marginX
+      && page.y + page.props.h > viewport.minY - marginY && page.y < viewport.maxY + marginY
+  }
+  if (near(shape)) return true
+  const partner = deckArrangementPartner(editor, shape)
+  return !!partner && near(partner)
+}
+
 export function deckWritingUrl(url: string): string {
   const parsed = new URL(url, 'http://tlda.invalid')
   parsed.searchParams.set('_tldaWriting', '1')

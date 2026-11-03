@@ -3,7 +3,7 @@ import test from 'node:test'
 import type { Editor } from 'tldraw'
 import type { SvgDocument } from '../src/loaders/types'
 import { deckArrangementOptions, deckLayout } from '../src/loaders/deckLayout'
-import { deckWritingShapeId, deckWritingUrl, reconcileDeckWritingShape } from '../src/loaders/deckWriting'
+import { deckWritingShapeId, deckWritingUrl, pageOrArrangementNearViewport, reconcileDeckWritingShape } from '../src/loaders/deckWriting'
 import { documentFlowAxis } from '../src/shapes/document-flow-axis'
 import { isDocumentPageShape, spatialDeckStripInView } from '../src/shapes/document-pages'
 import { createSlidesShapes } from '../src/loaders/createShapes'
@@ -114,4 +114,19 @@ test('HUD flow follows the writing view into its side margin and returns to prev
   look({ minX: 0, maxX: 1400, minY: 0, maxY: 1000 })
   assert.equal(spatialDeckStripInView(editor)?.shape.id, primary.id)
   assert.equal(documentFlowAxis(editor, () => ({ pageShapes: [primary] })), 'x')
+})
+
+test('each arrangement keeps the other one mounted while either is in view', () => {
+  const { editor, document, primary, look } = setup()
+  // Far down the writing strip: the preview deck alone is outside its own margin.
+  look({ minX: -3870, maxX: -2470, minY: 12000, maxY: 13000 })
+  assert.equal(pageOrArrangementNearViewport(editor, primary as never, 3), false, 'no writing view yet: unchanged gate')
+  const writing = reconcileDeckWritingShape(editor, document, true)!
+  writing.props.h = 14000
+  assert.equal(pageOrArrangementNearViewport(editor, primary as never, 3), true, 'preview frame stays live under Writing')
+  look({ minX: 4000, maxX: 5400, minY: 0, maxY: 1000 })
+  assert.equal(pageOrArrangementNearViewport(editor, writing as never, 3), true, 'writing frame stays live under Preview')
+  look({ minX: 90000, maxX: 91400, minY: 90000, maxY: 91000 })
+  assert.equal(pageOrArrangementNearViewport(editor, primary as never, 3), false)
+  assert.equal(pageOrArrangementNearViewport(editor, writing as never, 3), false)
 })
