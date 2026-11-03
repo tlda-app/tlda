@@ -411,9 +411,30 @@ export function createBuildQueue({
       // and a thrown conflict resolved as a successful duplicate admission is
       // the silent-success this exists to remove. So the record is awaited and
       // its failure is the caller's; only the drain stays detached.
+      //
+      // A SETTLED ROW RECORDS NOTHING. Admission means an attempt is about to
+      // run -- `recordRevisionAdmission` acts on exactly that assumption, and a
+      // submission id above the journal's clears the previous attempt's
+      // disposition and its `version` record to make room for the new one. No
+      // attempt follows a terminal row: the drain below is already gated on
+      // that, so recording one leaves the revision claiming `pending` with
+      // nothing that will ever settle it. Counted from the 2026-11-03 journal
+      // scan: 359 revision lifecycles across 73 projects were reset this way
+      // between 09:41:09 and 09:48:03 UTC on 31 October 2026, within hours of
+      // the branch being served. Eleven were the latest revision of their
+      // project, which then reported `building` with no worker and no
+      // supported way back -- `rerunFailedRevision` refuses a complete row by
+      // design, and `rebuildMissingArtifacts` needs a measured cache miss.
+      //
+      // The conflict still has to surface, so the check that guards a fresh
+      // admission runs here instead. It compares the held live-root snapshot
+      // against the incoming declaration and throws on a conflict exactly as
+      // the record did, without writing an attempt that is not being made.
+      const settled = ['complete', 'failed', 'killed'].includes(existing.state)
       return transition(async () => {
-        await recordAdmission(jobFromRow(existing), { liveRoots })
-        if (!['complete', 'failed', 'killed'].includes(existing.state)) {
+        if (settled) await checkBeforeAdmit(project, { revision, liveRoots })
+        else {
+          await recordAdmission(jobFromRow(existing), { liveRoots })
           void transition(() => drain()).catch(error => logError(project, error))
         }
         return existing
