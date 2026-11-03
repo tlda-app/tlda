@@ -228,12 +228,13 @@ test('Preview verification reads only Preview processes, configuration and origi
   await assert.rejects(verifyRole(role, 'b'.repeat(40), [[target.origin, config]], {}, null, options), /expected main/)
 })
 
-test('changing the configured manifest path cannot reassign or remove the installed document course', async t => {
+test('nonempty manifest replacements cannot reassign the course; input withdrawal preserves its declaration', async t => {
   const { role, config, target } = previewRole(t)
   symlinkSync(fileURLToPath(new URL('../..', import.meta.url)), join(role, 'checkout'))
   const current = join(role, 'current.json'), incoming = join(role, 'incoming.json'), file = join(role, 'requested.yaml')
   const manifest = course => ({ documents: { book: { name: 'book', classroomCourseId: course } } })
   writeFileSync(current, JSON.stringify(manifest('course')))
+  const declarationBefore = readFileSync(current, 'utf8')
   const configured = { ...config, classroomPublicationManifest: current }
   writeFileSync(target.source, YAML.stringify(configured)); writeFileSync(target.installed, YAML.stringify(configured))
   const prior = readFileSync(target.source, 'utf8')
@@ -246,7 +247,11 @@ test('changing the configured manifest path cannot reassign or remove the instal
     assert.deepEqual(readdirSync(join(role, 'run')), [])
   }
   writeFileSync(file, YAML.stringify(config))
-  await assert.rejects(applyMacRoleConfig({ role, envName: 'preview-store', file, dryRun: true, readGit }), /Nothing was replaced/)
+  await applyMacRoleConfig({ role, envName: 'preview-store', file, dryRun: true, readGit })
+  assert.equal(readFileSync(current, 'utf8'), declarationBefore, 'Withdrawal leaves the actual publication course declaration intact')
+  assert.equal(readFileSync(target.source, 'utf8'), prior, 'A withdrawal dry run does not publish configuration')
+  assert.equal(readFileSync(target.installed, 'utf8'), prior)
+  assert.deepEqual(readdirSync(join(role, 'run')), [])
   writeFileSync(incoming, JSON.stringify(manifest('course')))
   writeFileSync(file, YAML.stringify({ ...config, classroomPublicationManifest: incoming }))
   await applyMacRoleConfig({ role, envName: 'preview-store', file, dryRun: true, readGit })

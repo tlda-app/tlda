@@ -595,7 +595,10 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   if (serverEntryChanged && target.name !== 'preview') throw new Error('Server entry apply is limited to the existing preview role; testing keeps its unified entry')
   if (publicationManifestChanged && target.name !== 'preview') throw new Error('Publication manifest apply is limited to the existing preview role')
   const checkPublicationAssociation = () => {
-    if (publicationManifestChanged && oldConfig.classroomPublicationManifest) {
+    // Withdrawing this optional input removes its derived permission; it does
+    // not delete the installed publication declaration or retained room history.
+    if (publicationManifestChanged && oldConfig.classroomPublicationManifest
+      && newConfig.classroomPublicationManifest) {
       assertPublicationCourseDeclarationsUnchanged(oldConfig.classroomPublicationManifest, newConfig.classroomPublicationManifest)
     }
   }
