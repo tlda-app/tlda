@@ -86,6 +86,8 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   'primaryBook',
   // Explicit HTTPS reader bases for the opt-in classroom browser transport.
   'classroomReaderUrls',
+  // Optional deployment-owned local publication authority for common rooms only.
+  'classroomPublicationManifest',
   'buildMaxConcurrency',
   'buildPriority',
   'buildStallTimeoutMs',
@@ -325,6 +327,10 @@ export function validateServerConfigTopLevel(root, label = 'server config') {
   diskHealthConfig(config.diskHealth)
   if (config.serverEntry !== undefined && !['unified', 'classroom'].includes(config.serverEntry)) {
     throw new Error(`${label}: serverEntry must be unified or classroom`)
+  }
+  if (config.classroomPublicationManifest !== undefined && (typeof config.classroomPublicationManifest !== 'string'
+    || !config.classroomPublicationManifest.startsWith('/') || /[\0\r\n]/.test(config.classroomPublicationManifest))) {
+    throw new Error(`${label}: classroomPublicationManifest must be an explicit absolute local path`)
   }
   if (config.deferLiveRProjects !== undefined && (!Array.isArray(config.deferLiveRProjects)
     || config.deferLiveRProjects.some(name => typeof name !== 'string' || !name.trim()))) {

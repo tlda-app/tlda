@@ -409,7 +409,7 @@ function forStudent(assignment, principal, store) {
   return { ...withheld, solutionsLocked: Boolean(solutionsDocKey?.trim()) }
 }
 
-export function createClassroomRouter({ store, submissionFiles, projectDir, sourceDir, readProject, resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion, readIssuedTemplate, deriveHandout, putRoomRecords = null, readRoomRecords = null, listFeedbackRooms = null, readerUrls = [], resolveSubmissionBuild, rerunFailedBuild } = {}) {
+export function createClassroomRouter({ store, submissionFiles, projectDir, sourceDir, readProject, resolvePrincipal = classroomPrincipal, roomAccess = null, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion, readIssuedTemplate, deriveHandout, putRoomRecords = null, readRoomRecords = null, listFeedbackRooms = null, readerUrls = [], resolveSubmissionBuild, rerunFailedBuild } = {}) {
   if (!store || !submissionFiles || typeof projectDir !== 'function' || typeof sourceDir !== 'function') {
     throw new Error('Classroom API requires its store, submission storage and explicit file roots')
   }
@@ -663,6 +663,17 @@ export function createClassroomRouter({ store, submissionFiles, projectDir, sour
     if (!principal) return res.status(401).json({ error: 'Unauthorized' })
     req.classroomPrincipal = principal
     next()
+  })
+
+  router.get('/documents/:documentKey/class-room', (req, res) => {
+    const documentKey = req.params.documentKey
+    if (!documentKey || /[/\\\0]/.test(documentKey) || documentKey === '.' || documentKey === '..'
+      || documentKey.includes('::')) return res.status(400).json({ error: 'Invalid document key' })
+    res.set('Cache-Control', 'private, no-store')
+    const roomId = `doc-${documentKey}`
+    const decision = roomAccess?.(req, roomId)
+    if (!decision || !['read', 'write'].includes(decision.access)) return res.status(403).json({ error: decision?.reason || 'No Class room is authorized for this document' })
+    return res.json({ roomId, access: decision.access })
   })
 
   // Membership, not a role string: the principal carries an instructor id, and

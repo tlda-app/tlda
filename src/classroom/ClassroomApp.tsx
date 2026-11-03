@@ -7,7 +7,7 @@ import { parse as parseYaml } from 'yaml'
 import { DATABASE_HTTP, STORE_HTTP, STORE_WS, LICENSE_KEY, ACTIVE_CONFIG } from '../activeConfig'
 import { INLINE_ASSETS } from '../inlineAssets'
 import { appendToken } from '../authToken'
-import { classroomApi, type Assignment, type ClassroomIdentity, type CourseStatus, type Submission } from './api'
+import { classroomApi, type Assignment, type ClassroomIdentity, type ClassRoomAccess, type CourseStatus, type Submission } from './api'
 import { classroomCourseId, rememberClassroomToken } from './classroomToken'
 import { CLASSROOM_SESSION_READY } from './privateTransport'
 import { ClassroomReaderConnection } from './ClassroomReaderConnection'
@@ -227,6 +227,7 @@ export function ClassroomDocument({ page, identity, assignment, submission, stat
   const [mine, setMine] = useState<Editor | null>(null)
   const [common, setCommon] = useState<Editor | null>(null)
   const [commonEnabled, setCommonEnabled] = useState(false)
+  const [classRoom, setClassRoom] = useState<{ identity: ClassroomIdentity; documentKey: string; capability: ClassRoomAccess | null; error?: string } | null>(null)
   const [target, setTarget] = useState<'mine' | 'common'>('mine')
   const [mediaError, setMediaError] = useState('')
   const [mediaReady, setMediaReady] = useState(false)
@@ -235,9 +236,23 @@ export function ClassroomDocument({ page, identity, assignment, submission, stat
   const media = /\.(?:pdf|png|jpe?g|webp)$/i.test(page.file)
   const owner = identity?.role === 'student' ? identity.studentId : identity?.instructorId
   const roomId = `doc-${page.documentKey}`
+  const currentClassRoom = classRoom?.identity === identity && classRoom?.documentKey === page.documentKey ? classRoom : null
+  const classAccess = currentClassRoom?.capability?.roomId === roomId ? currentClassRoom.capability.access : null
+  const commonActive = !!identity && !!classAccess && commonEnabled
+  const writeTarget = commonActive && classAccess === 'write' && target === 'common' ? 'common' : 'mine'
   const mineRoom = owner ? studentOverlayRoomId(roomId, owner) : null
   const shapeId = useMemo(() => createShapeId(`classroom-${encodeURIComponent(page.file)}`), [page.file])
   const targetMine = useCallback(() => setTarget('mine'), [])
+  useEffect(() => {
+    let cancelled = false
+    setClassRoom(null); setCommonEnabled(false); setCommon(null); setTarget('mine')
+    if (identity) void classroomApi.classRoom(page.documentKey).then(capability => {
+      if (!cancelled) setClassRoom({ identity, documentKey: page.documentKey, capability })
+    }).catch(failure => {
+      if (!cancelled) setClassRoom({ identity, documentKey: page.documentKey, capability: null, error: failure.message })
+    })
+    return () => { cancelled = true }
+  }, [identity, page.documentKey])
   const navigation = useMemo(() => ({ anchor: page.anchor, open: (source: string, path: string, anchor: string | null, title: string | null) => {
     void (async () => {
       const target = new URL(path, source)
@@ -293,14 +308,14 @@ export function ClassroomDocument({ page, identity, assignment, submission, stat
     return () => setMarkingLayerEditor(null)
   }, [mine, identity])
   useEffect(() => {
-    const targetEditor = target === 'mine' ? mine : common
+    const targetEditor = writeTarget === 'mine' ? mine : common
     if (!editor || !targetEditor) return
     const save = editor.sideEffects.registerAfterCreateHandler('shape', (shape, source) => {
       if (source !== 'user' || shape.isLocked || (shape.type as string) === 'html-page') return
       editor.store.remove([shape.id]); targetEditor.store.put([shape])
     })
     return save
-  }, [editor, mine, common, target])
+  }, [editor, mine, common, writeTarget])
   return <ClassroomNavigation.Provider value={navigation}><section className="classroom-reader" aria-label={page.title || 'Homework reader'}>
     <Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents}
       persistenceKey={`classroom-reader:${page.documentKey}/${page.file}:${owner || 'local'}`}
@@ -316,15 +331,15 @@ export function ClassroomDocument({ page, identity, assignment, submission, stat
       }} />
     {mediaError && <div className="classroom-message" role="alert">{mediaError}{media && <button type="button" onClick={() => retryMedia(value => value + 1)}>Retry document</button>}</div>}
     {media && !mediaReady && !mediaError && <div className="classroom-media-progress" role="status">{mediaProgress}</div>}
-    {identity && mineRoom && <SyncedLayer roomId={mineRoom} documentEditor={editor} target={target === 'mine'} onEditor={setMine} />}
-    {identity && commonEnabled && <SyncedLayer roomId={roomId} documentEditor={editor} target={target === 'common'} onEditor={setCommon} />}
-    {identity && <div className="classroom-layer-controls"><label title={page.sourceUrl ? 'No shared class layer is available for this page.' : undefined}><input type="checkbox" checked={commonEnabled} disabled={!!page.sourceUrl} onChange={event => { setCommonEnabled(event.target.checked); if (!event.target.checked) setTarget('mine') }} />Class layer</label>
-      <select aria-label="Write layer" value={target} onChange={event => setTarget(event.target.value as 'mine' | 'common')}><option value="mine">Mine</option>{commonEnabled && <option value="common">Class</option>}</select>
+    {identity && mineRoom && <SyncedLayer roomId={mineRoom} documentEditor={editor} target={writeTarget === 'mine'} onEditor={setMine} />}
+    {commonActive && <SyncedLayer roomId={roomId} documentEditor={editor} target={writeTarget === 'common'} onEditor={setCommon} />}
+    {identity && <div className="classroom-layer-controls"><label title={!classAccess ? currentClassRoom?.error || 'Checking Class room access…' : undefined}><input type="checkbox" checked={commonActive} disabled={!classAccess} onChange={event => { setCommonEnabled(event.target.checked); if (!event.target.checked) setTarget('mine') }} />Class layer</label>
+      <select aria-label="Write layer" value={writeTarget} onChange={event => setTarget(event.target.value as 'mine' | 'common')}><option value="mine">Mine</option>{commonActive && classAccess === 'write' && <option value="common">Class</option>}</select>
     </div>}
     {editor && !media && identity?.role === 'instructor' && assignment && status && mine && <ClassroomMarking editor={editor} pageShapeId={shapeId} page={page} assignment={assignment}
       submission={submission} status={status} onStudent={onStudent} onOpenSolution={onOpenSolution} />}
     {editor && identity && page.sourceUrl && (!media || mediaReady) && <ClassroomLecture doc={page.documentKey} documentEditor={editor} mine={mine} mineRoom={mineRoom} instructor={identity.role === 'instructor'} />}
-    <StickyBar roomId={roomId} documentEditor={editor} targetEditor={target === 'mine' ? mine : common}
-      targetRoomId={target === 'mine' ? mineRoom : roomId} mineEditor={mine} mineRoomId={mineRoom} targetMine={targetMine} readerRole={identity?.role || null} />
+    <StickyBar roomId={roomId} documentEditor={editor} targetEditor={writeTarget === 'mine' ? mine : common}
+      targetRoomId={writeTarget === 'mine' ? mineRoom : roomId} mineEditor={mine} mineRoomId={mineRoom} targetMine={targetMine} readerRole={identity?.role || null} />
   </section></ClassroomNavigation.Provider>
 }

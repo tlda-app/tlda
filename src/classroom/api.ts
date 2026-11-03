@@ -19,6 +19,7 @@ export interface ProblemsView { assignment: Assignment; problems: { problemId: s
 export interface Submission { assignmentId: string; studentId: string; contentRef: string; submittedAt: string; gradingStatus: GradingStatus; feedback: FeedbackMark[]; answerIds?: string[]; pagePath: string | null }
 export interface RegisteredStudent { student: { id: string; courseId: string; displayName: string; preferredName?: string; pronouns?: string | null; layerScope: StudentLayerScope }; enrollmentToken: string }
 export interface DeviceTransfer { transferUrl: string; qrSvg: string; expiresAt: string }
+export interface ClassRoomAccess { roomId: string; access: 'read' | 'write' }
 export interface InstructorHandoff { handoffUrl: string; expiresAt: string }
 export interface RepairLink { student: { id: string; displayName: string }; repairUrl: string; qrSvg: string; expiresAt: string }
 
@@ -66,6 +67,7 @@ export type ClassroomIdentity =
   | { role: 'instructor'; instructorId: string; courseId: string; preferredName: string | null; pronouns?: string | null }
 
 export const classroomApi = {
+  classRoom: (documentKey: string) => request<ClassRoomAccess>(`/documents/${encodeURIComponent(documentKey)}/class-room`),
   // Who the caller is, from their token. The book surface needs this before it
   // can open the student's own annotation room, and there is no assignment in
   // hand there to ask through.

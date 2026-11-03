@@ -6743,6 +6743,7 @@ app.use('/api/classroom', createClassroomRouter({
   store: classroomStore,
   submissionFiles: classroomSubmissionFiles,
   readerUrls: app.locals.classroomReaderUrls,
+  roomAccess: (req, roomId) => ({ access: roomAccessFor({ roomId, principal: req.classroomPrincipal, classroomStore }) }),
   readRoomRecords: async roomId => {
     const name = roomId.startsWith('doc-') ? roomId.slice(4) : roomId
     const snapshotFile = resolveContainedPath(PROJECTS_DIR, `${name}/sync-snapshot.json`)

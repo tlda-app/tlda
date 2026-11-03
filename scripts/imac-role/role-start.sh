@@ -109,7 +109,7 @@ PREVIEW_COURSE_PROJECT="${IMAC_PREVIEW_COURSE_PROJECT:-index}"
 # Each process selects its environment from its own daemon declaration. The
 # config-apply caller's --env must not select the environment of every loop.
 for name in TLDA_ENV PORT TLDA_CONFIG_DIR TLDA_FLEET_DB PROJECTS_DIR TLDA_STATIC_DIR TLDA_LIVE_STORE_URL \
-    TLDA_CLASSROOM_DB TLDA_CLASSROOM_FILES_DIR TLDA_CLASSROOM_ROOMS_DIR TLDA_CLASSROOM_READER_URLS \
+    TLDA_CLASSROOM_DB TLDA_CLASSROOM_FILES_DIR TLDA_CLASSROOM_ROOMS_DIR TLDA_CLASSROOM_READER_URLS TLDA_CLASSROOM_PUBLICATION_MANIFEST \
     TLDA_PREVIEW_COPY_RECEIVE TLDA_PREVIEW_COPY_PORT TLDA_PREVIEW_COPY_HOST TLDA_PREVIEW_PROJECT \
     TLDA_PREVIEW_INTEGRATION TLDA_PREVIEW_ARTIFACT_STORE TLDA_PREVIEW_COURSE_PROJECT \
     TLDA_PREVIEW_DESTINATION TLDA_PREVIEW_HOST TLDA_PREVIEW_STATE \
@@ -369,7 +369,7 @@ if owns_listener preview && [ "$PREVIEW_MODE" = classroom ]; then
   # The existing preview loop is the sole writer of these existing room files.
   # Command substitution assigns validated reader JSON as data, never as shell.
   launch preview "classroom-server.mjs --i-am-tlda-cli (preview)" \
-    "cd '$CHECKOUT' && TLDA_CLASSROOM_READER_URLS=\$(TLDA_CONFIG_DIR='$DATA/preview-store/config' node --input-type=module -e 'import { loadServerConfig } from \"./shared/config.mjs\"; console.log(JSON.stringify(loadServerConfig().classroomReaderUrls || []))') && export TLDA_CLASSROOM_READER_URLS && PORT=5179 TLDA_CLASSROOM_DB='$DATA/preview-store/config/classroom.db' TLDA_CLASSROOM_FILES_DIR='$DATA/preview-store/projects' TLDA_CLASSROOM_ROOMS_DIR='$DATA/preview-store/projects' exec node --import tsx server/classroom-server.mjs --i-am-tlda-cli" \
+    "cd '$CHECKOUT' && TLDA_CLASSROOM_READER_URLS=\$(TLDA_CONFIG_DIR='$DATA/preview-store/config' node --input-type=module -e 'import { loadServerConfig } from \"./shared/config.mjs\"; console.log(JSON.stringify(loadServerConfig().classroomReaderUrls || []))') && TLDA_CLASSROOM_PUBLICATION_MANIFEST=\$(TLDA_CONFIG_DIR='$DATA/preview-store/config' node --input-type=module -e 'import { loadServerConfig } from \"./shared/config.mjs\"; process.stdout.write(loadServerConfig().classroomPublicationManifest || \"\")') && export TLDA_CLASSROOM_READER_URLS TLDA_CLASSROOM_PUBLICATION_MANIFEST && PORT=5179 TLDA_CLASSROOM_DB='$DATA/preview-store/config/classroom.db' TLDA_CLASSROOM_FILES_DIR='$DATA/preview-store/projects' TLDA_CLASSROOM_ROOMS_DIR='$DATA/preview-store/projects' exec node --import tsx server/classroom-server.mjs --i-am-tlda-cli" \
     5179
 elif owns_listener preview; then
   launch preview "unified-server.mjs --i-am-tlda-cli (preview)" \

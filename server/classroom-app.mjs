@@ -24,11 +24,15 @@ import { readDocumentManifest } from './lib/document-manifest.mjs'
 import { classroomRecordingCourse } from './lib/classroom-recording-access.mjs'
 import { createClassroomAudioMaterializer } from './lib/recording-audio-clip.mjs'
 import { retainedRecordingSvg } from './lib/classroom-recorded-svg.mjs'
+import { classroomCommonRoomCourse } from './lib/classroom-publication-course.mjs'
 
 /** A Classroom-only process: explicit storage, existing persons and room schema. */
-export function createClassroomBackend({ database, filesRoot, roomsRoot, readerUrls = [], buildInfoPath }) {
+export function createClassroomBackend({ database, filesRoot, roomsRoot, readerUrls = [], buildInfoPath, publicationManifestPath = null }) {
   for (const [key, value] of Object.entries({ database, filesRoot, roomsRoot })) {
     if (typeof value !== 'string' || !isAbsolute(value)) throw new Error(`Classroom requires an explicit absolute ${key}`)
+  }
+  if (publicationManifestPath !== null && (typeof publicationManifestPath !== 'string' || !isAbsolute(publicationManifestPath))) {
+    throw new Error('Classroom publicationManifestPath must be an explicit absolute path')
   }
   const readers = classroomReaderUrls(readerUrls)
   // The existing operator gate remains separate from Classroom membership.
@@ -50,11 +54,16 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, readerU
     const overlay = studentOverlayRoomOwner(roomId)
     const document = (overlay?.bookRoomId || roomId).replace(/^doc-/, '')
     const principal = principalFor(req)
-    const courseId = classroomRecordingCourse(store, document, { room: roomId })
+    const resolution = overlay
+      ? { courseId: classroomRecordingCourse(store, document, { room: roomId }), reason: 'No stored private-room course owner' }
+      : classroomCommonRoomCourse(store, document, publicationManifestPath)
+    const courseId = resolution.courseId
+    if (!courseId) return { access: 'deny', reason: resolution.reason }
     const student = principal?.role === 'student' && store.getStudent(principal.studentId)
     const member = courseId && (store.isInstructorOf(principal, courseId)
       || (student?.active && student.courseId === courseId && principal.courseId === courseId))
-    return member ? roomAccessFor({ roomId, principal, classroomStore: store }) : 'deny'
+    const access = member ? roomAccessFor({ roomId, principal, classroomStore: store }) : 'deny'
+    return { access, reason: access === 'deny' ? 'This identity has no stored membership or permission for the annotation room' : null }
   }
   const readRecords = async roomId => {
     files.roomDirectory(roomId)
@@ -70,6 +79,7 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, readerU
     projectDir: files.projectDir, sourceDir: files.sourceDir,
     readerUrls: app.locals.classroomReaderUrls,
     resolvePrincipal: req => principalFor(req),
+    roomAccess,
     resolveSubmissionBuild: files.submissionBuild,
     readRoomRecords: readRecords,
     listFeedbackRooms: async studentId => {
@@ -137,10 +147,12 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, readerU
   })
 
   const projects = express.Router()
+  const shapeReadPath = req => req.method === 'GET' && /^\/[^/]+\/shapes(?:\/at\/[^/]+)?$/.test(req.path)
   const recordingPath = path => /^\/recording(?:s|-drafts|-draft\/[A-Za-z0-9_-]+(?:\/(?:audio|svg-page))?|\/[A-Za-z0-9_-]+(?:\/(?:audio|svg-page|propose-interval|owner-interval|publish))?)?$/.test(path)
   projects.param('name', (req, res, next, name) => {
     try { files.documentName(name) } catch { return res.status(404).json({ error: 'Not found' }) }
-    if (!files.knownDocument(name) && !recordingPath(req.path.slice(req.path.indexOf('/', 1)))) return res.status(404).json({ error: 'Classroom document not found' })
+    if (!files.knownDocument(name) && !recordingPath(req.path.slice(req.path.indexOf('/', 1)))
+      && !(shapeReadPath(req) && classroomCommonRoomCourse(store, name, publicationManifestPath).declared)) return res.status(404).json({ error: 'Classroom document not found' })
     return next()
   })
   projects.get('/:name', async (req, res, next) => {
@@ -189,12 +201,14 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, readerU
   projects.use(recordings)
   projects.get('/:name/shapes', async (req, res) => {
     const roomId = `doc-${req.params.name}`
-    if (roomAccess(req, roomId) === 'deny') return res.status(403).json({ error: 'This annotation room is private' })
+    const decision = roomAccess(req, roomId)
+    if (decision.access === 'deny') return res.status(403).json({ error: decision.reason })
     return res.json(await getRoomRecords(roomId, req.query.type || null))
   })
   projects.get('/:name/shapes/at/:timestamp', async (req, res) => {
     const roomId = `doc-${req.params.name}`
-    if (roomAccess(req, roomId) === 'deny') return res.status(403).json({ error: 'This annotation room is private' })
+    const decision = roomAccess(req, roomId)
+    if (decision.access === 'deny') return res.status(403).json({ error: decision.reason })
     const timestamp = Number(req.params.timestamp)
     if (!Number.isSafeInteger(timestamp) || timestamp <= 0) return res.status(400).json({ error: 'Invalid timestamp (unix ms)' })
     return res.json(await getShapesAt(req.params.name, timestamp))
@@ -225,7 +239,7 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, readerU
       if (!req.query.classroomToken && !classroomSocketOriginAllowed(req)) return refuse('403 Forbidden')
       const roomId = decodeURIComponent(url.pathname.slice(6))
       files.roomDirectory(roomId)
-      const access = roomAccess(req, roomId)
+      const { access } = roomAccess(req, roomId)
       if (access === 'deny') return refuse('403 Forbidden')
       const room = await getOrCreateRoom(roomId)
       sync.handleUpgrade(req, socket, head, ws => room.handleSocketConnect({

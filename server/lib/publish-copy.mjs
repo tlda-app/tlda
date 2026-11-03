@@ -12,6 +12,7 @@ import { injectPublicationBridge } from './html-injector.mjs'
 import { injectFileAppSwitch } from './presentation-switch.mjs'
 import { markAppReaderShell } from './app-link-access.mjs'
 import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
+import { assertPreviewCourseDeclarationsUnchanged } from './classroom-publication-course.mjs'
 
 
 /**
@@ -359,6 +360,7 @@ export async function assemblePublishedSitePreview({ siteDir, into, distDir, con
  * moment. The same reason a transfer unpacks beside the served directory.
  */
 export async function swapPreviewCopyIntoPlace({ incoming, staticDir, renameImpl = rename }) {
+  assertPreviewCourseDeclarationsUnchanged(staticDir, incoming)
   const previous = `${staticDir}.previous`
   await rm(previous, { recursive: true, force: true })
   const hadStatic = existsSync(staticDir)

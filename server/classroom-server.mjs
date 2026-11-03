@@ -10,6 +10,7 @@ const backend = createClassroomBackend({
   database: process.env.TLDA_CLASSROOM_DB,
   filesRoot: process.env.TLDA_CLASSROOM_FILES_DIR,
   roomsRoot: process.env.TLDA_CLASSROOM_ROOMS_DIR,
+  publicationManifestPath: process.env.TLDA_CLASSROOM_PUBLICATION_MANIFEST || null,
   readerUrls: JSON.parse(process.env.TLDA_CLASSROOM_READER_URLS || '[]'),
   buildInfoPath: fileURLToPath(new URL('./build-info.json', import.meta.url)),
 })
