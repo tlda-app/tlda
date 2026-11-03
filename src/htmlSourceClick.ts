@@ -6,10 +6,11 @@ export function attachHtmlSourceClick(doc: Document, projectName: string, source
     if (event.button !== 0 || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
     const target = event.target as Element | null
     if (!target?.closest || target.closest('input,textarea,select,[contenteditable="true"]')) return
+    const block = target.closest<HTMLElement>('[data-source-line], [id^="line-"]')
+    if (!block && target.closest('a[href]')) return
     event.preventDefault()
     event.stopImmediatePropagation()
     const fail = (reason: string) => window.alert(`Could not open this passage in the source editor (${projectName}, ${sourceFile || 'source file unavailable'}): ${reason}`)
-    const block = target.closest<HTMLElement>('[data-source-line], [id^="line-"]')
     if (!block) {
       fail('The clicked passage has no source location in this rendered document.')
       return
