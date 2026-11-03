@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createDocumentReader } from './document-reader.mjs';
 
-const project = 'georgia-oct29';
-const sourceFile = 'decks/georgia-oct29.qmd';
-const pageFile = 'decks/georgia-oct29.html';
+const project = 'reader-selection-example';
+const sourceFile = 'decks/presentation.qmd';
+const pageFile = 'decks/presentation.html';
 const metadataUrl = `/api/projects/${project}?include=page-info`;
 
 function projectInfo({ documentRoots = [{ path: sourceFile, format: 'slides' }], pageInfo = [
@@ -28,8 +28,8 @@ function readerFor(info) {
 for (const [description, selector, documentRoots] of [
   ['file with an exact declared source path', { file: sourceFile }, [{ path: sourceFile }]],
   ['deckFile with an exact declared source path', { deckFile: sourceFile }, [sourceFile]],
-  ['file with a unique bare source name', { file: 'georgia-oct29.qmd' }, [{ path: sourceFile }]],
-  ['deckFile with a unique bare source name', { deckFile: 'georgia-oct29.qmd' }, [{ path: sourceFile }]],
+  ['file with a unique bare source name', { file: 'presentation.qmd' }, [{ path: sourceFile }]],
+  ['deckFile with a unique bare source name', { deckFile: 'presentation.qmd' }, [{ path: sourceFile }]],
 ]) {
   test(`view resolves ${description} to its built page`, async () => {
     const { reader, requests } = readerFor(projectInfo({ documentRoots }));
