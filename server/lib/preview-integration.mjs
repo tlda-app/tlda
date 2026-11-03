@@ -468,6 +468,97 @@ export async function readPreviewSelection({ courseDir, courseProject = 'index',
   return { courseDir, spec }
 }
 
+const PREVIEW_WORKDIR_PREFIX = 'tlda-preview-integration-'
+const PREVIEW_WORKDIR_NAME = new RegExp(`^${PREVIEW_WORKDIR_PREFIX}\\d+-\\d+$`)
+/** The run's own ownership claim, held inside the tree it owns. */
+export const PREVIEW_WORKDIR_LOCK_TARGET = 'owner'
+/** Written at creation when TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR=1. */
+export const PREVIEW_WORKDIR_KEPT_MARKER = 'kept-deliberately'
+/** Same staleness the state lock above uses, kept fresh by the same updater. */
+export const PREVIEW_WORKDIR_STALE_MS = 120000
+const PREVIEW_WORKDIR_UPDATE_MS = 15000
+
+/**
+ * Take a staging directory and hold it for as long as this run lives.
+ *
+ * Interruption is the case that matters: a SIGKILL or a lost supervisor
+ * unwinds nothing, so the `finally` that used to be the only cleanup never
+ * runs and a multi-gigabyte tree is stranded. The claim is therefore a lock
+ * with an mtime updater, the same mechanism the state lock above and
+ * `scripts/imac-role/role-client-refresh.mjs` already rely on: while this
+ * process lives the lock is fresh, and when it dies the lock goes stale on its
+ * own. That is what lets `sweepPreviewWorkDirs` tell an abandoned tree from a
+ * long run without guessing from the directory's name, whose `Date.now()`
+ * stamp says only when a run started and nothing about whether it is still
+ * going.
+ */
+export async function claimPreviewWorkDir(workRoot, { log = console.log } = {}) {
+  const workDir = join(workRoot, `${PREVIEW_WORKDIR_PREFIX}${Date.now()}-${Math.floor(Math.random() * 1e6)}`)
+  mkdirSync(workDir, { recursive: true })
+  const kept = process.env.TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR === '1'
+  // Marked at creation rather than at cleanup. The variable exists so a
+  // staging tree can be retained as evidence, and an interrupted run is
+  // exactly the case somebody would want to look at, so the mark cannot wait
+  // for an exit path the interruption skips.
+  if (kept) writeFileSync(join(workDir, PREVIEW_WORKDIR_KEPT_MARKER), `${new Date().toISOString()}\n`)
+  const release = await lockfile.lock(join(workDir, PREVIEW_WORKDIR_LOCK_TARGET), {
+    realpath: false, stale: PREVIEW_WORKDIR_STALE_MS, update: PREVIEW_WORKDIR_UPDATE_MS,
+    // The lock sits inside the tree it owns, so anything that removes the tree
+    // removes the lock with it. Report it; it is not a reason to fail a run.
+    onCompromised: error => log(`[preview-integration] staging claim on ${workDir} ended early: ${error?.message || error}`),
+  })
+  return {
+    workDir,
+    /** Ends this run's claim, then clears the tree unless it was kept. */
+    async release() {
+      await release().catch(() => {})
+      if (kept) log(`[preview-integration] work dir kept: ${workDir}`)
+      else await rm(workDir, { recursive: true, force: true })
+    },
+  }
+}
+
+/**
+ * Remove the staging trees no run owns any more.
+ *
+ * Three populations live under the work root: an active run, whose claim is
+ * fresh; one deliberately kept, which carries its marker; and one stranded by
+ * an interrupted run, which has neither. Only the third is removed. Age is
+ * never consulted, because a long run, an abandoned one and a kept one all
+ * look the same by name.
+ *
+ * Reporting, not throwing: a run that cannot reclaim an old tree should still
+ * deliver the preview.
+ */
+export async function sweepPreviewWorkDirs(workRoot, { log = console.log } = {}) {
+  const swept = []
+  let entries
+  try {
+    entries = readdirSync(workRoot, { withFileTypes: true })
+  } catch (error) {
+    log(`[preview-integration] staging sweep read nothing under ${workRoot}: ${error?.message || error}`)
+    return swept
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !PREVIEW_WORKDIR_NAME.test(entry.name)) continue
+    const workDir = join(workRoot, entry.name)
+    try {
+      if (existsSync(join(workDir, PREVIEW_WORKDIR_KEPT_MARKER))) continue
+      const held = await lockfile.check(join(workDir, PREVIEW_WORKDIR_LOCK_TARGET),
+        { realpath: false, stale: PREVIEW_WORKDIR_STALE_MS })
+      if (held) continue
+      await rm(workDir, { recursive: true, force: true })
+      swept.push(workDir)
+    } catch (error) {
+      log(`[preview-integration] left staging directory ${workDir} in place: ${error?.message || error}`)
+    }
+  }
+  if (swept.length) {
+    log(`[preview-integration] reclaimed ${swept.length} staging ${swept.length === 1 ? 'directory' : 'directories'} no run owns: ${swept.join(', ')}`)
+  }
+  return swept
+}
+
 /**
  * Link the current member artifacts, install both halves, and deliver the
  * tree when it differs from what is serving. All inputs are explicit paths
@@ -537,7 +628,9 @@ export async function runPreviewIntegration({
     try { declaredEntries = declaredEntriesOfRevision(courseDir) } catch (error) {
       log(`[preview-integration] chapter levels unavailable (${error?.message || error}); linking without them`)
     }
-    const workDir = join(workRoot, `tlda-preview-integration-${Date.now()}-${Math.floor(Math.random() * 1e6)}`)
+    // Reclaim what interrupted runs stranded here before staging gigabytes more.
+    await sweepPreviewWorkDirs(workRoot, { log })
+    const { workDir, release: releaseWorkDir } = await claimPreviewWorkDir(workRoot, { log })
     const linkedDir = join(workDir, 'linked')
     const linkedBookDir = join(linkedDir, '_book')
     let report
@@ -620,8 +713,7 @@ export async function runPreviewIntegration({
       log(`[preview-integration] delivered ${sent.files} changed file(s), root ${sent.rootSha256.slice(0, 12)}${clientPreserved ? ', installed client/config preserved' : ''}`)
       return { delivered: true, root: sent.rootSha256, files: sent.files, members: prepared.linkedMembers, skipped, landingLinksNotCarried: staticHalf.missingLinks }
     } finally {
-      if (process.env.TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR === '1') log(`[preview-integration] work dir kept: ${workDir}`)
-      else await rm(workDir, { recursive: true, force: true })
+      await releaseWorkDir()
     }
   }
 }
