@@ -4887,10 +4887,10 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   bottom: -20px !important;
   z-index: 4;
   border: 0;
-  background: transparent;
-  color: var(--text-dim, #8888a0);
+  background: var(--surface, #161625);
+  color: var(--text-bright, #c0c0d4);
   font: calc(var(--fleet-base-font, 11px) * 0.909091)/1.2 "SF Mono", Menlo, Monaco, "Courier New", monospace;
-  opacity: var(--ui-tone-rest);
+  opacity: 1;
 }
 .fleet-source-editor .cm-vim-panel {
   min-height: 16px;
