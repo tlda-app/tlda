@@ -97,7 +97,8 @@ import { initProjectStore, listProjects, readProject, updateProject, getProjects
 import { projectRevisionStatus } from './lib/source-lifecycle.mjs'
 import { createSourceGitStore } from './lib/source-git-store.mjs'
 import { sendDaemonHelloProjectHeads } from './lib/daemon-hello-project-heads.mjs'
-import { bookNeighboursForMember, deriveBookCollections } from './lib/book-collections.mjs'
+import { bookNeighboursForMember, configuredPrimaryBook, deriveBookCollections } from './lib/book-collections.mjs'
+import { courseLocationWarnings } from './lib/course-location-warning.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, describeStuckEntry, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner, staleSourceSyncEntries } from './lib/source-sync-conflicts.mjs'
 import { createSourceRoomDaemon, sourceRoomDaemonKey } from './lib/source-room-daemon.mjs'
 import { requireTeachingOperation } from '../shared/teaching-guard.mjs'
@@ -3787,6 +3788,29 @@ onGlobalEvent(async (event) => {
   }
   if (event?.type === 'build-card' && fleetStore && event.name) {
     const { name: docName, hash, summary, lintFindings = [], mirrorFailed, buildFailed, katexError, errors = [], warnings = [], lastMirrorSuccess, lastBuildSuccess, buildFiles, editedBy } = event
+    let cardWarnings = warnings
+    if (!buildFailed) {
+      try {
+        const courseWarnings = await courseLocationWarnings({
+          project: docName, primaryBook: configuredPrimaryBook(),
+          outputRoot: join(PROJECTS_DIR, docName, 'output'),
+          checkLocation: async (project, courseProject) => {
+            const courseBindings = sourceBindingsForProject(courseProject)
+            const comparable = sourceBindingsForProject(project).filter(binding =>
+              daemonConnections.has(binding.daemonKey)
+              && courseBindings.some(course => course.daemonKey === binding.daemonKey))
+            if (comparable.length !== 1) return null
+            return sendDaemonEphemeral(comparable[0].daemonKey, 'project-course-location',
+              { project, courseProject }, { timeoutMs: 5000 })
+          },
+        })
+        cardWarnings = [...warnings, ...courseWarnings]
+      } catch (error) {
+        // Optional diagnostic failure, including an older daemon, must not
+        // suppress the existing terminal build card or change its result.
+        console.warn(`[build:${docName}@${hash}] course location warning unavailable: ${error.message}`)
+      }
+    }
     const text = buildFailed
       ? `❌ Build failed — ${docName}: ${buildFailed}`
       : mirrorFailed
@@ -3804,7 +3828,7 @@ onGlobalEvent(async (event) => {
       buildFailed: buildFailed || null,
       katexError: katexError || null,
       errors,
-      warnings,
+      warnings: cardWarnings,
       lastMirrorSuccess: lastMirrorSuccess || null,
       lastBuildSuccess: lastBuildSuccess || null,
       buildFiles: buildFiles || null,

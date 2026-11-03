@@ -60,6 +60,7 @@ import { createDaemonBrokerTransport } from '../daemon/broker-transport.mjs'
 import { createTransportProgress } from '../daemon/transport-progress.mjs'
 import { redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { createSourceTimingLog } from '../shared/source-timing-log.mjs'
+import { courseSourceLocation } from '../shared/course-source-location.mjs'
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs'
 import fs from 'fs'
 import path from 'path'
@@ -2504,6 +2505,8 @@ machineRpc.register({
     const binding = sourceSync.bindingRecords().find(item => item.project === project)
     return { sourceDir, directoryName: path.basename(sourceDir), bindingId: binding.bindingId }
   },
+  'project-course-location': ({ project, courseProject }) => courseSourceLocation(
+    sourceSync.getSourceDir(project), sourceSync.getSourceDir(courseProject)),
   'project-source-rename-directory': rpcRenameProjectDirectory,
 })
 
