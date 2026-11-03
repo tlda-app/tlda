@@ -1,12 +1,12 @@
 #!/bin/sh
 # tlda pre-commit hook: the main-branch guard, then the suppression lint.
 #
-# MAIN-BRANCH GUARD. main moves only by merging in a branch, never by
-# direct commits — agents committing on main in shared checkouts collide,
-# and a direct commit is how that starts. On main, any commit made without
-# MERGE_HEAD is refused with the landing ritual below. Allowed: merge
-# landings (`git merge --no-ff <branch>` from main), commits on any other
-# branch, detached-HEAD work. Genuine emergency bypass:
+# MAIN-BRANCH GUARD. Do branch work in an isolated worktree. Rebase the
+# branch onto current main, then land it by fast-forward; if it will not
+# fast-forward, rebase again. Direct commits on main in shared checkouts
+# collide, so any commit on main without MERGE_HEAD is refused with the
+# instructions below. Other branches and detached-HEAD work remain allowed.
+# Genuine emergency bypass:
 # `git commit --no-verify` — a non-merge landing is still refused at
 # deploy time on repos with a deploy gate.
 #
@@ -26,18 +26,21 @@ if [ "$branch" = "main" ] && [ ! -e "$(git rev-parse --git-dir 2>/dev/null)/MERG
 
   ✗ direct commit to main is blocked
 
-    main moves only by merging in a branch:
+    main moves only by fast-forwarding a rebased branch:
 
-        git checkout -b <branch>   # do the work there, commit freely
-        git checkout main
-        git merge --no-ff <branch>  # the landing; this is the commit main gets
+        git worktree add -b <branch> <path> main
+        # make changes and commit in that worktree
+        git rebase main
+
+    Then use the repository's coordinated fast-forward landing path. If it
+    will not fast-forward, rebase again. Do not use --no-ff or cherry-pick.
 
     To undo a landing, revert it on a branch and merge that; main is
     never rewound. Genuine emergency bypass: git commit --no-verify
     (a non-merge landing is still refused at deploy time on repos
     with a deploy gate).
 
-    AGENTS.md § ONE VERSION. ONE LOCATION.
+    AGENTS.md § Repository workflow
 
 EOF
   exit 1
