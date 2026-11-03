@@ -224,7 +224,7 @@ support preserves the executor's configured HTTP(S) proxy and NO_PROXY policy;
 the client never retries via an alternate route. Set the non-secret origin:
 
 ```sh
-export TLDA_FLEET_SERVER='https://main.example.ts.net'
+export TLDA_FLEET_SERVER='https://<owner-supplied-host>.ts.net'
 node --use-env-proxy scripts/cloud-fleet.mjs check --server "$TLDA_FLEET_SERVER"
 ```
 
@@ -236,6 +236,16 @@ are separate checks.
 
 For tool calls, inject `TLDA_HOSTED_TOKEN`, `TLDA_HOSTED_RECIPIENT` and
 `TLDA_HOSTED_THREAD_ID`. Each command checks the trusted binding before work:
+
+Legacy Codex Cloud secrets are available to setup scripts but are removed before
+the agent phase. The finite client reads `TLDA_HOSTED_TOKEN` at runtime, so the
+owner must provide it through a supported agent-phase secret path; never cache
+the token in a file. Current Codex Cloud supports task-time environment
+variables and proxy-substituted network secrets for allowed HTTPS requests. Use
+a path compatible with the client's `--use-env-proxy` request; if the selected
+host cannot supply the token at runtime, do not use the finite CLI. See
+[Codex Cloud (Legacy) environment secrets](https://learn.chatgpt.com/docs/environments/cloud-environment)
+and [current Codex Cloud environment variables and network secrets](https://learn.chatgpt.com/docs/environments/cloud-environments).
 
 ```sh
 node --use-env-proxy scripts/cloud-fleet.mjs binding --server "$TLDA_FLEET_SERVER"
