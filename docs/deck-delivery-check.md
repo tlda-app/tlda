@@ -62,9 +62,12 @@ or block a person from reading, editing, or building a deck.
   included in width and geometry measurements. A row spanning half the slide
   width or less fails; side-by-side visuals in one row are measured together by
   their visible bounds.
+- The reader's existing picture-order warning is a delivery violation in every
+  captured state. Each picture must appear above visible slide text. Text
+  intrinsic to an SVG or canvas graphic is excluded; separately rendered text,
+  including headings and captions, remains part of the position measurement.
 - The reader reports measured slide overflow, text wrapping, and visible bullet
-  counts. It reports bullet counts for human review without applying an
-  unsettled automatic threshold.
+  counts. This general check does not apply deck-specific bullet-count limits.
 
 ## Limits
 
@@ -81,5 +84,9 @@ The rendered check evaluates captured states at the recorded build revision.
 It does not judge mathematical correctness, story quality, or whether a rare
 exception is justified. Sentence boundaries in math-heavy slide text are not
 reliable enough for an automatic sentence count, so producers and reviewers
-still apply that part of the two-sentence rule. County-specific legend and
-axis-label directions are not global checks.
+still apply that part of the two-sentence rule. Deck-specific bullet-count
+limits are not global checks. County-specific legend and axis-label directions
+are not global checks. The current measurement-completeness flag does not
+require visible-text rectangles. If a capture lacks that geometry, it may
+produce no picture-order warning without measuring the rule; this check enforces
+the captured warnings and does not certify that text geometry was available.

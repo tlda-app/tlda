@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { checkDeckSource, checkDeckStates, formatDeckDeliveryCheck } from './deck-delivery-check.mjs'
+import { pictureOrderWarnings } from '../../src/linearizeDeckExport.ts'
 
 function themeIssues(code) {
   return checkDeckSource({
@@ -18,11 +19,11 @@ function picture(kind, index, x, y, width, height, elementIdentity = index) {
     figureIndex: kind === 'figure' ? index : null,
     pictureIndex: index,
     elementIdentity,
-    layoutRect: { x, y, width, height },
+    layoutRect: { x, y, width, height, left: x, right: x + width, top: y, bottom: y + height },
   }
 }
 
-function state(frame, pictures, figureFragmentText = []) {
+function state(frame, pictures, figureFragmentText = [], { warnings = [], visibleTextFragments = [] } = {}) {
   return {
     slideIndex: 1,
     frame,
@@ -30,8 +31,9 @@ function state(frame, pictures, figureFragmentText = []) {
     ruleEvidence: {
       complete: true,
       blocks: [],
+      warnings,
       pictures,
-      visibleTextFragments: [],
+      visibleTextFragments,
       figureFragmentText,
       boldText: [],
       overflowPx: 0,
@@ -128,6 +130,46 @@ test('measured equation text inside a figure fragment fails the figure-only rule
     states: [state(1, [picture('figure', 1, 50, 50, 900, 200)], [{ index: '1', text: 'x = 2' }])],
   })
   assert.ok(result.issues.some(issue => issue.rule === 'figure-fragments' && issue.kind === 'violation'))
+})
+
+test('an existing rendered picture-order warning fails every affected replacement state', () => {
+  const visual = picture('figure', 1, 50, 140, 900, 240, 22)
+  const warning = pictureOrderWarnings([{ top: 10, bottom: 20 }], [visual])[0]
+  assert.equal(warning, 'WARNING: Picture 1 is not above all text on this slide.')
+  const result = checkDeckStates({
+    slides: [{ index: 0, frames: 2 }],
+    states: [
+      state(1, [visual], [], { warnings: [warning], visibleTextFragments: [{ index: 'index:0', tag: 'p', text: 'First explanation' }] }),
+      state(2, [visual], [], { warnings: [warning], visibleTextFragments: [{ index: 'index:1', tag: 'p', text: 'Replacement explanation' }] }),
+    ],
+  })
+  const findings = result.issues.filter(issue => issue.rule === 'figure-order')
+  assert.deepEqual(findings.map(issue => issue.where), ['slide 1 frame 1', 'slide 1 frame 2'])
+  assert.ok(findings.every(issue => issue.kind === 'violation' && issue.message.includes(warning)))
+})
+
+test('correctly ordered replacement text can share a stable figure without a position finding', () => {
+  const visual = picture('figure', 1, 50, 40, 900, 240, 22)
+  const firstWarnings = pictureOrderWarnings([{ top: 300, bottom: 320 }], [visual])
+  const secondWarnings = pictureOrderWarnings([{ top: 340, bottom: 360 }], [visual])
+  assert.deepEqual(firstWarnings, [])
+  assert.deepEqual(secondWarnings, [])
+  const result = checkDeckStates({
+    slides: [{ index: 0, frames: 2 }],
+    states: [
+      state(1, [visual], [], { warnings: firstWarnings, visibleTextFragments: [{ index: 'index:0', tag: 'p', text: 'First explanation' }] }),
+      state(2, [visual], [], { warnings: secondWarnings, visibleTextFragments: [{ index: 'index:1', tag: 'p', text: 'Replacement explanation' }] }),
+    ],
+  })
+  assert.deepEqual(result.issues.filter(issue => issue.rule === 'figure-order' || issue.rule === 'figure-geometry'), [])
+})
+
+test('missing picture-order evidence cannot produce a clean rendered-measurement result', () => {
+  const missingWarningEvidence = state(1, [picture('figure', 1, 50, 40, 900, 240)])
+  delete missingWarningEvidence.ruleEvidence.warnings
+  const result = checkDeckStates({ slides: [{ index: 0, frames: 1 }], states: [missingWarningEvidence] })
+  assert.ok(result.issues.some(issue => issue.kind === 'missing-proof' && issue.rule === 'rendered-measurements'))
+  assert.equal(result.observations.measuredStates, 0)
 })
 
 test('standalone path-only math evidence fails the figure-only rule', () => {

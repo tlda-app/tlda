@@ -856,16 +856,20 @@ export function checkDeckStates({ slides, states }) {
     for (const state of slideStates) {
       const label = `slide ${slideNumber} frame ${state.frame}`
       const evidence = state.ruleEvidence
-      if (!evidence || !Array.isArray(evidence.blocks) || !Array.isArray(evidence.pictures)
+      if (!evidence || !Array.isArray(evidence.blocks) || !Array.isArray(evidence.warnings) || !Array.isArray(evidence.pictures)
         || !Array.isArray(evidence.visibleTextFragments) || !Array.isArray(evidence.figureFragmentText)
         || !Array.isArray(evidence.boldText)
         || !Number.isFinite(evidence.overflowPx) || !Number.isFinite(evidence.overflowXPx)
         || evidence.complete !== true) {
-        issues.push({ kind: 'missing-proof', rule: 'rendered-measurements', where: label, message: 'This capture lacks the text, fragment nesting, figure geometry, bold, or overflow measurements required by the delivery check.' })
+        issues.push({ kind: 'missing-proof', rule: 'rendered-measurements', where: label, message: 'This capture lacks the text, picture-order, fragment nesting, figure geometry, bold, or overflow measurements required by the delivery check.' })
         priorFigureSlots = null
         continue
       }
       observations.measuredStates++
+      for (const warning of evidence.warnings) {
+        if (typeof warning !== 'string' || !/^WARNING: Picture \d+ is not above all text on this slide\.$/.test(warning)) continue
+        issues.push({ kind: 'violation', rule: 'figure-order', where: label, message: `${warning} The reader measured visible layout; text intrinsic to SVG or canvas graphics is excluded.` })
+      }
       const currentGroups = groupTextFragments(evidence.visibleTextFragments)
       const multiIndex = [...currentGroups.keys()]
       if (multiIndex.length > 1) {
