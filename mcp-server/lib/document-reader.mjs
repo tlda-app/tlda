@@ -61,11 +61,38 @@ async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, p
   if (eligible.length === 0) {
     throw new Error(`deck: project "${projectName}" has no slides deck page (format: ${info?.format || 'unknown'}).`);
   }
+  const describeEligible = pages => pages.map(page => {
+    const sourceFile = typeof page?.source?.file === 'string' ? page.source.file : null;
+    return `${JSON.stringify(page?.file)} (source: ${JSON.stringify(sourceFile)})`;
+  }).join(', ');
   let entry;
   if (deckFile !== undefined) {
     entry = eligible.find(p => p?.file === deckFile);
     if (!entry) {
-      throw new Error(`deck: project "${projectName}" has no eligible deck file ${JSON.stringify(deckFile)} (eligible: ${eligible.map(p => JSON.stringify(p?.file)).join(', ')}).`);
+      const declaredRoots = [...new Set((Array.isArray(info?.documentRoots) ? info.documentRoots : [])
+        .map(root => typeof root === 'string' ? root : root?.path)
+        .filter(root => typeof root === 'string' && root))];
+      let matchingRoots = [];
+      if (declaredRoots.includes(deckFile)) {
+        matchingRoots = [deckFile];
+      } else if (typeof deckFile === 'string' && !deckFile.includes('/') && !deckFile.includes('\\')) {
+        matchingRoots = declaredRoots.filter(root => path.posix.basename(root) === deckFile);
+      }
+
+      if (matchingRoots.length > 1) {
+        const matchingPages = eligible.filter(page => matchingRoots.includes(page?.source?.file));
+        throw new Error(`deck: source basename ${JSON.stringify(deckFile)} is ambiguous in project "${projectName}" (matching document roots: ${matchingRoots.map(root => JSON.stringify(root)).join(', ')}; eligible pages and sources: ${describeEligible(matchingPages) || 'none'}).`);
+      }
+      if (matchingRoots.length === 1) {
+        const matchingPages = eligible.filter(page => page?.source?.file === matchingRoots[0]);
+        if (matchingPages.length > 1) {
+          throw new Error(`deck: source root ${JSON.stringify(matchingRoots[0])} matches multiple eligible deck pages (eligible pages and sources: ${describeEligible(matchingPages)}).`);
+        }
+        entry = matchingPages[0];
+      }
+      if (!entry) {
+        throw new Error(`deck: project "${projectName}" has no eligible deck file ${JSON.stringify(deckFile)} (eligible pages and source roots: ${describeEligible(eligible)}).`);
+      }
     }
   } else if (eligible.length > 1) {
     throw new Error(`deck: project "${projectName}" holds ${eligible.length} eligible decks; pass deckFile to select one: ${eligible.map(p => JSON.stringify(p?.file)).join(', ')}.`);
