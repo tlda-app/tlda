@@ -122,7 +122,7 @@ const handoffWake = createDaemonWakeCore({
 const handoff = await handoffWake({ fleet_id: 'fleet:handoff' })
 assert.equal(handoff.resumed, true)
 assert.equal(handoff.alreadyAlive, undefined)
-assert.equal(handoffResumes, 2)
+assert.equal(handoffResumes, 1, 'the launched runtime becomes ready after the delay and must be confirmed without another launch')
 
 const unreadyNotifyWake = createDaemonWakeCore({
   store: {

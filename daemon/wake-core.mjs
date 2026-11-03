@@ -192,7 +192,15 @@ export function createDaemonWakeCore({
     // resume that had just produced one. The store is only written after
     // confirmation, which is why the freshest facts have to be carried here.
     let latestProcess = facts.processState || null
+    let launchReturnedProcess = false
     for (let attempt = 0; attempt < attempts; attempt += 1) {
+      // A process returned by this request may become ready during the retry
+      // delay. Confirm it before another launch can count it against the cap.
+      if (launchReturnedProcess) {
+        runtimeConfirmed = await confirmRuntime({ ...facts, processState: latestProcess })
+        if (runtimeConfirmed) break
+      }
+      launchReturnedProcess = false
       params.onLifecycleEvent?.('wake-attempt', {
         local_agent_id: facts.mintId,
         fleet_id: facts.fleetId || null,
@@ -201,7 +209,10 @@ export function createDaemonWakeCore({
       })
       try {
         const attemptResult = await resumeSession(facts, params)
-        if (attemptResult?.tmux_session || attemptResult?.tmuxSession) latestProcess = attemptResult
+        if (attemptResult?.tmux_session || attemptResult?.tmuxSession) {
+          latestProcess = attemptResult
+          launchReturnedProcess = true
+        }
         if (!resumed) resumed = attemptResult
         resumeError = null
       } catch (error) {
