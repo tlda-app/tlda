@@ -39,7 +39,7 @@ function item(t) {
   }
   const edit = (completedBook, link = linkSource) => editCompletedBookItem({ project: 'chapter', completedBook,
     projectMetadata: { name: 'chapter', documentRoots: [{ path: 'chapter.qmd' }] }, sourceSync, linkSource: link })
-  return { course, checkout, bindings, itemHead, acceptedRevision, complete, edit }
+  return { course, checkout, bindings, sourceSync, itemHead, acceptedRevision, complete, edit }
 }
 
 test('completion refuses unmerged or dirty work without changing it', async t => {
@@ -59,6 +59,18 @@ test('completion refuses a branch commit the accepted source does not contain', 
   git(i.checkout, 'commit', '-qam', 'unsubmitted')
   git(i.course, 'merge', '--ff-only', 'tlda/chapter')
   await assert.rejects(i.complete(), /has commits not contained in accepted source/)
+})
+
+test('completion refuses accepted work the item branch does not carry', async t => {
+  const i = item(t)
+  git(i.course, 'merge', '--ff-only', 'tlda/chapter')
+  // A browser edit accepted after the branch head: it descends from the
+  // accepted revision that contains the head, but its file never reached the branch.
+  const blob = execFileSync('git', ['-C', i.course, 'hash-object', '-w', '--stdin'], { input: '# Edited in the browser\n', encoding: 'utf8' }).trim()
+  const tree = execFileSync('git', ['-C', i.course, 'mktree'], { input: `100644 blob ${blob}\tchapter.qmd\n`, encoding: 'utf8' }).trim()
+  const browserEdit = git(i.course, 'commit-tree', tree, '-p', i.acceptedRevision, '-m', 'tlda project revision')
+  await assert.rejects(inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: browserEdit, sourceSync: i.sourceSync }),
+    /has 1 file\(s\) that item branch tlda\/chapter at .* does not carry: chapter\.qmd/)
 })
 
 test('explicit Edit recreates the removed clean worktree on its retained branch', async t => {

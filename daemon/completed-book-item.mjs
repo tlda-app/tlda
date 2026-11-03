@@ -4,7 +4,9 @@ import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
-const git = async (cwd, ...args) => (await run('git', ['-C', cwd, ...args])).stdout.trim()
+const git = async (cwd, ...args) => (await run('git', ['-C', cwd, ...args], { maxBuffer: 64 * 1024 * 1024 })).stdout.trim()
+const treeEntries = async (cwd, revision) => new Map((await git(cwd, 'ls-tree', '-r', '-z', revision)).split('\0').filter(Boolean)
+  .map(line => { const tab = line.indexOf('\t'); return [line.slice(tab + 1), line.slice(0, tab).split(' ')[2]] }))
 
 async function courseCheckout(sourceSync, book) {
   const sourceDir = sourceSync.getSourceDir(book)
@@ -31,6 +33,14 @@ export async function inspectCompletedBookItem({ project, book, acceptedRevision
   // was formed from as a parent, so it contains the branch, never the reverse.
   await git(sourceDir, 'merge-base', '--is-ancestor', revision, acceptedRevision)
     .catch(() => { throw new Error(`${project}: item branch ${branch} at ${revision} has commits not contained in accepted source ${acceptedRevision}`) })
+  // The accepted tree holds the project's source files. A browser edit can be
+  // accepted after the branch head it descends from, so its files must also be
+  // what the item branch carries into course main.
+  const [accepted, item] = await Promise.all([treeEntries(sourceDir, acceptedRevision), treeEntries(sourceDir, revision)])
+  const unmerged = [...accepted].filter(([path, blob]) => item.get(path) !== blob).map(([path]) => path)
+  if (unmerged.length) {
+    throw new Error(`${project}: accepted source ${acceptedRevision} has ${unmerged.length} file(s) that item branch ${branch} at ${revision} does not carry: ${unmerged.slice(0, 5).join(', ')}${unmerged.length > 5 ? ', …' : ''}`)
+  }
   await git(sourceDir, 'merge-base', '--is-ancestor', revision, 'refs/heads/main')
     .catch(() => { throw new Error(`${project}: item branch ${branch} at ${revision} has not been merged into course main`) })
   return { book, branch, revision, courseBindingId: course.bindingId }
