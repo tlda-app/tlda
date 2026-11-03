@@ -438,6 +438,12 @@ async function main() {
             sourceLineIsHeading: meta.sourceLineIsHeading,
             png: pngName,
             box,
+            clip,
+            clone: {
+              x: origin.x, y: origin.y,
+              contentW: origin.contentW, contentH: origin.contentH,
+              scaleX: origin.scaleX, scaleY: origin.scaleY,
+            },
             ground,
           })
         } else {

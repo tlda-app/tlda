@@ -130,7 +130,14 @@ export interface LinearFrame {
   /** Addressed slide's box in clone-viewport CSS px at measure time, or null
    * when the bridge predates the field. A capture invoker clips to this box
    * and must refuse when it is not fully inside the viewport. */
-  slideBox: { x: number; y: number; w: number; h: number } | null
+  slideBox: {
+    x: number; y: number; w: number; h: number
+    /** Section rect height in clone CSS px, before capture overflow expansion. */
+    authoredHeight?: number
+    /** Unscaled section dimensions used by the bridge's expansion calculation. */
+    offsetHeight?: number
+    scrollHeight?: number
+  } | null
 }
 
 /** Per-frame capture metadata stashed for a headless invoker (hold mode). */
@@ -144,7 +151,7 @@ export interface LinearizeCaptureFrame {
   slideId: string
   frame: number
   totalFrames: number
-  slideBox: { x: number; y: number; w: number; h: number } | null
+  slideBox: LinearFrame['slideBox']
   cloneW: number
   cloneH: number
   /** Published only after capture release and the settled text remeasurement. */
@@ -368,11 +375,15 @@ async function measureFrame(driver: CloneDriver): Promise<{
 }
 
 function readSlideBox(data: { slideBox?: unknown }): LinearFrame['slideBox'] {
-  const box = data.slideBox as { x?: unknown; y?: unknown; w?: unknown; h?: unknown } | null | undefined
+  const box = data.slideBox as Partial<Record<'x' | 'y' | 'w' | 'h' | 'authoredHeight' | 'offsetHeight' | 'scrollHeight', unknown>> | null | undefined
   if (!box || typeof box !== 'object') return null
   const nums = [box.x, box.y, box.w, box.h].map(Number)
   if (nums.some(n => !Number.isFinite(n))) return null
-  return { x: nums[0], y: nums[1], w: nums[2], h: nums[3] }
+  const result: NonNullable<LinearFrame['slideBox']> = { x: nums[0], y: nums[1], w: nums[2], h: nums[3] }
+  for (const key of ['authoredHeight', 'offsetHeight', 'scrollHeight'] as const) {
+    if (typeof box[key] === 'number' && Number.isFinite(box[key])) result[key] = box[key]
+  }
+  return result
 }
 
 // A capture slide-goto is answered only after the addressed slide's images have

@@ -98,6 +98,29 @@ test('the report itself never scrolls: a report-time scroll would re-derive frag
   assert.ok(!fn.includes('scrollSlideForCapture'), 'reportFragmentState must not call the capture scroll helper')
 })
 
+test('capture reports retain authored height and expansion inputs beside the expanded box', () => {
+  const fn = extractFunction(extractBridge(), 'reportFragmentState')
+  for (const captureHold of [true, false]) {
+    const reports = []
+    const slide = {
+      querySelectorAll: () => [],
+      getBoundingClientRect: () => ({ left: 12, top: 100, width: 1264, height: 980 }),
+      offsetHeight: 1000,
+      scrollHeight: 1500,
+    }
+    const context = {
+      window: { parent: { postMessage: message => reports.push(message) } },
+      Reveal: { getCurrentSlide: () => slide, getIndices: () => ({ h: 9, v: 0 }) },
+      shapeId: 'capture', captureHold,
+    }
+    vm.runInNewContext(`${fn}\nreportFragmentState('geometry');`, context)
+    const box = JSON.parse(JSON.stringify(reports[0].slideBox))
+    assert.deepEqual(box, captureHold
+      ? { x: 12, y: 100, w: 1264, h: 1470, authoredHeight: 980, offsetHeight: 1000, scrollHeight: 1500 }
+      : { x: 12, y: 100, w: 1264, h: 980 })
+  }
+})
+
 test('fragment-goto in a capture clone scrolls before applying the fragment count, with a settle between', () => {
   const bridge = extractBridge()
   const start = bridge.indexOf("e.data.type === 'tlda-fragment-goto'")

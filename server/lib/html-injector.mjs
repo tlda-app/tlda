@@ -3106,6 +3106,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
             ? Math.max(rect.height, slide.scrollHeight * rect.height / slide.offsetHeight)
             : rect.height;
           slideBox = { x: rect.left, y: rect.top, w: rect.width, h: captureHeight };
+          if (captureHold) {
+            slideBox.authoredHeight = rect.height;
+            slideBox.offsetHeight = slide.offsetHeight;
+            slideBox.scrollHeight = slide.scrollHeight;
+          }
         }
       } catch (boxError) { slideBox = null; }
       window.parent.postMessage({
