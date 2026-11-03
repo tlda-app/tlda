@@ -264,7 +264,7 @@ function blockCheck(blocks) {
 
 test('a bullet that wraps fails and the failure names the words on each rendered line', () => {
   const { issues } = blockCheck([
-    { tag: 'li', id: null, text: 'The sampling distribution of the sample mean is approximately normal', lines: ['The sampling distribution of the', 'sample mean is approximately normal'] },
+    { tag: 'li', id: null, text: 'The sampling distribution of the sample mean is approximately normal', lines: ['The sampling distribution of the', 'sample mean is approximately normal'], reflowLines: [1] },
   ])
   const wrap = issues.filter(issue => issue.rule === 'text-wrapping')
   assert.equal(wrap.length, 1)
@@ -275,21 +275,21 @@ test('a bullet that wraps fails and the failure names the words on each rendered
 
 test('a bullet on one rendered line produces no wrapping failure', () => {
   const { issues } = blockCheck([
-    { tag: 'li', id: null, text: 'Averages vary less than observations', lines: ['Averages vary less than observations'] },
+    { tag: 'li', id: null, text: 'Averages vary less than observations', lines: ['Averages vary less than observations'], reflowLines: [] },
   ])
   assert.deepEqual(issues.filter(issue => issue.rule === 'text-wrapping'), [])
 })
 
 test('a slide heading that wraps fails like a bullet', () => {
   const { issues } = blockCheck([
-    { tag: 'h2', id: null, text: 'Why the bootstrap interval covers', lines: ['Why the bootstrap', 'interval covers'] },
+    { tag: 'h2', id: null, text: 'Why the bootstrap interval covers', lines: ['Why the bootstrap', 'interval covers'], reflowLines: [1] },
   ])
   assert.equal(issues.filter(issue => issue.rule === 'text-wrapping' && issue.kind === 'violation').length, 1)
 })
 
 test('a wrapped paragraph fails: the measurement already excludes display-math baselines, so a multi-line block wrapped', () => {
   const { issues } = blockCheck([
-    { tag: 'p', id: null, text: 'We estimate the treatment effect by comparing group averages', lines: ['We estimate the treatment effect', 'by comparing group averages'] },
+    { tag: 'p', id: null, text: 'We estimate the treatment effect by comparing group averages', lines: ['We estimate the treatment effect', 'by comparing group averages'], reflowLines: [1] },
   ])
   const wrap = issues.filter(issue => issue.rule === 'text-wrapping')
   assert.equal(wrap.length, 1)
@@ -301,14 +301,14 @@ test('a display-math paragraph reaches the check with no lines at all and raises
   // The browser measurement drops a display equation's baselines and emits no
   // block for an equation-only paragraph; this is the shape the check sees.
   const { issues } = blockCheck([
-    { tag: 'li', id: null, text: 'Parent point', lines: ['Parent point'] },
+    { tag: 'li', id: null, text: 'Parent point', lines: ['Parent point'], reflowLines: [] },
   ])
   assert.deepEqual(issues.filter(issue => issue.rule === 'text-wrapping'), [])
 })
 
 test('the wrapping report carries the break point rather than only a count', () => {
   const { issues, observations } = blockCheck([
-    { tag: 'li', id: null, text: 'One two three four five', lines: ['One two three', 'four five'] },
+    { tag: 'li', id: null, text: 'One two three four five', lines: ['One two three', 'four five'], reflowLines: [1] },
   ])
   const report = formatDeckDeliveryCheck({
     identity: { project: 'p', deckFile: 'd.qmd', sourceRevision: 'r', buildId: 'b', artifactId: 'a' },
@@ -318,5 +318,68 @@ test('the wrapping report carries the break point rather than only a count', () 
     totalSlides: 1,
   })
   assert.match(report, /deck_read check: FAIL/)
-  assert.match(report, /line 1 "One two three" \+ line 2 "four five"/)
+  assert.match(report, /line 1 "One two three" ran on to line 2 "four five"/)
+})
+
+test("an author's own line break is not wrapping", () => {
+  const { issues } = blockCheck([
+    { tag: 'p', id: null, text: 'Does n = 185 treated men give us enough power? No. Only 64% of intervals lie entirely above orange.',
+      lines: ['Does n = 185 treated men give us enough power?', 'No. Only 64% of intervals lie entirely above orange.'], reflowLines: [] },
+  ])
+  assert.deepEqual(issues.filter(issue => issue.rule === 'text-wrapping'), [])
+})
+
+test('a segment that breaks and also wraps reports the wrap and not the authored break', () => {
+  const { issues } = blockCheck([
+    { tag: 'p', id: null, text: 'Question here? Answer that is long enough to run past the edge of the slide',
+      lines: ['Question here?', 'Answer that is long enough to run', 'past the edge of the slide'], reflowLines: [2] },
+  ])
+  const wrap = issues.filter(issue => issue.rule === 'text-wrapping')
+  assert.equal(wrap.length, 1)
+  assert.equal(wrap[0].kind, 'violation')
+  assert.match(wrap[0].message, /line 2 "Answer that is long enough to run" ran on to line 3 "past the edge of the slide"/)
+  assert.doesNotMatch(wrap[0].message, /Question here\?/)
+})
+
+test('a reader that does not report reflow cannot pass a multi-line block as unwrapped', () => {
+  const { issues } = blockCheck([
+    { tag: 'p', id: null, text: 'Does n = 185 treated men give us enough power? No.',
+      lines: ['Does n = 185 treated men give us enough power?', 'No.'] },
+  ])
+  const found = issues.filter(issue => issue.rule === 'text-wrapping')
+  assert.equal(found.length, 1)
+  assert.equal(found[0].kind, 'missing-proof')
+  assert.match(found[0].message, /cannot be told from wrapping/)
+})
+
+test('the report separates wrapped blocks from blocks the author broke', () => {
+  const { issues, observations } = blockCheck([
+    { tag: 'p', id: null, text: 'Question? Answer.', lines: ['Question?', 'Answer.'], reflowLines: [] },
+    { tag: 'li', id: null, text: 'One two three four five', lines: ['One two three', 'four five'], reflowLines: [1] },
+  ])
+  const report = formatDeckDeliveryCheck({
+    identity: { project: 'p', deckFile: 'd.qmd', sourceRevision: 'r', buildId: 'b', artifactId: 'a' },
+    issues,
+    observations,
+    selection: { slides: [1], stateCount: 1, fullDeck: true },
+    totalSlides: 1,
+  })
+  assert.match(report, /1 text block\(s\) wrap past the edge/)
+  assert.match(report, /1 further multi-line block\(s\) break only where the author wrote a break/)
+  assert.match(report, /line 1 "Question\?" \+ line 2 "Answer\."/)
+})
+
+test('the summary names unclassified blocks instead of implying a measured zero', () => {
+  const { issues, observations } = blockCheck([
+    { tag: 'p', id: null, text: 'Question? Answer.', lines: ['Question?', 'Answer.'] },
+  ])
+  const report = formatDeckDeliveryCheck({
+    identity: { project: 'p', deckFile: 'd.qmd', sourceRevision: 'r', buildId: 'b', artifactId: 'a' },
+    issues,
+    observations,
+    selection: { slides: [1], stateCount: 1, fullDeck: true },
+    totalSlides: 1,
+  })
+  assert.match(report, /1 multi-line block\(s\) carry no reflow evidence so their wrapping is unknown/)
+  assert.doesNotMatch(report, /no text block occupies more than one rendered line/)
 })

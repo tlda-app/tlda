@@ -105,15 +105,20 @@ function measureLayout(source, { root, revealSlide = root, blocks = [], pictures
   return vm.runInNewContext(`(${source})(null, true)`, {
     Reveal: { getCurrentSlide: () => revealSlide },
     window: { location: { href: 'https://example.test/deck' } },
-    NodeFilter: { SHOW_TEXT: 4 },
+    NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 },
     getComputedStyle: element => element.style,
     document: {
       title: 'Measured deck',
       documentElement: root,
       body: { querySelectorAll: () => [] },
       querySelector: selector => selector === 'main' && revealSlide === null ? root : null,
-      createTreeWalker: container => {
-        const nodes = nodesByContainer.get(container) ?? []
+      // A walk that asks for elements as well as text gets the container's
+      // `walkNodes` when it has one: the same text nodes with its BR elements
+      // interleaved in document order. Containers without it keep returning
+      // text only, so every existing case walks exactly what it did before.
+      createTreeWalker: (container, whatToShow) => {
+        const wantsElements = ((whatToShow ?? 4) & 1) === 1
+        const nodes = (wantsElements && container?.walkNodes) || nodesByContainer.get(container) || []
         let index = 0
         return { nextNode: () => nodes[index++] ?? null }
       },
@@ -192,6 +197,8 @@ test('the browser measurement groups words by their rendered rows', () => {
     Math,
   })
 
+  // An ordinary (non-deck) request keeps exactly the keys it always had: no
+  // reflowLines, because only the deck measurement asks for that distinction.
   assert.deepEqual(JSON.parse(JSON.stringify(result.blocks)), [{
     tag: 'p',
     id: 'sentence',
@@ -935,4 +942,130 @@ test('a rendered line reads in slide order when inline math is collected after t
   assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks.map(block => block.lines))), [
     ['Does n = 185 treated men give us enough power?'],
   ])
+})
+
+test('an author\'s line break is reported as an authored boundary, and reflow within a segment is not', () => {
+  // Quarto renders a trailing backslash as BR. The two runs land on their own
+  // baselines exactly as a wrap would, so only document order distinguishes
+  // them. The third run continues the second by reflow, in the same segment.
+  const rect = (top, left, right) => ({ top, bottom: top + 10, left, right, width: right - left, height: 10 })
+  const questionText = layoutText('Does it have enough power?', null, [rect(10, 0, 300)])
+  const answerText = layoutText('No. Only 64% of intervals lie above orange', null, [rect(30, 0, 400)])
+  const runOnText = layoutText('on this slide', null, [rect(50, 0, 120)])
+  const questionOwner = layoutElement('span', { rect: rect(10, 0, 300) })
+  const answerOwner = layoutElement('span', { rect: rect(30, 0, 400) })
+  const runOnOwner = layoutElement('span', { rect: rect(50, 0, 120) })
+  const lineBreak = layoutElement('br', { rect: rect(20, 300, 300) })
+  const paragraph = layoutElement('p', { children: [questionOwner, lineBreak, answerOwner, runOnOwner] })
+  paragraph.textContent = 'Does it have enough power? No. Only 64% of intervals lie above orange on this slide'
+  paragraph.textNodes = [questionText, answerText, runOnText]
+  paragraph.walkNodes = [questionText, lineBreak, answerText, runOnText]
+  questionText.parentElement = questionOwner
+  answerText.parentElement = answerOwner
+  runOnText.parentElement = runOnOwner
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [paragraph],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [paragraph],
+    textNodes: [questionText, answerText, runOnText],
+  })
+
+  const block = JSON.parse(JSON.stringify(measured.blocks[0]))
+  assert.deepEqual(block.lines, [
+    'Does it have enough power?',
+    'No. Only 64% of intervals lie above orange',
+    'on this slide',
+  ])
+  // Line 2 begins a new authored segment; line 3 continues line 2 by reflow.
+  assert.deepEqual(block.reflowLines, [2])
+})
+
+test('a block with no authored break reports every later line as reflow', () => {
+  const rect = (top, left, right) => ({ top, bottom: top + 10, left, right, width: right - left, height: 10 })
+  const firstText = layoutText('The sampling distribution of the', null, [rect(10, 0, 300)])
+  const secondText = layoutText('sample mean is approximately normal', null, [rect(30, 0, 320)])
+  const firstOwner = layoutElement('span', { rect: rect(10, 0, 300) })
+  const secondOwner = layoutElement('span', { rect: rect(30, 0, 320) })
+  const paragraph = layoutElement('p', { children: [firstOwner, secondOwner] })
+  paragraph.textContent = 'The sampling distribution of the sample mean is approximately normal'
+  paragraph.textNodes = [firstText, secondText]
+  paragraph.walkNodes = [firstText, secondText]
+  firstText.parentElement = firstOwner
+  secondText.parentElement = secondOwner
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [paragraph],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [paragraph],
+    textNodes: [firstText, secondText],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks[0].reflowLines)), [1])
+})
+
+test('a BR removed from layout opens no segment, so reflow around it is still a wrap', () => {
+  // A BR under display:none breaks nothing. Counting it would open a segment
+  // across text that in fact reflowed, and the boundary comparison would then
+  // exempt a real wrap.
+  const rect = (top, left, right) => ({ top, bottom: top + 10, left, right, width: right - left, height: 10 })
+  const firstText = layoutText('The sampling distribution of the', null, [rect(10, 0, 300)])
+  const secondText = layoutText('sample mean is approximately normal', null, [rect(30, 0, 320)])
+  const firstOwner = layoutElement('span', { rect: rect(10, 0, 300) })
+  const secondOwner = layoutElement('span', { rect: rect(30, 0, 320) })
+  const removedBreak = layoutElement('br', { style: { display: 'none' }, rect: rect(20, 300, 300) })
+  const paragraph = layoutElement('p', { children: [firstOwner, removedBreak, secondOwner] })
+  paragraph.textContent = 'The sampling distribution of the sample mean is approximately normal'
+  paragraph.textNodes = [firstText, secondText]
+  paragraph.walkNodes = [firstText, removedBreak, secondText]
+  firstText.parentElement = firstOwner
+  secondText.parentElement = secondOwner
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [paragraph],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [paragraph],
+    textNodes: [firstText, secondText],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks[0].reflowLines)), [1])
+})
+
+test('a BR that is only invisible still breaks the line it sits on', () => {
+  // visibility:hidden and a zero opacity stop an element being painted; they
+  // do not remove its break from layout. Treating it as removed would call an
+  // authored break a wrap.
+  const rect = (top, left, right) => ({ top, bottom: top + 10, left, right, width: right - left, height: 10 })
+  const questionText = layoutText('Does it have enough power?', null, [rect(10, 0, 300)])
+  const answerText = layoutText('No.', null, [rect(30, 0, 60)])
+  const questionOwner = layoutElement('span', { rect: rect(10, 0, 300) })
+  const answerOwner = layoutElement('span', { rect: rect(30, 0, 60) })
+  const unpaintedBreak = layoutElement('br', { style: { visibility: 'hidden', opacity: '0' }, rect: rect(20, 300, 300) })
+  const paragraph = layoutElement('p', { children: [questionOwner, unpaintedBreak, answerOwner] })
+  paragraph.textContent = 'Does it have enough power? No.'
+  paragraph.textNodes = [questionText, answerText]
+  paragraph.walkNodes = [questionText, unpaintedBreak, answerText]
+  questionText.parentElement = questionOwner
+  answerText.parentElement = answerOwner
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [paragraph],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [paragraph],
+    textNodes: [questionText, answerText],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks[0].reflowLines)), [])
 })

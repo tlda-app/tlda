@@ -462,6 +462,23 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     var renderedMathSelector = '.katex-display, .katex, .math.display, .MathJax, .MathJax_Display, mjx-container, math';
     var displayMathSelector = '.katex-display, .math.display, .MathJax_Display, mjx-container[display="true"], math[display="block"]';
     var assistiveMathSelector = 'mjx-assistive-mml, .MJX_Assistive_MathML, .katex-mathml';
+    /**
+     * Whether a BR still breaks the line it sits on. A display of none removes an
+     * element and its break from layout entirely; a hidden visibility and a
+     * zero opacity only stop it being painted, and the break it causes is
+     * still there. So this walks for a removed ancestor and deliberately does
+     * not reuse the visibility test, which would discard real breaks.
+     */
+    function breaksLayoutLine(element) {
+      for (var current = element; current; current = current.parentElement) {
+        var style = getComputedStyle(current);
+        if (!style) break;
+        if (style.display === 'none' || style.contentVisibility === 'hidden') return false;
+        if (current === document.documentElement) break;
+      }
+      return true;
+    }
+
     function isVisibleLayoutElement(element) {
       for (var current = element; current; current = current.parentElement) {
         var currentStyle = getComputedStyle(current);
@@ -652,9 +669,48 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         }
         if (!rects.length) return;
         var mathText = visibleDomText(container) || '[inline math]';
+        var mathSegment = typeof segmentOf === 'function' ? segmentOf(container) : 0;
         rects.forEach(function(rect) {
-          words.push({ word: mathText, center: rect.top + rect.height / 2, height: rect.height, left: rect.left });
+          words.push({ word: mathText, center: rect.top + rect.height / 2, height: rect.height, left: rect.left, segment: mathSegment });
         });
+      }
+      // Which authored segment each node sits in. A line partition alone cannot
+      // tell an author's own line break from reflow: both put text on a second
+      // baseline, and BR carries no text, so the walk below never sees it.
+      // Number the segments between BR elements here, in document order, and
+      // every word can say which one it came from. Document order is used
+      // rather than a BR's own box, which is zero-width and not reliably
+      // measurable.
+      //
+      // Only the deck measurement asks for this. The chapter view requests its
+      // own candidate set with includeLineBreaks false, takes one range per
+      // text node rather than per word, and has no use for the distinction, so
+      // it pays for no second walk and its block shape is left exactly as it
+      // was.
+      var segmentByNode = new Map();
+      var authoredSegments = 0;
+      if (pictureLayoutRequest) {
+        var segmentWalker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+        var segmentNode;
+        while ((segmentNode = segmentWalker.nextNode())) {
+          // Only elements carry tagName, so this needs no nodeType check.
+          if (String(segmentNode.tagName || '').toUpperCase() === 'BR') {
+            // A BR removed from layout breaks nothing. Counting it would open
+            // a new segment across text that in fact reflowed, and the
+            // boundary comparison would then exempt a real wrap. Paint-only
+            // invisibility is different: a BR that is merely transparent or
+            // visibility:hidden still occupies layout and still breaks the
+            // line, so it counts. The test is participation in layout, not
+            // visibility.
+            if (breaksLayoutLine(segmentNode)) authoredSegments++;
+            continue;
+          }
+          segmentByNode.set(segmentNode, authoredSegments);
+        }
+      }
+      function segmentOf(target) {
+        var found = segmentByNode.get(target);
+        return Number.isInteger(found) ? found : 0;
       }
       var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
       var node;
@@ -700,6 +756,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
             center: rects[0].top + rects[0].height / 2,
             height: rects[0].height,
             left: rects[0].left,
+            segment: segmentOf(node),
           });
         }
       }
@@ -733,6 +790,25 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           return left - right;
         });
       });
+      // Which line boundaries are reflow. A boundary is the author's own break
+      // when the next line starts in a later authored segment than the one the
+      // previous line ended in; otherwise the text ran past the edge and came
+      // back on its own. A segment that both breaks and wraps reports the wrap,
+      // because each boundary is judged separately.
+      var reflowBoundaries = [];
+      for (var lineIndex = 1; lineIndex < lines.length; lineIndex++) {
+        var previousEnd = -1;
+        var currentStart = Infinity;
+        lines[lineIndex - 1].words.forEach(function(entry) {
+          var segment = Number.isInteger(entry.segment) ? entry.segment : 0;
+          if (segment > previousEnd) previousEnd = segment;
+        });
+        lines[lineIndex].words.forEach(function(entry) {
+          var segment = Number.isInteger(entry.segment) ? entry.segment : 0;
+          if (segment < currentStart) currentStart = segment;
+        });
+        if (currentStart <= previousEnd) reflowBoundaries.push(lineIndex);
+      }
       // A block inside a closed (collapsed) callout has no layout box, so it has no rendered lines
       // and used to be dropped, though a reader can open the callout. A widened request keeps it,
       // marked with the callout it is closed in.
@@ -781,7 +857,13 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           lines: lines.map(function(line) {
             return line.words.map(function(entry) { return entry.word; }).join(' ');
           }),
+
         };
+        // The index of each line that continues the previous one by reflow
+        // rather than by an authored break. An empty array on a multi-line
+        // block means every break was the author's. Deck requests only: the
+        // chapter view's object keeps the keys it always had.
+        if (pictureLayoutRequest) entry.reflowLines = reflowBoundaries;
         if (viewRequest) {
           var blockRect = block.getBoundingClientRect ? block.getBoundingClientRect() : null;
           var sourceLineAttr = block.getAttribute ? block.getAttribute('data-source-line') : null;

@@ -837,6 +837,18 @@ function describeWrap(lines) {
   return lines.map((line, index) => `line ${index + 1} "${line}"`).join(' + ')
 }
 
+/**
+ * The same account, narrowed to the breaks the author did not write: each
+ * reflow boundary as the pair of lines it falls between, so the phrase that
+ * ran past the edge is identified without reporting the author's own breaks
+ * alongside it.
+ */
+function describeReflow(lines, reflowLines) {
+  return reflowLines
+    .map(index => `line ${index} "${lines[index - 1]}" ran on to line ${index + 1} "${lines[index]}"`)
+    .join('; ')
+}
+
 export function checkDeckStates({ slides, states }) {
   const issues = []
   const observations = { expectedStates: 0, measuredStates: 0, wrappedBlocks: [], bulletCounts: [], figureRows: [], figureGeometry: [] }
@@ -961,9 +973,20 @@ export function checkDeckStates({ slides, states }) {
       // shortens that phrase.
       const wrapped = evidence.blocks.filter(block => Array.isArray(block.lines) && block.lines.length > 1)
       observations.wrappedBlocks.push(...wrapped
-        .map(block => ({ slide: slideNumber, frame: state.frame, tag: block.tag, text: block.text, lines: block.lines.length, renderedLines: [...block.lines] })))
+        .map(block => ({ slide: slideNumber, frame: state.frame, tag: block.tag, text: block.text, lines: block.lines.length, renderedLines: [...block.lines], reflowLines: Array.isArray(block.reflowLines) ? [...block.reflowLines] : null })))
       for (const block of wrapped) {
-        issues.push({ kind: 'violation', rule: 'text-wrapping', where: `${label} <${block.tag}>`, message: `Rendered text wraps onto ${block.lines.length} lines: ${describeWrap(block.lines)}. Shorten this text so it occupies one rendered line.` })
+        // An author's own line break puts text on a second baseline exactly as
+        // reflow does. The reader distinguishes them and names the lines that
+        // continue the previous one by reflow; a block with none of those was
+        // broken deliberately and is not a wrap. A reader that does not report
+        // the distinction cannot establish either, so its silence is missing
+        // proof rather than a pass.
+        if (!Array.isArray(block.reflowLines)) {
+          issues.push({ kind: 'missing-proof', rule: 'text-wrapping', where: `${label} <${block.tag}>`, message: `This capture reports ${block.lines.length} rendered lines without saying which continue the previous one by reflow, so an authored line break cannot be told from wrapping here: ${describeWrap(block.lines)}` })
+          continue
+        }
+        if (!block.reflowLines.length) continue
+        issues.push({ kind: 'violation', rule: 'text-wrapping', where: `${label} <${block.tag}>`, message: `Rendered text wraps past the edge: ${describeReflow(block.lines, block.reflowLines)}. Shorten the text so each line the author wrote fits on one rendered line.` })
       }
       const bulletCount = evidence.blocks.filter(block => block.tag === 'li').length
       observations.bulletCounts.push({ slide: slideNumber, frame: state.frame, count: bulletCount })
@@ -990,11 +1013,21 @@ export function formatDeckDeliveryCheck({ identity, issues, observations, select
   if (measuredStates === 0) {
     lines.push('', `Rendered wrapping: not measured${expectedStates > 0 ? ` (complete measurements: 0/${expectedStates} states)` : ''}.`)
   } else if (wraps.length) {
-    lines.push('', `Rendered wrapping: ${wraps.length} text block(s) wrap; complete measurements: ${measuredStates}/${expectedStates} states. Each one is a text-wrapping failure above, with the words on every rendered line.`)
+    const reflowed = wraps.filter(wrap => Array.isArray(wrap.reflowLines) && wrap.reflowLines.length)
+    const authoredOnly = wraps.filter(wrap => Array.isArray(wrap.reflowLines) && !wrap.reflowLines.length)
+    const unclassified = wraps.filter(wrap => !Array.isArray(wrap.reflowLines))
+    // An unclassified block is not a measured zero. Say how many there are in
+    // the same sentence as the count, so the summary cannot be read as "no
+    // wrapping found" when the reader never reported enough to tell.
+    lines.push('', `Rendered wrapping: ${reflowed.length} text block(s) wrap past the edge${unclassified.length ? `, and ${unclassified.length} multi-line block(s) carry no reflow evidence so their wrapping is unknown` : ''}; complete measurements: ${measuredStates}/${expectedStates} states. Each wrap is a text-wrapping failure above, naming the lines that ran on${unclassified.length ? ', and each unknown block is reported as missing proof' : ''}.`)
+    if (authoredOnly.length) {
+      lines.push(`${authoredOnly.length} further multi-line block(s) break only where the author wrote a break, and are not wrapping:`,
+        ...authoredOnly.map(wrap => `- slide ${wrap.slide} frame ${wrap.frame} <${wrap.tag}> — ${describeWrap(wrap.renderedLines || [])}`))
+    }
   } else if (measuredStates < expectedStates) {
-    lines.push('', `Rendered wrapping: none detected in ${measuredStates}/${expectedStates} states with complete measurements.`)
+    lines.push('', `Rendered wrapping: no multi-line text block in ${measuredStates}/${expectedStates} states with complete measurements.`)
   } else {
-    lines.push('', `Rendered wrapping: no text block wraps across all ${measuredStates} measured states.`)
+    lines.push('', `Rendered wrapping: no text block occupies more than one rendered line across all ${measuredStates} measured states.`)
   }
   const bulletCounts = observations?.bulletCounts || []
   if (bulletCounts.length) lines.push(`Rendered bullet counts by captured state: ${bulletCounts.map(row => `${row.slide}.${row.frame}=${row.count}`).join(', ')}; sentence and story quality remain human review.`)
