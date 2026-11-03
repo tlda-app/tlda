@@ -52,6 +52,7 @@ import { DATABASE_HTTP, DATABASE_WS } from '../activeConfig.ts'
 import { completedLoginIdentity, completedRegistrationIdentity, isUsableIdentityName, sanitizeIdentityName, storedIdentityLoginFailureAction } from './identity-persistence.mjs'
 import { resetWsRequestIdleTimers, startWsRequest, WsReconnectBuffer } from '../../shared/fleet-browser-transport.mjs'
 import { createFleetOperationTransport } from '../../shared/fleet-operation-transport.mjs'
+import { DECK_DEPTH_PREF } from '../../shared/deck-workflow.mjs'
 import { createActivityDeliveryCounters, ACTIVITY_DELIVERY_STAGES } from '../../shared/activity-delivery-counters.mjs'
 import { checkAppShellFreshness } from '../appShellFreshness.ts'
 
@@ -84,6 +85,8 @@ const _store = makeEventStore()
 // and flow through the same channel as chat — no separate store needed.
 let _humanId = null
 let _humanName = null
+// Unlike the remembered human, this claim belongs only to the current socket.
+let _socketHumanId = null
 let _identityResolved = false
 let _identifyPending = false   // true while waiting for identify response
 let _lastEventId = 0
@@ -637,8 +640,11 @@ function clearIdentityRetry() {
 export async function login(name) {
   const clean = sanitizeIdentityName(name)
   if (!isUsableIdentityName(clean)) throw new Error('invalid identity name')
+  _socketHumanId = null
   const res = await browserFleetTransport.durable('login', { name: clean })
   const identity = completedLoginIdentity(res)
+  _socketHumanId = identity.id
+  await flushBrowserDurableOutbox(identity.id)
   _humanId = identity.id
   _humanName = identity.name
   _identityResolved = true
@@ -658,8 +664,11 @@ export async function registerHuman(name, { persist = true, agentId = null, pret
   const sanitized = sanitizeIdentityName(name)
   if (!isUsableIdentityName(sanitized)) throw new Error('invalid identity name')
   const humanId = agentId || `fleet:${sanitized}`
+  _socketHumanId = null
   const res = await browserFleetTransport.durable('register', { agent_id: humanId, name: sanitized, pretty_name: prettyName, human: true })
   const identity = completedRegistrationIdentity(res)
+  _socketHumanId = identity.id
+  await flushBrowserDurableOutbox(identity.id)
   _humanId = identity.id
   _humanName = sanitized
   _identityResolved = true
@@ -1163,21 +1172,35 @@ function writeBrowserDurableOutbox(rows) {
   localStorage.setItem(BROWSER_DURABLE_OUTBOX_KEY, JSON.stringify(rows))
 }
 
-async function flushBrowserDurableOutbox() {
-  if (_browserDurableFlush) return _browserDurableFlush
-  _browserDurableFlush = (async () => {
+async function flushBrowserDurableOutbox(humanId = null) {
+  if (!humanId && _browserDurableFlush) return _browserDurableFlush
+  const flush = (async () => {
     for (const row of readBrowserDurableOutbox()) {
+      const depthChoice = row.operation === 'prefs-set' && row.payload?.key === DECK_DEPTH_PREF
+      // Socket-open replay precedes login. Human-only depth writes must wait
+      // for that human's completed claim, before identity triggers hydration.
+      if (humanId ? !depthChoice || row.payload.user !== humanId : depthChoice) continue
       try {
         await sendBrowserRequestAttempt(row.operation, {
           ...row.payload,
           operation_id: row.operationId,
         }, { envelope: row.envelope })
         writeBrowserDurableOutbox(readBrowserDurableOutbox().filter(item => item.operationId !== row.operationId))
-      } catch {
-        break
+      } catch (error) {
+        if (!humanId || !error?.fleetServerRejected) break
+        // A terminal rejection cannot succeed under this operation id. Report
+        // it and let a later explicit choice proceed; transport loss stays queued.
+        log.error('fleet-transport', 'pending deck depth save rejected', {
+          operation_id: row.operationId, user: row.payload.user, error: error.message,
+        })
+        writeBrowserDurableOutbox(readBrowserDurableOutbox().filter(item => item.operationId !== row.operationId))
       }
     }
-  })().finally(() => { _browserDurableFlush = null })
+  })()
+  // The two passes send disjoint rows. An unrelated durable request must not
+  // hold up human login or the depth preference that follows it.
+  if (humanId) return flush
+  _browserDurableFlush = flush.finally(() => { _browserDurableFlush = null })
   return _browserDurableFlush
 }
 
@@ -1187,6 +1210,10 @@ async function sendBrowserDurable(operation, payload = {}, options = {}) {
   if (!rows.some(row => row.operationId === operationId)) {
     rows.push({ operationId, operation, payload, envelope: options.envelope, createdAt: new Date().toISOString() })
     writeBrowserDurableOutbox(rows)
+  }
+  if (operation === 'prefs-set' && payload.key === DECK_DEPTH_PREF
+    && (!_ws || _ws.readyState !== 1 || _socketHumanId !== payload.user)) {
+    return { ok: true, queued: true, operation_id: operationId }
   }
   try {
     const result = await sendBrowserRequestAttempt(operation, {
@@ -1229,6 +1256,7 @@ export function connect() {
 
   _ws.onopen = () => {
     _clearConnectTimeout()
+    _socketHumanId = null
     _lastWsOpenAt = Date.now()
     // Ends this outage. Without it, `_disconnectedAt = _disconnectedAt ||
     // Date.now()` in onclose only ever takes a value the FIRST time the socket
@@ -1333,6 +1361,7 @@ export function connect() {
 
   _ws.onclose = (ev) => {
     _clearConnectTimeout()
+    _socketHumanId = null
     _lastWsCloseAt = Date.now()
     resetWsRequestIdleTimers(_wsCallbacks)
     _ws = null
