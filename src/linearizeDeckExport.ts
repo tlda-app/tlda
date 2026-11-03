@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 11
+export const WALK_VERSION = 12
 
 export interface LinearLayoutRect {
   left: number
@@ -330,6 +330,32 @@ export function pictureOrderWarnings(textRects: LinearTextRect[], pictures: Line
   })
 }
 
+export function hasCompleteRuleEvidence(measurement: {
+  blocks?: LinearBlock[]
+  visibleTextRects?: LinearTextRect[]
+  pictures?: LinearPicture[]
+  visibleTextFragments?: LinearTextFragment[]
+  figureFragmentText?: LinearFigureFragmentText[]
+  boldText?: LinearBoldText[]
+  overflowPx?: number
+  overflowXPx?: number
+} | null | undefined): boolean {
+  if (!measurement
+    || !Array.isArray(measurement.blocks)
+    || !Array.isArray(measurement.visibleTextRects)
+    || !Array.isArray(measurement.pictures)
+    || !Array.isArray(measurement.visibleTextFragments)
+    || !Array.isArray(measurement.figureFragmentText)
+    || !Array.isArray(measurement.boldText)
+    || !Number.isFinite(measurement.overflowPx)
+    || !Number.isFinite(measurement.overflowXPx)) return false
+  return measurement.pictures.every(picture => picture && (
+    Number.isInteger(picture.elementIdentity)
+    && (picture.kind === 'figure' ? Number.isInteger(picture.figureIndex)
+      : picture.kind === 'picture' && Number.isInteger(picture.pictureIndex))
+  ))
+}
+
 async function measureFrame(driver: CloneDriver): Promise<{
   blocks: LinearBlock[]
   warnings: string[]
@@ -370,18 +396,7 @@ async function measureFrame(driver: CloneDriver): Promise<{
     visibleTextFragments: Array.isArray(data.measurement?.visibleTextFragments) ? data.measurement.visibleTextFragments : [],
     figureFragmentText: Array.isArray(data.measurement?.figureFragmentText) ? data.measurement.figureFragmentText : [],
     boldText: Array.isArray(data.measurement?.boldText) ? data.measurement.boldText : [],
-    ruleEvidenceComplete: Array.isArray(data.measurement?.blocks)
-      && Array.isArray(data.measurement?.pictures)
-      && Array.isArray(data.measurement?.visibleTextFragments)
-      && Array.isArray(data.measurement?.figureFragmentText)
-      && Array.isArray(data.measurement?.boldText)
-      && data.measurement.pictures.every(picture => picture && (
-        Number.isInteger(picture.elementIdentity)
-        && (picture.kind === 'figure' ? Number.isInteger(picture.figureIndex)
-          : picture.kind === 'picture' && Number.isInteger(picture.pictureIndex))
-      ))
-      && Number.isFinite(data.measurement?.overflowPx)
-      && Number.isFinite(data.measurement?.overflowXPx),
+    ruleEvidenceComplete: hasCompleteRuleEvidence(data.measurement),
     overflowPx: Number.isFinite(data.measurement?.overflowPx) ? Number(data.measurement?.overflowPx) : null,
     overflowXPx: Number.isFinite(data.measurement?.overflowXPx) ? Number(data.measurement?.overflowXPx) : null,
   }

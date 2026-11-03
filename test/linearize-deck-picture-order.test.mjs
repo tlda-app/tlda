@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { assembleLinearHtml, pictureOrderWarnings } from '../src/linearizeDeckExport.ts'
+import { assembleLinearHtml, hasCompleteRuleEvidence, pictureOrderWarnings } from '../src/linearizeDeckExport.ts'
 
 const textRange = (top, bottom) => ({ top, bottom })
 
@@ -10,6 +10,23 @@ const picture = (top, bottom) => ({
   id: null,
   alt: null,
   layoutRect: { top, bottom },
+})
+
+test('rule measurements are incomplete when visible text rectangles are absent', () => {
+  const measurement = {
+    blocks: [],
+    visibleTextRects: [],
+    pictures: [],
+    visibleTextFragments: [],
+    figureFragmentText: [],
+    boldText: [],
+    overflowPx: 0,
+    overflowXPx: 0,
+  }
+  assert.equal(hasCompleteRuleEvidence(measurement), true)
+  const withoutTextRects = { ...measurement }
+  delete withoutTextRects.visibleTextRects
+  assert.equal(hasCompleteRuleEvidence(withoutTextRects), false)
 })
 
 test('a picture above every visible text range has no warning', () => {
