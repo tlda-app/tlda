@@ -23,6 +23,10 @@ test('completed-book completion and Edit revalidate their starting state after t
   const store = await import('../lib/project-store.mjs')
   const { buildTreeMessageBody } = await import('../../shared/build-tree-trailers.mjs')
   const { createDocumentManifest, writeDocumentManifest } = await import('../lib/document-manifest.mjs')
+  const { withBuildAdmissionsHeld } = await import('../lib/build-dispatch.mjs')
+  const { onGlobalEvent } = await import('../lib/sync-rooms.mjs')
+  const announced = []
+  t.after(onGlobalEvent(event => { if (event.type === 'project-changed') announced.push(event.name) }))
 
   const app = express()
   app.use(express.json())
@@ -107,6 +111,23 @@ test('completed-book completion and Edit revalidate their starting state after t
   assert.match((await response.json()).error, /accepted source or primary membership changed/)
   assert.equal(!!(await record()).archived, false)
 
+  // An admission already in the build queue's chain when the final write is
+  // reached lands first, and the write sees its new head. Released only after
+  // the daemon replies, so the earlier membership recheck still passes.
+  let admission = null
+  during = async () => {
+    admission = withBuildAdmissionsHeld(async () => {
+      await new Promise(resolve => setTimeout(resolve, 200))
+      await acceptMember('admitted during the final write')
+    })
+  }
+  response = await complete()
+  await admission
+  assert.equal(response.status, 409)
+  assert.match((await response.json()).error, /accepted source changed for member while its book action was pending/)
+  assert.equal(!!(await record()).archived, false)
+  assert.deepEqual(announced, [], 'refused completions announce nothing')
+
   // Without a concurrent change, completion records the audited identity.
   response = await complete()
   assert.equal(response.status, 200)
@@ -115,6 +136,24 @@ test('completed-book completion and Edit revalidate their starting state after t
   assert.equal(typeof completed.id, 'string')
   assert.deepEqual((await record()).completedBook, completed)
   assert.equal((await record()).archived, true)
+  assert.deepEqual(announced, ['member'])
+
+  // A completed item leaves only through Edit: ordinary Archive/Unarchive and
+  // star-to-unarchive refuse and keep the completion record.
+  const patch = (route, body) => fetch(`${base}/member/${route}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })
+  for (const [route, body] of [['archive', { archived: false }], ['archive', { archived: true }], ['star', { starred: true }]]) {
+    response = await patch(route, body)
+    assert.equal(response.status, 409, `${route} ${JSON.stringify(body)}`)
+    assert.match((await response.json()).error, /completed book item; use Edit/)
+    assert.deepEqual((await record()).completedBook, completed)
+    assert.equal((await record()).archived, true)
+  }
+  response = await patch('star', { starred: false })
+  assert.equal(response.status, 200, 'unstarring does not unarchive, so it is allowed')
+  assert.equal((await record()).archived, true)
+  assert.deepEqual(announced, ['member'], 'refused ordinary routes announce nothing')
 
   // A completion record replaced while Edit's link is outstanding is preserved;
   // the prepared checkout is reported rather than silently attached.
@@ -139,4 +178,13 @@ test('completed-book completion and Edit revalidate their starting state after t
   assert.equal((await response.json()).sourceDir, '/course/_projects/member')
   assert.equal(!!(await record()).archived, false)
   assert.equal((await record()).completedBook ?? null, null)
+  assert.deepEqual(announced, ['member', 'member'])
+
+  // The item is ordinary again, so ordinary Archive works and stays silent.
+  response = await patch('archive', { archived: true })
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { ok: true, archived: true })
+  response = await patch('archive', { archived: false })
+  assert.equal(response.status, 200)
+  assert.deepEqual(announced, ['member', 'member'], 'ordinary Archive emits no project-changed, as on main')
 })

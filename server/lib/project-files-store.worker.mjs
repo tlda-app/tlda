@@ -535,27 +535,18 @@ function projectMeta() {
 }
 
 function updateProject(projectName, updates, condition = null) {
-  const apply = () => {
-    const project = readProject(projectName)
-    if (!project) throw new Error(`Project "${projectName}" not found`)
-    for (const [field, expected] of Object.entries(condition?.expected || {})) {
-      if (!isDeepStrictEqual(project[field], expected)) {
-        throw new Error(`${projectName}: ${field} changed while its book action was pending; project metadata was preserved`)
-      }
+  const project = readProject(projectName)
+  if (!project) throw new Error(`Project "${projectName}" not found`)
+  // This worker handles one message at a time, so the comparison and the
+  // write below cannot be split by another metadata update.
+  for (const [field, expected] of Object.entries(condition?.expected || {})) {
+    if (!isDeepStrictEqual(project[field], expected)) {
+      throw new Error(`${projectName}: ${field} changed while its book action was pending; project metadata was preserved`)
     }
-    for (const [name, expected] of Object.entries(condition?.sourceHeads || {})) {
-      const current = db.prepare('SELECT source_revision FROM project_lifecycle_status WHERE project = ?').get(name)?.source_revision || null
-      if (current !== expected) {
-        throw new Error(`${projectName}: accepted source changed for ${name} (expected ${expected}, current ${current}); project metadata was preserved`)
-      }
-    }
-    Object.assign(project, updates)
-    writeFileSync(join(projectsDir, projectName, 'project.json'), JSON.stringify(project, null, 2))
-    return project
   }
-  // Lifecycle admissions update this same database. Keep their revision check
-  // and the conditional metadata write in one existing worker transaction.
-  return condition ? db.transaction(apply).immediate() : apply()
+  Object.assign(project, updates)
+  writeFileSync(join(projectsDir, projectName, 'project.json'), JSON.stringify(project, null, 2))
+  return project
 }
 
 migrateLegacyClientSourceManifests()

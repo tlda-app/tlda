@@ -46,7 +46,7 @@ import {
   serializeProjectStoreOperation,
 } from '../lib/project-store.mjs'
 import { deriveBookCollections, hasRetainedBookPage } from '../lib/book-collections.mjs'
-import { deleteProjectAndBuildSubmissions, serializedPublication, rerunFailedRevision, rebuildMissingArtifacts, acceptedRevisionBuildStatus, isRevisionQueued } from '../lib/build-dispatch.mjs'
+import { deleteProjectAndBuildSubmissions, serializedPublication, withBuildAdmissionsHeld, rerunFailedRevision, rebuildMissingArtifacts, acceptedRevisionBuildStatus, isRevisionQueued } from '../lib/build-dispatch.mjs'
 
 // The wire status says `building` for a waiting build and a running one alike, as it
 // always has, so nothing that waits on it changes. This says which: true only while
@@ -1069,6 +1069,27 @@ function serializeBookPublication(project, book, operation) {
   return next(0)
 }
 
+// The final check and write for a book action. Admissions record accepted heads
+// in the build queue's chain, not under the publication locks, so both heads
+// are compared, and the record written, while that chain is held.
+function commitBookAction(start, heads, updates) {
+  return withBuildAdmissionsHeld(async () => {
+    for (const [name, expected] of Object.entries(heads)) {
+      const current = projectRevisionStatus((await sourceLifecycleStore(name)).listRevisionLifecycles(name)).sourceRevision
+      if (current !== expected) {
+        throw new Error(`${start.project.name}: accepted source changed for ${name} while its book action was pending (expected ${expected}, current ${current}); project metadata was preserved`)
+      }
+    }
+    return updateProject(start.project.name, updates, { expected: bookProjectIdentity(start.project) })
+  })
+}
+
+function refuseCompletedBookItem(project) {
+  if (project?.completedBook) {
+    throw Object.assign(new Error(`${project.name}: this is a completed book item; use Edit to return it to editing`), { status: 409 })
+  }
+}
+
 // Archive/unarchive project. Related book actions use the existing per-project
 // store serialization; ordinary Archive keeps its existing mutation/response.
 router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {
@@ -1076,7 +1097,10 @@ router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {
     const { archived, completeBook } = req.body
     if (completeBook === true && archived !== true) return res.status(400).json({ error: 'Completing a book item requires archived: true' })
     const result = await serializeProjectStoreOperation(req.params.name, async () => {
-      if (completeBook !== true) return { project: await updateProject(req.params.name, { archived: !!archived, completedBook: null }) }
+      if (completeBook !== true) {
+        refuseCompletedBookItem(await readProject(req.params.name))
+        return { project: await updateProject(req.params.name, { archived: !!archived }) }
+      }
       const start = await bookActionContext(req.params.name, false)
       const send = req.app?.locals?.sendProjectSourceDaemon
       if (!send) throw new Error('Project source daemon routing is not configured')
@@ -1087,17 +1111,17 @@ router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {
       return serializeBookPublication(start.project.name, start.primary.owner, async () => {
         sameBookActionContext(start, await bookActionContext(start.project.name, false), true)
         const completedBook = { ...audited, id: randomUUID() }
-        const project = await updateProject(start.project.name, { archived: true, completedBook }, {
-          expected: bookProjectIdentity(start.project),
-          sourceHeads: { [start.project.name]: start.acceptedRevision, [start.primary.owner]: start.primary.manifestRev },
-        })
+        const project = await commitBookAction(start,
+          { [start.project.name]: start.acceptedRevision, [start.primary.owner]: start.primary.manifestRev },
+          { archived: true, completedBook })
         return { project, completedBook }
       })
     })
-    emitGlobalEvent('project-changed', { name: req.params.name })
+    // Only the completion is announced; ordinary Archive keeps its silent write.
+    if (result.completedBook) emitGlobalEvent('project-changed', { name: req.params.name })
     res.json({ ok: true, archived: result.project.archived, ...(result.completedBook ? { completedBook: result.completedBook } : {}) })
   } catch (e) {
-    res.status(req.body?.completeBook === true ? 409 : 404).json({ error: e.message })
+    res.status(e.status || (req.body?.completeBook === true ? 409 : 404)).json({ error: e.message })
   }
 })
 
@@ -1121,9 +1145,7 @@ router.post('/:name/edit', requireOperatorWrite, async (req, res) => {
       linked = result
       return serializeBookPublication(start.project.name, start.primary.owner, async () => {
         sameBookActionContext(start, await bookActionContext(start.project.name, true), false)
-        return updateProject(start.project.name, { archived: false, completedBook: null }, {
-          expected: bookProjectIdentity(start.project), sourceHeads: { [start.primary.owner]: start.primary.manifestRev },
-        })
+        return commitBookAction(start, { [start.primary.owner]: start.primary.manifestRev }, { archived: false, completedBook: null })
       })
     })
     emitGlobalEvent('project-changed', { name: req.params.name })
@@ -1156,10 +1178,14 @@ router.patch('/:name/star', requireOperatorWrite, async (req, res) => {
     const { starred } = req.body
     const updates = { starred: !!starred }
     if (updates.starred) updates.archived = false
-    const project = await updateProject(req.params.name, updates)
+    // Starring unarchives, so a completed book item returns only through Edit.
+    const project = await serializeProjectStoreOperation(req.params.name, async () => {
+      if (updates.starred) refuseCompletedBookItem(await readProject(req.params.name))
+      return updateProject(req.params.name, updates)
+    })
     res.json({ ok: true, starred: project.starred, archived: project.archived })
   } catch (e) {
-    res.status(404).json({ error: e.message })
+    res.status(e.status || 404).json({ error: e.message })
   }
 })
 

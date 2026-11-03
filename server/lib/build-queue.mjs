@@ -578,5 +578,8 @@ export function createBuildQueue({
     isBuildKindPending,
     inspect,
     store,
+    // Every admission records its revision inside this chain, so an operation
+    // run here sees no accepted head advance until it finishes.
+    serializeAdmissions: operation => transition(operation),
   }
 }

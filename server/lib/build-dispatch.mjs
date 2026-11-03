@@ -1667,6 +1667,11 @@ export function isRevisionQueued(project, revision, queue = activeDispatcher) {
   return pending.some(mine) && !running.some(mine)
 }
 
+/** Run an operation that no revision admission can interleave with. */
+export function withBuildAdmissionsHeld(operation, queue = dispatcher()) {
+  return queue.serializeAdmissions(operation)
+}
+
 export function setBuildHeadNotifier(notifier) {
   headNotifier = typeof notifier === 'function' ? notifier : null
 }
