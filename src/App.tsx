@@ -30,6 +30,7 @@ import { StudentWork } from './classroom/StudentWork'
 import { isSubmissionRef } from './classroom/submissionRoute'
 import { PAGES_FROM, STORE_HTTP } from './activeConfig'
 import { fetchBookCollections, fetchDocConfig, fetchManifest, joinServedBase, type BookCollection, type BookCollectionMember, type BookCollectionError, type DocConfig } from './pageSource'
+import { requireProjectUpdate } from './projectUpdateResponse'
 import { previewHtmlOpeningLinksInNewTabs } from './previewLinkTarget'
 import type { BookMember, DerivedCollectionMember } from './BookContext'
 import { resolveBookMembers } from './bookCollection'
@@ -1479,6 +1480,10 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     e?.stopPropagation()
     pointerSwiped.current = true
     setDragPreview(null)
+    const wasRestored = restoredKeys.has(key)
+    const wasListed = archived.some(p => p.name === key)
+    const restoredConfig = restoredProjects[key]
+    setBookItemErrors(prev => ({ ...prev, [key]: '' }))
     setHiddenKeys(prev => new Set(prev).add(key))
     setRestoredKeys(prev => {
       if (!prev.has(key)) return prev
@@ -1505,8 +1510,12 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ archived: true }),
-    }).catch(() => {
+    }).then(requireProjectUpdate).catch(error => {
       setHiddenKeys(prev => { const next = new Set(prev); next.delete(key); return next })
+      if (wasRestored) setRestoredKeys(prev => new Set(prev).add(key))
+      if (!wasListed) setArchived(prev => prev.filter(p => p.name !== key))
+      if (restoredConfig) setRestoredProjects(prev => ({ ...prev, [key]: restoredConfig }))
+      setBookItemErrors(prev => ({ ...prev, [key]: String(error) }))
     })
   }
 
@@ -1514,6 +1523,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     e?.stopPropagation()
     pointerSwiped.current = true
     setDragPreview(null)
+    setBookItemErrors(prev => ({ ...prev, [key]: '' }))
     setHiddenKeys(prev => { const next = new Set(prev); next.delete(key); return next })
     setRestoredKeys(prev => new Set(prev).add(key))
     const archivedProject = archived.find(p => p.name === key)
@@ -1534,7 +1544,8 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ archived: false }),
-    }).catch(() => {
+    }).then(requireProjectUpdate).catch(error => {
+      setBookItemErrors(prev => ({ ...prev, [key]: String(error) }))
       setRestoredKeys(prev => { const next = new Set(prev); next.delete(key); return next })
       setRestoredProjects(prev => {
         if (!prev[key]) return prev
@@ -1551,6 +1562,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     setDragPreview(null)
     const wasStarred = starredKeys.has(key) || !!manifest[key]?.starred
     const nextStarred = archivedRow ? true : !wasStarred
+    setBookItemErrors(prev => ({ ...prev, [key]: '' }))
     setStarredKeys(prev => {
       const next = new Set(prev)
       if (nextStarred) next.add(key)
@@ -1578,7 +1590,8 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ starred: nextStarred }),
-    }).catch(() => {
+    }).then(requireProjectUpdate).catch(error => {
+      setBookItemErrors(prev => ({ ...prev, [key]: String(error) }))
       setStarredKeys(prev => {
         const next = new Set(prev)
         if (wasStarred) next.add(key)
