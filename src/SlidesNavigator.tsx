@@ -10,7 +10,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { stopEventPropagation, useValue, type Editor } from 'tldraw'
+import { stopEventPropagation, useValue, type Editor, type TLViewportId } from 'tldraw'
 import { keepDeckPresentation, postDeckNavActive, releaseDeckPresentation, setDeckNavActive, slideIframe } from './deckNavHandshake'
 import { isLinearizeRequested, runQueryTriggeredLinearize } from './linearizeDeckExport'
 import { DECK_FRAME_OUTSET, deckLayout, documentForFit, fitZoomForBox, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
@@ -22,6 +22,7 @@ import { isTwoMarginLayoutShape } from './shapes/fleet-layout-plan'
 import { isMyFleetShape } from './shapes/fleet-ownership'
 import { wrapFleetLayoutAroundDocument } from './shapes/fleet-layout-wrap'
 import { dispatchFleetHudWrap } from './wm/editor-host-bridge'
+import { FLEET_HUD_VIEWPORT_ID } from './wm/fleet-hud-layer'
 import { suppressFleetHudCameraTracking } from './wm/fleet-hud-state'
 import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIndex } from './useYjsSync'
 import { getRole } from './viewerRole'
@@ -795,7 +796,11 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       }
       return null
     }
-    return { bounds, camera: editor.getCamera() }
+    // The HUD's camera places the panels on screen; with the panels panned away
+    // from their default it is the only way to tell which margin each is in.
+    let hud: { x: number; z: number } | null = null
+    try { hud = editor.getViewport(FLEET_HUD_VIEWPORT_ID as TLViewportId).camera } catch { hud = null }
+    return { bounds, camera: editor.getCamera(), hud }
   }
 
   const carryTwoMarginView = (
@@ -804,10 +809,15 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   ) => {
     if (!from) return
     const camera = editor.getCamera()
+    // Left or right margin is decided on screen: the slide's screen centre,
+    // expressed in the panels' frame (screen = (panel.x + hud.x) * hud.z).
+    const sourceCenterScreen = (from.bounds.minLeft + from.camera.x) * from.camera.z
+      + (from.bounds.maxRight - from.bounds.minLeft) * from.camera.z / 2
     const plan = wrapFleetLayoutAroundDocument(editor,
       { x: from.bounds.minLeft, y: 0, w: (from.bounds.maxRight - from.bounds.minLeft) * from.camera.z, h: 0 },
       { x: target.x, y: 0, w: target.width * camera.z, h: 0 },
       isTwoMarginLayoutShape,
+      from.hud ? sourceCenterScreen / from.hud.z - from.hud.x : undefined,
     )
     // The wrap preserves each margin's offset; this camera fit can also move
     // the document edge on screen. Carry that displacement with the anchor,

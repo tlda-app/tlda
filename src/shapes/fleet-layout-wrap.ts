@@ -33,15 +33,21 @@ export function planFleetLayoutWrap({
   panels,
   source,
   target,
+  sourceCenterX = source.x + source.w / 2,
 }: {
   panels: FleetLayoutWrapPanel[]
   source: WrapDocumentBounds
   target: WrapDocumentBounds
+  /**
+   * The document's centre in the panels' own frame, when that frame is offset
+   * from `source` (a HUD the user has panned away from its default). Which
+   * margin a panel is in is a screen fact; the deltas are not affected.
+   */
+  sourceCenterX?: number
 }): FleetLayoutWrapPlan {
   const dx = target.x - source.x
   const dxRight = target.x + target.w - (source.x + source.w)
   const dy = target.y - source.y
-  const sourceCenterX = source.x + source.w / 2
   const moves: FleetLayoutWrapPlan['moves'] = []
   for (const panel of panels) {
     const panelDx = panel.x + panel.w / 2 <= sourceCenterX ? dx : dxRight
@@ -61,6 +67,7 @@ export function wrapFleetLayoutAroundDocument(
   source: WrapDocumentBounds,
   target: WrapDocumentBounds,
   includeShape: (shape: TLShape) => boolean = () => true,
+  sourceCenterX?: number,
 ): FleetLayoutWrapPlan {
   const shapes = new Map<string, TLShape>()
   const panels: FleetLayoutWrapPanel[] = []
@@ -71,7 +78,7 @@ export function wrapFleetLayoutAroundDocument(
     shapes.set(shape.id, shape)
     panels.push({ id: shape.id, x: shape.x, y: shape.y, w: bounds.w })
   }
-  const plan = planFleetLayoutWrap({ panels, source, target })
+  const plan = planFleetLayoutWrap({ panels, source, target, sourceCenterX })
   if (plan.moves.length > 0) {
     editor.run(() => {
       editor.updateShapes(plan.moves.map(move => ({
