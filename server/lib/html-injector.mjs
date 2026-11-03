@@ -790,6 +790,21 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           return left - right;
         });
       });
+      // Lines are created in word-arrival order, which is not reading order:
+      // every inline-math container arrives in the trailing sweep after all
+      // prose, so a line made only of an equation is created after the line
+      // below it. Order the lines by their own baseline before anything reads
+      // them, so line 1 is the top line on the slide. Without this, an
+      // equation alone above an authored break is emitted below the prose
+      // that follows it, and the boundary test then calls the author's break
+      // a wrap.
+      //
+      // Deck requests only, like the segment walk and reflowLines above. The
+      // non-deck path keeps the order it has always emitted: its existing key
+      // test fixes the shape of one example, not the ordering of every
+      // request, so leaving the sort ungated would change a contract nothing
+      // here measures.
+      if (pictureLayoutRequest) lines.sort(function(a, b) { return a.center - b.center; });
       // Which line boundaries are reflow. A boundary is the author's own break
       // when the next line starts in a later authored segment than the one the
       // previous line ended in; otherwise the text ran past the edge and came

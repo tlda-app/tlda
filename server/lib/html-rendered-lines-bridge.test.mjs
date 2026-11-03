@@ -1069,3 +1069,99 @@ test('a BR that is only invisible still breaks the line it sits on', () => {
 
   assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks[0].reflowLines)), [])
 })
+
+test('a rendered line of only inline math keeps its place above the authored break', () => {
+  // Reviewer probe (barriers-to-access-pm, chat#10147221): an equation alone on
+  // the first line, an authored break, prose below. Every KaTeX container
+  // arrives in the trailing sweep after all prose, and lines are emitted in
+  // word-arrival order, so the math line is appended after the prose line it
+  // sits above — inverting the two and reporting the authored break as a wrap.
+  const rect = (top, left, right) => ({ top, bottom: top + 10, left, right, width: right - left, height: 10 })
+  const mathText = layoutText('x = 1', null, [rect(10, 0, 60)])
+  const proseText = layoutText('then the text', null, [rect(30, 0, 140)])
+  const katexInner = layoutElement('span', { rect: rect(10, 0, 60) })
+  const katex = layoutElement('span', { classes: ['katex'], rect: rect(10, 0, 60), children: [katexInner] })
+  katex.textContent = 'x = 1'
+  katex.textNodes = [mathText]
+  mathText.parentElement = katexInner
+  const proseOwner = layoutElement('span', { rect: rect(30, 0, 140) })
+  proseText.parentElement = proseOwner
+  const lineBreak = layoutElement('br', { rect: rect(20, 60, 60) })
+  const paragraph = layoutElement('p', { children: [katex, lineBreak, proseOwner] })
+  paragraph.textContent = 'x = 1 then the text'
+  paragraph.textNodes = [proseText]
+  paragraph.walkNodes = [katex, lineBreak, proseText]
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [paragraph],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [paragraph],
+    mathNodes: [katex],
+    textNodes: [proseText],
+  })
+
+  const block = JSON.parse(JSON.stringify(measured.blocks[0]))
+  assert.deepEqual(block.lines, ['x = 1', 'then the text'])
+  assert.deepEqual(block.reflowLines, [])
+})
+
+test('a BR removed from layout by an ancestor, not by its own style, opens no segment', () => {
+  // The shipped cases set the style on the BR itself. breaksLayoutLine walks
+  // ancestors, so a wrapper carrying the removal must behave the same way.
+  const rect = (top, left, right) => ({ top, bottom: top + 10, left, right, width: right - left, height: 10 })
+  const firstText = layoutText('The sampling distribution of the', null, [rect(10, 0, 300)])
+  const secondText = layoutText('sample mean is approximately normal', null, [rect(30, 0, 320)])
+  const firstOwner = layoutElement('span', { rect: rect(10, 0, 300) })
+  const secondOwner = layoutElement('span', { rect: rect(30, 0, 320) })
+  const removedBreak = layoutElement('br', { rect: rect(20, 300, 300) })
+  const removedWrapper = layoutElement('span', { style: { display: 'none' }, rect: rect(20, 300, 300), children: [removedBreak] })
+  removedBreak.parentElement = removedWrapper
+  const paragraph = layoutElement('p', { children: [firstOwner, removedWrapper, secondOwner] })
+  paragraph.textContent = 'The sampling distribution of the sample mean is approximately normal'
+  paragraph.textNodes = [firstText, secondText]
+  paragraph.walkNodes = [firstText, removedBreak, secondText]
+  firstText.parentElement = firstOwner
+  secondText.parentElement = secondOwner
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [paragraph],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [paragraph],
+    textNodes: [firstText, secondText],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks[0].reflowLines)), [1])
+})
+
+test('content-visibility hidden removes a break the same way display none does', () => {
+  const rect = (top, left, right) => ({ top, bottom: top + 10, left, right, width: right - left, height: 10 })
+  const firstText = layoutText('The sampling distribution of the', null, [rect(10, 0, 300)])
+  const secondText = layoutText('sample mean is approximately normal', null, [rect(30, 0, 320)])
+  const firstOwner = layoutElement('span', { rect: rect(10, 0, 300) })
+  const secondOwner = layoutElement('span', { rect: rect(30, 0, 320) })
+  const removedBreak = layoutElement('br', { style: { contentVisibility: 'hidden' }, rect: rect(20, 300, 300) })
+  const paragraph = layoutElement('p', { children: [firstOwner, removedBreak, secondOwner] })
+  paragraph.textContent = 'The sampling distribution of the sample mean is approximately normal'
+  paragraph.textNodes = [firstText, secondText]
+  paragraph.walkNodes = [firstText, removedBreak, secondText]
+  firstText.parentElement = firstOwner
+  secondText.parentElement = secondOwner
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [paragraph],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [paragraph],
+    textNodes: [firstText, secondText],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks[0].reflowLines)), [1])
+})
