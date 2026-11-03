@@ -130,6 +130,17 @@ export class BuildQueueStore {
 
   close() { this.db.close() }
 
+  ensureSequenceAtLeast(minimum) {
+    if (!Number.isSafeInteger(minimum) || minimum < 0) throw new Error('build queue sequence floor must be a nonnegative safe integer')
+    return this.db.transaction(() => {
+      const held = this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'build_submissions'").get()
+      if ((held?.seq || 0) >= minimum) return held?.seq || 0
+      if (held) this.db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'build_submissions'").run(minimum)
+      else this.db.prepare("INSERT INTO sqlite_sequence(name, seq) VALUES ('build_submissions', ?)").run(minimum)
+      return minimum
+    })()
+  }
+
   get(project, revision) {
     return this.db.prepare('SELECT * FROM build_submissions WHERE project = ? AND revision = ?')
       .get(project, revision) || null

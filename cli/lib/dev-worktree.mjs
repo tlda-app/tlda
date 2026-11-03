@@ -36,7 +36,7 @@
 
 import { spawn, spawnSync, execFileSync } from 'child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, openSync, cpSync, rmSync, readdirSync, statSync } from 'fs'
-import { basename, join, isAbsolute, resolve } from 'path'
+import { basename, dirname, join, isAbsolute, resolve } from 'path'
 import { homedir } from 'os'
 import { X509Certificate, createHash, randomBytes } from 'crypto'
 import { hasTls, resolveConfig, loadServerConfig, CONFIG_DIR } from '../../shared/config.mjs'
@@ -51,6 +51,10 @@ import { preflightSandboxRoot, sandboxDaemonEnv, writeFileReplacing, writeSandbo
 import { natsServerBinary, startPreviewBroker, stopPreviewBroker } from './preview-broker.mjs'
 import YAML from 'yaml'
 import { validateDaemonConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
+import { createGitSyncManager } from '../../daemon/git-sync-manager.mjs'
+import { sourceRoomDaemonKey } from '../../server/lib/source-room-daemon.mjs'
+import { createSourceLifecycleStore } from '../../server/lib/source-lifecycle.mjs'
+import { BuildQueueStore } from '../../server/lib/build-queue-store.mjs'
 
 const DEFAULT_BASE_DIR = join(homedir(), '.config', 'tlda', 'dev-worktree')
 let BASE_DIR = DEFAULT_BASE_DIR
@@ -747,6 +751,50 @@ function parseArgs(args) {
   return { flags, values, positionals }
 }
 
+export function copyPreviewProject({ project, sourceDir, destinationDir, server }) {
+  cpSync(sourceDir, destinationDir, { recursive: true })
+  // The project keeps its published sentinel and history. Its isolated queue
+  // must continue their ordering, rather than issue a new id below that history.
+  const lifecycle = createSourceLifecycleStore({ root: join(destinationDir, '.source-lifecycle'), project })
+  let sequence = 0
+  const retainSequence = value => {
+    if (Number.isSafeInteger(value) && value > sequence) sequence = value
+  }
+  for (const revision of lifecycle.listRevisionLifecycles()) retainSequence(revision.acceptSeq)
+  const snapshotFile = join(destinationDir, 'sync-snapshot.json')
+  if (existsSync(snapshotFile)) {
+    const snapshot = JSON.parse(readFileSync(snapshotFile, 'utf8'))
+    for (const record of snapshot.documents || []) {
+      if (record.state?.type === 'doc-version') retainSequence(record.state.props?.acceptSeq)
+    }
+  }
+  if (sequence > 0) {
+    const queue = new BuildQueueStore(join(dirname(destinationDir), '.build-queue.sqlite'))
+    try { queue.ensureSequenceAtLeast(sequence) } finally { queue.close() }
+  }
+  const bindingsFile = join(destinationDir, '.source-room', 'git-bindings.json')
+  if (!existsSync(bindingsFile)) return
+  const workingDir = join(destinationDir, '.source-room', 'working')
+  const manager = createGitSyncManager({ bindingsFile, daemonId: sourceRoomDaemonKey(project), server })
+  try {
+    const current = manager.bindingStatus(project, workingDir)
+    if (!current.binding || current.alreadyLinked) return
+    const { project: _project, sourceDir: previousDir, ...metadata } = current.binding
+    // The copy carries the same room and history at a new local address.
+    // Rebind only its registry through the manager, without starting sync or
+    // touching the original checkout. Keep the binding identity and metadata.
+    manager.unbindSource(project, previousDir)
+    try {
+      manager.bindSource(project, workingDir, metadata)
+    } catch (error) {
+      manager.bindSource(project, previousDir, metadata)
+      throw error
+    }
+  } finally {
+    manager.closeAll()
+  }
+}
+
 export async function cmdServeWorktree(args) {
   const { flags, values, positionals } = parseArgs(args)
   if (flags.has('help') || flags.has('h') || positionals[0] === 'help' || positionals[0] === '--help' || positionals[0] === '-h') {
@@ -846,7 +894,7 @@ export async function cmdServeWorktree(args) {
     if (!existsSync(src)) {
       console.error(`--project ${project}: no such project under ${join(mainRepoRoot(), 'server', 'projects')}`); process.exit(1)
     }
-    cpSync(src, join(projectsDir(branch), project), { recursive: true })
+    copyPreviewProject({ project, sourceDir: src, destinationDir: join(projectsDir(branch), project), server: base })
   }
 
   // Build the branch's SPA (vite only — skip `tsc -b` so WIP type errors don't
