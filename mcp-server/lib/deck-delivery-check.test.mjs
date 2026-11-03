@@ -145,7 +145,9 @@ test('an existing rendered picture-order warning fails every affected replacemen
   })
   const findings = result.issues.filter(issue => issue.rule === 'figure-order')
   assert.deepEqual(findings.map(issue => issue.where), ['slide 1 frame 1', 'slide 1 frame 2'])
-  assert.ok(findings.every(issue => issue.kind === 'violation' && issue.message.includes(warning)))
+  assert.ok(findings.every(issue => issue.kind === 'violation'
+    && issue.message.includes(warning)
+    && issue.message.includes('the slide title and text intrinsic to SVG or canvas graphics are excluded')))
 })
 
 test('correctly ordered replacement text can share a stable figure without a position finding', () => {

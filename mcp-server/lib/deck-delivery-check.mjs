@@ -877,7 +877,7 @@ export function checkDeckStates({ slides, states }) {
       observations.measuredStates++
       for (const warning of evidence.warnings) {
         if (typeof warning !== 'string' || !/^WARNING: Picture \d+ is not above all text on this slide\.$/.test(warning)) continue
-        issues.push({ kind: 'violation', rule: 'figure-order', where: label, message: `${warning} The reader measured visible layout; text intrinsic to SVG or canvas graphics is excluded.` })
+        issues.push({ kind: 'violation', rule: 'figure-order', where: label, message: `${warning} The reader measured visible layout; the slide title and text intrinsic to SVG or canvas graphics are excluded.` })
       }
       const currentGroups = groupTextFragments(evidence.visibleTextFragments)
       const multiIndex = [...currentGroups.keys()]

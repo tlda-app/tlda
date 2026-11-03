@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 9
+export const WALK_VERSION = 10
 
 export interface LinearLayoutRect {
   left: number
@@ -63,7 +63,7 @@ export interface LinearBlock {
   lines: string[]
 }
 
-/** Visible bounds of one rendered text range in the addressed viewport. */
+/** Visible bounds of one rendered body-text range after title/graphic exclusions. */
 export type LinearTextRect = LinearLayoutRect
 
 export interface LinearPicture {
@@ -301,8 +301,13 @@ function validLayoutRect(rect: LinearLayoutRect | null | undefined): rect is Lin
   return !!rect && Number.isFinite(rect.top) && Number.isFinite(rect.bottom) && rect.bottom >= rect.top
 }
 
+export function hasCompleteVisibleTextRectEvidence(value: unknown): value is LinearTextRect[] {
+  return Array.isArray(value) && value.every(validLayoutRect)
+}
+
 /**
- * Pictures pass only when each picture box is above every visible text range.
+ * Pictures pass only when each picture box is above every measured body-text range.
+ * The measurement excludes the slide title and text intrinsic to graphics.
  * The check deliberately uses vertical bounds alone: side-by-side or
  * overlapping pictures are not above all of the slide's text.
  */
@@ -348,7 +353,8 @@ async function measureFrame(driver: CloneDriver): Promise<{
   const data = await answer
   if (data.requestId !== requestId) fail(`measure roundtrip mismatch (want ${requestId})`)
   const blocks = Array.isArray(data.measurement?.blocks) ? data.measurement.blocks : []
-  const textRects = Array.isArray(data.measurement?.visibleTextRects) ? data.measurement.visibleTextRects : []
+  const visibleTextRectEvidenceComplete = hasCompleteVisibleTextRectEvidence(data.measurement?.visibleTextRects)
+  const textRects = visibleTextRectEvidenceComplete ? data.measurement?.visibleTextRects ?? [] : []
   const pictures = Array.isArray(data.measurement?.pictures) ? data.measurement.pictures : []
   return {
     blocks,
@@ -358,6 +364,7 @@ async function measureFrame(driver: CloneDriver): Promise<{
     figureFragmentText: Array.isArray(data.measurement?.figureFragmentText) ? data.measurement.figureFragmentText : [],
     boldText: Array.isArray(data.measurement?.boldText) ? data.measurement.boldText : [],
     ruleEvidenceComplete: Array.isArray(data.measurement?.blocks)
+      && visibleTextRectEvidenceComplete
       && Array.isArray(data.measurement?.pictures)
       && Array.isArray(data.measurement?.visibleTextFragments)
       && Array.isArray(data.measurement?.figureFragmentText)

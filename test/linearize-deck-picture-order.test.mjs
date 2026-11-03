@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { assembleLinearHtml, pictureOrderWarnings } from '../src/linearizeDeckExport.ts'
+import { assembleLinearHtml, hasCompleteVisibleTextRectEvidence, pictureOrderWarnings } from '../src/linearizeDeckExport.ts'
 
 const textRange = (top, bottom) => ({ top, bottom })
 
@@ -10,6 +10,13 @@ const picture = (top, bottom) => ({
   id: null,
   alt: null,
   layoutRect: { top, bottom },
+})
+
+test('text-position evidence must be present and contain usable vertical bounds', () => {
+  assert.equal(hasCompleteVisibleTextRectEvidence(undefined), false)
+  assert.equal(hasCompleteVisibleTextRectEvidence([{ top: 12, bottom: 20 }]), true)
+  assert.equal(hasCompleteVisibleTextRectEvidence([]), true)
+  assert.equal(hasCompleteVisibleTextRectEvidence([{ top: 20, bottom: 12 }]), false)
 })
 
 test('a picture above every visible text range has no warning', () => {

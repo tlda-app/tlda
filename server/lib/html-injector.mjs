@@ -523,14 +523,33 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     function visibleTextLayoutRects() {
       var rects = [];
       var mathWithVisibleText = new Set();
+      var slideTitle = null;
+      var directChildren = Array.from(root.children || []);
+      for (var childIndex = 0; childIndex < directChildren.length; childIndex++) {
+        var childTag = String(directChildren[childIndex].tagName || '').toUpperCase();
+        if (/^H[1-6]$/.test(childTag)) {
+          // Reveal creates the slide title from its first direct heading. It
+          // may sit above the picture; subsequent headings remain body text.
+          slideTitle = directChildren[childIndex];
+          break;
+        }
+      }
+      function isSlideTitleText(owner) {
+        for (var current = owner; current && current !== root; current = current.parentElement) {
+          if (current === slideTitle) return true;
+        }
+        return false;
+      }
       var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       var textNode;
       while ((textNode = walker.nextNode())) {
         var text = textNode.textContent || '';
         var owner = textNode.parentElement;
         // SVG is measured as a picture; its internal labels belong to that
-        // image. Text siblings in an SVG-containing block still count.
-        if (!/\\S/.test(text) || !owner || (owner.closest && owner.closest('svg,canvas')) || !isVisibleLayoutElement(owner)) continue;
+        // image. Text siblings in an SVG-containing block still count. The
+        // slide title is also excluded; body headings and captions still count.
+        if (!/\\S/.test(text) || !owner || isSlideTitleText(owner)
+            || (owner.closest && owner.closest('svg,canvas')) || !isVisibleLayoutElement(owner)) continue;
         var range = document.createRange();
         range.setStart(textNode, 0);
         range.setEnd(textNode, text.length);

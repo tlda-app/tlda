@@ -539,6 +539,7 @@ test('picture lint measures visible text ranges across mixed containers, caption
   const tableCell = layoutElement('TD')
   const tableRow = layoutElement('TR', { children: [tableCell] })
   const table = layoutElement('TABLE', { children: [tableRow] })
+  const slideTitle = layoutElement('H2')
   const h5 = layoutElement('H5')
   const h6 = layoutElement('H6')
   const div = layoutElement('DIV')
@@ -553,9 +554,10 @@ test('picture lint measures visible text ranges across mixed containers, caption
     attributes: { alt: 'A photograph' },
   })
   const root = layoutElement('SECTION', {
-    children: [caption, table, h5, h6, div, mixedParagraph, math, pictureBelowText],
+    children: [slideTitle, caption, table, h5, h6, div, mixedParagraph, math, pictureBelowText],
   })
   const textNodes = [
+    layoutText('Slide title', slideTitle, [layoutRect(5, 15)]),
     layoutText('Figure caption', caption, [layoutRect(10, 20)]),
     layoutText('table value', tableCell, [layoutRect(30, 40)]),
     layoutText('fifth level', h5, [layoutRect(50, 60)]),
@@ -582,6 +584,57 @@ test('picture lint measures visible text ranges across mixed containers, caption
   assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(measured.visibleTextRects, measured.pictures))), [
     'WARNING: Picture 2 is not above all text on this slide.',
   ])
+})
+
+test('picture order ignores the slide title but still rejects body text above a picture', () => {
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const source = injectedFunction(html, 'tldaMeasureRenderedLines')
+  const title = layoutElement('H2')
+  const picture = layoutElement('IMG', { rect: layoutRect(40, 70) })
+  const body = layoutElement('P')
+  const titleText = layoutText('Detecting Success', title, [layoutRect(5, 15)])
+  const bodyText = layoutText('Visible body copy', body, [layoutRect(80, 95)])
+  title.textNodes = [titleText]
+  body.textNodes = [bodyText]
+  const correctlyOrdered = layoutElement('SECTION', { children: [title, picture, body] })
+  const good = measureLayout(source, {
+    root: correctlyOrdered,
+    blocks: [title, body],
+    pictures: [picture],
+    textNodes: [titleText, bodyText],
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(good.visibleTextRects)), [{ left: 0, right: 20, top: 80, bottom: 95 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(good.visibleTextRects, good.pictures))), [])
+
+  const leadingBody = layoutElement('H3')
+  const leadingText = layoutText('Body subheading before the picture', leadingBody, [layoutRect(25, 35)])
+  leadingBody.textNodes = [leadingText]
+  const incorrectlyOrdered = layoutElement('SECTION', { children: [title, leadingBody, picture, body] })
+  const bad = measureLayout(source, {
+    root: incorrectlyOrdered,
+    blocks: [title, leadingBody, body],
+    pictures: [picture],
+    textNodes: [titleText, leadingText, bodyText],
+  })
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(pictureOrderWarnings(bad.visibleTextRects, bad.pictures))),
+    ['WARNING: Picture 1 is not above all text on this slide.'],
+  )
+
+  const overlappingBody = layoutElement('P')
+  const overlappingText = layoutText('Body text overlapping the picture', overlappingBody, [layoutRect(60, 80)])
+  overlappingBody.textNodes = [overlappingText]
+  const overlapSlide = layoutElement('SECTION', { children: [title, picture, overlappingBody] })
+  const overlap = measureLayout(source, {
+    root: overlapSlide,
+    blocks: [title, overlappingBody],
+    pictures: [picture],
+    textNodes: [titleText, overlappingText],
+  })
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(pictureOrderWarnings(overlap.visibleTextRects, overlap.pictures))),
+    ['WARNING: Picture 1 is not above all text on this slide.'],
+  )
 })
 
 test('picture lint includes visibly rendered text with aria-hidden', () => {
