@@ -35,7 +35,7 @@
  */
 
 import { spawn, spawnSync, execFileSync } from 'child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, openSync, cpSync, rmSync, readdirSync, statSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, openSync, cpSync, rmSync, readdirSync, statSync, lstatSync } from 'fs'
 import { basename, dirname, join, isAbsolute, resolve } from 'path'
 import { homedir } from 'os'
 import { X509Certificate, createHash, randomBytes } from 'crypto'
@@ -752,7 +752,19 @@ function parseArgs(args) {
 }
 
 export function copyPreviewProject({ project, sourceDir, destinationDir, server }) {
-  cpSync(sourceDir, destinationDir, { recursive: true })
+  // Use per-entry replacement: Node's directory-copy shortcut fails on macOS
+  // when the existing copy contains read-only Git objects. Keep relative links
+  // relative so the copy retains its own inputs and can be copied again.
+  cpSync(sourceDir, destinationDir, {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter: (source, destination) => {
+      // Replace copied links without stat-ing their targets: generated inputs
+      // may not exist yet, and Node otherwise refuses an existing dangling link.
+      if (lstatSync(source).isSymbolicLink() && lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(destination)
+      return true
+    },
+  })
   // The project keeps its published sentinel and history. Its isolated queue
   // must continue their ordering, rather than issue a new id below that history.
   const lifecycle = createSourceLifecycleStore({ root: join(destinationDir, '.source-lifecycle'), project })

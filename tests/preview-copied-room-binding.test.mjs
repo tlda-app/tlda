@@ -1,11 +1,47 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, symlinkSync, readlinkSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { copyPreviewProject } from '../cli/lib/dev-worktree.mjs'
 import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { BuildQueueStore } from '../server/lib/build-queue-store.mjs'
+
+test('copy bootstrap recopies read-only Git objects and retains destination-only history', t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-preview-copy-git-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const sourceDir = join(root, 'seed')
+  const destinationDir = join(root, 'preview', 'projects', 'example')
+  const sourceGit = join(sourceDir, '.source-lifecycle', 'git')
+  const destinationGit = join(destinationDir, '.source-lifecycle', 'git')
+  mkdirSync(sourceGit, { recursive: true })
+  execFileSync('git', ['init', '--bare', sourceGit], { stdio: 'pipe' })
+  const git = (directory, args, input) => execFileSync('git', ['--git-dir', directory, ...args], { input, encoding: 'utf8' }).trim()
+  const original = git(sourceGit, ['hash-object', '-w', '--stdin'], 'retained source history')
+  const objectPath = directory => join(directory, 'objects', original.slice(0, 2), original.slice(2))
+  assert.equal(statSync(objectPath(sourceGit)).mode & 0o777, 0o444)
+  writeFileSync(join(sourceDir, 'deck.qmd'), 'before\n')
+  symlinkSync('deck.qmd', join(sourceDir, 'linked.qmd'))
+  symlinkSync('.source-lifecycle', join(sourceDir, 'history'))
+  symlinkSync('unbuilt-generated.qmd', join(sourceDir, 'generated.qmd'))
+  const copy = () => copyPreviewProject({ project: 'example', sourceDir, destinationDir, server: 'http://127.0.0.1:5195' })
+  copy()
+  const retained = git(destinationGit, ['hash-object', '-w', '--stdin'], 'destination-only history')
+  writeFileSync(join(sourceDir, 'deck.qmd'), 'after\n')
+
+  copy()
+
+  assert.equal(git(destinationGit, ['cat-file', 'blob', original]), 'retained source history')
+  assert.equal(git(destinationGit, ['cat-file', 'blob', retained]), 'destination-only history')
+  assert.equal(git(sourceGit, ['cat-file', 'blob', original]), 'retained source history')
+  assert.equal(statSync(objectPath(sourceGit)).mode & 0o777, 0o444)
+  assert.equal(statSync(objectPath(destinationGit)).mode & 0o777, 0o444)
+  assert.equal(readFileSync(join(destinationDir, 'deck.qmd'), 'utf8'), 'after\n')
+  assert.equal(readlinkSync(join(destinationDir, 'linked.qmd')), 'deck.qmd')
+  assert.equal(readlinkSync(join(destinationDir, 'history')), '.source-lifecycle')
+  assert.equal(readlinkSync(join(destinationDir, 'generated.qmd')), 'unbuilt-generated.qmd')
+})
 
 test('a copied real-room binding accepts its new working directory and preserves its identity and bytes', t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-preview-room-binding-'))
