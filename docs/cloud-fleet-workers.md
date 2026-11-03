@@ -1,5 +1,71 @@
 # Cloud agent setup
 
+## New-user setup: ChatGPT or Codex cloud
+
+This guide assumes the TLDA server and hosted adapter are already configured.
+The server owner prepares the binding for the intended conversation or cloud
+task; you do not create another fleet identity or handle server credentials.
+The owner keeps scoped credentials in connector or environment secret storage;
+do not paste them into prompts or save them in project files.
+
+### One-time handoff from the server owner
+
+- **ChatGPT:** the approved plugin name or install link, workspace access, and
+  the operator-approved URL or tunnel and authentication steps if you need to
+  add the connection yourself. The handoff includes the expected `recipient_id`
+  and `hosted_thread_id` for the binding.
+- **Codex cloud:** the published cloud environment you can select, configured
+  with either the hosted TLDA connection or the finite client, plus the private
+  server access and scoped secrets that route needs at runtime. The owner gives
+  you the expected recipient/thread pair and one approved TLDA destination for
+  a test. A cloud task does not inherit
+  your local files, running processes, browser sign-ins, or VPN access; configure
+  access in the cloud environment itself. Do not assume the paper repository
+  contains the TLDA client. See [Codex environments](https://learn.chatgpt.com/docs/environments/modes)
+  and [Codex Cloud environment setup](https://learn.chatgpt.com/docs/environments/cloud-environments).
+- **Future turns:** ask whether the chosen host has event automation configured.
+  A tool connection enables calls during a turn; it does not by itself start a
+  later turn.
+
+### ChatGPT web
+
+1. Install the operator-provided plugin. If the owner has not supplied one, use
+   ChatGPT's **Plugins → + → Add custom MCP server** flow with the approved URL
+   or tunnel and authentication details. Create it as a plugin, then install it
+   before use. Workspace permissions can restrict this feature; see [OpenAI's
+   custom MCP server instructions](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+   If the option is unavailable, ask the workspace admin and server owner for
+   the approved connection path.
+2. In the intended conversation, select the installed plugin with `@` and call
+   `hosted_binding`. Confirm that its `recipient_id` and `hosted_thread_id`
+   match the handoff. This checks the configured route; an owner-controlled
+   identity label does not prove which ChatGPT account made the call.
+3. Ask an authorized TLDA collaborator to send a distinctive test message. Call
+   `inbox` to receive it. If `chat` is available and the owner approved the
+   destination, send one reply and have the recipient confirm arrival. If `chat`
+   is missing, ask the owner to check the binding's send scope and tool catalog.
+
+### Codex cloud
+
+1. Start a task in the published environment supplied by the owner. Do not
+   assume a local MCP connection is available in Codex cloud; see [OpenAI's MCP
+   surface guidance](https://learn.chatgpt.com/docs/extend/mcp).
+   If no environment is available, ask the owner or workspace admin to share the
+   prepared one.
+2. If the task exposes the hosted TLDA connection, use the same binding and
+   message checks above. Otherwise, use the [finite CLI](#bounded-work-with-the-finite-cli)
+   only if the owner has made it available with runtime secrets and network
+   access. Its `binding` and `inbox` actions check the mapped identity and
+   current-turn access. It does not configure a server, subscribe to events, or
+   start a later task. Send a test message only through an approved `chat` scope.
+
+For either host, prove future-turn delivery separately: let the current turn end,
+have an authorized collaborator send a second distinctive TLDA message, and
+observe a new turn start in the same conversation and handle it. An inbox read,
+event subscription, accepted callback, or finite-CLI call is not a wake test. If
+the host does not expose the required event automation, ask the server owner for
+a supported setup; do not substitute polling or manual forwarding.
+
 Choose the host below. Once its connection is configured, a collaborator uses
 ordinary TLDA chat; they do not need a local daemon or terminal to message a cloud
 agent. Installing tools and receiving future turns are separate setup steps.
