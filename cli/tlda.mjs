@@ -288,6 +288,7 @@ COMMAND_HELP.classroom += '\n\n  Identity options:\n    --instructor-preferred-n
 COMMAND_HELP.classroom += '\n\n  Add an assignment to an existing course:\n    tlda classroom setup --instructor-token-file <path> --course <id> --course-title "Title" <assignment and tooling options above>\n    Reads the existing instructor credential privately, checks membership before rendering, and skips course bootstrap.\n    No instructor is created and no token is rotated. Bootstrap identity options are not required in this mode.'
 COMMAND_HELP.classroom += '\n\n  Return to marking:\n    tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>] [--instructor-token-out <new-private-path>]\n    Omit --assignment only when the course has one assignment with a solution book destination.\n    Explicit --instructor-token-out rotates the selected instructor credential into a new 0600 file for setup --instructor-token-file; an existing path is refused before recovery.'
 COMMAND_HELP.config += '\n\n  On an installed iMac role, --only imac-role --from <reviewed-server.yaml>\n  applies a supported server configuration change. --role-root <absolute role root>\n  selects that installed role; omitted keeps ~/apps/tlda. The CLI must run from\n  the selected role checkout on main. --dry-run shows the plan. Applying restarts\n  only the loops owned by its existing IMAC_ROLE_LISTENERS declaration.'
+COMMAND_HELP.config += '\n  Enabling an absent Classroom publication input requires\n  --publication-baseline <absolute existing local manifest>\n  --expect-publication-baseline <reviewed SHA-256>. Review the actual publication\n  against retained room history before choosing the baseline. The hash pins\n  reviewed bytes, not provenance or permission to reassign history. Withdrawal\n  remains supported; every subsequent enable needs the same explicit review.'
 COMMAND_HELP.config += '\n\n  --only fly-readers --from <deployment-owned server.yaml>\n  --expect-server <installed SHA-256> --expect-daemon <installed SHA-256>\n  applies only classroomReaderUrls through the configured guarded Fly receiver.\n  Both installed hashes are required. --dry-run reads and validates without cutover.'
 COMMAND_HELP.config += '\n  --authorize-cloud-account <new-machine> explicitly authorizes a new Claude\n  account directory through the provider browser login before role changes.\n  Existing native logins are reused; prior credentials or account profiles are not replaced.'
 
@@ -298,7 +299,7 @@ const VALUE_FLAGS = new Set([
   'model', 'cwd', 'effort', 'mode', 'name', 'kind',
   'agent-id', 'policy', 'permissions', 'machine', 'limit', 'poll', 'config',
   'label', 'plist', 'only', 'version', 'project', 'repo', 'into', 'from', 'source-owner', 'authorize-cloud-account', 'role-root',
-  'expect-server', 'expect-daemon',
+  'expect-server', 'expect-daemon', 'publication-baseline', 'expect-publication-baseline',
   'course', 'course-title', 'instructor-preferred-name', 'instructor-pronouns', 'instructor-login', 'instructor-token-file', 'assignment', 'assignment-title', 'due',
   'login', 'student', 'page', 'instructor-token-out',
   'source', 'handout', 'solutions', 'solutions-version', 'handout-filter', 'solution-filter',
@@ -2811,7 +2812,8 @@ async function cmdConfigApply() {
     const { applyMacRoleConfig } = await import('./lib/config-apply-mac-role.mjs')
     const role = getFlag('role-root') || join(homedir(), 'apps/tlda')
     if (!role.startsWith('/')) throw new Error('--role-root must name an explicit absolute installed role directory')
-    await applyMacRoleConfig({ role, envName: getActiveEnvName(), file: getFlag('from'), dryRun: hasFlag('dry-run'), applyLog, teaching: cliTeachingOverride(), authorizeAccount: getFlag('authorize-cloud-account') ?? undefined })
+    await applyMacRoleConfig({ role, envName: getActiveEnvName(), file: getFlag('from'), dryRun: hasFlag('dry-run'), applyLog, teaching: cliTeachingOverride(), authorizeAccount: getFlag('authorize-cloud-account') ?? undefined,
+      publicationBaseline: getFlag('publication-baseline'), expectedPublicationBaseline: getFlag('expect-publication-baseline') })
     return
   }
   if (only === 'fly-readers') {

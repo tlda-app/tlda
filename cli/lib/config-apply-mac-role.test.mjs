@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import YAML from 'yaml'
@@ -198,17 +199,194 @@ test('selected Preview path-only dry run reads the normal declaration and change
   const runtimeRoot = fileURLToPath(new URL('../..', import.meta.url))
   symlinkSync(runtimeRoot, join(role, 'checkout'))
   const file = join(role, 'requested.yaml')
-  writeFileSync(file, YAML.stringify({ ...config, classroomPublicationManifest: '/srv/static-site/manifest.json' }))
+  const publicationBaseline = join(role, 'manifest.json')
+  writeFileSync(publicationBaseline, JSON.stringify({ documents: { book: { name: 'book', classroomCourseId: 'course' } } }))
+  writeFileSync(file, YAML.stringify({ ...config, classroomPublicationManifest: publicationBaseline }))
   const prior = [target.source, target.installed, file, join(role, 'config/imac.env')].map(path => readFileSync(path, 'utf8'))
   const calls = []
   // Simulate the main-branch Git read only. The canonical-root check, file
   // readers, schema, apply planner and early dry-run return are the real path.
   await applyMacRoleConfig({ role, envName: 'preview-store', file, dryRun: true,
+    publicationBaseline, expectedPublicationBaseline: sha256(readFileSync(publicationBaseline)),
     readGit: args => { calls.push(args); return args[0] === 'symbolic-ref' ? 'main' : 'a'.repeat(40) } })
   assert.deepEqual(calls, [['symbolic-ref', '--short', 'HEAD'], ['rev-parse', 'HEAD']])
   assert.deepEqual([target.source, target.installed, file, join(role, 'config/imac.env')].map(path => readFileSync(path, 'utf8')), prior)
   assert.deepEqual(readdirSync(join(role, 'run')), [])
   await assert.rejects(applyMacRoleConfig({ role, envName: 'testing', dryRun: true }), /does not own the testing listener/)
+})
+
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+const publication = course => JSON.stringify({ documents: { book: { name: 'book', classroomCourseId: course } } })
+
+// Only deployed-process dependencies are replaced. Configuration publication,
+// admission, canonical/main/listener checks, locks and private receipts are real.
+function publicationApplyRole(t) {
+  const { role, config, target } = previewRole(t), calls = []
+  symlinkSync(fileURLToPath(new URL('../..', import.meta.url)), join(role, 'checkout'))
+  const directory = join(role, 'config-apply'), file = join(role, 'requested.yaml')
+  mkdirSync(directory, { mode: 0o700 })
+  let sequence = 0
+  const operations = {
+    requireTeachingOperation: async (...args) => { assert.deepEqual(args, ['config-apply', {}]); calls.push('guard') },
+    verifyRole: async (selected, _sha, configs) => {
+      assert.equal(selected, role)
+      assert.deepEqual(YAML.parse(readFileSync(target.installed, 'utf8')), configs[0][1])
+      calls.push('verify')
+      return { preview: 200 }
+    },
+    runScript: async (selected, script, environment, args) => {
+      assert.equal(selected, role); assert.deepEqual(environment, {}); assert.deepEqual(args, [])
+      assert.ok(['role-stop.sh', 'role-start.sh'].includes(script), 'Unchanged brokers must not reach drain')
+      calls.push(script)
+      if (script === 'role-start.sh') writeFileSync(target.installed, readFileSync(target.source))
+    },
+  }
+  const apply = async (wanted, options = {}) => {
+    calls.length = 0
+    writeFileSync(file, YAML.stringify(wanted))
+    const applyLog = { directory, id: String(++sequence) }
+    await applyMacRoleConfig({ role, envName: 'preview-store', file, environment: {}, applyLog, operations,
+      readGit: args => args[0] === 'symbolic-ref' ? 'main' : 'a'.repeat(40), ...options })
+    return applyLog
+  }
+  return { role, config, target, calls, apply, operations, directory }
+}
+
+test('empty-to-nonempty publication admission requires a valid readable baseline at its reviewed hash', async t => {
+  const { role, config, target, calls, apply, directory } = publicationApplyRole(t)
+  const baseline = join(role, 'baseline.json'), incoming = join(role, 'incoming.json')
+  writeFileSync(baseline, publication('course')); writeFileSync(incoming, publication('different'))
+  const wanted = { ...config, classroomPublicationManifest: incoming }, prior = readFileSync(target.source)
+  const expected = sha256(readFileSync(baseline))
+  const cases = [
+    [{}, /requires --publication-baseline/],
+    [{ publicationBaseline: 'relative.json', expectedPublicationBaseline: expected }, /requires --publication-baseline/],
+    [{ publicationBaseline: baseline }, /reviewed baseline SHA-256/],
+    [{ publicationBaseline: baseline, expectedPublicationBaseline: 'invalid' }, /reviewed baseline SHA-256/],
+    [{ publicationBaseline: join(role, 'missing.json'), expectedPublicationBaseline: expected }, /ENOENT/],
+    [{ publicationBaseline: role, expectedPublicationBaseline: expected }, /EISDIR/],
+    [{ publicationBaseline: baseline, expectedPublicationBaseline: '0'.repeat(64) }, /has SHA-256/],
+    [{ publicationBaseline: baseline, expectedPublicationBaseline: expected }, /retains course.*different.*Nothing was replaced/],
+  ]
+  for (const [options, error] of cases) {
+    await assert.rejects(apply(wanted, options), error)
+    assert.deepEqual(calls, ['guard'], 'Refusal precedes verification and every lifecycle/configuration mutation')
+    assert.deepEqual(readFileSync(target.source), prior); assert.deepEqual(readFileSync(target.installed), prior)
+    assert.deepEqual(readdirSync(join(role, 'run')), []); assert.deepEqual(readdirSync(directory), [])
+  }
+  for (const invalid of ['{broken', 'null', '{}', JSON.stringify({ documents: {} }),
+    publication(''), publication(' course '),
+    JSON.stringify({ documents: { book: { name: 'wrong', classroomCourseId: 'course' } } }),
+    JSON.stringify({ documents: { book: { name: 'book', classroomCourseId: 'course' }, other: { name: 'other', classroomCourseId: 'course' } } })]) {
+    writeFileSync(baseline, invalid)
+    await assert.rejects(apply(wanted, { publicationBaseline: baseline, expectedPublicationBaseline: sha256(readFileSync(baseline)) }), error => {
+      if (invalid === '{broken') {
+        assert.ok(error.message.startsWith(`Publication baseline ${baseline} is not valid JSON: `))
+        assert.ok(error.cause instanceof SyntaxError)
+        assert.ok(error.message.endsWith(error.cause.message))
+      }
+      return true
+    })
+    assert.deepEqual(calls, ['guard']); assert.deepEqual(readFileSync(target.source), prior)
+    assert.deepEqual(readFileSync(target.installed), prior); assert.deepEqual(readdirSync(directory), [])
+  }
+})
+
+test('a reviewed baseline changed after planning refuses immediately before configuration publication', async t => {
+  const { role, config, target, calls, apply, operations, directory } = publicationApplyRole(t)
+  const baseline = join(role, 'baseline.json'), incoming = join(role, 'incoming.json')
+  writeFileSync(baseline, publication('course')); writeFileSync(incoming, publication('course'))
+  const prior = readFileSync(target.source), verify = operations.verifyRole
+  operations.verifyRole = async (...args) => { const result = await verify(...args); writeFileSync(baseline, publication('different')); return result }
+  await assert.rejects(apply({ ...config, classroomPublicationManifest: incoming }, {
+    publicationBaseline: baseline, expectedPublicationBaseline: sha256(readFileSync(baseline)),
+  }), /has SHA-256/)
+  assert.deepEqual(calls, ['guard', 'verify'])
+  assert.deepEqual(readFileSync(target.source), prior); assert.deepEqual(readFileSync(target.installed), prior)
+  assert.deepEqual(readdirSync(join(role, 'run')), [])
+  assert.deepEqual(readdirSync(directory), ['1-role-prior.json'], 'A refused install records no accepted baseline')
+})
+
+const retainedDatabase = process.env.CLASSROOM_INTAKE_DB_SNAPSHOT
+const retainedPublication = process.env.CLASSROOM_PUBLICATION_MANIFEST_SNAPSHOT
+const retainedHistory = process.env.CLASSROOM_PUBLICATION_HISTORY_SNAPSHOT
+test('actual withdrawal and reviewed re-enable preserve retained publication, history and genuine/private permissions', {
+  skip: !retainedDatabase || !retainedPublication || !retainedHistory ? 'Requires retained database, publication and actual room history' : false,
+}, async t => {
+  const { default: Database } = await import('better-sqlite3')
+  const { ClassroomStore } = await import('../../server/lib/classroom-store.mjs')
+  const { classroomCommonRoomCourse } = await import('../../server/lib/classroom-publication-course.mjs')
+  const { classroomRecordingAccess } = await import('../../server/lib/classroom-recording-access.mjs')
+  const { role, config, target, calls, apply, operations, directory } = publicationApplyRole(t)
+  const database = join(role, 'classroom.db'), baseline = join(role, 'publication.json'), same = join(role, 'same.json'), different = join(role, 'different.json')
+  const original = new Database(retainedDatabase, { readonly: true })
+  await original.backup(database); original.close()
+  const store = new ClassroomStore(database)
+  t.after(() => store.db.close())
+  cpSync(retainedPublication, baseline); cpSync(retainedPublication, same)
+  const manifest = JSON.parse(readFileSync(baseline)), document = Object.keys(manifest.documents)[0]
+  const courseId = manifest.documents[document].classroomCourseId
+  const otherCourse = store.db.prepare('SELECT id FROM courses WHERE id<>? LIMIT 1').get(courseId)?.id
+  assert.ok(otherCourse, 'A genuine different retained course must exist')
+  const changed = structuredClone(manifest); changed.documents[document].classroomCourseId = otherCourse
+  writeFileSync(different, JSON.stringify(changed))
+  const history = join(role, 'projects', document)
+  cpSync(retainedHistory, history, { recursive: true })
+  const preservedFiles = [baseline, same, database, ...['sync-snapshot.json', 'changelog.jsonl.gz'].map(name => join(history, name))]
+  const beforeFiles = preservedFiles.map(path => sha256(readFileSync(path)))
+  const snapshot = JSON.parse(readFileSync(join(history, 'sync-snapshot.json')))
+  assert.ok(snapshot.documents.length > 0 && snapshot.documents.some(row => row.state?.typeName === 'shape'), 'Measure actual populated retained history')
+  const rowsDigest = () => sha256(JSON.stringify(store.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(({ name }) => [name,
+    store.db.prepare(`SELECT * FROM "${name.replaceAll('"', '""')}"`).all().map(row => JSON.stringify(row)).sort()])))
+  const beforeRows = rowsDigest()
+  const owner = store.listStudents(courseId)[0]
+  assert.ok(owner)
+  const principal = { role: 'student', studentId: owner.id, courseId }
+  const privateAccess = () => classroomRecordingAccess({ store, principal, documentKey: document,
+    recording: { room: `doc-${document}::student::${owner.id}` } })
+  const assignment = store.db.prepare('SELECT handout_doc_key FROM assignments WHERE handout_doc_key IS NOT NULL LIMIT 1').get()
+  assert.ok(assignment)
+  const genuineCourse = () => classroomCommonRoomCourse(store, assignment.handout_doc_key, null).courseId
+  const beforeGenuine = genuineCourse()
+  assert.ok(beforeGenuine); assert.equal(privateAccess(), true)
+  const derivedCourse = () => classroomCommonRoomCourse(store, document, YAML.parse(readFileSync(target.installed, 'utf8')).classroomPublicationManifest).courseId
+  const preserve = () => {
+    assert.deepEqual(preservedFiles.map(path => sha256(readFileSync(path))), beforeFiles)
+    assert.equal(rowsDigest(), beforeRows); assert.equal(genuineCourse(), beforeGenuine); assert.equal(privateAccess(), true)
+  }
+  const baselineOptions = { publicationBaseline: baseline, expectedPublicationBaseline: sha256(readFileSync(baseline)) }
+  assert.equal(derivedCourse(), null)
+  const enabled = await apply({ ...config, classroomPublicationManifest: same }, baselineOptions)
+  assert.deepEqual(calls, ['guard', 'verify', 'role-stop.sh', 'role-start.sh', 'verify'])
+  assert.equal(derivedCourse(), courseId); preserve()
+  const receipt = join(directory, `${enabled.id}-publication-baseline.json`)
+  assert.deepEqual(JSON.parse(readFileSync(receipt)), { path: baseline, sha256: baselineOptions.expectedPublicationBaseline })
+  assert.equal(statSync(receipt).mode & 0o777, 0o600)
+  await assert.rejects(apply({ ...config, classroomPublicationManifest: different }), /retains course.*Nothing was replaced/)
+  assert.deepEqual(calls, ['guard']); assert.equal(derivedCourse(), courseId); preserve()
+  await apply(config)
+  assert.deepEqual(calls, ['guard', 'verify', 'role-stop.sh', 'role-start.sh', 'verify'])
+  assert.equal(Object.hasOwn(YAML.parse(readFileSync(target.source, 'utf8')), 'classroomPublicationManifest'), false)
+  assert.equal(Object.hasOwn(YAML.parse(readFileSync(target.installed, 'utf8')), 'classroomPublicationManifest'), false)
+  assert.equal(derivedCourse(), null); preserve()
+  const withdrawn = readFileSync(target.source), logFiles = readdirSync(directory)
+  await assert.rejects(apply({ ...config, classroomPublicationManifest: different }, baselineOptions), /retains course.*Nothing was replaced/)
+  assert.deepEqual(calls, ['guard']); assert.deepEqual(readFileSync(target.source), withdrawn)
+  assert.deepEqual(readFileSync(target.installed), withdrawn); assert.deepEqual(readdirSync(directory), logFiles)
+  assert.equal(derivedCourse(), null); preserve()
+  const raceBaseline = join(role, 'race-baseline.json')
+  cpSync(baseline, raceBaseline)
+  const verify = operations.verifyRole
+  operations.verifyRole = async (...args) => { const result = await verify(...args); writeFileSync(raceBaseline, JSON.stringify(changed)); return result }
+  await assert.rejects(apply({ ...config, classroomPublicationManifest: same }, {
+    publicationBaseline: raceBaseline, expectedPublicationBaseline: baselineOptions.expectedPublicationBaseline,
+  }), /has SHA-256/)
+  operations.verifyRole = verify
+  assert.deepEqual(calls, ['guard', 'verify']); assert.deepEqual(readFileSync(target.source), withdrawn)
+  assert.deepEqual(readFileSync(target.installed), withdrawn); assert.equal(derivedCourse(), null); preserve()
+  const reenabled = await apply({ ...config, classroomPublicationManifest: same }, baselineOptions)
+  assert.equal(derivedCourse(), courseId); preserve()
+  assert.deepEqual(JSON.parse(readFileSync(join(directory, `${reenabled.id}-publication-baseline.json`))), { path: baseline, sha256: baselineOptions.expectedPublicationBaseline })
 })
 
 test('Preview verification reads only Preview processes, configuration and origins, and detects a wrong revision', async t => {

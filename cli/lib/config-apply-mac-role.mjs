@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, openSync, closeSync, realpathSync, mkdirSync, chmodSync, lstatSync } from 'node:fs'
-import { join, dirname, basename, resolve } from 'node:path'
+import { join, dirname, basename, resolve, isAbsolute } from 'node:path'
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawn } from 'node:child_process'
@@ -8,7 +9,7 @@ import YAML from 'yaml'
 import { requireTeachingOperation } from '../../shared/teaching-guard.mjs'
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 import { cliEnvironment } from '../../server/lib/claude-cloud-executors.mjs'
-import { assertPublicationCourseDeclarationsUnchanged } from '../../server/lib/classroom-publication-course.mjs'
+import { assertPublicationCourseDeclarationsUnchanged, publicationCourseDeclaration } from '../../server/lib/classroom-publication-course.mjs'
 
 const delay = ms => new Promise(done => setTimeout(done, ms))
 const json = file => JSON.parse(readFileSync(file, 'utf8'))
@@ -575,9 +576,10 @@ export async function verifyRole(role, sha, configs, environment, priorPids = nu
   return current
 }
 
-export async function applyMacRoleConfig({ role, envName = 'testing', file, dryRun, applyLog, environment = process.env, teaching = {}, authorizeAccount, readGit = null }) {
+export async function applyMacRoleConfig({ role, envName = 'testing', file, dryRun, applyLog, environment = process.env, teaching = {}, authorizeAccount, readGit = null,
+  publicationBaseline, expectedPublicationBaseline, operations = { requireTeachingOperation, verifyRole, runScript } }) {
   const target = macRoleConfigTarget(role, envName)
-  if (!dryRun) await requireTeachingOperation('config-apply', teaching)
+  if (!dryRun) await operations.requireTeachingOperation('config-apply', teaching)
   const checkout = assertMacRoleCheckout(role)
   const listeners = macRoleListeners(role)
   if (!listeners.includes(target.name)) throw new Error(`Selected role does not own the ${target.name} listener; nothing changed`)
@@ -601,8 +603,32 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
       && newConfig.classroomPublicationManifest) {
       assertPublicationCourseDeclarationsUnchanged(oldConfig.classroomPublicationManifest, newConfig.classroomPublicationManifest)
     }
+    if (publicationManifestChanged && !oldConfig.classroomPublicationManifest
+      && newConfig.classroomPublicationManifest) {
+      if (typeof publicationBaseline !== 'string' || !isAbsolute(publicationBaseline) || /[\0\r\n]/.test(publicationBaseline)) {
+        throw new Error('Enabling the publication input requires --publication-baseline <absolute existing local manifest> and --expect-publication-baseline <sha256>')
+      }
+      if (typeof expectedPublicationBaseline !== 'string' || !/^[a-f0-9]{64}$/i.test(expectedPublicationBaseline)) {
+        throw new Error('--expect-publication-baseline must be the reviewed baseline SHA-256')
+      }
+      const bytes = readFileSync(publicationBaseline)
+      const sha256 = createHash('sha256').update(bytes).digest('hex')
+      if (sha256 !== expectedPublicationBaseline.toLowerCase()) throw new Error(`Publication baseline ${publicationBaseline} has SHA-256 ${sha256}; expected ${expectedPublicationBaseline}. Nothing changed.`)
+      let manifest
+      try { manifest = JSON.parse(bytes) }
+      catch (error) { throw new Error(`Publication baseline ${publicationBaseline} is not valid JSON: ${error.message}`, { cause: error }) }
+      const document = Object.keys(manifest?.documents || {})[0]
+      const declaration = publicationCourseDeclaration(publicationBaseline, document)
+      if (!declaration.courseId) throw new Error(`Publication baseline ${publicationBaseline} is invalid: ${declaration.reason}`)
+      assertPublicationCourseDeclarationsUnchanged(publicationBaseline, newConfig.classroomPublicationManifest)
+      if (!readFileSync(publicationBaseline).equals(bytes)) throw new Error('Publication baseline changed during admission; nothing changed')
+      // This pins reviewed bytes, not provenance. The actual publication and
+      // retained history must be reviewed before choosing this baseline.
+      return { path: publicationBaseline, sha256 }
+    }
+    return null
   }
-  checkPublicationAssociation()
+  const baseline = checkPublicationAssociation()
   // A launch routine's fire token, taken from this apply's own environment, is
   // written to its own secret file; each file's prior content (or absence) is
   // held in memory for rollback.
@@ -641,6 +667,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   if (voiceDirectCleared) console.log('  Remove the browser direct voice URL only; retain the configured bridge and use the authenticated same-origin relay. An app restart interrupts that relay.')
   if (serverEntryChanged) console.log(`  Select ${newConfig.serverEntry || 'unified'} for the existing preview server only; retain its existing database, files, rooms and origin.`)
   if (publicationManifestChanged) console.log(`  Set the existing Preview Classroom publication manifest input to ${newConfig.classroomPublicationManifest || '(absent)'}; no publication or association record is changed.`)
+  if (baseline) console.log(`  Reviewed publication baseline: ${baseline.path}; verified SHA-256 ${baseline.sha256}. The hash pins reviewed bytes, not provenance or permission to reassign history.`)
   for (const binding of newConfig.hostedEvents?.bindings || []) {
     if (binding.openaiCloud && !oldConfig.hostedEvents?.bindings.find(row => row.recipientId === binding.recipientId)?.openaiCloud) console.log(`  Configure OpenAI conversation for ${binding.recipientId}`)
   }
@@ -658,7 +685,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   if (authorized) {
     // Browser consent can take time. Recheck the disruption guard and the
     // exact prepared source before taking a lock or changing role authority.
-    await requireTeachingOperation('config-apply', teaching)
+    await operations.requireTeachingOperation('config-apply', teaching)
     if (git(['rev-parse', 'HEAD']) !== sha || readFileSync(source, 'utf8') !== before || (file && readFileSync(file, 'utf8') !== after)) throw new Error('Role source changed during Claude authorization; rerun config apply. No role settings or processes changed')
   }
   const lock = join(role, 'run/config-apply.lock')
@@ -666,7 +693,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   try {
     writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }))
     if (existsSync(join(role, 'run/deploy.json'))) throw new Error('A role deployment started before config apply acquired its lock')
-    const previous = await verifyRole(role, sha, beforeConfigs, environment)
+    const previous = await operations.verifyRole(role, sha, beforeConfigs, environment)
     if (!rows.length) return
     // Prior secret files are held in memory for rollback, never in the apply
     // log, because they are credentials.
@@ -683,7 +710,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
       const deadline = Date.now() + 60000
       let last
       do {
-        try { await verifyRole(role, sha, rollback ? beforeConfigs : afterConfigs, environment, previous, options); return }
+        try { await operations.verifyRole(role, sha, rollback ? beforeConfigs : afterConfigs, environment, previous, options); return }
         catch (error) { last = error; console.error(`Role verification: ${error.message}`) }
         await delay(500)
       } while (Date.now() < deadline)
@@ -692,16 +719,17 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
     await transitionMacRoleConfig({
       install: async () => {
         if (readFileSync(source, 'utf8') !== before || (file && readFileSync(file, 'utf8') !== after)) throw new Error('Role configuration changed after its plan was read')
-        checkPublicationAssociation()
+        const acceptedBaseline = checkPublicationAssociation()
+        if (acceptedBaseline) writeFileSync(join(applyLog.directory, `${applyLog.id}-publication-baseline.json`), JSON.stringify(acceptedBaseline), { mode: 0o600, flag: 'wx' })
         installRoleConfiguration(secretsDir, secrets, () => publish(after))
       },
-      stop: ({ keepBroker = false } = {}) => runScript(role, 'role-stop.sh', environment, keepBroker ? ['--keep-broker'] : []),
-      start: ({ keepBroker = false } = {}) => runScript(role, 'role-start.sh', environment, keepBroker ? ['--keep-broker'] : []),
+      stop: ({ keepBroker = false } = {}) => operations.runScript(role, 'role-stop.sh', environment, keepBroker ? ['--keep-broker'] : []),
+      start: ({ keepBroker = false } = {}) => operations.runScript(role, 'role-start.sh', environment, keepBroker ? ['--keep-broker'] : []),
       losesBroker: rollback => {
         const activeBroker = config => Boolean(config.broker && !(target.name === 'preview' && config.serverEntry === 'classroom'))
         return rollback ? activeBroker(newConfig) && !activeBroker(oldConfig) : activeBroker(oldConfig) && !activeBroker(newConfig)
       },
-      drain: () => runScript(role, 'role-broker-drain.sh', environment), verify,
+      drain: () => operations.runScript(role, 'role-broker-drain.sh', environment), verify,
       restore: async () => {
         publish(before)
         restoreRoleSecrets(secrets)
