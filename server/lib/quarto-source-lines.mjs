@@ -267,7 +267,8 @@ export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
  * `data-source-file`, its project-relative path from `files`; a root block
  * gets none, and readers take the page's own source for it. Inline (trailing) sentinels resolve to
  * the nearest block ancestor; standalone (own-line) sentinels resolve to the
- * nearest following block. First marker wins; unknown comments are ignored.
+ * nearest following block without crossing a heading. A heading's own inline
+ * marker supplies its line. First marker wins; unknown comments are ignored.
  */
 export function stampQuartoSourceLines(html, { files = [], ranges = {} } = {}) {
   const dom = new JSDOM(String(html ?? ''))
@@ -295,7 +296,9 @@ export function stampQuartoSourceLines(html, { files = [], ranges = {} } = {}) {
     const prev = comment.previousSibling
     const inline = !!prev && prev.nodeType === 3 && /\S/.test(prev.textContent || '')
     let target = null
-    if (inline) {
+    if (/^H[1-6]$/.test(comment.parentElement?.tagName || '')) {
+      target = comment.parentElement
+    } else if (inline) {
       let el = comment.parentElement
       while (el && !BLOCK_TAGS.has(el.tagName)) el = el.parentElement
       target = el
@@ -326,6 +329,10 @@ function nextBlockElement(doc, comment) {
   walker.currentNode = comment
   let node = walker.nextNode()
   while (node) {
+    // An executable cell can render nothing (include:false), leaving its
+    // marker ahead of the next heading. That heading has its own marker;
+    // assigning the cell's line here would steal the first-wins stamp.
+    if (/^H[1-6]$/.test(node.tagName)) return null
     if (BLOCK_TAGS.has(node.tagName)) return node
     node = walker.nextNode()
   }

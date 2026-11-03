@@ -359,8 +359,9 @@ export const DECK_IMAGE_MAX_BYTES = 10 * 1024 * 1024
  * come from the manifest PINNED to the walked artifact (artifactId,
  * capturedAt, per-state file:line as captured) — never merged with live
  * overview metadata. Source refs are slide-level; the header says exactly
- * what the stamp identifies (heading line only when the stamp sits on the
- * heading), and never labels a slide line as the newly revealed fragment's.
+ * where the rendered stamp sits, without certifying its numeric source line.
+ * Older retained builds can carry misplaced stamps. Never label a slide line
+ * as the newly revealed fragment's source.
  * `pngBytesFor(state)` returns a Buffer per state; callers read files.
  */
 export function assembleDeckReadBlocks({ states, manifest, pngBytesFor }) {
@@ -379,8 +380,8 @@ export function assembleDeckReadBlocks({ states, manifest, pngBytesFor }) {
       : st.sourceLine == null
         ? `${st.sourceFile} (line unstamped)`
         : st.sourceLineIsHeading === true
-          ? `${st.sourceFile}:${st.sourceLine} (slide-level: the slide's exact heading line)`
-          : `${st.sourceFile}:${st.sourceLine} (slide-level: first stamped block line, not the heading)`
+          ? `${st.sourceFile}:${st.sourceLine} (slide-level: rendered heading source association; exact line unverified)`
+          : `${st.sourceFile}:${st.sourceLine} (slide-level: first rendered block source association; exact line unverified)`
     const header = [
       `Slide ${st.slideIndex} · frame ${st.frame}/${st.totalFrames} · ${st.title} · ref ${fragmentRef(st)}`,
       `slide id ${st.slideId} (h${st.indexh}v${st.indexv}) · source ${lineRef}`,

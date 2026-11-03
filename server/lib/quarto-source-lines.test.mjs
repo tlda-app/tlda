@@ -137,6 +137,36 @@ test('own-line sentinel ahead of bare media output stamps the media, not the nex
   assert.ok(!out.includes('tlda:'), 'sentinel comments must be fully stripped')
 })
 
+test('an omitted cell cannot take the following heading source line', () => {
+  const rendered = '<section><!--tlda:1248--><h2>Exercise <!--tlda:1288--></h2></section>'
+  const { html, stamped, unstamped } = stampQuartoSourceLines(rendered, {
+    ranges: { '': { 1248: 1257, 1288: 1288 } },
+  })
+  assert.match(html, /<h2 data-source-line="1288" data-source-end-line="1288">Exercise<\/h2>/)
+  assert.equal(stamped, 1)
+  assert.equal(unstamped, 1)
+  assert.doesNotMatch(html, /tlda:|data-source-line="1248"/)
+})
+
+test('a block marker stops at an unstamped heading rather than inventing its line', () => {
+  const { html, stamped, unstamped } = stampQuartoSourceLines(
+    '<body><!--tlda:12--><section><h2>Unmapped title</h2><p>After.</p></section></body>',
+  )
+  assert.equal(stamped, 0)
+  assert.equal(unstamped, 1)
+  assert.doesNotMatch(html, /data-source-line|tlda:/)
+})
+
+test('a heading marker after inline math still stamps that heading', () => {
+  const { html, stamped, unstamped } = stampQuartoSourceLines(
+    '<h2><span class="math inline">x</span> <!--tlda:557--></h2><p>After.</p>',
+  )
+  assert.match(html, /<h2 data-source-line="557">/)
+  assert.doesNotMatch(html, /<p[^>]*data-source-line/)
+  assert.equal(stamped, 1)
+  assert.equal(unstamped, 0)
+})
+
 test('stamp output matches the clean quarto render modulo markers', () => {
   const marked = readFileSync(new URL('./fixtures/quarto-marked-snack.html', import.meta.url), 'utf8')
   const clean = readFileSync(new URL('./fixtures/quarto-clean-snack.html', import.meta.url), 'utf8')
