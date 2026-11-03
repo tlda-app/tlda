@@ -2577,12 +2577,17 @@ export async function recoverProposalBuilds() {
  * memory. An `apply` without an `evidenceDir` is refused: the record is not
  * optional, and a repair that cannot be undone is not one this should offer.
  *
- * THE ADMISSION CHAIN IS HELD PER PROJECT, not for the whole run. Planning and
- * writing one project happen inside `withBuildAdmissionsHeld`, so an admission
- * cannot land between reading a queue row and recording the phase it implies.
- * Holding it across all of them would block every project's admissions for the
- * length of the pass, which is a worse trade for a repair that is per project
- * anyway.
+ * THE ADMISSION CHAIN IS HELD ONLY TO WRITE, and only one project at a time.
+ * `transition` is one global promise chain that serializes everything the queue
+ * does, `drain()` included, so whatever holds it stops builds from starting.
+ * Writing one project's phases takes it, because an admission must not land
+ * between re-reading a revision's phase and recording the one its queue row
+ * implies. PLANNING TAKES IT NOT AT ALL: a plan writes nothing, so the worst a
+ * stale read can produce is a plan entry that is no longer true, and the write
+ * pass re-reads under the hold and skips anything that settled in between. A
+ * read that stalls real builds would be an outage that changed nothing, which
+ * is the wrong price for a proposal -- and the dry run is the part of this that
+ * gets pointed at a machine someone is working on.
  */
 export async function reconcileStrandedLifecycles({
   project = null,
@@ -2604,23 +2609,36 @@ export async function reconcileStrandedLifecycles({
     return new Set(running.map(job => `${job.name}\t${job.sourceRevision}`))
   }
 
-  // Pass one: plan everything, writing nothing. Under the per-project hold, so
-  // each plan is read from a queue nobody is admitting into at that moment.
+  // Pass one: plan everything, writing nothing and TAKING NO HOLD.
+  //
+  // WHY NOT UNDER THE ADMISSION HOLD, which is where this started. `transition`
+  // is one global promise chain: everything the queue does is serialized
+  // through it, `drain()` included, so an operation holding it stops builds
+  // from starting for as long as it runs. Taking it once per project across
+  // every project on the box -- 79 of them when this was written -- would mean
+  // a *read* that repeatedly stalls real builds. A read that blocks a build is
+  // an outage even though it changed nothing, and the dry run is the part of
+  // this that will be pointed at a machine someone is teaching from.
+  //
+  // Nothing is lost by dropping it. The plan writes nothing, so a stale read
+  // here cannot corrupt anything; it can only produce a plan entry that is no
+  // longer true. The apply pass below re-reads each revision's phase under the
+  // hold and skips any that settled in between, so correctness comes from that
+  // re-read rather than from this pass agreeing with the queue at a single
+  // instant. A plan is a proposal, not a transaction.
   const plans = []
   for (const name of names) {
-    const plan = await withBuildAdmissionsHeld(async () => {
-      const lifecycle = await sourceLifecycleStore(name)
-      const live = runningRevisions()
-      return {
-        name,
-        rows: lifecycle.listRevisionLifecycles(name),
-        ...planLifecycleReconciliation(name, lifecycle.listRevisionLifecycles(name), {
-          queueRowFor: revision => queue.store.get(name, revision),
-          isRunning: revision => live.has(`${name}\t${revision}`),
-        }),
-      }
-    }, queue)
-    plans.push(plan)
+    const lifecycle = await sourceLifecycleStore(name)
+    const live = runningRevisions()
+    const rows = lifecycle.listRevisionLifecycles(name)
+    plans.push({
+      name,
+      rows,
+      ...planLifecycleReconciliation(name, rows, {
+        queueRowFor: revision => queue.store.get(name, revision),
+        isRunning: revision => live.has(`${name}\t${revision}`),
+      }),
+    })
   }
 
   const writes = plans.flatMap(plan => plan.writes)

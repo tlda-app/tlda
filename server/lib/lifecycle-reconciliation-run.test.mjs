@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { BuildQueueStore } from './build-queue-store.mjs'
-import { closeProjectStore, createProject, initProjectStore, sourceLifecycleStore } from './project-store.mjs'
+import { closeProjectStore, createProject, getProjectsDir, initProjectStore, sourceLifecycleStore } from './project-store.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { createDispatcherWithOptions, reconcileStrandedLifecycles } from './build-dispatch.mjs'
 
@@ -157,6 +157,53 @@ test('a revision that settled honestly between the plan and the write is left al
   const after = await statusOf('paper')
   assert.equal(after.build.state, 'built')
   assert.equal(after.build.result.restoredFrom, undefined, 'the worker\'s own record stands')
+})
+
+// A read that stalls a build is an outage even though it writes nothing.
+// `transition` is one global chain and `drain()` runs through it, so anything
+// holding it stops builds from starting. The plan must not take it; the write
+// must. Both halves are asserted, because dropping the hold from the write
+// would be the opposite defect.
+test('the plan takes no admission hold, and the write does', async t => {
+  const h = harness(t, 'tlda-reconcile-hold-')
+  const dispatcher = await h.start()
+  await strandOneRevision(dispatcher, h.queueStore, h.worker)
+
+  // `serializeAdmissions` is the queue's own accessor for that chain, and it is
+  // what `withBuildAdmissionsHeld` calls. Counting its uses measures the hold
+  // directly rather than inferring it from timing.
+  const realSerialize = dispatcher.serializeAdmissions
+  let holds = 0
+  dispatcher.serializeAdmissions = operation => { holds += 1; return realSerialize(operation) }
+  t.after(() => { dispatcher.serializeAdmissions = realSerialize })
+
+  await reconcileStrandedLifecycles({ apply: false, queue: dispatcher })
+  assert.equal(holds, 0, 'a dry run must not hold the admission chain even once')
+
+  await reconcileStrandedLifecycles({ apply: true, evidenceDir: h.evidenceDir, queue: dispatcher })
+  assert.ok(holds > 0, 'the write re-reads and records under the hold')
+})
+
+// A dry run's own report is the claim under test, so it cannot also be the
+// evidence. The journal file on disk is.
+test('a dry run leaves the journal byte-for-byte identical', async t => {
+  const h = harness(t, 'tlda-reconcile-bytes-')
+  const dispatcher = await h.start()
+  await strandOneRevision(dispatcher, h.queueStore, h.worker)
+
+  const journal = join(getProjectsDir(), 'paper', '.source-lifecycle', 'operations.json')
+  assert.ok(existsSync(journal), `the journal exists at ${journal}`)
+  const before = readFileSync(journal)
+
+  const result = await reconcileStrandedLifecycles({ apply: false, queue: dispatcher })
+  assert.equal(result.summary.writes, 1, 'the dry run did plan a write, so this is not a vacuous pass')
+
+  assert.deepEqual(readFileSync(journal), before, 'the journal bytes are unchanged by a dry run')
+  // Positive control: the same comparison must be able to fail. Applying moves
+  // the bytes, which proves the check above measures the file rather than
+  // nothing.
+  await reconcileStrandedLifecycles({ apply: true, evidenceDir: h.evidenceDir, queue: dispatcher })
+  assert.notDeepEqual(readFileSync(journal), before, 'and an apply does change them')
 })
 
 test('a live build is not reconciled, and one project can be scoped alone', async t => {
