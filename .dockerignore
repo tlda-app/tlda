@@ -36,12 +36,14 @@ mcp-server/*
 !mcp-server/lib
 mcp-server/lib/*
 !mcp-server/lib/document-reader.mjs
+!mcp-server/lib/deck-delivery-check.mjs
 !mcp-server/lib/document-tools.mjs
 !mcp-server/lib/view-result.mjs
 !mcp-server/lib/deck-capture.mjs
 !mcp-server/lib/document-view.mjs
 !mcp-server/lib/thread-filter-normalize.mjs
 !mcp-server/lib/capture-failure.mjs
+!mcp-server/lib/tool-output.mjs
 !src
 src/*
 !src/fleet
