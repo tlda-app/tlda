@@ -14,8 +14,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import lockfile from 'proper-lockfile'
 import {
-  PREVIEW_WORKDIR_KEPT_MARKER, PREVIEW_WORKDIR_LOCK_TARGET, PREVIEW_WORKDIR_STALE_MS,
-  claimPreviewWorkDir, sweepPreviewWorkDirs,
+  PREVIEW_WORKDIR_KEPT_MARKER, PREVIEW_WORKDIR_STALE_MS,
+  claimPreviewWorkDir, previewWorkDirClaimPath, sweepPreviewWorkDirs,
 } from './preview-integration.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -54,12 +54,12 @@ function strandedByKill(root, env = {}) {
   })
 }
 
-/** Advance the clock for the dead owner's lock rather than sleeping out the stale window. */
-function expireLock(workDir) {
-  const lock = join(workDir, `${PREVIEW_WORKDIR_LOCK_TARGET}.lock`)
-  assert.equal(existsSync(lock), true, 'the killed owner left its lock behind')
+/** Advance the clock for the dead owner's claim rather than sleeping out the stale window. */
+function expireClaim(workDir) {
+  const claim = previewWorkDirClaimPath(workDir)
+  assert.equal(existsSync(claim), true, 'the killed owner left its claim behind')
   const past = (Date.now() - PREVIEW_WORKDIR_STALE_MS * 2) / 1000
-  utimesSync(lock, past, past)
+  utimesSync(claim, past, past)
 }
 
 test('a staging directory stranded by SIGKILL is reclaimed by the next run', async t => {
@@ -67,7 +67,7 @@ test('a staging directory stranded by SIGKILL is reclaimed by the next run', asy
   const stranded = await strandedByKill(root)
   assert.deepEqual(stagingDirs(root), [stranded.split('/').pop()], 'the kill left the staging tree behind')
   assert.equal(existsSync(join(stranded, 'linked')), true, 'with its staged contents')
-  expireLock(stranded)
+  expireClaim(stranded)
 
   const swept = await sweepPreviewWorkDirs(root, { log: () => {} })
   assert.deepEqual(swept, [stranded])
@@ -94,7 +94,7 @@ test('a directory kept by TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR survives the swe
   const kept = await strandedByKill(root, { TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR: '1' })
   assert.equal(existsSync(join(kept, PREVIEW_WORKDIR_KEPT_MARKER)), true,
     'the kept directory is marked at creation, so an interrupted kept run is still evidence')
-  expireLock(kept)
+  expireClaim(kept)
 
   const swept = await sweepPreviewWorkDirs(root, { log: () => {} })
   assert.deepEqual(swept, [], 'deliberately kept evidence is not swept')
@@ -118,4 +118,109 @@ test('a sweep leaves unrelated entries in the work root alone', async t => {
 
 test('a sweep of a work root with nothing in it reports nothing', async t => {
   assert.deepEqual(await sweepPreviewWorkDirs(workRoot(t), { log: () => {} }), [])
+})
+
+/**
+ * The creation race, which the state lock does not close.
+ *
+ * `runPreviewIntegration` locks `statePath`, so it serializes only callers
+ * given the same state path, while `workRoot` defaults to `tmpdir()` for every
+ * run on the box. Two runners with different state paths therefore share a
+ * work root and take different locks, so these controls use the shared work
+ * root with no serialization at all — which is exactly what that configuration
+ * permits.
+ */
+test('an unserialized sweep concurrent with a claim disturbs neither', async t => {
+  const root = workRoot(t)
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const lines = []
+    const [claimed, swept] = await Promise.all([
+      claimPreviewWorkDir(root, { log: () => {} }),
+      sweepPreviewWorkDirs(root, { log: line => lines.push(line) }),
+    ])
+    assert.equal(existsSync(claimed.workDir), true, `attempt ${attempt}: the claimed staging tree survived the sweep`)
+    assert.equal(swept.includes(claimed.workDir), false, `attempt ${attempt}: it was not reclaimed`)
+    assert.equal(await lockfile.check(claimed.workDir, { realpath: false, stale: PREVIEW_WORKDIR_STALE_MS }), true,
+      `attempt ${attempt}: the claim is held`)
+    // Also assert the tree is not reported as unmanaged, which is how a tree
+    // created before its claim would be classified.
+    //
+    // WHAT THIS TEST DOES NOT ESTABLISH: it does not prove the claim-before-
+    // mkdir ordering. Reversing that ordering in the product leaves this test
+    // green, because `Promise.all` does not reliably interleave the sweep into
+    // the window between the two. The ordering is sound by construction, and
+    // the window's safety under either ordering is established deterministically
+    // instead, by the two tests below that build the window's state directly: a
+    // claim with no tree under it is left alone, and a tree with no claim is
+    // preserved and reported rather than removed.
+    assert.deepEqual(lines.filter(line => line.includes(claimed.workDir)), [],
+      `attempt ${attempt}: the sweep did not report the claimed tree as unmanaged`)
+    await claimed.release()
+  }
+})
+
+test('a sweep in the window before the tree exists leaves the claim alone', async t => {
+  const root = workRoot(t)
+  // The state a run is in between taking its claim and creating its tree.
+  const workDir = join(root, `tlda-preview-integration-${Date.now()}-1`)
+  const release = await lockfile.lock(workDir, { realpath: false, stale: PREVIEW_WORKDIR_STALE_MS, update: 15000 })
+  t.after(() => release().catch(() => {}))
+  assert.equal(existsSync(workDir), false, 'the tree does not exist yet')
+
+  assert.deepEqual(await sweepPreviewWorkDirs(root, { log: () => {} }), [])
+  assert.equal(existsSync(previewWorkDirClaimPath(workDir)), true, 'the held claim survives')
+  // And the run then proceeds normally.
+  mkdirSync(workDir, { recursive: true })
+  assert.deepEqual(await sweepPreviewWorkDirs(root, { log: () => {} }), [])
+  assert.equal(existsSync(workDir), true, 'the tree it went on to create is not swept either')
+})
+
+test('a claim stranded in that window with no tree under it is cleared once stale', async t => {
+  const root = workRoot(t)
+  const workDir = join(root, `tlda-preview-integration-${Date.now()}-2`)
+  await lockfile.lock(workDir, { realpath: false, stale: PREVIEW_WORKDIR_STALE_MS, update: 15000 })
+  expireClaim(workDir)
+
+  assert.deepEqual(await sweepPreviewWorkDirs(root, { log: () => {} }), [],
+    'no staging tree was reclaimed, because none was ever created')
+  assert.equal(existsSync(previewWorkDirClaimPath(workDir)), false, 'the stale claim is cleared')
+  assert.deepEqual(readdirSync(root), [])
+})
+
+/**
+ * Trees created before this mechanism existed carry no claim. Neither does a
+ * tree the old code deliberately kept, so absence of a claim cannot be read as
+ * abandonment.
+ */
+test('a staging tree from before this cleanup existed is kept and reported', async t => {
+  const root = workRoot(t)
+  const legacy = join(root, 'tlda-preview-integration-1793621581263-401')
+  const legacyKept = join(root, 'tlda-preview-integration-1793678108858-402')
+  for (const dir of [legacy, legacyKept]) {
+    mkdirSync(join(dir, 'linked'), { recursive: true })
+    writeFileSync(join(dir, 'linked', 'staged.txt'), 'staged by the old code\n')
+  }
+  const lines = []
+
+  assert.deepEqual(await sweepPreviewWorkDirs(root, { log: line => lines.push(line) }), [],
+    'nothing is reclaimed, because nothing records whether these were abandoned or kept')
+  assert.equal(existsSync(legacy), true)
+  assert.equal(existsSync(legacyKept), true)
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /left 2 staging directories in place: created before this cleanup existed/)
+  assert.match(lines[0], /tlda-preview-integration-1793621581263-401/)
+  assert.match(lines[0], /tlda-preview-integration-1793678108858-402/)
+})
+
+test('a tree this mechanism managed is still reclaimed while a legacy tree beside it is kept', async t => {
+  const root = workRoot(t)
+  const legacy = join(root, 'tlda-preview-integration-1793621581263-403')
+  mkdirSync(legacy, { recursive: true })
+  const stranded = await strandedByKill(root)
+  expireClaim(stranded)
+
+  assert.deepEqual(await sweepPreviewWorkDirs(root, { log: () => {} }), [stranded])
+  assert.equal(existsSync(stranded), false, 'the managed, unowned tree is reclaimed')
+  assert.equal(existsSync(previewWorkDirClaimPath(stranded)), false, 'and so is its stale claim')
+  assert.equal(existsSync(legacy), true, 'the legacy tree beside it is untouched')
 })
