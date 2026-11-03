@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { inspectCompletedBookItem, editCompletedBookItem } from './completed-book-item.mjs'
+import { buildTreeMessageBody } from '../shared/build-tree-trailers.mjs'
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
 function item(t) {
@@ -24,8 +25,9 @@ function item(t) {
   // As on a real server: accepted revisions form their own lineage, each a
   // project-revision commit whose parents are the previous accepted revision
   // and the branch head it was formed from.
-  const previous = git(course, 'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'tlda project revision')
-  const acceptedRevision = git(course, 'commit-tree', `${itemHead}^{tree}`, '-p', previous, '-p', itemHead, '-m', 'tlda project revision')
+  // Each names its build inputs in a Tlda-Build-Tree trailer, as the server writes them.
+  const previous = git(course, 'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'tlda project revision', '-m', buildTreeMessageBody(git(course, 'rev-parse', 'main')))
+  const acceptedRevision = git(course, 'commit-tree', `${itemHead}^{tree}`, '-p', previous, '-p', itemHead, '-m', 'tlda project revision', '-m', buildTreeMessageBody(itemHead))
   git(course, 'update-ref', 'refs/tlda/project/chapter', acceptedRevision)
   const bindings = new Map([['book', course], ['chapter', checkout]])
   const sourceSync = { getSourceDir: name => bindings.get(name) || null,
@@ -64,13 +66,15 @@ test('completion refuses a branch commit the accepted source does not contain', 
 test('completion refuses accepted work the item branch does not carry', async t => {
   const i = item(t)
   git(i.course, 'merge', '--ff-only', 'tlda/chapter')
-  // A browser edit accepted after the branch head: it descends from the
-  // accepted revision that contains the head, but its file never reached the branch.
+  // A browser edit accepted after the branch head: built from an overlay, its
+  // only parent the accepted revision that contains the head; its file never
+  // reached the branch.
   const blob = execFileSync('git', ['-C', i.course, 'hash-object', '-w', '--stdin'], { input: '# Edited in the browser\n', encoding: 'utf8' }).trim()
   const tree = execFileSync('git', ['-C', i.course, 'mktree'], { input: `100644 blob ${blob}\tchapter.qmd\n`, encoding: 'utf8' }).trim()
-  const browserEdit = git(i.course, 'commit-tree', tree, '-p', i.acceptedRevision, '-p', i.itemHead, '-m', 'tlda project revision')
+  const overlay = git(i.course, 'commit-tree', tree, '-p', i.itemHead, '-m', 'overlay')
+  const browserEdit = git(i.course, 'commit-tree', tree, '-p', i.acceptedRevision, '-m', 'tlda project revision', '-m', buildTreeMessageBody(overlay))
   await assert.rejects(inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: browserEdit, sourceSync: i.sourceSync }),
-    /has 1 file\(s\) that item branch tlda\/chapter at .* does not carry: chapter\.qmd/)
+    /was not formed from item branch tlda\/chapter at .*; it names build tree [0-9a-f]{40}, so a later accepted revision has not reached the branch/)
 })
 
 test('completion refuses a later accepted deletion the item branch does not have', async t => {
@@ -79,9 +83,10 @@ test('completion refuses a later accepted deletion the item branch does not have
   // A later accepted revision deleting every file: its surviving entries (none)
   // all match, but it was not formed from the branch head.
   const empty = execFileSync('git', ['-C', i.course, 'mktree'], { input: '', encoding: 'utf8' }).trim()
-  const deletion = git(i.course, 'commit-tree', empty, '-p', i.acceptedRevision, '-m', 'tlda project revision')
+  const overlay = git(i.course, 'commit-tree', empty, '-p', i.itemHead, '-m', 'overlay')
+  const deletion = git(i.course, 'commit-tree', empty, '-p', i.acceptedRevision, '-m', 'tlda project revision', '-m', buildTreeMessageBody(overlay))
   await assert.rejects(inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: deletion, sourceSync: i.sourceSync }),
-    /was not formed from item branch tlda\/chapter at .*; a later accepted revision has not reached the branch/)
+    /was not formed from item branch tlda\/chapter at .*; it names build tree [0-9a-f]{40}, so a later accepted revision has not reached the branch/)
 })
 
 test('completion refuses an accepted entry whose mode differs from the item branch', async t => {
@@ -90,7 +95,7 @@ test('completion refuses an accepted entry whose mode differs from the item bran
   // Same blob as the branch's chapter.qmd, but accepted as an executable file.
   const blob = git(i.course, 'rev-parse', `${i.itemHead}:chapter.qmd`)
   const tree = execFileSync('git', ['-C', i.course, 'mktree'], { input: `100755 blob ${blob}\tchapter.qmd\n`, encoding: 'utf8' }).trim()
-  const modeChange = git(i.course, 'commit-tree', tree, '-p', i.acceptedRevision, '-p', i.itemHead, '-m', 'tlda project revision')
+  const modeChange = git(i.course, 'commit-tree', tree, '-p', i.acceptedRevision, '-p', i.itemHead, '-m', 'tlda project revision', '-m', buildTreeMessageBody(i.itemHead))
   await assert.rejects(inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: modeChange, sourceSync: i.sourceSync }),
     /has 1 file\(s\) that item branch tlda\/chapter at .* does not carry: chapter\.qmd/)
 })

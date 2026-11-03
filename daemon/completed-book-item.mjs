@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { lstat, mkdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
+import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
 
 const run = promisify(execFile)
 const git = async (cwd, ...args) => (await run('git', ['-C', cwd, ...args], { maxBuffer: 64 * 1024 * 1024 })).stdout.trim()
@@ -11,14 +12,24 @@ const treeEntries = async (cwd, revision) => new Map((await git(cwd, 'ls-tree', 
   .map(line => { const tab = line.indexOf('\t'); return [line.slice(tab + 1), line.slice(0, tab)] }))
 
 /**
- * The server forms each accepted project revision with the branch head it
- * came from as a direct parent. A later accepted revision (a browser edit or
- * deletion) has only the earlier accepted revision as its parent, so a head
- * that is merely in its history has not received that later change, and its
- * next submission would undo it.
+ * The build tree an accepted revision names (its Tlda-Build-Tree trailer) is
+ * the commit its inputs were assembled from: the branch commit on an ordinary
+ * settle, an overlay for a browser submission. The accepted inputs are this
+ * head's only when that build tree is the head or carries the head's exact
+ * tree; a later browser edit or deletion names another build tree, and the
+ * head's next projected submission would undo it. Parent positions are not
+ * this contract: the revision's parent reducer drops the branch commit when
+ * another parent already contains it.
  */
 export async function formedFromHead(cwd, acceptedRevision, revision) {
-  return (await git(cwd, 'rev-parse', `${acceptedRevision}^@`)).split('\n').filter(Boolean).includes(revision)
+  const named = parseBuildTreeTrailer(await git(cwd, 'log', '-1', '--format=%B', acceptedRevision))
+  if (!named) return { ok: false, named: null }
+  if (named === revision) return { ok: true, named }
+  const [namedTree, headTree] = await Promise.all([
+    git(cwd, 'rev-parse', '--verify', '-q', `${named}^{tree}`).catch(() => null),
+    git(cwd, 'rev-parse', `${revision}^{tree}`),
+  ])
+  return { ok: namedTree === headTree, named }
 }
 
 /** Accepted tree entries that `revision` does not carry with the same mode, type and object. */
@@ -41,8 +52,9 @@ export async function auditServerSourceHead({ project, sourceDir, serverHead, li
   if (!(await mirror.containsCommitsInHistory({ sourceDir, ref: serverHead, hashes: [linkHead] })).ok) {
     throw new Error(`${project} was not linked: the server's accepted source head ${serverHead} is present in ${sourceDir} but is not an ancestor of HEAD (${linkHead}), and HEAD is not in its history either`)
   }
-  if (!await formedFromHead(sourceDir, serverHead, linkHead)) {
-    throw new Error(`${project} was not linked: the server's accepted source head ${serverHead} was not formed from HEAD (${linkHead}); a later accepted revision is not in this checkout`)
+  const formed = await formedFromHead(sourceDir, serverHead, linkHead)
+  if (!formed.ok) {
+    throw new Error(`${project} was not linked: the server's accepted source head ${serverHead} was not formed from HEAD (${linkHead}); it names build tree ${formed.named || 'none'}, so a later accepted revision is not in this checkout`)
   }
   const uncarried = await uncarriedAcceptedEntries(sourceDir, serverHead, linkHead)
   if (uncarried.length) {
@@ -76,8 +88,9 @@ export async function inspectCompletedBookItem({ project, book, acceptedRevision
   // was formed from as a parent, so it contains the branch, never the reverse.
   await git(sourceDir, 'merge-base', '--is-ancestor', revision, acceptedRevision)
     .catch(() => { throw new Error(`${project}: item branch ${branch} at ${revision} has commits not contained in accepted source ${acceptedRevision}`) })
-  if (!await formedFromHead(sourceDir, acceptedRevision, revision)) {
-    throw new Error(`${project}: accepted source ${acceptedRevision} was not formed from item branch ${branch} at ${revision}; a later accepted revision has not reached the branch`)
+  const formed = await formedFromHead(sourceDir, acceptedRevision, revision)
+  if (!formed.ok) {
+    throw new Error(`${project}: accepted source ${acceptedRevision} was not formed from item branch ${branch} at ${revision}; it names build tree ${formed.named || 'none'}, so a later accepted revision has not reached the branch`)
   }
   // The accepted tree holds the project's source files. A browser edit can be
   // accepted after the branch head it descends from, so its files must also be

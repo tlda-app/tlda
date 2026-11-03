@@ -18,6 +18,7 @@ import { join } from 'node:path'
 
 import { createShadowMirror } from './shadow-mirror.mjs'
 import { auditServerSourceHead } from './completed-book-item.mjs'
+import { buildTreeMessageBody } from '../shared/build-tree-trailers.mjs'
 
 const git = (cwd, args, input) => execFileSync('git', args, { cwd, encoding: 'utf8', ...(input === undefined ? {} : { input }) }).trim()
 const mirror = createShadowMirror({ getSourceDir: () => null, log: { info() {}, warn() {}, error() {} } })
@@ -42,18 +43,30 @@ function item(t) {
   const data = git(dir, ['rev-parse', `${head}:data.csv`])
   const member = (mode, object = blob, withData = true) => git(dir, ['mktree'],
     `${mode} blob ${object}\tchapter.qmd\n${withData ? `100644 blob ${data}\tdata.csv\n` : ''}`)
-  const previous = git(dir, ['commit-tree', member('100644', git(dir, ['rev-parse', `${previousHead}:chapter.qmd`])), '-m', 'tlda project revision'])
-  const formed = git(dir, ['commit-tree', member('100644'), '-p', previous, '-p', head, '-m', 'tlda project revision'])
+  // A revision as filteredProjectCommit writes it: the member tree, the reduced
+  // parents, and a Tlda-Build-Tree trailer naming its build inputs.
+  const revision = (tree, buildTree, ...parents) => git(dir, ['commit-tree', tree, ...parents.flatMap(p => ['-p', p]),
+    '-m', 'tlda project revision', '-m', buildTreeMessageBody(buildTree)])
+  // A browser submission's build tree overlays its edit on the accepted inputs.
+  const overlay = files => git(dir, ['commit-tree', git(dir, ['mktree'], files), '-p', head, '-m', 'overlay'])
+  const previous = revision(member('100644', git(dir, ['rev-parse', `${previousHead}:chapter.qmd`])), previousHead, previousHead)
+  const formed = revision(member('100644'), head, previous, head)
+  // The reducer drops the branch commit when another chosen parent already
+  // contains it (here an observed remote commit descending from HEAD), so HEAD
+  // need not remain a direct parent; the trailer still names it.
+  const observed = git(dir, ['commit-tree', `${head}^{tree}`, '-p', head, '-m', 'remote observed'])
+  const reduced = revision(member('100644'), head, previous, observed)
   const edited = git(dir, ['hash-object', '-w', '--stdin'], '# Chapter, edited in the browser\n')
-  // Formed from HEAD (so the parent rule passes) but carrying content HEAD lacks.
-  const browserEdit = git(dir, ['commit-tree', member('100644', edited), '-p', previous, '-p', head, '-m', 'tlda project revision'])
-  const modeChange = git(dir, ['commit-tree', member('100755'), '-p', previous, '-p', head, '-m', 'tlda project revision'])
-  // A later accepted revision that deletes a project file HEAD still carries;
-  // every surviving entry still matches HEAD.
-  const deletion = git(dir, ['commit-tree', member('100644', blob, false), '-p', formed, '-m', 'tlda project revision'])
+  // A later browser edit: built from an overlay, its only parent the accepted revision.
+  const browserEdit = revision(member('100644', edited), overlay(`100644 blob ${edited}\tchapter.qmd\n`), formed)
+  // A revision naming HEAD as build tree whose entry still differs from HEAD's.
+  const modeChange = revision(member('100755'), head, previous, head)
+  // A later accepted deletion of a project file HEAD still carries; every
+  // surviving entry still matches HEAD.
+  const deletion = revision(member('100644', blob, false), overlay(`100644 blob ${blob}\tchapter.qmd\n`), formed)
   // As in a real checkout, server revisions are reachable from the fetched refs.
-  for (const [name, commit] of Object.entries({ previous, formed, browserEdit, modeChange, deletion })) git(dir, ['update-ref', `refs/tlda/fetched/${name}`, commit])
-  return { dir, head, previous, formed, browserEdit, modeChange, deletion }
+  for (const [name, commit] of Object.entries({ previous, formed, reduced, browserEdit, modeChange, deletion })) git(dir, ['update-ref', `refs/tlda/fetched/${name}`, commit])
+  return { dir, head, previous, formed, reduced, browserEdit, modeChange, deletion }
 }
 const audit = (i, serverHead, linkHead = i.head) =>
   auditServerSourceHead({ project: 'chapter', sourceDir: i.dir, serverHead, linkHead, mirror })
@@ -69,9 +82,15 @@ test('an accepted project revision formed from HEAD passes when HEAD carries its
   assert.equal(await audit(i, i.formed), 'formed-from')
 })
 
-test('an accepted browser edit HEAD never received refuses the link', async t => {
+test('an accepted revision whose reduced parents dropped HEAD passes on its named build tree', async t => {
   const i = item(t)
-  await assert.rejects(audit(i, i.browserEdit), /accepted source head .* has 1 file\(s\) that HEAD \(.*\) does not carry: chapter\.qmd/)
+  assert.ok(!git(i.dir, ['rev-parse', `${i.reduced}^@`]).split('\n').includes(i.head), 'HEAD is not a direct parent')
+  assert.equal(await audit(i, i.reduced), 'formed-from')
+})
+
+test('a later accepted browser edit HEAD never received refuses the link', async t => {
+  const i = item(t)
+  await assert.rejects(audit(i, i.browserEdit), /accepted source head .* was not formed from HEAD .*; it names build tree [0-9a-f]{40}/)
 })
 
 test('an accepted entry with a different mode refuses the link', async t => {
@@ -81,7 +100,7 @@ test('an accepted entry with a different mode refuses the link', async t => {
 
 test('a later accepted deletion HEAD would undo refuses the link', async t => {
   const i = item(t)
-  await assert.rejects(audit(i, i.deletion), /accepted source head .* was not formed from HEAD/)
+  await assert.rejects(audit(i, i.deletion), /accepted source head .* was not formed from HEAD .*; it names build tree [0-9a-f]{40}/)
 })
 
 test('an accepted head unrelated to HEAD in both directions refuses the link', async t => {
