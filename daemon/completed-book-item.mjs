@@ -10,6 +10,33 @@ const git = async (cwd, ...args) => (await run('git', ['-C', cwd, ...args], { ma
 const treeEntries = async (cwd, revision) => new Map((await git(cwd, 'ls-tree', '-r', '-z', revision)).split('\0').filter(Boolean)
   .map(line => { const tab = line.indexOf('\t'); return [line.slice(tab + 1), line.slice(0, tab)] }))
 
+/** Accepted tree entries that `revision` does not carry with the same mode, type and object. */
+export async function uncarriedAcceptedEntries(cwd, acceptedRevision, revision) {
+  const [accepted, item] = await Promise.all([treeEntries(cwd, acceptedRevision), treeEntries(cwd, revision)])
+  return [...accepted].filter(([path, entry]) => item.get(path) !== entry).map(([path]) => path)
+}
+
+/**
+ * Whether linking HEAD continues the server's accepted source head without
+ * adopting history. Either HEAD descends from it, or it is a project-revision
+ * commit formed from HEAD (it contains HEAD) whose every entry HEAD still
+ * carries. Returns which relation held; throws with the refusal otherwise.
+ */
+export async function auditServerSourceHead({ project, sourceDir, serverHead, linkHead, mirror }) {
+  if ((await mirror.containsCommitsInHistory({ sourceDir, ref: linkHead, hashes: [serverHead] })).ok) return 'descends'
+  if (!(await mirror.containsCommits({ sourceDir, hashes: [serverHead] })).ok) {
+    throw new Error(`${project} was not linked: the server's accepted source head ${serverHead} is not in ${sourceDir}`)
+  }
+  if (!(await mirror.containsCommitsInHistory({ sourceDir, ref: serverHead, hashes: [linkHead] })).ok) {
+    throw new Error(`${project} was not linked: the server's accepted source head ${serverHead} is present in ${sourceDir} but is not an ancestor of HEAD (${linkHead}), and HEAD is not in its history either`)
+  }
+  const uncarried = await uncarriedAcceptedEntries(sourceDir, serverHead, linkHead)
+  if (uncarried.length) {
+    throw new Error(`${project} was not linked: the server's accepted source head ${serverHead} has ${uncarried.length} file(s) that HEAD (${linkHead}) does not carry: ${uncarried.slice(0, 5).join(', ')}${uncarried.length > 5 ? ', …' : ''}`)
+  }
+  return 'formed-from'
+}
+
 async function courseCheckout(sourceSync, book) {
   const sourceDir = sourceSync.getSourceDir(book)
   const binding = sourceSync.bindingRecords().find(row => row.project === book)
@@ -38,8 +65,7 @@ export async function inspectCompletedBookItem({ project, book, acceptedRevision
   // The accepted tree holds the project's source files. A browser edit can be
   // accepted after the branch head it descends from, so its files must also be
   // what the item branch carries into course main.
-  const [accepted, item] = await Promise.all([treeEntries(sourceDir, acceptedRevision), treeEntries(sourceDir, revision)])
-  const unmerged = [...accepted].filter(([path, entry]) => item.get(path) !== entry).map(([path]) => path)
+  const unmerged = await uncarriedAcceptedEntries(sourceDir, acceptedRevision, revision)
   if (unmerged.length) {
     throw new Error(`${project}: accepted source ${acceptedRevision} has ${unmerged.length} file(s) that item branch ${branch} at ${revision} does not carry: ${unmerged.slice(0, 5).join(', ')}${unmerged.length > 5 ? ', …' : ''}`)
   }

@@ -98,7 +98,7 @@ import {
   unlinkPidfileIfOwnPid,
 } from '../agent-runtime/daemon-guards.mjs'
 import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
-import { inspectCompletedBookItem, editCompletedBookItem } from '../daemon/completed-book-item.mjs'
+import { inspectCompletedBookItem, editCompletedBookItem, auditServerSourceHead } from '../daemon/completed-book-item.mjs'
 import { createGitProjectSync } from '../daemon/git-project-sync.mjs'
 import { createDaemonGitExecutor } from '../daemon/git-executor.mjs'
 import { rebuildLinkedProject } from '../daemon/project-rebuild.mjs'
@@ -933,14 +933,12 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
         throw new Error(`${project} was not linked: the server reports no accepted source head to continue (source-head answered ${JSON.stringify(serverHead ?? null)})`)
       }
       const linkHead = await shadowMirror.resolveCommit({ sourceDir, ref: 'HEAD' })
-      const ancestry = await shadowMirror.containsCommitsInHistory({ sourceDir, ref: linkHead, hashes: [serverHead] })
-      if (!ancestry.ok) {
-        const present = (await shadowMirror.containsCommits({ sourceDir, hashes: [serverHead] })).ok
-        throw new Error(`${project} was not linked: the server's accepted source head ${serverHead} ${present ? `is present in ${sourceDir} but is not an ancestor of HEAD (${linkHead})` : `is not in ${sourceDir}`}`)
-      }
+      const relation = await auditServerSourceHead({ project, sourceDir, serverHead, linkHead, mirror: shadowMirror })
+      log.info(relation === 'descends'
+        ? `${project}: HEAD ${linkHead} descends from the server's accepted source head ${serverHead}; relinking without adopting history (the binding still submits, and later builds add to the server's history)`
+        : `${project}: the server's accepted source head ${serverHead} was formed from HEAD ${linkHead} and HEAD carries every accepted file; relinking without adopting history (the binding still submits, and later builds add to the server's history)`)
       auditedHeads = { linkHead, serverHead, readServerHead }
       serverHistoryContained = true
-      log.info(`${project}: HEAD ${linkHead} descends from the server's accepted source head ${serverHead}; relinking without adopting history (the binding still submits, and later builds add to the server's history)`)
     }
     if (acceptContainedServerHistory) {
       const page = await daemonApi('GET', `/api/projects/${encodeURIComponent(project)}/history/shadow?limit=10000`)
