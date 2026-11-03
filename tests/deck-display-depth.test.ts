@@ -103,6 +103,41 @@ test('presentation depth hides only explicit bullet levels and keeps source/figu
   } finally { dom.window.close() }
 })
 
+test('fragment stacks containing outline bullets obey the same depth as unstacked bullets', () => {
+  // Georgia uses separate r-stacks for its picture sequence and its outline
+  // sequence. Being in a fragment stack does not make an outline a figure.
+  const dom = new JSDOM(`<div class="reveal"><section class="slide" id="s">
+    <h2>Title</h2>
+    <div class="r-stack"><div class="fragment"><figure><img id="plot" src="plot.svg"><ul id="figure-list"><li>Figure label</li></ul></figure></div></div>
+    <div class="figure-description"><ul id="description"><li>Whole sequence description</li></ul></div>
+    <div class="r-stack" role="figure"><div class="fragment fade-out"><ul id="main"><li>Main<ul id="sub"><li>Detail</li></ul></li></ul></div>
+      <div class="fragment fade-in"><ol id="next"><li>Next point<ol id="next-sub"><li>Next detail</li></ol></li></ol></div></div>
+  </section></div>`)
+  const doc = dom.window.document
+  const display = (id: string) => dom.window.getComputedStyle(doc.getElementById(id)!).display
+  const preserved = () => {
+    for (const id of ['plot', 'figure-list', 'description']) assert.notEqual(display(id), 'none', id)
+    assert.equal(doc.getElementById('sub')!.textContent, 'Detail')
+    assert.equal(doc.getElementById('next-sub')!.textContent, 'Next detail')
+  }
+  try {
+    applyDeckDepths(doc, {})
+    for (const id of ['main', 'sub', 'next', 'next-sub']) assert.notEqual(display(id), 'none', id)
+    applyDeckDepths(doc, { global: { depth: 2, source: {} } })
+    for (const id of ['main', 'next']) assert.equal(display(id), 'none', id)
+    preserved()
+    applyDeckDepths(doc, { global: { depth: 3, source: {} } })
+    for (const id of ['main', 'next']) assert.notEqual(display(id), 'none', id)
+    for (const id of ['sub', 'next-sub']) assert.equal(display(id), 'none', id)
+    preserved()
+    applyDeckDepths(doc, { global: { depth: 2, source: {} }, slides: { s: { depth: 4, source: {} } } })
+    for (const id of ['main', 'sub', 'next', 'next-sub']) assert.notEqual(display(id), 'none', id)
+    clearDeckDepths(doc)
+    assert.equal(doc.querySelectorAll('[data-tlda-depth]').length, 0)
+    preserved()
+  } finally { dom.window.close() }
+})
+
 test('a long above-slide walkthrough expands only the writing gap without overlapping the previous slide', () => {
   const slides = [
     { index: 0, indexh: 0, indexv: 0 },
