@@ -664,7 +664,10 @@ function viewUploadCache(recordPath, artifactId) {
     try {
       info = await serverFetch(`/api/projects/${project}?include=page-info`);
     } catch (e) {
-      return { content: [{ type: 'text', text: `view: unknown project "${project}" (${e.message}).` }], isError: true };
+      const message = e.status === 404
+        ? `view: unknown project "${project}" (${e.message}).`
+        : `view: cannot fetch project metadata for "${project}" (${e.message}).`;
+      return { content: [{ type: 'text', text: message }], isError: true };
     }
     const pageInfo = Array.isArray(info?.pageInfo) ? info.pageInfo : [];
     if (!info?.pages || info.pages === 0) {

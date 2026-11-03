@@ -80,3 +80,25 @@ test('a nonmatching source selection reports eligible pages and their source roo
   assert.ok(result.content[0].text.includes(sourceFile));
   assert.deepEqual(requests, [metadataUrl]);
 });
+
+for (const [description, error, expected] of [
+  ['a metadata timeout', new Error('Request timed out at https://tlda.example.test: GET /api/projects/reader-selection-example?include=page-info'), /cannot fetch project metadata/],
+  ['a project 404', Object.assign(new Error('Project not found'), { status: 404 }), /unknown project/],
+]) {
+  test(`view reports ${description} accurately`, async () => {
+    const requests = [];
+    const reader = createDocumentReader({
+      serverFetch: async url => {
+        requests.push(url);
+        throw error;
+      },
+    });
+    const result = await reader.runView({ project, range: '1' });
+
+    assert.equal(result.isError, true);
+    assert.deepEqual(requests, [metadataUrl]);
+    assert.match(result.content[0].text, expected);
+    assert.ok(result.content[0].text.includes(error.message));
+    if (error.status !== 404) assert.doesNotMatch(result.content[0].text, /unknown project/);
+  });
+}
