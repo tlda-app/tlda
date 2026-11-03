@@ -54,7 +54,7 @@ export async function auditServerSourceHead({ project, sourceDir, serverHead, li
   }
   const formed = await formedFromHead(sourceDir, serverHead, linkHead)
   if (!formed.ok) {
-    throw new Error(`${project} was not linked: the server's accepted source head ${serverHead} was not formed from HEAD (${linkHead}); it names build tree ${formed.named || 'none'}, so a later accepted revision is not in this checkout`)
+    throw new Error(`${project} was not linked: the server's accepted source head ${serverHead} names build tree ${formed.named || 'none'} and this checkout's HEAD is ${linkHead}; their build inputs are not established to be the same`)
   }
   const uncarried = await uncarriedAcceptedEntries(sourceDir, serverHead, linkHead)
   if (uncarried.length) {
@@ -90,7 +90,7 @@ export async function inspectCompletedBookItem({ project, book, acceptedRevision
     .catch(() => { throw new Error(`${project}: item branch ${branch} at ${revision} has commits not contained in accepted source ${acceptedRevision}`) })
   const formed = await formedFromHead(sourceDir, acceptedRevision, revision)
   if (!formed.ok) {
-    throw new Error(`${project}: accepted source ${acceptedRevision} was not formed from item branch ${branch} at ${revision}; it names build tree ${formed.named || 'none'}, so a later accepted revision has not reached the branch`)
+    throw new Error(`${project}: accepted source ${acceptedRevision} names build tree ${formed.named || 'none'} and item branch ${branch} is at ${revision}; their build inputs are not established to be the same`)
   }
   // The accepted tree holds the project's source files. A browser edit can be
   // accepted after the branch head it descends from, so its files must also be

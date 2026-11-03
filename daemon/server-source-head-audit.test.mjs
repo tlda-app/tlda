@@ -90,7 +90,7 @@ test('an accepted revision whose reduced parents dropped HEAD passes on its name
 
 test('a later accepted browser edit HEAD never received refuses the link', async t => {
   const i = item(t)
-  await assert.rejects(audit(i, i.browserEdit), /accepted source head .* was not formed from HEAD .*; it names build tree [0-9a-f]{40}/)
+  await assert.rejects(audit(i, i.browserEdit), /accepted source head .* names build tree [0-9a-f]{40} and this checkout's HEAD is [0-9a-f]{40}; their build inputs are not established to be the same/)
 })
 
 test('an accepted entry with a different mode refuses the link', async t => {
@@ -100,7 +100,7 @@ test('an accepted entry with a different mode refuses the link', async t => {
 
 test('a later accepted deletion HEAD would undo refuses the link', async t => {
   const i = item(t)
-  await assert.rejects(audit(i, i.deletion), /accepted source head .* was not formed from HEAD .*; it names build tree [0-9a-f]{40}/)
+  await assert.rejects(audit(i, i.deletion), /accepted source head .* names build tree [0-9a-f]{40} and this checkout's HEAD is [0-9a-f]{40}; their build inputs are not established to be the same/)
 })
 
 test('an accepted head unrelated to HEAD in both directions refuses the link', async t => {

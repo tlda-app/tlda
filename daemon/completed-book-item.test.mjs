@@ -74,7 +74,7 @@ test('completion refuses accepted work the item branch does not carry', async t 
   const overlay = git(i.course, 'commit-tree', tree, '-p', i.itemHead, '-m', 'overlay')
   const browserEdit = git(i.course, 'commit-tree', tree, '-p', i.acceptedRevision, '-m', 'tlda project revision', '-m', buildTreeMessageBody(overlay))
   await assert.rejects(inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: browserEdit, sourceSync: i.sourceSync }),
-    /was not formed from item branch tlda\/chapter at .*; it names build tree [0-9a-f]{40}, so a later accepted revision has not reached the branch/)
+    /names build tree [0-9a-f]{40} and item branch tlda\/chapter is at [0-9a-f]{40}; their build inputs are not established to be the same/)
 })
 
 test('completion refuses a later accepted deletion the item branch does not have', async t => {
@@ -86,7 +86,7 @@ test('completion refuses a later accepted deletion the item branch does not have
   const overlay = git(i.course, 'commit-tree', empty, '-p', i.itemHead, '-m', 'overlay')
   const deletion = git(i.course, 'commit-tree', empty, '-p', i.acceptedRevision, '-m', 'tlda project revision', '-m', buildTreeMessageBody(overlay))
   await assert.rejects(inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: deletion, sourceSync: i.sourceSync }),
-    /was not formed from item branch tlda\/chapter at .*; it names build tree [0-9a-f]{40}, so a later accepted revision has not reached the branch/)
+    /names build tree [0-9a-f]{40} and item branch tlda\/chapter is at [0-9a-f]{40}; their build inputs are not established to be the same/)
 })
 
 test('completion refuses an accepted entry whose mode differs from the item branch', async t => {
