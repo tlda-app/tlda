@@ -4742,7 +4742,9 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   color: inherit;
   white-space: nowrap;
 }
-.fleet-source-editor-status-error {
+.fleet-source-editor-status-error,
+.fleet-source-editor-status-dirty {
+  background: var(--surface, #161625);
   color: var(--text-bright, #c0c0d4);
   opacity: 1;
 }
@@ -4812,17 +4814,20 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 .fleet-source-editor-with-status .fleet-source-editor-body {
   bottom: 20px;
 }
-.fleet-source-editor:has(> .fleet-source-editor-status-error) {
+.fleet-source-editor:has(> .fleet-source-editor-status-error),
+.fleet-source-editor:has(> .fleet-source-editor-status-dirty) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
 }
-.fleet-source-editor > .fleet-source-editor-status-error {
+.fleet-source-editor > .fleet-source-editor-status-error,
+.fleet-source-editor > .fleet-source-editor-status-dirty {
   position: relative;
   grid-row: 2;
   overflow-wrap: anywhere;
 }
-.fleet-source-editor:has(> .fleet-source-editor-status-error) > .fleet-source-editor-body {
+.fleet-source-editor:has(> .fleet-source-editor-status-error) > .fleet-source-editor-body,
+.fleet-source-editor:has(> .fleet-source-editor-status-dirty) > .fleet-source-editor-body {
   position: relative;
   inset: auto;
   grid-row: 1;
