@@ -301,10 +301,6 @@ function validLayoutRect(rect: LinearLayoutRect | null | undefined): rect is Lin
   return !!rect && Number.isFinite(rect.top) && Number.isFinite(rect.bottom) && rect.bottom >= rect.top
 }
 
-export function hasCompleteVisibleTextRectEvidence(value: unknown): value is LinearTextRect[] {
-  return Array.isArray(value) && value.every(validLayoutRect)
-}
-
 /**
  * Pictures pass only when each picture box is above every measured body-text range.
  * The measurement excludes the slide title and text intrinsic to graphics.
@@ -353,8 +349,7 @@ async function measureFrame(driver: CloneDriver): Promise<{
   const data = await answer
   if (data.requestId !== requestId) fail(`measure roundtrip mismatch (want ${requestId})`)
   const blocks = Array.isArray(data.measurement?.blocks) ? data.measurement.blocks : []
-  const visibleTextRectEvidenceComplete = hasCompleteVisibleTextRectEvidence(data.measurement?.visibleTextRects)
-  const textRects = visibleTextRectEvidenceComplete ? data.measurement?.visibleTextRects ?? [] : []
+  const textRects = Array.isArray(data.measurement?.visibleTextRects) ? data.measurement.visibleTextRects : []
   const pictures = Array.isArray(data.measurement?.pictures) ? data.measurement.pictures : []
   return {
     blocks,
@@ -364,7 +359,6 @@ async function measureFrame(driver: CloneDriver): Promise<{
     figureFragmentText: Array.isArray(data.measurement?.figureFragmentText) ? data.measurement.figureFragmentText : [],
     boldText: Array.isArray(data.measurement?.boldText) ? data.measurement.boldText : [],
     ruleEvidenceComplete: Array.isArray(data.measurement?.blocks)
-      && visibleTextRectEvidenceComplete
       && Array.isArray(data.measurement?.pictures)
       && Array.isArray(data.measurement?.visibleTextFragments)
       && Array.isArray(data.measurement?.figureFragmentText)

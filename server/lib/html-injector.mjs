@@ -439,9 +439,13 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         if (slide && slide.tagName === 'SECTION') addressed = slide;
       }
     } catch (e) { /* pre-init Reveal: fall through to present */ }
-    var root = addressed ||
-      document.querySelector('.reveal .slides section.present') ||
+    var presentSlide = document.querySelector('.reveal .slides section.present');
+    var revealSlide = addressed || presentSlide;
+    var root = revealSlide ||
       document.querySelector('main') || document.body;
+    var isRevealSlide = root === addressed || (root === presentSlide && root.classList && (
+      root.classList.contains('slide') || root.classList.contains('quarto-title-block') || root.classList.contains('footnotes')
+    ));
     var blocks = [];
     // The default candidate set is the prose skeleton, and it is what every
     // deck walk gets: the walk passes no selector, so deck output is the same
@@ -524,14 +528,23 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       var rects = [];
       var mathWithVisibleText = new Set();
       var slideTitle = null;
-      var directChildren = Array.from(root.children || []);
-      for (var childIndex = 0; childIndex < directChildren.length; childIndex++) {
-        var childTag = String(directChildren[childIndex].tagName || '').toUpperCase();
-        if (/^H[1-6]$/.test(childTag)) {
-          // Reveal creates the slide title from its first direct heading. It
-          // may sit above the picture; subsequent headings remain body text.
-          slideTitle = directChildren[childIndex];
-          break;
+      if (isRevealSlide) {
+        // Quarto marks a slide's heading level on the Reveal section. Only a
+        // direct heading at that level is the slide title; a titleless slide's
+        // first body heading remains part of the picture-order measurement.
+        var titleLevel = root.classList && root.classList.contains('quarto-title-block') ? '1' : null;
+        for (var level = 1; !titleLevel && level <= 6; level++) {
+          if (root.classList && root.classList.contains('level' + level)) titleLevel = String(level);
+        }
+        if (titleLevel) {
+          var titleTag = 'H' + titleLevel;
+          var directChildren = Array.from(root.children || []);
+          for (var childIndex = 0; childIndex < directChildren.length; childIndex++) {
+            if (String(directChildren[childIndex].tagName || '').toUpperCase() === titleTag) {
+              slideTitle = directChildren[childIndex];
+              break;
+            }
+          }
         }
       }
       function isSlideTitleText(owner) {
@@ -572,7 +585,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       var mathNodes = root.querySelectorAll(renderedMathSelector);
       for (var mathIndex = 0; mathIndex < mathNodes.length; mathIndex++) {
         var math = mathNodes[mathIndex];
-        if (!isVisibleLayoutElement(math) || mathWithVisibleText.has(math)) continue;
+        if (isSlideTitleText(math) || !isVisibleLayoutElement(math) || mathWithVisibleText.has(math)) continue;
         var outerMath = math.parentElement && math.parentElement.closest ? math.parentElement.closest(renderedMathSelector) : null;
         if (outerMath && outerMath !== root) continue;
         var mathRect = math.getBoundingClientRect ? math.getBoundingClientRect() : null;

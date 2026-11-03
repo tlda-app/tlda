@@ -88,7 +88,7 @@ function layoutText(textContent, parentElement, rects) {
   return { nodeType: 3, textContent, parentElement, rects }
 }
 
-function measureLayout(source, { root, blocks = [], pictures = [], mathNodes = [], textNodes = [], fragments = [] }) {
+function measureLayout(source, { root, revealSlide = root, blocks = [], pictures = [], mathNodes = [], textNodes = [], fragments = [] }) {
   const nodesByContainer = new Map([[root, textNodes]])
   for (const block of blocks) nodesByContainer.set(block, block.textNodes ?? [])
   for (const mathNode of mathNodes) nodesByContainer.set(mathNode, mathNode.textNodes ?? [])
@@ -103,7 +103,7 @@ function measureLayout(source, { root, blocks = [], pictures = [], mathNodes = [
     return []
   }
   return vm.runInNewContext(`(${source})(null, true)`, {
-    Reveal: { getCurrentSlide: () => root },
+    Reveal: { getCurrentSlide: () => revealSlide },
     window: { location: { href: 'https://example.test/deck' } },
     NodeFilter: { SHOW_TEXT: 4 },
     getComputedStyle: element => element.style,
@@ -111,7 +111,7 @@ function measureLayout(source, { root, blocks = [], pictures = [], mathNodes = [
       title: 'Measured deck',
       documentElement: root,
       body: { querySelectorAll: () => [] },
-      querySelector: () => null,
+      querySelector: selector => selector === 'main' && revealSlide === null ? root : null,
       createTreeWalker: container => {
         const nodes = nodesByContainer.get(container) ?? []
         let index = 0
@@ -554,6 +554,7 @@ test('picture lint measures visible text ranges across mixed containers, caption
     attributes: { alt: 'A photograph' },
   })
   const root = layoutElement('SECTION', {
+    classes: ['slide', 'level2'],
     children: [slideTitle, caption, table, h5, h6, div, mixedParagraph, math, pictureBelowText],
   })
   const textNodes = [
@@ -596,7 +597,7 @@ test('picture order ignores the slide title but still rejects body text above a 
   const bodyText = layoutText('Visible body copy', body, [layoutRect(80, 95)])
   title.textNodes = [titleText]
   body.textNodes = [bodyText]
-  const correctlyOrdered = layoutElement('SECTION', { children: [title, picture, body] })
+  const correctlyOrdered = layoutElement('SECTION', { classes: ['slide', 'level2'], children: [title, picture, body] })
   const good = measureLayout(source, {
     root: correctlyOrdered,
     blocks: [title, body],
@@ -609,7 +610,7 @@ test('picture order ignores the slide title but still rejects body text above a 
   const leadingBody = layoutElement('H3')
   const leadingText = layoutText('Body subheading before the picture', leadingBody, [layoutRect(25, 35)])
   leadingBody.textNodes = [leadingText]
-  const incorrectlyOrdered = layoutElement('SECTION', { children: [title, leadingBody, picture, body] })
+  const incorrectlyOrdered = layoutElement('SECTION', { classes: ['slide', 'level2'], children: [title, leadingBody, picture, body] })
   const bad = measureLayout(source, {
     root: incorrectlyOrdered,
     blocks: [title, leadingBody, body],
@@ -624,7 +625,7 @@ test('picture order ignores the slide title but still rejects body text above a 
   const overlappingBody = layoutElement('P')
   const overlappingText = layoutText('Body text overlapping the picture', overlappingBody, [layoutRect(60, 80)])
   overlappingBody.textNodes = [overlappingText]
-  const overlapSlide = layoutElement('SECTION', { children: [title, picture, overlappingBody] })
+  const overlapSlide = layoutElement('SECTION', { classes: ['slide', 'level2'], children: [title, picture, overlappingBody] })
   const overlap = measureLayout(source, {
     root: overlapSlide,
     blocks: [title, overlappingBody],
@@ -635,6 +636,59 @@ test('picture order ignores the slide title but still rejects body text above a 
     JSON.parse(JSON.stringify(pictureOrderWarnings(overlap.visibleTextRects, overlap.pictures))),
     ['WARNING: Picture 1 is not above all text on this slide.'],
   )
+})
+
+test('a titleless Reveal slide keeps its first body heading in picture-order measurement', () => {
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const source = injectedFunction(html, 'tldaMeasureRenderedLines')
+  const bodyHeading = layoutElement('H3')
+  const picture = layoutElement('IMG', { rect: layoutRect(40, 70) })
+  const headingText = layoutText('Body heading', bodyHeading, [layoutRect(10, 25)])
+  bodyHeading.textNodes = [headingText]
+  const root = layoutElement('SECTION', { classes: ['slide', 'level2'], children: [bodyHeading, picture] })
+  const measured = measureLayout(source, { root, blocks: [bodyHeading], pictures: [picture], textNodes: [headingText] })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [{ left: 0, right: 20, top: 10, bottom: 25 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(measured.visibleTextRects, measured.pictures))), [
+    'WARNING: Picture 1 is not above all text on this slide.',
+  ])
+})
+
+test('standalone math in an identified Reveal title does not re-enter picture-order measurement', () => {
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const source = injectedFunction(html, 'tldaMeasureRenderedLines')
+  const title = layoutElement('H2')
+  const math = layoutElement('MJX-CONTAINER', { rect: layoutRect(5, 20) })
+  const picture = layoutElement('IMG', { rect: layoutRect(40, 70) })
+  title.children.push(math)
+  math.parentElement = title
+  const root = layoutElement('SECTION', { classes: ['slide', 'level2'], children: [title, picture] })
+  const measured = measureLayout(source, { root, blocks: [title], pictures: [picture], mathNodes: [math] })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [])
+  assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(measured.visibleTextRects, measured.pictures))), [])
+})
+
+test('the title exception does not change headings in an ordinary main document', () => {
+  const html = injectSlidesBridge('<html><head></head><body><main></main></body></html>')
+  const source = injectedFunction(html, 'tldaMeasureRenderedLines')
+  const heading = layoutElement('H2')
+  const picture = layoutElement('IMG', { rect: layoutRect(40, 70) })
+  const headingText = layoutText('Document heading', heading, [layoutRect(10, 25)])
+  heading.textNodes = [headingText]
+  const root = layoutElement('MAIN', { children: [heading, picture] })
+  const measured = measureLayout(source, {
+    root,
+    revealSlide: null,
+    blocks: [heading],
+    pictures: [picture],
+    textNodes: [headingText],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [{ left: 0, right: 20, top: 10, bottom: 25 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(measured.visibleTextRects, measured.pictures))), [
+    'WARNING: Picture 1 is not above all text on this slide.',
+  ])
 })
 
 test('picture lint includes visibly rendered text with aria-hidden', () => {
