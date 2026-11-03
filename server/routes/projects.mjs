@@ -46,7 +46,7 @@ import {
   serializeProjectStoreOperation,
 } from '../lib/project-store.mjs'
 import { deriveBookCollections, hasRetainedBookPage } from '../lib/book-collections.mjs'
-import { deleteProjectAndBuildSubmissions, serializedPublication, withBuildAdmissionsHeld, rerunFailedRevision, rebuildMissingArtifacts, acceptedRevisionBuildStatus, isRevisionQueued } from '../lib/build-dispatch.mjs'
+import { deleteProjectAndBuildSubmissions, serializedPublication, withBuildAdmissionsHeld, rerunFailedRevision, rebuildMissingArtifacts, reconcileStrandedLifecycles, acceptedRevisionBuildStatus, isRevisionQueued } from '../lib/build-dispatch.mjs'
 
 // The wire status says `building` for a waiting build and a running one alike, as it
 // always has, so nothing that waits on it changes. This says which: true only while
@@ -455,6 +455,36 @@ router.get('/book-collections', requireRead, async (req, res) => {
     res.json(await deriveBookCollections())
   } catch (e) {
     res.status(500).json({ error: e.message })
+  }
+})
+
+// Restore revision lifecycles stranded at `pending` by the 31 October 2026
+// admission reset, from the queue rows that hold their real terminal state.
+//
+// A dry run by default and a dry run is the point: `apply` is only honoured
+// when it arrives explicitly, and applying without an evidence directory is
+// refused by `reconcileStrandedLifecycles` itself, so a run that cannot be
+// undone cannot be asked for. Declared above `POST /` and before any
+// `/:name` route so no project name shadows it.
+//
+// `requireOperatorWrite` and nothing unattended: this rewrites journals, and
+// `AGENTS.md`'s rule about jobs that wait on a condition and then act applies
+// to it as much as to a deploy.
+router.post('/lifecycle-reconciliation', requireOperatorWrite, async (req, res) => {
+  try {
+    const apply = req.body?.apply === true
+    const project = typeof req.body?.project === 'string' && req.body.project ? req.body.project : null
+    const evidenceDir = typeof req.body?.evidenceDir === 'string' && req.body.evidenceDir ? req.body.evidenceDir : null
+    const result = await reconcileStrandedLifecycles({ project, apply, evidenceDir })
+    if (!result.ok && result.reason === 'project-not-found') {
+      return res.status(404).json({ ...result, error: `${project}: project not found` })
+    }
+    // A partial run reports which entries failed and still returns the rest:
+    // the writes that landed are durable, and hiding them behind an error would
+    // leave a caller unable to tell what state the journals are in.
+    res.status(result.ok ? 200 : 207).json(result)
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message })
   }
 })
 

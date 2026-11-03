@@ -181,6 +181,7 @@ async function refreshPreviewCopy(name) {
   }
 }
 import { projectRevisionStatus, resolveScopeHeads } from './source-lifecycle.mjs'
+import { planLifecycleReconciliation, summarizeReconciliation } from './lifecycle-reconciliation.mjs'
 import { reportBuildFailure } from './build-runner.mjs'
 import { emitBuildComplete } from './webhooks.mjs'
 
@@ -2549,5 +2550,128 @@ export async function recoverProposalBuilds() {
     }
   } finally {
     await queue.recover()
+  }
+}
+
+/**
+ * Restore the stranded revision lifecycles from their own queue rows.
+ *
+ * One operator-invoked pass, for one event. It reads every project's journal,
+ * plans each restoration against that revision's queue row
+ * (`lifecycle-reconciliation.mjs` decides; this writes), and reports what it
+ * would do. `apply` is false by default, because the plan is the thing to read
+ * before anything is written.
+ *
+ * NOT A SUBSYSTEM AND NOT A SCHEDULER. It admits nothing, builds nothing,
+ * removes no queue row, invents no `version` record and does not touch
+ * `acceptSeq`. The only write is `recordRevisionPhase` -- the same writer the
+ * live disposition path uses -- moving a revision's build phase from the
+ * `pending` a vanished attempt left behind to the state its own queue row
+ * already holds. No unattended job may call it: `AGENTS.md` is explicit that a
+ * job which waits on a condition and then acts is a deployer whatever it is
+ * called, and the same reasoning applies to a pass that rewrites journals.
+ *
+ * THE BEFORE-STATE IS WRITTEN FIRST. Every revision lifecycle row of every
+ * project the run would touch is serialized to `evidenceDir` before the first
+ * write, so the operation can be reversed from a recorded file rather than from
+ * memory. An `apply` without an `evidenceDir` is refused: the record is not
+ * optional, and a repair that cannot be undone is not one this should offer.
+ *
+ * THE ADMISSION CHAIN IS HELD PER PROJECT, not for the whole run. Planning and
+ * writing one project happen inside `withBuildAdmissionsHeld`, so an admission
+ * cannot land between reading a queue row and recording the phase it implies.
+ * Holding it across all of them would block every project's admissions for the
+ * length of the pass, which is a worse trade for a repair that is per project
+ * anyway.
+ */
+export async function reconcileStrandedLifecycles({
+  project = null,
+  apply = false,
+  evidenceDir = null,
+  queue = dispatcher(),
+} = {}) {
+  if (apply && !evidenceDir) {
+    throw new Error(
+      'reconcileStrandedLifecycles: applying requires evidenceDir, where the before-state of every'
+      + ' journal it would touch is written before the first write. Refusing an irreversible run.',
+    )
+  }
+  const names = project ? [project] : (await listProjects()).map(entry => entry.name).sort()
+  if (project && !await readProject(project)) return { ok: false, reason: 'project-not-found', project }
+
+  const runningRevisions = () => {
+    const { running = [] } = queue.inspect()
+    return new Set(running.map(job => `${job.name}\t${job.sourceRevision}`))
+  }
+
+  // Pass one: plan everything, writing nothing. Under the per-project hold, so
+  // each plan is read from a queue nobody is admitting into at that moment.
+  const plans = []
+  for (const name of names) {
+    const plan = await withBuildAdmissionsHeld(async () => {
+      const lifecycle = await sourceLifecycleStore(name)
+      const live = runningRevisions()
+      return {
+        name,
+        rows: lifecycle.listRevisionLifecycles(name),
+        ...planLifecycleReconciliation(name, lifecycle.listRevisionLifecycles(name), {
+          queueRowFor: revision => queue.store.get(name, revision),
+          isRunning: revision => live.has(`${name}\t${revision}`),
+        }),
+      }
+    }, queue)
+    plans.push(plan)
+  }
+
+  const writes = plans.flatMap(plan => plan.writes)
+  const skips = plans.flatMap(plan => plan.skips)
+  const summary = summarizeReconciliation({ writes, skips })
+  if (!apply) return { ok: true, applied: false, summary, writes, skips }
+
+  // The before-state, complete, before the first write.
+  const touched = plans.filter(plan => plan.writes.length > 0)
+  mkdirSync(evidenceDir, { recursive: true })
+  const beforePath = join(evidenceDir, `lifecycle-before-${new Date().toISOString().replaceAll(':', '-')}.json`)
+  writeFileSync(beforePath, `${JSON.stringify({
+    recordedAt: new Date().toISOString(),
+    what: 'every revision lifecycle row of every project this run would write to, read before any write',
+    plannedWrites: writes.length,
+    projects: Object.fromEntries(touched.map(plan => [plan.name, plan.rows])),
+  }, null, 2)}\n`)
+
+  const recorded = []
+  const failures = []
+  for (const plan of touched) {
+    await withBuildAdmissionsHeld(async () => {
+      const lifecycle = await sourceLifecycleStore(plan.name)
+      for (const write of plan.writes) {
+        // Re-read under the hold rather than trusting pass one: between the two
+        // passes a real build may have settled this revision honestly, and that
+        // record must stand rather than be overwritten by one derived from a row.
+        const current = lifecycle.listRevisionLifecycles(plan.name)
+          .find(row => row.sourceRevision === write.revision)
+        if (!current || !['pending', 'leased'].includes(current.build?.state)) {
+          skips.push({ ...write, skipped: 'settled-between-plan-and-write' })
+          continue
+        }
+        try {
+          lifecycle.recordRevisionPhase(plan.name, write.revision, 'build', write.to, write.result)
+          recorded.push(write)
+        } catch (error) {
+          // Reported, never swallowed into a success: a run that could not
+          // write is a run whose report must say which entry it failed on.
+          failures.push({ ...write, error: error?.message || String(error) })
+        }
+      }
+    }, queue)
+  }
+  return {
+    ok: failures.length === 0,
+    applied: true,
+    beforeStatePath: beforePath,
+    summary: { ...summarizeReconciliation({ writes: recorded, skips }), planned: writes.length, failed: failures.length },
+    writes: recorded,
+    skips,
+    failures,
   }
 }

@@ -111,7 +111,7 @@ import { bookSourceBindings, resolveBookProject, bookMainDirectory } from './lib
 const PROJECT_SUBS = new Set([
   'open', 'push', 'promote', 'publish', 'list', 'ls', 'status', 'errors',
   'delete', 'rm', 'move', 'share', 'scratch', 'link', 'unlink', 'add', 'merge', 'remote',
-  'repo-doctor', 'init-shadow', 'clear-cache',
+  'repo-doctor', 'init-shadow', 'clear-cache', 'reconcile-lifecycle',
 ])
 const REMOVED_PROJECT_SUBS = new Set(['create', 'preview', 'init', 'book'])
 const CONFIG_SUBS = new Set(['setup', 'mcp-setup', 'auth'])  // config subs that map to existing handlers
@@ -306,6 +306,7 @@ const VALUE_FLAGS = new Set([
   'homework-root', 'homework', 'project-prefix', 'quarto-bin',
   'handout-generator', 'support-file', 'extension', 'work-dir',
   'to', 'subdir', 'url', 'accepted-revision', 'tree', 'teaching-message-id',
+  'evidence-dir',
   // The preview destination's. A flag that is not here returns `true` rather
   // than its value, silently -- `--to-preview tlda-pic` gave `previewApp ===
   // true` and the first thing to actually USE the value threw
@@ -4133,6 +4134,114 @@ async function cmdClearCache() {
   console.log(dryRun ? `Would clear ${data.removed.length} cached item(s) for "${name}":` : green(`Cleared ${data.removed.length} cached item(s) for "${name}":`))
   for (const entry of data.removed) {
     console.log(`  ${entry.path} (${formatBytes(entry.bytes)})`)
+  }
+}
+
+/**
+ * Restore revision lifecycles stranded at `pending` by the 31 October 2026
+ * admission reset, from the queue rows that hold their real terminal state.
+ *
+ * Diagnoses by default, like `repo-doctor`: the plan is the thing to read
+ * before anything is written, and `--apply` has to be asked for. The server
+ * refuses an apply with no evidence directory, so a run whose before-state was
+ * not recorded cannot happen by forgetting a flag.
+ */
+async function cmdReconcileLifecycle() {
+  const apply = hasFlag('apply')
+  const project = getFlag('project') || getPositional(0) || null
+  const evidenceDir = getFlag('evidence-dir')
+  if (apply && !evidenceDir) {
+    console.error(red('--apply requires --evidence-dir <path>, where the before-state of every journal'))
+    console.error(red('it would write to is recorded before the first write. Refusing an irreversible run.'))
+    process.exit(1)
+  }
+  const data = await api('POST', '/api/projects/lifecycle-reconciliation', {
+    apply, ...(project ? { project } : {}), ...(evidenceDir ? { evidenceDir } : {}),
+  })
+  if (!data || !data.summary) {
+    console.error(red(`Lifecycle reconciliation returned an unexpected response: ${JSON.stringify(data)}`))
+    process.exit(1)
+  }
+  const { summary } = data
+  const verb = data.applied ? 'Restored' : 'Would restore'
+  if (summary.writes === 0) {
+    console.log(`No revision lifecycle is stranded${project ? ` in "${project}"` : ''}. Nothing to restore.`)
+    console.log(`Examined and left alone: ${summary.skipped} entr${summary.skipped === 1 ? 'y' : 'ies'}.`)
+    printReconciliationSkips(summary)
+    return
+  }
+  console.log(`${verb} ${summary.writes} revision lifecycle(s) across ${summary.projects} project(s).`)
+  // Broken out by population because the two come from different defects: the
+  // 31 October admission reset, and the older killed submissions that never
+  // recorded a disposition. A reader has to be able to see the older group
+  // resolving to killed and failed rather than to something unexpected.
+  for (const [population, counts] of Object.entries(summary.byPopulation || {})) {
+    const label = population === 'sweep' ? '31 October 2026 admission reset'
+      : population === 'older' ? 'older entries (a separate, earlier defect)'
+        : 'entries with no usable timestamp'
+    console.log(`\n  ${label}: ${counts.writes} in ${counts.projects} project(s)`)
+    console.log(`    queue row said:   ${describeTally(counts.fromQueueRowState)}`)
+    console.log(`    restored phase:   ${describeTally(counts.toState)}`)
+    console.log(`    inferred:         ${counts.inferred}`)
+  }
+  if (summary.inferred > 0) {
+    console.log(`\n${yellow(`${summary.inferred} of these are inferred, not read.`)} A \`complete\` queue row records`)
+    console.log('neither `built` nor `not_required` — the worker distinguishes them and the row does')
+    console.log('not — so a completed revision is restored as `built`. The third reading, `partial`,')
+    console.log('has no producer in the current code, so this cannot mask a build that left error')
+    console.log('pages standing.')
+    // Only the latest revision can drive anything a person sees: the served
+    // `buildStatus` is `projectRevisionStatus`'s verdict over the highest
+    // `acceptSeq`, and the build-currency pill reads it. Elsewhere an inferred
+    // phase is bookkeeping. Named, not just counted, so the projects are known
+    // before the write rather than after.
+    const atLatest = summary.inferredAtLatestRevision ?? 0
+    if (atLatest === 0) {
+      console.log(green('\nNone of the inferred restorations is a project\'s latest revision, so none of'))
+      console.log(green('them can reach a build-currency display. The inference is invisible.'))
+    } else {
+      console.log(yellow(`\n${atLatest} of the inferred restorations IS a project's latest revision, so it drives`))
+      console.log(yellow('the served `buildStatus` and the build-currency pill. Where the truth was'))
+      console.log(yellow('`not_required`, that pill would read as rendered-and-current instead of'))
+      console.log(yellow('"latest save produced no render":'))
+      for (const entry of summary.inferredAtLatestRevisionProjects || []) {
+        console.log(yellow(`  ${entry.project} ${String(entry.revision).slice(0, 12)} → ${entry.to} (${entry.population})`))
+      }
+    }
+  }
+  console.log(`\nLeft alone: ${summary.skipped} entr${summary.skipped === 1 ? 'y' : 'ies'}.`)
+  printReconciliationSkips(summary)
+  if (data.applied) {
+    console.log(green(`\nBefore-state recorded at ${data.beforeStatePath} before the first write.`))
+    if (summary.failed > 0) {
+      console.error(red(`\n${summary.failed} of ${summary.planned} planned write(s) failed:`))
+      for (const failure of data.failures || []) {
+        console.error(red(`  ${failure.project} ${failure.revision}: ${failure.error}`))
+      }
+      process.exit(1)
+    }
+  } else {
+    console.log('\nNothing was written. Re-run with --apply --evidence-dir <path> to restore these.')
+  }
+}
+
+function describeTally(tally) {
+  const entries = Object.entries(tally || {})
+  if (!entries.length) return 'none'
+  return entries.sort(([a], [b]) => a.localeCompare(b)).map(([key, count]) => `${key} ${count}`).join(', ')
+}
+
+function printReconciliationSkips(summary) {
+  for (const [reason, count] of Object.entries(summary.skippedByReason || {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const why = {
+      'already-settled': 'journal already agrees with its queue row',
+      'worker-running': 'a worker is live for it; its own disposition is coming',
+      'queue-row-live': 'the build is queued or running, so `pending` is the truth',
+      'no-queue-row': 'no queue row, so no recoverable terminal state — not guessed',
+      'settled-between-plan-and-write': 'a real build settled it after the plan was read',
+      'unmapped-row-state': 'the row state maps to no phase; reported rather than written',
+    }[reason] || reason
+    console.log(`  ${count} — ${why}`)
   }
 }
 
@@ -8642,6 +8751,7 @@ async function main() {
       case 'status': await cmdStatus(); break
       case 'errors': await cmdErrors(); break
       case 'clear-cache': await cmdClearCache(); break
+      case 'reconcile-lifecycle': await cmdReconcileLifecycle(); break
       case 'delete':  await finishCliOperation('project delete', cmdDelete); break
       case 'rm':      await finishCliOperation('project delete', cmdDelete); break
       case 'move':    await finishCliOperation('project move', cmdMoveProject); break
