@@ -3,7 +3,8 @@ import test from 'node:test'
 import type { Editor } from 'tldraw'
 import type { SvgDocument } from '../src/loaders/types'
 import { deckArrangementOptions, deckLayout } from '../src/loaders/deckLayout'
-import { deckWritingShapeId, deckWritingUrl, pageOrArrangementNearViewport, reconcileDeckWritingShape } from '../src/loaders/deckWriting'
+import { deckArrangementPresented, deckWritingShapeId, deckWritingUrl, pageOrArrangementNearViewport, reconcileDeckWritingShape } from '../src/loaders/deckWriting'
+import { keepDeckPresentation, releaseDeckPresentation } from '../src/deckNavHandshake'
 import { documentFlowAxis } from '../src/shapes/document-flow-axis'
 import { isDocumentPageShape, spatialDeckStripInView } from '../src/shapes/document-pages'
 import { createSlidesShapes } from '../src/loaders/createShapes'
@@ -129,4 +130,21 @@ test('each arrangement keeps the other one mounted while either is in view', () 
   look({ minX: 90000, maxX: 91400, minY: 90000, maxY: 91000 })
   assert.equal(pageOrArrangementNearViewport(editor, primary as never, 3), false)
   assert.equal(pageOrArrangementNearViewport(editor, writing as never, 3), false)
+})
+
+test('the presented deck keeps both arrangements at full detail, and only that deck', () => {
+  const { editor, document, primary, records } = setup()
+  const writing = reconcileDeckWritingShape(editor, document, true)!
+  const other = { ...primary, id: 'shape:other-deck' }
+  records.set(other.id, other)
+  assert.equal(deckArrangementPresented(editor, primary as never), false)
+  keepDeckPresentation(editor, writing.id, primary.id)
+  assert.equal(deckArrangementPresented(editor, writing as never), true, 'presented Writing view')
+  assert.equal(deckArrangementPresented(editor, primary as never), true, 'its Preview partner keeps its frame at map zoom')
+  assert.equal(deckArrangementPresented(editor, other as never), false, 'an unrelated deck still unloads')
+  keepDeckPresentation(editor, primary.id, primary.id)
+  assert.equal(deckArrangementPresented(editor, writing as never), true, 'Preview presented: Writing partner kept')
+  releaseDeckPresentation(editor)
+  assert.equal(deckArrangementPresented(editor, primary as never), false)
+  assert.equal(deckArrangementPresented(editor, writing as never), false)
 })

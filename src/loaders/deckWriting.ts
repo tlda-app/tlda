@@ -2,6 +2,7 @@ import type { Editor, TLShapeId } from 'tldraw'
 import type { SvgDocument } from './types'
 import { deckLayout, type DeckLayout } from './deckLayout'
 import { sameDocumentIgnoringReloadToken } from '../html-page-navigation-helpers'
+import { deckPresentation } from '../deckNavHandshake'
 
 export const DECK_WRITING_KIND = 'deck-writing'
 
@@ -51,6 +52,20 @@ export function pageOrArrangementNearViewport(editor: Editor, shape: PageBox, pa
   if (near(shape)) return true
   const partner = deckArrangementPartner(editor, shape)
   return !!partner && near(partner)
+}
+
+/**
+ * The presented deck stays full detail at map zoom (a tall slide's fit), and
+ * so does its other arrangement: otherwise that partner renders the map
+ * placeholder, drops its frame, and the next switch reloads the deck. Any
+ * other deck still unloads at map zoom.
+ */
+export function deckArrangementPresented(editor: Editor, shape: PageBox): boolean {
+  const presented = deckPresentation(editor)?.shapeId
+  if (!presented) return false
+  if (presented === shape.id) return true
+  if (isDeckWritingShape(shape)) return shape.meta.canonicalDeckShapeId === presented
+  return presented === deckWritingShapeId(shape.id)
 }
 
 export function deckWritingUrl(url: string): string {

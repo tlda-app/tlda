@@ -34,8 +34,8 @@ import { spatialLodLevelForZoom } from '../spatialDocumentWorld'
 import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId, useViewportFullDetail } from './useIsInViewport'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { deckLayout, deckArrangementOptions, DECK_FRAME_OUTSET, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
-import { pageOrArrangementNearViewport } from '../loaders/deckWriting'
-import { isDeckNavActive, isDeckPresentationActive, postDeckNavActive, slideIframe } from '../deckNavHandshake'
+import { deckArrangementPresented, pageOrArrangementNearViewport } from '../loaders/deckWriting'
+import { isDeckNavActive, postDeckNavActive, slideIframe } from '../deckNavHandshake'
 import { clearHtmlTextSelection, recordHtmlTextSelection } from '../htmlSelection'
 import { attachRglFigureSync } from '../rglFigureSync'
 import { attachCanvasMarksInput } from '../canvasMarksInput'
@@ -697,7 +697,7 @@ function SpatialLodHtmlPage({ shape }: { shape: any }) {
     `spatial-lod-html-${shape.id}`,
     () => {
       if (fullDetail) return 'full' as const
-      if (!viewportId && isDeckPresentationActive(editor, shape.id)) return 'full' as const
+      if (!viewportId && deckArrangementPresented(editor, shape)) return 'full' as const
       if (!viewportId) return spatialLodLevelForZoom(editor.getZoomLevel())
       const viewport = getOptionalVisibilityViewport(editor, viewportId)
       if (!viewport) return 'map' as const
@@ -803,7 +803,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
   const canvasHasLivePage = useValue(
     `html-page-canvas-layout-${shape.id}`,
     () => !editor.getCulledShapes().has(shape.id) && (
-      isDeckPresentationActive(editor, shape.id) || spatialLodLevelForZoom(editor.getZoomLevel()) !== 'map'
+      deckArrangementPresented(editor, shape) || spatialLodLevelForZoom(editor.getZoomLevel()) !== 'map'
     ),
     [editor, shape.id],
   )
