@@ -149,16 +149,22 @@ test('the presented deck keeps both arrangements at full detail, and only that d
   assert.equal(deckArrangementPresented(editor, writing as never), false)
 })
 
-test('only the presented shape is promoted to full detail; its partner keeps a sketch instead of the map placeholder', () => {
+// Slides do not clip, ever. A sketch measures no slide height, so an
+// unmeasured tall slide is cropped by its frame -- so BOTH arrangements of the
+// presented deck stay at full detail, at every zoom. Narrowing this to the
+// presented shape alone clipped Skip's decks on 2026-11-03; that is what this
+// test exists to catch.
+test('both arrangements of the presented deck stay at full detail, so no slide can clip', () => {
   const { editor, document, primary, records } = setup()
   const writing = reconcileDeckWritingShape(editor, document, true)!
   const other = { ...primary, id: 'shape:other-deck' }
   records.set(other.id, other)
   keepDeckPresentation(editor, primary.id, primary.id)
-  assert.equal(deckArrangementLevel(editor, primary as never, 'mid'), 'full', 'presented deck: full detail, as before')
-  assert.equal(deckArrangementLevel(editor, writing as never, 'mid'), 'mid', 'partner keeps the mid-zoom sketch, not promoted')
+  assert.equal(deckArrangementLevel(editor, primary as never, 'mid'), 'full', 'presented deck: full detail')
+  assert.equal(deckArrangementLevel(editor, writing as never, 'mid'), 'full', 'partner: full detail, or its slides clip')
   assert.equal(deckArrangementLevel(editor, writing as never, 'full'), 'full')
-  assert.equal(deckArrangementLevel(editor, writing as never, 'map'), 'mid', 'partner keeps its frame at map zoom')
+  assert.equal(deckArrangementLevel(editor, writing as never, 'map'), 'full', 'partner stays full at map zoom: a tall slide must still fit')
+  assert.equal(deckArrangementLevel(editor, primary as never, 'map'), 'full')
   assert.equal(deckArrangementLevel(editor, other as never, 'map'), 'map', 'unrelated deck still unloads')
   releaseDeckPresentation(editor)
   assert.equal(deckArrangementLevel(editor, primary as never, 'map'), 'map')

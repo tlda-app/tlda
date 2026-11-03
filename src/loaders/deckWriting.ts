@@ -70,14 +70,35 @@ export function deckArrangementPresented(editor: Editor, shape: PageBox): boolea
 }
 
 /**
- * Canvas detail for a page. The presented shape stays full detail, as before.
- * Its other arrangement keeps the ordinary zoom level -- the mid-zoom sketch
- * stays a sketch -- except that map zoom draws the sketch, which keeps the
- * frame, instead of the placeholder, which drops it.
+ * Canvas detail for a page.
+ *
+ * SLIDES DO NOT CLIP. EVER. That is Skip's rule, and this function is one of
+ * only two places that can break it -- the other is `deckLayout`'s horizontal
+ * mode, which carries the same instruction for the same reason.
+ *
+ * BOTH arrangements of the presented deck stay at FULL detail. Not the
+ * presented shape alone. The chain that makes this load-bearing: a sketch does
+ * not load its frame's real content, so no slide height is measured, so
+ * `deckLayout` falls back to the authored height, and a frame whose content is
+ * taller than its rect is cropped by `overflow: hidden`. The slide clips. Full
+ * detail is what makes a tall slide fit -- which is why the comment this
+ * replaced said, of the presented deck AND its partner, "full detail at map
+ * zoom (a tall slide's fit)".
+ *
+ * On 2026-11-03 this was narrowed to the presented shape alone, so that the
+ * mid-zoom sketch would stay a sketch. Decks clipped within the hour and Skip
+ * reported it himself: "SLIDES DO NOT FUCKING CLIP / EVER / FIX IT". This is
+ * the second time clipping has been repaired; the first was laying the deck
+ * out in one row (`5a3e727c1`, 2026-09-02).
+ *
+ * DO NOT NARROW THIS AGAIN. If the cost of two live frames has to be
+ * addressed, the only acceptable direction is to make the sketch measure its
+ * own slide heights, so an unmeasured slide is never rendered at all. Never
+ * trade a measured height for a cheaper frame.
  */
 export function deckArrangementLevel(editor: Editor, shape: PageBox, zoomLevel: SpatialLodLevel): SpatialLodLevel {
-  if (deckPresentation(editor)?.shapeId === shape.id) return 'full'
-  return zoomLevel === 'map' && deckArrangementPresented(editor, shape) ? 'mid' : zoomLevel
+  if (deckArrangementPresented(editor, shape)) return 'full'
+  return zoomLevel
 }
 
 export function deckWritingUrl(url: string): string {
