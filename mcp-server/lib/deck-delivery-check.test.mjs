@@ -236,3 +236,85 @@ test('the report does not claim wrapping was checked when no state was measured'
   assert.match(report, /Rendered wrapping: not measured/)
   assert.doesNotMatch(report, /no text block wraps/i)
 })
+
+function blockState(blocks) {
+  return {
+    slideIndex: 1,
+    frame: 1,
+    box: { x: 0, w: 1000 },
+    ruleEvidence: {
+      complete: true,
+      blocks,
+      warnings: [],
+      pictures: [],
+      visibleTextFragments: [],
+      figureFragmentText: [],
+      boldText: [],
+      overflowPx: 0,
+      overflowXPx: 0,
+    },
+  }
+}
+
+function blockCheck(blocks) {
+  return checkDeckStates({ slides: [{ index: 0, frames: 1 }], states: [blockState(blocks)] })
+}
+
+test('a bullet that wraps fails and the failure names the words on each rendered line', () => {
+  const { issues } = blockCheck([
+    { tag: 'li', id: null, text: 'The sampling distribution of the sample mean is approximately normal', lines: ['The sampling distribution of the', 'sample mean is approximately normal'] },
+  ])
+  const wrap = issues.filter(issue => issue.rule === 'text-wrapping')
+  assert.equal(wrap.length, 1)
+  assert.equal(wrap[0].kind, 'violation')
+  assert.match(wrap[0].message, /line 1 "The sampling distribution of the"/)
+  assert.match(wrap[0].message, /line 2 "sample mean is approximately normal"/)
+})
+
+test('a bullet on one rendered line produces no wrapping failure', () => {
+  const { issues } = blockCheck([
+    { tag: 'li', id: null, text: 'Averages vary less than observations', lines: ['Averages vary less than observations'] },
+  ])
+  assert.deepEqual(issues.filter(issue => issue.rule === 'text-wrapping'), [])
+})
+
+test('a slide heading that wraps fails like a bullet', () => {
+  const { issues } = blockCheck([
+    { tag: 'h2', id: null, text: 'Why the bootstrap interval covers', lines: ['Why the bootstrap', 'interval covers'] },
+  ])
+  assert.equal(issues.filter(issue => issue.rule === 'text-wrapping' && issue.kind === 'violation').length, 1)
+})
+
+test('a wrapped paragraph fails: the measurement already excludes display-math baselines, so a multi-line block wrapped', () => {
+  const { issues } = blockCheck([
+    { tag: 'p', id: null, text: 'We estimate the treatment effect by comparing group averages', lines: ['We estimate the treatment effect', 'by comparing group averages'] },
+  ])
+  const wrap = issues.filter(issue => issue.rule === 'text-wrapping')
+  assert.equal(wrap.length, 1)
+  assert.equal(wrap[0].kind, 'violation')
+  assert.match(wrap[0].message, /line 2 "by comparing group averages"/)
+})
+
+test('a display-math paragraph reaches the check with no lines at all and raises nothing', () => {
+  // The browser measurement drops a display equation's baselines and emits no
+  // block for an equation-only paragraph; this is the shape the check sees.
+  const { issues } = blockCheck([
+    { tag: 'li', id: null, text: 'Parent point', lines: ['Parent point'] },
+  ])
+  assert.deepEqual(issues.filter(issue => issue.rule === 'text-wrapping'), [])
+})
+
+test('the wrapping report carries the break point rather than only a count', () => {
+  const { issues, observations } = blockCheck([
+    { tag: 'li', id: null, text: 'One two three four five', lines: ['One two three', 'four five'] },
+  ])
+  const report = formatDeckDeliveryCheck({
+    identity: { project: 'p', deckFile: 'd.qmd', sourceRevision: 'r', buildId: 'b', artifactId: 'a' },
+    issues,
+    observations,
+    selection: { slides: [1], stateCount: 1, fullDeck: true },
+    totalSlides: 1,
+  })
+  assert.match(report, /deck_read check: FAIL/)
+  assert.match(report, /line 1 "One two three" \+ line 2 "four five"/)
+})
