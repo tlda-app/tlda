@@ -68,9 +68,20 @@ test('completion refuses accepted work the item branch does not carry', async t 
   // accepted revision that contains the head, but its file never reached the branch.
   const blob = execFileSync('git', ['-C', i.course, 'hash-object', '-w', '--stdin'], { input: '# Edited in the browser\n', encoding: 'utf8' }).trim()
   const tree = execFileSync('git', ['-C', i.course, 'mktree'], { input: `100644 blob ${blob}\tchapter.qmd\n`, encoding: 'utf8' }).trim()
-  const browserEdit = git(i.course, 'commit-tree', tree, '-p', i.acceptedRevision, '-m', 'tlda project revision')
+  const browserEdit = git(i.course, 'commit-tree', tree, '-p', i.acceptedRevision, '-p', i.itemHead, '-m', 'tlda project revision')
   await assert.rejects(inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: browserEdit, sourceSync: i.sourceSync }),
     /has 1 file\(s\) that item branch tlda\/chapter at .* does not carry: chapter\.qmd/)
+})
+
+test('completion refuses a later accepted deletion the item branch does not have', async t => {
+  const i = item(t)
+  git(i.course, 'merge', '--ff-only', 'tlda/chapter')
+  // A later accepted revision deleting every file: its surviving entries (none)
+  // all match, but it was not formed from the branch head.
+  const empty = execFileSync('git', ['-C', i.course, 'mktree'], { input: '', encoding: 'utf8' }).trim()
+  const deletion = git(i.course, 'commit-tree', empty, '-p', i.acceptedRevision, '-m', 'tlda project revision')
+  await assert.rejects(inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: deletion, sourceSync: i.sourceSync }),
+    /was not formed from item branch tlda\/chapter at .*; a later accepted revision has not reached the branch/)
 })
 
 test('completion refuses an accepted entry whose mode differs from the item branch', async t => {
@@ -79,7 +90,7 @@ test('completion refuses an accepted entry whose mode differs from the item bran
   // Same blob as the branch's chapter.qmd, but accepted as an executable file.
   const blob = git(i.course, 'rev-parse', `${i.itemHead}:chapter.qmd`)
   const tree = execFileSync('git', ['-C', i.course, 'mktree'], { input: `100755 blob ${blob}\tchapter.qmd\n`, encoding: 'utf8' }).trim()
-  const modeChange = git(i.course, 'commit-tree', tree, '-p', i.acceptedRevision, '-m', 'tlda project revision')
+  const modeChange = git(i.course, 'commit-tree', tree, '-p', i.acceptedRevision, '-p', i.itemHead, '-m', 'tlda project revision')
   await assert.rejects(inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: modeChange, sourceSync: i.sourceSync }),
     /has 1 file\(s\) that item branch tlda\/chapter at .* does not carry: chapter\.qmd/)
 })

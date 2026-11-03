@@ -29,6 +29,7 @@ function item(t) {
   git(dir, ['config', 'user.email', 'test@example.test'])
   git(dir, ['config', 'user.name', 'test'])
   writeFileSync(join(dir, 'chapter.qmd'), '# Chapter\n')
+  writeFileSync(join(dir, 'data.csv'), 'x\n1\n')
   writeFileSync(join(dir, 'course-wide.qmd'), '# Not a member\n')
   git(dir, ['add', '-A'])
   git(dir, ['commit', '-qm', 'course'])
@@ -36,17 +37,23 @@ function item(t) {
   writeFileSync(join(dir, 'chapter.qmd'), '# Chapter, finished\n')
   git(dir, ['commit', '-qam', 'tlda settled edit cluster'])
   const head = git(dir, ['rev-parse', 'HEAD'])
-  // The member tree the server keeps: only the project's file.
+  // The member tree the server keeps: only the project's files.
   const blob = git(dir, ['rev-parse', `${head}:chapter.qmd`])
-  const member = (mode, object = blob) => git(dir, ['mktree'], `${mode} blob ${object}\tchapter.qmd\n`)
+  const data = git(dir, ['rev-parse', `${head}:data.csv`])
+  const member = (mode, object = blob, withData = true) => git(dir, ['mktree'],
+    `${mode} blob ${object}\tchapter.qmd\n${withData ? `100644 blob ${data}\tdata.csv\n` : ''}`)
   const previous = git(dir, ['commit-tree', member('100644', git(dir, ['rev-parse', `${previousHead}:chapter.qmd`])), '-m', 'tlda project revision'])
   const formed = git(dir, ['commit-tree', member('100644'), '-p', previous, '-p', head, '-m', 'tlda project revision'])
   const edited = git(dir, ['hash-object', '-w', '--stdin'], '# Chapter, edited in the browser\n')
-  const browserEdit = git(dir, ['commit-tree', member('100644', edited), '-p', formed, '-m', 'tlda project revision'])
-  const modeChange = git(dir, ['commit-tree', member('100755'), '-p', formed, '-m', 'tlda project revision'])
+  // Formed from HEAD (so the parent rule passes) but carrying content HEAD lacks.
+  const browserEdit = git(dir, ['commit-tree', member('100644', edited), '-p', previous, '-p', head, '-m', 'tlda project revision'])
+  const modeChange = git(dir, ['commit-tree', member('100755'), '-p', previous, '-p', head, '-m', 'tlda project revision'])
+  // A later accepted revision that deletes a project file HEAD still carries;
+  // every surviving entry still matches HEAD.
+  const deletion = git(dir, ['commit-tree', member('100644', blob, false), '-p', formed, '-m', 'tlda project revision'])
   // As in a real checkout, server revisions are reachable from the fetched refs.
-  for (const [name, commit] of Object.entries({ previous, formed, browserEdit, modeChange })) git(dir, ['update-ref', `refs/tlda/fetched/${name}`, commit])
-  return { dir, head, previous, formed, browserEdit, modeChange }
+  for (const [name, commit] of Object.entries({ previous, formed, browserEdit, modeChange, deletion })) git(dir, ['update-ref', `refs/tlda/fetched/${name}`, commit])
+  return { dir, head, previous, formed, browserEdit, modeChange, deletion }
 }
 const audit = (i, serverHead, linkHead = i.head) =>
   auditServerSourceHead({ project: 'chapter', sourceDir: i.dir, serverHead, linkHead, mirror })
@@ -70,6 +77,11 @@ test('an accepted browser edit HEAD never received refuses the link', async t =>
 test('an accepted entry with a different mode refuses the link', async t => {
   const i = item(t)
   await assert.rejects(audit(i, i.modeChange), /has 1 file\(s\) that HEAD \(.*\) does not carry: chapter\.qmd/)
+})
+
+test('a later accepted deletion HEAD would undo refuses the link', async t => {
+  const i = item(t)
+  await assert.rejects(audit(i, i.deletion), /accepted source head .* was not formed from HEAD/)
 })
 
 test('an accepted head unrelated to HEAD in both directions refuses the link', async t => {
