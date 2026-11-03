@@ -286,15 +286,18 @@ function spawnEnv(params = {}, config = {}, requestedKind = '', { resume = false
   // not redesign. The project's .tlda-daemon.yaml names its lane bundle via
   // agentConfigDir; each harness reads its own variable off the launch call.
   const agentConfigDir = config.agentConfigDir
+  if (requestedKind === 'claude' && params.claudeCenter !== undefined && !agentConfigDir) {
+    throw Object.assign(new Error('Claude account selection requires a configured Claude lane'), { permanent: true })
+  }
   if (agentConfigDir) {
     // Claude center (Max vs Team account) applies only to claude lanes:
-    // every launch follows ~/.tlda/centers/current for billing; a resume keeps
-    // the tree its session started in. Presence of CLAUDE_CODE_OAUTH_TOKEN in
+    // a launch follows its explicit center or ~/.tlda/centers/current. A resume
+    // keeps its original tree. Presence of CLAUDE_CODE_OAUTH_TOKEN in
     // this env means "center-selected", so an inherited one is dropped.
     let effectiveDir = agentConfigDir
     if (requestedKind === 'claude') {
       delete env.CLAUDE_CODE_OAUTH_TOKEN
-      const center = resolveClaudeCenterLaunch({ agentConfigDir, resume })
+      const center = resolveClaudeCenterLaunch({ agentConfigDir, resume, center: params.claudeCenter })
       if (center) {
         effectiveDir = center.agentConfigDir
         env.CLAUDE_CODE_OAUTH_TOKEN = center.oauthToken

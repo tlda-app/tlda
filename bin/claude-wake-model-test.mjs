@@ -117,8 +117,19 @@ try {
   assert.equal(wire.params.mint_id, mintId)
   assert.equal('permissionGrant' in wire.params, false)
   const selectedWire = wire.params
+  await runFleetSpawn(['continuation', '--center', 'team'], {
+    configDir: root, localAgentLedgerPath: dbPath,
+    lifecycleImpl: async (op, params) => { wire = { op, params }; return { ok: true, fleet_id: fleetId } },
+  })
+  assert.equal(wire.op, 'wake')
+  assert.equal(wire.params.claudeCenter, 'team')
+  assert.equal('model' in wire.params, false)
+  for (const center of ['', 'typo']) {
+    await assert.rejects(runFleetSpawn(['continuation', '--center', center], { configDir: root }), /must be max or team/)
+  }
   await cliWake()
   assert.equal('model' in wire.params, false, 'no implicit default model is forwarded')
+  assert.equal('claudeCenter' in wire.params, false, 'ordinary wakes keep their existing account selection')
   await cliWake('opus55')
   assert.equal('model' in wire.params, false, 'saved-model assertion still replays the recipe')
   for (const model of ['other', 'unknown', 'unavailable']) {

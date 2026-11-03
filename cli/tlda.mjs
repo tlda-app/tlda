@@ -324,7 +324,7 @@ const SPAWN_NON_MODEL_OPTION_FLAGS = new Set([
   'kind', 'list-models', 'machine', 'mode', 'model', 'name', 'permissions',
   'policy', 'refresh', 'server', 'session', 'bot-script', 'bot-name',
   'bot-pid-file', 'bot-heartbeat-file', 'bot-wait-channel', 'fail-if-not-fresh',
-  'mint-id', 'bot-env',
+  'mint-id', 'bot-env', 'center',
 ])
 
 function getFlag(name, defaultVal = null) {
@@ -5719,6 +5719,12 @@ export async function runFleetSpawn(spawnArgs, {
   const explicitPermissionArg = flagFromRaw(spawnArgs, 'permissions') || undefined
   const explicitCwd = hasRawFlag(spawnArgs, 'cwd')
   const explicitModelArg = flagFromRaw(spawnArgs, 'model') || undefined
+  const explicitCenterArg = hasRawFlag(spawnArgs, 'center') ? flagFromRaw(spawnArgs, 'center') : undefined
+  if (explicitCenterArg !== undefined) {
+    const { validateClaudeCenter } = await import('../agent-launch/claude-center.mjs')
+    validateClaudeCenter(explicitCenterArg)
+    if (spawnMode !== 'respawn') throw new Error('--center is supported only by agent wake')
+  }
   // A warned option value is available and still launches; choosing it prints
   // the warning configured beside that value. Said here so it covers mint, wake
   // and refresh alike, and before any of them commits to a launch. An
@@ -5904,6 +5910,7 @@ export async function runFleetSpawn(spawnArgs, {
       wait_until_complete: true,
       ...(explicitModelArg && explicitModelArg !== restored.model ? { model: explicitModelArg } : {}),
       ...(explicitPermissionArg ? { permissionGrant: explicitPermissionArg } : {}),
+      ...(explicitCenterArg !== undefined ? { claudeCenter: explicitCenterArg } : {}),
     }, { onEvent: printMintLifecycleEvent })
     if (!result?.ok) throw new Error(result?.error || result?.reason || `wake failed for ${name}`)
     printLocalDaemonOutcome(result)
@@ -6750,7 +6757,7 @@ Usage:
   tlda agent mint <name> [--model model] [--cwd path] [--permissions <profile>]
   tlda agent enlist --kind <codex|claude> <session-id> [name] [--permissions <profile>]
   tlda agent message <agent> <text>    break-glass; this machine only, see below
-  tlda agent wake <agent> [--model model] [--permissions <profile>]
+  tlda agent wake <agent> [--model model] [--permissions <profile>] [--center max|team]
   tlda agent reanimate <agent>
   tlda agent move <agent> [name@][box:]env
   tlda agent set-mint-machine <agent-or-user> <machine>
@@ -6768,6 +6775,9 @@ by machine access, and write the child grant to the daemon ledger.
 For an existing Claude session, wake --model may explicitly select another configured
 Claude-native model for that launch, preserving the session and durable grant. Hibernate
 the old runtime first. Without an override, wake replays the saved model recipe.
+For an existing Claude session, wake --center selects and saves that agent's account
+after a successful resume. Hibernate the old runtime first. Without --center, wake
+uses the saved account selection, or the global selector if none was saved.
 
 message is BREAK-GLASS and does two things, one of which does not work yet:
   It DOES reach an agent on this machine when the server is unreachable, because it

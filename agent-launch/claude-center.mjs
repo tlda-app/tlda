@@ -6,10 +6,9 @@ import path from 'node:path'
 // settings). A center is the Claude account a launch bills to: Max (~/.claude,
 // lanes under ~/.tlda/configs) or Team Premium (lanes under
 // ~/.tlda/configs-team, one shared account file and setup token under
-// ~/.tlda/centers/team). The switch is time-of-week, not per-project: the
-// operator writes ~/.tlda/centers/current ('max' or 'team') and fresh Claude
-// launches follow it. A resume keeps its original session tree but uses the
-// selected account, so a quota switch preserves the conversation.
+// ~/.tlda/centers/team). Launches follow ~/.tlda/centers/current unless the
+// agent has an explicit center selection. A resume keeps its original session
+// tree but uses the selected account, preserving the conversation.
 export function readClaudeCenter(home = os.homedir()) {
   try {
     return fs.readFileSync(path.join(home, '.tlda', 'centers', 'current'), 'utf8').trim().toLowerCase() === 'team' ? 'team' : 'max'
@@ -42,17 +41,35 @@ function centerToken(center, home) {
   return oauthToken
 }
 
-export function resolveClaudeCenterLaunch({ agentConfigDir, home = os.homedir(), resume = false } = {}) {
-  if (!agentConfigDir) return null
-  const center = readClaudeCenter(home)
+export function validateClaudeCenter(center) {
+  if (center !== 'max' && center !== 'team') {
+    throw Object.assign(new Error('Claude center must be max or team'), { permanent: true })
+  }
+  return center
+}
+
+export function resolveClaudeCenterLaunch({ agentConfigDir, home = os.homedir(), resume = false, center: requestedCenter } = {}) {
+  const center = requestedCenter === undefined ? readClaudeCenter(home) : validateClaudeCenter(requestedCenter)
+  const explicit = requestedCenter !== undefined
+  const unsupported = () => {
+    if (explicit) throw Object.assign(new Error(`Claude center '${center}' requires a configured Claude lane; got ${agentConfigDir || '(none)'}`), { permanent: true })
+    return null
+  }
+  const selectedToken = () => {
+    try { return centerToken(center, home) } catch (error) {
+      if (explicit) error.permanent = true
+      throw error
+    }
+  }
+  if (!agentConfigDir) return unsupported()
   if (resume) {
     const laneRoots = ['configs', 'configs-team'].map(root => path.join(home, '.tlda', root))
     const inLane = laneRoots.some(root => {
       const relative = path.relative(root, agentConfigDir)
       return relative && !relative.startsWith('..') && !path.isAbsolute(relative)
     })
-    if (!inLane) return null
-    return { center, agentConfigDir, oauthToken: centerToken(center, home) }
+    if (!inLane) return unsupported()
+    return { center, agentConfigDir, oauthToken: selectedToken() }
   }
   if (center !== 'team') return null
   const configsRoot = path.join(home, '.tlda', 'configs')
@@ -62,5 +79,5 @@ export function resolveClaudeCenterLaunch({ agentConfigDir, home = os.homedir(),
   if (!fs.existsSync(path.join(teamDir, 'claude'))) {
     throw new Error(`Claude center is 'team' but lane '${relative}' has no Team lane at ${teamDir}; generate it or switch ~/.tlda/centers/current back to 'max'`)
   }
-  return { center: 'team', agentConfigDir: teamDir, oauthToken: centerToken('team', home) }
+  return { center: 'team', agentConfigDir: teamDir, oauthToken: selectedToken() }
 }

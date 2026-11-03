@@ -53,6 +53,7 @@
  */
 
 import { retiredRefusal } from '../daemon/retired-refusal.mjs'
+import { resolveWakeClaudeCenter } from '../daemon/wake-center.mjs'
 import { createRestart } from '../daemon/restart-core.mjs'
 import { WebSocket } from 'ws'
 import { describeDropped } from '../shared/dropped-documents.mjs'
@@ -2062,6 +2063,7 @@ const wakeMint = createDaemonWakeCore({
     const processFact = await launchMintProcess({
       ...(facts.launchRecipe || {}),
       ...modelOverride,
+      claudeCenter: wakeParams.claudeCenter ?? facts.launchRecipe?.claudeCenter,
       config: wakePermission.config || facts.launchRecipe?.config,
       mintId: facts.mintId,
       fleetId: facts.fleetId,
@@ -2318,6 +2320,10 @@ async function rpcWake(params = {}) {
   // looking for a flag they have no way to read.
   const retired = retiredRefusal(facts, identifier)
   if (retired) throw retired
+  const claudeCenter = resolveWakeClaudeCenter({ facts, requestedCenter: params.claudeCenter })
+  if (claudeCenter !== undefined && await mintProcessAlive(facts)) {
+    throw new Error(`wake refused for "${facts.friendlyName}": the existing runtime is still alive; hibernate it before selecting an account`)
+  }
   if (params.model && params.model !== facts?.launchRecipe?.model) {
     const cwd = facts?.launchRecipe?.cwd
     const config = withDaemonModelAliases(loadDaemonLaunchConfig(), readDaemonConfigForCwd(cwd))
@@ -2361,6 +2367,10 @@ async function rpcWake(params = {}) {
     }
   }
   const out = await wakeMint(params)
+  if (claudeCenter !== undefined && out.resumed) {
+    const current = mintStore.get(facts.mintId)
+    mintStore.updateLaunchRecipe(facts.mintId, { ...current.launchRecipe, claudeCenter })
+  }
   await announceWakeBaseResolution(out)
   await recordWakeProvisionalSession(facts?.mintId, out)
   return out

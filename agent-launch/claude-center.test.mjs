@@ -84,6 +84,34 @@ test('a resume refuses a missing selected token instead of using the old account
   assert.throws(() => resolveClaudeCenterLaunch({ agentConfigDir: teamLane, home, resume: true }), /max.*\.fleet-oauth-token/)
 })
 
+test('an explicit Team resume overrides global Max without moving the session or selector', t => {
+  const { home, lane } = fixture(t, { center: 'max' })
+  assert.deepEqual(resolveClaudeCenterLaunch({ agentConfigDir: lane, home, resume: true, center: 'team' }), {
+    center: 'team', agentConfigDir: lane, oauthToken: 'team-token-value',
+  })
+  assert.equal(readClaudeCenter(home), 'max')
+  assert.equal(resolveClaudeCenterLaunch({ agentConfigDir: lane, home, resume: true }).center, 'max')
+})
+
+test('an explicit Max resume overrides global Team while retaining a Team session tree', t => {
+  const { home } = fixture(t)
+  const lane = path.join(home, '.tlda', 'configs-team', 'app')
+  assert.deepEqual(resolveClaudeCenterLaunch({ agentConfigDir: lane, home, resume: true, center: 'max' }), {
+    center: 'max', agentConfigDir: lane, oauthToken: 'max-token-value',
+  })
+  assert.equal(readClaudeCenter(home), 'team')
+})
+
+test('an explicit center refuses invalid selections, unsupported lanes and missing credentials', t => {
+  const { home, lane } = fixture(t, { center: 'max', token: null })
+  for (const center of ['', null, 'other']) {
+    assert.throws(() => resolveClaudeCenterLaunch({ agentConfigDir: lane, home, resume: true, center }), /must be max or team/)
+  }
+  assert.throws(() => resolveClaudeCenterLaunch({ home, resume: true, center: 'team' }), /configured Claude lane/)
+  assert.throws(() => resolveClaudeCenterLaunch({ agentConfigDir: path.join(home, 'elsewhere'), home, resume: true, center: 'team' }), /configured Claude lane/)
+  assert.throws(() => resolveClaudeCenterLaunch({ agentConfigDir: lane, home, resume: true, center: 'team' }), error => error.permanent && /oauth-token/.test(error.message))
+})
+
 test('buildCmd inlines a center-selected oauth token for anthropic launches', () => {
   const cmd = buildCmd({
     model: 'claude-opus-4-1', tmuxSession: 'fleet-test', config: {}, fleetId: 'fleet:example',
