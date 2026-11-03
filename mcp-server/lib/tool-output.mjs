@@ -38,8 +38,20 @@ export async function writeOutputText(destination, text) {
 
 export const outputFailure = error => ({ isError: true, content: [{ type: 'text', text: error.message }] })
 
-export async function outputResult(result, destination) {
-  if (!destination || result.isError) return result
+function isCompletedFailingDeckCheck(name, args, result) {
+  const check = result?.structuredContent
+  return name === 'deck_read'
+    && args?.check === true
+    && result?.isError === true
+    && check?.status === 'FAIL'
+    && Array.isArray(check.issues)
+    && check.issues.length > 0
+    && check.identity != null
+    && check.selection != null
+}
+
+export async function outputResult(result, destination, { allowErrorOutput = false } = {}) {
+  if (!destination || (result.isError && !allowErrorOutput)) return result
   try {
     await writeOutputText(destination, result.content.filter(block => block.type === 'text').map(block => block.text).join(''))
   } catch (error) { return outputFailure(error) }
@@ -66,6 +78,8 @@ export function withToolOutput(handler, { hosted = false } = {}) {
       : undefined
     const result = await handler({ ...request, deliverToolOutput, params: { ...request.params,
       arguments: deferred ? { ...args, output: destination } : args } })
-    return deferred || delivered ? result : outputResult(result, destination)
+    return deferred || delivered ? result : outputResult(result, destination, {
+      allowErrorOutput: isCompletedFailingDeckCheck(request.params.name, args, result),
+    })
   }
 }
