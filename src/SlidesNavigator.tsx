@@ -22,6 +22,7 @@ import { isTwoMarginLayoutShape } from './shapes/fleet-layout-plan'
 import { isMyFleetShape } from './shapes/fleet-ownership'
 import { wrapFleetLayoutAroundDocument } from './shapes/fleet-layout-wrap'
 import { dispatchFleetHudWrap } from './wm/editor-host-bridge'
+import { suppressFleetHudCameraTracking } from './wm/fleet-hud-state'
 import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIndex } from './useYjsSync'
 import { getRole } from './viewerRole'
 import { DeckWorkflowControls } from './DeckWorkflow'
@@ -606,9 +607,17 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     storeSlide(deckPositionKey(document.name), clamped)
     const page = boxes[clamped]
     const writing = page && page.shapeId !== document.pages[0]?.shapeId && document.deckLayout?.rects.length
+    // A preview slide move runs across the shared two-margin HUD's ride axis,
+    // so the margins would stay with the slide just left and the move would be
+    // saved as a deliberate pan. Carry them like the arrangement switches do: the move
+    // is immediate because the carry and the HUD's wrap rebase both read the
+    // camera this navigation sets, synchronously.
+    const margins = writing ? undefined : twoMarginViewBeforeSwitch('navigation')
+    if (margins) suppressFleetHudCameraTracking()
     const navTarget = writing && boxes[currentSlide]
       ? { ...editor.getCamera(), y: editor.getCamera().y + boxes[currentSlide].y - page.y }
-      : navigateToSlide(editor, documentForFit(document, grownRectsRef.current), clamped, animate)
+      : navigateToSlide(editor, documentForFit(document, grownRectsRef.current), clamped, animate && !margins)
+    if (margins && navTarget && page) carryTwoMarginView(margins, page)
     if (writing && navTarget) {
       editor.setCamera(navTarget, animate ? { animation: { duration: 350 } } : undefined)
       keepDeckPresentation(editor, page.shapeId, document.pages[0].shapeId)
@@ -765,11 +774,13 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     }
   }, [handleNext, handlePrev, controlBoxes, currentSlide, goToSlide, deckLoads, writingInView])
 
-  const twoMarginViewBeforeSwitch = () => {
+  const twoMarginViewBeforeSwitch = (purpose: 'switch' | 'navigation' = 'switch') => {
     if (!editor.getCurrentPageShapes().some(shape => isMyFleetShape(shape) && isTwoMarginLayoutShape(shape))) return undefined
     const bounds = getFleetLayoutDocumentBounds(editor, 'both-margins')
     if (!bounds) {
-      console.warn('[SlidesNavigator] Two-margin view switch refused: loaded slide bounds unavailable; camera and layout unchanged', {
+      console.warn(purpose === 'switch'
+        ? '[SlidesNavigator] Two-margin view switch refused: loaded slide bounds unavailable; camera and layout unchanged'
+        : '[SlidesNavigator] Two-margin margins not carried for slide navigation: loaded slide bounds unavailable; slide changed, margins left in place', {
         project: document.name, viewedShape: spatialDeckStripInView(editor)?.shape.id,
         camera: editor.getCamera(), observedAt: new Date().toISOString(),
       })
@@ -831,8 +842,8 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     const writing = spatialDeckStripInView(editor)?.shape
     const previewBox = slideBoxes(document)[currentSlide]
     const fragment = writing && previewBox && fragmentState.get(fragmentKeyForBox({ ...previewBox, shapeId: writing.id }))
-    goToSlide(currentSlide, !margins, true)
-    if (previewBox) carryTwoMarginView(margins, previewBox)
+    // goToSlide carries the margins to the preview slide.
+    goToSlide(currentSlide, true, true)
     if (previewBox && fragment) {
       slideIframe(previewBox.shapeId)?.contentWindow?.postMessage({
         type: 'tlda-fragment-goto', indexh: previewBox.indexh, indexv: previewBox.indexv, current: fragment.current,

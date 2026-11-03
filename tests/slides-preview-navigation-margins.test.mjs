@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
+import { deckLayout, documentForFit, fitZoomForBox } from '../src/loaders/deckLayout.ts'
+import { isTwoMarginLayoutShape } from '../src/shapes/fleet-layout-plan.ts'
+import { translateFleetHudAnchorForDocumentWrap } from '../src/overlays/fleet-hud-anchor.ts'
+
+const source = readFileSync(new URL('../src/SlidesNavigator.tsx', import.meta.url), 'utf8')
+const ast = ts.createSourceFile('SlidesNavigator.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+function production(name) {
+  let found
+  function visit(node) {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name) found = node.getText(ast)
+    if (ts.isVariableDeclaration(node) && node.name.getText(ast) === name) found = `const ${node.getText(ast)}`
+    ts.forEachChild(node, visit)
+  }
+  visit(ast)
+  assert.ok(found, `production ${name} exists`)
+  return found
+}
+
+// A horizontal preview deck on slide 3 with both shared margins beside it,
+// driven through the production goToSlide / showPreview / carry path.
+function scenario({ shared = true, missingBounds = false, viewingWriting = false } = {}) {
+  const width = 1290, height = 1000, x = 23220
+  const slides = [0, 1, 2].map(i => ({ index: i, indexh: i, indexv: 0 }))
+  const document = { name: 'example-deck', pages: [{ shapeId: 'deck', bounds: { x, y: 0 } }], deckLayout: deckLayout(slides, { width, height }) }
+  const boxes = () => document.deckLayout.rects.map(r => ({ x: x + r.x, width: r.width }))
+  const z = 834 / 1024
+  let current = 2
+  const slideLeft = () => boxes()[current].x
+  const viewedLeft = () => {
+    const centre = -camera.x + 1534 / camera.z / 2
+    return boxes().reduce((best, box) => Math.abs(box.x + width / 2 - centre) < Math.abs(best.x + width / 2 - centre) ? box : best).x
+  }
+  let camera = { x: -slideLeft() + (1534 / z - width) / 2, y: 12, z }
+  const panels = [
+    { id: 'near', type: 'fleet-docview', x: slideLeft() - 35 - 467, y: -752, props: { w: 467 }, meta: { fleetLayout: shared ? 'both-margins' : '3-col' } },
+    { id: 'far', type: 'fleet-source-editor', x: slideLeft() + width + 35, y: -1200, props: { w: 701 }, meta: { fleetLayout: shared ? 'both-margins' : '3-col' } },
+  ]
+  const offsets = () => panels.map(p => p.x - slideLeft())
+  const initialOffsets = offsets()
+  let anchor = { panOffset: (slideLeft() + camera.x) * camera.z - slideLeft(), cameraY: 1300 }
+  const calls = []
+  const wrapModule = { exports: {} }
+  runInNewContext(ts.transpileModule(readFileSync(new URL('../src/shapes/fleet-layout-wrap.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText,
+    { module: wrapModule, exports: wrapModule.exports, require: () => ({ isMyFleetShape: () => true }) })
+  const editor = {
+    getCurrentPageShapes: () => panels,
+    getShapePageBounds: id => ({ w: panels.find(p => p.id === id).props.w }),
+    getCamera: () => ({ ...camera }),
+    getViewportScreenBounds: () => ({ width: 1534, height: 834 }),
+    setCamera: (next, opts) => { calls.push({ setCamera: !!opts?.animation }); camera = { ...next } },
+    updateShapes: moves => moves.forEach(move => Object.assign(panels.find(p => p.id === move.id), move)),
+    run: fn => fn(),
+  }
+  const context = {
+    editor, document, totalSlides: 3, get currentSlide() { return current },
+    useCallback: fn => fn,
+    grownRectsRef: { current: null }, lastNavTargetRef: { current: null }, applyingRemoteSlideRef: { current: false },
+    setCurrentSlide: i => { current = i }, storeSlide() {}, deckPositionKey() {}, setFragmentInfo() {}, resetSlideFragmentsToStart() {},
+    documentForFit, fitZoomForBox, DECK_FRAME_OUTSET: 12, fragmentState: new Map(), fragmentKeyForBox: () => 'k',
+    getDeckSyncShapeId: () => null, getRole: () => 'viewer', broadcastSlideIndex() {},
+    slideIframe: () => ({ contentWindow: { postMessage() {} } }), keepDeckPresentation() {},
+    spatialDeckStripInView: () => viewingWriting ? { shape: { id: 'deck-writing' } } : null,
+    // Like getFleetLayoutDocumentBounds: the slide actually in view, read from
+    // the camera, not the navigator's React state (already set to the target).
+    twoMarginViewBeforeSwitch: () => !shared ? undefined : missingBounds ? null
+      : { bounds: { minLeft: viewedLeft(), maxRight: viewedLeft() + width }, camera: { ...camera } },
+    suppressFleetHudCameraTracking: () => calls.push({ suppress: true }),
+    isTwoMarginLayoutShape,
+    wrapFleetLayoutAroundDocument: (...args) => { calls.push({ wrap: true }); return wrapModule.exports.wrapFleetLayoutAroundDocument(...args) },
+    dispatchFleetHudWrap: detail => { anchor = translateFleetHudAnchorForDocumentWrap({ flowAxis: 'y', baseAnchor: anchor, ...detail }) },
+  }
+  const compiled = ts.transpileModule([
+    production('slideBoxes'), production('navigateToSlide'), production('carryTwoMarginView'),
+    'const controlBoxes = () => slideBoxes(document)',
+    production('goToSlide'), production('showPreview'),
+    'globalThis.goToSlide = goToSlide; globalThis.showPreview = showPreview',
+  ].join('\n'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  runInNewContext(compiled, context)
+  return {
+    previous: () => context.goToSlide(current - 1),
+    showPreview: () => context.showPreview(),
+    state: () => ({ current, offsets: offsets(), initialOffsets, calls, anchor, camera }),
+  }
+}
+
+test('preview Previous keeps both shared margins at the chosen offset beside the destination slide', () => {
+  const run = scenario()
+  run.previous()
+  const { current, offsets, initialOffsets, calls } = run.state()
+  assert.equal(current, 1)
+  assert.deepEqual(offsets, initialOffsets, 'margins sit beside slide 2 exactly as they sat beside slide 3')
+  assert.deepEqual(calls.filter(c => c.wrap).length, 1, 'carried once')
+  const suppressAt = calls.findIndex(c => c.suppress), cameraAt = calls.findIndex(c => 'setCamera' in c)
+  assert.ok(suppressAt >= 0 && suppressAt < cameraAt, 'tracking suppressed before the camera moves, so the move is not saved as a pan')
+  assert.equal(calls[cameraAt].setCamera, false, 'immediate: the carry and the wrap rebase read the camera this move sets')
+})
+
+test('other presets keep the animated slide move and are not carried', () => {
+  const run = scenario({ shared: false })
+  const before = run.state().offsets
+  run.previous()
+  const { calls } = run.state()
+  assert.equal(calls.filter(c => c.wrap).length, 0)
+  assert.equal(calls.filter(c => c.suppress).length, 0)
+  assert.equal(calls.find(c => 'setCamera' in c).setCamera, true, 'animation retained')
+  assert.notDeepEqual(run.state().offsets, before.map(o => o), 'unchanged ride behavior: panels stay in place in page space')
+})
+
+test('showPreview carries the margins exactly once', () => {
+  const run = scenario({ viewingWriting: true })
+  run.showPreview()
+  assert.equal(run.state().calls.filter(c => c.wrap).length, 1)
+})
+
+test('unavailable slide bounds still navigate, without a carry', () => {
+  const run = scenario({ missingBounds: true })
+  run.previous()
+  const { current, calls } = run.state()
+  assert.equal(current, 1, 'navigation is not blocked')
+  assert.equal(calls.filter(c => c.wrap).length, 0)
+  assert.equal(calls.filter(c => c.suppress).length, 0)
+})
