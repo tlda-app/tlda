@@ -897,3 +897,42 @@ test('the browser measurement roots at the addressed slide when present is stale
   assert.equal(failing.blocks.length, 1)
   assert.equal(JSON.parse(JSON.stringify(failing.blocks[0])).tag, 'h1')
 })
+
+test('a rendered line reads in slide order when inline math is collected after the prose', () => {
+  // KaTeX marks its visible rendering aria-hidden and keeps MathML for screen
+  // readers, so an equation's text nodes are skipped by the text walk and the
+  // container is only picked up by the trailing inline-math sweep. Here that
+  // is modelled by a math container the walk never reaches: it carries no
+  // registered text nodes, so its word is appended after both prose runs.
+  const spanRect = (left, right) => ({ top: 10, bottom: 20, left, right, width: right - left, height: 10 })
+  const leadText = layoutText('Does', null, [spanRect(0, 40)])
+  const tailText = layoutText('treated men give us enough power?', null, [spanRect(120, 400)])
+  const leadOwner = layoutElement('span', { rect: spanRect(0, 40) })
+  const tailOwner = layoutElement('span', { rect: spanRect(120, 400) })
+  const katexInner = layoutElement('span', { rect: spanRect(50, 110) })
+  const katex = layoutElement('span', { classes: ['katex'], rect: spanRect(50, 110), children: [katexInner] })
+  katex.textContent = 'n = 185'
+  const mathText = layoutText('n = 185', null, [spanRect(50, 110)])
+  mathText.parentElement = katexInner
+  katex.textNodes = [mathText]
+  const paragraph = layoutElement('p', { children: [leadOwner, katex, tailOwner] })
+  paragraph.textContent = 'Does n = 185 treated men give us enough power?'
+  paragraph.textNodes = [leadText, tailText]
+  leadText.parentElement = leadOwner
+  tailText.parentElement = tailOwner
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [paragraph],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [paragraph],
+    mathNodes: [katex],
+    textNodes: [leadText, tailText],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks.map(block => block.lines))), [
+    ['Does n = 185 treated men give us enough power?'],
+  ])
+})

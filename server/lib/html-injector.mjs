@@ -653,7 +653,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         if (!rects.length) return;
         var mathText = visibleDomText(container) || '[inline math]';
         rects.forEach(function(rect) {
-          words.push({ word: mathText, center: rect.top + rect.height / 2, height: rect.height });
+          words.push({ word: mathText, center: rect.top + rect.height / 2, height: rect.height, left: rect.left });
         });
       }
       var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
@@ -699,9 +699,21 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
             word: match[0],
             center: rects[0].top + rects[0].height / 2,
             height: rects[0].height,
+            left: rects[0].left,
           });
         }
       }
+      // Inline math reaches the word list out of reading order. KaTeX marks its
+      // visible rendering aria-hidden and keeps its MathML for screen readers,
+      // so every text node inside an equation is skipped by the walk above and
+      // the container is collected by this trailing sweep instead -- after the
+      // prose that surrounds it. Grouping alone would therefore report
+      // "Does treated men give us enough power? n = 185" for a line that reads
+      // "Does n = 185 treated men give us enough power?", and a producer told
+      // to shorten that line could not find it on the slide. Each word carries
+      // its own horizontal position, so ordering a line by that position
+      // restores what the line actually reads, whenever its words were
+      // appended.
       inlineMathContainers.forEach(appendInlineMathWords);
       var lines = [];
       words.forEach(function(word) {
@@ -712,7 +724,14 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           line = { center: word.center, words: [] };
           lines.push(line);
         }
-        line.words.push(word.word);
+        line.words.push(word);
+      });
+      lines.forEach(function(line) {
+        line.words.sort(function(a, b) {
+          var left = Number.isFinite(a.left) ? a.left : 0;
+          var right = Number.isFinite(b.left) ? b.left : 0;
+          return left - right;
+        });
       });
       // A block inside a closed (collapsed) callout has no layout box, so it has no rendered lines
       // and used to be dropped, though a reader can open the callout. A widened request keeps it,
@@ -759,7 +778,9 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           tag: block.tagName.toLowerCase(),
           id: block.id || null,
           text: blockText,
-          lines: lines.map(function(line) { return line.words.join(' '); }),
+          lines: lines.map(function(line) {
+            return line.words.map(function(entry) { return entry.word; }).join(' ');
+          }),
         };
         if (viewRequest) {
           var blockRect = block.getBoundingClientRect ? block.getBoundingClientRect() : null;
