@@ -4,14 +4,24 @@ import { resolveContainedPath } from './path-containment.mjs'
 
 // Use the same one-shot worker pattern as the book linker. Parsing retained
 // HTML must not block the server's voice, source or fleet event loop.
-export function hasCourseExerciseCallouts(files) {
+export function hasCourseExerciseCallouts(files, { timeoutMs = 2000, createWorker = (url, options) => new Worker(url, options) } = {}) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./course-location-warning-worker.mjs', import.meta.url), { workerData: files })
+    const worker = createWorker(new URL('./course-location-warning-worker.mjs', import.meta.url), { workerData: files })
     let response = null
     let failure = null
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      // Reject independently of shutdown: even a stuck shutdown cannot hold
+      // the existing terminal card. The worker receives forced termination.
+      reject(new Error(`Course exercise scan timed out after ${timeoutMs} ms; worker termination requested`))
+      void worker.terminate().catch(error => console.warn(`Course exercise worker termination failed: ${error.message}`))
+    }, timeoutMs)
     worker.on('message', message => { response = message })
     worker.on('error', error => { failure = error })
     worker.on('exit', code => {
+      clearTimeout(timer)
+      if (timedOut) return
       if (failure) { reject(failure); return }
       if (code !== 0 || !response) {
         reject(new Error(`Course exercise scan exited ${code} without a completed report`))

@@ -3,8 +3,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { Worker } from 'node:worker_threads'
 import { createDocumentManifest, writeDocumentManifest } from './document-manifest.mjs'
-import { courseLocationWarnings } from './course-location-warning.mjs'
+import { courseLocationWarnings, hasCourseExerciseCallouts } from './course-location-warning.mjs'
 
 async function output(t, { slides = false, html = '<h1>Ordinary article</h1>' } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'teaching-location-output-'))
@@ -62,4 +63,18 @@ test('inside and unknown locations skip HTML reads; outside still reads it', asy
   assert.deepEqual(await courseLocationWarnings({ ...options, checkLocation: async () => ({ insideCourse: true }) }), [])
   assert.deepEqual(await courseLocationWarnings({ ...options, checkLocation: async () => null }), [])
   await assert.rejects(courseLocationWarnings({ ...options, checkLocation: async () => outside }), /ENOENT/)
+})
+
+test('a stalled optional scan rejects at its deadline and its real worker exits', { timeout: 2000 }, async t => {
+  let worker
+  let exited
+  t.after(() => worker?.terminate())
+  const start = performance.now()
+  await assert.rejects(hasCourseExerciseCallouts([], { timeoutMs: 100, createWorker: () => {
+    worker = new Worker('Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)', { eval: true })
+    exited = new Promise(resolve => worker.once('exit', resolve))
+    return worker
+  } }), /scan timed out after 100 ms/)
+  assert.ok(performance.now() - start < 1500, 'the caller is released without waiting for a scan result')
+  assert.equal(await exited, 1, 'forced termination actually stopped the stalled worker')
 })
