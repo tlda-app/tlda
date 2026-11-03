@@ -67,6 +67,7 @@ import { inventoryPublicationHalves, inventoryRenderedDocuments } from '../lib/p
 import { TASK_DOC_FILENAME, TASK_DOC_PROJECT_ID, STATUS_TASK_DOC_ROW_LIMIT, materializeTaskDocs } from '../lib/task-doc-materializer.mjs'
 import { clearCompilerCache } from '../lib/clear-compiler-cache.mjs'
 import { isCacheFailure } from '../../shared/cache-failure.mjs'
+import { measureProjectInfoSync, measureProjectInfoWait } from '../lib/http-project-info-observation.mjs'
 import { NO_SOURCE_LOOKUP_MESSAGE, projectHasSourceLookup } from '../../shared/source-lookup.mjs'
 import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } from '../lib/document-columns.mjs'
 import { createRecordingRouter, recordingDecidesByRoom as decidesByRoom } from './recordings.mjs'
@@ -586,14 +587,15 @@ router.use('/:name', async (req, res, next) => {
   if ((req.method === 'GET' || req.method === 'HEAD') && req.path === '/') {
     // Check the exact page lists this response will expose, not a different
     // project read after admission. Existing submission admission is unchanged.
-    const project = await readProject(req.params.name)
+    const project = await measureProjectInfoWait(res, 'projectStoreWorkerWaitMs', () => readProject(req.params.name))
     const includePageInfo = req.query.include === 'page-info'
     const storedPageLists = [project?.pageFiles, project?.pageInfo]
     const needsPageWitness = storedPageLists.every(pages => pages == null || (Array.isArray(pages) && !pages.length))
     let pageInfo
     if ((includePageInfo || needsPageWitness) && FORMATS_WITH_OWN_PAGE_INFO.has(project?.format)) {
       try {
-        pageInfo = JSON.parse(await readFile(join(getOutputDir(req.params.name), 'page-info.json'), 'utf8'))
+        pageInfo = await measureProjectInfoWait(res, 'pageInfoReadMs', async () =>
+          JSON.parse(await readFile(join(getOutputDir(req.params.name), 'page-info.json'), 'utf8')))
       } catch { /* Preserve the metadata handler's absent-page-info response. */ }
     }
     req.classroomReaderProject = project
@@ -605,7 +607,8 @@ router.use('/:name', async (req, res, next) => {
       ? [...(project?.pageFiles || []), ...(project?.pageInfo || []).map(page => page?.file),
         ...((includePageInfo || needsPageWitness) && Array.isArray(pageInfo) ? pageInfo.map(page => page?.file) : [])]
       : []
-    return requireClassroomDocumentReader(req, res, admitted, req.params.name, { solutionPages, metadata: true })
+    return measureProjectInfoSync(res, 'classroomAdmissionMs', () =>
+      requireClassroomDocumentReader(req, res, admitted, req.params.name, { solutionPages, metadata: true }))
   }
   return requireRead(req, res, admitted)
 })
@@ -617,7 +620,15 @@ router.get('/:name', async (req, res) => {
 
   const pageInfo = req.classroomReaderPageInfo
 
-  const durableStatus = projectRevisionStatus((await sourceLifecycleStore(req.params.name)).listRevisionLifecycles(req.params.name))
+  const lifecycle = await measureProjectInfoWait(res, 'lifecycleStoreWaitMs', () => sourceLifecycleStore(req.params.name))
+  const durableStatus = measureProjectInfoSync(res, 'lifecycleJournalReadMs', () =>
+    projectRevisionStatus(lifecycle.listRevisionLifecycles(req.params.name)))
+  const buildQueued = measureProjectInfoSync(res, 'buildQueueCheckMs', () =>
+    buildIsQueued(req.params.name, durableStatus))
+  const tocAvailable = await measureProjectInfoWait(res, 'tocAccessWaitMs', () =>
+    access(join(getOutputDir(req.params.name), 'toc.json')).then(() => true, () => false))
+  const sourcePaths = await measureProjectInfoWait(res, 'referencedSourcePathsWaitMs', () =>
+    referencedSourcePaths(req.params.name).catch(() => []))
   // The chat-reference seed of project membership. This is the payload the
   // watcher already reads its source context from, so the roots arrive by the
   // channel that already carries mainFile rather than a second call.
@@ -625,14 +636,14 @@ router.get('/:name', async (req, res) => {
     ...project,
     ...(project.parentProject && !projectReadFilter(req)(project.parentProject) ? { parentProject: null } : {}),
     buildStatus: durableStatus.status,
-    buildQueued: buildIsQueued(req.params.name, durableStatus),
+    buildQueued,
     // Whether the build wrote a table of contents. A deck's build removes it on
     // purpose, so a client that asks first never requests a file that is not there.
-    tocAvailable: await access(join(getOutputDir(req.params.name), 'toc.json')).then(() => true, () => false),
+    tocAvailable,
     buildPhase: durableStatus.phase,
     sourceRevision: durableStatus.sourceRevision,
     acceptSeq: durableStatus.acceptSeq,
-    referencedSourcePaths: await referencedSourcePaths(req.params.name).catch(() => []),
+    referencedSourcePaths: sourcePaths,
     ...(pageInfo && { pageInfo }),
   })
 })

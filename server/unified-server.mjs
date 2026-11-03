@@ -117,6 +117,7 @@ import { admitDaemonHeartbeat } from './lib/daemon-heartbeat-admission.mjs'
 import { annotateIdleFreshness } from './lib/trusted-idle-freshness.mjs'
 import projectRoutes from './routes/projects.mjs'
 import { createInFlightRequestTracker } from './lib/in-flight-request-tracker.mjs'
+import { attachProjectInfoObservation } from './lib/http-project-info-observation.mjs'
 import { markdownResponseTiming } from './lib/markdown-response-timing.mjs'
 import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, requireClassroomDocumentAccess, requireClassroomDocumentReader, serveReceivedClassroomSubmission } from './routes/classroom.mjs'
 import { createClassroomSubmissionFiles } from './lib/classroom-submission-files.mjs'
@@ -4291,6 +4292,7 @@ app.use((req, res, next) => {
   inFlightRequestTracker.start(req, res)
   const start = performance.now()
   res.locals.requestStartedAtMs = start
+  attachProjectInfoObservation(req, res, { startedAt: start, recordServerPerfEvent })
   res.on('finish', () => {
     const durationMs = performance.now() - start
     if (res.statusCode >= 500 || durationMs >= 1000) {

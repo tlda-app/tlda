@@ -1,6 +1,7 @@
 // Shared document readers. Local and hosted MCPs use the same selection,
 // capture drivers and artifact identity; transports own admission and delivery.
 import { captureFailureMessage } from './capture-failure.mjs';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,7 +48,7 @@ import {
 export function createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   configDir: CONFIG_DIR, environment, projectRoot: PROJECT_ROOT,
   startOperationMailbox, operationMailboxStartedResult, deliverOperationMailboxCompletion,
-  pinRenderedRevision = false }) {
+  pinRenderedRevision = false, correlateMetadataRequests = false }) {
   const getActiveEnvName = () => typeof environment === 'function' ? environment() : environment;
 async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, pinRevision = pinRenderedRevision } = {}) {
   let info = suppliedInfo;
@@ -661,17 +662,24 @@ function viewUploadCache(recordPath, artifactId) {
       return { content: [{ type: 'text', text: 'view: select what to view — decks: exactly one of range, title or slideId (optional fragments, resolution); chapters and other served HTML documents: exactly one of lines ("120" or "120-186") or heading (exact heading text).' }], isError: true };
     }
     let info;
+    const metadataRequestId = correlateMetadataRequests && deckStyle ? randomUUID() : null;
     try {
-      info = await serverFetch(`/api/projects/${project}?include=page-info`);
+      info = await serverFetch(`/api/projects/${project}?include=page-info`, metadataRequestId
+        ? { headers: { 'X-Tlda-Request-Id': metadataRequestId } }
+        : undefined);
     } catch (e) {
       const message = e.status === 404
         ? `view: unknown project "${project}" (${e.message}).`
         : `view: cannot fetch project metadata for "${project}" (${e.message}).`;
-      return { content: [{ type: 'text', text: message }], isError: true };
+      const requestIdText = metadataRequestId ? ` Request ID: ${metadataRequestId}.` : '';
+      return { content: [{ type: 'text', text: `${message}${requestIdText}` }], isError: true };
     }
     const pageInfo = Array.isArray(info?.pageInfo) ? info.pageInfo : [];
+    const withMetadataRequestId = result => metadataRequestId
+      ? { ...result, provenance: { ...result.provenance, metadataRequestId } }
+      : result;
     if (!info?.pages || info.pages === 0) {
-      return { content: [{ type: 'text', text: `view: document "${project}" has no built pages (build status: ${info?.buildStatus || 'unknown'}).` }], isError: true };
+      return withMetadataRequestId({ content: [{ type: 'text', text: `view: document "${project}" has no built pages (build status: ${info?.buildStatus || 'unknown'}).` }], isError: true });
     }
     const isDeckEntry = p => p?.variant === 'slides' || (typeof p?.file === 'string' && p.file.endsWith('.html') && Array.isArray(p?.slides));
     const deckEntries = pageInfo.filter(isDeckEntry);
@@ -680,9 +688,10 @@ function viewUploadCache(recordPath, artifactId) {
     if (deckStyle) {
       if (!deckEntries.length) {
         const hint = htmlEntries.length ? '; it has served HTML pages — select those with lines or heading' : '';
-        return { content: [{ type: 'text', text: `view: project "${project}" has no slides deck page${hint}.` }], isError: true };
+        return withMetadataRequestId({ content: [{ type: 'text', text: `view: project "${project}" has no slides deck page${hint}.` }], isError: true });
       }
-      return runDeckRead(project, { ...args, deckFile: args?.file ?? args?.deckFile }, { forView: true, info });
+      const result = await runDeckRead(project, { ...args, deckFile: args?.file ?? args?.deckFile }, { forView: true, info });
+      return withMetadataRequestId(result);
     }
 
     // Chapter case.

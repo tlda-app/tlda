@@ -102,3 +102,51 @@ for (const [description, error, expected] of [
     if (error.status !== 404) assert.doesNotMatch(result.content[0].text, /unknown project/);
   });
 }
+
+test('correlated deck metadata failures return the same request ID sent to the server', async t => {
+  for (const [description, error, expected] of [
+    ['timeout', new Error('Request timed out at https://tlda.example.test: GET metadata'), /cannot fetch project metadata/],
+    ['server error', Object.assign(new Error('temporary server failure'), { status: 503 }), /cannot fetch project metadata/],
+    ['not found', Object.assign(new Error('Project not found'), { status: 404 }), /unknown project/],
+  ]) await t.test(description, async () => {
+    let requestOptions
+    const reader = createDocumentReader({
+      correlateMetadataRequests: true,
+      serverFetch: async (_url, options) => {
+        requestOptions = options
+        throw error
+      },
+    })
+
+    const result = await reader.runView({ project, range: '1' })
+    const requestId = requestOptions.headers['X-Tlda-Request-Id']
+
+    assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, expected)
+    assert.ok(result.content[0].text.includes(`Request ID: ${requestId}.`))
+    assert.ok(result.content[0].text.includes(error.message))
+  })
+})
+
+test('successful metadata correlation is returned in result metadata, not view text', async () => {
+  let requestOptions
+  const reader = createDocumentReader({
+    correlateMetadataRequests: true,
+    serverFetch: async (url, options) => {
+      if (url === metadataUrl) {
+        requestOptions = options
+        return projectInfo()
+      }
+      throw new Error('built deck unavailable')
+    },
+  })
+
+  const result = await reader.runView({ project, range: '1' })
+  const requestId = requestOptions.headers['X-Tlda-Request-Id']
+
+  assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+  assert.equal(result.provenance.metadataRequestId, requestId)
+  assert.match(result.content[0].text, /cannot fetch built deck/)
+  assert.doesNotMatch(result.content[0].text, /Metadata request ID/)
+})
