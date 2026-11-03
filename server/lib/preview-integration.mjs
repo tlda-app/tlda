@@ -13,7 +13,7 @@
  * alone, exactly like the trigger it replaces.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { cp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -477,6 +477,13 @@ export const PREVIEW_WORKDIR_STALE_MS = 120000
 const PREVIEW_WORKDIR_UPDATE_MS = 15000
 /** A run's claim on its staging tree, beside the tree rather than inside it. */
 export const previewWorkDirClaimPath = workDir => `${workDir}.lock`
+/**
+ * Marks a tree as this mechanism's to discard, for the span in which it is
+ * being removed. The name itself is the evidence, so it survives the claim and
+ * the removal both.
+ */
+export const PREVIEW_WORKDIR_DISCARDED_SUFFIX = '.discarded'
+const PREVIEW_WORKDIR_DISCARDED_NAME = new RegExp(`^${PREVIEW_WORKDIR_PREFIX}\\d+-\\d+\\${PREVIEW_WORKDIR_DISCARDED_SUFFIX}$`)
 
 /**
  * Take a staging directory and hold it for as long as this run lives.
@@ -494,17 +501,22 @@ export const previewWorkDirClaimPath = workDir => `${workDir}.lock`
  */
 export async function claimPreviewWorkDir(workRoot, { log = console.log } = {}) {
   const workDir = join(workRoot, `${PREVIEW_WORKDIR_PREFIX}${Date.now()}-${Math.floor(Math.random() * 1e6)}`)
-  // THE CLAIM IS TAKEN BEFORE THE TREE EXISTS, and that order is the whole
-  // reason this is sound. Create the directory first and there is a window in
-  // which it exists unowned and unmarked, so a sweep running then removes it
-  // and leaves this run staging into nothing. Nothing in this subsystem closes
-  // that window: `runPreviewIntegration` holds a lock on `statePath`, which
-  // serializes only callers given the same state path, while `workRoot`
-  // defaults to `tmpdir()` for every run on the box and no caller overrides
-  // it — so two runners configured with different TLDA_PREVIEW_STATE values
-  // share this work root while taking different locks. Claiming first needs no
-  // such argument: `realpath: false` does not require the target to exist, so
-  // the claim is held before the tree is a candidate for any sweep.
+  // THE CLAIM IS TAKEN BEFORE THE TREE EXISTS, so that every tree this
+  // mechanism creates carries its claim from the moment it exists. Create the
+  // directory first and there is a window in which it exists with no claim
+  // beside it, which is indistinguishable from a tree predating this
+  // mechanism: a sweep running then would not remove it — `sweepPreviewWorkDirs`
+  // preserves an unclaimed tree as unmanaged — but it could never afterwards
+  // be told from a legacy tree either, so it would never be reclaimed at all.
+  // The cost of that window is reclaimability, not removal.
+  //
+  // No lock in this subsystem closes it: `runPreviewIntegration` holds a lock
+  // on `statePath`, which serializes only callers given the same state path,
+  // while `workRoot` defaults to `tmpdir()` for every run on the box and no
+  // caller overrides it — so two runners configured with different
+  // TLDA_PREVIEW_STATE values share this work root while taking different
+  // locks. Claiming first needs no such argument: `realpath: false` does not
+  // require the target to exist.
   const release = await lockfile.lock(workDir, {
     realpath: false, stale: PREVIEW_WORKDIR_STALE_MS, update: PREVIEW_WORKDIR_UPDATE_MS,
     // A claim lost because something removed the tree should not also fail the
@@ -520,14 +532,40 @@ export async function claimPreviewWorkDir(workRoot, { log = console.log } = {}) 
   if (kept) writeFileSync(join(workDir, PREVIEW_WORKDIR_KEPT_MARKER), `${new Date().toISOString()}\n`)
   return {
     workDir,
-    /** Ends this run's claim, then clears the tree unless it was kept. */
+    /** Clears the tree unless it was kept, then ends this run's claim. */
     async release() {
-      await release().catch(() => {})
       if (kept) {
+        await release().catch(() => {})
         log(`[preview-integration] work dir kept: ${workDir}`)
         return
       }
-      await rm(workDir, { recursive: true, force: true })
+      // THE EVIDENCE THAT THIS TREE IS OURS OUTLIVES ITS REMOVAL, because the
+      // removal is itself interruptible. Releasing the claim first and then
+      // removing leaves a SIGTERM or SIGKILL during the deletion holding a
+      // partially removed tree with neither claim nor marker, which the sweep
+      // must then preserve as unmanaged — the leak this exists to prevent,
+      // moved into the cleanup. One atomic rename puts that evidence in the
+      // name instead, where it survives both the claim and the deletion.
+      const discarded = `${workDir}${PREVIEW_WORKDIR_DISCARDED_SUFFIX}`
+      let target = discarded
+      try {
+        await rename(workDir, discarded)
+      } catch (error) {
+        target = workDir
+        if (error?.code !== 'ENOENT') {
+          log(`[preview-integration] could not mark ${workDir} for discard; removing it under its claim instead: ${error?.message || error}`)
+        }
+      }
+      try {
+        await rm(target, { recursive: true, force: true })
+      } catch (error) {
+        // Keep the claim. With the tree still on disk, the claim is what lets a
+        // later sweep reclaim it, and a `.discarded` tree is reclaimed whether
+        // or not a claim remains.
+        log(`[preview-integration] staging cleanup of ${target} failed; leaving it claimed for a later sweep: ${error?.message || error}`)
+        return
+      }
+      await release().catch(() => {})
       await rm(previewWorkDirClaimPath(workDir), { recursive: true, force: true })
     },
   }
@@ -551,6 +589,12 @@ export async function claimPreviewWorkDir(workRoot, { log = console.log } = {}) 
  *    that records which it is, so absence of a claim is not evidence of
  *    abandonment and removing it could destroy retained evidence.
  *
+ * A tree left behind mid-removal carries the discard suffix, which is positive
+ * evidence that this mechanism owned it and was discarding it, so it is removed
+ * without consulting a claim at all. That is what keeps an interruption during
+ * cleanup from leaking: the ambiguity the unmanaged rule exists to respect
+ * never arises for a tree whose own name records the answer.
+ *
  * Age is never consulted: a long run, an abandoned one and a kept one all look
  * the same by name.
  *
@@ -569,6 +613,16 @@ export async function sweepPreviewWorkDirs(workRoot, { log = console.log } = {})
   }
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
+    if (PREVIEW_WORKDIR_DISCARDED_NAME.test(entry.name)) {
+      const discarded = join(workRoot, entry.name)
+      try {
+        await rm(discarded, { recursive: true, force: true })
+        swept.push(discarded)
+      } catch (error) {
+        log(`[preview-integration] left discarded staging directory ${discarded} in place: ${error?.message || error}`)
+      }
+      continue
+    }
     const claimSuffix = '.lock'
     const stranded = entry.name.endsWith(claimSuffix) && PREVIEW_WORKDIR_NAME.test(entry.name.slice(0, -claimSuffix.length))
       ? join(workRoot, entry.name.slice(0, -claimSuffix.length))
