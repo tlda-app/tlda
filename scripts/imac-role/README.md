@@ -374,6 +374,10 @@ node scripts/imac-role/role-client-refresh.mjs refresh --live <served dir> \
   --retained-dir <retained trees dir>
 ```
 
+A lock-release failure can report exit 1 with no JSON even after the swap
+completed. Inspect the actual live root before retrying; exit status alone
+does not establish whether a swap occurred.
+
 The state path is required: supply the same path the publisher uses, including
 an explicitly configured `TLDA_PREVIEW_STATE`. It is locked even before that
 file first exists. The operation holds STATE then LIVE across preparation and

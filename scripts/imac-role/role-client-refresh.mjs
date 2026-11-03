@@ -119,6 +119,11 @@ async function locked(live, statePath, work) {
   const releases = []
   let operationError
   try {
+    // Keep both acquisitions inside try: the LIVE-failure test checks release
+    // of already-held STATE. Failure of the first acquisition holds no earlier
+    // lock, so that case alone cannot establish this try placement.
+    // proper-lockfile's 15-second mtime updater maintains the 120-second stale
+    // lease during long whole-tree copying and hashing.
     // The publishers take STATE before LIVE. Lock the actual state path even
     // before its first file exists, so a first publication cannot bypass us.
     releases.push(await lockfile.lock(statePath, LOCK))
