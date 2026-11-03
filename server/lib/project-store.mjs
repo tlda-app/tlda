@@ -245,12 +245,12 @@ export function createProject({ name, title, mainFile, format = null, documentRo
   return project
 }
 
-export async function updateProject(name, updates) {
+export async function updateProject(name, updates, condition = null) {
   if (Object.prototype.hasOwnProperty.call(updates, 'clientSourceManifest')) {
     throw new Error('clientSourceManifest is stored in project_files; use updateClientSourceManifest()')
   }
   if (!projectFilesDb) throw new Error('project store is not initialized')
-  const project = await projectFilesDb.updateProject(name, { ...updates, sourceDir: undefined })
+  const project = await projectFilesDb.updateProject(name, { ...updates, sourceDir: undefined }, condition)
   if (!project) return project
   const { sourceDir: _sourceDir, ...sharedProject } = project
   return sharedProject

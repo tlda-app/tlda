@@ -1,0 +1,142 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import express from 'express'
+import { createServer } from 'node:http'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+// Completion and Edit await the owning daemon. Anything that changes while that
+// RPC is outstanding (the item's accepted source, the primary book's membership,
+// or the completion record itself) must refuse the metadata write rather than
+// commit a decision audited against the earlier state.
+test('completed-book completion and Edit revalidate their starting state after the daemon await', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-completed-book-route-'))
+  const previous = { config: process.env.TLDA_CONFIG_DIR, binding: process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH }
+  mkdirSync(join(root, 'config'))
+  writeFileSync(join(root, 'config', 'server.yaml'), 'primaryBook: index\n')
+  process.env.TLDA_CONFIG_DIR = join(root, 'config')
+  process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = join(root, 'bindings.json')
+  writeFileSync(process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH, JSON.stringify({ bindings: { index: { project: 'index' }, member: { project: 'member' } } }))
+  // The configuration directory is read when these modules load.
+  const { default: projectRoutes } = await import('./projects.mjs')
+  const store = await import('../lib/project-store.mjs')
+  const { buildTreeMessageBody } = await import('../../shared/build-tree-trailers.mjs')
+  const { createDocumentManifest, writeDocumentManifest } = await import('../lib/document-manifest.mjs')
+
+  const app = express()
+  app.use(express.json())
+  app.use('/api/projects', projectRoutes)
+  const server = createServer(app)
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve))
+    await store.closeProjectStore()
+    for (const [name, value] of [['TLDA_CONFIG_DIR', previous.config], ['TLDA_SOURCE_BINDING_REGISTRY_PATH', previous.binding]]) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    rmSync(root, { recursive: true, force: true })
+  })
+  await store.initProjectStore(join(root, 'projects'))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}/api/projects`
+
+  store.createProject({ name: 'index', mainFile: 'index.qmd', format: 'qmd' })
+  store.createProject({ name: 'member', mainFile: 'chapters/member.qmd', format: 'qmd' })
+  const bookStore = await store.sourceLifecycleStore('index')
+  const bookGit = await bookStore.gitRepository()
+  let bookSeq = 0
+  const acceptBook = async chapters => {
+    const files = [{ path: '_quarto.yml', content: `project:\n  type: book\nbook:\n  chapters: [${chapters.join(', ')}]\n` },
+      { path: 'index.qmd', content: '# Index' }]
+    const tree = await bookGit.acceptRevision({ project: 'index', files, message: `build inputs ${bookSeq}` })
+    const carrier = await bookGit.acceptRevision({ project: 'index', parent: tree, files, message: buildTreeMessageBody(tree) })
+    bookStore.recordRevisionAdmission('index', carrier, ++bookSeq)
+    return carrier
+  }
+  const memberStore = await store.sourceLifecycleStore('member')
+  const memberGit = await memberStore.gitRepository()
+  let memberSeq = 0
+  const acceptMember = async text => {
+    const revision = await memberGit.acceptRevision({ project: 'member', files: [{ path: 'chapters/member.qmd', content: `# Member\n${text}\n` }], message: text })
+    memberStore.recordRevisionAdmission('member', revision, ++memberSeq)
+    return revision
+  }
+  await acceptBook(['index.qmd', 'chapters/member.qmd'])
+  const firstMember = await acceptMember('first')
+  const out = store.outputDir('member')
+  mkdirSync(out, { recursive: true })
+  writeFileSync(join(out, 'member.html'), '<h1>Retained member</h1>')
+  writeDocumentManifest(out, createDocumentManifest({ format: 'qmd', mainFile: 'chapters/member.qmd' },
+    [{ file: 'member.html', width: 1041, height: 1000, source: { file: 'chapters/member.qmd' } }],
+    { view: { kind: 'html-pages', capabilities: { presentation: true, sourceMapping: true, searchableText: true } } }))
+
+  // Each daemon reply can run a concurrent change before it resolves.
+  const requests = []
+  let during = null
+  app.locals.sendProjectSourceDaemon = async (name, operation, params) => {
+    requests.push({ name, operation, params })
+    if (during) { const change = during; during = null; await change() }
+    if (operation === 'project-book-completion') {
+      return { book: params.book, branch: 'tlda/member', revision: params.acceptedRevision, courseBindingId: 'binding-course' }
+    }
+    if (operation === 'project-book-edit') {
+      return { project: params.itemProject, workBranch: { ok: true }, branch: params.completedBook.branch, sourceDir: '/course/_projects/member' }
+    }
+    throw new Error(`unexpected daemon operation ${operation}`)
+  }
+  const complete = () => fetch(`${base}/member/archive`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ archived: true, completeBook: true }),
+  })
+  const edit = () => fetch(`${base}/member/edit`, { method: 'POST' })
+  const record = async () => store.readProject('member')
+
+  // A newer accepted item revision during the completion audit refuses.
+  during = () => acceptMember('second')
+  let response = await complete()
+  assert.equal(response.status, 409)
+  assert.match((await response.json()).error, /accepted source or primary membership changed/)
+  assert.equal(requests.at(-1).params.acceptedRevision, firstMember)
+  assert.equal(!!(await record()).archived, false)
+  assert.equal((await record()).completedBook ?? null, null)
+
+  // A changed primary-book manifest during the completion audit refuses.
+  during = () => acceptBook(['chapters/member.qmd', 'index.qmd'])
+  response = await complete()
+  assert.equal(response.status, 409)
+  assert.match((await response.json()).error, /accepted source or primary membership changed/)
+  assert.equal(!!(await record()).archived, false)
+
+  // Without a concurrent change, completion records the audited identity.
+  response = await complete()
+  assert.equal(response.status, 200)
+  const completed = (await response.json()).completedBook
+  assert.equal(completed.book, 'index')
+  assert.equal(typeof completed.id, 'string')
+  assert.deepEqual((await record()).completedBook, completed)
+  assert.equal((await record()).archived, true)
+
+  // A completion record replaced while Edit's link is outstanding is preserved;
+  // the prepared checkout is reported rather than silently attached.
+  const replaced = { ...completed, id: 'replaced-during-edit' }
+  during = () => store.updateProject('member', { completedBook: replaced })
+  response = await edit()
+  assert.equal(response.status, 409)
+  assert.match((await response.json()).error, /checkout \/course\/_projects\/member on tlda\/member was prepared and retained.*completedBook changed/)
+  assert.deepEqual((await record()).completedBook, replaced)
+  assert.equal((await record()).archived, true)
+
+  // A changed primary-book manifest during Edit's link also refuses.
+  during = () => acceptBook(['index.qmd', 'chapters/member.qmd', 'chapters/later.qmd'])
+  response = await edit()
+  assert.equal(response.status, 409)
+  assert.match((await response.json()).error, /prepared and retained.*accepted source or primary membership changed/)
+  assert.deepEqual((await record()).completedBook, replaced)
+
+  // Without a concurrent change, Edit returns the item to active work.
+  response = await edit()
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).sourceDir, '/course/_projects/member')
+  assert.equal(!!(await record()).archived, false)
+  assert.equal((await record()).completedBook ?? null, null)
+})

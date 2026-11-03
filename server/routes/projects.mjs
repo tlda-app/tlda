@@ -1039,29 +1039,63 @@ router.patch('/:name/directory', requireOperatorWrite, async (req, res) => {
   } catch (error) { res.status(409).json({ error: error.message }) }
 })
 
-// Archive/unarchive project
+function bookProjectIdentity(project) {
+  return Object.fromEntries(['archived', 'completedBook', 'mainFile', 'documentRoots']
+    .map(field => [field, project[field]]))
+}
+
+async function bookActionContext(name, completed) {
+  const project = await readProject(name)
+  const primary = (await deriveBookCollections()).collections.find(collection => collection.primary)
+  const member = primary?.members.find(member => member.name === name)
+  if (!project || !member || member.state !== 'linked' || !!member.completed !== completed
+    || !!project.archived !== completed || !hasRetainedBookPage(name, member.item)) {
+    throw new Error(`${name}: ${completed ? 'Edit' : 'completion'} requires a ${completed ? 'completed' : 'current active'} primary-book item with its own retained page`)
+  }
+  const acceptedRevision = projectRevisionStatus((await sourceLifecycleStore(name)).listRevisionLifecycles(name)).sourceRevision
+  return { project, primary, member, acceptedRevision }
+}
+
+function sameBookActionContext(start, current, complete) {
+  if (start.primary.owner !== current.primary.owner || start.primary.manifestRev !== current.primary.manifestRev
+    || start.member.item !== current.member.item || (complete && start.acceptedRevision !== current.acceptedRevision)) {
+    throw new Error(`${start.project.name}: accepted source or primary membership changed while its book action was pending; project metadata was preserved`)
+  }
+}
+
+function serializeBookPublication(project, book, operation) {
+  const names = [...new Set([project, book])].sort()
+  const next = index => index === names.length ? operation() : serializedPublication(names[index], () => next(index + 1))
+  return next(0)
+}
+
+// Archive/unarchive project. Related book actions use the existing per-project
+// store serialization; ordinary Archive keeps its existing mutation/response.
 router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {
   try {
     const { archived, completeBook } = req.body
-    let completedBook = null
-    if (completeBook === true) {
-      if (archived !== true) return res.status(400).json({ error: 'Completing a book item requires archived: true' })
-      const primary = (await deriveBookCollections()).collections.find(collection => collection.primary)
-      const member = primary?.members.find(member => member.name === req.params.name)
-      if (!member || member.state !== 'linked' || member.completed || !hasRetainedBookPage(member.name, member.item)) {
-        return res.status(409).json({ error: `${req.params.name}: completion requires an active current primary-book item with its own retained page` })
-      }
+    if (completeBook === true && archived !== true) return res.status(400).json({ error: 'Completing a book item requires archived: true' })
+    const result = await serializeProjectStoreOperation(req.params.name, async () => {
+      if (completeBook !== true) return { project: await updateProject(req.params.name, { archived: !!archived, completedBook: null }) }
+      const start = await bookActionContext(req.params.name, false)
       const send = req.app?.locals?.sendProjectSourceDaemon
-      if (!send) return res.status(503).json({ error: 'Project source daemon routing is not configured' })
-      const acceptedRevision = projectRevisionStatus((await sourceLifecycleStore(member.name)).listRevisionLifecycles(member.name)).sourceRevision
-      completedBook = await send(member.name, 'project-book-completion', { book: primary.owner, acceptedRevision })
-      if (completedBook?.book !== primary.owner || !completedBook.branch || !completedBook.revision || !completedBook.courseBindingId) {
-        throw new Error(`${member.name}: the source daemon did not confirm its completed course branch`)
+      if (!send) throw new Error('Project source daemon routing is not configured')
+      const audited = await send(start.project.name, 'project-book-completion', { book: start.primary.owner, acceptedRevision: start.acceptedRevision })
+      if (audited?.book !== start.primary.owner || !audited.branch || !audited.revision || !audited.courseBindingId) {
+        throw new Error(`${start.project.name}: the source daemon did not confirm its completed course branch`)
       }
-    }
-    const project = await updateProject(req.params.name, { archived: !!archived, completedBook })
+      return serializeBookPublication(start.project.name, start.primary.owner, async () => {
+        sameBookActionContext(start, await bookActionContext(start.project.name, false), true)
+        const completedBook = { ...audited, id: randomUUID() }
+        const project = await updateProject(start.project.name, { archived: true, completedBook }, {
+          expected: bookProjectIdentity(start.project),
+          sourceHeads: { [start.project.name]: start.acceptedRevision, [start.primary.owner]: start.primary.manifestRev },
+        })
+        return { project, completedBook }
+      })
+    })
     emitGlobalEvent('project-changed', { name: req.params.name })
-    res.json({ ok: true, archived: project.archived, ...(completedBook ? { completedBook } : {}) })
+    res.json({ ok: true, archived: result.project.archived, ...(result.completedBook ? { completedBook: result.completedBook } : {}) })
   } catch (e) {
     res.status(req.body?.completeBook === true ? 409 : 404).json({ error: e.message })
   }
@@ -1070,27 +1104,34 @@ router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {
 // Reading a completed item never creates a checkout. Only this explicit Edit
 // request returns it to active work, after the owning daemon confirms linking.
 router.post('/:name/edit', requireOperatorWrite, async (req, res) => {
+  let linked = null
   try {
-    const project = await readProject(req.params.name)
-    if (!project?.archived || !project.completedBook) return res.status(409).json({ error: `${req.params.name}: this is not a completed book item` })
-    const primary = (await deriveBookCollections()).collections.find(collection => collection.primary)
-    const member = primary?.members.find(member => member.name === project.name && member.completed)
-    if (!member || primary.owner !== project.completedBook.book) {
-      return res.status(409).json({ error: `${project.name}: its retained page is not a readable completed member of the current primary book` })
-    }
-    const send = req.app?.locals?.sendProjectSourceDaemon
-    if (!send) return res.status(503).json({ error: 'Project source daemon routing is not configured' })
-    const result = await send(primary.owner, 'project-book-edit', {
-      bindingId: project.completedBook.courseBindingId, itemProject: project.name,
-      completedBook: project.completedBook, projectMetadata: project,
+    const document = await serializeProjectStoreOperation(req.params.name, async () => {
+      const start = await bookActionContext(req.params.name, true)
+      const send = req.app?.locals?.sendProjectSourceDaemon
+      if (!send) throw new Error('Project source daemon routing is not configured')
+      const result = await send(start.primary.owner, 'project-book-edit', {
+        bindingId: start.project.completedBook.courseBindingId, itemProject: start.project.name,
+        completedBook: start.project.completedBook, projectMetadata: start.project,
+      })
+      if (result?.project !== start.project.name || !result.workBranch?.ok || result.branch !== start.project.completedBook.branch
+        || typeof result.sourceDir !== 'string') {
+        throw new Error(`${start.project.name}: the source daemon did not confirm its restored editing checkout`)
+      }
+      linked = result
+      return serializeBookPublication(start.project.name, start.primary.owner, async () => {
+        sameBookActionContext(start, await bookActionContext(start.project.name, true), false)
+        return updateProject(start.project.name, { archived: false, completedBook: null }, {
+          expected: bookProjectIdentity(start.project), sourceHeads: { [start.primary.owner]: start.primary.manifestRev },
+        })
+      })
     })
-    if (result?.project !== project.name || !result.workBranch?.ok || typeof result.sourceDir !== 'string') {
-      throw new Error(`${project.name}: the source daemon did not confirm its restored editing checkout`)
-    }
-    await updateProject(project.name, { archived: false, completedBook: null })
-    emitGlobalEvent('project-changed', { name: project.name })
-    res.json({ ok: true, ...result, document: await readProject(project.name) })
-  } catch (error) { res.status(409).json({ error: error.message }) }
+    emitGlobalEvent('project-changed', { name: req.params.name })
+    res.json({ ok: true, ...linked, document })
+  } catch (error) {
+    const message = linked ? `${req.params.name}: checkout ${linked.sourceDir} on ${linked.branch} was prepared and retained, but Edit could not confirm the project-state update: ${error.message}` : error.message
+    res.status(409).json({ error: message })
+  }
 })
 
 // Correct a project's display title.

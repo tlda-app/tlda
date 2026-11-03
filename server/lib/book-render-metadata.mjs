@@ -78,8 +78,8 @@ export async function readLinkedBookRenderMetadata(name, sourceRevision, paths, 
     let member = resolveBookMember(path, { records, boundProjects })
     if (member.record?.archived && member.record.completedBook) {
       primary ??= (await deriveBookCollections({ primary: primaryOverride })).collections.find(collection => collection.primary) || { members: [] }
-      if (primary.members.some(entry => entry.item === path && entry.name === member.name && entry.completed)) {
-        member = resolveBookMember(path, { records, boundProjects, owner: primary.owner, primary: primary.owner })
+      if (name === primary.owner && primary.members.some(entry => entry.item === path && entry.name === member.name && entry.completed)) {
+        member = resolveBookMember(path, { records, boundProjects, owner: name, primary: primary.owner })
       }
     }
     // A closed editing checkout retains its page and accepted source. The

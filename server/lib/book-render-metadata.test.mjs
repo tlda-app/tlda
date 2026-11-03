@@ -225,6 +225,17 @@ test('the immutable source resolver requires manifest membership, absence, exact
   assert.deepEqual((await read(['chapters/member.qmd']))[0], input,
     'explicit primary-book completion preserves accepted native metadata after unlink')
   await assert.rejects(readLinkedBookRenderMetadata('index', carrier, ['chapters/member.qmd'], { primary: 'other-book' }), /no readable, root-matching.*no-project/)
+  // A secondary carrier declaring the same manifest path is not the primary
+  // book, so it cannot read the completed item through the primary's membership.
+  createProject({ name: 'secondary', mainFile: 'index.qmd', format: 'qmd' })
+  const secondaryStore = await sourceLifecycleStore('secondary')
+  const secondaryGit = await secondaryStore.gitRepository()
+  const secondaryTree = await secondaryGit.acceptRevision({ project: 'secondary', files, message: 'build inputs' })
+  const secondaryCarrier = await secondaryGit.acceptRevision({ project: 'secondary', parent: secondaryTree, files, message: buildTreeMessageBody(secondaryTree) })
+  secondaryStore.recordRevisionAdmission('secondary', secondaryCarrier, 1)
+  await assert.rejects(readLinkedBookRenderMetadata('secondary', secondaryCarrier, ['chapters/member.qmd'], { primary: 'index' }),
+    /no readable, root-matching.*no-project/, 'a secondary carrier cannot consume the completed primary-book item')
+  assert.deepEqual((await read(['chapters/member.qmd']))[0], input, 'the primary carrier still reads it')
   rmSync(join(out, 'member.html'))
   await assert.rejects(read(['chapters/member.qmd']), /no readable, root-matching.*no-project/, 'cached membership cannot invent a removed retained page')
 })

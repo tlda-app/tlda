@@ -1,4 +1,5 @@
 import { parentPort, workerData } from 'node:worker_threads'
+import { isDeepStrictEqual } from 'node:util'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -533,12 +534,28 @@ function projectMeta() {
   }))
 }
 
-function updateProject(projectName, updates) {
-  const project = readProject(projectName)
-  if (!project) throw new Error(`Project "${projectName}" not found`)
-  Object.assign(project, updates)
-  writeFileSync(join(projectsDir, projectName, 'project.json'), JSON.stringify(project, null, 2))
-  return project
+function updateProject(projectName, updates, condition = null) {
+  const apply = () => {
+    const project = readProject(projectName)
+    if (!project) throw new Error(`Project "${projectName}" not found`)
+    for (const [field, expected] of Object.entries(condition?.expected || {})) {
+      if (!isDeepStrictEqual(project[field], expected)) {
+        throw new Error(`${projectName}: ${field} changed while its book action was pending; project metadata was preserved`)
+      }
+    }
+    for (const [name, expected] of Object.entries(condition?.sourceHeads || {})) {
+      const current = db.prepare('SELECT source_revision FROM project_lifecycle_status WHERE project = ?').get(name)?.source_revision || null
+      if (current !== expected) {
+        throw new Error(`${projectName}: accepted source changed for ${name} (expected ${expected}, current ${current}); project metadata was preserved`)
+      }
+    }
+    Object.assign(project, updates)
+    writeFileSync(join(projectsDir, projectName, 'project.json'), JSON.stringify(project, null, 2))
+    return project
+  }
+  // Lifecycle admissions update this same database. Keep their revision check
+  // and the conditional metadata write in one existing worker transaction.
+  return condition ? db.transaction(apply).immediate() : apply()
 }
 
 migrateLegacyClientSourceManifests()
@@ -567,7 +584,7 @@ parentPort.on('message', (message) => {
       : message.method === 'read-project'
         ? readProject(message.project)
         : message.method === 'update-project'
-          ? updateProject(message.project, message.updates)
+          ? updateProject(message.project, message.updates, message.condition)
           : message.method === 'read'
             ? read.all(message.project).map(row => row.path)
             : message.method === 'replace'
