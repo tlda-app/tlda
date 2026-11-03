@@ -2,10 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile as execFileCb } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createGitProjectSync } from './git-project-sync.mjs'
+import { parseGuardedSourcePinTrailer } from '../shared/guarded-source-pin-trailers.mjs'
 
 const execFile = promisify(execFileCb)
 
@@ -54,10 +55,13 @@ test('accepted-file adoption preserves conflicting unrelated drafts and their in
   assert.match(refused.reason, /preserved non-requested changes/)
   assert.equal(await git('rev-parse', 'HEAD'), originalHead)
   const previousRevision = await optionalRef(sync.refs.localRef)
+  chmodSync(join(working, 'doc.qmd'), 0o664)
   const materialized = []
   const adopted = await sync.submitRoomFiles({ files: [{ path: 'doc.qmd', content: 'accepted document\n' }], expectedRevision: pin, hasExpectedRevision: true, onMaterialized: change => materialized.push(change) })
   assert.deepEqual(adopted, { ok: true, status: 'unchanged', revision: null, dropped: [] })
   assert.equal(readFileSync(join(working, 'doc.qmd'), 'utf8'), 'accepted document\n')
+  assert.equal(statSync(join(working, 'doc.qmd')).mode & 0o777, 0o664)
+  assert.equal(parseGuardedSourcePinTrailer(await git('log', '-1', '--format=%B')).present, false, 'a local adoption is not a pending guarded publication')
   assert.equal(await git('show', 'HEAD:doc.qmd'), 'accepted document')
   assert.equal(await git('show', 'HEAD^:doc.qmd'), 'held document', 'the replaced working draft must remain reachable')
   assert.equal(await git('show', 'HEAD^:other.md'), 'unrelated local draft')

@@ -1376,16 +1376,14 @@ export function createSourceRoomDaemon({
         onMaterialized: change => adoptMaterialized(project, change),
       })
       if (!submitted?.ok) {
-        if (submitted?.status === 'WrongHead' && hasExpectedRevision) {
-          return { status: 409, body: staleBaseBody({ expectedRevision: normalizedPin, sourceRevision: submitted.head || null }) }
-        }
-        return {
-          status: 409,
-          body: {
+        const body = submitted?.status === 'WrongHead' && hasExpectedRevision
+          ? staleBaseBody({ expectedRevision: normalizedPin, sourceRevision: submitted.head || null })
+          : {
             ok: false,
             error: `${project}: source-room submission was not accepted (${submitted?.status || 'unknown'})${submitted?.reason ? `: ${submitted.reason}` : ''}`,
-          },
-        }
+          }
+        log.warn?.(`[source-room] ${project}:${[...filePaths, ...deletedFiles].join(', ') || '<no files>'}: ${body.error}`)
+        return { status: 409, body }
       }
       if (submitted.status === 'unchanged') {
         for (const filePath of [...filePaths, ...deletedFiles]) {
@@ -1400,7 +1398,9 @@ export function createSourceRoomDaemon({
                   : !sameValue(roomValue(room), incoming) || !sameValue(workingValue(room.paths.working), incoming)
                     ? 'the room and working file do not both match the requested accepted source'
                     : 'the earlier held-edit report could not be cleared')
-            return { status: 409, body: { ok: false, error: `${project}:${filePath}: accepted-source adoption is not confirmed: ${reason}` } }
+            const error = `${project}:${filePath}: accepted-source adoption is not confirmed: ${reason}`
+            log.warn?.(`[source-room] ${error}`)
+            return { status: 409, body: { ok: false, error } }
           }
         }
       }

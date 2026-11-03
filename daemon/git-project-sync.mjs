@@ -2015,10 +2015,10 @@ export function createGitProjectSync({
       } else {
         const members = [...files.map(file => file.path), ...deletedFiles]
         let body = actorMessageBody(members)
-        // Only an explicit materializing request is a guarded whole-file
-        // choice. Automatic snapshots keep the fixed tree base below, but
-        // publish through ordinary ancestry checks after earlier saves land.
-        if (hasExpectedRevision && materialize) body = `${body}\n${formatGuardedSourcePinTrailer(pin)}`
+        // Only a materializing publication carries a guarded pin. A local
+        // adoption is already accepted and must follow later accepted saves.
+        // Automatic snapshots publish through ordinary ancestry checks.
+        if (hasExpectedRevision && materialize && !adoptingAccepted) body = `${body}\n${formatGuardedSourcePinTrailer(pin)}`
         const args = ['commit-tree', tree, '-m', 'tlda settled edit cluster', '-m', body]
         for (const parent of parents) args.push('-p', parent)
         candidate = (await git(args)).stdout.trim()
@@ -2079,9 +2079,19 @@ export function createGitProjectSync({
           await git(stageArgs)
           for (const file of files) {
             const target = path.join(sourceDir, file.path)
+            let previousMode = null
+            if (adoptingAccepted) {
+              try {
+                const previous = fs.lstatSync(target)
+                if (previous.isFile()) previousMode = previous.mode & 0o777
+              } catch (error) { if (error.code !== 'ENOENT') throw error }
+            }
             atomicWrite(target, Buffer.isBuffer(file.content) ? file.content : Buffer.from(String(file.content ?? '')))
             const mode = adoptingAccepted ? acceptedEntries.get(file.path).mode : '100644'
-            if (adoptingAccepted) fs.chmodSync(target, mode === '100755' ? 0o755 : 0o644)
+            if (adoptingAccepted) {
+              const permissions = previousMode ?? (fs.lstatSync(target).mode & 0o777)
+              fs.chmodSync(target, mode === '100755' ? permissions | 0o111 : permissions & ~0o111)
+            }
             materialized({ path: file.path, present: true, mode, revision: candidate, requested: true, ...(adoptingAccepted ? { acceptedRevision: pin } : {}) })
           }
         }
