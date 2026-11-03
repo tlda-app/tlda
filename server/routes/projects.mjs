@@ -45,7 +45,7 @@ import {
   liveProjectDir,
   serializeProjectStoreOperation,
 } from '../lib/project-store.mjs'
-import { deriveBookCollections } from '../lib/book-collections.mjs'
+import { deriveBookCollections, hasRetainedBookPage } from '../lib/book-collections.mjs'
 import { deleteProjectAndBuildSubmissions, serializedPublication, rerunFailedRevision, rebuildMissingArtifacts, acceptedRevisionBuildStatus, isRevisionQueued } from '../lib/build-dispatch.mjs'
 
 // The wire status says `building` for a waiting build and a running one alike, as it
@@ -1042,12 +1042,55 @@ router.patch('/:name/directory', requireOperatorWrite, async (req, res) => {
 // Archive/unarchive project
 router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {
   try {
-    const { archived } = req.body
-    const project = await updateProject(req.params.name, { archived: !!archived })
-    res.json({ ok: true, archived: project.archived })
+    const { archived, completeBook } = req.body
+    let completedBook = null
+    if (completeBook === true) {
+      if (archived !== true) return res.status(400).json({ error: 'Completing a book item requires archived: true' })
+      const primary = (await deriveBookCollections()).collections.find(collection => collection.primary)
+      const member = primary?.members.find(member => member.name === req.params.name)
+      if (!member || member.state !== 'linked' || member.completed || !hasRetainedBookPage(member.name, member.item)) {
+        return res.status(409).json({ error: `${req.params.name}: completion requires an active current primary-book item with its own retained page` })
+      }
+      const send = req.app?.locals?.sendProjectSourceDaemon
+      if (!send) return res.status(503).json({ error: 'Project source daemon routing is not configured' })
+      const acceptedRevision = projectRevisionStatus((await sourceLifecycleStore(member.name)).listRevisionLifecycles(member.name)).sourceRevision
+      completedBook = await send(member.name, 'project-book-completion', { book: primary.owner, acceptedRevision })
+      if (completedBook?.book !== primary.owner || !completedBook.branch || !completedBook.revision || !completedBook.courseBindingId) {
+        throw new Error(`${member.name}: the source daemon did not confirm its completed course branch`)
+      }
+    }
+    const project = await updateProject(req.params.name, { archived: !!archived, completedBook })
+    emitGlobalEvent('project-changed', { name: req.params.name })
+    res.json({ ok: true, archived: project.archived, ...(completedBook ? { completedBook } : {}) })
   } catch (e) {
-    res.status(404).json({ error: e.message })
+    res.status(req.body?.completeBook === true ? 409 : 404).json({ error: e.message })
   }
+})
+
+// Reading a completed item never creates a checkout. Only this explicit Edit
+// request returns it to active work, after the owning daemon confirms linking.
+router.post('/:name/edit', requireOperatorWrite, async (req, res) => {
+  try {
+    const project = await readProject(req.params.name)
+    if (!project?.archived || !project.completedBook) return res.status(409).json({ error: `${req.params.name}: this is not a completed book item` })
+    const primary = (await deriveBookCollections()).collections.find(collection => collection.primary)
+    const member = primary?.members.find(member => member.name === project.name && member.completed)
+    if (!member || primary.owner !== project.completedBook.book) {
+      return res.status(409).json({ error: `${project.name}: its retained page is not a readable completed member of the current primary book` })
+    }
+    const send = req.app?.locals?.sendProjectSourceDaemon
+    if (!send) return res.status(503).json({ error: 'Project source daemon routing is not configured' })
+    const result = await send(primary.owner, 'project-book-edit', {
+      bindingId: project.completedBook.courseBindingId, itemProject: project.name,
+      completedBook: project.completedBook, projectMetadata: project,
+    })
+    if (result?.project !== project.name || !result.workBranch?.ok || typeof result.sourceDir !== 'string') {
+      throw new Error(`${project.name}: the source daemon did not confirm its restored editing checkout`)
+    }
+    await updateProject(project.name, { archived: false, completedBook: null })
+    emitGlobalEvent('project-changed', { name: project.name })
+    res.json({ ok: true, ...result, document: await readProject(project.name) })
+  } catch (error) { res.status(409).json({ error: error.message }) }
 })
 
 // Correct a project's display title.

@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { inspectCompletedBookItem, editCompletedBookItem } from './completed-book-item.mjs'
+
+const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
+function item(t) {
+  const course = mkdtempSync(join(tmpdir(), 'completed-book-'))
+  t.after(() => rmSync(course, { recursive: true, force: true }))
+  git(course, 'init', '-q', '-b', 'main')
+  git(course, 'config', 'user.email', 'test@example.test')
+  git(course, 'config', 'user.name', 'test')
+  writeFileSync(join(course, 'chapter.qmd'), '# Retained chapter\n')
+  git(course, 'add', 'chapter.qmd'); git(course, 'commit', '-qm', 'course')
+  const checkout = join(course, '_projects', 'chapter')
+  mkdirSync(join(course, '_projects'))
+  git(course, 'worktree', 'add', '-q', '-b', 'tlda/chapter', checkout)
+  writeFileSync(join(checkout, 'chapter.qmd'), '# Finished chapter\n')
+  git(checkout, 'commit', '-qam', 'accepted chapter')
+  const acceptedRevision = git(checkout, 'rev-parse', 'HEAD')
+  const bindings = new Map([['book', course], ['chapter', checkout]])
+  const sourceSync = { getSourceDir: name => bindings.get(name) || null,
+    bindingRecords: () => [...bindings].map(([project, sourceDir]) => ({ project, sourceDir, bindingId: `binding-${project}` })) }
+  const complete = () => inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision, sourceSync })
+  const linkSource = async ({ project, sourceDir, continueServerSourceHead, documentRoots }) => {
+    assert.equal(continueServerSourceHead, true)
+    assert.deepEqual(documentRoots, ['chapter.qmd'])
+    bindings.set(project, sourceDir)
+    return { linked: true, workBranch: { ok: true } }
+  }
+  const edit = (completedBook, link = linkSource) => editCompletedBookItem({ project: 'chapter', completedBook,
+    projectMetadata: { name: 'chapter', documentRoots: [{ path: 'chapter.qmd' }] }, sourceSync, linkSource: link })
+  return { course, checkout, bindings, acceptedRevision, complete, edit }
+}
+
+test('completion refuses unmerged or dirty work without changing it', async t => {
+  const i = item(t)
+  await assert.rejects(i.complete(), /has not been merged/)
+  git(i.course, 'merge', '--ff-only', 'tlda/chapter')
+  writeFileSync(join(i.checkout, 'unique-notes.md'), 'Keep this work\n')
+  const status = git(i.checkout, 'status', '--porcelain', '--untracked-files=all')
+  await assert.rejects(i.complete(), /unsaved or untracked/)
+  assert.equal(git(i.checkout, 'status', '--porcelain', '--untracked-files=all'), status)
+  assert.equal(readFileSync(join(i.checkout, 'unique-notes.md'), 'utf8'), 'Keep this work\n')
+})
+
+test('explicit Edit recreates the removed clean worktree on its retained branch', async t => {
+  const i = item(t)
+  git(i.course, 'merge', '--ff-only', 'tlda/chapter')
+  const completed = await i.complete()
+  assert.equal(completed.revision, i.acceptedRevision)
+  const refs = git(i.course, 'show-ref')
+  i.bindings.delete('chapter')
+  git(i.course, 'worktree', 'remove', i.checkout)
+  const result = await i.edit(completed)
+  assert.equal(result.project, 'chapter')
+  assert.equal(git(i.checkout, 'symbolic-ref', '--short', 'HEAD'), 'tlda/chapter')
+  assert.equal(git(i.checkout, 'rev-parse', 'HEAD'), i.acceptedRevision)
+  assert.equal(git(i.course, 'show-ref'), refs)
+  assert.equal(readFileSync(join(i.checkout, 'chapter.qmd'), 'utf8'), '# Finished chapter\n')
+})
+
+test('Edit refuses a dirty retained destination and preserves its bytes and branch', async t => {
+  const i = item(t)
+  git(i.course, 'merge', '--ff-only', 'tlda/chapter')
+  const completed = await i.complete()
+  i.bindings.delete('chapter')
+  writeFileSync(join(i.checkout, 'chapter.qmd'), '# New work\n')
+  await assert.rejects(i.edit(completed), /unsaved or untracked work and was preserved/)
+  assert.equal(readFileSync(join(i.checkout, 'chapter.qmd'), 'utf8'), '# New work\n')
+  assert.equal(git(i.checkout, 'rev-parse', 'HEAD'), completed.revision)
+  assert.equal(i.bindings.has('chapter'), false)
+})
+
+test('a link failure leaves the recreated checkout and retained history recoverable', async t => {
+  const i = item(t)
+  git(i.course, 'merge', '--ff-only', 'tlda/chapter')
+  const completed = await i.complete()
+  i.bindings.delete('chapter')
+  git(i.course, 'worktree', 'remove', i.checkout)
+  await assert.rejects(i.edit(completed, async () => { throw new Error('source head changed') }), /Edit did not finish.*were retained: source head changed/)
+  assert.equal(git(i.checkout, 'rev-parse', 'HEAD'), completed.revision)
+  assert.equal(readFileSync(join(i.checkout, 'chapter.qmd'), 'utf8'), '# Finished chapter\n')
+})
+
+test('Edit refuses a conflicting clean branch without switching or deleting it', async t => {
+  const i = item(t)
+  git(i.course, 'merge', '--ff-only', 'tlda/chapter')
+  const completed = await i.complete()
+  i.bindings.delete('chapter')
+  git(i.checkout, 'checkout', '-qb', 'other-work')
+  const refs = git(i.course, 'show-ref')
+  await assert.rejects(i.edit(completed), /different checkout or branch; it was preserved/)
+  assert.equal(git(i.checkout, 'symbolic-ref', '--short', 'HEAD'), 'other-work')
+  assert.equal(git(i.course, 'show-ref'), refs)
+})

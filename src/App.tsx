@@ -29,7 +29,7 @@ import { classroomApi, type ClassroomIdentity } from './classroom/api'
 import { StudentWork } from './classroom/StudentWork'
 import { isSubmissionRef } from './classroom/submissionRoute'
 import { PAGES_FROM, STORE_HTTP } from './activeConfig'
-import { fetchBookCollections, fetchDocConfig, fetchManifest, joinServedBase, type BookCollection, type BookCollectionError, type DocConfig } from './pageSource'
+import { fetchBookCollections, fetchDocConfig, fetchManifest, joinServedBase, type BookCollection, type BookCollectionMember, type BookCollectionError, type DocConfig } from './pageSource'
 import { previewHtmlOpeningLinksInNewTabs } from './previewLinkTarget'
 import type { BookMember, DerivedCollectionMember } from './BookContext'
 import { resolveBookMembers } from './bookCollection'
@@ -638,9 +638,20 @@ function DocumentApp() {
             // before the selected document starts competing with those requests.
             flushSync(() => setState({ phase: 'loading', message: `Loading ${config.name}...`, roomId }))
             loadDocument(key, roomId, undefined, true)
-          }} onOpenBook={(collection) => {
+          }} onOpenBook={async (collection) => {
             const linked = collection.members.filter(member => member.state === 'linked')
-            const members = resolveBookMembers(linked.map(member => member.name), state.manifest)
+            const bookManifest = { ...state.manifest }
+            try {
+              await Promise.all(linked.filter(member => member.completed).map(async member => {
+                const config = await fetchDocConfig(member.name)
+                if (!config) throw new Error(`${member.name}: retained book page configuration is unavailable`)
+                bookManifest[member.name] = { ...config, name: member.title }
+              }))
+            } catch (error) {
+              setState({ phase: 'error', message: `Could not open ${collection.title || collection.owner}`, detail: String(error) })
+              return
+            }
+            const members = resolveBookMembers(linked.map(member => member.name), bookManifest)
             const resolvedKeys = members.map(member => member.key)
             const missing = linked.filter(member => !resolvedKeys.includes(member.name))
             // The viewer only ever opens exactly the members it resolves. Any
@@ -1046,6 +1057,8 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const [bookCollections, setBookCollections] = useState<BookCollection[]>([])
   const [bookCollectionErrors, setBookCollectionErrors] = useState<BookCollectionError[]>([])
   const [bookCollectionsError, setBookCollectionsError] = useState<string | null>(null)
+  const [bookItemBusy, setBookItemBusy] = useState<string | null>(null)
+  const [bookItemErrors, setBookItemErrors] = useState<Record<string, string>>({})
   const [expandedBooks, setExpandedBooks] = useState<Set<string>>(new Set())
   const primariesOpened = useRef(false)
   useEffect(() => {
@@ -1195,13 +1208,9 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
         .localeCompare(String(meta[keyA]?.lastBuild || configA.lastBuild || ''))
     })
   const baseEntriesByKey: Record<string, DocConfig> = Object.fromEntries(baseEntries)
-  // Every addressable project, with none of the index-visibility filters: the
-  // existence check for the effective downgrade below. Visibility is NOT
-  // overridden — an archived linked member stays hidden like its top-level row
-  // (rendered only under the Archived header during search), because no ruling
-  // keeps archived projects visible inside containers. The child rows below
-  // therefore resolve against baseEntriesByKey, the same visible set as every
-  // other index row.
+  // Ordinary archived projects stay out of containers. Only the primary
+  // collection's explicit completed members keep read/presentation rows;
+  // their normal document configs are fetched without widening this picker.
   const addressableByKey: Record<string, DocConfig> = Object.fromEntries(Object.entries({ ...manifest, ...restoredProjects }))
 
   // The served collection made effective against this index load: a member the
@@ -1211,7 +1220,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const effectiveCollections = bookCollections.map(collection => ({
     ...collection,
     members: collection.members.map(member => (
-      member.state === 'linked' && addressableByKey[member.name] === undefined
+      member.state === 'linked' && !member.completed && addressableByKey[member.name] === undefined
         ? { ...member, state: 'no-project' as const }
         : member
     )),
@@ -1244,7 +1253,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     const ownerConfig = baseEntriesByKey[collection.owner]
     if (ownerConfig && rowMatches(collection.owner, ownerConfig)) return true
     return collection.members.some(member => {
-      if (member.state === 'linked') {
+      if (member.state === 'linked' && !member.completed) {
         const config = baseEntriesByKey[member.name]
         // The shown title is the member title, so it joins the haystack: a
         // search for the visible string must match the row showing it.
@@ -1258,6 +1267,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     | { kind: 'project'; key: string; config: DocConfig }
     | { kind: 'container'; owner: string; collection: BookCollection }
     | { kind: 'child'; owner: string; key: string; config: DocConfig; memberTitle: string }
+    | { kind: 'completed'; owner: string; member: BookCollectionMember }
     | { kind: 'unlinked'; owner: string; member: { name: string; title: string; item: string; state: string } }
   const directoryVisibleKeys = new Set(projectPickerRows(baseEntries.filter(([key]) => !groupedNames.includes(key)).map(([key]) => key), directoryParents,
     key => rowMatches(key, baseEntriesByKey[key])).map(row => row.project))
@@ -1272,7 +1282,9 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       rows.push({ kind: 'container', owner: key, collection })
       if (expandedBooks.has(key)) {
         for (const member of collection.members) {
-          if (member.state === 'linked') {
+          if (member.completed && unlinkedMatches(member)) {
+            rows.push({ kind: 'completed', owner: key, member })
+          } else if (member.state === 'linked') {
             if (!collection.primary && Object.hasOwn(directoryParents, member.name)) continue
             const childConfig = baseEntriesByKey[member.name]
             if (childConfig && rowMatches(member.name, childConfig, member.title)) {
@@ -1661,6 +1673,48 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     })))
   }
 
+  const openCompletedBookItem = async (key: string) => {
+    try {
+      const config = await fetchDocConfig(key)
+      if (!config) throw new Error(`${key}: retained page is unavailable`)
+      onSelect(key, config)
+    } catch (error) { setBookItemErrors(previous => ({ ...previous, [key]: String(error) })) }
+  }
+
+  const changeBookItem = async (key: string, action: 'complete' | 'edit') => {
+    setBookItemBusy(key)
+    setBookItemErrors(previous => ({ ...previous, [key]: '' }))
+    try {
+      const response = await fetch(`${ASSET_BASE}/api/projects/${encodeURIComponent(key)}/${action === 'complete' ? 'archive' : 'edit'}`, {
+        method: action === 'complete' ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        ...(action === 'complete' ? { body: JSON.stringify({ archived: true, completeBook: true }) } : {}),
+      })
+      const result = await response.json()
+      if (!response.ok || !result.ok) throw new Error(result.error || `${key}: ${action} failed (HTTP ${response.status})`)
+      if (action === 'complete') {
+        setHiddenKeys(previous => new Set(previous).add(key))
+        setBookCollections(previous => previous.map(collection => collection.owner === result.completedBook.book
+          ? { ...collection, members: collection.members.map(member => member.name === key ? { ...member, completed: true } : member) }
+          : collection))
+        try {
+          const data = await fetchBookCollections()
+          setBookCollections(data.collections)
+          setBookCollectionErrors(data.errors)
+        } catch (error) { throw new Error(`${key}: completed and removed from active work, but book navigation could not refresh: ${String(error)}`) }
+      } else {
+        if (!result.document) throw new Error(`${key}: editing checkout was restored but its page configuration is unavailable`)
+        const config: DocConfig = { ...result.document, name: result.document.title || result.document.name,
+          basePath: `${ASSET_BASE}/docs/${encodeURIComponent(key)}/` }
+        setHiddenKeys(previous => { const next = new Set(previous); next.delete(key); return next })
+        setRestoredKeys(previous => new Set(previous).add(key))
+        setRestoredProjects(previous => ({ ...previous, [key]: config }))
+        onSelect(key, config)
+      }
+    } catch (error) { setBookItemErrors(previous => ({ ...previous, [key]: String(error) })) }
+    finally { setBookItemBusy(null) }
+  }
+
   const renderProjectRow = (key: string, config: DocConfig, reactKey: string, extraClass = '', displayName?: string, depth = 0) => {
     // A collection-derivation failure surfaces on its owner row unless the
     // server already reports the project broken — it is never hidden behind
@@ -1692,10 +1746,14 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
           <a href={`?project=${key}`} onClick={e => e.preventDefault()}>{displayName || config.name || key}</a>
           <div className="project-name-controls" onPointerDown={event => event.stopPropagation()}>
             <ProjectNameControls project={key} title={displayName || config.name || key} apiBase={ASSET_BASE}
+              onComplete={effectiveCollections.some(collection => collection.primary && collection.members.some(member => member.name === key && member.state === 'linked' && !member.completed))
+                ? () => { void changeBookItem(key, 'complete') } : undefined}
+              completionBusy={bookItemBusy === key}
               onTitleChanged={title => titleChanged(key, title)} />
           </div>
           <span className="picker-date">{relativeTime(meta[key]?.lastBuild || config.lastBuild)}{displayName && displayName !== key ? ` · ${key}` : ''}</span>
           {isBroken && <span className="picker-error-hint">{health.error?.substring(0, 60)}</span>}
+          {bookItemErrors[key] && <span className="picker-error-hint" role="alert">{bookItemErrors[key]}</span>}
         </div>
         <ProjectAgentCell
           rows={projectAgents[key] || []}
@@ -1831,6 +1889,23 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     </div>
   )
 
+  const renderCompletedRow = (owner: string, member: BookCollectionMember) => (
+    <div key={`book:${owner}:${member.name}`} className="project-index-row book-child-row book-completed-row">
+      <div className="project-index-name">
+        <a href={`?project=${encodeURIComponent(member.name)}`} onClick={event => { event.preventDefault(); void openCompletedBookItem(member.name) }}>{member.title}</a>
+        <span className="picker-date">Completed · Read</span>
+        {bookItemErrors[member.name] && <span className="picker-error-hint" role="alert">{bookItemErrors[member.name]}</span>}
+      </div>
+      <div className="project-index-agents" />
+      <div className="project-index-history" />
+      <div className="project-row-actions">
+        <button className="project-row-action" style={{ width: 'auto', padding: '0 6px' }}
+          aria-label={`Edit ${member.title}`} disabled={bookItemBusy === member.name}
+          onClick={() => void changeBookItem(member.name, 'edit')}>{bookItemBusy === member.name ? 'Opening…' : 'Edit'}</button>
+      </div>
+    </div>
+  )
+
   return (
     <div className={`PickerScreen${isDark ? ' tl-theme__dark' : ''}`}>
       {/* The real chat, in an index editor. It brings its own header, filter
@@ -1892,6 +1967,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
               if (row.kind === 'project' && associationOnlyKeys.has(row.key)) return renderAssociationRow(row.key, row.depth)
               if (row.kind === 'container') return renderContainerRow(row.owner, row.collection, row.depth)
               if (row.kind === 'unlinked') return renderUnlinkedRow(row.owner, row.member)
+              if (row.kind === 'completed') return renderCompletedRow(row.owner, row.member)
               if (row.kind === 'child') return renderProjectRow(row.key, row.config, `book:${row.owner}:${row.key}`, ' book-child-row', row.memberTitle)
               return renderProjectRow(row.key, row.config, row.key, '', associatedParentKeys.has(row.key) ? row.key : undefined, row.depth)
             })}
@@ -1912,14 +1988,15 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
               {archivedFiltered.map(p => {
                 const preview = dragPreview?.key === p.name ? dragPreview : null
                 const isStarred = starredKeys.has(p.name) || !!p.starred
+                const completed = effectiveCollections.some(collection => collection.primary && collection.members.some(member => member.name === p.name && member.completed))
                 return (
                   <div
                     key={p.name}
                     className={`project-index-row project-index-row-archived${isStarred ? ' project-index-row-starred' : ''}${preview ? ` is-swiping is-swiping-${preview.action}` : ''}`}
                     style={preview ? { transform: `translateX(${preview.dx}px)` } : undefined}
-                    onPointerDown={(e) => onRowPointerDown(p.name, true, e)}
-                    onPointerMove={(e) => onRowPointerMove(p.name, e)}
-                    onPointerUp={(e) => onRowPointerEnd(p.name, e)}
+                    onPointerDown={(e) => { if (!completed) onRowPointerDown(p.name, true, e) }}
+                    onPointerMove={(e) => { if (!completed) onRowPointerMove(p.name, e) }}
+                    onPointerUp={(e) => { if (!completed) onRowPointerEnd(p.name, e) }}
                     onPointerCancel={() => { pointerStart.current = null; setDragPreview(null) }}
                   >
                     <div className="project-index-name">
@@ -1928,11 +2005,15 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
                         <ProjectNameControls project={p.name} title={p.title || p.name} apiBase={ASSET_BASE}
                           onTitleChanged={title => titleChanged(p.name, title)} />
                       </div>
-                      <span className="picker-date">Archived</span>
+                      <span className="picker-date">{completed ? 'Completed book item' : 'Archived'}</span>
+                      {bookItemErrors[p.name] && <span className="picker-error-hint" role="alert">{bookItemErrors[p.name]}</span>}
                     </div>
                     <div className="project-index-agents" />
                     <div className="project-index-history" />
                     <div className="project-row-actions" onPointerDown={e => e.stopPropagation()}>
+                      {completed ? <button className="project-row-action" style={{ width: 'auto', padding: '0 6px' }}
+                        aria-label={`Edit ${p.title || p.name}`} disabled={bookItemBusy === p.name}
+                        onClick={event => { event.stopPropagation(); void changeBookItem(p.name, 'edit') }}>Edit</button> : <>
                       <button
                         className={`project-row-action project-row-star${isStarred ? ' is-active' : ''}`}
                         title="Star and unarchive"
@@ -1945,6 +2026,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
                         aria-label="Unarchive project"
                         onClick={(e) => restoreProject(p.name, e)}
                       >↩</button>
+                      </>}
                     </div>
                   </div>
                 )

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { bookRenderMetadata, readLinkedBookRenderMetadata, withBookRenderMetadata } from './book-render-metadata.mjs'
-import { closeProjectStore, createProject, initProjectStore, readQuartoConfigAtRevision, sourceLifecycleStore, outputDir } from './project-store.mjs'
+import { closeProjectStore, createProject, initProjectStore, readQuartoConfigAtRevision, sourceLifecycleStore, outputDir, updateProject } from './project-store.mjs'
 import { buildTreeMessageBody } from '../../shared/build-tree-trailers.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
 import { deriveBookCollections } from './book-collections.mjs'
@@ -179,11 +179,12 @@ test('the immutable source resolver requires manifest membership, absence, exact
     { path: 'index.qmd', content: '# Index' }]
   const tree = await git.acceptRevision({ project: 'index', files, message: 'build inputs' })
   const carrier = await git.acceptRevision({ project: 'index', parent: tree, files, message: buildTreeMessageBody(tree) })
+  store.recordRevisionAdmission('index', carrier, 1)
   const memberStore = await sourceLifecycleStore('member')
   const memberGit = await memberStore.gitRepository()
   const memberRevision = await memberGit.acceptRevision({ project: 'member', files: [{ path: 'chapters/member.qmd', content: '---\ntitle: Exact accepted title\n---\n# Heading {.unnumbered}\nNot transferred\n' }], message: 'member' })
   memberStore.recordRevisionAdmission('member', memberRevision, 1)
-  const read = paths => readLinkedBookRenderMetadata('index', carrier, paths)
+  const read = paths => readLinkedBookRenderMetadata('index', carrier, paths, { primary: 'index' })
   const [input] = await read(['chapters/member.qmd'])
   assert.equal(input.sourceRevision, memberRevision)
   assert.equal(input.project, 'member')
@@ -218,4 +219,12 @@ test('the immutable source resolver requires manifest membership, absence, exact
   bind(['index'])
   assert.deepEqual((await read(['chapters/member.qmd']))[0], input,
     'positive registry evidence for another project does not change the retained-page read')
+  await updateProject('member', { archived: true })
+  await assert.rejects(read(['chapters/member.qmd']), /no readable, root-matching.*no-project/, 'ordinary archives remain excluded')
+  await updateProject('member', { completedBook: { book: 'index' } })
+  assert.deepEqual((await read(['chapters/member.qmd']))[0], input,
+    'explicit primary-book completion preserves accepted native metadata after unlink')
+  await assert.rejects(readLinkedBookRenderMetadata('index', carrier, ['chapters/member.qmd'], { primary: 'other-book' }), /no readable, root-matching.*no-project/)
+  rmSync(join(out, 'member.html'))
+  await assert.rejects(read(['chapters/member.qmd']), /no readable, root-matching.*no-project/, 'cached membership cannot invent a removed retained page')
 })

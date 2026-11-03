@@ -84,6 +84,21 @@ test('project title can be corrected, persists, and refuses an empty or non-stri
       destinationDir: '/course/_projects/paper', expectedSourceDir: directory.sourceDir, bindingId: directory.bindingId,
     } })
 
+    // Plain Archive/Unarchive keeps its existing response and cannot enter the
+    // completed-book Edit path or invoke a source daemon.
+    const requestCount = requests.length
+    const archive = archived => fetch(`${base}/fixture/archive`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ archived }),
+    })
+    const archived = await archive(true)
+    assert.equal(archived.status, 200)
+    assert.deepEqual(await archived.json(), { ok: true, archived: true })
+    assert.equal((await fetch(`${base}/fixture/edit`, { method: 'POST' })).status, 409)
+    assert.equal(requests.length, requestCount)
+    const restored = await archive(false)
+    assert.equal(restored.status, 200)
+    assert.deepEqual(await restored.json(), { ok: true, archived: false })
+
     // An unknown project is a 404, not a silent success.
     assert.equal((await fetch(`${base}/no-such-project/title`, {
       method: 'PATCH', headers: { 'content-type': 'application/json' },

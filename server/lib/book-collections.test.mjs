@@ -141,8 +141,13 @@ test('a closed item remains linked only through its own root-matching retained p
   assert.equal(resolveBookMember(ITEM, options).state, 'linked')
   records.get('chapter-sampling').archived = true
   assert.equal(resolveBookMember(ITEM, options).state, 'no-project', 'archive visibility is unchanged')
-  delete records.get('chapter-sampling').archived
+  records.get('chapter-sampling').completedBook = { book: 'book' }
+  assert.equal(resolveBookMember(ITEM, { ...options, owner: 'book', primary: 'book' }).completed, true)
+  assert.equal(resolveBookMember(ITEM, { ...options, owner: 'other', primary: 'book' }).state, 'no-project', 'completion does not expose archives in another collection')
+  assert.equal(resolveBookMember(ITEM, { ...options, owner: 'book', primary: 'different-book' }).state, 'no-project', 'only the current primary can read its explicit completion')
   rmSync(join(out, page.file))
+  assert.equal(resolveBookMember(ITEM, { ...options, owner: 'book', primary: 'book' }).state, 'no-project', 'completion does not invent a missing retained page')
+  delete records.get('chapter-sampling').archived
   assert.equal(resolveBookMember(ITEM, options).state, 'unbound', 'reclaimed output is no longer readable')
 })
 

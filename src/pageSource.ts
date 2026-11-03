@@ -144,6 +144,7 @@ export interface BookCollectionMember {
   title: string
   level: 'part' | 'chapter'
   state: 'linked' | 'no-project' | 'root-mismatch' | 'unbound'
+  completed?: boolean
 }
 
 export interface BookCollection {

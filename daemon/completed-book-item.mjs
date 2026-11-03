@@ -1,0 +1,77 @@
+import { execFile } from 'node:child_process'
+import { lstat, mkdir, realpath } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { promisify } from 'node:util'
+
+const run = promisify(execFile)
+const git = async (cwd, ...args) => (await run('git', ['-C', cwd, ...args])).stdout.trim()
+
+async function courseCheckout(sourceSync, book) {
+  const sourceDir = sourceSync.getSourceDir(book)
+  const binding = sourceSync.bindingRecords().find(row => row.project === book)
+  if (!sourceDir || !binding) throw new Error(`${book}: no linked course checkout on this machine`)
+  return { sourceDir, bindingId: binding.bindingId,
+    common: await git(sourceDir, 'rev-parse', '--path-format=absolute', '--git-common-dir') }
+}
+
+/** Record only the branch already merged by the caller; never merge or close it. */
+export async function inspectCompletedBookItem({ project, book, acceptedRevision, sourceSync }) {
+  const course = await courseCheckout(sourceSync, book)
+  const sourceDir = sourceSync.getSourceDir(project)
+  if (!sourceDir) throw new Error(`${project}: no linked item checkout on this machine`)
+  const [common, branch, revision, status] = await Promise.all([
+    git(sourceDir, 'rev-parse', '--path-format=absolute', '--git-common-dir'),
+    git(sourceDir, 'symbolic-ref', '--short', 'HEAD'), git(sourceDir, 'rev-parse', 'HEAD'),
+    git(sourceDir, 'status', '--porcelain', '--untracked-files=all'),
+  ])
+  if (common !== course.common) throw new Error(`${project}: its checkout and ${book} do not share course Git history`)
+  if (branch !== `tlda/${project}`) throw new Error(`${project}: completion requires its existing editing branch tlda/${project}, but ${sourceDir} is on ${branch}`)
+  if (status) throw new Error(`${project}: completion refused because ${sourceDir} has unsaved or untracked work: ${status}`)
+  await git(sourceDir, 'merge-base', '--is-ancestor', acceptedRevision, revision)
+    .catch(() => { throw new Error(`${project}: accepted source ${acceptedRevision} is not contained in item branch ${branch} at ${revision}`) })
+  await git(sourceDir, 'merge-base', '--is-ancestor', revision, 'refs/heads/main')
+    .catch(() => { throw new Error(`${project}: item branch ${branch} at ${revision} has not been merged into course main`) })
+  return { book, branch, revision, courseBindingId: course.bindingId }
+}
+
+/** Explicit Edit only: recreate the retained worktree, then use normal linking. */
+export async function editCompletedBookItem({ project, completedBook, projectMetadata, sourceSync, linkSource }) {
+  if (basename(project) !== project || project === '.' || project === '..') throw new Error('Invalid book item project name')
+  const course = await courseCheckout(sourceSync, completedBook.book)
+  if (course.bindingId !== completedBook.courseBindingId) throw new Error(`${project}: the retained course binding has changed`)
+  const sourceDir = join(course.sourceDir, '_projects', project)
+  const branchRef = `refs/heads/${completedBook.branch}`
+  await git(course.sourceDir, 'show-ref', '--verify', branchRef)
+  await git(course.sourceDir, 'merge-base', '--is-ancestor', completedBook.revision, branchRef)
+    .catch(() => { throw new Error(`${project}: retained branch ${completedBook.branch} no longer contains completed revision ${completedBook.revision}`) })
+  const linked = sourceSync.getSourceDir(project)
+  if (linked && linked !== sourceDir) throw new Error(`${project}: already linked at ${linked}; Edit did not replace it with ${sourceDir}`)
+  const destination = await lstat(sourceDir).catch(error => { if (error.code === 'ENOENT') return null; throw error })
+  if (destination) {
+    if (!destination.isDirectory() || destination.isSymbolicLink()) throw new Error(`${project}: Edit destination ${sourceDir} already exists and is not an item worktree`)
+    const [root, common, branch, status] = await Promise.all([
+      git(sourceDir, 'rev-parse', '--show-toplevel'),
+      git(sourceDir, 'rev-parse', '--path-format=absolute', '--git-common-dir'),
+      git(sourceDir, 'symbolic-ref', '--short', 'HEAD'),
+      git(sourceDir, 'status', '--porcelain', '--untracked-files=all'),
+    ])
+    if (await realpath(root) !== await realpath(sourceDir) || common !== course.common || branch !== completedBook.branch) {
+      throw new Error(`${project}: Edit destination ${sourceDir} belongs to a different checkout or branch; it was preserved`)
+    }
+    if (status) throw new Error(`${project}: Edit destination ${sourceDir} has unsaved or untracked work and was preserved: ${status}`)
+  } else {
+    await mkdir(dirname(sourceDir), { recursive: true })
+    await git(course.sourceDir, 'worktree', 'add', sourceDir, completedBook.branch)
+  }
+  try {
+    const documentRoots = (projectMetadata.documentRoots || []).map(root => typeof root === 'string' ? root : root.path)
+    const result = await linkSource({ project, sourceDir, projectMetadata, documentRoots, continueServerSourceHead: true })
+    if (!result.workBranch?.ok || sourceSync.getSourceDir(project) !== sourceDir
+      || await git(sourceDir, 'symbolic-ref', '--short', 'HEAD') !== completedBook.branch) {
+      throw new Error(`link did not confirm the retained branch and checkout (${result.workBranch?.reason || result.workBranch?.status || 'no branch result'})`)
+    }
+    return { project, sourceDir, branch: completedBook.branch, ...result }
+  } catch (error) {
+    throw new Error(`${project}: Edit did not finish. Checkout ${sourceDir} and branch ${completedBook.branch} were retained: ${error.message}`)
+  }
+}

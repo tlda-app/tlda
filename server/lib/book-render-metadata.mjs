@@ -3,7 +3,7 @@ import { dirname, posix } from 'node:path'
 import MarkdownIt from 'markdown-it'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../../shared/quarto-project-config.mjs'
-import { boundProjectSet, hasRetainedBookPage, resolveBookMember } from './book-collections.mjs'
+import { boundProjectSet, deriveBookCollections, hasRetainedBookPage, resolveBookMember } from './book-collections.mjs'
 import { listProjects, readProject, readQuartoConfigAtRevision, sourceLifecycleStore } from './project-store.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
@@ -49,7 +49,7 @@ export function bookRenderMetadata(source, label) {
 }
 
 /** Server-side read, bound by the RPC relay to this carrier's build job. */
-export async function readLinkedBookRenderMetadata(name, sourceRevision, paths) {
+export async function readLinkedBookRenderMetadata(name, sourceRevision, paths, { primary: primaryOverride } = {}) {
   if (!Array.isArray(paths)) throw new Error(`[quarto] ${name}: book metadata paths must be an array`)
   if (!paths.length) return []
   const lifecycle = await sourceLifecycleStore(name)
@@ -72,9 +72,16 @@ export async function readLinkedBookRenderMetadata(name, sourceRevision, paths) 
   }
   const records = new Map((await listProjects()).map(record => [record.name, record]))
   const boundProjects = boundProjectSet()
+  let primary = null
   const result = []
   for (const path of new Set(paths)) {
-    const member = resolveBookMember(path, { records, boundProjects })
+    let member = resolveBookMember(path, { records, boundProjects })
+    if (member.record?.archived && member.record.completedBook) {
+      primary ??= (await deriveBookCollections({ primary: primaryOverride })).collections.find(collection => collection.primary) || { members: [] }
+      if (primary.members.some(entry => entry.item === path && entry.name === member.name && entry.completed)) {
+        member = resolveBookMember(path, { records, boundProjects, owner: primary.owner, primary: primary.owner })
+      }
+    }
     // A closed editing checkout retains its page and accepted source. The
     // member's own root identity and accepted revision supply this metadata;
     // a machine-local checkout binding supplies neither.

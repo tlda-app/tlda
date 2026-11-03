@@ -20,6 +20,8 @@
  * path, build date, or live binding cannot transfer that membership. Missing
  * records and unreadable unbound items remain visible as unlinked items in
  * manifest order. A closed editing checkout keeps its own retained page.
+ * Explicitly completed primary-book members keep that page while archived;
+ * ordinary archives and other collections retain their existing visibility.
  */
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -94,15 +96,17 @@ export function hasRetainedBookPage(name, item) {
 }
 
 /** Resolve the manifest item's own project, without substituting another carrier. */
-export function resolveBookMember(item, { records, boundProjects }) {
+export function resolveBookMember(item, { records, boundProjects, owner = null, primary = null }) {
   const name = bookItemProjectName(item)
   const record = records.get(name) || null
-  if (!record || record.archived) return { name, record, state: 'no-project' }
+  const completed = !!(record?.archived && primary && owner === primary
+    && record.completedBook?.book === primary && hasRetainedBookPage(name, item))
+  if (!record || (record.archived && !completed)) return { name, record, state: 'no-project' }
   if (!rootBound(record, item)) return { name, record, state: 'root-mismatch' }
   if (boundProjects && !boundProjects.has(name) && !hasRetainedBookPage(name, item)) {
     return { name, record, state: 'unbound' }
   }
-  return { name, record, state: 'linked' }
+  return { name, record, state: 'linked', ...(completed ? { completed: true } : {}) }
 }
 
 /**
@@ -149,7 +153,7 @@ async function deriveOne(name, records, boundProjects, primary = configuredPrima
   const levels = config ? bookRootLevelsFrom(config.parsed) : new Map()
   const members = []
   for (const item of items) {
-    const resolved = resolveBookMember(item, { owner: name, records, boundProjects })
+    const resolved = resolveBookMember(item, { owner: name, primary, records, boundProjects })
     members.push({
       item,
       name: resolved.name,
@@ -161,6 +165,7 @@ async function deriveOne(name, records, boundProjects, primary = configuredPrima
         : (resolved.record?.title || bookItemTitle(item)),
       level: levels.get(item) || 'chapter',
       state: resolved.state,
+      ...(resolved.completed ? { completed: true } : {}),
     })
   }
   const owner = records.get(name)

@@ -98,6 +98,7 @@ import {
   unlinkPidfileIfOwnPid,
 } from '../agent-runtime/daemon-guards.mjs'
 import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
+import { inspectCompletedBookItem, editCompletedBookItem } from '../daemon/completed-book-item.mjs'
 import { createGitProjectSync } from '../daemon/git-project-sync.mjs'
 import { createDaemonGitExecutor } from '../daemon/git-executor.mjs'
 import { rebuildLinkedProject } from '../daemon/project-rebuild.mjs'
@@ -2507,6 +2508,10 @@ machineRpc.register({
   },
   'project-course-location': ({ project, courseProject }) => courseSourceLocation(
     sourceSync.getSourceDir(project), sourceSync.getSourceDir(courseProject)),
+  'project-book-completion': ({ project, book, acceptedRevision }) =>
+    inspectCompletedBookItem({ project, book, acceptedRevision, sourceSync }),
+  'project-book-edit': ({ itemProject, completedBook, projectMetadata }) =>
+    editCompletedBookItem({ project: itemProject, completedBook, projectMetadata, sourceSync, linkSource: rpcLinkProjectSource }),
   'project-source-rename-directory': rpcRenameProjectDirectory,
 })
 
