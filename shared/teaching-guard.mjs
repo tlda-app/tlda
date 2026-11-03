@@ -68,7 +68,8 @@ export async function requireSourceOperation(operation, teaching = {}, target = 
   if (operation !== 'edit') return requireTeachingOperation(operation, { ...teaching, target })
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(resolve(process.argv[1]))).href) {
+// Node's stdin marker is not an executable filename to resolve.
+if (process.argv[1] && process.argv[1] !== '-' && import.meta.url === pathToFileURL(realpathSync(resolve(process.argv[1]))).href) {
   const [, , operation, ...args] = process.argv
   const index = args.indexOf('--teaching-message-id')
   try {
