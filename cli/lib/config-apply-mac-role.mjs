@@ -611,6 +611,9 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
       if (typeof expectedPublicationBaseline !== 'string' || !/^[a-f0-9]{64}$/i.test(expectedPublicationBaseline)) {
         throw new Error('--expect-publication-baseline must be the reviewed baseline SHA-256')
       }
+      // The shared comparator permits an absent current declaration, so this
+      // explicit baseline read/hash/declaration validation must precede admission
+      // and must not be omitted.
       const bytes = readFileSync(publicationBaseline)
       const sha256 = createHash('sha256').update(bytes).digest('hex')
       if (sha256 !== expectedPublicationBaseline.toLowerCase()) throw new Error(`Publication baseline ${publicationBaseline} has SHA-256 ${sha256}; expected ${expectedPublicationBaseline}. Nothing changed.`)
