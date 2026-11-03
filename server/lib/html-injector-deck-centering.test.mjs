@@ -101,7 +101,7 @@ function stubPage(section) {
  * answers. Returns the pages (read .style._props) and the stylesheet text
  * the bridge emitted -- what the browser would actually receive.
  */
-function runApplyDeckLayout(slides, config = {}) {
+function runApplyDeckLayout(slides, config = {}, restoreStretchFigures = () => {}) {
   const bridge = extractBridge()
   const src =
     extractFunction(bridge, 'deckSectionOf') + '\n' + extractFunction(bridge, 'applyDeckLayout')
@@ -113,6 +113,7 @@ function runApplyDeckLayout(slides, config = {}) {
     deckLayoutStyle: null,
     setTimeout,
     clearTimeout,
+    restoreStretchFigures,
     Reveal: {
       isScrollView: () => true,
       getConfig: () => config,
@@ -147,6 +148,18 @@ test('fitting centred slide takes reveal offset (H-contentH)/2', () => {
   // The rect still applies: positioning is the offset, not instead of it.
   assert.equal(pages[0].style._props.width, '1290px')
   assert.equal(pages[0].style._props.height, '1000px')
+})
+
+test('placement restores authored stretch size before measuring the centred section', () => {
+  const section = stubSection({ scrollHeight: 0 })
+  let restores = 0
+  const { pages } = runApplyDeckLayout(
+    [{ section, rectHeight: 1000 }],
+    { height: 1000 },
+    () => { restores++; section.scrollHeight = 110 },
+  )
+  assert.equal(restores, 1)
+  assert.equal(sectionTop(pages[0]), '445px')
 })
 
 test('grown slide pins at 0 (severed-equation repair intact)', () => {

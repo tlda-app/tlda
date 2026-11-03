@@ -2296,18 +2296,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     return page.querySelector('section');
   }
 
-  // The page that holds a given slide element, by element: the scroll view's
-  // own address is a page index that reveal reports as h, so it cannot say
-  // which slide is current.
-  function deckPageOfSection(section) {
-    if (!section) return null;
-    var pages = document.querySelectorAll('.scroll-page');
-    for (var i = 0; i < pages.length; i++) {
-      if (deckSectionOf(pages[i]) === section) return { section: section, index: i };
-    }
-    return null;
-  }
-
   // The page whose slide carries a given reveal address.
   function deckPageAtAddress(h, v) {
     var pages = document.querySelectorAll('.scroll-page');
@@ -2578,26 +2566,14 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       pages[p].style.setProperty('--slide-scale', '1');
     }
 
-    // Reveal sizes its scroll-view page boxes from the viewport at layout
-    // time, so the strip above is only placement until Reveal lays out
-    // against the actual sized viewport. Lay out now that placement is
-    // real. A layout pass resets the scroll-view address to the first
-    // slide (see addressFragmentTarget), so re-assert the slide that was
-    // current before laying out.
-    if (Reveal.layout && Reveal.isScrollView && Reveal.isScrollView()) {
-      var backTo = deckHeld || deckPageOfSection(Reveal.getCurrentSlide && Reveal.getCurrentSlide());
-      Reveal.layout();
-      if (backTo && Reveal.setCurrentScrollPage && Reveal.getCurrentSlide() !== backTo.section) {
-        Reveal.setCurrentScrollPage(backTo.section, backTo.index, 0);
-      }
-      // The pass above also re-ran reveal's stretch sizing against the
-      // pinned section height (see restoreStretchFigures); put the authored
-      // sizes back before anything paints.
-      restoreStretchFigures();
-    }
+    // The parent already supplied the page boxes. Native Reveal.layout()
+    // rebuilds viewport-sized scroll pages and progress markers here, forcing
+    // layout after the writes above and resetting the current slide/fragment.
+    // Keep authored figure sizing without rebuilding Reveal's scroll geometry.
+    restoreStretchFigures();
 
-    // Section tops, after reveal and stretch have settled: measuring before
-    // the layout pass above would read pre-stretch figure sizes. Grown
+    // Section tops, after authored stretch sizing: measuring before the
+    // restoration above would read pre-stretch figure sizes. Grown
     // pages pin at 0 (the severed-equation repair); fitting pages take
     // reveal's own offset when its centring condition holds --
     // config.center, or the slide's own .center class -- and stacks and

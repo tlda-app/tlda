@@ -24,6 +24,7 @@ function initialiseLayout({ deckMode = true } = {}) {
   vm.runInNewContext(source.slice(start, end) + '\n}\ninit();', {
     Reveal,
     deckMode,
+    document: { querySelectorAll: () => [] },
     restoreStretchFigures() { figure.width = 800; figure.height = 500 },
     setTimeout() { throw new Error('The ready Reveal instance should not retry init') },
   })

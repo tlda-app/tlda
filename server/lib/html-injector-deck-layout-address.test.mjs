@@ -159,10 +159,8 @@ test('stretch figures are sized again after the bridge moves reveal, since the m
 })
 
 /**
- * Run the shipped applyDeckLayout against a deck whose reveal behaves as the
- * scroll view does: a layout pass puts the address back on the first page, and
- * the argumentless getIndices() answers with the page index as h and 0 as v
- * (the page position, not the slide's address).
+ * Run the shipped applyDeckLayout against a deck whose native layout resets
+ * its address and fragment. Parent rectangle updates must leave both alone.
  */
 function layoutRun({ held = null, startPage }) {
   const deck = stubDeck(6)
@@ -171,17 +169,19 @@ function layoutRun({ held = null, startPage }) {
   }))
   const pages = sectionStubs.map(section => ({ querySelector: sel => (sel === 'section' ? section : null), style: stubStyle() }))
   let current = startPage
+  let fragment = 2
+  let layoutCalls = 0
   const moves = []
   const Reveal = {
     isScrollView: () => true,
     getConfig: () => ({ height: 1000 }),
     getCurrentSlide: () => sectionStubs[current],
     getIndices: section => (section ? section.at : { h: current, v: 0 }),
-    layout: () => { current = 0 },
+    layout: () => { layoutCalls++; current = 0; fragment = -1 },
     setCurrentScrollPage: (section, index) => { current = index; moves.push(index) },
   }
   const bridge = extractBridge()
-  const src = ['deckSectionOf', 'deckPageAtAddress', 'deckPageOfSection', 'applyDeckLayout'].map(name => extractFunction(bridge, name)).join('\n')
+  const src = ['deckSectionOf', 'applyDeckLayout'].map(name => extractFunction(bridge, name)).join('\n')
   const sandbox = {
     pendingDeckLayout: null, deckLayoutRetry: null, deckLayoutStyle: null,
     deckHeld: held && { section: sectionStubs[held], index: held },
@@ -197,17 +197,22 @@ function layoutRun({ held = null, startPage }) {
   }
   vm.createContext(sandbox)
   vm.runInContext(src + '\napplyDeckLayout(__layout);', sandbox)
-  return { current: () => sectionStubs[current].id, moves }
+  return { current: () => sectionStubs[current].id, fragment: () => fragment, layoutCalls: () => layoutCalls, moves }
 }
 
-test('a layout pass keeps the slide reveal is on, by element, not by the page position it reports as h', () => {
+test('parent rectangle placement preserves the current vertical slide and fragment without native relayout', () => {
   // Page 3 is the slide at h=1, v=1: a vertical child. The argumentless
   // getIndices() answers h=3, v=0 for it, which names a different slide.
   const run = layoutRun({ startPage: 3 })
-  assert.equal(run.current(), 'slide-3', 'reveal is back on the vertical child it was on')
+  assert.equal(run.current(), 'slide-3', 'the current vertical child stays addressed')
+  assert.equal(run.fragment(), 2, 'the current fragment stays unchanged')
+  assert.equal(run.layoutCalls(), 0, 'parent placement does not rebuild native scroll pages')
+  assert.deepEqual(run.moves, [], 'placement does not move the current address')
 })
 
-test('a layout pass puts a held deck back on the held page', () => {
+test('parent rectangle placement leaves address reconciliation to the existing navigation path', () => {
   const run = layoutRun({ held: 5, startPage: 2 })
-  assert.equal(run.current(), 'slide-5')
+  assert.equal(run.current(), 'slide-2')
+  assert.equal(run.fragment(), 2)
+  assert.deepEqual(run.moves, [])
 })
