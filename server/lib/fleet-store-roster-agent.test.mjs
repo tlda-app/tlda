@@ -145,3 +145,32 @@ test('getDeadAgents is proxied to the worker', () => {
   // and a 200, not an error.
   assert.ok(FLEET_STORE_METHODS.includes('getDeadAgents'))
 })
+
+test('receiving an event does not bump last_active; sending does', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-fleet-last-active-'))
+  const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false })
+  try {
+    for (const [id, name] of [['fleet:sender', 'sender'], ['fleet:idle', 'idle']]) {
+      insertAgent(store, {
+        id, friendlyName: name,
+        registeredAt: '2026-07-27T10:00:00.000Z',
+        lastSeen: '2026-07-27T10:00:00.000Z',
+        lastActive: '2026-07-27T10:00:00.000Z',
+      })
+    }
+    await store.share({
+      type: 'chat', from: 'fleet:sender', to: ['fleet:idle'], text: 'ping',
+      timestamp: '2026-07-27T11:00:00.000Z',
+    })
+    await store.share({
+      type: 'lifecycle', agentId: 'fleet:idle', text: 'wake: x',
+      timestamp: '2026-07-27T12:00:00.000Z',
+    })
+    const active = id => store.db.prepare('SELECT last_active FROM agents WHERE id = ?').get(id).last_active
+    assert.equal(active('fleet:sender'), '2026-07-27T11:00:00.000Z')
+    assert.equal(active('fleet:idle'), '2026-07-27T10:00:00.000Z')
+  } finally {
+    store.close?.()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

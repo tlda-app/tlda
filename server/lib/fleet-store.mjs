@@ -1066,8 +1066,8 @@ export class FleetStore {
       this.db.exec("ALTER TABLE agents ADD COLUMN lineage_id TEXT");
     }
 
-    // last_active = most recent event timestamp where the agent is sender or
-    // recipient. Maintained incrementally on every event insert (see share())
+    // last_active = most recent event timestamp where the agent is sender
+    // (the one-time backfill below also counted recipients). Maintained incrementally on every event insert (see share())
     // so the agents-list query is a plain indexed read and NEVER scans the
     // ~400k-row events table — the correlated/grouped scan it replaced pinned
     // the event loop for tens of seconds under load.
@@ -1793,11 +1793,11 @@ export class FleetStore {
       LIMIT ?
     `);
 
-    // Incrementally bump last_active for the event's sender + every recipient.
+    // Incrementally bump last_active for the event's sender only: receiving an
+    // event is not the agent doing anything, and bumping recipients made idle
+    // agents climb the recency sort whenever someone messaged them.
     // The first two params are the event timestamp; MAX keeps the newest if
-    // events arrive out of order. The third is a JSON array of participant ids,
-    // so a group send bumps all of them in one statement — the old form was
-    // `id IN (?, ?)`, which hardcoded exactly two participants per event.
+    // events arrive out of order. The third is a JSON array of agent ids.
     this._updateAgentLastActive = this.db.prepare(`
       UPDATE agents SET last_active = MAX(COALESCE(last_active, ?), ?)
       WHERE id IN (SELECT value FROM json_each(?))
@@ -2249,10 +2249,10 @@ export class FleetStore {
     const recipients = [...addressed];
 
     // Maintain agents.last_active incrementally, ordered after the insert, so
-    // getAllAgents never scans events.
-    if (event.from || recipients.length) {
-      const participants = [...new Set([event.from, ...recipients].filter(Boolean))];
-      await this._wAwait(this._updateAgentLastActive, [ts, ts, JSON.stringify(participants)]);
+    // getAllAgents never scans events. Only the sender acted; recipients and
+    // events with no sender (lifecycle, task_update) bump nobody.
+    if (event.from) {
+      await this._wAwait(this._updateAgentLastActive, [ts, ts, JSON.stringify([event.from])]);
     }
 
     const inserted = {
