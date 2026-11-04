@@ -2654,6 +2654,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // We drive navigation from the canvas, so reveal's snapping has nothing
       // to do here. Size them to their page and take them out of hit-testing.
       '.reveal-viewport.reveal-scroll .scroll-snap-point{height:100%!important;pointer-events:none!important}',
+      // A slide's images are part of the flat page, not objects to pick up.
+      // Left draggable, a pen or finger pressed on a plot in Browse starts the
+      // browser's native image drag, which swallows the gesture.
+      '.reveal-viewport.reveal-scroll img{-webkit-user-drag:none!important;user-select:none!important;-webkit-touch-callout:none!important}',
       // The canvas is the slide background. Authored per-slide backgrounds
       // still paint inside the page; otherwise only the hairline below defines
       // the slide boundary.
