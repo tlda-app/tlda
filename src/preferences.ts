@@ -47,6 +47,9 @@ const DEFAULTS = {
   'voice-hud-meter': 'background' as string,
   'voice-submit-words': 'send, send it, sent' as string,
   'voice-pcm-backlog-mb': 64 as number,
+  // Holding the pen still for a second opens a circle of tools (eraser,
+  // highlighter, Browse, pen). Default on; off removes the circle entirely.
+  'pen-tool-wheel': true as boolean,
   'radio-subtitles-enabled': true as boolean,
   'radio-subtitle-dwell-sec': DEFAULT_RADIO_SUBTITLE_DWELL_SEC as number,
   // Voice→Deepgram conservation feel (sent to the bridge on connect). Idle cutoff
