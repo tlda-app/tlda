@@ -14,7 +14,7 @@ import {
   HighlightShapeUtil,
   createTLStore,
 } from 'tldraw'
-import type { TLComponents, Editor, TLShapeId } from 'tldraw'
+import type { TLComponents, Editor, TLPageId, TLShapeId } from 'tldraw'
 import 'tldraw/tldraw.css'
 import { probe } from './perf-probe'
 import { installLivePerfProbe } from './livePerfProbe'
@@ -137,6 +137,7 @@ import { useWholeDocumentDiff } from './hooks/useWholeDocumentDiff'
 import { ShadowHistoryOverlay } from './overlays/ShadowHistoryOverlay'
 import { PlaybackPill } from './pills/PlaybackPill'
 import { SlidesNavigator } from './SlidesNavigator'
+import { deckPositionKey, resolveInitialSlide } from './slidesFragmentState'
 import { isPhoneViewport } from './phoneViewport'
 
 // Shape sync server = the active config's STORE (ws); tldraw license = the active
@@ -1632,7 +1633,31 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
                     // deck route shows the chapter's iframe. Center the routed
                     // shape the same way a ToC click does.
                     const anchor = window.location.hash.slice(1)
-                    if (anchor && !isPresentation) navigateToAnchor(editor, document, pageNum, decodeURIComponent(anchor))
+                    if (isPresentation && presentationDocument.deckLayout?.rects.length) {
+                      const page = document.pages[pageNum - 1]
+                      const targetPage = editor.getShape(page.shapeId)?.parentId ?? page.tldrawPageId
+                      const pageChanged = targetPage && targetPage !== editor.getCurrentPageId()
+                      if (pageChanged) editor.setCurrentPage(targetPage as TLPageId)
+                      // The navigator owns slide geometry, fragments and margins.
+                      // A chapter's shape-centering path aims at the whole strip.
+                      if (!initialCamera.hasPosition) {
+                        const activateSlide = () => {
+                          let stored: string | null = null
+                          try { stored = window.sessionStorage.getItem(deckPositionKey(document.name)) } catch { /* private mode */ }
+                          window.postMessage({
+                            type: 'tlda-slide-activate',
+                            projectName: document.name,
+                            index: resolveInitialSlide(
+                              new URLSearchParams(window.location.search).get('slide'),
+                              stored,
+                              presentationDocument.deckLayout!.rects.length,
+                            ),
+                          }, '*')
+                        }
+                        if (pageChanged) setTimeout(activateSlide, 100)
+                        else activateSlide()
+                      }
+                    } else if (anchor && !isPresentation) navigateToAnchor(editor, document, pageNum, decodeURIComponent(anchor))
                     else navigateToPage(editor, document, pageNum)
                   }
                 } else if (initialCamera.page) {
