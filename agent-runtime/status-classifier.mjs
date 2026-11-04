@@ -256,6 +256,17 @@ export function composerState(harnessKind, pane = '', marker = '', { escapes = f
 // Positive idle evidence for a destructive automatic-hibernation decision.
 // Recognize the whole captured idle frame, not two substrings among unknown
 // output. Unparsed text (including dim text) is not positive idle evidence.
+// Claude's mode footer. On usage credits it gains `Now using usage credits`
+// on the same line and a second line `new task? /clear to save N tokens`;
+// both are idle chrome under the composer, not input.
+const CLAUDE_MODE_FOOTER_RE = /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on)(?: \(shift\+tab to cycle\))?(?:\s+Now using usage credits)?$/i
+const CLAUDE_CREDITS_HINT_RE = /^new task\? \/clear to save [\d.]+[kKmM]? tokens$/
+function claudeIdleFooter(footer) {
+  return footer.length >= 1 && footer.length <= 2
+    && CLAUDE_MODE_FOOTER_RE.test(footer[0])
+    && (footer.length === 1 || CLAUDE_CREDITS_HINT_RE.test(footer[1]))
+}
+
 export function paneReadyForInput(harnessKind, pane = '') {
   const lines = String(pane).replace(ANSI_RE, '').split('\n').map(line => line.trim())
     .filter(line => line && !/^─+$/.test(line))
@@ -264,8 +275,9 @@ export function paneReadyForInput(harnessKind, pane = '') {
   // Codex keeps its composer/context footer visible mid-turn. Its explicit
   // task_complete can close a turn, but this pane alone cannot confirm idle.
   if (harnessKind === 'codex') return false
+  if (harnessKind === 'claude') return lines[0] === '❯' && claudeIdleFooter(lines.slice(1))
   if (lines.length !== 2) return false
-  if (harnessKind === 'claude' || harnessKind === 'muse') {
+  if (harnessKind === 'muse') {
     return lines[0] === '❯'
       && /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on)$/i.test(lines[1])
   }
@@ -290,8 +302,7 @@ export function paneAllowsCompletedTurn(harnessKind, pane = '') {
   const at = lines.findLastIndex(line => line.startsWith(prompt))
   if (at < 0 || lines[at] !== prompt) return false // Real queued/draft input stays nonempty.
   const footer = lines.slice(at + 1)
-  if (harnessKind === 'claude') return footer.length === 1
-    && /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on)(?: \(shift\+tab to cycle\))?$/i.test(footer[0])
+  if (harnessKind === 'claude') return claudeIdleFooter(footer)
   // agy keeps the finished conversation above its composer, so the idle frame
   // is the empty `>` with the shortcuts/model footer under it and nothing
   // else. A live turn -- working or awaiting approval -- puts `esc to cancel`
