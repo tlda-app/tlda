@@ -37,7 +37,7 @@ const { togglePencilBrowse, pencilHoldGestures } = await import('../src/tools/pe
 // The hold gestures ship off. The tests below exercise the gesture code itself, so
 // they run with it on; the tests that assert the shipped default turn it off.
 pencilHoldGestures.enabled = true
-const { penToolWheelView, wheelRadius, wheelTargetAt } = await import('../src/tools/penToolWheel')
+const { penToolWheel, penToolWheelView, wheelRadius, wheelTargetAt, WHEEL_TARGETS } = await import('../src/tools/penToolWheel')
 const { setPref } = await import('../src/preferences')
 setPref('pen-tool-wheel', false)
 const { pickButtonHighlightSlot } = await import('../src/highlighterSlots')
@@ -723,6 +723,18 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
       assert.equal(wheelTargetAt(c, { x: 100 - R(), y: 100 }, R()), 'draw')
       assert.equal(wheelTargetAt(c, c, R()), null, 'the middle selects nothing')
       assert.equal(wheelTargetAt(c, { x: 400, y: 400 }, R()), null, 'outside selects nothing')
+    })
+
+    test('zoomed out, the circle keeps a minimum radius and its four targets stay apart', () => {
+      assert.equal(wheelRadius(0.4), penToolWheel.minRadiusPx, 'three widths at zoom 0.4 would be ~24 px')
+      assert.ok(Math.abs(wheelRadius(1) - 3 * 16 * 1.125 * 1.12) < 1e-9, 'at zoom 1 the spec value is unchanged')
+      const r = wheelRadius(0.4)
+      const hit = r * penToolWheel.targetRadiusRatio
+      const centers = WHEEL_TARGETS.map(t => ({ tool: t.tool, x: 100 + t.dx * r, y: 100 + t.dy * r }))
+      for (const a of centers) {
+        assert.equal(wheelTargetAt({ x: 100, y: 100 }, a, r), a.tool)
+        for (const b of centers) if (a !== b) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 2 * hit + 28, `${a.tool} and ${b.tool} targets stay apart`)
+      }
     })
 
     test('ghost at 500 ms, solid at 1000 ms; ink is removed only when it solidifies', t => {

@@ -19,6 +19,8 @@ export const penToolWheel = {
   iconFadeMs: 100,
   /** Circle radius, in small-highlighter widths. */
   radiusWidths: 3,
+  /** Floor on the radius in screen px, so the targets stay usable zoomed out. */
+  minRadiusPx: 56,
   /** A tool is hit within this fraction of the radius of its center. */
   targetRadiusRatio: 0.4,
 }
@@ -34,7 +36,7 @@ export const WHEEL_TARGETS: { tool: WheelTool; dx: number; dy: number }[] = [
 ]
 
 export function wheelRadius(zoom: number) {
-  return penToolWheel.radiusWidths * SMALL_HIGHLIGHT_WIDTH * zoom
+  return Math.max(penToolWheel.minRadiusPx, penToolWheel.radiusWidths * SMALL_HIGHLIGHT_WIDTH * zoom)
 }
 
 export function wheelTargetAt(center: { x: number; y: number }, point: { x: number; y: number }, radius: number): WheelTool | null {
