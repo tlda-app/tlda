@@ -1,5 +1,5 @@
 import { tlenv, type Editor, type TLPointerEventInfo, type TLShapeId } from 'tldraw'
-import { distance, PENCIL_HOLD_MS, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
+import { distance, pencilHoldGestures, PENCIL_HOLD_MS, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
 
 const CONTROLS = 'a,button,input,select,textarea,[contenteditable="true"],[role="button"],[role="slider"],[role="tab"],[data-bs-toggle],.fleet-chat-shape,.tlui-layout'
 
@@ -28,7 +28,7 @@ export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement 
   const down = (event: Event) => {
     const e = event as PointerEvent
     const target = e.target as Element | null
-    if (e.pointerType !== 'pen' || !e.isPrimary || e.button !== 0 || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey ||
+    if (!pencilHoldGestures.enabled || e.pointerType !== 'pen' || !e.isPrimary || e.button !== 0 || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey ||
         editor.getCurrentToolId() !== 'select' || !target?.closest || target.closest(CONTROLS)) return
     const canvas = target.closest('canvas')
     if (canvas && !canvas.classList.contains('tl-canvas-overlays')) return

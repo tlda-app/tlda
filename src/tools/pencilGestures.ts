@@ -1,5 +1,10 @@
 import { DefaultColorStyle, type Editor, type StateNode, type TLPointerEventInfo } from 'tldraw'
 
+/** Holding the Pencil still switches tools (hold erases, an empty erase tap
+ * toggles Browse). Off: a resting pen must never change the tool. Tests flip
+ * `enabled` to exercise the gesture code. */
+export const pencilHoldGestures = { enabled: false }
+
 export const PENCIL_HOLD_MS = 500
 export const PENCIL_HOLD_DRIFT_PX = 12
 

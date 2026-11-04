@@ -1,5 +1,5 @@
 import { DrawShapeTool, type Editor, type StateNode, type TLDrawShape, type TLHighlightShape, type TLPointerEventInfo } from 'tldraw'
-import { beginPencilErase, distance, isPlainPencil, rememberDrawingTool, PENCIL_HOLD_MS, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
+import { beginPencilErase, distance, isPlainPencil, pencilHoldGestures, rememberDrawingTool, PENCIL_HOLD_MS, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
 
 const Drawing = DrawShapeTool.children().find(child => child.id === 'drawing')! as unknown as {
   new (editor: Editor, parent?: StateNode): StateNode & {
@@ -32,7 +32,7 @@ export class PencilDrawing extends Drawing {
     this.down = isPlainPencil(info) ? info : undefined
     this.origin = { ...this.editor.inputs.getCurrentScreenPoint() }
     this.moved = false
-    if (this.down) this.holdTimer = setTimeout(() => {
+    if (this.down && pencilHoldGestures.enabled) this.holdTimer = setTimeout(() => {
       if (!this.getIsActive() || !this.editor.inputs.getIsPointing() || this.moved || !this.down) return
       this.removeProvisionalInk()
       beginPencilErase(this.editor, this.down)

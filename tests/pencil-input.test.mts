@@ -33,7 +33,10 @@ const { Editor, createTLStore, defaultShapeUtils, defaultBindingUtils, defaultTo
 const { PenTool } = await import('../src/tools/PenTool/PenTool')
 const { RibbonHighlightTool } = await import('../src/tools/RibbonHighlightTool')
 const { RibbonEraserTool } = await import('../src/tools/RibbonEraserTool')
-const { togglePencilBrowse } = await import('../src/tools/pencilGestures')
+const { togglePencilBrowse, pencilHoldGestures } = await import('../src/tools/pencilGestures')
+// The hold gestures ship off. The tests below exercise the gesture code itself, so
+// they run with it on; the tests that assert the shipped default turn it off.
+pencilHoldGestures.enabled = true
 const { pickButtonHighlightSlot } = await import('../src/highlighterSlots')
 const { attachBrowsePencilGestures } = await import('../src/tools/browsePencilGestures')
 const { attachCanvasClipInput } = await import('../src/canvas-clip-input')
@@ -665,4 +668,33 @@ test('Browse unused hold restores the last selected drawing tool even without a 
   }
 })
 
+test('shipped default: resting the Pencil never changes the tool, in drawing tools or Browse', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  pencilHoldGestures.enabled = false
+  try {
+    for (const tool of ['draw', 'highlight']) {
+      const { editor, pointer } = setup()
+      try {
+        editor.setCurrentTool(tool)
+        pointer('pointer_down', 100, 100)
+        t.mock.timers.tick(2000)
+        assert.equal(editor.getCurrentToolId(), tool, `${tool} hold does not enter the eraser`)
+        pointer('pointer_up', 100, 100)
+        assert.equal(editor.getCurrentToolId(), tool, `${tool} tap does not toggle Browse`)
+        assert.equal(editor.getCurrentPageShapes().length, 1, 'the resting stroke stays as ink')
+      } finally { editor.dispose() }
+    }
+    const { editor } = setup()
+    const surface = document.createElement('div')
+    surface.className = 'tl-canvas'
+    document.body.appendChild(surface)
+    const detach = attachBrowsePencilGestures(editor, surface)
+    try {
+      editor.setCurrentTool('select')
+      penEvent(surface, 'pointerdown', 50, 50)
+      t.mock.timers.tick(2000)
+      assert.equal(editor.getCurrentToolId(), 'select', 'Browse hold does not switch to the eraser')
+    } finally { detach(); surface.remove(); editor.dispose() }
+  } finally { pencilHoldGestures.enabled = true }
+})
 })
