@@ -174,3 +174,36 @@ test('receiving an event does not bump last_active; sending does', async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('a login or synthetic event from an agent does not bump last_active; its own activity does', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-fleet-last-active-login-'))
+  const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false })
+  try {
+    insertAgent(store, {
+      id: 'fleet:a', friendlyName: 'a',
+      registeredAt: '2026-07-27T10:00:00.000Z',
+      lastSeen: '2026-07-27T10:00:00.000Z',
+      lastActive: '2026-07-27T10:00:00.000Z',
+    })
+    const active = () => store.db.prepare('SELECT last_active FROM agents WHERE id = ?').get('fleet:a').last_active
+    await store.share({
+      type: 'login', agentId: 'fleet:a', from: 'fleet:a', to: 'fleet:a', text: 'a logged in',
+      timestamp: '2026-07-27T11:00:00.000Z',
+    })
+    await store.share({
+      type: 'activity', from: 'fleet:a', to: 'fleet:a', text: 'spawn',
+      metadata: { tool: 'spawn', synthetic: true }, unread: false,
+      timestamp: '2026-07-27T11:30:00.000Z',
+    })
+    assert.equal(active(), '2026-07-27T10:00:00.000Z')
+    await store.share({
+      type: 'activity', from: 'fleet:a', to: 'fleet:a', text: 'Edit',
+      metadata: { tool: 'Edit' }, unread: false,
+      timestamp: '2026-07-27T12:00:00.000Z',
+    })
+    assert.equal(active(), '2026-07-27T12:00:00.000Z')
+  } finally {
+    store.close?.()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

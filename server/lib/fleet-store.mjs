@@ -2250,8 +2250,14 @@ export class FleetStore {
 
     // Maintain agents.last_active incrementally, ordered after the insert, so
     // getAllAgents never scans events. Only the sender acted; recipients and
-    // events with no sender (lifecycle, task_update) bump nobody.
-    if (event.from) {
+    // events with no sender (lifecycle, task_update) bump nobody. A login is
+    // the agent's MCP reconnecting (every daemon restart re-logs everyone in)
+    // and a synthetic event (spawn of an existing agent) is recorded on the
+    // agent's behalf; neither is the agent doing anything.
+    const syntheticMeta = typeof metadata === 'string'
+      ? (() => { try { return JSON.parse(metadata) } catch { return null } })()
+      : metadata;
+    if (event.from && event.type !== 'login' && !syntheticMeta?.synthetic) {
       await this._wAwait(this._updateAgentLastActive, [ts, ts, JSON.stringify([event.from])]);
     }
 
