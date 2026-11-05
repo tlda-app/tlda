@@ -504,11 +504,6 @@ export async function sourceLifecycleStore(name, { existingProject = null, ...op
     // already per project, so this is not what keeps them apart — it is so that
     // somebody reading `git for-each-ref` in there sees which paper they are in.
     project: name,
-    // The snapshot guard rejects a manifest containing anything it does not
-    // consider authored, so it needs the same membership answer as the walk and
-    // the push validator. A store built without the chat roots refuses the very
-    // manifest the client was told to send.
-    context: await sourceMembershipContext(project, await clientOwnedSourceSet(project)),
     ...options,
     onStatusChange: (projectName, status) => projectLifecycleStatusIndex?.upsert(projectName, status),
   })
