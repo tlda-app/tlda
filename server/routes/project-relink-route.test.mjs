@@ -1,0 +1,67 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import express from 'express'
+import { createServer } from 'node:http'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import projectRoutes from './projects.mjs'
+import { closeProjectStore, initProjectStore } from '../lib/project-store.mjs'
+
+// The stored main file, format and document roots are written when a project is
+// created, and `tlda project link` on an existing project used to leave them
+// alone: the server kept building the file the project was first linked with.
+// These assert that a relink rewrites them and that a plain create still refuses
+// a name that is taken.
+test('a relink rewrites the stored main file, format and roots; a plain create of a taken name is refused', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-project-relink-route-'))
+  const app = express()
+  app.use(express.json())
+  app.use((req, _res, next) => { req.authLevel = 'rw'; next() })
+  app.use('/api/projects', projectRoutes)
+  const server = createServer(app)
+  try {
+    await initProjectStore(join(root, 'projects'))
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${server.address().port}/api/projects`
+    const post = body => fetch(base, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })
+    const read = async () => (await fetch(`${base}/topics`)).json()
+
+    const created = await post({
+      name: 'topics', title: 'Topics', mainFile: 'scratchpad/topics-doc.md', format: 'markdown',
+      documentRoots: [{ path: 'scratchpad/topics-doc.md', format: 'markdown' }],
+    })
+    assert.equal(created.status, 201)
+
+    const relinkBody = {
+      name: 'topics', title: 'Topics', mainFile: 'supplemental/final-project-topics.qmd', format: 'qmd',
+      documentRoots: [{ path: 'supplemental/final-project-topics.qmd', format: 'qmd' }],
+    }
+
+    // Without `relink`, the taken name is refused and nothing changes.
+    assert.equal((await post(relinkBody)).status, 409)
+    assert.equal((await read()).mainFile, 'scratchpad/topics-doc.md')
+
+    // With `relink`, the stored record follows the document just linked, and a
+    // fresh read returns it.
+    const relinked = await post({ ...relinkBody, relink: true })
+    assert.equal(relinked.status, 200)
+    assert.equal((await relinked.json()).relinked, true)
+    const after = await read()
+    assert.equal(after.mainFile, 'supplemental/final-project-topics.qmd')
+    assert.equal(after.format, 'qmd')
+    assert.deepEqual(after.documentRoots, [{ path: 'supplemental/final-project-topics.qmd', format: 'qmd' }])
+    assert.equal(after.title, 'Topics')
+
+    // A relink of a name that does not exist creates it, as before.
+    const fresh = await post({ ...relinkBody, name: 'fresh', relink: true })
+    assert.equal(fresh.status, 201)
+    assert.equal((await fresh.json()).relinked, undefined)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

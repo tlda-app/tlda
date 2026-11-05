@@ -491,10 +491,25 @@ router.post('/lifecycle-reconciliation', requireOperatorWrite, async (req, res) 
 // Create project
 router.post('/', requireOperatorWrite, async (req, res) => {
   try {
-    const { name, title, mainFile, format, documentRoots } = req.body
+    const { name, title, mainFile, format, documentRoots, relink } = req.body
     if (!name) return res.status(400).json({ error: 'name is required' })
     if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
       return res.status(400).json({ error: 'name must be lowercase alphanumeric with hyphens' })
+    }
+    // `tlda project link` names an existing project and a different document,
+    // and the stored main file, format and roots are written only here, at
+    // creation. Without this a relink to another file left the server building
+    // the one it was first linked with. Only a caller that says it is relinking
+    // gets this; a plain create of a taken name is still refused.
+    if (relink === true && await readProject(name)) {
+      const relinkedFormat = format || formatForDocumentPath(mainFile) || undefined
+      const project = await updateProject(name, {
+        ...(mainFile ? { mainFile } : {}),
+        ...(relinkedFormat ? { format: relinkedFormat } : {}),
+        documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format: relinkedFormat }),
+      })
+      emitGlobalEvent('project-changed', { name })
+      return res.status(200).json({ ...project, relinked: true })
     }
     const project = createProject({ name, title, mainFile, format, documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format }) })
     await (await sourceLifecycleStore(project.name)).gitRepository()

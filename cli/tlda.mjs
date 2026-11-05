@@ -547,6 +547,12 @@ async function createProjectApi(body) {
   return project
 }
 
+// What `tlda project link` prints when the project already existed and the server
+// rewrote its main file and document roots to the ones just linked.
+function relinkedMessage(name, project) {
+  return `Project "${name}" exists; its main file is now ${project.mainFile}.`
+}
+
 const SOURCE_PUSH_MAX_RAW_BYTES = 20 * 1024 * 1024
 
 export function sourceFileBatches(files, maxRawBytes = SOURCE_PUSH_MAX_RAW_BYTES) {
@@ -1500,8 +1506,8 @@ async function cmdCreate() {
 
     // Create or update project
     try {
-      await createProjectApi({ name, title, mainFile: slidesMain || deckHtml[0], format: 'slides', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'slides' })) })
-      console.log(green(`Created slides project "${name}".`))
+      const project = await createProjectApi({ name, title, mainFile: slidesMain || deckHtml[0], format: 'slides', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'slides' })), relink: true })
+      console.log(green(project.relinked ? relinkedMessage(name, project) : `Created slides project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
         console.log(`Project "${name}" exists, pushing files.`)
@@ -1532,8 +1538,8 @@ async function cmdCreate() {
 
     // Create or update project
     try {
-      await createProjectApi({ name, title, mainFile: mainArg || null, format: 'html', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'html' })) })
-      console.log(green(`Created HTML project "${name}".`))
+      const project = await createProjectApi({ name, title, mainFile: mainArg || null, format: 'html', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'html' })), relink: true })
+      console.log(green(project.relinked ? relinkedMessage(name, project) : `Created HTML project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
         console.log(`Project "${name}" exists, pushing files.`)
@@ -1588,8 +1594,8 @@ async function cmdCreate() {
     console.log(dim(`  Main file: ${mainFile}`))
 
     try {
-      await api('POST', '/api/projects', { name, title, mainFile, format: 'qmd', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'qmd' })) })
-      console.log(green(`Created Quarto project "${name}".`))
+      const project = await api('POST', '/api/projects', { name, title, mainFile, format: 'qmd', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'qmd' })), relink: true })
+      console.log(green(project.relinked ? relinkedMessage(name, project) : `Created Quarto project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
         console.log(`Project "${name}" exists, pushing files.`)
@@ -1665,8 +1671,8 @@ async function cmdCreate() {
     console.log(dim(`  Main file: ${mainFile}`))
 
     try {
-      await createProjectApi({ name, title, mainFile, format: 'markdown', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'markdown' })) })
-      console.log(green(`Created markdown project "${name}".`))
+      const project = await createProjectApi({ name, title, mainFile, format: 'markdown', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'markdown' })), relink: true })
+      console.log(green(project.relinked ? relinkedMessage(name, project) : `Created markdown project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
         console.log(`Project "${name}" exists, pushing files.`)
