@@ -2,13 +2,19 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { collectDeckLinear } from '../src/linearizeDeckExport'
 
-async function run(options: Parameters<typeof collectDeckLinear>[1], stalled = 1, staleReports = false, tall = false) {
+async function run(
+  options: Parameters<typeof collectDeckLinear>[1],
+  stalled = 1,
+  staleReports = false,
+  tall = false,
+  runtimeSlides = [0, 1].map(i => ({ index: i, indexh: i, indexv: 0, id: `s${i}`, contentHeight: 500 })),
+) {
   const priorWindow = globalThis.window
   const priorDocument = globalThis.document
   const priorRaf = globalThis.requestAnimationFrame
   globalThis.requestAnimationFrame = callback => { queueMicrotask(() => callback(0)); return 1 }
   const listeners = new Set<(e: unknown) => void>()
-  const calls: Array<{ type: string; slide: number; frame: number }> = []
+  const calls: Array<{ type: string; slide: number; frame: number; indexh?: number; indexv?: number }> = []
   let slide = 0
   let frame = 0
   const emit = (data: unknown) => queueMicrotask(() => {
@@ -18,7 +24,7 @@ async function run(options: Parameters<typeof collectDeckLinear>[1], stalled = 1
     if (msg.type === 'tlda-slide-goto') slide = msg.indexh!
     if (msg.type === 'tlda-fragment-goto') frame = msg.current!
     if (msg.type === 'tlda-fragment-next') frame++
-    calls.push({ type: msg.type, slide, frame })
+    calls.push({ type: msg.type, slide, frame, indexh: msg.indexh, indexv: msg.indexv })
     if (slide === stalled) return // No reply: this slide genuinely stalls.
     if (msg.type === 'tlda-measure-rendered-lines') emit({ type: 'tlda-rendered-lines', requestId: msg.requestId,
       measurement: { blocks: [{ tag: 'p', id: null, text: `s${slide}f${frame}`, lines: [`s${slide}f${frame}`] }] } })
@@ -38,7 +44,7 @@ async function run(options: Parameters<typeof collectDeckLinear>[1], stalled = 1
   const release = setInterval(() => { parent.__tldaLinearizeRelease = parent.__tldaLinearizeFrames.at(-1)?.key || 0 }, 1)
   try {
     const job = collectDeckLinear('https://example.test/deck.html', options)
-    emit({ type: 'tlda-deck-extent', slides: [0, 1].map(i => ({ index: i, indexh: i, indexv: 0, id: `s${i}`, contentHeight: 500 })) })
+    emit({ type: 'tlda-deck-extent', slides: runtimeSlides })
     return { linear: await job, calls, captures: parent.__tldaLinearizeFrames as Array<{ key: number; cloneH: number; slideBox: { y: number; h: number; authoredHeight?: number; offsetHeight?: number; scrollHeight?: number } }> }
   } finally {
     clearInterval(release)
@@ -59,6 +65,36 @@ test('selected states skip a stalled unrequested slide and all unrequested measu
 
 test('requested stalled slide stays an error (positive control)', async () => {
   await assert.rejects(run({ captureHold: true, captureSlides: [2] }), /slide-goto at slide 2.*timed out/)
+})
+
+test('native capture selects and labels by Reveal address when runtime page ordinals differ', async () => {
+  const runtimeSlides = [
+    { index: 0, indexh: 0, indexv: 0, id: 'title', contentHeight: 500 },
+    { index: 1, indexh: 1, indexv: 0, id: 'hidden-macro', contentHeight: 500 },
+    { index: 2, indexh: 2, indexv: 0, id: 'potential-outcomes', contentHeight: 500 },
+    { index: 3, indexh: 2, indexv: 1, id: 'survey-vs.-experiment', contentHeight: 500 },
+  ]
+  const { linear, calls } = await run({
+    captureHold: true,
+    captureSlides: [3],
+    captureSlideMap: [{ slideIndex: 3, indexh: 2, indexv: 1, id: 'survey-vs.-experiment' }],
+  }, -1, false, false, runtimeSlides)
+  assert.deepEqual(linear.frames.map(f => [f.slideIndex, f.indexh, f.indexv, f.slideId]), Array.from(
+    { length: 4 },
+    () => [3, 2, 1, 'survey-vs.-experiment'],
+  ))
+  assert.deepEqual(calls.filter(c => c.type === 'tlda-slide-goto').map(c => [c.indexh, c.indexv]), [[2, 1]])
+})
+
+test('native capture refuses a slide address whose id changed', async () => {
+  const runtimeSlides = [
+    { index: 0, indexh: 2, indexv: 1, id: 'different-slide', contentHeight: 500 },
+  ]
+  await assert.rejects(run({
+    captureHold: true,
+    captureSlides: [3],
+    captureSlideMap: [{ slideIndex: 3, indexh: 2, indexv: 1, id: 'survey-vs.-experiment' }],
+  }, -1, false, false, runtimeSlides), /clone reported "different-slide"/)
 })
 
 test('unsolicited fragment reports cannot complete an addressed navigation command', async () => {

@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 10
+export const WALK_VERSION = 11
 
 export interface LinearLayoutRect {
   left: number
@@ -183,6 +183,14 @@ export interface LinearizeProgress {
   totalSlides: number
   frame: number
   totalFrames: number
+}
+
+/** A static deck slide selected for native capture, keyed to Reveal's address. */
+export interface LinearizeCaptureSlideAddress {
+  slideIndex: number
+  indexh: number
+  indexv: number
+  id: string
 }
 
 interface ExtentSlide {
@@ -460,7 +468,7 @@ async function waitForRelease(key: number): Promise<void> {
 
 export async function collectDeckLinear(
   deckSrc: string,
-  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean; captureSlides?: number[]; captureFrames?: number[] } = {},
+  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean; captureSlides?: number[]; captureFrames?: number[]; captureSlideMap?: LinearizeCaptureSlideAddress[] } = {},
 ): Promise<LinearDeck> {
   const shapeId = `linearize-${Date.now().toString(36)}`
   const hold = opts.captureHold === true
@@ -501,7 +509,44 @@ export async function collectDeckLinear(
     if (slides.length === 0) fail('clone reported no slides')
     const wantedSlides = hold && opts.captureSlides ? new Set(opts.captureSlides) : null
     const wantedFrames = hold && opts.captureFrames ? new Set(opts.captureFrames) : null
-    if (wantedSlides && [...wantedSlides].some(n => !Number.isInteger(n) || n < 1 || n > slides.length)) fail('requested slide is absent from clone extent')
+    const captureSlideByRuntimeIndex = new Map<number, LinearizeCaptureSlideAddress>()
+    if (hold && opts.captureSlideMap) {
+      const seenSlideIndices = new Set<number>()
+      const seenAddresses = new Set<string>()
+      for (const address of opts.captureSlideMap) {
+        if (!Number.isInteger(address.slideIndex) || address.slideIndex < 1
+          || !Number.isInteger(address.indexh) || address.indexh < 0
+          || !Number.isInteger(address.indexv) || address.indexv < 0
+          || typeof address.id !== 'string') {
+          fail('capture slide map contains an invalid slide address')
+        }
+        const addressKey = `${address.indexh}:${address.indexv}`
+        if (seenSlideIndices.has(address.slideIndex) || seenAddresses.has(addressKey)) {
+          fail(`capture slide map repeats slide ${address.slideIndex} or Reveal address h${address.indexh}v${address.indexv}`)
+        }
+        seenSlideIndices.add(address.slideIndex)
+        seenAddresses.add(addressKey)
+        const atAddress = slides.flatMap((slide, runtimeIndex) =>
+          slide.indexh === address.indexh && (slide.indexv || 0) === address.indexv
+            ? [{ slide, runtimeIndex }]
+            : [])
+        if (atAddress.length === 0) {
+          fail(`requested slide ${address.slideIndex} at Reveal address h${address.indexh}v${address.indexv} is absent from clone extent`)
+        }
+        if (atAddress.length > 1) {
+          fail(`requested slide ${address.slideIndex} at Reveal address h${address.indexh}v${address.indexv} is ambiguous in clone extent`)
+        }
+        const match = atAddress[0]
+        if (match.slide.id !== address.id) {
+          fail(`requested slide ${address.slideIndex} at Reveal address h${address.indexh}v${address.indexv} has id ${JSON.stringify(address.id)}, but clone reported ${JSON.stringify(match.slide.id)}`)
+        }
+        captureSlideByRuntimeIndex.set(match.runtimeIndex, address)
+      }
+      if (wantedSlides && [...wantedSlides].some(n => !seenSlideIndices.has(n))) {
+        fail('requested slide is absent from capture slide map')
+      }
+    }
+    if (wantedSlides && !opts.captureSlideMap && [...wantedSlides].some(n => !Number.isInteger(n) || n < 1 || n > slides.length)) fail('requested slide is absent from clone extent')
     if (wantedFrames && [...wantedFrames].some(n => !Number.isInteger(n) || n < 1)) fail('invalid requested capture frame')
     // Hold mode only: size the clone to the tallest slide so every captured
     // state fits the viewport whole. Widths never change here (the bridge
@@ -521,9 +566,12 @@ export async function collectDeckLinear(
     let title = ''
     for (let s = 0; s < slides.length; s++) {
       checkAborted()
-      if (wantedSlides && !wantedSlides.has(s + 1)) continue
+      const address = hold && opts.captureSlideMap ? captureSlideByRuntimeIndex.get(s) : undefined
+      if (hold && opts.captureSlideMap && !address) continue
+      const captureSlideIndex = address?.slideIndex ?? s + 1
+      if (wantedSlides && !wantedSlides.has(captureSlideIndex)) continue
       const slide = slides[s]
-      slideNumber = s + 1
+      slideNumber = captureSlideIndex
       frameNumber = 0
       // Hold mode only: ask the clone to scroll the addressed slide into its
       // own viewport (the flag is walk-only; the live navigator never sends
@@ -559,7 +607,7 @@ export async function collectDeckLinear(
           if (!title && measured.blocks.length > 0) title = measured.blocks[0].text
           const figures = hold ? [] : await stage('figures', () => collectFigures(driver))
           frames.push({
-            slideIndex: s + 1,
+            slideIndex: captureSlideIndex,
             indexh: slide.indexh,
             indexv: slide.indexv,
             slideId: slide.id,
@@ -581,7 +629,7 @@ export async function collectDeckLinear(
             const entry: LinearizeCaptureFrame = {
               key: frames.length,
               walkVersion: WALK_VERSION,
-              slideIndex: s + 1,
+              slideIndex: captureSlideIndex,
               indexh: slide.indexh,
               indexv: slide.indexv,
               slideId: slide.id,
@@ -741,6 +789,19 @@ export function isLinearizeCaptureRequested(): boolean {
   }
 }
 
+function captureSlideMapFromQuery(): LinearizeCaptureSlideAddress[] | undefined {
+  const raw = new URLSearchParams(window.location.search).get('captureSlideMap')
+  if (raw === null) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    fail('capture slide map is not valid JSON')
+  }
+  if (!Array.isArray(parsed)) fail('capture slide map is not an array')
+  return parsed as LinearizeCaptureSlideAddress[]
+}
+
 /** Hand over the file: the blob-anchor download, Safari-safe revocation. */
 export function downloadLinearFile(filename: string, html: string): void {
   const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
@@ -788,6 +849,7 @@ export async function runQueryTriggeredLinearize(deckSrc: string, deckName: stri
       ...(captureHold ? {
         captureSlides: new URLSearchParams(window.location.search).get('captureSlides')?.split(',').map(Number),
         captureFrames: new URLSearchParams(window.location.search).get('captureFrames')?.split(',').map(Number),
+        captureSlideMap: captureSlideMapFromQuery(),
       } : {}),
     })
     const filename = linearizeFilename(deckName)

@@ -192,6 +192,11 @@ async function main() {
   const parsed = parseRevealSlides(deckHtml)
   if (!parsed.slides.length) fail(outDir, 'served deck HTML has no slides')
   const metaByIndex = new Map(parsed.slides.map(s => [s.index + 1, s]))
+  const captureSlideMap = wanted.map(slideIndex => {
+    const slide = metaByIndex.get(slideIndex)
+    if (!slide) fail(outDir, `requested slide ${slideIndex} is absent from served deck HTML`)
+    return { slideIndex, indexh: slide.indexh, indexv: slide.indexv, id: slide.id }
+  })
 
   // Lazy browser: nothing above this line touches playwright.
   const { chromium } = await import('playwright')
@@ -222,7 +227,7 @@ async function main() {
       localStorage.setItem('tlda-theme-family', '')
       localStorage.setItem('tlda-color-scheme', 'light')
     })
-    const appUrl = `${server.replace(/\/$/, '')}/?project=${encodeURIComponent(project)}&linearize=1&captureHold=1&captureSlides=${wanted.join(',')}${wantedFrames ? `&captureFrames=${wantedFrames.join(',')}` : ''}${token ? `&token=${encodeURIComponent(token)}` : ''}`
+    const appUrl = `${server.replace(/\/$/, '')}/?project=${encodeURIComponent(project)}&linearize=1&captureHold=1&captureSlides=${wanted.join(',')}&captureSlideMap=${encodeURIComponent(JSON.stringify(captureSlideMap))}${wantedFrames ? `&captureFrames=${wantedFrames.join(',')}` : ''}${token ? `&token=${encodeURIComponent(token)}` : ''}`
     // Pin pixels to the bytes that rendered them: record every response the
     // page loads. The deck HTML responses must all equal the pinned prefetch
     // hash (a rebuild between prefetch and load fails the run instead of
