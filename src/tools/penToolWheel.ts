@@ -1,6 +1,5 @@
 import type { Editor } from 'tldraw'
 import { getPref } from '../preferences'
-import { CROSS_ROWS, ZONE_HIGHLIGHT_MASK_URL, ZONE_PENCIL_MASK_URL } from '../highlighterSlots'
 import { distance, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
 
 /** tldraw's small highlighter stroke width, in page px: the highlight shape's
@@ -35,20 +34,6 @@ export const WHEEL_TARGETS: { tool: WheelTool; dx: number; dy: number }[] = [
   { tool: 'select', dx: 0, dy: 1 },
   { tool: 'draw', dx: -1, dy: 0 },
 ]
-
-/** How a target looks: exactly as its dot in the HighlighterSlider cross. The
- * eraser and Browse are rings with their icon in the row's color; pen and
- * highlighter are filled with the active color and carry the white
- * overlay-blended tool icon. */
-export function wheelDotLook(tool: WheelTool, colorId: string) {
-  if (tool === 'eraser' || tool === 'select') {
-    const slot = CROSS_ROWS.find(s => s.id === tool)!
-    const color = slot.color || '#888'
-    return { fill: 'none', ring: color as string | null, maskUrl: slot.svgIcon!, iconColor: color, blend: 'normal' as 'overlay' | 'normal' }
-  }
-  const fill = CROSS_ROWS.find(s => s.id === colorId)?.color ?? '#ffc940'
-  return { fill, ring: null as string | null, maskUrl: tool === 'draw' ? ZONE_PENCIL_MASK_URL : ZONE_HIGHLIGHT_MASK_URL, iconColor: 'white', blend: 'overlay' as 'overlay' | 'normal' }
-}
 
 export function wheelRadius(zoom: number) {
   return Math.max(penToolWheel.minRadiusPx, penToolWheel.radiusWidths * SMALL_HIGHLIGHT_WIDTH * zoom)

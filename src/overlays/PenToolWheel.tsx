@@ -1,25 +1,24 @@
 import { useSyncExternalStore } from 'react'
-import { useEditor, useValue } from 'tldraw'
-import { CrossDot } from '../shapes/HighlighterSliderShape'
-import { penToolWheel, penToolWheelView, wheelDotLook, WHEEL_TARGETS } from '../tools/penToolWheel'
+import { BROWSE_ICON_URL, TLDRAW_ICON_BASE } from '../highlighterSlots'
+import { penToolWheel, penToolWheelView, WHEEL_TARGETS, type WheelTool } from '../tools/penToolWheel'
 
-// The slider's dot is 14 px and 20 px when it is the pick; these are the same
-// dots at twice the size, for a Pencil.
-const DOT_SIZE = 28
-const PICK_SIZE = 40
+const ICONS: Record<WheelTool, string> = {
+  eraser: `${TLDRAW_ICON_BASE}#tool-eraser`,
+  highlight: `${TLDRAW_ICON_BASE}#tool-highlight`,
+  select: BROWSE_ICON_URL,
+  draw: `${TLDRAW_ICON_BASE}#tool-pencil`,
+}
+const ICON_SIZE = 28
+const DOT = 6
 
 /** The circle of tools shown while the pen is held still. Ghosted and inactive
- * after the first half second; solid, with its four tools, after the second.
- * Its tools are the HighlighterSlider's dots. */
+ * after the first half second; solid, with its four tools, after the second. */
 export function PenToolWheel() {
-  const editor = useEditor()
   const view = useSyncExternalStore(penToolWheelView.subscribe, penToolWheelView.get)
-  const colorId = useValue('pen-wheel-color', () =>
-    (editor.getInstanceState().stylesForNextShape?.['tldraw:color'] as string) || 'yellow', [editor])
   if (!view) return null
   const { phase, x, y, radius, current, hover } = view
   const solid = phase === 'solid'
-  const pick = hover ?? current
+  const mid = radius
   return (
     <div
       aria-hidden="true"
@@ -32,19 +31,25 @@ export function PenToolWheel() {
         transition: `opacity ${phase === 'closing' ? 150 : 250}ms ease`,
       }}
     >
-      {WHEEL_TARGETS.map(({ tool, dx, dy }) => {
-        const look = wheelDotLook(tool, colorId)
-        const picked = tool === pick
-        return (
-          <div key={tool} style={{
-            position: 'absolute', left: radius + dx * radius - PICK_SIZE / 2, top: radius + dy * radius - PICK_SIZE / 2,
-            width: PICK_SIZE, height: PICK_SIZE, display: 'flex', alignItems: 'center', justifyContent: 'center',
-            opacity: solid ? 1 : 0, transition: `opacity ${penToolWheel.iconFadeMs}ms ease`,
-          }}>
-            <CrossDot size={picked ? PICK_SIZE : DOT_SIZE} opacity={picked ? 0.9 : 0.25} {...look} />
-          </div>
-        )
-      })}
+      {WHEEL_TARGETS.map(({ tool, dx, dy }) => (
+        <div key={tool} style={{
+          position: 'absolute', left: mid + dx * radius - ICON_SIZE / 2, top: mid + dy * radius - ICON_SIZE / 2,
+          width: ICON_SIZE, height: ICON_SIZE, opacity: solid ? 1 : 0,
+          transition: `opacity ${penToolWheel.iconFadeMs}ms ease, transform 80ms ease`,
+          transform: hover === tool ? 'scale(1.25)' : 'none',
+          background: hover === tool ? '#1d1d1d' : '#555',
+          WebkitMaskImage: `url("${ICONS[tool]}")`, maskImage: `url("${ICONS[tool]}")`,
+          WebkitMaskSize: 'contain', maskSize: 'contain', WebkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat',
+          WebkitMaskPosition: 'center', maskPosition: 'center',
+        }} />
+      ))}
+      {current && WHEEL_TARGETS.filter(t => t.tool === current).map(({ tool, dx, dy }) => (
+        <div key={`dot-${tool}`} style={{
+          position: 'absolute', width: DOT, height: DOT, borderRadius: '50%', background: '#1d1d1d',
+          left: mid + dx * (radius - ICON_SIZE * 0.9) - DOT / 2, top: mid + dy * (radius - ICON_SIZE * 0.9) - DOT / 2,
+          opacity: solid ? 1 : 0, transition: `opacity ${penToolWheel.iconFadeMs}ms ease`,
+        }} />
+      ))}
     </div>
   )
 }
