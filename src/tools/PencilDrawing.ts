@@ -1,5 +1,4 @@
 import { DrawShapeTool, type Editor, type StateNode, type TLDrawShape, type TLHighlightShape, type TLPointerEventInfo } from 'tldraw'
-import { beginPenToolWheel } from './penToolWheel'
 import { beginPencilErase, distance, isPlainPencil, pencilHoldGestures, rememberDrawingTool, PENCIL_HOLD_MS, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
 
 const Drawing = DrawShapeTool.children().find(child => child.id === 'drawing')! as unknown as {
@@ -26,7 +25,6 @@ export class PencilDrawing extends Drawing {
   private origin = { x: 0, y: 0 }
   private moved = false
   private holdTimer?: ReturnType<typeof setTimeout>
-  private wheel?: ReturnType<typeof beginPenToolWheel>
 
   override onEnter(info: TLPointerEventInfo) {
     super.onEnter(info)
@@ -39,16 +37,6 @@ export class PencilDrawing extends Drawing {
       this.removeProvisionalInk()
       beginPencilErase(this.editor, this.down)
     }, PENCIL_HOLD_MS)
-    // A one-second motionless hold opens the tool wheel. Ink has been going
-    // since pen-down; at that point the provisional stroke is removed and the
-    // pen leaves this tool. Moving first keeps the stroke exactly as drawn.
-    if (this.down) this.wheel = beginPenToolWheel(this.editor, {
-      pointerId: this.down.pointerId,
-      start: { x: this.down.point.x, y: this.down.point.y },
-      sources: [window],
-      toScreen: e => ({ x: e.clientX, y: e.clientY }),
-      onSolid: () => this.cancelPencil(),
-    })
     window.addEventListener('blur', this.onBlur)
     document.addEventListener('visibilitychange', this.onVisibility)
     window.addEventListener('pointercancel', this.onPointerLost, true)
@@ -89,9 +77,6 @@ export class PencilDrawing extends Drawing {
 
   override onExit() {
     clearTimeout(this.holdTimer)
-    // A solid wheel outlives this tool: it removed the ink and exited on purpose.
-    if (!this.wheel?.isSolid()) this.wheel?.cancel()
-    this.wheel = undefined
     this.down = undefined
     window.removeEventListener('blur', this.onBlur)
     document.removeEventListener('visibilitychange', this.onVisibility)

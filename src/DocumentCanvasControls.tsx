@@ -8,7 +8,6 @@ import { PhoneOverlay, HighlighterButton, SemanticHighlightPill, VoiceNoteButton
 import { RecognizeButton } from './overlays/RecognizeButton'
 import { HighlighterSlider } from './shapes/HighlighterSliderShape'
 import { ToolNameHud } from './overlays/ToolNameHud'
-import { PenToolWheel } from './overlays/PenToolWheel'
 import { ChromeConditions } from './chrome/ChromeConditions'
 import type { SvgDocument } from './svgDocumentLoader'
 
@@ -37,7 +36,7 @@ export function DocumentCanvasControls({ document, panel, attention, version, fl
     <SemanticHighlightPill />
     {attention}
     <RecognizeButton />
-    {panels}{agentPill}<HighlighterSlider /><ToolNameHud /><PenToolWheel />
+    {panels}{agentPill}<HighlighterSlider /><ToolNameHud />
     {version}
     {fleetGuides}
     <ChromeConditions />
