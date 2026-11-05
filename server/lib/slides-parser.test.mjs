@@ -110,3 +110,24 @@ test('non-deck html yields no slides', () => {
   const { slides } = parseRevealSlides(`<html><body><main><h1>No</h1></main></body></html>`)
   assert.deepEqual(slides, [])
 })
+
+// The manifest is reveal's page list. Reveal's scroll view builds a page for
+// every section it keeps, and it drops only `data-visibility="hidden"` ones.
+// A slide whose content is a `::: {.hidden}` div is kept, so it is counted:
+// skipping it put every later rect one page left of its slide on
+// nsw-identification-nov03 (Advance stepped the next slide's fragments; the
+// 32-height extent never matched the 31-rect layout, so tall slides clipped).
+test('hidden-div slides are counted like reveal counts them; visibility-hidden slides are not', () => {
+  const deck = DECK.replace(
+    '<section id="plain"',
+    '<section class="slide level2 scrollable"><div class="hidden"><div class="cell">setup</div></div></section>\n' +
+    '<section id="gone" class="slide level2" data-visibility="hidden"><h2>Gone</h2></section>\n' +
+    '<section id="plain"',
+  ).replace(
+    '<section id="v-two"',
+    '<section id="v-gone" class="slide level2" data-visibility="hidden"><h2>V Gone</h2></section>\n<section id="v-two"',
+  )
+  const { slides } = parseRevealSlides(deck)
+  assert.deepEqual(slides.map(s => s.id), ['title-slide', '', 'plain', 'grouped', 'v-one', 'v-two'])
+  assert.deepEqual(slides.map(s => [s.indexh, s.indexv]), [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [4, 1]])
+})

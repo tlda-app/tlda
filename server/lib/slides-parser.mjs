@@ -211,14 +211,22 @@ export function parseRevealSlides(html) {
 
       if (depth === 1) {
         if (isSlide) {
+          // Skip only what reveal drops, and before it takes an address: a
+          // `{visibility="hidden"}` slide is removed from the DOM at reveal
+          // init, so it has no scroll page and later slides shift down. A
+          // slide whose content is a `::: {.hidden}` div stays a page: reveal's
+          // scroll view keeps every remaining section, so the manifest must
+          // count it or every rect after it lands one page to the left of its
+          // slide. Measured on nsw-identification-nov03: 31 entries against 32
+          // pages, Advance stepping the fragments of the slide to the right of
+          // the one on screen, and the 32-height extent never matching the
+          // 31-rect layout, so tall slides were fitted at the authored height.
+          if (/\bdata-visibility\s*=\s*["']hidden["']/i.test(attrs)) continue
           // Standalone horizontal slide
           indexh++
           indexv = 0
           inWrapper = false
           const afterSection = content.slice(event.pos, event.pos + 2000)
-          // Skip Quarto hidden macro-definition slides (content is only <div class="hidden">)
-          const afterTag = afterSection.replace(/^<section[^>]*>\s*/, '')
-          if (/^<div class="hidden">/.test(afterTag)) continue
           let title = ''
           const h1Match = afterSection.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/)
           if (h1Match) title = h1Match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
@@ -230,7 +238,8 @@ export function parseRevealSlides(html) {
           inWrapper = true
         }
       } else if (depth === 2 && inWrapper && isSlide) {
-        // Vertical sub-slide within a wrapper
+        // Vertical sub-slide within a wrapper; a hidden one has no page either.
+        if (/\bdata-visibility\s*=\s*["']hidden["']/i.test(attrs)) continue
         const afterSection = content.slice(event.pos, event.pos + 2000)
         let title = ''
         const h1Match = afterSection.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/)
