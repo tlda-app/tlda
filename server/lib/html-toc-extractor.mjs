@@ -5,12 +5,13 @@
  * Usage: node server/lib/html-toc-extractor.mjs <project-name>
  */
 
-import { readFileSync, writeFileSync, existsSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, statSync } from 'fs'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const PROJECTS_DIR = join(__dirname, '..', 'projects')
+const HTML_TOC_HEADING_CACHE = new Map()
 
 function stripHtmlTags(html) {
   return html.replace(/<[^>]+>/g, '').trim()
@@ -166,6 +167,14 @@ export function extractHtmlToc(outputDir, providedPageInfo = null) {
       throw new Error(`[toc] ${pageInfoPath} declares ${entry.file}, but ${htmlPath} was not produced`)
     }
 
+    const st = statSync(htmlPath, { throwIfNoEntry: false })
+    const cacheKey = st ? `${htmlPath}:${st.mtimeMs}:${st.size}:${i + 1}:${entry.title || ''}:${entry.tocLevel || ''}:${inPart ? chapterNum : 0}` : null
+    if (cacheKey && HTML_TOC_HEADING_CACHE.has(cacheKey)) {
+      const cached = HTML_TOC_HEADING_CACHE.get(cacheKey)
+      toc.push(...cached)
+      continue
+    }
+
     const html = readFileSync(htmlPath, 'utf8')
 
     // Build display title for the TOC entry. The position prefix comes off
@@ -179,6 +188,10 @@ export function extractHtmlToc(outputDir, providedPageInfo = null) {
     }
 
     const headings = extractHeadings(html, i + 1, displayTitle, entry.tocLevel) // 1-indexed
+    if (cacheKey) {
+      if (HTML_TOC_HEADING_CACHE.size > 500) HTML_TOC_HEADING_CACHE.clear()
+      HTML_TOC_HEADING_CACHE.set(cacheKey, headings)
+    }
     console.log(`  ${entry.file}: ${headings.length} headings`)
     toc.push(...headings)
   }

@@ -99,7 +99,7 @@ import {
   unlinkPidfileIfOwnPid,
 } from '../agent-runtime/daemon-guards.mjs'
 import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
-import { inspectCompletedBookItem, editCompletedBookItem, auditServerSourceHead } from '../daemon/completed-book-item.mjs'
+import { inspectCompletedBookItem, closeCompletedBookItem, editCompletedBookItem, auditServerSourceHead } from '../daemon/completed-book-item.mjs'
 import { createGitProjectSync } from '../daemon/git-project-sync.mjs'
 import { createDaemonGitExecutor } from '../daemon/git-executor.mjs'
 import { rebuildLinkedProject } from '../daemon/project-rebuild.mjs'
@@ -569,6 +569,7 @@ jsonlIngestor = createJsonlIngestor({
   permissionLedger,
   bufferActivity,
   getAdmit: () => admitEvidence,
+  onWatcherCaughtUp: agentId => agentStatus?.armAgent?.(agentId),
   bufferHistoricalActivity,
   // Evaluated per backfill batch, long after module evaluation -- the closure
   // over brokerLink (declared below) is safe for the same reason sendMsg is.
@@ -1349,7 +1350,7 @@ const agentStatus = createAgentStatus({
 })
 
 function isAgyAgent(agentId) {
-  return permissionLedger.get(agentId)?.sessionKind === 'agy'
+  return permissionLedger.getProcessBindingSummary(agentId, `${MACHINE_ID}:${ACTIVE_ENV}`)?.sessionKind === 'agy'
 }
 
 // Process liveness: the daemon decides, the server writes down. Every bound
@@ -1389,8 +1390,7 @@ const admitEvidence = createEvidenceAdmission({ liveness: agentLiveness, activit
 const remoteEvidence = createRemoteEvidence({
   log,
   admit: admitEvidence,
-  isBound: agentId => permissionLedger.listProcessBindingSummaries().some(row =>
-    row.id === agentId && row.daemonKey === `${MACHINE_ID}:${ACTIVE_ENV}`),
+  isBound: agentId => Boolean(permissionLedger.getProcessBindingSummary(agentId, `${MACHINE_ID}:${ACTIVE_ENV}`)),
 })
 
 const promptPlan = createPromptPlan({
@@ -1638,7 +1638,7 @@ async function mintProcessConfirmedDead(facts) {
 // so a restart re-emitting is harmless (acknowledged without re-notice).
 const neverJoinedEmitted = new Set()
 
-async function examineOneNeverJoinedRow(facts, source) {
+async function examineOneNeverJoinedRow(facts, source, liveSessionSet = null) {
   // Precondition repair, once per row: rows bound before the sessionless
   // location bind carry a grant-only ledger row the machine cannot observe.
   // Completing the binding is what makes the machine reading below exist;
@@ -1666,20 +1666,25 @@ async function examineOneNeverJoinedRow(facts, source) {
   return examineNeverJoinedRow({
     facts,
     livenessState: agentId => agentLiveness.stateFor(agentId),
-    resolveIdentity: lateResolver ? async row => lateResolver({
-      agent: {
-        id: row.fleetId || null,
-        friendly_name: row.friendlyName || null,
-        session_id: row.sessionId || row.provisionalSessionId || null,
-        cwd: row.processState?.cwd || row.launchRecipe?.cwd || null,
-        registered_at: row.createdAt || null,
-      },
-      tmuxSession: row.processState?.tmux_session || null,
-      tmuxArgs: TMUX_ARGS,
-      tmuxSocket: TMUX_SOCKET,
-      projectsBase: claudeProjectsBaseForConfig(row.launchRecipe?.config || {}),
-      processOwnedOnly: true,
-    }) : null,
+    resolveIdentity: lateResolver ? async row => {
+      const tmuxSession = row.processState?.tmux_session || null
+      if (liveSessionSet && tmuxSession && !liveSessionSet.has(tmuxSession)) return null
+      const full = row.launchRecipe ? row : (mintStore.get(row.mintId) || row)
+      return lateResolver({
+        agent: {
+          id: full.fleetId || null,
+          friendly_name: full.friendlyName || null,
+          session_id: full.sessionId || full.provisionalSessionId || null,
+          cwd: full.processState?.cwd || full.launchRecipe?.cwd || null,
+          registered_at: full.createdAt || null,
+        },
+        tmuxSession,
+        tmuxArgs: TMUX_ARGS,
+        tmuxSocket: TMUX_SOCKET,
+        projectsBase: claudeProjectsBaseForConfig(full.launchRecipe?.config || {}),
+        processOwnedOnly: true,
+      })
+    } : null,
     adoptIdentity: session => daemonMintCore.recordSession(facts.mintId, session),
     emit: msg => sendMsg(msg),
     emitted: neverJoinedEmitted,
@@ -1696,11 +1701,16 @@ async function sweepNeverJoinedMints() {
     log.warn(`never-joined sweep failed to list mints: ${error?.message || error}`)
     return
   }
+  let liveSessionSet = null
+  try {
+    const listed = await listSessionNames({ tmuxSocket: TMUX_SOCKET })
+    if (listed.probed) liveSessionSet = new Set(listed.names)
+  } catch { /* fallback to per-row probe */ }
   let emitted = 0
   let joined = 0
   for (const facts of rows) {
     try {
-      const verdict = await examineOneNeverJoinedRow(facts, 'daemon-never-joined-sweep')
+      const verdict = await examineOneNeverJoinedRow(facts, 'daemon-never-joined-sweep', liveSessionSet)
       if (verdict === 'absent' || verdict === 'leaked-alive') emitted += 1
       else if (verdict === 'joined') joined += 1
     } catch (error) {
@@ -2514,8 +2524,10 @@ machineRpc.register({
   },
   'project-course-location': ({ project, courseProject }) => courseSourceLocation(
     sourceSync.getSourceDir(project), sourceSync.getSourceDir(courseProject)),
-  'project-book-completion': ({ project, book, acceptedRevision }) =>
-    inspectCompletedBookItem({ project, book, acceptedRevision, sourceSync }),
+  'project-book-completion': ({ project, book, acceptedRevision, mergeIntoMain = true }) =>
+    inspectCompletedBookItem({ project, book, acceptedRevision, sourceSync, mergeIntoMain }),
+  'project-book-completion-close': ({ project, completedBook }) =>
+    closeCompletedBookItem({ project, completedBook, sourceSync, unlinkSource: rpcUnlinkProjectSource }),
   'project-book-edit': ({ itemProject, completedBook, projectMetadata }) =>
     editCompletedBookItem({ project: itemProject, completedBook, projectMetadata, sourceSync, linkSource: rpcLinkProjectSource }),
   'project-source-rename-directory': rpcRenameProjectDirectory,

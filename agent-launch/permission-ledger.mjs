@@ -544,6 +544,9 @@ export class PermissionLedger {
         source = excluded.source
     `)
     this._markDead = this.db.prepare('UPDATE permission_grants SET dead = 1, died_at = ? WHERE id = ? AND dead = 0')
+    this._totalChanges = this.db.prepare('SELECT total_changes()').pluck()
+    this._bindingSummariesCache = null
+    this._bindingSummariesCacheVersion = null
     this._worker = null
     this._nextRequestId = 1
     this._pending = new Map()
@@ -573,7 +576,14 @@ export class PermissionLedger {
   // (bin/fleet-daemon.mjs reads `binding.permissionGrant` when it adopts a
   // session), so it must never be moved to this read.
   listProcessBindingSummaries() {
-    return this._listBindings.all().map(row => this.parseBindingRow(row))
+    const version = `${this._totalChanges.get()}:${this.db.pragma('data_version', { simple: true })}`
+    if (this._bindingSummariesCache && this._bindingSummariesCacheVersion === version) {
+      return this._bindingSummariesCache.map(row => ({ ...row }))
+    }
+    const rows = this._listBindings.all().map(row => this.parseBindingRow(row))
+    this._bindingSummariesCache = rows
+    this._bindingSummariesCacheVersion = version
+    return rows.map(row => ({ ...row }))
   }
 
   getProcessBinding(id, daemonKey) {

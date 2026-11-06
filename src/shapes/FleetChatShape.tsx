@@ -3450,6 +3450,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
     htmlLength: html.length,
   }), [html, postProcess, itemKey])
   const divRef = useRef<HTMLDivElement>(null)
+  const reportedActivityIdsRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
     recordChatRenderProbe('row-mount', itemKey, { htmlLength: html.length })
@@ -3466,16 +3467,25 @@ const ChatMessageRow = memo(function ChatMessageRow({
     const el = divRef.current
     if (!el) return
     const mountedAtMs = Date.now()
+    const reportedIds = reportedActivityIdsRef.current
+    const newlyRendered: Array<{ from?: string; _dbId?: string; timestamp?: string }> = []
     el.querySelectorAll<HTMLElement>('.chat-activity-card').forEach(card => {
       if (!card.dataset.browserMountedAtMs) {
         card.dataset.browserMountedAtMs = String(mountedAtMs)
-        recordBrowserActivityRendered(ACTIVITY_DELIVERY_STAGES.BROWSER_RENDERED, [{
+      }
+      const cardKey = card.dataset.msgId || `${card.dataset.agent || ''}:${card.dataset.ts || ''}`
+      if (!reportedIds.has(cardKey)) {
+        reportedIds.add(cardKey)
+        newlyRendered.push({
           from: card.dataset.agent,
           _dbId: card.dataset.msgId,
           timestamp: card.dataset.ts,
-        }], 1)
+        })
       }
     })
+    if (newlyRendered.length > 0) {
+      recordBrowserActivityRendered(ACTIVITY_DELIVERY_STAGES.BROWSER_RENDERED, newlyRendered, newlyRendered.length)
+    }
     const expanded = expandedRowsRef.current
     // A thread's rows arrive after its read resolves, so the same restore runs
     // again once the view has drawn them.

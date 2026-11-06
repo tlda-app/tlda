@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { inspectCompletedBookItem, editCompletedBookItem } from './completed-book-item.mjs'
+import { inspectCompletedBookItem, closeCompletedBookItem, editCompletedBookItem } from './completed-book-item.mjs'
 import { buildTreeMessageBody } from '../shared/build-tree-trailers.mjs'
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
@@ -149,4 +149,42 @@ test('Edit refuses a conflicting clean branch without switching or deleting it',
   await assert.rejects(i.edit(completed), /different checkout or branch; it was preserved/)
   assert.equal(git(i.checkout, 'symbolic-ref', '--short', 'HEAD'), 'other-work')
   assert.equal(git(i.course, 'show-ref'), refs)
+})
+
+test('completion with mergeIntoMain merges into main, closeCompletedBookItem removes worktree and branch, and Edit recreates both', async t => {
+  const i = item(t)
+  const completed = await inspectCompletedBookItem({
+    project: 'chapter',
+    book: 'book',
+    acceptedRevision: i.acceptedRevision,
+    sourceSync: i.sourceSync,
+    mergeIntoMain: true,
+  })
+  assert.equal(completed.revision, i.itemHead)
+  assert.equal(git(i.course, 'rev-parse', 'refs/heads/main'), i.itemHead)
+
+  // Write generated Quarto output directories that predate .gitignore; close should clean them and remove the worktree.
+  mkdirSync(join(i.checkout, '_book'), { recursive: true })
+  writeFileSync(join(i.checkout, '_book', 'index.html'), '<h1>built</h1>\n')
+  mkdirSync(join(i.checkout, '_freeze'), { recursive: true })
+  writeFileSync(join(i.checkout, '_freeze', 'data.json'), '{}')
+
+  const closed = await closeCompletedBookItem({
+    project: 'chapter',
+    completedBook: completed,
+    sourceSync: i.sourceSync,
+    unlinkSource: async ({ project }) => { i.bindings.delete(project) },
+  })
+  assert.equal(closed.ok, true)
+  assert.equal(i.bindings.has('chapter'), false)
+  assert.throws(() => readFileSync(join(i.checkout, 'chapter.qmd')), /ENOENT/)
+  assert.throws(() => git(i.course, 'show-ref', '--verify', 'refs/heads/tlda/chapter'))
+
+  // Edit recreates the deleted branch at completed.revision and restores the worktree and binding.
+  const result = await i.edit(completed)
+  assert.equal(result.project, 'chapter')
+  assert.equal(i.bindings.get('chapter'), i.checkout)
+  assert.equal(git(i.checkout, 'symbolic-ref', '--short', 'HEAD'), 'tlda/chapter')
+  assert.equal(git(i.checkout, 'rev-parse', 'HEAD'), i.itemHead)
+  assert.equal(readFileSync(join(i.checkout, 'chapter.qmd'), 'utf8'), '# Finished chapter\n')
 })

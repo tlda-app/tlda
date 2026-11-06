@@ -518,6 +518,9 @@ export class FleetStore {
       CREATE INDEX IF NOT EXISTS idx_events_activity_operation_id
         ON events(json_extract(metadata, '$.client_operation_id'), id)
         WHERE type = 'activity';
+      CREATE INDEX IF NOT EXISTS idx_events_amend_target
+        ON events(json_extract(metadata, '$.amends'), id DESC)
+        WHERE type = 'amend';
       CREATE TABLE IF NOT EXISTS transport_operations (
         operation_id TEXT PRIMARY KEY,
         operation_type TEXT NOT NULL,
@@ -4919,6 +4922,54 @@ export class FleetStore {
     return row ? this._hydrateAgent(row) : null;
   }
 
+  resolveHumanByToken(token) {
+    const raw = String(token || '').trim();
+    if (!raw) return null;
+    if (raw.startsWith('fleet:')) {
+      const row = this._getAgent.get(raw);
+      return row && row.human && !row.dead ? this._hydrateAgent(row) : null;
+    }
+    const clean = raw.toLowerCase().replace(/^@/, '');
+    const byName = this.getLiveHumanByFriendlyName(clean);
+    if (byName) return byName;
+    const byId = this._getAgent.get(`fleet:${clean}`);
+    return byId && byId.human && !byId.dead ? this._hydrateAgent(byId) : null;
+  }
+
+  resolveMostRecentSpokenHuman(agentId, candidateHumanIds = []) {
+    const caller = String(agentId || '').trim();
+    const candidates = (Array.isArray(candidateHumanIds) ? candidateHumanIds : [])
+      .map(id => String(id || '').trim())
+      .filter(Boolean);
+    if (!caller || candidates.length === 0) return null;
+    const placeholders = candidates.map(() => '?').join(',');
+    const outRow = this.db.prepare(`
+      SELECT r.agent_id AS human_id, e.timestamp AS ts, e.id AS event_id
+      FROM events e
+      JOIN recipients r ON r.event_id = e.id
+      WHERE e.from_id = ?
+        AND e.type IN ('chat', 'amend', 'delegate', 'report')
+        AND r.agent_id IN (${placeholders})
+      ORDER BY e.timestamp DESC, e.id DESC
+      LIMIT 1
+    `).get(caller, ...candidates);
+    const inRow = this.db.prepare(`
+      SELECT e.from_id AS human_id, r.timestamp AS ts, e.id AS event_id
+      FROM recipients r
+      JOIN events e ON e.id = r.event_id
+      WHERE r.agent_id = ?
+        AND e.from_id IN (${placeholders})
+        AND e.type IN ('chat', 'amend', 'delegate', 'report')
+      ORDER BY r.timestamp DESC, e.id DESC
+      LIMIT 1
+    `).get(caller, ...candidates);
+    if (outRow && inRow) {
+      if (outRow.ts !== inRow.ts) return outRow.ts > inRow.ts ? outRow.human_id : inRow.human_id;
+      return (outRow.event_id || 0) >= (inRow.event_id || 0) ? outRow.human_id : inRow.human_id;
+    }
+    return outRow?.human_id || inRow?.human_id || null;
+  }
+
   // Is this live name held by somebody other than `excludeId`? Narrower than
   // checkNameAvailable on purpose: that gate also rejects pseudo-labels and
   // names colliding with another agent's label, and the rename path this
@@ -6918,7 +6969,7 @@ export class FleetStore {
       SELECT ${this._EVT}
       FROM events
       WHERE type = 'amend'
-        AND json_extract(COALESCE(metadata, '{}'), '$.amends') = ?
+        AND json_extract(metadata, '$.amends') = ?
       ORDER BY id DESC
       LIMIT 1
     `).get(eventId);

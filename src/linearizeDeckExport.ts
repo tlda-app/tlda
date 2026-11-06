@@ -138,6 +138,10 @@ export interface LinearFrame {
     offsetHeight?: number
     scrollHeight?: number
   } | null
+  /** In-viewer rasterized PNG base64 when captureSlidePngs is enabled. */
+  pngBase64?: string | null
+  clip?: { x: number; y: number; width: number; height: number } | null
+  ground?: string | null
 }
 
 /** Per-frame capture metadata stashed for a headless invoker (hold mode). */
@@ -244,20 +248,26 @@ export function linearizeCloneUrl(deckSrc: string, shapeId: string, captureHold 
 
 function createHiddenClone(src: string): HTMLIFrameElement {
   const frame = document.createElement('iframe')
-  // On-screen with real dimensions but fully transparent — and NOT offscreen,
-  // and NOT visibility:hidden. Measured in the served topology: Chrome pauses
-  // rAF for offscreen CROSS-origin iframes (0 frames vs 78 on-screen over 8s),
-  // and the measure bridge gates its reply on rAF, so an offscreen clone never
-  // answers. visibility:hidden is inherited into the clone document, which
-  // would make the bridge skip every block. opacity:0 with pointer-events:none
-  // is invisible and non-interactive while keeping frames, boxes, and styles.
+  // On-screen in a tiny corner clone (1290x1000 layout viewport scaled down via
+  // transform: scale(0.08)) and NOT offscreen, and NOT visibility:hidden.
+  // Measured in the served topology: Chrome pauses rAF for offscreen CROSS-origin
+  // iframes (0 frames vs 78 on-screen over 8s), and the measure bridge gates its
+  // reply on rAF, so an offscreen clone never answers. visibility:hidden is
+  // inherited into the clone document, which would make the bridge skip every
+  // block. A tiny corner clone with pointer-events:none keeps full 1290x1000 CSS
+  // layout boxes and styles inside the iframe while occupying a tiny unobtrusive
+  // footprint in the viewer's window.
   frame.style.position = 'fixed'
-  frame.style.left = '0'
-  frame.style.top = '0'
+  frame.style.right = '4px'
+  frame.style.bottom = '4px'
   frame.style.width = '1290px'
   frame.style.height = '1000px'
-  frame.style.opacity = '0'
+  frame.style.transform = 'scale(0.08)'
+  frame.style.transformOrigin = 'bottom right'
+  frame.style.opacity = '0.001'
   frame.style.pointerEvents = 'none'
+  frame.style.border = 'none'
+  frame.style.zIndex = '-1'
   frame.setAttribute('aria-hidden', 'true')
   frame.tabIndex = -1
   frame.src = src
@@ -437,6 +447,30 @@ async function collectFigures(driver: CloneDriver): Promise<LinearFigure[]> {
   return Array.isArray(data.figures) ? data.figures : []
 }
 
+async function rasterSlideInClone(driver: CloneDriver, opts: { viewportW?: number; viewportH?: number; dsf?: number } = {}): Promise<{
+  pngBase64: string
+  clip: { x: number; y: number; width: number; height: number }
+  ground: string
+}> {
+  const requestId = `linearize-raster-${++driver.requestId}`
+  const answer = driver.nextMessage<{
+    requestId?: string | null
+    ok?: boolean
+    error?: string
+    pngBase64?: string
+    clip?: { x: number; y: number; width: number; height: number }
+    ground?: string
+  }>('tlda-slide-png', 30_000, data => data.requestId === requestId)
+  driver.window.postMessage({ type: 'tlda-raster-slide', requestId, ...opts }, '*')
+  const data = await answer
+  if (!data.ok || !data.pngBase64) fail(`in-viewer slide raster failed: ${data.error || 'empty pngBase64'}`)
+  return {
+    pngBase64: data.pngBase64,
+    clip: data.clip || { x: 0, y: 0, width: 1290, height: 1000 },
+    ground: data.ground || '#ffffff',
+  }
+}
+
 export interface LinearDeck {
   title: string
   deckUrl: string
@@ -468,11 +502,12 @@ async function waitForRelease(key: number): Promise<void> {
 
 export async function collectDeckLinear(
   deckSrc: string,
-  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean; captureSlides?: number[]; captureFrames?: number[]; captureSlideMap?: LinearizeCaptureSlideAddress[] } = {},
+  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: { viewportW?: number; viewportH?: number; dsf?: number }; captureSlides?: number[]; captureFrames?: number[]; captureSlideMap?: LinearizeCaptureSlideAddress[] } = {},
 ): Promise<LinearDeck> {
   const shapeId = `linearize-${Date.now().toString(36)}`
   const hold = opts.captureHold === true
-  const frame = createHiddenClone(linearizeCloneUrl(deckSrc, shapeId, hold))
+  const captureMode = hold || !!opts.captureSlidePngs
+  const frame = createHiddenClone(linearizeCloneUrl(deckSrc, shapeId, captureMode))
   let slideNumber = 0
   let frameNumber = 0
   const stage = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
@@ -507,10 +542,10 @@ export async function collectDeckLinear(
     }), 60_000, 'deck extent (Reveal ready) from the linearize clone'))
     const slides = Array.isArray(extent.slides) ? extent.slides : []
     if (slides.length === 0) fail('clone reported no slides')
-    const wantedSlides = hold && opts.captureSlides ? new Set(opts.captureSlides) : null
-    const wantedFrames = hold && opts.captureFrames ? new Set(opts.captureFrames) : null
+    const wantedSlides = captureMode && opts.captureSlides ? new Set(opts.captureSlides) : null
+    const wantedFrames = captureMode && opts.captureFrames ? new Set(opts.captureFrames) : null
     const captureSlideByRuntimeIndex = new Map<number, LinearizeCaptureSlideAddress>()
-    if (hold && opts.captureSlideMap) {
+    if (captureMode && opts.captureSlideMap) {
       const seenSlideIndices = new Set<number>()
       const seenAddresses = new Set<string>()
       for (const address of opts.captureSlideMap) {
@@ -555,7 +590,7 @@ export async function collectDeckLinear(
     // fails the invoker's containment assert honestly instead of clipping.
     const cloneW = 1290
     let cloneH = 1000
-    if (hold) {
+    if (captureMode) {
       const tallest = Math.max(1000, ...slides.map(s => Number(s.contentHeight) || 0))
       cloneH = Math.min(Math.ceil(tallest) + 64, 6000)
       frame.style.height = `${cloneH}px`
@@ -566,8 +601,8 @@ export async function collectDeckLinear(
     let title = ''
     for (let s = 0; s < slides.length; s++) {
       checkAborted()
-      const address = hold && opts.captureSlideMap ? captureSlideByRuntimeIndex.get(s) : undefined
-      if (hold && opts.captureSlideMap && !address) continue
+      const address = captureMode && opts.captureSlideMap ? captureSlideByRuntimeIndex.get(s) : undefined
+      if (captureMode && opts.captureSlideMap && !address) continue
       const captureSlideIndex = address?.slideIndex ?? s + 1
       if (wantedSlides && !wantedSlides.has(captureSlideIndex)) continue
       const slide = slides[s]
@@ -579,7 +614,7 @@ export async function collectDeckLinear(
       // scrolling when the flag is absent.
       // Settle: the goto handler reports fragment state; that arrival proves
       // the address landed before anything is measured.
-      await stage('slide-goto', () => hold
+      await stage('slide-goto', () => captureMode
         ? navigateClone(driver, slide, 'tlda-slide-goto', { scrollIntoView: true }, CLONE_CAPTURE_GOTO_TIMEOUT_MS)
         : navigateClone(driver, slide, 'tlda-slide-goto'))
       const reset = await stage('fragment-reset', () => navigateClone(driver, slide, 'tlda-fragment-goto', { current: 0 }))
@@ -592,7 +627,7 @@ export async function collectDeckLinear(
         opts.onProgress?.({ slide: s + 1, totalSlides: slides.length, frame: f + 1, totalFrames })
         const selected = !wantedFrames || wantedFrames.has(f + 1)
         if (selected) {
-          if (hold && slideBox && slideBox.y + slideBox.h > cloneH) {
+          if (captureMode && slideBox && slideBox.y + slideBox.h > cloneH) {
             // Late-loaded pictures can outgrow the initial extent. Reveal
             // centers the fixed section, so add room above and below its
             // overflow, then re-address the same fragment after native resize.
@@ -605,7 +640,10 @@ export async function collectDeckLinear(
           // Export still serializes them; screenshot mode never rasterizes twice.
           const measured = await stage('measure', () => measureFrame(driver))
           if (!title && measured.blocks.length > 0) title = measured.blocks[0].text
-          const figures = hold ? [] : await stage('figures', () => collectFigures(driver))
+          const figures = captureMode ? [] : await stage('figures', () => collectFigures(driver))
+          const rastered = opts.captureSlidePngs
+            ? await stage('raster-slide', () => rasterSlideInClone(driver, opts.captureSlidePngs))
+            : null
           frames.push({
             slideIndex: captureSlideIndex,
             indexh: slide.indexh,
@@ -624,6 +662,7 @@ export async function collectDeckLinear(
             overflowPx: measured.overflowPx,
             overflowXPx: measured.overflowXPx,
             slideBox,
+            ...(rastered ? { pngBase64: rastered.pngBase64, clip: rastered.clip, ground: rastered.ground } : {}),
           })
           if (hold) {
             const entry: LinearizeCaptureFrame = {
@@ -870,5 +909,93 @@ export async function runQueryTriggeredLinearize(deckSrc: string, deckName: stri
     const error = e instanceof Error ? e.message : String(e)
     window.__tldaLinearizeResult = { state: 'error', error, finishedAt: new Date().toISOString() }
     console.error(`[linearize] failed: ${error}`)
+  }
+}
+
+export interface ViewerDeckCaptureRequest {
+  requestId: string
+  project: string
+  deckFile: string
+  slides?: number[]
+  frames?: number[] | null
+  slideMap?: LinearizeCaptureSlideAddress[]
+  viewportW?: number
+  viewportH?: number
+  dsf?: number
+}
+
+const activeViewerCaptures = new Set<string>()
+
+export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest): Promise<void> {
+  if (!req?.requestId || !req?.project || !req?.deckFile) return
+  if (activeViewerCaptures.has(req.requestId)) return
+  activeViewerCaptures.add(req.requestId)
+  const postUrl = `/api/projects/${encodeURIComponent(req.project)}/viewer-deck-capture-result`
+  const deckSrc = `/docs/${encodeURIComponent(req.project)}/${req.deckFile.split('/').map(encodeURIComponent).join('/')}`
+  try {
+    const linear = await collectDeckLinear(deckSrc, {
+      captureSlidePngs: {
+        viewportW: req.viewportW || 1400,
+        viewportH: req.viewportH || 1085,
+        dsf: req.dsf || 1,
+      },
+      captureSlides: req.slides,
+      captureFrames: req.frames || undefined,
+      captureSlideMap: req.slideMap,
+    })
+    const states = linear.frames.map(f => ({
+      slideIndex: f.slideIndex,
+      indexh: f.indexh,
+      indexv: f.indexv,
+      slideId: f.slideId,
+      frame: f.frame,
+      totalFrames: f.totalFrames,
+      pngBase64: f.pngBase64 || null,
+      clip: f.clip || null,
+      ground: f.ground || '#ffffff',
+      slideBox: f.slideBox,
+      cloneW: 1290,
+      cloneH: Math.max(1000, Math.ceil((f.slideBox?.y || 0) + (f.slideBox?.h || 1000))),
+      sample: {
+        blocks: f.blocks,
+        warnings: f.warnings,
+        figureCount: 0,
+        pictures: f.pictures,
+        visibleTextFragments: f.visibleTextFragments,
+        figureFragmentText: f.figureFragmentText,
+        boldText: f.boldText,
+        ruleEvidenceComplete: f.ruleEvidenceComplete,
+        overflowPx: f.overflowPx,
+        overflowXPx: f.overflowXPx,
+      },
+    }))
+    await fetch(postUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requestId: req.requestId,
+        ok: true,
+        states,
+        walkSummary: {
+          title: linear.title,
+          slideCount: new Set(linear.frames.map(f => f.slideIndex)).size,
+          frameCount: linear.frames.length,
+          collectedAt: linear.collectedAt,
+        },
+      }),
+    })
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err)
+    await fetch(postUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requestId: req.requestId,
+        ok: false,
+        error,
+      }),
+    }).catch(() => {})
+  } finally {
+    activeViewerCaptures.delete(req.requestId)
   }
 }

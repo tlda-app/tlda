@@ -345,7 +345,9 @@ export class MintStore {
   // get their verdict first.
   unjoinedOlderThan(cutoffIso) {
     return this.db.prepare(`
-      SELECT * FROM daemon_mints WHERE joined_at IS NULL AND created_at < ?
+      SELECT mint_id, fleet_id, friendly_name, env_name, metadata, process_state,
+             session_id, session_path, provisional_session_id, joined_at, created_at, updated_at
+      FROM daemon_mints WHERE joined_at IS NULL AND created_at < ?
       ORDER BY created_at ASC
     `).all(cutoffIso).map(mintRow)
   }

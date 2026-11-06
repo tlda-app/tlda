@@ -444,9 +444,24 @@ function agyConversationsDir(home = os.homedir()) {
 // First sight emits none of it, for the same reason it emits no old cards:
 // yesterday's turns must not move today's verdict.
 const INDEX_CHUNK = 200
+const agyFileSigByLastSeen = new WeakMap()
+
+function agyDbFileSignature(dbPath) {
+  const st = fs.statSync(dbPath, { throwIfNoEntry: false })
+  if (!st) return null
+  const wst = fs.statSync(`${dbPath}-wal`, { throwIfNoEntry: false })
+  const walMtime = wst ? wst.mtimeMs : 0
+  const walSize = wst ? wst.size : 0
+  return `${st.ino}:${st.mtimeMs}:${st.size}:${walMtime}:${walSize}`
+}
 
 export function agyActivityTick(agents, deps) {
   const { bufferActivity, indexEntries, submitStatus, log = console, lastSeen, isNoise, home = os.homedir(), transcriptPathAllowed = () => true } = deps
+  let sigMap = lastSeen && typeof lastSeen === 'object' ? agyFileSigByLastSeen.get(lastSeen) : null
+  if (!sigMap && lastSeen && typeof lastSeen === 'object') {
+    sigMap = new Map()
+    agyFileSigByLastSeen.set(lastSeen, sigMap)
+  }
   const submit = (entries) => {
     if (!indexEntries) return true
     for (let i = 0; i < entries.length; i += INDEX_CHUNK) {
@@ -461,6 +476,8 @@ export function agyActivityTick(agents, deps) {
     if (!convId) continue
     const dbPath = path.join(agyConversationsDir(home), `${convId}.db`)
     if (!transcriptPathAllowed(dbPath)) continue
+    const fileSig = agyDbFileSignature(dbPath)
+    if (lastSeen.has(agent.id) && fileSig && sigMap?.get(agent.id) === fileSig) continue
     const entriesFor = (rows) => rows
       .map((r) => agyStepSearchEntry(r, { agentId: agent.id, sessionId: convId }))
       .filter(Boolean)
@@ -471,13 +488,18 @@ export function agyActivityTick(agents, deps) {
         const all = db.prepare('SELECT idx, step_type, status, step_payload FROM steps ORDER BY idx ASC').all()
         if (!submit(entriesFor(all))) continue
         lastSeen.set(agent.id, all.length ? all[all.length - 1].idx : -1)
+        const settledAll = all.every(r => agyStepIsSettled(r))
+        if (settledAll && fileSig) sigMap?.set(agent.id, fileSig)
         continue
       }
       const since = lastSeen.get(agent.id)
       let rows = db.prepare(
         'SELECT idx, step_type, status, step_payload FROM steps WHERE idx > ? ORDER BY idx ASC'
       ).all(since)
-      if (!rows.length) continue
+      if (!rows.length) {
+        if (fileSig) sigMap?.set(agent.id, fileSig)
+        continue
+      }
       // Stop at the first row agy is still writing. Consuming it would move the
       // cursor past content that has not arrived, so the turn it belongs to
       // would never be seen whole. It is read again on the next tick. A row
@@ -506,6 +528,7 @@ export function agyActivityTick(agents, deps) {
         }
       }
       lastSeen.set(agent.id, rows[rows.length - 1].idx)
+      if (inFlight < 0 && fileSig) sigMap?.set(agent.id, fileSig)
     } catch (e) {
       log.warn?.(`agy activity tick failed for ${agent.id}: ${e.message}`)
     } finally {

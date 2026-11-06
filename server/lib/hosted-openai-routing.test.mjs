@@ -129,6 +129,9 @@ test('enrollment refuses foreign owners, invalid credentials, malformed selector
 
 test('cap is durable and concurrent different selectors cannot over-enroll', async t => {
   const f = await setup(t, enableLabels)
+  assert.equal((await f.rpc('server/discover', {}, { conversation: 'ephemeral-probe-1' })).status, 200)
+  assert.equal((await f.rpc('tools/list', {}, { conversation: 'ephemeral-probe-2' })).status, 200)
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 0, 'discovery probes do not consume owner-label cap')
   const replies = await Promise.all(Array.from({ length: 10 }, (_, i) => f.call('hosted_binding', {}, { conversation: `label-${i}` })))
   assert.equal(replies.filter(r => r.status === 200).length, 3)
   assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 3)
@@ -156,7 +159,7 @@ test('restart reuses persisted labels; death tombstone survives revival and cons
 test('owner enrollment policy rejects missing templates, invalid caps and unsupported fields', () => {
   for (const mutate of [
     p => { p.enabled = 'true' }, p => { p.templateRecipientId = 'fleet:absent' },
-    p => { p.maxMembers = 0 }, p => { p.maxMembers = 51 }, p => { p.maxMembers = 1.5 },
+    p => { p.maxMembers = 0 }, p => { p.maxMembers = 10001 }, p => { p.maxMembers = 1.5 },
     p => { p.token = 'not-allowed' },
   ]) { const c = config(); enableLabels(c); mutate(c.ownerLabelEnrollment); assert.throws(() => validateHostedEventsConfig(c)) }
 })

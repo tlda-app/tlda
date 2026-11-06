@@ -121,7 +121,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       // creates an explicitly unverified owner-controlled label with no extra scope.
       if (hasSession && fingerprint && !conversation && labelTemplate
         && holders.some(value => value.recipientId === labelTemplate.recipientId)
-        && !thread && !['events/subscribe', 'events/unsubscribe'].includes(method)
+        && !thread && !['server/discover', 'tools/list', 'events/subscribe', 'events/unsubscribe'].includes(method)
         && await allowed(bindings.get(labelTemplate.recipientId))) {
         const labelDigest = digest(JSON.stringify([config.namespace, labelTemplate.openaiCloud.owner, fingerprint]))
         const recipientId = `fleet:chatgpt-${labelDigest.slice(0, 24)}`
@@ -141,7 +141,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
           }
         }
       }
-      if (hasSession && !conversation) return deny(fingerprint ? 'unbound-session' : 'malformed-session')
+      if (hasSession && (!fingerprint || (!conversation && !['server/discover', 'tools/list'].includes(method)))) return deny(fingerprint ? 'unbound-session' : 'malformed-session')
       const event = ['events/subscribe', 'events/unsubscribe'].includes(method)
       const recipient = event ? holders.find(value => value.recipientId === params.arguments?.recipient_id) : null
       if (event && !recipient) return deny('unknown-recipient')

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, realpath } from 'node:fs/promises'
+import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
@@ -71,11 +71,69 @@ async function courseCheckout(sourceSync, book) {
     common: await git(sourceDir, 'rev-parse', '--path-format=absolute', '--git-common-dir') }
 }
 
-/** Record only the branch already merged by the caller; never merge or close it. */
-export async function inspectCompletedBookItem({ project, book, acceptedRevision, sourceSync }) {
+const GENERATED_UNTRACKED_RE = /^(?:_book\/|_freeze\/|\.quarto\/|\.playwright-mcp\/|shared\/shared-code_generated\/|bin\/__pycache__\/|(?:.+\/)?\.?_?\.DS_Store$|(?:.+\/)?[^/]+_(?:cache|files)\/$)/
+
+async function cleanGeneratedUntracked(sourceDir) {
+  const normal = await git(sourceDir, 'status', '--porcelain', '--untracked-files=normal')
+  if (!normal) return
+  for (const line of normal.split('\n')) {
+    if (!line.startsWith('?? ')) continue
+    const rel = line.slice(3).trim()
+    if (rel && !rel.startsWith('..') && GENERATED_UNTRACKED_RE.test(rel)) {
+      await rm(join(sourceDir, rel), { recursive: true, force: true })
+    }
+  }
+}
+
+async function findMainWorktree(courseDir) {
+  const out = await git(courseDir, 'worktree', 'list', '--porcelain')
+  let currentWt = null
+  for (const line of out.split('\n')) {
+    if (line.startsWith('worktree ')) currentWt = line.slice('worktree '.length).trim()
+    else if (line === 'branch refs/heads/main' && currentWt) return currentWt
+    else if (!line.trim()) currentWt = null
+  }
+  return null
+}
+
+async function mergeItemBranchIntoCourseMain({ project, course, branch, revision }) {
+  const alreadyMerged = await git(course.sourceDir, 'merge-base', '--is-ancestor', revision, 'refs/heads/main')
+    .then(() => true, () => false)
+  if (alreadyMerged) return
+  const mainSha = await git(course.sourceDir, 'rev-parse', 'refs/heads/main')
+  const canFf = await git(course.sourceDir, 'merge-base', '--is-ancestor', mainSha, revision)
+    .then(() => true, () => false)
+  let mergedTree = null
+  if (!canFf) {
+    mergedTree = await git(course.sourceDir, 'merge-tree', '--write-tree', 'refs/heads/main', revision)
+      .catch(() => {
+        throw new Error(`${project}: item branch ${branch} at ${revision} conflicts with course main and could not be merged automatically`)
+      })
+  }
+  const mainWt = await findMainWorktree(course.sourceDir)
+  if (mainWt) {
+    const wtStatus = await git(mainWt, 'status', '--porcelain', '--untracked-files=no')
+    if (wtStatus) {
+      throw new Error(`${project}: cannot merge ${branch} into course main because ${mainWt} has uncommitted changes: ${wtStatus}`)
+    }
+    if (canFf) await git(mainWt, 'merge', '--ff-only', revision)
+    else await git(mainWt, 'merge', '--no-edit', branch)
+    return
+  }
+  if (canFf) {
+    await git(course.sourceDir, 'update-ref', 'refs/heads/main', revision, mainSha)
+  } else {
+    const mergeSha = await git(course.sourceDir, 'commit-tree', mergedTree, '-p', mainSha, '-p', revision, '-m', `Merge branch '${branch}'`)
+    await git(course.sourceDir, 'update-ref', 'refs/heads/main', mergeSha, mainSha)
+  }
+}
+
+/** Audit (and optionally merge into course main) the item branch before completing it. */
+export async function inspectCompletedBookItem({ project, book, acceptedRevision, sourceSync, mergeIntoMain = false }) {
   const course = await courseCheckout(sourceSync, book)
   const sourceDir = sourceSync.getSourceDir(project)
   if (!sourceDir) throw new Error(`${project}: no linked item checkout on this machine`)
+  await cleanGeneratedUntracked(sourceDir)
   const [common, branch, revision, status] = await Promise.all([
     git(sourceDir, 'rev-parse', '--path-format=absolute', '--git-common-dir'),
     git(sourceDir, 'symbolic-ref', '--short', 'HEAD'), git(sourceDir, 'rev-parse', 'HEAD'),
@@ -99,21 +157,61 @@ export async function inspectCompletedBookItem({ project, book, acceptedRevision
   if (unmerged.length) {
     throw new Error(`${project}: accepted source ${acceptedRevision} has ${unmerged.length} file(s) that item branch ${branch} at ${revision} does not carry: ${unmerged.slice(0, 5).join(', ')}${unmerged.length > 5 ? ', …' : ''}`)
   }
+  if (mergeIntoMain) {
+    await mergeItemBranchIntoCourseMain({ project, course, branch, revision })
+  }
   await git(sourceDir, 'merge-base', '--is-ancestor', revision, 'refs/heads/main')
     .catch(() => { throw new Error(`${project}: item branch ${branch} at ${revision} has not been merged into course main`) })
   return { book, branch, revision, courseBindingId: course.bindingId }
 }
 
-/** Explicit Edit only: recreate the retained worktree, then use normal linking. */
+/** Close a completed book item's editing checkout: unbind from sourceSync, remove the worktree, and delete the merged branch. */
+export async function closeCompletedBookItem({ project, completedBook, sourceSync, unlinkSource }) {
+  if (basename(project) !== project || project === '.' || project === '..') throw new Error('Invalid book item project name')
+  const course = await courseCheckout(sourceSync, completedBook.book)
+  const boundDir = sourceSync.getSourceDir(project)
+  const sourceDir = boundDir || join(course.sourceDir, '_projects', project)
+  await git(course.sourceDir, 'merge-base', '--is-ancestor', completedBook.revision, 'refs/heads/main')
+    .catch(() => { throw new Error(`${project}: completed revision ${completedBook.revision} is not in course main`) })
+  const exists = await lstat(sourceDir).catch(error => { if (error.code === 'ENOENT') return null; throw error })
+  if (exists) {
+    await cleanGeneratedUntracked(sourceDir)
+    const status = await git(sourceDir, 'status', '--porcelain', '--untracked-files=all')
+    if (status) throw new Error(`${project}: worktree ${sourceDir} was not removed because it has unsaved or untracked work: ${status}`)
+  }
+  if (boundDir && unlinkSource) {
+    await unlinkSource({ project, sourceDir: boundDir })
+  }
+  if (exists) {
+    await git(course.sourceDir, 'worktree', 'remove', sourceDir)
+  }
+  const branchRef = `refs/heads/${completedBook.branch}`
+  const branchSha = await git(course.sourceDir, 'rev-parse', '--verify', '-q', branchRef).catch(() => null)
+  if (branchSha) {
+    const branchInMain = await git(course.sourceDir, 'merge-base', '--is-ancestor', branchSha, 'refs/heads/main')
+      .then(() => true, () => false)
+    if (branchInMain) {
+      await git(course.sourceDir, 'branch', '-d', completedBook.branch).catch(() => {})
+    }
+  }
+  return { ok: true, project, closedSourceDir: sourceDir, branch: completedBook.branch }
+}
+
+/** Explicit Edit only: recreate the retained worktree (and branch if closed), then use normal linking. */
 export async function editCompletedBookItem({ project, completedBook, projectMetadata, sourceSync, linkSource }) {
   if (basename(project) !== project || project === '.' || project === '..') throw new Error('Invalid book item project name')
   const course = await courseCheckout(sourceSync, completedBook.book)
   if (course.bindingId !== completedBook.courseBindingId) throw new Error(`${project}: the retained course binding has changed`)
   const sourceDir = join(course.sourceDir, '_projects', project)
   const branchRef = `refs/heads/${completedBook.branch}`
-  await git(course.sourceDir, 'show-ref', '--verify', branchRef)
-  await git(course.sourceDir, 'merge-base', '--is-ancestor', completedBook.revision, branchRef)
-    .catch(() => { throw new Error(`${project}: retained branch ${completedBook.branch} no longer contains completed revision ${completedBook.revision}`) })
+  const branchExists = await git(course.sourceDir, 'show-ref', '--verify', '-q', branchRef).then(() => true, () => false)
+  if (branchExists) {
+    await git(course.sourceDir, 'merge-base', '--is-ancestor', completedBook.revision, branchRef)
+      .catch(() => { throw new Error(`${project}: retained branch ${completedBook.branch} no longer contains completed revision ${completedBook.revision}`) })
+  } else {
+    await git(course.sourceDir, 'merge-base', '--is-ancestor', completedBook.revision, 'refs/heads/main')
+      .catch(() => { throw new Error(`${project}: course main no longer contains completed revision ${completedBook.revision}`) })
+  }
   const linked = sourceSync.getSourceDir(project)
   if (linked && linked !== sourceDir) throw new Error(`${project}: already linked at ${linked}; Edit did not replace it with ${sourceDir}`)
   const destination = await lstat(sourceDir).catch(error => { if (error.code === 'ENOENT') return null; throw error })
@@ -131,7 +229,11 @@ export async function editCompletedBookItem({ project, completedBook, projectMet
     if (status) throw new Error(`${project}: Edit destination ${sourceDir} has unsaved or untracked work and was preserved: ${status}`)
   } else {
     await mkdir(dirname(sourceDir), { recursive: true })
-    await git(course.sourceDir, 'worktree', 'add', sourceDir, completedBook.branch)
+    if (branchExists) {
+      await git(course.sourceDir, 'worktree', 'add', sourceDir, completedBook.branch)
+    } else {
+      await git(course.sourceDir, 'worktree', 'add', '-b', completedBook.branch, sourceDir, completedBook.revision)
+    }
   }
   try {
     const documentRoots = (projectMetadata.documentRoots || []).map(root => typeof root === 'string' ? root : root.path)

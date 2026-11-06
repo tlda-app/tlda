@@ -269,6 +269,7 @@ export function createJsonlIngesterMessageHandler({
   maybeCompleteDisplayCatchup,
   updateJsonlCursorFromTail,
   scheduleJsonlTailIdle,
+  onWatcherCaughtUp = null,
 }) {
   return function handleJsonlIngesterMessage(msg) {
     if (msg?.type === 'ready') {
@@ -352,6 +353,7 @@ export function createJsonlIngesterMessageHandler({
       return
     }
     if (msg.type === 'flush') {
+      const firstCompletedSnapshot = !pw.statusSnapshot && msg.completedTurnNow === true
       pw.statusSnapshot = { offset: msg.offset, completed: msg.completedTurnNow === true }
       if (!pw.lastDeliveryOk) {
         log.warn(`not advancing cursor for ${path.basename(pw.jsonlPath)}; activity delivery failed`)
@@ -364,6 +366,9 @@ export function createJsonlIngesterMessageHandler({
       maybeCompleteDisplayCatchup(pw, msg.offset)
       updateJsonlCursorFromTail(pw, msg.offset)
       scheduleJsonlTailIdle(pw)
+      if (firstCompletedSnapshot && pw.primaryAgentId && pw.desiredLive && !pw.nativeSubagent) {
+        onWatcherCaughtUp?.(pw.primaryAgentId)
+      }
     }
   }
 }
@@ -407,6 +412,7 @@ export function createJsonlIngestor({
   museSessionsRoot = path.join(os.homedir(), '.local', 'share', 'muse', 'sessions'),
   museSessionIndexPath = path.join(os.homedir(), '.local', 'share', 'muse', 'session-index.db'),
   getAdmit = null,
+  onWatcherCaughtUp = null,
   // Walk backpressure: the child is stop-and-wait (one job-batch per job-ack),
   // so delaying the ack pauses the history walk without any child change. When
   // set, batches carrying activities wait for the outbox to drain before they
@@ -1523,6 +1529,7 @@ export function createJsonlIngestor({
     maybeCompleteDisplayCatchup,
     updateJsonlCursorFromTail,
     scheduleJsonlTailIdle,
+    onWatcherCaughtUp,
   })
 
   function countCatchupSuppressed(pw, output) {

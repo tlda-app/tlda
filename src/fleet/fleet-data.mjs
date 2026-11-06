@@ -1496,6 +1496,10 @@ export function connect() {
         if (data.agent) notify('context', data)
       } else if (eventType === 'agent-status') {
         if (data.agent) notify('status', data)
+      } else if (eventType === 'viewer-deck-capture-request') {
+        import('../linearizeDeckExport').then(m => m.runViewerDeckCaptureRequest(data)).catch(err => {
+          log.error('fleet-data', 'viewer-deck-capture-request failed', { error: err?.message || String(err) })
+        })
       } else if (eventType === 'heartbeat') {
         // ignore — keep-alive
       }

@@ -575,6 +575,196 @@ export function checkDeckSource({ sourceFile, sourceContents, configLayers, rChu
 
   const chunks = Array.isArray(rChunks) ? rChunks : (sourceContents || []).flatMap(item => /\.(?:qmd|md|markdown)$/i.test(item.file) ? extractRChunks(item.file, item.content) : [])
   issues.push(...findStaticThemeIssues(chunks))
+  issues.push(...findDeckSourceTextIssues(sourceContents))
+  return issues
+}
+
+export function findDeckSourceTextIssues(sourceContents) {
+  const issues = []
+  for (const item of sourceContents || []) {
+    if (!item?.file || !/\.(?:qmd|md|markdown)$/i.test(item.file)) continue
+    const rawText = String(item.content || '')
+    const lines = rawText.split(/\r?\n/)
+    const definedLabels = new Set(
+      [...rawText.matchAll(/^\s*#\|\s*label:\s*(\S+)/gm)].map(m => m[1].trim()),
+    )
+    let inYaml = false
+    let inCodeFence = false
+    let display = false
+    let currentSlideTitle = ''
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      const trimmed = line.trim()
+      const where = `${item.file}:${i + 1}`
+      if (i === 0 && trimmed === '---') { inYaml = true; continue }
+      if (inYaml) { if (trimmed === '---') inYaml = false; continue }
+      if (/^`{3,}/.test(trimmed)) { inCodeFence = !inCodeFence; continue }
+      if (inCodeFence || trimmed.startsWith('<!--')) continue
+      if (/^##\s+/.test(trimmed)) {
+        currentSlideTitle = trimmed.replace(/^##+\s+/, '')
+        if (/^##+\s+.*(?:\(alt\)|\balt)\s*$/i.test(trimmed)) {
+          issues.push({
+            kind: 'violation',
+            rule: 'unresolved-alt-slide',
+            where,
+            message: 'Slide title ends with `(alt)`: once a direction is chosen or edited, drop superseded alt slides from the deck (keep rejected bad slides only in a separate bad-examples gallery; chat#10185939).',
+          })
+        }
+      }
+      const opens = !display && /^\s*\$\$/.test(line)
+      const singleLineDisplay = opens && /^\s*\$\$.+\$\$\s*$/.test(line)
+      const inDisplay = display || opens
+      if (opens && !singleLineDisplay) display = true
+
+      if (/^\s*:::\s*(?:\{\.aside\}|aside)\b/.test(line)) {
+        issues.push({
+          kind: 'violation',
+          rule: 'slide-aside',
+          where,
+          message: '`::: aside` is not allowed on slides: use an inline footnote `^[...]` instead (chat#10203996).',
+        })
+      }
+      if (/\?@(?:fig|tbl|sec|eq)-[A-Za-z0-9_-]+/.test(line)) {
+        issues.push({
+          kind: 'violation',
+          rule: 'broken-crossref',
+          where,
+          message: 'Literal `?@...` broken cross-reference in slide source (chat#10188475).',
+        })
+      }
+      for (const refMatch of line.matchAll(/(?:^|[^?A-Za-z0-9_])@(fig-[A-Za-z0-9_-]+)/g)) {
+        if (!definedLabels.has(refMatch[1])) {
+          issues.push({
+            kind: 'violation',
+            rule: 'broken-crossref',
+            where,
+            message: `Unresolved \`@${refMatch[1]}\` cross-reference (renders as \`?@${refMatch[1]}\` on slides; chat#10188475).`,
+          })
+        }
+      }
+      if (/\\widetilde\b/.test(line)) {
+        issues.push({
+          kind: 'violation',
+          rule: 'widetilde',
+          where,
+          message: '`\\widetilde` is disallowed: use `\\tilde` instead (chat#9718772).',
+        })
+      }
+      if (/\\(?:qfor|qand|qif|qcc|qqfor|qqand|qqif|qqtext\*)\b/.test(line)) {
+        issues.push({
+          kind: 'violation',
+          rule: 'katex-unsupported-macro',
+          where,
+          message: 'Unsupported physics macro in KaTeX (`\\qfor` etc. render as literal red error text): use `\\qqtext{for}` / `\\qqtext{and}` (chat#10202654).',
+        })
+      }
+      if (/\\(?:sb|pb|cb|qty)\*/.test(line)) {
+        issues.push({
+          kind: 'violation',
+          rule: 'katex-starred-bracket',
+          where,
+          message: 'Starred bracket macro (`\\sb*`, `\\pb*`, `\\cb*`, `\\qty*`) is unsupported in KaTeX and renders a literal `*`: use unstarred `\\sb{...}` / `\\pb{...}` / `\\cb{...}` (chat#10203891).',
+        })
+      }
+      if (/^\s*:::\s*\{\.fragment\b/.test(line) && !/\bexercise\b/i.test(currentSlideTitle)) {
+        const nextNonEmpty = lines.slice(i + 1).find(l => l.trim() && !l.trim().startsWith('<!--'))
+        if (nextNonEmpty && !/^`{3,}\{r\b/.test(nextNonEmpty.trim())) {
+          let prevContent = ''
+          for (let k = i - 1; k >= 0; k--) {
+            const pk = lines[k].trim()
+            if (!pk || pk.startsWith('<!--') || /^:::\s*$/.test(pk)) continue
+            if (/^#/.test(pk)) break
+            prevContent = pk
+            break
+          }
+          const cleanedPrev = prevContent.replace(/\^\[[^\]]*\]/g, '').trim()
+          if (cleanedPrev && !/\?['")\]}]*$/.test(cleanedPrev)) {
+            issues.push({
+              kind: 'violation',
+              rule: 'unanticipated-fragment',
+              where,
+              message: 'Unanticipated `::: {.fragment}` pause: the preceding line on the slide does not ask a question (`?`); ask a question before pausing or remove the fragment (chat#10203941).',
+            })
+          }
+        }
+      }
+
+      if (!inDisplay) {
+        const proseOnly = line.replace(/\$[^$]*\$|\\\(.+?\\\)/g, ' ')
+        const impMatch = proseOnly.match(/(?:^\s*(?:[-*+]|\d+\.)\s*|\b(?:;\s*|\.\s+))(Write|Define)\s+(?!down\b|a\s+function\b|code\b|an?\s+R\b)/)
+        if (impMatch && !/\bexercise\b/i.test(currentSlideTitle)) {
+          const verb = impMatch[1].toLowerCase()
+          issues.push({
+            kind: 'violation',
+            rule: 'imperative-slide-command',
+            where,
+            message: `Fuck you. You ${verb} it. This slide tells the reader to ${verb} something instead of stating the equation or definition (chat#9735405).`,
+          })
+        }
+        const byMatch = proseOnly.match(/\bby\s+(linearity(?:\s+of\s+expectations?)?|symmetry|independence|identical\s+distribution|definition|construction|assumption|iterated\s+expectations?|total\s+variance|unbiasedness)(?:\s+and\s+[a-z\s]+)?\s*,/i)
+        if (byMatch) {
+          issues.push({
+            kind: 'violation',
+            rule: 'opaque-by-warrant',
+            where,
+            message: `"${byMatch[0]}": do not hide how a step works behind an opaque "By X," warrant — show the step or state how the property acts (chat#10204100).`,
+          })
+        }
+        if (/\b(?:in|see|from|to)\s+the\s+appendix\b/i.test(proseOnly)) {
+          issues.push({
+            kind: 'violation',
+            rule: 'appendix-pointer',
+            where,
+            message: '"in the appendix": slide prose cannot point to an appendix (nobody flips to the appendix during a presentation); put the figure/content on the slide or cut the reference (chat#10188484).',
+          })
+        }
+        if (/^\s*[-*+]\s+The\s+(?:dots|points|lines|curves|bars|shaded\s+\w+|dashed\s+\w+|solid\s+\w+|red\s+\w+|blue\s+\w+|grey\s+\w+|gray\s+\w+|orange\s+\w+|green\s+\w+)\s+(?:mark|show|indicate|represent|denote|plot)\b/i.test(proseOnly)) {
+          issues.push({
+            kind: 'violation',
+            rule: 'interpolated-figure-caption',
+            where,
+            message: 'Prose figure caption interpolated into slide bullets ("The dots mark..."): label the figure directly instead of explaining unmarked plot geometry in bullets (chat#10185852).',
+          })
+        }
+      }
+
+      const closes = singleLineDisplay || (display && /\$\$\s*$/.test(line) && !opens)
+      if (closes) {
+        display = false
+        const nextIdx = lines.findIndex((l, idx) => idx > i && l.trim() && !l.trim().startsWith('<!--'))
+        if (nextIdx !== -1) {
+          const nextTrim = lines[nextIdx].trim()
+          if (
+            /^(?:and|or|where|for|with|since|because|while|when|if|so|then|which|that|giving|yielding)\b/i.test(nextTrim) ||
+            /^[a-z]/.test(nextTrim)
+          ) {
+            issues.push({
+              kind: 'violation',
+              rule: 'split-display-sentence',
+              where: `${item.file}:${nextIdx + 1}`,
+              message: `Sentence split across a \`$$ ... $$\` display block ("${nextTrim.slice(0, 32)}..."): put \`\\qqtext{and}\` / \`\\qqtext{for}\` inside the display block or start a new bullet (chat#10203964, chat#10203989).`,
+            })
+          }
+        }
+      }
+    }
+  }
+  return issues
+}
+
+export function findRenderedBlockTextIssues(blocks, label) {
+  const issues = []
+  for (const block of blocks || []) {
+    const text = String(block?.text || '')
+    if (/\?@(?:fig|tbl|sec|eq)-[A-Za-z0-9_-]+/.test(text)) {
+      issues.push({
+        kind: 'violation',
+        rule: 'broken-crossref',
+        where: `${label} <${block.tag}>`,
+        message: `Rendered text contains an unresolved Quarto cross-reference: "${text}" (chat#10188475).`,
+      })
+    }
+  }
   return issues
 }
 
@@ -990,6 +1180,7 @@ export function checkDeckStates({ slides, states }) {
       }
       const bulletCount = evidence.blocks.filter(block => block.tag === 'li').length
       observations.bulletCounts.push({ slide: slideNumber, frame: state.frame, count: bulletCount })
+      issues.push(...findRenderedBlockTextIssues(evidence.blocks, label))
     }
   }
   return { issues, observations }

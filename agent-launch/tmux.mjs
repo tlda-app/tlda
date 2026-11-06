@@ -117,7 +117,7 @@ export async function sessionRuntimeState(session, { tmuxSocket = process.env.TM
     const panePids = panes.stdout.trim().split(/\s+/).filter(Boolean)
     // tmux answered and the session has no panes. That is an observation.
     if (!panePids.length) return { runtime: false, mcp: false, daemonKey: null, fleetId: null, envName: null, probed: true }
-    const ps = await execFileP('ps', ['-eo', 'pid,ppid,args'], { timeout: 5000, encoding: 'utf8' })
+    const ps = await execFileP('ps', ['-eo', 'pid,ppid,args'], { timeout: 15000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
     return { ...runtimeStateFromProcessList(panePids, ps.stdout), probed: true }
   } catch {
     // Missing tmux sessions or ps failures mean no confirmed runtime.
@@ -268,8 +268,29 @@ export async function listRuntimeSessionNames({ tmuxSocket = process.env.TMUX_SO
     return { probed: false, names: [], uncertain: [`tmux: ${detail}`], panesProbed: false, observedAt: new Date().toISOString() }
   }
   try {
-    const ps = await execFileP('ps', ['-eo', 'pid,ppid,args'], { timeout: 5000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
-    return { ...runtimeSessionsFromProcessList(paneText, ps.stdout), observedAt: new Date().toISOString() }
+    const ps = await execFileP('ps', ['-eo', 'pid,ppid,args'], { timeout: 15000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+    let result = runtimeSessionsFromProcessList(paneText, ps.stdout)
+    if (result.uncertain.length > 0) {
+      // A pane process that exited between `tmux list-panes` and `ps` (ESRCH)
+      // is no longer running; a newly forked or transient PID race is resolved
+      // by one merged second `ps` snapshot.
+      const filteredPaneLines = String(paneText || '').split('\n').map(line => {
+        const [name, dead, pid, paneId] = line.split('\t')
+        if (!name || dead === '1') return line
+        const numPid = Number(pid)
+        if (Number.isInteger(numPid) && numPid > 0) {
+          try {
+            process.kill(numPid, 0)
+          } catch (err) {
+            if (err?.code === 'ESRCH') return [name, '1', pid, paneId].join('\t')
+          }
+        }
+        return line
+      }).join('\n')
+      const retryPs = await execFileP('ps', ['-eo', 'pid,ppid,args'], { timeout: 15000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+      result = runtimeSessionsFromProcessList(filteredPaneLines, `${ps.stdout}\n${retryPs.stdout}`)
+    }
+    return { ...result, observedAt: new Date().toISOString() }
   } catch (error) {
     const sessions = [...new Set(paneText.split('\n').map(line => line.split('\t')).filter(([, dead]) => dead !== '1').map(([name]) => name).filter(Boolean))]
     return { ...runtimeSessionsFromProcessList(paneText, ''), probed: false, names: [], uncertain: [`ps: ${error.message}; unverified sessions: ${sessions.join(', ') || '(none)'}`], observedAt: new Date().toISOString() }

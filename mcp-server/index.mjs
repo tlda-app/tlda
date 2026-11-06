@@ -11,6 +11,7 @@ import {
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import {
+  activeAgentId,
   deliverOperationMailboxCompletion,
   getFleetTools,
   handleFleetTool,
@@ -3576,12 +3577,13 @@ const handleToolWithOutput = withToolOutput(async (request) => {
 
   if (name === 'view') {
     if (!args?.project) return { content: [{ type: 'text', text: 'view: `project` is required.' }], isError: true };
+    const callerAgentId = activeAgentId() || process.env.FLEET_ID || null;
     return startViewPreparation({ args, scope: { threadId, env: getActiveEnvName() },
       start: () => startOperationMailbox('document-view', { label: args.project, project: args.project }, { timeoutMs: 15 * 60_000 }),
       receipt: mailbox => operationMailboxStartedResult(mailbox, {
         extra: `selection: ${JSON.stringify(args)}\nPreparing the selected view and image uploads. Completion includes the captured images and document version; no repeat call is needed.`,
       }),
-      prepare: () => documentReader.runView(args),
+      prepare: () => documentReader.runView({ ...args, agentId: callerAgentId }),
       upload: (bytes, filename) => uploadBufferToServer(bytes, filename, getFleetServerUrl()),
       deliver: deliverOperationMailboxCompletion,
     });

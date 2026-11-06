@@ -401,16 +401,27 @@ export function createTerminalRpc({
     return cap.stdout
   }
 
-  function paneIsWorking(pane) {
+  function paneIsWorking(pane, sessionKind = null) {
     const tail = pane.split('\n').slice(-thinkingScanLines).join('\n')
+    if (sessionKind === 'agy') return /esc to cancel/i.test(tail)
     return thinkingSpinnerRe.test(tail) || interruptHintRe.test(tail)
+  }
+
+  function interruptKeyForKind(sessionKind) {
+    // AGY CLI uses Alt+M (tmux 'M-m') to interrupt a running turn where other
+    // harnesses (Claude Code, Codex) use Escape. Translate in-app Esc /
+    // interrupt RPC to 'M-m' for agy sessions and 'Escape' for all others.
+    return sessionKind === 'agy' ? 'M-m' : 'Escape'
   }
 
   async function rpcInterrupt(args = {}) {
     if (!resolveAgentRoute) throw new Error('agent route resolution unavailable')
-    const { tmux_session: tmuxSession } = resolveAgentRoute(args)
+    const route = resolveAgentRoute(args)
+    const tmuxSession = route.tmux_session
+    const sessionKind = route.session_kind || null
+    const interruptKey = interruptKeyForKind(sessionKind)
     checkSession(tmuxSession)
-    try { await tmux('send-keys', '-t', tmuxSession, 'Escape') } catch {
+    try { await tmux('send-keys', '-t', tmuxSession, interruptKey) } catch {
       // Interrupt is best-effort; the capture loop below reports whether it stopped.
     }
     let stopped = false
@@ -418,11 +429,11 @@ export function createTerminalRpc({
       await new Promise(r => setTimeout(r, 1200))
       let pane = ''
       try { pane = await capturePaneTail(tmuxSession) } catch {
-        // Missing capture means no proof of ongoing work; keep trying escape.
+        // Missing capture means no proof of ongoing work; keep trying interrupt key.
       }
-      if (!paneIsWorking(pane)) { stopped = true; break }
-      try { await tmux('send-keys', '-t', tmuxSession, 'Escape') } catch {
-        // Repeated escape is best-effort; stopped=false reports remaining uncertainty.
+      if (!paneIsWorking(pane, sessionKind)) { stopped = true; break }
+      try { await tmux('send-keys', '-t', tmuxSession, interruptKey) } catch {
+        // Repeated interrupt is best-effort; stopped=false reports remaining uncertainty.
       }
     }
     return { ok: true, stopped }
@@ -441,6 +452,8 @@ export function createTerminalRpc({
     const route = resolveAgentRoute(args)
     const tmuxSession = route.tmux_session
     const agentId = route.agent_id
+    const sessionKind = route.session_kind || null
+    const interruptKey = interruptKeyForKind(sessionKind)
     checkSession(tmuxSession)
     if (agentId) onArmAgent(agentId); else onArmBySession(tmuxSession)
     let pane = ''
@@ -448,11 +461,14 @@ export function createTerminalRpc({
       // Missing capture means there is no queued prompt to promote.
     }
     let lines = pane.split('\n').slice(-thinkingScanLines)
-    if (!paneIsWorking(pane) || pendingQueuedIdx(lines) < 0) {
+    if (!paneIsWorking(pane, sessionKind) || (sessionKind !== 'agy' && pendingQueuedIdx(lines) < 0)) {
       return { ok: true, promoted: false, reason: 'nothing-queued' }
     }
-    try { await tmux('send-keys', '-t', tmuxSession, 'Escape') } catch {
+    try { await tmux('send-keys', '-t', tmuxSession, interruptKey) } catch {
       // Soft interrupt is best-effort; queued-state polling below determines result.
+    }
+    if (sessionKind === 'agy') {
+      return { ok: true, promoted: true }
     }
     for (let i = 0; i < 5; i++) {
       await new Promise(r => setTimeout(r, 700))

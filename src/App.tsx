@@ -1058,7 +1058,6 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const [bookCollections, setBookCollections] = useState<BookCollection[]>([])
   const [bookCollectionErrors, setBookCollectionErrors] = useState<BookCollectionError[]>([])
   const [bookCollectionsError, setBookCollectionsError] = useState<string | null>(null)
-  const [bookItemBusy, setBookItemBusy] = useState<string | null>(null)
   const [bookItemErrors, setBookItemErrors] = useState<Record<string, string>>({})
   const [expandedBooks, setExpandedBooks] = useState<Set<string>>(new Set())
   const primariesOpened = useRef(false)
@@ -1694,40 +1693,6 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     } catch (error) { setBookItemErrors(previous => ({ ...previous, [key]: String(error) })) }
   }
 
-  const changeBookItem = async (key: string, action: 'complete' | 'edit') => {
-    setBookItemBusy(key)
-    setBookItemErrors(previous => ({ ...previous, [key]: '' }))
-    try {
-      const response = await fetch(`${ASSET_BASE}/api/projects/${encodeURIComponent(key)}/${action === 'complete' ? 'archive' : 'edit'}`, {
-        method: action === 'complete' ? 'PATCH' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        ...(action === 'complete' ? { body: JSON.stringify({ archived: true, completeBook: true }) } : {}),
-      })
-      const result = await response.json()
-      if (!response.ok || !result.ok) throw new Error(result.error || `${key}: ${action} failed (HTTP ${response.status})`)
-      if (action === 'complete') {
-        setHiddenKeys(previous => new Set(previous).add(key))
-        setBookCollections(previous => previous.map(collection => collection.owner === result.completedBook.book
-          ? { ...collection, members: collection.members.map(member => member.name === key ? { ...member, completed: true } : member) }
-          : collection))
-        try {
-          const data = await fetchBookCollections()
-          setBookCollections(data.collections)
-          setBookCollectionErrors(data.errors)
-        } catch (error) { throw new Error(`${key}: completed and removed from active work, but book navigation could not refresh: ${String(error)}`) }
-      } else {
-        if (!result.document) throw new Error(`${key}: editing checkout was restored but its page configuration is unavailable`)
-        const config: DocConfig = { ...result.document, name: result.document.title || result.document.name,
-          basePath: `${ASSET_BASE}/docs/${encodeURIComponent(key)}/` }
-        setHiddenKeys(previous => { const next = new Set(previous); next.delete(key); return next })
-        setRestoredKeys(previous => new Set(previous).add(key))
-        setRestoredProjects(previous => ({ ...previous, [key]: config }))
-        onSelect(key, config)
-      }
-    } catch (error) { setBookItemErrors(previous => ({ ...previous, [key]: String(error) })) }
-    finally { setBookItemBusy(null) }
-  }
-
   const renderProjectRow = (key: string, config: DocConfig, reactKey: string, extraClass = '', displayName?: string, depth = 0) => {
     // A collection-derivation failure surfaces on its owner row unless the
     // server already reports the project broken — it is never hidden behind
@@ -1759,14 +1724,10 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
           <a href={`?project=${key}`} onClick={e => e.preventDefault()}>{displayName || config.name || key}</a>
           <div className="project-name-controls" onPointerDown={event => event.stopPropagation()}>
             <ProjectNameControls project={key} title={displayName || config.name || key} apiBase={ASSET_BASE}
-              onComplete={effectiveCollections.some(collection => collection.primary && collection.members.some(member => member.name === key && member.state === 'linked' && !member.completed))
-                ? () => { void changeBookItem(key, 'complete') } : undefined}
-              completionBusy={bookItemBusy === key}
               onTitleChanged={title => titleChanged(key, title)} />
           </div>
           <span className="picker-date">{relativeTime(meta[key]?.lastBuild || config.lastBuild)}{displayName && displayName !== key ? ` · ${key}` : ''}</span>
           {isBroken && <span className="picker-error-hint">{health.error?.substring(0, 60)}</span>}
-          {bookItemErrors[key] && <span className="picker-error-hint" role="alert">{bookItemErrors[key]}</span>}
         </div>
         <ProjectAgentCell
           rows={projectAgents[key] || []}
@@ -1911,11 +1872,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       </div>
       <div className="project-index-agents" />
       <div className="project-index-history" />
-      <div className="project-row-actions">
-        <button className="project-row-action" style={{ width: 'auto', padding: '0 6px' }}
-          aria-label={`Edit ${member.title}`} disabled={bookItemBusy === member.name}
-          onClick={() => void changeBookItem(member.name, 'edit')}>{bookItemBusy === member.name ? 'Opening…' : 'Edit'}</button>
-      </div>
+      <div className="project-row-actions" />
     </div>
   )
 
@@ -2024,9 +1981,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
                     <div className="project-index-agents" />
                     <div className="project-index-history" />
                     <div className="project-row-actions" onPointerDown={e => e.stopPropagation()}>
-                      {completed ? <button className="project-row-action" style={{ width: 'auto', padding: '0 6px' }}
-                        aria-label={`Edit ${p.title || p.name}`} disabled={bookItemBusy === p.name}
-                        onClick={event => { event.stopPropagation(); void changeBookItem(p.name, 'edit') }}>Edit</button> : <>
+                      {!completed && <>
                       <button
                         className={`project-row-action project-row-star${isStarred ? ' is-active' : ''}`}
                         title="Star and unarchive"

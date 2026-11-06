@@ -1165,6 +1165,130 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       }, '*');
     });
   });
+
+  function tldaRasterizeCurrentSlide(opts) {
+    return new Promise(function(resolve, reject) {
+      try {
+        var slide = (window.Reveal && typeof window.Reveal.getCurrentSlide === 'function' && window.Reveal.getCurrentSlide())
+          || document.querySelector('.reveal .slides section.present')
+          || document.querySelector('.reveal .slides section');
+        if (!slide) return reject(new Error('No active slide section to rasterize'));
+        var box = measureCurrentSlideBox() || { x: 0, y: 0, w: 1290, h: 1000 };
+        var w = Math.max(1, Math.ceil(box.w || 1290));
+        var h = Math.max(1, Math.ceil(box.h || 1000));
+        var ground = readDeckGroundColor() || '#ffffff';
+        var clone = slide.cloneNode(true);
+        var origEls = [slide].concat(Array.prototype.slice.call(slide.querySelectorAll('*')));
+        var cloneEls = [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*')));
+        for (var i = 0; i < origEls.length && i < cloneEls.length; i++) {
+          var orig = origEls[i];
+          var copy = cloneEls[i];
+          if (!orig || !copy || !copy.style) continue;
+          var cs = window.getComputedStyle(orig);
+          if (cs.cssText) {
+            copy.style.cssText = cs.cssText;
+          } else {
+            for (var j = 0; j < cs.length; j++) {
+              var prop = cs[j];
+              copy.style.setProperty(prop, cs.getPropertyValue(prop), cs.getPropertyPriority(prop));
+            }
+          }
+          if (orig.tagName === 'CANVAS') {
+            try {
+              var canvasImg = document.createElement('img');
+              canvasImg.src = orig.toDataURL('image/png');
+              canvasImg.style.cssText = copy.style.cssText;
+              if (copy.parentNode) copy.parentNode.replaceChild(canvasImg, copy);
+            } catch (_) { /* tainted cross-origin canvas falls back to original node */ }
+          } else if (orig.tagName === 'IMG' && orig.complete && orig.naturalWidth > 0) {
+            try {
+              var ic = document.createElement('canvas');
+              ic.width = orig.naturalWidth;
+              ic.height = orig.naturalHeight;
+              ic.getContext('2d').drawImage(orig, 0, 0);
+              copy.setAttribute('src', ic.toDataURL('image/png'));
+              copy.removeAttribute('srcset');
+            } catch (_) { /* tainted cross-origin image falls back to original src */ }
+          }
+        }
+        clone.style.position = 'relative';
+        clone.style.left = '0px';
+        clone.style.top = '0px';
+        clone.style.margin = '0px';
+        clone.style.transform = 'none';
+        clone.style.width = w + 'px';
+        clone.style.height = h + 'px';
+        clone.style.boxSizing = 'border-box';
+        clone.style.overflow = 'visible';
+        clone.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+        var serialized = new XMLSerializer().serializeToString(clone);
+        var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">'
+          + '<rect width="100%" height="100%" fill="' + ground.replace(/"/g, '&quot;') + '"/>'
+          + '<foreignObject x="0" y="0" width="' + w + '" height="' + h + '">'
+          + serialized
+          + '</foreignObject></svg>';
+        var viewportW = Number(opts && opts.viewportW) || 1400;
+        var dsf = Number(opts && opts.dsf) || 1;
+        var scale = Math.min(1, viewportW / 1400) * dsf;
+        var outW = Math.max(1, Math.ceil(w * scale));
+        var outH = Math.max(1, Math.ceil(h * scale));
+        var img = new Image();
+        img.onload = function() {
+          try {
+            var outCanvas = document.createElement('canvas');
+            outCanvas.width = outW;
+            outCanvas.height = outH;
+            var ctx = outCanvas.getContext('2d');
+            ctx.fillStyle = ground;
+            ctx.fillRect(0, 0, outW, outH);
+            ctx.drawImage(img, 0, 0, outW, outH);
+            var dataUrl = outCanvas.toDataURL('image/png');
+            var comma = dataUrl.indexOf(',');
+            resolve({
+              pngBase64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl,
+              box: { x: 0, y: 0, w: w, h: h },
+              clip: { x: 0, y: 0, width: outW, height: outH },
+              ground: ground,
+            });
+          } catch (err) {
+            reject(err);
+          }
+        };
+        img.onerror = function() {
+          reject(new Error('Failed to load serialized slide SVG into Image'));
+        };
+        img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  window.addEventListener('message', function(event) {
+    if (event.data?.type !== 'tlda-raster-slide') return;
+    var requestId = event.data.requestId || null;
+    var target = event.source || window.parent;
+    tldaRasterizeCurrentSlide(event.data).then(function(res) {
+      target.postMessage({
+        type: 'tlda-slide-png',
+        shapeId: shapeId,
+        requestId: requestId,
+        ok: true,
+        pngBase64: res.pngBase64,
+        box: res.box,
+        clip: res.clip,
+        ground: res.ground,
+      }, '*');
+    }, function(e) {
+      target.postMessage({
+        type: 'tlda-slide-png',
+        shapeId: shapeId,
+        requestId: requestId,
+        ok: false,
+        error: e && e.message ? e.message : String(e),
+      }, '*');
+    });
+  });
 `
 
 // Quarto reads resolved anchor.href in its DOMContentLoaded index fixup. A

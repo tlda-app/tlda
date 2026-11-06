@@ -27,6 +27,7 @@ export function createAgentRouteResolver({
       agent_id: fleetId,
       session_id: row.sessionId,
       tmux_session: row.tmuxSession,
+      session_kind: row.sessionKind || null,
     }
   }
 }

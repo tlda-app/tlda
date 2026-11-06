@@ -1178,7 +1178,7 @@ router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {
       if (audited?.book !== start.primary.owner || !audited.branch || !audited.revision || !audited.courseBindingId) {
         throw new Error(`${start.project.name}: the source daemon did not confirm its completed course branch`)
       }
-      return serializeBookPublication(start.project.name, start.primary.owner, async () => {
+      const committed = await serializeBookPublication(start.project.name, start.primary.owner, async () => {
         sameBookActionContext(start, await bookActionContext(start.project.name, false), true)
         const completedBook = { ...audited, id: randomUUID() }
         const project = await commitBookAction(start,
@@ -1186,6 +1186,10 @@ router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {
           { archived: true, completedBook })
         return { project, completedBook }
       })
+      await send(start.project.name, 'project-book-completion-close', {
+        completedBook: committed.completedBook,
+      })
+      return committed
     })
     // Only the completion is announced; ordinary Archive keeps its silent write.
     if (result.completedBook) emitGlobalEvent('project-changed', { name: req.params.name })
@@ -3108,6 +3112,114 @@ router.get('/:name/shadow/bundle', requireRead, async (req, res) => {
     res.json({ head, bundleBase64 })
   } catch (e) {
     res.status(500).json({ error: `shadow bundle failed: ${e.message}` })
+  }
+})
+
+const pendingViewerDeckCaptures = new Map()
+
+router.post('/:name/viewer-deck-capture-result', requireRead, async (req, res) => {
+  const requestId = req.body?.requestId
+  if (!requestId) return res.status(400).json({ error: 'requestId required' })
+  const pending = pendingViewerDeckCaptures.get(requestId)
+  if (!pending) return res.status(404).json({ error: `unknown or expired viewer deck capture requestId ${requestId}` })
+  clearTimeout(pending.timer)
+  pendingViewerDeckCaptures.delete(requestId)
+  pending.resolve(req.body)
+  res.json({ ok: true })
+})
+
+router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
+  const humanPresence = req.app?.locals?.humanPresence
+  const fleetStore = req.app?.locals?.fleetStore
+  const sendFleetPush = req.app?.locals?.sendFleetPush
+  if (!humanPresence || !fleetStore || !sendFleetPush) {
+    return res.status(503).json({ ok: false, reason: 'viewer-capture-unavailable', error: 'viewer deck capture dependencies unavailable on server' })
+  }
+
+  const explicitHuman = typeof req.body?.human === 'string' && req.body.human.trim() ? req.body.human.trim() : null
+  const agentId = typeof req.body?.agentId === 'string' && req.body.agentId.trim() ? req.body.agentId.trim() : null
+  let targetHumanId = null
+  let targetConnections = []
+
+  if (explicitHuman) {
+    const human = await fleetStore.resolveHumanByToken(explicitHuman)
+    if (!human) {
+      return res.status(404).json({ ok: false, reason: 'human-not-found', error: `viewer human "${explicitHuman}" not found` })
+    }
+    targetHumanId = human.id
+    targetConnections = humanPresence.connectionsFor(targetHumanId)
+    if (!targetConnections.length) {
+      return res.status(409).json({
+        ok: false,
+        reason: 'human-not-here',
+        humanId: human.id,
+        friendlyName: human.friendly_name,
+        error: `viewer "${human.friendly_name || human.id}" has no active browser connection`,
+      })
+    }
+  } else {
+    const hereIds = humanPresence.hereIds()
+    if (!hereIds.length) {
+      return res.status(409).json({ ok: false, reason: 'no-human-here', error: 'no human viewer has an active browser connection' })
+    }
+    targetHumanId = await fleetStore.resolveMostRecentSpokenHuman(agentId, hereIds)
+    targetConnections = targetHumanId ? humanPresence.connectionsFor(targetHumanId) : []
+    if (!targetConnections.length) {
+      for (const candidateId of hereIds) {
+        const candidateConns = humanPresence.connectionsFor(candidateId)
+        if (candidateConns.length) {
+          targetHumanId = candidateId
+          targetConnections = candidateConns
+          break
+        }
+      }
+    }
+    if (!targetConnections.length) {
+      return res.status(409).json({ ok: false, reason: 'no-human-here', error: 'no human viewer has an active browser connection' })
+    }
+  }
+
+  const requestId = `vdc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  const timeoutMs = Number.isFinite(Number(req.body?.timeoutMs)) && Number(req.body?.timeoutMs) > 0
+    ? Math.min(Number(req.body.timeoutMs), 300000)
+    : 180000
+
+  try {
+    const outcomePromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingViewerDeckCaptures.delete(requestId)
+        reject(new Error(`viewer deck capture timed out after ${Math.round(timeoutMs / 1000)}s waiting for browser response`))
+      }, timeoutMs)
+      pendingViewerDeckCaptures.set(requestId, { resolve, reject, timer })
+    })
+
+    sendFleetPush(targetConnections[0], {
+      event: 'viewer-deck-capture-request',
+      data: {
+        requestId,
+        project: req.params.name,
+        deckFile: req.body?.deckFile || null,
+        slides: Array.isArray(req.body?.slides) ? req.body.slides : [],
+        frames: Array.isArray(req.body?.frames) ? req.body.frames : null,
+        slideMap: Array.isArray(req.body?.slideMap) ? req.body.slideMap : [],
+        viewportW: Number(req.body?.viewportW) || 1400,
+        viewportH: Number(req.body?.viewportH) || 6200,
+        dsf: Number(req.body?.dsf) || 1,
+      },
+    })
+
+    const outcome = await outcomePromise
+    if (!outcome?.ok) {
+      return res.status(502).json({ ok: false, reason: 'viewer-capture-failed', humanId: targetHumanId, error: outcome?.error || 'viewer deck capture reported failure' })
+    }
+    res.json({
+      ok: true,
+      humanId: targetHumanId,
+      states: outcome.states || [],
+      walkSummary: outcome.walkSummary || null,
+    })
+  } catch (err) {
+    res.status(504).json({ ok: false, reason: 'viewer-capture-timeout', humanId: targetHumanId, error: err?.message || String(err) })
   }
 })
 

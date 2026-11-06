@@ -84,6 +84,9 @@ test('completed-book completion and Edit revalidate their starting state after t
     if (operation === 'project-book-completion') {
       return { book: params.book, branch: 'tlda/member', revision: params.acceptedRevision, courseBindingId: 'binding-course' }
     }
+    if (operation === 'project-book-completion-close') {
+      return { ok: true, project: name, closedSourceDir: '/course/_projects/member', branch: params.completedBook.branch }
+    }
     if (operation === 'project-book-edit') {
       return { project: params.itemProject, workBranch: { ok: true }, branch: params.completedBook.branch, sourceDir: '/course/_projects/member' }
     }

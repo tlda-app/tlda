@@ -27,7 +27,10 @@ export function requestMetaObservation(binding, method, name, meta) {
 // so the store's existing trace/event bounds evict them. A fixed trace id
 // would keep every event of that trace for as long as the trace survives.
 export function requestMetaTracer(traces, newTraceId) {
-  return observation => traces.append({ trace_id: newTraceId(), component: 'server', operation: observation.rejection ? 'hosted.request-denied' : 'hosted.request-meta', status: observation.rejection ? 'rejected' : observation.session ? 'session-present' : 'session-absent', detail: observation })
+  return observation => {
+    if (observation.rejection) console.warn(`[hosted-events] request denied: ${JSON.stringify(observation)}`)
+    traces.append({ trace_id: newTraceId(), component: 'server', operation: observation.rejection ? 'hosted.request-denied' : 'hosted.request-meta', status: observation.rejection ? 'rejected' : observation.session ? 'session-present' : 'session-absent', detail: observation })
+  }
 }
 
 // The installed SDK serves the legacy stdio surface. This deliberately small

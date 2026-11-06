@@ -257,9 +257,11 @@ export function composerState(harnessKind, pane = '', marker = '', { escapes = f
 // Recognize the whole captured idle frame, not two substrings among unknown
 // output. Unparsed text (including dim text) is not positive idle evidence.
 // Claude's mode footer. On usage credits it gains `Now using usage credits`
-// on the same line and a second line `new task? /clear to save N tokens`;
-// both are idle chrome under the composer, not input.
-const CLAUDE_MODE_FOOTER_RE = /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on)(?: \(shift\+tab to cycle\))?(?:\s+Now using usage credits)?$/i
+// on the same line and a second line (or right-aligned same-line tail on wide
+// panes) `new task? /clear to save N tokens`, plus optional ` · <status>`
+// segments (such as `· gh auth login for PR status`); all are idle chrome
+// under the composer, not input.
+const CLAUDE_MODE_FOOTER_RE = /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on)(?: \(shift\+tab to cycle\))?(?:\s+Now using usage credits)?(?:\s+·\s+[^\n]+?)?(?:\s+new task\? \/clear to save [\d.]+[kKmM]? tokens)?$/i
 const CLAUDE_CREDITS_HINT_RE = /^new task\? \/clear to save [\d.]+[kKmM]? tokens$/
 function claudeIdleFooter(footer) {
   return footer.length >= 1 && footer.length <= 2

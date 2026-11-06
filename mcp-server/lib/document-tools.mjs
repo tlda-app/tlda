@@ -50,6 +50,7 @@ export const VIEW_TOOL = {
           // Shared
           file: { type: 'string', description: 'The page to view when the project holds more than one (decks: the deck file; chapters: the HTML page file).' },
           deckFile: { type: 'string', description: 'Decks: deck file, when the project holds more than one eligible deck.' },
+          human: { type: 'string', description: 'Optional human viewer (friendly name or fleet ID, e.g. "skip" or "fleet:skip") whose active browser connection captures the view. Defaults to the connected human this agent most recently spoke to; errors if that human has no active browser connection.' },
         },
         required: ['project'],
       },

@@ -67,7 +67,7 @@ export function validateHostedEventsConfig(config) {
     if (typeof policy.enabled !== 'boolean') throw new Error('ownerLabelEnrollment.enabled must be boolean')
     const template = config.bindings.find(row => row.recipientId === policy.templateRecipientId)
     if (!template?.openaiCloud) throw new Error('ownerLabelEnrollment requires an existing OpenAI template binding')
-    if (policy.maxMembers !== undefined && (!Number.isInteger(policy.maxMembers) || policy.maxMembers < 1 || policy.maxMembers > 50)) throw new Error('ownerLabelEnrollment.maxMembers must be 1..50 (default 50)')
+    if (policy.maxMembers !== undefined && (!Number.isInteger(policy.maxMembers) || policy.maxMembers < 1 || policy.maxMembers > 10000)) throw new Error('ownerLabelEnrollment.maxMembers must be 1..10000 (default 50)')
   }
   return config
 }

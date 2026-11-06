@@ -282,6 +282,9 @@ function searchTextFromEvent(event) {
     .join('\n')
 }
 
+const MAX_SEARCH_ENTRY_CHARS = 16_000
+const MAX_SEARCH_BATCH_BYTES = 256_000
+
 export function searchEntriesFromEvent(agentId, sessionId, event) {
   if (event?.type !== 'user' && event?.type !== 'assistant') return []
   const ts = event.timestamp || event.message?.timestamp || event.snapshot?.timestamp || null
@@ -293,6 +296,7 @@ export function searchEntriesFromEvent(agentId, sessionId, event) {
     else if (Array.isArray(content)) text = content.filter(c => c?.type === 'text').map(c => c.text).join('\n')
   }
   if (!text || text.length < 3) return []
+  if (text.length > MAX_SEARCH_ENTRY_CHARS) text = text.slice(0, MAX_SEARCH_ENTRY_CHARS)
   return [{ agent_id: agentId, session_id: sessionId, role: event.type, timestamp: ts, text }]
 }
 
@@ -307,6 +311,7 @@ export function searchEntriesFromHarnessRecord(agentId, sessionId, harnessKind, 
   if (typeof content === 'string') text = content
   else if (Array.isArray(content)) text = content.filter(c => c?.type === 'text').map(c => c.text).join('\n')
   if (!text || text.length < 3) return []
+  if (text.length > MAX_SEARCH_ENTRY_CHARS) text = text.slice(0, MAX_SEARCH_ENTRY_CHARS)
   return [{ agent_id: agentId, session_id: sessionId, role: record.type, timestamp: ts, text }]
 }
 
@@ -392,6 +397,7 @@ async function readJsonlLines(filePath, onRecord) {
     input: fs.createReadStream(filePath, { encoding: 'utf8' }),
     crlfDelay: Infinity,
   })
+  let count = 0
   for await (const line of rl) {
     if (!line.trim()) continue
     let parsed
@@ -400,6 +406,7 @@ async function readJsonlLines(filePath, onRecord) {
       continue
     }
     await onRecord(parsed, line)
+    if (++count % 250 === 0) await yieldToEventLoop()
   }
 }
 
@@ -725,6 +732,7 @@ export async function runSearchBackfillJob(job) {
   const entries = []
   const identities = []
   let sentEntries = 0
+  let batchBytes = 0
   const identityBase = {
     session_id: job.sessionId,
     harness_kind: job.harnessKind || null,
@@ -753,15 +761,21 @@ export async function runSearchBackfillJob(job) {
       }
     }
     const searchEntries = searchEntriesFromHarnessRecord(job.agentId, job.sessionId, job.harnessKind, parsed)
-    for (const entry of searchEntries) entries.push(entry)
-    while (entries.length >= 200) {
-      const batch = entries.splice(0, 200)
-      sentEntries += batch.length
-      await sendJobBatch(job, { entries: batch })
+    for (const entry of searchEntries) {
+      const entryBytes = Buffer.byteLength(entry.text || '', 'utf8') + 256
+      if (entries.length > 0 && (entries.length >= 100 || batchBytes + entryBytes > MAX_SEARCH_BATCH_BYTES)) {
+        const batch = entries.splice(0)
+        batchBytes = 0
+        sentEntries += batch.length
+        await sendJobBatch(job, { entries: batch })
+      }
+      entries.push(entry)
+      batchBytes += entryBytes
     }
   })
   if (entries.length > 0) {
     const batch = entries.splice(0)
+    batchBytes = 0
     sentEntries += batch.length
     await sendJobBatch(job, { entries: batch })
   }

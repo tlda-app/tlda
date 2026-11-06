@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 
-export function ProjectNameControls({ project, title, apiBase, onTitleChanged, onComplete, completionBusy }: {
+export function ProjectNameControls({ project, title, apiBase, onTitleChanged }: {
   project: string
   title: string
   apiBase: string
   onTitleChanged: (title: string) => void
-  onComplete?: () => void
-  completionBusy?: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [open, setOpen] = useState(false)
@@ -57,7 +55,7 @@ export function ProjectNameControls({ project, title, apiBase, onTitleChanged, o
   }
 
   return <>
-    <button type="button" className="project-row-action" title={onComplete ? 'Project settings' : 'Rename project or directory'}
+    <button type="button" className="project-row-action" title="Rename project or directory"
       aria-label={`Rename ${title}`} onClick={event => {
         event.stopPropagation()
         setName(title)
@@ -85,9 +83,6 @@ export function ProjectNameControls({ project, title, apiBase, onTitleChanged, o
         <button type="submit" disabled={busy || !sourceDir || !directoryName.trim()}>Rename directory</button>
       </form>
       <p role="status" aria-live="polite">{busy ? 'Saving…' : message}</p>
-      {onComplete && <button type="button" disabled={busy || completionBusy}
-        title="Keep this item's page in the book after its branch has been merged into course main"
-        onClick={() => { dialog.current?.close(); onComplete() }}>Complete book item</button>}
       <button type="button" disabled={busy} onClick={() => dialog.current?.close()}>Close</button>
     </dialog>
   </>

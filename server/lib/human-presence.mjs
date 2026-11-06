@@ -41,5 +41,9 @@ export function createHumanPresenceTracker({ onEdge = () => {} } = {}) {
     return connectionsByHuman.get(humanId)?.size || 0
   }
 
-  return { attach, detach, hereIds, connectionCount }
+  function connectionsFor(humanId) {
+    return [...(connectionsByHuman.get(humanId) || [])].filter(ws => ws.readyState === 1)
+  }
+
+  return { attach, detach, hereIds, connectionCount, connectionsFor }
 }

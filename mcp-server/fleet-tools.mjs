@@ -828,7 +828,7 @@ const ALIVE_THRESHOLD_MS = 10 * 60 * 1000;
 let BASE_AGENT_ID = process.env.FLEET_ID || null;
 const PARENT_AGENT_ID = process.env.FLEET_ID || null;
 const TOOL_IDENTITY = new AsyncLocalStorage();
-function activeAgentId() {
+export function activeAgentId() {
   return TOOL_IDENTITY.getStore()?.agentId || BASE_AGENT_ID;
 }
 function activeNativeBinding() {
@@ -6544,7 +6544,13 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         // roster answer is otherwise read as "no such agent", which is how a
         // deleted agent looks identical to a typo.
         const elsewhere = (data.resolved_elsewhere || [])
-          .map(r => `  ⚠ \`${r.token}\` resolves to ${r.ids.join(', ')} but has no live roster row — known to the store, absent from the registry. Reach it by id; a resolvable name with no row is a missing agent, not a missing name.`)
+          .map(r => {
+            const deadIds = Array.isArray(r.dead_ids) ? r.dead_ids : [];
+            if (deadIds.length && deadIds.length === (r.ids || []).length) {
+              return `  ⚠ \`${r.token}\` resolves to retired (dead) agent ${r.ids.join(', ')} — excluded from the live roster by default. Use \`roster({ filter: "dead & ${r.token}" })\` to inspect its row.`;
+            }
+            return `  ⚠ \`${r.token}\` resolves to ${r.ids.join(', ')} but has no live roster row — known to the store, absent from the registry. Reach it by id; a resolvable name with no row is a missing agent, not a missing name.`;
+          })
           .join('\n');
         const tail = elsewhere ? `\n(no agents match)\n${elsewhere}` : '\n(no agents match)';
         return { content: [{ type: 'text', text: `${header}${scope}${summaryText}${tail}` }] };

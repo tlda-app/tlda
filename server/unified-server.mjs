@@ -6710,6 +6710,8 @@ app.use('/docs', async (req, res, next) => {
 // ---------- API routes ----------
 
 app.locals.fleetStore = fleetStore
+app.locals.humanPresence = humanPresence
+app.locals.sendFleetPush = sendFleetPush
 app.locals.sendDaemonEphemeral = sendDaemonEphemeral
 app.locals.sourceRoomDaemon = sourceRoomDaemon
 app.locals.sendProjectSourceDaemon = sendProjectSourceDaemon
