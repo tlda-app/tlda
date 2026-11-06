@@ -78,7 +78,7 @@ import { scanMarkdownDeps } from './markdown-deps.mjs'
 import { BOOK_NAMES, METADATA_NAMES, QUARTO_NAMES, bookRootsFrom, findQuartoProjectConfig, isAnyProjectConfig, metadataChainFor } from './quarto-project-config.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from './source-manifest.mjs'
 
-const QMD_PROFILE_NAMES = ['_quarto-slides.yml', '_quarto-slides.yaml']
+const QMD_PROFILE_NAMES = ['_quarto-slides.yml', '_quarto-slides.yaml', '_quarto-supplemental.yml', '_quarto-supplemental.yaml']
 const MARKDOWN_EXT = /\.(?:md|markdown|qmd)$/i
 const FILE_EXT_REF = /\.(?:lua|py|js|mjs|css|scss|sass|html|tex|bib|csl|json|yml|yaml)$/i
 

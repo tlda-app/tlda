@@ -12,7 +12,7 @@ import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-c
 import { isGeneratedSourceHistoryPath, isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
 import { computeDocClosure } from '../shared/qmd-doc-closure.mjs'
 import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
-import { DECK_PROFILE, qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
+import { DECK_PROFILE, SUPPLEMENTAL_PROFILE, qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
 import { BOOK_NAMES, QUARTO_NAMES, bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 import { readClosureConfig } from '../shared/closure-config.mjs'
 
@@ -634,7 +634,15 @@ export function createGitProjectSync({
         // stops at the first eligible file and a malformed later file throws,
         // so a partial seed would change which config wins. Seeding the full
         // fixed list preserves scan order, fallback, and throw behavior.
-        await materializePaths([...QUARTO_NAMES, ...BOOK_NAMES, `_quarto-${DECK_PROFILE}.yml`, `_quarto-${DECK_PROFILE}.yaml`, '.closure'])
+        await materializePaths([
+          ...QUARTO_NAMES,
+          ...BOOK_NAMES,
+          `_quarto-${DECK_PROFILE}.yml`,
+          `_quarto-${DECK_PROFILE}.yaml`,
+          `_quarto-${SUPPLEMENTAL_PROFILE}.yml`,
+          `_quarto-${SUPPLEMENTAL_PROFILE}.yaml`,
+          '.closure',
+        ])
         // Fixpoint: parse, walk, and resolve references against the growing
         // tree. Config parsing repeats per round because each round observes
         // more of the tree; every reader is guarded (absent reads report
