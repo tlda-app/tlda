@@ -52,7 +52,10 @@ test('a relink rewrites the stored main file, format and roots; a plain create o
     // fresh read returns it.
     const relinked = await post({ ...relinkBody, relink: true })
     assert.equal(relinked.status, 200)
-    assert.equal((await relinked.json()).relinked, true)
+    const relinkedBody = await relinked.json()
+    assert.equal(relinkedBody.relinked, true)
+    // The root the relink took out is named in the response.
+    assert.deepEqual(relinkedBody.removedRoots, ['scratchpad/topics-doc.md'])
     const after = await read()
     assert.equal(after.mainFile, 'supplemental/final-project-topics.qmd')
     assert.equal(after.format, 'qmd')

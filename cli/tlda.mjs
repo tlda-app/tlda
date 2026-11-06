@@ -550,7 +550,8 @@ async function createProjectApi(body) {
 // What `tlda project link` prints when the project already existed and the server
 // rewrote its main file and document roots to the ones just linked.
 function relinkedMessage(name, project) {
-  return `Project "${name}" exists; its main file is now ${project.mainFile}.`
+  const removed = project.removedRoots || []
+  return `Project "${name}" exists; its main file is now ${project.mainFile}${removed.length ? `; removed roots: ${removed.join(', ')}` : ''}.`
 }
 
 const SOURCE_PUSH_MAX_RAW_BYTES = 20 * 1024 * 1024

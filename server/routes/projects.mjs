@@ -501,7 +501,8 @@ router.post('/', requireOperatorWrite, async (req, res) => {
     // creation. Without this a relink to another file left the server building
     // the one it was first linked with. Only a caller that says it is relinking
     // gets this; a plain create of a taken name is still refused.
-    if (relink === true && await readProject(name)) {
+    const existing = relink === true ? await readProject(name) : null
+    if (existing) {
       const relinkedFormat = format || formatForDocumentPath(mainFile) || undefined
       const project = await updateProject(name, {
         ...(mainFile ? { mainFile } : {}),
@@ -514,8 +515,15 @@ router.post('/', requireOperatorWrite, async (req, res) => {
         ...(relinkedFormat ? { sourceFormat: null, renderer: null, documentFormat: null, renderedFormat: null } : {}),
         documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format: relinkedFormat }),
       })
+      // What the relink took out, so the caller can say so: the roots are
+      // replaced by the ones named, and a root that is no longer named stops
+      // syncing without anything else reporting it.
+      const kept = new Set((project.documentRoots || []).map(root => typeof root === 'string' ? root : root?.path))
+      const removedRoots = (existing.documentRoots || [])
+        .map(root => typeof root === 'string' ? root : root?.path)
+        .filter(path => path && !kept.has(path))
       emitGlobalEvent('project-changed', { name })
-      return res.status(200).json({ ...project, relinked: true })
+      return res.status(200).json({ ...project, relinked: true, removedRoots })
     }
     const project = createProject({ name, title, mainFile, format, documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format }) })
     await (await sourceLifecycleStore(project.name)).gitRepository()
