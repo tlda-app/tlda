@@ -2464,9 +2464,12 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // address can come first.
   function holdDeckAddress(current) {
     if (!deckHeld || !Reveal.setCurrentScrollPage || !Reveal.isScrollView || !Reveal.isScrollView()) return false;
-    if (current === deckHeld.section || deckHeld.index === 0) return false;
-    var pages = document.querySelectorAll('.scroll-page');
-    if (!pages.length || current !== deckSectionOf(pages[0])) return false;
+    if (current === deckHeld.section) return false;
+    if (!captureHold) {
+      if (deckHeld.index === 0) return false;
+      var pages = document.querySelectorAll('.scroll-page');
+      if (!pages.length || current !== deckSectionOf(pages[0])) return false;
+    }
     Reveal.setCurrentScrollPage(deckHeld.section, deckHeld.index, 0);
     // Moving the page ran reveal's stretch sizing against the pinned section
     // height, which leaves every stretch figure on the page at 0x0.
@@ -3200,7 +3203,13 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       setTimeout(function() {
         if (gotoSeq !== captureGotoSeq) return;
         var now = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
-        if (gotoTarget && now !== gotoTarget) return;
+        if (gotoTarget && now !== gotoTarget) {
+          if (!retried) {
+            addressFragmentTarget(gotoData);
+            setTimeout(function() { applyCaptureFragmentGoto(gotoData, gotoCount, gotoTarget, gotoSeq, true); }, 50);
+          }
+          return;
+        }
         reportFragmentState(gotoData.requestId);
         reportSlideHeight();
       }, 50);

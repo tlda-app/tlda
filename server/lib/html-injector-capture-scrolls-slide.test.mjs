@@ -212,6 +212,18 @@ test('a request superseded between stepping and reporting does not report', () =
   assert.deepEqual(h.calls.report, [], 'the delayed report rechecks freshness and stays silent')
 })
 
+test('a scroll event moving currentSlide between stepping and reporting gets one bounded re-address and re-step', () => {
+  const h = applyHarness()
+  assert.deepEqual(h.calls.goto, [2])
+  // Simulate Reveal onScroll -> syncScrollPosition landing in the second 50ms
+  // settle window and moving currentSlide to the neighbouring page.
+  h.state.current = h.other
+  h.flush()
+  assert.equal(h.calls.address, 1, 're-addresses once when currentSlide drifted before the report timer')
+  assert.deepEqual(h.calls.goto, [2, 2], 're-applies the fragment count after re-addressing')
+  assert.deepEqual(h.calls.report, ['req-9'], 'reports fragment state instead of dropping the request')
+})
+
 test('a new slide-goto invalidates a pending capture fragment-goto', () => {
   const bridge = extractBridge()
   const start = bridge.indexOf("e.data.type === 'tlda-slide-goto'")
