@@ -1173,10 +1173,16 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           || document.querySelector('.reveal .slides section.present')
           || document.querySelector('.reveal .slides section');
         if (!slide) return reject(new Error('No active slide section to rasterize'));
-        var box = measureCurrentSlideBox() || { x: 0, y: 0, w: 1290, h: 1000 };
-        var w = Math.max(1, Math.ceil(box.w || 1290));
-        var h = Math.max(1, Math.ceil(box.h || 1000));
-        var ground = readDeckGroundColor() || '#ffffff';
+        var rect = slide.getBoundingClientRect ? slide.getBoundingClientRect() : null;
+        var rawH = rect ? rect.height : 1000;
+        var calcH = (slide.offsetHeight > 0 && rect)
+          ? Math.max(rect.height, slide.scrollHeight * rect.height / slide.offsetHeight)
+          : rawH;
+        var w = Math.max(1, Math.ceil((rect && rect.width) || slide.offsetWidth || 1290));
+        var h = Math.max(1, Math.ceil(calcH || 1000));
+        var ground = (typeof slideBackground === 'string' && slideBackground && slideBackground !== 'transparent')
+          ? slideBackground
+          : '#ffffff';
         var clone = slide.cloneNode(true);
         var origEls = [slide].concat(Array.prototype.slice.call(slide.querySelectorAll('*')));
         var cloneEls = [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*')));
@@ -2571,11 +2577,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     var found = deckPageAtAddress(data.indexh, data.indexv || 0);
     // Hold what the parent last addressed even when reveal is already there.
     if (found) deckHeld = { section: found.section, index: found.index };
-    if (!found) return;
-    if (Reveal.getCurrentSlide() === found.section) {
-      restoreStretchFigures(found.section);
-      return;
-    }
+    if (!found || Reveal.getCurrentSlide() === found.section) return;
     Reveal.setCurrentScrollPage(found.section, found.index, 0);
     // Moving the page ran reveal's stretch sizing against the pinned section
     // height; put the authored figure sizes back.
@@ -3420,25 +3422,33 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         if (rect) {
           // Reveal pins the section to the authored slide height even when
           // its content is taller. The reader must capture that overflow too.
-          var captureWidth = captureHold && slide.offsetWidth > 0
-            ? Math.max(rect.width, slide.scrollWidth * rect.width / slide.offsetWidth)
-            : rect.width;
           var captureHeight = captureHold && slide.offsetHeight > 0
             ? Math.max(rect.height, slide.scrollHeight * rect.height / slide.offsetHeight)
             : rect.height;
-          if (captureHold) {
+          if (captureHold && typeof slide.querySelectorAll === 'function') {
             var contentNodes = slide.querySelectorAll('p, li, dd, dt, blockquote, figcaption, caption, h1, h2, h3, h4, h5, h6, pre, table, .math.display, mjx-container[display="true"], .katex-display, .callout, img, svg, canvas, video, figure, .cell-output-display');
             for (var ci = 0; ci < contentNodes.length; ci++) {
               var cn = contentNodes[ci];
-              if (!tldaElementVisibleOnSlide(cn, slide)) continue;
+              if (!cn || typeof cn.getBoundingClientRect !== 'function') continue;
+              if (cn.closest && cn.closest('mjx-assistive-mml, .MJX_Assistive_MathML, .katex-mathml, .fragment:not(.visible)')) continue;
+              var cnVisible = true;
+              if (typeof getComputedStyle === 'function') {
+                for (var cur = cn; cur && cur !== slide; cur = cur.parentElement) {
+                  var cs = getComputedStyle(cur);
+                  if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || cs.contentVisibility === 'hidden' || parseFloat(cs.opacity) === 0)) {
+                    cnVisible = false;
+                    break;
+                  }
+                }
+              }
+              if (!cnVisible) continue;
               var cr = cn.getBoundingClientRect();
-              if (cr && cr.width > 0 && cr.height > 0) {
-                if (cr.right - rect.left > captureWidth) captureWidth = cr.right - rect.left;
-                if (cr.bottom - rect.top > captureHeight) captureHeight = cr.bottom - rect.top;
+              if (cr && cr.width > 0 && cr.height > 0 && cr.bottom - rect.top > captureHeight) {
+                captureHeight = cr.bottom - rect.top;
               }
             }
           }
-          slideBox = { x: rect.left, y: rect.top, w: captureWidth, h: captureHeight };
+          slideBox = { x: rect.left, y: rect.top, w: rect.width, h: captureHeight };
           if (captureHold) {
             slideBox.authoredHeight = rect.height;
             slideBox.offsetHeight = slide.offsetHeight;

@@ -248,26 +248,20 @@ export function linearizeCloneUrl(deckSrc: string, shapeId: string, captureHold 
 
 function createHiddenClone(src: string): HTMLIFrameElement {
   const frame = document.createElement('iframe')
-  // On-screen in a tiny corner clone (1290x1000 layout viewport scaled down via
-  // transform: scale(0.08)) and NOT offscreen, and NOT visibility:hidden.
-  // Measured in the served topology: Chrome pauses rAF for offscreen CROSS-origin
-  // iframes (0 frames vs 78 on-screen over 8s), and the measure bridge gates its
-  // reply on rAF, so an offscreen clone never answers. visibility:hidden is
-  // inherited into the clone document, which would make the bridge skip every
-  // block. A tiny corner clone with pointer-events:none keeps full 1290x1000 CSS
-  // layout boxes and styles inside the iframe while occupying a tiny unobtrusive
-  // footprint in the viewer's window.
+  // On-screen with real dimensions but fully transparent — and NOT offscreen,
+  // and NOT visibility:hidden. Measured in the served topology: Chrome pauses
+  // rAF for offscreen CROSS-origin iframes (0 frames vs 78 on-screen over 8s),
+  // and the measure bridge gates its reply on rAF, so an offscreen clone never
+  // answers. visibility:hidden is inherited into the clone document, which
+  // would make the bridge skip every block. opacity:0 with pointer-events:none
+  // is invisible and non-interactive while keeping frames, boxes, and styles.
   frame.style.position = 'fixed'
-  frame.style.right = '4px'
-  frame.style.bottom = '4px'
+  frame.style.left = '0'
+  frame.style.top = '0'
   frame.style.width = '1290px'
   frame.style.height = '1000px'
-  frame.style.transform = 'scale(0.08)'
-  frame.style.transformOrigin = 'bottom right'
-  frame.style.opacity = '0.001'
+  frame.style.opacity = '0'
   frame.style.pointerEvents = 'none'
-  frame.style.border = 'none'
-  frame.style.zIndex = '-1'
   frame.setAttribute('aria-hidden', 'true')
   frame.tabIndex = -1
   frame.src = src

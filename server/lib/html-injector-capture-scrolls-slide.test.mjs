@@ -121,6 +121,49 @@ test('capture reports retain authored height and expansion inputs beside the exp
   }
 })
 
+test('capture reports expand height for visible overflowing content nodes without throwing or widening past rect.width', () => {
+  const fn = extractFunction(extractBridge(), 'reportFragmentState')
+  const reports = []
+  const slide = {
+    querySelectorAll: (sel) => {
+      if (sel === '.fragment') return []
+      return [
+        {
+          parentElement: null,
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 12, right: 1450, top: 800, bottom: 1620, width: 1438, height: 820 }),
+        },
+        {
+          parentElement: null,
+          closest: (q) => q.includes('.fragment:not(.visible)') ? {} : null,
+          getBoundingClientRect: () => ({ left: 12, right: 900, top: 800, bottom: 2100, width: 888, height: 1300 }),
+        },
+      ]
+    },
+    getBoundingClientRect: () => ({ left: 12, top: 100, width: 1264, height: 980 }),
+    offsetHeight: 1000,
+    scrollHeight: 1000,
+  }
+  const context = {
+    window: { parent: { postMessage: message => reports.push(message) } },
+    Reveal: { getCurrentSlide: () => slide, getIndices: () => ({ h: 18, v: 0 }) },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', contentVisibility: 'visible', opacity: '1' }),
+    shapeId: 'capture',
+    captureHold: true,
+  }
+  vm.runInNewContext(`${fn}\nreportFragmentState('content-nodes');`, context)
+  const box = JSON.parse(JSON.stringify(reports[0].slideBox))
+  assert.deepEqual(box, {
+    x: 12,
+    y: 100,
+    w: 1264,
+    h: 1520,
+    authoredHeight: 980,
+    offsetHeight: 1000,
+    scrollHeight: 1000,
+  })
+})
+
 test('fragment-goto in a capture clone scrolls before applying the fragment count, with a settle between', () => {
   const bridge = extractBridge()
   const start = bridge.indexOf("e.data.type === 'tlda-fragment-goto'")

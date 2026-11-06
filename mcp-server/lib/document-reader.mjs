@@ -554,90 +554,8 @@ function viewUploadCache(recordPath, artifactId) {
         });
 
         let result = null;
-        try {
-          const viewerResp = await serverFetch(`/api/projects/${encodeURIComponent(project)}/viewer-deck-capture`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              human: explicitHuman,
-              agentId: callerAgentId,
-              deckFile: identity.deckFile,
-              slides: wantedSlides,
-              frames: selection.frames || null,
-              slideMap,
-              viewportW: identity.capture.viewportW,
-              viewportH: identity.capture.viewportH,
-              dsf: identity.capture.dsf,
-            }),
-          });
-          if (viewerResp?.ok && Array.isArray(viewerResp.states) && viewerResp.states.length > 0) {
-            const sourceFileLabel = identity.sourceFile || '(raw html deck: no qmd source)';
-            const renderedStates = [];
-            for (const st of viewerResp.states) {
-              if (!st.pngBase64) throw new Error(`viewer capture returned empty PNG for slide ${st.slideIndex} frame ${st.frame}`);
-              const pngName = `slide-${st.slideIndex}-frame-${st.frame}.png`;
-              fs.writeFileSync(path.join(tmpDir, pngName), Buffer.from(st.pngBase64, 'base64'));
-              const meta = metaByIndex.get(st.slideIndex);
-              if (!meta) throw new Error(`walked slide ${st.slideIndex} is absent from served deck HTML`);
-              const blocks = Array.isArray(st.sample?.blocks) ? st.sample.blocks : [];
-              const text = blocks.map(block => Array.isArray(block.lines) && block.lines.length
-                ? block.lines.join('\n') : String(block.text || '')).join('\n\n');
-              renderedStates.push({
-                slideIndex: st.slideIndex,
-                indexh: st.indexh,
-                indexv: st.indexv,
-                slideId: st.slideId,
-                frame: st.frame,
-                totalFrames: st.totalFrames,
-                title: meta.title,
-                sourceFile: sourceFileLabel,
-                sourceLine: meta.sourceLine,
-                sourceLineIsHeading: meta.sourceLineIsHeading,
-                png: pngName,
-                box: st.slideBox,
-                clip: st.clip,
-                ground: st.ground || '#ffffff',
-                text,
-                blockCount: blocks.length,
-                figureCount: st.sample?.figureCount || 0,
-                ruleEvidence: {
-                  blocks,
-                  warnings: st.sample?.warnings || [],
-                  pictures: st.sample?.pictures || [],
-                  visibleTextFragments: st.sample?.visibleTextFragments || [],
-                  figureFragmentText: st.sample?.figureFragmentText || [],
-                  boldText: st.sample?.boldText || [],
-                  complete: Boolean(st.sample?.ruleEvidenceComplete),
-                  overflowPx: st.sample?.overflowPx || 0,
-                  overflowXPx: st.sample?.overflowXPx || 0,
-                },
-              });
-            }
-            result = {
-              ok: true,
-              identity,
-              assetBytes: {
-                digest: identity.deckBytes,
-                responses: 1,
-                bytes: Buffer.byteLength(resolved.deckHtml, 'utf8'),
-                scope: 'viewer-window-clone',
-              },
-              walkSummary: viewerResp.walkSummary || {
-                slideCount: new Set(renderedStates.map(s => s.slideIndex)).size,
-                frameCount: renderedStates.length,
-                finishedAt: new Date().toISOString(),
-              },
-              states: renderedStates,
-            };
-          }
-        } catch (viewerErr) {
-          if (explicitHuman) {
-            throw new Error(`viewer deck capture for human "${explicitHuman}" failed: ${viewerErr.message || String(viewerErr)}`);
-          }
-          process.stderr.write(`[mcp] viewer-window deck capture unavailable (${viewerErr.message || viewerErr}); falling back to local capture runner\n`);
-        }
-
-        if (!result) {
+        let localRunnerError = null;
+        if (!explicitHuman) {
           const runnerArgs = [
             path.join(PROJECT_ROOT, 'cli', 'lib', 'deck-capture.mjs'),
             '--server', TLDA_SERVER,
@@ -656,17 +574,112 @@ function viewUploadCache(recordPath, artifactId) {
             '--dsf', String(identity.capture.dsf),
             '--out', tmpDir,
           ];
-          await new Promise((resolveRun, rejectRun) => {
-            const child = spawn(process.execPath, runnerArgs, { timeout: 600000 });
-            let stderr = '';
-            child.stderr.on('data', (d) => { stderr += d.toString(); });
-            child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
-            child.on('close', (code) => {
-              if (code === 0) resolveRun();
-              else rejectRun(new Error(captureFailureMessage(code, stderr)));
+          try {
+            await new Promise((resolveRun, rejectRun) => {
+              const child = spawn(process.execPath, runnerArgs, { timeout: 600000 });
+              let stderr = '';
+              child.stderr.on('data', (d) => { stderr += d.toString(); });
+              child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
+              child.on('close', (code) => {
+                if (code === 0) resolveRun();
+                else rejectRun(new Error(captureFailureMessage(code, stderr)));
+              });
             });
-          });
-          result = JSON.parse(fs.readFileSync(path.join(tmpDir, 'result.json'), 'utf8'));
+            result = JSON.parse(fs.readFileSync(path.join(tmpDir, 'result.json'), 'utf8'));
+          } catch (runnerErr) {
+            localRunnerError = runnerErr;
+          }
+        }
+
+        if (!result && (explicitHuman || localRunnerError)) {
+          try {
+            const viewerResp = await serverFetch(`/api/projects/${encodeURIComponent(project)}/viewer-deck-capture`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                human: explicitHuman,
+                agentId: callerAgentId,
+                deckFile: identity.deckFile,
+                slides: wantedSlides,
+                frames: selection.frames || null,
+                slideMap,
+                viewportW: identity.capture.viewportW,
+                viewportH: identity.capture.viewportH,
+                dsf: identity.capture.dsf,
+                timeoutMs: explicitHuman ? 90000 : 25000,
+              }),
+            });
+            if (viewerResp?.ok && Array.isArray(viewerResp.states) && viewerResp.states.length > 0) {
+              const sourceFileLabel = identity.sourceFile || '(raw html deck: no qmd source)';
+              const renderedStates = [];
+              for (const st of viewerResp.states) {
+                if (!st.pngBase64) throw new Error(`viewer capture returned empty PNG for slide ${st.slideIndex} frame ${st.frame}`);
+                const pngName = `slide-${st.slideIndex}-frame-${st.frame}.png`;
+                fs.writeFileSync(path.join(tmpDir, pngName), Buffer.from(st.pngBase64, 'base64'));
+                const meta = metaByIndex.get(st.slideIndex);
+                if (!meta) throw new Error(`walked slide ${st.slideIndex} is absent from served deck HTML`);
+                const blocks = Array.isArray(st.sample?.blocks) ? st.sample.blocks : [];
+                const text = blocks.map(block => Array.isArray(block.lines) && block.lines.length
+                  ? block.lines.join('\n') : String(block.text || '')).join('\n\n');
+                renderedStates.push({
+                  slideIndex: st.slideIndex,
+                  indexh: st.indexh,
+                  indexv: st.indexv,
+                  slideId: st.slideId,
+                  frame: st.frame,
+                  totalFrames: st.totalFrames,
+                  title: meta.title,
+                  sourceFile: sourceFileLabel,
+                  sourceLine: meta.sourceLine,
+                  sourceLineIsHeading: meta.sourceLineIsHeading,
+                  png: pngName,
+                  box: st.slideBox,
+                  clip: st.clip,
+                  ground: st.ground || '#ffffff',
+                  text,
+                  blockCount: blocks.length,
+                  figureCount: st.sample?.figureCount || 0,
+                  ruleEvidence: {
+                    blocks,
+                    warnings: st.sample?.warnings || [],
+                    pictures: st.sample?.pictures || [],
+                    visibleTextFragments: st.sample?.visibleTextFragments || [],
+                    figureFragmentText: st.sample?.figureFragmentText || [],
+                    boldText: st.sample?.boldText || [],
+                    complete: Boolean(st.sample?.ruleEvidenceComplete),
+                    overflowPx: st.sample?.overflowPx || 0,
+                    overflowXPx: st.sample?.overflowXPx || 0,
+                  },
+                });
+              }
+              result = {
+                ok: true,
+                identity,
+                assetBytes: {
+                  digest: identity.deckBytes,
+                  responses: 1,
+                  bytes: Buffer.byteLength(resolved.deckHtml, 'utf8'),
+                  scope: 'viewer-window-clone',
+                },
+                walkSummary: viewerResp.walkSummary || {
+                  slideCount: new Set(renderedStates.map(s => s.slideIndex)).size,
+                  frameCount: renderedStates.length,
+                  finishedAt: new Date().toISOString(),
+                },
+                states: renderedStates,
+              };
+            }
+          } catch (viewerErr) {
+            if (explicitHuman) {
+              throw new Error(`viewer deck capture for human "${explicitHuman}" failed: ${viewerErr.message || String(viewerErr)}`);
+            }
+            if (localRunnerError) {
+              throw localRunnerError;
+            }
+          }
+        }
+        if (!result && localRunnerError) {
+          throw localRunnerError;
         }
         if (!result?.ok) throw new Error(result?.error || 'capture reported failure');
         const artifactId = artifactIdFor(result.identity);
