@@ -182,11 +182,11 @@ test('a quarto deck builds a slides manifest even when the record says html', as
     assert.equal(result.renderedFormat, 'slides')
     // page-info.json is rewritten to the deck shape: the client reads it
     // directly, so the manifest alone would leave two descriptions of the
-    // document. toc.json goes: a deck navigates by slide address space.
+    // document. toc.json stays so the Outline panel lists section and slide headings.
     const pageInfo = JSON.parse(readFileSync(join(outputDir, 'page-info.json'), 'utf8'))
     assert.equal(pageInfo.length, 1)
     assert.equal(pageInfo[0].slides.length, 3)
-    assert.equal(existsSync(join(outputDir, 'toc.json')), false)
+    assert.equal(existsSync(join(outputDir, 'toc.json')), true)
   } finally {
     rmSync(base, { recursive: true, force: true })
   }

@@ -626,13 +626,9 @@ export async function buildQuartoProject(name, log = console.log, {
   let manifest
   let renderedFormat = null
   if (deck) {
-    // The linker wrote the html shape of these files a moment ago: page-info
-    // is rewritten because the client reads it directly, and toc.json is
-    // removed because a deck's navigation is its slide address space -- the
-    // identity-slides builder writes neither a chapter TOC nor html page rows,
-    // and this matches what it produces.
+    // The linker wrote the html shape of page-info.json a moment ago; rewrite
+    // it with the deck's slide address space and keep the toc.json it extracted.
     writeFileSync(join(outputDir, 'page-info.json'), `${JSON.stringify(deck.pages, null, 2)}\n`)
-    rmSync(join(outputDir, 'toc.json'), { force: true })
     manifest = createDocumentManifest(
       { ...project, documentFormat: 'slides', renderedFormat: 'slides' },
       deck.pages,
