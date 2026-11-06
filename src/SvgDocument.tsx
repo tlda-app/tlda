@@ -884,6 +884,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
       presentationLocation: typeof p.meta?.materializedFile === 'string'
         ? p.meta.materializedFile.replace(/^app\//, '')
         : undefined,
+      variant: p.variant,
     })),
     targets: presentationDocument.targets,
     projectPageNumber: routedDeckFile ? undefined : routedProjectPageNumber,

@@ -10,6 +10,7 @@ import { writeDocumentManifest } from './document-manifest.mjs'
 import { decodeHtmlEntities, extractHtmlToc } from './html-toc-extractor.mjs'
 import { injectPublicationBridge } from './html-injector.mjs'
 import { injectFileAppSwitch } from './presentation-switch.mjs'
+import { deckPageInfo } from './slides-parser.mjs'
 import { markAppReaderShell } from './app-link-access.mjs'
 import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
 import { assertPreviewCourseDeclarationsUnchanged } from './classroom-publication-course.mjs'
@@ -228,6 +229,27 @@ export async function assembleAssignmentPreviewCopy({ outputDir, into, distDir, 
   return { ...result, project: document.name, page: root }
 }
 
+/**
+ * Fill in what a published deck entry needs to open as a deck.
+ *
+ * A deck entry needs more than `variant`. The viewer treats a book deck as a
+ * deck only when the entry also carries `map` (htmlLoader's isBookDeck), and
+ * the navigator needs the slide address space to pan across -- without `slides`
+ * the routed deck has no layout and deckFileInView answers null. Both come from
+ * `deckPageInfo`, the same reader a deck build uses to write its own
+ * page-info, so the published copy repeats the build's answer instead of adding
+ * a second one. It also supplies the deck's authored width and height, which
+ * the 1041x1000 default was silently overwriting.
+ *
+ * `map` is the entry's own file. Which chapter a deck belongs to is the book
+ * builder's statement and is not recoverable from the published bytes, so each
+ * deck gets a map of its own -- what an unpaired book member takes anyway.
+ */
+async function enrichPublishedDeckPage(root, page, knownHtml = null) {
+  const info = deckPageInfo(knownHtml ?? await readFile(join(root, page.file), 'utf8'), page.file)
+  return { ...page, ...info, title: page.title || info.title, variant: 'slides', map: page.map || page.file }
+}
+
 /** Reader metadata comes from the publication's actual files, never a render twin. */
 async function readPublishedSitePages(root, files) {
   const manifest = JSON.parse(await readFile(join(root, 'static/book/tlda-manifest.json'), 'utf8'))
@@ -247,7 +269,14 @@ async function readPublishedSitePages(root, files) {
   for (const page of pages) {
     try {
       if (!(await lstat(join(root, page.file))).isFile()) throw new Error(`Published page is not an ordinary file: ${page.file}`)
-      available.push(page)
+      // Same deck treatment as the scanned pages below, and for the same
+      // reason: the book manifest states that an entry is a deck, but carries
+      // neither the slide address space the navigator pans across nor the
+      // deck's authored size. Both come from the published deck's own bytes,
+      // through the reader a deck build uses. See the note on the scan.
+      available.push(page.variant === 'slides'
+        ? await enrichPublishedDeckPage(root, page)
+        : page)
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
       skipped.push({ file: page.file, reason: 'existing publication manifest names an absent file' })
@@ -260,9 +289,10 @@ async function readPublishedSitePages(root, files) {
     const html = await readFile(join(root, file), 'utf8')
     if (!/<meta\b[^>]*\bname=["']generator["'][^>]*\bcontent=["']quarto-/i.test(html)) continue
     const slides = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(html)
-    available.push({ width: 1041, height: 1000, file,
-      title: decodeHtmlEntities(html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || ''),
-      ...(slides ? { variant: 'slides' } : {}) })
+    const title = decodeHtmlEntities(html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '')
+    available.push(slides
+      ? await enrichPublishedDeckPage(root, { width: 1041, height: 1000, file, title }, html)
+      : { width: 1041, height: 1000, file, title })
   }
   return { available, skipped }
 }

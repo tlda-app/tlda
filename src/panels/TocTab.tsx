@@ -323,10 +323,20 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
             }))
             setHtmlToc(local)
             setCollapsed(computeRealLevelFolded(local))
+            return
           }
           // The current iframe supplies this outline. Until it reports one,
           // wait for outlineVersion rather than probing unrelated project assets.
-          return
+          //
+          // A deck page is the exception: the outline is posted by
+          // BRIDGE_SCRIPT, and a reveal page is served SLIDES_BRIDGE_SCRIPT
+          // instead, which carries no reporter at all. Waiting for a message
+          // that is never sent left the panel reading "No headings found" over
+          // a deck whose headings were sitting in the project's own toc.json
+          // (measured on the published class site: 18 entries for the routed
+          // deck's page). So a deck falls through to that file below, where
+          // the projectPageNumber filter scopes it to this one page.
+          if (doc.pages[0]?.variant !== 'slides') return
         }
 
         const targets = doc.targets

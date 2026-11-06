@@ -3714,11 +3714,82 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 </script>
 `
 
+/** Ties the standalone layout rules to the head script that drops them. */
+const STANDALONE_DECK_LAYOUT_STYLE_ID = 'tlda-standalone-deck-layout'
+
+// A published deck is also opened directly, with no tlda viewer around it, and
+// every injected SCRIPT is gated on `_tldaShape` (see publicationScript) so none
+// of it runs there. That gate is right for behaviour -- ungating it would run
+// the `if (!deckMode)` branch of the slides bridge and switch reveal's own
+// controls, keyboard and touch off on a page that has nothing else to drive it.
+// It is wrong for layout, because the bridge is also where the anti-clipping
+// rules live, so a standalone deck keeps quarto's
+// `.reveal .slide:not(.center){height:100%;overflow-y:auto}` pinning every slide
+// to the configured frame inside `.reveal`, `.reveal-viewport` and `html`, which
+// are all `overflow:hidden`. Content past the frame is then cut off on screen
+// with only an invisible inner scroller to reach it.
+//
+// These rules are therefore STYLE, not script: ungated, so they apply to the
+// standalone page, and inert inside the viewer, where the bridge's own rules
+// land later and win. A tall slide grows to its content and the page scrolls to
+// it -- the same thing the viewer does by growing the slide rect, rather than a
+// second layout model that has to be kept in step with it.
+//
+// Measured in WebKit at 1194x834 on nsw-identification-nov03, which has 31
+// states: before, 17 of them held content past the 1000px frame, worst case 279
+// px unreachable; after, every section reports scrollHeight === clientHeight and
+// the page scrolls far enough to bring the last line of the tallest slide into
+// view.
+//
+// `min-height:100%` rather than a pixel value: it resolves against `.slides`,
+// which reveal sizes to the deck's configured height, so a deck authored at
+// another height keeps its own frame. `:not(.stack)` leaves vertical-stack
+// containers alone -- their children are absolutely positioned against them, and
+// growing the container moves the children instead of the content.
+//
+// The same bytes are ALSO loaded inside the viewer, so these rules have to be
+// inert there. They are scoped POSITIVELY to the standalone case: the head
+// script below removes this element by id, and that script runs exactly when
+// the bridge is going to run -- gated on `_tldaShape` for a publication,
+// unconditional for the app's own served decks, which are always the viewer's.
+// So the rules survive only on a page where no bridge runs at all, which is
+// the one case measured.
+//
+// The removal is in the HEAD script, not the body bridge, because it has to
+// land before reveal computes its first layout; the body bridge waits for
+// `Reveal.isReady`, by which time reveal has already measured sections these
+// rules would have grown.
+//
+// An earlier version scoped this negatively instead, with
+// `body:not(.reveal-scroll)`, on the ground that reveal sets `reveal-scroll`
+// on the body in the scroll view the viewer opens decks in. That is true for
+// deck mode but does not cover a legacy per-slide iframe, which carries
+// `_tldaShape` without `_tldaDeck` and so runs reveal PAGED with no
+// `reveal-scroll` anywhere: the section rule below matched, and in paged
+// reveal sections are absolutely positioned with their vertical placement
+// computed from their height, so forcing `height:auto` changed the input to
+// that computation with nothing to put it back. It also made the whole
+// argument depend on reveal's viewport element being `body`, which holds for
+// quarto output today only because `.reveal` is a direct child of it.
+const SLIDES_STANDALONE_LAYOUT_STYLE = `
+<style id="${STANDALONE_DECK_LAYOUT_STYLE_ID}">
+html, body { overflow-y: auto !important; }
+.reveal { overflow: visible !important; }
+.reveal .slides section:not(.stack) { height: auto !important; min-height: 100% !important; overflow: visible !important; }
+</style>
+`
+
 // Injected into <head> before reveal.js loads — clears any stored slide position
 // so each iframe starts fresh and navigates to its own _tldaSlide index.
 const SLIDES_HEAD_SCRIPT = `
 <script>
 (function() {
+  // This page has a bridge, so it is the viewer's, and the standalone layout
+  // rules above must not reach reveal. Dropped here rather than overridden:
+  // removing the element is the whole of it, where an override would have to
+  // restore reveal's own section geometry rule by rule.
+  var standaloneLayout = document.getElementById('${STANDALONE_DECK_LAYOUT_STYLE_ID}');
+  if (standaloneLayout) standaloneLayout.remove();
   // Reveal's layout notification bubbles from its wrapper. It is not a native
   // window resize: feeding it back into Reveal's window listener re-enters
   // layout. Install before Reveal binds, while retaining wrapper subscribers.
@@ -3763,7 +3834,7 @@ export function injectPublicationBridge(html) {
   const source = html.replace(/<!--tlda-publication-(head|body)-->[\s\S]*?<!--\/tlda-publication-\1-->/g, '')
   const slides = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(source)
   const head = publicationScript(FAULT_BEACON_SCRIPT, true)
-    + (slides ? publicationScript(SLIDES_HEAD_SCRIPT, true) : '')
+    + (slides ? SLIDES_STANDALONE_LAYOUT_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, true) : '')
   const body = publicationScript(slides ? SLIDES_BRIDGE_SCRIPT : BRIDGE_SCRIPT, true)
   const headBlock = `<!--tlda-publication-head-->${head}<!--/tlda-publication-head-->`
   const bodyBlock = `<!--tlda-publication-body-->${body}<!--/tlda-publication-body-->`
@@ -3796,7 +3867,7 @@ export function injectSlidesBridge(html, { publication = false, deferLiveR = fal
   const headCloseMatch = /(<\/head>)(\s*<body\s)/i.exec(patched)
   if (headCloseMatch) {
     const headCloseIdx = headCloseMatch.index
-    patched = patched.slice(0, headCloseIdx) + publicationScript(FAULT_BEACON_SCRIPT, publication) + publicationScript(SLIDES_HEAD_SCRIPT, publication) + patched.slice(headCloseIdx)
+    patched = patched.slice(0, headCloseIdx) + publicationScript(FAULT_BEACON_SCRIPT, publication) + SLIDES_STANDALONE_LAYOUT_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, publication) + patched.slice(headCloseIdx)
   }
   const bodyCloseIdx = patched.lastIndexOf('</body>')
   if (bodyCloseIdx !== -1) {

@@ -20,6 +20,7 @@ export interface ProjectContextValue {
     tldrawPageId?: string
     title?: string
     presentationLocation?: string
+    variant?: 'chapter' | 'slides' | 'solutions'
   }>
   /** Original 1-based project page when an app route scopes the panel locally. */
   projectPageNumber?: number
