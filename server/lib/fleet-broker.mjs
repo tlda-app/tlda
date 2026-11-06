@@ -110,10 +110,12 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
   ;(async () => {
     for await (const status of nc.status()) {
       if (status.type === 'disconnect') {
+        if (!connected) continue
         connected = false
         disconnectedAt = disconnectedAt || new Date().toISOString()
         log.warn?.(`[broker] disconnected from ${config.url}`)
       } else if (status.type === 'reconnect') {
+        if (connected) continue
         connected = true
         log.log?.(`[broker] reconnected to ${config.url} (down since ${disconnectedAt})`)
         disconnectedAt = null

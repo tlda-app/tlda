@@ -2836,13 +2836,15 @@ async function handleServerMessage(msg) {
     return
   }
   if (msg.type === 'daemon-welcome') {
+    const currentAttemptId = `${BOOT_ID}:${brokerConnectionSeq}`
     traceGate1('welcome-received', {
       daemon_key: `${MACHINE_ID}:${ACTIVE_ENV}`,
       boot_id: BOOT_ID,
-      connection_attempt_id: `${BOOT_ID}:${brokerConnectionSeq}`,
+      connection_attempt_id: currentAttemptId,
       server_ws_session_id: msg.server_ws_session_id || null,
       echoed_connection_attempt_id: msg.connection_attempt_id || null,
     })
+    if (msg.connection_attempt_id && msg.connection_attempt_id !== currentAttemptId) return
     _serverReady = true
     serverProjects = await loadLocallyBoundProjects()
     applyProjectWorldOwnership('daemon-welcome')

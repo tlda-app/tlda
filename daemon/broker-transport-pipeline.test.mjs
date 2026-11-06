@@ -233,3 +233,67 @@ test('the collapse is restricted to state records', async t => {
   while (daemon.bufferDepth() > 0 && Date.now() - started < 10_000) await sleep(5)
   assert.deepEqual(broker.stored.map(r => r.n), [0, 1, 2, 3], 'every event is delivered, in order')
 })
+
+test('duplicate disconnect and reconnect status events from failed dial attempts fire callbacks once per transition', async t => {
+  // @nats-io/nats-core's prepare() attaches a dialLoop().then(dispatch 'reconnect')
+  // listener on every failed dial attempt, so N failed dial attempts during a server
+  // restart emit N 'disconnect' events while down followed by N 'reconnect' events
+  // when the connection succeeds. Only the real state transitions may fire callbacks.
+  const statusQueue = []
+  let pushStatus
+  const statusIter = {
+    stop: () => pushStatus?.({ done: true }),
+    [Symbol.asyncIterator]() {
+      return {
+        next: () => {
+          if (statusQueue.length) return Promise.resolve({ value: statusQueue.shift(), done: false })
+          return new Promise(resolve => { pushStatus = resolve })
+        },
+        return: async () => ({ done: true }),
+      }
+    },
+  }
+  const emitStatus = s => {
+    if (pushStatus) {
+      const r = pushStatus
+      pushStatus = null
+      r({ value: s, done: false })
+    } else {
+      statusQueue.push(s)
+    }
+  }
+  const subscription = idle()
+  const nc = {
+    subscribe: () => subscription,
+    status: () => statusIter,
+    publish() {},
+    flush: async () => {},
+    close: async () => { subscription.stop(); statusIter.stop() },
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'broker-reconnect-storm-'))
+  const events = []
+  const daemon = createDaemonBrokerTransport({
+    serverUrl: 'https://tlda.example.org',
+    token: null,
+    daemonKey: 'mini:testing',
+    bufferFile: join(dir, 'buffer.sqlite'),
+    onFrame: () => {},
+    onConnected: ({ reconnect }) => events.push(`connected:${reconnect}`),
+    onDisconnected: reason => events.push(`disconnected:${reason}`),
+    log: quiet,
+    loadClient: async () => ({ wsconnect: async () => nc, jetstream: () => ({ publish: async () => ({ seq: 1 }) }), TimeoutError }),
+    heartbeatIntervalMs: 60_000,
+  })
+  t.after(async () => { await daemon.close(); rmSync(dir, { recursive: true, force: true }) })
+
+  await daemon.start()
+  assert.deepEqual(events, ['connected:false'])
+
+  for (let i = 0; i < 10; i++) emitStatus({ type: 'disconnect' })
+  await sleep(20)
+  assert.deepEqual(events, ['connected:false', 'disconnected:disconnect'])
+
+  for (let i = 0; i < 10; i++) emitStatus({ type: 'reconnect' })
+  await sleep(20)
+  assert.deepEqual(events, ['connected:false', 'disconnected:disconnect', 'connected:true'])
+})

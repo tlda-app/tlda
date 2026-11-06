@@ -309,6 +309,10 @@ export function createDaemonBrokerTransport({
             connected = false
             onDisconnected(status.type)
           } else if (status.type === 'reconnect') {
+            // @nats-io/nats-core's prepare() attaches a dialLoop().then(dispatch 'reconnect')
+            // listener on every failed dial attempt, so N failed attempts during a server
+            // restart emit N 'reconnect' events at once when the connection finally succeeds.
+            if (connected) continue
             connected = true
             onConnected({ reconnect: true })
             void flush()
