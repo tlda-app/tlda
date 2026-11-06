@@ -47,23 +47,28 @@ import {
 
 
 let inProcessDeckCaptureChain = Promise.resolve();
-async function withDeckCaptureLock(recordPath, fn) {
+async function withDeckCaptureLock(lockDir, fn) {
   const prev = inProcessDeckCaptureChain;
   let releaseInProcess;
   inProcessDeckCaptureChain = new Promise((resolve) => { releaseInProcess = resolve; });
   await prev;
   let releaseFileLock = null;
   try {
-    if (recordPath) {
-      fs.mkdirSync(path.dirname(recordPath), { recursive: true });
-      if (!fs.existsSync(recordPath)) {
-        fs.writeFileSync(recordPath, JSON.stringify({ captures: {} }, null, 2));
+    if (lockDir) {
+      try {
+        fs.mkdirSync(lockDir, { recursive: true });
+        releaseFileLock = await lockfile.lock(lockDir, {
+          lockfilePath: path.join(lockDir, '.capture.lock'),
+          stale: 180_000,
+          realpath: false,
+          retries: { retries: 120, minTimeout: 500, maxTimeout: 2000, factor: 1.2 },
+        });
+      } catch (lockErr) {
+        // Seatbelt-fenced sessions without lockDir write access still serialize in-process
+        if (lockErr?.code !== 'EPERM' && lockErr?.code !== 'EACCES' && lockErr?.code !== 'ENOENT') {
+          throw lockErr;
+        }
       }
-      releaseFileLock = await lockfile.lock(recordPath, {
-        stale: 180_000,
-        realpath: false,
-        retries: { retries: 120, minTimeout: 500, maxTimeout: 2000, factor: 1.2 },
-      });
     }
     return await fn();
   } finally {
@@ -573,7 +578,8 @@ function viewUploadCache(recordPath, artifactId) {
     const preparation = (async () => {
       let tmpDir = null;
       try {
-        return await withDeckCaptureLock(recordPath, async () => {
+        const artifactsRoot = captureArtifactsRoot(CONFIG_DIR, getActiveEnvName());
+        return await withDeckCaptureLock(artifactsRoot, async () => {
           const lockedReusable = findReusableCapture(loadPointerRecord(recordPath), identity);
           if (lockedReusable) {
             try {
