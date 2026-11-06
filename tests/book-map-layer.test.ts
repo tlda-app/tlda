@@ -64,6 +64,36 @@ test('an explicit solutions page does not become a fallback slide deck', async (
   assert.equal(document.pages.length, 0)
 })
 
+test('a slide deck with companion source pages keeps companion documents on the same canvas', async () => {
+  const { createSlidesDocumentFromPageInfo } = await import('../src/loaders/slidesLoader')
+  const document = createSlidesDocumentFromPageInfo('lecture', '/docs/lecture/', [
+    {
+      file: 'decks/deck.html',
+      variant: 'slides',
+      width: 1200,
+      height: 700,
+      source: { file: 'decks/deck.qmd' },
+      slides: [
+        { index: 0, indexh: 0, indexv: 0, title: 'One' },
+        { index: 1, indexh: 1, indexv: 0, title: 'Two' },
+      ],
+    },
+    {
+      file: 'chapters/source.html',
+      title: 'Source Notes',
+      width: 1041,
+      height: 2400,
+      source: { file: 'chapters/source.qmd' },
+    },
+  ])
+  assert.equal(document.pages.length, 2)
+  assert.equal(document.pages[0].shapeId, 'shape:lecture-deck')
+  assert.equal(document.pages[1].shapeId, 'shape:lecture-page-1')
+  assert.equal(document.pages[1].file, 'chapters/source.html')
+  assert.equal(document.pages[1].meta?.spatialWorldDocument, true)
+  assert.ok(document.pages[1].bounds.x >= document.pages[0].bounds.w + 90_000)
+})
+
 test('a book deck loads whole: one page, one iframe, slides on slideInfo', () => {
   const document = createHtmlDocumentFromPageInfo('course', '/docs/course/', [
     chapter('one', 'one.qmd', { variant: 'chapter' }),

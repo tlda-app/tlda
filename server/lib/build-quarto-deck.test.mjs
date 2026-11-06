@@ -93,6 +93,16 @@ test('linkedDeck rejects every non-deck shape', () => {
       linkedDeck({ outputDir: into, pages: [deck], declaredRoots: ['decks/deck.qmd', 'decks/other.qmd'] }),
       null, 'a book with one page linked is not a deck',
     )
+    const deckWithCompanion = linkedDeck({
+      outputDir: into,
+      pages: [deck, chapter],
+      declaredRoots: ['decks/deck.qmd', 'chapters/chapter.qmd'],
+    })
+    assert.ok(deckWithCompanion, 'a deck followed by declared companion source pages stays a deck with companion pages')
+    assert.equal(deckWithCompanion.pages.length, 2)
+    assert.equal(deckWithCompanion.pages[0].variant, 'slides')
+    assert.equal(deckWithCompanion.pages[0].slides.length, 3)
+    assert.equal(deckWithCompanion.pages[1].file, 'chapters/chapter.html')
     // Sections without slide classes are wrappers, not slides: a page the
     // parser cannot read stays html, the safe fallback.
     writeLinkedPage(into, 'decks/wrappers.html', DECK_HTML

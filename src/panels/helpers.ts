@@ -4,6 +4,9 @@ import { getActiveMacros } from '../katexMacros'
 import type { LookupEntry } from '../synctexLookup'
 import type { ProjectContextValue } from '../PanelContext'
 import { getHtmlHeadingY } from '../shapes/HtmlPageShape'
+import { releaseDeckPresentation } from '../deckNavHandshake'
+import { wrapFleetLayoutAroundDocument } from '../shapes/fleet-layout-wrap'
+import { dispatchFleetHudWrap } from '../wm/editor-host-bridge'
 
 // --- Helpers ---
 
@@ -27,11 +30,32 @@ function htmlPageNavShape(shape: unknown): HtmlPageNavShape | undefined {
 }
 
 function currentHtmlPageShape(editor: Editor): HtmlPageNavShape | undefined {
+  const vp = editor.getViewportPageBounds()
+  let best: HtmlPageNavShape | undefined
+  let bestDist = Number.POSITIVE_INFINITY
   for (const shape of editor.getCurrentPageShapes()) {
     const htmlShape = htmlPageNavShape(shape)
-    if (htmlShape) return htmlShape
+    if (!htmlShape) continue
+    if ((shape as { meta?: { managedKind?: string } }).meta?.managedKind === 'deck-writing') continue
+    const cx = htmlShape.x + htmlShape.props.w / 2
+    const dist = Math.abs(vp.center.x - cx)
+    if (dist < bestDist) {
+      bestDist = dist
+      best = htmlShape
+    }
   }
-  return undefined
+  return best
+}
+
+function wrapHudBetweenShapes(editor: Editor, fromShape: HtmlPageNavShape | undefined, toShape: HtmlPageNavShape | undefined) {
+  if (!fromShape || !toShape || fromShape.id === toShape.id) return
+  releaseDeckPresentation(editor)
+  const plan = wrapFleetLayoutAroundDocument(
+    editor,
+    { x: fromShape.x, y: fromShape.y, w: fromShape.props.w, h: fromShape.props.h },
+    { x: toShape.x, y: toShape.y, w: toShape.props.w, h: toShape.props.h },
+  )
+  if (plan.moves.length > 0) dispatchFleetHudWrap({ dx: plan.dx, dy: plan.dy })
 }
 
 function recordAnnotationViewerNavigationStart() {
@@ -65,10 +89,12 @@ export function navigateToPage(editor: Editor, doc: Pick<ProjectContextValue, 'p
     recordAnnotationViewerNavigationStart()
     // Multipage HTML: switch TLDraw page and center on the shape
     const pageChanged = tlPageId !== editor.getCurrentPageId()
+    const fromShape = !pageChanged ? currentHtmlPageShape(editor) : undefined
     if (pageChanged) editor.setCurrentPage(tlPageId)
     const centerTarget = () => {
       const shape = pageShape || currentHtmlPageShape(editor)
       if (!shape) return
+      if (!pageChanged) wrapHudBetweenShapes(editor, fromShape, shape)
       const vpH = editor.getViewportPageBounds().h
       editor.centerOnPoint(
         { x: shape.x + shape.props.w / 2, y: shape.y + vpH * 0.3 },
@@ -99,10 +125,12 @@ export function navigateToAnchor(editor: Editor, doc: Pick<ProjectContextValue, 
   recordAnnotationViewerNavigationStart()
   // Switch to the target TLDraw page
   const pageChanged = tlPageId !== editor.getCurrentPageId()
+  const fromShape = !pageChanged ? currentHtmlPageShape(editor) : undefined
   if (pageChanged) editor.setCurrentPage(tlPageId)
   const centerTarget = () => {
     const shape = pageShape || currentHtmlPageShape(editor)
     if (!shape) return
+    if (!pageChanged) wrapHudBetweenShapes(editor, fromShape, shape)
 
     const cx = shape.x + shape.props.w / 2
 

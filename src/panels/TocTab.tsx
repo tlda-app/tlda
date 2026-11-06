@@ -1,8 +1,11 @@
 import { useWorkshopEffects } from '../workshopEffects'
 import { type ReactNode, useState, useEffect, useRef, useCallback, useMemo, useContext, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { useBook } from '../BookContext'
-import { useEditor } from 'tldraw'
+import { useEditor, useValue } from 'tldraw'
 import type { TLViewportId } from 'tldraw'
+import { CanvasClipPanel, type ClipBounds } from '../CanvasClipPanel'
+import { getHtmlHeadingY } from '../shapes/HtmlPageShape'
+import { nearestMarkedLine } from '../htmlSourceAnchors'
 import { frameFromHudPresence } from '../wm/fleet-interaction-frame'
 import { getHudEditor } from '../wm/editor-host-bridge'
 import { FLEET_HUD_VIEWPORT_ID } from '../wm/fleet-hud-layer'
@@ -259,8 +262,12 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
           if (cancelled || config?.tocAvailable === false) return
           const toc = await loadHtmlToc(doc.projectName)
           if (!cancelled && toc) {
-            setHtmlToc(toc)
-            setCollapsed(computeRealLevelFolded(toc))
+            const pages = await loadPageInfo(doc.projectName)
+            const enriched = pages ? enrichTocWithPageInfo(toc, pages) : toc
+            if (!cancelled) {
+              setHtmlToc(enriched)
+              setCollapsed(computeRealLevelFolded(enriched))
+            }
           }
           return
         }
@@ -406,37 +413,54 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     })
   }, [])
 
+  const activateDeckSlide = useCallback((slideIndex: number, slideId?: string) => {
+    if (!doc) return
+    const deckPage = doc.pages[0]
+    if (deckPage && doc.pages.length > 1) {
+      const vp = editor.getViewportPageBounds()
+      if (vp.center.x > deckPage.bounds.x + deckPage.bounds.width + 5000) {
+        navigateToPage(editor, doc, 1)
+      }
+    }
+    window.postMessage({ type: 'tlda-slide-activate', projectName: doc.projectName, index: slideIndex, slideId }, '*')
+  }, [editor, doc])
+
   // Use HTML TOC if no TeX headings
   const tocItems = htmlToc || null
   const useHtml = headings.length === 0 && tocItems !== null
 
   // Unified render for both TeX and HTML TOC entries
-  type TocItem = { level: TocLevel; title: string; nav: () => void; center: () => void; targetFile?: string; page?: number; source?: string; unbuilt?: boolean; anchor?: string; variant?: 'slides'; chapterRoot?: string; deckOf?: string }
+  type TocItem = { level: TocLevel; title: string; nav: () => void; center: () => void; targetFile?: string; page?: number; line?: number; source?: string; unbuilt?: boolean; anchor?: string; variant?: 'slides'; chapterRoot?: string; deckOf?: string }
   let items: TocItem[] = useHtml
-    ? tocItems!.map((h, index) => ({
-        level: h.level,
-        title: h.title,
-        nav: () => doc?.format === 'slides'
-          ? window.postMessage({ type: 'tlda-slide-activate', projectName: doc.projectName, index, slideId: h.anchor }, '*')
-          : handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
-        center: () => doc?.format === 'slides'
-          ? window.postMessage({ type: 'tlda-slide-activate', projectName: doc.projectName, index, slideId: h.anchor }, '*')
-          : handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
-        targetFile: h.targetFile,
-        page: h.page,
-        // Carried so a row with no page can still find its mark. A declared
-        // document whose render failed has no page to be keyed by, and that is
-        // exactly when it most needs a mark.
-        source: (h as { source?: string }).source,
-        unbuilt: (h as { unbuilt?: boolean }).unbuilt,
-        anchor: h.anchor,
-        variant: h.variant,
-        chapterRoot: h.chapterRoot,
-        deckOf: h.deckOf,
-      }))
+    ? tocItems!.map((h, index) => {
+        const isPrimaryDeckRow = doc?.format === 'slides' && (h.page ?? 1) === 1
+        return {
+          level: h.level,
+          title: h.title,
+          nav: () => isPrimaryDeckRow
+            ? activateDeckSlide(index, h.anchor)
+            : handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
+          center: () => isPrimaryDeckRow
+            ? activateDeckSlide(index, h.anchor)
+            : handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
+          targetFile: h.targetFile,
+          page: h.page,
+          line: h.line,
+          // Carried so a row with no page can still find its mark. A declared
+          // document whose render failed has no page to be keyed by, and that is
+          // exactly when it most needs a mark.
+          source: (h as { source?: string }).source,
+          unbuilt: (h as { unbuilt?: boolean }).unbuilt,
+          anchor: h.anchor,
+          variant: h.variant,
+          chapterRoot: h.chapterRoot,
+          deckOf: h.deckOf,
+        }
+      })
     : headings.map(h => ({
         level: h.level,
         title: renderTocTitle(h.title),
+        line: h.line,
         nav: () => handleNav(h.entry),
         center: () => handleCenterEntry(h.entry),
       }))
@@ -444,6 +468,454 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   const normalizedQuery = stripTex(query).trim().toLowerCase()
   if (normalizedQuery) {
     items = items.filter(item => stripTex(item.title).toLowerCase().includes(normalizedQuery))
+  }
+
+  // Bipartite correspondence graph across documents in the project:
+  // `inline-doc` cards connect a source section to the slide(s)/section(s) where
+  // it is used (visible from either side of the bipartite graph), and `math-note`
+  // annotations on a source section record disused rationale or review notes.
+  const canvasAnnotations = useValue('toc-bipartite-annotations', () => {
+    const shapes = editor.getCurrentPageShapes()
+    const cards: Array<{
+      id: string
+      x: number
+      y: number
+      w: number
+      h: number
+      url: string
+      title: string
+      targetLine?: number
+      targetFile?: string
+      anchorShapeId?: string
+      anchorFile?: string
+      anchorLine?: number
+    }> = []
+    const notes: Array<{
+      id: string
+      x: number
+      y: number
+      w: number
+      h: number
+      text: string
+      color?: string
+      author?: string
+      anchorShapeId?: string
+      anchorFile?: string
+      anchorLine?: number
+    }> = []
+    for (const s of shapes) {
+      const anchor = (s.meta as any)?.sourceAnchor
+      if ((s.type as string) === 'inline-doc') {
+        const props = s.props as any
+        cards.push({
+          id: s.id,
+          x: s.x,
+          y: s.y,
+          w: props?.w || 520,
+          h: props?.h || 420,
+          url: String(props?.url || ''),
+          title: String(props?.title || ''),
+          targetLine: typeof props?.line === 'number' ? props.line : undefined,
+          targetFile: typeof props?.file === 'string' && props.file ? props.file : undefined,
+          anchorShapeId: typeof anchor?.shapeId === 'string' ? anchor.shapeId : undefined,
+          anchorFile: typeof anchor?.file === 'string' ? anchor.file : undefined,
+          anchorLine: typeof anchor?.line === 'number' ? anchor.line : undefined,
+        })
+      } else if ((s.type as string) === 'math-note') {
+        const props = s.props as any
+        const text = String(props?.text || '').trim()
+        if (!text) continue
+        notes.push({
+          id: s.id,
+          x: s.x,
+          y: s.y,
+          w: props?.w || 450,
+          h: props?.h || 200,
+          text,
+          color: props?.color,
+          author: (s.meta as any)?.friendly_name || (s.meta as any)?.authorId,
+          anchorShapeId: typeof anchor?.shapeId === 'string' ? anchor.shapeId : undefined,
+          anchorFile: typeof anchor?.file === 'string' ? anchor.file : undefined,
+          anchorLine: typeof anchor?.line === 'number' ? anchor.line : undefined,
+        })
+      }
+    }
+    return { cards, notes }
+  }, [editor])
+
+  type BipartiteNodePreview = {
+    key: string
+    kind: 'slide' | 'section' | 'external'
+    shortLabel: string
+    badge: string
+    title: string
+    subtitle?: string
+    clipBounds: ClipBounds | null
+    requestedShapeIds: string[]
+    nav: () => void
+  }
+  type BipartiteNoteItem = {
+    id: string
+    text: string
+    line?: number
+    author?: string
+    nav: () => void
+  }
+  type BipartiteRowData = {
+    neighbors: BipartiteNodePreview[]
+    notes: BipartiteNoteItem[]
+    selfPreview: BipartiteNodePreview | null
+  }
+
+  const bipartiteByRow = useMemo(() => {
+    const map = new Map<number, BipartiteRowData>()
+    if (!doc || items.length === 0) return map
+    const normPath = (p?: string) => String(p || '').replace(/^\.\//, '').trim()
+    const slides = doc.slideInfo?.[0]?.slides ?? []
+    const deckRects = doc.deckLayout?.rects ?? []
+
+    // Resolve which 1-based page number an anchor or file belongs to
+    const resolvePageByAnchor = (shapeId?: string, file?: string, x?: number): number | null => {
+      if (shapeId) {
+        if (shapeId.endsWith('-deck-writing')) return 1
+        const idx = doc.pages.findIndex(p => String(p.shapeId) === shapeId)
+        if (idx >= 0) return idx + 1
+      }
+      const nf = normPath(file)
+      if (nf) {
+        const idx = doc.pages.findIndex(p => normPath(p.source?.file) === nf || normPath(p.file) === nf || normPath(p.file).endsWith(nf))
+        if (idx >= 0) return idx + 1
+      }
+      if (typeof x === 'number' && doc.pages.length > 0) {
+        let bestIdx = 0
+        let bestDist = Number.POSITIVE_INFINITY
+        doc.pages.forEach((p, idx) => {
+          const cx = p.bounds.x + p.bounds.width / 2
+          const d = Math.abs(x - cx)
+          if (d < bestDist) {
+            bestDist = d
+            bestIdx = idx
+          }
+        })
+        return bestIdx + 1
+      }
+      return null
+    }
+
+    const resolvePageByTarget = (file?: string, url?: string): number | null => {
+      const nf = normPath(file)
+      if (nf) {
+        const idx = doc.pages.findIndex(p => normPath(p.source?.file) === nf || normPath(p.file) === nf)
+        if (idx >= 0) return idx + 1
+      }
+      if (url) {
+        const cleanUrl = url.split('?')[0].split('#')[0]
+        const idx = doc.pages.findIndex(p => p.file && cleanUrl.endsWith(p.file))
+        if (idx >= 0) return idx + 1
+      }
+      return null
+    }
+
+    const findSlideForLineOrAnchor = (line?: number, anchor?: string) => {
+      if (slides.length === 0) return null
+      if (anchor) {
+        const byId = slides.find(s => s.id === anchor)
+        if (byId) return byId
+      }
+      if (typeof line === 'number' && line > 0) {
+        let chosen = slides[0]
+        for (const s of slides) {
+          if (typeof s.sourceLine === 'number' && s.sourceLine <= line) chosen = s
+          else if (typeof s.sourceLine === 'number' && s.sourceLine > line) break
+        }
+        return chosen
+      }
+      return null
+    }
+
+    // Effective source line for each TOC row
+    const effectiveLineForRow = (rowIdx: number): number | undefined => {
+      const h = items[rowIdx]
+      if (!h) return undefined
+      if (typeof h.line === 'number' && h.line > 0) return h.line
+      if ((h.page ?? 1) === 1 && slides.length > 0 && h.anchor) {
+        const s = slides.find(sl => sl.id === h.anchor)
+        if (typeof s?.sourceLine === 'number') return s.sourceLine
+      }
+      return undefined
+    }
+
+    const findRowForPageAndLine = (pageNum: number, line?: number, fallbackY?: number): number | null => {
+      const pageRows: number[] = []
+      for (let i = 0; i < items.length; i++) {
+        if ((items[i].page ?? 1) === pageNum && items[i].level !== 'part' && items[i].level !== 'divider') {
+          pageRows.push(i)
+        }
+      }
+      if (pageRows.length === 0) return null
+      if (typeof line === 'number' && line > 0) {
+        let bestRow: number | null = null
+        let bestLine = -1
+        for (const idx of pageRows) {
+          const rLine = effectiveLineForRow(idx)
+          if (rLine != null && rLine <= line && rLine >= bestLine) {
+            bestLine = rLine
+            bestRow = idx
+          }
+        }
+        if (bestRow !== null) return bestRow
+      }
+      const page = doc.pages[pageNum - 1]
+      if (typeof fallbackY === 'number' && page?.shapeId) {
+        const localY = fallbackY - page.bounds.y
+        let bestRow: number | null = null
+        let bestY = -Infinity
+        for (const idx of pageRows) {
+          const anchor = items[idx].anchor
+          const hy = anchor ? getHtmlHeadingY(String(page.shapeId), anchor) : null
+          if (hy != null && hy <= localY + 140 && hy >= bestY) {
+            bestY = hy
+            bestRow = idx
+          }
+        }
+        if (bestRow !== null) return bestRow
+      }
+      // Prefer first section row or chapter row on that page
+      return pageRows.find(idx => items[idx].level !== 'chapter') ?? pageRows[0]
+    }
+
+    const buildNodePreview = (pageNum: number, line?: number, rowIdx?: number | null, fallbackY?: number): BipartiteNodePreview | null => {
+      const page = doc.pages[pageNum - 1]
+      if (!page) return null
+      const isDeckPage = doc.format === 'slides' && pageNum === 1 && slides.length > 0
+      if (isDeckPage) {
+        const rowAnchor = rowIdx != null ? items[rowIdx]?.anchor : undefined
+        const slide = findSlideForLineOrAnchor(line, rowAnchor) ?? slides[0]
+        const sIdx = slide?.index ?? 0
+        const rect = deckRects[sIdx]
+        const clipBounds: ClipBounds | null = rect
+          ? { x: page.bounds.x + rect.x, y: page.bounds.y + rect.y, w: rect.width, h: rect.height }
+          : { x: page.bounds.x, y: page.bounds.y, w: Math.min(1290, page.bounds.width), h: Math.min(1000, page.bounds.height) }
+        const sTitle = slide?.title || items[rowIdx ?? 0]?.title || `Slide ${sIdx + 1}`
+        return {
+          key: `slide-${sIdx}`,
+          kind: 'slide',
+          shortLabel: `S${sIdx + 1}`,
+          badge: `Slide ${sIdx + 1}${line ? ` · L${line}` : ''}`,
+          title: stripTex(sTitle),
+          subtitle: page.source?.file || page.file,
+          clipBounds,
+          requestedShapeIds: [String(page.shapeId)],
+          nav: () => activateDeckSlide(sIdx, slide?.id),
+        }
+      }
+
+      const resolvedRow = rowIdx ?? findRowForPageAndLine(pageNum, line, fallbackY)
+      const rowItem = resolvedRow != null ? items[resolvedRow] : undefined
+      const shape = editor.getShape(page.shapeId as any) as any
+      const pageBounds = editor.getShapePageBounds(page.shapeId as any)
+      let targetCanvasY: number | null = null
+      if (shape && pageBounds && typeof line === 'number' && line > 0) {
+        const at = nearestMarkedLine(shape, pageBounds, line, page.source?.file)
+        if (at) targetCanvasY = at.canvasY
+      }
+      if (targetCanvasY == null && rowItem?.anchor) {
+        const hy = getHtmlHeadingY(String(page.shapeId), rowItem.anchor)
+        if (hy != null) targetCanvasY = page.bounds.y + hy
+      }
+      if (targetCanvasY == null && typeof fallbackY === 'number') {
+        targetCanvasY = fallbackY + 100
+      }
+      const clipY = targetCanvasY != null
+        ? Math.max(page.bounds.y, targetCanvasY - 50)
+        : page.bounds.y
+      const clipBounds: ClipBounds = {
+        x: page.bounds.x,
+        y: clipY,
+        w: page.bounds.width || 1041,
+        h: Math.min(680, page.bounds.height || 1000),
+      }
+      const cleanTitle = stripTex(rowItem?.title || page.title || page.file || `Page ${pageNum}`)
+      const shortSec = cleanTitle.length > 16 ? `${cleanTitle.slice(0, 15)}…` : cleanTitle
+      return {
+        key: `page-${pageNum}-row-${resolvedRow ?? 0}-line-${line ?? 0}`,
+        kind: 'section',
+        shortLabel: `§ ${shortSec}`,
+        badge: `${page.title || page.source?.file || `Doc ${pageNum}`}${line ? ` · L${line}` : ''}`,
+        title: cleanTitle,
+        subtitle: page.source?.file || page.file,
+        clipBounds,
+        requestedShapeIds: [String(page.shapeId)],
+        nav: () => {
+          if (targetCanvasY != null) {
+            handleHtmlNav(pageNum, rowItem?.anchor)
+            setTimeout(() => {
+              const fresh = editor.getShape(page.shapeId as any) as any
+              if (fresh) {
+                editor.centerOnPoint({ x: fresh.x + (fresh.props?.w || 1041) / 2, y: targetCanvasY! }, { animation: { duration: 250 } })
+              }
+            }, 60)
+          } else {
+            handleHtmlNav(pageNum, rowItem?.anchor)
+          }
+        },
+      }
+    }
+
+    const ensureRow = (rIdx: number): BipartiteRowData => {
+      let entry = map.get(rIdx)
+      if (!entry) {
+        const h = items[rIdx]
+        const pNum = h?.page ?? 1
+        entry = {
+          neighbors: [],
+          notes: [],
+          selfPreview: buildNodePreview(pNum, effectiveLineForRow(rIdx), rIdx),
+        }
+        map.set(rIdx, entry)
+      }
+      return entry
+    }
+
+    const addNeighbor = (rIdx: number, preview: BipartiteNodePreview) => {
+      const rowData = ensureRow(rIdx)
+      if (!rowData.neighbors.some(n => n.key === preview.key)) {
+        rowData.neighbors.push(preview)
+      }
+    }
+
+    for (const card of canvasAnnotations.cards) {
+      const pageA = resolvePageByAnchor(card.anchorShapeId, card.anchorFile, card.x)
+      const rowA = pageA != null ? findRowForPageAndLine(pageA, card.anchorLine, card.y) : null
+      const pageB = resolvePageByTarget(card.targetFile, card.url)
+      const rowB = pageB != null ? findRowForPageAndLine(pageB, card.targetLine) : null
+
+      if (pageA != null && rowA != null && pageB != null) {
+        const previewB = buildNodePreview(pageB, card.targetLine, rowB)
+        if (previewB) addNeighbor(rowA, previewB)
+      } else if (pageA != null && rowA != null) {
+        // Card pointing to an external project/version
+        addNeighbor(rowA, {
+          key: `card-${card.id}`,
+          kind: 'external',
+          shortLabel: card.targetLine ? `L${card.targetLine}` : 'card',
+          badge: card.targetFile || 'Linked card',
+          title: card.title || card.url,
+          clipBounds: { x: card.x, y: card.y, w: card.w, h: card.h },
+          requestedShapeIds: [card.id],
+          nav: () => editor.centerOnPoint({ x: card.x + card.w / 2, y: card.y + card.h / 2 }, { animation: { duration: 300 } }),
+        })
+      }
+
+      if (pageB != null && rowB != null && pageA != null && (pageA !== pageB || rowA !== rowB)) {
+        const previewA = buildNodePreview(pageA, card.anchorLine, rowA, card.y)
+        if (previewA) addNeighbor(rowB, previewA)
+      }
+    }
+
+    for (const note of canvasAnnotations.notes) {
+      const pageA = resolvePageByAnchor(note.anchorShapeId, note.anchorFile, note.x)
+      if (pageA == null) continue
+      const rowA = findRowForPageAndLine(pageA, note.anchorLine, note.y)
+      if (rowA == null) continue
+      const rowData = ensureRow(rowA)
+      rowData.notes.push({
+        id: note.id,
+        text: note.text,
+        line: note.anchorLine,
+        author: note.author,
+        nav: () => {
+          const page = doc.pages[pageA - 1]
+          if (page) handleHtmlNav(pageA, items[rowA]?.anchor)
+          setTimeout(() => {
+            editor.centerOnPoint({ x: note.x + note.w / 2, y: note.y + note.h / 2 }, { animation: { duration: 300 } })
+          }, 60)
+        },
+      })
+    }
+
+    return map
+  }, [doc, items, canvasAnnotations, editor, activateDeckSlide, handleHtmlNav])
+
+  const [hoveredBipartite, setHoveredBipartite] = useState<{ rowIdx: number; top: number; left: number; flipLeft: boolean } | null>(null)
+  const hoverCloseTimerRef = useRef<number | null>(null)
+
+  const clearHoverCloseTimer = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current)
+      hoverCloseTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleHoverClose = useCallback(() => {
+    clearHoverCloseTimer()
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setHoveredBipartite(null)
+    }, 180)
+  }, [clearHoverCloseTimer])
+
+  const openBipartiteHover = useCallback((rowIdx: number, el: HTMLElement) => {
+    const data = bipartiteByRow.get(rowIdx)
+    if (!data || (data.neighbors.length === 0 && data.notes.length === 0)) return
+    clearHoverCloseTimer()
+    const rowRect = el.getBoundingClientRect()
+    const panelRect = el.closest('.doc-panel-content')?.getBoundingClientRect() ?? rowRect
+    const fanWidth = 340
+    const flipLeft = panelRect.right + fanWidth + 16 > window.innerWidth && panelRect.left - fanWidth - 12 > 0
+    const left = flipLeft ? Math.max(8, panelRect.left - fanWidth - 8) : Math.min(window.innerWidth - fanWidth - 8, panelRect.right + 8)
+    const top = Math.max(12, Math.min(window.innerHeight - 420, rowRect.top - 12))
+    setHoveredBipartite({ rowIdx, top, left, flipLeft })
+  }, [bipartiteByRow, clearHoverCloseTimer])
+
+  function renderBipartiteBadges(i: number, h: TocItem) {
+    const data = bipartiteByRow.get(i)
+    if (!data || (data.neighbors.length === 0 && data.notes.length === 0)) return null
+    const isSourcePage = doc?.format === 'slides' && (h.page ?? 1) > 1
+    const isDisused = data.neighbors.length === 0 && data.notes.length > 0
+    return (
+      <span
+        className="toc-bipartite-badges"
+        onMouseEnter={(e) => { openBipartiteHover(i, e.currentTarget.closest('.toc-item') as HTMLElement || e.currentTarget) }}
+        onMouseLeave={scheduleHoverClose}
+      >
+        {data.neighbors.slice(0, 2).map(neighbor => (
+          <button
+            key={neighbor.key}
+            type="button"
+            className={`toc-bipartite-chip toc-bipartite-chip--${neighbor.kind}`}
+            onClick={(e) => { e.stopPropagation(); neighbor.nav() }}
+            title={`${neighbor.badge}: ${neighbor.title}`}
+          >
+            {neighbor.kind === 'slide' ? `→ ${neighbor.shortLabel}` : neighbor.shortLabel}
+          </button>
+        ))}
+        {data.neighbors.length > 2 && (
+          <span className="toc-bipartite-chip toc-bipartite-chip--more">
+            +{data.neighbors.length - 2}
+          </span>
+        )}
+        {isDisused && (
+          <button
+            type="button"
+            className={`toc-bipartite-chip ${isSourcePage ? 'toc-bipartite-chip--disused' : 'toc-bipartite-chip--note'}`}
+            onClick={(e) => { e.stopPropagation(); data.notes[0]?.nav() }}
+            title={data.notes[0]?.text}
+          >
+            {isSourcePage ? 'disused' : `${data.notes.length} note${data.notes.length > 1 ? 's' : ''}`}
+          </button>
+        )}
+        {!isDisused && data.notes.length > 0 && (
+          <button
+            type="button"
+            className="toc-bipartite-chip toc-bipartite-chip--note"
+            onClick={(e) => { e.stopPropagation(); data.notes[0]?.nav() }}
+            title={data.notes[0]?.text}
+          >
+            {data.notes.length}n
+          </button>
+        )}
+      </span>
+    )
   }
 
   // Build visibility: children hidden if their parent is collapsed
@@ -556,7 +1028,12 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     const deckEntry = deckRow ? entryForRow(deckRow) : undefined
     const deckState = deckRow && deckEntry ? rowState(markForRow(deckEntry.marks, deckRow), deckEntry.build) : null
     return (
-      <div key={i} className={`toc-item ${h.level}${h.unbuilt ? ' toc-item-unbuilt' : ''}`}>
+      <div
+        key={i}
+        className={`toc-item ${h.level}${h.unbuilt ? ' toc-item-unbuilt' : ''}`}
+        onMouseEnter={(e) => { openBipartiteHover(i, e.currentTarget) }}
+        onMouseLeave={scheduleHoverClose}
+      >
         {hasChildren ? (
           <span
             className={`toc-fold ${isCollapsed ? 'collapsed' : ''}`}
@@ -567,6 +1044,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
         )}
         {renderCenterButton(h)}
         <span className="toc-title" onClick={h.unbuilt ? undefined : h.nav} dangerouslySetInnerHTML={{ __html: h.title }} />
+        {renderBipartiteBadges(i, h)}
         {renderRowTiming(h)}
         {addition}
         {deckNav && (
@@ -581,6 +1059,9 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       </div>
     )
   }
+
+  const activeBipartite = hoveredBipartite ? bipartiteByRow.get(hoveredBipartite.rowIdx) : null
+  const activeBipartiteItem = hoveredBipartite ? items[hoveredBipartite.rowIdx] : null
 
   return (
     <div className="doc-panel-content">
@@ -626,14 +1107,97 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
         }
         if (!normalizedQuery && currentSubsectionIdx >= 0 && collapsed?.has(currentSubsectionIdx)) return null
         return (
-          <div key={i} className="toc-item subsubsection">
+          <div
+            key={i}
+            className="toc-item subsubsection"
+            onMouseEnter={(e) => { openBipartiteHover(i, e.currentTarget) }}
+            onMouseLeave={scheduleHoverClose}
+          >
             <span className="toc-fold-spacer" />
             {renderCenterButton(h)}
             <span className="toc-title" onClick={h.nav} dangerouslySetInnerHTML={{ __html: h.title }} />
+            {renderBipartiteBadges(i, h)}
             {renderRowTiming(h)}
           </div>
         )
       })}
+      {hoveredBipartite && activeBipartite && activeBipartiteItem && (
+        <div
+          className="toc-bipartite-hover-fan"
+          style={{ top: hoveredBipartite.top, left: hoveredBipartite.left }}
+          onMouseEnter={clearHoverCloseTimer}
+          onMouseLeave={scheduleHoverClose}
+        >
+          <div className="toc-bipartite-fan-header">
+            <span className="toc-bipartite-fan-title">{stripTex(activeBipartiteItem.title)}</span>
+            <span className="toc-bipartite-fan-meta">
+              {activeBipartite.neighbors.length > 0
+                ? `${activeBipartite.neighbors.length} connected node${activeBipartite.neighbors.length > 1 ? 's' : ''}`
+                : 'Disused / source note'}
+            </span>
+          </div>
+          <div className="toc-bipartite-fan-scroll">
+            {activeBipartite.neighbors.map(node => (
+              <div key={node.key} className="toc-bipartite-node-card">
+                <div className="toc-bipartite-node-header" onClick={node.nav}>
+                  <span className={`toc-bipartite-chip toc-bipartite-chip--${node.kind}`}>{node.badge}</span>
+                  <span className="toc-bipartite-node-title">{node.title}</span>
+                  <span className="toc-bipartite-node-jump">Jump ↗</span>
+                </div>
+                {node.clipBounds && (
+                  <div className="toc-bipartite-node-clip" onClick={node.nav}>
+                    <CanvasClipPanel
+                      mainEditor={editor}
+                      bounds={node.clipBounds}
+                      panelWidth={308}
+                      maxHeightFraction={0.22}
+                      readOnly
+                      fitBounds
+                      disableCulling
+                      fullDetail
+                      requestedShapeIds={node.requestedShapeIds}
+                      shapePredicate={s => node.requestedShapeIds.includes(s.id)}
+                    />
+                  </div>
+                )}
+              </div>
+            ))}
+            {activeBipartite.selfPreview && activeBipartite.selfPreview.clipBounds && (
+              <div className="toc-bipartite-node-card toc-bipartite-node-card--self">
+                <div className="toc-bipartite-node-header" onClick={activeBipartite.selfPreview.nav}>
+                  <span className="toc-bipartite-chip toc-bipartite-chip--self">This section</span>
+                  <span className="toc-bipartite-node-title">{activeBipartite.selfPreview.title}</span>
+                  <span className="toc-bipartite-node-jump">Jump ↗</span>
+                </div>
+                <div className="toc-bipartite-node-clip" onClick={activeBipartite.selfPreview.nav}>
+                  <CanvasClipPanel
+                    mainEditor={editor}
+                    bounds={activeBipartite.selfPreview.clipBounds}
+                    panelWidth={308}
+                    maxHeightFraction={0.2}
+                    readOnly
+                    fitBounds
+                    disableCulling
+                    fullDetail
+                    requestedShapeIds={activeBipartite.selfPreview.requestedShapeIds}
+                    shapePredicate={s => activeBipartite.selfPreview!.requestedShapeIds.includes(s.id)}
+                  />
+                </div>
+              </div>
+            )}
+            {activeBipartite.notes.map(note => (
+              <div key={note.id} className="toc-bipartite-note-card" onClick={note.nav}>
+                <div className="toc-bipartite-note-meta">
+                  <span>{activeBipartite.neighbors.length === 0 ? 'Disused rationale / note' : 'Note'}</span>
+                  {note.line ? <span>L{note.line}</span> : null}
+                  {note.author ? <span>{note.author}</span> : null}
+                </div>
+                <div className="toc-bipartite-note-text">{note.text}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <div className={`toc-bottom-controls${compactControls ? ' toc-bottom-controls--compact' : ''}`}>
         <PlaceStackNav />
         <CameraLinkToggle />

@@ -382,6 +382,10 @@ export function htmlSourceLineCanvasPosition(
     shapeId: context.shapeId,
     canvasX: context.pageX + localX,
     canvasY: context.pageY + localY,
+    ...(slideRect ? {
+      slideLeft: context.pageX + slideRect.left * (context.pageW / (context.iframeW || context.pageW || 1)),
+      slideRight: context.pageX + (slideRect.left + slideRect.width) * (context.pageW / (context.iframeW || context.pageW || 1)),
+    } : {}),
     ...(section ? { slide: {
       indexh: Number(section.getAttribute('data-index-h')),
       indexv: Number(section.getAttribute('data-index-v') || 0),
@@ -403,7 +407,14 @@ export function nearestMarkedLine(page: any, bounds: any, line: number, file?: s
       if (candidate < 1) continue
       const at = htmlSourceLineCanvasPosition(page, bounds, candidate, file)
       if (at === null) return null
-      if ('canvasY' in at) return { line: candidate, canvasY: at.canvasY }
+      if ('canvasY' in at) {
+        return {
+          line: candidate,
+          canvasY: at.canvasY,
+          canvasX: at.canvasX,
+          ...(typeof (at as any).slideLeft === 'number' ? { slideLeft: (at as any).slideLeft, slideRight: (at as any).slideRight } : {}),
+        }
+      }
     }
   }
   return null

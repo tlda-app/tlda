@@ -746,9 +746,9 @@ async function stageReaderCompanion({ readerSource, root, name, staged, buildId,
  * builder emits neither.
  */
 export function linkedDeck({ outputDir, pages, declaredRoots }) {
-  if (!outputDir || !Array.isArray(pages) || pages.length !== 1) return null
-  if (!Array.isArray(declaredRoots) || declaredRoots.length !== 1) return null
-  const [page] = pages
+  if (!outputDir || !Array.isArray(pages) || pages.length < 1) return null
+  if (!Array.isArray(declaredRoots) || declaredRoots.length < 1 || pages.length < declaredRoots.length) return null
+  const [page, ...companionPages] = pages
   const html = readFileSync(join(outputDir, page.file), 'utf8')
   // Before the parser, which warns on HTML without a slides container -- every
   // chapter build would log that warn. The parser stays the authority; this
@@ -757,7 +757,10 @@ export function linkedDeck({ outputDir, pages, declaredRoots }) {
   if (parseRevealSlides(html).slides.length === 0) return null
   const deck = deckPageInfo(html, page.file)
   return {
-    pages: [{ ...deck, source: page.source, build: page.build }],
+    pages: [
+      { ...deck, ...(companionPages.length > 0 ? { variant: 'slides' } : {}), source: page.source, build: page.build },
+      ...companionPages,
+    ],
     view: {
       kind: 'slides',
       capabilities: { presentation: true, sourceMapping: false, searchableText: true },

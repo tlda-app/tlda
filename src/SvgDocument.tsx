@@ -879,6 +879,8 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
       textData: p.textData,
       shapeId: p.shapeId,
       src: p.src,
+      file: p.file,
+      source: p.source,
       tldrawPageId: p.tldrawPageId,
       title: typeof p.meta?.spatialWorldTitle === 'string' ? p.meta.spatialWorldTitle : undefined,
       presentationLocation: typeof p.meta?.materializedFile === 'string'
@@ -886,6 +888,8 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
         : undefined,
       variant: p.variant,
     })),
+    slideInfo: presentationDocument.slideInfo,
+    deckLayout: presentationDocument.deckLayout,
     targets: presentationDocument.targets,
     projectPageNumber: routedDeckFile ? undefined : routedProjectPageNumber,
   }), [projectName, presentationDocument, routedDeckFile, routedProjectPageNumber, layoutVersion])

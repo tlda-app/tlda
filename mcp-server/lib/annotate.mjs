@@ -152,9 +152,10 @@ async function stageHtmlNote(doc, line, text, {
   const docPage = (file ? pages.find(p => p?.source?.file === file || p?.file === file) : null) || pages[0];
   if (!docPage?.file) return null;
   const all = await getShapes(doc, server);
-  const target = all.find(s => s?.typeName === 'shape' && s.type === 'html-page'
+  const matching = all.filter(s => s?.typeName === 'shape' && s.type === 'html-page'
     && s.meta?.managedKind !== 'deck-writing'
-    && !s.meta?.spatialWorldDocument && String(s.props?.url || '').includes(docPage.file));
+    && String(s.props?.url || '').includes(docPage.file));
+  const target = matching.find(s => !s.meta?.spatialWorldDocument) || matching[0];
   if (!target) return null;
   let maxIndex = 'a1';
   for (const s of all) if (s.typeName === 'shape' && s.index && s.index > maxIndex) maxIndex = s.index;
@@ -177,7 +178,7 @@ async function stageHtmlNote(doc, line, text, {
       ...(fleetName ? { friendly_name: fleetName } : {}),
       ...(markdownSelectorSource ? { markdownSelectorSource } : {}),
     },
-    parentId: 'page:page',
+    parentId: target.parentId || 'page:page',
     index: getIndexAbove(maxIndex),
   }, server);
   return { ok: true, shapeId, page: 1, x, y, placedBesidePage: true };
@@ -192,10 +193,11 @@ async function stageHtmlNote(doc, line, text, {
  * scrollable, drawable view of that page (src/shapes/InlineDocShape.tsx).
  */
 export async function stageCard(doc, line, {
-  fromProject, fromLine, fromFile, version, live = false, width = 520, height = 420, side = 'right', server,
+  file, fromProject, fromLine, fromFile, version, live = false, width = 520, height = 420, side = 'right', server,
 } = {}) {
+  const targetFromProject = fromProject || doc;
   await ensureProject(doc);
-  const linePos = lookupLine(doc, line);
+  const linePos = lookupLine(doc, line, file);
   // A rendered page (Quarto, Markdown, HTML) has no lookup.json: where a line
   // lands is known only to the browser that drew it. So the card goes beside
   // the page and carries the line as its source anchor, and the viewer moves it
@@ -203,24 +205,28 @@ export async function stageCard(doc, line, {
   let htmlTarget = null;
   if (!linePos) {
     const docPages = await readJson(doc, 'page-info.json');
-    const docPage = Array.isArray(docPages) ? docPages[0] : null;
+    const pages = Array.isArray(docPages) ? docPages : [];
+    const docPage = (file ? pages.find(p => p?.source?.file === file || p?.file === file) : null) || pages[0];
     const all = docPage?.file ? await getShapes(doc, server) : [];
-    const target = all.find(s => s?.typeName === 'shape' && s.type === 'html-page'
-      && s.meta?.managedKind !== 'deck-writing'
-      && !s.meta?.spatialWorldDocument && String(s.props?.url || '').includes(docPage.file));
+    const matching = docPage?.file
+      ? all.filter(s => s?.typeName === 'shape' && s.type === 'html-page'
+        && s.meta?.managedKind !== 'deck-writing'
+        && String(s.props?.url || '').includes(docPage.file))
+      : [];
+    const target = matching.find(s => !s.meta?.spatialWorldDocument) || matching[0];
     if (!target) {
-      return { ok: false, error: `Line ${line} of "${doc}": no lookup.json, and no rendered page of ${docPage?.file || 'it'} on its canvas to place the card beside.` };
+      return { ok: false, error: `Line ${line} of "${doc}": no lookup.json, and no rendered page of ${docPage?.file || file || 'it'} on its canvas to place the card beside.` };
     }
-    htmlTarget = { shape: target, file: docPage.source?.file || target.props?.source || '' };
+    htmlTarget = { shape: target, file: file || docPage.source?.file || target.props?.source || '' };
   }
 
-  const pages = await readJson(fromProject, 'page-info.json');
+  const pages = await readJson(targetFromProject, 'page-info.json');
   const pageList = Array.isArray(pages) ? pages : [];
   const page = (fromFile
     ? pageList.find(p => p?.source?.file === fromFile || p?.file === fromFile)
     : null) || pageList[0];
   if (!page?.file) {
-    return { ok: false, error: `"${fromProject}" has no rendered HTML page (page-info.json lists ${pageList.length} page(s)). Cards show rendered Quarto/Markdown/HTML pages.` };
+    return { ok: false, error: `"${targetFromProject}" has no rendered HTML page (page-info.json lists ${pageList.length} page(s)). Cards show rendered Quarto/Markdown/HTML pages.` };
   }
   if (version && !/^[0-9a-f]{7,40}$/i.test(String(version))) {
     return { ok: false, error: `version must be a commit hash of a past build; got ${JSON.stringify(version)}` };
@@ -233,15 +239,17 @@ export async function stageCard(doc, line, {
   // on it stay on the text they were made on when the document changes.
   // `live` follows the latest build instead.
   if (!version && !live) {
-    const bounds = await tldaFetch(`/api/projects/${encodeURIComponent(fromProject)}/history/shadow/bounds`, { server: server || DEFAULT_SERVER });
+    const bounds = await tldaFetch(`/api/projects/${encodeURIComponent(targetFromProject)}/history/shadow/bounds`, { server: server || DEFAULT_SERVER });
     version = bounds?.newest?.hash || null;
     if (!version) {
-      return { ok: false, error: `"${fromProject}" has no recorded build to pin the card to (history/shadow/bounds: ${JSON.stringify(bounds)}). Pass live: true for a card that follows the latest build.` };
+      return { ok: false, error: `"${targetFromProject}" has no recorded build to pin the card to (history/shadow/bounds: ${JSON.stringify(bounds)}). Pass live: true for a card that follows the latest build.` };
     }
   }
-  const url = version
-    ? `/docs/${fromProject}/history/shadow-${String(version).slice(0, 7)}/quarto/${page.file}`
-    : `/docs/${fromProject}/${page.file}`;
+  const isRevealPage = page.variant === 'slides' || Array.isArray(page.slides);
+  const querySuffix = isRevealPage ? '?_tldaDeck=1&view=scroll&_tldaWriting=1' : '';
+  const url = (version
+    ? `/docs/${targetFromProject}/history/shadow-${String(version).slice(0, 7)}/quarto/${page.file}`
+    : `/docs/${targetFromProject}/${page.file}`) + querySuffix;
   const sourceFile = page.source?.file || '';
 
   let x;
@@ -264,7 +272,7 @@ export async function stageCard(doc, line, {
     y = canvasPos.y - 100;
   }
 
-  const title = `${page.title || fromProject}${fromLine ? `, line ${fromLine}` : ''}${version ? `, version ${String(version).slice(0, 7)}` : ''}`;
+  const title = `${page.title || targetFromProject}${fromLine ? `, line ${fromLine}` : ''}${version ? `, version ${String(version).slice(0, 7)}` : ''}`;
   const shape = {
     id: generateShapeId(),
     type: 'inline-doc',
@@ -287,7 +295,7 @@ export async function stageCard(doc, line, {
         sourceAnchor: { file: `./${linePos.texFile || doc + '.tex'}`, line, column: -1, content: linePos.content },
       }),
     },
-    parentId: 'page:page',
+    parentId: htmlTarget?.shape?.parentId || 'page:page',
     index: await getNextShapeIndex(doc, server),
   };
   await postShape(doc, shape, server);

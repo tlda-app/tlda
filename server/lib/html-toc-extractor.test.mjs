@@ -76,3 +76,23 @@ test('a structural entry that declares no file is not a missing page', () => {
     rmSync(outputDir, { recursive: true, force: true })
   }
 })
+
+test('extractHtmlToc carries data-source-line onto heading rows', () => {
+  const outputDir = mkdtempSync(join(tmpdir(), 'tlda-toc-source-line-'))
+  try {
+    writeFileSync(
+      join(outputDir, 'source.html'),
+      '<html><body><section id="sec-one" data-source-line="14"><h2 data-source-line="14">Section One</h2></section><section id="sec-two" data-source-line="42"><h2>Section Two</h2></section></body></html>',
+    )
+    const pageInfo = [{ file: 'source.html', title: 'Source Document' }]
+    writeFileSync(join(outputDir, 'page-info.json'), JSON.stringify(pageInfo))
+
+    assert.deepEqual(extractHtmlToc(outputDir, pageInfo), [
+      { title: 'Source Document', level: 'chapter', page: 1 },
+      { title: 'Section One', level: 'subsection', page: 1, anchor: 'sec-one', line: 14 },
+      { title: 'Section Two', level: 'subsection', page: 1, anchor: 'sec-two', line: 42 },
+    ])
+  } finally {
+    rmSync(outputDir, { recursive: true, force: true })
+  }
+})

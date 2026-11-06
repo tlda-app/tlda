@@ -280,9 +280,13 @@ function usePlaceOnAnchor(editor: Editor, shape: any) {
         const current = editor.getShape(shape.id)
         if (!current) return
         const meta = current.meta as any
+        const nextX = typeof (at as any).slideRight === 'number'
+          ? (current.x < pageBounds!.x ? (at as any).slideLeft - ((current.props as any)?.w || 520) - 20 : (at as any).slideRight + 10)
+          : current.x
         editor.updateShape({
           id: shape.id,
           type: shape.type,
+          x: nextX,
           y: at.canvasY - 100,
           meta: { ...meta, placeOnAnchor: false, sourceAnchor: { ...meta.sourceAnchor, line: at.line } },
         } as Parameters<Editor['updateShape']>[0])

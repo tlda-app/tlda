@@ -215,6 +215,7 @@ export interface HtmlTocEntry {
   level: 'part' | 'chapter' | 'section' | 'subsection' | 'subsubsection'
   page: number
   anchor?: string
+  line?: number
   targetFile?: string  // book cross-member navigation: member key
   variant?: 'slides'
   chapterRoot?: string // native qmd book: the declared chapter root this row is

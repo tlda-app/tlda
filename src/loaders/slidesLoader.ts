@@ -78,8 +78,38 @@ export function createSlidesDocumentFromPageInfo(
     shapeId: createShapeId(pageId),
     width: layout.stripWidth,
     height: layout.stripHeight,
+    file: deck.file,
     ...(deck.source?.file ? { source: deck.source } : {}),
   }]
+
+  if (allPageInfos[0] === deck && allPageInfos.length > 1) {
+    for (let i = 1; i < allPageInfos.length; i++) {
+      const info = allPageInfos[i]
+      if (!info || info.variant === 'solutions') continue
+      const companionId = `${name}-page-${i}`
+      const compW = info.width || 1041
+      const compH = info.height || 1000
+      const compTitle = info.title || info.file.replace(/\.html$/, '')
+      pages.push({
+        src: `${basePath}${info.file}`,
+        bounds: new Box(layout.stripWidth + 90_000 * i, 0, compW, compH),
+        assetId: AssetRecordType.createId(companionId),
+        shapeId: createShapeId(companionId),
+        width: compW,
+        height: compH,
+        file: info.file,
+        ...(info.variant ? { variant: info.variant } : {}),
+        ...(info.source?.file ? { source: info.source } : {}),
+        meta: {
+          spatialWorldDocument: true,
+          spatialWorldIdentity: info.file,
+          spatialWorldTitle: compTitle,
+          materializedFile: info.file,
+          title: compTitle,
+        },
+      })
+    }
+  }
 
   console.log(`Slides document ready (one deck document, ${slides.length} slides, ${layout.stripWidth}×${layout.stripHeight})`)
   return { name, pages, basePath, format: 'slides', slideInfo: pageInfos, deckLayout: layout }

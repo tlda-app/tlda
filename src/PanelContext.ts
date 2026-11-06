@@ -1,6 +1,8 @@
 import { createContext, type ReactNode } from 'react'
 import type { PageTextData } from './TextSelectionLayer'
 import type { ProofPair } from './svgDocumentLoader'
+import type { SlideInfo } from './loaders/types'
+import type { DeckLayout } from './loaders/deckLayout'
 import type { BuildError, BuildWarning } from './useYjsSync'
 import type { PreviewUrl } from './hooks/docVersionReload'
 
@@ -17,11 +19,15 @@ export interface ProjectContextValue {
     shapeId?: string
     /** This reader's already-loaded current page URL; never synchronized. */
     src?: string
+    file?: string
+    source?: { file?: string }
     tldrawPageId?: string
     title?: string
     presentationLocation?: string
     variant?: 'chapter' | 'slides' | 'solutions'
   }>
+  slideInfo?: SlideInfo[]
+  deckLayout?: DeckLayout
   /** Original 1-based project page when an app route scopes the panel locally. */
   projectPageNumber?: number
   targets?: Array<{ name: string; title: string; pages: number }>

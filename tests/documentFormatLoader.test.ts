@@ -53,6 +53,12 @@ test('a foreign slide view keeps its declared group and the book view keeps ever
   ]
   assert.deepEqual(pagesForView(pages, 'slides').map(item => [item.file, item.group]), [['deck.html', 'lesson.qmd']])
   assert.deepEqual(pagesForView(pages, 'html-pages').map(item => item.file), ['chapter.html', 'deck.html'])
+
+  const deckWithCompanion = [
+    { ...page, file: 'deck.html', variant: 'slides' as const, slides: [] },
+    { ...page, file: 'source-chapter.html' },
+  ]
+  assert.deepEqual(pagesForView(deckWithCompanion, 'slides').map(item => item.file), ['deck.html', 'source-chapter.html'])
 })
 
 test('member project metadata uses the configured store origin', () => {

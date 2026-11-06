@@ -93,7 +93,12 @@ async function placeNoteOnAnchor(editor: Editor, shapeId: TLShape['id']) {
       // An open note sits 100 above its line, as the remap places notes; a dot
       // (a tag) sits on the line itself.
       const y = (shape.props as any)?.collapsed ? at.canvasY + 6 : at.canvasY - 100
-      if (Math.abs(shape.y - y) > 1) editor.updateShape({ id: shape.id, type: shape.type, y })
+      const nextX = typeof (at as any).slideRight === 'number' && bounds
+        ? (shape.x < bounds.x ? (at as any).slideLeft - ((shape.props as any)?.w || 450) - 20 : (at as any).slideRight + 10)
+        : shape.x
+      if (Math.abs(shape.y - y) > 1 || Math.abs(shape.x - nextX) > 1) {
+        editor.updateShape({ id: shape.id, type: shape.type, x: nextX, y })
+      }
     }
     await new Promise(r => setTimeout(r, 500))
   }

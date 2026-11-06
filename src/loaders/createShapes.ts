@@ -425,7 +425,7 @@ export function createSlidesShapes(editor: Editor, document: SvgDocument): boole
     if (isDeckWritingShape(shape)) continue
     if (shape.meta?.managedKind === 'page-column') continue
     const url = shape.props.url || ''
-    if (url.includes('_tldaH=') || url.includes('_tldaDeck=1')) {
+    if (url.includes('_tldaH=') || url.includes('_tldaDeck=1') || String(shape.id).startsWith(`shape:${document.name}-page-`)) {
       staleSlidePages.push(shape)
     }
   }
@@ -443,6 +443,7 @@ export function createSlidesShapes(editor: Editor, document: SvgDocument): boole
         x: page.bounds.x,
         y: page.bounds.y,
         isLocked: true,
+        ...(page.meta ? { meta: page.meta } : {}),
         props: {
           w: page.bounds.w,
           h: page.bounds.h,
@@ -474,6 +475,7 @@ export function createSlidesShapes(editor: Editor, document: SvgDocument): boole
       x: page.bounds.x,
       y: page.bounds.y,
       isLocked: true,
+      ...(page.meta ? { meta: { ...shape.meta, ...page.meta } } : {}),
       props: {
         ...shape.props,
         w: page.bounds.w,

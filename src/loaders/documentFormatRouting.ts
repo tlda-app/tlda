@@ -32,6 +32,9 @@ export function pagesForView(pages: HtmlPageEntry[], kind: DocumentViewKind) {
     return pages
   }
   if (kind === 'slides') {
+    if (pages[0]?.variant === 'slides') {
+      return pages.filter(page => page.variant !== 'solutions')
+    }
     const slides = pages.filter(page => page.variant === 'slides')
     return slides.length > 0 ? slides : pages
   }

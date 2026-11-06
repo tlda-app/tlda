@@ -77,11 +77,13 @@ function extractHeadings(html, pageNum, chapterTitle, tocLevel) {
   // Find all headings with id attributes
   // Quarto generates: <h1 data-number="5"><span class="header-section-number">5</span> Title</h1>
   // or: <section id="anchor" class="level2"><h2>...</h2></section>
-  const headingRegex = /<(h[1-3])\b[^>]*(?:id="([^"]*)")?[^>]*>([\s\S]*?)<\/\1>/gi
+  const headingRegex = /<(h[1-3])\b([^>]*)>([\s\S]*?)<\/\1>/gi
   let match
   while ((match = headingRegex.exec(html)) !== null) {
     const tag = match[1].toLowerCase()
-    const idFromTag = match[2]
+    const attrs = match[2] || ''
+    const idFromTag = attrs.match(/\bid="([^"]*)"/i)?.[1]
+    const lineFromTag = Number(attrs.match(/\bdata-source-line="(\d+)"/i)?.[1]) || 0
     const innerHtml = match[3]
 
     // Extract text, including section numbers from <span class="header-section-number">
@@ -90,11 +92,16 @@ function extractHeadings(html, pageNum, chapterTitle, tocLevel) {
 
     // Find the enclosing <section id="..."> if the heading itself doesn't have an id
     let anchor = idFromTag
-    if (!anchor) {
+    let line = lineFromTag
+    if (!anchor || !line) {
       // Look backwards for <section id="..."> that contains this heading
       const before = html.slice(Math.max(0, match.index - 200), match.index)
-      const sectionMatch = before.match(/<section[^>]*id="([^"]*)"[^>]*>\s*$/)
-      if (sectionMatch) anchor = sectionMatch[1]
+      const sectionMatch = before.match(/<section\b([^>]*)>\s*$/)
+      if (sectionMatch) {
+        const sectionAttrs = sectionMatch[1] || ''
+        if (!anchor) anchor = sectionAttrs.match(/\bid="([^"]*)"/i)?.[1]
+        if (!line) line = Number(sectionAttrs.match(/\bdata-source-line="(\d+)"/i)?.[1]) || 0
+      }
     }
 
     // Skip headings without anchors (can't navigate to them)
@@ -111,7 +118,7 @@ function extractHeadings(html, pageNum, chapterTitle, tocLevel) {
     }
 
     const level = tag === 'h1' ? 'section' : tag === 'h2' ? 'subsection' : 'subsubsection'
-    entries.push({ title: text, level, page: pageNum, anchor })
+    entries.push({ title: text, level, page: pageNum, anchor, ...(line > 0 ? { line } : {}) })
   }
 
   return entries

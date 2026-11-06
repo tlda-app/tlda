@@ -2085,8 +2085,9 @@ const listTools = () => ({
         type: 'object',
         properties: {
           project: { type: 'string', description: 'Project the card goes into (the document being worked on).' },
+          file: { type: 'string', description: 'Source file in `project` to anchor the card to, when `project` renders more than one page.' },
           line: { type: 'number', description: 'Source line in `project` to put the card beside.' },
-          from_project: { type: 'string', description: 'Project whose page the card shows. May be the same project (for a past version).' },
+          from_project: { type: 'string', description: 'Project whose page the card shows. Defaults to `project` when omitted.' },
           from_line: { type: 'number', description: 'Source line in `from_project` to open the card at.' },
           from_file: { type: 'string', description: 'Source file in `from_project`, when it renders more than one page.' },
           version: { type: 'string', description: 'Commit hash of a past build of from_project to pin the card to. Default: the current build. A card is a pinned copy, so marks on it stay on the text they were made on.' },
@@ -2095,7 +2096,7 @@ const listTools = () => ({
           height: { type: 'number', description: 'Card height in canvas px (default 420).' },
           side: { type: 'string', description: '"left" or "right" of the page (default right).' },
         },
-        required: ['project', 'line', 'from_project'],
+        required: ['project', 'line'],
       },
     },
     SOURCE_TOOL,
@@ -2738,12 +2739,12 @@ const handleToolWithOutput = withToolOutput(async (request) => {
   }
 
   if (name === 'card') {
-    const { project: doc, line, from_project: fromProject, from_line: fromLine, from_file: fromFile, version, live, width, height, side } = args;
-    if (!doc || !line || !fromProject) {
-      return { content: [{ type: 'text', text: 'Missing required parameters: project, line, from_project' }], isError: true };
+    const { project: doc, file, line, from_project: fromProject, from_line: fromLine, from_file: fromFile, version, live, width, height, side } = args;
+    if (!doc || !line) {
+      return { content: [{ type: 'text', text: 'Missing required parameters: project, line' }], isError: true };
     }
     try {
-      const result = await stageCard(doc, line, { fromProject, fromLine, fromFile, version, live, width, height, side, server: TLDA_SYNC_SERVER });
+      const result = await stageCard(doc, line, { file, fromProject: fromProject || doc, fromLine, fromFile, version, live, width, height, side, server: TLDA_SYNC_SERVER });
       if (!result.ok) return { content: [{ type: 'text', text: result.error }], isError: true };
       return { content: [{ type: 'text', text: `Created ${result.shapeId} beside ${doc} line ${line}\n  shows ${result.title}${result.version ? ` (pinned to build ${result.version})` : ' (live)'}\n  ${result.url}` }] };
     } catch (e) {
