@@ -330,6 +330,7 @@ export function htmlSourceLineCanvasPosition(
   file?: string,
 ): (Extract<HtmlSourceLineAnchor, { anchored: true }> & {
   canvasX: number; canvasY: number
+  slideLeft?: number; slideRight?: number
   slide?: { indexh: number; indexv: number; canvasTop: number; fragmentCount?: number }
 }) | Exclude<HtmlSourceLineAnchor, { anchored: true }> | null {
   const context = htmlAnchorContext(shape, bounds)
@@ -412,7 +413,9 @@ export function nearestMarkedLine(page: any, bounds: any, line: number, file?: s
           line: candidate,
           canvasY: at.canvasY,
           canvasX: at.canvasX,
-          ...(typeof (at as any).slideLeft === 'number' ? { slideLeft: (at as any).slideLeft, slideRight: (at as any).slideRight } : {}),
+          ...(typeof at.slideLeft === 'number' && typeof at.slideRight === 'number'
+            ? { slideLeft: at.slideLeft, slideRight: at.slideRight }
+            : {}),
         }
       }
     }

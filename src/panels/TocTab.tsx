@@ -2,7 +2,7 @@ import { useWorkshopEffects } from '../workshopEffects'
 import { type ReactNode, useState, useEffect, useRef, useCallback, useMemo, useContext, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { useBook } from '../BookContext'
 import { useEditor, useValue } from 'tldraw'
-import type { TLViewportId } from 'tldraw'
+import type { TLShapeId, TLViewportId } from 'tldraw'
 import { CanvasClipPanel, type ClipBounds } from '../CanvasClipPanel'
 import { getHtmlHeadingY } from '../shapes/HtmlPageShape'
 import { nearestMarkedLine } from '../htmlSourceAnchors'
@@ -504,9 +504,10 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       anchorLine?: number
     }> = []
     for (const s of shapes) {
-      const anchor = (s.meta as any)?.sourceAnchor
+      const meta = s.meta as { sourceAnchor?: { shapeId?: string; file?: string; line?: number }; friendly_name?: string; authorId?: string } | undefined
+      const anchor = meta?.sourceAnchor
       if ((s.type as string) === 'inline-doc') {
-        const props = s.props as any
+        const props = s.props as { w?: number; h?: number; url?: string; title?: string; line?: number; file?: string } | undefined
         cards.push({
           id: s.id,
           x: s.x,
@@ -522,7 +523,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
           anchorLine: typeof anchor?.line === 'number' ? anchor.line : undefined,
         })
       } else if ((s.type as string) === 'math-note') {
-        const props = s.props as any
+        const props = s.props as { w?: number; h?: number; text?: string; color?: string } | undefined
         const text = String(props?.text || '').trim()
         if (!text) continue
         notes.push({
@@ -533,7 +534,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
           h: props?.h || 200,
           text,
           color: props?.color,
-          author: (s.meta as any)?.friendly_name || (s.meta as any)?.authorId,
+          author: meta?.friendly_name || meta?.authorId,
           anchorShapeId: typeof anchor?.shapeId === 'string' ? anchor.shapeId : undefined,
           anchorFile: typeof anchor?.file === 'string' ? anchor.file : undefined,
           anchorLine: typeof anchor?.line === 'number' ? anchor.line : undefined,
@@ -712,8 +713,9 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
 
       const resolvedRow = rowIdx ?? findRowForPageAndLine(pageNum, line, fallbackY)
       const rowItem = resolvedRow != null ? items[resolvedRow] : undefined
-      const shape = editor.getShape(page.shapeId as any) as any
-      const pageBounds = editor.getShapePageBounds(page.shapeId as any)
+      const pageShapeId = page.shapeId as TLShapeId | undefined
+      const shape = pageShapeId ? editor.getShape(pageShapeId) as { id: string; props?: { h?: number; w?: number; source?: string } } | undefined : undefined
+      const pageBounds = pageShapeId ? editor.getShapePageBounds(pageShapeId) : undefined
       let targetCanvasY: number | null = null
       if (shape && pageBounds && typeof line === 'number' && line > 0) {
         const at = nearestMarkedLine(shape, pageBounds, line, page.source?.file)
@@ -750,7 +752,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
           if (targetCanvasY != null) {
             handleHtmlNav(pageNum, rowItem?.anchor)
             setTimeout(() => {
-              const fresh = editor.getShape(page.shapeId as any) as any
+              const fresh = pageShapeId ? editor.getShape(pageShapeId) as { x: number; props?: { w?: number } } | undefined : undefined
               if (fresh) {
                 editor.centerOnPoint({ x: fresh.x + (fresh.props?.w || 1041) / 2, y: targetCanvasY! }, { animation: { duration: 250 } })
               }
