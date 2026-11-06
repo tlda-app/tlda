@@ -506,6 +506,12 @@ router.post('/', requireOperatorWrite, async (req, res) => {
       const project = await updateProject(name, {
         ...(mainFile ? { mainFile } : {}),
         ...(relinkedFormat ? { format: relinkedFormat } : {}),
+        // The source format, renderer and document format on the record are
+        // what the build routes by, and they outrank `format` when present. A
+        // project first linked as markdown keeps building as markdown after a
+        // relink to a .qmd unless they are cleared so they derive from the new
+        // format again; the next build writes them back.
+        ...(relinkedFormat ? { sourceFormat: null, renderer: null, documentFormat: null, renderedFormat: null } : {}),
         documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format: relinkedFormat }),
       })
       emitGlobalEvent('project-changed', { name })

@@ -29,11 +29,15 @@ test('a relink rewrites the stored main file, format and roots; a plain create o
     })
     const read = async () => (await fetch(`${base}/topics`)).json()
 
+    // A build had already written the axes it routes by, for the markdown file.
+    const { updateProject } = await import('../lib/project-store.mjs')
+
     const created = await post({
       name: 'topics', title: 'Topics', mainFile: 'scratchpad/topics-doc.md', format: 'markdown',
       documentRoots: [{ path: 'scratchpad/topics-doc.md', format: 'markdown' }],
     })
     assert.equal(created.status, 201)
+    await updateProject('topics', { sourceFormat: 'md', renderer: 'markdown', documentFormat: 'html' })
 
     const relinkBody = {
       name: 'topics', title: 'Topics', mainFile: 'supplemental/final-project-topics.qmd', format: 'qmd',
@@ -54,6 +58,9 @@ test('a relink rewrites the stored main file, format and roots; a plain create o
     assert.equal(after.format, 'qmd')
     assert.deepEqual(after.documentRoots, [{ path: 'supplemental/final-project-topics.qmd', format: 'qmd' }])
     assert.equal(after.title, 'Topics')
+    // The build routes by the axes, so they must now say Quarto, not markdown.
+    assert.equal(after.sourceFormat, 'qmd')
+    assert.equal(after.renderer, 'quarto')
 
     // A relink of a name that does not exist creates it, as before.
     const fresh = await post({ ...relinkBody, name: 'fresh', relink: true })
