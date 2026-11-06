@@ -14,7 +14,7 @@ import { copyReaderInputs } from './reader-inputs.mjs'
 import { injectQuartoSourceLines, stampQuartoSourceLines } from './quarto-source-lines.mjs'
 import { linkBook } from './book-link.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
-import { qmdDeckRenderRoots } from '../../shared/qmd-deck-roots.mjs'
+import { qmdDeckRenderRoots, qmdSupplementalRenderRoots } from '../../shared/qmd-deck-roots.mjs'
 import { withBookRenderMetadata } from './book-render-metadata.mjs'
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml, parseDocument } from 'yaml'
@@ -427,8 +427,10 @@ export async function buildQuartoProject(name, log = console.log, {
   // revisions read by the server; they never enter the compile or declared set.
   const protectedRoots = [...new Set([...declared, ...toCompile])]
   const deckRoots = qmdDeckRenderRoots(projectDir, log)
+  const supplementalRoots = qmdSupplementalRenderRoots(projectDir)
+  const profileRoots = [...deckRoots, ...supplementalRoots]
   const nativeBookRender = ['book', 'tlda'].includes(readQuartoConfig(projectDir)?.project?.type)
-    && toCompile.some(root => !deckRoots.includes(root))
+    && toCompile.some(root => !profileRoots.includes(root))
   const missingMembers = nativeBookRender ? declaredRootsOfRevision(projectDir)
     .filter(root => !protectedRoots.includes(root) && !existsSync(join(projectDir, root))) : []
   if (missingMembers.length && !readBookRenderMetadata) {
@@ -441,7 +443,7 @@ export async function buildQuartoProject(name, log = console.log, {
   const referencedSources = bookMetadata.map(({ project, path, sourceRevision }) => ({ project, path, sourceRevision }))
   for (const input of referencedSources) log(`[qmd] native book metadata: ${input.project} ${input.path} at ${input.sourceRevision}`)
   const renderRoot = options => withBookRenderMetadata(projectDir, [...protectedRoots, options.root],
-    deckRoots.includes(options.root) ? [] : bookMetadata, () => compileQuartoRoot(options))
+    profileRoots.includes(options.root) ? [] : bookMetadata, () => compileQuartoRoot(options))
 
   const compiled = []
   // A submission renders error-tolerantly — one broken chunk must not blank
@@ -472,13 +474,16 @@ export async function buildQuartoProject(name, log = console.log, {
         const isHomeworkMaster = /^homework\/[^/]+\.qmd$/i.test(root)
           && !/\.(?:handout|solutions)\.qmd$/i.test(root)
         const stem = root.replace(/\.qmd$/i, '')
-        const masterResult = await renderRoot({
+        const runMasterRender = () => renderRoot({
           projectDir, root, name, log,
           ...(isHomeworkMaster ? {
             outputFile: `${basename(stem)}-solutions.html`,
             withholdSolutions: false,
           } : {}),
         })
+        const masterResult = supplementalRoots.includes(root)
+          ? await withProjectPreRenderDisabled(projectDir, runMasterRender)
+          : await runMasterRender()
         if (!isHomeworkMaster) {
           results = [masterResult]
         } else {

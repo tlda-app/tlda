@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { streamChildOutput, childFailureDetail } from './child-output.mjs'
-import { DECK_PROFILE, qmdDeckRenderRoots } from '../../shared/qmd-deck-roots.mjs'
+import { DECK_PROFILE, SUPPLEMENTAL_PROFILE, qmdDeckRenderRoots, qmdSupplementalRenderRoots } from '../../shared/qmd-deck-roots.mjs'
 import { prepareWalkthroughRender, finishDeckWorkflowOutput } from './deck-workflow-output.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -145,6 +145,7 @@ export async function compileQuartoRoot({
     }
     args.push('--profile', 'reader', '--to', 'live-html')
   } else if (qmdDeckRenderRoots(projectDir, log).includes(root)) args.push('--profile', DECK_PROFILE)
+  else if (qmdSupplementalRenderRoots(projectDir).includes(root)) args.push('--profile', SUPPLEMENTAL_PROFILE)
   if (outputFile !== null) args.push('--metadata', `output-file:${outputFile}`)
   if (withholdSolutions !== null) args.push('--metadata', `withhold-solutions:${withholdSolutions}`)
   log(`[quarto] ${args.join(' ')}`)

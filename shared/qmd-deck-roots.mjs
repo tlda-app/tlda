@@ -24,6 +24,20 @@ import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '
  * symlinked config, which the original did not.
  */
 export const DECK_PROFILE = 'slides'
+export const SUPPLEMENTAL_PROFILE = 'supplemental'
+
+export function qmdSupplementalRenderRoots(dir) {
+  for (const name of [`_quarto-${SUPPLEMENTAL_PROFILE}.yml`, `_quarto-${SUPPLEMENTAL_PROFILE}.yaml`]) {
+    const path = join(dir, name)
+    if (!existsSync(path)) continue
+    const config = parseYaml(readFileSync(path, 'utf8'))
+    const entries = Array.isArray(config?.project?.render) ? config.project.render : []
+    return entries
+      .map(entry => String(entry).replace(/\\/g, '/').replace(/^\.?\/+/, ''))
+      .filter(rel => rel && !rel.startsWith('!') && !rel.includes('*') && existsSync(join(dir, rel)))
+  }
+  return []
+}
 
 function expandRenderEntry(dir, rel, chapterStems, addLog) {
   if (!rel.includes('*')) return existsSync(join(dir, rel)) ? [rel] : []
