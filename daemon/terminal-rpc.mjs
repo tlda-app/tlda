@@ -84,6 +84,7 @@ export function createTerminalRpc({
   onArmAgent,
   onArmBySession,
   onSessionInventoryChanged,
+  onSessionKilled = null,
   onPlanModeSeen,
   onPlanModeGone,
   hasPlanMode,
@@ -545,15 +546,18 @@ export function createTerminalRpc({
       }
       checkTmuxOwner(current.agentId, current.sessionId, tmuxSession)
     }
+    const killedAgentId = endpoint.agentId || args?.agent_id || args?.agentId || null
     try {
       await tmux('kill-session', '-t', tmuxSession)
     } catch (e) {
       if (!tmuxSessionAlreadyGone(e)) throw e
       alivenessCache.set(tmuxSession, false)
+      if (killedAgentId) onSessionKilled?.(killedAgentId)
       await onSessionInventoryChanged('kill-session-already-absent')
       return { ok: true, already_unavailable: true, reason: 'tmux session already absent' }
     }
     alivenessCache.set(tmuxSession, false)
+    if (killedAgentId) onSessionKilled?.(killedAgentId)
     await onSessionInventoryChanged('kill-session')
     if (args.automatic_hibernation !== undefined) {
       const inventory = await rpcListSessions()

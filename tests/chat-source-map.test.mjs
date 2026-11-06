@@ -251,14 +251,15 @@ test('a bare docs app route becomes a clickable whole-document navigation link',
   assert.equal(body.querySelector('.ref-chip-place'), null)
 })
 
-test('a passage route still renders as a place chip', () => {
+test('a passage route renders as a normal clickable link with place metadata', () => {
   const route = '/docs/qtm285-book/chapters/chapter-bootstrap.html#L420'
   const body = rendered(`[the passage](${route})`)
-  const chip = body.querySelector('.ref-chip-place')
-  assert.equal(chip?.dataset.docUrl, '/docs/qtm285-book/chapters/chapter-bootstrap.html')
-  assert.equal(chip?.dataset.line, '420')
-  assert.equal(chip?.textContent?.includes('the passage'), true)
-  assert.equal(body.querySelector('a.chat-link'), null)
+  const link = body.querySelector('a.chat-link')
+  assert.equal(link?.getAttribute('href'), route)
+  assert.equal(link?.dataset.docUrl, '/docs/qtm285-book/chapters/chapter-bootstrap.html')
+  assert.equal(link?.dataset.line, '420')
+  assert.equal(link?.textContent, 'the passage')
+  assert.equal(body.querySelector('.ref-chip-place'), null)
 })
 
 test('an external documentation address remains its original link rather than a local place', () => {
@@ -275,10 +276,11 @@ test('an external documentation address remains its original link rather than a 
   assert.equal(bare.querySelector('.ref-chip-place'), null)
 })
 
-test('an absolute same-instance passage still opens as the same source-line place', () => {
+test('an absolute same-instance passage opens as a clickable link with source-line place metadata', () => {
   const body = rendered('[the passage](http://localhost/docs/course/lesson.html#L42)')
-  const chip = body.querySelector('.ref-chip-place')
-  assert.equal(chip?.dataset.docUrl, '/docs/course/lesson.html')
-  assert.equal(chip?.dataset.line, '42')
-  assert.equal(body.querySelector('a'), null)
+  const link = body.querySelector('a.chat-link')
+  assert.equal(link?.getAttribute('href'), '/docs/course/lesson.html#L42')
+  assert.equal(link?.dataset.docUrl, '/docs/course/lesson.html')
+  assert.equal(link?.dataset.line, '42')
+  assert.equal(body.querySelector('.ref-chip-place'), null)
 })

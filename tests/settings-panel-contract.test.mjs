@@ -15,7 +15,7 @@ test('Preferences renders inside the document panel scroll container', () => {
 test('Radio has one discoverable persistent off control in Preferences', () => {
   assert.match(prefsTabSource, /setPref\('radio-subtitles-enabled', e\.target\.checked\)/)
   assert.equal(prefsTabSource.match(/radio-subtitles-enabled/g)?.length, 2)
-  assert.match(prefsTabSource, /<CollapsiblePrefsSection[\s\S]*id="radio"[\s\S]*title="Radio"[\s\S]*<PrefSubsection title="Radio">[\s\S]*<input type="checkbox" checked=\{prefs\.radioSubtitlesEnabled\}/)
+  assert.match(prefsTabSource, /<CollapsiblePrefsSection[\s\S]*id="radio"[\s\S]*title="Radio"[\s\S]*<PrefSubsection title="Subtitles">[\s\S]*<input type="checkbox" checked=\{prefs\.radioSubtitlesEnabled\}/)
   assert.match(prefsTabSource, /<span>Agent subtitles<\/span>/)
 })
 
@@ -56,17 +56,12 @@ test('closed TOC visibility follows its selected entry mode', () => {
 })
 
 test('TOC keeps its established control order and can compact the state controls', () => {
-  // Airplane then download, download rightmost (Skip, 2026-09-29). The history
-  // anchor is onHandOffCleanup: onToggleWholeDocumentDiff moved to
-  // ShadowHistoryOverlay and no longer sits in this row.
-  assert.match(tocTabSource, /toc-bottom-controls.*toc-bottom-controls--compact[\s\S]*<PlaceStackNav \/>[\s\S]*<CameraLinkToggle \/>[\s\S]*<JoinVoiceVideoToggle \/>[\s\S]*onHandOffCleanup[\s\S]*<AirplaneIcon \/>[\s\S]*<DownloadPdfIcon \/>/)
+  // Download rightmost. The history anchor is onHandOffCleanup:
+  // onToggleWholeDocumentDiff moved to ShadowHistoryOverlay and no longer sits
+  // in this row.
+  assert.match(tocTabSource, /toc-bottom-controls.*toc-bottom-controls--compact[\s\S]*<PlaceStackNav \/>[\s\S]*<CameraLinkToggle \/>[\s\S]*<JoinVoiceVideoToggle \/>[\s\S]*onHandOffCleanup[\s\S]*<DownloadPdfIcon \/>/)
   assert.match(documentPanelCss, /\.toc-bottom-controls--compact \.toc-state-control \{[\s\S]*width: 22px;[\s\S]*height: 22px/)
   assert.match(documentPanelCss, /\.toc-bottom-controls--compact \.toc-state-control-label \{[\s\S]*display: none/)
-})
-
-test('Airplane control renders a touch smaller than its neighbours', () => {
-  assert.match(tocTabSource, /toc-airplane-control/)
-  assert.match(documentPanelCss, /\.toc-airplane-control \.toc-live-glyph-icon \{[^}]*width: 15px;/s)
 })
 
 test('corner controls retain their dormant resting opacity without hover', () => {

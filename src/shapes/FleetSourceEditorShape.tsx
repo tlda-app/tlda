@@ -952,6 +952,11 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           ? info.sourceSyncConflicts.map((conflict: any) => conflict?.file).filter(Boolean).map(normalizeFile)
           : []
         setServerConflictFiles(files)
+        setHeldConflictFile((held) => {
+          const normalizedCurrent = normalizeFile(file)
+          if (files.includes(normalizedCurrent)) return normalizedCurrent
+          return held
+        })
       } catch {
         if (!cancelled) setServerConflictFiles([])
       }
@@ -962,7 +967,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       cancelled = true
       window.clearInterval(interval)
     }
-  }, [doc?.projectName])
+  }, [doc?.projectName, file])
 
   useEffect(() => {
     if (!doc?.projectName) return
@@ -1339,7 +1344,48 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         roomDoc = ydoc
         let synced = false
         let initialized = false
-        let handleRoomMessage: (event: MessageEvent) => void = () => {}
+        let initialBlocked = false
+        const handleRoomMessage = (event: MessageEvent) => {
+          let message: any
+          try { message = JSON.parse(String(event.data)) } catch { return }
+          if (message?.type === 'error' && typeof message.message === 'string') {
+            setStatus('error')
+            setStatusText(message.message)
+          } else if (message?.type === 'update' && typeof message.update === 'string') {
+            sourceRoomApplyingRemoteRef.current = true
+            sourceRoomRemoteUpdateRef.current = true
+            try {
+              Y.applyUpdate(ydoc, base64ToUint8(message.update), 'source-room')
+            } finally {
+              sourceRoomRemoteUpdateRef.current = false
+            }
+            requestAnimationFrame(() => { sourceRoomApplyingRemoteRef.current = false })
+          } else if (message?.type === 'status') {
+            if (typeof message.sourceRevision === 'string') loadedSourceRevisionRef.current = message.sourceRevision
+            if (message.status === 'synced' || message.status === 'queued') {
+              initialBlocked = false
+              savedTextRef.current = ytext.toString()
+              setHeldConflictFile((held) => (held === normalizeFile(file) ? null : held))
+              setServerConflictFiles((prev) => prev.filter((candidate) => candidate !== normalizeFile(file)))
+              setStatus('synced')
+              setStatusText(message.building || message.status === 'queued' ? 'Synced; build queued' : 'Synced')
+            } else if (message.status === 'conflict') {
+              // MARK THE FILE. The room is holding this edit because the
+              // accepted source changed the same lines, and the document
+              // deliberately does NOT carry conflict markers any more -- so the
+              // old text, which told the person to resolve markers that are not
+              // there, would have been an instruction to do the impossible.
+              initialBlocked = true
+              setHeldConflictFile(normalizeFile(typeof message.file === 'string' ? message.file : file))
+              setStatus('dirty')
+              setStatusText('Held — someone else changed the same lines. Your text is safe here.')
+            } else if (message.status === 'error') {
+              const reason = typeof message.error === 'string' && message.error.trim() ? ` ${message.error.trim()}` : ''
+              setStatus('error')
+              setStatusText(`Not published — your text is saved here.${reason}`)
+            }
+          }
+        }
         let resolveInitial: (revision: string | null) => void
         let rejectInitial: (error: Error) => void
         const initialSync = new Promise<string | null>((resolve, reject) => {
@@ -1420,6 +1466,10 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
               synced = true
               if (!initialized) {
                 initialized = true
+                if (message.blocked) {
+                  initialBlocked = true
+                  setHeldConflictFile(normalizeFile(file))
+                }
                 resolveInitial(typeof message.sourceRevision === 'string' ? message.sourceRevision : null)
               } else {
                 // The same Y.Doc retains offline edits, including deletions.
@@ -1440,44 +1490,6 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           if (!socket.send(JSON.stringify({ type: 'update', update: uint8ToBase64(update) }))) showSourceRoomDisconnected()
         })
         const sourceRevision = await initialSync
-        handleRoomMessage = (event: MessageEvent) => {
-          let message: any
-          try { message = JSON.parse(String(event.data)) } catch { return }
-          if (message?.type === 'error' && typeof message.message === 'string') {
-            setStatus('error')
-            setStatusText(message.message)
-          } else if (message?.type === 'update' && typeof message.update === 'string') {
-            sourceRoomApplyingRemoteRef.current = true
-            sourceRoomRemoteUpdateRef.current = true
-            try {
-              Y.applyUpdate(ydoc, base64ToUint8(message.update), 'source-room')
-            } finally {
-              sourceRoomRemoteUpdateRef.current = false
-            }
-            requestAnimationFrame(() => { sourceRoomApplyingRemoteRef.current = false })
-          } else if (message?.type === 'status') {
-            if (typeof message.sourceRevision === 'string') loadedSourceRevisionRef.current = message.sourceRevision
-            if (message.status === 'synced') {
-              savedTextRef.current = ytext.toString()
-              setHeldConflictFile((held) => (held === normalizeFile(file) ? null : held))
-              setStatus('synced')
-              setStatusText(message.building ? 'Synced; build queued' : 'Synced')
-            } else if (message.status === 'conflict') {
-              // MARK THE FILE. The room is holding this edit because the
-              // accepted source changed the same lines, and the document
-              // deliberately does NOT carry conflict markers any more -- so the
-              // old text, which told the person to resolve markers that are not
-              // there, would have been an instruction to do the impossible.
-              setHeldConflictFile(normalizeFile(typeof message.file === 'string' ? message.file : file))
-              setStatus('dirty')
-              setStatusText('Held — someone else changed the same lines. Your text is safe here.')
-            } else if (message.status === 'error') {
-              const reason = typeof message.error === 'string' && message.error.trim() ? ` ${message.error.trim()}` : ''
-              setStatus('error')
-              setStatusText(`Not published — your text is saved here.${reason}`)
-            }
-          }
-        }
         const text = ytext.toString()
         if (cancelled || !cmHostRef.current) {
           socket.close()
@@ -1605,8 +1617,13 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             if (current !== undefined) queueWriteRef.current?.(current)
           })
         }
-	        setStatus('ready')
-	        setStatusText(trackedAnchorStatusText(sourceWindow))
+        if (initialBlocked || conflictFilesRef.current.includes(normalizeFile(file)) || hasConflictMarkers(editorText)) {
+          setStatus('dirty')
+          setStatusText(hasConflictMarkers(editorText) ? 'Resolve conflict markers' : 'Held — someone else changed the same lines. Your text is safe here.')
+        } else {
+          setStatus('ready')
+          setStatusText(trackedAnchorStatusText(sourceWindow))
+        }
 	        // Same gate as the follow effect: a Quarto (html-page) anchor scrolls
 	        // the editor on load too. This was the one place still LaTeX-only, so
 	        // opening a .qmd left the editor at the top instead of at the reader's
@@ -1962,6 +1979,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     if (!view || !canResolveConflict) return
     const currentText = view.state.doc.toString()
     if (hasConflictMarkers(currentText)) return
+    setServerConflictFiles((prev) => prev.filter((candidate) => candidate !== normalizeFile(file)))
     saveSeqRef.current += 1
     const seq = saveSeqRef.current
     if (writeTimerRef.current) window.clearTimeout(writeTimerRef.current)
@@ -2073,8 +2091,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
               editor, held on a real collision: ours:disabled, theirs:enabled,
               resolved:enabled. Skip, the same morning: "the 'ours' button is
               unresponsive". */}
-          <button type="button" onClick={() => applyConflictSide('ours')} disabled={choosingIncoming || (!sourceHasConflictMarkers && !conflictMergeActive && heldConflictFile !== normalizeFile(file))}>ours</button>
-          <button type="button" onClick={() => applyConflictSide('theirs')} disabled={choosingIncoming || (!sourceHasConflictMarkers && !conflictMergeActive && heldConflictFile !== normalizeFile(file))}>theirs</button>
+          <button type="button" onClick={() => applyConflictSide('ours')} disabled={choosingIncoming || (!sourceHasConflictMarkers && !conflictMergeActive && !currentFileConflicted)}>ours</button>
+          <button type="button" onClick={() => applyConflictSide('theirs')} disabled={choosingIncoming || (!sourceHasConflictMarkers && !conflictMergeActive && !currentFileConflicted)}>theirs</button>
           <button type="button" onClick={resolveConflict} disabled={choosingIncoming || !canResolveConflict}>resolved</button>
         </div>
       )}

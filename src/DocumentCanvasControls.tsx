@@ -6,7 +6,6 @@ import { ProvenancePanel } from './shapes/ProvenancePanel'
 import { ProvenanceInline } from './shapes/ProvenanceInline'
 import { PhoneOverlay, HighlighterButton, SemanticHighlightPill, VoiceNoteButton, MicToggleButton, VoiceTargetFollower } from './DocumentPanel'
 import { RecognizeButton } from './overlays/RecognizeButton'
-import { HighlighterSlider } from './shapes/HighlighterSliderShape'
 import { ToolNameHud } from './overlays/ToolNameHud'
 import { ChromeConditions } from './chrome/ChromeConditions'
 import type { SvgDocument } from './svgDocumentLoader'
@@ -36,7 +35,7 @@ export function DocumentCanvasControls({ document, panel, attention, version, fl
     <SemanticHighlightPill />
     {attention}
     <RecognizeButton />
-    {panels}{agentPill}<HighlighterSlider /><ToolNameHud />
+    {panels}{agentPill}<ToolNameHud />
     {version}
     {fleetGuides}
     <ChromeConditions />

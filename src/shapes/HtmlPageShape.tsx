@@ -1815,7 +1815,22 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
           Math.abs(layout.stripWidth - deckShape.props.w) > 5 ||
           Math.abs(layout.stripHeight - deckShape.props.h) > 5
         ) {
-          measuredGeometryWriterRef.current.report({
+          let appliedDeckLocally = false
+          const applyLocalDeckMeasurement = () => {
+            const latest = editor.store.get(shape.id)
+            if (!isHtmlPageShapeRecord(latest)) return
+            editor.store.mergeRemoteChanges(() => {
+              editor.store.update(shape.id, (s) => {
+                const record = s as unknown as HtmlPageShapeRecord
+                return {
+                  ...s,
+                  props: { ...record.props, w: layout.stripWidth, h: layout.stripHeight },
+                }
+              })
+            })
+            appliedDeckLocally = true
+          }
+          const wrote = measuredGeometryWriterRef.current.report({
             permissionKnown: isPresentPermissionKnown(),
             mayWrite: canPresent(),
           }, () => {
@@ -1828,7 +1843,10 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
                 props: { ...record.props, w: layout.stripWidth, h: layout.stripHeight },
               }
             })
-          })
+          }, applyLocalDeckMeasurement)
+          if (!wrote && !appliedDeckLocally && (isClassroomDocumentWorkspace() || PAGES_FROM === 'files')) {
+            applyLocalDeckMeasurement()
+          }
         }
         return
       }
@@ -2033,7 +2051,25 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         ? { onPointerDown: onInertPointerDown, onPointerUp: onInertPointerUp }
         : {})}
       >
-        {/* Drawing stays on the canvas; browse/text-select enters the page. */}
+        {/* =====================================================================
+            DO NOT CHANGE — SLIDE UNCLIPPING INVARIANT (Skip, 2026-11-05):
+            "slide rects shouldn't clip / like if content overflows fking let it.
+             if there's a faint line through it who gives a fuck / just make shit
+             less brittle plz like designing around correct measurement or wahtever
+             like not cool"
+            "re unclipping: like this fucking like it was done and then it wasn't.
+             so a comment is warranted imo / saying like don't change"
+
+            A browser <iframe> clips its painted contents at the <iframe>'s own
+            DOM width/height regardless of `overflow: visible` inside or outside
+            it. If the deck <iframe> is sized to `100%` of `shape.props.h`
+            (1000px authored height), any slide content extending past 1000px
+            before or without `measuredHeight` growth is hard-clipped by the
+            bottom edge of the <iframe> right at the faint slide frame line.
+            Giving deck iframes 4000px of transparent bottom/right bleed ensures
+            slides NEVER clip at the slide rect boundary, while `deckFrameRects`
+            below still draw the faint 1px slide frames at exact authored rects.
+            ===================================================================== */}
         <div style={{
           width: '100%',
           height: '100%',
@@ -2044,6 +2080,14 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
           position: 'relative',
         }}>
           {isNearViewport && !routedElsewhere && urlWithParams && !loadFailed ? (
+            <div style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: isDeckShape ? shape.props.w + 4000 : '100%',
+              height: isDeckShape ? shape.props.h + 4000 : '100%',
+              overflow: 'visible',
+            }}>
             <HtmlPageFrame
               frameRef={iframeRef}
               title={iframeTitle}
@@ -2078,6 +2122,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
                 detachCanvasMarksRef.current = null
               }}
             />
+            </div>
           ) : loadFailed ? (
             <div style={{
               width: '100%',

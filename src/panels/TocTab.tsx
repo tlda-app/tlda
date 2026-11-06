@@ -36,8 +36,6 @@ import { getPref, setPref, subscribePref } from '../preferences'
 import { navigateToPage, navigateToAnchor, parseHeadings, renderTocTitle, stripTex, type TocLevel, type TocEntry } from './helpers'
 import { computeRealLevelFolded } from './tocFoldPolicy'
 import { hasSourceMapping } from '../../shared/document-formats.mjs'
-import { cacheProjectsForOffline, type OfflineProgress, type OfflineProject } from '../airplaneMode'
-import type { AirplaneState } from '../BookContext'
 
 
 /**
@@ -90,9 +88,6 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   const [collapsed, setCollapsed] = useState<Set<number> | null>(null)
   const [reloadCount, setReloadCount] = useState(0)
   const [tocLoaded, setTocLoaded] = useState(false)
-  const [localAirplaneState, setLocalAirplaneState] = useState<AirplaneState>('off')
-  const [localAirplaneProgress, setLocalAirplaneProgress] = useState<OfflineProgress>({ complete: 0, total: 0 })
-  const [localAirplaneError, setLocalAirplaneError] = useState('')
   const compactControls = useSyncExternalStore(subscribePref, () => getPref('toc-controls-compact'))
   const [pdfBusy, setPdfBusy] = useState('')
   const [pdfError, setPdfError] = useState('')
@@ -112,47 +107,6 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   useEffect(() => subscribeHtmlHeadingOutline(shapeId => {
     if (shapeId === doc?.pages[0]?.shapeId) setOutlineVersion(version => version + 1)
   }), [doc?.pages])
-
-  const airplaneState = book?.airplaneState ?? localAirplaneState
-  const airplaneProgress = book?.airplaneProgress ?? localAirplaneProgress
-  const airplaneError = book?.airplaneError ?? localAirplaneError
-
-  const offlineProjects = useMemo<OfflineProject[]>(() => {
-    if (book) return book.members.map(member => ({
-      projectName: member.key,
-      basePath: member.basePath,
-      format: member.renderedFormat || member.format,
-      pages: member.pages,
-    }))
-    if (!doc) return []
-    return [{
-      projectName: doc.projectName,
-      basePath: `/docs/${encodeURIComponent(doc.projectName)}/`,
-      format: doc.format,
-      pages: doc.pages.length,
-      targets: doc.targets,
-    }]
-  }, [book, doc])
-
-  const toggleAirplaneMode = useCallback(() => {
-    if (book) {
-      book.toggleAirplaneMode()
-      return
-    }
-    if (airplaneState === 'loading') return
-    if (airplaneState === 'ready') {
-      setLocalAirplaneState('off')
-      return
-    }
-    setLocalAirplaneState('loading')
-    setLocalAirplaneError('')
-    void cacheProjectsForOffline(offlineProjects, setLocalAirplaneProgress)
-      .then(() => setLocalAirplaneState('ready'))
-      .catch(error => {
-        setLocalAirplaneError(error instanceof Error ? error.message : String(error))
-        setLocalAirplaneState('error')
-      })
-  }, [book, airplaneState, offlineProjects])
 
   // The documents on offer as a PDF, and there is one only when this is a LaTeX
   // render: `hasSourceMapping` is the same predicate the server gates the
@@ -709,18 +663,6 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
             Clean up ↗
           </button>
         )}
-        {/* Airplane before download, download rightmost. Skip, 2026-09-29. */}
-        <button
-          className={`toc-diff-hint toc-state-control toc-airplane-control${airplaneState === 'ready' ? ' toc-state-control--active' : ''}${airplaneState === 'error' ? ' toc-state-control--error' : ''}`}
-          type="button"
-          onClick={toggleAirplaneMode}
-          disabled={airplaneState === 'loading' || offlineProjects.length === 0}
-          title={airplaneError || (airplaneState === 'ready' ? 'Turn Airplane mode off' : 'Cache this project for offline reading')}
-          aria-pressed={airplaneState === 'ready'}
-        >
-          <AirplaneIcon />
-          <span className="toc-state-control-label">{airplaneState === 'loading' ? `Caching ${airplaneProgress.complete}/${airplaneProgress.total}` : airplaneState === 'ready' ? 'Ready offline' : airplaneState === 'error' ? 'Offline failed' : 'Airplane mode'}</span>
-        </button>
         {pdfDocuments.map(document => (
           <button
             key={document.texBase}
@@ -855,36 +797,10 @@ export function JoinVoiceVideoToggle() {
     dragStartRef.current = null
   }, [])
 
-  // Server has no LiveKit creds: visible but inert, clearly not configured.
+  // Server has no LiveKit creds: omit the controls rather than rendering inert
+  // "Voice unavailable" / "Video unavailable" buttons in the TOC bar.
   if (s.configured === false) {
-    return (
-      <>
-        <button
-          className="toc-diff-hint toc-state-control"
-          type="button"
-          onClick={toggleLiveSession}
-          title="Join the live voice room for this paper"
-          aria-label="Join the live voice room for this paper"
-        >
-          <WhisperIcon />
-          <span className="toc-state-control-label">Voice unavailable</span>
-        </button>
-        <button
-          className="toc-diff-hint toc-state-control"
-          type="button"
-          style={{ cursor: 'default' }}
-          onPointerDown={onVideoPointerDown}
-          onPointerMove={onVideoPointerMove}
-          onPointerUp={clearVideoDrag}
-          onPointerCancel={clearVideoDrag}
-          title="Video chat is not configured on this server; drag to place video"
-          aria-label="Video chat is not configured on this server; drag to place video"
-        >
-          <VideoCameraIcon />
-          <span className="toc-state-control-label">Video unavailable</span>
-        </button>
-      </>
-    )
+    return null
   }
 
   // Label and title share one derivation, so they cannot disagree, and a failed
@@ -967,16 +883,6 @@ function DownloadPdfIcon() {
         <path d="M12 3v11" />
         <path d="m7.5 10.5 4.5 4.5 4.5-4.5" />
         <path d="M4.5 19.5h15" />
-      </svg>
-    </span>
-  )
-}
-
-function AirplaneIcon() {
-  return (
-    <span className="toc-live-glyph-icon" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="currentColor">
-        <path d="m2 16 8-4V5.5a2 2 0 0 1 4 0V12l8 4v2l-8-2.5V20l2 1.5V23l-4-1-4 1v-1.5l2-1.5v-4.5L2 18z" />
       </svg>
     </span>
   )

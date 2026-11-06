@@ -6619,7 +6619,7 @@ app.use('/docs', async (req, res, next) => {
               return sendPublishedStaticPage(req, res, projectPath, name, servedFilePath)
             }
             const html = await fs.promises.readFile(projectPath, 'utf8')
-            const injected = injectSlidesBridge(html, { deferLiveR: loadServerConfig().deferLiveRProjects?.includes(name) === true })
+            const injected = injectSlidesBridge(html)
             res.type('html').send(injected)
             return
           }
@@ -10790,7 +10790,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         error(`${seat.daemon_key} has no terminal binding for ${agent.friendly_name || agent.id}; nothing was hibernated`)
         return
       }
-      broadcastState()
+      broadcastState(agent.id)
       reply({ ok: true, agent: agent.friendly_name || agent.id, ...result })
     } catch (e) { error(e.message) }
     return

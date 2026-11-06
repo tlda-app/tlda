@@ -1456,6 +1456,7 @@ terminalRpc = createTerminalRpc({
   onArmAgent: agentStatus.armAgent,
   onArmBySession: agentStatus.armBySession,
   onSessionInventoryChanged: reason => agentStatus.scanStatus(reason),
+  onSessionKilled: agentId => agentLiveness.noteSessionKilled(agentId),
   onPlanModeSeen: promptPlan.scheduleCheckForPlanModePrompt,
   onPlanModeGone: promptPlan.clearPlanMode,
   hasPlanMode: promptPlan.hasPlanMode,

@@ -488,19 +488,19 @@ function docPlaceChip(href, label) {
   if (/^https?:\/\//i.test(href) && !isTldaUrl(href)) return null
   const m = String(href).match(DOC_PLACE_RE)
   if (!m) return null
-  const [, url, project, version, file, line] = m
-  const name = `${file.split('/').pop().replace(/\.html$/i, '')}${line ? `:${line}` : ''}`
-  const where = `${decodeURIComponent(project)}${version ? ` @${version.slice(0, 7)}` : ''}`
-  const text = label || `${name} · ${where}`
-  return `<span class="ref-chip ref-chip-doc ref-chip-place" data-doc-url="${url}"${line ? ` data-line="${line}"` : ''} title="${esc(`${where}: ${file}${line ? `, line ${line}` : ''}`)}"><span class="ref-chip-doc-icon">📄</span>${text}</span>`
+  const [, url, , , , line] = m
+  const fullHref = `${url}${line ? `#L${line}` : ''}`
+  const text = label || href
+  return `<a href="${fullHref}" target="_blank" class="chat-link" data-doc-url="${url}"${line ? ` data-line="${line}"` : ''}>${text}</a>`
 }
 
 function docPlaceChips(html) {
   // Authored links: `[text](/docs/...#L420)`, and bare URLs linkified above.
   html = html.replace(/<a\b[^>]*\bhref="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g, (whole, href, inner) => {
     if (isDocAppRoute(href)) return addChatLinkClass(whole)
+    if (/\btitle=/.test(whole)) return addChatLinkClass(whole)
     const bare = inner === href
-    return docPlaceChip(href, bare ? '' : inner) || whole
+    return docPlaceChip(href, bare ? '' : inner) || addChatLinkClass(whole)
   })
   // A bare relative route in text, outside code and links.
   let inCode = 0
@@ -515,7 +515,7 @@ function docPlaceChips(html) {
     }
     if (inCode > 0 || inAnchor > 0) return segment
     return segment.replace(/(^|[\s(])(\/docs\/[^<>"')\s]+?\.html(?:\?[^<>"')\s]*)?(?:#[^<>"')\s]*)?)(?=$|[\s).,;!?])/g,
-      (whole, before, href) => `${before}${docAppNavigationLink(href) || docPlaceChip(href, '') || href}`)
+      (whole, before, href) => `${before}${docAppNavigationLink(href) || docPlaceChip(href, '') || `<a href="${href}" target="_blank" class="chat-link">${href}</a>`}`)
   })
 }
 

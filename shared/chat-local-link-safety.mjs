@@ -38,22 +38,12 @@ export function rewriteBareLocalPaths(html = '') {
     const generated = []
     const park = (markup) => `\u0000generated-markup-${generated.push(markup) - 1}\u0000`
     segment = segment.replace(/\/Users\/\w+\/([\w/._-]+)/g, (fullPath, rel) => {
-      if (fullPath.endsWith('.md')) return park(fileChip(fullPath, rel.split('/').pop()))
       if (/\.(png|jpg|jpeg|gif|webp|svg)$/i.test(fullPath)) {
         const name = rel.split('/').pop()
         return park(`<img class="chat-image" src="/api/file?path=${encodeURIComponent(fullPath)}" alt="${esc(name)}" style="max-width:300px;max-height:200px;border-radius:4px;cursor:zoom-in;display:block;margin:4px 0" onerror="this.style.display='none'">`)
       }
-      return park(`<span class="file-path" title="${esc(fullPath)}" style="cursor:pointer;text-decoration:underline dotted">~/${esc(rel)}</span>`)
+      return fullPath
     })
-    const absoluteMarkdownChips = []
-    segment = segment.replace(/(^|\s)(\/(?!\/|Users\/)[\w/._-]+\.(?:md|markdown))(?=\s|$|[)\].,;!?])/gi, (_, before, fullPath) => {
-      const index = absoluteMarkdownChips.push(fileChip(fullPath, fullPath.split('/').pop())) - 1
-      return `${before}\u0000absolute-markdown-chip-${index}\u0000`
-    })
-    segment = segment.replace(/(?<![/"'>\w])(?:(?:[\w.-]+\/)+[\w.-]+\.md)/g, (relPath) => {
-      return fileChip(relPath, relPath.split('/').pop())
-    })
-    segment = segment.replace(/\u0000absolute-markdown-chip-(\d+)\u0000/g, (_, index) => absoluteMarkdownChips[Number(index)])
     segment = segment.replace(/\u0000generated-markup-(\d+)\u0000/g, (_, index) => generated[Number(index)])
     return segment
   })

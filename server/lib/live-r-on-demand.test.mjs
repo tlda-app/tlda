@@ -26,18 +26,11 @@ test('only the recognized shared-R prelude changes; publication and ordinary HTM
   assert.ok(changed.includes('<h1>Unchanged deck</h1>'))
   assert.equal(deferLiveRUntilRun(changed),changed)
   assert.equal(deferLiveRUntilRun('<p>No live R</p>'),'<p>No live R</p>')
-  assert.equal(decode(injectSlidesBridge(baseHtml)).contents[0].source,prelude)
-  for (const attr of [{edit:false,autorun:true},{edit:true,runbutton:false},{edit:true,eval:false}]) {
-    const withoutRun=baseHtml.replace('</body>',block(attr)+'</body>')
-    assert.equal(decode(injectSlidesBridge(withoutRun)).contents[0].source,prelude)
-  }
-  const mixed=html.replace('</body>',block({edit:false,autorun:true})+'</body>')
-  assert.equal(decode(injectSlidesBridge(mixed)).contents[0].source,prelude)
-  // A deployment can explicitly opt in a setup-only deck with no Run control.
-  assert.match(decode(injectSlidesBridge(baseHtml,{deferLiveR:true})).contents[0].source,/new Set\(\[\]\)/)
+  assert.match(decode(injectSlidesBridge(baseHtml)).contents[0].source,/new Set\(\[\]\)/)
+  assert.equal(decode(injectSlidesBridge(baseHtml,{deferLiveR:false})).contents[0].source,prelude)
   assert.equal(decode(injectSlidesBridge(html,{publication:true})).contents[0].source,prelude)
-  assert.equal(decode(injectSlidesBridge(html)).contents[0].source,prelude)
-  assert.match(decode(injectSlidesBridge(html,{deferLiveR:true})).contents[0].source,/tlda-live-r-on-demand/)
+  assert.match(decode(injectSlidesBridge(html)).contents[0].source,/tlda-live-r-on-demand/)
+  assert.equal(decode(injectSlidesBridge(html,{deferLiveR:false})).contents[0].source,prelude)
   assert.equal(decode(injectSlidesBridge(html,{publication:true,deferLiveR:true})).contents[0].source,prelude)
   assert.deepEqual(validateServerConfigTopLevel({deferLiveRProjects:['example-deck']}).deferLiveRProjects,['example-deck'])
   assert.throws(()=>validateServerConfigTopLevel({deferLiveRProjects:true}),/array/)

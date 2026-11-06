@@ -106,8 +106,8 @@ const DEFAULTS = {
   'thread-front-messages': 3 as number,
   'thread-tail-messages': 2 as number,
   'semantic-operation-page-size': 40 as number,
-  // Highlighter edge-zone (the HighlighterSlider). Toggled from the prefs menu.
-  'hl-zone-enabled': true as boolean,
+  // Highlighter edge-zone (retired).
+  'hl-zone-enabled': false as boolean,
   // Document panel hover trigger width. This is the same value the old ToC
   // bottom thumb adjusted. Skip, 2026-08-18: "make th eTOC hover region as wide
   // as possile" / "shit as visible as possible" — so the default is the widest

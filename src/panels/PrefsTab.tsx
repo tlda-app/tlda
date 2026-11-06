@@ -287,7 +287,6 @@ function readAll() {
     foldMd: getPref('fold-md-lines'),
     foldDiff: getPref('fold-diff-lines'),
     semanticOperationPageSize: getPref('semantic-operation-page-size'),
-    hlZone: getPref('hl-zone-enabled'),
     tocControlsCompact: getPref('toc-controls-compact'),
     tocButtonMode: getPref('toc-button-mode'),
     provenanceMode: getPref('provenance-display-mode'),
@@ -685,7 +684,7 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
       {sectionVisible('input') && <CollapsiblePrefsSection
         id="input"
         title="Input"
-        summary={`${activeReadability.touchTarget}px target / ${prefs.hlZone ? 'edge zone on' : 'edge zone off'}`}
+        summary={`${activeReadability.touchTarget}px target`}
         open={prefs.openSections.includes('input')}
         onToggle={toggleSection}
       >
@@ -696,14 +695,6 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
             <span className="prefs-num-unit">px</span>
           </div>
         </PrefSubsection>
-
-        <PrefSubsection title="Highlighter">
-          <label className="prefs-check">
-            <input type="checkbox" checked={prefs.hlZone} onChange={e => setPref('hl-zone-enabled', e.target.checked)} />
-            <span>Edge zone</span>
-          </label>
-        </PrefSubsection>
-
 
         <PrefSubsection title="Edge-zone response curve">
           <div style={{ fontSize: 10, color: '#6b7280', marginBottom: 4 }}>

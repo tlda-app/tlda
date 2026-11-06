@@ -182,9 +182,18 @@ export function createAgentLiveness({
     return state === BINDING_STATE.AWAKE || state === BINDING_STATE.DYING
   }
 
+  function noteSessionKilled(agentId) {
+    if (!agentId) return undefined
+    const state = states.get(agentId) || BINDING_STATE.HIBERNATING
+    states.set(agentId, BINDING_STATE.HIBERNATING)
+    log?.info?.(`liveness transition: agent=${agentId} ${state}->hibernating (kill-session)`)
+    emit(agentId, false)
+    return BINDING_STATE.HIBERNATING
+  }
+
   function drop(agentId) {
     states.delete(agentId)
   }
 
-  return { checkAll, consumeProcess, declareAll, stateFor, verdictFor, drop }
+  return { checkAll, consumeProcess, declareAll, stateFor, verdictFor, noteSessionKilled, drop }
 }

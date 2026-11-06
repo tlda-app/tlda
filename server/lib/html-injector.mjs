@@ -2465,7 +2465,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   function holdDeckAddress(current) {
     if (!deckHeld || !Reveal.setCurrentScrollPage || !Reveal.isScrollView || !Reveal.isScrollView()) return false;
     if (current === deckHeld.section) return false;
-    if (!captureHold) {
+    if (typeof captureHold === 'undefined' || !captureHold) {
       if (deckHeld.index === 0) return false;
       var pages = document.querySelectorAll('.scroll-page');
       if (!pages.length || current !== deckSectionOf(pages[0])) return false;
@@ -2600,18 +2600,32 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       deckLayoutStyle = document.createElement('style');
       document.head.appendChild(deckLayoutStyle);
     }
-    // The strip is laid out in the deck's own coordinate space and the CANVAS
-    // pans across it, so nothing here may scroll: reveal's viewport would
-    // otherwise clip the strip it just laid out.
+    // =========================================================================
+    // DO NOT CHANGE — SLIDE UNCLIPPING INVARIANT (Skip, 2026-11-05):
+    //
+    //   "slide rects shouldn't clip / like if content overflows fking let it.
+    //    if there's a faint line through it who gives a fuck / just make shit
+    //    less brittle plz like designing around correct measurement or wahtever
+    //    like not cool"
+    //   "re unclipping: like this fucking like it was done and then it wasn't.
+    //    so a comment is warranted imo / saying like don't change"
+    //
+    // Every wrapper in the Reveal scroll-view strip (.reveal-viewport, .reveal,
+    // .slides, .scroll-page, .scroll-page-sticky, .scroll-page-content, and
+    // section / section.scrollable) MUST stay overflow:visible!important with
+    // max-height:none!important. Slide rects position the slide and draw the
+    // faint parent frame; they MUST NEVER clip overflowing content, even when
+    // contentHeight has not been measured yet or under-measures.
+    // =========================================================================
     deckLayoutStyle.textContent = [
       '.reveal-viewport.reveal-scroll{overflow:visible!important}',
-      '.reveal-viewport.reveal-scroll .slides{display:block!important;position:relative!important;width:max-content!important;height:max-content!important}',
-      '.reveal-viewport.reveal-scroll .scroll-page{position:absolute!important;margin:0!important}',
+      '.reveal-viewport.reveal-scroll .slides{display:block!important;position:relative!important;width:max-content!important;height:max-content!important;overflow:visible!important}',
+      '.reveal-viewport.reveal-scroll .scroll-page{position:absolute!important;margin:0!important;overflow:visible!important;max-height:none!important;contain:none!important}',
       // Reveal sizes these from the VIEWPORT, and our viewport is the whole
       // strip -- measured, each page's inner box came out 31000px tall with the
       // slide centred 14500px down it, which is why the canvas looked empty.
       // They belong to the slide's own rect instead.
-      '.reveal-viewport.reveal-scroll .scroll-page-sticky{position:relative!important;height:100%!important;top:auto!important}',
+      '.reveal-viewport.reveal-scroll .scroll-page-sticky{position:relative!important;height:100%!important;top:auto!important;overflow:visible!important;max-height:none!important}',
       // Height pins the box to the slide; overflow must NOT clip it.
       //
       // Reveal gives .scroll-page-content overflow:hidden because in its own
@@ -2623,7 +2637,13 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // 1000; with overflow visible it renders in full. Everything else in the
       // chain -- sticky, section, page -- was already visible, so this one rule
       // was the whole of it.
-      '.reveal-viewport.reveal-scroll .scroll-page-content{height:100%!important;overflow:visible!important}',
+      '.reveal-viewport.reveal-scroll .scroll-page-content{height:100%!important;overflow:visible!important;max-height:none!important;contain:none!important}',
+      '.reveal-viewport.reveal-scroll .slides section,.reveal-viewport.reveal-scroll .slides section.scrollable{overflow:visible!important;max-height:none!important}',
+      // Reveal's .r-stack > * sets margin:auto, which in CSS Grid vertically
+      // centres shorter fragments inside the tallest fragment's grid cell even
+      // when align-items:start is set on .r-stack -- making equations jump from
+      // the middle of the slide to the top on fragment advance. Pin to top.
+      '.reveal .r-stack>*{margin-top:0!important}',
       // The slide section is reveal-centred (top:50% plus translate(-50%,-50%))
       // inside its page, so in a grown page the content starts (H-1000)/2 below
       // the top and ends that far past the box: measured, every grown slide on
@@ -2943,11 +2963,19 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     if (!deckMode || !e.target || (e.target.nodeName || '').toLowerCase() !== 'img') return;
     var section = e.target.closest('section');
     if (section) restoreStretchFigures(section);
+    // Re-evaluate --tlda-section-top after a late or lazy image load: a slide
+    // whose figure was 0px at initial layout had a tall centering offset that
+    // would otherwise push the now-loaded content past the bottom of the rect.
+    if (pendingDeckLayout) applyDeckLayout(pendingDeckLayout);
   }, true);
   document.addEventListener('loadedmetadata', function(e) {
     if (!deckMode || !e.target || (e.target.nodeName || '').toLowerCase() !== 'video') return;
     var section = e.target.closest('section');
     if (section) restoreStretchFigures(section);
+    if (pendingDeckLayout) applyDeckLayout(pendingDeckLayout);
+  }, true);
+  document.addEventListener('dragstart', function(e) {
+    if (e.target && e.target.closest && e.target.closest('img, svg')) e.preventDefault();
   }, true);
 
   // Window resize is the one native trigger that re-runs reveal's sizing
@@ -3086,6 +3114,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     var styleRules = [
       'html, body { overflow: visible !important; margin: 0; background: transparent !important; }',
       '.reveal, .reveal .slides, .reveal .slides section { overflow: visible !important; }',
+      '.reveal .r-stack > * { margin-top: 0 !important; }',
       '.reveal { background: transparent !important; }',
     ];
     // The capture clone uses Reveal's own scroll view. Keep its viewport as
@@ -3500,7 +3529,13 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
             var gotoIdx = Reveal.getIndices(gotoSection);
             if (gotoIdx && gotoIdx.h === gotoH && (gotoIdx.v || 0) === gotoV) {
               deckHeld = { section: gotoSection, index: gi };
-              Reveal.setCurrentScrollPage(gotoSection, gi, 0);
+              // Only re-set the scroll page when moving to a DIFFERENT slide
+              // (or during a capture scrollIntoView pass): setCurrentScrollPage's
+              // third argument is the fragment index, so calling it with 0 when
+              // Reveal is already on gotoSection rewinds the user's fragments.
+              if (Reveal.getCurrentSlide() !== gotoSection || e.data.scrollIntoView === true) {
+                Reveal.setCurrentScrollPage(gotoSection, gi, 0);
+              }
               loadSlidesNear(gotoPages, gi);
               // Same move as the bridge's other re-addressing: reveal's stretch
               // sizing ran and left the page's figures at 0x0, and no image
@@ -3512,7 +3547,12 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
             }
           }
         }
-        if (!movedByScrollPage) Reveal.slide(gotoH, gotoV, 0);
+        if (!movedByScrollPage) {
+          var curIdx = Reveal.getIndices ? Reveal.getIndices() : null;
+          if (!curIdx || curIdx.h !== gotoH || (curIdx.v || 0) !== gotoV) {
+            Reveal.slide(gotoH, gotoV, 0);
+          }
+        }
         // Capture hold only: the linearizer walk asks the CLONE to scroll
         // the addressed slide into its own viewport so a native screenshot
         // sees it whole. Walk-only flag — the live navigator never sends it
@@ -3797,7 +3837,7 @@ const SLIDES_HEAD_SCRIPT = `
   // rules above must not reach reveal. Dropped here rather than overridden:
   // removing the element is the whole of it, where an override would have to
   // restore reveal's own section geometry rule by rule.
-  var standaloneLayout = document.getElementById('${STANDALONE_DECK_LAYOUT_STYLE_ID}');
+  var standaloneLayout = document.getElementById('tlda-standalone-deck-layout');
   if (standaloneLayout) standaloneLayout.remove();
   // Reveal's layout notification bubbles from its wrapper. It is not a native
   // window resize: feeding it back into Reveal's window listener re-enters
@@ -3854,7 +3894,7 @@ export function injectPublicationBridge(html) {
   return result
 }
 
-export function injectSlidesBridge(html, { publication = false, deferLiveR = false } = {}) {
+export function injectSlidesBridge(html, { publication = false, deferLiveR = true } = {}) {
   // App reading/navigation must not allocate a full R runtime. Publications
   // keep their own bytes and behavior; this is the app's served deck path.
   if (!publication && deferLiveR) html = deferLiveRUntilRun(html)

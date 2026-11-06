@@ -428,6 +428,20 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         }
         return
       }
+      const extentSlides = Array.isArray(e.data.slides) ? e.data.slides : []
+      const freshLayout = (
+        extentSlides.length > 0 &&
+        typeof e.data.width === 'number' && e.data.width > 0 &&
+        typeof e.data.height === 'number' && e.data.height > 0
+      )
+        ? deckLayout(withMeasuredHeights(extentSlides), {
+            width: e.data.width,
+            height: e.data.height,
+          })
+        : null
+      if (freshLayout) {
+        reportedRectsRef.current = freshLayout.rects
+      }
       const box = previewBoxes()[currentSlide]
       if (!box || box.indexh === undefined) return
       if (e.data.shapeId !== box.shapeId) return
@@ -454,17 +468,8 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       // under the stationary HUD. A grown slide may clip until they pan or
       // navigate, which is the framing being theirs rather than the
       // navigator's.
-      const extentSlides = Array.isArray(e.data.slides) ? e.data.slides : []
-      if (
-        extentSlides.length > 0 &&
-        typeof e.data.width === 'number' && e.data.width > 0 &&
-        typeof e.data.height === 'number' && e.data.height > 0
-      ) {
-        const layout = deckLayout(withMeasuredHeights(extentSlides), {
-          width: e.data.width,
-          height: e.data.height,
-        })
-        reportedRectsRef.current = layout.rects
+      if (freshLayout) {
+        const layout = freshLayout
         // The deck has spoken. Check its list against the build's prediction
         // and surface any disagreement; nothing below silently prefers the
         // prediction.

@@ -237,3 +237,19 @@ test('emitted stylesheet positions via the var, restyles nothing', () => {
     'emitted CSS must not restyle section display, got: ' + css,
   )
 })
+
+test('deck wrappers and iframe host never clip overflowing slide content, and r-stack fragments pin to top', () => {
+  const { css } = runApplyDeckLayout(
+    [{ section: stubSection({ scrollHeight: 110 }), rectHeight: 1000 }],
+    { height: 1000 },
+  )
+  assert.match(css, /\.scroll-page\{[^}]*overflow:visible!important[^}]*max-height:none!important/)
+  assert.match(css, /\.scroll-page-sticky\{[^}]*overflow:visible!important[^}]*max-height:none!important/)
+  assert.match(css, /\.scroll-page-content\{[^}]*overflow:visible!important[^}]*max-height:none!important/)
+  assert.match(css, /\.slides section,\.reveal-viewport\.reveal-scroll \.slides section\.scrollable\{overflow:visible!important;max-height:none!important\}/)
+  assert.match(css, /\.reveal \.r-stack>\*\{margin-top:0!important\}/)
+
+  const shapeSrc = readFileSync(join(here, '../../src/shapes/HtmlPageShape.tsx'), 'utf8')
+  assert.match(shapeSrc, /width:\s*isDeckShape\s*\?\s*shape\.props\.w\s*\+\s*4000\s*:\s*'100%'/)
+  assert.match(shapeSrc, /height:\s*isDeckShape\s*\?\s*shape\.props\.h\s*\+\s*4000\s*:\s*'100%'/)
+})

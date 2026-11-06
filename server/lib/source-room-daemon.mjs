@@ -773,6 +773,7 @@ export function createSourceRoomDaemon({
         announcePending(room, `the live editor retains unpublished changes to ${filePath}`)
         return
       }
+      const wasBlocked = room.blocked
       if (room.timer) clearTimeout(room.timer)
       room.timer = null
       room.submission = null
@@ -787,7 +788,10 @@ export function createSourceRoomDaemon({
       if (acceptedRevision !== undefined) room.heldRevision = acceptedRevision
       if (current.text !== room.ytext.toString()) replaceYText(room.ytext, current.text)
       persistRoom(room, { writeWorking: false })
-      if (acceptedRevision === undefined) broadcast(room, { type: 'status', status: 'queued', sourceRevision: room.heldRevision, building: true })
+      if (acceptedRevision === undefined) {
+        if (wasBlocked) void noteRoomIsClear(room)
+        broadcast(room, { type: 'status', status: 'queued', sourceRevision: room.heldRevision, building: true })
+      }
     } catch (error) {
       holdRoomError(room, error)
       throw error
@@ -1385,12 +1389,12 @@ export function createSourceRoomDaemon({
         log.warn?.(`[source-room] ${project}:${[...filePaths, ...deletedFiles].join(', ') || '<no files>'}: ${body.error}`)
         return { status: 409, body }
       }
-      if (submitted.status === 'unchanged') {
-        for (const filePath of [...filePaths, ...deletedFiles]) {
-          const room = rooms.get(roomKey(project, filePath))
-          if (!room) continue
-          const file = decoded.find(item => item.path === filePath)
-          const incoming = file ? { present: true, text: file.content.toString('utf8') } : { present: false, text: '' }
+      for (const filePath of [...filePaths, ...deletedFiles]) {
+        const room = rooms.get(roomKey(project, filePath))
+        if (!room) continue
+        const file = decoded.find(item => item.path === filePath)
+        const incoming = file ? { present: true, text: file.content.toString('utf8') } : { present: false, text: '' }
+        if (submitted.status === 'unchanged' || (hasExpectedRevision && room.heldRevision === normalizedPin && sameValue(roomValue(room), incoming))) {
           if (!await clearAlignedRoom(room, incoming, normalizedPin)) {
             const reason = room.writeError || room.guardError
               || (room.blocked ? 'the live room remains held'
