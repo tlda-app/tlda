@@ -2,20 +2,22 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
-test('default TeX gates require the TeX operation router', async () => {
+test('default TeX gates require the v2 writing skills', async () => {
   const config = JSON.parse(await readFile(new URL('../server/qualifications-default.json', import.meta.url), 'utf8'))
   const writingRules = config.rules.filter(rule => ['*.tex', '*.bib', '*.md'].includes(rule.edit))
   assert.deepEqual(writingRules.map(rule => rule.requires), [
-    ['editing-tex'],
-    ['editing-tex'],
-    ['editing-tex'],
+    ['writer', 'math-writing-conventions'],
+    ['writer', 'math-writing-conventions'],
+    ['writer', 'math-writing-conventions'],
   ])
 })
 
 test('default gates do not infer a workflow from code file extensions', async () => {
   const config = JSON.parse(await readFile(new URL('../server/qualifications-default.json', import.meta.url), 'utf8'))
-  const nonTexEditRules = config.rules.filter(rule => rule.edit && !['*.tex', '*.bib', '*.md'].includes(rule.edit))
-  assert.deepEqual(nonTexEditRules, [])
+  const codeEditRules = config.rules.filter(
+    rule => rule.edit && !['skills/**', 'surface-manifest.yml', '*.qmd', '*.tex', '*.bib', '*.md'].includes(rule.edit),
+  )
+  assert.deepEqual(codeEditRules, [])
 })
 
 test('skill gates point agents at skill tools, not inaccessible filesystem paths', async () => {

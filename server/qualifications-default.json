@@ -1,12 +1,13 @@
 {
   "rules": [
-    { "edit": "*.tex", "requires": ["editing-tex"] },
-    { "edit": "*.bib", "requires": ["editing-tex"] },
-    { "edit": "*.md",  "requires": ["editing-tex"], "condition": "latex-project" },
-
-    { "tool": "playwright/*", "requires": ["app-testing"] },
+    { "edit": "skills/**", "surfaces": ["guidance"], "requires": ["skill-authoring"] },
+    { "edit": "surface-manifest.yml", "surfaces": ["guidance"], "requires": ["skill-authoring"] },
+    { "edit": "*.qmd", "surfaces": ["class", "math", "guidance"], "requires": ["writer"] },
+    { "edit": "*.tex", "surfaces": ["math", "guidance"], "requires": ["writer", "math-writing-conventions"] },
+    { "edit": "*.bib", "surfaces": ["math", "guidance"], "requires": ["writer", "math-writing-conventions"] },
+    { "edit": "*.md", "condition": "latex-project", "surfaces": ["math", "guidance"], "requires": ["writer", "math-writing-conventions"] },
     { "tool": "tlda/delegate", "requires": ["staffing"] },
     { "tool": "Agent", "requires": ["staffing"] },
-    { "tool": "tlda/chat", "requires": ["explain-math-concretely"], "condition": "math-heavy" }
+    { "tool": "tlda/report", "requires": ["verification-before-completion"] }
   ]
 }
