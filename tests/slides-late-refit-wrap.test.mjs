@@ -52,7 +52,11 @@ function scenario({ shared = true, userMoved = false, viewingWriting = false, mi
   }
   const context = {
     editor, document, currentSlide: 0, totalSlides: 1,
-    grownRectsRef: { current: null }, writingRectsRef: { current: null }, pendingWritingFragmentRef: { current: null },
+    reportedRectsRef: { current: null }, writingRectsRef: { current: null }, pendingWritingFragmentRef: { current: null },
+    // The extent handler now runs the production previewBoxes and
+    // noteRectSources, so the scope carries what those need.
+    useCallback: fn => fn, deckLoads: 0, warnedMismatchRef: { current: null },
+    setRectSourceMismatch() {}, console: { warn() {} },
     landingResolvedRef: { current: null }, lastFitHeightsRef: { current: [1000] }, lastNavTargetRef: { current: initialCamera },
     setDeckLoads() {}, setCurrentSlide() {}, storeSlide() {}, deckPositionKey() {}, resolveInitialSlide() {},
     deckLayout, withMeasuredHeights, documentForFit, fitZoomForBox, DECK_FRAME_OUTSET: 12,
@@ -64,7 +68,8 @@ function scenario({ shared = true, userMoved = false, viewingWriting = false, mi
     dispatchFleetHudWrap: detail => { anchor = translateFleetHudAnchorForDocumentWrap({ flowAxis: 'y', baseAnchor: anchor, ...detail }) },
   }
   const compiled = ts.transpileModule([
-    production('slideBoxes'), production('navigateToSlide'), production('carryTwoMarginView'), production('onDeckExtent'),
+    production('slideBoxes'), production('navigateToSlide'), production('carryTwoMarginView'),
+    production('previewBoxes'), production('noteRectSources'), production('onDeckExtent'),
     'globalThis.handleExtent = onDeckExtent',
   ].join('\n'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   runInNewContext(compiled, context)

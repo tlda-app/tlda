@@ -220,7 +220,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   const [fragmentInfo, setFragmentInfo] = useState<{ current: number; total: number } | null>(null)
   /** Bumped each time the deck announces itself, i.e. once per deck frame load. */
   const [deckLoads, setDeckLoads] = useState(0)
-  const totalSlides = document.deckLayout?.rects?.length || document.pages.length
   const pendingFragmentsRef = useRef(new Map<string, { current: number; resume?: boolean }>())
   const resumedFragmentKeysRef = useRef(new Set<string>())
   const applyingRemoteFragmentRef = useRef(false)
@@ -228,9 +227,13 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   // The viewer's current slide key for incoming fragment sync (no address on
   // the wire, so the slide being shown is the one the signal is for).
   const currentKeyRef = useRef<string | null>(null)
-  // Latest grown rects from deck extents carrying measured heights; null
-  // until the bridge settles. The camera fits these, not the authored rects.
-  const grownRectsRef = useRef<DeckSlideRect[] | null>(null)
+  // The slide list the DECK reported (`tlda-deck-extent`), carrying measured
+  // heights; null until the frame reports. This is the one source of slide
+  // rects for both arrangements: the injector positions `.scroll-page` p with
+  // the rect whose index is p, so these rects are where the slides physically
+  // are. The parsed list from the build only seeds the geometry until this
+  // arrives.
+  const reportedRectsRef = useRef<DeckSlideRect[] | null>(null)
   const writingRectsRef = useRef<DeckSlideRect[] | null>(null)
   const pendingWritingFragmentRef = useRef<{ index: number; current: number } | null>(null)
   // What the mount init resolved the landing request against: the totalSlides
@@ -252,8 +255,74 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   // on screen, so every rebuild re-overlaps them. Null until the first
   // navigation, so the first refit always proceeds.
   const lastNavTargetRef = useRef<{ x: number; y: number; z: number } | null>(null)
+  // Set when the deck's reported page list and the build's parsed list
+  // disagree on how many slides there are. Shown beside the counter and
+  // logged with both counts rather than absorbed: a disagreement means the
+  // build predicted a slide list the deck did not produce, and every rect
+  // after the first difference belongs to a different slide.
+  const [rectSourceMismatch, setRectSourceMismatch] = useState<{ reported: number; parsed: number } | null>(null)
+  const warnedMismatchRef = useRef<string | null>(null)
+  // A reported list belongs to the deck that reported it. When the navigator
+  // is handed a different deck while mounted, the previous deck's page list
+  // must not stand in for the new one: it would place the new deck's slides
+  // on the old one's rects and give the counter the old one's total. Dropped
+  // during render rather than in an effect, so no render ever reads it for
+  // the wrong deck. The `document` prop can also change identity WITHOUT
+  // changing decks (a parent memo rebuilt with an equal-content object), so
+  // the test is the deck's own identity, not object identity.
+  const deckIdentity = `${document.name} ${document.pages[0]?.shapeId ?? ''}`
+  const deckIdentityRef = useRef<string | null>(null)
+  if (deckIdentityRef.current !== deckIdentity) {
+    deckIdentityRef.current = deckIdentity
+    reportedRectsRef.current = null
+    writingRectsRef.current = null
+    warnedMismatchRef.current = null
+  }
+  // The build's prediction of the slide list. It decides the geometry only
+  // until the deck reports, and it is what the reported list is checked
+  // against.
+  const parsedSlideCount = document.deckLayout?.rects?.length || document.pages.length
+  const totalSlides = reportedRectsRef.current?.length || parsedSlideCount
   const presentationShapeId = document.pages[0]?.shapeId ?? ''
   useEffect(() => () => releaseDeckPresentation(editor, presentationShapeId), [editor, presentationShapeId])
+  // The Deck arrangement's slide boxes, laid out on the deck's reported list.
+  // `deckLoads` is a dependency because the extent handler fills the ref and
+  // bumps that counter in the same tick, so this is rebuilt exactly when the
+  // reported list changes.
+  const previewBoxes = useCallback(
+    () => slideBoxes(documentForFit(document, reportedRectsRef.current)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- deckLoads tracks reportedRectsRef
+    [document, deckLoads],
+  )
+  // Compare the deck's reported slide count with the build's parsed count and
+  // report any disagreement. Called with every extent; the warn is emitted
+  // once per distinct pair, because the extent re-posts whenever a height
+  // settles and a repeated identical warning is noise, not new information.
+  const noteRectSources = useCallback((reported: number) => {
+    const parsed = document.deckLayout?.rects?.length ?? 0
+    if (parsed === 0 || reported === parsed) {
+      warnedMismatchRef.current = null
+      setRectSourceMismatch(current => (current === null ? current : null))
+      return
+    }
+    setRectSourceMismatch(current =>
+      current && current.reported === reported && current.parsed === parsed
+        ? current
+        : { reported, parsed },
+    )
+    const key = `${document.name} ${reported} ${parsed}`
+    if (warnedMismatchRef.current === key) return
+    warnedMismatchRef.current = key
+    console.warn(
+      '[SlidesNavigator] Deck slide list disagrees with the build manifest; slide rects come from the deck',
+      {
+        project: document.name,
+        slidesReportedByDeck: reported,
+        slidesParsedFromBuild: parsed,
+        observedAt: new Date().toISOString(),
+      },
+    )
+  }, [document])
   const controlBoxes = useCallback(() => {
     const viewed: unknown = spatialDeckStripInView(editor)?.shape
     if (isDeckWritingShape(viewed) && viewed.meta.canonicalDeckShapeId === document.pages[0]?.shapeId) {
@@ -261,8 +330,8 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         ...rect, x: viewed.x + rect.x, y: viewed.y + rect.y, shapeId: viewed.id,
       }))
     }
-    return slideBoxes(document)
-  }, [editor, document])
+    return previewBoxes()
+  }, [editor, document, previewBoxes])
   useEffect(() => {
     const here = controlBoxes()[currentSlide]
     currentKeyRef.current = here ? fragmentKeyForBox(here) : null
@@ -288,7 +357,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           ? (writingRectsRef.current || writingLayoutForDocument(document)?.rects || []).map(rect => ({
               ...rect, x: writing.x + rect.x, y: writing.y + rect.y, shapeId: writing.id,
             }))
-          : slideBoxes(documentForFit(document, grownRectsRef.current))
+          : previewBoxes()
         // The writing HUD sits in a side margin; the viewport center can be
         // beside the strip while its vertical reading position is unambiguous.
         const index = writing
@@ -312,7 +381,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       }, 100)
     })
     return () => { unsubscribe(); clearTimeout(timer) }
-  }, [editor, document, currentSlide])
+  }, [editor, document, currentSlide, previewBoxes])
   // Re-assert the selected address once the deck can hear it.
   //
   // The mount-time goto cannot land: measured on a fresh load, it reaches the
@@ -344,6 +413,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         if (!Array.isArray(e.data.slides) || !(e.data.width > 0) || !(e.data.height > 0)) return
         const layout = deckLayout(withMeasuredHeights(e.data.slides), { width: e.data.width, height: e.data.height, mode: 'vertical', gap: 1 })
         writingRectsRef.current = layout.rects
+        noteRectSources(layout.rects.length)
         setDeckLoads(n => n + 1)
         const pending = pendingWritingFragmentRef.current
         // A reopened Writing frame has no pending Preview-to-Writing click.
@@ -358,7 +428,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         }
         return
       }
-      const box = slideBoxes(document)[currentSlide]
+      const box = previewBoxes()[currentSlide]
       if (!box || box.indexh === undefined) return
       if (e.data.shapeId !== box.shapeId) return
       // The same shape can be rendered in a clip panel over the same store, and
@@ -394,7 +464,27 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           width: e.data.width,
           height: e.data.height,
         })
-        grownRectsRef.current = layout.rects
+        reportedRectsRef.current = layout.rects
+        // The deck has spoken. Check its list against the build's prediction
+        // and surface any disagreement; nothing below silently prefers the
+        // prediction.
+        const reportedTotal = layout.rects.length
+        noteRectSources(reportedTotal)
+        // An index is a position in the reported list from here on. A
+        // reported list SHORTER than the parsed one would otherwise leave the
+        // selected index past its end, where every box lookup answers
+        // undefined: Advance would stop doing anything while the counter
+        // still showed slides to go, and the camera would never move again.
+        // Clamp it here, where the real length is known, so no caller
+        // downstream has to defend against a hole. A reported list LONGER
+        // than the parsed one needs nothing -- the extra positions are in
+        // range and reachable the moment the total below comes from this
+        // array.
+        const inRangeSlide = Math.min(Math.max(currentSlide, 0), Math.max(0, reportedTotal - 1))
+        if (inRangeSlide !== currentSlide) {
+          setCurrentSlide(inRangeSlide)
+          storeSlide(deckPositionKey(document.name), inRangeSlide)
+        }
         // The init may have resolved the landing before this layout existed:
         // totalSlides then clamped against the single page shape, or the aim
         // converted against fallback rects. Re-resolve the same request
@@ -404,16 +494,19 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         // is state and applies even if the camera has been moved since; only
         // the camera motion keeps the user's framing.
         const landing = landingResolvedRef.current
-        const staleLanding = !!landing && (landing.total !== totalSlides || !landing.rects)
-        let aimIndex = currentSlide
+        // Against the reported total, not the closure's: this handler is the
+        // thing that learns the real count, so reading it from the extent in
+        // hand is the only reading that cannot be stale.
+        const staleLanding = !!landing && (landing.total !== reportedTotal || !landing.rects)
+        let aimIndex = inRangeSlide
         if (staleLanding) {
           const positionKey = deckPositionKey(document.name)
           aimIndex = resolveInitialSlide(
             new URLSearchParams(window.location.search).get('slide'),
             readStoredSlide(positionKey),
-            totalSlides,
+            reportedTotal,
           )
-          landingResolvedRef.current = { total: totalSlides, rects: true }
+          landingResolvedRef.current = { total: reportedTotal, rects: true }
           setCurrentSlide(aimIndex)
           storeSlide(positionKey, aimIndex)
         }
@@ -451,7 +544,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     }
     window.addEventListener('message', onDeckExtent)
     return () => window.removeEventListener('message', onDeckExtent)
-  }, [document, currentSlide, editor])
+  }, [document, currentSlide, editor, previewBoxes, noteRectSources])
 
   // Listen for fragment state reports from iframes
   useEffect(() => {
@@ -549,7 +642,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       setDeckNavActive(deckShapeId, true)
       postDeckNavActive(deckShapeId, true)
     }
-    const navKey = `${document.name} ${document.pages[0]?.shapeId ?? ''} ${totalSlides}`
+    const navKey = `${document.name} ${document.pages[0]?.shapeId ?? ''} ${parsedSlideCount}`
     // ?linearize=1 runs the client-side export once per deck identity: the
     // clone walks its own copy, so this fires without waiting on the live
     // deck's load state. No visuals — the file downloads and the outcome
@@ -567,20 +660,28 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       if (embedded) {
         // The reader is already on the deck — take the slide in view and move nothing.
         const vp = editor.getViewportPageBounds()
-        setCurrentSlide(slideIndexAtPoint(document, { x: (vp.minX + vp.maxX) / 2, y: (vp.minY + vp.maxY) / 2 }))
+        setCurrentSlide(slideIndexAtPoint(
+          documentForFit(document, reportedRectsRef.current),
+          { x: (vp.minX + vp.maxX) / 2, y: (vp.minY + vp.maxY) / 2 },
+        ))
       } else {
         // An explicit ?slide link wins; otherwise resume this tab's last position
         // so a reload/remount continues the deck instead of resetting to 1.
         const positionKey = deckPositionKey(document.name)
+        // The parsed count, not the live total: this runs before the deck
+        // has reported, where the two are equal, and the extent handler's
+        // landing re-resolution is what corrects the aim once the deck's own
+        // count arrives. Reading the live total here instead would re-run
+        // this effect on that arrival and bounce the deck-nav handshake.
         const initial = resolveInitialSlide(
           new URLSearchParams(window.location.search).get('slide'),
           readStoredSlide(positionKey),
-          totalSlides,
+          parsedSlideCount,
         )
-        landingResolvedRef.current = { total: totalSlides, rects: grownRectsRef.current !== null }
+        landingResolvedRef.current = { total: parsedSlideCount, rects: reportedRectsRef.current !== null }
         setCurrentSlide(initial)
         storeSlide(positionKey, initial)
-        const initialTarget = writingInView ? null : navigateToSlide(editor, documentForFit(document, grownRectsRef.current), initial, false)
+        const initialTarget = writingInView ? null : navigateToSlide(editor, documentForFit(document, reportedRectsRef.current), initial, false)
         if (writingInView) {
           const writing: unknown = spatialDeckStripInView(editor)?.shape
           if (isDeckWritingShape(writing)) keepDeckPresentation(editor, writing.id, presentationShapeId)
@@ -596,11 +697,11 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         postDeckNavActive(deckShapeId, false)
       }
     }
-  }, [editor, document, totalSlides, embedded])
+  }, [editor, document, parsedSlideCount, embedded])
 
   const goToSlide = useCallback((index: number, animate = true, forcePreview = false) => {
     const clamped = Math.max(0, Math.min(index, totalSlides - 1))
-    const boxes = forcePreview ? slideBoxes(document) : controlBoxes()
+    const boxes = forcePreview ? previewBoxes() : controlBoxes()
     if (clamped !== currentSlide && boxes[currentSlide]) {
       resetSlideFragmentsToStart(boxes[currentSlide])
     }
@@ -619,7 +720,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     if (margins !== undefined) suppressFleetHudCameraTracking()
     const navTarget = writing && boxes[currentSlide]
       ? { ...editor.getCamera(), y: editor.getCamera().y + boxes[currentSlide].y - page.y }
-      : navigateToSlide(editor, documentForFit(document, grownRectsRef.current), clamped, animate && !margins)
+      : navigateToSlide(editor, documentForFit(document, reportedRectsRef.current), clamped, animate && !margins)
     if (margins && navTarget && page) carryTwoMarginView(margins, page)
     if (margins === null) {
       console.warn('[SlidesNavigator] Two-margin margins not carried for slide navigation: loaded slide bounds unavailable', {
@@ -640,7 +741,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     if (!applyingRemoteSlideRef.current && shapeId && getRole() === 'presenter') {
       broadcastSlideIndex(shapeId, clamped)
     }
-  }, [editor, document, totalSlides, currentSlide, controlBoxes])
+  }, [editor, document, totalSlides, currentSlide, controlBoxes, previewBoxes])
 
   useEffect(() => {
     const activate = (event: MessageEvent) => {
@@ -651,7 +752,10 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         if (slides.length > 0) {
           const slide = slides.find(item => item.id === event.data.slideId)
           if (!slide) return
-          const layoutIndex = document.deckLayout?.rects.findIndex(
+          // Against the deck's reported rects, for the same reason the
+          // camera fits them: an address resolved on the build's prediction
+          // names a position the slide may not occupy.
+          const layoutIndex = (reportedRectsRef.current ?? document.deckLayout?.rects)?.findIndex(
             rect => rect.indexh === slide.indexh && rect.indexv === slide.indexv,
           ) ?? -1
           const index = layoutIndex >= 0 ? layoutIndex : slides.indexOf(slide)
@@ -829,7 +933,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   const showWriting = () => {
     const margins = twoMarginViewBeforeSwitch()
     if (margins === null) return
-    const previewBox = slideBoxes(document)[currentSlide]
+    const previewBox = previewBoxes()[currentSlide]
     const fragment = previewBox && fragmentState.get(fragmentKeyForBox(previewBox))
     pendingWritingFragmentRef.current = { index: currentSlide, current: fragment?.current || 0 }
     const shape = reconcileDeckWritingShape(editor, document, true)
@@ -859,7 +963,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     const margins = twoMarginViewBeforeSwitch()
     if (margins === null) return
     const writing = spatialDeckStripInView(editor)?.shape
-    const previewBox = slideBoxes(document)[currentSlide]
+    const previewBox = previewBoxes()[currentSlide]
     const fragment = writing && previewBox && fragmentState.get(fragmentKeyForBox({ ...previewBox, shapeId: writing.id }))
     // goToSlide carries the margins to the preview slide.
     goToSlide(currentSlide, true, true)
@@ -871,12 +975,12 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   }
 
   const slideCorners = useValue(`deck-depth-corners-${document.name}`, () => {
-    const boxes = writingInView ? controlBoxes() : slideBoxes(documentForFit(document, grownRectsRef.current))
+    const boxes = writingInView ? controlBoxes() : previewBoxes()
     return boxes.map((box, index) => {
       const point = editor.pageToScreen({ x: box.x + box.width, y: box.y })
       return { index, x: point.x, y: point.y }
     })
-  }, [editor, document, controlBoxes, writingInView, deckLoads])
+  }, [editor, document, controlBoxes, previewBoxes, writingInView, deckLoads])
 
   const containerStyle: React.CSSProperties = {
     position: 'fixed',
@@ -971,6 +1075,15 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         {fragmentInfo && fragmentInfo.total > 0 && (
           <span style={{ fontSize: 11, opacity: 0.65, marginLeft: 4 }}>
             ({fragmentInfo.current}/{fragmentInfo.total})
+          </span>
+        )}
+        {rectSourceMismatch && reportedRectsRef.current && (
+          <span
+            className="slides-nav-counter-mismatch"
+            role="status"
+            title={`This deck reports ${rectSourceMismatch.reported} slides; the build's slide list has ${rectSourceMismatch.parsed}. Slide positions come from the deck. The browser console carries both counts.`}
+          >
+            ⚠ {rectSourceMismatch.reported} ≠ {rectSourceMismatch.parsed}
           </span>
         )}
       </span>
@@ -1072,8 +1185,24 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         .tl-theme__dark .slides-navigator button:active {
           background: transparent !important;
         }
+        /* Beside the counter that is already there, not a panel of its own:
+           it says the deck and the build disagree about the slide list, in
+           the one place the slide count is already shown. */
+        .slides-nav-counter-mismatch {
+          font-size: 11px;
+          margin-left: 6px;
+          padding: 0 4px;
+          border-radius: 3px;
+          color: #8a4b00;
+          background: rgba(255, 176, 32, 0.22);
+          pointer-events: auto;
+        }
         .tl-theme__dark .slides-nav-counter {
           color: #e0e0e0 !important;
+        }
+        .tl-theme__dark .slides-nav-counter-mismatch {
+          color: #ffca69 !important;
+          background: rgba(255, 176, 32, 0.18);
         }
         @media (max-width: 900px), (pointer: coarse) {
           .slides-nav-button {

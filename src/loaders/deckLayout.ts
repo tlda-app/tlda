@@ -208,15 +208,43 @@ export function fitZoomForBox(
 }
 
 /**
- * The document the camera fits: grown rects once the bridge has measured
- * heights, else the authored layout untouched. Same object back when there
- * is nothing grown, so callers use it unconditionally. Length must match --
- * a partial extent (reveal still building) falls back to authored rather
- * than fitting a short list.
+ * The document laid out on the slide list the DECK reported, which is the one
+ * source of slide rects. Same object back before the deck has reported, so
+ * callers use it unconditionally and the parsed layout from the build seeds
+ * the geometry until then.
+ *
+ * No length gate. The reported list is `.scroll-page` enumerated in the frame
+ * (html-injector `reportDeckExtent`), and the injector positions page `p` with
+ * the rect whose index is `p` -- so those rects ARE where the slides physically
+ * are. The parsed list from `slides-parser` is a prediction of that list made
+ * from the built HTML, and when the two disagree the prediction is the wrong
+ * one. Returning the parsed document on a mismatch, which this used to do,
+ * silently fitted authored heights against boxes laid out somewhere else:
+ * measured on nsw-identification-nov03 on 2026-11-05, 31 parsed against 32
+ * reported, the camera flew to parsed rect i while reported page i sat a page
+ * to the right, and every tall slide was cut off at the authored height.
+ * Callers report the disagreement instead of absorbing it.
+ *
+ * What an index MEANS after this call: a position in the deck's reported
+ * list. The two lists are not merged and nothing is aligned between them, so
+ * the two ways their lengths can differ have one answer each.
+ *
+ * - Reported longer than parsed (the hidden-include case): every reported
+ *   page gets a rect and the extra slides become reachable, because the
+ *   navigator's total is this array's length. Anything still keyed by the
+ *   parsed list -- slide titles, the per-slide depth control -- finds no
+ *   entry for the extra positions and shows its own empty state; it does not
+ *   silently borrow a neighbour's.
+ * - Reported shorter than parsed: the positions past the end simply do not
+ *   exist. The navigator clamps its current index into this array's range
+ *   when the extent arrives, rather than leaving a selected index that every
+ *   box lookup answers `undefined` for.
+ *
+ * Both are reported to the viewer by the caller. Neither is absorbed here:
+ * this function swaps the array and nothing else, so there is no place in it
+ * for a length to be quietly reconciled.
  */
-export function documentForFit(document: SvgDocument, grownRects: DeckSlideRect[] | null): SvgDocument {
-  if (!grownRects || !document.deckLayout || grownRects.length !== document.deckLayout.rects.length) {
-    return document
-  }
-  return { ...document, deckLayout: { ...document.deckLayout, rects: grownRects } }
+export function documentForFit(document: SvgDocument, reportedRects: DeckSlideRect[] | null): SvgDocument {
+  if (!reportedRects || !document.deckLayout) return document
+  return { ...document, deckLayout: { ...document.deckLayout, rects: reportedRects } }
 }

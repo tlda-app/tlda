@@ -61,16 +61,9 @@ function authoredDocument(): SvgDocument {
   } as unknown as SvgDocument
 }
 
-test('documentForFit returns the authored document until rects grow', () => {
+test('documentForFit returns the authored document until the deck reports', () => {
   const document = authoredDocument()
   assert.equal(documentForFit(document, null), document)
-  assert.equal(
-    documentForFit(document, [
-      { index: 0, indexh: 0, indexv: 0, x: 0, y: 0, width: 1290, height: 1435 },
-    ]),
-    document,
-    'a partial extent falls back to authored',
-  )
   const { deckLayout, ...rest } = document
   assert.equal(
     documentForFit(rest as unknown as SvgDocument, [
@@ -80,6 +73,37 @@ test('documentForFit returns the authored document until rects grow', () => {
     'a document with no deck layout passes through',
   )
   void deckLayout
+})
+
+// This used to return the authored document whenever the lengths differed,
+// and that silent fallback is what broke nsw-identification-nov03 on
+// 2026-11-05: the build parsed 31 slides where the deck built 32 pages, so
+// the camera fitted authored heights against boxes the deck had laid out a
+// page further right, and every tall slide was cut off. The deck's list is
+// the one that says where the slides are, so a shorter or longer reported
+// list is taken, not absorbed; the navigator reports the disagreement.
+test('documentForFit takes the deck list even when it is shorter than the parsed one', () => {
+  const document = authoredDocument()
+  const reportedShort = [
+    { index: 0, indexh: 0, indexv: 0, x: 0, y: 0, width: 1290, height: 1435 },
+  ]
+  const fitted = documentForFit(document, reportedShort)
+  assert.notEqual(fitted, document, 'the length difference is not a reason to fall back')
+  assert.equal(fitted.deckLayout?.rects, reportedShort)
+  assert.equal(fitted.deckLayout?.rects.length, 1)
+  assert.equal(document.deckLayout?.rects.length, 2, 'authored document unmodified')
+})
+
+test('documentForFit takes the deck list when it is longer than the parsed one', () => {
+  const document = authoredDocument()
+  const reportedLong = [
+    { index: 0, indexh: 0, indexv: 0, x: 0, y: 0, width: 1290, height: 1000 },
+    { index: 1, indexh: 1, indexv: 0, x: 1935, y: 0, width: 1290, height: 1000 },
+    { index: 2, indexh: 2, indexv: 0, x: 3870, y: 0, width: 1290, height: 1435 },
+  ]
+  const fitted = documentForFit(document, reportedLong)
+  assert.equal(fitted.deckLayout?.rects.length, 3, 'the extra page is reachable')
+  assert.equal(fitted.deckLayout?.rects[2].height, 1435)
 })
 
 test('documentForFit overrides rects once grown, nothing else', () => {

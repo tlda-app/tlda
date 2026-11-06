@@ -59,7 +59,8 @@ function scenario({ shared = true, missingBounds = false, viewingWriting = false
   const context = {
     editor, document, totalSlides: 3, get currentSlide() { return current },
     useCallback: fn => fn,
-    grownRectsRef: { current: null }, lastNavTargetRef: { current: null }, applyingRemoteSlideRef: { current: false },
+    reportedRectsRef: { current: null }, deckLoads: 0,
+    lastNavTargetRef: { current: null }, applyingRemoteSlideRef: { current: false },
     setCurrentSlide: i => { current = i }, storeSlide() {}, deckPositionKey() {}, setFragmentInfo() {}, resetSlideFragmentsToStart() {},
     documentForFit, fitZoomForBox, DECK_FRAME_OUTSET: 12, fragmentState: new Map(), fragmentKeyForBox: () => 'k',
     getDeckSyncShapeId: () => null, getRole: () => 'viewer', broadcastSlideIndex() {},
@@ -76,7 +77,8 @@ function scenario({ shared = true, missingBounds = false, viewingWriting = false
   }
   const compiled = ts.transpileModule([
     production('slideBoxes'), production('navigateToSlide'), production('carryTwoMarginView'),
-    'const controlBoxes = () => slideBoxes(document)',
+    production('previewBoxes'),
+    'const controlBoxes = () => previewBoxes()',
     production('goToSlide'), production('showPreview'),
     'globalThis.goToSlide = goToSlide; globalThis.showPreview = showPreview',
   ].join('\n'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
@@ -175,7 +177,8 @@ function sideScenario({ displaced }) {
   const context = {
     editor, document, totalSlides: 3, get currentSlide() { return current },
     useCallback: fn => fn, console: { warn() {} },
-    grownRectsRef: { current: grown }, lastNavTargetRef: { current: null }, applyingRemoteSlideRef: { current: false },
+    reportedRectsRef: { current: grown }, deckLoads: 0,
+    lastNavTargetRef: { current: null }, applyingRemoteSlideRef: { current: false },
     setCurrentSlide: i => { current = i }, storeSlide() {}, deckPositionKey() {}, setFragmentInfo() {}, resetSlideFragmentsToStart() {},
     documentForFit, fitZoomForBox, DECK_FRAME_OUTSET: 12, fragmentState: new Map(), fragmentKeyForBox: () => 'k',
     getDeckSyncShapeId: () => null, getRole: () => 'viewer', broadcastSlideIndex() {},
@@ -188,7 +191,8 @@ function sideScenario({ displaced }) {
   }
   runInNewContext(ts.transpileModule([
     production('slideBoxes'), production('navigateToSlide'), production('carryTwoMarginView'),
-    'const controlBoxes = () => slideBoxes(document)', production('goToSlide'), 'globalThis.goToSlide = goToSlide',
+    production('previewBoxes'), 'const controlBoxes = () => previewBoxes()',
+    production('goToSlide'), 'globalThis.goToSlide = goToSlide',
   ].join('\n'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
   context.goToSlide(1)
   const left = plan.dx, right = plan.dx + (width * camera.z - width * fit(2).z)
