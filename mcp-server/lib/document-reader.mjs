@@ -68,16 +68,17 @@ async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, p
   }).join(', ');
   let entry;
   if (deckFile !== undefined) {
-    entry = eligible.find(p => p?.file === deckFile);
+    const cleanDeckFile = typeof deckFile === 'string' ? deckFile.replace(/^\.\//, '') : deckFile;
+    entry = eligible.find(p => p?.file === cleanDeckFile || p?.file === deckFile);
     if (!entry) {
       const declaredRoots = [...new Set((Array.isArray(info?.documentRoots) ? info.documentRoots : [])
         .map(root => typeof root === 'string' ? root : root?.path)
         .filter(root => typeof root === 'string' && root))];
       let matchingRoots = [];
-      if (declaredRoots.includes(deckFile)) {
-        matchingRoots = [deckFile];
-      } else if (typeof deckFile === 'string' && !deckFile.includes('/') && !deckFile.includes('\\')) {
-        matchingRoots = declaredRoots.filter(root => path.posix.basename(root) === deckFile);
+      if (declaredRoots.includes(cleanDeckFile)) {
+        matchingRoots = [cleanDeckFile];
+      } else if (typeof cleanDeckFile === 'string' && !cleanDeckFile.includes('/') && !cleanDeckFile.includes('\\')) {
+        matchingRoots = declaredRoots.filter(root => path.posix.basename(root) === cleanDeckFile);
       }
 
       if (matchingRoots.length > 1) {
@@ -90,6 +91,20 @@ async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, p
           throw new Error(`deck: source root ${JSON.stringify(matchingRoots[0])} matches multiple eligible deck pages (eligible pages and sources: ${describeEligible(matchingPages)}).`);
         }
         entry = matchingPages[0];
+      }
+      if (!entry && typeof cleanDeckFile === 'string') {
+        const directSourceMatches = eligible.filter(p => p?.source?.file === cleanDeckFile);
+        if (directSourceMatches.length === 1) {
+          entry = directSourceMatches[0];
+        } else if (!cleanDeckFile.includes('/') && !cleanDeckFile.includes('\\')) {
+          const baseSourceMatches = eligible.filter(p => typeof p?.source?.file === 'string' && path.posix.basename(p.source.file) === cleanDeckFile);
+          if (baseSourceMatches.length === 1) entry = baseSourceMatches[0];
+        }
+        if (!entry && /\.(?:qmd|md|markdown|rmd|tex)$/i.test(cleanDeckFile)) {
+          const htmlCandidate = cleanDeckFile.replace(/\.(?:qmd|md|markdown|rmd|tex)$/i, '.html');
+          const htmlMatches = eligible.filter(p => p?.file === htmlCandidate || (!htmlCandidate.includes('/') && typeof p?.file === 'string' && path.posix.basename(p.file) === htmlCandidate));
+          if (htmlMatches.length === 1) entry = htmlMatches[0];
+        }
       }
       if (!entry) {
         throw new Error(`deck: project "${projectName}" has no eligible deck file ${JSON.stringify(deckFile)} (eligible pages and source roots: ${describeEligible(eligible)}).`);
@@ -717,7 +732,13 @@ function viewUploadCache(recordPath, artifactId) {
     }
     let page;
     if (args?.file !== undefined) {
-      page = htmlEntries.find(p => p.file === args.file);
+      const cleanFile = typeof args.file === 'string' ? args.file.replace(/^\.\//, '') : args.file;
+      page = htmlEntries.find(p => p.file === cleanFile || p.file === args.file || p?.source?.file === cleanFile);
+      if (!page && typeof cleanFile === 'string' && /\.(?:qmd|md|markdown|rmd|tex)$/i.test(cleanFile)) {
+        const htmlCandidate = cleanFile.replace(/\.(?:qmd|md|markdown|rmd|tex)$/i, '.html');
+        const htmlMatches = htmlEntries.filter(p => p.file === htmlCandidate || (!htmlCandidate.includes('/') && typeof p.file === 'string' && path.posix.basename(p.file) === htmlCandidate));
+        if (htmlMatches.length === 1) page = htmlMatches[0];
+      }
       // A separately declared Markdown root is a document of this project,
       // not a page of its main manuscript. Resolve it from the same computed
       // document list the app uses, without changing the manuscript's page list.
@@ -728,7 +749,7 @@ function viewUploadCache(recordPath, artifactId) {
         } catch (e) {
           return { content: [{ type: 'text', text: `view: cannot resolve project document ${JSON.stringify(args.file)} (${e.message}).` }], isError: true };
         }
-        const document = documents?.find(doc => doc.format === 'markdown' && doc.outputFile === args.file);
+        const document = documents?.find(doc => doc.format === 'markdown' && (doc.outputFile === cleanFile || doc.sourceFile === cleanFile));
         if (document) page = { file: document.outputFile, source: { file: document.sourceFile } };
       }
       if (!page) {

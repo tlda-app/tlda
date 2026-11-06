@@ -905,9 +905,9 @@ export function checkDeckStates({ slides, states }) {
       if (evidence.boldText.length) {
         issues.push({ kind: 'violation', rule: 'bold-text', where: label, message: `Rendered bold text is present: ${evidence.boldText.map(item => item.text).join(' | ')}` })
       }
-      if (evidence.overflowPx > 0) {
-        issues.push({ kind: 'violation', rule: 'slide-overflow', where: label, message: `Rendered content extends ${evidence.overflowPx}px beyond the authored slide box.` })
-      }
+      // DO NOT FAIL ON VERTICAL SLIDE OVERFLOW (evidence.overflowPx):
+      // Slides in tlda grow vertically and never clip; only horizontal overflow
+      // past the slide width is a layout violation.
       if (evidence.overflowXPx > 0) {
         issues.push({ kind: 'violation', rule: 'slide-overflow', where: label, message: `Rendered content extends ${evidence.overflowXPx}px beyond the authored slide width.` })
       }

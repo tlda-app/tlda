@@ -109,7 +109,6 @@ const toolCases = [
   ['thread', { message_id: 12 }], ['search', { query: 'Accepted' }], ['inbox', { peek: true }],
   ['tasks', {}], ['ref', { project: 'paper' }], ['annotations', { project: 'paper' }],
   ['roster', {}], ['viewer', {}], ['terminal', { agent: 'fleet:reader' }], ['subscription', {}],
-  ['deck_overview', { project: 'deck' }], ['deck_read', { project: 'deck', range: '1' }],
   ['chat_plan', { deck: 'deck' }], ['spawn-mailbox', { mailbox_id: 'mailbox:ready' }],
   ['screenshot', { project: 'paper' }], ['note', { project: 'paper', line: 1, text: 'Accepted' }],
   ['card', { project: 'paper', line: 1, from_project: 'deck' }], ['delete', { project: 'paper', id: 'note' }],

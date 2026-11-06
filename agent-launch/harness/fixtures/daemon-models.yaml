@@ -121,7 +121,7 @@ models:
             medium: {}
             high: {}
     sol:
-      id: gpt-5.6-sol
+      id: gpt-6.1-sol
       harness:
         kind: codex
         required:
@@ -131,42 +131,6 @@ models:
       group: codex
       level: 2
       description: Codex Sol
-      options:
-        effort:
-          default: medium
-          values:
-            low: {}
-            medium: {}
-            high: {}
-    sol56:
-      id: gpt-5.6-sol
-      harness:
-        kind: codex
-        required:
-          - "--dangerously-bypass-approvals-and-sandbox"
-        preferences: []
-        controls: true
-      group: codex
-      level: 2
-      description: Codex Sol 5.6
-      options:
-        effort:
-          default: medium
-          values:
-            low: {}
-            medium: {}
-            high: {}
-    sol6:
-      id: gpt-6-sol
-      harness:
-        kind: codex
-        required:
-          - "--dangerously-bypass-approvals-and-sandbox"
-        preferences: []
-        controls: true
-      group: codex
-      level: 2
-      description: Codex Sol 6
       options:
         effort:
           default: medium

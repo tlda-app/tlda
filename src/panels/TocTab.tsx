@@ -988,11 +988,6 @@ export function ThemeFamilyToggle() {
   )
 }
 
-/** @deprecated Use SchemeToggle + ThemeFamilyToggle */
-export function DarkModeToggle() {
-  return null
-}
-
 const ZONE_WIDTH_EVENT = 'zone-width-change'
 export const ZONE_WIDTH_MIN = 20
 export const ZONE_WIDTH_MAX = 250  // full panel width — at max, no expand animation

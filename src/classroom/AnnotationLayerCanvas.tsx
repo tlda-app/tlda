@@ -281,7 +281,7 @@ export function AnnotationLayerCanvas({
 
   useEffect(() => {
     const root = overlayRootRef.current
-    if (!root || !cameraIsExternal || !capturing || !bookEditor) return
+    if (!root || !capturing || !bookEditor) return
     const forwardWheel = (event: WheelEvent) => {
       event.preventDefault()
       event.stopPropagation()

@@ -78,7 +78,7 @@ test('the standby kickoff wraps the shared contract without forking it', () => {
 test('build passes bare family ids so effort keys select real variants', () => {
   // agy rejects a suffixed --model that conflicts with --effort; aliases use
   // bare family ids with the flag selecting the variant.
-  for (const [model, efforts] of [['gemini-3.1-pro', ['low', 'high']], ['gemini-3.8-flash', ['low', 'medium', 'high']]]) {
+  for (const [model, efforts] of [['gemini-4-argon', ['low', 'medium', 'high']], ['gemini-3.8-flash', ['low', 'medium', 'high']]]) {
     for (const effort of efforts) {
       const cmd = buildCmd({ model, cwd: tmpdir(), effort })
       assert.ok(cmd.includes(`--model '${model}'`))

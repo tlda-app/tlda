@@ -338,7 +338,7 @@ export function ClassroomDocument({ page, identity, assignment, submission, stat
     </div>}
     {editor && !media && identity?.role === 'instructor' && assignment && status && mine && <ClassroomMarking editor={editor} pageShapeId={shapeId} page={page} assignment={assignment}
       submission={submission} status={status} onStudent={onStudent} onOpenSolution={onOpenSolution} />}
-    {editor && identity && page.sourceUrl && (!media || mediaReady) && <ClassroomLecture doc={page.documentKey} documentEditor={editor} mine={mine} mineRoom={mineRoom} instructor={identity.role === 'instructor'} />}
+    {editor && identity && (!media || mediaReady) && <ClassroomLecture doc={page.documentKey} documentEditor={editor} mine={writeTarget === 'common' && common ? common : mine} mineRoom={writeTarget === 'common' && common ? roomId : mineRoom} instructor={identity.role === 'instructor'} />}
     <StickyBar roomId={roomId} documentEditor={editor} targetEditor={writeTarget === 'mine' ? mine : common}
       targetRoomId={writeTarget === 'mine' ? mineRoom : roomId} mineEditor={mine} mineRoomId={mineRoom} targetMine={targetMine} readerRole={identity?.role || null} />
   </section></ClassroomNavigation.Provider>

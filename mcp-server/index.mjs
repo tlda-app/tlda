@@ -2341,6 +2341,8 @@ const listTools = () => ({
     VIEW_TOOL,
     ...getFleetTools(),
   ].filter(tool => ![
+    'deck_overview',
+    'deck_read',
     'reply_note',
     'draw_arrow',
     'set_understanding',
@@ -3439,12 +3441,12 @@ const handleToolWithOutput = withToolOutput(async (request) => {
     return { content: [{ type: 'text', text: `Preamble set to document "${doc}"${vnote} — ${count} macro(s) available. Your chat math and source-edit activity now render with ${doc}'s preamble; outgoing chat math is also linted with it. Physics-package commands are always available too.` }] };
   }
 
-  if (name === 'deck_overview') {
+  if (name === 'deck_overview' || (name === 'view' && args?.overview === true)) {
     const project = args?.project;
     if (!project) return { content: [{ type: 'text', text: 'deck_overview: `project` is required.' }], isError: true };
     let resolved;
     try {
-      resolved = await resolveDeckForRead(project, { deckFile: args?.deckFile });
+      resolved = await resolveDeckForRead(project, { deckFile: args?.file ?? args?.deckFile });
     } catch (e) {
       return { content: [{ type: 'text', text: e.message }], isError: true };
     }
@@ -3557,10 +3559,10 @@ const handleToolWithOutput = withToolOutput(async (request) => {
   // captured bytes, plus provenance and content-keyed upload
   // reuse for view's asynchronous completion.
 
-  if (name === 'deck_read') {
+  if (name === 'deck_read' || (name === 'view' && args?.check === true)) {
     const project = args?.project;
-    if (!project) return { content: [{ type: 'text', text: 'deck_read: `project` is required.' }], isError: true };
-    const result = await runDeckRead(project, args);
+    if (!project) return { content: [{ type: 'text', text: `${name}: \`project\` is required.` }], isError: true };
+    const result = await runDeckRead(project, { ...args, deckFile: args?.file ?? args?.deckFile });
     delete result.uploadCache;
     delete result.provenance;
     return result;

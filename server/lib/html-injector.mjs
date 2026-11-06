@@ -2447,7 +2447,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     var found = deckPageAtAddress(data.indexh, data.indexv || 0);
     // Hold what the parent last addressed even when reveal is already there.
     if (found) deckHeld = { section: found.section, index: found.index };
-    if (!found || Reveal.getCurrentSlide() === found.section) return;
+    if (!found) return;
+    if (Reveal.getCurrentSlide() === found.section) {
+      restoreStretchFigures(found.section);
+      return;
+    }
     Reveal.setCurrentScrollPage(found.section, found.index, 0);
     // Moving the page ran reveal's stretch sizing against the pinned section
     // height; put the authored figure sizes back.
@@ -3122,8 +3126,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // outer document while Reveal sees scrollTop=0 and reselects slide one.
     if (captureHold) styleRules.push(
       'html { height: 100%; overflow: hidden !important; }',
-      'body.reveal-viewport.reveal-scroll { height: 100%; overflow-y: auto !important; }',
-      '.reveal-scroll .scroll-page-content { overflow: visible !important; }'
+      'body.reveal-viewport.reveal-scroll { height: 100%; overflow-y: auto !important; overflow-x: visible !important; }',
+      '.reveal-viewport.reveal-scroll .slides { overflow: visible !important; }',
+      '.reveal-scroll .scroll-page, .reveal-scroll .scroll-page-sticky, .reveal-scroll .scroll-page-content { overflow: visible !important; max-height: none !important; contain: none !important; }',
+      '.reveal .slides section, .reveal .slides section.scrollable { overflow: visible !important; max-height: none !important; contain: none !important; }'
     );
     if (!deckMode) styleRules = styleRules.concat(tldaNavHideRules);
     var style = document.createElement('style');
@@ -3290,10 +3296,25 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         if (rect) {
           // Reveal pins the section to the authored slide height even when
           // its content is taller. The reader must capture that overflow too.
+          var captureWidth = captureHold && slide.offsetWidth > 0
+            ? Math.max(rect.width, slide.scrollWidth * rect.width / slide.offsetWidth)
+            : rect.width;
           var captureHeight = captureHold && slide.offsetHeight > 0
             ? Math.max(rect.height, slide.scrollHeight * rect.height / slide.offsetHeight)
             : rect.height;
-          slideBox = { x: rect.left, y: rect.top, w: rect.width, h: captureHeight };
+          if (captureHold) {
+            var contentNodes = slide.querySelectorAll('p, li, dd, dt, blockquote, figcaption, caption, h1, h2, h3, h4, h5, h6, pre, table, .math.display, mjx-container[display="true"], .katex-display, .callout, img, svg, canvas, video, figure, .cell-output-display');
+            for (var ci = 0; ci < contentNodes.length; ci++) {
+              var cn = contentNodes[ci];
+              if (!tldaElementVisibleOnSlide(cn, slide)) continue;
+              var cr = cn.getBoundingClientRect();
+              if (cr && cr.width > 0 && cr.height > 0) {
+                if (cr.right - rect.left > captureWidth) captureWidth = cr.right - rect.left;
+                if (cr.bottom - rect.top > captureHeight) captureHeight = cr.bottom - rect.top;
+              }
+            }
+          }
+          slideBox = { x: rect.left, y: rect.top, w: captureWidth, h: captureHeight };
           if (captureHold) {
             slideBox.authoredHeight = rect.height;
             slideBox.offsetHeight = slide.offsetHeight;

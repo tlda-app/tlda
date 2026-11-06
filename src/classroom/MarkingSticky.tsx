@@ -204,7 +204,7 @@ export function MarkingSticky({ pairs, editor, context, classroom = false }: { p
     : session.status === 'writing' ? 'Writing · not recorded'
     : !pair ? 'Choose a student' : saved ? 'Saved' : 'Preparing answer…'
   return createPortal(<aside className="tlda-marking-panel" aria-label="Marking controls" data-exercise={context.exerciseId}
-    onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
+    onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation} onWheel={stopEventPropagation}
     onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation} onDoubleClick={stopEventPropagation}>
     <strong>{pair?.displayName || 'Mark this solution'}</strong>
     <div className="tlda-marking-panel-actions">
