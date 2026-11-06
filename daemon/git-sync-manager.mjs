@@ -1054,6 +1054,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       path.join(to, path.relative(from, checkoutIdentity(binding.sourceDir)))]))
     for (const binding of affected) {
       const runtime = runtimes.get(binding.project)
+      if (runtime?.startupRecovery) await runtime.startupRecovery.catch(() => {})
       if (movingProjects.has(binding.project) || projectOperations.has(binding.project) || starts.has(binding.project) || runtime?.settleInFlight || runtime?.startupRecovery || runtime?.cluster.state().mirrorDepth) {
         throw new Error(`${binding.project}: source synchronization is busy; directory ${from} was not renamed. Try again after synchronization finishes.`)
       }
@@ -1548,10 +1549,11 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     },
     bindingRecords: () => {
       const bindings = records()
-      const parents = nearestEnclosingProjects(bindings.map(binding => ({
+      const parents = nearestEnclosingProjects(bindings.filter(binding => !binding.sourceOwner).map(binding => ({
         project: binding.project, sourceDir: path.resolve(binding.sourceDir),
       })))
       return bindings.map(binding => {
+        if (binding.sourceOwner) return { ...binding, pickerParent: binding.sourceOwner }
         const candidates = parents.get(binding.project) || []
         // Equal-root bindings do not establish a unique parent.
         return candidates.length > 1 ? binding : { ...binding, pickerParent: candidates[0] || null }

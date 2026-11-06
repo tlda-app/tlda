@@ -26,6 +26,11 @@ test('binding reports recompute display parents from current bindings without ch
     delete bindings.chapter
     writeFileSync(bindingsFile, JSON.stringify(bindings))
     assert.equal(manager.bindingRecords().find(row => row.project === 'note').pickerParent, 'course')
+    bindings.projection = { bindingId: 'projection', sourceDir: '/work/course', sourceOwner: 'course' }
+    writeFileSync(bindingsFile, JSON.stringify(bindings))
+    assert.equal(manager.bindingRecords().find(row => row.project === 'note').pickerParent, 'course')
+    assert.equal(manager.bindingRecords().find(row => row.project === 'projection').pickerParent, 'course')
+    delete bindings.projection
     bindings.duplicate = { bindingId: 'duplicate', sourceDir: '/work/course' }
     writeFileSync(bindingsFile, JSON.stringify(bindings))
     assert.equal(Object.hasOwn(manager.bindingRecords().find(row => row.project === 'note'), 'pickerParent'), false)

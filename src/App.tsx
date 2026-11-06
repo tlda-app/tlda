@@ -1982,7 +1982,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
               if (row.kind === 'unlinked') return renderUnlinkedRow(row.owner, row.member)
               if (row.kind === 'completed') return renderCompletedRow(row.owner, row.member)
               if (row.kind === 'child') return renderProjectRow(row.key, row.config, `book:${row.owner}:${row.key}`, ' book-child-row', row.memberTitle)
-              return renderProjectRow(row.key, row.config, row.key, '', associatedParentKeys.has(row.key) ? row.key : undefined, row.depth)
+              return renderProjectRow(row.key, row.config, row.key, '', undefined, row.depth)
             })}
           </div>
         </div>

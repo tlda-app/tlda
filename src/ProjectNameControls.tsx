@@ -63,6 +63,8 @@ export function ProjectNameControls({ project, title, apiBase, onTitleChanged, o
         setName(title)
         setMessage('')
         setSourceDir('')
+        setBindingId('')
+        setDirectoryName('')
         setDirectoryError('')
         setOpen(true)
         dialog.current?.showModal()

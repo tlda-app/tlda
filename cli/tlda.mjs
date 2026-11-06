@@ -110,7 +110,7 @@ import { bookSourceBindings, resolveBookProject, bookMainDirectory } from './lib
 // are their own top-level commands.)
 const PROJECT_SUBS = new Set([
   'open', 'push', 'promote', 'publish', 'list', 'ls', 'status', 'errors',
-  'delete', 'rm', 'move', 'share', 'scratch', 'link', 'unlink', 'add', 'merge', 'remote',
+  'delete', 'rm', 'move', 'rename', 'share', 'scratch', 'link', 'unlink', 'add', 'merge', 'remote',
   'repo-doctor', 'init-shadow', 'clear-cache', 'reconcile-lifecycle',
 ])
 const REMOVED_PROJECT_SUBS = new Set(['create', 'preview', 'init', 'book'])
@@ -145,6 +145,7 @@ const PROJECT_COMMANDS = [
   ['status', 'Build status'],
   ['errors', 'LaTeX errors/warnings'],
   ['list', 'List projects'],
+  ['rename', 'Rename a project display title or linked directory'],
   ['share', 'Print a shareable read-only URL'],
   ['delete', 'Delete a project'],
   ['scratch', 'Publish a scratch .md'],
@@ -272,6 +273,7 @@ const COMMAND_HELP = {
   'clear-cache': 'tlda project clear-cache <name> [--dry-run]\n\n  Delete the compiler caches carried into the project\'s builds (knitr chunk\n  caches, _freeze, .quarto state). The next build starts cold. Output and\n  source are never touched.\n  With --dry-run, lists what would be deleted without deleting.',
   build:   'tlda build [name]\n\n  Submit the bound checkout and trigger its build.\n\ntlda build <name> --accepted-revision <full SHA>\n\n  Retry the exact server-held accepted revision only when its recorded build failed or was killed.\n  Waits for this replacement attempt and returns its terminal outcome without submitting local edits.',
   delete:  'tlda project delete <name>\n\n  Delete a project and all its data.',
+  rename:  'tlda project rename [project] [--title "Title"] [--dir <name-or-path>]\n\n  Update a project\'s display title, its linked checkout directory, or both.\n  Pass a single directory name to rename in place, or a path to move it.',
   server:  'tlda server [start|restart|stop|status|log|install|uninstall]\n\n  launchd supervises an installed server. Start and stop refuse rather than overriding that supervision; restart terminates the process and KeepAlive returns it. Config apply reconciles the service declaration.',
   bot:     'tlda bot [list|start|restart|stop|status|log|uninstall] [name]\n\n  One launchd bot manager keeps every declared bot running. Start and stop refuse; restart terminates the selected bot process and the manager returns it. Config apply reconciles the declaration.',
   env:     'tlda env\n\n  Show the configured environments and mark the active one.\n  Use --env <name> with any tlda command to select an environment for that run only.',
@@ -4859,6 +4861,33 @@ async function cmdMoveProject() {
   console.log(green(`  Associated agents moved: ${moved.map(result => result.name).join(', ')}`))
 }
 
+async function cmdRenameProject() {
+  const name = getPositional(0) || await inferProjectName()
+  const dirFlag = getFlag('dir')
+  const titleFlag = getFlag('title') ?? (!dirFlag ? getPositional(1) : null)
+  if (!name || (!titleFlag && !dirFlag)) {
+    console.error('Usage: tlda project rename <project> [--title "Title"] [--dir <name-or-path>]')
+    process.exit(1)
+  }
+  if (titleFlag != null) {
+    const title = String(titleFlag).trim()
+    if (!title) throw new Error('--title must be a non-empty string')
+    const result = await api('PATCH', `/api/projects/${encodeURIComponent(name)}/title`, { title })
+    console.log(green(`Renamed project "${name}" title to "${result.title}".`))
+  }
+  if (dirFlag != null) {
+    const target = String(dirFlag).trim()
+    if (!target) throw new Error('--dir must be a non-empty directory name or path')
+    const current = await api('GET', `/api/projects/${encodeURIComponent(name)}/directory`)
+    const isBareName = !target.includes('/') && !target.includes('\\') && target !== '.' && target !== '..'
+    const body = isBareName
+      ? { directoryName: target, expectedSourceDir: current.sourceDir, bindingId: current.bindingId }
+      : { destinationDir: resolve(target), expectedSourceDir: current.sourceDir, bindingId: current.bindingId }
+    const moved = await api('PATCH', `/api/projects/${encodeURIComponent(name)}/directory`, body)
+    console.log(green(`Renamed directory for "${name}": ${current.sourceDir} → ${moved.sourceDir}`))
+  }
+}
+
 async function cmdMcpSetup() {
   const configName = getActiveEnvName()
   const mcp = managedMcpCommand({ envName: configName })
@@ -8772,6 +8801,7 @@ async function main() {
       case 'delete':  await finishCliOperation('project delete', cmdDelete); break
       case 'rm':      await finishCliOperation('project delete', cmdDelete); break
       case 'move':    await finishCliOperation('project move', cmdMoveProject); break
+      case 'rename':  await cmdRenameProject(); break
       case 'auth': await cmdAuth(); break
       case 'mcp-setup': await cmdMcpSetup(); break
       case 'mcp': cmdMcp(); break
