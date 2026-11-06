@@ -518,9 +518,6 @@ export class FleetStore {
       CREATE INDEX IF NOT EXISTS idx_events_activity_operation_id
         ON events(json_extract(metadata, '$.client_operation_id'), id)
         WHERE type = 'activity';
-      CREATE INDEX IF NOT EXISTS idx_events_amend_target
-        ON events(json_extract(metadata, '$.amends'), id DESC)
-        WHERE type = 'amend';
       CREATE TABLE IF NOT EXISTS transport_operations (
         operation_id TEXT PRIMARY KEY,
         operation_type TEXT NOT NULL,
@@ -6965,14 +6962,16 @@ export class FleetStore {
   }
 
   getLatestAmendForEvent(eventId) {
+    const numId = Number(eventId) || 0;
     const row = this.db.prepare(`
       SELECT ${this._EVT}
       FROM events
       WHERE type = 'amend'
+        AND id > ?
         AND json_extract(metadata, '$.amends') = ?
       ORDER BY id DESC
       LIMIT 1
-    `).get(eventId);
+    `).get(numId, eventId);
     if (!row) return null;
     const event = FleetStore.hydrateEvent(row);
     return { ...event, metadata: event.metadata ? JSON.parse(event.metadata) : null };
