@@ -21,7 +21,7 @@ function findConstruction(name) {
   return found
 }
 
-for (const [label, factory] of [['agy', 'createAgySupervisor'], ['goose', 'createGooseSupervisor']]) test(`${label} supervisor reads ledger-projected agents, not the retired roster array`, () => {
+for (const [label, factory] of [['agy', 'createAgySupervisor'], ['goose', 'createGooseSupervisor'], ['promptPlan', 'createPromptPlan']]) test(`${label} supervisor reads ledger-projected agents, not the retired roster array`, () => {
   const construction = findConstruction(factory)
   assert.ok(construction, `fleet-daemon constructs the ${label} supervisor`)
   const options = construction.arguments[0]

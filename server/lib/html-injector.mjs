@@ -2581,7 +2581,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     Reveal.setCurrentScrollPage(found.section, found.index, 0);
     // Moving the page ran reveal's stretch sizing against the pinned section
     // height; put the authored figure sizes back.
-    restoreStretchFigures();
+    restoreStretchFigures(found.section);
   }
 
   // Put reveal back on the page the parent addressed after a layout pass moved
@@ -2603,7 +2603,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     Reveal.setCurrentScrollPage(deckHeld.section, deckHeld.index, 0);
     // Moving the page ran reveal's stretch sizing against the pinned section
     // height, which leaves every stretch figure on the page at 0x0.
-    restoreStretchFigures();
+    restoreStretchFigures(deckHeld.section);
     return true;
   }
 
@@ -3222,7 +3222,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // runs its stretch sizing against the pinned section height, which leaves
       // every lone figure in the strip at 0x0. The sizing lands after this event
       // returns, so the authored sizes go back on the next task.
-      if (deckMode) setTimeout(restoreStretchFigures, 0);
+      if (deckMode) {
+        var changedSlide = ev && ev.currentSlide;
+        setTimeout(function() { restoreStretchFigures(changedSlide); }, 0);
+      }
       if (deckMode && holdDeckAddress(ev.currentSlide)) return;
       if (deckMode) {
         reportFragmentState();
@@ -3695,7 +3698,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
               // Same move as the bridge's other re-addressing: reveal's stretch
               // sizing ran and left the page's figures at 0x0, and no image
               // load follows when the page's images are already loaded.
-              restoreStretchFigures();
+              restoreStretchFigures(gotoSection);
               movedByScrollPage = true;
               gotoTargetSection = gotoSection;
               break;

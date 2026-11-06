@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import lockfile from 'proper-lockfile';
 import { parseRevealSlides } from '../../server/lib/slides-parser.mjs';
 import { readerCompanionPage, READER_COMPANION_FILE } from '../../server/lib/reader-companion.mjs';
 import { checkDeckSource, checkDeckStates, formatDeckDeliveryCheck, readDeckRuleSources } from './deck-delivery-check.mjs';
@@ -44,6 +45,34 @@ import {
   selectViewBlocks,
 } from './document-view.mjs';
 
+
+let inProcessDeckCaptureChain = Promise.resolve();
+async function withDeckCaptureLock(recordPath, fn) {
+  const prev = inProcessDeckCaptureChain;
+  let releaseInProcess;
+  inProcessDeckCaptureChain = new Promise((resolve) => { releaseInProcess = resolve; });
+  await prev;
+  let releaseFileLock = null;
+  try {
+    if (recordPath) {
+      fs.mkdirSync(path.dirname(recordPath), { recursive: true });
+      if (!fs.existsSync(recordPath)) {
+        fs.writeFileSync(recordPath, JSON.stringify({ captures: {} }, null, 2));
+      }
+      releaseFileLock = await lockfile.lock(recordPath, {
+        stale: 180_000,
+        realpath: false,
+        retries: { retries: 120, minTimeout: 500, maxTimeout: 2000, factor: 1.2 },
+      });
+    }
+    return await fn();
+  } finally {
+    if (releaseFileLock) {
+      await releaseFileLock();
+    }
+    releaseInProcess();
+  }
+}
 
 export function createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   configDir: CONFIG_DIR, environment, projectRoot: PROJECT_ROOT,
@@ -544,7 +573,65 @@ function viewUploadCache(recordPath, artifactId) {
     const preparation = (async () => {
       let tmpDir = null;
       try {
-        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-deck-capture-'));
+        return await withDeckCaptureLock(recordPath, async () => {
+          const lockedReusable = findReusableCapture(loadPointerRecord(recordPath), identity);
+          if (lockedReusable) {
+            try {
+              const bySlide = new Map();
+              for (const st of lockedReusable.manifest.states) {
+                if (!bySlide.has(st.slideIndex)) bySlide.set(st.slideIndex, []);
+                bySlide.get(st.slideIndex).push(st);
+              }
+              const cachedStates = [];
+              let allPresent = true;
+              for (const slide of selection.slides) {
+                const n = slide.index + 1;
+                const have = (bySlide.get(n) || []).sort((a, b) => a.frame - b.frame);
+                const total = have.length ? have[0].totalFrames : slide.frames;
+                const want = selection.frames || Array.from({ length: total }, (_, i) => i + 1);
+                const haveFrames = new Set(have.map(st => st.frame));
+                if (!want.every(f => haveFrames.has(f))) {
+                  allPresent = false;
+                  break;
+                }
+                const wantSet = new Set(want);
+                cachedStates.push(...have.filter(st => wantSet.has(st.frame)));
+              }
+              if (allPresent && cachedStates.length > 0) {
+                const bytesByKey = new Map();
+                for (const st of cachedStates) {
+                  bytesByKey.set(`${st.slideIndex}:${st.frame}`, readDeckPngBytes(lockedReusable, st));
+                }
+                if (forView) {
+                  return {
+                    ...assembleDeckReadBlocks({
+                      states: cachedStates,
+                      manifest: { artifactId: lockedReusable.artifactId, capturedAt: lockedReusable.capturedAt, identity: lockedReusable.identity },
+                      pngBytesFor: (st) => bytesByKey.get(`${st.slideIndex}:${st.frame}`),
+                    }),
+                    uploadCache: viewUploadCache(recordPath, lockedReusable.artifactId),
+                    provenance: { artifactId: lockedReusable.artifactId, identity: lockedReusable.identity, selection, capturedAt: lockedReusable.capturedAt },
+                  };
+                }
+                const cachedBytes = cachedStates.reduce((n, st) => n + (st.pngBytes || 0), 0);
+                const kb = Math.round(cachedBytes / 1024);
+                const coldSec = Math.round((Date.now() - startedAt) / 1000);
+                deliverOperationMailboxCompletion(mailbox, 'completed', {
+                  label: `${project} slides ${selectionSpec} (${framesDesc}, ${resDesc})`,
+                  doc: project,
+                  artifactId: lockedReusable.artifactId,
+                  states: cachedStates.length,
+                  bytes: cachedBytes,
+                  coldMs: Date.now() - startedAt,
+                  message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${cachedStates.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same deck_read call (same resolution)${deliveryCheck ? ' with check:true to receive the delivery-check verdict' : ' to receive the images'}.`,
+                });
+                return;
+              }
+            } catch {
+              // Fall through to fresh capture when cached bytes are unreadable
+            }
+          }
+          tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-deck-capture-'));
         const explicitHuman = typeof args?.human === 'string' && args.human.trim() ? args.human.trim() : null;
         const callerAgentId = typeof args?.agentId === 'string' && args.agentId.trim() ? args.agentId.trim() : null;
         const metaByIndex = new Map(resolved.slides.map(s => [s.index + 1, s]));
@@ -745,6 +832,7 @@ function viewUploadCache(recordPath, artifactId) {
           bytes: newBytes,
           coldMs: Date.now() - startedAt,
           message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${result.states.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same deck_read call (same resolution)${deliveryCheck ? ' with check:true to receive the delivery-check verdict' : ' to receive the images'}.`,
+        });
         });
       } catch (e) {
         if (forView) throw e;

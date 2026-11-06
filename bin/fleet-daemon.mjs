@@ -479,7 +479,7 @@ function bufferActivity(agentId, evts) {
       daemonReceivedAtMs,
     }
     const filePath = stamped?.input?.file_path || stamped?.input?.path
-    const agent = agents.find(item => item.id === agentId)
+    const agent = currentJsonlBindingAgents().find(item => item.id === agentId) || agents.find(item => item.id === agentId)
     const cwd = agent?.cwd || agent?.metadata?.cwd
     const absolutePath = filePath && (path.isAbsolute(filePath) ? filePath : (cwd ? path.resolve(cwd, filePath) : null))
     const source = absolutePath ? sourceSync.sourceFileForAbsolutePath(absolutePath) : null
@@ -1397,7 +1397,7 @@ const promptPlan = createPromptPlan({
   tmuxArgs: TMUX_ARGS,
   log,
   sendMsg,
-  getAgents: () => agents,
+  getAgents: currentJsonlBindingAgents,
   isArmed: agentStatus.isArmed,
   hasActiveTerminalWatch: tmuxSession => terminalRpc?.hasActiveWatch(tmuxSession),
   autoAcceptPrompt: (tmuxSession, reason, acceptKey) => terminalRpc.autoAcceptPrompt(tmuxSession, reason, acceptKey),
@@ -2938,6 +2938,7 @@ function shutdown(signal) {
   // Log WHY we're dying so the next post-mortem isn't a scavenger hunt.
   log.info(`shutdown via ${signal || 'unknown'} signal; saving cursors and exiting`)
   void daemonGitExecutor.close(signal || 'shutdown')
+  agySupervisor?.stopActivityPolling?.()
   jsonlIngestor.shutdown()
   editOperationStore.close()
   teardownWatchers({ jsonl: false, reason: 'shutdown' })
