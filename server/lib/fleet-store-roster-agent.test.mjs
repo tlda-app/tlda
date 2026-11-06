@@ -195,6 +195,13 @@ test('a login or synthetic event from an agent does not bump last_active; its ow
       metadata: { tool: 'spawn', synthetic: true }, unread: false,
       timestamp: '2026-07-27T11:30:00.000Z',
     })
+    await store.share({
+      type: 'activity', from: 'fleet:a', to: 'fleet:a',
+      text: "You've hit your session limit · resets 10pm (America/New_York)",
+      metadata: { tool: '_text', arg: "You've hit your session limit · resets 10pm (America/New_York)" },
+      unread: false,
+      timestamp: '2026-07-27T11:45:00.000Z',
+    })
     assert.equal(active(), '2026-07-27T10:00:00.000Z')
     await store.share({
       type: 'activity', from: 'fleet:a', to: 'fleet:a', text: 'Edit',

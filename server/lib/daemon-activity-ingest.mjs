@@ -73,6 +73,7 @@ export function normalizeDaemonActivityEvent(msg, { serverReceivedAtMs = Date.no
       project,
       sourceFile,
       preambleRef,
+      ...(msg?.synthetic ? { synthetic: true } : {}),
       activityLatency,
     }),
     // Placement follows the event's arrival in the fleet log. The original

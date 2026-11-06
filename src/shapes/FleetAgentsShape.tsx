@@ -776,7 +776,11 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       const band = formatFleetAgentRelativeTime(ts)
       liveIds.add(a.id)
       const prev = bandStateRef.current.get(a.id)
-      if (!prev || prev.band !== band) bandStateRef.current.set(a.id, { band, enteredAt: now })
+      if (!prev) {
+        bandStateRef.current.set(a.id, { band, enteredAt: ts })
+      } else if (prev.band !== band) {
+        bandStateRef.current.set(a.id, { band, enteredAt: band === 'now' ? Math.max(now, ts) : ts })
+      }
       const enteredAt = bandStateRef.current.get(a.id)!.enteredAt
       list.push(sortableAgent(sortableRef.current, a, ts, band, enteredAt))
     }
@@ -796,7 +800,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       // keep order stable by entry time, so a freshly-jumped agent lands on top
       // and nothing else reshuffles while the display is identical.
       if (a._band !== b._band) return dir * (a._ts - b._ts)
-      return dir * (a._bandEnteredAt - b._bandEnteredAt)
+      return dir * (a._bandEnteredAt - b._bandEnteredAt) || dir * (a._ts - b._ts) || a.id.localeCompare(b.id)
     })
     const byId = new Map(list.map(agent => [agent.id, agent]))
     const childrenByParent = new Map<string, any[]>()

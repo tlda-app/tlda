@@ -2257,7 +2257,10 @@ export class FleetStore {
     const syntheticMeta = typeof metadata === 'string'
       ? (() => { try { return JSON.parse(metadata) } catch { return null } })()
       : metadata;
-    if (event.from && event.type !== 'login' && !syntheticMeta?.synthetic) {
+    const isSyntheticRateLimit = event.type === 'activity'
+      && syntheticMeta?.tool === '_text'
+      && /^You['’]ve hit your (?:session|usage|weekly) limit\b/i.test(String(event.text || '').trim());
+    if (event.from && event.type !== 'login' && !syntheticMeta?.synthetic && !isSyntheticRateLimit) {
       await this._wAwait(this._updateAgentLastActive, [ts, ts, JSON.stringify([event.from])]);
     }
 

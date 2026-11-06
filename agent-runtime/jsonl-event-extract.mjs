@@ -42,6 +42,7 @@ export function parseSessionRecord(obj) {
   if (t === 'progress' || t === 'file-history-snapshot') return null
   const msg = obj.message || {}
   const ev = { type: t, timestamp: obj.timestamp }
+  if (obj.isApiErrorMessage === true || msg.model === '<synthetic>') ev.synthetic = true
 
   if (t === 'assistant' && msg.content) {
     const content = Array.isArray(msg.content) ? msg.content : [{ type: 'text', text: msg.content }]
@@ -227,7 +228,12 @@ export function createActivityExtractor({ now = () => Date.now() } = {}) {
           }
           result.push(evt)
         } else if (block.type === 'text' && block.text?.trim().length > 0) {
-          result.push(stampOperationId({ tool: '_text', arg: block.text, ts: ev.timestamp }))
+          result.push(stampOperationId({
+            tool: '_text',
+            arg: block.text,
+            ts: ev.timestamp,
+            ...(ev.synthetic ? { synthetic: true } : {}),
+          }))
         }
       }
       // Token usage is not extracted. Nothing consumes a `_usage` activity event:
