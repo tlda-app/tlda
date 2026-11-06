@@ -1,5 +1,6 @@
 import { useWorkshopEffects } from '../workshopEffects'
 import { type ReactNode, useState, useEffect, useRef, useCallback, useMemo, useContext, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { useBook } from '../BookContext'
 import { useEditor, useValue } from 'tldraw'
 import type { TLShapeId, TLViewportId } from 'tldraw'
@@ -1123,7 +1124,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
           </div>
         )
       })}
-      {hoveredBipartite && activeBipartite && activeBipartiteItem && (
+      {hoveredBipartite && activeBipartite && activeBipartiteItem && typeof document !== 'undefined' && createPortal(
         <div
           className="toc-bipartite-hover-fan"
           style={{ top: hoveredBipartite.top, left: hoveredBipartite.left }}
@@ -1198,7 +1199,8 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
               </div>
             ))}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
       <div className={`toc-bottom-controls${compactControls ? ' toc-bottom-controls--compact' : ''}`}>
         <PlaceStackNav />
