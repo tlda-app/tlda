@@ -263,6 +263,7 @@ wss.on('connection', (browserWs) => {
   // Cleared by the utterance's own is_final (the real boundary), or by the backstop.
   let carriedEpoch = null
   let carryTimer = null
+  let lastFinalizedEpoch = null
   // True while a non-final transcript is genuinely outstanding. Deliberately NOT
   // pendingFinalSince, which SpeechStarted also sets (3942 times in one log) on bare VAD
   // with no transcript behind it. Arming on that would carry when there is nothing to
@@ -366,13 +367,14 @@ wss.on('connection', (browserWs) => {
     // Only arm when an utterance is genuinely mid-flight. If nothing is pending there is
     // nothing to carry, and the common case costs nothing.
     if (interimOutstanding && activeEpoch !== null) {
-      carriedEpoch = activeEpoch
+      carriedEpoch = carriedEpoch ?? activeEpoch
       clearTimeout(carryTimer)
       // Backstop only. If Deepgram never finalizes, release forward rather than keep
       // holding — and log it, so a recognizer that stops finalizing shows up as data
       // instead of as him noticing words go missing.
       carryTimer = setTimeout(() => releaseCarriedEpoch('backstop timeout'), carryBackstopMs)
     }
+    lastFinalizedEpoch = carriedEpoch ?? activeEpoch
     activeEpoch = nextEpoch
     epochTransition = null
     preroll = []; prerollBytes = 0
@@ -529,8 +531,11 @@ wss.on('connection', (browserWs) => {
         //
         // The release is this is_final — the utterance's own end, a content boundary.
         // Inclusive: the final itself still belongs to the utterance it closes.
-        const stamped = carriedEpoch ?? activeEpoch
-        if (msg.is_final) releaseCarriedEpoch('final')
+        const stamped = carriedEpoch ?? (msg.from_finalize && lastFinalizedEpoch !== null ? lastFinalizedEpoch : activeEpoch)
+        if (msg.is_final) {
+          releaseCarriedEpoch('final')
+          if (msg.from_finalize) lastFinalizedEpoch = null
+        }
         console.log(`[deepgram-sdk-bridge] transcript: is_final=${msg.is_final} speech_final=${msg.speech_final} from_finalize=${msg.from_finalize} epoch=${stamped} "${text.slice(0, 60)}"`)
         sendToBrowser(browserWs, {
           type: 'transcript',
@@ -549,12 +554,12 @@ wss.on('connection', (browserWs) => {
 
       if (msg.type === 'SpeechStarted') {
         lastSpeechAt = Date.now()
-        // New speech beginning is a content signal that the previous utterance is done
-        // with — the same class of boundary as its is_final, and it arrives exactly when
-        // holding would start costing him words. Releasing here can let a late final from
-        // the old utterance through as a duplicate, which is the trade we want: he is
-        // audibly talking, so swallowing what he is saying now is the worse outcome.
-        releaseCarriedEpoch('speech started')
+        // Do NOT release carriedEpoch on SpeechStarted: Deepgram's VAD runs ahead of
+        // the ASR segment decoder and routinely emits SpeechStarted 1–36ms BEFORE the
+        // preceding open segment's `is_final: true` arrives (and keyboard clicks also
+        // trigger SpeechStarted while typing). Because carriedEpoch is only armed when
+        // interimOutstanding is true and Finalize has been sent, that open segment's
+        // `is_final: true` (or UtteranceEnd / carryTimer) is the true close boundary.
         pendingFinalSince = pendingFinalSince || lastSpeechAt
         console.log('[deepgram-sdk-bridge] speech started')
         sendToBrowser(browserWs, { type: 'speech_started', timestamp: Date.now(), epoch: activeEpoch })

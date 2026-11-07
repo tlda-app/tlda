@@ -1566,10 +1566,18 @@ function vtail(s, n = 48) {
 }
 
 let _pendingVoiceInterim = ''
+let _lastUserEditAt = 0
+const DEEPGRAM_EDIT_SUPPRESS_MS = 450
 
 function enterEdit(trigger = 'unknown') {
-  if (_state === 'edit') return
   const { origin, inputTrusted } = describeEditTrigger(trigger)
+  const isUserEdit = inputTrusted === true || origin === 'keydown' || origin === 'click'
+  if (_state === 'edit') {
+    if (_backend === 'deepgram' && _recording && isUserEdit) {
+      _lastUserEditAt = Date.now()
+    }
+    return
+  }
   // ASSEMBLY INSTRUMENT. A speech→edit transition mid-dictation is the suspected
   // doubling engine: it clears _left/_interim/_right, and the next final then takes
   // the `_state !== 'speech'` branch, re-partitions _left from the text ALREADY
@@ -1609,13 +1617,11 @@ function enterEdit(trigger = 'unknown') {
     setTextareaGlow(GLOW_AMBER)
   }
   if (_backend === 'deepgram') {
-    _dgTrickleFlush()
-    _pendingVoiceInterim = _interim || ''
-    _deepgramInterim = ''
-    _dgTrickleWords = []
-    _dgTrickleShown = 0
-    setTextareaGlow(GLOW_AMBER)
+    if (isUserEdit) _lastUserEditAt = Date.now()
     _state = 'edit'
+    advanceSpeechEpoch()
+    resetDeepgramTextState({ preserveSubmittedCarry: true })
+    setTextareaGlow(GLOW_AMBER)
     _left = _interim = _right = ''
     _span = null
     return
@@ -2800,6 +2806,7 @@ export function stripCommittedEchoPrefix(text, committedNorm) {
   if (!words.length || !committed.length) return { text, dropped: 0 }
   let i = 0
   while (i < committed.length && i < words.length && normalizeDeepgramText(words[i]) === committed[i]) i++
+  if (i === words.length) return null
   if (i !== committed.length) return { text, dropped: 0 }  // not an echo of the whole final
   const rest = words.slice(i)
   return rest.length ? { text: rest.join(' '), dropped: i } : null
@@ -3264,6 +3271,20 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     })
 
     if (_state !== 'speech') {
+      const sinceUserEdit = _lastUserEditAt ? Date.now() - _lastUserEditAt : Infinity
+      if (msg.from_finalize || sinceUserEdit < DEEPGRAM_EDIT_SUPPRESS_MS) {
+        vlog('DROPPED transcript (user editing)', {
+          final: !!msg.is_final,
+          fromFinalize: !!msg.from_finalize,
+          sinceUserEdit: Number.isFinite(sinceUserEdit) ? sinceUserEdit : null,
+          text: msg.text.slice(0, 40),
+        })
+        if (!msg.is_final) {
+          advanceSpeechEpoch()
+          resetDeepgramTextState({ preserveSubmittedCarry: true })
+        }
+        return
+      }
       _state = 'speech'
       const ta = _activeTextarea
       const partition = partitionAtCursor(ta?.value, ta?.selectionStart, ta?.selectionEnd)
@@ -3332,6 +3353,30 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     if (msg.is_final) {
       // Final result — append to committed text, clear interim
       _dgTrickleFlush()
+      const rawFinalNorm = normalizeDeepgramText(postProcessTranscript(text))
+      if (_dgFinalEchoPrefixNorm) {
+        const stripped = stripCommittedEchoPrefix(text, _dgFinalEchoPrefixNorm)
+        if (stripped === null) {
+          vlog('DROPPED transcript (final restates committed final)', { text: text.slice(0, 40) })
+          _dgLastFinalNorm = rawFinalNorm || _dgLastFinalNorm
+          _dgLastFinalAt = Date.now()
+          resetDeepgramTextState({ preserveLastFinal: true, preserveSubmittedCarry: true })
+          if (_interim) {
+            _interim = ''
+            fillTextarea(_left + _right)
+          }
+          resolvePendingVoiceSend('final')
+          return
+        }
+        if (stripped.dropped) {
+          vlog('trimmed committed final echo from final', {
+            droppedWords: stripped.dropped,
+            original: text.slice(0, 60),
+            trimmed: stripped.text.slice(0, 60),
+          })
+          text = stripped.text
+        }
+      }
       const processed = postProcessTranscript(text)
       const normalizedFinal = normalizeDeepgramText(processed)
       if (normalizedFinal && normalizedFinal === _dgLastFinalNorm && !_dgHasSeenInterim) {
@@ -3360,9 +3405,21 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
         appending: vtail(processed, 60),
         leftTailBefore: vtail(_left),
       })
+      if (_asmDuplicate) {
+        _dgLastFinalNorm = rawFinalNorm || normalizedFinal
+        _dgFinalEchoPrefixNorm = rawFinalNorm || normalizedFinal
+        _dgLastFinalAt = Date.now()
+        resetDeepgramTextState({ preserveLastFinal: true, preserveSubmittedCarry: true })
+        if (_interim) {
+          _interim = ''
+          fillTextarea(_left + _right)
+        }
+        resolvePendingVoiceSend('final')
+        return
+      }
       _left += (_left.length && !_left.endsWith(' ') ? ' ' : '') + processed
       _dgLastFinalNorm = normalizedFinal
-      _dgFinalEchoPrefixNorm = normalizedFinal
+      _dgFinalEchoPrefixNorm = rawFinalNorm || normalizedFinal
       _dgLastFinalAt = Date.now()
       resetDeepgramTextState({ preserveLastFinal: true, preserveSubmittedCarry: true })
       _interim = ''
@@ -3396,8 +3453,6 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
             trimmed: stripped.text.slice(0, 60),
           })
           text = stripped.text
-        } else {
-          _dgFinalEchoPrefixNorm = ''  // interim diverged; the segment moved on
         }
       }
       _deepgramInterim = text
@@ -4516,6 +4571,7 @@ export const __test = {
     _accumulator = null
     _voiceDumping = false
     _speechEpoch = 0
+    _lastUserEditAt = 0
     resetDeepgramTextState()
     _voiceBoundaryTelemetry.messageSends = 0
     _voiceBoundaryTelemetry.lineBreaks = 0

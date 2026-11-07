@@ -45,7 +45,7 @@ function installBrowserGlobals() {
   return dom
 }
 
-test('Deepgram grown final replaces the voice-painted interim after speech is interrupted', async () => {
+test('Deepgram user edit accepts current transcript as-is and drops trailing speech from the interrupted utterance', async () => {
   installBrowserGlobals()
   const voice = await import('../src/voice.mjs')
   const { __test, setVoiceTarget } = voice
@@ -66,22 +66,39 @@ test('Deepgram grown final replaces the voice-painted interim after speech is in
     __test.deepgramMessage({
       type: 'transcript',
       epoch,
-      text: 'Cool',
-      is_final: false,
+      text: 'like Alyssa,',
+      is_final: true,
     })
-    assert.equal(textarea.value, 'Cool')
+    assert.equal(textarea.value, 'like Alyssa,')
 
-    __test.enterEdit({ type: 'input', isTrusted: true, inputType: 'insertText', data: ',' })
+    // User types 'yo' — accepts current transcript as-is and advances speechEpoch
+    textarea.value = 'like Alyssa,yo'
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+    __test.enterEdit({ type: 'input', isTrusted: true, inputType: 'insertText', data: 'y' })
+    __test.enterEdit({ type: 'input', isTrusted: true, inputType: 'insertText', data: 'o' })
 
+    const nextEpoch = __test.state().speechEpoch
+    assert.equal(nextEpoch, epoch + 1)
+
+    // Old-epoch trailing final is dropped
     __test.deepgramMessage({
       type: 'transcript',
       epoch,
-      text: 'Cool stuff',
+      text: 'This is just, like, vile behavior.',
       is_final: true,
       speech_final: true,
     })
+    assert.equal(textarea.value, 'like Alyssa,yo')
 
-    assert.equal(textarea.value, 'Cool stuff')
+    // In-flight speech arriving while the user is actively typing/backspacing on the new epoch is also dropped and retired
+    __test.deepgramMessage({
+      type: 'transcript',
+      epoch: nextEpoch,
+      text: 'like, vile behavior',
+      is_final: false,
+    })
+    assert.equal(textarea.value, 'like Alyssa,yo')
+    assert.equal(__test.state().speechEpoch, nextEpoch + 1)
   } finally {
     __test.setRecording(false)
   }
@@ -135,6 +152,127 @@ test('Deepgram eventless textarea echo cannot replay the interim on final', asyn
 
     assert.equal(textarea.value, 'alpha beta')
     assert.doesNotMatch(textarea.value, /betabeta|beta beta/)
+  } finally {
+    __test.setRecording(false)
+  }
+})
+
+test('Deepgram prefix-interim restatement and final echo do not duplicate committed sentence', async () => {
+  installBrowserGlobals()
+  const voice = await import('../src/voice.mjs')
+  const { __test, setVoiceTarget, stripCommittedEchoPrefix } = voice
+
+  const committed = "here i'm gonna give you a fucking project"
+  assert.equal(stripCommittedEchoPrefix("Here. I'm gonna give you", committed), null)
+  assert.equal(stripCommittedEchoPrefix("Here. I'm gonna give you a fucking project.", committed), null)
+  assert.deepEqual(
+    stripCommittedEchoPrefix("Here. I'm gonna give you a fucking project. Hello.", committed),
+    { text: 'Hello.', dropped: 8 },
+  )
+  assert.deepEqual(
+    stripCommittedEchoPrefix("Here. I'm gonna ask you something", committed),
+    { text: "Here. I'm gonna ask you something", dropped: 0 },
+  )
+
+  try {
+    __test.resetForVoiceTest()
+    __test.forceDeepgram()
+    __test.setRecording(true)
+
+    const textarea = document.createElement('textarea')
+    document.body.appendChild(textarea)
+    setVoiceTarget(textarea, {
+      getSendTargets: () => ['fleet:test'],
+      getAgentNames: () => ({ 'fleet:test': 'test' }),
+    })
+
+    const epoch = __test.state().speechEpoch
+    __test.deepgramMessage({
+      type: 'transcript',
+      epoch,
+      text: "Here. I'm gonna give you a fucking project.",
+      is_final: true,
+      speech_final: false,
+    })
+    assert.equal(textarea.value, "Here. I'm gonna give you a fucking project.")
+
+    // UtteranceEnd arrives between clauses
+    __test.deepgramMessage({ type: 'utterance_end', epoch })
+
+    // Deepgram restates a 5-word prefix of the 8-word committed final, then the full 8 words, then finalizes it again
+    __test.deepgramMessage({
+      type: 'transcript',
+      epoch,
+      text: "Here. I'm gonna give you",
+      is_final: false,
+      speech_final: false,
+    })
+    assert.equal(textarea.value, "Here. I'm gonna give you a fucking project.")
+
+    __test.deepgramMessage({
+      type: 'transcript',
+      epoch,
+      text: "Here. I'm gonna give you a fucking project.",
+      is_final: false,
+      speech_final: false,
+    })
+    assert.equal(textarea.value, "Here. I'm gonna give you a fucking project.")
+
+    __test.deepgramMessage({
+      type: 'transcript',
+      epoch,
+      text: "Here. I'm gonna give you a fucking project.",
+      is_final: true,
+      speech_final: false,
+    })
+    assert.equal(textarea.value, "Here. I'm gonna give you a fucking project.")
+  } finally {
+    __test.setRecording(false)
+  }
+})
+
+test('Deepgram final that restates committed final with continuation strips the committed prefix', async () => {
+  installBrowserGlobals()
+  const voice = await import('../src/voice.mjs')
+  const { __test, setVoiceTarget } = voice
+
+  try {
+    __test.resetForVoiceTest()
+    __test.forceDeepgram()
+    __test.setRecording(true)
+
+    const textarea = document.createElement('textarea')
+    document.body.appendChild(textarea)
+    setVoiceTarget(textarea, {
+      getSendTargets: () => ['fleet:test'],
+      getAgentNames: () => ({ 'fleet:test': 'test' }),
+    })
+
+    const epoch = __test.state().speechEpoch
+    __test.deepgramMessage({
+      type: 'transcript',
+      epoch,
+      text: 'Cool.',
+      is_final: true,
+      speech_final: false,
+    })
+    assert.equal(textarea.value, 'Cool.')
+
+    __test.deepgramMessage({
+      type: 'transcript',
+      epoch,
+      text: 'Cool. I love it',
+      is_final: false,
+      speech_final: false,
+    })
+    __test.deepgramMessage({
+      type: 'transcript',
+      epoch,
+      text: 'Cool. I love it.',
+      is_final: true,
+      speech_final: true,
+    })
+    assert.equal(textarea.value, 'Cool. I love it.')
   } finally {
     __test.setRecording(false)
   }
