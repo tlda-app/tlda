@@ -50,7 +50,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const problems = Array.isArray(body.problems)
       ? body.problems.filter((problem: unknown) => typeof problem === 'string')
       : []
-    throw new Error([body.error || `HTTP ${response.status}`, ...problems].join(' '))
+    // The status rides along so a caller can tell "no classroom sign-in" (401)
+    // from a failure; the message alone cannot say which.
+    throw Object.assign(new Error([body.error || `HTTP ${response.status}`, ...problems].join(' ')), { status: response.status })
   }
   return response.json()
 }

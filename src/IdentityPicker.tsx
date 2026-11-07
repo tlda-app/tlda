@@ -32,7 +32,15 @@ export function IdentityPicker() {
       classroomAuthorityRef.current = authorityKey
       if (!cancelled) setNotice(null)
     }).catch(error => {
-      if (!cancelled) setNotice(`Could not resolve classroom identity: ${error.message}`)
+      if (cancelled) return
+      // 401 is a reader with no classroom sign-in, which on a published course
+      // page is the ordinary public reader, not a failure. Saying it as an
+      // error left a permanent notice over the reader's slides (measured
+      // 2026-11-07 on the class-site wrapper over candy-oct27: it covered text
+      // on slides 14 and 17). A refused credential (403) or a server or network
+      // failure still says so.
+      if ((error as { status?: number }).status === 401) setNotice(null)
+      else setNotice(`Could not resolve classroom identity: ${error.message}`)
     })
     return () => { cancelled = true }
   }, [classroom, id, name, login, register])
