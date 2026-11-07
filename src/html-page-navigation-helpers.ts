@@ -164,6 +164,55 @@ export function findNavigateTargetShape(
   return shapes.find(s => s.id === shapeId) ?? null
 }
 
+/** The slice of a book collection a link needs: which project owns which course file. */
+export type BookMembershipLike = {
+  primary?: boolean
+  members: readonly { item: string; name: string; state: string }[]
+}
+
+/**
+ * Where a relative link in a book member actually points, as an app document
+ * path (`/docs/<project>/<course file>`), or null when no book member owns it.
+ *
+ * A book member's page links its siblings course-relatively, as authored
+ * (`homework-random-variables-and-moments.html#variances`,
+ * `../decks/georgia-oct29.html`), and those links are right on the published
+ * site. In the app each member is its own project, so the same href resolved
+ * against the page's `/docs/<project>/` URL names the clicking project, which
+ * does not hold the file -- measured on testing 2026-11-06: from homework-06,
+ * every link into Homework 4 or the georgia-oct29 deck logged "no shape matches
+ * link target" and stayed put. The book's membership is what says which
+ * project owns a course file, so it is the only thing consulted here; the
+ * primary book is asked first. Only linked members count: an unbound or
+ * mismatched member has no page to open.
+ *
+ * Null leaves the caller's existing behaviour in place, including for a link
+ * to a file of the clicking project itself.
+ */
+export function bookMemberLinkPath(
+  targetPath: string | null | undefined,
+  sourceUrl: string | null | undefined,
+  collections: readonly BookMembershipLike[],
+): string | null {
+  if (!targetPath || !sourceUrl || /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(targetPath)) return null
+  let resolved: string
+  try {
+    resolved = new URL(targetPath, new URL(sourceUrl, 'http://tlda.invalid')).pathname
+  } catch {
+    return null
+  }
+  const served = resolved.match(/^\/docs\/[^/]+\/(.+\.html)$/)
+  if (!served) return null
+  const coursePath = decodeURIComponent(served[1])
+  const ordered = [...collections].sort((a, b) => Number(!!b.primary) - Number(!!a.primary))
+  for (const collection of ordered) {
+    const member = collection.members.find(m =>
+      m.state === 'linked' && m.item.replace(/\.qmd$/, '.html') === coursePath)
+    if (member) return `/docs/${encodeURIComponent(member.name)}/${coursePath.split('/').map(encodeURIComponent).join('/')}`
+  }
+  return null
+}
+
 export type PageBoundsLike = { x: number; y: number; w: number; h: number }
 
 /**

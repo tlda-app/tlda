@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ANCHOR_RESOLVE_TIMEOUT_MS,
+  bookMemberLinkPath,
   createLinkPeekTracker,
   createNavigateDedupe,
   docviewInLayoutExtent,
@@ -232,4 +233,47 @@ test('an unreadable frame reads as nothing declared, not failed', () => {
     }),
     false,
   )
+})
+
+// Membership as the testing server reported it on 2026-11-06 (primary book
+// qtm285-book), trimmed to the members these links reach, plus a non-primary
+// collection that claims the same deck under another project name.
+const HW6_PAGE = '/docs/homework-06/homework/homework-06.html?_tldaShape=shape:homework-06-page-0'
+const BOOKS = [
+  { owner: 'index', members: [
+    { item: 'decks/georgia-oct29.qmd', name: 'georgia-oct29-stale', state: 'linked' },
+  ] },
+  { owner: 'qtm285-book', primary: true, members: [
+    { item: 'homework/homework-random-variables-and-moments.qmd', name: 'homework-random-variables-and-moments', state: 'linked' },
+    { item: 'homework/homework-06.qmd', name: 'homework-06', state: 'linked' },
+    { item: 'decks/georgia-oct29.qmd', name: 'georgia-oct29', state: 'linked' },
+    { item: 'chapters/chapter-unbound.qmd', name: 'chapter-unbound', state: 'unbound' },
+  ] },
+]
+
+test('a sibling homework link opens in the member project that owns the file', () => {
+  assert.equal(
+    bookMemberLinkPath('homework-random-variables-and-moments.html', HW6_PAGE, BOOKS),
+    '/docs/homework-random-variables-and-moments/homework/homework-random-variables-and-moments.html',
+  )
+})
+
+test('a parent-relative deck link resolves through the primary book first', () => {
+  assert.equal(
+    bookMemberLinkPath('../decks/georgia-oct29.html', HW6_PAGE, BOOKS),
+    '/docs/georgia-oct29/decks/georgia-oct29.html',
+  )
+})
+
+test('no book member owns the file: the link is left to its own failure report', () => {
+  assert.equal(bookMemberLinkPath('homework-not-in-the-book.html', HW6_PAGE, BOOKS), null)
+  assert.equal(bookMemberLinkPath('../chapters/chapter-unbound.html', HW6_PAGE, BOOKS), null)
+  assert.equal(bookMemberLinkPath('homework-random-variables-and-moments.html', HW6_PAGE, []), null)
+})
+
+test('paths the existing handler already understands are not rewritten', () => {
+  assert.equal(bookMemberLinkPath('/docs/other/x.html', HW6_PAGE, BOOKS), null)
+  assert.equal(bookMemberLinkPath('https://example.org/a.html', HW6_PAGE, BOOKS), null)
+  assert.equal(bookMemberLinkPath('', HW6_PAGE, BOOKS), null)
+  assert.equal(bookMemberLinkPath('a.html', null, BOOKS), null)
 })

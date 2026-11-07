@@ -18,7 +18,7 @@ import { isClassroomDocumentWorkspace } from '../classroom/classroomDocumentWork
 import { isClassroomSurface } from '../classroom/classroomSurface'
 import { presentationLocationMatchesPage, presentationRoute } from '../presentationRoute'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
-import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, isSameDocumentReload, htmlPageReloadUrl, withoutReloadToken } from '../html-page-navigation-helpers'
+import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, isSameDocumentReload, htmlPageReloadUrl, withoutReloadToken } from '../html-page-navigation-helpers'
 import { isMyFleetShape } from './fleet-ownership'
 import { isDocumentPageShape } from './document-pages'
 import { staleFigureShapeIds } from './figureReportInvalidation'
@@ -41,7 +41,7 @@ import { attachRglFigureSync } from '../rglFigureSync'
 import { attachCanvasMarksInput } from '../canvasMarksInput'
 import { GestureInterpreter } from '@tldraw/editor'
 import { PAGES_FROM } from '../activeConfig'
-import { documentBase, FILES_BASE } from '../pageSource'
+import { documentBase, fetchBookCollections, FILES_BASE, type BookCollection } from '../pageSource'
 import { resolveShapeUrlForCurrentPage, resolveShapeUrlForServeBase } from '../shapeUrlBase'
 import { ProjectContext, PanelContext } from '../PanelContext'
 import { previewShapeUrl, retriedPreviewUrl } from '../hooks/docVersionReload'
@@ -72,6 +72,26 @@ const linkPeekTracker = createLinkPeekTracker()
 // postMessage, and the second mount would read the first mount's fresh peek
 // as a repeat click and commit it.
 const navigateDedupe = createNavigateDedupe()
+
+// Book membership for routing links between members. One read serves the
+// clicks of the next minute: it took 3.9s on testing (2026-11-06), and a
+// member joining a book does not need to be seen faster than that. A failed
+// read answers no membership, which leaves the link's own failure report.
+const BOOK_MEMBERSHIP_TTL_MS = 60_000
+let bookMembershipRead: { at: number; collections: Promise<BookCollection[]> } | null = null
+function bookMembershipForLinks(): Promise<BookCollection[]> {
+  if (!bookMembershipRead || Date.now() - bookMembershipRead.at > BOOK_MEMBERSHIP_TTL_MS) {
+    bookMembershipRead = {
+      at: Date.now(),
+      collections: fetchBookCollections().then(r => r.collections).catch(error => {
+        console.warn('[tlda-navigate] book membership unavailable for link routing', error)
+        bookMembershipRead = null
+        return []
+      }),
+    }
+  }
+  return bookMembershipRead.collections
+}
 
 // Anchors awaiting tab-pane activation in late-mounting iframes, keyed by
 // shape ID. A peek's click-path broadcast only reaches live instances; a
@@ -1085,6 +1105,14 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
   // Read current height from the store (not the closure) to avoid stale delta calculations
   // when multiple postMessages arrive between React re-renders
   useEffect(() => {
+    // A navigation's second pass (after its document is opened, or after the
+    // book names the project that owns its file) goes straight back into this
+    // handler as though this copy's own frame had sent it. Posting it through
+    // `window` instead lands with the parent as its source, and the own-frame
+    // check below drops it -- which, from ce79c4f8e until this, left every
+    // opened cross-project document unscrolled to its anchor.
+    const renavigate = (data: Record<string, unknown>) =>
+      handler(new MessageEvent('message', { data, source: iframeRef.current?.contentWindow ?? null }))
     const handler = (e: MessageEvent) => {
       // A DocView is another viewport of this deck. Mirror the canonical
       // frame's confirmed fragment state, so the clicker advances the copy
@@ -1322,7 +1350,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
       }
       if (e.data?.type === 'tlda-navigate') {
         if (e.data.shapeId && e.data.shapeId !== shape.id) return
-        const navMsgKey = `navigate::${e.data.shapeId ?? ''}::${e.data.targetFile ?? ''}::${e.data.targetPath ?? ''}::${e.data.anchor ?? ''}::${e.data.__tldaOpened ? 1 : 0}`
+        const navMsgKey = `navigate::${e.data.shapeId ?? ''}::${e.data.targetFile ?? ''}::${e.data.targetPath ?? ''}::${e.data.anchor ?? ''}::${e.data.__tldaOpened ? 1 : 0}::${e.data.__tldaBookResolved ? 1 : 0}`
         if (!navigateDedupe.shouldHandle(navMsgKey)) return
         // Route navigation from iframe links to camera movement + anchor scroll.
         const sourceShape = editor.store.get(shape.id) as any
@@ -1366,6 +1394,16 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
           }
           const targetPath = typeof e.data.targetPath === 'string' ? e.data.targetPath : ''
           const projectDoc = targetPath.match(/^\/docs\/([^/]+)\/(.+\.html)$/)
+          if (!projectDoc && !e.data.__tldaBookResolved) {
+            // A course-relative link to another book member. Ask the book which
+            // project owns the file, then navigate again with that document's
+            // path so the open below handles it; see bookMemberLinkPath.
+            void bookMembershipForLinks().then(collections => {
+              const memberPath = bookMemberLinkPath(targetPath, sourceShape?.props?.url, collections)
+              renavigate({ ...e.data, ...(memberPath ? { targetPath: memberPath } : {}), __tldaBookResolved: true })
+            })
+            return
+          }
           if (!projectDoc) {
             console.warn('[tlda-navigate] no shape matches link target', {
               targetFile: e.data.targetFile ?? null,
@@ -1400,7 +1438,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             // Finish the navigation the reader asked for. __tldaOpened means the
             // document has been created once, so a target still missing on the
             // second pass stops rather than opening again.
-            window.postMessage({ ...e.data, __tldaOpened: true }, '*')
+            renavigate({ ...e.data, __tldaOpened: true })
           })
           return
         }
