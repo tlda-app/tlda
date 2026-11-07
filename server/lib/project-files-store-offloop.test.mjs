@@ -27,6 +27,7 @@ test('project files worker preserves migration, ordering, atomic replace, and lo
   const outputDir = join(projectDir, 'output')
   const sourceDir = join(projectDir, 'source')
   mkdirSync(projectDir, { recursive: true })
+  mkdirSync(join(projectDir, '.source-lifecycle'), { recursive: true })
   mkdirSync(outputDir, { recursive: true })
   mkdirSync(sourceDir, { recursive: true })
   writeFileSync(join(projectDir, 'project.json'), JSON.stringify({
@@ -45,11 +46,11 @@ test('project files worker preserves migration, ordering, atomic replace, and lo
   const client = new ProjectFilesStoreClient(root)
   try {
     await client.ready()
-    assert.deepEqual(await client.read('legacy'), ['./a.tex', 'z.tex'])
+    assert.deepEqual(await client.read('legacy'), ['a.tex', 'z.tex'])
     assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(projectDir, 'project.json'), 'utf8')), 'clientSourceManifest'), false)
 
     await assert.rejects(client.replace('legacy', ['next.tex', 'next.tex']))
-    assert.deepEqual(await client.read('legacy'), ['./a.tex', 'z.tex'])
+    assert.deepEqual(await client.read('legacy'), ['a.tex', 'z.tex'])
 
     const searchRows = await client.searchContent(String.raw`\int spectral banana calculus`, { currentProject: 'legacy' })
     assert.equal(searchRows.length, 1)
@@ -221,6 +222,46 @@ test('document associations mix primary, materialized, and daemon-fed shared tex
       assert.ok(associations.some(edge => [edge.source, edge.target].includes('shared')))
       assert.ok(associations.every(edge => edge.source !== 'noise' && edge.target !== 'noise'))
       assert.ok(associations.every(edge => edge.weight >= 0.15 && edge.weight <= 1))
+    } finally {
+      await client.close()
+    }
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('readProject and listProjects do not queue behind searchContent or documentAssociations, and single-doc associations skip source walks', async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'tlda-project-metadata-isolation-'))
+  const root = join(tempRoot, 'projects')
+  const sourceDir = join(root, 'paper', 'source')
+  try {
+    mkdirSync(join(root, 'paper', '.source-lifecycle'), { recursive: true })
+    mkdirSync(join(sourceDir, '_output'), { recursive: true })
+    mkdirSync(join(sourceDir, '_extensions'), { recursive: true })
+    writeFileSync(join(root, 'paper', 'project.json'), JSON.stringify({ name: 'paper', title: 'Paper' }))
+    writeFileSync(join(sourceDir, 'main.qmd'), 'estimator variance sample size power allocation ')
+    writeFileSync(join(sourceDir, '_output', 'rendered.html'), 'outputonlyneedle should be skipped by SOURCE_SKIP_DIR')
+    writeFileSync(join(sourceDir, '_extensions', 'template.html'), 'extensiononlyneedle should be skipped by SOURCE_SKIP_DIR')
+    const client = new ProjectFilesStoreClient(root)
+    try {
+      await client.ready()
+      assert.deepEqual(await client.searchContent('outputonlyneedle'), [])
+      assert.deepEqual(await client.searchContent('extensiononlyneedle'), [])
+      assert.deepEqual(await client.documentAssociations('paper', [{ id: 'primary', kind: 'primary' }]), [])
+
+      const heavyShared = Array.from({ length: 12 }, (_, idx) => ({
+        id: `doc-${idx}`,
+        kind: 'shared',
+        text: 'spectral operator eigenvalue compact resolvent hilbert space perturbation '.repeat(3000),
+      }))
+      const assocPromise = client.documentAssociations('paper', heavyShared)
+      const readStart = performance.now()
+      const project = await client.readProject('paper')
+      const readElapsed = performance.now() - readStart
+      const assocResult = await assocPromise
+      assert.equal(project.title, 'Paper')
+      assert.ok(assocResult.length > 0)
+      assert.ok(readElapsed < 100, `readProject took ${readElapsed.toFixed(1)}ms while documentAssociations was running`)
     } finally {
       await client.close()
     }

@@ -16,39 +16,50 @@ import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { checkpointProjectPartWriteback } from './project-part-writeback.mjs'
 
 const projectsDir = workerData.projectsDir
+const searchOnly = Boolean(workerData.searchOnly)
 const dataDir = join(projectsDir, '..', 'data')
-if (!existsSync(dataDir)) mkdirSync(dataDir, { recursive: true })
-const db = new Database(join(dataDir, 'project-files.sqlite'))
-db.pragma('auto_vacuum = INCREMENTAL')
-db.pragma('journal_mode = WAL')
-db.pragma('synchronous = NORMAL')
-db.pragma('foreign_keys = ON')
-db.pragma('busy_timeout = 5000')
-db.pragma('wal_autocheckpoint = 1000')
-db.pragma('journal_size_limit = 67108864')
-db.exec(`
-  CREATE TABLE IF NOT EXISTS project_files (
-    project TEXT NOT NULL,
-    path TEXT NOT NULL,
-    PRIMARY KEY (project, path)
-  );
-  CREATE INDEX IF NOT EXISTS project_files_path_project
-    ON project_files(path, project);
-`)
+let db = null
+let count = null
+let read = null
+let remove = null
+let insert = null
+let seedInsert = null
+let replace = null
+let seed = null
+if (!searchOnly) {
+  if (!existsSync(dataDir)) mkdirSync(dataDir, { recursive: true })
+  db = new Database(join(dataDir, 'project-files.sqlite'))
+  db.pragma('auto_vacuum = INCREMENTAL')
+  db.pragma('journal_mode = WAL')
+  db.pragma('synchronous = NORMAL')
+  db.pragma('foreign_keys = ON')
+  db.pragma('busy_timeout = 5000')
+  db.pragma('wal_autocheckpoint = 1000')
+  db.pragma('journal_size_limit = 67108864')
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS project_files (
+      project TEXT NOT NULL,
+      path TEXT NOT NULL,
+      PRIMARY KEY (project, path)
+    );
+    CREATE INDEX IF NOT EXISTS project_files_path_project
+      ON project_files(path, project);
+  `)
 
-const count = db.prepare('SELECT COUNT(*) AS count FROM project_files WHERE project = ?')
-const read = db.prepare('SELECT path FROM project_files WHERE project = ? ORDER BY path')
-const remove = db.prepare('DELETE FROM project_files WHERE project = ?')
-const insert = db.prepare('INSERT INTO project_files (project, path) VALUES (?, ?)')
-const seedInsert = db.prepare('INSERT OR IGNORE INTO project_files (project, path) VALUES (?, ?)')
-const replace = db.transaction((project, paths) => {
-  remove.run(project)
-  for (const filePath of paths) insert.run(project, filePath)
-})
-const seed = db.transaction((project, paths) => {
-  for (const filePath of paths) seedInsert.run(project, filePath)
-})
-const nlp = winkNLP(model)
+  count = db.prepare('SELECT COUNT(*) AS count FROM project_files WHERE project = ?')
+  read = db.prepare('SELECT path FROM project_files WHERE project = ? ORDER BY path')
+  remove = db.prepare('DELETE FROM project_files WHERE project = ?')
+  insert = db.prepare('INSERT INTO project_files (project, path) VALUES (?, ?)')
+  seedInsert = db.prepare('INSERT OR IGNORE INTO project_files (project, path) VALUES (?, ?)')
+  replace = db.transaction((project, paths) => {
+    remove.run(project)
+    for (const filePath of paths) insert.run(project, filePath)
+  })
+  seed = db.transaction((project, paths) => {
+    for (const filePath of paths) seedInsert.run(project, filePath)
+  })
+}
+const nlp = searchOnly ? winkNLP(model) : null
 
 const normalizeSearchText = (value) => String(value || '').replace(/\s+/g, ' ').trim()
 
@@ -176,7 +187,7 @@ function readProjectPages(name) {
 // revision. The client-sent manifest this used to read (`project_files`) has no
 // writer in the tree, so every project linked since searched as empty.
 // Build output and caches beside the documents are not documents.
-const SOURCE_SKIP_DIR = /^(?:\.|_freeze$|site_libs$|node_modules$)|_(?:files|cache)$/
+const SOURCE_SKIP_DIR = /^(?:\.|_freeze$|_output$|_book$|_site$|_extensions$|site_libs$|node_modules$)|_(?:files|cache)$/
 const MAX_SEARCH_FILE_BYTES = 2_000_000
 function sourceSearchFilesOf(sourceRoot) {
   const out = []
@@ -297,24 +308,30 @@ function documentAssociations(projectName, requestedDocuments) {
   const threshold = 0.15
   const project = readProject(projectName)
   if (!project) throw new Error(`Project "${projectName}" not found`)
-  // Every `primary` document in a project resolves to the SAME text, and `materialized`
-  // ones repeat whenever two views share a part — so tokenizing per document did the
-  // identical wink-NLP pass up to 100 times. Key by what actually determines the text.
-  const tokensBySource = new Map()
-  const documents = (Array.isArray(requestedDocuments) ? requestedDocuments : [])
+  const candidates = (Array.isArray(requestedDocuments) ? requestedDocuments : [])
     .slice(0, 100)
     .map(document => {
       const id = String(document?.id || '')
       const kind = ['primary', 'materialized', 'shared'].includes(document?.kind) ? document.kind : null
-      if (!id || !kind) return null
+      return id && kind ? { ...document, id, kind } : null
+    })
+    .filter(Boolean)
+  if (candidates.length < 2) return []
+  // Every `primary` document in a project resolves to the SAME text, and `materialized`
+  // ones repeat whenever two views share a part — so tokenizing per document did the
+  // identical wink-NLP pass up to 100 times. Key by what actually determines the text.
+  const tokensBySource = new Map()
+  const documents = candidates
+    .map(document => {
+      const { id, kind } = document
       // `shared` carries its text on the request, so it is per-document and not shared here.
       const key = kind === 'primary' ? 'primary'
         : kind === 'materialized' ? `materialized:${String(document.path || '')}`
         : null
-      if (key === null) return { id, tokens: documentAssociationTokens(documentText(project, { ...document, kind })) }
+      if (key === null) return { id, tokens: documentAssociationTokens(documentText(project, document)) }
       let tokens = tokensBySource.get(key)
       if (!tokens) {
-        tokens = documentAssociationTokens(documentText(project, { ...document, kind }))
+        tokens = documentAssociationTokens(documentText(project, document))
         tokensBySource.set(key, tokens)
       }
       return { id, tokens }
@@ -549,7 +566,7 @@ function updateProject(projectName, updates, condition = null) {
   return project
 }
 
-migrateLegacyClientSourceManifests()
+if (!searchOnly) migrateLegacyClientSourceManifests()
 
 function checkpointProjectPart(payload) {
   const { nowValue, ...options } = payload || {}
@@ -563,7 +580,7 @@ parentPort.postMessage({ kind: 'ready' })
 
 parentPort.on('message', (message) => {
   if (message.kind === 'close') {
-    db.close()
+    db?.close()
     parentPort.postMessage({ id: message.id, result: true })
     return
   }
