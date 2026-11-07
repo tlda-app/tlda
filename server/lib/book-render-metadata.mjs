@@ -11,6 +11,14 @@ import { resolveContainedPath } from './path-containment.mjs'
 
 const markdown = new MarkdownIt()
 const NATIVE_METADATA_KEYS = ['title', 'number-sections', 'number-offset', 'output-file']
+// Not a Quarto key: the course's release mark, which a book's own pre-render
+// reads to decide whether to link a member (qtm285's `generate-index.py`
+// withholds every schedule link whose document lacks `ready: true`). An absent
+// member is present in the render only as this stand-in, so without the mark
+// it reads as never released -- measured 2026-11-06 on `index`: Homework 6,
+// an active item on its own branch, could not be linked however it was
+// marked. Carried as authored; an unmarked member stays unmarked.
+const RELEASE_METADATA_KEYS = ['ready']
 
 function checkedPath(path) {
   if (typeof path !== 'string' || !path || path.startsWith('/') || path.includes('\\')
@@ -20,13 +28,13 @@ function checkedPath(path) {
   return path
 }
 
-/** Only the native book index's title/heading/numbering/target inputs, never a lesson body. */
+/** Only the native book index's title/heading/numbering/target inputs and the release mark, never a lesson body. */
 export function bookRenderMetadata(source, label) {
   const text = String(source)
   const front = text.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/)
   const authored = front ? parseYaml(front[1]) : {}
   const metadata = {}
-  for (const key of NATIVE_METADATA_KEYS) {
+  for (const key of [...NATIVE_METADATA_KEYS, ...RELEASE_METADATA_KEYS]) {
     if (authored?.[key] !== undefined) metadata[key] = authored[key]
   }
   // A format-specific output-file is not a document-wide output-file. Preserve

@@ -133,6 +133,14 @@ test('metadata keeps title AND first heading and preserves format-scoped targets
   })
 })
 
+test('the release mark reaches the stand-in exactly as authored, and an unmarked member stays unmarked', () => {
+  assert.equal(bookRenderMetadata('---\ntitle: "HW6"\nready: true\n---\n', 'member').metadata.ready, true)
+  assert.equal(bookRenderMetadata('---\ntitle: "HW6"\nready: "no"\n---\n', 'member').metadata.ready, 'no')
+  assert.equal('ready' in bookRenderMetadata('---\ntitle: "HW6: Variance of Comparisons"\n---\n', 'member').metadata, false)
+  // A format-scoped `ready` is not the release mark and is not carried.
+  assert.deepEqual(bookRenderMetadata('---\ntitle: T\nformat:\n  html:\n    ready: true\n---\n', 'member').metadata, { title: 'T' })
+})
+
 test('temporary metadata never replaces source or compile roots; every failed render cleans up', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'book-render-metadata-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
