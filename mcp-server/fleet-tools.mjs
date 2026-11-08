@@ -2850,7 +2850,15 @@ export async function resolveInboxMessage(message, resolvers) {
   const fromLabel = message.metadata?.fromLabel || message.from;
   const ctx = message.metadata?.context;
   const docHint = formatViewingHint(ctx);
-  const { text: chipResolvedText, images: chipImages } = await resolvers.resolveChipTokens(message.text, message.metadata);
+  // Build findings live in metadata. Use the same card body as thread() so
+  // inbox delivery does not reduce a completed build to its recorded title.
+  const card = message.metadata?.type === 'build_result'
+    ? chatCardMarkdown(message, message.metadata)
+    : null;
+  const body = card
+    ? (card.textIsRedundant ? card.markdown : `${card.markdown}\n\n${message.text}`)
+    : message.text;
+  const { text: chipResolvedText, images: chipImages } = await resolvers.resolveChipTokens(body, message.metadata);
   // The reader is whoever is calling inbox(), never "the recipient": an event
   // has a recipient LIST, and a CC/wiretap reader is not in it at all. Resolving
   // attachment refs and delivery against anyone else's id reads somebody else's

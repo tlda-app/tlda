@@ -77,3 +77,42 @@ test('a chat row without a task id renders no open hint', async () => {
   assert.equal(resolved.line.includes('open `thread('), false)
   assert.match(resolved.line, /reply `chat\(to: "fleet:skip"\)`/)
 })
+
+test('a build inbox row carries findings and diagnostics stored in card metadata', async () => {
+  const resolved = await resolveInboxMessage({
+    id: 9004,
+    type: 'chat',
+    from: 'fleet:tlda',
+    text: 'Build abc1234 — copied-deck',
+    metadata: {
+      type: 'build_result', name: 'copied-deck', hash: 'abc1234',
+      lintFindings: [{ source: 'slide-lint.mjs', text: 'Slide 4: unintended wrap' }],
+      warnings: [{ message: 'A referenced image is missing' }],
+      errors: [], summary: 'Updated slide 4.',
+      buildFiles: ['decks/copied-deck.qmd'],
+    },
+    timestamp: '2026-09-27T14:00:00.000Z',
+  }, resolvers)
+
+  assert.match(resolved.line, /Lint findings:\n- Slide 4: unintended wrap/)
+  assert.match(resolved.line, /Warnings:\n- A referenced image is missing/)
+  assert.match(resolved.line, /Updated slide 4\./)
+  assert.match(resolved.line, /From 1 source file:\n- decks\/copied-deck\.qmd/)
+  assert.match(resolved.line, /Build abc1234 — copied-deck/)
+})
+
+test('a failed build inbox row preserves the observed failure and error', async () => {
+  const resolved = await resolveInboxMessage({
+    id: 9005, type: 'chat', from: 'fleet:tlda',
+    text: 'Build failed on page 2',
+    metadata: {
+      type: 'build_result', name: 'copied-deck',
+      buildFailed: 'Quarto exited 1', errors: [{ message: 'Unknown format live-html' }],
+    },
+    timestamp: '2026-09-27T14:00:00.000Z',
+  }, resolvers)
+
+  assert.match(resolved.line, /Quarto exited 1/)
+  assert.match(resolved.line, /Errors:\n- Unknown format live-html/)
+  assert.match(resolved.line, /Build failed on page 2/)
+})
