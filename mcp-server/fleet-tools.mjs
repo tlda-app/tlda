@@ -1968,15 +1968,15 @@ export function __museWakeLoopDrainedForTest() {
   return museWakeLoopDrained();
 }
 
-const AGY_NOTIFY_TYPE_TIMEOUT_MS = 30000;
+const AGY_NOTIFY_TYPE_TIMEOUT_MS = 10000;
 const AGY_NOTIFY_SUBMIT_TIMEOUT_MS = 15000;
 const AGY_NOTIFY_POLL_INTERVAL_MS = 500;
 const AGY_NOTIFY_SUBMIT_ATTEMPTS = 3;
 // A long single line parked in agy's composer is unsubmittable (measured:
 // neither Enter nor Meta+Enter submits 855 chars, settled or digesting),
-// so a notification past this length cannot be delivered by typing. Fail
-// fast and loud rather than parking it; notifications are short by
-// construction (120-char preview plus wrapper).
+// so a notification past this length cannot be delivered. Fail fast and
+// loud rather than parking it; notifications are short by construction
+// (120-char preview plus wrapper).
 const AGY_NOTIFY_MAX_CHARS = 400;
 
 // agy's composer is the last `>`-led line; submitted text scrolls above it
@@ -1990,11 +1990,8 @@ function agyComposerLine(paneText) {
   return null;
 }
 
-// agy mid-turn shows `esc to cancel` where the idle composer shows the
-// shortcuts line. A submitted notification either leaves the composer or
-// starts a turn; either counts, because both mean the Enter landed.
-function agyTurnRunning(paneText) {
-  return String(paneText || '').includes('esc to cancel');
+function agyComposerEmpty(composer) {
+  return composer !== null && composer.replace(/^\s*>/, '').trim() === '';
 }
 
 function agyProbe(line) {
@@ -2011,26 +2008,45 @@ async function waitForAgyPane(sessionName, timeoutMs, predicate) {
   }
 }
 
+// The composer is shared with a live human and with the next notice, so
+// a notice goes in only when the composer is empty, and is never retyped
+// on top of anything. Typing into a non-empty composer is how app-chief
+// wedged on 2026-11-08: a notice left unsubmitted was followed by its own
+// broker redelivery every 30s, each one appended, until the composer held
+// thousands of lines no Enter could submit. Declining here hands the
+// notice back to the broker; the mail itself waits in inbox().
+//
+// The line goes in as one bracketed paste. `send-keys -l` arrives as
+// keystrokes that agy digests a few characters at a time on a busy pane,
+// and an Enter landing mid-digestion is lost. agy 1.5.3 queues a
+// submission made mid-turn and runs it after, so a running turn is not a
+// reason to wait; the composer emptying is the proof the Enter landed.
 async function tmuxSubmitTextVerifiedAgy(sessionName, text) {
   const line = String(text || '').replace(/\s*\n\s*/g, ' · ').trim();
   if (!line) return false;
   if (line.length > AGY_NOTIFY_MAX_CHARS) {
     throw new Error(`refusing to notify ${sessionName} with ${line.length} chars: long single lines are unsubmittable in agy's composer`);
   }
+  const composer = agyComposerLine(await tmuxCapturePane(sessionName));
+  if (!agyComposerEmpty(composer)) {
+    process.stderr.write(`[fleet-channel] agy composer in ${sessionName} is ${composer === null ? 'not showing' : `holding text (${JSON.stringify(composer.slice(0, 80))})`}; not typing over it\n`);
+    return false;
+  }
   const probe = agyProbe(line);
-  // Literal (-l): notifications carry emoji and quotes the shell must not see.
-  execFileSync('tmux', ['send-keys', '-t', sessionName, '-l', line], { timeout: 5000 });
+  const buffer = `tlda-notice-${process.pid}`;
+  execFileSync('tmux', ['set-buffer', '-b', buffer, '--', line], { timeout: 5000 });
+  execFileSync('tmux', ['paste-buffer', '-p', '-d', '-b', buffer, '-t', sessionName], { timeout: 5000 });
   if (!await waitForAgyPane(sessionName, AGY_NOTIFY_TYPE_TIMEOUT_MS, pane => {
     const composer = agyComposerLine(pane);
     return composer !== null && composer.includes(probe);
   })) {
-    throw new Error(`typed text never reached the prompt in ${sessionName}; not sending Enter blindly`);
+    throw new Error(`pasted text never reached the prompt in ${sessionName}; not sending Enter blindly`);
   }
   for (let attempt = 1; ; attempt++) {
     execFileSync('tmux', ['send-keys', '-t', sessionName, 'Enter'], { timeout: 5000 });
     if (await waitForAgyPane(sessionName, AGY_NOTIFY_SUBMIT_TIMEOUT_MS, pane => {
       const composer = agyComposerLine(pane);
-      return agyTurnRunning(pane) || (composer !== null && !composer.includes(probe));
+      return composer !== null && !composer.includes(probe);
     })) return true;
     if (attempt >= AGY_NOTIFY_SUBMIT_ATTEMPTS) break;
   }

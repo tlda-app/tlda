@@ -128,7 +128,8 @@ function startDripPane(name) {
   const script = join(mkdtempSync(join(tmpdir(), 'agy-drip-pane-')), 'pane.mjs')
   writeFileSync(script, DRIP_PANE)
   execFileSync('tmux', ['new-session', '-d', '-s', name, 'sh', '-c', `stty -echo; exec ${process.execPath} ${script}`], { timeout: 5000 })
-  execFileSync('sleep', ['0.5'])
+  // A notice is declined until the composer shows, so wait for node to draw it.
+  for (let i = 0; i < 50 && !/^> /m.test(capture(name)); i++) execFileSync('sleep', ['0.1'])
 }
 
 test('a notification reaches a pane that digests typed input progressively', { skip: skipWithoutTmux }, async () => {
@@ -175,6 +176,27 @@ test('a long notification is refused before anything is typed', { skip: skipWith
       )
     })
     assert.doesNotMatch(capture(session), /x{10}/, 'nothing was typed')
+  } finally {
+    killPane(session)
+  }
+})
+
+// app-chief, 2026-11-08: an unsubmitted notice stayed in the composer and
+// every 30s broker redelivery was appended to it, until the composer held
+// thousands of lines. A composer holding anything is declined untouched.
+test('a notification is declined, not appended, when the composer already holds text', { skip: skipWithoutTmux }, async () => {
+  const session = `agy-notice-occupied-${process.pid}`
+  execFileSync('tmux', [
+    'new-session', '-d', '-s', session,
+    'sh', '-c', `printf '> 📬 Check your inbox(). You have an earlier notice'; sleep 30`,
+  ], { timeout: 5000 })
+  execFileSync('sleep', ['0.3'])
+  try {
+    await withEnv('agy', session, async () => {
+      const delivered = await deliverChannelNotice(NOTICE, { event_type: 'chat' })
+      assert.equal(delivered, false)
+    })
+    assert.doesNotMatch(capture(session), /agy channel notice/, 'nothing was typed over the existing text')
   } finally {
     killPane(session)
   }
