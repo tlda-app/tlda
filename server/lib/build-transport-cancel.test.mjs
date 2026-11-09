@@ -96,3 +96,17 @@ test('an answered cancel settles from the answer, not the fallback', async () =>
   assert.equal(exits[0][0], 0)
   assert.equal(exits[0][2], 'executor said done')
 })
+
+test('an executor that closes the connection mid-build is reported as lost, not as a cancel', { timeout: 5000 }, async () => {
+  const exited = new Promise(resolve => {
+    const { sockets } = startAgainstWedged({ cancelTimeoutMs: 1000, onExit: (...args) => resolve(args) })
+    // The executor goes away after the job frame, without an exit frame.
+    setTimeout(() => sockets[0].emit('close'), 20)
+  })
+
+  const [code, , output, exit] = await exited
+
+  assert.equal(code, 1)
+  assert.match(String(output), /closed the connection for course before the build finished/)
+  assert.deepEqual(exit, { executorLost: true })
+})

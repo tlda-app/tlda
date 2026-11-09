@@ -229,6 +229,21 @@ export class BuildQueueStore {
     })()
   }
 
+  /**
+   * A running row whose build was lost with its executor goes back to pending,
+   * as recovery at construction does for a row that outlived its process.
+   * Returns the row, or null when it was not running.
+   */
+  requeue(id) {
+    return this.db.transaction(() => {
+      const row = this.db.prepare('SELECT * FROM build_submissions WHERE id = ?').get(id)
+      if (!row || row.state !== 'running') return null
+      this.db.prepare("UPDATE build_submissions SET state = 'pending', updated_at = ? WHERE id = ?")
+        .run(new Date().toISOString(), id)
+      return this.db.prepare('SELECT * FROM build_submissions WHERE id = ?').get(id)
+    })()
+  }
+
   settle(id, state, reason = null) {
     if (!['complete', 'failed', 'killed'].includes(state)) throw new Error(`invalid terminal build state: ${state}`)
     return this.db.transaction(() => {

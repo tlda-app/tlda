@@ -83,6 +83,9 @@ export function createBuildQueue({
   const timeBudgetMs = Number.isFinite(configuredBudget) && configuredBudget >= 0 ? configuredBudget : 43_200_000
   const now = Date.now
   const running = new Map()
+  // Submissions already run again once after losing their executor, so an
+  // executor that keeps dying fails the build instead of looping.
+  const requeuedAfterExecutorLoss = new Set()
   let activeCount = 0
   let shuttingDown = false
 
@@ -295,7 +298,7 @@ export function createBuildQueue({
       }).catch(error => logError(job.name, error))
     }
 
-    async function onExit(code, signal, output) {
+    async function onExit(code, signal, output, exit = {}) {
       if (!acceptingMessages) return
       // Close admission BEFORE capturing the relay chain. Previously a late
       // RPC could append to a different promise after this await started and
@@ -306,6 +309,22 @@ export function createBuildQueue({
       await relays
       if (!running.delete(row.id)) return
       activeCount = Math.max(0, activeCount - 1)
+      // A build whose executor went away (a deploy stops the executor and the
+      // server together, and the server used to record the build failed in the
+      // second before it stopped) did not fail. Put it back as recovery at
+      // startup would; a server that is also stopping finds it pending at boot.
+      if (exit.executorLost && !workerFailure && !cancelled && !requeuedAfterExecutorLoss.has(row.id)) {
+        requeuedAfterExecutorLoss.add(row.id)
+        const requeued = await transition(async () => {
+          const pending = store.requeue(row.id)
+          if (pending) await drain()
+          return pending
+        })
+        if (requeued) {
+          console.log(`[build-queue] ${job.name}: the build executor closed the connection before ${job.sourceRevision} finished; queued to build again`)
+          return
+        }
+      }
       if (!workerFailure && !cancelled && (code || signal)) {
         // A worker that died WITHOUT reporting leaves this as the only account,
         // and on its own it says nothing: "exited with code 1" is what the

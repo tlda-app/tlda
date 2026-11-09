@@ -319,3 +319,33 @@ test('an admission-time refusal is reported as a disposition, not just a row', a
   assert.equal(disposition.result.reason, 'needs-rebase')
   await h.finishAll()
 })
+
+test('a build whose executor closed the connection runs again once, then fails', async () => {
+  const h = harness({ slots: 1, draws: [0.1], heads: { paper: 'head' } })
+  const lost = 'remote build executor closed the connection for paper before the build finished'
+  await h.submit('r1', 'a')
+  await h.flush()
+  await h.started[0].handlers.onExit(1, null, lost, { executorLost: true })
+  await h.flush()
+  assert.equal(h.started.length, 2)
+  assert.equal(h.started[1].job.sourceRevision, 'r1')
+  assert.deepEqual(h.dispositions, [])
+
+  await h.started[1].handlers.onExit(1, null, lost, { executorLost: true })
+  await h.flush()
+  assert.equal(h.started.length, 2)
+  const settled = h.dispositions.find(item => item.revision === 'r1')
+  assert.equal(settled.state, 'failed')
+  assert.match(settled.result.error, /closed the connection/)
+})
+
+test('a worker failure is not run again because its connection also closed', async () => {
+  const h = harness({ slots: 1, draws: [0.1], heads: { paper: 'head' } })
+  await h.submit('r1', 'a')
+  await h.flush()
+  h.started[0].handlers.onMessage({ t: 'done', ok: false, error: 'render failed' })
+  await h.started[0].handlers.onExit(1, null, '', { executorLost: true })
+  await h.flush()
+  assert.equal(h.started.length, 1)
+  assert.equal(h.dispositions.find(item => item.revision === 'r1').state, 'failed')
+})

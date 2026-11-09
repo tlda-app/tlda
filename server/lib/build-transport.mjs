@@ -536,7 +536,7 @@ export function createRemoteTransport({
       const killRsync = () => {
         try { rsyncChild?.kill('SIGTERM') } catch { /* already gone */ }
       }
-      const finish = (code, signal, output) => {
+      const finish = (code, signal, output, exit = {}) => {
         if (finished) return
         finished = true
         killRsync()
@@ -564,7 +564,7 @@ export function createRemoteTransport({
           if (staged.length > 0) {
             console.log(`[build-transport] ${job.name}: staged cleanup phase completed in ${elapsed}ms before queue exit handling`)
           }
-          return onExit(code, signal, output || '')
+          return onExit(code, signal, output || '', exit)
         })
       }
 
@@ -688,7 +688,10 @@ export function createRemoteTransport({
 
         socket = connect(socketUrl)
         socket.on('error', error => fail(`remote build executor at ${executorUrl} failed for ${job.name}: ${error.message}`))
-        socket.on('close', () => finish(1, null, `remote build executor closed the connection for ${job.name} before the build finished`))
+        // Before the worker's own exit message, a close means the executor went
+        // away mid-build -- in practice a deploy stopping it -- not that the
+        // build failed. The queue runs such a build again.
+        socket.on('close', () => finish(1, null, `remote build executor closed the connection for ${job.name} before the build finished`, { executorLost: true }))
         socket.on('open', () => send({
           t: 'job',
           version: EXECUTOR_PROTOCOL_VERSION,
