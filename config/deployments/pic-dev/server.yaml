@@ -6,7 +6,7 @@ appName: PIC
 
 # Server settings for the isolated PIC development deployment. This is the
 # testing server configuration with a separate deployment identity.
-deepgramBridgeUrl: ws://tlda-voice.internal:8180
-deepgramDirectUrl: wss://tlda-voice.cormorant-matrix.ts.net
+# No Deepgram voice on this deployment: no bridge is configured, so the voice
+# picker offers none. Testing runs its own loopback Deepgram bridge.
 tokensFromEnvironmentOnly: true
 uploadDir: /app/server/persist/uploads

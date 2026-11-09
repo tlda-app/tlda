@@ -4463,8 +4463,8 @@ app.post('/api/voice/whisper/stop', async (req, res) => {
 // The deepgram bridge. Browser hits this when voice=deepgram is selected.
 // Deepgram is SDK-only (one implementation, Skip 6/19) — bin/deepgram-runtime/deepgram-sdk-bridge.mjs.
 //
-// ONE bridge, always: it runs on its OWN machine — the tlda-voice Fly box, reached
-// over Fly's private network at ws://tlda-voice.internal:8180. It is never ours to
+// ONE bridge, always, at the address `deepgramBridgeUrl` names: on testing, the
+// role's own `voice` listener on loopback. It is never this process's to
 // manage. We never spawn it and never kill it, because it belongs to a machine this
 // process does not own. We reach it or we say we could not. That is the same rule
 // the app already lives by for a daemon on another machine (AGENTS.md,
@@ -4482,8 +4482,8 @@ app.post('/api/voice/whisper/stop', async (req, res) => {
 // different routes. Both are server.yaml keys, not environment variables: an
 // address that decides where Skip's audio goes belongs in the file you look at
 // when you want to know where Skip's audio goes.
-//   deepgramBridgeUrl — how THIS SERVER reaches it (Fly 6PN,
-//                       ws://tlda-voice.internal:8180), used by the proxy.
+//   deepgramBridgeUrl — how THIS SERVER reaches it (testing:
+//                       ws://127.0.0.1:8180), used by the proxy.
 //                       Absent means Deepgram is not configured here.
 //   deepgramDirectUrl — how THE BROWSER reaches it (the tailnet name,
 //                       wss://tlda-voice.<tailnet>.ts.net), handed to the client

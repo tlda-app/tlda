@@ -279,9 +279,9 @@ COPY config/deployments/ ./config/deployments/
 COPY deploy-teaching-authority/ /opt/tlda/
 RUN ln -s /app /opt/tlda/runtime-current
 
-# No Deepgram bridge in this image. The bridge runs on the tlda-voice box and is
-# built by Dockerfile.voice; this server only proxies to it over 6PN
-# (TLDA_VOICE_BRIDGE_URL). It used to be copied here too, because unified-server
+# No Deepgram bridge in this image, and the Fly deployments configure none, so
+# their voice picker offers no Deepgram. Testing runs its bridge beside its
+# server on the iMac. It used to be copied here too, because unified-server
 # could spawn a second, local copy when no bridge address was configured — that
 # spawn is gone, so the layer it fed is gone with it.
 

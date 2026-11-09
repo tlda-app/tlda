@@ -8,21 +8,8 @@ appName: PIC preview
 # by scripts/fly-entrypoint-live.sh. These were fly.*.toml [env] variables until
 # an unset one presented as a missing feature instead of an error.
 
-# How THIS SERVER reaches the one Deepgram bridge, on the tlda-voice box, over
-# Fly's private 6PN. REQUIRED — there is no second bridge and no fallback.
-# One box serves every site (see fly.voice.toml), so this address is the same
-# everywhere.
-deepgramBridgeUrl: ws://tlda-voice.internal:8180
-
-# How THE BROWSER reaches the same box, over the tailnet. Handed to the client so
-# its audio socket terminates on the voice box instead of on this server.
-#
-# Absent, the browser falls back to the same-origin proxy — this machine — so
-# deploying the app cut Skip off mid-sentence, which is the exact thing the
-# separate box exists to prevent. It was absent everywhere, so the browser had
-# never used the box at all: `directUrl` came back empty from every deployment
-# and every byte of his audio was proxied through the app server.
-deepgramDirectUrl: wss://tlda-voice.cormorant-matrix.ts.net
+# No Deepgram voice on this deployment: no bridge is configured, so the voice
+# picker offers none. Testing runs its own loopback Deepgram bridge.
 
 # pic is public through Tailscale Funnel, so it needs the token gate as its
 # application boundary. This box is NOT funneled — `tailscale serve` publishes it
