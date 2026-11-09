@@ -19,6 +19,7 @@ import { getFleetServerUrl } from '../shared/config.mjs'
 
 const FLEET_ID = process.env.FLEET_ID
 if (!FLEET_ID) process.exit(0)
+const harnessKind = process.env.FLEET_HARNESS
 
 function envFromDaemonKey(value) {
   const m = String(value || '').match(/^[^:]+:(.+)$/)
@@ -27,7 +28,7 @@ function envFromDaemonKey(value) {
 
 // Education state is GLOBAL — it follows the agent onto the fleet (todd/eliza
 // watch fleet chat, set owed skills; the agent reads/dismisses). Check the fleet
-// server (config.fleetServer -> Fly), the same place dismiss_skill writes.
+// server (config.fleetServer -> Fly), the same place tlda's dismiss tool writes.
 let SERVER = ''
 try {
   SERVER = getFleetServerUrl(envFromDaemonKey(process.env.FLEET_DAEMON_KEY))
@@ -160,7 +161,13 @@ if (reason) reason += '\n'
 reason += 'You must clear ' + (items.length === 1 ? 'this required skill' : 'these ' + items.length + ' required skills') + ' before continuing.\n\n'
 for (const { skill, desc, foundPath } of items) {
   reason += '- `' + skill + '`' + (desc ? ' - ' + desc : '') + '\n'
-  reason += '  Load it with `skill("' + skill + '")`.'
+  if (harnessKind === 'claude') {
+    reason += '  Load `' + skill + '` with Claude\'s Skill tool, or read the entire skill file at `' + foundPath + '`.'
+  } else if (harnessKind === 'goose') {
+    reason += '  Load `' + skill + '` with Goose Summon, or read the entire skill file at `' + foundPath + '`.'
+  } else {
+    reason += '  Read the entire skill file at `' + foundPath + '` using your native file-reading tools.'
+  }
   const partial = partialBySkill.get(skill)
   if (partial?.ranges?.length && partial?.missing?.length) {
     reason += `\n  You read lines ${partial.ranges.map(fmtRange).join(', ')}, but you need the whole thing. Remaining lines: ${partial.missing.map(fmtRange).join(', ')}.`
@@ -169,5 +176,5 @@ for (const { skill, desc, foundPath } of items) {
 }
 
 reason += '\nThen retry the blocked action.'
-reason += '\n\nIf a skill genuinely does not apply to what you are doing, call `dismiss_skill(skills: [' + items.map(({ skill }) => '"' + skill + '"').join(', ') + '], reason: "<why it does not apply>")`, then retry. A reason is required and is shown to Skip.'
+reason += '\n\nIf a skill genuinely does not apply to what you are doing, call the tlda `dismiss` tool with `skills: [' + items.map(({ skill }) => '"' + skill + '"').join(', ') + ']` and a nonempty `reason` explaining why, then retry. The dismissal and reason are recorded and shown to Skip.'
 block(reason)

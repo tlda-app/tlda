@@ -47,6 +47,7 @@ import {
   PDF_WIDTH, PDF_HEIGHT, PAGE_WIDTH, PAGE_HEIGHT, PAGE_GAP,
 } from './lib/formatCoords.mjs';
 import { harnessFromEnv } from './lib/harness-adapters.mjs';
+import { SHARED_FLEET_SKILLS_DIR } from '../shared/skill-paths.mjs';
 import {
   extractSlidesBridge,
   findReusableCapture,
@@ -546,8 +547,23 @@ async function educationGate(name, args) {
         `  Example: ask Summon to load ${owed.map(s => `"${s}"`).join(', ')}.`,
       ]
     : [
-        `• Load each named skill with your native skill tool:`,
-        `  ${owed.map(s => `skill("${s}")`).join('\n  ')}`,
+        '• Read each entire skill file using your native file-reading tools:',
+        ...owed.map(skill => {
+          const nativeDir = harness.skillsDir.startsWith('~/')
+            ? path.join(os.homedir(), harness.skillsDir.slice(2))
+            : path.resolve(harness.skillsDir);
+          const candidates = [
+            process.env.TLDA_AGENT_CONFIG_DIR && path.join(process.env.TLDA_AGENT_CONFIG_DIR, 'skills', skill, 'SKILL.md'),
+            path.join(nativeDir, skill, 'SKILL.md'),
+            path.join(SHARED_FLEET_SKILLS_DIR, skill, 'SKILL.md'),
+          ].filter(Boolean);
+          const skillFile = candidates.find(file => {
+            try { return fs.statSync(file).isFile(); } catch { return false; }
+          });
+          return skillFile
+            ? `  ${skill}: \`${skillFile}\``
+            : `  ${skill}: no readable SKILL.md found at ${candidates.map(file => `\`${file}\``).join(', ')}; report this skill configuration problem.`;
+        }),
       ];
   const text = [
     `⚠️ Before \`${name}\`, you must clear ${owed.length} required skill(s): ${list}.`,
@@ -556,8 +572,8 @@ async function educationGate(name, args) {
     `Do ONE of these for each, then call \`${name}\` again:`,
     ...satisfyLines,
     `• Or, if it genuinely does not apply to what you are doing, decline it —`,
-    `  dismiss(skills: [${dismissArg}], reason: "<why it does not apply>").`,
-    `  A reason is required and is shown to Skip.`,
+    `  Use the tlda \`dismiss\` tool with \`skills: [${dismissArg}]\` and a nonempty \`reason\` explaining why.`,
+    `  The dismissal and reason are recorded and shown to Skip.`,
     ``,
     `The block lifts once every required skill is loaded/read or dismissed.`,
   ].join('\n');
