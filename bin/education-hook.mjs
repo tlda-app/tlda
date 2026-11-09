@@ -51,6 +51,9 @@ try {
 const toolName = hookInput.tool_name || ''
 const toolInput = hookInput.tool_input || {}
 const filePath = toolInput.file_path || toolInput.path || ''
+const skillReads = skillReadRanges(toolName, toolInput, { cwd: hookInput.cwd })
+// Bash is tracking-only. Ordinary shell commands make no gate request.
+if (toolName === 'Bash' && !skillReads.length) process.exit(0)
 
 function httpGet(url, { timeoutMs = 1000 } = {}) {
   const mod = url.startsWith('https') ? https : http
@@ -72,7 +75,6 @@ if (toolName) params.set('tool', toolName)
 if (filePath) params.set('file', filePath)
 if (toolName === 'Skill' && toolInput.skill) params.set('skill', toolInput.skill)
 if (toolName === 'Bash' && toolInput.command) params.set('command', toolInput.command)
-const skillReads = skillReadRanges(toolName, toolInput, { cwd: hookInput.cwd })
 if (skillReads.length) params.set('skill_reads', JSON.stringify(skillReads))
 if (toolName === 'mcp__tlda__chat' && toolInput.message) {
   params.set('content', String(toolInput.message).slice(0, 4000))
@@ -81,6 +83,7 @@ const qs = params.toString()
 const url = `${SERVER}/api/education/check/${encodeURIComponent(FLEET_ID)}${qs ? '?' + qs : ''}`
 
 // Read/Skill: tracking only, never block.
+if (toolName === 'Bash') { await httpGet(url, { timeoutMs: 10000 }); process.exit(0) }
 if (toolName === 'Read') {
   if (!skillReads.length && !/[/\\]skills[/\\][^/\\]+[/\\]SKILL\.md$/.test(filePath)) process.exit(0)
   await httpGet(url, { timeoutMs: 10000 })
