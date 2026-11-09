@@ -28,7 +28,11 @@
  *     --bridge-sha <hex> --walk-version <n>
  *     --source-revision <rev> --build-id <id>
  *     --slides <1-3,5> [--fragments <1-2>] --out <dir> [--timeout-ms N]
- *     [--viewport-w N] [--viewport-h N] [--dsf N]
+ *     [--viewport-w N] [--viewport-h N] [--dsf N] [--measure-only]
+ *
+ * --measure-only runs the same walk at the same geometry and returns each
+ * state's measured text and rule evidence without screenshotting it. The
+ * build card's wrap check reads it; a reader that needs pixels never does.
  *
  * --deck-sha pins the served bytes the walk must run against; drift fails
  * the run. Revision labels ride into the manifest for humans; correctness
@@ -127,6 +131,7 @@ async function main() {
   const slidesSpec = arg('slides')
   const fragmentsSpec = arg('fragments')
   const outDir = arg('out')
+  const measureOnly = process.argv.includes('--measure-only')
   const timeoutMs = Number(arg('timeout-ms', '600000'))
   // Capture geometry, from the MCP side's named resolution (default full =
   // 1400x6200@1x, the geometry every capture before the parameter used).
@@ -345,7 +350,15 @@ async function main() {
         if (wantedSet.has(entry.slideIndex) && !walkedTotals.has(entry.slideIndex)) {
           walkedTotals.set(entry.slideIndex, entry.totalFrames)
         }
-        if (wantedSet.has(entry.slideIndex) && (!wantedFrameSet || wantedFrameSet.has(entry.frame))) {
+        if (measureOnly && wantedSet.has(entry.slideIndex) && (!wantedFrameSet || wantedFrameSet.has(entry.frame))) {
+          const meta = metaByIndex.get(entry.slideIndex)
+          if (!meta) throw new Error(`walked slide ${entry.slideIndex} is absent from served deck HTML; refusing to ship unpinned states`)
+          states.push({
+            key: entry.key, slideIndex: entry.slideIndex, indexh: entry.indexh, indexv: entry.indexv,
+            slideId: entry.slideId, frame: entry.frame, totalFrames: entry.totalFrames, title: meta.title,
+            sourceFile, sourceLine: meta.sourceLine, sourceLineIsHeading: meta.sourceLineIsHeading,
+          })
+        } else if (wantedSet.has(entry.slideIndex) && (!wantedFrameSet || wantedFrameSet.has(entry.frame))) {
           const box = entry.slideBox
           // The walk reports the slide box in CLONE-viewport coordinates
           // (getBoundingClientRect inside the iframe). A page screenshot

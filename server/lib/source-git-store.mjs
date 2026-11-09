@@ -477,6 +477,22 @@ export function createSourceGitStore({ gitDir }) {
     return { changed, deleted }
   }
 
+  /**
+   * The lines of `path` in `head` that differ from `base`, as inclusive
+   * [first, last] ranges in `head`'s numbering. A pure deletion has no lines
+   * in `head`, so it is reported as the two lines it fell between.
+   */
+  async function changedLineRanges(base, head, path) {
+    const out = await git(['diff', '-U0', '--no-color', '--no-ext-diff', base, head, '--', path])
+    const ranges = []
+    for (const hunk of out.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+      const start = Number(hunk[1])
+      const count = hunk[2] === undefined ? 1 : Number(hunk[2])
+      ranges.push(count === 0 ? [Math.max(start, 1), start + 1] : [start, start + count - 1])
+    }
+    return ranges
+  }
+
   /** True when `candidate` is in `head`'s history — the stale-base test. */
   async function isAncestor(candidate, head) {
     if (!candidate || !head) return false
@@ -520,6 +536,7 @@ export function createSourceGitStore({ gitDir }) {
     ingestBundle,
     fastForward,
     diffRevisions,
+    changedLineRanges,
     writeBlob,
     writeBlobs,
     blobSize,

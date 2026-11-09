@@ -2101,6 +2101,7 @@ export async function finalizeBuildVersion({
   forceEmpty = false,
   snapshotSourceDir,
   expectedHistoryHead,
+  deckWrapCheck = null,
 }) {
   // Workers prepare immutable inputs; the publication owner chooses the final
   // accepted parent and records the hash. No worker hash is announced early.
@@ -2241,19 +2242,27 @@ export async function finalizeBuildVersion({
       // lookup failure leaves null while emission below still runs.
       console.error(`[build:${name}] resolveEditedBy failed:`, editedByErr.message)
     }
-    _reporter.emitGlobalEvent('build-card', {
-      name,
-      hash: hash7,
-      summary,
-      lintFindings,
-      buildFiles,
-      lastBuildSuccess,
-      editedBy,
-    })
     if (lintFindings.length > 0) {
       await signalBuildStatus(name, null, lintFindings.map(f => ({
         message: f.text, file: null, line: null, category: 'lint',
       })))
+    }
+    const card = { name, hash: hash7, summary, lintFindings, buildFiles, lastBuildSuccess, editedBy }
+    if (deckWrapCheck) {
+      // A deck's wrap findings need a headless walk of the published deck,
+      // which takes seconds to minutes. The card waits for them; the
+      // publication does not, so this is deliberately not awaited. The check
+      // reports its own failures as findings, and returns null for a project
+      // that builds no deck.
+      void Promise.resolve()
+        .then(() => deckWrapCheck(name))
+        .catch(error => [{ source: 'deck text wrapping', text: `Wrap check failed at ${new Date().toISOString()}, so this deck's wrapping is unknown: ${error.message}` }])
+        .then(wrapFindings => {
+          _reporter.emitGlobalEvent('build-card', { ...card, lintFindings: [...lintFindings, ...(wrapFindings || [])] })
+        })
+        .catch(error => console.error(`[build:${name}] Success build-card failed:`, error.message))
+    } else {
+      _reporter.emitGlobalEvent('build-card', card)
     }
   } catch (cardErr) {
     // Last-resort guard only: enrichment above already fails soft, so reaching

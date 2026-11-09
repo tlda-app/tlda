@@ -31,8 +31,9 @@ import { listArtifactCacheMisses } from './build-artifacts.mjs'
 import { DOC_VERSION_SENTINEL_ID, writeSentinel } from './sentinel.mjs'
 import { atomicWrite } from '../../shared/atomic-write.mjs'
 import { finalizeBuildVersion } from './build-runner.mjs'
+import { deckWrapFindings } from './deck-wrap-findings.mjs'
 import { currentVersion, ensureShadowRepo } from './shadow-repo.mjs'
-import { loadServerConfig } from '../../shared/config.mjs'
+import { getServerUrl, loadServerConfig } from '../../shared/config.mjs'
 import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
 import { cloneTree } from './tree-clone.mjs'
 import { resolveRevisionLinkTarget } from './revision-tree-materializer.mjs'
@@ -1203,6 +1204,10 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
               projDir: instanceProject,
               snapshotSourceDir: join(instanceProject, 'source'),
               expectedHistoryHead: acceptedHistory.hash,
+              deckWrapCheck: project => deckWrapFindings(project, {
+                serverUrl: getServerUrl(),
+                sourceChange: { base: expectedHead, head: sourceRevision, diffRevisions: git.diffRevisions, changedLineRanges: git.changedLineRanges },
+              }),
               ctx: { addLog: message => {
                 appendFileSync(join(liveProject, 'build.log'), `${message}\n`)
                 console.log(`[build:${name}] ${message}`)
