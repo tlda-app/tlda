@@ -60,6 +60,7 @@ test('non-edge records carry no status signal', () => {
     { timestamp: TS, type: 'event_msg', payload: { type: 'token_count', info: {} } },
     { timestamp: TS, type: 'event_msg', payload: { type: 'thread_settings_applied' } },
     { timestamp: TS, type: 'event_msg', payload: { type: 'item_completed', turn_id: 'turn-1', item: { type: 'McpToolCall' } } },
+    { timestamp: TS, type: 'response_item', payload: { type: 'additional_tools', id: 'at_1', role: 'developer', tools: [] } },
   ]
   for (const record of records) {
     assert.equal(extractCodexStatusFacts(record), null, JSON.stringify(record.payload))

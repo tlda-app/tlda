@@ -374,6 +374,8 @@ export function extractCodexStatusFacts(record) {
       return { ts, turnId: null, turn: null, tool: 'close', callId: p.call_id ?? null, toolName: null }
     }
     if (p.type === 'message' || p.type === 'reasoning') return { ts, work: true }
+    // The developer-role declaration of the tools available to this turn.
+    if (p.type === 'additional_tools') return null
     return { ts, turn: 'unknown' }
   }
 
