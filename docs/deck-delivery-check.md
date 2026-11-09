@@ -116,7 +116,7 @@ exception is justified. Sentence boundaries in math-heavy slide text are not
 reliable enough for an automatic sentence count, so producers and reviewers
 still apply that part of the two-sentence rule. Deck-specific bullet-count
 limits are not global checks. County-specific legend and axis-label directions
-are not global checks. The current measurement-completeness flag does not
-require visible-text rectangles. If a capture lacks that geometry, it may
-produce no picture-order warning without measuring the rule; this check enforces
-the captured warnings and does not certify that text geometry was available.
+are not global checks. A captured state counts as completely measured only
+when it carries visible-text rectangles as well as picture geometry, so the
+picture-order rule cannot pass for lack of text geometry: a state without it is
+reported as missing proof for its rendered measurements.
