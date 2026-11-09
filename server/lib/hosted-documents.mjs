@@ -56,15 +56,16 @@ export function createHostedDocuments({ serverUrl, configDir, environment,
       if (args.project) {
         await admit(binding, args.project, active)
         const base = `/api/projects/${encodeURIComponent(args.project)}`
-        const [info, inventory] = await Promise.all([serverFetch(base + '?include=page-info'), serverFetch(base + '/files')])
-        const sources = new Set([...(inventory.files || []), info.mainFile,
-          ...(info.pageInfo || []).map(page => page.source?.file)].filter(Boolean))
+        // Source rows are the accepted revision's files: what ref reads, with
+        // a revision identity. A checkout listing is both narrower (empty for a
+        // project held by the revision store) and wider (files ref refuses).
+        const [info, accepted] = await Promise.all([serverFetch(base + '?include=page-info'), serverFetch(base + '/source-files')])
         rows = [
-          ...[...sources].map(file => ({ kind: 'source', file })),
+          ...(accepted.files || []).map(file => ({ kind: 'source', file })),
           ...(info.pageInfo || []).map(page => ({ kind: 'rendered', file: page.file, source: page.source, build: page.build, variant: page.variant })),
         ]
         rows = rows.filter(row => !args.query || row.file.toLowerCase().includes(args.query.toLowerCase()))
-        return { project: args.project, sourceRevision: info.sourceRevision, buildStatus: info.buildStatus, documents: rows.slice(offset, offset + limit), total: rows.length, nextOffset: offset + limit < rows.length ? offset + limit : null }
+        return { project: args.project, sourceRevision: accepted.sourceRevision, buildStatus: info.buildStatus, documents: rows.slice(offset, offset + limit), total: rows.length, nextOffset: offset + limit < rows.length ? offset + limit : null }
       }
       if (!await active()) invalid('Recipient access was revoked')
       const inventory = await serverFetch('/api/projects')

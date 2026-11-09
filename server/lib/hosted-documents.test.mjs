@@ -24,6 +24,7 @@ function setup(t, scopes = {}, options = {}) {
     if (url.includes('submission-private')) throw Object.assign(new Error('Existing document authorization refused this reader'), { status: 403 })
     if (url === '/api/projects') return { projects: [{ name: project, title: 'Teaching chapter' }, { name: 'another-project', archived: true }] }
     if (url.endsWith('/files')) return { files: options.files ?? ['chapter.qmd', 'chapter.solutions.qmd'], documents: [] }
+    if (url.endsWith('/source-files')) return options.accepted ?? { sourceRevision: 'accepted-revision', files: ['chapter.qmd', 'chapter.solutions.qmd'] }
     if (url.endsWith('/shapes')) return options.shapes || []
     if (url.includes('/history/shadow/source?')) return { version: 'b'.repeat(40), content: 'Historical source bytes.\nSecond historical line.' }
     if (url.includes('/source/')) {
@@ -78,7 +79,7 @@ test("all-project discovery preserves the existing API's file inventory and docu
 })
 
 test('accepted source remains discoverable and readable when checkout inventory is empty', async t => {
-  const f = setup(t, { documentRead: true }, { files: [] })
+  const f = setup(t, { documentRead: true }, { files: [], accepted: { sourceRevision: 'accepted-revision', files: ['chapter.qmd'] } })
   const binding = await f.binding()
   const inventory = await f.service.tool(binding, 'documents', { project })
   assert.ok(inventory.documents.some(row => row.kind === 'source' && row.file === 'chapter.qmd'))
@@ -231,4 +232,20 @@ test('document search preserves reader failures through toolResult and authentic
     assert.equal(response.status, 200)
     assert.deepEqual((await response.json()).result, { resultType: 'complete', ...direct }, fixture.name)
   }
+})
+
+// qtm285-book, 2026-11-09: the checkout listing was empty, so the hosted
+// listing showed only the main file while ref read files it never listed.
+test('the source listing is the accepted revision: every file ref can read, and none it cannot', async t => {
+  const f = setup(t, { documentRead: true }, { files: ['untracked.qmd'],
+    accepted: { sourceRevision: 'accepted-revision', files: ['chapter.qmd', 'instructor-handoff.md', 'skills/writer/SKILL.md'] } })
+  const binding = await f.binding()
+  const listing = await f.service.tool(binding, 'documents', { project })
+  const sources = listing.documents.filter(row => row.kind === 'source').map(row => row.file)
+  assert.deepEqual(sources, ['chapter.qmd', 'instructor-handoff.md', 'skills/writer/SKILL.md'])
+  assert.equal(listing.sourceRevision, 'accepted-revision')
+  assert.deepEqual((await f.service.tool(binding, 'documents', { project, query: 'skill' })).documents.map(row => row.file), ['skills/writer/SKILL.md'])
+  const none = setup(t, { documentRead: true }, { accepted: { sourceRevision: null, files: null } })
+  const unrevisioned = await none.service.tool(await none.binding(), 'documents', { project })
+  assert.deepEqual(unrevisioned.documents.filter(row => row.kind === 'source'), [])
 })

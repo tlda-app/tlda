@@ -1377,6 +1377,19 @@ router.patch('/:name/source-owner', requireOperatorWrite, teachingGate('relink')
   res.json({ ok: true, project: updated })
 })
 
+// The files of the project's current accepted source revision: exactly the set
+// /source/:file serves with a revision identity. `/files` walks the checkout,
+// which can be empty for a project held by the revision store, or wider than
+// what the revision holds. `files` is null when the project has no revision.
+router.get('/:name/source-files', requireRead, async (req, res) => {
+  const project = await readProject(req.params.name)
+  if (!project) return res.status(404).json({ error: 'Project not found' })
+  const lifecycle = await sourceLifecycleStore(req.params.name)
+  const head = await (await lifecycle.gitRepository()).head(req.params.name)
+  const revision = head ? await lifecycle.readRevision(head) : null
+  res.json({ sourceRevision: revision ? head : null, files: revision ? revision.manifest : null })
+})
+
 // List source files
 router.get('/:name/files', requireRead, async (req, res) => {
   const project = await readProject(req.params.name)
