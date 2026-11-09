@@ -28,7 +28,8 @@ import { describeArtifactMiss, listRootArtifacts, retainedArtifact } from './bui
 import { declaredEntriesOfRevision } from './build-quarto-project.mjs'
 import { ROOT_REDIRECT, publicationRedirect } from './course-publication-build.mjs'
 import { extractHtmlToc } from './html-toc-extractor.mjs'
-import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
+import { injectBridge, injectPublicationBridge, injectSlidesBridge } from './html-injector.mjs'
+import { injectFileAppSwitch } from './presentation-switch.mjs'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
 import { patchStagedTreeForDestination, previewManifest, sendPreviewCopy, swapPreviewCopyIntoPlace } from './publish-copy.mjs'
@@ -332,6 +333,29 @@ function updateCarriedPreviewDocument(staging, pages, contentTime) {
   return true
 }
 
+/**
+ * Install the app and its destination configuration on the staged tree, then
+ * stamp every carried page with the publication bridge and the current App
+ * control for the course its manifest declares, as the course site's pages are.
+ */
+async function installClient({ staging, pages, distDir, configDir, publicationConfigDir = null, document, replaceClient }) {
+  const carried = existsSync(join(staging, 'manifest.json')) ? Object.values(JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8')).documents || {}) : []
+  const courseId = document.record.classroomCourseId || (carried.length === 1 ? carried[0].classroomCourseId : null)
+  const record = courseId ? { ...document.record, classroomCourseId: courseId } : document.record
+  const preserved = !replaceClient && updateCarriedPreviewDocument(staging, pages, record.linkedAt)
+  if (!preserved) await patchStagedTreeForDestination({ staging, distDir, configDir, publicationConfigDir, document: { name: document.name, record } })
+  if (courseId) {
+    for (const page of pages) {
+      const file = join(staging, 'static', page.file)
+      if (!existsSync(file)) continue
+      const html = readFileSync(file, 'utf8')
+      const stamped = injectFileAppSwitch(injectPublicationBridge(html), `static/${page.file}`, courseId)
+      if (stamped !== html) writeFileSync(file, stamped)
+    }
+  }
+  return preserved
+}
+
 function readState(statePath) {
   try {
     const state = JSON.parse(readFileSync(statePath, 'utf8'))
@@ -364,7 +388,7 @@ export function recordPreviewBlocked(statePath, refusal, at = new Date().toISOSt
 
 /** Install the one bound preparation on the existing local file-host tree. */
 export async function installPreparedPreview({ spec, items, outputs, contentTime, skipped = [], courseDir, storeRoot,
-  staticDir, distDir, configDir, publicationConfigDir, document = null, branch = 'main', log = console.log }) {
+  staticDir, distDir, configDir, publicationConfigDir, document = null, branch = 'main', replaceClient = false, log = console.log }) {
   if (!staticDir || !configDir || !publicationConfigDir) throw new Error('Bound file preview requires its served directory and both deployment configuration directories')
   const release = await lockfile.lock(staticDir, { realpath: false, stale: 120000, update: 15000, retries: { retries: 20, minTimeout: 250, maxTimeout: 2000 } })
   let work
@@ -409,7 +433,7 @@ export async function installPreparedPreview({ spec, items, outputs, contentTime
     writeFileSync(join(incoming, 'page-info.json'), `${JSON.stringify(half.pages.map(page => ({ ...page, file: `static/${page.file}` })), null, 2)}\n`)
     writeFileSync(join(incoming, 'toc.json'), `${JSON.stringify(half.toc, null, 2)}\n`)
     writeDocumentManifest(incoming, createCourseDocumentManifest(half.pages, 'static/'))
-    if (!updateCarriedPreviewDocument(incoming, half.pages, contentTime)) await patchStagedTreeForDestination({ staging: incoming, distDir, configDir, publicationConfigDir,
+    await installClient({ staging: incoming, pages: half.pages, distDir, configDir, publicationConfigDir, replaceClient,
       document: { name: document.name, record: { ...document.record, pages: half.pages.length,
         pageFiles: half.pages.map(page => `static/${page.file}`), linkedAt: contentTime } } })
     const manifest = await previewManifest(incoming)
@@ -640,7 +664,7 @@ export async function runPreviewIntegration({
   courseDir, projectsDir, storeRoot, branch = 'main',
   staticDir, distDir, configDir, receiverUrl, secret,
   statePath, spec: preparedSpec = null,
-  selectionChangeOnly = false, publishPrepared = null,
+  selectionChangeOnly = false, publishPrepared = null, appIdentity = null,
   workRoot = tmpdir(), log = console.log,
 }) {
   for (const [label, dir] of [['courseDir', courseDir], ['projectsDir', projectsDir], ['storeRoot', storeRoot]]) {
@@ -660,15 +684,21 @@ export async function runPreviewIntegration({
       return { delivered: false, pending: true, blockedOn: refusal.missing, reason: `linked ${refusal.kind} is absent: ${refusal.missing}`, members: 0, skipped: [] }
     }
     const state = readState(statePath)
+    // The served tree is the course inputs assembled by this app with this
+    // destination configuration. A declared app identity that differs from the
+    // handled one reassembles and replaces the installed client and
+    // configuration; a restart with neither changed still skips.
+    const appFingerprint = appIdentity ? createHash('sha256').update(JSON.stringify(appIdentity)).digest('hex') : null
+    const replaceClient = !!appFingerprint && state.handledAppFingerprint !== appFingerprint
     const baselineKnown = /^[a-f0-9]{64}$/.test(state.handledInputFingerprint || '')
       && /^[a-f0-9]{64}$/.test(state.rootSha256 || '')
     if (selectionChangeOnly && !baselineKnown) {
       return { delivered: false, pending: true, reason: 'input baseline unknown; explicit refresh or member publication required' }
     }
-    if (selectionChangeOnly && state.handledInputFingerprint === prepared.inputFingerprint) {
+    if (selectionChangeOnly && state.handledInputFingerprint === prepared.inputFingerprint && !replaceClient) {
       return { delivered: false, reason: 'inputs unchanged' }
     }
-    const result = await runLocked(prepared, state)
+    const result = await runLocked(prepared, state, replaceClient)
     // A negative/custom installer result is not evidence of handled inputs.
     if (result.delivered || result.reason === 'tree unchanged') {
       if (!/^[a-f0-9]{64}$/.test(result.root || '')) throw new Error('Successful preview refresh has no verified publication root')
@@ -677,6 +707,7 @@ export async function runPreviewIntegration({
         rootSha256: result.root,
         ...(result.delivered ? { deliveredAt: new Date().toISOString(), members: prepared.linkedMembers } : {}),
         handledInputFingerprint: prepared.inputFingerprint,
+        ...(appFingerprint ? { handledAppFingerprint: appFingerprint } : {}),
         blockedOn: undefined, blockedKind: undefined, blockedAt: undefined,
       }, null, 2)}\n`)
     }
@@ -685,14 +716,14 @@ export async function runPreviewIntegration({
     await release().catch(() => {})
   }
 
-  async function runLocked(prepared, state) {
+  async function runLocked(prepared, state, replaceClient) {
     const { spec, assets, outputs: carriedOutputs, items: linkable, contentTime, skipped: notCarried } = prepared
     if (prepared.reason) {
       log(`[preview-integration] ${prepared.reason}; keeping the served tree`)
       return { delivered: false, reason: prepared.reason, members: 0, skipped: notCarried }
     }
     if (publishPrepared) {
-      const result = await publishPrepared({ ...prepared, courseDir, projectsDir, storeRoot, staticDir, distDir, configDir })
+      const result = await publishPrepared({ ...prepared, courseDir, projectsDir, storeRoot, staticDir, distDir, configDir, replaceClient })
       if (typeof result?.delivered !== 'boolean') throw new Error('The prepared-publication installer returned no delivery result')
       return result
     }
@@ -769,11 +800,8 @@ export async function runPreviewIntegration({
       writeFileSync(join(staging, 'toc.json'), `${JSON.stringify(staticHalf.toc, null, 2)}\n`)
       writeDocumentManifest(staging, createCourseDocumentManifest(staticHalf.pages, 'static/'))
       const skipped = [...notCarried, ...staticHalf.skippedAssets]
-      const clientPreserved = updateCarriedPreviewDocument(staging, staticHalf.pages, contentTime)
-      if (!clientPreserved) await patchStagedTreeForDestination({
-        staging, distDir, configDir,
-        document: { name: 'qtm285-book', record: integrationManifestEntry({ pages: staticHalf.pages, spec, contentTime }) },
-      })
+      const clientPreserved = await installClient({ staging, pages: staticHalf.pages, distDir, configDir, replaceClient,
+        document: { name: 'qtm285-book', record: integrationManifestEntry({ pages: staticHalf.pages, spec, contentTime }) } })
       const manifest = await previewManifest(staging)
       if (state.rootSha256 && state.rootSha256 === manifest.rootSha256) {
         const serving = await previewManifest(staticDir)

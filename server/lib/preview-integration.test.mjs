@@ -298,16 +298,15 @@ test('static half regenerates the landing, carries selected outputs and zips, an
   assert.equal(existsSync(base.statePath), false)
   assert.equal(existsSync(join(h.staticDir, 'index.html')), false)
 
-  const first = await runPreviewIntegration(base)
+  const deployed = { revision: 'a'.repeat(40), configuration: [] }
+  const first = await runPreviewIntegration({ ...base, appIdentity: deployed })
   assert.equal(first.delivered, true)
   assert.equal(first.members, 4)
   const establishedState = readFileSync(base.statePath, 'utf8')
   assert.match(JSON.parse(establishedState).handledInputFingerprint, /^[a-f0-9]{64}$/)
-  const restarted = await runPreviewIntegration({ ...base, selectionChangeOnly: true,
+  const restarted = await runPreviewIntegration({ ...base, selectionChangeOnly: true, appIdentity: deployed,
     distDir: '/absent-dist-control', configDir: '/absent-config-control' })
-  assert.equal(restarted.reason, 'inputs unchanged', 'code/client/config changes do not assemble or send')
-  assert.equal(readFileSync(base.statePath, 'utf8'), establishedState)
-  assert.match(await firstWatcherPass(h, { ...base, configDir: '/absent-config-control' }), /inputs unchanged/)
+  assert.equal(restarted.reason, 'inputs unchanged', 'a restart with the same app and configuration does not assemble or send')
   assert.equal(readFileSync(base.statePath, 'utf8'), establishedState)
   assert.ok(logs.includes('[preview-integration] not carried: homework/hw-solutions.html'))
   assert.ok(logs.includes('[preview-integration] not carried: homework/homework-descriptive-solutions.html'))
@@ -381,6 +380,46 @@ test('static half regenerates the landing, carries selected outputs and zips, an
   await retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v3 after restart', { buildId: 'v3build-1' })
   assert.match(await firstWatcherPass(h, base), /pass: delivered/)
   assert.match(readFileSync(join(h.staticDir, 'static/book/chapters/a.html'), 'utf8'), /v3 after restart/)
+  const servedShell = () => readFileSync(join(h.staticDir, 'app.html'), 'utf8')
+  assert.match(servedShell(), /window\.__TLDA_CONFIG__=/)
+  // A deployed client: a new revision with a new build replaces the served
+  // client instead of preserving it, and records the identity it handled.
+  const newClient = join(h.root, 'dist-new')
+  mkdirSync(join(newClient, 'assets'), { recursive: true })
+  writeFileSync(join(newClient, 'index.html'), '<!doctype html><html><head><script type="module" crossorigin src="/assets/index-NEWCLIENT.js"></script></head><body><div id="root"></div></body></html>')
+  writeFileSync(join(newClient, 'assets', 'index-NEWCLIENT.js'), 'export {}\n')
+  const servedManifest = JSON.parse(readFileSync(join(h.staticDir, 'manifest.json'), 'utf8'))
+  for (const entry of Object.values(servedManifest.documents)) entry.classroomCourseId = 'course-control'
+  writeFileSync(join(h.staticDir, 'manifest.json'), JSON.stringify(servedManifest))
+  const redeployed = await runPreviewIntegration({ ...base, selectionChangeOnly: true, distDir: newClient,
+    appIdentity: { ...deployed, revision: 'b'.repeat(40) } })
+  assert.equal(redeployed.delivered, true, JSON.stringify(redeployed))
+  assert.match(servedShell(), /index-NEWCLIENT\.js/, 'a deployed client replaces the served one')
+  const stampedPages = JSON.parse(readFileSync(join(h.staticDir, 'page-info.json'), 'utf8'))
+    .map(page => readFileSync(join(h.staticDir, page.file), 'utf8'))
+  assert.ok(stampedPages.length && stampedPages.every(html => html.includes('data-tlda-app-link-access') && html.includes('course=course-control')),
+    'every carried page has the current App control for the declared course')
+  const redeployedState = readFileSync(base.statePath, 'utf8')
+  assert.notEqual(JSON.parse(redeployedState).handledAppFingerprint, JSON.parse(establishedState).handledAppFingerprint)
+  // A changed destination configuration replaces the served configuration.
+  const newConfig = join(h.root, 'config-new')
+  mkdirSync(newConfig)
+  for (const file of ['daemon.yaml', 'server.yaml']) writeFileSync(join(newConfig, file), readFileSync(join(CONFIG, file), 'utf8'))
+  writeFileSync(join(newConfig, 'daemon.yaml'), readFileSync(join(CONFIG, 'daemon.yaml'), 'utf8').replace(/licenseKey: .*/, 'licenseKey: changed-license-control'))
+  const reconfigured = await runPreviewIntegration({ ...base, selectionChangeOnly: true, distDir: newClient, configDir: newConfig,
+    appIdentity: { revision: 'b'.repeat(40), configuration: [['daemon.yaml', 'c'.repeat(64)]] } })
+  assert.equal(reconfigured.delivered, true, JSON.stringify(reconfigured))
+  assert.match(servedShell(), /changed-license-control/, 'a changed configuration replaces the served one')
+  assert.match(servedShell(), /index-NEWCLIENT\.js/)
+  const restartedAgain = await runPreviewIntegration({ ...base, selectionChangeOnly: true, distDir: '/absent-dist-control',
+    appIdentity: { revision: 'b'.repeat(40), configuration: [['daemon.yaml', 'c'.repeat(64)]] } })
+  assert.equal(restartedAgain.reason, 'inputs unchanged', 'a restart after the deploy skips again')
+  // The real watcher identifies the app by its checkout and configuration:
+  // its first pass handles that identity, and a restart of it then skips.
+  assert.doesNotMatch(await firstWatcherPass(h, base), /inputs unchanged/)
+  const watcherState = readFileSync(base.statePath, 'utf8')
+  assert.match(await firstWatcherPass(h, base), /inputs unchanged/)
+  assert.equal(readFileSync(base.statePath, 'utf8'), watcherState)
 })
 
 // The watcher's receiver path delivers a complete tree: the receiver removes

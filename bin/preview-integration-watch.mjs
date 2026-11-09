@@ -15,7 +15,8 @@
  * successfully handled input baseline. Unknown inputs are reported pending;
  * they are never marked handled merely because this process started. A reviewed
  * explicit --once refresh or successful member publication may establish it.
- * Unchanged inputs skip assembly even after client/config/code changes. Failed
+ * Unchanged inputs skip assembly after a restart; a deployed app revision or a
+ * changed destination configuration counts as changed input. Failed
  * refreshes stay pending and changes made while stopped remain observable.
  * TLDA_PREVIEW_PUBLICATION_DESTINATION selects the prepared file installer;
  * it reads current accepted members through the configured server and its
@@ -24,6 +25,9 @@
  *
  * Usage: node bin/preview-integration-watch.mjs [--once] [--interval <s>]
  */
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { boundPreviewIntegrationOptions, previewSelectionRefusal, readPreviewSelection, recordPreviewBlocked, runPreviewIntegration } from '../server/lib/preview-integration.mjs'
@@ -64,6 +68,14 @@ async function main(argv) {
       ...(!currentSources.publishPrepared ? [['TLDA_PREVIEW_HOST', host]] : [])]) {
     if (!value) throw new Error(`preview-integration-watch requires ${label}`)
   }
+  // What assembles the tree: this checkout's revision and the destination
+  // configuration files it reads (an absent one is recorded as absent).
+  const appIdentity = {
+    revision: execFileSync('git', ['-C', CHECKOUT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+    configuration: [configDir, process.env.TLDA_PREVIEW_PUBLICATION_DESTINATION].filter(Boolean)
+      .flatMap(dir => ['daemon.yaml', 'server.yaml'].map(file => join(dir, file)))
+      .map(path => [path, existsSync(path) ? createHash('sha256').update(readFileSync(path)).digest('hex') : null]),
+  }
   const base = {
     courseDir, projectsDir, storeRoot, staticDir,
     distDir: join(CHECKOUT, 'dist'), configDir,
@@ -76,7 +88,7 @@ async function main(argv) {
     try {
       const selection = await readPreviewSelection({ courseDir, courseProject, ...currentSources })
       const result = await runPreviewIntegration({ ...base, ...selection,
-        publishPrepared: currentSources.publishPrepared || null, selectionChangeOnly: !once })
+        publishPrepared: currentSources.publishPrepared || null, selectionChangeOnly: !once, appIdentity })
       console.log(`[preview-integration-watch] pass: ${result.delivered ? `delivered ${result.files} file(s)` : result.reason}`
         + (result.skipped?.length ? ` (${result.skipped.length} member(s) skipped)` : ''))
     } catch (error) {
