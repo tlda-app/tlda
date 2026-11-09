@@ -191,7 +191,7 @@ import { isPlanModeResponse, planModeResponseKey } from './lib/plan-mode-respons
 import { SpawnBounceError, SpawnLibrarian, resolveSpawnCollision } from '../shared/spawn-librarian.ts'
 import { MailboxLibrarian } from '../shared/mailbox-librarian.ts'
 import { trimTerminalSeedBlankRows } from '../shared/terminal-seed.mjs'
-import { partialSkillReadSummaries, recordPartialSkillReads } from '../shared/partial-skill-reads.mjs'
+import { partialSkillReadSummaries, recordPartialSkillReads, skillReadRanges } from '../shared/partial-skill-reads.mjs'
 import { daemonAddress } from '../shared/agent-move-target.mjs'
 import { readBuildInfo } from './lib/build-info.mjs'
 import { resolveTimerParticipants, timerDeliveryFailureResult, timerTerminalInputFailureResult } from './lib/timer-routing.mjs'
@@ -5168,6 +5168,13 @@ app.get('/api/education/check/:agentId', async (req, res) => {
   const source = req.query.source || ''
   const name = req.query.name || ''
   const command = req.query.command || ''
+  let skillReads
+  if (req.query.skill_reads !== undefined) {
+    try { skillReads = JSON.parse(req.query.skill_reads) } catch {
+      return res.status(400).json({ error: 'skill_reads must be a JSON array of observed file ranges.' })
+    }
+    if (!Array.isArray(skillReads)) return res.status(400).json({ error: 'skill_reads must be a JSON array of observed file ranges.' })
+  }
   if (tool && _qualRules.length > 0) {
     const input = {}
     if (file) input.file_path = file
@@ -5176,7 +5183,7 @@ app.get('/api/education/check/:agentId', async (req, res) => {
     if (source) input.source = source
     if (name) input.name = name
     if (command) input.command = command
-    await checkQualifications(agentId, tool, file, input)
+    await checkQualifications(agentId, tool, file, input, skillReads)
   }
 
   // Return any owed skill(s). The block is STICKY: checkQualifications above
@@ -11424,8 +11431,8 @@ async function qualTrackRead(agentId, key) {
   }
 }
 
-async function qualTrackPartialSkillReads(agentId, command) {
-  const completed = recordPartialSkillReads(_qualAgentPartialSkillReads, agentId, command)
+async function qualTrackPartialSkillReads(agentId, command, ranges) {
+  const completed = recordPartialSkillReads(_qualAgentPartialSkillReads, agentId, command, null, { ranges })
   for (const rec of completed) {
     await qualTrackRead(rec.agentId, rec.filePath)
     await qualTrackRead(rec.agentId, rec.skillKey)
@@ -11486,7 +11493,7 @@ function qualToolConditionMet(condition, input) {
   return false
 }
 
-async function checkQualifications(agentId, tool, arg, input) {
+async function checkQualifications(agentId, tool, arg, input, readRanges) {
   if (_qualRules.length === 0 || !fleetStore) return
 
   const reads = _qualAgentReads.get(agentId) || new Set()
@@ -11501,7 +11508,11 @@ async function checkQualifications(agentId, tool, arg, input) {
   const isFileRead = tool === 'Read' || toolBase === 'read_file'
   const summonSource = input?.source || input?.skill || input?.name || ''
   const isSummonLoad = (toolReadNorm.includes('summon') || toolBase === 'load') && toolBase !== 'read_file' && summonSource
-  if (tool === 'Bash' && input?.command) await qualTrackPartialSkillReads(agentId, input.command)
+  const ranges = Array.isArray(readRanges) ? readRanges.filter(r =>
+    r && typeof r.filePath === 'string' && /^skill:[\w][\w.:-]*$/.test(r.skillKey)
+      && [r.start, r.end, r.totalLines].every(Number.isInteger)
+      && r.start > 0 && r.totalLines >= 0 && r.end >= 0 && r.end <= r.totalLines) : skillReadRanges(tool, input || {})
+  if (ranges.length) await qualTrackPartialSkillReads(agentId, input?.command || tool, ranges)
   if ((isFileRead || tool === 'Skill') && input) {
     if (isFileRead) {
       const fp = input.file_path || input.path || arg || ''
@@ -12055,7 +12066,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       await reportDaemonEventFailure(msg, 'activity-write', e)
       throw e
     }
-    if (!historical) await checkQualifications(agent_id, tool, arg, input)
+    if (!historical) await checkQualifications(agent_id, tool, arg, input, msg.skill_reads)
     return
   }
 

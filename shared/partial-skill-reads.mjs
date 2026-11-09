@@ -26,6 +26,11 @@ function shellWords(command) {
       quote = ch
       continue
     }
+    if (ch === '\n') {
+      if (cur) { words.push(cur); cur = '' }
+      words.push(';')
+      continue
+    }
     if (/\s/.test(ch)) {
       if (cur) { words.push(cur); cur = '' }
       continue
@@ -45,6 +50,7 @@ function normalizePath(filePath, cwd = process.cwd()) {
   const raw = String(filePath || '')
   if (!raw) return ''
   if (raw.startsWith('~/')) return path.join(process.env.HOME || '', raw.slice(2))
+  if (/^\$(?:HOME\/|\{HOME\}\/)/.test(raw)) return raw.replace(/^\$(?:HOME|\{HOME\})/, process.env.HOME || '')
   return path.resolve(cwd || process.cwd(), raw)
 }
 
@@ -150,11 +156,16 @@ export function parsePartialSkillReadCommand(command, options = {}) {
   const ranges = []
   for (let i = 0; i < words.length; i++) {
     const tool = path.basename(words[i])
-    if (tool !== 'sed' && tool !== 'head' && tool !== 'tail') continue
+    if (!['sed', 'head', 'tail', 'cat'].includes(tool)) continue
+    if (tool === 'cat' && i > 0 && ![';', '&'].includes(words[i - 1])) continue
     const segment = [tool]
-    for (let j = i + 1; j < words.length && words[j] !== ';' && words[j] !== '|' && words[j] !== '&'; j++) {
+    let j = i + 1
+    for (; j < words.length && words[j] !== ';' && words[j] !== '|' && words[j] !== '&'; j++) {
       segment.push(words[j])
     }
+    // A pipe or redirection does not show the complete file to the agent.
+    if (tool === 'cat' && (words[j] === '|' || segment.some(w => /[<>]/.test(w)))) continue
+    if (tool === 'cat' && segment.slice(1).some(w => w.startsWith('-') && w !== '--' && !/^-[AbeEnstTuv]+$/.test(w))) continue
     const candidateFiles = segment.slice(1).filter(w => !w.startsWith('-')).map(w => normalizePath(w, cwd))
     for (const filePath of candidateFiles) {
       const skillKey = skillKeyFromSkillMdPath(filePath)
@@ -165,7 +176,9 @@ export function parsePartialSkillReadCommand(command, options = {}) {
         ? parseSedRange(segment, totalLines, cwd)
         : tool === 'head'
           ? parseHeadRange(segment, totalLines, cwd)
-          : parseTailRange(segment, totalLines, cwd)
+          : tool === 'tail'
+            ? parseTailRange(segment, totalLines, cwd)
+            : [{ filePath, start: 1, end: totalLines }]
       for (const range of parsed) {
         if (range.filePath !== filePath) continue
         ranges.push({ ...range, skillKey, totalLines })
@@ -173,6 +186,22 @@ export function parsePartialSkillReadCommand(command, options = {}) {
     }
   }
   return ranges
+}
+
+// Resolve on the machine holding the skill. The server may run on another host.
+export function skillReadRanges(tool, input = {}, options = {}) {
+  if (tool === 'Bash') return parsePartialSkillReadCommand(input.command, options)
+  const base = String(tool || '').replace(/^mcp__/, '').replace(/__/g, '/').split('/').pop()
+  if (tool !== 'Read' && base !== 'read_file') return []
+  const filePath = normalizePath(input.file_path || input.path, options.cwd)
+  const skillKey = skillKeyFromSkillMdPath(filePath)
+  if (!skillKey) return []
+  try {
+    const totalLines = lineCount(filePath)
+    const start = parsePositiveInt(input.offset) || 1
+    const limit = parsePositiveInt(input.limit)
+    return [{ filePath, skillKey, totalLines, start, end: limit ? Math.min(totalLines, start + limit - 1) : totalLines }]
+  } catch { return [] }
 }
 
 function coversWholeFile(ranges, totalLines) {
@@ -227,7 +256,7 @@ export function partialSkillReadSummaries(partialReadsByAgent, agentId) {
 export function recordPartialSkillReads(partialReadsByAgent, agentId, command, onComplete, options = {}) {
   if (!agentId || !command) return []
   const completed = []
-  for (const range of parsePartialSkillReadCommand(command, options)) {
+  for (const range of options.ranges ?? parsePartialSkillReadCommand(command, options)) {
     const key = `${agentId}\0${range.filePath}`
     let rec = partialReadsByAgent.get(key)
     if (!rec) {

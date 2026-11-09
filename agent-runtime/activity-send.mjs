@@ -1,3 +1,5 @@
+import { skillReadRanges } from '../shared/partial-skill-reads.mjs'
+
 export function activityEventMessage(agentId, evt) {
   const daemonSentAtMs = Date.now()
   const daemonReceivedAtMs = evt.daemonReceivedAtMs == null || evt.daemonReceivedAtMs === ''
@@ -10,6 +12,7 @@ export function activityEventMessage(agentId, evt) {
     tool: evt.tool,
     arg: evt.arg || '',
     input: evt.input || null,
+    ...(!evt.historical ? { skill_reads: skillReadRanges(evt.tool, evt.input || {}, { cwd: evt.input?.workdir || evt.input?.cwd }) } : {}),
     ts: evt.ts,
     daemon_received_at: evt.daemonReceivedAt || (finiteDaemonReceivedAtMs != null ? new Date(finiteDaemonReceivedAtMs).toISOString() : null),
     daemon_received_at_ms: finiteDaemonReceivedAtMs,

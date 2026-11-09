@@ -16,6 +16,7 @@ import { homedir } from 'os'
 import http from 'http'
 import https from 'https'
 import { getFleetServerUrl } from '../shared/config.mjs'
+import { skillReadRanges } from '../shared/partial-skill-reads.mjs'
 
 const FLEET_ID = process.env.FLEET_ID
 if (!FLEET_ID) process.exit(0)
@@ -51,11 +52,6 @@ const toolName = hookInput.tool_name || ''
 const toolInput = hookInput.tool_input || {}
 const filePath = toolInput.file_path || toolInput.path || ''
 
-function skillNameFromReadPath(p) {
-  const m = String(p || '').match(/[/\\]skills[/\\]([^/\\]+)[/\\]SKILL\.md$/)
-  return m?.[1] || ''
-}
-
 function httpGet(url, { timeoutMs = 1000 } = {}) {
   const mod = url.startsWith('https') ? https : http
   return new Promise((resolve) => {
@@ -76,6 +72,8 @@ if (toolName) params.set('tool', toolName)
 if (filePath) params.set('file', filePath)
 if (toolName === 'Skill' && toolInput.skill) params.set('skill', toolInput.skill)
 if (toolName === 'Bash' && toolInput.command) params.set('command', toolInput.command)
+const skillReads = skillReadRanges(toolName, toolInput, { cwd: hookInput.cwd })
+if (skillReads.length) params.set('skill_reads', JSON.stringify(skillReads))
 if (toolName === 'mcp__tlda__chat' && toolInput.message) {
   params.set('content', String(toolInput.message).slice(0, 4000))
 }
@@ -84,7 +82,7 @@ const url = `${SERVER}/api/education/check/${encodeURIComponent(FLEET_ID)}${qs ?
 
 // Read/Skill: tracking only, never block.
 if (toolName === 'Read') {
-  if (!skillNameFromReadPath(filePath)) process.exit(0)
+  if (!skillReads.length && !/[/\\]skills[/\\][^/\\]+[/\\]SKILL\.md$/.test(filePath)) process.exit(0)
   await httpGet(url, { timeoutMs: 10000 })
   process.exit(0)
 }

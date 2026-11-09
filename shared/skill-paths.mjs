@@ -1,5 +1,7 @@
 import os from 'os'
 import path from 'path'
+import fs from 'fs'
+import { parse as parseYaml } from 'yaml'
 
 export const SHARED_FLEET_SKILLS_DIR = path.join(os.homedir(), 'work', 'dot-claude', 'skills')
 
@@ -43,6 +45,20 @@ export function skillNameFromSkillMdPath(filePath) {
   for (const base of bases) {
     const name = skillNameFromBase(abs, base)
     if (name) return name
+  }
+  const generated = path.join(home, '.tlda', 'configs') + path.sep
+  if (abs.startsWith(generated)) {
+    const match = abs.slice(generated.length).match(/^[^/]+\/[^/]+\/skills\/([^/]+)\/SKILL\.md$/)
+    if (match) return match[1]
+  }
+  const refs = normalizePath(process.env.TLDA_INBOX_REFS_DIR || path.join(home, '.config', 'tlda', 'inbox-refs'))
+  const relative = path.relative(refs, abs)
+  if (/^[^/]+\/\d{4}-\d{2}-\d{2}\/event-[^/]+\/SKILL\.md$/.test(relative)) {
+    try {
+      const front = fs.readFileSync(abs, 'utf8').match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+      const name = front && parseYaml(front[1])?.name
+      return typeof name === 'string' && /^[\w][\w.:-]*$/.test(name) ? name : null
+    } catch { return null }
   }
   return skillNameFromAgentsSkills(abs)
 }
