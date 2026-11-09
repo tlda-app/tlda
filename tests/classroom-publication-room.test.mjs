@@ -116,7 +116,7 @@ test('retained membership authorizes one published common room without registeri
   const previousToken = process.env.TLDA_TOKEN_AGENT
   process.env.TLDA_TOKEN_AGENT = randomUUID()
   t.after(() => { if (previousToken === undefined) delete process.env.TLDA_TOKEN_AGENT; else process.env.TLDA_TOKEN_AGENT = previousToken })
-  const backend = createClassroomBackend({ database, filesRoot, roomsRoot: filesRoot,
+  const backend = createClassroomBackend({ database, filesRoot, roomsRoot: filesRoot, clientLogFile: join(root, 'client.log'),
     readerUrls: ['https://reader.example/'], publicationManifestPath: path })
   t.after(() => backend.close())
   const { store, app, server, files } = backend

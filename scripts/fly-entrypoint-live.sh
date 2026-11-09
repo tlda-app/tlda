@@ -326,6 +326,7 @@ if [ "$TLDA_SERVER_ENTRY" = "classroom" ]; then
   export TLDA_CLASSROOM_DB="${TLDA_CLASSROOM_DB:-/root/.config/tlda/classroom.db}"
   export TLDA_CLASSROOM_FILES_DIR="${TLDA_CLASSROOM_FILES_DIR:-$PERSIST/projects}"
   export TLDA_CLASSROOM_ROOMS_DIR="${TLDA_CLASSROOM_ROOMS_DIR:-$PERSIST/data}"
+  export TLDA_CLASSROOM_CLIENT_LOG="${TLDA_CLASSROOM_CLIENT_LOG:-$PERSIST/classroom-client.log}"
   # The installed private declaration is the reader authority for both entries.
   # Assignment must propagate parser failure rather than export masking it.
   TLDA_CLASSROOM_READER_URLS="$(node --input-type=module -e '

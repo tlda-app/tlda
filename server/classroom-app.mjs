@@ -1,3 +1,4 @@
+import { createClientLogHandler } from './lib/client-log-sink.mjs'
 import express from 'express'
 import { createServer } from 'node:http'
 import { WebSocketServer } from 'ws'
@@ -27,8 +28,8 @@ import { retainedRecordingSvg } from './lib/classroom-recorded-svg.mjs'
 import { classroomCommonRoomCourse } from './lib/classroom-publication-course.mjs'
 
 /** A Classroom-only process: explicit storage, existing persons and room schema. */
-export function createClassroomBackend({ database, filesRoot, roomsRoot, readerUrls = [], buildInfoPath, publicationManifestPath = null }) {
-  for (const [key, value] of Object.entries({ database, filesRoot, roomsRoot })) {
+export function createClassroomBackend({ database, filesRoot, roomsRoot, clientLogFile, readerUrls = [], buildInfoPath, publicationManifestPath = null }) {
+  for (const [key, value] of Object.entries({ database, filesRoot, roomsRoot, clientLogFile })) {
     if (typeof value !== 'string' || !isAbsolute(value)) throw new Error(`Classroom requires an explicit absolute ${key}`)
   }
   if (publicationManifestPath !== null && (typeof publicationManifestPath !== 'string' || !isAbsolute(publicationManifestPath))) {
@@ -48,6 +49,10 @@ export function createClassroomBackend({ database, filesRoot, roomsRoot, readerU
   app.locals.classroomFrontendEntry = 'app.html'
   app.locals.classroomSubmissionFiles = createClassroomSubmissionFiles(files.projectDir)
   app.use(classroomReaderCors(app.locals.classroomReaderUrls))
+  // The Classroom front end and its published pages report their faults here,
+  // the one back end they are configured with. Anyone reading a page may
+  // report; entries are size-limited per request and the file rotates.
+  app.post('/api/log', express.json({ limit: '256kb', type: ['application/json', 'text/plain'] }), createClientLogHandler({ clientLogFile }))
   app.use(express.json({ limit: '50mb' }))
   const principalFor = req => (app.locals.resolveClassroomPrincipal || classroomPrincipal)(req, store)
   const roomAccess = (req, roomId) => {

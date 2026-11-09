@@ -38,7 +38,7 @@ test('independent Classroom receives a real hand-in and refuses other persons wi
   const previousToken = process.env.TLDA_TOKEN_AGENT
   process.env.TLDA_TOKEN_AGENT = randomUUID()
   t.after(() => { if (previousToken == null) delete process.env.TLDA_TOKEN_AGENT; else process.env.TLDA_TOKEN_AGENT = previousToken })
-  const backend = createClassroomBackend({ database, filesRoot, roomsRoot: filesRoot,
+  const backend = createClassroomBackend({ database, filesRoot, roomsRoot: filesRoot, clientLogFile: join(root, 'client.log'),
     readerUrls: ['https://reader.example/'],
     buildInfoPath: join(root, 'missing-build-info.json') })
   t.after(() => backend.close())

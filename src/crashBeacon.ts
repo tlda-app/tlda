@@ -82,15 +82,18 @@ function beacon(report: CrashReport) {
   try {
     const body = JSON.stringify(payload)
     const url = clientLogUrl()
+    // A cross-origin beacon must carry a CORS-safelisted type; the Classroom
+    // back end reads a text body as JSON.
+    const type = /^https?:/.test(url) ? 'text/plain' : 'application/json'
     if (navigator.sendBeacon) {
-      const ok = navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))
+      const ok = navigator.sendBeacon(url, new Blob([body], { type }))
       if (ok) return
     }
     // sendBeacon refuses over its queue limit; keepalive is the same promise on
     // the fetch path and survives unload too.
     void fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': type },
       body,
       keepalive: true,
     }).catch(() => {

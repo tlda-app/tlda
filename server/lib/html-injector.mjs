@@ -37,7 +37,21 @@ const FAULT_BEACON_SCRIPT = `
     return s.length > MAX_FIELD ? s.slice(0, MAX_FIELD) + '…[+' + (s.length - MAX_FIELD) + ']' : s;
   }
 
-  // sendBeacon survives a dying page; keepalive fetch is the fallback.
+  // A published page framed by its reader reports to the back end the reader
+  // is configured with, never to the page's own host; with no back end
+  // configured the report goes to the console. A served page uses its server.
+  function endpoint() {
+    try {
+      var config = window.parent !== window && window.parent.__TLDA_CONFIG__;
+      if (config && config.pages === 'files') return config.database && config.database.http ? config.database.http + '/api/log' : null;
+    } catch (e) {
+      // A cross-origin parent is not a reader of this page.
+    }
+    return '/api/log';
+  }
+
+  // sendBeacon survives a dying page; keepalive fetch is the fallback. A
+  // cross-origin beacon must carry a CORS-safelisted type, so it goes as text.
   function send(ns, msg, data) {
     var payload = {
       ts: new Date().toISOString(),
@@ -54,11 +68,14 @@ const FAULT_BEACON_SCRIPT = `
     };
     try {
       var body = JSON.stringify(payload);
+      var url = endpoint();
+      if (!url) { console.error('[doc-health]', payload); return; }
+      var type = /^https?:/.test(url) ? 'text/plain' : 'application/json';
       if (navigator.sendBeacon &&
-          navigator.sendBeacon('/api/log', new Blob([body], { type: 'application/json' }))) return;
-      fetch('/api/log', {
+          navigator.sendBeacon(url, new Blob([body], { type: type }))) return;
+      fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': type },
         body: body,
         keepalive: true,
       }).catch(function () {

@@ -15,6 +15,7 @@ entry in the normal runtime declaration:
 | `TLDA_CLASSROOM_DB` | Absolute filename of the existing Classroom SQLite database. |
 | `TLDA_CLASSROOM_FILES_DIR` | Absolute existing document-file root, containing received archives and legacy output/recordings directories. |
 | `TLDA_CLASSROOM_ROOMS_DIR` | Absolute existing room root, containing sync snapshots and compressed changelogs. It may equal the document-file root. |
+| `TLDA_CLASSROOM_CLIENT_LOG` | Absolute filename for fault and log reports from the Classroom front end and published pages, received at `POST /api/log`. It rotates by size. |
 | `PORT` | Explicit listening port, from 1 through 65535. |
 | `HOST` | Listening interface; defaults to loopback. |
 | `TLDA_CLASSROOM_READER_URLS` | JSON array of existing approved HTTPS reader bases ending in `/`. Defaults to `[]`, disabling cross-origin reader sessions. |
