@@ -309,6 +309,13 @@ export function createBuildQueue({
       await relays
       if (!running.delete(row.id)) return
       activeCount = Math.max(0, activeCount - 1)
+      // The server is stopping, not the build failing. Its row stays running
+      // in the store, which is what recovery at the next start re-runs; a
+      // killed row would never build again.
+      if (cancelled && job.cancelReason === 'server-shutdown') {
+        console.log(`[build-queue] ${job.name}: the server is stopping before ${job.sourceRevision} finished; it builds again at the next start`)
+        return
+      }
       // A build whose executor went away (a deploy stops the executor and the
       // server together, and the server used to record the build failed in the
       // second before it stopped) did not fail. Put it back as recovery at
@@ -544,7 +551,7 @@ export function createBuildQueue({
 
   async function killAllDispatchedBuilds() {
     shuttingDown = true
-    for (const job of running.values()) job.cancel()
+    for (const job of running.values()) job.cancel('server-shutdown')
   }
 
   async function removeProject(project) {

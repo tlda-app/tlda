@@ -54,3 +54,43 @@ test('a process restart replays the same keyed job without resampling or rotatin
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('a build running when the server shuts down builds again at the next start', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-build-queue-shutdown-'))
+  const path = join(dir, 'queue.sqlite')
+  try {
+    const dispositions = []
+    const firstStore = new BuildQueueStore(path)
+    const first = createBuildQueue({
+      store: firstStore,
+      getProjectsDir: () => dir,
+      random: () => 0.5,
+      recordDisposition: async (job, state) => { dispositions.push({ revision: job.sourceRevision, state }) },
+      transport: {
+        start(job, handlers) {
+          return { cancel() { setImmediate(() => handlers.onExit(null, 'SIGTERM', '')) } }
+        },
+      },
+    }, { maxConcurrency: 1 })
+    await first.admitBuild('paper', { revision: 'revision-a', daemonId: 'daemon-a', branch: 'main' })
+    await first.killAllDispatchedBuilds()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.deepEqual(dispositions, [], 'a server shutdown is not a build outcome')
+    assert.equal(firstStore.get('paper', 'revision-a').state, 'running')
+    firstStore.close()
+
+    const restarted = []
+    const secondStore = new BuildQueueStore(path)
+    const second = createBuildQueue({
+      store: secondStore,
+      getProjectsDir: () => dir,
+      random: () => { throw new Error('recovery must not resample') },
+      transport: { start(job) { restarted.push(job.sourceRevision); return { cancel() {} } } },
+    }, { maxConcurrency: 1 })
+    await second.recover()
+    assert.deepEqual(restarted, ['revision-a'])
+    secondStore.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
