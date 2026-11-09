@@ -1968,10 +1968,15 @@ export function __museWakeLoopDrainedForTest() {
   return museWakeLoopDrained();
 }
 
-const AGY_NOTIFY_TYPE_TIMEOUT_MS = 10000;
+const AGY_NOTIFY_TYPE_TIMEOUT_MS = 5000;
 const AGY_NOTIFY_SUBMIT_TIMEOUT_MS = 15000;
 const AGY_NOTIFY_POLL_INTERVAL_MS = 500;
 const AGY_NOTIFY_SUBMIT_ATTEMPTS = 3;
+// How many times the broker shows one agy notice before giving up on it.
+// Each showing pastes and presses Enter; a notice that cannot be confirmed
+// after these is recorded as undelivered rather than retried forever. The
+// mail itself stays in inbox().
+export const AGY_NOTIFY_DELIVERIES = 3;
 // A long single line parked in agy's composer is unsubmittable (measured:
 // neither Enter nor Meta+Enter submits 855 chars, settled or digesting),
 // so a notification past this length cannot be delivered. Fail fast and
@@ -1979,78 +1984,72 @@ const AGY_NOTIFY_SUBMIT_ATTEMPTS = 3;
 // (120-char preview plus wrapper).
 const AGY_NOTIFY_MAX_CHARS = 400;
 
-// agy's composer is the last `>`-led line; submitted text scrolls above it
-// as `>`-led transcript, so the probe must be read off THIS line, not the
+// agy's composer is the last `>`-led line plus its wrapped continuation,
+// down to the rule beneath it; submitted text scrolls above it as
+// `>`-led transcript, so the probe must be read off this region, not the
 // whole pane (the muse rule, same reason).
-function agyComposerLine(paneText) {
+function agyComposerRegion(paneText) {
   const lines = String(paneText || '').split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (/^\s*>/.test(lines[i])) return lines[i];
+    if (!/^\s*>/.test(lines[i])) continue;
+    const region = [lines[i]];
+    for (let j = i + 1; j < lines.length && !/^\s*─{10,}/.test(lines[j]); j++) region.push(lines[j]);
+    return region.join('\n');
   }
   return null;
 }
 
-function agyComposerEmpty(composer) {
-  return composer !== null && composer.replace(/^\s*>/, '').trim() === '';
+// The composer may already hold text and wraps a long line, so the probe
+// is the notice's tail compared with whitespace removed.
+function agyProbe(line) {
+  return line.replace(/\s+/g, '').slice(-24);
 }
 
-function agyProbe(line) {
-  return line.slice(0, 32);
+function agyRegionHas(region, probe) {
+  return region !== null && region.replace(/\s+/g, '').includes(probe);
 }
 
 async function waitForAgyPane(sessionName, timeoutMs, predicate) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const pane = await tmuxCapturePane(sessionName);
-    if (predicate(pane)) return true;
-    if (Date.now() >= deadline) return false;
+    if (predicate(pane)) return { ok: true, pane };
+    if (Date.now() >= deadline) return { ok: false, pane };
     await new Promise(resolve => setTimeout(resolve, AGY_NOTIFY_POLL_INTERVAL_MS));
   }
 }
 
-// The composer is shared with a live human and with the next notice, so
-// a notice goes in only when the composer is empty, and is never retyped
-// on top of anything. Typing into a non-empty composer is how app-chief
-// wedged on 2026-11-08: a notice left unsubmitted was followed by its own
-// broker redelivery every 30s, each one appended, until the composer held
-// thousands of lines no Enter could submit. Declining here hands the
-// notice back to the broker; the mail itself waits in inbox().
-//
-// The line goes in as one bracketed paste. `send-keys -l` arrives as
-// keystrokes that agy digests a few characters at a time on a busy pane,
-// and an Enter landing mid-digestion is lost. agy 1.5.3 queues a
-// submission made mid-turn and runs it after, so a running turn is not a
-// reason to wait; the composer emptying is the proof the Enter landed.
+// The line goes in as one bracketed paste and is submitted with Enter,
+// whatever the composer held: `send-keys -l` arrives as keystrokes that
+// agy digests a few characters at a time on a busy pane, which made
+// delivery slow. agy 1.5.3 queues a submission made mid-turn and runs it
+// after, so a running turn is not a reason to wait; the probe leaving the
+// composer is the proof the Enter landed. Failing that, the error carries
+// what the composer showed and the broker tries a bounded number of times
+// (AGY_NOTIFY_DELIVERIES).
 async function tmuxSubmitTextVerifiedAgy(sessionName, text) {
   const line = String(text || '').replace(/\s*\n\s*/g, ' · ').trim();
   if (!line) return false;
   if (line.length > AGY_NOTIFY_MAX_CHARS) {
     throw new Error(`refusing to notify ${sessionName} with ${line.length} chars: long single lines are unsubmittable in agy's composer`);
   }
-  const composer = agyComposerLine(await tmuxCapturePane(sessionName));
-  if (!agyComposerEmpty(composer)) {
-    process.stderr.write(`[fleet-channel] agy composer in ${sessionName} is ${composer === null ? 'not showing' : `holding text (${JSON.stringify(composer.slice(0, 80))})`}; not typing over it\n`);
-    return false;
-  }
   const probe = agyProbe(line);
   const buffer = `tlda-notice-${process.pid}`;
   execFileSync('tmux', ['set-buffer', '-b', buffer, '--', line], { timeout: 5000 });
   execFileSync('tmux', ['paste-buffer', '-p', '-d', '-b', buffer, '-t', sessionName], { timeout: 5000 });
-  if (!await waitForAgyPane(sessionName, AGY_NOTIFY_TYPE_TIMEOUT_MS, pane => {
-    const composer = agyComposerLine(pane);
-    return composer !== null && composer.includes(probe);
-  })) {
-    throw new Error(`pasted text never reached the prompt in ${sessionName}; not sending Enter blindly`);
-  }
-  for (let attempt = 1; ; attempt++) {
+  // Give the paste a moment to render so the Enter does not land before it.
+  await waitForAgyPane(sessionName, AGY_NOTIFY_TYPE_TIMEOUT_MS, pane => agyRegionHas(agyComposerRegion(pane), probe));
+  let last = null;
+  for (let attempt = 1; attempt <= AGY_NOTIFY_SUBMIT_ATTEMPTS; attempt++) {
     execFileSync('tmux', ['send-keys', '-t', sessionName, 'Enter'], { timeout: 5000 });
-    if (await waitForAgyPane(sessionName, AGY_NOTIFY_SUBMIT_TIMEOUT_MS, pane => {
-      const composer = agyComposerLine(pane);
-      return composer !== null && !composer.includes(probe);
-    })) return true;
-    if (attempt >= AGY_NOTIFY_SUBMIT_ATTEMPTS) break;
+    last = await waitForAgyPane(sessionName, AGY_NOTIFY_SUBMIT_TIMEOUT_MS, pane => {
+      const region = agyComposerRegion(pane);
+      return region !== null && !agyRegionHas(region, probe);
+    });
+    if (last.ok) return true;
   }
-  throw new Error(`notification still sitting in the prompt in ${sessionName} after ${AGY_NOTIFY_SUBMIT_ATTEMPTS} Enters; refusing to report it delivered`);
+  const region = agyComposerRegion(last.pane);
+  throw new Error(`notification not confirmed submitted in ${sessionName} after ${AGY_NOTIFY_SUBMIT_ATTEMPTS} Enters; composer showed ${region === null ? 'no `>` line' : JSON.stringify(region.slice(-300))}`);
 }
 
 function submitNotificationIntoAgyPane(content) {
@@ -7459,6 +7458,10 @@ async function ensureBrokerInbox() {
     // listener; it is handed back and shown again (see `_clientListedTools`).
     heard: () => _clientHasRequested || !claudeHarness(),
     log: line => process.stderr.write(line + '\n'),
+    ...(harnessKindFromEnv() === 'agy' ? {
+      maxFailedDeliveries: AGY_NOTIFY_DELIVERIES,
+      gaveUp: ({ text, attempts, error }) => logEvent({ type: 'notice-undelivered', agent: agentId, harness: 'agy', tmuxSession: process.env.FLEET_TMUX_SESSION || null, attempts, text, error }),
+    } : {}),
   });
   _brokerInbox = inbox;
   _brokerInboxAgentId = agentId;

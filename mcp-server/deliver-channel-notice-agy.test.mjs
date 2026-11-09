@@ -157,7 +157,7 @@ test('a pane that never submits fails loudly instead of reporting delivery', { s
     await withEnv('agy', session, async () => {
       await assert.rejects(
         () => deliverChannelNotice(NOTICE, { event_type: 'chat' }),
-        /still sitting in the prompt/,
+        /not confirmed submitted/,
       )
     })
   } finally {
@@ -181,22 +181,21 @@ test('a long notification is refused before anything is typed', { skip: skipWith
   }
 })
 
-// app-chief, 2026-11-08: an unsubmitted notice stayed in the composer and
-// every 30s broker redelivery was appended to it, until the composer held
-// thousands of lines. A composer holding anything is declined untouched.
-test('a notification is declined, not appended, when the composer already holds text', { skip: skipWithoutTmux }, async () => {
+// Text already in the composer (a stray character, a draft) does not hold
+// a notice back: it is pasted after the text and submitted with it.
+test('a notification is submitted even when the composer already holds text', { skip: skipWithoutTmux }, async () => {
   const session = `agy-notice-occupied-${process.pid}`
   execFileSync('tmux', [
     'new-session', '-d', '-s', session,
-    'sh', '-c', `printf '> 📬 Check your inbox(). You have an earlier notice'; sleep 30`,
+    'sh', '-c', `printf '> leftover draft '; read line; echo "${PANE_MARKER}$line"; printf '> '; sleep 30`,
   ], { timeout: 5000 })
   execFileSync('sleep', ['0.3'])
   try {
     await withEnv('agy', session, async () => {
       const delivered = await deliverChannelNotice(NOTICE, { event_type: 'chat' })
-      assert.equal(delivered, false)
+      assert.equal(delivered, true)
     })
-    assert.doesNotMatch(capture(session), /agy channel notice/, 'nothing was typed over the existing text')
+    assert.match(capture(session), new RegExp(`${PANE_MARKER}.*agy channel notice`))
   } finally {
     killPane(session)
   }

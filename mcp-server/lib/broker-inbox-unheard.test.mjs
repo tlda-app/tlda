@@ -103,3 +103,21 @@ test('a heard harness acknowledges the first showing', { skip, timeout: 60_000 }
   await sleep(3000)
   assert.equal(shown.length, 1)
 })
+
+test('a notice that keeps failing is given up after the bound and recorded, not redelivered forever', { skip, timeout: 60_000 }, async (t) => {
+  const agentId = 'fleet:bounded-failure'
+  const { wsUrl, publish } = await broker(t, agentId)
+  const shown = []
+  const gaveUp = []
+  const inbox = createBrokerInbox({
+    url: wsUrl, agentId, redeliverAfterFailureMs: 200, maxFailedDeliveries: 3,
+    surface: async () => { shown.push(Date.now()); throw new Error('pane would not take it') },
+    gaveUp: record => gaveUp.push(record),
+  })
+  t.after(() => inbox.stop())
+  await inbox.start()
+  publish('📬 Check your inbox().')
+  await sleep(4000)
+  assert.equal(shown.length, 3, 'three showings, then none')
+  assert.deepEqual(gaveUp, [{ text: '📬 Check your inbox().', attempts: 3, error: 'pane would not take it' }])
+})

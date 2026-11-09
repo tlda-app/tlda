@@ -46,6 +46,10 @@ export function createBrokerInbox({
   // gone with no error; its first tool call is the proof it listens.
   heard = () => true,
   unheardRetryDelaysMs = UNHEARD_RETRY_DELAYS_MS,
+  // How many failed showings before a notification is given up on and
+  // terminated, and what to record when that happens. Unbounded by default.
+  maxFailedDeliveries = Infinity,
+  gaveUp = () => {},
 }) {
   let nc = null
   let stopped = false
@@ -61,10 +65,19 @@ export function createBrokerInbox({
       return
     }
     let surfaced = false
+    let failure = 'the harness declined it'
     try {
       surfaced = await surface(payload)
     } catch (error) {
+      failure = error.message
       log(`[broker-inbox] could not show a notification (subject ${m.subject}): ${error.message}; redelivery in ${redeliverAfterFailureMs}ms`)
+    }
+    const attempts = m.info?.deliveryCount || 1
+    if (!surfaced && attempts >= maxFailedDeliveries) {
+      log(`[broker-inbox] gave up on a notification (subject ${m.subject}) after ${attempts} failed showings: ${failure}`)
+      try { gaveUp({ text: payload.text, attempts, error: failure }) } catch (error) { log(`[broker-inbox] could not record an undelivered notification: ${error.message}`) }
+      try { m.term() } catch (error) { if (!stopped) log(`[broker-inbox] could not terminate a notification (subject ${m.subject}): ${error.message}`) }
+      return
     }
     // After stop() the connection is closed and the broker will redeliver
     // whatever was not acknowledged; there is nothing to report.
