@@ -564,6 +564,14 @@ function beginVoiceSpan() {
   _span = { anchor, committed: _left || '', interimLen: 0 }
 }
 
+// Deepgram's interim is a separate word run from the committed text: every display
+// string built for it is `_left + ' ' + _interim`. The span edit is what actually
+// reaches the field, so it has to put that space in too, or the interim lands glued
+// to the last committed word ("abstractsome").
+function deepgramInterimSeparator(left, interim) {
+  return _backend === 'deepgram' && left && interim && !/\s$/.test(left) && !/^\s/.test(interim) ? ' ' : ''
+}
+
 // The single edit. Pure: give it the span and the buffers, it says what to change.
 function voiceSpanEdit(span, left, interim) {
   // If `left` no longer extends what we already wrote, the recognizer restarted
@@ -1563,7 +1571,7 @@ function fadeHud(delayMs = 2000) {
 // Enter Edit state — accept current textarea as ground truth, stop Chrome.
 // Safe to call multiple times (idempotent after first call per editing session).
 function currentVoiceCompositionText() {
-  return `${_left || ''}${_interim || ''}${_right || ''}`
+  return `${_left || ''}${deepgramInterimSeparator(_left, _interim)}${_interim || ''}${_right || ''}`
 }
 
 function describeEditTrigger(trigger) {
@@ -2110,7 +2118,7 @@ function fillTextarea(text) {
   // speech entry is where the span is normally established. If we arrive without
   // one, start it here rather than writing blind.
   if (!_span) beginVoiceSpan()
-  const edit = voiceSpanEdit(_span, _left || '', _interim || '')
+  const edit = voiceSpanEdit(_span, _left || '', deepgramInterimSeparator(_left, _interim) + (_interim || ''))
 
   // Until now the accumulator sinks — every voice note — delivered with no trace
   // at all: no record of what was handed over, and no COMMITTED TEXT LOST check,

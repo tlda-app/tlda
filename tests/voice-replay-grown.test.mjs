@@ -137,7 +137,7 @@ test('Deepgram eventless textarea echo cannot replay the interim on final', asyn
       speech_final: false,
     })
 
-    assert.equal(textarea.value, 'alphabeta')
+    assert.equal(textarea.value, 'alpha beta')
 
     __test.enterEdit()
     assert.equal(__test.state().state, 'speech')
