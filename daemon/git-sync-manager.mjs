@@ -1470,7 +1470,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       }
       // A staged addition outside the old closure has no watcher event. The
       // click must submit it explicitly and return that transaction's result.
-      const submission = await submit(project)
+      // It is the author's edit, so it says so: the server refuses a source
+      // push with no operation.
+      const submission = await submit(project, { explicitOperation: 'edit' })
       return { ...tracked, submission }
     }
     if (params.name === 'tlda') throw new Error('The tlda transport remote is not a project remote')
@@ -1481,7 +1483,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     if (operation === 'push') return remotes.push(params.name, branch, params.revision)
     if (operation === 'checkout') {
       const checkedOut = await remotes.checkout(params.name, branch, params.revision)
-      const submission = await submit(project)
+      const submission = await submit(project, { explicitOperation: 'edit' })
       return { ...checkedOut, submission }
     }
     throw new Error(`unsupported Git remote operation: ${operation || '(missing)'}`)
