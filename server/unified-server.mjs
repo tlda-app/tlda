@@ -97,7 +97,8 @@ import { initProjectStore, listProjects, readProject, updateProject, getProjects
 import { projectRevisionStatus } from './lib/source-lifecycle.mjs'
 import { createSourceGitStore } from './lib/source-git-store.mjs'
 import { sendDaemonHelloProjectHeads } from './lib/daemon-hello-project-heads.mjs'
-import { bookNeighboursForMember, configuredPrimaryBook, deriveBookCollections } from './lib/book-collections.mjs'
+import { bookNeighboursForMember, configuredPrimaryBook, deriveBookCollections, servedMemberTitle } from './lib/book-collections.mjs'
+import { unpostedDecks, withUnpostedDecks } from './lib/unposted-decks.mjs'
 import { courseLocationWarnings } from './lib/course-location-warning.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, describeStuckEntry, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner, staleSourceSyncEntries } from './lib/source-sync-conflicts.mjs'
 import { createSourceRoomDaemon, sourceRoomDaemonKey } from './lib/source-room-daemon.mjs'
@@ -6714,7 +6715,12 @@ app.use('/docs', async (req, res, next) => {
                 resolvedFile: relative(await fs.promises.realpath(outputRoot), solutionsPath || projectPath).split(sep).join('/'), bytes: rawPage, pages })
             }
             res.set(privatePageIdentityHeaders(capturePolicy))
-            const injected = injectBridge(html, `/docs/${name}/`, await ownWorkUrlFor(req, filePath), { privatePageCapture: capturePolicy })
+            // A course index lists its decks that no schedule row links yet.
+            const page = servedFilePath === 'index.html' && project.mainFile === 'index.qmd' && project.parentProject
+              ? withUnpostedDecks(html, unpostedDecks(html, await listProjects(), project.parentProject),
+                deck => servedMemberTitle(deck.name) || deck.title || deck.name)
+              : html
+            const injected = injectBridge(page, `/docs/${name}/`, await ownWorkUrlFor(req, filePath), { privatePageCapture: capturePolicy })
             res.type('html').send(injected)
             return
           }
