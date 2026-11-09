@@ -328,7 +328,7 @@ const isToolCallId = value => typeof value === 'string' && value.length > 0 && v
 // turn_context (turn identity, not an edge — task_started is the open edge),
 // item_completed (turn_id + item echo; the response_item pairs already bracket
 // tools, so counting both would double-report), and known token/session/world
-// metadata. New work clears completion; compaction and unknown shapes hold.
+// metadata. New work clears completion; unknown shapes hold.
 export function extractCodexStatusFacts(record) {
   let o = record
   if (typeof o === 'string') {
@@ -337,7 +337,9 @@ export function extractCodexStatusFacts(record) {
   if (!o || typeof o !== 'object') return null
   const ts = typeof o.timestamp === 'string' ? o.timestamp : null
   const p = o.payload && typeof o.payload === 'object' ? o.payload : null
-  if (o.type === 'compacted') return { ts, turn: 'unknown' }
+  // Compaction rewrites history inside the open turn; the turn's own
+  // task_complete still closes it, and open tools stay tracked.
+  if (o.type === 'compacted') return null
   if (!p) return ['session_meta', 'turn_context', 'world_state', 'token_usage_record'].includes(o.type)
     ? null : { ts, turn: 'unknown' }
 

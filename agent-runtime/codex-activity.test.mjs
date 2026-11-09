@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { harnessFactsToEnvelope, extractCodexStatusFacts } from './codex-activity.mjs'
+import { applyTranscriptStatusFacts, createTranscriptStatusState } from './transcript-status.mjs'
 import { EVIDENCE_SOURCE } from '../daemon/agent-evidence.mjs'
 
 const TS = '2026-09-28T04:00:25.907Z'
@@ -82,14 +83,13 @@ test('task edges without a turn id are not edges', () => {
   assert.equal(extractCodexStatusFacts({ timestamp: TS, type: 'event_msg', payload: { type: 'task_complete' } }).turn, 'unknown')
 })
 
-test('input, reasoning and message work clear completion; compaction and unknown outcomes hold', () => {
+test('input, reasoning and message work clear completion; unknown outcomes hold', () => {
   for (const record of [
     { type: 'event_msg', payload: { type: 'user_message' } },
     { type: 'response_item', payload: { type: 'reasoning' } },
     { type: 'response_item', payload: { type: 'message' } },
   ]) assert.equal(extractCodexStatusFacts({ timestamp: TS, ...record }).work, true)
   for (const record of [
-    { type: 'compacted', payload: {} },
     { type: 'event_msg', payload: { type: 'error' } },
     { type: 'event_msg', payload: { type: 'new-unknown-shape' } },
   ]) assert.equal(extractCodexStatusFacts({ timestamp: TS, ...record }).turn, 'unknown')
@@ -155,4 +155,19 @@ test('string input parses; undecodable values stay silent and a timestamped unkn
   assert.equal(extractCodexStatusFacts(null), null)
   assert.equal(extractCodexStatusFacts(42), null)
   assert.deepEqual(extractCodexStatusFacts({ timestamp: TS, type: 'event_msg' }), { ts: TS, turn: 'unknown' })
+})
+
+test('a turn compacted mid-way still closes on its own task_complete, unless a tool is open', () => {
+  const run = records => {
+    const status = createTranscriptStatusState()
+    for (const record of records) applyTranscriptStatusFacts(status, extractCodexStatusFacts({ timestamp: TS, ...record }))
+    return status.completed
+  }
+  const start = { type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-1' } }
+  const compacted = { type: 'compacted', payload: { message: '', replacement_history: [] } }
+  const complete = { type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-1' } }
+  assert.equal(run([start, compacted, { type: 'response_item', payload: { type: 'message' } }, complete]), true)
+  assert.equal(run([start, { type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'call-1' } },
+    compacted, complete]), false)
+  assert.equal(run([start, compacted, { type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-2' } }]), false)
 })
