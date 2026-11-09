@@ -107,3 +107,54 @@ test('a from_finalize result after an epoch advance is stamped with the current 
     assert.equal(messages.filter(m => m.type === 'transcript').length, 1)
   })
 })
+
+test('an interim released by the backstop does not make later epoch advances carry a dead epoch', async () => {
+  await withBridge(async ({ ws, messages, waitFor }) => {
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 1 }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 1)
+    ws.send(JSON.stringify({ type: 'start', carryBackstopMs: 50 }))
+
+    // An interim is outstanding when he sends; the recognizer never finalizes it.
+    ws.send(frame(1))
+    await waitFor(m => m.type === 'transcript' && m.text === 'held words')
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 2 }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 2)
+    await new Promise(r => setTimeout(r, 150)) // the backstop releases the carry
+
+    // Next send: nothing is outstanding now, so speech after it belongs to epoch 3.
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 3 }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 3)
+    ws.send(frame(2))
+    const fresh = await waitFor(m => m.type === 'transcript' && m.text === 'Fresh words.')
+    assert.equal(fresh.epoch, 3)
+  })
+})
+
+test('a start after a stop reconnects with epoch_ready for the current epoch', async () => {
+  await withBridge(async ({ ws, messages, waitFor, output }) => {
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 1 }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 1)
+    ws.send(JSON.stringify({ type: 'stop' }))
+    messages.length = 0
+    ws.send(JSON.stringify({ type: 'start' }))
+    await waitFor(m => m.type === 'status' && m.status === 'connected')
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 1)
+    assert.doesNotMatch(output.log, /SUPPRESSED \(stale transition\)/)
+  })
+})
+
+test('speech after an idle cutoff reconnects with epoch_ready and delivers the words that woke it', async () => {
+  await withBridge(async ({ ws, messages, waitFor, output }) => {
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 1 }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 1)
+    ws.send(JSON.stringify({ type: 'start', idleMs: 200 }))
+    await waitFor(m => m.type === 'status' && m.status === 'idle', 400)
+    messages.length = 0
+
+    ws.send(frame(2, true))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 1)
+    const words = await waitFor(m => m.type === 'transcript' && m.text === 'Fresh words.')
+    assert.equal(words.epoch, 1)
+    assert.doesNotMatch(output.log, /SUPPRESSED \(stale transition\)/)
+  })
+})

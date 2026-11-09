@@ -337,6 +337,12 @@ wss.on('connection', (browserWs) => {
   // Skip has told us which of those hurts: "it keeps eating parts of my text." So every
   // uncertain path here errs toward duplication.
   function releaseCarriedEpoch(reason) {
+    // Every release is also the end of whatever interim was outstanding: a backstop,
+    // a retire or a disconnect means no is_final is coming for it. Left set, one
+    // unfinalized interim made every later epoch advance carry a dead epoch for the
+    // backstop window (Nov 8, epochs 70-91).
+    interimOutstanding = false
+    pendingFinalSince = 0
     if (carriedEpoch === null) return
     clearTimeout(carryTimer)
     carryTimer = null
@@ -473,15 +479,21 @@ wss.on('connection', (browserWs) => {
       console.log('[deepgram-sdk-bridge] connected to Deepgram')
       reconnectFailures = 0
       lastSpeechAt = Date.now()
+      const queuedCount = epochTransition?.pcmQueue?.length ?? 0
       const readyResult = readyEpochTransition(epochTransition, epoch, attemptId, frame => sendDeepgramAudio(connection, frame))
       if (readyResult !== 'stale') {
         const transition = epochTransition
         if (readyResult === 'failed') {
+          const remaining = transition.pcmQueue.length
+          flushedChunks += queuedCount - remaining
+          droppedChunks += remaining
           emitEpochLoss(transition, 'queue-drain-failed')
           transition.state = 'recovering'
           sendToBrowser(browserWs, { type: 'epoch_error', epoch, reason: 'queue-drain-failed' })
+          emitBridgeTelemetry()
           return
         }
+        flushedChunks += queuedCount
         sendToBrowser(browserWs, { type: 'epoch_ready', epoch })
       } else {
         // 'stale' — the transition was superseded before this socket opened, so no
@@ -588,6 +600,8 @@ wss.on('connection', (browserWs) => {
       // close of a socket whose epoch advanced while it was alive — leaving `dg` set to
       // a dead connection and never counting the drop.
       if (!connectionIsCurrent(connection, attemptId)) return
+      interimOutstanding = false
+      pendingFinalSince = 0
       clearInterval(keepAliveInterval)
       keepAliveInterval = null
       clearInterval(idleTimer)
@@ -614,12 +628,39 @@ wss.on('connection', (browserWs) => {
     })
   }
 
-  async function connectDeepgram(epoch = activeEpoch) {
+  function enqueueFramesIntoTransition(transition, frames) {
+    const maxBytes = epochQueueMaxBytes()
+    for (const f of frames) {
+      if (!enqueueEpochPcm(transition, f, maxBytes)) {
+        revokeConnectionAttempt('overflowed epoch')
+        emitEpochLoss(transition, 'queue-overflow', f.length)
+        droppedChunks++
+        transition.state = 'recovering'
+        sendToBrowser(browserWs, { type: 'epoch_error', epoch: transition.epoch, reason: 'queue-overflow' })
+        emitBridgeTelemetry()
+        return false
+      }
+    }
+    return true
+  }
+
+  // Every connect owns an epoch transition for the epoch it serves. Its `open` drains
+  // the transition's queue and sends epoch_ready; without one (idle resume, or a
+  // `start` after `stop`) the open found no transition, logged "epoch_ready
+  // SUPPRESSED (stale transition)", and the client's gate waited on a control message
+  // that was not coming. `initialFrames` (the pre-roll and the frame that triggered
+  // the connect) go into the same queue, ahead of anything that arrives while
+  // connecting, so his first words after a pause reach Deepgram in order.
+  async function connectDeepgram(epoch = activeEpoch, initialFrames = []) {
     if (dg || connecting) {
-      if (!dg) logDiscard('connect-inflight', 'connect request joined an in-flight attempt', { epoch, activeEpoch })
+      if (!dg) {
+        if (initialFrames.length > 0 && epochTransition?.state === 'connecting') {
+          enqueueFramesIntoTransition(epochTransition, initialFrames)
+        }
+        logDiscard('connect-inflight', 'connect request joined an in-flight attempt', { epoch, activeEpoch })
+      }
       return connecting
     }
-    const attemptId = ++connectionAttemptId
     // STORM GUARD — reconnects only happen here (driven by real audio or an
     // explicit `start`), never on a self-scheduled timer. After a failure/drop we
     // back off exponentially, so a session Deepgram keeps closing (its no-audio
@@ -627,13 +668,23 @@ wss.on('connection', (browserWs) => {
     // An explicit `start` resets reconnectFailures, so user intent connects now.
     const backoff = reconnectFailures > 0 ? Math.min(30000, 1000 * 2 ** (reconnectFailures - 1)) : 0
     if (backoff && Date.now() - lastConnectAt < backoff) {
-      // Returns null with no connection and no message to the client. Callers that
-      // were waiting to flush audio silently drop it (see the pending-frame path).
+      // No connection and no message to the client; the frames that asked for this
+      // connect are dropped, and counted and logged as such.
+      droppedChunks += initialFrames.length
       logDiscard('connect-backoff', 'connect throttled by backoff', {
         epoch, backoffMs: backoff, sinceLastMs: Date.now() - lastConnectAt, reconnectFailures,
+        droppedFrames: initialFrames.length,
       })
+      if (initialFrames.length > 0) emitBridgeTelemetry()
       return null
     }
+    const attemptId = ++connectionAttemptId
+    if (epochTransition?.epoch === epoch && epochTransition.state === 'connecting') {
+      epochTransition.attemptId = attemptId
+    } else {
+      epochTransition = createEpochTransition(epoch, attemptId)
+    }
+    if (initialFrames.length > 0 && !enqueueFramesIntoTransition(epochTransition, initialFrames)) return null
     lastConnectAt = Date.now()
     // A fresh connect (incl. voice OFF→ON after a stop-triggered disconnect)
     // re-arms auto-reconnect: clear the manual-close flag set by disconnectDeepgram().
@@ -657,7 +708,13 @@ wss.on('connection', (browserWs) => {
       reconnectFailures++
       console.error('[deepgram-sdk-bridge] connect failed:', err.message)
       if (epoch === activeEpoch && attemptId === connectionAttemptId) {
-        if (epochTransition) emitEpochLoss(epochTransition, 'connect-failed')
+        if (epochTransition) {
+          droppedChunks += epochTransition.pcmQueue.length
+          emitEpochLoss(epochTransition, 'connect-failed')
+          epochTransition.pcmQueue.length = 0
+          epochTransition.pcmBytes = 0
+          epochTransition.state = 'recovering'
+        }
         sendToBrowser(browserWs, { type: 'epoch_error', epoch, reason: 'connect-failed' })
       } else {
         // The connect failed for an epoch/attempt that has since been superseded, so
@@ -712,16 +769,7 @@ wss.on('connection', (browserWs) => {
       if (clock) frameClocks.set(frame, clock)
       lastBrowserAudioAt = Date.now()
       if (epochTransition?.state === 'connecting') {
-        const maxBytes = epochQueueMaxBytes()
-        if (!enqueueEpochPcm(epochTransition, frame, maxBytes)) {
-          revokeConnectionAttempt('overflowed epoch')
-          emitEpochLoss(epochTransition, 'queue-overflow', frame.length)
-          droppedChunks++
-          epochTransition.state = 'recovering'
-          sendToBrowser(browserWs, { type: 'epoch_error', epoch: epochTransition.epoch, reason: 'queue-overflow' })
-          emitBridgeTelemetry()
-          return
-        }
+        enqueueFramesIntoTransition(epochTransition, [frame])
         return
       }
       if (epochTransition?.state === 'recovering') {
@@ -750,59 +798,14 @@ wss.on('connection', (browserWs) => {
         reconnectFailures = 0
         const frames = [...preroll, frame]
         preroll = []; prerollBytes = 0
-        connectDeepgram().then(connection => {
-          if (!connection || browserWs.readyState !== WebSocket.OPEN) {
-            // The reconnect that his first words after a pause were waiting on did not
-            // happen, so the pre-roll AND those words are discarded. Silent before this.
-            droppedChunks += frames.length
-            logDiscard('resume-no-connection', 'DROPPED preroll + speech (resume connect returned no connection)', {
-              frames: frames.length, browserWsOpen: browserWs.readyState === WebSocket.OPEN, droppedChunks,
-            })
-            emitBridgeTelemetry()
-            return
-          }
-          for (const f of frames) {
-            try {
-              if (sendDeepgramAudio(connection, f)) flushedChunks++
-            } catch (err) {
-              console.warn('[deepgram-sdk-bridge] preroll audio send failed:', err.message)
-              droppedChunks++
-            }
-          }
-          emitBridgeTelemetry()
-        })
+        connectDeepgram(activeEpoch, frames)
         return
       }
       if (isDeepgramOpen()) {
         try { sendDeepgramAudio(dg, frame) } catch (err) { console.warn('[deepgram-sdk-bridge] audio send failed:', err.message) }
         return
       }
-      const pending = frame
-      connectDeepgram().then(connection => {
-        if (!connection || browserWs.readyState !== WebSocket.OPEN) {
-          // Was dropped without even incrementing droppedChunks, so it did not show
-          // up in telemetry either. Reached when connectDeepgram resolves null
-          // (throttled or superseded).
-          droppedChunks++
-          logDiscard('pending-no-connection', 'DROPPED audio frame (no connection after connect attempt)', {
-            bytes: pending.length, browserWsOpen: browserWs.readyState === WebSocket.OPEN, droppedChunks,
-          })
-          emitBridgeTelemetry()
-          return
-        }
-        try {
-          if (!sendDeepgramAudio(connection, pending)) {
-            console.warn('[deepgram-sdk-bridge] pending audio dropped: socket not open')
-            droppedChunks++
-          } else {
-            flushedChunks++
-          }
-        } catch (err) {
-          console.warn('[deepgram-sdk-bridge] pending audio send failed:', err.message)
-          droppedChunks++
-        }
-        emitBridgeTelemetry()
-      })
+      connectDeepgram(activeEpoch, [frame])
       return
   }
 
