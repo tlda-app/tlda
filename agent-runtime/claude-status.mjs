@@ -3,6 +3,10 @@
 // Correlation is limited to the current turn and discarded at the next input.
 const MAX_TURN_RECORDS = 4096
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 256
+// Records that carry transcript bookkeeping, not an idle verdict.
+const METADATA_TYPES = new Set(['attachment', 'api-request', 'api-request-blob', 'api-request-shape', 'last-prompt',
+  'ai-title', 'mode', 'permission-mode', 'atis-latch', 'tools-used', 'cost-state', 'file-history-delta',
+  'file-history-snapshot'])
 
 export function createClaudeStatusState() {
   return { sessionId: null, turnId: null, records: new Set(), tools: new Set(), correlated: false,
@@ -12,6 +16,8 @@ export function createClaudeStatusState() {
 export function extractClaudeStatusFacts(record, state, sessionId) {
   if (!record || typeof record !== 'object' || record.isSidechain === true) return null
   if (!id(sessionId)) return null
+  // File-history backups carry no sessionId, so they are recognized first.
+  if (record.type === 'file-history-delta' || record.type === 'file-history-snapshot') return null
   if (record.sessionId !== sessionId) return { ts: record.timestamp, turn: 'unknown' }
   if (state.sessionId !== sessionId) Object.assign(state, createClaudeStatusState(), { sessionId })
   const base = { ts: record.timestamp, turnId: state.turnId }
@@ -100,7 +106,6 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
   }
   // These records carry transcript metadata, not an idle verdict. Their UUID
   // ancestry still participates in correlation above.
-  if (['attachment', 'api-request', 'api-request-blob', 'api-request-shape', 'last-prompt',
-    'ai-title', 'mode', 'permission-mode', 'atis-latch'].includes(record.type)) return null
+  if (METADATA_TYPES.has(record.type)) return null
   return unknown()
 }

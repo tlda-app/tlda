@@ -133,3 +133,14 @@ test('compaction while waiting for input leaves the closed turn completed', () =
   const open = harness(); open.start()
   assert.equal(open.read({ type: 'system', subtype: 'compact_boundary', uuid: 'boundary', parentUuid: 'user-a' }).turn, 'unknown')
 })
+
+test('file-history, tools-used and cost-state bookkeeping inside a turn leave its completion intact', () => {
+  assert.equal(completedAtEnd([h => h.start(),
+    { type: 'file-history-snapshot', messageId: 'user-a', snapshot: {}, isSnapshotUpdate: false, sessionId: undefined },
+    { type: 'file-history-delta', messageId: 'user-a', trackingPath: 'notes.md', backup: {}, sessionId: undefined },
+    { type: 'tools-used', tools: ['Bash'] },
+    { type: 'cost-state', totalCostUSD: 0 },
+    h => h.end(), h => h.duration()]), true)
+  // An unrecognized record type still holds.
+  assert.equal(completedAtEnd([h => h.start(), { type: 'brand-new-record' }, h => h.end(), h => h.duration()]), false)
+})
