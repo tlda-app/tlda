@@ -110,3 +110,12 @@ test('Muse completed-turn pane admits the observed empty hint but vetoes real dr
   assert.equal(paneAllowsCompletedTurn('muse', empty + '\nEnter to confirm'), false)
   assert.equal(paneAllowsCompletedTurn('muse', empty + '\nesc to interrupt'), false)
 })
+
+test('agy completed-turn pane admits the feedback survey in place of the composer, not a live turn', () => {
+  const footer = '\n? for shortcuts                                            Gemini 4 Argon · high'
+  const survey = '      SlidesNavigator.tsx:285.\n\n\n How\'s the CLI experience so far? Help us improve:\n [1] Good  [2] Fine  [3] Bad  [0] Skip\n' + footer
+  assert.equal(paneAllowsCompletedTurn('agy', survey), true)
+  assert.equal(paneAllowsCompletedTurn('agy', survey.replace('? for shortcuts', 'esc to cancel')), false)
+  assert.equal(paneAllowsCompletedTurn('agy', survey + '\nRun this command?'), false)
+  assert.equal(paneAllowsCompletedTurn('agy', survey.replace(' [1] Good', ' [1] Good  [4] Other')), false)
+})

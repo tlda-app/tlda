@@ -84,6 +84,11 @@ const AGY_LIVE_FOOTER_RE = /esc to cancel/
 // longer recognizes the live idle frame. The hint still has to open the line,
 // so a line that merely mentions shortcuts is not the footer.
 const AGY_IDLE_FOOTER_RE = /^\? for shortcuts(?:\s{2,}\S.*)?$/
+// After a finished turn agy may show its feedback survey where the empty
+// composer would be (measured 2026-11-09 on app-chief). It asks the person a
+// question; nothing is running.
+const AGY_SURVEY_QUESTION_RE = /^How's the CLI experience so far\? Help us improve:$/
+const AGY_SURVEY_CHOICES_RE = /^\[1\] Good\s+\[2\] Fine\s+\[3\] Bad\s+\[0\] Skip$/
 export const AGY_APPROVAL_RE = /Run this command\?|Allow access to this file\?|Requesting permission for:/
 export const AGY_TRUST_DIALOG_RE = /Do you trust the contents of this project\?/
 export function classifyPane(harnessKind, pane, prevState = null, now = 0) {
@@ -300,6 +305,8 @@ export function paneAllowsCompletedTurn(harnessKind, pane = '') {
     line.replace(/(❯(?:\x1b\[0m)?\s*)\x1b\[38;2;103;108;116m[^\x1b]*(?:\x1b\[0m|\x1b\[39m)/, '$1')).join('\n') : pane
   const lines = String(source).split('\n').map(stripGhostSpans).join('\n').replace(ANSI_RE, '')
     .split('\n').map(line => line.trim()).filter(line => line && !/^─+$/.test(line))
+  if (harnessKind === 'agy' && lines.length >= 3 && AGY_SURVEY_QUESTION_RE.test(lines.at(-3))
+    && AGY_SURVEY_CHOICES_RE.test(lines.at(-2)) && AGY_IDLE_FOOTER_RE.test(lines.at(-1))) return true
   const prompt = COMPOSER_PROMPT[harnessKind]
   const at = lines.findLastIndex(line => line.startsWith(prompt))
   if (at < 0 || lines[at] !== prompt) return false // Real queued/draft input stays nonempty.
