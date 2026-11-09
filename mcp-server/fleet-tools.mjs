@@ -1977,12 +1977,6 @@ const AGY_NOTIFY_SUBMIT_ATTEMPTS = 3;
 // after these is recorded as undelivered rather than retried forever. The
 // mail itself stays in inbox().
 export const AGY_NOTIFY_DELIVERIES = 3;
-// A long single line parked in agy's composer is unsubmittable (measured:
-// neither Enter nor Meta+Enter submits 855 chars, settled or digesting),
-// so a notification past this length cannot be delivered. Fail fast and
-// loud rather than parking it; notifications are short by construction
-// (120-char preview plus wrapper).
-const AGY_NOTIFY_MAX_CHARS = 400;
 
 // agy's composer is the last `>`-led line plus its wrapped continuation,
 // down to the rule beneath it; submitted text scrolls above it as
@@ -2000,13 +1994,16 @@ function agyComposerRegion(paneText) {
 }
 
 // The composer may already hold text and wraps a long line, so the probe
-// is the notice's tail compared with whitespace removed.
+// is the notice's tail compared with whitespace removed. A long paste is
+// shown collapsed instead (measured on agy 1.5.3: 1,499 characters render as
+// `[Pasted text #1 1499 chars]`, counted in code points), so that
+// placeholder with the notice's own length also counts as the notice.
 function agyProbe(line) {
-  return line.replace(/\s+/g, '').slice(-24);
+  return { tail: line.replace(/\s+/g, '').slice(-24), placeholder: new RegExp(`\\[Pasted text #\\d+ ${[...line].length} chars\\]`) };
 }
 
 function agyRegionHas(region, probe) {
-  return region !== null && region.replace(/\s+/g, '').includes(probe);
+  return region !== null && (region.replace(/\s+/g, '').includes(probe.tail) || probe.placeholder.test(region));
 }
 
 async function waitForAgyPane(sessionName, timeoutMs, predicate) {
@@ -2030,9 +2027,6 @@ async function waitForAgyPane(sessionName, timeoutMs, predicate) {
 async function tmuxSubmitTextVerifiedAgy(sessionName, text) {
   const line = String(text || '').replace(/\s*\n\s*/g, ' · ').trim();
   if (!line) return false;
-  if (line.length > AGY_NOTIFY_MAX_CHARS) {
-    throw new Error(`refusing to notify ${sessionName} with ${line.length} chars: long single lines are unsubmittable in agy's composer`);
-  }
   const probe = agyProbe(line);
   const buffer = `tlda-notice-${process.pid}`;
   execFileSync('tmux', ['set-buffer', '-b', buffer, '--', line], { timeout: 5000 });

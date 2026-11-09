@@ -61,6 +61,21 @@ export async function ensureSpawnHelperExecutable({ log = null, helperPath = nul
   }
 }
 
+// AGY CLI uses Alt+M (tmux 'M-m') to interrupt a running turn where other
+// harnesses (Claude Code, Codex) use Escape. Translate in-app Esc /
+// interrupt RPC to 'M-m' for agy sessions and 'Escape' for all others.
+export function interruptKeyForKind(sessionKind) {
+  return sessionKind === 'agy' ? 'M-m' : 'Escape'
+}
+
+// The same translation for an Escape typed into the app's terminal, which
+// reaches the pane as raw bytes: Alt+M is ESC followed by `m`. Only a lone
+// Escape is translated; arrow and function keys also begin with ESC and pass
+// through unchanged.
+export function terminalInputForKind(data, sessionKind) {
+  return sessionKind === 'agy' && data === '\x1b' ? '\x1bm' : data
+}
+
 export function promptAcceptanceInput(acceptKey = '1') {
   if (acceptKey === 'Enter') return { pty: '\r', tmuxKeys: ['Enter'] }
   return { pty: `${acceptKey}\r`, tmuxKeys: [acceptKey, 'Enter'] }
@@ -131,7 +146,7 @@ export function createTerminalRpc({
       if (allowUnavailable) return { unavailable: true, reason: 'terminal already unavailable', agentId: row.id || fleetId }
       throw new Error(`terminal unavailable for ${fleetId}`)
     }
-    return { tmuxSession: row.tmuxSession, sessionId: row.sessionId, agentId: row.id }
+    return { tmuxSession: row.tmuxSession, sessionId: row.sessionId, agentId: row.id, sessionKind: row.sessionKind || null }
   }
 
   async function tmux(...args) {
@@ -405,13 +420,6 @@ export function createTerminalRpc({
     const tail = pane.split('\n').slice(-thinkingScanLines).join('\n')
     if (sessionKind === 'agy') return /esc to cancel/i.test(tail)
     return thinkingSpinnerRe.test(tail) || interruptHintRe.test(tail)
-  }
-
-  function interruptKeyForKind(sessionKind) {
-    // AGY CLI uses Alt+M (tmux 'M-m') to interrupt a running turn where other
-    // harnesses (Claude Code, Codex) use Escape. Translate in-app Esc /
-    // interrupt RPC to 'M-m' for agy sessions and 'Escape' for all others.
-    return sessionKind === 'agy' ? 'M-m' : 'Escape'
   }
 
   async function rpcInterrupt(args = {}) {
@@ -782,13 +790,13 @@ export function createTerminalRpc({
   }
 
   function rpcTerminalInput(args = {}) {
-    const { tmuxSession } = resolveTerminalEndpoint(args)
+    const { tmuxSession, sessionKind } = resolveTerminalEndpoint(args)
     const { data } = args
     checkSession(tmuxSession)
     assertTerminalTextInputAllowed(terminalInputAllowed, 'terminal-input')
     const state = terminalWatchPtys.get(tmuxSession)
     if (!state || !state.alive) return { ok: false, reason: 'no active pty' }
-    state.pty.write(data)
+    state.pty.write(terminalInputForKind(data, sessionKind))
     return { ok: true }
   }
 

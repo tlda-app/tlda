@@ -129,7 +129,7 @@ function startDripPane(name) {
   writeFileSync(script, DRIP_PANE)
   execFileSync('tmux', ['new-session', '-d', '-s', name, 'sh', '-c', `stty -echo; exec ${process.execPath} ${script}`], { timeout: 5000 })
   // A notice is declined until the composer shows, so wait for node to draw it.
-  for (let i = 0; i < 50 && !/^> /m.test(capture(name)); i++) execFileSync('sleep', ['0.1'])
+  for (let i = 0; i < 50 && !/^>/m.test(capture(name)); i++) execFileSync('sleep', ['0.1'])
 }
 
 test('a notification reaches a pane that digests typed input progressively', { skip: skipWithoutTmux }, async () => {
@@ -165,17 +165,61 @@ test('a pane that never submits fails loudly instead of reporting delivery', { s
   }
 })
 
-test('a long notification is refused before anything is typed', { skip: skipWithoutTmux }, async () => {
+const LONG_NOTICE = `📬 ${'long notice '.repeat(124)}LONG-END`
+
+test('a 1,500-character notification is delivered', { skip: skipWithoutTmux }, async () => {
   const session = `agy-notice-long-${process.pid}`
-  startPane(session)
+  startLengthPane(session, 'plain')
   try {
     await withEnv('agy', session, async () => {
-      await assert.rejects(
-        () => deliverChannelNotice(`${'x'.repeat(401)}`, { event_type: 'chat' }),
-        /refusing to notify/,
-      )
+      assert.equal(await deliverChannelNotice(LONG_NOTICE, { event_type: 'chat' }), true)
     })
-    assert.doesNotMatch(capture(session), /x{10}/, 'nothing was typed')
+    assert.match(capture(session), new RegExp(`${PANE_MARKER}${[...LONG_NOTICE].length}`))
+  } finally {
+    killPane(session)
+  }
+})
+
+// A raw-mode pane that reports each submitted line's length. Plain, it
+// echoes what it receives; collapsed, it shows a long paste the way agy does,
+// as `[Pasted text #1 <n> chars]`, so the notice's own text never appears in
+// the composer. (A `read` in line mode cannot stand in: the terminal caps a
+// line at 1,024 bytes.)
+const LENGTH_PANE = `
+const collapsed = process.argv[2] === 'collapsed'
+process.stdin.setRawMode(true)
+let buf = ''
+process.stdout.write('> ')
+process.stdin.on('data', d => {
+  for (const ch of d.toString('utf8')) {
+    if (ch === '\\r' || ch === '\\n') {
+      process.stdout.write('\\r\\n${PANE_MARKER}' + [...buf].length + '\\r\\n> ')
+      buf = ''
+    } else {
+      buf += ch
+      if (!collapsed) process.stdout.write(ch)
+    }
+  }
+  if (collapsed && buf) process.stdout.write('\\r> [Pasted text #1 ' + [...buf].length + ' chars]\\x1b[K')
+})
+setTimeout(() => process.exit(0), 60000)
+`
+
+function startLengthPane(name, mode) {
+  const script = join(mkdtempSync(join(tmpdir(), 'agy-length-pane-')), 'pane.mjs')
+  writeFileSync(script, LENGTH_PANE)
+  execFileSync('tmux', ['new-session', '-d', '-s', name, 'sh', '-c', `stty -echo; exec ${process.execPath} ${script} ${mode}`], { timeout: 5000 })
+  for (let i = 0; i < 50 && !/^>/m.test(capture(name)); i++) execFileSync('sleep', ['0.1'])
+}
+
+test('a long notification shown collapsed is confirmed by its placeholder', { skip: skipWithoutTmux }, async () => {
+  const session = `agy-notice-collapsed-${process.pid}`
+  startLengthPane(session, 'collapsed')
+  try {
+    await withEnv('agy', session, async () => {
+      assert.equal(await deliverChannelNotice(LONG_NOTICE, { event_type: 'chat' }), true)
+    })
+    assert.match(capture(session), new RegExp(`${PANE_MARKER}${[...LONG_NOTICE].length}`))
   } finally {
     killPane(session)
   }
