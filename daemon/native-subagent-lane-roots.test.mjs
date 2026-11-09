@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -13,7 +13,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 // Fleet Claude agents run with CLAUDE_CONFIG_DIR=<lane>/claude, so a native
 // subagent's transcript is written under the lane, not ~/.claude/projects.
 // With no configured roots the daemon must still discover it.
-test('a native Claude subagent under a lane config directory is registered with its parent', async t => {
+test('a live native Claude subagent under a lane config directory is registered with its parent; a finished one is not', async t => {
   const home = mkdtempSync(join(tmpdir(), 'tlda-lane-roots-'))
   const previousHome = process.env.HOME
   process.env.HOME = home
@@ -27,10 +27,16 @@ test('a native Claude subagent under a lane config directory is registered with 
   const parentSession = '11111111-2222-4333-8444-555555555555'
   const subagentDir = join(home, '.tlda', 'configs-team', 'app', 'claude', 'projects', '-Users-you-work-tlda', parentSession, 'subagents')
   mkdirSync(subagentDir, { recursive: true })
-  writeFileSync(join(subagentDir, 'agent-a0123456789abcdef.jsonl'), `${JSON.stringify({
-    isSidechain: true, agentId: 'a0123456789abcdef', sessionId: parentSession, type: 'user', uuid: 'child-1',
+  const subagent = agentId => `${JSON.stringify({
+    isSidechain: true, agentId, sessionId: parentSession, type: 'user', uuid: `${agentId}-1`,
     message: { role: 'user', content: 'Survey the directory' },
-  })}\n`)
+  })}\n`
+  writeFileSync(join(subagentDir, 'agent-a0123456789abcdef.jsonl'), subagent('a0123456789abcdef'))
+  // A finished child, last written an hour ago, is left alone.
+  const finished = join(subagentDir, 'agent-afedcba9876543210.jsonl')
+  writeFileSync(finished, subagent('afedcba9876543210'))
+  const anHourAgo = new Date(Date.now() - 60 * 60 * 1000)
+  utimesSync(finished, anHourAgo, anHourAgo)
   writeFileSync(join(configDir, 'cursors.json'), JSON.stringify({
     [parentSession]: { offset: 0, owner: { state: 'mine', daemon_key: 'mini:default', fleet_id: 'fleet:lane-parent' } },
   }))

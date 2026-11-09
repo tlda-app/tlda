@@ -94,6 +94,8 @@ export function nativeSubagentDescriptor(jsonlPath) {
   return first ? nativeSubagentDescriptorFromRecord(first, jsonlPath) : null
 }
 
+const NATIVE_SUBAGENT_LIVE_WINDOW_MS = 10 * 60 * 1000
+
 export function nativeSubagentOperationId({ daemonKey, parentAgentId, harnessKind, harnessChildId }) {
   const key = [daemonKey, parentAgentId, harnessKind, harnessChildId].join('\0')
   return `subagent-observed:${createHash('sha256').update(key).digest('hex')}`
@@ -1053,6 +1055,12 @@ export function createJsonlIngestor({
         parentAgentId: entry.nativeSubagent.parent_agent_id,
       }
     }
+    // Only a subagent still being written is registered. Discovery reaches
+    // every finished child on disk; minting those would fill the roster with
+    // children that will never run again. A later write brings one back here.
+    let writtenAtMs = 0
+    try { writtenAtMs = fs.statSync(jsonlPath).mtimeMs } catch { /* vanished: treated as finished */ }
+    if (nowMs() - writtenAtMs > NATIVE_SUBAGENT_LIVE_WINDOW_MS) return { ...descriptor, finished: true }
     const parentAgentId = parentAgentIdForNativeSubagent(descriptor)
     if (!parentAgentId) return { ...descriptor, pendingParent: true }
     const operationId = nativeSubagentOperationId({
@@ -1168,6 +1176,10 @@ export function createJsonlIngestor({
           const retry = setTimeout(() => scheduleJsonlPathSync(resolvedPath), 250)
           retry.unref?.()
         }
+      }
+      if (nativeSubagent?.finished) {
+        pendingNativeSubagentPaths.delete(resolvedPath)
+        continue
       }
       if (nativeSubagent?.pendingParent) {
         pendingNativeSubagentPaths.add(resolvedPath)
