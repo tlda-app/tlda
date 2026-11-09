@@ -225,9 +225,10 @@ inferring anything from `ps`.
 
 ## Verify
 
-Every app-served deck defers WebR: its setup and autorun work waits for an
-existing Run Code action, and a setup-only deck without one never boots R.
-Published static HTML and historical renders keep their original behavior.
+Every deck the app serves defers WebR, including historical renders opened
+from a project's history: setup and autorun work waits for an existing Run
+Code action, and a setup-only deck without one never boots R. Only the static
+publication keeps its original behavior.
 There is no per-project opt-in. `server.yaml` still accepts a
 `deferLiveRProjects` list, because the closed key check would otherwise refuse
 a configuration that carries it, but nothing reads it.
