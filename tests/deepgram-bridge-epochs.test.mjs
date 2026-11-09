@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createServer } from 'node:net'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { WebSocket } from 'ws'
+
+// A stand-in recognizer driven by the first byte of each audio frame:
+//   1 → an interim result, 2 → an ordinary is_final,
+//   3 → arm: the next Finalize is answered with a from_finalize result.
+// A Finalize that is not armed gets no answer, as Deepgram often does.
+const MOCK_SDK = `import { EventEmitter } from 'node:events';
+  export class DeepgramClient {
+    listen = { v1: { connect: async () => {
+      const c = new EventEmitter();
+      let armed = false;
+      const result = (transcript, extra) => setTimeout(() => c.emit('message', {
+        type: 'Results', start: .1, duration: .2, ...extra,
+        channel: { alternatives: [{ transcript, words: [] }] },
+      }), 5);
+      c.socket = { readyState: 1, send(data) {
+        if (typeof data === 'string') {
+          if (JSON.parse(data).type === 'Finalize' && armed) {
+            armed = false;
+            result('Finalized words.', { is_final: true, speech_final: true, from_finalize: true });
+          }
+          return;
+        }
+        if (data[0] === 1) result('held words', { is_final: false });
+        if (data[0] === 2) result('Fresh words.', { is_final: true, speech_final: true, from_finalize: false });
+        if (data[0] === 3) armed = true;
+      } };
+      c.connect = () => setTimeout(() => c.emit('open'), 5);
+      c.waitForOpen = async () => {};
+      c.close = () => { c.socket.readyState = 3; c.emit('close', {}); };
+      return c;
+    } } };
+  }`
+
+function frame(tag, loud = false) {
+  const buf = Buffer.alloc(3200, loud ? 0x40 : 0)
+  buf[0] = tag
+  return buf
+}
+
+async function withBridge(run) {
+  const dir = await mkdtemp(join(tmpdir(), 'bridge-epochs-'))
+  const portServer = createServer()
+  portServer.listen(0, '127.0.0.1'); await once(portServer, 'listening')
+  const port = portServer.address().port
+  await new Promise(resolve => portServer.close(resolve))
+  const hook = join(dir, 'mock-sdk.mjs')
+  await writeFile(hook, `import { registerHooks } from 'node:module';
+    registerHooks({resolve(s,c,next){return s==='@deepgram/sdk'
+      ? {url:${JSON.stringify('data:text/javascript,' + encodeURIComponent(MOCK_SDK))},shortCircuit:true} : next(s,c)}});`)
+  // HOME points at the temp dir so the bridge serves plain ws, not the machine's TLS.
+  const child = spawn(process.execPath, ['--import', hook, 'bin/deepgram-runtime/deepgram-sdk-bridge.mjs', '--host', '127.0.0.1', '--port', String(port), '--key', 'synthetic-test-key'],
+    { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: dir } })
+  const exited = once(child, 'exit')
+  const output = { log: '' }
+  child.stdout.on('data', b => { output.log += b })
+  child.stderr.on('data', b => { output.log += b })
+  let ws
+  try {
+    for (let i = 0; !output.log.includes('WebSocket server on') && i < 250; i++) await new Promise(r => setTimeout(r, 20))
+    assert.match(output.log, /WebSocket server on/)
+    // The bridge prints its banner as it calls listen(), a moment before the port is bound.
+    for (let i = 0; ; i++) {
+      ws = new WebSocket(`ws://127.0.0.1:${port}`)
+      const opened = await new Promise(resolve => { ws.once('open', () => resolve(true)); ws.once('error', () => resolve(false)) })
+      if (opened) break
+      assert.ok(i < 50, `bridge never accepted a connection\n${output.log}`)
+      await new Promise(r => setTimeout(r, 20))
+    }
+    const messages = []
+    ws.on('message', data => messages.push(JSON.parse(data)))
+    const waitFor = async (predicate, tries = 150) => {
+      for (let i = 0; !messages.some(predicate) && i < tries; i++) await new Promise(r => setTimeout(r, 10))
+      assert.ok(messages.some(predicate), `${JSON.stringify(messages)}\n${output.log}`)
+      return messages.find(predicate)
+    }
+    await run({ ws, messages, waitFor, output })
+  } finally {
+    ws?.close()
+    child.kill('SIGTERM'); await exited
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+test('a from_finalize result after an epoch advance is stamped with the current epoch, not the retired one', async () => {
+  await withBridge(async ({ ws, messages, waitFor }) => {
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 1 }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 1)
+    // Nothing outstanding, so nothing is carried across this advance.
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 2 }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 2)
+
+    // Later speech on epoch 2 ends in a Finalize that Deepgram answers with from_finalize.
+    ws.send(frame(3))
+    ws.send(JSON.stringify({ type: 'finalize' }))
+    const transcript = await waitFor(m => m.type === 'transcript')
+    assert.equal(transcript.text, 'Finalized words.')
+    assert.equal(transcript.epoch, 2)
+    assert.equal(messages.filter(m => m.type === 'transcript').length, 1)
+  })
+})

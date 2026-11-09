@@ -143,6 +143,13 @@ const ALLOWED = {
       + 'stand-in bridge that counts its connections and once against a closed port. This is the voice '
       + 'PCM/control relay, not the fleet envelope/acknowledgment protocol; the raw client is the wire under test.',
   },
+  'tests/deepgram-bridge-epochs.test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'Connects to the real loopback Deepgram SDK bridge with speech_epoch, start, stop, finalize and PCM '
+      + 'messages to measure the epoch stamped on results and epoch_ready after reconnects, against a mocked SDK. '
+      + 'This is the voice PCM/transcript protocol, not the fleet envelope/acknowledgment protocol; the raw client is the wire under test.',
+  },
   'bin/windows-classroom/positron-drive.mjs': {
     count: 1,
     category: 'tooling',

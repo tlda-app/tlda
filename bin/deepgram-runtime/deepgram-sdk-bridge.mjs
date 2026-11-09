@@ -263,7 +263,6 @@ wss.on('connection', (browserWs) => {
   // Cleared by the utterance's own is_final (the real boundary), or by the backstop.
   let carriedEpoch = null
   let carryTimer = null
-  let lastFinalizedEpoch = null
   // True while a non-final transcript is genuinely outstanding. Deliberately NOT
   // pendingFinalSince, which SpeechStarted also sets (3942 times in one log) on bare VAD
   // with no transcript behind it. Arming on that would carry when there is nothing to
@@ -374,7 +373,6 @@ wss.on('connection', (browserWs) => {
       // instead of as him noticing words go missing.
       carryTimer = setTimeout(() => releaseCarriedEpoch('backstop timeout'), carryBackstopMs)
     }
-    lastFinalizedEpoch = carriedEpoch ?? activeEpoch
     activeEpoch = nextEpoch
     epochTransition = null
     preroll = []; prerollBytes = 0
@@ -531,11 +529,13 @@ wss.on('connection', (browserWs) => {
         //
         // The release is this is_final — the utterance's own end, a content boundary.
         // Inclusive: the final itself still belongs to the utterance it closes.
-        const stamped = carriedEpoch ?? (msg.from_finalize && lastFinalizedEpoch !== null ? lastFinalizedEpoch : activeEpoch)
-        if (msg.is_final) {
-          releaseCarriedEpoch('final')
-          if (msg.from_finalize) lastFinalizedEpoch = null
-        }
+        //
+        // from_finalize is not a boundary either. Deepgram answers most Finalizes with an
+        // ordinary is_final (from_finalize=true on 22 of 5,038 results), so a "stamp the
+        // next from_finalize with the retired epoch" rule stayed armed until some later
+        // utterance happened to produce one, and that utterance was dropped whole.
+        const stamped = carriedEpoch ?? activeEpoch
+        if (msg.is_final) releaseCarriedEpoch('final')
         console.log(`[deepgram-sdk-bridge] transcript: is_final=${msg.is_final} speech_final=${msg.speech_final} from_finalize=${msg.from_finalize} epoch=${stamped} "${text.slice(0, 60)}"`)
         sendToBrowser(browserWs, {
           type: 'transcript',
