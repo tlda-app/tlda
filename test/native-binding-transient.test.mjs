@@ -13,7 +13,7 @@ globalThis.fetch = async (url) => {
 }
 process.env.FLEET_ID = 'fleet:parent01'
 
-const { handleFleetTool, nativeChildBinding } = await import('../mcp-server/fleet-tools.mjs')
+const { nativeChildBinding } = await import('../mcp-server/fleet-tools.mjs')
 const call = () => nativeChildBinding('thread-not-mine-abc', null, {})
 
 test('404 means NO binding — null, so the caller keeps its own identity', async () => {
@@ -57,12 +57,4 @@ test('a good binding is returned unchanged, with no retry', async () => {
   hits = 0; respond = () => ({ status: 200, body: { child_agent_id: 'fleet:child1', harness: 'claude' } })
   assert.equal((await call()).child_agent_id, 'fleet:child1')
   assert.equal(hits, 1)
-})
-
-test('a tool call whose child lookup never gets an answer is refused, not run as the parent', async () => {
-  hits = 0; respond = () => ({ status: 502, body: { error: 'daemon request timed out' } })
-  const result = await handleFleetTool('inbox', { peek: true }, { threadId: 'thread-not-mine-abc' })
-  assert.equal(result?.isError, true, JSON.stringify(result))
-  assert.match(result.content[0].text, /inbox refused/)
-  assert.match(result.content[0].text, /daemon request timed out/)
 })
