@@ -62,6 +62,11 @@ test('actual setup installs user hooks once and preserves unrelated settings', t
   const original = { keep: { value: true }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'existing-hook' }] }] } }
   const settings = join(home, '.claude/settings.json'); writeFileSync(settings, JSON.stringify(original))
   writeFileSync(join(home, 'bin/claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  // setup.sh installs dependencies in the checkout it lives in, which is right
+  // in a cloud container and destructive here: `npm ci` empties node_modules,
+  // and a worktree's node_modules is often a link to the canonical checkout's.
+  // This test covers the hook merge, so the install commands are stand-ins.
+  for (const tool of ['npm', 'npx']) writeFileSync(join(home, 'bin', tool), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
   for (let i = 0; i < 2; i++) {
     const run = spawnSync('bash', ['scripts/claude-cloud-worker/setup.sh'], { env: { ...process.env, HOME: home, PATH: join(home, 'bin') + ':' + process.env.PATH }, encoding: 'utf8' })
     assert.equal(run.status, 0, run.stderr)
