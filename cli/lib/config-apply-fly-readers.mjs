@@ -144,7 +144,7 @@ export async function applyFlyReaderConfig({ file, expectedServer, expectedDaemo
   await verifyServing(healthBase, old)
   console.log(`Reader configuration: ${deployment}; app machine ${machine.id}; source ${sha}`)
   console.log(`Pinned installed server ${expectedServer}; daemon ${expectedDaemon}`)
-  console.log(`Prepared server ${transition.serverHash}; only classroomReaderUrls changes`)
+  console.log(`Prepared server ${transition.serverHash}; only classroomReaderUrls changes${transition.removedKeys.length ? `, and ${transition.removedKeys.join(' and ')} removed` : ''}`)
   console.log(JSON.stringify({ before: YAML.parse(Buffer.from(transition.oldServer, 'base64').toString()).classroomReaderUrls,
     after: YAML.parse(server.toString()).classroomReaderUrls }))
   if (dryRun) { console.log('Dry run: no installed files, machines, deployment refs or source declarations changed'); return }

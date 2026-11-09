@@ -84,3 +84,42 @@ test('actual interrupted staging leaves the old complete installed pair intact',
   assert.deepEqual(readFileSync(join(p.installed, 'server.yaml')), p.oldServer)
   assert.deepEqual(readFileSync(join(p.installed, 'daemon.yaml')), p.daemon)
 })
+
+test('a reviewed transition may remove the voice-box keys and nothing else', t => {
+  const root = mkdtempSync(join(tmpdir(), 'reader-config-voice-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const source = join(root, 'source'), installed = join(root, 'installed')
+  mkdirSync(join(source, 'pic'), { recursive: true }); mkdirSync(installed)
+  const oldServer = Buffer.from([
+    'tokenGating: true',
+    '# How this server reaches the bridge.',
+    'deepgramBridgeUrl: ws://voice.operator.internal:8180',
+    '',
+    '# How the browser reaches it.',
+    'deepgramDirectUrl: wss://voice.operator.local',
+    'classroomReaderUrls: ["https://preview.operator.local/"]',
+    '',
+  ].join('\n'))
+  const removed = Buffer.from(oldServer.toString()
+    .replace('deepgramBridgeUrl: ws://voice.operator.internal:8180\n', '')
+    .replace('deepgramDirectUrl: wss://voice.operator.local\n', ''))
+  const daemon = Buffer.from('environments:\n  default: pic\n  values:\n    pic:\n      database: https://backend.operator.local\n      store: https://backend.operator.local\n      licenseKey: ""\n')
+  const expectedServer = configHash(oldServer), expectedDaemon = configHash(daemon)
+  for (const [file, bytes] of [['server.yaml', oldServer], ['daemon.yaml', daemon]]) writeFileSync(join(installed, file), bytes)
+  writeFileSync(join(source, 'pic', 'server.yaml'), removed)
+  writeFileSync(join(source, 'pic', 'daemon.yaml'), daemon)
+  const prepare = server => prepareReaderTransition({ deployment: 'pic', oldServer, daemon, server: Buffer.from(server), expectedServer, expectedDaemon })
+
+  const transition = prepare(removed)
+  assert.deepEqual(transition.removedKeys, ['deepgramBridgeUrl', 'deepgramDirectUrl'])
+  const instances = [{ deployment: 'pic', installed }]
+  assert.throws(() => installFlyConfig(source, instances), /source\/installed drift/)
+  installFlyConfig(source, instances, { readerTransition: transition })
+  assert.deepEqual(readFileSync(join(installed, 'server.yaml')), removed)
+
+  // Removing the keys does not license any other difference.
+  assert.throws(() => prepare(removed.toString().replace('tokenGating: true', 'tokenGating: false')), /Only the reviewed/)
+  assert.throws(() => prepare(removed.toString().replace('# How the browser reaches it.\n', '')), /Only the reviewed/)
+  assert.throws(() => prepare(oldServer.toString().replace('ws://voice.operator.internal:8180', 'ws://elsewhere.operator.internal:8180')), /no value change|Only the reviewed/)
+  assert.throws(() => prepare(oldServer.toString() + 'appName: Other\n'), /no value change|Only the reviewed/)
+})

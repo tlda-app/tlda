@@ -8,6 +8,10 @@ import { classroomReaderUrls } from '../server/lib/classroom-reader-session.mjs'
 
 export const configHash = bytes => createHash('sha256').update(bytes).digest('hex')
 
+// Top-level keys a reviewed transition may delete outright, each a one-line
+// entry. The Fly deployments stop naming the retired tlda-voice box this way.
+export const REMOVABLE_SERVER_KEYS = ['deepgramBridgeUrl', 'deepgramDirectUrl']
+
 /** One explicitly reviewed value transition, never permission for other drift. */
 export function prepareReaderTransition({ deployment, oldServer, daemon, server, expectedServer, expectedDaemon }) {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(deployment) || !/^[a-f0-9]{64}$/.test(expectedServer || '')
@@ -18,14 +22,28 @@ export function prepareReaderTransition({ deployment, oldServer, daemon, server,
   const oldValue = before.toJS(), newValue = after.toJS()
   validateServerConfigTopLevel(oldValue); validateServerConfigTopLevel(newValue)
   const oldReaders = classroomReaderUrls(oldValue.classroomReaderUrls), readers = classroomReaderUrls(newValue.classroomReaderUrls)
-  if (isDeepStrictEqual(oldReaders, readers)) throw new Error('Reader configuration has no value change')
+  const removedKeys = REMOVABLE_SERVER_KEYS.filter(key => before.has(key) && !after.has(key))
+  if (isDeepStrictEqual(oldReaders, readers) && !removedKeys.length) throw new Error('Reader configuration has no value change')
   const oldNode = before.get('classroomReaderUrls', true), newNode = after.get('classroomReaderUrls', true)
   if (!oldNode?.range || !newNode?.range) throw new Error('Both configurations must explicitly declare classroomReaderUrls')
   const oldText = oldServer.toString(), newText = server.toString()
-  if (oldText.slice(0, oldNode.range[0]) + newText.slice(newNode.range[0], newNode.range[1]) + oldText.slice(oldNode.range[1]) !== newText) {
-    throw new Error('Only the reviewed classroomReaderUrls value may change; all other server bytes must remain identical')
+  // The only authorized delta, as edits in the old text: the reader value
+  // swapped, and each removed key's own line deleted. Anything else differs.
+  const edits = [[oldNode.range[0], oldNode.range[1], newText.slice(newNode.range[0], newNode.range[1])]]
+  for (const key of removedKeys) {
+    const pair = before.contents.items.find(item => item.key?.value === key)
+    const start = oldText.lastIndexOf('\n', pair.key.range[0] - 1) + 1
+    const lineEnd = oldText.indexOf('\n', pair.value.range[1])
+    const end = lineEnd < 0 ? oldText.length : lineEnd + 1
+    if (oldText.slice(start, end).replace(/\n$/, '').includes('\n')) throw new Error(`${key} can be removed only as a one-line entry`)
+    edits.push([start, end, ''])
   }
-  return { version: 1, deployment, expectedServer, expectedDaemon, serverHash: configHash(server),
+  let authorized = oldText
+  for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0])) authorized = authorized.slice(0, start) + text + authorized.slice(end)
+  if (authorized !== newText) {
+    throw new Error(`Only the reviewed classroomReaderUrls value and the removal of ${REMOVABLE_SERVER_KEYS.join(' or ')} may change; all other server bytes must remain identical`)
+  }
+  return { version: 1, deployment, expectedServer, expectedDaemon, serverHash: configHash(server), removedKeys,
     oldServer: Buffer.from(oldServer).toString('base64'), server: Buffer.from(server).toString('base64') }
 }
 
