@@ -104,6 +104,41 @@ function readDeckDimensions(html) {
 }
 
 /**
+ * Whether a slide section's inner HTML is nothing but `::: {.hidden}` divs.
+ * Quarto gives a hidden block written before the deck's first heading a slide
+ * section of its own, and reveal shows that section as an empty page.
+ * Divs are matched with their nesting, so a hidden div that contains divs is
+ * removed whole.
+ */
+const HIDDEN_DIV_OPEN = /<div\b(?=[^>]*\bclass\s*=\s*["'](?:[^"']*\s)?hidden(?:\s[^"']*)?["'])[^>]*>/i
+
+function stripHiddenDivs(inner) {
+  let rest = inner
+  let found = 0
+  for (;;) {
+    const open = HIDDEN_DIV_OPEN.exec(rest)
+    if (!open) return { found, rest }
+    const tags = /<div\b[^>]*>|<\/div>/gi
+    tags.lastIndex = open.index + open[0].length
+    let depth = 1
+    let end = -1
+    let tag
+    while ((tag = tags.exec(rest)) !== null) {
+      depth += tag[0][1] === '/' ? -1 : 1
+      if (depth === 0) { end = tag.index + tag[0].length; break }
+    }
+    if (end < 0) return { found, rest }
+    rest = rest.slice(0, open.index) + rest.slice(end)
+    found++
+  }
+}
+
+export function isHiddenOnlySlide(inner) {
+  const { found, rest } = stripHiddenDivs(inner)
+  return found > 0 && rest.trim() === ''
+}
+
+/**
  * One slide entry: address + title + identity, plus the fragment frame model
  * and the slide's source stamp. `fragmentSteps` counts distinct fragment
  * groups (shared data-fragment-index counts once); `frames` is steps + 1
@@ -126,6 +161,65 @@ function slideEntry(index, indexh, indexv, title, id, inner, cls) {
     sourceLineIsHeading: stamp ? stamp.isHeading : null,
     ...(cls.split(/\s+/).includes('quarto-title-block') ? { sourceKind: 'title-metadata' } : {}),
   }
+}
+
+/**
+ * Hide the empty page a hidden-only slide makes, in the deck as served.
+ *
+ * Its hidden content is kept, moved to the start of the next slide: a hidden
+ * block holds setup the rest of the deck needs (KaTeX \gdef macros, R and webR
+ * includes), and reveal deletes a data-visibility="hidden" section from the
+ * DOM at init. The moved block loses its source-line stamps, so the slide it
+ * joins keeps its own heading as its source location. The emptied section is
+ * marked data-visibility="hidden", which reveal drops in every view and which
+ * parseRevealSlides already skips, so the navigator, the deck and the reader
+ * agree on the page list. A hidden-only slide with no slide after it keeps its
+ * content and is only marked.
+ */
+export function foldHiddenOnlySlides(html) {
+  const container = SLIDES_CONTAINER.exec(html)
+  if (!container) return html
+  const base = container.index + container[0].length
+  const content = html.slice(base)
+  const events = []
+  const sectionRegex = /<section([^>]*)>|<\/section>/g
+  let match
+  while ((match = sectionRegex.exec(content)) !== null) {
+    if (match[0] === '</section>') events.push({ type: 'close', pos: match.index })
+    else events.push({ type: 'open', attrs: match[1], pos: match.index, tagEnd: match.index + match[0].length })
+  }
+  const isSlideAttrs = attrs => /\bclass\s*=\s*["'][^"']*\bslide\b/i.test(attrs || '')
+  const closeOf = i => {
+    let depth = 0
+    for (let j = i; j < events.length; j++) {
+      depth += events[j].type === 'open' ? 1 : -1
+      if (depth === 0) return j
+    }
+    return -1
+  }
+  const edits = []
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i]
+    if (event.type !== 'open' || !isSlideAttrs(event.attrs)) continue
+    if (/\bdata-visibility\s*=/i.test(event.attrs)) continue
+    const close = closeOf(i)
+    if (close < 0) continue
+    const inner = content.slice(event.tagEnd, events[close].pos)
+    if (!isHiddenOnlySlide(inner)) continue
+    const next = events.findIndex((e, j) => j > close && e.type === 'open' && isSlideAttrs(e.attrs))
+    edits.push({ at: event.tagEnd - 1, text: ' data-visibility="hidden"' })
+    if (next < 0) continue
+    edits.push({ from: event.tagEnd, to: events[close].pos, text: '' })
+    edits.push({ at: events[next].tagEnd, text: inner.replace(/\sdata-source-(?:end-)?line="[^"]*"/g, '') })
+  }
+  if (!edits.length) return html
+  let out = content
+  for (const edit of edits.sort((a, b) => (b.at ?? b.from) - (a.at ?? a.from))) {
+    out = edit.at !== undefined
+      ? out.slice(0, edit.at) + edit.text + out.slice(edit.at)
+      : out.slice(0, edit.from) + edit.text + out.slice(edit.to)
+  }
+  return html.slice(0, base) + out
 }
 
 /**
@@ -222,6 +316,11 @@ export function parseRevealSlides(html) {
           // the one on screen, and the 32-height extent never matching the
           // 31-rect layout, so tall slides were fitted at the authored height.
           if (/\bdata-visibility\s*=\s*["']hidden["']/i.test(attrs)) continue
+          // A slide holding only hidden divs is not a page either. The served
+          // deck folds its content into the next slide and marks it
+          // data-visibility="hidden" (foldHiddenOnlySlides), so reveal drops it;
+          // the build's own HTML still has it, so it is skipped here as well.
+          if (isHiddenOnlySlide(sectionInner(ei, depth))) continue
           // Standalone horizontal slide
           indexh++
           indexv = 0
@@ -240,6 +339,7 @@ export function parseRevealSlides(html) {
       } else if (depth === 2 && inWrapper && isSlide) {
         // Vertical sub-slide within a wrapper; a hidden one has no page either.
         if (/\bdata-visibility\s*=\s*["']hidden["']/i.test(attrs)) continue
+        if (isHiddenOnlySlide(sectionInner(ei, depth))) continue
         const afterSection = content.slice(event.pos, event.pos + 2000)
         let title = ''
         const h1Match = afterSection.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/)

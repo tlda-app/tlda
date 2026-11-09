@@ -21,6 +21,7 @@
 import { privatePageCaptureScript } from './private-page-capture.mjs'
 import { EMBEDDED_PAGE_CHROME_CSS } from '../../shared/html-snapshot-resources.mjs'
 import { deferLiveRUntilRun } from './live-r-on-demand.mjs'
+import { foldHiddenOnlySlides } from './slides-parser.mjs'
 
 const FAULT_BEACON_SCRIPT = `
 <script>
@@ -4058,6 +4059,10 @@ export function injectPublicationBridge(html) {
 }
 
 export function injectSlidesBridge(html, { publication = false, deferLiveR = true } = {}) {
+  // A hidden block before the deck's first heading gets a slide of its own,
+  // an empty page in every view. Skip decided to hide it (Nov 9); its content
+  // moves to the next slide so the setup it holds still runs.
+  html = foldHiddenOnlySlides(html)
   // App reading/navigation must not allocate a full R runtime. Publications
   // keep their own bytes and behavior; this is the app's served deck path.
   if (!publication && deferLiveR) html = deferLiveRUntilRun(html)

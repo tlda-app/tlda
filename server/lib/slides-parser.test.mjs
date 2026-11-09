@@ -113,11 +113,12 @@ test('non-deck html yields no slides', () => {
 
 // The manifest is reveal's page list. Reveal's scroll view builds a page for
 // every section it keeps, and it drops only `data-visibility="hidden"` ones.
-// A slide whose content is a `::: {.hidden}` div is kept, so it is counted:
-// skipping it put every later rect one page left of its slide on
-// nsw-identification-nov03 (Advance stepped the next slide's fragments; the
-// 32-height extent never matched the 31-rect layout, so tall slides clipped).
-test('hidden-div slides are counted like reveal counts them; visibility-hidden slides are not', () => {
+// When the manifest and reveal disagreed by one slide, every later rect sat one
+// page left of its slide on nsw-identification-nov03 (Advance stepped the next
+// slide's fragments; tall slides clipped). A slide holding only a hidden div is
+// now marked data-visibility="hidden" in the served deck, so reveal drops it
+// and the manifest skips it too; the two still agree.
+test('hidden-div slides and visibility-hidden slides are not pages, as the served deck shows them', () => {
   const deck = DECK.replace(
     '<section id="plain"',
     '<section class="slide level2 scrollable"><div class="hidden"><div class="cell">setup</div></div></section>\n' +
@@ -128,6 +129,32 @@ test('hidden-div slides are counted like reveal counts them; visibility-hidden s
     '<section id="v-gone" class="slide level2" data-visibility="hidden"><h2>V Gone</h2></section>\n<section id="v-two"',
   )
   const { slides } = parseRevealSlides(deck)
-  assert.deepEqual(slides.map(s => s.id), ['title-slide', '', 'plain', 'grouped', 'v-one', 'v-two'])
-  assert.deepEqual(slides.map(s => [s.indexh, s.indexv]), [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [4, 1]])
+  assert.deepEqual(slides.map(s => s.id), ['title-slide', 'plain', 'grouped', 'v-one', 'v-two'])
+  assert.deepEqual(slides.map(s => [s.indexh, s.indexv]), [[0, 0], [1, 0], [2, 0], [3, 0], [3, 1]])
+})
+
+// A hidden block before the first heading gets a slide of its own, which
+// reveal shows as an empty page (slide 2 on nsw-identification-nov03, Nov 5).
+// Skip, Nov 9: hide it. The served deck moves the block into the next slide
+// and marks the empty section data-visibility="hidden"; the build's HTML and
+// the served HTML must then give the same page list.
+test('a hidden-only slide is not a page, and folding it keeps its content in the next slide', async () => {
+  const { foldHiddenOnlySlides } = await import('./slides-parser.mjs')
+  const deck = DECK.replace(
+    '<section id="plain"',
+    '<section class="slide level2">\n<div class="hidden">\n<p data-source-line="13"><span class="math display">\\gdef\\m{M}</span></p>\n<div class="inner">x</div>\n</div>\n</section>\n' +
+    '<section id="plain"',
+  )
+  const raw = parseRevealSlides(deck).slides
+  const folded = foldHiddenOnlySlides(deck)
+  assert.equal(raw.some(s => s.id === ''), false, 'the empty page is not in the build list')
+  assert.deepEqual(parseRevealSlides(folded).slides, raw, 'the served deck gives the same page list')
+  assert.match(folded, /<section class="slide level2" data-visibility="hidden"><\/section>/)
+  assert.match(folded, /<section id="plain"[^>]*>\n<div class="hidden">\n<p><span class="math display">\\gdef\\m\{M\}<\/span><\/p>\n<div class="inner">x<\/div>\n<\/div>\n/, 'its content moves to the start of the next slide without its source stamp')
+  assert.equal(foldHiddenOnlySlides(DECK), DECK, 'a deck without one is unchanged')
+})
+
+test('a slide with visible content beside a hidden div stays a page', () => {
+  const deck = DECK.replace('<section id="plain"', '<section id="setup" class="slide level2"><h2>Setup</h2><div class="hidden">x</div></section>\n<section id="plain"')
+  assert.ok(parseRevealSlides(deck).slides.some(s => s.id === 'setup'))
 })
