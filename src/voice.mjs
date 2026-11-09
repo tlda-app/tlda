@@ -3369,11 +3369,13 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     // "Cool. Cool. Okay. So Cool. Cool. Okay. So so what do we do?" and said "I didn't
     // say that shit twice." A segment repeats INSIDE one message.
     //
-    // We branch on `is_final` alone. Deepgram also sends `speech_final`, and
+    // We commit on `is_final` alone. Deepgram also sends `speech_final`, and
     // `is_final=true, speech_final=false` means "this segment is closed, the utterance
-    // continues" — a mid-sentence commit, not the end of what he's saying. **`voice.mjs`
-    // never reads `speech_final` anywhere**, so a segment-final is committed exactly like
-    // a sentence-final. Preserved specimen: bridge log, all at epoch=27.
+    // continues" — a mid-sentence commit, not the end of what he's saying. A
+    // segment-final is committed exactly like a sentence-final. `speech_final` decides
+    // only two things after the commit: whether the rest of the interim already on
+    // screen stays there, and whether a send waiting on this utterance fires. Preserved
+    // specimen: bridge log, all at epoch=27.
     //
     // NOT the epoch carry — every line of the specimen is the same epoch, no advance —
     // and not new: this path is unchanged, it was just masked by the louder cross-message
@@ -3399,6 +3401,8 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     if (msg.is_final) {
       // Final result — append to committed text, clear interim
       _dgTrickleFlush()
+      const prevDeepgramInterim = _deepgramInterim
+      const prevTrickleShown = _dgTrickleShown
       const rawFinalNorm = normalizeDeepgramText(postProcessTranscript(text))
       if (_dgFinalEchoPrefixNorm) {
         const stripped = stripCommittedEchoPrefix(text, _dgFinalEchoPrefixNorm)
@@ -3467,8 +3471,33 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
       _dgLastFinalNorm = normalizedFinal
       _dgFinalEchoPrefixNorm = rawFinalNorm || normalizedFinal
       _dgLastFinalAt = Date.now()
+      // A segment final (is_final without speech_final) can close only the first part
+      // of what the interim already showed: interim "like, abstract some of these
+      // things", final "like, abstract". The rest is still his utterance in flight and
+      // is already on screen; clearing it made those words vanish until Deepgram sent
+      // them again, and a send in that window went without them. Keep the remainder
+      // as the interim, as far as it had been shown.
+      // Compared with the final as appended (`normalizedFinal`, after any restated
+      // earlier final was trimmed from it), because the interim was trimmed the same
+      // way: after "Alpha" is committed, the interim is held as "beta gamma" while the
+      // cumulative segment final arrives as "Alpha beta".
+      const continuation = !msg.speech_final && prevDeepgramInterim
+        ? stripCommittedEchoPrefix(prevDeepgramInterim, normalizedFinal)
+        : null
       resetDeepgramTextState({ preserveLastFinal: true, preserveSubmittedCarry: true })
-      _interim = ''
+      if (continuation?.dropped > 0) {
+        _deepgramInterim = continuation.text
+        _dgHasSeenInterim = true
+        _dgTrickleWords = continuation.text.split(/\s+/).filter(Boolean)
+        _dgTrickleShown = Math.min(_dgTrickleWords.length, Math.max(0, prevTrickleShown - continuation.dropped))
+        _interim = postProcessTranscript(_dgTrickleWords.slice(0, _dgTrickleShown).join(' '))
+        if (_dgTrickleShown < _dgTrickleWords.length && !_dgTrickleTimer) {
+          _dgTrickleEpoch = _speechEpoch
+          scheduleDgTrickle(_speechEpoch)
+        }
+      } else {
+        _interim = ''
+      }
     } else {
       // Interim — trickle new words in one at a time, smoothed
       const normalizedInterim = normalizeDeepgramText(postProcessTranscript(text))

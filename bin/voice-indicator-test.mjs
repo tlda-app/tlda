@@ -120,10 +120,10 @@ assert.match(voiceSource, /if \(msg\.is_final\) vlog\('DROPPED transcript \(epoc
 assert.match(voiceSource, /const submitted = _dgIgnoredSubmittedText/)
 assert.match(voiceSource, /lost: alreadySent === false/)
 assert.doesNotMatch(voiceSource, /onaudioprocess[\s\S]*?fillTextarea|process =[\s\S]*?fillTextarea/)
-// Assembly instrument. `speech_final` must be RECORDED and never branched on — reading it
-// is diagnosis, branching on it is the fix the site's own comment says not to make blind.
+// Assembly instrument. `speech_final` is recorded on every transcript. The commit itself
+// still branches on `is_final` alone; speech_final is read only after the commit, to keep
+// a shown continuation and to hold a pending send (see the comment at the final branch).
 assert.match(voiceSource, /speechFinal: !!msg\.speech_final/)
-assert.doesNotMatch(voiceSource, /if \([^)]*msg\.speech_final/)
 // Programmatic textarea input generated downstream of voice writes must not be classified
 // by comparing DOM text to the voice buffers. Only browser-trusted input events are user
 // edits; untrusted ones are downstream echoes and leave speech state intact.
