@@ -10,7 +10,7 @@ const METADATA_TYPES = new Set(['attachment', 'api-request', 'api-request-blob',
 
 export function createClaudeStatusState() {
   return { sessionId: null, turnId: null, records: new Set(), tools: new Set(), correlated: false,
-    ended: false, hookOK: true, queued: 0, queueUnknown: false, idleCompaction: null }
+    ended: false, hookOK: true, queued: 0, queueUnknown: false, idleCompaction: null, awaited: new Set() }
 }
 
 export function extractClaudeStatusFacts(record, state, sessionId) {
@@ -55,6 +55,7 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
   if (record.type === 'user' && results.length === 0 && id(record.uuid)) {
     state.turnId = record.uuid
     state.records = new Set([record.uuid])
+    state.awaited = new Set()
     state.tools.clear()
     state.correlated = true
     state.ended = false
@@ -68,9 +69,14 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
     if (record.type === 'system' && ['away_summary', 'informational'].includes(record.subtype)) return null
     return ['assistant', 'user', 'system', 'api-request'].includes(record.type) ? unknown() : null
   }
+  // Claude Code can write a record before its parent. A parent not yet seen
+  // is awaited; the turn closes only once every awaited parent has arrived,
+  // so a record from another turn still holds it.
   if (record.uuid != null) {
-    if (!id(record.uuid) || !state.records.has(record.parentUuid) || state.records.size >= MAX_TURN_RECORDS) return unknown()
+    if (!id(record.uuid) || !id(record.parentUuid) || state.records.size >= MAX_TURN_RECORDS) return unknown()
+    if (!state.records.has(record.parentUuid)) state.awaited.add(record.parentUuid)
     state.records.add(record.uuid)
+    state.awaited.delete(record.uuid)
   }
   if (record.isApiErrorMessage === true || record.is_error === true || record.error
     || (record.type === 'system' && record.subtype === 'compact_boundary')) return unknown()
@@ -99,9 +105,10 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
   }
   if (record.type === 'system' && record.subtype === 'turn_duration') {
     const complete = state.correlated && state.ended && state.hookOK && state.tools.size === 0
-      && state.queued === 0 && !state.queueUnknown && id(record.uuid)
+      && state.queued === 0 && !state.queueUnknown && state.awaited.size === 0 && id(record.uuid)
     state.turnId = null
     state.records.clear()
+    state.awaited.clear()
     return { ...base, turn: complete ? 'close' : 'unknown' }
   }
   // These records carry transcript metadata, not an idle verdict. Their UUID

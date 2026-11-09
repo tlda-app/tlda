@@ -144,3 +144,14 @@ test('file-history, tools-used and cost-state bookkeeping inside a turn leave it
   // An unrecognized record type still holds.
   assert.equal(completedAtEnd([h => h.start(), { type: 'brand-new-record' }, h => h.end(), h => h.duration()]), false)
 })
+
+test('a record written before its parent still lets the turn close once the parent arrives', () => {
+  assert.equal(completedAtEnd([h => h.start(),
+    { type: 'attachment', uuid: 'late-child', parentUuid: 'early-parent' },
+    { type: 'attachment', uuid: 'early-parent', parentUuid: 'user-a' },
+    h => h.end('late-child'), h => h.duration()]), true)
+  // A parent that never arrives in this turn holds it, as a reply from another turn does.
+  assert.equal(completedAtEnd([h => h.start(),
+    { type: 'attachment', uuid: 'orphan', parentUuid: 'another-turn' },
+    h => h.end('orphan'), h => h.duration()]), false)
+})
