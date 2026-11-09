@@ -78,7 +78,12 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
     state.records.add(record.uuid)
     state.awaited.delete(record.uuid)
   }
-  if (record.isApiErrorMessage === true || record.is_error === true || record.error
+  // The usage-limit refusal is Claude Code's own final reply: nothing runs
+  // after it until the limit resets or someone writes. A tool still open
+  // when it arrives holds the turn as any open tool does.
+  const usageLimit = record.type === 'assistant' && record.isApiErrorMessage === true
+    && record.apiError === 'usage_limit_reached'
+  if ((!usageLimit && (record.isApiErrorMessage === true || record.is_error === true || record.error))
     || (record.type === 'system' && record.subtype === 'compact_boundary')) return unknown()
   if (record.type === 'user' && results.length) {
     const closed = results.map(block => block.tool_use_id)

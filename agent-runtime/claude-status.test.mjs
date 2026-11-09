@@ -155,3 +155,16 @@ test('a record written before its parent still lets the turn close once the pare
     { type: 'attachment', uuid: 'orphan', parentUuid: 'another-turn' },
     h => h.end('orphan'), h => h.duration()]), false)
 })
+
+test('the usage-limit refusal closes its turn unless a tool is still open', () => {
+  const refusal = parentUuid => ({ type: 'assistant', uuid: 'answer', parentUuid, isApiErrorMessage: true, error: 'rate_limit',
+    apiError: 'usage_limit_reached', apiErrorStatus: 429,
+    message: { model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: "You've hit your weekly limit" }] } })
+  assert.equal(completedAtEnd([h => h.start(), refusal('user-a'), h => h.duration()]), true)
+  assert.equal(completedAtEnd([h => h.start(),
+    { type: 'assistant', uuid: 'tool', parentUuid: 'user-a', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'call-a', name: 'Bash' }] } },
+    refusal('tool'), h => h.duration()]), false)
+  // Other API errors still hold.
+  assert.equal(completedAtEnd([h => h.start(),
+    { ...refusal('user-a'), apiError: 'overloaded', error: 'server_error' }, h => h.duration()]), false)
+})
