@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createClaudeStatusState, extractClaudeStatusFacts } from './claude-status.mjs'
+import { applyTranscriptStatusFacts, createTranscriptStatusState } from './transcript-status.mjs'
 
 const sessionId = 'session-a', timestamp = '2026-10-25T22:42:06.897Z'
 function harness() {
@@ -86,4 +87,30 @@ test('a stop-sequence reply closes its turn as end_turn does; a stop sequence wi
   const truncated = harness(); truncated.start()
   truncated.read({ type: 'assistant', uuid: 'answer', parentUuid: 'user-a', message: { stop_reason: 'max_tokens', content: [{ type: 'text', text: 'cut' }] } })
   assert.equal(truncated.duration().turn, 'unknown')
+})
+
+// The reader's present-tense answer: does the transcript, as it stands, end on
+// a completed turn? Same composition the ingester worker runs.
+function completedAtEnd(records) {
+  const h = harness(), status = createTranscriptStatusState()
+  for (const record of records) applyTranscriptStatusFacts(status, typeof record === 'function' ? record(h) : h.read(record))
+  return status.completed
+}
+const closedTurn = [h => h.start(), h => h.end(), h => h.duration()]
+
+test('away summaries and informational notices after a closed turn leave it completed', () => {
+  assert.equal(completedAtEnd([...closedTurn,
+    { type: 'system', subtype: 'away_summary', uuid: 'away', parentUuid: 'duration', content: 'summary of the closed turn' },
+    { type: 'system', subtype: 'informational', uuid: 'notice', parentUuid: 'away', content: 'a notice' },
+    { type: 'last-prompt' }, { type: 'ai-title' },
+  ]), true)
+  // The same notices inside an open turn still hold it.
+  assert.equal(completedAtEnd([h => h.start(),
+    { type: 'system', subtype: 'informational', uuid: 'notice', parentUuid: 'user-a' },
+    h => h.end('notice'), h => h.duration()]), false)
+  // New input after the notice is new work.
+  assert.equal(completedAtEnd([...closedTurn,
+    { type: 'system', subtype: 'away_summary', uuid: 'away', parentUuid: 'duration' },
+    { type: 'queue-operation', operation: 'enqueue' },
+  ]), false)
 })

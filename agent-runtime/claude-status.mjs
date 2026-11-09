@@ -44,6 +44,9 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
     return { ts: record.timestamp, turnId: record.uuid, turn: 'open', pendingInput: state.queued > 0 || state.queueUnknown }
   }
   if (!state.turnId) {
+    // Between turns Claude Code writes notices of its own while it waits for
+    // input. They report on the closed turn; they are not new work.
+    if (record.type === 'system' && ['away_summary', 'informational'].includes(record.subtype)) return null
     return ['assistant', 'user', 'system', 'api-request'].includes(record.type) ? unknown() : null
   }
   if (record.uuid != null) {
