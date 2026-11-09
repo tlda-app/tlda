@@ -151,6 +151,9 @@ export class PcmBacklog {
     this.bytes = 0
     this.dropped = 0
     this.flushed = 0
+    this.clears = 0
+    this.clearedFrames = 0
+    this.clearedBytes = 0
   }
   _dropAt(index) {
     const [chunk] = this.chunks.splice(index, 1)
@@ -189,9 +192,17 @@ export class PcmBacklog {
     }
     return true
   }
+  // Returns what was discarded, so the caller can say how much speech its
+  // boundary threw away and why. Counted here so the totals cannot depend on
+  // every caller remembering to add them up.
   clear() {
+    const discarded = { frames: this.chunks.length, bytes: this.bytes }
     this.chunks = []
     this.bytes = 0
+    this.clears++
+    this.clearedFrames += discarded.frames
+    this.clearedBytes += discarded.bytes
+    return discarded
   }
   snapshot(now = Date.now()) {
     this._prune(now)
@@ -201,6 +212,9 @@ export class PcmBacklog {
       oldestAgeMs: this.chunks.length ? Math.max(0, now - this.chunks[0].queuedAt) : null,
       droppedFrames: this.dropped,
       flushedFrames: this.flushed,
+      clears: this.clears,
+      clearedFrames: this.clearedFrames,
+      clearedBytes: this.clearedBytes,
       maxBytes: this.maxBytes,
     }
   }

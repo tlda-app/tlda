@@ -208,6 +208,9 @@ assert.deepEqual({
   oldestAgeMs: 0,
   droppedFrames: 1,
   flushedFrames: 0,
+  clears: 0,
+  clearedFrames: 0,
+  clearedBytes: 0,
   maxBytes: 2,
 })
 const boundedDelivered = []

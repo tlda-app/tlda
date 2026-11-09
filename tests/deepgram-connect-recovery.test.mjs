@@ -26,6 +26,7 @@ function harness() {
     _voiceHealthLabel: '', _timedAudioSupported: false,
     _deepgramRelayConnected: false, _dgUpstreamPaused: false, _speechEpoch: 1,
     _deepgramAudioBacklog: backlog,
+    clearDeepgramAudioBacklog() { backlog.clear() },
     WebSocket: Socket, URL, deepgramBridgeUrl: () => 'wss://example.invalid',
     showRecordingHud() {}, vlog() {}, showDontSpeak() {}, recordingTranscriptError() {},
     stopDeepgramMic() {}, deepgramHealthLabel: () => 'mic live', dgStartMsg: () => '{"type":"start"}',

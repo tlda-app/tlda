@@ -13,7 +13,7 @@
 import { appendToken } from './authToken.ts'
 import { log } from './logger.ts'
 import { getPref, normalizeRadioSubtitleDwellSec, parseCsvPref, subscribePref, whenPrefsLoaded } from './preferences.ts'
-import { DEFAULT_PCM_BACKLOG_MAX_BYTES, PcmBacklog, deliverVoiceComposition, isPriorFinalSuffixEcho, normalizeTranscriptText as normalizeDeepgramText, partitionAtCursor, pcmInputLevel, reclaimVoiceInterim, trimSubmittedPrefixFromDeepgramText, voiceIndicatorState } from './voice-indicator.mjs'
+import { DEFAULT_PCM_BACKLOG_MAX_BYTES, PCM_BYTES_PER_SECOND, PcmBacklog, deliverVoiceComposition, isPriorFinalSuffixEcho, normalizeTranscriptText as normalizeDeepgramText, partitionAtCursor, pcmInputLevel, reclaimVoiceInterim, trimSubmittedPrefixFromDeepgramText, voiceIndicatorState } from './voice-indicator.mjs'
 import { agentKeytermNames } from './voice-keyterms.mjs'
 import { getFleetAgents, getFleetEvents } from './fleet/fleet-data.ts'
 import { getHumanId } from './fleet/fleet-data.mjs'
@@ -446,11 +446,12 @@ const CHROME_MIN_MISSINGNESS_MARKER_MS = 100
 // current value; onresult discards callbacks from an older generation.
 // Prevents stale in-flight results from writing to the textarea after a send.
 let _speechEpoch = 0
-function advanceSpeechEpoch() {
-  _speechEpoch++
+function advanceSpeechEpoch(reason) {
   // Captured PCM belongs to exactly one transcript/message epoch. Any boundary
   // (send, target switch, reset, restart) invalidates the old audio eagerly.
-  _deepgramAudioBacklog.clear()
+  // Cleared before the bump so the log names the epoch the speech belonged to.
+  clearDeepgramAudioBacklog(reason)
+  _speechEpoch++
   // The bridge gates audio on `_deepgramReadyEpoch === _speechEpoch`, so an
   // advance the bridge is never told about closes that gate permanently: every
   // frame goes to the backlog and no transcript comes back. This used to be
@@ -462,6 +463,21 @@ function advanceSpeechEpoch() {
   // gateOpen false, 15777 frames dropped, not one word returned. The epoch is
   // the client's own state; announcing it belongs with the bump, once.
   notifyBridgeOfSpeechEpoch()
+}
+
+// Every discard of queued speech goes through here, with the boundary that caused
+// it, so the log says how much speech a tap, keystroke, send, retarget, reset or
+// recording start threw away. A clear that held nothing is not logged.
+function clearDeepgramAudioBacklog(reason) {
+  const { frames, bytes } = _deepgramAudioBacklog.clear()
+  if (!frames) return
+  vlog('discarded queued speech', {
+    reason: reason || 'unspecified',
+    frames,
+    bytes,
+    seconds: Math.round(bytes / PCM_BYTES_PER_SECOND * 100) / 100,
+    epoch: _speechEpoch,
+  })
 }
 
 // Tell the Deepgram bridge which epoch the client is now on, and reopen the
@@ -1619,7 +1635,7 @@ function enterEdit(trigger = 'unknown') {
   if (_backend === 'deepgram') {
     if (isUserEdit) _lastUserEditAt = Date.now()
     _state = 'edit'
-    advanceSpeechEpoch()
+    advanceSpeechEpoch(`edit: ${origin}`)
     resetDeepgramTextState({ preserveSubmittedCarry: true })
     setTextareaGlow(GLOW_AMBER)
     _left = _interim = _right = ''
@@ -1627,7 +1643,7 @@ function enterEdit(trigger = 'unknown') {
     return
   }
   _state = 'edit'
-  advanceSpeechEpoch()
+  advanceSpeechEpoch(`edit: ${origin}`)
   _left = _interim = _right = ''
   _span = null
   if (_recording && _recognition) {
@@ -1687,7 +1703,7 @@ export function setVoiceTarget(textarea, targetHandle) {
       _inputListeners = null
     }
     _state = 'edit'
-    advanceSpeechEpoch()
+    advanceSpeechEpoch('retarget')
     _left = _interim = _right = ''
     _span = null
     if (_backend === 'deepgram') {
@@ -1779,7 +1795,7 @@ export function setVoiceAccumulator(sink) {
   }
   _activeTextarea = null
   _state = 'edit'
-  advanceSpeechEpoch()
+  advanceSpeechEpoch('accumulator')
   _left = _interim = _right = ''
   _span = null
   _accumulator = {
@@ -2277,7 +2293,7 @@ function _setupRecognition() {
           showHud('→ other chat', '#9370db')
           fadeHud(1500)
           _state = 'edit'
-          advanceSpeechEpoch()
+          advanceSpeechEpoch('switch-chat command')
           _left = _interim = _right = ''
   _span = null
           // Force a fresh session so cumulative results from the previous
@@ -2534,7 +2550,7 @@ function onWhisperMessage(event) {
         showHud('→ other chat', '#9370db')
         fadeHud(1500)
         _state = 'edit'
-        advanceSpeechEpoch()
+        advanceSpeechEpoch('switch-chat command')
         _left = _interim = _right = ''
   _span = null
         flushWhisperBridge()
@@ -3280,7 +3296,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
           text: msg.text.slice(0, 40),
         })
         if (!msg.is_final) {
-          advanceSpeechEpoch()
+          advanceSpeechEpoch('interim while editing')
           resetDeepgramTextState({ preserveSubmittedCarry: true })
         }
         return
@@ -3501,7 +3517,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
         showHud('→ other chat', '#9370db')
         fadeHud(1500)
         _state = 'edit'
-        advanceSpeechEpoch()
+        advanceSpeechEpoch('switch-chat command')
         _left = _interim = _right = ''
         _span = null
         resetDeepgramTextState({ ignoreUntilUtteranceEnd: true })
@@ -3679,7 +3695,7 @@ function disconnectDeepgramBridge() {
     _deepgramWs = null
   }
   _deepgramRelayConnected = false
-  if (!_recording) _deepgramAudioBacklog.clear()
+  if (!_recording) clearDeepgramAudioBacklog('bridge disconnected while stopped')
 }
 
 // What the audio heartbeat should do, decided ONLY from the AudioContext state.
@@ -3928,7 +3944,7 @@ function stopDeepgramMic() {
 // One function, called from all send paths — no parallel implementations.
 function afterSend(submittedTextOverride) {
   const submittedText = submittedTextOverride ?? currentSubmittedVoiceText()
-  advanceSpeechEpoch()
+  advanceSpeechEpoch('send')
   closeVoiceSpanBoundary('message-send', submittedText)
   if (_backend === 'whisper-stream') {
     flushWhisperBridge()
@@ -4117,7 +4133,7 @@ function startRecording() {
   _dgUpstreamPaused = false   // fresh recording — upstream is active until routing/tab says otherwise
   emitRecordingChange()
   _state = 'edit'
-  advanceSpeechEpoch()
+  advanceSpeechEpoch('recording start')
   _left = _interim = _right = ''
   _span = null
   _lastResultTime = 0
@@ -4214,7 +4230,7 @@ function stopRecording() {
 // The mic stream is stateless — only text state needs clearing on switch.
 // Full teardown (getUserMedia round-trip) is reserved for double-tap.
 async function hardResetVoice({ keepDeepgramMic = false } = {}) {
-  advanceSpeechEpoch()
+  advanceSpeechEpoch('hard reset')
   if (_recognition) {
     try {
       _recognition.onresult = null
@@ -4546,6 +4562,9 @@ export const __test = {
   setRecording(value) { _recording = !!value },
   deepgramMessage(message) { onDeepgramMessage({ data: JSON.stringify(message) }, _deepgramWs) },
   enterEdit(trigger) { enterEdit(trigger) },
+  queueBacklogFrame(buffer) { _deepgramAudioBacklog.push(_speechEpoch, buffer) },
+  backlogSnapshot() { return _deepgramAudioBacklog.snapshot() },
+  voiceLogs() { return [..._voiceLogs] },
   boundaryTelemetry() { return { ..._voiceBoundaryTelemetry } },
   state() {
     return {
@@ -4644,7 +4663,7 @@ export async function setBackend(be) {
 /** @param {string | null | undefined} submittedText */
 export function resetTranscript(submittedText = undefined) {
   _state = 'edit'
-  advanceSpeechEpoch()
+  advanceSpeechEpoch('reset transcript')
   _left = _interim = _right = ''
   _span = null
   if (_backend === 'deepgram') {
