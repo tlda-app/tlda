@@ -916,6 +916,7 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
       assert.equal(wheelColorAt(c, { x: 100, y: 100 - 0.65 * R() }, R()), 'black', '12 o\'clock is the first color')
       assert.equal(wheelColorAt(c, c, R()), null, 'the middle keeps the current color')
       assert.equal(wheelColorAt(c, { x: 100, y: 100 - 1.2 * R() }, R()), null, 'outside the wheel keeps the current color')
+      assert.ok(penToolWheel.colorDeadRatio > penToolWheel.targetRadiusRatio, 'anywhere the pen can reach a target is the wheel\'s neutral middle')
     })
 
     test('reaching the pen or highlighter without lifting turns the ring into a color wheel centered there; lifting on a color commits tool and color', t => {
@@ -926,14 +927,18 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
           editor.setStyleForNextShapes(DefaultColorStyle, 'yellow')
           editor.setCurrentTool(from)
           solidHold(t, pointer)
+          // The pen enters the target's hit area at its near edge, then finishes the stroke onto the dot.
           const reach = { x: 100 + dx * R(), y: 100 }
-          win('pointermove', reach.x, reach.y)
+          const edge = { x: reach.x - dx * R() * penToolWheel.targetRadiusRatio * 0.95, y: 100 }
+          win('pointermove', edge.x, edge.y)
           const view = penToolWheelView.get()!
           assert.equal(view.phase, 'colors')
           assert.equal(view.colorTool, tool)
-          assert.deepEqual({ x: view.x, y: view.y }, reach, 'centered where the pen reached the target')
+          assert.deepEqual({ x: view.x, y: view.y }, reach, 'centered on the dot the pen reached')
           assert.equal(view.color, 'yellow')
-          assert.equal(view.colorHover, null, 'nothing picked until the pen moves into a segment')
+          assert.equal(view.colorHover, null, 'nothing picked on entering')
+          win('pointermove', reach.x + dx * 4, reach.y)
+          assert.equal(penToolWheelView.get()?.colorHover, null, 'finishing the stroke onto the dot, a little past it, picks nothing')
           const p = onColor(reach, 'light-blue')
           win('pointermove', p.x, p.y)
           assert.equal(penToolWheelView.get()?.colorHover, 'light-blue')

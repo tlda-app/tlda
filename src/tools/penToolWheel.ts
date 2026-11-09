@@ -25,8 +25,9 @@ export const penToolWheel = {
   /** A tool is hit within this fraction of the radius of its center. */
   targetRadiusRatio: 0.4,
   /** In the color wheel, the middle within this fraction of the radius keeps
-   * the current color. */
-  colorDeadRatio: 0.3,
+   * the current color. Larger than `targetRadiusRatio`, so finishing the
+   * stroke onto the dot the pen was aiming at picks nothing. */
+  colorDeadRatio: 0.45,
 }
 
 type Point = { x: number; y: number }
@@ -82,7 +83,7 @@ export function wheelTargetAt(center: { x: number; y: number }, point: { x: numb
 }
 
 /** `colors` is the second step: the pen or highlighter was reached without
- * lifting, and the wheel is now the colors, centered where the pen reached it. */
+ * lifting, and the wheel is now the colors, centered on that tool's dot. */
 export type WheelView = {
   phase: 'ghost' | 'solid' | 'colors' | 'closing'; x: number; y: number; radius: number; current: WheelTool | null; hover: WheelTool | null
   /** Only in `colors`: the tool being colored, the current color and the one under the pen. */
@@ -163,9 +164,10 @@ export function beginPenToolWheel(editor: Editor, opts: {
     if (colors) return showColors(point)
     const hover = wheelTargetAt(opts.start, point, radius)
     // Reaching the pen or highlighter without lifting turns the wheel into
-    // that tool's colors, centered where the pen is.
+    // that tool's colors, centered on the dot the pen reached.
     if (hover === 'draw' || hover === 'highlight') {
-      colors = { tool: hover, center: point }
+      const t = WHEEL_TARGETS.find(t => t.tool === hover)!
+      colors = { tool: hover, center: { x: opts.start.x + t.dx * radius, y: opts.start.y + t.dy * radius } }
       return showColors(point)
     }
     show('solid', hover)
