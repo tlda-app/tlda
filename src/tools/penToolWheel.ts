@@ -1,0 +1,144 @@
+import type { Editor } from 'tldraw'
+import { getPref } from '../preferences'
+import { distance, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
+
+/** tldraw's small highlighter stroke width, in page px: the highlight shape's
+ * `theme.fontSize (16, defaultThemes.ts) * FONT_SIZES.s (1.125) * 1.12`
+ * (HighlightShapeUtil getDefaultDisplayValues). */
+export const SMALL_HIGHLIGHT_WIDTH = 16 * 1.125 * 1.12
+
+/** Every tunable of the pen tool wheel. The on/off switch is the
+ * `pen-tool-wheel` preference (Preferences > Input > Pen), read at pen-down. */
+export const penToolWheel = {
+  enabled: () => getPref('pen-tool-wheel') as boolean,
+  /** Motionless time before the circle starts to fade in, inactive. */
+  ghostMs: 500,
+  /** Motionless time before it solidifies and the tools become selectable. */
+  solidMs: 1000,
+  /** Fade-in of the four tool icons once solid. */
+  iconFadeMs: 100,
+  /** Circle radius, in small-highlighter widths. */
+  radiusWidths: 3,
+  /** A tool is hit within this fraction of the radius of its center. */
+  targetRadiusRatio: 0.4,
+}
+
+export type WheelTool = 'eraser' | 'highlight' | 'select' | 'draw'
+
+/** Unit directions from the center: eraser 12 o'clock, highlighter 3, Browse 6, pen 9. */
+export const WHEEL_TARGETS: { tool: WheelTool; dx: number; dy: number }[] = [
+  { tool: 'eraser', dx: 0, dy: -1 },
+  { tool: 'highlight', dx: 1, dy: 0 },
+  { tool: 'select', dx: 0, dy: 1 },
+  { tool: 'draw', dx: -1, dy: 0 },
+]
+
+export function wheelRadius(zoom: number) {
+  return penToolWheel.radiusWidths * SMALL_HIGHLIGHT_WIDTH * zoom
+}
+
+export function wheelTargetAt(center: { x: number; y: number }, point: { x: number; y: number }, radius: number): WheelTool | null {
+  for (const t of WHEEL_TARGETS) {
+    if (distance(point, { x: center.x + t.dx * radius, y: center.y + t.dy * radius }) <= radius * penToolWheel.targetRadiusRatio) return t.tool
+  }
+  return null
+}
+
+export type WheelView = { phase: 'ghost' | 'solid' | 'closing'; x: number; y: number; radius: number; current: WheelTool | null; hover: WheelTool | null }
+
+let view: WheelView | null = null
+const listeners = new Set<() => void>()
+export const penToolWheelView = {
+  get: () => view,
+  subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn) } },
+  set(next: WheelView | null) { view = next; listeners.forEach(fn => fn()) },
+}
+
+type Point = { x: number; y: number }
+
+/** A hold that starts at pen-down. Nothing is touched until it solidifies:
+ * moving before then dissipates it and the pen's ordinary behavior continues.
+ * Once solid the pen is the wheel's until lift. `toScreen` maps an event on any
+ * of `sources` to top-window screen px. */
+export function beginPenToolWheel(editor: Editor, opts: {
+  pointerId: number
+  start: Point
+  sources: EventTarget[]
+  toScreen: (e: PointerEvent) => Point
+  /** Called once when it solidifies, to take the pen away from the active tool. */
+  onSolid?: () => void
+  /** Keep the solid hold's events (and the click after lift) from the page under it. */
+  consume?: boolean
+}) {
+  if (!penToolWheel.enabled()) return null
+  const radius = wheelRadius(editor.getZoomLevel())
+  const toolId = editor.getCurrentToolId()
+  const current = WHEEL_TARGETS.some(t => t.tool === toolId) ? toolId as WheelTool : null
+  let solid = false
+  let done = false
+  const show = (phase: WheelView['phase'], hover: WheelTool | null = null) =>
+    penToolWheelView.set({ phase, x: opts.start.x, y: opts.start.y, radius, current, hover })
+  const ghostTimer = setTimeout(() => { if (!done) show('ghost') }, penToolWheel.ghostMs)
+  const solidTimer = setTimeout(() => {
+    if (done) return
+    solid = true
+    opts.onSolid?.()
+    show('solid')
+  }, penToolWheel.solidMs)
+
+  const consume = (e: Event) => { if (opts.consume) { e.preventDefault(); e.stopImmediatePropagation() } }
+  const swallowClick = (e: Event) => { e.preventDefault(); e.stopImmediatePropagation() }
+  const finish = () => {
+    done = true
+    clearTimeout(ghostTimer)
+    clearTimeout(solidTimer)
+    for (const s of opts.sources) {
+      s.removeEventListener('pointermove', onMove, true)
+      s.removeEventListener('pointerup', onUp, true)
+      s.removeEventListener('pointercancel', onCancel, true)
+    }
+    window.removeEventListener('blur', onBlur)
+    document.removeEventListener('visibilitychange', onBlur)
+    if (penToolWheelView.get()) {
+      penToolWheelView.set({ ...penToolWheelView.get()!, phase: 'closing', hover: null })
+      setTimeout(() => { if (penToolWheelView.get()?.phase === 'closing') penToolWheelView.set(null) }, 200)
+    }
+  }
+  const onMove = (event: Event) => {
+    const e = event as PointerEvent
+    if (e.pointerId !== opts.pointerId) return
+    const point = opts.toScreen(e)
+    if (!solid) {
+      if (distance(opts.start, point) > PENCIL_HOLD_DRIFT_PX) finish()
+      return
+    }
+    consume(e)
+    show('solid', wheelTargetAt(opts.start, point, radius))
+  }
+  const onUp = (event: Event) => {
+    const e = event as PointerEvent
+    if (e.pointerId !== opts.pointerId) return
+    const wasSolid = solid
+    const tool = wasSolid ? wheelTargetAt(opts.start, opts.toScreen(e), radius) : null
+    if (wasSolid) {
+      consume(e)
+      if (opts.consume) for (const s of opts.sources) {
+        s.addEventListener('click', swallowClick, true)
+        setTimeout(() => s.removeEventListener('click', swallowClick, true), 400)
+      }
+    }
+    finish()
+    if (tool) editor.setCurrentTool(tool)
+  }
+  const onCancel = (event: Event) => { if ((event as PointerEvent).pointerId === opts.pointerId) finish() }
+  // Moving focus into an app iframe blurs the window while the app keeps focus.
+  const onBlur = () => { if (!document.hasFocus() || document.hidden) finish() }
+  for (const s of opts.sources) {
+    s.addEventListener('pointermove', onMove, true)
+    s.addEventListener('pointerup', onUp, true)
+    s.addEventListener('pointercancel', onCancel, true)
+  }
+  window.addEventListener('blur', onBlur)
+  document.addEventListener('visibilitychange', onBlur)
+  return { cancel: finish, isSolid: () => solid }
+}

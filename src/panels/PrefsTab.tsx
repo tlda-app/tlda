@@ -263,6 +263,7 @@ function readAll() {
     voiceHudMeter: getPref('voice-hud-meter'),
     voiceSubmitWords: getPref('voice-submit-words'),
     voicePcmBacklogMb: getPref('voice-pcm-backlog-mb'),
+    penToolWheel: getPref('pen-tool-wheel'),
     radioSubtitlesEnabled: getPref('radio-subtitles-enabled'),
     radioSubtitleDwellSec: normalizeRadioSubtitleDwellSec(getPref('radio-subtitle-dwell-sec')),
     voiceIdleCutoffMs: getPref('voice-idle-cutoff-ms'),
@@ -694,6 +695,13 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
             <input type="number" min={24} max={64} step={2} value={activeReadability.touchTarget} onChange={e => setReadability('touchTarget', Number(e.target.value))} className="prefs-num" />
             <span className="prefs-num-unit">px</span>
           </div>
+        </PrefSubsection>
+
+        <PrefSubsection title="Pen">
+          <label className="prefs-check">
+            <input type="checkbox" checked={prefs.penToolWheel} onChange={e => setPref('pen-tool-wheel', e.target.checked)} />
+            <span>Tool circle on pen hold</span>
+          </label>
         </PrefSubsection>
 
         <PrefSubsection title="Edge-zone response curve">

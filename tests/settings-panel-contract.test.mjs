@@ -67,3 +67,12 @@ test('TOC keeps its established control order and can compact the state controls
 test('corner controls retain their dormant resting opacity without hover', () => {
   assert.doesNotMatch(documentPanelCss, /@media \(hover: none\)[\s\S]*\.phone-hl-btn,[\s\S]*\.voice-note-btn,[\s\S]*\.mic-toggle-btn[\s\S]*opacity: var\(--ui-tone-active\)/)
 })
+
+test('the pen tool wheel switch is live: stored, shown in Preferences > Input, and read when the pen goes down', () => {
+  const wheelSource = readFileSync(new URL('../src/tools/penToolWheel.ts', import.meta.url), 'utf8')
+  assert.match(preferencesSource, /'pen-tool-wheel': true as boolean/)
+  assert.match(prefsTabSource, /checked=\{prefs\.penToolWheel\}[\s\S]*setPref\('pen-tool-wheel', e\.target\.checked\)/)
+  assert.match(prefsTabSource, /<PrefSubsection title="Pen">[\s\S]*<span>Tool circle on pen hold<\/span>/)
+  assert.match(wheelSource, /enabled: \(\) => getPref\('pen-tool-wheel'\)/)
+  assert.match(wheelSource, /if \(!penToolWheel\.enabled\(\)\) return null/)
+})

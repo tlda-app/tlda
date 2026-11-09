@@ -1,4 +1,5 @@
 import { tlenv, type Editor, type TLPointerEventInfo, type TLShapeId, type TLViewportId } from 'tldraw'
+import { beginPenToolWheel, penToolWheel } from './penToolWheel'
 import { distance, pencilHoldGestures, PENCIL_HOLD_MS, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
 import { clientPointToPage } from '../wm/viewport-coordinates'
 
@@ -8,6 +9,7 @@ const CONTROLS = 'a,button,input,select,textarea,[contenteditable="true"],[role=
 export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement | Document, frame?: HTMLIFrameElement) {
   let active: { down: PointerEvent; last: PointerEvent; point: { x: number; y: number }; erasing: boolean; selecting?: boolean; capture?: Element; viewportId?: string } | undefined
   let holdTimer: ReturnType<typeof setTimeout> | undefined
+  let wheel: ReturnType<typeof beginPenToolWheel>
   const point = (event: PointerEvent) => {
     if (!frame) return { x: event.clientX, y: event.clientY, z: event.pressure }
     const rect = frame.getBoundingClientRect()
@@ -52,7 +54,9 @@ export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement 
     if ((shapeType?.startsWith('fleet-') && !docviewContent) || shapeType === 'terminal' || shapeType === 'playback-frame') return
     const viewportId = (frame ?? target).closest('[data-viewport-id]')?.getAttribute('data-viewport-id') ?? undefined
     const screenPt = point(e)
-    const holdAllowed = pencilHoldGestures.enabled && e.pointerType === 'pen' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
+    const plainPen = e.pointerType === 'pen' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
+    const holdAllowed = pencilHoldGestures.enabled && plainPen
+    const wheelAllowed = penToolWheel.enabled() && plainPen
     // When clicking/dragging inside an HtmlPageShape iframe in Browse mode,
     // unlocked canvas shapes (pen strokes, highlights, notes) sit in the SVG
     // layer with pointer-events:none so the iframe receives the pointerdown.
@@ -78,14 +82,26 @@ export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement 
         consume(e)
         active = { down: e, last: e, point: screenPt, erasing: false, selecting: true, capture, viewportId }
         editor.dispatch(info(e, 'pointer_down'))
-        if (!holdAllowed) return
+        if (!holdAllowed && !wheelAllowed) return
       }
     }
-    if (!selecting && !holdAllowed) return
+    if (!selecting && !holdAllowed && !wheelAllowed) return
     if (!selecting) {
       active = { down: e, last: e, point: screenPt, erasing: false, viewportId }
     }
     clearTimeout(holdTimer)
+    // A one-second motionless hold opens the tool wheel; moving first leaves
+    // Browse exactly as it was. Over a slide, the iframe's events are the pen's.
+    wheel?.cancel()
+    if (wheelAllowed) wheel = beginPenToolWheel(editor, {
+      pointerId: e.pointerId,
+      start: screenPt,
+      sources: [surface],
+      toScreen: point,
+      consume: !!frame,
+      onSolid: () => editor.cancel(),
+    })
+    if (!holdAllowed) return
     holdTimer = setTimeout(() => {
       if (!active || editor.getCurrentToolId() !== 'select') return
       editor.cancel()
@@ -135,6 +151,7 @@ export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement 
   window.addEventListener('blur', blur)
   document.addEventListener('visibilitychange', visibility)
   return () => {
+    wheel?.cancel()
     cancel()
     for (const [name, handler] of Object.entries(listeners)) surface.removeEventListener(name, handler, true)
     window.removeEventListener('blur', blur)
