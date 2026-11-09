@@ -114,3 +114,22 @@ test('away summaries and informational notices after a closed turn leave it comp
     { type: 'queue-operation', operation: 'enqueue' },
   ]), false)
 })
+
+test('compaction while waiting for input leaves the closed turn completed', () => {
+  const idleCompaction = [
+    { type: 'system', subtype: 'compact_boundary', uuid: 'boundary', parentUuid: null, logicalParentUuid: 'duration', compactMetadata: { trigger: 'auto' } },
+    { type: 'user', uuid: 'summary', parentUuid: 'boundary', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { content: 'summary' } },
+    { type: 'attachment', uuid: 'skills', parentUuid: 'summary' },
+    { type: 'system', subtype: 'informational', uuid: 'notice', parentUuid: 'skills', content: 'Compacted while idle' },
+  ]
+  assert.equal(completedAtEnd([...closedTurn, ...idleCompaction]), true)
+  // A real prompt afterwards opens a turn as usual.
+  assert.equal(completedAtEnd([...closedTurn, ...idleCompaction,
+    { type: 'user', uuid: 'user-b', parentUuid: 'notice', message: { content: 'next prompt' } }]), false)
+  // A summary that does not answer a boundary between turns is input.
+  assert.equal(completedAtEnd([...closedTurn,
+    { type: 'user', uuid: 'summary', parentUuid: 'duration', isCompactSummary: true, message: { content: 'summary' } }]), false)
+  // A boundary inside an open turn still holds that turn.
+  const open = harness(); open.start()
+  assert.equal(open.read({ type: 'system', subtype: 'compact_boundary', uuid: 'boundary', parentUuid: 'user-a' }).turn, 'unknown')
+})

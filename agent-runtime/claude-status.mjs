@@ -6,7 +6,7 @@ const id = value => typeof value === 'string' && value.length > 0 && value.lengt
 
 export function createClaudeStatusState() {
   return { sessionId: null, turnId: null, records: new Set(), tools: new Set(), correlated: false,
-    ended: false, hookOK: true, queued: 0, queueUnknown: false }
+    ended: false, hookOK: true, queued: 0, queueUnknown: false, idleCompaction: null }
 }
 
 export function extractClaudeStatusFacts(record, state, sessionId) {
@@ -30,6 +30,19 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
   const needsIdentity = record.type === 'assistant' || record.type === 'user'
     || (record.type === 'system' && ['stop_hook_summary', 'turn_duration'].includes(record.subtype))
   if (needsIdentity && !id(record.uuid)) return unknown()
+  // Compaction while waiting for input: a boundary between turns, then the
+  // summary written as a user record that answers it. Neither is input, so
+  // the closed turn stays closed. Inside an open turn both still hold.
+  if (!state.turnId && record.type === 'system' && record.subtype === 'compact_boundary' && id(record.uuid)) {
+    state.idleCompaction = record.uuid
+    return null
+  }
+  if (!state.turnId && record.type === 'user' && record.isCompactSummary === true
+    && state.idleCompaction != null && record.parentUuid === state.idleCompaction) {
+    state.idleCompaction = null
+    return null
+  }
+  state.idleCompaction = null
   const content = record.message?.content
   const blocks = Array.isArray(content) ? content : typeof content === 'string' ? [{ type: 'text' }] : []
   const results = blocks.filter(block => block?.type === 'tool_result')
