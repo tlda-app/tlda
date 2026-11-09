@@ -30,6 +30,8 @@ the release archive.
   agents are notified: subjects, streams, delivery guarantees, failure behaviour
 - [Hosted session events](hosted-events.md) — scoped MCP notifications, installation
   gates, callback security, acknowledgment, and restart/replay limits
+- [Testing, Preview, Pic and the daemon](classroom-deployments.md) — what each
+  running system is and does, and where it differs from the Classroom design
 - [Classroom tooling](classroom-tooling.md) — how a course is operated: publishing
   one book item, the render gates, push authentication, and what decides which
   items students can see
