@@ -33,6 +33,7 @@ src
 !mcp-server
 mcp-server/*
 !mcp-server/format-annotation.mjs
+!mcp-server/viewing-hint.mjs
 !mcp-server/lib
 mcp-server/lib/*
 !mcp-server/lib/document-reader.mjs
