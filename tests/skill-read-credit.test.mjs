@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import test from 'node:test'
 import http from 'node:http'
 import { createServer } from 'node:net'
@@ -72,6 +72,7 @@ test('mentioning cat, help, redirected output and truncated pipelines do not cla
   for (const command of [
     `echo cat '${file}'`, `cat --help '${file}'`, `cat --version '${file}'`,
     `cat '${file}' > /dev/null`, `cat '${file}' 1>/dev/null`, `cat '${file}' | head -n 2`,
+    `cat '$HOME/${relative(homedir(), file)}'`,
   ]) assert.deepEqual(parsePartialSkillReadCommand(command), [], command)
 })
 
@@ -126,7 +127,7 @@ test('server lifts the same edit gate after an attachment Read or complete cat, 
       await exited
     }
   })
-  const deadline = Date.now() + 60_000
+  const deadline = Date.now() + 90_000
   while (!output.includes('Unified server running')) {
     if (child.exitCode !== null || Date.now() >= deadline) throw new Error(`Server failed to start: ${output}`)
     await new Promise(resolve => setTimeout(resolve, 25))

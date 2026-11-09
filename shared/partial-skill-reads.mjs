@@ -50,7 +50,6 @@ function normalizePath(filePath, cwd = process.cwd()) {
   const raw = String(filePath || '')
   if (!raw) return ''
   if (raw.startsWith('~/')) return path.join(process.env.HOME || '', raw.slice(2))
-  if (/^\$(?:HOME\/|\{HOME\}\/)/.test(raw)) return raw.replace(/^\$(?:HOME|\{HOME\})/, process.env.HOME || '')
   return path.resolve(cwd || process.cwd(), raw)
 }
 
