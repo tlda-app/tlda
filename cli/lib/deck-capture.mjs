@@ -66,9 +66,33 @@ const PROJECT_ROOT = join(HERE, '..', '..')
  */
 export const CAPTURE_COLOR_SCHEME = 'light'
 
+/**
+ * A state's text as the agent reads it: one rendered line per line, blocks
+ * separated by a blank line. A line break alone does not say whether the
+ * browser wrapped the text or the author broke it, and only the wrap is a
+ * defect, so each line that continues the previous one by reflow is marked
+ * with REFLOW_MARK. A multi-line block whose measurement does not classify its
+ * breaks says so instead of passing for authored layout.
+ */
+export const REFLOW_MARK = '↪ '
+
 export function renderedFrameText(blocks) {
-  return blocks.map(block => Array.isArray(block.lines) && block.lines.length
-    ? block.lines.join('\n') : String(block.text || '')).join('\n\n')
+  let wrapped = 0
+  let unclassified = 0
+  const text = blocks.map(block => {
+    if (!Array.isArray(block.lines) || !block.lines.length) return String(block.text || '')
+    if (block.lines.length > 1 && !Array.isArray(block.reflowLines)) {
+      unclassified++
+      return block.lines.join('\n')
+    }
+    const reflow = new Set(block.reflowLines || [])
+    wrapped += reflow.size
+    return block.lines.map((line, index) => reflow.has(index) ? `${REFLOW_MARK}${line}` : line).join('\n')
+  }).join('\n\n')
+  const notes = []
+  if (wrapped) notes.push(`[wrapped: ${wrapped} line(s) marked ${REFLOW_MARK.trim()} continue the previous line because the browser wrapped it; an unmarked line break is the author's own]`)
+  if (unclassified) notes.push(`[${unclassified} multi-line block(s) carry no reflow measurement, so their line breaks may be wraps or authored breaks]`)
+  return notes.length ? `${text}\n\n${notes.join('\n')}` : text
 }
 
 /** Translate a whole slide from clone CSS pixels into page CSS pixels. */

@@ -32,7 +32,7 @@ import {
 } from './deck-capture.mjs'
 // Runner module import is side-effect-free (main() runs only when invoked
 // as a script), so the suite can lock runner-owned capture constants here.
-import { CAPTURE_COLOR_SCHEME, slideCaptureClip } from '../../cli/lib/deck-capture.mjs'
+import { CAPTURE_COLOR_SCHEME, REFLOW_MARK, renderedFrameText, slideCaptureClip } from '../../cli/lib/deck-capture.mjs'
 
 const SLIDES = [
   { index: 0, indexh: 0, indexv: 0, title: 'Deck Title', id: 'title-slide', fragmentSteps: 0, frames: 1, sourceLine: null },
@@ -442,4 +442,29 @@ test('invoked project root follows the deployed symlink across a release flip', 
   assert.equal(readWalkVersion(root), 9, 'the same root reads the newly deployed release after the flip')
   assert.equal(readWalkVersion(mod.invokedProjectRoot(join(dir, 'no-such-entry.mjs'))), readWalkVersion(),
     'an entry path outside this layout falls back to the module project root')
+})
+
+test('rendered text marks each line the browser wrapped and leaves authored breaks unmarked', () => {
+  const text = renderedFrameText([
+    { tag: 'h2', text: 'Power', lines: ['Power'], reflowLines: [] },
+    { tag: 'li', text: 'A bullet long enough to wrap onto a second line', lines: ['A bullet long enough to wrap', 'onto a second line'], reflowLines: [1] },
+    { tag: 'p', text: 'Does it? No.', lines: ['Does it?', 'No.'], reflowLines: [] },
+  ])
+  assert.equal(text, [
+    'Power',
+    '',
+    'A bullet long enough to wrap',
+    `${REFLOW_MARK}onto a second line`,
+    '',
+    'Does it?',
+    'No.',
+    '',
+    `[wrapped: 1 line(s) marked ${REFLOW_MARK.trim()} continue the previous line because the browser wrapped it; an unmarked line break is the author's own]`,
+  ].join('\n'))
+})
+
+test('rendered text says when a multi-line block carries no reflow measurement', () => {
+  const text = renderedFrameText([{ tag: 'p', text: 'a b', lines: ['a', 'b'] }, { tag: 'p', text: 'one', lines: ['one'] }])
+  assert.equal(text, 'a\nb\n\none\n\n[1 multi-line block(s) carry no reflow measurement, so their line breaks may be wraps or authored breaks]')
+  assert.equal(renderedFrameText([{ tag: 'p', text: 'one', lines: ['one'], reflowLines: [] }]), 'one')
 })

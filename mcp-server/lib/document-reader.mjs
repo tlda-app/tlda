@@ -10,6 +10,7 @@ import lockfile from 'proper-lockfile';
 import { parseRevealSlides } from '../../server/lib/slides-parser.mjs';
 import { readerCompanionPage, READER_COMPANION_FILE } from '../../server/lib/reader-companion.mjs';
 import { checkDeckSource, checkDeckStates, formatDeckDeliveryCheck, readDeckRuleSources } from './deck-delivery-check.mjs';
+import { renderedFrameText } from '../../cli/lib/deck-capture.mjs';
 import {
   artifactIdFor,
   assembleDeckReadBlocks,
@@ -712,8 +713,7 @@ function viewUploadCache(recordPath, artifactId) {
                 const meta = metaByIndex.get(st.slideIndex);
                 if (!meta) throw new Error(`walked slide ${st.slideIndex} is absent from served deck HTML`);
                 const blocks = Array.isArray(st.sample?.blocks) ? st.sample.blocks : [];
-                const text = blocks.map(block => Array.isArray(block.lines) && block.lines.length
-                  ? block.lines.join('\n') : String(block.text || '')).join('\n\n');
+                const text = renderedFrameText(blocks);
                 renderedStates.push({
                   slideIndex: st.slideIndex,
                   indexh: st.indexh,
