@@ -317,7 +317,7 @@ test('the wrapping report carries the break point rather than only a count', () 
     selection: { slides: [1], stateCount: 1, fullDeck: true },
     totalSlides: 1,
   })
-  assert.match(report, /deck_read check: FAIL/)
+  assert.match(report, /view check: FAIL/)
   assert.match(report, /line 1 "One two three" ran on to line 2 "four five"/)
 })
 

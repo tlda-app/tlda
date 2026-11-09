@@ -121,7 +121,7 @@ test('deck selectors still resolve the primary without consulting the reader sid
   // Out-of-range selection stops before capture but crosses primary resolution.
   const result = await f.reader.runView({ project, range: '99' })
   assert.equal(result.isError, true)
-  assert.match(result.content[0].text, /deck_read:/)
+  assert.match(result.content[0].text, /view:/)
   assert.ok(f.requests.includes(`/docs/${project}/${primary.file}`))
   assert.equal(f.requests.some(path => path.endsWith('reader-companion.json')), false)
 })

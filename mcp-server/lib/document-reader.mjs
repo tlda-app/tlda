@@ -338,7 +338,7 @@ function viewUploadCache(recordPath, artifactId) {
 
   async function runDeckRead(project, args, { forView = false, info } = {}) {
     if (args?.check !== undefined && typeof args.check !== 'boolean') {
-      return { content: [{ type: 'text', text: 'deck_read: check must be a boolean.' }], isError: true };
+      return { content: [{ type: 'text', text: 'view: check must be a boolean.' }], isError: true };
     }
     const deliveryCheck = args?.check === true;
     let resolved;
@@ -356,7 +356,7 @@ function viewUploadCache(recordPath, artifactId) {
       const extra = selection.candidates
         ? `\nCandidates:\n${selection.candidates.map(c => `- slide ${c.slideIndex}${c.title !== undefined ? ` ${JSON.stringify(c.title)}` : ''}${c.slideId !== undefined ? ` id "${c.slideId}"` : ''} (h${c.indexh}v${c.indexv})`).join('\n')}`
         : '';
-      return { content: [{ type: 'text', text: `deck_read: ${selection.error}${extra}` }], isError: true };
+      return { content: [{ type: 'text', text: `view: ${selection.error}${extra}` }], isError: true };
     }
     const wantedSlides = selection.slides.map(s => s.index + 1);
     const fullDeck = selection.slides.length === resolved.slides.length
@@ -370,22 +370,22 @@ function viewUploadCache(recordPath, artifactId) {
     try {
       captureOpts = resolveCaptureOpts(args?.resolution);
     } catch (e) {
-      return { content: [{ type: 'text', text: `deck_read: ${e.message}` }], isError: true };
+      return { content: [{ type: 'text', text: `view: ${e.message}` }], isError: true };
     }
     const resolution = args?.resolution ?? 'full';
     const framesDesc = selection.frames ? `frames ${selection.frames.join(',')}` : 'all fragment states';
     const resDesc = resolution === 'full' ? 'full resolution' : `resolution ${resolution}`;
     const bridge = extractSlidesBridge(resolved.deckHtml);
     if (!bridge) {
-      return { content: [{ type: 'text', text: `deck_read: served deck "${resolved.deckFile}" carries no recognizable slides bridge; refusing unpinned capture.` }], isError: true };
+      return { content: [{ type: 'text', text: `view: served deck "${resolved.deckFile}" carries no recognizable slides bridge; refusing unpinned capture.` }], isError: true };
     }
     const walkVersion = readWalkVersion(PROJECT_ROOT);
     if (walkVersion == null) {
-      return { content: [{ type: 'text', text: 'deck_read: walk source unreadable in this checkout; refusing unpinned capture.' }], isError: true };
+      return { content: [{ type: 'text', text: 'view: walk source unreadable in this checkout; refusing unpinned capture.' }], isError: true };
     }
     const runnerSha = readRunnerSha(PROJECT_ROOT);
     if (runnerSha == null) {
-      return { content: [{ type: 'text', text: 'deck_read: runner source unreadable in this checkout; refusing unpinned capture.' }], isError: true };
+      return { content: [{ type: 'text', text: 'view: runner source unreadable in this checkout; refusing unpinned capture.' }], isError: true };
     }
     const identity = {
       project,
@@ -403,7 +403,7 @@ function viewUploadCache(recordPath, artifactId) {
     // here, never preparing endlessly nor reusing blindly as current.
     const unsupported = unsupportedIdentity(identity);
     if (unsupported) {
-      return { content: [{ type: 'text', text: `deck_read: cannot capture deck "${resolved.deckFile}" in project "${project}": ${unsupported}` }], isError: true };
+      return { content: [{ type: 'text', text: `view: cannot capture deck "${resolved.deckFile}" in project "${project}": ${unsupported}` }], isError: true };
     }
     const inFlightKey = forView ? null : JSON.stringify([project, resolved.deckFile, identity.deckBytes, wantedSlides, selection.frames || null, resolution]);
     const recordPath = pointerRecordPath(CONFIG_DIR, getActiveEnvName());
@@ -503,7 +503,7 @@ function viewUploadCache(recordPath, artifactId) {
           provenance: { artifactId: reusable.artifactId, identity: reusable.identity, selection, capturedAt: reusable.capturedAt } };
       } catch (e) {
         if (deliveryCheck && !reusableCaptureMiss) {
-          return { content: [{ type: 'text', text: `deck_read check could not inspect its reusable artifact: ${e.message || String(e)}` }], isError: true };
+          return { content: [{ type: 'text', text: `view check could not inspect its reusable artifact: ${e.message || String(e)}` }], isError: true };
         }
         process.stderr.write(deliveryCheck
           ? `[mcp] deck_read check reusable artifact incomplete: ${e.message}\n`
@@ -522,10 +522,10 @@ function viewUploadCache(recordPath, artifactId) {
         rule: 'capture-coverage',
         where: `${project}/${resolved.deckFile}`,
         message: reusable
-          ? `The existing reader capture is incomplete (${reusableMissReason}); check:true will not start a new capture. Prepare this exact build through the ordinary reader, wait for completion, then repeat deck_read with check:true.`
+          ? `The existing reader capture is incomplete (${reusableMissReason}); check:true will not start a new capture. Prepare this exact build through the ordinary reader, wait for completion, then repeat view with check:true.`
           : inFlight
-            ? 'A reader capture with the same deck bytes is running, but its source/build identity does not match this check; check:true will not attach to it or start another capture. Prepare the exact current build through the ordinary reader, wait for completion, then repeat deck_read with check:true.'
-            : 'No reusable reader capture matches this exact deck build and requested frames; check:true will not start a capture. Prepare this exact build through the ordinary reader, wait for completion, then repeat deck_read with check:true.',
+            ? 'A reader capture with the same deck bytes is running, but its source/build identity does not match this check; check:true will not attach to it or start another capture. Prepare the exact current build through the ordinary reader, wait for completion, then repeat view with check:true.'
+            : 'No reusable reader capture matches this exact deck build and requested frames; check:true will not start a capture. Prepare this exact build through the ordinary reader, wait for completion, then repeat view with check:true.',
       };
       const checkIdentity = { ...identity, artifactId: null };
       const checkSelection = { slides: selection.slides, stateCount: 0, fullDeck };
@@ -547,7 +547,7 @@ function viewUploadCache(recordPath, artifactId) {
     // The 30s Codex tool ceiling rules out a synchronous capture here, so
     // preparation always takes the mailbox.
     const refused = captureRefusal({ projectName: project, pageEntry: resolved.pageEntry });
-    if (refused) return { content: [{ type: 'text', text: `deck_read: ${refused}` }], isError: true };
+    if (refused) return { content: [{ type: 'text', text: `view: ${refused}` }], isError: true };
     // A repeat of the same call while its capture is still running ATTACHES to
     // that capture: same mailbox, same receipt, nothing restarted. Measured
     // 2026-10-21 (qa-deck-recovery, two models independently): the receipt
@@ -570,7 +570,7 @@ function viewUploadCache(recordPath, artifactId) {
       resolution,
     });
     if (!forView && !mailbox) {
-      return { content: [{ type: 'text', text: 'deck_read: no active agent; mailbox preparation unavailable.' }], isError: true };
+      return { content: [{ type: 'text', text: 'view: no active agent; mailbox preparation unavailable.' }], isError: true };
     }
     const startedAt = Date.now();
     if (inFlightKey) deckCapturesInFlight.set(inFlightKey, { mailbox, startedAt, identity });
@@ -630,7 +630,7 @@ function viewUploadCache(recordPath, artifactId) {
                   states: cachedStates.length,
                   bytes: cachedBytes,
                   coldMs: Date.now() - startedAt,
-                  message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${cachedStates.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same deck_read call (same resolution)${deliveryCheck ? ' with check:true to receive the delivery-check verdict' : ' to receive the images'}.`,
+                  message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${cachedStates.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same view call (same resolution)${deliveryCheck ? ' with check:true to receive the delivery-check verdict' : ' to receive the images'}.`,
                 });
                 return;
               }
@@ -837,7 +837,7 @@ function viewUploadCache(recordPath, artifactId) {
           states: result.states.length,
           bytes: newBytes,
           coldMs: Date.now() - startedAt,
-          message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${result.states.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same deck_read call (same resolution)${deliveryCheck ? ' with check:true to receive the delivery-check verdict' : ' to receive the images'}.`,
+          message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${result.states.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same view call (same resolution)${deliveryCheck ? ' with check:true to receive the delivery-check verdict' : ' to receive the images'}.`,
         });
         });
       } catch (e) {

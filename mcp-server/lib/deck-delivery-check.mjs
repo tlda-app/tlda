@@ -1191,7 +1191,7 @@ export function formatDeckDeliveryCheck({ identity, issues, observations, select
   const partial = selection.fullDeck ? '' : ' (PARTIAL)'
   const label = failures.length ? 'FAIL' : `PASS${partial}`
   const lines = [
-    `deck_read check: ${label}`,
+    `view check: ${label}`,
     `project ${identity.project} · ${identity.deckFile}`,
     `source ${identity.sourceRevision} · build ${identity.buildId} · artifact ${identity.artifactId}`,
     `scope ${selection.slides.length}/${totalSlides} slides · ${selection.stateCount} captured states${selection.fullDeck ? ' · full deck' : ' · partial selection'}`,

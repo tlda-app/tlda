@@ -289,7 +289,7 @@ export function captureRefusal({ projectName, pageEntry }) {
  */
 export function resolveSelection(slides, { range, title, slideId, fragments } = {}) {
   const given = [range !== undefined, title !== undefined, slideId !== undefined].filter(Boolean).length
-  if (given !== 1) return { error: 'deck_read takes exactly one of range, title, or slideId' }
+  if (given !== 1) return { error: 'view takes exactly one of range, title, or slideId' }
   const byIndex = new Map(slides.map(s => [s.index + 1, s]))
   let selected
   if (range !== undefined) {
@@ -299,7 +299,7 @@ export function resolveSelection(slides, { range, title, slideId, fragments } = 
     } catch (e) {
       return { error: e.message }
     }
-    if (wanted.length === 0) return { error: 'deck_read range selects no slides; pass a 1-based range like "2-4"' }
+    if (wanted.length === 0) return { error: 'view range selects no slides; pass a 1-based range like "2-4"' }
     const missing = wanted.filter(n => !byIndex.has(n))
     if (missing.length) return { error: `slides not in this deck: ${missing.join(', ')} (deck has ${slides.length})` }
     selected = wanted.map(n => byIndex.get(n))
@@ -315,7 +315,7 @@ export function resolveSelection(slides, { range, title, slideId, fragments } = 
     selected = hits
   } else {
     if (typeof slideId !== 'string' || slideId === '') {
-      return { error: 'deck_read slideId must be a nonempty exact slide id; id-less slides select by range (or by title when unique)' }
+      return { error: 'view slideId must be a nonempty exact slide id; id-less slides select by range (or by title when unique)' }
     }
     const hits = slides.filter(s => s.id === slideId)
     if (hits.length === 0) return { error: `no slide with id ${JSON.stringify(slideId)}` }
@@ -334,12 +334,12 @@ export function resolveSelection(slides, { range, title, slideId, fragments } = 
   } catch (e) {
     return { error: e.message }
   }
-  if (frames.length === 0) return { error: 'deck_read fragments selects no states; pass 1-based frame numbers like "1-2" or omit for all states' }
+  if (frames.length === 0) return { error: 'view fragments selects no states; pass 1-based frame numbers like "1-2" or omit for all states' }
   const over = selected
     .filter(s => frames.some(f => f > s.frames))
     .map(s => `slide ${s.index + 1} ${JSON.stringify(s.title)} has ${s.frames} frame(s)`)
   if (over.length) {
-    return { error: `deck_read fragments ${JSON.stringify(fragments)} exceed what is advertised: ${over.join('; ')}` }
+    return { error: `view fragments ${JSON.stringify(fragments)} exceed what is advertised: ${over.join('; ')}` }
   }
   return { slides: selected, frames }
 }

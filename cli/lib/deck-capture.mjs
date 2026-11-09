@@ -182,7 +182,7 @@ async function main() {
     fail(outDir, `deck fetch failed: ${e.message}`)
   }
   if (sha256Hex(deckHtml) !== deckSha) {
-    fail(outDir, 'served deck changed between resolve and capture (byte drift); retry deck_read')
+    fail(outDir, 'served deck changed between resolve and capture (byte drift); retry the view')
   }
   const { parseRevealSlides } = await import(join(PROJECT_ROOT, 'server', 'lib', 'slides-parser.mjs'))
   const parsed = parseRevealSlides(deckHtml)
@@ -500,7 +500,7 @@ async function main() {
     await Promise.allSettled([...deckBodyJobs])
     if (!deckHtmlBodies.length) throw new Error('no deck HTML response observed in the page; cannot pin pixels to bytes')
     if (deckHtmlBodies.some(h => h !== deckSha)) {
-      throw new Error('served deck changed during capture (walked bytes differ from pinned bytes); retry deck_read')
+      throw new Error('served deck changed during capture (walked bytes differ from pinned bytes); retry the view')
     }
     assetHashes.sort()
 
