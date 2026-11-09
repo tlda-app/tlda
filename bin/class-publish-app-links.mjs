@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assertAppLinksState, assertStagedAppLinks,
+import { assertAppLinksState, assertStagedAppLinks, prepareClassroomAppPage,
   preparePublishedAppLinks, siteGit, stagePublishedAppLinks } from './published-app-links-lib.mjs'
 
 const [site, remote, ref, url, ...flags] = process.argv.slice(2)
@@ -16,7 +16,7 @@ try {
   const app = dirname(dirname(fileURLToPath(import.meta.url)))
   const implementation = ['bin/class-publish', 'bin/class-publish-app-links.mjs',
     'bin/published-app-links-lib.mjs', 'server/lib/presentation-switch.mjs',
-    'server/lib/app-link-access.mjs', 'shared/classroom-token-read.mjs']
+    'server/lib/app-link-access.mjs', 'shared/classroom-token-read.mjs', 'server/lib/publish-copy.mjs']
     .map(file => [file, readFileSync(join(app, file))])
   const verifyImplementation = () => {
     for (const [file, bytes] of implementation) {
@@ -24,6 +24,7 @@ try {
     }
   }
   let root = destination, plan = preparePublishedAppLinks(root, remote)
+  const appPage = await prepareClassroomAppPage(root, plan, { app })
   const destinationState = plan.before
   if (plan.before.url !== url || plan.before.mergeRef !== ref) throw new Error('Selected destination configuration changed')
   const verifyDestination = () => {
@@ -38,6 +39,9 @@ try {
   verifyDestination()
   console.log(`App-link scope: ${plan.pages} existing declared pages; ${plan.updates.size} control/shell files differ`)
   console.log(`Prepared site HEAD: ${plan.before.head}`)
+  console.log(appPage.frontend === 'classroom'
+    ? `App page: destination ${appPage.name} declares the Classroom frontend; ${appPage.files} app page/asset files differ`
+    : `App page: destination ${appPage.name} declares the ${appPage.frontend} frontend; existing app page kept`)
   for (const file of plan.updates.keys()) console.log(`M ${file}`)
   if (flags.includes('--dry-run')) {
     assertAppLinksState(root, remote, plan.before)
@@ -56,13 +60,16 @@ try {
       siteGit(root, 'config', `branch.${branch}.remote`, remote)
       siteGit(root, 'config', `branch.${branch}.merge`, ref)
       plan = preparePublishedAppLinks(root, remote)
+      await prepareClassroomAppPage(root, plan, { app })
       assertAppLinksState(destination, remote, destinationState)
       console.log(`App-link review checkout: ${root}`)
       console.log(`App-link review branch: ${branch}`)
     }
     stagePublishedAppLinks(root, remote, plan)
     execFileSync('python3', ['check-published-tree.py', '--site-dir', 'static'], { cwd: root, stdio: 'inherit' })
-    siteGit(root, 'diff', '--cached', '--check')
+    // assets/ is the app's generated, minified build: trailing spaces inside its
+    // string literals are content, so the whitespace check covers the pages only.
+    siteGit(root, 'diff', '--cached', '--check', '--', '.', ':(exclude)assets')
     assertStagedAppLinks(root, remote, plan)
     verifyDestination()
     if (stageOnly) console.log('App-link diff staged locally; nothing committed or pushed')

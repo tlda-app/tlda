@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { lstatSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { injectFileAppSwitch } from '../server/lib/presentation-switch.mjs'
 import { markAppReaderShell } from '../server/lib/app-link-access.mjs'
+import { publicationDestinationConfig, renderPublishedShell } from '../server/lib/publish-copy.mjs'
+import { CONFIG_DIR } from '../shared/config.mjs'
 
 const block = /<!--tlda-file-app-switch-->[\s\S]*?<!--\/tlda-file-app-switch-->/g
 const marker = /<meta\b[^>]*\bname=["']tlda-app-reader["'][^>]*>/gi
@@ -101,10 +103,53 @@ export function preparePublishedAppLinks(root, remote) {
   return { before, updates, pages: files.length }
 }
 
+/**
+ * Replace the reader shell with the destination's declared Classroom frontend.
+ *
+ * The destination is the one the site's own shell names: its configuration is
+ * `<config>/publication/<name>`. Only a destination declaring `frontend:
+ * classroom` changes; any other keeps the existing shell. The page and assets
+ * come from the app checkout's existing `dist/`, built with relative asset
+ * references so one build serves every base path. Nothing is built here.
+ */
+export async function prepareClassroomAppPage(root, plan, { app, configRoot = CONFIG_DIR }) {
+  const shell = readFileSync(join(root, 'app.html'), 'utf8')
+  const name = JSON.parse(shell.match(/<script>window\.__TLDA_CONFIG__=([^<]*)<\/script>/)[1]).name
+  if (typeof name !== 'string' || !/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('The site shell names no publication destination')
+  const configDir = join(configRoot, 'publication', name)
+  if (!existsSync(join(configDir, 'daemon.yaml'))) throw new Error(`The site shell names destination ${name}, but ${configDir}/daemon.yaml does not exist`)
+  const config = await publicationDestinationConfig(configDir)
+  if (config.frontend !== 'classroom') return { name, frontend: config.frontend || 'tlda', files: 0 }
+  if (config.pages !== 'files' || !config.basePath) throw new Error(`Destination ${name} must declare pages: files and its basePath`)
+  const dist = join(app, 'dist'), source = join(dist, 'classroom.html')
+  if (!existsSync(source)) throw new Error(`${dist} holds no classroom.html; build it in ${app} with: VITE_BASE_PATH=./ pnpm exec vite build`)
+  const page = readFileSync(source, 'utf8')
+  const references = [...page.matchAll(/\b(?:src|href)=["']([^"']*)["']/g)].map(match => match[1])
+  if (!references.some(reference => reference.startsWith('./assets/')) || references.some(reference => reference.startsWith('/assets/'))) {
+    throw new Error(`${source} uses root-relative assets; build it in ${app} with: VITE_BASE_PATH=./ pnpm exec vite build`)
+  }
+  const updates = new Map([['app.html', renderPublishedShell(page, config)]])
+  const walk = directory => readdirSync(join(dist, directory), { withFileTypes: true }).flatMap(entry => {
+    const file = `${directory}/${entry.name}`
+    if (entry.isDirectory()) return walk(file)
+    return entry.isFile() && !/\.map(?:\.(?:gz|br))?$/.test(file) && entry.name !== '.DS_Store' ? [file] : []
+  })
+  for (const file of walk('assets')) {
+    const bytes = readFileSync(join(dist, file))
+    if (plan.before.files.get(file)?.split(':')[1] !== hash(bytes)) updates.set(file, bytes)
+  }
+  if (updates.get('app.html') === shell) updates.delete('app.html')
+  for (const [file, value] of updates) plan.updates.set(file, value)
+  return { name, frontend: 'classroom', files: updates.size }
+}
+
 /** The existing publisher owns the destination; this branch stages exact paths. */
 export function stagePublishedAppLinks(root, remote, plan) {
   assertAppLinksState(root, remote, plan.before)
-  for (const [file, value] of plan.updates) writeFileSync(join(root, file), value)
+  for (const [file, value] of plan.updates) {
+    mkdirSync(dirname(join(root, file)), { recursive: true })
+    writeFileSync(join(root, file), value)
+  }
   if (plan.updates.size) siteGit(root, 'add', '--', ...plan.updates.keys())
   assertStagedAppLinks(root, remote, plan)
 }
@@ -112,7 +157,7 @@ export function stagePublishedAppLinks(root, remote, plan) {
 export function assertStagedAppLinks(root, remote, plan) {
   const now = appLinksSiteState(root, remote), expected = new Map(plan.before.files)
   for (const [file, value] of plan.updates) {
-    expected.set(file, `${plan.before.files.get(file).split(':')[0]}:${hash(value)}`)
+    expected.set(file, `${plan.before.files.get(file)?.split(':')[0] ?? 0o666 & ~process.umask()}:${hash(value)}`)
   }
   const staged = siteGit(root, 'diff', '--cached', '--name-only', '-z').split('\0').filter(Boolean).sort()
   if (now.head !== plan.before.head || now.branch !== plan.before.branch || now.mergeRef !== plan.before.mergeRef || now.url !== plan.before.url
