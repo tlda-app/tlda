@@ -1,11 +1,12 @@
-// Text-wrapping findings for a deck build's card.
+// Text-wrapping, picture-order and overflow findings for a deck build's card.
 //
 // A deck has no other automatic wrap feedback: the build card's lint runs only
 // on a nonempty `*.tex` diff. So for each slides page of the built project
 // this runs the reader's own capture driver in measurement-only mode (same
 // walk, same clone geometry as `view`), hands the states to the delivery
-// check's `checkDeckStates`, and keeps its text-wrapping issues. Each becomes
-// one entry in the card's `lintFindings`.
+// check's `checkDeckStates`, and keeps its text-wrapping, picture-order and
+// slide-width overflow issues. Each becomes one entry in the card's
+// `lintFindings`.
 //
 // A run that cannot measure returns one finding carrying the failure, when it
 // was observed and what was run. It never returns an empty list in its place,
@@ -105,17 +106,33 @@ async function deckPageFindings({ name, page, serverUrl, serverFetch, timeoutMs,
     return {
       // A state the walk did not measure completely is a state whose wrapping
       // is unknown, so it is reported rather than dropped with the other rules.
-      findings: issues
-        .filter(issue => issue.rule === 'text-wrapping'
-          || (issue.kind === 'missing-proof' && ['rendered-measurements', 'capture-coverage'].includes(issue.rule)))
-        .map(issue => ({ source: SOURCE, text: issue.rule === 'text-wrapping'
-          ? `${page.file} ${issue.where}: ${issue.message}`
-          : `${page.file} ${issue.where}: wrapping not measured. ${issue.message}` })),
+      findings: deckCardFindings(issues, page.file),
       scope: changedSlides ? `changed slide(s) ${changedSlides.join(', ')}` : `all ${slides.length} slides`,
     }
   } finally {
     rmSync(outDir, { recursive: true, force: true })
   }
+}
+
+/**
+ * The delivery-check issues a deck build's card carries: text that wraps,
+ * a picture below visible text, and content past the slide's width, each as
+ * a warning beside the others; and every state the walk did not measure
+ * completely, since its wrapping, picture order and overflow are unknown.
+ */
+const CARD_RULES = new Map([
+  ['text-wrapping', SOURCE],
+  ['figure-order', 'deck picture order'],
+  ['slide-overflow', 'deck slide overflow'],
+])
+
+export function deckCardFindings(issues, file) {
+  return issues
+    .filter(issue => CARD_RULES.has(issue.rule)
+      || (issue.kind === 'missing-proof' && ['rendered-measurements', 'capture-coverage'].includes(issue.rule)))
+    .map(issue => CARD_RULES.has(issue.rule)
+      ? { source: CARD_RULES.get(issue.rule), text: `${file} ${issue.where}: ${issue.message}` }
+      : { source: SOURCE, text: `${file} ${issue.where}: wrapping, picture order and overflow not measured. ${issue.message}` })
 }
 
 /**
