@@ -48,8 +48,7 @@ or block a person from reading, editing, or building a deck.
   Other unrecognized theme helpers and conditional theme changes return missing
   proof.
   This check does not execute R or establish the computed final ggplot theme.
-- Rendered text is not bold, and multiple text fragment groups do not remain
-  visible together.
+- Multiple text fragment groups do not remain visible together.
 - A figure fragment contains figures only. Visible DOM text inside it is
   reported, including KaTeX/MathJax equations. A visible standalone MathJax
   container is reported even when it renders only SVG paths with no text nodes.

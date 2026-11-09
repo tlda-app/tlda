@@ -1075,10 +1075,9 @@ export function checkDeckStates({ slides, states }) {
       const evidence = state.ruleEvidence
       if (!evidence || !Array.isArray(evidence.blocks) || !Array.isArray(evidence.warnings) || !Array.isArray(evidence.pictures)
         || !Array.isArray(evidence.visibleTextFragments) || !Array.isArray(evidence.figureFragmentText)
-        || !Array.isArray(evidence.boldText)
         || !Number.isFinite(evidence.overflowPx) || !Number.isFinite(evidence.overflowXPx)
         || evidence.complete !== true) {
-        issues.push({ kind: 'missing-proof', rule: 'rendered-measurements', where: label, message: 'This capture lacks the text, picture-order, fragment nesting, figure geometry, bold, or overflow measurements required by the delivery check.' })
+        issues.push({ kind: 'missing-proof', rule: 'rendered-measurements', where: label, message: 'This capture lacks the text, picture-order, fragment nesting, figure geometry or overflow measurements required by the delivery check.' })
         priorFigureSlots = null
         continue
       }
@@ -1097,9 +1096,6 @@ export function checkDeckStates({ slides, states }) {
         for (const fragment of evidence.figureFragmentText) {
           issues.push({ kind: 'violation', rule: 'figure-fragments', where: label, message: `Figure fragment ${fragment.index} contains text outside the graphic: ${fragment.text}. Put synchronized text in a separate parallel fragment sequence.` })
         }
-      }
-      if (evidence.boldText.length) {
-        issues.push({ kind: 'violation', rule: 'bold-text', where: label, message: `Rendered bold text is present: ${evidence.boldText.map(item => item.text).join(' | ')}` })
       }
       // DO NOT FAIL ON VERTICAL SLIDE OVERFLOW (evidence.overflowPx):
       // Slides in tlda grow vertically and never clip; only horizontal overflow
