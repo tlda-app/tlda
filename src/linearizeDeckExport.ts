@@ -540,6 +540,11 @@ export async function collectDeckLinear(
     const checkAborted = () => {
       if (opts.signal?.aborted) fail('cancelled')
     }
+    // The clone reports its extent once Reveal has built its pages. While the
+    // server is building or publishing a deck it can answer slowly for minutes,
+    // and on testing the clone then took 67-78s to get there, past the 60s this
+    // wait used to allow, so a capture taken during or just after any rebuild
+    // failed. The capture runner's own budget is 600s; allow most of it here.
     const extent = await stage('extent', () => withTimeout(new Promise<{ slides?: ExtentSlide[]; }>((resolve) => {
       const onMessage = (event: MessageEvent) => {
         if (event.source !== driver.window) return
@@ -548,7 +553,7 @@ export async function collectDeckLinear(
         resolve(event.data)
       }
       window.addEventListener('message', onMessage)
-    }), 60_000, 'deck extent (Reveal ready) from the linearize clone'))
+    }), 300_000, 'deck extent (Reveal ready) from the linearize clone'))
     const slides = Array.isArray(extent.slides) ? extent.slides : []
     if (slides.length === 0) fail('clone reported no slides')
     const wantedSlides = captureMode && opts.captureSlides ? new Set(opts.captureSlides) : null
