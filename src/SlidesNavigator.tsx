@@ -282,7 +282,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   // until the deck reports, and it is what the reported list is checked
   // against.
   const parsedSlideCount = document.deckLayout?.rects?.length || document.pages.length
-  const totalSlides = reportedRectsRef.current?.length || parsedSlideCount
   const presentationShapeId = document.pages[0]?.shapeId ?? ''
   useEffect(() => () => releaseDeckPresentation(editor, presentationShapeId), [editor, presentationShapeId])
   // The Deck arrangement's slide boxes, laid out on the deck's reported list.
@@ -332,6 +331,9 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     }
     return previewBoxes()
   }, [editor, document, previewBoxes])
+  // Counted from the boxes the controls step through, so Writing's count comes
+  // from Writing's own slide list rather than the preview's.
+  const totalSlides = controlBoxes().length || parsedSlideCount
   useEffect(() => {
     const here = controlBoxes()[currentSlide]
     currentKeyRef.current = here ? fragmentKeyForBox(here) : null
