@@ -8,7 +8,7 @@ import test from 'node:test'
 
 const hookPath = new URL('./claude-status-hook.mjs', import.meta.url)
 
-async function runHook(event, respond) {
+async function runHook(event, respond, args = []) {
   const configDir = mkdtempSync(join(tmpdir(), 'tlda-status-hook-'))
   const requests = []
   const server = http.createServer((request, response) => {
@@ -32,7 +32,7 @@ environments:
       licenseKey: ""
 `)
   try {
-    const child = spawn(process.execPath, [hookPath.pathname], {
+    const child = spawn(process.execPath, [hookPath.pathname, ...args], {
       env: { ...process.env, FLEET_ID: 'fleet:agent', FLEET_DAEMON_KEY: 'test:testing', TLDA_CONFIG_DIR: configDir, TLDA_TOKEN: 'tok' },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
@@ -83,6 +83,18 @@ test('no presence line, or a failed server, prints nothing and exits 0', async (
   const failed = await runHook({ hook_event_name: 'Stop' }, () => ({ ok: false, error: 'owning daemon unreachable' }))
   assert.equal(failed.exitCode, 0)
   assert.equal(failed.stdout, '')
+})
+
+test('presence-only mode (the Codex install) posts no activity edge and still prints the line', async () => {
+  const { exitCode, stdout, requests } = await runHook(
+    { hook_event_name: 'PreToolUse', tool_name: 'shell' },
+    () => ({ ok: true, presence: LINE }),
+    ['--presence-only'],
+  )
+  assert.equal(exitCode, 0)
+  assert.equal(requests[0].body.activity, null)
+  assert.equal(requests[0].body.tool, null)
+  assert.deepEqual(JSON.parse(stdout), { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: LINE } })
 })
 
 test('events with neither an edge nor presence post nothing', async () => {

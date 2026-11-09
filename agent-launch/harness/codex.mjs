@@ -258,7 +258,13 @@ export function buildCmd({
   const notificationHook = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/native-subagent-notification-hook.mjs')
   parts.push('--dangerously-bypass-hook-trust')
   parts.push(`-c ${sq(`features.hooks=true`)}`)
-  parts.push(`-c ${sq(`hooks.UserPromptSubmit=[{hooks=[{type="command",command=${tomlBasicString(`${process.execPath} ${notificationHook}`)},timeout=5}]}]`)}`)
+  // The presence line (server/lib/presence-context.mjs) reaches Codex through
+  // the same hook script Claude uses, in its presence-only mode; PreToolUse
+  // runs in the background so it never holds up the tool.
+  const presenceHook = tomlBasicString(`${process.execPath} ${path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/claude-status-hook.mjs')} --presence-only`)
+  parts.push(`-c ${sq(`hooks.UserPromptSubmit=[{hooks=[{type="command",command=${tomlBasicString(`${process.execPath} ${notificationHook}`)},timeout=5}]},{hooks=[{type="command",command=${presenceHook},timeout=5}]}]`)}`)
+  parts.push(`-c ${sq(`hooks.SessionStart=[{hooks=[{type="command",command=${presenceHook},timeout=5}]}]`)}`)
+  parts.push(`-c ${sq(`hooks.PreToolUse=[{hooks=[{type="command",command=${presenceHook},timeout=5,async=true}]}]`)}`)
   const trustOverride = cprojectTrust(cwd)
   if (trustOverride) parts.push(trustOverride)
   if (resumeId) parts.push(`resume ${sq(resumeId)}`)

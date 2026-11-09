@@ -43,9 +43,12 @@ try {
   process.exit(0)
 }
 
-const PRESENCE_ONLY_EVENTS = new Set(['UserPromptSubmit', 'SessionStart'])
-const transition = hookStatusTransition(event)
-if (!transition && !PRESENCE_ONLY_EVENTS.has(event?.hook_event_name)) process.exit(0)
+// --presence-only (the Codex install, agent-launch/harness/codex.mjs) posts no
+// activity edge: Codex status comes from other evidence, and this hook only
+// fetches the presence line there.
+const PRESENCE_EVENTS = new Set(['UserPromptSubmit', 'SessionStart', 'PreToolUse'])
+const transition = process.argv.includes('--presence-only') ? null : hookStatusTransition(event)
+if (!transition && !PRESENCE_EVENTS.has(event?.hook_event_name)) process.exit(0)
 
 function envFromDaemonKey(value) {
   return String(value || '').match(/^[^:]+:(.+)$/)?.[1] || null
