@@ -53,9 +53,18 @@ export const baseMacros = {
   "\\qc": ",",
 
   // physics: delimiters & operators
-  // \qty is stripped (zero-arg no-op): \qty(x) → (x), \qty[x] → [x].
-  // The curly-brace case \qty{x} loses its braces — no clean KaTeX equivalent.
-  "\\qty": "",
+  // \qty dispatches on its delimiter: \qty(x) → (x), \qty[x] → [x], and
+  // \qty{x} keeps visible braces, as physics does. The same definition as the
+  // course's own KaTeX header (server/lib/fixtures/course-release/_quarto.yml);
+  // the old "" no-op dropped the braces. KaTeX binds the following group to #1
+  // once the expansion names it, so only the curly branch needs one.
+  "\\qty": (ctx) => {
+    const next = ctx.future()
+    if (next && next.text === "{") {
+      return "\\left\\{#1\\right\\}"
+    }
+    return ""
+  },
   "\\abs": "\\left|#1\\right|",
   "\\norm": "\\left\\|#1\\right\\|",
   "\\eval": "\\left.#1\\right|",
