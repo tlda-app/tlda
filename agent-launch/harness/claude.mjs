@@ -171,7 +171,6 @@ export function buildCmd({
   }
   parts.push('claude')
   const notificationHook = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/native-subagent-notification-hook.mjs')
-  const subagentStartHook = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/native-subagent-start-hook.mjs')
   const statusHook = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/claude-status-hook.mjs')
   // Status hooks (PreToolUse / Stop / StopFailure) report into the daemon's
   // machines, which the pane scrape also feeds (via server
@@ -179,8 +178,7 @@ export function buildCmd({
   // fire, silent where they don't. PermissionDenied is deliberately not
   // installed: permission
   // state is continuously observable in the pane and only transition-visible
-  // to a hook, so the pane owns it. UserPromptSubmit/SubagentStart above
-  // stay as-is.
+  // to a hook, so the pane owns it. UserPromptSubmit above stays as-is.
   const statusHookEntry = (event) => ({
     matcher: event,
     hooks: [{
@@ -195,13 +193,6 @@ export function buildCmd({
         hooks: [{
           type: 'command',
           command: `${process.execPath} ${notificationHook}`,
-          timeout: 5,
-        }],
-      }],
-      SubagentStart: [{
-        hooks: [{
-          type: 'command',
-          command: `${process.execPath} ${subagentStartHook}`,
           timeout: 5,
         }],
       }],
