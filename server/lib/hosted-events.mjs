@@ -32,6 +32,14 @@ export const HOSTED_TOOLS = [
   { name: 'reply', description: 'Return work to the canonical sender of a message addressed to this worker. Sender and destination come from the server. Reuse request_id and identical content for retries. This sends fleet chat; it does not close a structured task or prove delivery.', inputSchema: { ...schema({ event_id: { type: 'integer', minimum: 1 }, message: { type: 'string', minLength: 1, maxLength: 64000 }, request_id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-zA-Z0-9_-]+$' } }), required: ['event_id', 'message', 'request_id'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
 ]
 
+export function subscriptionSetupNotice(recipientId) {
+  return [
+    `TLDA notice: this conversation has no event subscription, so TLDA messages to ${recipientId} cannot start a turn here. To set it up in this conversation:`,
+    `1. Enable notifications through the host's automation tools: \`list_event_sources\`, then \`discover_webhook_schema\` for the returned TLDA connector ID. Select the advertised \`${HOSTED_EVENT_NAME}\` event and its \`recipient_id\` filter, matching this conversation's binding exactly: \`${recipientId}\`.`,
+    '2. Create an event-only automation for that recipient, with no polling schedule. Its instruction should fetch `inbox` on each notice, process the fetched mail, and call `ack_inbox` with the returned `fetched_receipt` and only the fetched `event_ids`. Acknowledgment marks mail read, not work complete. Use the connection\'s advertised chat/reply tool when a reply is requested.',
+  ].join('\n')
+}
+
 export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, onTurn, sendChat, documents, queueCli, projectAgent, log = null }) {
   validateHostedEventsConfig(config)
   const fleetReader = createHostedFleetReader({ fleetStore, now })
@@ -487,7 +495,18 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     }
     return { ok: deliveries.length > 0 && deliveries.every(item => item.accepted), delivered: false, channel: 'mcp-events', status: 'callback-receipt-only', reason: deliveries.find(item => !item.accepted)?.reason || null, deliveries }
   }
-  async function toolResultWithoutOutput(binding, name, args, { fingerprint } = {}) {
+  // A ChatGPT conversation is woken only through an event subscription, and only
+  // the conversation itself can create one (docs/cloud-fleet-workers.md, "dot /
+  // ChatGPT connector", steps 3 and 4). Until it has, every tool result says so.
+  async function withSubscriptionNotice(binding, result) {
+    if (!binding.openaiCloud || !Array.isArray(result?.content) || (await active(binding)).length) return result
+    if (!config.callbackOrigins.length) return result
+    return { ...result, content: [...result.content, { type: 'text', text: subscriptionSetupNotice(binding.recipientId) }] }
+  }
+  async function toolResultWithoutOutput(binding, name, args, context) {
+    return withSubscriptionNotice(binding, await toolResultBody(binding, name, args, context))
+  }
+  async function toolResultBody(binding, name, args, { fingerprint } = {}) {
     const value = await tool(binding, name, args)
     if (name === 'hosted_binding') {
       if (binding.ownerControlledLabel) {

@@ -430,3 +430,19 @@ test('a label enrolled under a different template is not restored', async t => {
   const unchanged = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
   assert.deepEqual(await unchanged.rehydrate(), { restored: 1 })
 })
+
+// A conversation can only be woken through an event subscription, and only the
+// conversation can create one; until it does, each tool result says how.
+test('a ChatGPT conversation without an event subscription is told how to set one up, and stops being told once it has one', async t => {
+  const f = await setup(t)
+  const before = await f.call('hosted_binding', {}, { conversation: session.parent })
+  assert.equal(before.status, 200)
+  const notice = before.body.result.content.at(-1).text
+  assert.match(notice, /no event subscription/)
+  assert.match(notice, /list_event_sources.*discover_webhook_schema/)
+  assert.match(notice, /`fleet:parent`/)
+  assert.equal(before.body.result.structuredContent.recipient_id, 'fleet:parent', 'the tool result itself is unchanged')
+  assert.equal((await f.rpc('events/subscribe', eventParams('parent'), { conversation: session.parent })).status, 200)
+  const after = await f.call('hosted_binding', {}, { conversation: session.parent })
+  assert.equal(after.body.result.content.some(item => /no event subscription/.test(item.text)), false)
+})
