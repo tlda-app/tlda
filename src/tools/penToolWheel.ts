@@ -1,4 +1,4 @@
-import type { Editor } from 'tldraw'
+import { DefaultColorStyle, type Editor } from 'tldraw'
 import { getPref } from '../preferences'
 import { CROSS_ROWS, ZONE_HIGHLIGHT_MASK_URL, ZONE_PENCIL_MASK_URL } from '../highlighterSlots'
 import { distance, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
@@ -24,7 +24,12 @@ export const penToolWheel = {
   minRadiusPx: 56,
   /** A tool is hit within this fraction of the radius of its center. */
   targetRadiusRatio: 0.4,
+  /** In the color wheel, the middle within this fraction of the radius keeps
+   * the current color. */
+  colorDeadRatio: 0.3,
 }
+
+type Point = { x: number; y: number }
 
 export type WheelTool = 'eraser' | 'highlight' | 'select' | 'draw'
 
@@ -50,6 +55,21 @@ export function wheelDotLook(tool: WheelTool, colorId: string) {
   return { fill, ring: null as string | null, maskUrl: tool === 'draw' ? ZONE_PENCIL_MASK_URL : ZONE_HIGHLIGHT_MASK_URL, iconColor: 'white', blend: 'overlay' as 'overlay' | 'normal' }
 }
 
+/** The color wheel's discrete segments: the slider's nine colors, in its row
+ * order, clockwise from 12 o'clock. */
+export const WHEEL_COLORS = CROSS_ROWS.filter(s => s.id !== 'eraser' && s.id !== 'select')
+
+/** The color under `point` in a color wheel centered at `center`: none in the
+ * middle (keep the current color) or outside the wheel. */
+export function wheelColorAt(center: Point, point: Point, radius: number): string | null {
+  const d = distance(center, point)
+  if (d < radius * penToolWheel.colorDeadRatio || d > radius) return null
+  const step = 2 * Math.PI / WHEEL_COLORS.length
+  const angle = Math.atan2(point.x - center.x, center.y - point.y)
+  const index = Math.floor(((angle + step / 2) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) / step)
+  return WHEEL_COLORS[index].id
+}
+
 export function wheelRadius(zoom: number) {
   return Math.max(penToolWheel.minRadiusPx, penToolWheel.radiusWidths * SMALL_HIGHLIGHT_WIDTH * zoom)
 }
@@ -61,7 +81,13 @@ export function wheelTargetAt(center: { x: number; y: number }, point: { x: numb
   return null
 }
 
-export type WheelView = { phase: 'ghost' | 'solid' | 'closing'; x: number; y: number; radius: number; current: WheelTool | null; hover: WheelTool | null }
+/** `colors` is the second step: the pen or highlighter was reached without
+ * lifting, and the wheel is now the colors, centered where the pen reached it. */
+export type WheelView = {
+  phase: 'ghost' | 'solid' | 'colors' | 'closing'; x: number; y: number; radius: number; current: WheelTool | null; hover: WheelTool | null
+  /** Only in `colors`: the tool being colored, the current color and the one under the pen. */
+  colorTool?: 'draw' | 'highlight'; color?: string; colorHover?: string | null
+}
 
 let view: WheelView | null = null
 const listeners = new Set<() => void>()
@@ -70,8 +96,6 @@ export const penToolWheelView = {
   subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn) } },
   set(next: WheelView | null) { view = next; listeners.forEach(fn => fn()) },
 }
-
-type Point = { x: number; y: number }
 
 /** A hold that starts at pen-down. Nothing is touched until it solidifies:
  * moving before then dissipates it and the pen's ordinary behavior continues.
@@ -91,10 +115,16 @@ export function beginPenToolWheel(editor: Editor, opts: {
   const radius = wheelRadius(editor.getZoomLevel())
   const toolId = editor.getCurrentToolId()
   const current = WHEEL_TARGETS.some(t => t.tool === toolId) ? toolId as WheelTool : null
+  const color = (editor.getInstanceState().stylesForNextShape?.['tldraw:color'] as string) || 'yellow'
   let solid = false
   let done = false
+  let colors: { tool: 'draw' | 'highlight'; center: Point } | null = null
   const show = (phase: WheelView['phase'], hover: WheelTool | null = null) =>
     penToolWheelView.set({ phase, x: opts.start.x, y: opts.start.y, radius, current, hover })
+  const showColors = (point: Point) => {
+    const { tool, center } = colors!
+    penToolWheelView.set({ phase: 'colors', x: center.x, y: center.y, radius, current, hover: tool, colorTool: tool, color, colorHover: wheelColorAt(center, point, radius) })
+  }
   const ghostTimer = setTimeout(() => { if (!done) show('ghost') }, penToolWheel.ghostMs)
   const solidTimer = setTimeout(() => {
     if (done) return
@@ -117,7 +147,7 @@ export function beginPenToolWheel(editor: Editor, opts: {
     window.removeEventListener('blur', onBlur)
     document.removeEventListener('visibilitychange', onBlur)
     if (penToolWheelView.get()) {
-      penToolWheelView.set({ ...penToolWheelView.get()!, phase: 'closing', hover: null })
+      penToolWheelView.set({ ...penToolWheelView.get()!, phase: 'closing', hover: null, colorHover: null })
       setTimeout(() => { if (penToolWheelView.get()?.phase === 'closing') penToolWheelView.set(null) }, 200)
     }
   }
@@ -130,13 +160,23 @@ export function beginPenToolWheel(editor: Editor, opts: {
       return
     }
     consume(e)
-    show('solid', wheelTargetAt(opts.start, point, radius))
+    if (colors) return showColors(point)
+    const hover = wheelTargetAt(opts.start, point, radius)
+    // Reaching the pen or highlighter without lifting turns the wheel into
+    // that tool's colors, centered where the pen is.
+    if (hover === 'draw' || hover === 'highlight') {
+      colors = { tool: hover, center: point }
+      return showColors(point)
+    }
+    show('solid', hover)
   }
   const onUp = (event: Event) => {
     const e = event as PointerEvent
     if (e.pointerId !== opts.pointerId) return
     const wasSolid = solid
-    const tool = wasSolid ? wheelTargetAt(opts.start, opts.toScreen(e), radius) : null
+    const point = opts.toScreen(e)
+    const tool = colors ? colors.tool : wasSolid ? wheelTargetAt(opts.start, point, radius) : null
+    const pickedColor = colors ? wheelColorAt(colors.center, point, radius) : null
     if (wasSolid) {
       consume(e)
       if (opts.consume) for (const s of opts.sources) {
@@ -145,6 +185,7 @@ export function beginPenToolWheel(editor: Editor, opts: {
       }
     }
     finish()
+    if (pickedColor) editor.setStyleForNextShapes(DefaultColorStyle, pickedColor)
     if (tool) editor.setCurrentTool(tool)
   }
   const onCancel = (event: Event) => { if ((event as PointerEvent).pointerId === opts.pointerId) finish() }

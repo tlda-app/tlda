@@ -37,7 +37,7 @@ const { togglePencilBrowse, pencilHoldGestures } = await import('../src/tools/pe
 // The hold gestures ship off. The tests below exercise the gesture code itself, so
 // they run with it on; the tests that assert the shipped default turn it off.
 pencilHoldGestures.enabled = true
-const { penToolWheel, penToolWheelView, wheelDotLook, wheelRadius, wheelTargetAt, WHEEL_TARGETS } = await import('../src/tools/penToolWheel')
+const { penToolWheel, penToolWheelView, wheelColorAt, wheelDotLook, wheelRadius, wheelTargetAt, WHEEL_COLORS, WHEEL_TARGETS } = await import('../src/tools/penToolWheel')
 const { setPref } = await import('../src/preferences')
 setPref('pen-tool-wheel', false)
 const { pickButtonHighlightSlot } = await import('../src/highlighterSlots')
@@ -901,6 +901,97 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
         penEvent(surface, 'pointermove', 50 - R(), 50)
         penEvent(surface, 'pointerup', 50 - R(), 50)
         assert.equal(editor.getCurrentToolId(), 'draw')
+      } finally { detach(); surface.remove(); editor.dispose() }
+    })
+    // A point in the color wheel centered at c, on the segment of `colorId`, at 0.65 of the radius.
+    const onColor = (c: { x: number; y: number }, colorId: string) => {
+      const angle = WHEEL_COLORS.findIndex(s => s.id === colorId) * 2 * Math.PI / WHEEL_COLORS.length
+      return { x: c.x + 0.65 * R() * Math.sin(angle), y: c.y - 0.65 * R() * Math.cos(angle) }
+    }
+
+    test('the color wheel is the slider\'s nine colors as discrete segments, clockwise from 12', () => {
+      assert.deepEqual(WHEEL_COLORS.map(s => s.id), ['black', 'light-red', 'orange', 'yellow', 'grey', 'light-violet', 'light-blue', 'light-green', 'violet'])
+      const c = { x: 100, y: 100 }
+      for (const slot of WHEEL_COLORS) assert.equal(wheelColorAt(c, onColor(c, slot.id), R()), slot.id)
+      assert.equal(wheelColorAt(c, { x: 100, y: 100 - 0.65 * R() }, R()), 'black', '12 o\'clock is the first color')
+      assert.equal(wheelColorAt(c, c, R()), null, 'the middle keeps the current color')
+      assert.equal(wheelColorAt(c, { x: 100, y: 100 - 1.2 * R() }, R()), null, 'outside the wheel keeps the current color')
+    })
+
+    test('reaching the pen or highlighter without lifting turns the ring into a color wheel centered there; lifting on a color commits tool and color', t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+      for (const [from, tool, dx] of [['highlight', 'draw', -1], ['draw', 'highlight', 1]] as const) {
+        const { editor, pointer } = setup()
+        try {
+          editor.setStyleForNextShapes(DefaultColorStyle, 'yellow')
+          editor.setCurrentTool(from)
+          solidHold(t, pointer)
+          const reach = { x: 100 + dx * R(), y: 100 }
+          win('pointermove', reach.x, reach.y)
+          const view = penToolWheelView.get()!
+          assert.equal(view.phase, 'colors')
+          assert.equal(view.colorTool, tool)
+          assert.deepEqual({ x: view.x, y: view.y }, reach, 'centered where the pen reached the target')
+          assert.equal(view.color, 'yellow')
+          assert.equal(view.colorHover, null, 'nothing picked until the pen moves into a segment')
+          const p = onColor(reach, 'light-blue')
+          win('pointermove', p.x, p.y)
+          assert.equal(penToolWheelView.get()?.colorHover, 'light-blue')
+          // The tool's own target position no longer selects anything: the pen is the color wheel's.
+          assert.equal(editor.getCurrentToolId(), from, 'nothing changes before lift')
+          assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'yellow')
+          win('pointerup', p.x, p.y)
+          pointer('pointer_up', p.x, p.y)
+          assert.equal(editor.getCurrentToolId(), tool)
+          assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'light-blue')
+          assert.equal(editor.getCurrentPageShapes().length, 0)
+        } finally { editor.dispose() }
+      }
+    })
+
+    test('lifting in the middle or outside the color wheel takes the tool and keeps its color', t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+      for (const lift of ['middle', 'outside'] as const) {
+        const { editor, pointer } = setup()
+        try {
+          editor.setCurrentTool('select')
+          editor.setStyleForNextShapes(DefaultColorStyle, 'violet')
+          editor.setCurrentTool('draw')
+          solidHold(t, pointer)
+          const reach = { x: 100 + R(), y: 100 }
+          win('pointermove', reach.x, reach.y)
+          const p = onColor(reach, 'orange')
+          win('pointermove', p.x, p.y)
+          const end = lift === 'middle' ? reach : { x: reach.x + 2 * R(), y: reach.y }
+          win('pointermove', end.x, end.y)
+          assert.equal(penToolWheelView.get()?.colorHover, null)
+          win('pointerup', end.x, end.y)
+          pointer('pointer_up', end.x, end.y)
+          assert.equal(editor.getCurrentToolId(), 'highlight', `${lift}: the highlighter was chosen`)
+          assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'violet', `${lift}: the color is unchanged`)
+        } finally { editor.dispose() }
+      }
+    })
+
+    test('in Browse, over the canvas, the color wheel picks the pen and its color', t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+      const { editor } = setup()
+      const surface = document.createElement('div')
+      surface.className = 'tl-canvas'
+      document.body.append(surface)
+      editor.setCurrentTool('select')
+      const detach = attachBrowsePencilGestures(editor, surface)
+      try {
+        penEvent(surface, 'pointerdown', 200, 200)
+        t.mock.timers.tick(1000)
+        const reach = { x: 200 - R(), y: 200 }
+        penEvent(surface, 'pointermove', reach.x, reach.y)
+        assert.equal(penToolWheelView.get()?.phase, 'colors')
+        const p = onColor(reach, 'light-green')
+        penEvent(surface, 'pointermove', p.x, p.y)
+        penEvent(surface, 'pointerup', p.x, p.y)
+        assert.equal(editor.getCurrentToolId(), 'draw')
+        assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'light-green')
       } finally { detach(); surface.remove(); editor.dispose() }
     })
   })
