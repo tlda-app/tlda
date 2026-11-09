@@ -68,13 +68,13 @@ export function ClassroomDeckNavigator({ editor, shapeId, anchor, documentKey }:
         const authored = { width: data.width, height: data.height }
         const layout = deckLayout(withMeasuredHeights(data.slides), authored)
         ;(event.source as Window).postMessage({ type: 'tlda-deck-layout', layout }, '*')
+        setDeckNavActive(shapeId, true)
+        postDeckNavActive(shapeId, true)
         const shape = editor.getShape(shapeId) as (TLRecord & { props: { w: number; h: number } }) | undefined
         if (shape && (Math.abs(shape.props.w - layout.stripWidth) > 5 || Math.abs(shape.props.h - layout.stripHeight) > 5))
           editor.store.put([{ ...shape, props: { ...shape.props, w: layout.stripWidth, h: layout.stripHeight } } as TLRecord])
         const ids: string[] = data.slides.map((slide: { id?: string }) => slide.id || '')
         setDeck({ rects: layout.rects, ids, ...authored })
-        setDeckNavActive(shapeId, true)
-        postDeckNavActive(shapeId, true)
         if (!placed.current) {
           placed.current = true
           const byAnchor = slideAtAnchor(anchor, layout.rects, ids)

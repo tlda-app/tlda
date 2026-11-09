@@ -54,6 +54,16 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
     }
   }, [navigation?.anchor])
   useEffect(() => { if (frame.current) applyIframeDarkMode(frame.current, dark) }, [dark])
+  // The reader's saved canvas loads after the page is created, so a deck's
+  // declared size is restored here, on the shape as it was loaded, until
+  // ClassroomDeck sizes the shape to its full slide strip.
+  const declared = navigation?.fixedSize
+  useEffect(() => {
+    if (!declared || isDeckNavActive(shape.id) || (shape.props.w === declared.w && shape.props.h === declared.h)) return
+    // The page is locked, so write the record as the resize handler does.
+    const current = editor.getShape(shape.id) as unknown as ClassroomPageShape | undefined
+    if (current) editor.store.put([{ ...current, props: { ...current.props, w: declared.w, h: declared.h } } as unknown as TLRecord])
+  }, [editor, shape.id, shape.props.w, shape.props.h, declared])
   useEffect(() => {
     const receive = (event: MessageEvent) => {
       const element = frame.current
@@ -75,8 +85,8 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
         if (typeof data.targetPath === 'string' && data.targetPath) navigation?.open(element.src, data.targetPath, data.anchor, data.targetTitle)
         else if (!move(typeof data.anchor === 'string' ? data.anchor : '')) pendingAnchor.current = data.anchor || ''
       }
-      // A deck's size is its strip (ClassroomDeck); its bridge's height reports measure one slide.
-      if (data.type === 'tlda-resize' && Number.isFinite(data.height) && data.height > 0 && !isDeckNavActive(shape.id)) {
+      // A deck's size is its declared slide size or its strip (ClassroomDeck); its bridge's height reports measure one slide.
+      if (data.type === 'tlda-resize' && !navigation?.fixedSize && !isDeckNavActive(shape.id) && Number.isFinite(data.height) && data.height > 0) {
         const current = editor.getShape(shape.id) as unknown as ClassroomPageShape | undefined
         if (current && Math.abs(current.props.h - Math.max(200, data.height)) > 1)
           editor.store.put([{ ...current, props: { ...current.props, h: Math.max(200, Math.round(data.height)) } } as unknown as TLRecord])

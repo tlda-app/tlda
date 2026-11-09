@@ -29,7 +29,7 @@ import { ClassroomNavigation } from './ClassroomNavigation'
 import { solutionEntry } from './solutionEntry'
 import { ClassroomDeckNavigator } from './ClassroomDeck'
 
-export interface ClassroomPage { documentKey: string; file: string; width?: number; height?: number; title?: string; sourceUrl?: string; anchor?: string }
+export interface ClassroomPage { documentKey: string; file: string; width?: number; height?: number; fixedSize?: boolean; title?: string; sourceUrl?: string; anchor?: string }
 const params = () => new URLSearchParams(window.location.search)
 const documentUrl = (page: ClassroomPage) => page.sourceUrl || `${STORE_HTTP}/docs/${encodeURIComponent(page.documentKey)}/${page.file.split('/').map(encodeURIComponent).join('/')}`
 const annotationVisibility = (shape: TLShape) => ['html-page', 'svg-page', 'doc-version', 'doc-clip', 'inline-doc'].includes(shape.type as string) || (shape.type as string).startsWith('fleet-') ? 'hidden' as const : 'inherit' as const
@@ -40,6 +40,30 @@ const readerComponents = { PageMenu: null, MainMenu: null, SharePanel: null, Cur
 
 function receivedPage(submission: Submission): ClassroomPage | null {
   return submission.pagePath ? { documentKey: submission.contentRef, file: submission.pagePath, width: 1041, height: 1000 } : null
+}
+
+export async function openClassroomPage(): Promise<ClassroomPage | null> {
+  const documentKey = params().get('document')
+  const file = params().get('file')
+  const anchor = window.location.hash.slice(1)
+  if (documentKey && file && !params().get('location') && !file.startsWith('/') && !file.split('/').includes('..')) return { documentKey, file, anchor }
+  const location = params().get('location')
+  const privateProject = params().get('privateProject')
+  if (!location || location.startsWith('/') || location.split('/').includes('..')) return null
+  if (privateProject) return { documentKey: privateProject, file: location, anchor }
+  if (ACTIVE_CONFIG.pages !== 'files') return null
+  const documents = await fetchManifest()
+  const names = Object.keys(documents)
+  if (names.length !== 1) throw new Error('This published reader does not name one document.')
+  const base = new URL(FILES_BASE, window.location.href)
+  const target = new URL(location, base)
+  if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname) || target.search || target.hash) throw new Error('The requested page is outside this published reader.')
+  // The publication's page-info declares a deck's slide size; use it.
+  const pageInfo = await fetch(`${FILES_BASE}page-info.json`).then(response => response.ok ? response.json() : []).catch(() => [])
+  const declared = Array.isArray(pageInfo) ? pageInfo.find(entry => entry?.file === location) : null
+  if (declared?.variant === 'slides' && declared.width > 0 && declared.height > 0)
+    return { documentKey: names[0], file: location, sourceUrl: target.href, width: declared.width, height: declared.height, fixedSize: true, anchor }
+  return { documentKey: names[0], file: location, sourceUrl: target.href, width: 1041, anchor }
 }
 
 export function ClassroomApp() {
@@ -106,25 +130,7 @@ export function ClassroomApp() {
   }, [identity, assignmentId, studentId, revision, assignment?.solutionsDocKey])
   useEffect(() => {
     let cancelled = false
-    const documentKey = params().get('document')
-    const file = params().get('file')
-    const anchor = window.location.hash.slice(1)
-    const open = async (): Promise<ClassroomPage | null> => {
-      if (documentKey && file && !params().get('location') && !file.startsWith('/') && !file.split('/').includes('..')) return { documentKey, file, anchor }
-      const location = params().get('location')
-      const privateProject = params().get('privateProject')
-      if (!location || location.startsWith('/') || location.split('/').includes('..')) return null
-      if (privateProject) return { documentKey: privateProject, file: location, anchor }
-      if (ACTIVE_CONFIG.pages !== 'files') return null
-      const documents = await fetchManifest()
-      const names = Object.keys(documents)
-      if (names.length !== 1) throw new Error('This published reader does not name one document.')
-      const base = new URL(FILES_BASE, window.location.href)
-      const target = new URL(location, base)
-      if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname) || target.search || target.hash) throw new Error('The requested page is outside this published reader.')
-      return { documentKey: names[0], file: location, sourceUrl: target.href, width: 1041, anchor }
-    }
-    void open().then(page => { if (!cancelled) { setPage(page); setRouteReady(true) } })
+    void openClassroomPage().then(page => { if (!cancelled) { setPage(page); setRouteReady(true) } })
       .catch(failure => { if (!cancelled) setError(failure.message) })
     return () => { cancelled = true }
   }, [])
@@ -269,7 +275,8 @@ export function ClassroomDocument({ page, identity, assignment, submission, stat
     })
     return () => { cancelled = true }
   }, [identity, page.documentKey])
-  const navigation = useMemo(() => ({ anchor: page.anchor, open: (source: string, path: string, anchor: string | null, title: string | null) => {
+  const navigation = useMemo(() => ({ anchor: page.anchor,
+    fixedSize: page.fixedSize && page.width && page.height ? { w: page.width, h: page.height } : undefined, open: (source: string, path: string, anchor: string | null, title: string | null) => {
     void (async () => {
       const target = new URL(path, source)
       const base = page.sourceUrl ? new URL(FILES_BASE, window.location.href)
