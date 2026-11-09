@@ -478,15 +478,18 @@ export function createGitProjectSync({
   }
 
   async function filteredProjectCommit(workingCommit, { acceptedParent = null, namesBuildTree = false, extraTrailers = null, buildTreeCommit = null, baseTreeCommit = null } = {}) {
-    // Selective population is eligible exactly when every configured root takes
-    // the qmd or html closure branch: the qmd branch runs only the markdown
-    // walker over fixed config files, the html branch reads no bytes at all, and
-    // any other root takes the generic branch with its per-file TeX redispatch.
+    // Selective population is eligible when every configured root is qmd, html
+    // or Markdown: the qmd branch runs only the markdown walker over fixed
+    // config files, the html branch reads no bytes at all, and a Markdown root
+    // takes the generic branch, whose walk the fixpoint below repeats. That walk
+    // never reaches a TeX document (the markdown walker's allowlist has no
+    // .tex), so only a TeX root keeps bulk extraction and TeX resolution is
+    // unchanged.
     // Checked on configuredRoots rather than post-filter candidates: the filter
     // only removes html render-outputs, so the two predicates are equivalent,
     // and configuredRoots is known before anything is extracted.
     const selectiveEligible = configuredRoots.length > 0
-      && configuredRoots.every(file => /\.(?:qmd|html?)$/i.test(file))
+      && configuredRoots.every(file => /\.(?:qmd|html?|md|markdown)$/i.test(file))
     const archiveDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tlda-project-tree-'))
     const archive = path.join(archiveDir, 'tree.tar')
     const extracted = path.join(archiveDir, 'tree')
@@ -670,6 +673,23 @@ export function createGitProjectSync({
               exclude: [...roundClosureConfig.excludes, ...dead],
             })
             for (const item of walk.missing) consider(item.path)
+          }
+          // A Markdown root's walk, as the generic branch below runs it: each
+          // reached document is walked in turn.
+          for (const candidate of candidates) {
+            if (!/\.(?:md|markdown)$/i.test(candidate)) continue
+            const pending = [candidate]
+            const scanned = new Set()
+            while (pending.length) {
+              const document = pending.shift()
+              if (scanned.has(document)) continue
+              scanned.add(document)
+              const walk = scanMarkdownDependencyClosure(document, extracted)
+              for (const file of walk.files) {
+                if (DOCUMENT_FILE.test(file) && !scanned.has(file)) pending.push(file)
+              }
+              for (const item of walk.missing) consider(item.path)
+            }
           }
           // Symlink targets of everything materialized: a target the walker
           // would admit (or read through) must be present before the final

@@ -53,8 +53,11 @@ async function verifyDaemonArchiveExecution(t, documentFile) {
   // factory, rather than proving only that read-only commands can be delegated.
   const git = (args, options = {}) => observed('git', args, { cwd: directory, encoding: 'utf8', ...options })
   const remote = path.join(directory, 'remote.git')
-  const before = '# Document\n\nBefore.\n\n![Figure](figure.svg)\n'
-  const after = '# Document\n\nAfter.\n\n![Figure](figure.svg)\n'
+  const body = text => documentFile.endsWith('.tex')
+    ? `\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n${text}\n\\includegraphics{figure.svg}\n\\end{document}\n`
+    : `# Document\n\n${text}\n\n![Figure](figure.svg)\n`
+  const before = body('Before.')
+  const after = body('After.')
   const figure = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>π</text></svg>\n')
   await git(['config', 'user.name', 'executor control'])
   await git(['config', 'user.email', 'executor@example.test'])
@@ -75,7 +78,7 @@ async function verifyDaemonArchiveExecution(t, documentFile) {
   const tarCalls = settleCalls.filter(([file]) => file === 'tar')
   assert.ok(archiveCalls.length > 0)
   assert.ok(tarCalls.length > 0, 'actual extraction must reach the existing worker')
-  for (const [, args] of archiveCalls) assert.equal(args.includes('--'), documentFile.endsWith('.qmd'), 'selective archives use an explicit pathspec; bulk archives do not')
+  for (const [, args] of archiveCalls) assert.equal(args.includes('--'), !documentFile.endsWith('.tex'), 'selective archives use an explicit pathspec; bulk archives do not')
   for (const [, args, opts] of tarCalls) {
     assert.equal(args.length, 4)
     assert.equal(args[0], '-xf')
@@ -97,8 +100,9 @@ async function verifyDaemonArchiveExecution(t, documentFile) {
   assert.equal((await git(['rev-parse', 'refs/tlda/fetched/document'])).stdout.trim(), proposed.revision)
 }
 
-test('actual daemon factory uses the worker for bulk extraction and preserves immutable source', t => verifyDaemonArchiveExecution(t, 'main.md'))
+test('actual daemon factory uses the worker for bulk extraction and preserves immutable source', t => verifyDaemonArchiveExecution(t, 'main.tex'))
 test('actual daemon factory uses the worker for selective extraction and preserves immutable source', t => verifyDaemonArchiveExecution(t, 'main.qmd'))
+test('actual daemon factory extracts a Markdown root selectively and preserves immutable source', t => verifyDaemonArchiveExecution(t, 'main.md'))
 
 test('actual shutdown closes the executor before stopping source watchers and exiting, without a drain claim', async () => {
   const events = []
