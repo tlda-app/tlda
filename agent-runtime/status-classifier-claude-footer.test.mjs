@@ -30,3 +30,12 @@ test('queued input or a dialog above the credits footer is not ready', () => {
   assert.equal(paneAllowsCompletedTurn('claude', `Allow access to this file?\n${idle}`), false)
   assert.equal(paneAllowsCompletedTurn('claude', `${idle}unparsed extra line\n`), false)
 })
+
+// Captured 2026-11-09 from a Claude agent waiting on its weekly usage reset.
+test('a Claude pane waiting on its usage reset allows a completed turn; the menu and live work still refuse', () => {
+  const waiting = pane('claude-usage-limit-waiting')
+  assert.equal(paneAllowsCompletedTurn('claude', waiting), true)
+  assert.equal(paneAllowsCompletedTurn('claude', waiting.replace('❯', '❯ real pending input')), false)
+  assert.equal(paneAllowsCompletedTurn('claude', `${waiting}\n✻ Working… (esc to interrupt)`), false)
+  assert.equal(paneAllowsCompletedTurn('claude', waiting.replace('Usage limit reached', 'Something else')), false)
+})

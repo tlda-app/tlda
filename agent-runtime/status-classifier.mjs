@@ -268,7 +268,15 @@ export function composerState(harnessKind, pane = '', marker = '', { escapes = f
 // under the composer, not input.
 const CLAUDE_MODE_FOOTER_RE = /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on)(?: \(shift\+tab to cycle\))?(?:\s+Now using usage credits)?(?:\s+·\s+[^\n]+?)?(?:\s+new task\? \/clear to save [\d.]+[kKmM]? tokens)?$/i
 const CLAUDE_CREDITS_HINT_RE = /^new task\? \/clear to save [\d.]+[kKmM]? tokens$/
+// Stopped at its usage limit, Claude waits for the reset with two notice lines
+// above the mode footer (measured 2026-11-09). Its turn has ended; the
+// "esc to cancel" there cancels the scheduled resume, not running work.
+const CLAUDE_USAGE_LIMIT_NOTICE_RE = /^⚠ Usage limit reached · limit resets [^\n]+$/
+const CLAUDE_USAGE_LIMIT_RESUME_RE = /^Continuing automatically at [^\n]+ · esc to cancel$/
 function claudeIdleFooter(footer) {
+  if (footer.length >= 3 && CLAUDE_USAGE_LIMIT_NOTICE_RE.test(footer[0]) && CLAUDE_USAGE_LIMIT_RESUME_RE.test(footer[1])) {
+    footer = footer.slice(2)
+  }
   return footer.length >= 1 && footer.length <= 2
     && CLAUDE_MODE_FOOTER_RE.test(footer[0])
     && (footer.length === 1 || CLAUDE_CREDITS_HINT_RE.test(footer[1]))
