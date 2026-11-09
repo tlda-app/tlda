@@ -1,10 +1,10 @@
 # Slide deck delivery check
 
 Before handing off an edited slide deck, its producer runs the full-deck
-delivery check through the existing reader:
+delivery check through the existing `view` tool:
 
 ```js
-deck_read({ project: "<project>", check: true })
+view({ project: "<project>", check: true })
 ```
 
 The full-deck flag follows resolved coverage: the selected slides must be every
@@ -14,14 +14,15 @@ A narrower slide selection or any frame filter is partial. On a one-slide deck,
 selecting its only slide by title or `slideId` also resolves to full coverage.
 `check: true`
 consumes an existing reader capture and never starts one. If no complete
-capture matches the exact deck build, use `deck_overview` to get its slide
-count. If it reports `N` slides, prepare the exact deck with the ordinary
+capture matches the exact deck build, use `view` with `overview: true` to get
+its slide count. If it reports `N` slides, prepare the exact deck with the ordinary
 reader, then repeat the check:
 
 ```js
-deck_read({ project: "<project>", range: "1-N" })
-// Wait for the reader's completion message, then run:
-deck_read({ project: "<project>", check: true })
+view({ project: "<project>", overview: true })
+view({ project: "<project>", range: "1-N" })
+// Wait for the view's completion message, then run:
+view({ project: "<project>", check: true })
 ```
 
 The ordinary read must use the same `deckFile` and `resolution` as the check
@@ -69,6 +70,34 @@ or block a person from reading, editing, or building a deck.
   Text intrinsic to an SVG or canvas graphic is excluded.
 - The reader reports measured slide overflow, text wrapping, and visible bullet
   counts. This general check does not apply deck-specific bullet-count limits.
+- Text wrapping is a violation only where the browser reflowed a line. The
+  reader tells reflow apart from the author's own line break (a trailing
+  backslash or `<br>`), and each wrap is reported with both rendered lines
+  quoted, for example `line 1 "Turnout in Georgia Before and" ran on to line 2
+  "After SB 202"`. Blocks broken only where the author wrote a break are listed
+  separately as not wrapping.
+
+## Wrapping in the view text
+
+An ordinary deck `view` returns, beside each captured image, the text of every
+block, one rendered line per line and blocks separated by a blank line. A line
+that continues the previous one because the browser wrapped it starts with
+`↪ `; a line break with no marker is the author's own. When any line in a state
+wrapped, that state's text ends with a note giving the count:
+
+```
+POSITIVE CONTROL this bullet is deliberately far too long to fit on one rendered line of the slide, so the browser
+↪ must wrap it onto a second line and both the view text and the delivery check must report that wrap.
+
+NEGATIVE CONTROL short line one
+short line two, an authored break
+
+[wrapped: 1 line(s) marked ↪ continue the previous line because the browser wrapped it; an unmarked line break is the author's own]
+```
+
+A multi-line block whose measurement does not classify its breaks is reported
+in a closing note as unknown rather than shown as authored layout. The images
+remain the check for how the slide looks; the text is enough to find a wrap.
 
 ## Limits
 
