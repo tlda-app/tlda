@@ -6724,7 +6724,7 @@ app.locals.projectPickerParents = () => {
 app.locals.adoptClickedSourceDocument = (project, path) => adoptClickedSourceDocument({
   project, path, bindings: sourceBindingsForProject(project),
   isConnected: key => daemonConnections.has(key),
-  send: (key, params) => sendDaemonEphemeral(key, 'project-git-remote', params, { timeoutMs: 120000 }),
+  send: (key, params, { timeoutMs }) => sendDaemonEphemeral(key, 'project-git-remote', params, { timeoutMs }),
 })
 app.locals.classroomStore = classroomStore
 

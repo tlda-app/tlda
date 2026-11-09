@@ -69,3 +69,17 @@ test('refused submission is not reported as adoption', async () => {
       { ...accepted, submission: { ok: false, status: 'WrongHead' } },
   }), /WrongHead.*not substituted/)
 })
+test('the adoption waits longer than a slow settle; the ownership lookup does not', async () => {
+  const waits = {}
+  await adoptClickedSourceDocument({ project: 'paper', path: '/author/outline.md',
+    bindings: [{ daemonKey: 'owner' }], isConnected: () => true,
+    send: async (key, params, options) => {
+      waits[params.operation] = options?.timeoutMs
+      return params.operation === 'repo-path' ? { inRepo: true, tracked: false } : accepted
+    },
+  })
+  // The settle behind a click took 102-107 s on testing; the old single
+  // 120 s wait covered that with almost no margin and failed with the lookup.
+  assert.ok(waits['adopt-document'] >= 5 * 107_000, `adoption wait ${waits['adopt-document']} ms`)
+  assert.equal(waits['repo-path'], 120_000)
+})
