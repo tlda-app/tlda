@@ -83,10 +83,14 @@ changes nothing.
 `ensureRepo`, with no person standing in it. It is exempt from the branch rule,
 because gating it would stop the browser editor's path entirely.
 
-**Untracked files are not submitted.** Staging is `git add -u` — tracked paths
-only — so a new file reaches nobody until the author `git add`s it. That is a
-deliberate cost: the alternative swept every scratch file in the checkout into
-the project.
+**An untracked file is submitted only when a document reaches it.** Staging is
+`git add -u` for tracked paths, plus the untracked files that the dependency
+walk from a Markdown or Quarto root reaches: an include, an image, a data file
+the document reads. Files the checkout's `.gitignore` excludes are left out,
+and so are book-level paths. A new file that no root references, such as a
+scratch file or a new document of its own, reaches nobody; `tlda project add
+<file>` stages it and makes it a document root. A TeX root captures nothing
+untracked, so its new files need a `git add`.
 
 ## How an existing checkout gets fixed
 
