@@ -592,6 +592,10 @@ function dropSupersededAssets(liveOutput, transaction, drop) {
 // index, `cites/` the citation index. Replacing each as a unit is deliberate —
 // it prunes entries for documents that no longer exist, which merging would
 // accumulate instead.
+// Formats whose builders never write `output/page-info.json`: LaTeX (`svg`)
+// and PDF. Every other adapter writes it at end assembly.
+const MARKERLESS_FORMATS = new Set(['svg', 'pdf'])
+
 export const PUBLISH_REPLACED_ITEMS = Object.freeze([
   'source', 'output', 'build-cache', 'build.log', 'latex.log',
   '_freeze', '.quarto/xref', '.quarto/idx', '.quarto/cites',
@@ -1035,8 +1039,14 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     // tree without them is the design, not a regression. Only a publish
     // that replaces `source` — a full publish claiming a complete build —
     // answers for the marker.
+    //
+    // The marker is owed only by a project whose CURRENT format writes it. A
+    // project that changed from Markdown to LaTeX still has the Markdown-era
+    // marker live, and its complete LaTeX build will never write one, so the
+    // comparison would refuse every build of it forever.
     if (replacedItems.includes('source')
       && staging.includes('output')
+      && !MARKERLESS_FORMATS.has((await readProject(name))?.format)
       && existsSync(join(liveProject, 'output', 'page-info.json'))
       && !existsSync(join(instanceProject, 'output', 'page-info.json'))) {
       const reason = 'the staged output has no page-info.json, so this render never reached end assembly; refusing to swap it over a live tree that has one'

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { publishBuildInstance } from './build-dispatch.mjs'
-import { closeProjectStore, createProject, initProjectStore, sourceLifecycleStore } from './project-store.mjs'
+import { closeProjectStore, createProject, initProjectStore, sourceLifecycleStore, updateProject } from './project-store.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { closeAllRooms, getRecord, initSyncRooms, putShape } from './sync-rooms.mjs'
 import { DOC_VERSION_SENTINEL_ID, writeSentinel } from './sentinel.mjs'
@@ -543,6 +543,43 @@ test('a full publish that would remove the end-assembly marker refuses and leave
   } finally {
     await closeProjectStore()
     for (const dir of [root, goodRoot, thinRoot]) rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A project whose main document changed from Markdown to LaTeX keeps the
+// Markdown-era marker live, and LaTeX never writes one. Its complete build
+// publishes and replaces the old output whole; the same marker-less tree
+// under a Markdown format still refuses.
+test('a full publish after a change to LaTeX publishes without the marker', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-publish-format-change-'))
+  const goodRoot = mkdtempSync(join(tmpdir(), 'tlda-publish-format-md-'))
+  const texRoot = mkdtempSync(join(tmpdir(), 'tlda-publish-format-tex-'))
+  const name = 'paper'
+  try {
+    await initProjectStore(root)
+    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    const lifecycle = await sourceLifecycleStore(name)
+    const git = await lifecycle.gitRepository()
+    const base = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'base' }], message: 'base' })
+    assert.equal((await publishBuildInstance(name, base, 1, instance(goodRoot, name, 'markdown'), [])).published, true)
+
+    const texRev = await git.acceptRevision({ project: name, parent: base, files: [{ path: 'main.tex', content: 'tex' }], message: 'tex' })
+    const tex = join(texRoot, name)
+    instance(texRoot, name, 'latex pages')
+    unlinkSync(join(tex, 'output', 'page-info.json'))
+
+    const asMarkdown = await publishBuildInstance(name, texRev, 2, tex, [])
+    assert.equal(asMarkdown.refused, true, 'the control: under a marker-writing format the same tree refuses')
+
+    await updateProject(name, { mainFile: 'main.tex', format: 'svg' })
+    const published = await publishBuildInstance(name, texRev, 2, tex, [])
+    assert.equal(published.published, true)
+    assert.equal(await git.head(name), texRev)
+    assert.equal(readFileSync(join(root, name, 'output', 'artifact.txt'), 'utf8'), 'latex pages')
+    assert.equal(existsSync(join(root, name, 'output', 'page-info.json')), false, 'the Markdown-era marker goes with the output it described')
+  } finally {
+    await closeProjectStore()
+    for (const dir of [root, goodRoot, texRoot]) rmSync(dir, { recursive: true, force: true })
   }
 })
 
