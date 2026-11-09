@@ -194,6 +194,7 @@ import { trimTerminalSeedBlankRows } from '../shared/terminal-seed.mjs'
 import { partialSkillReadSummaries, recordPartialSkillReads, skillReadRanges } from '../shared/partial-skill-reads.mjs'
 import { daemonAddress } from '../shared/agent-move-target.mjs'
 import { readBuildInfo } from './lib/build-info.mjs'
+import { proxyDeepgramVoice } from './lib/deepgram-voice-proxy.mjs'
 import { resolveTimerParticipants, timerDeliveryFailureResult, timerTerminalInputFailureResult } from './lib/timer-routing.mjs'
 import { ServerTimerScheduler } from './lib/timer-scheduler.mjs'
 import { clearTrustedHeartbeatProbes, shouldSkipHeartbeatSweepForLag, shouldTerminateForMissedPong } from '../shared/fleet-ws-flow.mjs'
@@ -4630,22 +4631,6 @@ app.post('/api/voice/deepgram-sdk/stop', async (req, res) => {
   res.json({ ok: true, stopped: false, remote: DEEPGRAM_SDK_BRIDGE_URL || '' })
 })
 
-// Whether the one deepgram bridge is reachable. Used by the /voice/deepgram-sdk WS
-// proxy, which serves devices that reach the bridge through this server rather than
-// directly. There is nothing here to spawn and nothing to substitute: the bridge
-// lives on a machine this process does not own. Report the failure and let the
-// caller surface it — quietly switching Skip to another backend mid-sentence is
-// exactly what voice being explicitly opt-in exists to prevent.
-async function ensureDeepgramSdkBridge() {
-  if (!DEEPGRAM_SDK_BRIDGE_URL) {
-    console.error('[voice] deepgram bridge unconfigured')
-    return false
-  }
-  if (await isBridgeUp(DEEPGRAM_SDK_BRIDGE_URL)) return true
-  console.error(`[voice] deepgram bridge unreachable at ${DEEPGRAM_SDK_BRIDGE_URL}`)
-  return false
-}
-
 // Services health — checks tlda server (self), fleet server, Yjs sync
 app.get('/health/services', async (req, res) => {
   const services = {
@@ -7610,107 +7595,11 @@ server.on('upgrade', async (req, socket, head) => {
   }
 
   // /voice/deepgram-sdk — same-origin relay to the SDK Deepgram bridge.
-  // A device that can't reach the bridge directly connects here over the TLS the
-  // page is already authenticated on; we preserve binary PCM + text control
-  // framing both ways.
   if (url.pathname === '/voice/deepgram-sdk') {
-    const bridgeUrl = DEEPGRAM_SDK_BRIDGE_URL
-    const ensureBridge = ensureDeepgramSdkBridge
-    voiceWss.handleUpgrade(req, socket, head, async (browserWs) => {
-      const WS = (await import('ws')).default
-      let upstream = null
-      let closed = false
-      const pending = []
-      let pendingBytes = 0
-      let droppedFrames = 0
-      let flushedFrames = 0
-      const maxPendingBytes = DEEPGRAM_PROXY_PCM_BACKLOG_MAX_BYTES
-
-      const proxySnapshot = () => ({
-        pendingFrames: pending.length,
-        pendingBytes,
-        oldestAgeMs: pending.length ? Math.max(0, Date.now() - pending[0].queuedAt) : null,
-        droppedFrames,
-        flushedFrames,
-        maxPendingBytes,
-        upstreamReadyState: upstream?.readyState ?? null,
-      })
-
-      const sendProxyStatus = () => {
-        if (browserWs.readyState !== 1) return
-        try {
-          browserWs.send(JSON.stringify({ type: 'proxy_status', proxy: proxySnapshot(), timestamp: Date.now() }))
-        } catch (err) {
-          // Best-effort telemetry must not interrupt live audio proxying.
-          console.warn('[voice-proxy:sdk] proxy telemetry send failed:', err.message)
-        }
-      }
-
-      const dropPendingAt = (index) => {
-        const [frame] = pending.splice(index, 1)
-        if (!frame) return
-        pendingBytes = Math.max(0, pendingBytes - frame.data.length)
-        droppedFrames++
-      }
-
-      const prunePending = () => {
-        while (pendingBytes > maxPendingBytes && pending.length) dropPendingAt(0)
-      }
-
-      const closeBoth = () => {
-        if (closed) return
-        closed = true
-        try { browserWs.close() } catch {}
-        try { upstream?.close() } catch {}
-      }
-
-      browserWs.on('message', (data, isBinary) => {
-        if (upstream && upstream.readyState === WS.OPEN) {
-          try { upstream.send(data, { binary: isBinary }) } catch {}
-        } else {
-          const frame = Buffer.isBuffer(data) ? data : Buffer.from(data)
-          pending.push({ data: frame, isBinary, queuedAt: Date.now() })
-          pendingBytes += frame.length
-          prunePending()
-          sendProxyStatus()
-        }
-      })
-      browserWs.on('close', closeBoth)
-      browserWs.on('error', closeBoth)
-
-      const ready = await ensureBridge()
-      if (closed) return
-      if (!ready) {
-        try { browserWs.send(JSON.stringify({ type: 'status', status: 'error', error: 'bridge unavailable' })) } catch {}
-        closeBoth()
-        return
-      }
-
-      upstream = new WS(bridgeUrl, { rejectUnauthorized: false })
-      upstream.on('open', () => {
-        prunePending()
-        for (const { data, isBinary } of pending) {
-          try {
-            upstream.send(data, { binary: isBinary })
-            flushedFrames++
-          } catch (err) {
-            droppedFrames++
-            console.warn('[voice-proxy:sdk] pending audio flush failed:', err.message)
-          }
-        }
-        pending.length = 0
-        pendingBytes = 0
-        sendProxyStatus()
-      })
-      upstream.on('message', (data, isBinary) => {
-        if (browserWs.readyState === 1) {
-          try { browserWs.send(data, { binary: isBinary }) } catch {}
-        }
-      })
-      upstream.on('close', closeBoth)
-      upstream.on('error', (err) => {
-        console.warn('[voice-proxy:sdk] upstream error:', err.message)
-        closeBoth()
+    voiceWss.handleUpgrade(req, socket, head, (browserWs) => {
+      proxyDeepgramVoice(browserWs, {
+        bridgeUrl: DEEPGRAM_SDK_BRIDGE_URL,
+        maxPendingBytes: DEEPGRAM_PROXY_PCM_BACKLOG_MAX_BYTES,
       })
     })
     return

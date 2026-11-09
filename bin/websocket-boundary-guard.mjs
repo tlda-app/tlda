@@ -136,6 +136,13 @@ const ALLOWED = {
       + 'messages to measure returned word capture clocks against a mocked SDK. This is the voice PCM/transcript '
       + 'protocol, not the fleet envelope/acknowledgment protocol; the raw client is the wire under test.',
   },
+  'server/lib/deepgram-voice-proxy.test.mjs': {
+    count: 2,
+    category: 'tooling',
+    reason: 'Connects a raw browser-side client to the /voice/deepgram-sdk relay, once against a loopback '
+      + 'stand-in bridge that counts its connections and once against a closed port. This is the voice '
+      + 'PCM/control relay, not the fleet envelope/acknowledgment protocol; the raw client is the wire under test.',
+  },
   'bin/windows-classroom/positron-drive.mjs': {
     count: 1,
     category: 'tooling',
@@ -352,6 +359,14 @@ const ALLOWED = {
       'Two bridges, each a raw audio wire rather than fleet messages: the Whisper bridge ' +
       'and the Deepgram relay. Neither carries durable operations, so the outbox and ' +
       'request-response machinery in the library have nothing to do here.',
+  },
+  'server/lib/deepgram-voice-proxy.mjs': {
+    count: 1,
+    category: 'exception',
+    reason:
+      'The server half of the Deepgram relay named in the src/voice.mjs exception: it dials the ' +
+      'Deepgram bridge and passes binary PCM and JSON control frames through unchanged. A raw audio ' +
+      'wire with no durable operations, so the outbox and request-response machinery have nothing to do here.',
   },
   'server/lib/build-transport.mjs': {
     count: 1,
