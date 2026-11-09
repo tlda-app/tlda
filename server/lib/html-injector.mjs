@@ -4035,10 +4035,15 @@ export function hasDocumentBridge(html) {
     html.includes(script) || html.includes(publicationScript(script, true)))
 }
 
-/** Add only gated scripts to an existing publication; keep every native byte. */
+/**
+ * Add only gated scripts to an existing publication; keep every native byte.
+ * An earlier publication's marked blocks are replaced with the current ones,
+ * so a posted deck gains a later layout style even when its bridge script is
+ * unchanged. A page that carries its own unmarked bridge is left as it is.
+ */
 export function injectPublicationBridge(html) {
-  if (hasDocumentBridge(html)) return html
   const source = html.replace(/<!--tlda-publication-(head|body)-->[\s\S]*?<!--\/tlda-publication-\1-->/g, '')
+  if (hasDocumentBridge(source)) return html
   const slides = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(source)
   const head = publicationScript(FAULT_BEACON_SCRIPT, true)
     + (slides ? SLIDES_STANDALONE_LAYOUT_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, true) : '')

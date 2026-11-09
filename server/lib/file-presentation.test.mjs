@@ -63,6 +63,15 @@ test('the embedded copy hides its native App link', () => {
   dom.window.close()
 })
 
+test('a posted deck whose marked head predates the standalone layout style gains it', () => {
+  const deck = original.replace('<main', '<div class="reveal"><main').replace('</main>', '</main></div>')
+  const current = injectPublicationBridge(deck)
+  const style = /<style id="tlda-standalone-deck-layout">[\s\S]*?<\/style>\n/.exec(current)[0]
+  const posted = current.replace(style, '')
+  assert.equal(posted.includes('tlda-standalone-deck-layout">'), false)
+  assert.equal(injectPublicationBridge(posted), current)
+})
+
 test('publication bridge scripts leave native DOM unchanged and perform no transport or timers', () => {
   for (const source of [original, original.replace('<main', '<div class="reveal"><main').replace('</main>', '</main></div>')]) {
     const html = injectPublicationBridge(source)
