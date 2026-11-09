@@ -13,7 +13,7 @@ import {
 } from '../../agent-runtime/resolve-transcript.mjs'
 import { activeEnvName, gitAuthorEnv } from '../identity.mjs'
 import { resolveCodexModel, resolveCodexModelSelection } from '../models.mjs'
-import { loginPrompt } from './claude.mjs'
+import { HOOK_TIMEOUT_SECONDS, loginPrompt } from './claude.mjs'
 import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
@@ -262,9 +262,9 @@ export function buildCmd({
   // the same hook script Claude uses, in its presence-only mode; PreToolUse
   // runs in the background so it never holds up the tool.
   const presenceHook = tomlBasicString(`${process.execPath} ${path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/claude-status-hook.mjs')} --presence-only`)
-  parts.push(`-c ${sq(`hooks.UserPromptSubmit=[{hooks=[{type="command",command=${tomlBasicString(`${process.execPath} ${notificationHook}`)},timeout=5}]},{hooks=[{type="command",command=${presenceHook},timeout=5}]}]`)}`)
-  parts.push(`-c ${sq(`hooks.SessionStart=[{hooks=[{type="command",command=${presenceHook},timeout=5}]}]`)}`)
-  parts.push(`-c ${sq(`hooks.PreToolUse=[{hooks=[{type="command",command=${presenceHook},timeout=5,async=true}]}]`)}`)
+  parts.push(`-c ${sq(`hooks.UserPromptSubmit=[{hooks=[{type="command",command=${tomlBasicString(`${process.execPath} ${notificationHook}`)},timeout=${HOOK_TIMEOUT_SECONDS}}]},{hooks=[{type="command",command=${presenceHook},timeout=${HOOK_TIMEOUT_SECONDS}}]}]`)}`)
+  parts.push(`-c ${sq(`hooks.SessionStart=[{hooks=[{type="command",command=${presenceHook},timeout=${HOOK_TIMEOUT_SECONDS}}]}]`)}`)
+  parts.push(`-c ${sq(`hooks.PreToolUse=[{hooks=[{type="command",command=${presenceHook},timeout=${HOOK_TIMEOUT_SECONDS},async=true}]}]`)}`)
   const trustOverride = cprojectTrust(cwd)
   if (trustOverride) parts.push(trustOverride)
   if (resumeId) parts.push(`resume ${sq(resumeId)}`)

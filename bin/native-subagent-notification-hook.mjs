@@ -42,10 +42,10 @@ await drainStdin()
 const payload = await getJson(
   `${server}/api/fleet/native-subagent-notifications/${encodeURIComponent(parentAgentId)}`,
 )
-if (!payload) {
-  process.stderr.write('native-subagent notification hook could not reach the fleet server\n')
-  process.exit(0)
-}
+// Silent on failure: this runs on every prompt in every agent, and a hook
+// that writes on failure puts that line in every terminal while the server is
+// slow or restarting.
+if (!payload) process.exit(0)
 const notifications = payload?.ok ? payload.notifications || [] : []
 if (!notifications.length) process.exit(0)
 

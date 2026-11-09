@@ -76,6 +76,8 @@ export function resolveModelSelection(model, options = {}) {
   return resolveClaudeModelSelection(model, options)
 }
 
+export const HOOK_TIMEOUT_SECONDS = 30
+
 export function buildCmd({
   fleetId,
   localAgentId,
@@ -187,12 +189,18 @@ export function buildCmd({
   // need not wait on their posts. Each post carries the time its hook observed
   // the event, and the daemon orders hook evidence by that time, so a late
   // Stop cannot override the next turn's edge.
+  //
+  // Each hook starts node and opens a fresh TLS connection. On the Mini under
+  // load (load average near 30, 2026-11-09) that took more than 5 s, and Claude
+  // printed a timeout notice in every agent's terminal on every notification.
+  // The scripts bound their own request (2 s) and exit 0 silently on failure;
+  // this limit only has to cover starting the process.
   const statusHookEntry = ({ async = false } = {}) => ({
     matcher: '',
     hooks: [{
       type: 'command',
       command: `${process.execPath} ${statusHook}`,
-      timeout: 5,
+      timeout: HOOK_TIMEOUT_SECONDS,
       ...(async ? { async: true } : {}),
     }],
   })
@@ -202,7 +210,7 @@ export function buildCmd({
         hooks: [{
           type: 'command',
           command: `${process.execPath} ${notificationHook}`,
-          timeout: 5,
+          timeout: HOOK_TIMEOUT_SECONDS,
         }],
       }, statusHookEntry()],
       SessionStart: [statusHookEntry()],

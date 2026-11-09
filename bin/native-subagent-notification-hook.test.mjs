@@ -66,3 +66,33 @@ environments:
     rmSync(configDir, { recursive: true, force: true })
   }
 })
+
+test('an unreachable server leaves the terminal silent: exit 0, no output', async () => {
+  const configDir = mkdtempSync(join(tmpdir(), 'tlda-native-hook-down-'))
+  writeFileSync(join(configDir, 'daemon.yaml'), `
+environments:
+  default: testing
+  values:
+    testing:
+      database: http://127.0.0.1:9
+      store: http://127.0.0.1:9
+      licenseKey: ""
+`)
+  try {
+    const child = spawn(process.execPath, [hookPath.pathname], {
+      env: { ...process.env, FLEET_ID: 'fleet:parent', FLEET_DAEMON_KEY: 'test:testing', TLDA_CONFIG_DIR: configDir },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    child.stdin.end('{}')
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    const exitCode = await new Promise(resolve => child.on('close', resolve))
+    assert.equal(exitCode, 0)
+    assert.equal(stdout, '')
+    assert.equal(stderr.replace(/\(node:\d+\) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED[^\n]*\n\(Use `node --trace-warnings[^\n]*\n/g, ''), '')
+  } finally {
+    rmSync(configDir, { recursive: true, force: true })
+  }
+})
