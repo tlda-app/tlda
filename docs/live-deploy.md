@@ -225,13 +225,12 @@ inferring anything from `ps`.
 
 ## Verify
 
-`server.yaml` may opt specific app-served deck projects into deferred WebR with
-`deferLiveRProjects: [example-deck]`. Their setup and autorun work waits for an
-existing Run Code action; a setup-only deck without one never boots R. Select
-only projects whose R output is unnecessary before that interaction, and check
-that condition again after content changes. Other projects and published static
-HTML and historical renders keep their original behavior. The setting is read
-when serving each current deck.
+Every app-served deck defers WebR: its setup and autorun work waits for an
+existing Run Code action, and a setup-only deck without one never boots R.
+Published static HTML and historical renders keep their original behavior.
+There is no per-project opt-in. `server.yaml` still accepts a
+`deferLiveRProjects` list, because the closed key check would otherwise refuse
+a configuration that carries it, but nothing reads it.
 
 ```bash
 curl -fsS <testing-origin>/api/build-info   # gitSha must equal the pushed sha

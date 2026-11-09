@@ -77,7 +77,8 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   'serverEntry',
   // Omit public course files while retaining private classroom document reads.
   'serveCourseContent',
-  // Explicit app-served deck projects whose R startup waits for Run Code.
+  // Retired: every app-served deck now defers R. Nothing reads this; it stays
+  // accepted so a server.yaml that still names it is not refused at start.
   'deferLiveRProjects',
   'classroomCourseUrl',
   'requireFleetAuthentication',
