@@ -2038,18 +2038,22 @@ async function tmuxSubmitTextVerifiedAgy(sessionName, text) {
   execFileSync('tmux', ['set-buffer', '-b', buffer, '--', line], { timeout: 5000 });
   execFileSync('tmux', ['paste-buffer', '-p', '-d', '-b', buffer, '-t', sessionName], { timeout: 5000 });
   // Give the paste a moment to render so the Enter does not land before it.
-  await waitForAgyPane(sessionName, AGY_NOTIFY_TYPE_TIMEOUT_MS, pane => agyRegionHas(agyComposerRegion(pane), probe));
+  // The notice is confirmed only once it has been seen in the composer and
+  // then left it: a pane that never showed the paste has not taken it.
+  let seen = false;
+  await waitForAgyPane(sessionName, AGY_NOTIFY_TYPE_TIMEOUT_MS, pane => (seen = agyRegionHas(agyComposerRegion(pane), probe)));
   let last = null;
   for (let attempt = 1; attempt <= AGY_NOTIFY_SUBMIT_ATTEMPTS; attempt++) {
     execFileSync('tmux', ['send-keys', '-t', sessionName, 'Enter'], { timeout: 5000 });
     last = await waitForAgyPane(sessionName, AGY_NOTIFY_SUBMIT_TIMEOUT_MS, pane => {
       const region = agyComposerRegion(pane);
-      return region !== null && !agyRegionHas(region, probe);
+      if (agyRegionHas(region, probe)) seen = true;
+      return seen && region !== null && !agyRegionHas(region, probe);
     });
     if (last.ok) return true;
   }
   const region = agyComposerRegion(last.pane);
-  throw new Error(`notification not confirmed submitted in ${sessionName} after ${AGY_NOTIFY_SUBMIT_ATTEMPTS} Enters; composer showed ${region === null ? 'no `>` line' : JSON.stringify(region.slice(-300))}`);
+  throw new Error(`notification not confirmed submitted in ${sessionName} after ${AGY_NOTIFY_SUBMIT_ATTEMPTS} Enters (${seen ? 'it reached the composer' : 'it never appeared in the composer'}); composer showed ${region === null ? 'no `>` line' : JSON.stringify(region.trimEnd().slice(-300))}`);
 }
 
 function submitNotificationIntoAgyPane(content) {

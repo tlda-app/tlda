@@ -200,3 +200,24 @@ test('a notification is submitted even when the composer already holds text', { 
     killPane(session)
   }
 })
+
+// A pane that takes no input (a hung or replaced process) shows an empty
+// composer forever. The notice never appearing there is not a delivery.
+test('a pane that never shows the paste is not reported as delivered', { skip: skipWithoutTmux }, async () => {
+  const session = `agy-notice-deaf-${process.pid}`
+  execFileSync('tmux', [
+    'new-session', '-d', '-s', session,
+    'sh', '-c', `printf '> '; stty raw -echo; sleep 90`,
+  ], { timeout: 5000 })
+  execFileSync('sleep', ['0.3'])
+  try {
+    await withEnv('agy', session, async () => {
+      await assert.rejects(
+        () => deliverChannelNotice(NOTICE, { event_type: 'chat' }),
+        /never appeared in the composer/,
+      )
+    })
+  } finally {
+    killPane(session)
+  }
+})
