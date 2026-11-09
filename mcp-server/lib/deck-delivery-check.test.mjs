@@ -385,3 +385,21 @@ test('the summary names unclassified blocks instead of implying a measured zero'
   assert.match(report, /1 multi-line block\(s\) carry no reflow evidence so their wrapping is unknown/)
   assert.doesNotMatch(report, /no text block occupies more than one rendered line/)
 })
+
+test('a partial check separates the selected slides\' rendered findings from source-wide ones', () => {
+  const report = formatDeckDeliveryCheck({
+    identity: { project: 'p', deckFile: 'd.qmd', sourceRevision: 'r', buildId: 'b', artifactId: 'a' },
+    issues: [
+      { kind: 'violation', rule: 'aside', where: 'd.qmd:404', message: 'aside', origin: 'source' },
+      { kind: 'violation', rule: 'text-wrapping', where: 'slide 17 frame 1 <li>', message: 'wraps', origin: 'rendered' },
+    ],
+    observations: {},
+    selection: { slides: [{ index: 16, frames: 1 }], stateCount: 1, fullDeck: false },
+    totalSlides: 17,
+  })
+  const rendered = report.indexOf('Failures in the rendered states of the selected slide(s) 17:\n- violation: slide 17 frame 1 <li> — wraps')
+  const sourceWide = report.indexOf('Failures from source-wide rules (the whole deck source and course config, not limited to the selected slides):\n- violation: d.qmd:404 — aside')
+  assert.ok(rendered > 0, report)
+  assert.ok(sourceWide > rendered, report)
+  assert.doesNotMatch(report, /^Failures:$/m)
+})

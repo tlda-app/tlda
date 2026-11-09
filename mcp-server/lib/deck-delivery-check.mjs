@@ -1203,7 +1203,17 @@ export function formatDeckDeliveryCheck({ identity, issues, observations, select
     `scope ${selection.slides.length}/${totalSlides} slides · ${selection.stateCount} captured states${selection.fullDeck ? ' · full deck' : ' · partial selection'}`,
     'R plot-theme source analysis is static: R is not executed, and the computed final ggplot theme is not proved.',
   ]
-  if (failures.length) lines.push('', 'Failures:', ...failures.map(issue => `- ${issue.kind}: ${issue.where} — ${issue.message.replace(/\n/g, '\n  ')}`))
+  // Source-wide rules read the whole deck source and course config whatever
+  // slides were selected; rendered findings come only from the selected
+  // slides' captured states. Say which is which, so a one-slide check does not
+  // send its reader to a slide it never looked at.
+  const listed = group => group.map(issue => `- ${issue.kind}: ${issue.where} — ${issue.message.replace(/\n/g, '\n  ')}`)
+  const rendered = failures.filter(issue => issue.origin === 'rendered')
+  const sourceWide = failures.filter(issue => issue.origin === 'source')
+  const untagged = failures.filter(issue => issue.origin !== 'rendered' && issue.origin !== 'source')
+  if (rendered.length) lines.push('', `Failures in the rendered states of ${selection.fullDeck ? 'every slide' : `the selected slide(s) ${selection.slides.map(slide => slide.index + 1).join(', ')}`}:`, ...listed(rendered))
+  if (sourceWide.length) lines.push('', `Failures from source-wide rules (the whole deck source and course config${selection.fullDeck ? '' : ', not limited to the selected slides'}):`, ...listed(sourceWide))
+  if (untagged.length) lines.push('', 'Failures:', ...listed(untagged))
   const wraps = observations?.wrappedBlocks || []
   const measuredStates = Number.isInteger(observations?.measuredStates) ? observations.measuredStates : 0
   const expectedStates = Number.isInteger(observations?.expectedStates) ? observations.expectedStates : selection.stateCount

@@ -469,7 +469,7 @@ function viewUploadCache(recordPath, artifactId) {
                 : `The exact reader capture image is ${state.pngBytes} bytes, over the reader's ${DECK_IMAGE_MAX_BYTES}-byte image limit.` });
             }
           }
-          const issues = [...sourceIssues, ...rendered.issues];
+          const issues = [...sourceIssues.map(issue => ({ ...issue, origin: 'source' })), ...rendered.issues.map(issue => ({ ...issue, origin: 'rendered' }))];
           const checkSelection = { slides: selection.slides, stateCount: states.length, fullDeck };
           const checkIdentity = { ...identity, artifactId: reusable.artifactId };
           const text = formatDeckDeliveryCheck({ identity: checkIdentity, issues, observations: rendered.observations, selection: checkSelection, totalSlides: resolved.slides.length });
