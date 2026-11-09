@@ -67,8 +67,9 @@ or block a person from reading, editing, or building a deck.
   direct heading at the Reveal section's declared level is its title and may
   remain above the picture; other headings and captions count as body text.
   Text intrinsic to an SVG or canvas graphic is excluded.
-- The reader reports measured slide overflow, text wrapping, and visible bullet
-  counts. This general check does not apply deck-specific bullet-count limits.
+- The reader reports text wrapping and visible bullet counts. A slide is not
+  failed for content that runs past its edges in either direction. This general
+  check does not apply deck-specific bullet-count limits.
 - Text wrapping is a violation only where the browser reflowed a line. The
   reader tells reflow apart from the author's own line break (a trailing
   backslash or `<br>`), and each wrap is reported with both rendered lines

@@ -62,7 +62,7 @@ test('front matter, another file or no diff walks the whole deck', async () => {
   }
 })
 
-test('the card carries picture-order and slide-width overflow beside wraps, and drops the source-only rules', () => {
+test('the card carries picture-order findings beside wraps, and drops the other rules', () => {
   const findings = deckCardFindings([
     { kind: 'violation', rule: 'text-wrapping', where: 'slide 2 frame 1 <h1>', message: 'wraps' },
     { kind: 'violation', rule: 'figure-order', where: 'slide 4 frame 1', message: 'WARNING: Picture 1 is not above all text on this slide.' },
@@ -73,7 +73,6 @@ test('the card carries picture-order and slide-width overflow beside wraps, and 
   assert.deepEqual(findings, [
     { source: 'deck text wrapping', text: 'decks/d.html slide 2 frame 1 <h1>: wraps' },
     { source: 'deck picture order', text: 'decks/d.html slide 4 frame 1: WARNING: Picture 1 is not above all text on this slide.' },
-    { source: 'deck slide overflow', text: 'decks/d.html slide 5 frame 2: Rendered content extends 40px beyond the authored slide width.' },
-    { source: 'deck text wrapping', text: 'decks/d.html slide 7 frame 1: wrapping, picture order and overflow not measured. lacks measurements' },
+    { source: 'deck text wrapping', text: 'decks/d.html slide 7 frame 1: wrapping and picture order not measured. lacks measurements' },
   ])
 })

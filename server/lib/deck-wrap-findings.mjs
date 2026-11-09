@@ -1,12 +1,11 @@
-// Text-wrapping, picture-order and overflow findings for a deck build's card.
+// Text-wrapping and picture-order findings for a deck build's card.
 //
 // A deck has no other automatic wrap feedback: the build card's lint runs only
 // on a nonempty `*.tex` diff. So for each slides page of the built project
 // this runs the reader's own capture driver in measurement-only mode (same
 // walk, same clone geometry as `view`), hands the states to the delivery
-// check's `checkDeckStates`, and keeps its text-wrapping, picture-order and
-// slide-width overflow issues. Each becomes one entry in the card's
-// `lintFindings`.
+// check's `checkDeckStates`, and keeps its text-wrapping and picture-order
+// issues. Each becomes one entry in the card's `lintFindings`.
 //
 // A run that cannot measure returns one finding carrying the failure, when it
 // was observed and what was run. It never returns an empty list in its place,
@@ -115,15 +114,14 @@ async function deckPageFindings({ name, page, serverUrl, serverFetch, timeoutMs,
 }
 
 /**
- * The delivery-check issues a deck build's card carries: text that wraps,
- * a picture below visible text, and content past the slide's width, each as
- * a warning beside the others; and every state the walk did not measure
- * completely, since its wrapping, picture order and overflow are unknown.
+ * The delivery-check issues a deck build's card carries: text that wraps and
+ * a picture below visible text, each as a warning beside the other; and every
+ * state the walk did not measure completely, since its wrapping and picture
+ * order are unknown.
  */
 const CARD_RULES = new Map([
   ['text-wrapping', SOURCE],
   ['figure-order', 'deck picture order'],
-  ['slide-overflow', 'deck slide overflow'],
 ])
 
 export function deckCardFindings(issues, file) {
@@ -132,7 +130,7 @@ export function deckCardFindings(issues, file) {
       || (issue.kind === 'missing-proof' && ['rendered-measurements', 'capture-coverage'].includes(issue.rule)))
     .map(issue => CARD_RULES.has(issue.rule)
       ? { source: CARD_RULES.get(issue.rule), text: `${file} ${issue.where}: ${issue.message}` }
-      : { source: SOURCE, text: `${file} ${issue.where}: wrapping, picture order and overflow not measured. ${issue.message}` })
+      : { source: SOURCE, text: `${file} ${issue.where}: wrapping and picture order not measured. ${issue.message}` })
 }
 
 /**

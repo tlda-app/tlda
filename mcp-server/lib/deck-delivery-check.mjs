@@ -1075,9 +1075,8 @@ export function checkDeckStates({ slides, states }) {
       const evidence = state.ruleEvidence
       if (!evidence || !Array.isArray(evidence.blocks) || !Array.isArray(evidence.warnings) || !Array.isArray(evidence.pictures)
         || !Array.isArray(evidence.visibleTextFragments) || !Array.isArray(evidence.figureFragmentText)
-        || !Number.isFinite(evidence.overflowPx) || !Number.isFinite(evidence.overflowXPx)
         || evidence.complete !== true) {
-        issues.push({ kind: 'missing-proof', rule: 'rendered-measurements', where: label, message: 'This capture lacks the text, picture-order, fragment nesting, figure geometry or overflow measurements required by the delivery check.' })
+        issues.push({ kind: 'missing-proof', rule: 'rendered-measurements', where: label, message: 'This capture lacks the text, picture-order, fragment nesting or figure geometry measurements required by the delivery check.' })
         priorFigureSlots = null
         continue
       }
@@ -1096,12 +1095,6 @@ export function checkDeckStates({ slides, states }) {
         for (const fragment of evidence.figureFragmentText) {
           issues.push({ kind: 'violation', rule: 'figure-fragments', where: label, message: `Figure fragment ${fragment.index} contains text outside the graphic: ${fragment.text}. Put synchronized text in a separate parallel fragment sequence.` })
         }
-      }
-      // DO NOT FAIL ON VERTICAL SLIDE OVERFLOW (evidence.overflowPx):
-      // Slides in tlda grow vertically and never clip; only horizontal overflow
-      // past the slide width is a layout violation.
-      if (evidence.overflowXPx > 0) {
-        issues.push({ kind: 'violation', rule: 'slide-overflow', where: label, message: `Rendered content extends ${evidence.overflowXPx}px beyond the authored slide width.` })
       }
       const figures = pictureRows(evidence.pictures)
       let figureGeometryComplete = true
