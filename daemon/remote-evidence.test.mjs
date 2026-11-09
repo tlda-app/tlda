@@ -20,6 +20,11 @@ test('hook bodies map to alive+activity; unknown omits the process claim', () =>
   assert.equal(hookBodyToEvidence(null, 777), null)
 })
 
+test('a hook body stamped by the hook orders by that stamp, not by arrival', () => {
+  assert.equal(hookBodyToEvidence({ agent_id: 'fleet:a', activity: 'thinking', at_ms: 500 }, 777).atMs, 500)
+  assert.equal(hookBodyToEvidence({ agent_id: 'fleet:a', activity: 'thinking', at_ms: 'soon' }, 777).atMs, 777)
+})
+
 test('hook mapping passes garbage through for admission to drop, trims tool', () => {
   assert.deepEqual(
     hookBodyToEvidence({ agent_id: 'fleet:a', activity: 'vibing', tool: '  ' }, 777),

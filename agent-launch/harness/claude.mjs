@@ -181,12 +181,15 @@ export function buildCmd({
   // to a hook, so the pane owns it. On UserPromptSubmit and SessionStart the
   // status hook carries no activity edge; it fetches the presence line
   // (server/lib/presence-context.mjs) and hands it to the agent as context.
-  const statusHookEntry = (event) => ({
-    matcher: event,
+  // PreToolUse runs in the background: it must never hold up the tool, and its
+  // presence line still reaches the agent before its next request.
+  const statusHookEntry = ({ async = false } = {}) => ({
+    matcher: '',
     hooks: [{
       type: 'command',
       command: `${process.execPath} ${statusHook}`,
       timeout: 5,
+      ...(async ? { async: true } : {}),
     }],
   })
   parts.push(`--settings ${sq(JSON.stringify({
@@ -197,11 +200,11 @@ export function buildCmd({
           command: `${process.execPath} ${notificationHook}`,
           timeout: 5,
         }],
-      }, statusHookEntry('')],
-      SessionStart: [statusHookEntry('')],
-      PreToolUse: [statusHookEntry('')],
-      Stop: [statusHookEntry('')],
-      StopFailure: [statusHookEntry('')],
+      }, statusHookEntry()],
+      SessionStart: [statusHookEntry()],
+      PreToolUse: [statusHookEntry({ async: true })],
+      Stop: [statusHookEntry()],
+      StopFailure: [statusHookEntry()],
     },
   }))}`)
   appendLaunchFlags(parts, effectiveHarnessOptions)

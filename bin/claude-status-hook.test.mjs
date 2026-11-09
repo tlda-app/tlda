@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
@@ -61,7 +61,9 @@ test('PreToolUse posts its status edge and hands the presence line to the agent'
   assert.equal(requests.length, 1)
   assert.equal(requests[0].url, '/api/fleet/hook-status')
   assert.equal(requests[0].authorization, 'Bearer tok')
-  assert.deepEqual(requests[0].body, { agent_id: 'fleet:agent', hook_event_name: 'PreToolUse', activity: 'thinking', tool: 'Bash' })
+  const { at_ms: atMs, ...body } = requests[0].body
+  assert.deepEqual(body, { agent_id: 'fleet:agent', hook_event_name: 'PreToolUse', activity: 'thinking', tool: 'Bash' })
+  assert.ok(Number.isFinite(atMs) && atMs <= Date.now(), 'the post carries the hook observation time')
   assert.deepEqual(JSON.parse(stdout), { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: LINE } })
 })
 
@@ -88,4 +90,29 @@ test('events with neither an edge nor presence post nothing', async () => {
   assert.equal(exitCode, 0)
   assert.equal(stdout, '')
   assert.equal(requests.length, 0)
+})
+
+// The hook never fails: a hook that errors would surface hook noise in the
+// agent's turn. Each case below exits 0 with empty stdout without reaching a
+// server.
+function runBare({ env = {}, stdin = '' }) {
+  return spawnSync(process.execPath, [hookPath.pathname], { input: stdin, encoding: 'utf8', env: { ...process.env, ...env }, timeout: 15000 })
+}
+
+test('no identity, unparseable input, an unknown event or an unresolvable environment: silent', () => {
+  const noId = { ...process.env }
+  delete noId.FLEET_ID
+  const baseEnv = { FLEET_ID: 'fleet:hook-smoke', FLEET_DAEMON_KEY: 'bogus:nosuchenv' }
+  const cases = [
+    spawnSync(process.execPath, [hookPath.pathname], { input: '', encoding: 'utf8', env: noId, timeout: 15000 }),
+    runBare({ env: baseEnv, stdin: 'not json' }),
+    ...['Whatever', 'PermissionDenied', 'PermissionRequest'].map(name =>
+      runBare({ env: baseEnv, stdin: JSON.stringify({ hook_event_name: name }) })),
+    runBare({ env: baseEnv, stdin: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash' }) }),
+    runBare({ env: baseEnv, stdin: JSON.stringify({ hook_event_name: 'SessionStart' }) }),
+  ]
+  for (const r of cases) {
+    assert.equal(r.status, 0)
+    assert.equal(r.stdout, '')
+  }
 })

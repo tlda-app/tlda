@@ -14,6 +14,10 @@
 // The mapping lives in exactly one place (hook-status.mjs, the tested
 // contract) and the server URL in exactly one place (getFleetServerUrl).
 //
+// PreToolUse is installed to run in the background (async), so it never holds
+// up the tool; the post carries the hook's own observation time so that a late
+// one orders behind the turn's Stop.
+//
 // The same request brings back the presence line (server/lib/presence-
 // context.mjs): whether the human this agent works with is here and what he
 // is viewing. The hook hands it to the agent as additionalContext. It is also
@@ -25,6 +29,7 @@ import https from 'node:https'
 import { getFleetServerUrl, getRwToken } from '../shared/config.mjs'
 import { hookStatusTransition } from '../agent-runtime/hook-status.mjs'
 
+const observedAtMs = Date.now()
 const agentId = process.env.FLEET_ID
 if (!agentId) process.exit(0)
 
@@ -61,6 +66,7 @@ const body = JSON.stringify({
   hook_event_name: event.hook_event_name,
   activity: transition?.activity ?? null,
   tool: transition?.tool ?? null,
+  at_ms: observedAtMs,
 })
 
 const client = server.startsWith('https:') ? https : http

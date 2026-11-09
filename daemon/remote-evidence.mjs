@@ -8,7 +8,9 @@
 export function hookBodyToEvidence(body = {}, atMs = Date.now()) {
   const agentId = typeof body?.agent_id === 'string' ? body.agent_id : null
   if (!agentId) return null
-  const envelope = { agentId, source: 'hook', atMs }
+  // The hook stamps when it observed the event: a PreToolUse post runs in the
+  // background and can arrive after the turn's Stop, and must order behind it.
+  const envelope = { agentId, source: 'hook', atMs: Number.isFinite(body.at_ms) ? body.at_ms : atMs }
   if (typeof body.activity === 'string') envelope.activity = body.activity
   if (body.activity !== 'unknown') envelope.process = 'alive'
   if (typeof body.tool === 'string' && body.tool.trim()) envelope.tool = body.tool.trim()
