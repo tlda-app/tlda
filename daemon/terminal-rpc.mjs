@@ -61,19 +61,13 @@ export async function ensureSpawnHelperExecutable({ log = null, helperPath = nul
   }
 }
 
-// AGY CLI uses Alt+M (tmux 'M-m') to interrupt a running turn where other
-// harnesses (Claude Code, Codex) use Escape. Translate in-app Esc /
-// interrupt RPC to 'M-m' for agy sessions and 'Escape' for all others.
-export function interruptKeyForKind(sessionKind) {
+// agy (1.5.3, measured 2026-11-09) cancels a running turn with Escape, like
+// every other harness; its Alt+M (tmux 'M-m') sends a queued message
+// immediately and leaves the turn running. So a hard interrupt is Escape
+// everywhere, and only the soft interrupt, which promotes a queued message,
+// uses Alt+M for agy.
+export function softInterruptKeyForKind(sessionKind) {
   return sessionKind === 'agy' ? 'M-m' : 'Escape'
-}
-
-// The same translation for an Escape typed into the app's terminal, which
-// reaches the pane as raw bytes: Alt+M is ESC followed by `m`. Only a lone
-// Escape is translated; arrow and function keys also begin with ESC and pass
-// through unchanged.
-export function terminalInputForKind(data, sessionKind) {
-  return sessionKind === 'agy' && data === '\x1b' ? '\x1bm' : data
 }
 
 export function promptAcceptanceInput(acceptKey = '1') {
@@ -146,7 +140,7 @@ export function createTerminalRpc({
       if (allowUnavailable) return { unavailable: true, reason: 'terminal already unavailable', agentId: row.id || fleetId }
       throw new Error(`terminal unavailable for ${fleetId}`)
     }
-    return { tmuxSession: row.tmuxSession, sessionId: row.sessionId, agentId: row.id, sessionKind: row.sessionKind || null }
+    return { tmuxSession: row.tmuxSession, sessionId: row.sessionId, agentId: row.id }
   }
 
   async function tmux(...args) {
@@ -427,7 +421,7 @@ export function createTerminalRpc({
     const route = resolveAgentRoute(args)
     const tmuxSession = route.tmux_session
     const sessionKind = route.session_kind || null
-    const interruptKey = interruptKeyForKind(sessionKind)
+    const interruptKey = 'Escape'
     checkSession(tmuxSession)
     try { await tmux('send-keys', '-t', tmuxSession, interruptKey) } catch {
       // Interrupt is best-effort; the capture loop below reports whether it stopped.
@@ -461,7 +455,7 @@ export function createTerminalRpc({
     const tmuxSession = route.tmux_session
     const agentId = route.agent_id
     const sessionKind = route.session_kind || null
-    const interruptKey = interruptKeyForKind(sessionKind)
+    const interruptKey = softInterruptKeyForKind(sessionKind)
     checkSession(tmuxSession)
     if (agentId) onArmAgent(agentId); else onArmBySession(tmuxSession)
     let pane = ''
@@ -790,13 +784,13 @@ export function createTerminalRpc({
   }
 
   function rpcTerminalInput(args = {}) {
-    const { tmuxSession, sessionKind } = resolveTerminalEndpoint(args)
+    const { tmuxSession } = resolveTerminalEndpoint(args)
     const { data } = args
     checkSession(tmuxSession)
     assertTerminalTextInputAllowed(terminalInputAllowed, 'terminal-input')
     const state = terminalWatchPtys.get(tmuxSession)
     if (!state || !state.alive) return { ok: false, reason: 'no active pty' }
-    state.pty.write(terminalInputForKind(data, sessionKind))
+    state.pty.write(data)
     return { ok: true }
   }
 
