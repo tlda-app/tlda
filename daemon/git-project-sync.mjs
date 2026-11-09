@@ -27,6 +27,17 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 // keep-scanning rule inside a closure, and the dropped-document report all ask
 // the same question, so they ask it in one place.
 const DOCUMENT_FILE = /\.(?:tex|md|qmd)$/i
+// The source operations the server admits (requireSourceOperation in
+// shared/teaching-guard.mjs), recorded on the revision commit that carries one.
+const SOURCE_OPERATIONS = new Set(['edit', 'rebuild', 'relink', 'base-propagation'])
+const SOURCE_OPERATION_TRAILER = 'Tlda-Source-Operation'
+
+function recordedSourceOperation(message) {
+  const recorded = String(message || '').split('\n')
+    .map(line => line.match(/^Tlda-Source-Operation:\s*(\S+)\s*$/)?.[1])
+    .filter(Boolean)
+  return recorded.length === 1 && SOURCE_OPERATIONS.has(recorded[0]) ? recorded[0] : null
+}
 const isBookLevelPath = file => file === '_quarto.yml' || /^(?:bin|shared|_extensions)(?:\/|$)/.test(file)
 // The subject `filteredProjectCommit` writes on every revision-chain commit.
 // Named once because it is also how a work branch that is REALLY the chain is
@@ -477,7 +488,7 @@ export function createGitProjectSync({
     return (await git(['diff', '--name-only', '--diff-filter=U', '-z'])).stdout.split('\0').filter(Boolean)
   }
 
-  async function filteredProjectCommit(workingCommit, { acceptedParent = null, namesBuildTree = false, extraTrailers = null, buildTreeCommit = null, baseTreeCommit = null } = {}) {
+  async function filteredProjectCommit(workingCommit, { acceptedParent = null, namesBuildTree = false, extraTrailers = null, buildTreeCommit = null, baseTreeCommit = null, sourceOperation = null } = {}) {
     // Selective population is eligible when every configured root is qmd, html
     // or Markdown: the qmd branch runs only the markdown walker over fixed
     // config files, the html branch reads no bytes at all, and a Markdown root
@@ -1047,6 +1058,11 @@ export function createGitProjectSync({
       // the caller put on the source commit is dropped unless it is handed over. `exact: true` on
       // the push does not carry it — that is the client's expectation, not the server's pin.
       if (extraTrailers) args.push('-m', extraTrailers)
+      // THE OPERATION THAT MADE THIS REVISION, on the revision itself, so a push
+      // that fails (a deploy stopping the server at that second) can be sent
+      // again after a restart as what it was. Not an extraTrailer: an unchanged
+      // proposal is still reused above rather than rewritten with a new stamp.
+      if (SOURCE_OPERATIONS.has(sourceOperation)) args.push('-m', `${SOURCE_OPERATION_TRAILER}: ${sourceOperation}`)
       const remoteParent = await rev('refs/tlda/remote/observed')
       const parents = []
       // A supplied build tree is a parent too: the proposal push carries the build tree only as
@@ -1194,7 +1210,7 @@ export function createGitProjectSync({
     return trees.includes(tree)
   }
 
-  async function commitSettledTree() {
+  async function commitSettledTree({ sourceOperation = null } = {}) {
     const conflicts = await unresolved()
     if (conflicts.length) return { ok: false, status: 'conflicted', conflicted: conflicts }
     // A merge the PERSON started is theirs to finish, and MERGE_HEAD is theirs too.
@@ -1269,7 +1285,7 @@ export function createGitProjectSync({
     // `build-worker.mjs`'s scope read. A full-tree revision would version `_extensions` and
     // the library, and would make one library edit trigger rebuilds across every book root,
     // which the spec forbids by name.
-    const filtered = await filteredProjectCommit(settled, { namesBuildTree: true, buildTreeCommit, acceptedParent })
+    const filtered = await filteredProjectCommit(settled, { namesBuildTree: true, buildTreeCommit, acceptedParent, sourceOperation })
     // The branch CAS also needs Git's index lock through index publication.
     // Otherwise a merge can start after the CAS and lose its staged result to
     // our later reset. Compare the captured index after taking the lock so a
@@ -1535,7 +1551,7 @@ export function createGitProjectSync({
         // such rather than looped on. Without this the person waits for their
         // own next save, which on 2026-10-20 was two and a half hours of
         // refusals on a deck.
-        const resettled = await commitSettledTree()
+        const resettled = await commitSettledTree({ sourceOperation: explicitOperation })
         if (resettled.ok) {
           return pushRevision(resettled.revision, { forceRebuild, members: resettled.members, pushTarget, buildTree: resettled.buildTree, afterHead: true, explicitOperation, teaching })
         }
@@ -1598,7 +1614,7 @@ export function createGitProjectSync({
     const branchStatus = await workBranchStatus()
     if (!branchStatus.ok) { outcome(`branch:${branchStatus.status || 'refused'}`); return branchStatus }
     const previousProposal = await rev(localRef)
-    const committed = await commitSettledTree()
+    const committed = await commitSettledTree({ sourceOperation: explicitOperation })
     if (!committed.ok) { outcome(`commit:${committed.status || 'failed'}`); return committed }
     outcome(`committed members=${committed.members?.length ?? '-'} dropped=${committed.dropped?.length ?? 0} prevProposal=${previousProposal ? previousProposal.slice(0, 12) : '-'}`, committed.revision)
     // Revision-level submit idempotency: one save submits once. This runs
@@ -2244,7 +2260,7 @@ export function createGitProjectSync({
   }
 
   async function submitCurrent(options = {}) {
-    const committed = await commitSettledTree()
+    const committed = await commitSettledTree({ sourceOperation: options.explicitOperation })
     if (!committed.ok) return committed
     // Same dedup as settle(): the watcher echo of this explicit submit yields
     // the same revision and must not push it again. Missing here is what made
@@ -2492,7 +2508,16 @@ export function createGitProjectSync({
     if (conflicts.length) return { ok: false, status: 'conflicted', conflicted: conflicts }
     const fetched = await rev(fetchedRef)
     const local = await rev(localRef)
-    if (local && (!fetched || !(await isAncestor(local, fetched)))) return pushRevision(local, { explicitOperation })
+    if (local && (!fetched || !(await isAncestor(local, fetched)))) {
+      // An unpublished proposal is sent again as the operation that made it,
+      // when its commit records one. A caller that names an operation keeps
+      // it; a commit that records none still goes as the caller's, which the
+      // server refuses when that is unknown.
+      const operation = SOURCE_OPERATIONS.has(explicitOperation)
+        ? explicitOperation
+        : recordedSourceOperation((await git(['log', '-1', '--format=%B', local])).stdout) || explicitOperation
+      return pushRevision(local, { explicitOperation: operation })
+    }
     // Not `applied || fetched || local`. Every write to refs/tlda/applied/<binding>
     // was inside the accept path, so it never advances again — reporting it as the
     // current revision would report a fossil. Existing values are left alone on
