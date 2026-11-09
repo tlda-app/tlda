@@ -860,12 +860,25 @@ function whisperLiveness(messageAgo, wsReadyState, connected, timeoutMs = WHISPE
   return 'live'
 }
 
+// A socket whose send buffer is growing is not delivering. During a Wi-Fi or
+// Tailscale stall the socket stays OPEN for 5-20 s before closing 1006, and every
+// frame handed to it in that window dies with it. Above this many unsent bytes
+// (about half a second of PCM) audio stays in the client backlog instead, where it
+// survives the close and replays on reconnect.
+const DEEPGRAM_WS_BUFFERED_LIMIT_BYTES = 16 * 1024
+
+function deepgramWsBackpressured(ws = _deepgramWs) {
+  return (ws?.bufferedAmount ?? 0) > DEEPGRAM_WS_BUFFERED_LIMIT_BYTES
+}
+
 function voiceCanReportRawAudioFlowing() {
   if (_backend !== 'deepgram') return true
   return _deepgramRelayConnected &&
     deepgramRecognizerConnected() &&
     _deepgramReadyEpoch === _speechEpoch &&
-    !_deepgramPcmPaused
+    !_deepgramPcmPaused &&
+    !deepgramWsBackpressured() &&
+    _deepgramAudioBacklog.length === 0
 }
 
 function shouldAutoStartOnInit() {
@@ -1159,8 +1172,15 @@ function sendDeepgramAudioChunk(data, capturedAt = performance.now()) {
   if (_dgUpstreamPaused) return false
   _deepgramAudioBacklog.maxBytes = voicePcmBacklogMaxBytes()
   if (_deepgramPcmPaused || !_deepgramWs || _deepgramWs.readyState !== WebSocket.OPEN ||
-      !_deepgramRelayConnected || !deepgramRecognizerAcceptsAudio() || _deepgramReadyEpoch !== _speechEpoch) {
+      !_deepgramRelayConnected || !deepgramRecognizerAcceptsAudio() || _deepgramReadyEpoch !== _speechEpoch ||
+      deepgramWsBackpressured()) {
     _deepgramAudioBacklog.push(_speechEpoch, data)
+    return true
+  }
+  // Earlier audio is still queued: this frame goes behind it, never ahead of it.
+  if (_deepgramAudioBacklog.length > 0) {
+    _deepgramAudioBacklog.push(_speechEpoch, data)
+    flushDeepgramAudioBacklog()
     return true
   }
   try {
@@ -1183,10 +1203,12 @@ function voicePcmBacklogMaxBytes() {
 }
 
 function flushDeepgramAudioBacklog() {
-  if (!_deepgramWs || !deepgramRecognizerConnected() || _deepgramReadyEpoch !== _speechEpoch) return false
+  // Same gate as the live send in sendDeepgramAudioChunk. A stricter one here would
+  // strand the backlog while live frames queue behind it.
+  if (!_deepgramWs || !deepgramRecognizerAcceptsAudio() || _deepgramReadyEpoch !== _speechEpoch) return false
   const relay = _deepgramWs
   const drained = _deepgramAudioBacklog.drain(_speechEpoch, chunk => {
-    if (relay !== _deepgramWs || relay.readyState !== WebSocket.OPEN) return false
+    if (relay !== _deepgramWs || relay.readyState !== WebSocket.OPEN || deepgramWsBackpressured(relay)) return false
     try { sendVoicePcm(relay, chunk); return true } catch { return false }
   })
   if (drained) {
@@ -3852,6 +3874,7 @@ async function startDeepgramMic() {
       pcmPaused: _deepgramPcmPaused,
       upstreamPaused: _dgUpstreamPaused,
       recognizerStatus: currentDeepgramRecognizerStatus(),
+      wsBufferedBytes: _deepgramWs?.bufferedAmount ?? 0,
       backlogFrames: backlog.frames,
       backlogDropped: backlog.droppedFrames,
       // Relay-side counters for the browser→bridge hop, beside the client-side
@@ -4562,6 +4585,19 @@ export const __test = {
   setRecording(value) { _recording = !!value },
   deepgramMessage(message) { onDeepgramMessage({ data: JSON.stringify(message) }, _deepgramWs) },
   enterEdit(trigger) { enterEdit(trigger) },
+  // A stand-in relay socket with the bridge already acknowledging the current epoch.
+  setRelaySocket(ws) {
+    _deepgramWs = ws
+    _deepgramRelayConnected = true
+    _deepgramRecognizerRelay = ws
+    _deepgramRecognizerStatus = 'connected'
+    _deepgramReadyEpoch = _speechEpoch
+    _deepgramPcmPaused = false
+    _dgUpstreamPaused = false
+    _timedAudioSupported = false
+  },
+  sendAudioChunk(buffer) { return sendDeepgramAudioChunk(buffer) },
+  statusLabel() { return voiceStatusLabel() },
   queueBacklogFrame(buffer) { _deepgramAudioBacklog.push(_speechEpoch, buffer) },
   backlogSnapshot() { return _deepgramAudioBacklog.snapshot() },
   voiceLogs() { return [..._voiceLogs] },
@@ -4591,6 +4627,12 @@ export const __test = {
     _voiceDumping = false
     _speechEpoch = 0
     _lastUserEditAt = 0
+    _deepgramWs = null
+    _deepgramRelayConnected = false
+    _deepgramRecognizerRelay = null
+    _deepgramRecognizerStatus = null
+    _deepgramReadyEpoch = null
+    _deepgramAudioBacklog.clear()
     resetDeepgramTextState()
     _voiceBoundaryTelemetry.messageSends = 0
     _voiceBoundaryTelemetry.lineBreaks = 0
