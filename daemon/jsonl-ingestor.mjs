@@ -908,24 +908,29 @@ export function createJsonlIngestor({
 
   function transcriptRoots() {
     if (configuredTranscriptRoots !== null) return configuredTranscriptRoots
-    // Lanes launch codex with CODEX_HOME=<agentConfigDir>/codex
-    // (agent-launch/index.mjs), so each lane's sessions live under
-    // ~/.tlda/configs/<lane>/codex/sessions — outside the default root.
-    // Scan the existing lane roots, not just the default ~/.codex/sessions.
-    const laneCodexRoots = []
-    try {
-      const lanesBase = path.join(os.homedir(), '.tlda', 'configs')
-      for (const lane of fs.readdirSync(lanesBase)) {
-        const sessionsDir = path.join(lanesBase, lane, 'codex', 'sessions')
-        try {
-          if (fs.statSync(sessionsDir).isDirectory()) laneCodexRoots.push(sessionsDir)
-        } catch { /* lane without codex sessions — skip */ }
+    // Lanes launch codex with CODEX_HOME=<agentConfigDir>/codex and claude
+    // with CLAUDE_CONFIG_DIR=<agentConfigDir>/claude (agent-launch/index.mjs),
+    // where a lane is ~/.tlda/configs/<lane> or its Team-center copy
+    // ~/.tlda/configs-team/<lane> (agent-launch/claude-center.mjs). Their
+    // sessions, and the native subagent transcripts beside them, live outside
+    // the default roots, so scan the existing lane roots too.
+    const laneRoots = []
+    for (const center of ['configs', 'configs-team']) {
+      const lanesBase = path.join(os.homedir(), '.tlda', center)
+      let lanes = []
+      try { lanes = fs.readdirSync(lanesBase) } catch { continue } // no lanes for this center
+      for (const lane of lanes) {
+        for (const sessionsDir of [path.join(lanesBase, lane, 'codex', 'sessions'), path.join(lanesBase, lane, 'claude', 'projects')]) {
+          try {
+            if (fs.statSync(sessionsDir).isDirectory()) laneRoots.push(sessionsDir)
+          } catch { /* lane without this harness's sessions — skip */ }
+        }
       }
-    } catch { /* no lanes dir — default roots only */ }
+    }
     return [...new Set([
       projectsDir,
       process.env.CODEX_SESSIONS_DIR || path.join(os.homedir(), '.codex', 'sessions'),
-      ...laneCodexRoots,
+      ...laneRoots,
     ].filter(Boolean).map(p => path.resolve(p)))]
   }
 
