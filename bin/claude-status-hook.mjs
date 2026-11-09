@@ -13,10 +13,16 @@
 // shared/config.mjs from the same pane environment through the same trigger.
 // The mapping lives in exactly one place (hook-status.mjs, the tested
 // contract) and the server URL in exactly one place (getFleetServerUrl).
+//
+// The same request brings back the presence line (server/lib/presence-
+// context.mjs): whether the human this agent works with is here and what he
+// is viewing. The hook hands it to the agent as additionalContext. It is also
+// installed on UserPromptSubmit and SessionStart, which carry no activity edge
+// and post only to fetch that line.
 
 import http from 'node:http'
 import https from 'node:https'
-import { getFleetServerUrl } from '../shared/config.mjs'
+import { getFleetServerUrl, getRwToken } from '../shared/config.mjs'
 import { hookStatusTransition } from '../agent-runtime/hook-status.mjs'
 
 const agentId = process.env.FLEET_ID
@@ -32,16 +38,19 @@ try {
   process.exit(0)
 }
 
+const PRESENCE_ONLY_EVENTS = new Set(['UserPromptSubmit', 'SessionStart'])
 const transition = hookStatusTransition(event)
-if (!transition) process.exit(0)
+if (!transition && !PRESENCE_ONLY_EVENTS.has(event?.hook_event_name)) process.exit(0)
 
 function envFromDaemonKey(value) {
   return String(value || '').match(/^[^:]+:(.+)$/)?.[1] || null
 }
 
 let server = null
+let token = null
 try {
   server = getFleetServerUrl(envFromDaemonKey(process.env.FLEET_DAEMON_KEY))
+  token = getRwToken()
 } catch {
   process.exit(0)
 }
@@ -50,22 +59,39 @@ if (!server) process.exit(0)
 const body = JSON.stringify({
   agent_id: agentId,
   hook_event_name: event.hook_event_name,
-  activity: transition.activity,
-  tool: transition.tool,
+  activity: transition?.activity ?? null,
+  tool: transition?.tool ?? null,
 })
 
 const client = server.startsWith('https:') ? https : http
-await new Promise(resolve => {
+const reply = await new Promise(resolve => {
   const request = client.request(
     `${server}/api/fleet/hook-status`,
-    { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }, timeout: 2000 },
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(body),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      timeout: 2000,
+    },
     response => {
-      response.resume()
-      response.on('end', () => resolve())
+      let text = ''
+      response.setEncoding('utf8')
+      response.on('data', chunk => { text += chunk })
+      response.on('end', () => {
+        try { resolve(JSON.parse(text)) } catch { resolve(null) }
+      })
     },
   )
-  request.on('error', () => resolve())
-  request.on('timeout', () => { request.destroy(); resolve() })
+  request.on('error', () => resolve(null))
+  request.on('timeout', () => { request.destroy(); resolve(null) })
   request.end(body)
 })
+if (typeof reply?.presence === 'string' && reply.presence) {
+  process.stdout.write(JSON.stringify({
+    hookSpecificOutput: { hookEventName: event.hook_event_name, additionalContext: reply.presence },
+  }))
+}
 process.exit(0)

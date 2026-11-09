@@ -178,7 +178,9 @@ export function buildCmd({
   // fire, silent where they don't. PermissionDenied is deliberately not
   // installed: permission
   // state is continuously observable in the pane and only transition-visible
-  // to a hook, so the pane owns it. UserPromptSubmit above stays as-is.
+  // to a hook, so the pane owns it. On UserPromptSubmit and SessionStart the
+  // status hook carries no activity edge; it fetches the presence line
+  // (server/lib/presence-context.mjs) and hands it to the agent as context.
   const statusHookEntry = (event) => ({
     matcher: event,
     hooks: [{
@@ -195,7 +197,8 @@ export function buildCmd({
           command: `${process.execPath} ${notificationHook}`,
           timeout: 5,
         }],
-      }],
+      }, statusHookEntry('')],
+      SessionStart: [statusHookEntry('')],
       PreToolUse: [statusHookEntry('')],
       Stop: [statusHookEntry('')],
       StopFailure: [statusHookEntry('')],

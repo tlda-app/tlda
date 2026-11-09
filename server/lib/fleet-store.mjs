@@ -4933,6 +4933,12 @@ export class FleetStore {
     return byId && byId.human && !byId.dead ? this._hydrateAgent(byId) : null;
   }
 
+  // Live humans, here or away, as { id, friendly_name }. The agents table is
+  // small; this is cheap enough to read per call.
+  liveHumans() {
+    return this.db.prepare('SELECT id, friendly_name FROM agents WHERE human = 1 AND dead = 0').all();
+  }
+
   resolveMostRecentSpokenHuman(agentId, candidateHumanIds = []) {
     const caller = String(agentId || '').trim();
     const candidates = (Array.isArray(candidateHumanIds) ? candidateHumanIds : [])

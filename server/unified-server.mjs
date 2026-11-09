@@ -165,6 +165,7 @@ import { applyEmailPolicyDelivery, createEmailNotificationTransport, createSmtpT
 import { buildRuntimeStatus } from './lib/runtime-status.mjs'
 import { createAgentRuntimeStatusStore, RUNTIME_KIND, RUNTIME_STATUS } from './lib/agent-runtime-status.mjs'
 import { createHumanPresenceTracker } from './lib/human-presence.mjs'
+import { createPresenceContext } from './lib/presence-context.mjs'
 import { resolveSpawnMachine, SPAWN_MACHINE_PREF_KEY } from './lib/spawn-routing.mjs'
 import { admitNeverJoinedVerdict, notifyOwningDaemonOfFailure } from './lib/never-joined-admission.mjs'
 import { announceDeadIdentityLogin, deadIdentityRefusal } from './lib/dead-identity-login.mjs'
@@ -5297,6 +5298,22 @@ async function emitSkillDismissCard(agentId, dismissed, reason) {
 // Forwarding failure is an error (502), never a silent drop: the hook
 // script exits 0 on any response, so the error surfaces here, not in the
 // agent's turn.
+//
+// The response also carries `presence`: the line describing the human this
+// agent works with (server/lib/presence-context.mjs), which the hook hands the
+// agent as context. Only an authenticated caller gets it. Turn start and
+// session start carry no activity edge, are not forwarded, and always get the
+// line; a tool call gets it only when it changed.
+const PRESENCE_FORCED_HOOK_EVENTS = new Set(['UserPromptSubmit', 'SessionStart'])
+const presenceContext = createPresenceContext({
+  liveHumans: () => fleetStore.liveHumans(),
+  lookupHuman: (agentId, humanIds) => fleetStore.resolveMostRecentSpokenHuman(agentId, humanIds),
+  isHere: humanId => humanPresence.connectionCount(humanId) > 0,
+  presenceSince: humanId => runtimeStatusStore.evidenceFor(humanId)?.human_presence_at_ms ?? null,
+  viewingFor: humanId => _viewingContext.get(humanId) || null,
+})
+fleetStore?.onEvent(event => presenceContext.observe(event))
+
 app.post('/api/fleet/hook-status', async (req, res) => {
   const agentId = typeof req.body?.agent_id === 'string' ? req.body.agent_id : null
   if (!agentId) { res.status(400).json({ ok: false, error: 'agent_id is required' }); return }
@@ -5304,12 +5321,17 @@ app.post('/api/fleet/hook-status', async (req, res) => {
   const agent = await fleetStore.getAgent?.(agentId)
   const { seat, error: seatError } = await agentRouteOrError(agent)
   if (!seat) { res.status(404).json({ ok: false, error: seatError }); return }
+  const presence = resolveIdentity(extractToken(req))
+    ? presenceContext.lineFor(agentId, { force: PRESENCE_FORCED_HOOK_EVENTS.has(req.body.hook_event_name) })
+      .catch(error => { console.error(`hook-status presence failed: agent=${agentId} error=${error?.message || error}`); return null })
+    : Promise.resolve(null)
+  if (!req.body.activity) { res.json({ ok: true, presence: await presence }); return }
   try {
     const receipt = await sendDaemonEphemeral(seat.daemon_key, 'hook-evidence', { ...req.body, agent_id: agentId })
-    res.json({ ok: true, admitted: receipt?.admitted ?? null })
+    res.json({ ok: true, admitted: receipt?.admitted ?? null, presence: await presence })
   } catch (error) {
     console.error(`hook-status forward failed: agent=${agentId} daemon=${seat.daemon_key} error=${error?.message || error}`)
-    res.status(502).json({ ok: false, error: 'owning daemon unreachable' })
+    res.status(502).json({ ok: false, error: 'owning daemon unreachable', presence: await presence })
   }
 })
 
