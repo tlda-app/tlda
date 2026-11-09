@@ -75,3 +75,15 @@ test('UUID-less assistant and hook outcomes cannot complete a turn', () => {
     assert.equal(h.duration().turn, 'unknown')
   }
 })
+
+test('a stop-sequence reply closes its turn as end_turn does; a stop sequence with a tool call does not', () => {
+  const h = harness(); h.start()
+  h.read({ type: 'assistant', uuid: 'answer', parentUuid: 'user-a', message: { model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'No response requested.' }] } })
+  assert.equal(h.duration().turn, 'close')
+  const tool = harness(); tool.start()
+  tool.read({ type: 'assistant', uuid: 'answer', parentUuid: 'user-a', message: { stop_reason: 'stop_sequence', content: [{ type: 'tool_use', id: 'call-a', name: 'Bash' }] } })
+  assert.equal(tool.duration().turn, 'unknown')
+  const truncated = harness(); truncated.start()
+  truncated.read({ type: 'assistant', uuid: 'answer', parentUuid: 'user-a', message: { stop_reason: 'max_tokens', content: [{ type: 'text', text: 'cut' }] } })
+  assert.equal(truncated.duration().turn, 'unknown')
+})

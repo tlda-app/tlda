@@ -63,8 +63,11 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
     if (!opened.every(id)) return unknown()
     for (const call of opened) state.tools.add(call)
     const stop = record.message?.stop_reason
-    if (stop != null && stop !== 'tool_use' && stop !== 'end_turn') return unknown()
-    state.ended = stop === 'end_turn' && opened.length === 0
+    // A stop sequence ends the reply the same way end_turn does; Claude Code
+    // writes it for ordinary short replies and follows it with turn_duration.
+    const final = stop === 'end_turn' || stop === 'stop_sequence'
+    if (stop != null && stop !== 'tool_use' && !final) return unknown()
+    state.ended = final && opened.length === 0
     return { ...base, openedToolIds: opened, work: true }
   }
   if (record.type === 'system' && record.subtype === 'stop_hook_summary') {
