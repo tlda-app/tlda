@@ -360,18 +360,18 @@ const STARTER_SERVER_YAML = `# tlda server settings. The file itself is required
 # reason for each one that stays an environment variable, is in
 # config/environment-variables.md.
 
-# How THIS SERVER reaches the one Deepgram bridge, which runs on its own machine
-# (the tlda-voice box) over Fly's private network. Absent = Deepgram is not
-# configured here and does not appear in the voice picker. When present, the
-# picker follows this configuration only; bridge liveness is checked at connect
-# time, not used to decide whether the option exists.
-# deepgramBridgeUrl: ws://tlda-voice.internal:8180
+# How THIS SERVER reaches the one Deepgram bridge (on testing, the role's own
+# voice listener on loopback). Absent = Deepgram is not configured here and
+# does not appear in the voice picker. When present, the picker follows this
+# configuration only; bridge liveness is checked at connect time, not used to
+# decide whether the option exists.
+# deepgramBridgeUrl: ws://127.0.0.1:8180
 
-# How THE BROWSER reaches that same bridge, if it can reach it directly (the
-# tailnet name, wss://tlda-voice.<tailnet>.ts.net). Connecting direct keeps the
-# audio socket off this machine, so deploying this machine cannot cut a sentence
-# in half. Absent = the browser relays through the same-origin proxy here.
-# deepgramDirectUrl: wss://tlda-voice.example.ts.net
+# How THE BROWSER reaches that same bridge, if it can reach it directly.
+# Connecting direct keeps the audio socket off this machine, so deploying this
+# machine cannot cut a sentence in half. Absent = the browser relays through the
+# same-origin proxy here.
+# deepgramDirectUrl: wss://voice.example.ts.net
 
 # Byte cap for the same-origin voice proxy's raw PCM queue while it is holding
 # browser audio before the upstream bridge opens. Raw 16 kHz, 16-bit mono PCM is

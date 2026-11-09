@@ -298,7 +298,7 @@ if [ "$TLDA_SERVER_ENTRY" = "unified" ] && [ -n "${TLDA_BUILD_EXECUTOR_ENABLE:-}
   # machines, so it creates no interface and another Fly app cannot route to a
   # 100.x address at all -- measured, testing could not ping pic-dev's tailnet
   # IP or resolve its MagicDNS name. 6PN is how these apps already reach each
-  # other; `deepgramBridgeUrl: ws://tlda-voice.internal:8180` is the same move.
+  # other.
   #
   # And not a hostname: `tlda-pic-dev` does not resolve ON tlda-pic-dev, whose
   # hostname is its machine id. Binding to it fails at listen(), which under the

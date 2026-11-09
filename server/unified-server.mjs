@@ -4485,8 +4485,8 @@ app.post('/api/voice/whisper/stop', async (req, res) => {
 //   deepgramBridgeUrl — how THIS SERVER reaches it (testing:
 //                       ws://127.0.0.1:8180), used by the proxy.
 //                       Absent means Deepgram is not configured here.
-//   deepgramDirectUrl — how THE BROWSER reaches it (the tailnet name,
-//                       wss://tlda-voice.<tailnet>.ts.net), handed to the client
+//   deepgramDirectUrl — how THE BROWSER reaches it (a tailnet name such as
+//                       wss://voice.<tailnet>.ts.net), handed to the client
 //                       so its audio socket does not terminate on this machine
 //                       and therefore does not die when this machine is
 //                       deployed. Absent means the browser uses the same-origin

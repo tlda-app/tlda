@@ -167,14 +167,14 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // in shared/display-time.mjs. Absent = render in the host machine's own zone.
   'timezone',
   'telemetryUrl',
-  // How THIS SERVER reaches the one Deepgram bridge on the tlda-voice box, over
-  // Fly's private 6PN (ws://tlda-voice.internal:8180). REQUIRED: when this was an
+  // How THIS SERVER reaches the one Deepgram bridge (on testing, its loopback
+  // `voice` listener, ws://127.0.0.1:8180). REQUIRED: when this was an
   // environment variable, leaving it unset did not fail — /api/voice/backends fell
   // through to "does this server hold a Deepgram key", so Deepgram silently
   // vanished from Skip's picker with no error anywhere.
   'deepgramBridgeUrl',
-  // How THE BROWSER reaches that same bridge (the tailnet name,
-  // wss://tlda-voice.<tailnet>.ts.net), handed to the client so its audio socket
+  // How THE BROWSER reaches that same bridge (a tailnet name such as
+  // wss://voice.<tailnet>.ts.net), handed to the client so its audio socket
   // does not terminate on this machine and therefore does not die when this
   // machine is deployed. Absent means the browser uses the same-origin proxy on
   // this server, which is the route that ships today.

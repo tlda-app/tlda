@@ -21,10 +21,9 @@ const PORT = process.argv.includes('--port')
   ? parseInt(process.argv[process.argv.indexOf('--port') + 1])
   : 8180
 
-// Absent means every interface, which the Fly box needs: its second route in is
-// Fly's private network at tlda-voice.internal. A box on a shared LAN passes
-// --host 127.0.0.1 and puts `tailscale serve` in front, so the key it holds is
-// not usable by anyone who can reach the machine's address.
+// Absent means every interface. A box on a shared LAN passes --host 127.0.0.1
+// (testing's role does) so the key it holds is not usable by anyone who can
+// reach the machine's address.
 const HOST = process.argv.includes('--host')
   ? process.argv[process.argv.indexOf('--host') + 1]
   : undefined

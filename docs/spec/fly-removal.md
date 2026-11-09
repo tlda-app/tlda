@@ -33,15 +33,15 @@ evening with no effect on anything anyone uses.
 
 ## Two carve-outs. Do not remove these, and do not quietly "clean them up".
 
-**1. Voice. `tlda-voice` is live and load-bearing.** It is *the one* Deepgram
-bridge, and the iMac's own config points at it —
-`config/deployments/imac-testing/server.yaml` sets `deepgramBridgeUrl` and
-`deepgramDirectUrl` to `wss://tlda-voice.cormorant-matrix.ts.net`. **Skip inputs
-by voice; he has RSI and cannot type his way around it.** Removing this breaks
-how he works. It goes when there is a replacement, not as part of a scrub.
-
-Keep: `Dockerfile.voice`, `fly.voice.toml`, and every `deepgram*Url` pointing at
-`tlda-voice`.
+**1. Voice. Retired 2026-11-09, after its replacement was in place.** **Skip
+inputs by voice; he has RSI and cannot type his way around it.** The
+`tlda-voice` box was the one Deepgram bridge until testing gained its own: the
+iMac role runs the bridge as its `voice` listener and testing's installed
+config sets `deepgramBridgeUrl: ws://127.0.0.1:8180`. With that serving, and
+Pic's Classroom entry having no voice routes, the box had no consumer; it was
+destroyed and `Dockerfile.voice`, `fly.voice.toml`,
+`scripts/fly-entrypoint-voice.sh` and `deploy/voice/` were removed. Voice on a
+Fly deployment, if wanted again, means a bridge beside that app, not a box.
 
 **2. The deploy path, until the iMac has one.** Today a push to
 `~/work/deploy/testing` deploys through Fly (`DEPLOY_FLY_APP=tldraw-sync-skip`,
@@ -99,8 +99,8 @@ direction, and it is the one this spec exists to stop.
 1. `rg -i 'fly' docs/` returns nothing presenting Fly as the current deployment
    target. Remaining hits are the two carve-outs, dated history, or
    `naming-errata` marked as history.
-2. **Voice still works end to end.** `tlda-voice` references intact; say which
-   command or surface you used to confirm, not that you left the file alone.
+2. **Voice still works end to end** on testing, through its own bridge; say
+   which command or surface you used to confirm, not that you left a file alone.
 3. Nothing deleted that something still references. For each deletion, show the
    consumer search that came back empty — across branches, not just `main`
    (`AGENTS.md` on `git log -S` and sibling branches).
