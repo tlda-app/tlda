@@ -98,7 +98,9 @@ const reply = await new Promise(resolve => {
   request.on('timeout', () => { request.destroy(); resolve(null) })
   request.end(body)
 })
-if (typeof reply?.presence === 'string' && reply.presence) {
+// Only where it is context. A Stop hook's additionalContext is feedback that
+// makes Claude take another turn, so Stop and StopFailure never print it.
+if (PRESENCE_EVENTS.has(event.hook_event_name) && typeof reply?.presence === 'string' && reply.presence) {
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: { hookEventName: event.hook_event_name, additionalContext: reply.presence },
   }))

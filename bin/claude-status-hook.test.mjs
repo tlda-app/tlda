@@ -97,6 +97,15 @@ test('presence-only mode (the Codex install) posts no activity edge and still pr
   assert.deepEqual(JSON.parse(stdout), { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: LINE } })
 })
 
+test('Stop and StopFailure never print the line: Stop context makes Claude take another turn', async () => {
+  for (const name of ['Stop', 'StopFailure']) {
+    const { exitCode, stdout, requests } = await runHook({ hook_event_name: name }, () => ({ ok: true, presence: LINE }))
+    assert.equal(exitCode, 0)
+    assert.equal(requests[0].body.activity, 'idle')
+    assert.equal(stdout, '', name)
+  }
+})
+
 test('events with neither an edge nor presence post nothing', async () => {
   const { exitCode, stdout, requests } = await runHook({ hook_event_name: 'PostToolUse' }, () => ({ ok: true }))
   assert.equal(exitCode, 0)

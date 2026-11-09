@@ -20,8 +20,6 @@ function harness({ human = SKIP, here = true, since = null, viewing = null, nowM
   return { state, ctx }
 }
 
-const participants = (...ids) => ids.map(id => ({ id, human: id === SKIP.id || id === OTHER.id, dead: false }))
-
 test('here with a viewing record names the document, page and age', () => {
   const { line } = describePresence({
     name: 'Skip',
@@ -97,16 +95,16 @@ test('the message history is read once per agent; later messages keep the human 
   assert.equal(await ctx.lineFor('fleet:a', { force: true }), null)
   assert.equal(state.lookups, 1)
 
-  ctx.observe({ type: 'chat', from_id: 'fleet:peer', recipients: ['fleet:a'], _filter_agents: participants('fleet:peer', 'fleet:a') })
+  await ctx.observe({ type: 'chat', from_id: 'fleet:peer', recipients: ['fleet:a'] })
   assert.equal(await ctx.lineFor('fleet:a', { force: true }), null)
 
-  ctx.observe({ type: 'chat', from_id: OTHER.id, recipients: ['fleet:a'], _filter_agents: participants(OTHER.id, 'fleet:a') })
+  await ctx.observe({ type: 'chat', from_id: OTHER.id, recipients: ['fleet:a'] })
   assert.match(await ctx.lineFor('fleet:a', { force: true }), /^\[presence\] Other is here/)
 
-  ctx.observe({ type: 'report', from_id: 'fleet:a', recipients: [SKIP.id], _filter_agents: participants('fleet:a', SKIP.id) })
+  await ctx.observe({ type: 'report', from_id: 'fleet:a', recipients: [SKIP.id] })
   assert.match(await ctx.lineFor('fleet:a', { force: true }), /^\[presence\] Skip is here/)
 
-  ctx.observe({ type: 'task_done', from_id: 'fleet:a', recipients: [OTHER.id], _filter_agents: participants('fleet:a', OTHER.id) })
+  await ctx.observe({ type: 'task_done', from_id: 'fleet:a', recipients: [OTHER.id] })
   assert.match(await ctx.lineFor('fleet:a', { force: true }), /^\[presence\] Skip is here/)
   assert.equal(state.lookups, 1)
 })

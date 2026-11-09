@@ -863,6 +863,16 @@ const humanPresence = createHumanPresenceTracker({
   },
 })
 
+// The presence line handed to agents by their hooks (/api/fleet/hook-status).
+// Defined here, before broadcastEvent can run, because broadcastEvent feeds it.
+const presenceContext = createPresenceContext({
+  liveHumans: () => fleetStore.liveHumans(),
+  lookupHuman: (agentId, humanIds) => fleetStore.resolveMostRecentSpokenHuman(agentId, humanIds),
+  isHere: humanId => humanPresence.connectionCount(humanId) > 0,
+  presenceSince: humanId => runtimeStatusStore.evidenceFor(humanId)?.human_presence_at_ms ?? null,
+  viewingFor: humanId => _viewingContext.get(humanId) || null,
+})
+
 // Awake, projected from the agent ROW. It used to take an id and call back
 // into the store for a seat — per check — while both of its callers already
 // held the agent and its seat a couple of lines above. The seat facts now ride
@@ -1828,6 +1838,9 @@ function broadcastEvent(type, data, options = {}) {
   }
   if (type === 'fleet-event') {
     if (isChatHistoryEventType(data?.type)) void pushFilteredEvent(data, { updateOnly: !!options.updateOnly })
+    if (!options.updateOnly) {
+      presenceContext.observe(data).catch(error => console.error(`[presence] observe failed for event ${data?.id}: ${error?.message || error}`))
+    }
     const directRecipients = new Set(data?.recipients || [])
     const immediateObservers = new Set((data?.metadata?.subscription_deliveries || [])
       .filter(delivery => delivery.delivery === 'notified')
@@ -5304,15 +5317,10 @@ async function emitSkillDismissCard(agentId, dismissed, reason) {
 // agent as context. Only an authenticated caller gets it. Turn start and
 // session start carry no activity edge, are not forwarded, and always get the
 // line; a tool call gets it only when it changed.
+// Only these events take the line as context; a Stop hook's context is
+// feedback that would start another turn, so Stop never gets one.
+const PRESENCE_HOOK_EVENTS = new Set(['UserPromptSubmit', 'SessionStart', 'PreToolUse'])
 const PRESENCE_FORCED_HOOK_EVENTS = new Set(['UserPromptSubmit', 'SessionStart'])
-const presenceContext = createPresenceContext({
-  liveHumans: () => fleetStore.liveHumans(),
-  lookupHuman: (agentId, humanIds) => fleetStore.resolveMostRecentSpokenHuman(agentId, humanIds),
-  isHere: humanId => humanPresence.connectionCount(humanId) > 0,
-  presenceSince: humanId => runtimeStatusStore.evidenceFor(humanId)?.human_presence_at_ms ?? null,
-  viewingFor: humanId => _viewingContext.get(humanId) || null,
-})
-fleetStore?.onEvent(event => presenceContext.observe(event))
 
 app.post('/api/fleet/hook-status', async (req, res) => {
   const agentId = typeof req.body?.agent_id === 'string' ? req.body.agent_id : null
@@ -5321,7 +5329,7 @@ app.post('/api/fleet/hook-status', async (req, res) => {
   const agent = await fleetStore.getAgent?.(agentId)
   const { seat, error: seatError } = await agentRouteOrError(agent)
   if (!seat) { res.status(404).json({ ok: false, error: seatError }); return }
-  const presence = resolveIdentity(extractToken(req))
+  const presence = PRESENCE_HOOK_EVENTS.has(req.body.hook_event_name) && resolveIdentity(extractToken(req))
     ? presenceContext.lineFor(agentId, { force: PRESENCE_FORCED_HOOK_EVENTS.has(req.body.hook_event_name) })
       .catch(error => { console.error(`hook-status presence failed: agent=${agentId} error=${error?.message || error}`); return null })
     : Promise.resolve(null)

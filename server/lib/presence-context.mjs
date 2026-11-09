@@ -53,16 +53,18 @@ const CONVERSATION_EVENT_TYPES = new Set(['chat', 'amend', 'delegate', 'report']
 
 // `lookupHuman(agentId, humanIds)` answers from the message history and takes
 // most of a second for an agent with a long one, so it runs once per agent;
-// `observe`, fed every stored event, keeps the answer current from then on.
+// `observe`, fed every broadcast fleet event, keeps the answer current from
+// then on. Chats reach it from the server's broadcast, not the store's
+// listener: the chat path stores with notify off and broadcasts itself.
 export function createPresenceContext({ liveHumans, lookupHuman, isHere, presenceSince, viewingFor, now = Date.now }) {
   const humanIdByAgent = new Map() // agentId → id of the human it last exchanged messages with, or null
   const delivered = new Map() // agentId → `${humanId}|${key}` last handed to it
 
-  function observe(event) {
+  async function observe(event) {
     if (!CONVERSATION_EVENT_TYPES.has(event?.type) || !event.from_id) return
     const recipients = Array.isArray(event.recipients) ? event.recipients : []
-    // The store's broadcast carries each participant's row as it was at insertion.
-    const humanIds = new Set((event._filter_agents || []).filter(a => a.human && !a.dead).map(a => a.id))
+    if (!recipients.length) return
+    const humanIds = new Set((await liveHumans()).map(h => h.id))
     if (humanIds.has(event.from_id)) {
       for (const id of recipients) if (!humanIds.has(id)) humanIdByAgent.set(id, event.from_id)
       return
