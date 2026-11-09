@@ -36,7 +36,7 @@ for (const format of ['html', 'qmd', 'slides', 'pdf', 'svg']) {
       target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
     } }).outputText, {
       exports, window: {}, navigator: { userAgent: 'Chrome' }, hasSourceMapping,
-      computeStaleness: () => null, sendViewingContext() {},
+      computeStaleness: () => null, sendViewingContext() {}, chatTargetsInView: () => [], getAgents: () => [],
       getSourceAnchor: async (...args) => { requests.push(args); return { file: 'main.tex', line: 10 } },
     })
     const context = exports.gather(editor, doc)

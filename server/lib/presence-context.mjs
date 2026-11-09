@@ -3,17 +3,19 @@
 // not reconstruct whether he is around from the last message it saw.
 //
 // One line, e.g.
-//   [presence] Skip is here (browser open), viewing balancing-act@a1b2c3 p43; reported 8 s ago.
+//   [presence] Skip is here (browser open), viewing balancing-act@a1b2c3 p43; chat with you in view; last input 40 s ago, reported 3 s ago.
 //   [presence] Skip is away (no app connection since 16:02 UTC).
 //
 // The human is the one this agent most recently exchanged messages with. Here
 // and away come from open browser connections, so quiet reading counts as
-// present. The viewing part is the same hint shown on his chat messages.
+// present; his last pointer, keyboard or touch input is shown as evidence,
+// not used to decide. The viewing part is the same hint shown on his chat
+// messages; the browser also reports which agents' chats are on screen.
 //
 // `lineFor` returns the line when it differs from the last one delivered to
 // that agent, or always when `force` is set (turn start, session start, after
 // compaction). Ages are left out of that comparison: they change every second
-// and say nothing new.
+// and say nothing new on their own.
 
 import { formatViewingHint } from '../../mcp-server/viewing-hint.mjs'
 
@@ -29,15 +31,22 @@ function clock(ms) {
   return `${new Date(ms).toISOString().slice(11, 16)} UTC`
 }
 
-export function describePresence({ name, here, sinceMs = null, viewing = null, nowMs }) {
+export function describePresence({ name, here, sinceMs = null, viewing = null, agentId = null, nowMs }) {
   if (!here) {
     const since = Number.isFinite(sinceMs) ? ` since ${clock(sinceMs)}` : ''
     return { key: `away`, line: `[presence] ${name} is away (no app connection${since}).` }
   }
   const hint = formatViewingHint(viewing).replace(/^ \[|\]$/g, '')
-  if (!hint) return { key: 'here', line: `[presence] ${name} is here (browser open).` }
-  const age = Number.isFinite(viewing?.updatedAt) ? `; reported ${ago(nowMs - viewing.updatedAt)}` : ''
-  return { key: `here|${hint}`, line: `[presence] ${name} is here (browser open), ${hint}${age}.` }
+  const chatInView = !!agentId && Array.isArray(viewing?.chatTargetsInView) && viewing.chatTargetsInView.includes(agentId)
+  const parts = [hint && `, ${hint}`, chatInView && '; chat with you in view'].filter(Boolean).join('')
+  const evidence = [
+    Number.isFinite(viewing?.lastInputAt) && `last input ${ago(nowMs - viewing.lastInputAt)}`,
+    Number.isFinite(viewing?.updatedAt) && `reported ${ago(nowMs - viewing.updatedAt)}`,
+  ].filter(Boolean).join(', ')
+  return {
+    key: `here|${hint}|${chatInView}`,
+    line: `[presence] ${name} is here (browser open)${parts}${evidence ? `; ${evidence}` : ''}.`,
+  }
 }
 
 const CONVERSATION_EVENT_TYPES = new Set(['chat', 'amend', 'delegate', 'report'])
@@ -73,6 +82,7 @@ export function createPresenceContext({ liveHumans, lookupHuman, isHere, presenc
       here,
       sinceMs: here ? null : presenceSince(human.id),
       viewing: here ? viewingFor(human.id) : null,
+      agentId,
       nowMs: now(),
     })
     const full = `${human.id}|${key}`

@@ -1106,12 +1106,25 @@ export function setViewingEnrichFn(fn) { _viewingEnrichFn = fn }
 let _lastViewingContext = null
 export function getLastViewingContext() { return _lastViewingContext }
 
+// When he last pointed, typed, touched or scrolled in this tab: evidence that
+// he is at the screen, carried on every viewing update for the presence line
+// agents receive (server/lib/presence-context.mjs). Recording is one
+// assignment per event; nothing is sent from here.
+let _lastInputAt = null
+if (typeof window !== 'undefined') {
+  const noteInput = () => { _lastInputAt = Date.now() }
+  for (const type of ['pointerdown', 'pointermove', 'keydown', 'touchstart', 'wheel']) {
+    window.addEventListener(type, noteInput, { capture: true, passive: true })
+  }
+}
+
 export function sendViewingContext(context) {
   _lastViewingContext = context
   const now = Date.now()
   if (now - _lastViewingSent < 5000) return
   _lastViewingSent = now
   if (!_humanId) return
+  if (_lastInputAt !== null) context = { ...context, lastInputAt: _lastInputAt }
   const send = (ctx) => browserFleetTransport.ephemeral('viewing', { agent: _humanId, context: ctx }).catch(error => {
     log.error('fleet-transport', 'viewing update failed', { error: error.message })
   })

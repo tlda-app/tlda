@@ -32,6 +32,27 @@ test('here with a viewing record names the document, page and age', () => {
   assert.equal(line, '[presence] Skip is here (browser open), viewing balancing-act@a1b2c3 p43; reported 8 s ago.')
 })
 
+test('a chat with this agent on screen and his last input are reported', () => {
+  const viewing = { doc: 'deck', page: 3, chatTargetsInView: ['fleet:a'], lastInputAt: 60_000, updatedAt: 97_000 }
+  assert.equal(
+    describePresence({ name: 'Skip', here: true, viewing, agentId: 'fleet:a', nowMs: 100_000 }).line,
+    '[presence] Skip is here (browser open), viewing deck p3; chat with you in view; last input 40 s ago, reported 3 s ago.',
+  )
+  assert.equal(
+    describePresence({ name: 'Skip', here: true, viewing, agentId: 'fleet:b', nowMs: 100_000 }).line,
+    '[presence] Skip is here (browser open), viewing deck p3; last input 40 s ago, reported 3 s ago.',
+  )
+})
+
+test('bringing this agent\'s chat into view is a change; more input alone is not', async () => {
+  const { state, ctx } = harness({ viewing: { doc: 'deck', chatTargetsInView: [], lastInputAt: 1 } })
+  assert.ok(await ctx.lineFor('fleet:a'))
+  state.viewing = { doc: 'deck', chatTargetsInView: [], lastInputAt: 50_000 }
+  assert.equal(await ctx.lineFor('fleet:a'), null)
+  state.viewing = { doc: 'deck', chatTargetsInView: ['fleet:a'], lastInputAt: 50_000 }
+  assert.match(await ctx.lineFor('fleet:a'), /chat with you in view/)
+})
+
 test('here without a viewing record still says here: quiet reading counts', () => {
   assert.equal(describePresence({ name: 'Skip', here: true, nowMs: 0 }).line, '[presence] Skip is here (browser open).')
 })
