@@ -127,6 +127,28 @@ export function servedMemberTitle(name) {
   }
 }
 
+/**
+ * The primary book's member list from its bound index project, or null.
+ *
+ * The book's root page `index.qmd` is its own project, and the bound project's
+ * branch is where the book's chapter list is edited; the primary book's own
+ * accepted manifest can trail it. When that project is bound and its accepted
+ * revision declares book items, those items and levels are the primary's.
+ */
+async function boundIndexManifest(owner, items, records, boundProjects) {
+  const index = items.find(item => item === 'index.qmd')
+  const name = index && bookItemProjectName(index)
+  if (!name || name === owner || !records.get(name) || !boundProjects?.has(name)) return null
+  try {
+    const revision = projectRevisionStatus((await sourceLifecycleStore(name)).listRevisionLifecycles(name))?.sourceRevision
+    const config = revision && await readQuartoConfigAtRevision(name, revision)
+    const live = config ? bookRootsFrom(config.parsed) : []
+    return live.length ? { items: live, levels: bookRootLevelsFrom(config.parsed) } : null
+  } catch {
+    return null
+  }
+}
+
 async function deriveOne(name, records, boundProjects, primary = configuredPrimaryBook()) {
   let status
   try {
@@ -144,13 +166,17 @@ async function deriveOne(name, records, boundProjects, primary = configuredPrima
   } catch (error) {
     return { error: { owner: name, revision, cause: error?.message || String(error) } }
   }
-  const items = config ? bookRootsFrom(config.parsed) : []
+  let items = config ? bookRootsFrom(config.parsed) : []
   if (items.length === 0) {
     const primaryError = primaryManifestError({ owner: name, revision, config, primary })
     if (primaryError) return { error: primaryError }
     return null
   }
-  const levels = config ? bookRootLevelsFrom(config.parsed) : new Map()
+  let levels = config ? bookRootLevelsFrom(config.parsed) : new Map()
+  if (name === primary) {
+    const live = await boundIndexManifest(name, items, records, boundProjects)
+    if (live) ({ items, levels } = live)
+  }
   const members = []
   for (const item of items) {
     const resolved = resolveBookMember(item, { owner: name, primary, records, boundProjects })
