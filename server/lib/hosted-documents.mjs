@@ -128,6 +128,12 @@ export function createHostedDocuments({ serverUrl, configDir, environment,
       const info = await checkedFetch(base)
       const file = args.file || info.mainFile || info.main
       if (!relative(file)) invalid('File must name a project-relative source file')
+      // Only the project's documents and what they reach, at any version: an
+      // older revision can still hold a file the project no longer publishes.
+      const readable = await checkedFetch(base + '/source-files')
+      if (!readable.files?.includes(file)) {
+        return { content: [{ type: 'text', text: `${name}: ${args.project} has no readable file ${file}. At accepted source revision ${readable.sourceRevision ?? '(none)'}, the project's documents and the files they reach are ${readable.files?.length ?? 0} files, which documents({ project: '${args.project}' }) lists.` }], isError: true }
+      }
       // The normal source endpoint reads accepted revision bytes and enforces
       // its own refusals. /files enumerates a checkout and can be empty for a
       // project whose current source is held by the revision store.

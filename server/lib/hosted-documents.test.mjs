@@ -75,7 +75,7 @@ test("all-project discovery preserves the existing API's file inventory and docu
   assert.equal(f.calls.some(url => url.includes('/source/')), false)
   const refused = await f.service.tool(binding, 'ref', { project, file: 'untracked.qmd' })
   assert.equal(refused.isError, true)
-  assert.match(refused.content[0].text, /File not found/)
+  assert.match(refused.content[0].text, /no readable file untracked\.qmd/)
 })
 
 test('accepted source remains discoverable and readable when checkout inventory is empty', async t => {
@@ -214,6 +214,7 @@ test('document search preserves reader failures through toolResult and authentic
         if (fixture.status) throw Object.assign(new Error(fixture.message), { status: fixture.status })
         return new Response(fixture.source, { headers: { 'X-TLDA-Source-Revision': 'a'.repeat(40) } })
       }
+      if (url.endsWith('/source-files')) return { sourceRevision: 'a'.repeat(40), files: ['chapter.qmd'] }
       return { mainFile: 'chapter.qmd' }
     } })
     const args = { project, query: 'source', ...fixture.selector }
@@ -248,4 +249,21 @@ test('the source listing is the accepted revision: every file ref can read, and 
   const none = setup(t, { documentRead: true }, { accepted: { sourceRevision: null, files: null } })
   const unrevisioned = await none.service.tool(await none.binding(), 'documents', { project })
   assert.deepEqual(unrevisioned.documents.filter(row => row.kind === 'source'), [])
+})
+
+test('ref reads only the files the source listing names, at the accepted revision and at any older one', async t => {
+  const f = setup(t, { documentRead: true }, { accepted: { sourceRevision: 'accepted-revision', files: ['chapter.qmd'] } })
+  const binding = await f.binding()
+  const root = await f.service.tool(binding, 'ref', { project, file: 'chapter.qmd' })
+  assert.equal(root.isError, undefined)
+  assert.match(root.content[0].text, /Current source bytes/)
+  for (const selector of [{}, { sourceRevision: 'a'.repeat(40) }, { version: 'b'.repeat(40) }]) {
+    for (const tool of ['ref', 'document_search']) {
+      const before = f.calls.length
+      const refused = await f.service.tool(binding, tool, { project, file: 'projects/private/MEMORY.md', ...selector, ...(tool === 'document_search' && { query: 'memory' }) })
+      assert.equal(refused.isError, true, `${tool} ${JSON.stringify(selector)}`)
+      assert.match(refused.content[0].text, /no readable file projects\/private\/MEMORY\.md\. At accepted source revision accepted-revision/)
+      assert.equal(f.calls.slice(before).some(url => url.includes('/source/') || url.includes('/history/')), false, 'the refused file is never fetched')
+    }
+  }
 })

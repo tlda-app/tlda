@@ -1377,17 +1377,24 @@ router.patch('/:name/source-owner', requireOperatorWrite, teachingGate('relink')
   res.json({ ok: true, project: updated })
 })
 
-// The files of the project's current accepted source revision: exactly the set
-// /source/:file serves with a revision identity. `/files` walks the checkout,
-// which can be empty for a project held by the revision store, or wider than
-// what the revision holds. `files` is null when the project has no revision.
+// The files of the project's current accepted source revision that a reader
+// outside the app may read: its declared document roots and what they reach.
+// A project that declares roots is accepted as exactly that closure, so its
+// revision's files are the answer. One that declares none is accepted as every
+// root-shaped file on its branch -- for a repository like a guidance checkout,
+// every tracked file -- so it is limited to what its main file reaches. `/files`
+// walks the checkout, which can be empty for a project held by the revision
+// store. `files` is null when the project has no revision.
 router.get('/:name/source-files', requireRead, async (req, res) => {
   const project = await readProject(req.params.name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
   const lifecycle = await sourceLifecycleStore(req.params.name)
   const head = await (await lifecycle.gitRepository()).head(req.params.name)
   const revision = head ? await lifecycle.readRevision(head) : null
-  res.json({ sourceRevision: revision ? head : null, files: revision ? revision.manifest : null })
+  if (!revision) return res.json({ sourceRevision: null, files: null })
+  if (project.documentRoots?.length) return res.json({ sourceRevision: head, files: revision.manifest })
+  const closure = project.mainFile ? await rootClosureAt(req.params.name, head, [project.mainFile]) : new Set()
+  res.json({ sourceRevision: head, files: revision.manifest.filter(file => closure.has(file)) })
 })
 
 // List source files
@@ -1475,6 +1482,22 @@ async function documentClosureAt(name, project, revision, lifecycle) {
     .filter(Boolean)
   if (declared.length === 0) return null
 
+  return rootClosureAt(name, revision, declared)
+}
+
+// What `roots` reach at `revision`. A revision's tree never changes, so the
+// answer is kept per revision and roots; a hosted read asks on every call.
+const rootClosures = new Map()
+function rootClosureAt(name, revision, roots) {
+  const key = JSON.stringify([name, revision, roots])
+  if (!rootClosures.has(key)) {
+    if (rootClosures.size >= 64) rootClosures.delete(rootClosures.keys().next().value)
+    rootClosures.set(key, scanRootClosureAt(name, revision, roots).catch(error => { rootClosures.delete(key); throw error }))
+  }
+  return rootClosures.get(key)
+}
+
+async function scanRootClosureAt(name, revision, declared) {
   const { checkoutSource, historicalMainFile } = await import('../lib/shadow-repo.mjs')
   const { scanTexDependencyClosure } = await import('../../shared/tex-deps.mjs')
   const { scanMarkdownDependencyClosure } = await import('../../shared/markdown-deps.mjs')
