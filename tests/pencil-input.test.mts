@@ -37,7 +37,7 @@ const { togglePencilBrowse, pencilHoldGestures } = await import('../src/tools/pe
 // The hold gestures ship off. The tests below exercise the gesture code itself, so
 // they run with it on; the tests that assert the shipped default turn it off.
 pencilHoldGestures.enabled = true
-const { penToolWheel, penToolWheelView, wheelRadius, wheelTargetAt, WHEEL_TARGETS } = await import('../src/tools/penToolWheel')
+const { penToolWheel, penToolWheelView, wheelDotLook, wheelRadius, wheelTargetAt, WHEEL_TARGETS } = await import('../src/tools/penToolWheel')
 const { setPref } = await import('../src/preferences')
 setPref('pen-tool-wheel', false)
 const { pickButtonHighlightSlot } = await import('../src/highlighterSlots')
@@ -723,6 +723,26 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
       assert.equal(wheelTargetAt(c, { x: 100 - R(), y: 100 }, R()), 'draw')
       assert.equal(wheelTargetAt(c, c, R()), null, 'the middle selects nothing')
       assert.equal(wheelTargetAt(c, { x: 400, y: 400 }, R()), null, 'outside selects nothing')
+    })
+
+    test('targets look like the slider: pen and highlighter carry the active color, eraser and Browse do not', () => {
+      for (const [id, hex] of [['yellow', '#ffc940'], ['light-red', '#dc2626'], ['violet', '#c77cff']]) {
+        for (const tool of ['draw', 'highlight'] as const) {
+          const look = wheelDotLook(tool, id)
+          assert.equal(look.fill, hex, `${tool} is filled with ${id}`)
+          assert.equal(look.ring, null)
+          assert.equal(look.iconColor, 'white')
+          assert.equal(look.blend, 'overlay')
+        }
+        for (const tool of ['eraser', 'select'] as const) {
+          const look = wheelDotLook(tool, id)
+          assert.equal(look.fill, 'none', `${tool} is a ring, not a color`)
+          assert.ok(look.ring, `${tool} has a ring`)
+          assert.equal(look.blend, 'normal')
+          assert.deepEqual(look, wheelDotLook(tool, 'violet'), `${tool} ignores the active color`)
+        }
+      }
+      assert.notEqual(wheelDotLook('draw', 'yellow').maskUrl, wheelDotLook('highlight', 'yellow').maskUrl)
     })
 
     test('zoomed out, the circle keeps a minimum radius and its four targets stay apart', () => {

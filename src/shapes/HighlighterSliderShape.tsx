@@ -57,7 +57,7 @@ const COL_STEP = 30
 /** One ghost dot. Color dots are filled circles; the eraser and browse rows,
  *  which have no color, are rings. Icons are white overlay-blended on fills,
  *  colored on rings. */
-function CrossDot({
+export function CrossDot({
   size,
   opacity,
   fill,
