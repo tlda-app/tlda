@@ -14,9 +14,10 @@
 // The mapping lives in exactly one place (hook-status.mjs, the tested
 // contract) and the server URL in exactly one place (getFleetServerUrl).
 //
-// PreToolUse is installed to run in the background (async), so it never holds
-// up the tool; the post carries the hook's own observation time so that a late
-// one orders behind the turn's Stop.
+// PreToolUse, Stop and StopFailure are installed to run in the background
+// (async), so neither a tool nor the end of a turn waits on the post; each post
+// carries the hook's own observation time, so a late one orders behind newer
+// evidence instead of overriding it.
 //
 // The same request brings back the presence line (server/lib/presence-
 // context.mjs): whether the human this agent works with is here and what he

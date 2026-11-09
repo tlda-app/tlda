@@ -181,8 +181,12 @@ export function buildCmd({
   // to a hook, so the pane owns it. On UserPromptSubmit and SessionStart the
   // status hook carries no activity edge; it fetches the presence line
   // (server/lib/presence-context.mjs) and hands it to the agent as context.
-  // PreToolUse runs in the background: it must never hold up the tool, and its
-  // presence line still reaches the agent before its next request.
+  // PreToolUse, Stop and StopFailure run in the background: PreToolUse must
+  // never hold up the tool, and its presence line still reaches the agent
+  // before its next request; Stop and StopFailure print nothing, and the turn
+  // need not wait on their posts. Each post carries the time its hook observed
+  // the event, and the daemon orders hook evidence by that time, so a late
+  // Stop cannot override the next turn's edge.
   const statusHookEntry = ({ async = false } = {}) => ({
     matcher: '',
     hooks: [{
@@ -203,8 +207,8 @@ export function buildCmd({
       }, statusHookEntry()],
       SessionStart: [statusHookEntry()],
       PreToolUse: [statusHookEntry({ async: true })],
-      Stop: [statusHookEntry()],
-      StopFailure: [statusHookEntry()],
+      Stop: [statusHookEntry({ async: true })],
+      StopFailure: [statusHookEntry({ async: true })],
     },
   }))}`)
   appendLaunchFlags(parts, effectiveHarnessOptions)

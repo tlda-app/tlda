@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import { createAgentStatus } from './agent-status.mjs'
 import { createEvidenceAdmission } from './agent-evidence.mjs'
+import { hookBodyToEvidence } from './remote-evidence.mjs'
 
 function scanner({ panes, now }) {
   const sent = []
@@ -167,6 +168,47 @@ test('non-transcript thinking does not open a turn', async () => {
   await status.scanStatus()
   await status.scanStatus()
 
+  assert.deepEqual(sent.map(msg => msg.activity), ['thinking', 'idle'])
+})
+
+// Stop and PreToolUse hooks run in the background, so a turn's Stop post can
+// arrive after the next turn's PreToolUse. Each carries the time the hook
+// observed its event (at_ms), and hook evidence orders by that stamp, not by
+// arrival. One idle confirmation makes an admitted idle visible at once.
+function hookScanner() {
+  const sent = []
+  const agents = [{ id: 'fleet:a', tmux_session: 'fleet-a', sessionKind: 'claude' }]
+  const status = createAgentStatus({
+    tmuxArgs: [], sendMsg: msg => sent.push(msg), log: { info() {} }, getAgents: () => agents,
+    getAdmit: () => admit, harnessForAgent: () => ({ kind: 'claude' }), isConnected: () => true,
+    statusScanMs: 1000, setIntervalFn: () => ({ unref() {} }), idleConfirmScans: 1,
+    listSessions: async () => ({ sessions: ['fleet-a'] }), capturePane: async () => ({ stdout: '' }),
+  })
+  const admit = createEvidenceAdmission({ activity: status, log: { info() {}, warn() {} } })
+  return { admit, sent }
+}
+
+test('a late background Stop post does not override the newer edge it was stamped before', () => {
+  const { admit, sent } = hookScanner()
+  const stopObservedAt = Date.now() - 2000
+  admit(hookBodyToEvidence({ agent_id: 'fleet:a', activity: 'thinking', tool: 'Bash', at_ms: stopObservedAt + 1000 }))
+  admit(hookBodyToEvidence({ agent_id: 'fleet:a', activity: 'idle', at_ms: stopObservedAt }))
+  assert.deepEqual(sent.map(msg => msg.activity), ['thinking'])
+})
+
+test('without the hook stamp, the same late Stop wins: arrival order is not event order', () => {
+  const { admit, sent } = hookScanner()
+  const arrival = Date.now()
+  admit(hookBodyToEvidence({ agent_id: 'fleet:a', activity: 'thinking', tool: 'Bash' }, arrival))
+  admit(hookBodyToEvidence({ agent_id: 'fleet:a', activity: 'idle' }, arrival + 50))
+  assert.deepEqual(sent.map(msg => msg.activity), ['thinking', 'idle'])
+})
+
+test('an in-order stamped Stop still ends the turn', () => {
+  const { admit, sent } = hookScanner()
+  const t = Date.now() - 2000
+  admit(hookBodyToEvidence({ agent_id: 'fleet:a', activity: 'thinking', tool: 'Bash', at_ms: t }))
+  admit(hookBodyToEvidence({ agent_id: 'fleet:a', activity: 'idle', at_ms: t + 1000 }))
   assert.deepEqual(sent.map(msg => msg.activity), ['thinking', 'idle'])
 })
 
