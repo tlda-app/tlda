@@ -10,7 +10,6 @@ import lockfile from 'proper-lockfile';
 import { parseRevealSlides } from '../../server/lib/slides-parser.mjs';
 import { readerCompanionPage, READER_COMPANION_FILE } from '../../server/lib/reader-companion.mjs';
 import { checkDeckSource, checkDeckStates, formatDeckDeliveryCheck, readDeckRuleSources } from './deck-delivery-check.mjs';
-import { renderedFrameText } from '../../cli/lib/deck-capture.mjs';
 import {
   artifactIdFor,
   assembleDeckReadBlocks,
@@ -25,6 +24,7 @@ import {
   pointerRecordPath,
   readRunnerSha,
   readWalkVersion,
+  renderedFrameText,
   resolveCaptureOpts,
   RESOLUTION_PRESETS,
   resolveSelection,

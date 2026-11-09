@@ -23,6 +23,8 @@ import {
   pointerRecordPath,
   readRunnerSha,
   readWalkVersion,
+  REFLOW_MARK,
+  renderedFrameText,
   resolveCaptureOpts,
   RESOLUTION_PRESETS,
   resolveSelection,
@@ -32,7 +34,7 @@ import {
 } from './deck-capture.mjs'
 // Runner module import is side-effect-free (main() runs only when invoked
 // as a script), so the suite can lock runner-owned capture constants here.
-import { CAPTURE_COLOR_SCHEME, REFLOW_MARK, renderedFrameText, slideCaptureClip } from '../../cli/lib/deck-capture.mjs'
+import { CAPTURE_COLOR_SCHEME, slideCaptureClip } from '../../cli/lib/deck-capture.mjs'
 
 const SLIDES = [
   { index: 0, indexh: 0, indexv: 0, title: 'Deck Title', id: 'title-slide', fragmentSteps: 0, frames: 1, sourceLine: null },
