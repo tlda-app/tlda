@@ -90,6 +90,7 @@ import { listRuntimeSessionNames, sessionRuntimeState, terminateTmuxSession } fr
 import { NO_CAP, agentCapCommandPlan, awakeLocalAgentBindings, countAwakeLocalAgents } from '../daemon/agent-cap.mjs'
 import { wsMintShell, wsReserveShell } from '../agent-launch/register.mjs'
 import { resolveRuntimeRootForEnv } from '../shared/runtime-root.mjs'
+import { fleetDaemonEnvironmentNames } from '../shared/daemon-config-schema.mjs'
 import { projectWorldsPath, readProjectWorlds, writeProjectWorld } from '../shared/project-worlds.mjs'
 import { exactTmuxTarget, exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
 import { createGitRemotes } from '../shared/git-remotes.mjs'
@@ -2565,7 +2566,7 @@ function serverJobIfInstalled() {
 
 function desiredLaunchdJobs() {
   const daemonConfig = readDaemonConfig(defaultDaemonConfigPath(CONFIG_DIR))
-  const envNames = Object.keys(daemonConfig.environments?.values || {}).sort()
+  const envNames = fleetDaemonEnvironmentNames(daemonConfig.environments?.values)
   const jobs = envNames.map(name => daemonJobForEnvName(name, daemonConfig))
   if (managedBotUnits().length) jobs.push(botManagerJob())
   const serverJob = serverJobIfInstalled()

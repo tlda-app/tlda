@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { validateServerConfigTopLevel, validateStrictEnvironments } from './daemon-config-schema.mjs'
+import { fleetDaemonEnvironmentNames, validateServerConfigTopLevel, validateStrictEnvironments } from './daemon-config-schema.mjs'
 import { checkRuntimeRoot, readCheckoutSha, resolveRuntimeRootForEnv, runtimeRootsMatch, runtimeStampLine, RUNTIME_STAMP_TOKEN } from './runtime-root.mjs'
 
 const BASE = {
@@ -89,6 +89,18 @@ test('the optional frontend declaration names one of the two composition entries
   const bad = structuredClone(BASE)
   bad.values.testing.frontend = 'automatic'
   assert.throws(() => validateStrictEnvironments(bad), /frontend.*tlda.*classroom/)
+})
+
+test('fleetDaemon false keeps an environment out of the daemon jobs and nothing else', () => {
+  const cfg = structuredClone(BASE)
+  cfg.values.preview = { ...cfg.values.testing, fleetDaemon: false }
+  cfg.values.other = { ...cfg.values.testing, fleetDaemon: true }
+  const values = validateStrictEnvironments(cfg)
+  assert.ok('preview' in values)
+  assert.deepEqual(fleetDaemonEnvironmentNames(values), Object.keys(values).filter(name => name !== 'preview').sort())
+  const bad = structuredClone(BASE)
+  bad.values.testing.fleetDaemon = 'no'
+  assert.throws(() => validateStrictEnvironments(bad), /fleetDaemon.*true or false/)
 })
 
 test('pages absent is allowed, and stays absent rather than being guessed here', () => {
