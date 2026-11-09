@@ -16,6 +16,23 @@ import {
 import 'tldraw/tldraw.css'
 import './overrides.css'
 
+// tldraw shows a license-expired placeholder instead of a canvas without a
+// key. A deck served by tlda runs inside the app, whose page carries the
+// deployment's key in window.__TLDA_CONFIG__ (the deck frame is same-origin);
+// a deck opened on its own reads its own window first. Elsewhere there is no
+// key and tldraw stays unlicensed, as before.
+function tldaLicenseKey(): string | undefined {
+  const fromWindow = (w: Window | null | undefined) => {
+    try {
+      const key = (w as unknown as { __TLDA_CONFIG__?: { licenseKey?: unknown } } | null | undefined)?.__TLDA_CONFIG__?.licenseKey
+      return typeof key === 'string' && key ? key : undefined
+    } catch {
+      return undefined // a cross-origin parent cannot be read
+    }
+  }
+  return fromWindow(window) ?? (window.parent !== window ? fromWindow(window.parent) : undefined)
+}
+
 interface DrawableOptions {
   persist?: boolean
   id?: string
@@ -242,6 +259,7 @@ function DrawableApp({
   
   return (
     <Tldraw
+      licenseKey={tldaLicenseKey()}
       persistenceKey={persist ? id : undefined}
       components={components}
       getShapeVisibility={(shape) => shape.meta?.hidden ? 'hidden' : 'inherit'}
