@@ -1720,6 +1720,10 @@ export function setVoiceTarget(textarea, targetHandle) {
   // note a one-way door — tapping into a chat composer set _activeTextarea, the
   // note's accumulator survived, and dictation kept landing in the note with the
   // HUD still reading "note". The only escape was reloading the app.
+  //
+  // Pending interim words go into the target they were spoken into, so this runs
+  // while that target, a voice note's accumulator included, still exists.
+  if (_accumulator || textarea !== _activeTextarea) showPendingTrickleWords()
   _accumulator = null
   if (textarea !== _activeTextarea) {
     const wasRecording = _recording
@@ -1802,6 +1806,7 @@ export function setVoiceAccumulator(sink) {
   // If the same sink is already registered, no-op — avoids interrupting an
   // active recording session when focus re-fires (e.g. clicking within CodeMirror).
   if (_accumulator && _accumulator.applyEdit === applyEdit) return
+  showPendingTrickleWords()
   const wasRecording = _recording
   _voiceDumping = false
   // Sync teardown — no getUserMedia cycle needed (accumulator switch is cheap)
@@ -2739,6 +2744,7 @@ function resolvePendingVoiceSend(reason) {
   if (!pending) return
   _pendingVoiceSend = null
   clearTimeout(pending.timer)
+  showPendingTrickleWords()
   vlog('pending send resolved', { reason, waitedMs: Date.now() - pending.armedAt })
   pending.submit()
 }
@@ -2751,8 +2757,23 @@ export function submitWhenVoiceFinal(submit) {
   // returning false would submit the provisional text this exists to avoid.
   if (_pendingVoiceSend) return true
   if (!voiceTailAwaitingFinal()) return false
+  showPendingTrickleWords()
   const waitMs = getPref('voice-finalize-wait-ms')
-  vlog('send pending on final', { interimLen: (_interim || '').length, waitMs })
+  // Ask Deepgram to commit the utterance now. Without this the wait ran to the
+  // backstop: 4 of 5 pending sends in his log resolved at ~1502 ms by timeout
+  // rather than in the ~50-150 ms a Finalize takes.
+  let finalizeRequested = false
+  if (_deepgramWs?.readyState === WebSocket.OPEN) {
+    try {
+      _deepgramWs.send(JSON.stringify({ type: 'finalize' }))
+      finalizeRequested = true
+    } catch (err) {
+      // The send is still armed: the backstop below submits if no final comes, and
+      // finalizeRequested=false in the log records that this wait has no Finalize behind it.
+      console.warn('voice: finalize request for pending send failed', err)
+    }
+  }
+  vlog('send pending on final', { interimLen: (_interim || '').length, waitMs, finalizeRequested })
   _pendingVoiceSend = {
     submit,
     armedAt: Date.now(),
@@ -2836,6 +2857,19 @@ function deepgramHealthLabel(now = Date.now()) {
 function _dgTrickleFlush() {
   clearTimeout(_dgTrickleTimer)
   _dgTrickleTimer = null
+}
+
+// Put every interim word Deepgram has sent on screen now, instead of waiting for the
+// trickle. _dgTrickleFlush only cancels the timer, so at a send, a stop or a
+// retarget the words not yet trickled in were never shown and never sent: Enter on
+// a backstop submitted a truncated interim.
+function showPendingTrickleWords() {
+  if (_backend !== 'deepgram' || _state !== 'speech') return
+  if (_dgTrickleShown >= _dgTrickleWords.length) return
+  _dgTrickleFlush()
+  _dgTrickleShown = _dgTrickleWords.length
+  _interim = postProcessTranscript(_dgTrickleWords.join(' '))
+  fillTextarea(_left + (_interim ? ' ' + _interim : '') + _right)
 }
 
 // Drop the leading words of an interim that merely restate what the previous
@@ -3489,7 +3523,9 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
         _deepgramInterim = continuation.text
         _dgHasSeenInterim = true
         _dgTrickleWords = continuation.text.split(/\s+/).filter(Boolean)
-        _dgTrickleShown = Math.min(_dgTrickleWords.length, Math.max(0, prevTrickleShown - continuation.dropped))
+        _dgTrickleShown = _pendingVoiceSend
+          ? _dgTrickleWords.length
+          : Math.min(_dgTrickleWords.length, Math.max(0, prevTrickleShown - continuation.dropped))
         _interim = postProcessTranscript(_dgTrickleWords.slice(0, _dgTrickleShown).join(' '))
         if (_dgTrickleShown < _dgTrickleWords.length && !_dgTrickleTimer) {
           _dgTrickleEpoch = _speechEpoch
@@ -3596,7 +3632,10 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     // The wait ends HERE and not a line earlier: `submit` reads the textarea, so the
     // revision has to be in the field before it runs or the send carries the interim
     // again and the whole mechanism is decorative.
-    if (msg.is_final) resolvePendingVoiceSend('final')
+    //
+    // A segment final that left a continuation on screen has not finished the
+    // utterance; the Finalize's own answer, or the speech_final, will.
+    if (msg.is_final && (!_interim || msg.speech_final || msg.from_finalize)) resolvePendingVoiceSend('final')
   } catch (err) {
     console.warn('voice: deepgram message error', err)
   }
@@ -4251,6 +4290,7 @@ function stopRecording() {
   if (_recordingTranscripts.size) recordingTranscriptError('Voice transcription stopped before the sticky was wrapped.')
   _transcriptVoiceOwner = null
   _transcriptOnly = false
+  showPendingTrickleWords()
   if (!_recording) {
     if (_backend === 'deepgram') disconnectDeepgramBridge()
     return
