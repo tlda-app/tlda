@@ -1,3 +1,6 @@
+// First import, for the reason src/main.tsx gives: it reports uncaught faults
+// to the configured back end before the rest of the module graph can throw.
+import '../crashBeacon'
 import { createRoot } from 'react-dom/client'
 import { installClassroomTransport } from './privateTransport'
 import { ClassroomApp } from './ClassroomApp'
