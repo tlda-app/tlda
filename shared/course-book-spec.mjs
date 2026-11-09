@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { parseDocument } from 'yaml'
@@ -28,6 +28,60 @@ export function boundCourseSources(bindings) {
     }
   }
   return files
+}
+
+function courseWorktrees(anyCheckout) {
+  const listing = execFileSync('git', ['-C', anyCheckout, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' })
+  const branches = {}
+  for (const block of listing.split('\n\n')) {
+    const lines = block.split('\n')
+    const dir = lines.find(line => line.startsWith('worktree '))?.slice('worktree '.length)
+    const branch = lines.find(line => line.startsWith('branch refs/heads/'))?.slice('branch refs/heads/'.length)
+    if (dir && branch) branches[branch] = dir
+  }
+  return branches
+}
+
+/** The worktree that has the course's `main` checked out, or null. */
+export function courseMainWorktree(anyCheckout) {
+  return courseWorktrees(anyCheckout).main || null
+}
+
+/**
+ * The live source of every course member: a bound project's own checkout;
+ * else the item's checkout on its own branch `tlda/<project>`; else course
+ * `main`. Completing an item merges that branch into main and removes its
+ * checkout and binding, so a completed item reads from main at or after the
+ * revision it was completed at. A project's checkout is authoritative for its
+ * own sources even where it lacks one, so main never substitutes for it.
+ */
+export function liveCourseSources(bindings, mainDir) {
+  const files = boundCourseSources(bindings)
+  const paths = {}
+  const owners = {}
+  for (const [project, binding] of Object.entries(bindings)) {
+    for (const entry of binding?.documentRoots || []) {
+      const source = typeof entry === 'string' ? entry : entry?.path
+      if (Object.hasOwn(files, source) && bookItemProjectName(source) === project) {
+        paths[source] = join(binding.sourceDir, source)
+        owners[source] = project
+      }
+    }
+  }
+  const branches = courseWorktrees(mainDir)
+  const tracked = execFileSync('git', ['-C', mainDir, 'ls-files', '-z', '--', '*.qmd'], { encoding: 'utf8' })
+  for (const source of tracked.split('\0')) {
+    const project = bookItemProjectName(source)
+    if (!source || Object.hasOwn(files, source) || Object.hasOwn(bindings, project)) continue
+    const dir = branches[`tlda/${project}`] || mainDir
+    files[source] = null
+    try {
+      files[source] = readFileSync(join(dir, source), 'utf8')
+    } catch (error) { if (error.code !== 'ENOENT') throw error }
+    paths[source] = join(dir, source)
+    owners[source] = project
+  }
+  return { files, paths, owners }
 }
 
 /**

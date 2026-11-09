@@ -25,9 +25,12 @@ done
 [ -n "$REMOTE" ] || die 'no default website remote is configured; use class-publish <website-remote> [--dry-run]'
 INDEX=$(tlda book path index) || exit 1
 INDEX=$(cd "$INDEX" && pwd -P)
-COURSE=$(cd "$INDEX/../.." && pwd -P)
 [ "$(basename "$(dirname "$INDEX")")" = _projects ] || die "bound index $INDEX is not inside a course's _projects directory"
-[ -f "$COURSE/bin/publish-item.sh" ] || die "$COURSE has no internal class publisher"
+# The publisher and its helpers are course main's, read from the worktree that
+# has main checked out; the course root checkout is another branch entirely.
+COURSE=$(git -C "$INDEX" worktree list --porcelain | awk '/^worktree /{w=substr($0,10)} $0=="branch refs/heads/main"{print w; exit}')
+[ -n "$COURSE" ] || die "no worktree of course main exists; create one with: git -C $INDEX worktree add <path> main"
+[ -f "$COURSE/bin/publish-item.sh" ] || die "$COURSE (course main) has no internal class publisher"
 # The course script must be the function library this wrapper sources. An
 # older executable version run by sourcing would execute its own main body
 # with this wrapper's arguments instead of defining class_publish. Refuse
@@ -35,7 +38,7 @@ COURSE=$(cd "$INDEX/../.." && pwd -P)
 grep -q '^class_publish()' "$COURSE/bin/publish-item.sh" || die "$COURSE/bin/publish-item.sh does not define class_publish(); it is not the publisher library this wrapper sources (the library version lives on the course repository's main). Nothing was run."
 APP=$(python3 -c 'import os,sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$0")
 . "$COURSE/bin/publish-item.sh"
-set -- "$COURSE" "$REMOTE" "$APP/bin/class-publish-spec.mjs"
+set -- "$COURSE" "$REMOTE" "$APP/bin/class-publish-spec.mjs" --index "$INDEX"
 [ -z "$DRY" ] || set -- "$@" "$DRY"
 [ -z "$STAGE" ] || set -- "$@" "$STAGE"
 [ -z "$REFRESH" ] || set -- "$@" --refresh "$REFRESH"

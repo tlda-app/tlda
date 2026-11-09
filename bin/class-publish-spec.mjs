@@ -1,11 +1,11 @@
 // Read the same book specification and bindings as the app, without rendering.
+// Each member comes from its live source: its bound checkout, else course main.
+import { execFileSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { CONFIG_DIR, getActiveEnvName } from '../shared/config.mjs'
 import { daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
 import { bookSourceBindings } from '../cli/lib/book-path.mjs'
-import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
-import { bookItemProjectName } from '../shared/quarto-project-config.mjs'
+import { courseMainWorktree, deriveCourseBookSpec, liveCourseSources } from '../shared/course-book-spec.mjs'
 
 const [directory, ...extra] = process.argv.slice(2)
 if (!directory || extra.length) throw new Error('usage: class-publish-spec.mjs <bound-index-checkout>')
@@ -15,22 +15,17 @@ try { environment = getActiveEnvName() || 'default' }
 catch { environment = process.env.TLDA_ENV || 'default' }
 const rows = bookSourceBindings(CONFIG_DIR, daemonStateSuffix(environment))
 const bindings = {}
-const sourcePaths = {}
-const sourceOwners = {}
 for (const row of rows) {
   if (bindings[row.name] && realpathSync(bindings[row.name].sourceDir) !== realpathSync(row.sourceDir)) {
     throw new Error(`Ambiguous source binding for ${row.name}`)
   }
   bindings[row.name] = row
-  for (const entry of row.documentRoots) {
-    const path = typeof entry === 'string' ? entry : entry?.path
-    if (typeof path === 'string' && path.endsWith('.qmd') && bookItemProjectName(path) === row.name) {
-      if (path.startsWith('/') || path.split(/[\\/]/).includes('..')) throw new Error(`Invalid source root: ${path}`)
-      sourcePaths[path] = resolve(row.sourceDir, path)
-      sourceOwners[path] = row.name
-    }
-  }
 }
 if (!bindings.index || realpathSync(bindings.index.sourceDir) !== root) throw new Error('Index binding changed before preparation')
-const spec = await deriveCourseBookSpec(root, { sourceBindings: bindings })
+const main = courseMainWorktree(root)
+if (!main) throw new Error(`No worktree of course main exists for ${root}; create one with: git -C ${root} worktree add <path> main`)
+const dirty = execFileSync('git', ['-C', main, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' })
+if (dirty) throw new Error(`Course main worktree ${main} has tracked changes, so its files are not main:\n${dirty}`)
+const { files, paths: sourcePaths, owners: sourceOwners } = liveCourseSources(bindings, main)
+const spec = await deriveCourseBookSpec(root, { sourceFiles: files })
 console.log(JSON.stringify({ ...spec, sourcePaths, sourceOwners }))
