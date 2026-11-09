@@ -5,7 +5,6 @@ import os from 'os'
 import path from 'path'
 
 import { ledgerSessionId, tailLedgerSessionInput } from '../agent-runtime/ledger-session-tail.mjs'
-import { terminalChatFromShapes } from '../agent-runtime/terminal-chat-authorship.mjs'
 import { codexRolloutIsTopLevel } from '../agent-runtime/resolve-transcript.mjs'
 import { agentConfigDirForSessionPath, resolveClaudeSessionBase } from '../agent-launch/resume.mjs'
 import { harnessFactsToEnvelope } from '../agent-runtime/codex-activity.mjs'
@@ -122,7 +121,7 @@ export function nativeSubagentRouteForToolUseFromWatchers(watchers, parentAgentI
   for (const pw of watchers) {
     const native = pw.nativeSubagent
     if (!native?.agentId || native.parentAgentId !== parentAgentId) continue
-    if (!pw.nativeToolUseIds?.has(toolUseId) && !jsonlTailContainsToolUseId(pw.jsonlPath, toolUseId)) continue
+    if (!jsonlTailContainsToolUseId(pw.jsonlPath, toolUseId)) continue
     return {
       child_agent_id: native.agentId,
       native_agent_id: native.harnessChildId,
@@ -397,7 +396,6 @@ export function createJsonlIngestor({
   permissionLedger,
   bufferActivity,
   bufferHistoricalActivity = bufferActivity,
-  extractActivityEvents,
   activityDeliveryCounters = null,
   editOperationStore = null,
   recordMintMarker = null,
@@ -1835,43 +1833,6 @@ export function createJsonlIngestor({
     }
   }
 
-  function processParsedJsonlRecord(pw, record) {
-    if (!isConnected()) return false
-    const harness = harnessAdapters[pw.harnessKind]?.activity
-    if (!harness) {
-      log.error(`processParsedJsonlRecord: unknown harness kind ${pw.harnessKind}`)
-      return true
-    }
-    const agentId = pw.primaryAgentId
-    let delivered = true
-    const ev = harness.parseRecord ? harness.parseRecord(record) : null
-    if (ev) {
-      if (pw.nativeSubagent && ev.blocks) {
-        for (const block of ev.blocks) {
-          if (block.type !== 'tool_use' || !block.id) continue
-          if (!pw.nativeToolUseIds) pw.nativeToolUseIds = new Set()
-          pw.nativeToolUseIds.add(block.id)
-        }
-      }
-      const activity = extractActivityEvents([ev])
-      if (activity.length > 0) {
-        log.info(`activity extracted for ${agentId}: ${activity.length} event(s) from ${path.basename(pw.jsonlPath)}`)
-        if (bufferActivity(agentId, activity) === false) delivered = false
-      }
-      if (ev.usage) {
-        const MAX_CONTEXT = 200_000
-        const used = ev.usage.input
-        const pct = Math.max(0, Math.round((1 - used / MAX_CONTEXT) * 100))
-        if (!sendMsg({ type: 'agent-context', agentId, contextPercent: pct, inputTokens: used })) delivered = false
-      }
-      processQualificationEvent(agentId, ev)
-    }
-
-    if (terminalChatForTail(harness, pw.nativeSubagent) && !sendTerminalChatFromRecord(agentId, pw.sessionId, record, ev)) delivered = false
-    if (harness.backfillSearch && !sendSearchIndexFromRecord(pw, agentId, pw.sessionId, record)) delivered = false
-    return delivered
-  }
-
   function nativeSubagentRoutes(parentAgentId, childAgentIds = []) {
     return nativeSubagentRoutesFromWatchers(pathWatchers.values(), parentAgentId, childAgentIds)
   }
@@ -1890,41 +1851,6 @@ export function createJsonlIngestor({
         recordEdit(agentId, filePath, input.edit_operation || null)
       }
     }
-  }
-
-  function sendTerminalChatFromRecord(agentId, sessionId, record, ev = null) {
-    const chat = terminalChatFromShapes(record, ev)
-    if (!chat) return true
-    return sendMsg({
-      type: 'terminal-chat',
-      agent_id: agentId,
-      from: `fleet:${os.userInfo?.()?.username || 'user'}`,
-      text: chat.text,
-      ts: chat.ts,
-      session_id: sessionId,
-    })
-  }
-
-  function sendSearchIndexFromRecord(pw, agentId, sessionId, parsed) {
-    const harness = harnessAdapters[pw?.harnessKind]?.activity
-    const ev = harness?.parseRecord ? harness.parseRecord(parsed) : null
-    const source = ev || parsed
-    if (source.type !== 'user' && source.type !== 'assistant') return true
-    const ts = source.timestamp || source.message?.timestamp || source.snapshot?.timestamp || null
-    if (!ts) return true
-    const blocks = Array.isArray(source.blocks) ? source.blocks : []
-    let text = blocks
-      .filter(block => block?.type === 'text' || block?.type === 'tool_result')
-      .map(block => block.text || '')
-      .filter(Boolean)
-      .join('\n')
-    if (!text) {
-      const content = source.message?.content
-      if (typeof content === 'string') text = content
-      else if (Array.isArray(content)) text = content.filter(c => c?.type === 'text').map(c => c.text).join('\n')
-    }
-    if (!text || text.length < 3) return true
-    return sendMsg({ type: 'jsonl-index', entries: [{ agent_id: agentId, session_id: sessionId, role: source.type, timestamp: ts, text }] })
   }
 
   function startJsonlBackfillJob(job) {

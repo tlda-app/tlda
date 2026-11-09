@@ -75,35 +75,22 @@ test('tool-use lookup falls back to the native transcript tail before ingestion 
   }
 })
 
-test('Claude MCP tool-use metadata resolves to the native child watcher', () => {
-  const watchers = [{
-    nativeSubagent: {
-      agentId: 'fleet:child-a',
-      parentAgentId: 'fleet:parent-a',
-      harnessChildId: 'native-a',
-      harnessKind: 'claude',
-    },
-    nativeToolUseIds: new Set(['toolu_login_a']),
-  }, {
-    nativeSubagent: {
-      agentId: 'fleet:child-b',
-      parentAgentId: 'fleet:parent-b',
-      harnessChildId: 'native-b',
-      harnessKind: 'claude',
-    },
-    nativeToolUseIds: new Set(['toolu_login_b']),
-  }]
-
-  assert.deepEqual(
-    nativeSubagentRouteForToolUseFromWatchers(watchers, 'fleet:parent-a', 'toolu_login_a'),
-    {
-      child_agent_id: 'fleet:child-a',
-      native_agent_id: 'native-a',
-      harness: 'claude',
-    },
-  )
-  assert.equal(
-    nativeSubagentRouteForToolUseFromWatchers(watchers, 'fleet:parent-a', 'toolu_login_b'),
-    null,
-  )
+test('Claude MCP tool-use metadata resolves only to the requesting parent\'s child, from its transcript', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-tool-route-scope-'))
+  const child = (name, toolUseId, parentAgentId) => {
+    const jsonlPath = path.join(dir, `agent-${name}.jsonl`)
+    fs.writeFileSync(jsonlPath, `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__tlda__login', id: toolUseId, input: {} }] } })}\n`)
+    return { jsonlPath, nativeSubagent: { agentId: `fleet:child-${name}`, parentAgentId, harnessChildId: `native-${name}`, harnessKind: 'claude' } }
+  }
+  try {
+    const watchers = [child('a', 'toolu_login_a', 'fleet:parent-a'), child('b', 'toolu_login_b', 'fleet:parent-b')]
+    assert.deepEqual(
+      nativeSubagentRouteForToolUseFromWatchers(watchers, 'fleet:parent-a', 'toolu_login_a'),
+      { child_agent_id: 'fleet:child-a', native_agent_id: 'native-a', harness: 'claude' },
+    )
+    assert.equal(nativeSubagentRouteForToolUseFromWatchers(watchers, 'fleet:parent-a', 'toolu_login_b'), null)
+    assert.equal(nativeSubagentRouteForToolUseFromWatchers(watchers, 'fleet:parent-a', 'toolu_never_written'), null)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
