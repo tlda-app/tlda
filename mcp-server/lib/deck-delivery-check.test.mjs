@@ -147,7 +147,8 @@ test('an existing rendered picture-order warning fails every affected replacemen
   assert.deepEqual(findings.map(issue => issue.where), ['slide 1 frame 1', 'slide 1 frame 2'])
   assert.ok(findings.every(issue => issue.kind === 'violation'
     && issue.message.includes(warning)
-    && issue.message.includes('an identified Reveal slide title and text intrinsic to SVG or canvas graphics are excluded')))
+    && issue.message.includes('an identified Reveal slide title and text intrinsic to SVG or canvas graphics are excluded')
+    && issue.message.split('\n').at(-1) === 'See guidance reference bad-slide-gallery.md.'))
 })
 
 test('correctly ordered replacement text can share a stable figure without a position finding', () => {
@@ -271,6 +272,7 @@ test('a bullet that wraps fails and the failure names the words on each rendered
   assert.equal(wrap[0].kind, 'violation')
   assert.match(wrap[0].message, /line 1 "The sampling distribution of the"/)
   assert.match(wrap[0].message, /line 2 "sample mean is approximately normal"/)
+  assert.equal(wrap[0].message.split('\n').at(-1), 'See storyboarding, "For every slide and its text": check line breaks from the rendered text, not by eye.')
 })
 
 test('a bullet on one rendered line produces no wrapping failure', () => {

@@ -4,6 +4,12 @@ import { scanMarkdownDeps } from '../../shared/markdown-deps.mjs'
 
 const ALLOWED_THEMES = new Set(['class.theme', 'simplified.theme'])
 const HALF_WIDTH_LIMIT = 0.5
+// The guidance a writer is sent to when a rendered finding fires, named the way
+// the class storyboarding skill names it. One line, ending the finding's text.
+const GUIDANCE = {
+  'text-wrapping': 'See storyboarding, "For every slide and its text": check line breaks from the rendered text, not by eye.',
+  'figure-order': 'See guidance reference bad-slide-gallery.md.',
+}
 
 function blankStringsAndComments(source) {
   const out = [...String(source || '')]
@@ -1079,7 +1085,7 @@ export function checkDeckStates({ slides, states }) {
       observations.measuredStates++
       for (const warning of evidence.warnings) {
         if (typeof warning !== 'string' || !/^WARNING: Picture \d+ is not above all text on this slide\.$/.test(warning)) continue
-        issues.push({ kind: 'violation', rule: 'figure-order', where: label, message: `${warning} The reader measured visible layout; an identified Reveal slide title and text intrinsic to SVG or canvas graphics are excluded.` })
+        issues.push({ kind: 'violation', rule: 'figure-order', where: label, message: `${warning} The reader measured visible layout; an identified Reveal slide title and text intrinsic to SVG or canvas graphics are excluded.\n${GUIDANCE['figure-order']}` })
       }
       const currentGroups = groupTextFragments(evidence.visibleTextFragments)
       const multiIndex = [...currentGroups.keys()]
@@ -1176,7 +1182,7 @@ export function checkDeckStates({ slides, states }) {
           continue
         }
         if (!block.reflowLines.length) continue
-        issues.push({ kind: 'violation', rule: 'text-wrapping', where: `${label} <${block.tag}>`, message: `Rendered text wraps past the edge: ${describeReflow(block.lines, block.reflowLines)}. Shorten the text so each line the author wrote fits on one rendered line.` })
+        issues.push({ kind: 'violation', rule: 'text-wrapping', where: `${label} <${block.tag}>`, message: `Rendered text wraps past the edge: ${describeReflow(block.lines, block.reflowLines)}. Shorten the text so each line the author wrote fits on one rendered line.\n${GUIDANCE['text-wrapping']}` })
       }
       const bulletCount = evidence.blocks.filter(block => block.tag === 'li').length
       observations.bulletCounts.push({ slide: slideNumber, frame: state.frame, count: bulletCount })
@@ -1197,7 +1203,7 @@ export function formatDeckDeliveryCheck({ identity, issues, observations, select
     `scope ${selection.slides.length}/${totalSlides} slides · ${selection.stateCount} captured states${selection.fullDeck ? ' · full deck' : ' · partial selection'}`,
     'R plot-theme source analysis is static: R is not executed, and the computed final ggplot theme is not proved.',
   ]
-  if (failures.length) lines.push('', 'Failures:', ...failures.map(issue => `- ${issue.kind}: ${issue.where} — ${issue.message}`))
+  if (failures.length) lines.push('', 'Failures:', ...failures.map(issue => `- ${issue.kind}: ${issue.where} — ${issue.message.replace(/\n/g, '\n  ')}`))
   const wraps = observations?.wrappedBlocks || []
   const measuredStates = Number.isInteger(observations?.measuredStates) ? observations.measuredStates : 0
   const expectedStates = Number.isInteger(observations?.expectedStates) ? observations.expectedStates : selection.stateCount
