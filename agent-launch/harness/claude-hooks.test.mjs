@@ -33,7 +33,7 @@ test('every hook event is one curl to the agent-hook endpoint, with no node proc
   for (const [event, groups] of Object.entries(hooks)) {
     const commands = groups.flatMap(group => group.hooks).map(h => h.command)
     assert.equal(commands.length, 1, event)
-    assert.match(commands[0], /^curl -sfk --max-time 2 .*'https:\/\/tlda\.example\.ts\.net\/api\/fleet\/agent-hook\?agent=fleet%3Atest' \|\| true$/, event)
+    assert.match(commands[0], /^curl -sfk --max-time 2 .*'https:\/\/tlda\.example\.ts\.net\/api\/fleet\/agent-hook\?agent=fleet%3Atest' 2>\/dev\/null \|\| true$/, event)
     assert.doesNotMatch(commands[0], /node|\.mjs/, event)
   }
 })

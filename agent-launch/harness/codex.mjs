@@ -12,7 +12,7 @@ import {
 } from '../../agent-runtime/resolve-transcript.mjs'
 import { activeEnvName, gitAuthorEnv } from '../identity.mjs'
 import { resolveCodexModel, resolveCodexModelSelection } from '../models.mjs'
-import { FENCE_TMP_ROOT, HOOK_TIMEOUT_SECONDS, PROMPT_HOOK_TIMEOUT_SECONDS, loginPrompt } from './claude.mjs'
+import { HOOK_TIMEOUT_SECONDS, PROMPT_HOOK_TIMEOUT_SECONDS, loginPrompt } from './claude.mjs'
 import { agentHookCommand, writeHookAuthHeader } from './agent-hook-command.mjs'
 import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
@@ -265,7 +265,7 @@ export function buildCmd({
     api,
     fleetId,
     dnsAlias,
-    headerFile: fleetId ? writeHookAuthHeader(FENCE_TMP_ROOT) : null,
+    headerFile: fleetId ? writeHookAuthHeader() : null,
     presenceOnly: true,
   })
   if (hookCommand) {

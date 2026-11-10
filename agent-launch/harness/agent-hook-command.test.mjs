@@ -84,6 +84,14 @@ test('the DNS alias pins the tailnet name to its address', () => {
   assert.match(command, /--resolve 'tlda\.example\.ts\.net:443:100\.64\.0\.1'/)
 })
 
+test('a missing header file stays silent: no output, exit 0, presence simply absent', async () => {
+  await withServer((req, res) => { res.statusCode = 204; res.end() }, async (api, requests) => {
+    const command = agentHookCommand({ api, fleetId: 'fleet:a', headerFile: '/nonexistent/agent-hook-auth.header' })
+    const result = await runCommand(command, '{}')
+    assert.deepEqual(result, { code: 0, stdout: '', stderr: '' })
+  })
+})
+
 test('no fleet identity or server: no hook', () => {
   assert.equal(agentHookCommand({ api: 'https://example.ts.net', fleetId: null }), null)
   assert.equal(agentHookCommand({ api: null, fleetId: 'fleet:a' }), null)

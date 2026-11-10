@@ -21,7 +21,7 @@ import { agentHookCommand, writeHookAuthHeader } from './agent-hook-command.mjs'
 // and an unmarked line there reads back as something Skip typed — 328 rows of
 // this prompt are stored in his history as him.
 const LOGIN_PROMPT = `${SYSTEM_MARKER} Call login() with the tlda MCP server. Then call inbox() to check for a pending task.`
-export const FENCE_TMP_ROOT = '/tmp/tlda-fence-env'
+const FENCE_TMP_ROOT = '/tmp/tlda-fence-env'
 const execFileP = promisify(execFile)
 
 function sq(value) {
@@ -198,7 +198,7 @@ export function buildCmd({
     api,
     fleetId,
     dnsAlias,
-    headerFile: fleetId ? writeHookAuthHeader(FENCE_TMP_ROOT) : null,
+    headerFile: fleetId ? writeHookAuthHeader() : null,
   })
   const hookEntry = ({ async = false, timeout = HOOK_TIMEOUT_SECONDS } = {}) => ({
     matcher: '',
