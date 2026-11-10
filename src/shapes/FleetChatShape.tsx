@@ -4410,7 +4410,15 @@ function FleetChatInner({ shape }: { shape: any }) {
         const targetId = m.recipients?.[0] || ''
         const targetAgent = agentObjs.find((a: any) => a.id === targetId)
         const targetName = targetAgent?.friendly_name || targetId.replace('fleet:', '')
-        const html = `<div class="kill-session-card"><span class="kill-session-icon">⚡</span><span class="kill-session-text">Session killed: <strong${agentNameTitle(targetId, renderCtx)}>${esc(targetName)}</strong>${agentLaunchWarningIcon(targetId, renderCtx)}</span></div>`
+        // Who asked, when the server recorded it (kills from a logged-in
+        // connection since 35f6c2fcb). An older event names no one, and the
+        // card then says nothing rather than guessing.
+        const requesterId = typeof m.metadata?.requested_by === 'string' ? m.metadata.requested_by : ''
+        const requesterName = requesterId
+          ? (agentObjs.find((a: any) => a.id === requesterId)?.friendly_name || requesterId.replace('fleet:', ''))
+          : ''
+        const requesterHtml = requesterName ? ` by <strong${agentNameTitle(requesterId, renderCtx)}>${esc(requesterName)}</strong>` : ''
+        const html = `<div class="kill-session-card"><span class="kill-session-icon">⚡</span><span class="kill-session-text">Session killed: <strong${agentNameTitle(targetId, renderCtx)}>${esc(targetName)}</strong>${agentLaunchWarningIcon(targetId, renderCtx)}${requesterHtml}</span></div>`
         items.push({ key: m._dbId || m._tempId || `${m.timestamp}:${m.from}:kill`, html })
       } else if (m.type === 'interrupt') {
         flushActivity()

@@ -140,7 +140,8 @@ export function chatCardMarkdown(event, metadata, { fromLabel = '', recipientLab
   } else if (type === 'plan_approval' || event?._evType === 'plan_approval') {
     markdown = planApprovalMarkdown(meta, { fromLabel: fromLabel || event?.from || 'an agent' })
   } else if (type === 'kill-session') {
-    markdown = `**⚡ Session killed: ${recipientLabels[0] || event?.recipients?.[0] || 'unknown'}**`
+    const by = meta.requested_by ? ` by ${fromLabel || meta.requested_by}` : ''
+    markdown = `**⚡ Session killed: ${recipientLabels[0] || event?.recipients?.[0] || 'unknown'}${by}**`
   } else if (type === 'interrupt') {
     markdown = `**⏸ Interrupted: ${recipientLabels[0] || event?.recipients?.[0] || 'unknown'}**`
   }
