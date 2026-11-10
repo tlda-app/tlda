@@ -297,3 +297,24 @@ test('duplicate disconnect and reconnect status events from failed dial attempts
   await sleep(20)
   assert.deepEqual(events, ['connected:false', 'disconnected:disconnect', 'connected:true'])
 })
+
+test('a publish that keeps failing is said again while it lasts, with how long and how much is held', async t => {
+  const broker = slowBroker({ failWith: () => new Error('jetstream is not enabled') })
+  const warnings = []
+  const dir = mkdtempSync(join(tmpdir(), 'broker-stall-'))
+  const daemon = createDaemonBrokerTransport({
+    serverUrl: 'https://tlda.example.org', token: null, daemonKey: 'mini:testing',
+    bufferFile: join(dir, 'buffer.sqlite'), onFrame: () => {}, loadClient: broker.loadClient,
+    heartbeatIntervalMs: 60_000, stalledReminderMs: 100,
+    log: { info() {}, error() {}, warn: line => { if (line.includes('publish failed')) warnings.push(line) } },
+  })
+  t.after(async () => { await daemon.close(); rmSync(dir, { recursive: true, force: true }) })
+  await daemon.start()
+  for (let n = 0; n < 12; n++) {
+    daemon.send({ type: 'activity-event', n })
+    await sleep(60)
+  }
+  assert.ok(warnings.length >= 3, `expected the same failure to be said again; got ${warnings.length}: ${warnings.join(' | ')}`)
+  assert.match(warnings.at(-1), /publish failed for \d+s, \d+ record\(s\) held/)
+  assert.equal(daemon.inspect().usable, false)
+})

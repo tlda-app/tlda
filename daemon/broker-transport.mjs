@@ -118,6 +118,11 @@ export function createDaemonBrokerTransport({
   // boot, and its goodbye must not take this daemon off the address.
   installPath = null,
   publishWindow = PUBLISH_WINDOW,
+  // While publishes keep failing, the warning is repeated this often with how
+  // long and how much is held. Said only once, a stall that lasts hours (the
+  // broker's store broken on a full disk, 2026-11-09) left one line at its
+  // start and nothing after, while every activity event waited behind it.
+  stalledReminderMs = 60_000,
 }) {
   const buffer = new BrokerBuffer(bufferFile)
   const url = brokerUrlForServer(serverUrl, token)
@@ -133,6 +138,8 @@ export function createDaemonBrokerTransport({
   let retryTimer = null
   let retryDelayMs = 1000
   let lastPublishError = null
+  let failingSinceMs = null
+  let lastWarnedAtMs = 0
   // The client's own timeout class, kept from the loaded module: a timeout is
   // told apart from a refusal by type, never by the wording of its message.
   let timeoutError = null
@@ -206,7 +213,9 @@ export function createDaemonBrokerTransport({
             }
             buffer.remove(rows[i].id)
             retryDelayMs = 1000
+            if (failingSinceMs !== null) log.info?.(`[broker] publishing again after ${Math.round((Date.now() - failingSinceMs) / 1000)}s of failures`)
             lastPublishError = null
+            failingSinceMs = null
           }
         }
       } catch (error) {
@@ -224,8 +233,15 @@ export function createDaemonBrokerTransport({
         // already stored is answered as a duplicate.
         const slowAck = timeoutError ? error instanceof timeoutError : false
         const delayMs = slowAck ? ACK_TIMEOUT_RETRY_MS : retryDelayMs
-        // Said once per distinct reason, not once per attempt.
-        if (message !== lastPublishError) log.warn?.(`[broker] publish failed, ${buffer.depth()} record(s) held; retrying from ${delayMs}ms: ${message}`)
+        // Said when the reason changes, and again every `stalledReminderMs`
+        // while it lasts -- not once per attempt, and not once for good.
+        const nowMs = Date.now()
+        failingSinceMs ??= nowMs
+        if (message !== lastPublishError || nowMs - lastWarnedAtMs >= stalledReminderMs) {
+          const forSeconds = Math.round((nowMs - failingSinceMs) / 1000)
+          log.warn?.(`[broker] publish failed${forSeconds ? ` for ${forSeconds}s` : ''}, ${buffer.depth()} record(s) held; retrying from ${delayMs}ms: ${message}`)
+          lastWarnedAtMs = nowMs
+        }
         lastPublishError = message
         if (!retryTimer && !closed) {
           retryTimer = setTimeout(() => { retryTimer = null; void flush() }, delayMs)
@@ -259,7 +275,7 @@ export function createDaemonBrokerTransport({
     inspect() {
       const observedAtMs = Date.now()
       if (!connected) return { usable: false, reason: 'transport-disconnected', observedAtMs }
-      if (lastPublishError) return { usable: false, reason: 'transport-send-stalled', observedAtMs, pending: buffer.depth(), error: lastPublishError }
+      if (lastPublishError) return { usable: false, reason: 'transport-send-stalled', observedAtMs, pending: buffer.depth(), error: lastPublishError, failingSinceMs }
       return { usable: true, reason: 'transport-usable', observedAtMs, pending: buffer.depth() }
     },
     bufferDepth() { return buffer.depth() },
