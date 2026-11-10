@@ -784,6 +784,12 @@ const sourceSync = createGitSyncManager({
   // anywhere in the tree before this. Raising a mark with nothing to lower it
   // is how an indicator becomes wallpaper, so the two ship together or not at
   // all. The manager sends this only when that project had been refused.
+  // The server's record is the authority for a project's documents, so a
+  // root the daemon adds (the in-app adopt click) is written there first.
+  declareDocumentRoots: async ({ project, documentRoots }) => {
+    const record = await daemonApi('POST', '/api/projects', { name: project, relink: true, documentRoots })
+    return record?.documentRoots || null
+  },
   onSyncRecovered: ({ project }) => {
     sendMsg({ type: 'daemon-sync-ok', project })
   },

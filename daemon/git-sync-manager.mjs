@@ -62,6 +62,12 @@ const RECOVERY_BACKOFF_CAP_MS = 300_000
  * A status with its own `reason` (the branch rule composes one) keeps it; one
  * with none reports the status rather than inventing prose for it.
  */
+const rootPaths = roots => (Array.isArray(roots) ? roots : [])
+  .map(root => (typeof root === 'string' ? root : root?.path))
+  .filter(Boolean)
+  .map(root => String(root).replace(/\\/g, '/').replace(/^\.?\/+/, ''))
+const samePaths = (a, b) => a.length === b.length && a.every(path => b.includes(path))
+
 // Refusals that mean a save did not reach the project, which raise the
 // per-document sync-error badge. `failed` is a settle that threw.
 const CRITICAL_SYNC_REFUSALS = new Set(['not-on-work-branch', 'WrongHead', 'conflicted', 'unrelated-histories', 'failed'])
@@ -97,7 +103,7 @@ export function describeRecoveryProbeFailure({ project, sourceDir, error, observ
     + `(recovery probe failed at ${when}): ${detail}`
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, automaticEdits = true, recoveryOperation = 'unknown', syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, declareDocumentRoots = null, resolveProposalActor = null, preserveAcceptedBuildTree = false, automaticEdits = true, recoveryOperation = 'unknown', syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
   const recordSourceTiming = createSourceTimingLog(log)
 
@@ -1176,8 +1182,19 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         if (!project) {
           log.warn(`${item.project}: no server metadata in the project list — starting from the local binding`)
         }
+        // The server's record of the project's documents is the authority. A
+        // binding whose roots differ (written by an older `project add`, or by
+        // hand) takes the server's list, so the daemon cannot keep syncing a
+        // document the server no longer has or miss one it does.
+        let current = item
+        const serverRoots = rootPaths(project?.documentRoots)
+        if (serverRoots.length && !samePaths(serverRoots, rootPaths(item.documentRoots))) {
+          log.info?.(`${item.project}: document roots follow the server's record: ${serverRoots.join(', ')} (the binding had ${rootPaths(item.documentRoots).join(', ') || 'none'})`)
+          bindSource(item.project, item.sourceDir, { documentRoots: project.documentRoots })
+          current = { ...item, documentRoots: project.documentRoots }
+        }
         try {
-          prepared.push(await start({ ...item, mainFile: project?.mainFile || item.mainFile || null }, { prepareOnly: true, deferRemotePoll: !prepareOnly }))
+          prepared.push(await start({ ...current, mainFile: project?.mainFile || current.mainFile || null }, { prepareOnly: true, deferRemotePoll: !prepareOnly }))
         } catch (error) {
           if (error.code === 'ERR_SOURCE_START_CANCELLED') continue
           await reportSourceStartupWarning(item, `watcher initialization failed: ${error.message}`)
@@ -1468,12 +1485,18 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       if (!tracked.inRepo || !tracked.tracked || !tracked.path) {
         throw new Error(`${project}: could not stage clicked document ${params.path}`)
       }
-      // Extend only this checkout's existing link-time selection. The server
-      // still derives its documents from the submitted branch; no stored
-      // server root list is introduced. Stage before selecting the new root.
+      // The server's record of the project's roots is the authority, and the
+      // binding follows it (see `sync`), so the adopted document is written
+      // there first and the binding takes the list the server answers with.
+      // Writing only the binding left the two disagreeing, and the next
+      // metadata refresh would have taken the adopted document away again.
       const roots = record(project).documentRoots || []
       if (roots.length && !roots.some(root => (root.path || root) === tracked.path)) {
-        bindSource(project, item.sourceDir, { documentRoots: [...roots, { path: tracked.path, format: 'markdown' }] })
+        const wanted = [...roots, { path: tracked.path, format: 'markdown' }]
+        const declared = typeof declareDocumentRoots === 'function'
+          ? await declareDocumentRoots({ project, documentRoots: wanted })
+          : null
+        bindSource(project, item.sourceDir, { documentRoots: Array.isArray(declared) && declared.length ? declared : wanted })
       }
       // A staged addition outside the old closure has no watcher event. The
       // click must submit it explicitly and return that transaction's result.

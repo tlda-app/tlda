@@ -112,15 +112,18 @@ tlda project add supplement.tex
 
 It does three things, in this order. If the file is present but untracked it
 runs `git add` on it, which is what puts the file in the next submitted
-revision — the daemon submits tracked changes only. It then appends the file to
-the project's document roots, which is what makes the server render it as a
-document of the project; the existing roots, their order and their formats are
-untouched. Then it submits, so the document is in the project when the command
-returns.
+revision — the daemon submits tracked changes only. It then adds the file to
+the project's document roots on the server, which is what makes the server
+render it as a document of the project; the existing roots, their order and
+their formats are untouched. The daemon on your machine takes its list of
+documents from the server's record, so the two cannot disagree. Then it
+submits, so the document is in the project when the command returns.
 
-The order is not cosmetic: a declared document root that is not in the settled
-tree stops the project syncing, and it does so quietly, so the file is staged
-before it is declared.
+If you later delete a document's file, it stops being a document on the next
+save: the project's other documents keep syncing and building. If none of a
+project's documents is left on its branch, the save is refused, and the editor,
+the project's sync health and the build card all say why. Restoring a document
+file, or committing the project's document, ends it.
 
 **The project keeps the branch and history it already has.** Nothing is
 unlinked, nothing is reseeded, and `tlda/<project>` does not move. Running the

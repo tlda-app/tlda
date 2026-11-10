@@ -1994,17 +1994,20 @@ async function cmdProjectAdd() {
   // `--from` refuses a file that is already in the tree, which is exactly the
   // state a retry would find. Resubmitting is, and it is the step that flakes,
   // so the retry goes around it and nothing else.
+  // The server's record of the project's documents is the authority; the
+  // daemon's binding follows it. So the new roots are written to the server
+  // first, and the binding is given exactly the list the server then holds.
+  // Writing only the local binding, as this used to, let the two disagree: a
+  // root the server never heard of, later deleted, stopped every settle.
+  const recorded = (project.documentRoots || []).map(root => typeof root === 'string' ? root : root?.path).filter(Boolean)
+  if (recorded.length && addedRoots.some(root => !recorded.includes(root))) {
+    await api('POST', '/api/projects', { name, relink: true, documentRoots: [...new Set([...recorded, ...addedRoots])] })
+  }
   const linked = await finishCliOperation('project add submission', async () => {
     const projectMetadata = await api('GET', `/api/projects/${encodeURIComponent(name)}`)
-    // A linked checkout can select only part of its branch. Explicitly adding
-    // a document extends that local selection so settle includes the new root.
-    // An empty selection already discovers the branch's documents.
-    const bindingsFile = join(CONFIG_DIR, `source-bindings${DAEMON_WORLD_SUFFIX}.json`)
-    const selection = existsSync(bindingsFile)
-      ? JSON.parse(readFileSync(bindingsFile, 'utf8'))[name]?.documentRoots
-      : null
-    const documentRoots = Array.isArray(selection) && selection.length
-      ? [...new Set([...selection.map(root => typeof root === 'string' ? root : root.path), ...addedRoots])]
+    const declared = (projectMetadata?.project || projectMetadata)?.documentRoots
+    const documentRoots = Array.isArray(declared) && declared.length
+      ? declared.map(root => typeof root === 'string' ? root : root.path)
       : null
     return callLocalDaemonLifecycle('project-source-link', {
       project: name,
