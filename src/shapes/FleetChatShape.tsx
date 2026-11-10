@@ -6997,7 +6997,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
   }
 
-  const deadTargetAgent = useMemo(() => {
+  const listDeadTargetAgent = useMemo(() => {
     for (const label of sendTargets) {
       const agent = resolveTargetAgent(label, agents)
       if (agent?.dead) {
@@ -7014,6 +7014,46 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
     return null
   }, [sendTargets, agents, resolveTargetAgent, agentRouteName, agentDisplayName])
+  // The agent list a page holds is the server's ALIVE page, so a dead target
+  // usually has no row here at all, and the memo above cannot see it. On
+  // 2026-11-10 prec-scribe was killed from its own chat; the page refreshed
+  // its list, the row vanished, the "is dead / reanimate?" notice never
+  // rendered, and the collaborator in that chat had no way back. When a target
+  // resolves to nothing in the list, ask the server for it by name: a dead
+  // answer with no live namesake is the reanimate target.
+  const [resolvedDeadTarget, setResolvedDeadTarget] = useState<null | { id: string; name: string }>(null)
+  const unresolvedTargetsKey = useMemo(
+    () => (agents.length > 0 ? sendTargets.filter(label => !resolveTargetAgent(label, agents)).join('\u0000') : ''),
+    [sendTargets, agents, resolveTargetAgent],
+  )
+  useEffect(() => {
+    if (listDeadTargetAgent || !unresolvedTargetsKey) {
+      setResolvedDeadTarget(null)
+      return
+    }
+    let live = true
+    ;(async () => {
+      for (const label of unresolvedTargetsKey.split('\u0000')) {
+        try {
+          const found: any = await fleetEphemeral('resolve-agent', { agent: label })
+          const agent = found?.agent
+          if (!agent?.dead) continue
+          const name = agentRouteName(agent)
+          if (name && agents.some((a: any) => !a.dead && agentRouteName(a) === name)) continue
+          if (live) setResolvedDeadTarget({ id: agent.id, name: agentDisplayName(agent) || agent.id.replace('fleet:', '') })
+          return
+        } catch {
+          // Unresolvable by this label; try the next one.
+        }
+      }
+      if (live) setResolvedDeadTarget(null)
+    })()
+    return () => { live = false }
+    // `agents` is read for the namesake check only; the key already changes
+    // whenever a target gains or loses a row.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unresolvedTargetsKey, listDeadTargetAgent?.id])
+  const deadTargetAgent = listDeadTargetAgent ?? resolvedDeadTarget
   const [reanimateStatus, setReanimateStatus] = useState<null | { agentId: string; state: 'pending' | 'queued' | 'error'; message?: string }>(null)
   useEffect(() => {
     setReanimateStatus(current => (
