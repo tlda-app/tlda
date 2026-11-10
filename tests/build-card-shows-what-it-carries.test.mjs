@@ -21,7 +21,7 @@ const card = chat.slice(
 
 test('the renderer reads every field the server puts on a build card', () => {
   const sent = server
-    .slice(server.indexOf("if (event?.type === 'build-card'"), server.indexOf("const subs = new Set("))
+    .slice(server.indexOf("if (event?.type === 'build-card'"), server.indexOf("const subs = buildCardRecipients("))
     .match(/^\s{6}(\w+)[,:]/gm)
     .map(line => line.trim().replace(/[,:]$/, ''))
   // Both spellings: the metadata object writes some fields `name: value` and

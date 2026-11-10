@@ -33,6 +33,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // First import: takes the broker password out of process.env before any other
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
+import { buildCardRecipients, UNATTRIBUTED_BUILD_CARD_AGENT } from './lib/build-card-recipients.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
 import { agentRowToSend, changedDaemonCapabilities, createOutageRowLedger, createRoutedDaemonKeys, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
@@ -3852,19 +3853,16 @@ onGlobalEvent(async (event) => {
     }
 
     // Address the card to the agent whose edit triggered this build (resolved by
-    // the daemon at proposal time — robust, no time-window cross-reference)
-    // plus any monitor subscribers. recentDocAgents was dropped: it required an
-    // exact abspath+window match against build files and resolved empty in
-    // practice, so build cards were never created at all.
-    const subs = new Set(await tldaFeedback.subscribers(docName))
-    if (editedBy) subs.add(editedBy)
-    // A build card is the record of what an agent did to a document the owner
-    // wrote, so it is addressed to him as well as to the agent. His earlier
-    // ruling was the opposite — he did not want to be an addressee — and he
-    // reversed it on 2026-09-12: "I am fine being an addressee." Addressing him
-    // is what puts the card in front of him whatever pane he has open, rather
-    // than only in a chat that happens to be filtered on that one agent.
-    subs.add(SERVER_OWNER_ID)
+    // the daemon at proposal time) plus any monitor subscribers; an unattributed
+    // save goes to the app lane. Never to an owner address: see
+    // build-card-recipients.mjs for his ruling.
+    const appLane = editedBy ? null : await fleetStore.findAgent(UNATTRIBUTED_BUILD_CARD_AGENT)
+    if (!editedBy && !appLane) console.warn(`[build:${docName}@${hash}] no saver recorded and no ${UNATTRIBUTED_BUILD_CARD_AGENT} agent to address the card to`)
+    const subs = buildCardRecipients({
+      subscribers: await tldaFeedback.subscribers(docName),
+      editedBy,
+      appLaneAgentId: appLane?.id || null,
+    })
 
     for (const agentId of subs) {
       await fleetStore.chat('fleet:tlda', agentId, text, metadata)
