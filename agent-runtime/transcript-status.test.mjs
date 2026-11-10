@@ -55,6 +55,23 @@ test('cold prefix and live tail use one extractor state without replaying activi
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
+test('a record holding U+2028 or U+2029 is one record, not two halves that fail to parse', async () => {
+  // JSON allows both separators unescaped inside a string; readline breaks a
+  // line at them. A Codex transcript quoting a textbook held one, and its tail
+  // failed to start on every retry, so the agent could never be confirmed idle.
+  const dir = await mkdtemp(path.join(tmpdir(), 'transcript-status-'))
+  const jsonlPath = path.join(dir, 'session.jsonl')
+  const quoted = codex('response_item', { type: 'message', content: 'chapter 4.4-4.5\u2028\u2029section 6' })
+  const bytes = [open, quoted, close].map(JSON.stringify).join('\n') + '\n'
+  assert.ok(bytes.includes('\u2028') && bytes.includes('\u2029'))
+  const w = { jsonlPath, harnessKind: 'codex', sessionId: 'one', claudeStatusState: createClaudeStatusState(), transcriptStatusState: createTranscriptStatusState() }
+  try {
+    await writeFile(jsonlPath, bytes)
+    await primeTranscriptStatus(w, Buffer.byteLength(bytes))
+    assert.equal(w.transcriptStatusState.completed, true)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
 test('Muse closes only its own completed run with all intents and tasks settled', () => {
   const muse = createMuseStatusState(), state = createTranscriptStatusState()
   const read = (payload_type, payload) => applyTranscriptStatusFacts(state,

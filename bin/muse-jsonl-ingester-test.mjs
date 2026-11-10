@@ -461,3 +461,21 @@ test('muse history surfaces an unreadable session file instead of skipping it', 
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('muse history reads a record holding U+2028 or U+2029 whole, and stops at its byte end', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'muse-history-separator-'))
+  const file = join(root, 'session.jsonl')
+  try {
+    const first = JSON.stringify({ n: 1, text: 'a b c' }) + '\r\n'
+    writeFileSync(file, first + JSON.stringify({ n: 2 }) + '\n' + JSON.stringify({ n: 3 }))
+    const read = async end => {
+      const records = []
+      for await (const record of readMuseJsonlRecords(file, { end })) records.push(record)
+      return records
+    }
+    assert.deepEqual(await read(Buffer.byteLength(first)), [{ n: 1, text: 'a b c' }])
+    assert.deepEqual((await read(null)).map(record => record.n), [1, 2, 3])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

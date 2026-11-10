@@ -8,7 +8,6 @@ import path from 'path'
 import fs from 'fs'
 import { createHash } from 'crypto'
 import { PassThrough } from 'stream'
-import { createInterface } from 'readline'
 import { pathToFileURL } from 'url'
 import chokidar from 'chokidar'
 import Database from 'better-sqlite3'
@@ -392,13 +391,32 @@ function ackJobBatch(msg) {
   else waiter.reject(new Error(msg.error || 'parent rejected job batch'))
 }
 
+// The lines of a utf8 JSONL stream, split at '\n' alone. readline also breaks
+// at U+2028 and U+2029, which JSON allows unescaped inside a string, so it cut
+// such a record in two: priming refused the whole transcript (a Codex agent
+// quoting a textbook could never be confirmed idle, measured 2026-11-10, 1,447
+// failed tail starts), and the backfill and Muse walks dropped the record.
+export async function *jsonlTextLines(input) {
+  let pending = []
+  for await (const chunk of input) {
+    let start = 0
+    let end
+    while ((end = chunk.indexOf('\n', start)) !== -1) {
+      pending.push(chunk.slice(start, end))
+      const line = pending.join('')
+      pending = []
+      yield line.endsWith('\r') ? line.slice(0, -1) : line
+      start = end + 1
+    }
+    if (start < chunk.length) pending.push(chunk.slice(start))
+  }
+  if (pending.length) yield pending.join('')
+}
+
 async function readJsonlLines(filePath, onRecord) {
-  const rl = createInterface({
-    input: fs.createReadStream(filePath, { encoding: 'utf8' }),
-    crlfDelay: Infinity,
-  })
+  const input = fs.createReadStream(filePath, { encoding: 'utf8' })
   let count = 0
-  for await (const line of rl) {
+  for await (const line of jsonlTextLines(input)) {
     if (!line.trim()) continue
     let parsed
     try { parsed = JSON.parse(line) } catch (e) {
@@ -465,26 +483,18 @@ const yieldToEventLoop = () => new Promise(resolve => setImmediate(resolve))
 export async function *readMuseJsonlRecords(filePath, { end = null } = {}) {
   if (end === 0) return
   const input = fs.createReadStream(filePath, { encoding: 'utf8', ...(end != null ? { end: end - 1 } : {}) })
-  const rl = createInterface({ input, crlfDelay: Infinity })
-  // readline's async iterator ends when its input is destroyed; without this
-  // the open/read failure it ends on would be silent, and an 'error' with no
-  // listener would throw uncaught instead. Either way the job must fail
-  // visibly, as it did when this was a readFileSync.
-  let inputError = null
-  input.on('error', e => { inputError ??= e })
+  // Iterating the stream itself rejects on an open or read failure, so the job
+  // fails visibly, as it did when this was a readFileSync.
   try {
-    for await (const line of rl) {
-      if (inputError) throw inputError
+    for await (const line of jsonlTextLines(input)) {
       if (!line.trim()) continue
       let record
       try { record = JSON.parse(line) } catch { continue }
       yield record
     }
   } finally {
-    rl.close()
     input.destroy()
   }
-  if (inputError) throw inputError
 }
 
 async function collectMuseSessionAttribution(jsonlPath, { end = null } = {}) {
@@ -961,12 +971,9 @@ function startWatch(msg) {
 export async function primeTranscriptStatus(w, end) {
   if (!(end > 0) || !['claude', 'codex', 'muse'].includes(w.harnessKind)) return
   const input = fs.createReadStream(w.jsonlPath, { end: end - 1, encoding: 'utf8' })
-  const lines = createInterface({ input, crlfDelay: Infinity })
-  let failure = null
-  input.on('error', error => { failure = error; lines.close() })
   let count = 0
   try {
-    for await (const line of lines) {
+    for await (const line of jsonlTextLines(input)) {
       if (w.stopped) return
       if (!line.trim()) continue
       const record = JSON.parse(line)
@@ -976,9 +983,7 @@ export async function primeTranscriptStatus(w, end) {
       applyTranscriptStatusFacts(w.transcriptStatusState, facts)
       if (++count % 500 === 0) await yieldToEventLoop()
     }
-    if (failure) throw failure
   } finally {
-    lines.close()
     input.destroy()
   }
 }
