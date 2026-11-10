@@ -8240,6 +8240,10 @@ function FleetChatInner({ shape }: { shape: any }) {
               <span>{deadTargetAgent.name} is dead</span>
               <span
                 className={'fleet-dead-reanimate' + (reanimateStatus?.state === 'pending' ? ' is-pending' : '')}
+                // Without this the canvas takes pointer capture on pointerdown,
+                // the pointerup lands on .tl-canvas, and onPointerUp below never
+                // runs: on 2026-11-10 a click on "reanimate?" sent nothing.
+                onPointerDown={stopEventPropagation}
                 // text <span>: onPointerUp so a finger/stylus tap fires (no
                 // synthesized click on touch); pointerup covers mouse too.
                 onPointerUp={(e) => {
