@@ -39,6 +39,7 @@ import { sortChatMessagesChronologically } from '../fleet/chat-ordering.mjs'
 import { activityPreambleDoc } from '../fleet/activity-preamble.mjs'
 // @ts-ignore — vanilla JS module
 import { renderActivityGroup, renderThreadRows, scheduleTimeLabel, waitingElapsedLabel } from '../fleet/activity-render.mjs'
+import { foldToolCompletions } from '../fleet/activity-duplicate.mjs'
 import { projectViewResults, activityRenderCacheIdentity } from '../fleet/view-result.mjs'
 // @ts-ignore — vanilla JS module
 import { highlightSyntax, langFromFilePath, renderMarkdown as renderMarkdownUtil } from '../fleet/utils.mjs'
@@ -4093,7 +4094,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       filterKey,
       bufferKey: chatEventBufferKey,
     })
-    return projectViewResults(sorted)
+    return foldToolCompletions(projectViewResults(sorted))
   }, [events, quietDmTraffic])
   const chatMessagesRef = useRef(chatMessages)
   chatMessagesRef.current = chatMessages

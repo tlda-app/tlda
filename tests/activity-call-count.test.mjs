@@ -58,3 +58,12 @@ test('rows with no status behave as before — nothing depends on it being prese
   ])
   assert.equal(rows[0]._count, 2)
 })
+
+// Skip, 2026-11-10 (chat#10307688): interleaved calls drew every call twice.
+// The records of one call share its id; they fold into one row even when
+// another call's record lies between them.
+test('interleaved records of two calls draw two rows, not four', () => {
+  const rec = (name, id, status) => ({ _toolName: name, _toolArg: '', _toolInput: { a: 1 }, _toolCallId: id, _toolStatus: status })
+  const rows = dedupTools([rec('tlda/report', 'r1', 'started'), rec('Skill', 's1', 'started'), rec('tlda/report', 'r1', 'completed'), rec('Skill', 's1', 'completed')])
+  assert.deepEqual(rows.map(r => [r._toolName, r._toolStatus, r._count]), [['tlda/report', 'completed', 1], ['Skill', 'completed', 1]])
+})

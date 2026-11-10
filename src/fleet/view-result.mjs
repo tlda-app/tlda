@@ -52,6 +52,9 @@ export function activityRenderCacheIdentity(item) {
   const id = item._dbId ?? item._tempId ?? `${item.from}:${item.timestamp}:${item.text || ''}`
   // A completed view keeps its originating row id. Its pixels/text, unlike
   // its identity, change when the already-visible mailbox result arrives.
-  return item._viewMailboxId ? JSON.stringify([id, item._viewMailboxId, item._toolStatus,
-    item._prettyResult, item._inlineAttachments]) : String(id)
+  if (item._viewMailboxId) return JSON.stringify([id, item._viewMailboxId, item._toolStatus,
+    item._prettyResult, item._inlineAttachments])
+  // A row a later record of the same call was folded into (activity-duplicate.mjs)
+  // changes when that record arrives.
+  return item._foldedRecords ? JSON.stringify([id, item._foldedRecords, item._toolStatus]) : String(id)
 }

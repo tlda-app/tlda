@@ -1142,6 +1142,17 @@ export function dedupTools(toolItems) {
         continue
       }
     }
+    // The same call's later record, not adjacent because calls interleave: fold
+    // it into the row for that call rather than drawing the call twice.
+    const sameCall = t._toolCallId ? result.find(r => r._toolCallId === t._toolCallId) : null
+    if (sameCall) {
+      if (t._toolStatus === 'completed' && sameCall._toolStatus !== 'completed') {
+        sameCall._toolStatus = 'completed'
+        if (t._toolDuration != null) sameCall._toolDuration = t._toolDuration
+      }
+      mergePrettyResultOntoHost(sameCall, t)
+      continue
+    }
     if (prev && prev._key === key) {
       // One call, not two. Every tool call is recorded when it starts and again
       // when its result lands, with the same name and the same arguments, so
