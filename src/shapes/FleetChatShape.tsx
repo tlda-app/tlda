@@ -7026,6 +7026,11 @@ function FleetChatInner({ shape }: { shape: any }) {
     () => (agents.length > 0 ? sendTargets.filter(label => !resolveTargetAgent(label, agents)).join('\u0000') : ''),
     [sendTargets, agents, resolveTargetAgent],
   )
+  // The namesake check reads the list through a ref: the key above already
+  // changes whenever a target gains or loses a row, and keying the lookup on
+  // the whole list would re-ask the server on every roster tick.
+  const deadLookupAgentsRef = useRef(agents)
+  deadLookupAgentsRef.current = agents
   useEffect(() => {
     if (listDeadTargetAgent || !unresolvedTargetsKey) {
       setResolvedDeadTarget(null)
@@ -7039,7 +7044,7 @@ function FleetChatInner({ shape }: { shape: any }) {
           const agent = found?.agent
           if (!agent?.dead) continue
           const name = agentRouteName(agent)
-          if (name && agents.some((a: any) => !a.dead && agentRouteName(a) === name)) continue
+          if (name && deadLookupAgentsRef.current.some((a: any) => !a.dead && agentRouteName(a) === name)) continue
           if (live) setResolvedDeadTarget({ id: agent.id, name: agentDisplayName(agent) || agent.id.replace('fleet:', '') })
           return
         } catch {
@@ -7049,10 +7054,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (live) setResolvedDeadTarget(null)
     })()
     return () => { live = false }
-    // `agents` is read for the namesake check only; the key already changes
-    // whenever a target gains or loses a row.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unresolvedTargetsKey, listDeadTargetAgent?.id])
+  }, [unresolvedTargetsKey, listDeadTargetAgent, agentRouteName, agentDisplayName])
   const deadTargetAgent = listDeadTargetAgent ?? resolvedDeadTarget
   const [reanimateStatus, setReanimateStatus] = useState<null | { agentId: string; state: 'pending' | 'queued' | 'error'; message?: string }>(null)
   useEffect(() => {

@@ -10690,7 +10690,22 @@ async function dispatchFleetWsMessage(ws, msg) {
       // not observed that — it has observed that it asked. The daemon's next
       // status batch establishes the parent's liveness and reconciles them from
       // it, with provenance.
-      const killEvent = { type: 'kill-session', from: SERVER_OWNER_ID, to: agent.id, text: `Killed ${agent.friendly_name || agent.id}` }
+      //
+      // The event names who asked. Every browser and agent kill arrives here
+      // over a logged-in connection, and until 2026-11-10 the event was
+      // stamped with the server's own identity, so the chat card said the
+      // server (dhirsh3 on the iMac) had killed an agent a collaborator had
+      // killed by accident, and nobody could tell from the record. Skip:
+      // "that's stupid". The operation ledger already held the sender; the
+      // event now does too.
+      const requester = ws._tldaAgentId || null
+      const killEvent = {
+        type: 'kill-session',
+        from: requester || SERVER_OWNER_ID,
+        to: agent.id,
+        text: `Killed ${agent.friendly_name || agent.id}`,
+        ...(requester ? { metadata: { requested_by: requester } } : {}),
+      }
       await fleetStore.share(killEvent)
       // Pass the id, like the HTTP kill-session path — a no-arg broadcast
       // queues nothing and the death never reaches browsers.
