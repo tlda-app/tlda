@@ -1,5 +1,5 @@
 // The agent-facing account of a human's presence, refreshed into the agent's
-// context by its harness hooks (bin/claude-status-hook.mjs) so the agent does
+// context by its harness hooks (server/lib/agent-hook.mjs) so the agent does
 // not reconstruct whether he is around from the last message it saw.
 //
 // One line, e.g.

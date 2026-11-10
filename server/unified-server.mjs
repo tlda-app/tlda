@@ -170,6 +170,8 @@ import { buildRuntimeStatus } from './lib/runtime-status.mjs'
 import { createAgentRuntimeStatusStore, RUNTIME_KIND, RUNTIME_STATUS } from './lib/agent-runtime-status.mjs'
 import { createHumanPresenceTracker } from './lib/human-presence.mjs'
 import { createPresenceContext } from './lib/presence-context.mjs'
+import { createAgentHookHandler, PRESENCE_HOOK_EVENTS, PRESENCE_FORCED_HOOK_EVENTS } from './lib/agent-hook.mjs'
+import { pendingNativeSubagentNotifications } from './lib/native-subagent-notifications.mjs'
 import { resolveSpawnMachine, SPAWN_MACHINE_PREF_KEY } from './lib/spawn-routing.mjs'
 import { admitNeverJoinedVerdict, notifyOwningDaemonOfFailure } from './lib/never-joined-admission.mjs'
 import { announceDeadIdentityLogin, deadIdentityRefusal } from './lib/dead-identity-login.mjs'
@@ -5322,8 +5324,9 @@ async function emitSkillDismissCard(agentId, dismissed, reason) {
 }
 
 // ---------- Hook status triggers ----------
-// Claude hooks (PreToolUse / Stop / StopFailure, installed in
-// agent-launch/harness/claude.mjs) POST here via bin/claude-status-hook.mjs.
+// Sessions launched before /api/fleet/agent-hook (below) run a node hook
+// script from their release directory that POSTs here; this route serves them
+// until they restart, then goes.
 // Hook bodies are evidence addressed to the daemon, not to this server. The
 // body crosses untouched — activity, tool and event name are never read
 // here — and the owning daemon admits it to its machines, which emit the
@@ -5338,10 +5341,46 @@ async function emitSkillDismissCard(agentId, dismissed, reason) {
 // agent as context. Only an authenticated caller gets it. Turn start and
 // session start carry no activity edge, are not forwarded, and always get the
 // line; a tool call gets it only when it changed.
-// Only these events take the line as context; a Stop hook's context is
-// feedback that would start another turn, so Stop never gets one.
-const PRESENCE_HOOK_EVENTS = new Set(['UserPromptSubmit', 'SessionStart', 'PreToolUse'])
-const PRESENCE_FORCED_HOOK_EVENTS = new Set(['UserPromptSubmit', 'SessionStart'])
+
+// Every harness hook posts here with curl, straight from the hook command
+// (agent-launch/harness/agent-hook-command.mjs): the raw hook payload in, the
+// harness's stdout out (server/lib/agent-hook.mjs). The hook prints whatever
+// this returns, so every failure answers with an empty body and is logged
+// here instead of reaching the agent's terminal. /api/fleet/hook-status above
+// serves sessions launched before this endpoint, until they restart.
+const handleAgentHook = createAgentHookHandler({
+  forwardEvidence: async evidence => {
+    const { seat } = await agentRouteOrError(await fleetStore.getAgent?.(evidence.agent_id))
+    if (!seat) throw new Error('agent has no daemon route')
+    return sendDaemonEphemeral(seat.daemon_key, 'hook-evidence', evidence)
+  },
+  presenceLineFor: (agentId, options) => presenceContext.lineFor(agentId, options),
+  nativeNotificationsFor: async agentId => pendingNativeSubagentNotifications({
+    fleetStore,
+    sendDaemonEphemeral,
+    seatFor: async () => (await agentRouteOrError(await fleetStore.getAgent?.(agentId))).seat || null,
+  }, agentId),
+})
+
+app.post('/api/fleet/agent-hook', async (req, res) => {
+  const agentId = typeof req.query.agent === 'string' ? req.query.agent : null
+  try {
+    if (!agentId || !fleetStore || !req.body || typeof req.body !== 'object') { res.status(204).end(); return }
+    const agent = await fleetStore.getAgent?.(agentId)
+    if (!agent || agent.dead) { res.status(204).end(); return }
+    const out = await handleAgentHook({
+      agentId,
+      event: req.body,
+      presenceOnly: req.query.mode === 'presence-only',
+      authenticated: !!resolveIdentity(extractToken(req)),
+    })
+    if (out) res.type('application/json').send(out)
+    else res.status(204).end()
+  } catch (error) {
+    console.error(`agent-hook failed: agent=${agentId} error=${error?.message || error}`)
+    res.status(204).end()
+  }
+})
 
 app.post('/api/fleet/hook-status', async (req, res) => {
   const agentId = typeof req.body?.agent_id === 'string' ? req.body.agent_id : null

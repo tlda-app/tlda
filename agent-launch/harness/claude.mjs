@@ -1,7 +1,6 @@
 import fs from 'fs'
 import { execFile } from 'child_process'
 import path from 'path'
-import { fileURLToPath } from 'url'
 import { promisify } from 'util'
 import { resolveTranscript } from '../../agent-runtime/resolve-transcript.mjs'
 import { ledgerSessionId } from '../../agent-runtime/ledger-session-tail.mjs'
@@ -16,12 +15,13 @@ import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { SYSTEM_MARKER } from '../../shared/terminal-system-markers.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
 import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
+import { agentHookCommand, writeHookAuthHeader } from './agent-hook-command.mjs'
 
 // Marked as a system message: the daemon types this into the terminal at spawn,
 // and an unmarked line there reads back as something Skip typed — 328 rows of
 // this prompt are stored in his history as him.
 const LOGIN_PROMPT = `${SYSTEM_MARKER} Call login() with the tlda MCP server. Then call inbox() to check for a pending task.`
-const FENCE_TMP_ROOT = '/tmp/tlda-fence-env'
+export const FENCE_TMP_ROOT = '/tmp/tlda-fence-env'
 const execFileP = promisify(execFile)
 
 function sq(value) {
@@ -179,53 +179,47 @@ export function buildCmd({
     parts.push(`TLDA_NODE_DNS_ALIAS_ADDR=${sq(dnsAlias.address)}`)
   }
   parts.push('claude')
-  const notificationHook = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/native-subagent-notification-hook.mjs')
-  const statusHook = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/claude-status-hook.mjs')
-  // Status hooks (PreToolUse / Stop / StopFailure) report into the daemon's
-  // machines, which the pane scrape also feeds (via server
-  // /api/fleet/hook-status, forwarded untouched): authoritative where they
-  // fire, silent where they don't. PermissionDenied is deliberately not
-  // installed: permission
-  // state is continuously observable in the pane and only transition-visible
-  // to a hook, so the pane owns it. On UserPromptSubmit and SessionStart the
-  // status hook carries no activity edge; it fetches the presence line
-  // (server/lib/presence-context.mjs) and hands it to the agent as context.
-  // PreToolUse, Stop and StopFailure run in the background: PreToolUse must
-  // never hold up the tool, and its presence line still reaches the agent
-  // before its next request; Stop and StopFailure print nothing, and the turn
-  // need not wait on their posts. Each post carries the time its hook observed
-  // the event, and the daemon orders hook evidence by that time, so a late
-  // Stop cannot override the next turn's edge.
+  // Every hook is one curl to the server's /api/fleet/agent-hook
+  // (agent-hook-command.mjs, server/lib/agent-hook.mjs). The status edges
+  // (PreToolUse / Stop / StopFailure) reach the daemon's machines, which the
+  // pane scrape also feeds: authoritative where they fire, silent where they
+  // don't. PermissionDenied is deliberately not installed: permission state
+  // is continuously observable in the pane and only transition-visible to a
+  // hook, so the pane owns it. SessionStart, UserPromptSubmit and PreToolUse
+  // bring back the presence line (server/lib/presence-context.mjs), and
+  // UserPromptSubmit the native-subagent delivery obligations. PreToolUse,
+  // Stop and StopFailure run in the background: a tool or the end of a turn
+  // never waits on them, and PreToolUse's line still reaches the agent before
+  // its next request.
   //
-  // Each hook starts node and opens a fresh TLS connection. On the Mini under
-  // load (load average near 30, 2026-11-09) that took more than 5 s, and Claude
-  // printed a timeout notice in every agent's terminal on every notification.
-  // The scripts bound their own request (2 s) and exit 0 silently on failure;
-  // this limit only has to cover starting the process.
-  const statusHookEntry = ({ async = false, timeout = HOOK_TIMEOUT_SECONDS } = {}) => ({
+  // curl bounds its own request at 2 s, inside the prompt hook's 3 s limit
+  // (PROMPT_HOOK_TIMEOUT_SECONDS); the other hooks keep HOOK_TIMEOUT_SECONDS.
+  const hookCommand = agentHookCommand({
+    api,
+    fleetId,
+    dnsAlias,
+    headerFile: fleetId ? writeHookAuthHeader(FENCE_TMP_ROOT) : null,
+  })
+  const hookEntry = ({ async = false, timeout = HOOK_TIMEOUT_SECONDS } = {}) => ({
     matcher: '',
     hooks: [{
       type: 'command',
-      command: `${process.execPath} ${statusHook}`,
+      command: hookCommand,
       timeout,
       ...(async ? { async: true } : {}),
     }],
   })
-  parts.push(`--settings ${sq(JSON.stringify({
-    hooks: {
-      UserPromptSubmit: [{
-        hooks: [{
-          type: 'command',
-          command: `${process.execPath} ${notificationHook}`,
-          timeout: PROMPT_HOOK_TIMEOUT_SECONDS,
-        }],
-      }, statusHookEntry({ timeout: PROMPT_HOOK_TIMEOUT_SECONDS })],
-      SessionStart: [statusHookEntry()],
-      PreToolUse: [statusHookEntry({ async: true })],
-      Stop: [statusHookEntry({ async: true })],
-      StopFailure: [statusHookEntry({ async: true })],
-    },
-  }))}`)
+  if (hookCommand) {
+    parts.push(`--settings ${sq(JSON.stringify({
+      hooks: {
+        UserPromptSubmit: [hookEntry({ timeout: PROMPT_HOOK_TIMEOUT_SECONDS })],
+        SessionStart: [hookEntry()],
+        PreToolUse: [hookEntry({ async: true })],
+        Stop: [hookEntry({ async: true })],
+        StopFailure: [hookEntry({ async: true })],
+      },
+    }))}`)
+  }
   appendLaunchFlags(parts, effectiveHarnessOptions)
   parts.push(`--mcp-config ${sq(JSON.stringify(mcpConfig({ env: { ...env, ...launchEnv, TLDA_ENV: configName }, permissionGrant })))}`)
   if (resumeId) parts.push(`--resume ${sq(resumeId)}`)

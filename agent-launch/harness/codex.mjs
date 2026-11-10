@@ -2,7 +2,6 @@ import fs from 'fs'
 import { execFile } from 'child_process'
 import os from 'os'
 import path from 'path'
-import { fileURLToPath } from 'url'
 import { promisify } from 'util'
 import { ledgerSessionId } from '../../agent-runtime/ledger-session-tail.mjs'
 import {
@@ -13,7 +12,8 @@ import {
 } from '../../agent-runtime/resolve-transcript.mjs'
 import { activeEnvName, gitAuthorEnv } from '../identity.mjs'
 import { resolveCodexModel, resolveCodexModelSelection } from '../models.mjs'
-import { HOOK_TIMEOUT_SECONDS, PROMPT_HOOK_TIMEOUT_SECONDS, loginPrompt } from './claude.mjs'
+import { FENCE_TMP_ROOT, HOOK_TIMEOUT_SECONDS, PROMPT_HOOK_TIMEOUT_SECONDS, loginPrompt } from './claude.mjs'
+import { agentHookCommand, writeHookAuthHeader } from './agent-hook-command.mjs'
 import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
@@ -255,16 +255,27 @@ export function buildCmd({
   // A release notification is interactive and can stop a fresh mint before it
   // logs in, leaving a live tmux session with no attachable daemon route.
   parts.push(`-c ${sq('check_for_update_on_startup=false')}`)
-  const notificationHook = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/native-subagent-notification-hook.mjs')
-  parts.push('--dangerously-bypass-hook-trust')
-  parts.push(`-c ${sq(`features.hooks=true`)}`)
-  // The presence line (server/lib/presence-context.mjs) reaches Codex through
-  // the same hook script Claude uses, in its presence-only mode; PreToolUse
-  // runs in the background so it never holds up the tool.
-  const presenceHook = tomlBasicString(`${process.execPath} ${path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/claude-status-hook.mjs')} --presence-only`)
-  parts.push(`-c ${sq(`hooks.UserPromptSubmit=[{hooks=[{type="command",command=${tomlBasicString(`${process.execPath} ${notificationHook}`)},timeout=${PROMPT_HOOK_TIMEOUT_SECONDS}}]},{hooks=[{type="command",command=${presenceHook},timeout=${PROMPT_HOOK_TIMEOUT_SECONDS}}]}]`)}`)
-  parts.push(`-c ${sq(`hooks.SessionStart=[{hooks=[{type="command",command=${presenceHook},timeout=${HOOK_TIMEOUT_SECONDS}}]}]`)}`)
-  parts.push(`-c ${sq(`hooks.PreToolUse=[{hooks=[{type="command",command=${presenceHook},timeout=${HOOK_TIMEOUT_SECONDS},async=true}]}]`)}`)
+  // Hooks are one curl each to the server's /api/fleet/agent-hook
+  // (agent-hook-command.mjs), in presence-only mode: Codex status comes from
+  // other evidence, so these posts carry no activity edge and only bring back
+  // the presence line (server/lib/presence-context.mjs) and, at turn start,
+  // the native-subagent delivery obligations. PreToolUse runs in the
+  // background so it never holds up the tool.
+  const hookCommand = agentHookCommand({
+    api,
+    fleetId,
+    dnsAlias,
+    headerFile: fleetId ? writeHookAuthHeader(FENCE_TMP_ROOT) : null,
+    presenceOnly: true,
+  })
+  if (hookCommand) {
+    const hook = tomlBasicString(hookCommand)
+    parts.push('--dangerously-bypass-hook-trust')
+    parts.push(`-c ${sq(`features.hooks=true`)}`)
+    parts.push(`-c ${sq(`hooks.UserPromptSubmit=[{hooks=[{type="command",command=${hook},timeout=${PROMPT_HOOK_TIMEOUT_SECONDS}}]}]`)}`)
+    parts.push(`-c ${sq(`hooks.SessionStart=[{hooks=[{type="command",command=${hook},timeout=${HOOK_TIMEOUT_SECONDS}}]}]`)}`)
+    parts.push(`-c ${sq(`hooks.PreToolUse=[{hooks=[{type="command",command=${hook},timeout=${HOOK_TIMEOUT_SECONDS},async=true}]}]`)}`)
+  }
   const trustOverride = cprojectTrust(cwd)
   if (trustOverride) parts.push(trustOverride)
   if (resumeId) parts.push(`resume ${sq(resumeId)}`)
