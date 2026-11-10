@@ -3258,6 +3258,7 @@ async function runBotManager() {
   // added to bots.yaml is picked up without restarting this job — a plist whose
   // content does not mention any bot would otherwise be Unchanged by config apply.
   let announced = null
+  const missingBotScripts = new Map()
   for (;;) {
     let units
     try {
@@ -3293,6 +3294,19 @@ async function runBotManager() {
         }
         continue
       }
+      // A bot whose script is not there cannot start, and starting it anyway is
+      // a wake that crashes on load and is retried for five minutes, every five
+      // minutes: the teacher bot did that 13,356 times after its script moved
+      // on 2026-10-31. It is said once, per script path, and not started.
+      const script = resolveBotScriptForCli(unit.bot.script)
+      if (!existsSync(script)) {
+        if (missingBotScripts.get(unit.label) !== script) {
+          botManagerLog(`${unit.label}: not starting it: bots.yaml names its script as ${script}, and there is no file there`)
+          missingBotScripts.set(unit.label, script)
+        }
+        continue
+      }
+      missingBotScripts.delete(unit.label)
       botManagerLog(`${unit.label}: no live process — starting`)
       await startBot(unit)
       rememberBotCode(unit)

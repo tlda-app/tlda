@@ -36,6 +36,7 @@ function configure() {
     'models: {}',
     '',
   ].join('\n'))
+  writeFileSync(path.join(dir, 'probe-bot.mjs'), 'setInterval(() => {}, 1000)\n')
   writeFileSync(path.join(configDir, 'bots.yaml'), [
     'bots:',
     '  probe:',
@@ -206,6 +207,21 @@ test('a stale pidfile does not count as a live bot', async () => {
   const manager = startManager({ home, configDir })
   try {
     await waitFor(manager.read, /probe:test: no live process — starting/, 10_000)
+  } finally {
+    manager.child.kill('SIGKILL')
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a bot whose script is not there is not started, and that is said once', async () => {
+  const { dir, home, configDir } = configure()
+  rmSync(path.join(dir, 'probe-bot.mjs'))
+  const manager = startManager({ home, configDir })
+  try {
+    await waitFor(manager.read, /probe:test: not starting it: bots\.yaml names its script as .*probe-bot\.mjs, and there is no file there/, 10_000)
+    await settle(1000)
+    assert.doesNotMatch(manager.read(), /no live process — starting/)
+    assert.equal(manager.read().match(/not starting it/g).length, 1, 'said once, not every pass')
   } finally {
     manager.child.kill('SIGKILL')
     rmSync(dir, { recursive: true, force: true })
