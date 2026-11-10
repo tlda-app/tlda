@@ -168,7 +168,7 @@ test('a notification sent while the broker is down is held, recorded as accepted
   const receipt = sent.receipts.find(r => r.recipient === SLEEPER)
   assert.equal(receipt.delivery, 'accepted', `receipt: ${JSON.stringify(receipt)}`)
   assert.equal(receipt.wokeRecipient, 'no')
-  assert.match(receipt.reason, /^notification held since .*: the broker did not take it .*; it is sent when the broker is back$/)
+  assert.match(receipt.reason, /^notification held since .*: the broker did not take it .*\. It is sent again when the broker reconnects and every 15 s for up to 6 hours; you are told only if it is given up$/)
   const [eventId] = sent.event_ids
   assert.equal(storedDelivery(eventId).delivery, 'accepted', 'the stored record agrees')
   const symptomsBefore = rpcs.filter(r => r.op === 'notification-symptom' && r.params.agent_id === SLEEPER).length

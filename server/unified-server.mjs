@@ -128,7 +128,7 @@ import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireR
 import { mayUseFleetSocket, sendFleetPush } from './lib/fleet-socket-access.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
 import { createFleetBroker, proxyBrokerUpgrade } from './lib/fleet-broker.mjs'
-import { createHeldNotifications } from './lib/held-notifications.mjs'
+import { createHeldNotifications, heldNotificationTerms, HELD_NOTIFICATION_RETRY_MS } from './lib/held-notifications.mjs'
 import { startDaemonBrokerLink } from './lib/daemon-broker-link.mjs'
 import { createCliQueue, createRoutineFire } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
@@ -7699,7 +7699,6 @@ async function recordNotificationOutcome(item, change) {
 }
 
 // Notifications the broker did not take: server/lib/held-notifications.mjs.
-const HELD_NOTIFICATION_RETRY_MS = 15_000
 const heldNotifications = createHeldNotifications({
   keyFor: notificationMsgId,
   connected: () => !!fleetBroker?.connected(),
@@ -7715,6 +7714,8 @@ const heldNotifications = createHeldNotifications({
   onNotReleased: async (item, result, trigger) => {
     if (item.traceId) controlPlaneTraces.append({ trace_id: item.traceId, component: 'server', operation: 'notify.held', status: 'not-released', detail: { agent: item.agentId, held_since: item.heldAt, trigger, status: result?.status || null, reason: result?.reason || null } })
   },
+  tellSender: async ({ to, item, text }) => deliverTldaFeedbackChat({ from: 'fleet:tlda', to, text,
+    metadata: { source: 'held-notification', source_event_id: item.source?.sourceEventId || null, recipient: item.agentId, state: 'given-up', priority: 'important' } }),
 })
 const releaseHeldNotifications = trigger => heldNotifications.release(trigger)
 
@@ -10078,7 +10079,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       heldOutcomes.set(wake.to, {
         delivery: 'accepted',
         reason: result.status === 'notification-held'
-          ? `notification held since ${result.heldSince}: the broker did not take it (${result.error || result.reason}); it is sent when the broker is back`
+          ? heldNotificationTerms(result.heldSince, result.error || result.reason)
           : `notification not published: ${result.heldRefused || result.error || result.reason}`,
       })
     }
