@@ -24,7 +24,7 @@
  *
  * Usage:
  *   node cli/lib/deck-capture.mjs --server <base> --project <name>
- *     --deck-file <file> --source-file <qmd> --deck-sha <hex>
+ *     --deck-file <file> --deck-html <path> --source-file <qmd> --deck-sha <hex>
  *     --bridge-sha <hex> --walk-version <n>
  *     --source-revision <rev> --build-id <id>
  *     --slides <1-3,5> [--fragments <1-2>] --out <dir> [--timeout-ms N]
@@ -34,9 +34,12 @@
  * state's measured text and rule evidence without screenshotting it. The
  * build card's wrap check reads it; a reader that needs pixels never does.
  *
- * --deck-sha pins the served bytes the walk must run against; drift fails
- * the run. Revision labels ride into the manifest for humans; correctness
- * rides on the byte hash. --fragments narrows capture to 1-based frame
+ * --deck-html is the deck document exactly as the caller resolved it, and
+ * --deck-sha its hash. The page's requests for the deck document are answered
+ * with those bytes, so a rebuild served while the capture runs cannot change
+ * what the walk sees; the deck's figures and other files are still fetched
+ * live. Revision labels ride into the manifest for humans; correctness rides
+ * on the byte hash. --fragments narrows capture to 1-based frame
  * numbers within each requested slide; omitted captures every walked state
  * of the requested slides. A requested state the walk never reports fails
  * the run instead of shipping short.
@@ -100,6 +103,33 @@ export function slideCaptureClip(box, origin, viewport, where) {
   return clip
 }
 
+/**
+ * Whether a request or response URL is the deck document. The app addresses
+ * the clone's deck in either the raw or the segment-encoded spelling, with
+ * query parameters of its own; both spellings name the same output file.
+ */
+export function isDeckDocument(url, deckPaths) {
+  let pathname
+  try {
+    pathname = new URL(url).pathname
+  } catch {
+    return false
+  }
+  return deckPaths.some(p => pathname.endsWith(p))
+}
+
+/**
+ * Answer every request the page makes for the deck document with the bytes
+ * the caller resolved, whatever build the server holds by then.
+ */
+export async function servePinnedDeck(page, { deckPaths, html }) {
+  await page.route(url => isDeckDocument(url.href, deckPaths), route => route.fulfill({
+    status: 200,
+    contentType: 'text/html; charset=utf-8',
+    body: html,
+  }))
+}
+
 function arg(name, def = null) {
   const i = process.argv.indexOf(`--${name}`)
   if (i < 0) return def
@@ -122,6 +152,7 @@ async function main() {
   const server = arg('server')
   const project = arg('project')
   const deckFile = arg('deck-file')
+  const deckHtmlPath = arg('deck-html')
   const sourceFile = arg('source-file') || '(raw html deck: no qmd source)'
   const deckSha = arg('deck-sha')
   const bridgeSha = arg('bridge-sha')
@@ -140,7 +171,7 @@ async function main() {
   const viewportW = Number(arg('viewport-w', '1400'))
   const viewportH = Number(arg('viewport-h', '6200'))
   const dsf = Number(arg('dsf', '1'))
-  for (const [k, v] of Object.entries({ server, project, deckFile, deckSha, bridgeSha, slides: slidesSpec, out: outDir })) {
+  for (const [k, v] of Object.entries({ server, project, deckFile, deckHtml: deckHtmlPath, deckSha, bridgeSha, slides: slidesSpec, out: outDir })) {
     if (!v) fail(outDir, `missing --${k.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`)
   }
   if (!Number.isInteger(walkVersion)) fail(outDir, 'bad --walk-version')
@@ -169,25 +200,19 @@ async function main() {
   // on every subrequest including third-party origins.
   const { getRwToken } = await import(join(PROJECT_ROOT, 'shared', 'config.mjs'))
   const token = getRwToken()
-  const headers = token ? { Authorization: `Bearer ${token}` } : {}
 
-  // Pin metadata to the served bytes: fetch the deck HTML the walk will run
-  // against, verify its hash matches what the caller resolved (drift between
-  // resolve and capture fails honestly), and parse per-slide title/source
-  // lines from those same bytes. The URL is spelled by the shared helper so
-  // this prefetch addresses exactly what MCP-side resolve addressed.
-  const { sha256Hex, artifactIdFor, deckDocPath, deckDocUrl, pickOpaqueGround, renderedFrameText } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
-  const deckUrl = deckDocUrl(server, project, deckFile)
+  // Pin metadata and the walk to the bytes the caller resolved. Fetching
+  // the deck again here would read whatever build is served by now: with
+  // several authors saving, every save rebuilds and that fetch drifted.
+  const { sha256Hex, artifactIdFor, deckDocPath, pickOpaqueGround, renderedFrameText } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
   let deckHtml
   try {
-    const res = await fetch(deckUrl, { headers })
-    if (!res.ok) fail(outDir, `deck fetch ${res.status} for ${deckFile}`)
-    deckHtml = await res.text()
+    deckHtml = readFileSync(deckHtmlPath, 'utf8')
   } catch (e) {
-    fail(outDir, `deck fetch failed: ${e.message}`)
+    fail(outDir, `cannot read the resolved deck bytes at ${deckHtmlPath}: ${e.message}`)
   }
   if (sha256Hex(deckHtml) !== deckSha) {
-    fail(outDir, 'served deck changed between resolve and capture (byte drift); retry the view')
+    fail(outDir, `the deck bytes at ${deckHtmlPath} hash to ${sha256Hex(deckHtml)}, not the resolved --deck-sha ${deckSha}`)
   }
   const { parseRevealSlides } = await import(join(PROJECT_ROOT, 'server', 'lib', 'slides-parser.mjs'))
   const parsed = parseRevealSlides(deckHtml)
@@ -230,18 +255,17 @@ async function main() {
     })
     const appUrl = `${server.replace(/\/$/, '')}/?project=${encodeURIComponent(project)}&linearize=1&captureHold=1&captureSlides=${wanted.join(',')}&captureSlideMap=${encodeURIComponent(JSON.stringify(captureSlideMap))}${wantedFrames ? `&captureFrames=${wantedFrames.join(',')}` : ''}${token ? `&token=${encodeURIComponent(token)}` : ''}`
     // Pin pixels to the bytes that rendered them: record every response the
-    // page loads. The deck HTML responses must all equal the pinned prefetch
-    // hash (a rebuild between prefetch and load fails the run instead of
-    // labeling new pixels with old metadata); all other subresource bodies
-    // fold into the asset digest, which is observed-only — reported in the
+    // page loads. The deck HTML responses are answered from the resolved
+    // bytes, and the check after the walk confirms every one was; all other
+    // subresource bodies fold into the asset digest, which is observed-only — reported in the
     // manifest, never matched for reuse. Deck-document body reads are
     // tracked so the pin check below awaits the actual bytes that produced
     // the walk; asset reads stay fire-and-forget.
     // The clone iframe's request is addressed by the app, in either the raw
     // or the segment-encoded spelling; a deck-document response in either
     // spelling pins (both name the same output-relative file).
-    const deckPath = `/docs/${project}/${deckFile}`
-    const deckPathEncoded = deckDocPath(project, deckFile)
+    const deckPaths = [`/docs/${project}/${deckFile}`, deckDocPath(project, deckFile)]
+    await servePinnedDeck(page, { deckPaths, html: deckHtml })
     const deckHtmlBodies = []
     const deckBodyJobs = new Set()
     const assetHashes = []
@@ -255,7 +279,7 @@ async function main() {
       }
       if (url.pathname.startsWith('/api/')) return
       if (url.pathname === '/' || url.pathname === '/index.html') return
-      const isDeckDoc = url.pathname.endsWith(deckPath) || url.pathname.endsWith(deckPathEncoded)
+      const isDeckDoc = isDeckDocument(url.href, deckPaths)
       const job = (async () => {
         try {
           const body = Buffer.from(await resp.body())
@@ -500,7 +524,7 @@ async function main() {
     if (!walkSummary) throw new Error(`capture timed out waiting for the walk; last stage ${JSON.stringify(progress)}`)
 
     // Pin check: every deck HTML response the page actually rendered must
-    // equal the pinned prefetch bytes. None observed, or any drift, fails
+    // equal the resolved bytes. None observed, or any other bytes, fails
     // the run — pixels are never labeled with metadata from other bytes.
     // The walk finishing proves the clone document loaded, but its body()
     // read may still be in flight, so settle the TRACKED deck reads before
@@ -513,7 +537,7 @@ async function main() {
     await Promise.allSettled([...deckBodyJobs])
     if (!deckHtmlBodies.length) throw new Error('no deck HTML response observed in the page; cannot pin pixels to bytes')
     if (deckHtmlBodies.some(h => h !== deckSha)) {
-      throw new Error('served deck changed during capture (walked bytes differ from pinned bytes); retry the view')
+      throw new Error(`a deck document the page loaded was not the resolved bytes (resolved ${deckSha}; loaded ${[...new Set(deckHtmlBodies)].join(', ')})`)
     }
     assetHashes.sort()
 

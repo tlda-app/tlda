@@ -709,11 +709,14 @@ function viewUploadCache(recordPath, artifactId) {
         let result = null;
         let localRunnerError = null;
         if (!explicitHuman) {
+          const deckHtmlPath = path.join(tmpDir, 'resolved-deck.html');
+          fs.writeFileSync(deckHtmlPath, resolved.deckHtml);
           const runnerArgs = [
             path.join(PROJECT_ROOT, 'cli', 'lib', 'deck-capture.mjs'),
             '--server', TLDA_SERVER,
             '--project', project,
             '--deck-file', identity.deckFile,
+            '--deck-html', deckHtmlPath,
             ...(identity.sourceFile ? ['--source-file', identity.sourceFile] : []),
             '--deck-sha', identity.deckBytes,
             '--bridge-sha', identity.bridgeSha,

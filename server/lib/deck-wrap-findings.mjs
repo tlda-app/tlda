@@ -12,7 +12,7 @@
 // because an empty list is what a clean deck looks like.
 
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -82,9 +82,11 @@ async function deckPageFindings({ name, page, serverUrl, serverFetch, timeoutMs,
   if (changedSlides && !changedSlides.length) return { findings: [], scope: 'no slides' }
   const checked = changedSlides ? slides.filter(slide => changedSlides.includes(slide.index + 1)) : slides
   const outDir = mkdtempSync(join(tmpdir(), 'tlda-deck-wrap-'))
+  const deckHtmlPath = join(outDir, 'resolved-deck.html')
+  writeFileSync(deckHtmlPath, deckHtml)
   const args = [
     join(PROJECT_ROOT, 'cli', 'lib', 'deck-capture.mjs'),
-    '--server', serverUrl, '--project', name, '--deck-file', page.file,
+    '--server', serverUrl, '--project', name, '--deck-file', page.file, '--deck-html', deckHtmlPath,
     ...(page.source?.file ? ['--source-file', page.source.file] : []),
     '--deck-sha', sha256Hex(deckHtml), '--bridge-sha', sha256Hex(bridge),
     '--walk-version', String(walkVersion),
