@@ -86,6 +86,7 @@ import { readShadowChangelog, readShadowIndexInfo } from '../lib/shadow-changelo
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner } from '../lib/source-sync-conflicts.mjs'
 import { classroomPrincipal, requireClassroomDocumentAccess, requireClassroomDocumentReader } from './classroom.mjs'
 import { formatForDocumentPath, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
+import { sourceSyncError } from '../lib/source-sync-error.mjs'
 import { CopyLiveRoomError, copyLiveRoomSnapshot } from '../lib/copy-live-room.mjs'
 import { CopySubmissionTreeError, copySubmissionTree } from '../lib/copy-submission-tree.mjs'
 
@@ -407,7 +408,8 @@ router.get('/health', requireRead, async (req, res) => {
       const room = await getOrCreateRoom(syncRoomName(project.name))
       const snapshot = room.getCurrentSnapshot()
       const shapes = snapshot.documents?.filter(d => d.state?.typeName === 'shape').length || 0
-      health[project.name] = { ok: true, shapes }
+      const syncError = sourceSyncError(snapshot)
+      health[project.name] = syncError ? { ok: false, shapes, error: syncError } : { ok: true, shapes }
     } catch (e) {
       health[project.name] = { ok: false, error: e.message }
     }
@@ -2673,7 +2675,8 @@ router.get('/:name/sync/health', requireRead, async (req, res) => {
     const room = await getOrCreateRoom(syncRoomName(req.params.name))
     const snapshot = room.getCurrentSnapshot()
     const shapeCount = snapshot.documents?.filter(d => d.state?.typeName === 'shape').length || 0
-    res.json({ ok: true, shapes: shapeCount })
+    const syncError = sourceSyncError(snapshot)
+    res.json(syncError ? { ok: false, shapes: shapeCount, error: syncError } : { ok: true, shapes: shapeCount })
   } catch (e) {
     res.json({ ok: false, error: e.message })
   }

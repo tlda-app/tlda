@@ -142,7 +142,7 @@ import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-eve
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
 import { reanimateNotificationText } from './lib/reanimate-notification.mjs'
-import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot, assertTypedRoomRecord } from './lib/sync-rooms.mjs'
+import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, emitGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot, assertTypedRoomRecord } from './lib/sync-rooms.mjs'
 import { emitShapeChangedDebounced } from './lib/webhooks.mjs'
 import { classroomRoomAccess } from '../shared/classroom-rooms.mjs'
 import { roomAccessFor } from './lib/room-access.mjs'
@@ -12479,6 +12479,11 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     // enlarged sibling of the build-error badge.
     if (project && (severity || 'warning') === 'critical') {
       setSentinelSyncError(project, [{ message }])
+      // A refused save builds nothing, so no build card would ever say so.
+      // This one says why, where build results already appear.
+      if (String(msg.warning || '').startsWith('sync-refused:')) {
+        emitGlobalEvent('build-card', { name: project, hash: null, summary: null, buildFailed: `nothing was built, because the save did not reach the project: ${message}` })
+      }
     }
 
     await publishOwnerWarningEvent({ project, baseText, metadataType: 'daemon_warning', severity: severity || 'warning' })

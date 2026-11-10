@@ -98,7 +98,7 @@ import {
   decideTerminalWatchExit,
   unlinkPidfileIfOwnPid,
 } from '../agent-runtime/daemon-guards.mjs'
-import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
+import { createGitSyncManager, syncRefusalIsCritical } from '../daemon/git-sync-manager.mjs'
 import { inspectCompletedBookItem, closeCompletedBookItem, editCompletedBookItem, auditServerSourceHead } from '../daemon/completed-book-item.mjs'
 import { createGitProjectSync } from '../daemon/git-project-sync.mjs'
 import { createDaemonGitExecutor } from '../daemon/git-executor.mjs'
@@ -770,7 +770,7 @@ const sourceSync = createGitSyncManager({
     log.warn(`${project}: ${reason}`)
     sendMsg({
       type: 'daemon-warning', project, warning: `sync-refused:${status}`, message: reason, head, revision, workBranch,
-      ...(status === 'not-on-work-branch' || status === 'WrongHead' || status === 'conflicted' || status === 'unrelated-histories' ? { severity: 'critical' } : {}),
+      ...(syncRefusalIsCritical(status) ? { severity: 'critical' } : {}),
     })
   },
   onSourceStartupWarning: ({ project, sourceDir, reason, observedAt }) => {

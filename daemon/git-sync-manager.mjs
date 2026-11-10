@@ -62,6 +62,13 @@ const RECOVERY_BACKOFF_CAP_MS = 300_000
  * A status with its own `reason` (the branch rule composes one) keeps it; one
  * with none reports the status rather than inventing prose for it.
  */
+// Refusals that mean a save did not reach the project, which raise the
+// per-document sync-error badge. `failed` is a settle that threw.
+const CRITICAL_SYNC_REFUSALS = new Set(['not-on-work-branch', 'WrongHead', 'conflicted', 'unrelated-histories', 'failed'])
+export function syncRefusalIsCritical(status) {
+  return CRITICAL_SYNC_REFUSALS.has(status)
+}
+
 export function describeSyncRefusal({ project, sourceDir, result }) {
   if (result?.reason) return result.reason
   const status = result?.status || 'unknown'
