@@ -107,6 +107,9 @@ import { getSourceAnchor } from '../synctexAnchor'
 import { hasSourceMapping } from '../../shared/document-formats.mjs'
 import { log } from '../logger'
 import { allowNativeLinkContextMenu } from '../nativeLinkContextMenu'
+
+// What the chat root keeps away from the canvas on pointerdown (see the root).
+const CHAT_CONTROL_SELECTOR = 'button, a[href], select, [role="button"]'
 import { linkifyDocRefs, linkifyArrowRefs, linkifyAtRefs, linkifyLabelRefs, linkifyRefCommands, buildRefResolver, refToCanvas, type DocRef, type ResolvedRef, type LabelRegionInfo, type TheoremMapEntry } from '../docLinks'
 import { prettyFoldKey } from './fleet-chat-fold-key.mjs'
 import { fetchProofInfo, fetchTheoremMap } from '../docInfoCache'
@@ -6697,22 +6700,18 @@ function FleetChatInner({ shape }: { shape: any }) {
       })
       if (!sendTargetsLive) {
         return (async () => {
-          let dead: null | { id: string; name: string } = null
           for (const label of targets) {
             try {
               const found: any = await fleetEphemeral('resolve-agent', { agent: label })
-              const agent = found?.agent
-              if (agent && !agent.dead) return dispatch()
-              if (agent?.dead && !dead) dead = { id: agent.id, name: agentDisplayName(agent) || agent.id.replace('fleet:', '') }
+              if (found?.agent && !found.agent.dead) return dispatch()
             } catch {
               // Unresolvable until proven otherwise; try the next label.
             }
           }
-          // Every target is dead, so a message sent now lands in an inbox
-          // nobody reads (2026-11-10: a "Hello?" to dead prec-scribe went
-          // without a word). Keep it in the field, and make sure the chat's
-          // dead-agent notice is up for that agent.
-          if (dead) setResolvedDeadTarget(current => current ?? dead)
+          // Every target is dead or unknown. A message to a dead agent lands
+          // in an inbox nobody reads (2026-11-10: a "Hello?" to dead
+          // prec-scribe went without a word), so it stays in the field, under
+          // the chat's dead-agent notice.
           return false
         })()
       }
@@ -7064,48 +7063,9 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
     return null
   }, [sendTargets, agents, resolveTargetAgent, agentRouteName, agentDisplayName])
-  // The agent list a page holds is the server's ALIVE page, so a dead target
-  // usually has no row here at all, and the memo above cannot see it. On
-  // 2026-11-10 prec-scribe was killed from its own chat; the page refreshed
-  // its list, the row vanished, the "is dead / reanimate?" notice never
-  // rendered, and the collaborator in that chat had no way back. When a target
-  // resolves to nothing in the list, ask the server for it by name: a dead
-  // answer with no live namesake is the reanimate target.
-  const [resolvedDeadTarget, setResolvedDeadTarget] = useState<null | { id: string; name: string }>(null)
-  const unresolvedTargetsKey = useMemo(
-    () => (agents.length > 0 ? sendTargets.filter(label => !resolveTargetAgent(label, agents)).join('\u0000') : ''),
-    [sendTargets, agents, resolveTargetAgent],
-  )
-  // The namesake check reads the list through a ref: the key above already
-  // changes whenever a target gains or loses a row, and keying the lookup on
-  // the whole list would re-ask the server on every roster tick.
-  const deadLookupAgentsRef = useRef(agents)
-  deadLookupAgentsRef.current = agents
-  useEffect(() => {
-    if (listDeadTargetAgent || !unresolvedTargetsKey) {
-      setResolvedDeadTarget(null)
-      return
-    }
-    let live = true
-    ;(async () => {
-      for (const label of unresolvedTargetsKey.split('\u0000')) {
-        try {
-          const found: any = await fleetEphemeral('resolve-agent', { agent: label })
-          const agent = found?.agent
-          if (!agent?.dead) continue
-          const name = agentRouteName(agent)
-          if (name && deadLookupAgentsRef.current.some((a: any) => !a.dead && agentRouteName(a) === name)) continue
-          if (live) setResolvedDeadTarget({ id: agent.id, name: agentDisplayName(agent) || agent.id.replace('fleet:', '') })
-          return
-        } catch {
-          // Unresolvable by this label; try the next one.
-        }
-      }
-      if (live) setResolvedDeadTarget(null)
-    })()
-    return () => { live = false }
-  }, [unresolvedTargetsKey, listDeadTargetAgent, agentRouteName, agentDisplayName])
-  const deadTargetAgent = listDeadTargetAgent ?? resolvedDeadTarget
+  // The chat holds the agents its filter names, dead ones included
+  // (holdFleetAgentsForFilter), so the list answers dead or alive.
+  const deadTargetAgent = listDeadTargetAgent
   const [reanimateStatus, setReanimateStatus] = useState<null | { agentId: string; state: 'pending' | 'queued' | 'error'; message?: string }>(null)
   useEffect(() => {
     setReanimateStatus(current => (
@@ -8065,7 +8025,16 @@ function FleetChatInner({ shape }: { shape: any }) {
         // panel, leaves tldraw's menu untouched everywhere else.
         // Its canvas also synthesizes a context menu from right-pointer-up,
         // so the link's pointer gesture must stay inside the panel too.
-        onPointerDown={(event) => { if (event.button === 2) allowNativeLinkContextMenu(event) }}
+        // One rule for every control in the chat: a pointerdown that reaches the
+        // canvas makes it take pointer capture, the pointerup then lands on
+        // .tl-canvas, and the control's onPointerUp never runs. That was a
+        // per-control opt-out until 2026-11-10, when "reanimate?" lacked it and
+        // a click on it sent nothing. A control is a button, a link, a select
+        // or anything with role="button".
+        onPointerDown={(event) => {
+          if ((event.target as Element | null)?.closest?.(CHAT_CONTROL_SELECTOR)) stopEventPropagation(event)
+          if (event.button === 2) allowNativeLinkContextMenu(event)
+        }}
         onPointerUp={(event) => { if (event.button === 2) allowNativeLinkContextMenu(event) }}
         onContextMenu={allowNativeLinkContextMenu}
         className={`fleet-shape fleet-chat-shape${shape.type === MINI_CHAT_TYPE ? ' mini-chat-shape' : ''}${readabilityProfile.faint ? ' fleet-faint' : ''}${penActive ? ' fleet-pen-mode' : ''}${highlighterActive ? ' fleet-highlight-mode' : ''}`}
@@ -8088,7 +8057,6 @@ function FleetChatInner({ shape }: { shape: any }) {
           {shape.type === MINI_CHAT_TYPE && (
             <button
               className="fleet-home-btn"
-              onPointerDown={stopEventPropagation}
               onPointerUp={(e) => {
                 stopEventPropagation(e)
                 if (shape.meta?.homeMessage) anchoredListRef.current?.scrollToKey(String(shape.meta.homeMessage))
@@ -8098,7 +8066,6 @@ function FleetChatInner({ shape }: { shape: any }) {
           )}
           {!isMiniChat && <button
             className="fleet-filter-btn"
-            onPointerDown={stopEventPropagation}
             onPointerUp={(e) => {
               stopEventPropagation(e)
               setFilterOpen(prev => !prev)
@@ -8256,10 +8223,7 @@ function FleetChatInner({ shape }: { shape: any }) {
               <span>{deadTargetAgent.name} is dead</span>
               <span
                 className={'fleet-dead-reanimate' + (reanimateStatus?.state === 'pending' ? ' is-pending' : '')}
-                // Without this the canvas takes pointer capture on pointerdown,
-                // the pointerup lands on .tl-canvas, and onPointerUp below never
-                // runs: on 2026-11-10 a click on "reanimate?" sent nothing.
-                onPointerDown={stopEventPropagation}
+                role="button"
                 // text <span>: onPointerUp so a finger/stylus tap fires (no
                 // synthesized click on touch); pointerup covers mouse too.
                 onPointerUp={(e) => {
@@ -8338,7 +8302,6 @@ function FleetChatInner({ shape }: { shape: any }) {
                 className="fleet-go-bottom"
                 data-composer-rail-action="bottom"
                 data-composer-rail-label="Bottom"
-                onPointerDown={stopEventPropagation}
                 onClick={(e) => {
                   stopEventPropagation(e)
                   activateComposerRailAction('bottom', null)
@@ -8364,7 +8327,6 @@ function FleetChatInner({ shape }: { shape: any }) {
                 data-composer-rail-action={`terminal-${control.id}`}
                 data-composer-rail-label={unavailableReason || 'Terminal'}
                 aria-disabled={isUnavailable}
-                onPointerDown={stopEventPropagation}
                 onClick={(e) => {
                   stopEventPropagation(e as any)
                   if (e.detail === 0) activateComposerRailAction(`terminal-${control.id}`, null)
@@ -8429,7 +8391,6 @@ function FleetChatInner({ shape }: { shape: any }) {
               className={`fleet-composer-mic-toggle${composerRecording ? ' recording' : ''}`}
               data-composer-rail-action="mic"
               data-composer-rail-label={composerRecording ? 'Stop' : 'Dictate'}
-              onPointerDown={stopEventPropagation}
               // pointerup rather than click: it fires for mouse, finger and
               // stylus alike, and needs no cast to hand the event on.
               onPointerUp={(e) => {

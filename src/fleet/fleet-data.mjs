@@ -283,6 +283,32 @@ export async function hydrateFleetAgentsForFilter(filter) {
   })
   const agents = batches.flatMap(batch => batch?.agents || [])
   if (agents.length) applyAgentDelta(agents, [])
+  return agents.map(agent => agent?.id).filter(Boolean)
+}
+
+// The agents a mounted chat names, held across roster replacements. The
+// roster page is live-only, and updateAgents replaces the whole list with it
+// on the first page and on every reconnect, so a dead agent a chat names --
+// loaded once by hydrateFleetAgentsForFilter -- vanished from the tab, and
+// with it the chat's "is dead / reanimate?" notice. On 2026-11-10 that left
+// a collaborator in dead prec-scribe's chat with no way back.
+const _filterHeldIds = new Map()
+
+export function holdFleetAgentsForFilter(filter) {
+  const key = JSON.stringify(filter)
+  const entry = _filterHeldIds.get(key) || { count: 0, ids: new Set() }
+  entry.count++
+  _filterHeldIds.set(key, entry)
+  void hydrateFleetAgentsForFilter(filter).then(ids => { for (const id of ids || []) entry.ids.add(id) })
+  return () => {
+    if (--entry.count <= 0 && _filterHeldIds.get(key) === entry) _filterHeldIds.delete(key)
+  }
+}
+
+function filterHeldAgentIds() {
+  const ids = new Set()
+  for (const entry of _filterHeldIds.values()) for (const id of entry.ids) ids.add(id)
+  return ids
 }
 
 // Reconnect verdict refresh: re-read exactly the agent rows this tab already
@@ -1583,6 +1609,10 @@ export async function init() {
 
 // --- State updates ---
 function updateAgents(agents) {
+  const incoming = new Set(agents.map(agent => agent?.id))
+  const held = filterHeldAgentIds()
+  const kept = held.size ? _agents.filter(agent => held.has(agent.id) && !incoming.has(agent.id)) : []
+  if (kept.length) agents = [...agents, ...kept]
   _agents = agents
   replaceFleetAgents(agents)
   ensureFleetAgentsHeld.reset()

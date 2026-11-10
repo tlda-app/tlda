@@ -19,7 +19,7 @@ import {
   getHumanName,
   isIdentityResolved,
   loadNextAgentsPage,
-  hydrateFleetAgentsForFilter,
+  holdFleetAgentsForFilter,
   ensureFleetAgentsHeld,
   needsIdentity as _needsIdentity,
   login as _login,
@@ -455,6 +455,7 @@ export function useFleetEvents(dnfFilter?: [string, string][][] | null, frameId?
     let liveUnsub: (() => void) | null = null
     let playbackUnsub: (() => void) | null = null
     let liveUnsync: (() => void) | null = null
+    let releaseHeldAgents: (() => void) | null = null
     let cancelled = false
 
     // Clear stale state from previous filter immediately
@@ -466,7 +467,7 @@ export function useFleetEvents(dnfFilter?: [string, string][][] | null, frameId?
       ensureInit().then(() => {
         if (cancelled) return
         setIsPlaybackMode(false)
-        void hydrateFleetAgentsForFilter(filter)
+        releaseHeldAgents ??= holdFleetAgentsForFilter(filter)
       })
     }
 
@@ -511,6 +512,7 @@ export function useFleetEvents(dnfFilter?: [string, string][][] | null, frameId?
       liveUnsub?.()
       liveUnsync?.()
       playbackUnsub?.()
+      releaseHeldAgents?.()
     }
   }, [frameId, filter, filterKey])
 
