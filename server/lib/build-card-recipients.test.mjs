@@ -16,3 +16,10 @@ test('a card for an unattributed save goes to the app lane, with any subscribers
 test('with no saver, no subscriber and no app lane agent, the card has no recipient', () => {
   assert.deepEqual(buildCardRecipients({ subscribers: [], editedBy: null, appLaneAgentId: null }), [])
 })
+
+test('a card nobody can be credited with never addresses Skip', () => {
+  for (const appLaneAgentId of ['fleet:app-pm', null]) {
+    const recipients = buildCardRecipients({ subscribers: [], editedBy: null, appLaneAgentId })
+    assert.ok(!recipients.includes('fleet:skip'), `addressed ${recipients.join(', ')}`)
+  }
+})
