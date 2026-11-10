@@ -546,14 +546,21 @@ export function createGitProjectSync({
       // dependencies. Discovering every root in a course checkout on each save
       // made a one-page project scan the entire course before it could submit.
       // Projects without declared roots retain branch-derived discovery.
+      // A configured root the branch no longer holds is not a document of this
+      // revision: it is dropped from this settle, and the rest keep syncing.
+      // Refusing the whole settle over it stopped every later save of the
+      // project from reaching the server.
+      const absentRoots = configuredRoots.filter(root => !treeEntries.has(root))
       const computedRoots = configuredRoots.length
-        ? configuredRoots
+        ? configuredRoots.filter(root => treeEntries.has(root))
         : (await documentRootsIn(paths, async file => {
             try { return await fs.promises.readFile(path.join(extracted, file), 'utf8') } catch { return null }
           })).map(root => root.path)
-      if (!computedRoots.length) throw new Error(`${project}: no document roots in settled tree`)
-      for (const root of computedRoots) {
-        if (!treeEntries.has(root)) throw new Error(`${project}: configured document root is absent: ${root}`)
+      if (absentRoots.length) log.warn?.(`${project}: configured document roots not in the settled tree, left out of this revision: ${absentRoots.join(', ')}`)
+      if (!computedRoots.length) {
+        throw new Error(absentRoots.length
+          ? `${project}: none of its documents is on the branch (${absentRoots.join(', ')} not found); restore one of them or commit the project's document`
+          : `${project}: no document roots in settled tree`)
       }
       const qmdRoots = computedRoots.filter(file => /\.qmd$/i.test(file))
       // `talk.html` beside `talk.qmd` is that root's render output, not a document.
@@ -1348,7 +1355,7 @@ export function createGitProjectSync({
       revision: filtered.commit,
       buildTree: buildTreeCommit || settled,
       changed: true,
-      roots: configuredRoots,
+      roots: filtered.roots || configuredRoots,
       members: filtered.members || members,
       dropped: filtered.dropped || [],
     }

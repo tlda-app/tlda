@@ -964,3 +964,38 @@ test('a throwing actor resolver still commits, stamped record-failed', async () 
   const message = (await git(checkout, ['log', '-1', '--format=%B', result.revision])).stdout
   assert.match(message, /^Tlda-Actor-Unknown: record-failed$/m)
 })
+
+test('a configured root the branch no longer holds is left out of the settle, and the project keeps syncing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-absent-root-'))
+  const remote = join(root, 'server.git')
+  const checkout = join(root, 'checkout')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  await git(checkout, ['remote', 'add', 'tlda', remote])
+  writeFileSync(join(checkout, 'main.tex'), 'paper\n')
+  writeFileSync(join(checkout, 'notes.md'), '# notes\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'paper and notes'])
+  const sync = createGitProjectSync({
+    sourceDir: checkout, project: 'paper', daemonId: 'daemon-a', bindingId: 'binding-a',
+    documentRoots: ['main.tex', 'notes.md'], log: { info() {}, warn() {}, error() {} },
+  })
+  const both = await sync.submitCurrent()
+  assert.equal(both.ok, true)
+  assert.deepEqual((await git(checkout, ['ls-tree', '--name-only', both.revision])).stdout.trim().split('\n').sort(), ['main.tex', 'notes.md'])
+
+  await git(checkout, ['rm', '-q', 'notes.md'])
+  await git(checkout, ['commit', '-qm', 'delete the notes'])
+  const after = await sync.submitCurrent()
+  assert.equal(after.ok, true, JSON.stringify(after))
+  assert.deepEqual((await git(checkout, ['ls-tree', '--name-only', after.revision])).stdout.trim().split('\n'), ['main.tex'])
+
+  // With no configured document left on the branch, the settle fails with a reason a person can act on.
+  const orphan = createGitProjectSync({
+    sourceDir: checkout, project: 'paper', daemonId: 'daemon-a', bindingId: 'binding-a',
+    documentRoots: ['notes.md'], log: { info() {}, warn() {}, error() {} },
+  })
+  await assert.rejects(orphan.submitCurrent(), /none of its documents is on the branch \(notes\.md not found\)/)
+})
