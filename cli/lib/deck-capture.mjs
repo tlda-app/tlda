@@ -24,14 +24,16 @@
  *
  * Usage:
  *   node cli/lib/deck-capture.mjs --server <base> --project <name>
- *     --deck-file <file> --deck-html <path> --source-file <qmd> --deck-sha <hex>
+ *     --deck-file <file> [--deck-html <path>] --source-file <qmd> --deck-sha <hex>
  *     --bridge-sha <hex> --walk-version <n>
  *     --source-revision <rev> --build-id <id>
  *     --slides <1-3,5> [--fragments <1-2>] --out <dir> [--timeout-ms N]
  *     [--viewport-w N] [--viewport-h N] [--dsf N]
  *
  * --deck-html is the deck document exactly as the caller resolved it, and
- * --deck-sha its hash. The page's requests for the deck document are answered
+ * --deck-sha its hash. Without --deck-html (a reader from before the pin) the
+ * served deck is fetched and must hash to --deck-sha. With it, the page's
+ * requests for the deck document are answered
  * with those bytes, so a rebuild served while the capture runs cannot change
  * what the walk sees; the deck's figures and other files are still fetched
  * live. Revision labels ride into the manifest for humans; correctness rides
@@ -166,7 +168,7 @@ async function main() {
   const viewportW = Number(arg('viewport-w', '1400'))
   const viewportH = Number(arg('viewport-h', '6200'))
   const dsf = Number(arg('dsf', '1'))
-  for (const [k, v] of Object.entries({ server, project, deckFile, deckHtml: deckHtmlPath, deckSha, bridgeSha, slides: slidesSpec, out: outDir })) {
+  for (const [k, v] of Object.entries({ server, project, deckFile, deckSha, bridgeSha, slides: slidesSpec, out: outDir })) {
     if (!v) fail(outDir, `missing --${k.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`)
   }
   if (!Number.isInteger(walkVersion)) fail(outDir, 'bad --walk-version')
@@ -199,15 +201,31 @@ async function main() {
   // Pin metadata and the walk to the bytes the caller resolved. Fetching
   // the deck again here would read whatever build is served by now: with
   // several authors saving, every save rebuilds and that fetch drifted.
-  const { sha256Hex, artifactIdFor, deckDocPath, pickOpaqueGround, renderedFrameText } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
+  // A reader started before the pin was deployed still spawns this runner
+  // from the deployed release and passes no --deck-html; for it, fetch the
+  // served deck and fail on drift, as that reader expects.
+  const { sha256Hex, artifactIdFor, deckDocPath, deckDocUrl, pickOpaqueGround, renderedFrameText } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
   let deckHtml
-  try {
-    deckHtml = readFileSync(deckHtmlPath, 'utf8')
-  } catch (e) {
-    fail(outDir, `cannot read the resolved deck bytes at ${deckHtmlPath}: ${e.message}`)
-  }
-  if (sha256Hex(deckHtml) !== deckSha) {
-    fail(outDir, `the deck bytes at ${deckHtmlPath} hash to ${sha256Hex(deckHtml)}, not the resolved --deck-sha ${deckSha}`)
+  if (deckHtmlPath) {
+    try {
+      deckHtml = readFileSync(deckHtmlPath, 'utf8')
+    } catch (e) {
+      fail(outDir, `cannot read the resolved deck bytes at ${deckHtmlPath}: ${e.message}`)
+    }
+    if (sha256Hex(deckHtml) !== deckSha) {
+      fail(outDir, `the deck bytes at ${deckHtmlPath} hash to ${sha256Hex(deckHtml)}, not the resolved --deck-sha ${deckSha}`)
+    }
+  } else {
+    try {
+      const res = await fetch(deckDocUrl(server, project, deckFile), { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      if (!res.ok) fail(outDir, `deck fetch ${res.status} for ${deckFile}`)
+      deckHtml = await res.text()
+    } catch (e) {
+      fail(outDir, `deck fetch failed: ${e.message}`)
+    }
+    if (sha256Hex(deckHtml) !== deckSha) {
+      fail(outDir, 'served deck changed between resolve and capture (byte drift); this reader predates the deck pin, so restart the session to load the reader that pins the resolved build, then retry the view')
+    }
   }
   const { parseRevealSlides } = await import(join(PROJECT_ROOT, 'server', 'lib', 'slides-parser.mjs'))
   const parsed = parseRevealSlides(deckHtml)
@@ -260,7 +278,7 @@ async function main() {
     // or the segment-encoded spelling; a deck-document response in either
     // spelling pins (both name the same output-relative file).
     const deckPaths = [`/docs/${project}/${deckFile}`, deckDocPath(project, deckFile)]
-    await servePinnedDeck(page, { deckPaths, html: deckHtml })
+    if (deckHtmlPath) await servePinnedDeck(page, { deckPaths, html: deckHtml })
     const deckHtmlBodies = []
     const deckBodyJobs = new Set()
     const assetHashes = []
