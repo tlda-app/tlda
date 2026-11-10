@@ -160,6 +160,11 @@ export class FleetTransportOutbox {
         AND status = 'inflight'
     `)
     this.countStatusStmt = this.db.prepare('SELECT count(*) AS count FROM mcp_fleet_outbox WHERE status = ?')
+    this.nextAttemptStmt = this.db.prepare(`
+      SELECT min(COALESCE(next_attempt_at, created_at)) AS next FROM mcp_fleet_outbox
+      WHERE agent_id = ?
+        AND status IN ('pending', 'retrying')
+    `)
   }
 
   enqueue({ operationId = null, agentId, sessionId = null, type, params, mode = 'durable' }) {
@@ -217,6 +222,21 @@ export class FleetTransportOutbox {
     const next = new Date(Date.now() + delayMs).toISOString()
     this.markRetryStmt.run(message, next, this.clock(), operationId)
     return this.get(operationId)
+  }
+
+  /**
+   * How long until this agent's next waiting row is due, in ms (0 when one is
+   * already due), or null when nothing is waiting. A flush that finds nothing
+   * due schedules itself from this, so a row whose retry time lands a moment
+   * after the timer that was meant to retry it is not left until some unrelated
+   * later call happens to flush the outbox.
+   */
+  nextAttemptDelayMs(agentId, nowMs = Date.now()) {
+    if (!agentId) return null
+    const next = this.nextAttemptStmt.get(agentId)?.next
+    if (!next) return null
+    const dueMs = Date.parse(next)
+    return Number.isFinite(dueMs) ? Math.max(0, dueMs - nowMs) : 0
   }
 
   recoverInflight({ agentId, reason = 'MCP process restarted before transport ACK' } = {}) {

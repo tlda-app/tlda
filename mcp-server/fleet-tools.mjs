@@ -7067,6 +7067,13 @@ async function flushFleetTransport({ operationId = null, limit = 50, deadlineMs 
         if (!retryable && operationId && row.operationId === operationId) throw e;
       }
     }
+    // Whatever is still waiting gets a flush at its own due time. The retry
+    // timer above is set for a fixed second while the row's retry time is set a
+    // moment later, so that timer could find nothing due, schedule nothing, and
+    // leave a kill or hibernate order waiting hours for an unrelated call to
+    // flush the outbox (measured on testing, 2026-11-10: 49 min, 2 h 16 min, 8 h).
+    const waitMs = outbox.nextAttemptDelayMs(agentId);
+    if (waitMs !== null) scheduleFleetTransportFlush(waitMs + 25, agentId);
     return targetResult;
   };
 
