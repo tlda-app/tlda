@@ -887,19 +887,49 @@ export function createJsonlIngestor({
     if (editOperationStore && operation?.operation_id) { editOperationStore.record(agentId, canonPath(absolute), operation); return }
     _lastEditor.set(canonPath(absolute), { agentId, operation, ts: Date.now() })
   }
+  // Shell commands that name a file. An agent that rewrites a file from a
+  // shell (python, sed -i, a heredoc) leaves no Edit/Write record, so without
+  // this its save is attributed to nobody and its build card reaches nobody.
+  // Consulted only when no Edit/Write record matches.
+  /** @type {{ agentId: string, cwd: string|null, command: string, ts: number }[]} */
+  const _recentCommands = []
+  function recordCommand(agentId, command) {
+    if (!agentId || typeof command !== 'string' || !command) return
+    const agent = getAgents().find(item => item.id === agentId)
+    const now = Date.now()
+    _recentCommands.push({ agentId, cwd: agent?.cwd ? canonPath(agent.cwd) : null, command, ts: now })
+    while (_recentCommands.length && (now - _recentCommands[0].ts > EDIT_ATTRIBUTION_WINDOW_MS || _recentCommands.length > 500)) _recentCommands.shift()
+  }
+  function commandNames(entry, absPath) {
+    if (entry.command.includes(absPath)) return true
+    if (!entry.cwd) return false
+    const rel = path.relative(entry.cwd, absPath)
+    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel) && entry.command.includes(rel)
+  }
   // Resolve the most-recent agent who edited one of the given absolute paths
-  // within the recency window. Returns null if none match.
+  // within the recency window: an Edit/Write record first, then a shell
+  // command naming the file. Returns [] if none match.
   const EDIT_ATTRIBUTION_WINDOW_MS = 10 * 60 * 1000
   function resolveEditor(absPaths) {
-    if (editOperationStore) return editOperationStore.pendingForPaths(absPaths.map(canonPath), { sinceMs: Date.now() - EDIT_ATTRIBUTION_WINDOW_MS })
-    let best = null
+    const paths = absPaths.map(canonPath)
     const now = Date.now()
-    for (const p of absPaths) {
-      const rec = _lastEditor.get(canonPath(p))
+    if (editOperationStore) {
+      const stored = editOperationStore.pendingForPaths(paths, { sinceMs: now - EDIT_ATTRIBUTION_WINDOW_MS })
+      if (stored.length) return stored
+    }
+    let best = null
+    for (const p of paths) {
+      const rec = _lastEditor.get(p)
       if (!rec || now - rec.ts > EDIT_ATTRIBUTION_WINDOW_MS) continue
       if (!best || rec.ts > best.ts) best = rec
     }
-    return best ? [best] : []
+    if (best) return [best]
+    for (let i = _recentCommands.length - 1; i >= 0; i--) {
+      const entry = _recentCommands[i]
+      if (now - entry.ts > EDIT_ATTRIBUTION_WINDOW_MS) break
+      if (paths.some(p => commandNames(entry, p))) return [{ agentId: entry.agentId, ts: entry.ts }]
+    }
+    return []
   }
 
   async function syncSessionWatchers(agentList) {
@@ -1849,6 +1879,8 @@ export function createJsonlIngestor({
       const filePath = input.file_path || input.path || ''
       if ((block.name === 'Edit' || block.name === 'Write' || block.name === 'MultiEdit') && filePath) {
         recordEdit(agentId, filePath, input.edit_operation || null)
+      } else if (block.name === 'Bash') {
+        recordCommand(agentId, input.command)
       }
     }
   }
@@ -2014,6 +2046,7 @@ export function createJsonlIngestor({
     nativeSubagentRouteForToolUse,
     resolveEditor,
     recordEdit,
+    recordCommand,
     hasWatcherForAgent,
     inspectIdleEvidence,
     teardown,
