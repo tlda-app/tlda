@@ -6689,14 +6689,22 @@ function FleetChatInner({ shape }: { shape: any }) {
       })
       if (!sendTargetsLive) {
         return (async () => {
+          let dead: null | { id: string; name: string } = null
           for (const label of targets) {
             try {
               const found: any = await fleetEphemeral('resolve-agent', { agent: label })
-              if (found?.agent) return dispatch()
+              const agent = found?.agent
+              if (agent && !agent.dead) return dispatch()
+              if (agent?.dead && !dead) dead = { id: agent.id, name: agentDisplayName(agent) || agent.id.replace('fleet:', '') }
             } catch {
               // Unresolvable until proven otherwise; try the next label.
             }
           }
+          // Every target is dead, so a message sent now lands in an inbox
+          // nobody reads (2026-11-10: a "Hello?" to dead prec-scribe went
+          // without a word). Keep it in the field, and make sure the chat's
+          // dead-agent notice is up for that agent.
+          if (dead) setResolvedDeadTarget(current => current ?? dead)
           return false
         })()
       }
