@@ -5,7 +5,7 @@
 // stdout, or nothing:
 //
 // - the activity edge (agent-runtime/hook-status.mjs) goes to the owning
-//   daemon as hook evidence, as the status hook script used to send it;
+//   daemon as hook evidence, without the response waiting for it;
 // - SessionStart, UserPromptSubmit and PreToolUse get the presence line
 //   (server/lib/presence-context.mjs), turn and session start always, a tool
 //   call only when it changed; Stop never does, because a Stop hook's context
@@ -28,17 +28,18 @@ export function createAgentHookHandler({ forwardEvidence, presenceLineFor, nativ
   return async function handleAgentHook({ agentId, event, presenceOnly = false, authenticated = false }) {
     const name = event?.hook_event_name
     const transition = presenceOnly ? null : hookStatusTransition(event)
-    const forwarded = transition
-      ? forwardEvidence({ agent_id: agentId, hook_event_name: name, activity: transition.activity, tool: transition.tool })
+    // The forward to the daemon runs on its own: the hook's output never
+    // depends on it, and its round trip was the slow tail of a tool-call hook.
+    if (transition) {
+      forwardEvidence({ agent_id: agentId, hook_event_name: name, activity: transition.activity, tool: transition.tool })
         .catch(quietly('forward', agentId))
-      : null
+    }
     const presence = authenticated && PRESENCE_HOOK_EVENTS.has(name)
       ? presenceLineFor(agentId, { force: PRESENCE_FORCED_HOOK_EVENTS.has(name) }).catch(quietly('presence', agentId))
       : null
     const native = name === 'UserPromptSubmit'
       ? nativeNotificationsFor(agentId).then(items => nativeSubagentObligationsText(items || [])).catch(quietly('native notifications', agentId))
       : null
-    await forwarded
     const context = [await presence, await native].filter(Boolean).join('\n')
     return context ? JSON.stringify({ hookSpecificOutput: { hookEventName: name, additionalContext: context } }) : ''
   }

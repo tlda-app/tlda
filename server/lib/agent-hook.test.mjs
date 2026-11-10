@@ -93,3 +93,17 @@ test('nothing to say means an empty body', async () => {
   const { handle } = handler({ presence: null })
   assert.equal(await handle({ agentId: 'fleet:a', event: { hook_event_name: 'SessionStart' }, authenticated: true }), '')
 })
+
+test('the answer does not wait on the daemon forward', async () => {
+  let release
+  const handle = createAgentHookHandler({
+    forwardEvidence: () => new Promise(resolve => { release = resolve }),
+    presenceLineFor: async () => LINE,
+    nativeNotificationsFor: async () => [],
+    logError: () => {},
+  })
+  const out = output(await handle({ agentId: 'fleet:a', event: { hook_event_name: 'PreToolUse', tool_name: 'Bash' }, authenticated: true }))
+  assert.equal(out.additionalContext, LINE)
+  assert.equal(typeof release, 'function', 'the forward was started')
+  release()
+})
