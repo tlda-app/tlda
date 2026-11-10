@@ -2697,11 +2697,20 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // and fonts arrive after reveal builds its pages, so the first post often
   // measures short; the parent grows that slide's box to fit -- a tall slide
   // stays tall. Deliberately NOT a ResizeObserver: our boxes are fixed by
-  // design and content growth is overflow, which no box resize reports. The
-  // three signals below are the actual late arrivals: initial images, fonts,
-  // and lazily loaded figures (reveal loads them as slides become current).
+  // design and content growth is overflow, which no box resize reports.
   // Widths never change here, so a taller box cannot reflow text and move
   // heights again: posts stop when the content stops, by the check below.
+  //
+  // Late arrivals are not only images and fonts. A webR or OJS cell adds its
+  // output (editor, plots, tables) by script seconds after the deck loads,
+  // and reveal's own lazy loading and fragment steps add and resize nodes
+  // too. None of those fire a load event. On 2026-11-10 Skip's slide 13
+  // ("Exercise: CausalDoku Again") kept its authored height while the two
+  // plots its code drew landed below the frame, where the next slide painted
+  // over them: "MY SLIDE 13 CLIPS ... SLIDES ARE NEVER TO CLIP". So every
+  // mutation under .slides is a candidate: the debounce coalesces bursts and
+  // heightsMoved() drops the ones that changed nothing, which is what keeps
+  // this from chattering during reveal's own layout passes.
   var deckHeightsSettled = false;
   var deckHeightTimer = null;
   function maybeRepostDeckExtent() {
@@ -2722,6 +2731,14 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     }
     var slidesEl = document.querySelector('.slides');
     if (slidesEl) slidesEl.addEventListener('load', maybeRepostDeckExtent, true);
+    if (slidesEl && window.MutationObserver) {
+      new MutationObserver(maybeRepostDeckExtent).observe(slidesEl, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['style', 'class', 'src', 'hidden', 'width', 'height'],
+      });
+    }
   }
 
   function applyDeckLayout(layout) {
