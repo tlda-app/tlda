@@ -38,20 +38,8 @@ export async function writeOutputText(destination, text) {
 
 export const outputFailure = error => ({ isError: true, content: [{ type: 'text', text: error.message }] })
 
-function isCompletedFailingDeckCheck(name, args, result) {
-  const check = result?.structuredContent
-  return (name === 'deck_read' || name === 'view')
-    && args?.check === true
-    && result?.isError === true
-    && check?.status === 'FAIL'
-    && Array.isArray(check.issues)
-    && check.issues.length > 0
-    && check.identity != null
-    && check.selection != null
-}
-
-export async function outputResult(result, destination, { allowErrorOutput = false } = {}) {
-  if (!destination || (result.isError && !allowErrorOutput)) return result
+export async function outputResult(result, destination) {
+  if (!destination || result.isError) return result
   try {
     await writeOutputText(destination, result.content.filter(block => block.type === 'text').map(block => block.text).join(''))
   } catch (error) { return outputFailure(error) }
@@ -71,15 +59,13 @@ export function withToolOutput(handler, { hosted = false } = {}) {
       destination = outputPath(output)
       if (hosted && destination) throw new Error(`Cannot write output ${JSON.stringify(output)}: hosted MCP has no access to the caller's filesystem; use the local MCP for file output`)
     } catch (error) { return outputFailure(error) }
-    const deferred = request.params.name === 'view' && !args.overview && !args.check && destination
+    const deferred = request.params.name === 'view' && !args.overview && destination
     let delivered = false
     const deliverToolOutput = destination && request.params.name === 'inbox'
       ? async result => { delivered = true; return outputResult(result, destination) }
       : undefined
     const result = await handler({ ...request, deliverToolOutput, params: { ...request.params,
       arguments: deferred ? { ...args, output: destination } : args } })
-    return deferred || delivered ? result : outputResult(result, destination, {
-      allowErrorOutput: isCompletedFailingDeckCheck(request.params.name, args, result),
-    })
+    return deferred || delivered ? result : outputResult(result, destination)
   }
 }

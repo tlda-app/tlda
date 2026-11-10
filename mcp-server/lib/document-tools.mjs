@@ -33,7 +33,6 @@ export const VIEW_TOOL = {
           fragments: { type: 'string', description: 'Decks: 1-based frame selection within each slide, e.g. "1-2"; omit for all states.' },
           resolution: { type: 'string', description: 'Decks: capture resolution, "full" (default) or "half".' },
           overview: { type: 'boolean', description: 'Decks: return the lightweight slide index (numbers, titles, ids, fragment counts/refs, source lines, prepared capture refs) synchronously without launching a browser.' },
-          check: { type: 'boolean', description: 'Decks: run the explicit slide delivery check against the exact rendered source/build and an existing reader artifact.' },
           // Chapter selection
           lines: { type: 'string', description: 'Chapters: source-line window, "120" or "120-186"; selects the overlapping rendered source blocks. Unmapped lines refuse explicitly.' },
           heading: { type: 'string', description: 'Chapters: exact heading text; selects that section.' },

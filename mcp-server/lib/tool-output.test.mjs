@@ -69,64 +69,6 @@ test('tool errors remain visible and never overwrite a destination', async t => 
   assert.equal(await readFile(destination, 'utf8'), 'keep')
 })
 
-test('explicit deck check file output retains a complete FAIL report and its failure verdict', async t => {
-  const dir = await directory(t), destination = path.join(dir, 'deck-check.md')
-  const report = `deck_read check: FAIL\n${Array.from({ length: 400 }, (_, i) => `- violation ${i + 1}: ${'wrapped text '.repeat(3)}\n`).join('')}FULL_REPORT_END\n`
-  const result = {
-    isError: true,
-    content: [{ type: 'text', text: report }, image],
-    structuredContent: {
-      status: 'FAIL',
-      identity: { project: 'deck' },
-      selection: { slides: [8], stateCount: 4 },
-      issues: [{ kind: 'violation', rule: 'text-wrapping' }],
-    },
-  }
-  let receivedArgs
-  const handler = withToolOutput(async request => {
-    receivedArgs = request.params.arguments
-    return result
-  })
-  const saved = await handler({ params: { name: 'deck_read', arguments: {
-    project: 'deck', slideId: 'detecting-success', check: true, output: destination,
-  } } })
-
-  assert.deepEqual(receivedArgs, { project: 'deck', slideId: 'detecting-success', check: true })
-  assert.equal(report.length > 4072, true)
-  assert.deepEqual(await readFile(destination), Buffer.from(report))
-  assert.equal(saved.isError, true)
-  assert.deepEqual(saved.content, [{ type: 'text', text: destination }, image])
-  assert.equal('structuredContent' in saved, false)
-})
-
-test('deck-check file output does not replace accepted bytes for ordinary errors or missing proof', async t => {
-  const dir = await directory(t), destination = path.join(dir, 'accepted-deck-check.md')
-  const accepted = Buffer.from('previous accepted report\n')
-  await writeFile(destination, accepted)
-  const results = [
-    { isError: true, content: [{ type: 'text', text: 'HTTP 503 fetching deck metadata' }] },
-    {
-      isError: true,
-      content: [{ type: 'text', text: 'deck_read check: MISSING_PROOF\nno reusable capture\n' }],
-      structuredContent: {
-        status: 'MISSING_PROOF',
-        identity: { project: 'deck' },
-        selection: { slides: [8], stateCount: 0 },
-        issues: [{ kind: 'missing-proof', rule: 'capture-coverage' }],
-      },
-    },
-  ]
-
-  for (const result of results) {
-    const handler = withToolOutput(async () => result)
-    const delivered = await handler({ params: { name: 'deck_read', arguments: {
-      project: 'deck', slideId: 'detecting-success', check: true, output: destination,
-    } } })
-    assert.equal(delivered, result)
-    assert.deepEqual(await readFile(destination), accepted)
-  }
-})
-
 test('schemas keep required arguments and share the same optional output contract', () => {
   const tool = { name: 'ref', inputSchema: { type: 'object', additionalProperties: false, required: ['project'], properties: { project: { type: 'string' } } } }
   const decorated = withOutputOption(tool)

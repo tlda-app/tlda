@@ -2340,18 +2340,17 @@ const listTools = () => ({
     },
     {
       name: 'deck_read',
-      description: 'Read deck slides as ordered text and complete slide images: each requested fragment state arrives with its QMD source location, visible slide image, and visible text. Ordinary reads require exactly one range, title, or slideId; fragments optionally narrows to 1-based frame numbers within each selected slide and otherwise includes all states. A new or changed ordinary read starts async preparation; its completion arrives in chat, then repeat the same call for the images. For the bounded delivery check, pass check:true. Its full-deck flag follows the resolved selection: every slide in order and no fragments filter. Omitting slide selectors or using an explicit complete range such as 1-N is full coverage; a narrower slide selection or any frame filter is partial. The check returns a producer-visible error for rule violations or missing proof and consumes only a reusable reader capture matching the exact source/build; it never starts a capture. Prepare uncaptured content with an ordinary deck_read over the complete slide range, wait for completion, then call check:true. The check does not gate report/close or human reading, editing, or building.',
+      description: 'Read deck slides as ordered text and complete slide images: each requested fragment state arrives with its QMD source location, visible slide image, and visible text. Ordinary reads require exactly one range, title, or slideId; fragments optionally narrows to 1-based frame numbers within each selected slide and otherwise includes all states. A new or changed ordinary read starts async preparation; its completion arrives in chat, then repeat the same call for the images.',
       inputSchema: {
         type: 'object',
         properties: {
           project: { type: 'string', description: 'Deck project name.' },
-          range: { type: 'string', description: '1-based slide selection, e.g. "2-4" or "1-3,5". An explicit range covering every slide in order is full-deck coverage when `fragments` is omitted.' },
+          range: { type: 'string', description: '1-based slide selection, e.g. "2-4" or "1-3,5".' },
           title: { type: 'string', description: 'Exact slide title (must match uniquely).' },
           slideId: { type: 'string', description: 'Exact nonempty slide section id (must match uniquely).' },
           fragments: { type: 'string', description: '1-based frame selection within each selected slide, e.g. "1-2"; omit for all states.' },
           deckFile: { type: 'string', description: 'Built deck filename, when the project holds more than one eligible deck (the ambiguity error lists them).' },
           resolution: { type: 'string', description: 'Capture resolution for the images: "full" (default, 1400px) or "half" (700px, cheaper to read); repeat the same value on the re-call.' },
-          check: { type: 'boolean', description: 'Run the explicit slide delivery check against the exact rendered source/build and an existing reader artifact. Never starts a capture. Full coverage means every slide in order and all fragment states; narrower slide or frame selections are partial.' },
         },
         required: ['project'],
       },
@@ -3577,7 +3576,7 @@ const handleToolWithOutput = withToolOutput(async (request) => {
   // captured bytes, plus provenance and content-keyed upload
   // reuse for view's asynchronous completion.
 
-  if (name === 'deck_read' || (name === 'view' && args?.check === true)) {
+  if (name === 'deck_read') {
     const project = args?.project;
     if (!project) return { content: [{ type: 'text', text: `${name}: \`project\` is required.` }], isError: true };
     const result = await runDeckRead(project, { ...args, deckFile: args?.file ?? args?.deckFile });

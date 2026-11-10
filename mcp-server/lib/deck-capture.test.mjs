@@ -23,7 +23,6 @@ import {
   pointerRecordPath,
   readRunnerSha,
   readWalkVersion,
-  REFLOW_MARK,
   renderedFrameText,
   resolveCaptureOpts,
   RESOLUTION_PRESETS,
@@ -446,27 +445,13 @@ test('invoked project root follows the deployed symlink across a release flip', 
     'an entry path outside this layout falls back to the module project root')
 })
 
-test('rendered text marks each line the browser wrapped and leaves authored breaks unmarked', () => {
+test('rendered text rejoins a browser wrap and keeps the author\'s breaks, saying nothing about either', () => {
   const text = renderedFrameText([
     { tag: 'h2', text: 'Power', lines: ['Power'], reflowLines: [] },
     { tag: 'li', text: 'A bullet long enough to wrap onto a second line', lines: ['A bullet long enough to wrap', 'onto a second line'], reflowLines: [1] },
     { tag: 'p', text: 'Does it? No.', lines: ['Does it?', 'No.'], reflowLines: [] },
+    { tag: 'p', text: 'a b', lines: ['a', 'b'] },
   ])
-  assert.equal(text, [
-    'Power',
-    '',
-    'A bullet long enough to wrap',
-    `${REFLOW_MARK}onto a second line`,
-    '',
-    'Does it?',
-    'No.',
-    '',
-    `[wrapped: 1 line(s) marked ${REFLOW_MARK.trim()} continue the previous line because the browser wrapped it; an unmarked line break is the author's own]`,
-  ].join('\n'))
-})
-
-test('rendered text says when a multi-line block carries no reflow measurement', () => {
-  const text = renderedFrameText([{ tag: 'p', text: 'a b', lines: ['a', 'b'] }, { tag: 'p', text: 'one', lines: ['one'] }])
-  assert.equal(text, 'a\nb\n\none\n\n[1 multi-line block(s) carry no reflow measurement, so their line breaks may be wraps or authored breaks]')
-  assert.equal(renderedFrameText([{ tag: 'p', text: 'one', lines: ['one'], reflowLines: [] }]), 'one')
+  assert.equal(text, 'Power\n\nA bullet long enough to wrap onto a second line\n\nDoes it?\nNo.\n\na\nb')
+  assert.doesNotMatch(text, /↪|\[/, 'no mark or note about line breaks')
 })

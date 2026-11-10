@@ -28,11 +28,7 @@
  *     --bridge-sha <hex> --walk-version <n>
  *     --source-revision <rev> --build-id <id>
  *     --slides <1-3,5> [--fragments <1-2>] --out <dir> [--timeout-ms N]
- *     [--viewport-w N] [--viewport-h N] [--dsf N] [--measure-only]
- *
- * --measure-only runs the same walk at the same geometry and returns each
- * state's measured text and rule evidence without screenshotting it. The
- * build card's wrap check reads it; a reader that needs pixels never does.
+ *     [--viewport-w N] [--viewport-h N] [--dsf N]
  *
  * --deck-html is the deck document exactly as the caller resolved it, and
  * --deck-sha its hash. The page's requests for the deck document are answered
@@ -162,7 +158,6 @@ async function main() {
   const slidesSpec = arg('slides')
   const fragmentsSpec = arg('fragments')
   const outDir = arg('out')
-  const measureOnly = process.argv.includes('--measure-only')
   const timeoutMs = Number(arg('timeout-ms', '600000'))
   // Capture geometry, from the MCP side's named resolution (default full =
   // 1400x6200@1x, the geometry every capture before the parameter used).
@@ -351,17 +346,6 @@ async function main() {
           captured.text = renderedFrameText(entry.sample.blocks)
           captured.blockCount = entry.sample.blocks.length
           captured.figureCount = entry.sample.figureCount
-          captured.ruleEvidence = {
-            blocks: entry.sample.blocks,
-            warnings: entry.sample.warnings,
-            pictures: entry.sample.pictures,
-            visibleTextFragments: entry.sample.visibleTextFragments,
-            figureFragmentText: entry.sample.figureFragmentText,
-            boldText: entry.sample.boldText,
-            complete: entry.sample.ruleEvidenceComplete,
-            overflowPx: entry.sample.overflowPx,
-            overflowXPx: entry.sample.overflowXPx,
-          }
           sampled.add(entry.key)
         }
         if (seen.has(entry.key)) continue
@@ -374,15 +358,7 @@ async function main() {
         if (wantedSet.has(entry.slideIndex) && !walkedTotals.has(entry.slideIndex)) {
           walkedTotals.set(entry.slideIndex, entry.totalFrames)
         }
-        if (measureOnly && wantedSet.has(entry.slideIndex) && (!wantedFrameSet || wantedFrameSet.has(entry.frame))) {
-          const meta = metaByIndex.get(entry.slideIndex)
-          if (!meta) throw new Error(`walked slide ${entry.slideIndex} is absent from served deck HTML; refusing to ship unpinned states`)
-          states.push({
-            key: entry.key, slideIndex: entry.slideIndex, indexh: entry.indexh, indexv: entry.indexv,
-            slideId: entry.slideId, frame: entry.frame, totalFrames: entry.totalFrames, title: meta.title,
-            sourceFile, sourceLine: meta.sourceLine, sourceLineIsHeading: meta.sourceLineIsHeading,
-          })
-        } else if (wantedSet.has(entry.slideIndex) && (!wantedFrameSet || wantedFrameSet.has(entry.frame))) {
+        if (wantedSet.has(entry.slideIndex) && (!wantedFrameSet || wantedFrameSet.has(entry.frame))) {
           const box = entry.slideBox
           // The walk reports the slide box in CLONE-viewport coordinates
           // (getBoundingClientRect inside the iframe). A page screenshot
@@ -502,19 +478,6 @@ async function main() {
           st.text = renderedFrameText(f.blocks)
           st.blockCount = f.blocks.length
           st.figureCount = f.figures.length
-          if (!st.ruleEvidence) {
-            st.ruleEvidence = {
-              blocks: f.blocks,
-              warnings: f.warnings,
-              pictures: f.pictures,
-              visibleTextFragments: f.visibleTextFragments,
-              figureFragmentText: f.figureFragmentText,
-              boldText: f.boldText,
-              complete: f.ruleEvidenceComplete,
-              overflowPx: f.overflowPx,
-              overflowXPx: f.overflowXPx,
-            }
-          }
         }
         break
       }
