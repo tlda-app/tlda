@@ -7068,11 +7068,11 @@ function FleetChatInner({ shape }: { shape: any }) {
     fleetDurable('reanimate', { agent: agent.id })
       .then((result: any) => {
         if (result?.queued) {
-          setReanimateStatus({ agentId: agent.id, state: 'queued', message: `${agent.name} will start when its machine takes the request.` })
+          setReanimateStatus({ agentId: agent.id, state: 'queued', message: 'queued' })
         } else if (result?.error) {
           setReanimateStatus({ agentId: agent.id, state: 'error', message: result.error })
         } else {
-          setReanimateStatus({ agentId: agent.id, state: 'queued', message: `${agent.name} is starting.` })
+          setReanimateStatus({ agentId: agent.id, state: 'queued', message: 'waking' })
         }
       })
       .catch((err: any) => {
@@ -8203,18 +8203,16 @@ function FleetChatInner({ shape }: { shape: any }) {
             <div
               className={'fleet-dead-agent-notice' + (reanimateStatus?.state === 'error' ? ' fleet-dead-agent-notice-error' : '')}
             >
-              <span className="fleet-dead-agent-text">
-                {deadTargetAgent.name} is dead, so it gets nothing sent here. Reanimate starts it again where it left off, with its conversation and work.
-              </span>
-              <button
-                type="button"
-                className="fleet-dead-reanimate"
-                disabled={reanimateStatus?.state === 'pending'}
+              <span>{deadTargetAgent.name} is dead</span>
+              <span
+                className={'fleet-dead-reanimate' + (reanimateStatus?.state === 'pending' ? ' is-pending' : '')}
+                // text <span>: onPointerUp so a finger/stylus tap fires (no
+                // synthesized click on touch); pointerup covers mouse too.
                 onPointerUp={(e) => {
                   stopEventPropagation(e as any)
                   if (reanimateStatus?.state !== 'pending') triggerReanimate(deadTargetAgent)
                 }}
-              >{reanimateStatus?.state === 'pending' ? `Reanimating ${deadTargetAgent.name}…` : `Reanimate ${deadTargetAgent.name}`}</button>
+              >{reanimateStatus?.state === 'pending' ? 'reanimating...' : 'reanimate?'}</span>
               {reanimateStatus?.message && <span className="fleet-dead-reanimate-status">{reanimateStatus.message}</span>}
             </div>
           )}
