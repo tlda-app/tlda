@@ -16,9 +16,10 @@ test('only turn start and session start wait on the status hook; tool and turn-e
   for (const event of ['PreToolUse', 'Stop', 'StopFailure']) assert.equal(statusHook(event).async, true, event)
 })
 
-test('every hook allows 30 s to start: under load node start alone took more than 5 s and Claude printed a timeout in every terminal', () => {
+test('prompt hooks wait at most 3 s, because the person waits on them; the rest allow 30 s to start under load', () => {
   const hooks = hooksOf(buildCmd({ fleetId: 'fleet:test', localAgentId: 'local:test', tmuxSession: 'fleet-test', model: 'sonnet', env: {} }))
   for (const [event, groups] of Object.entries(hooks)) {
-    for (const hook of groups.flatMap(group => group.hooks)) assert.equal(hook.timeout, 30, `${event}: ${hook.command}`)
+    const expected = event === 'UserPromptSubmit' ? 3 : 30
+    for (const hook of groups.flatMap(group => group.hooks)) assert.equal(hook.timeout, expected, `${event}: ${hook.command}`)
   }
 })

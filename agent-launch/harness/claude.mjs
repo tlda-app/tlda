@@ -77,6 +77,13 @@ export function resolveModelSelection(model, options = {}) {
 }
 
 export const HOOK_TIMEOUT_SECONDS = 30
+// A UserPromptSubmit hook holds the person's prompt until it finishes, so its
+// limit is the longest they can be made to wait on a loaded box. Skip,
+// 2026-11-10 4:50 AM, with the Mini at load 37: "DO YOU THINK YOUR STUPID
+// FUCKING HOOKS ARE MAYBE SLOWING MY WORK DOWN". The prompt hooks only fetch
+// the presence line and post a nudge; losing one on a slow box costs nothing
+// the next hook does not recover.
+export const PROMPT_HOOK_TIMEOUT_SECONDS = 3
 
 export function buildCmd({
   fleetId,
@@ -195,12 +202,12 @@ export function buildCmd({
   // printed a timeout notice in every agent's terminal on every notification.
   // The scripts bound their own request (2 s) and exit 0 silently on failure;
   // this limit only has to cover starting the process.
-  const statusHookEntry = ({ async = false } = {}) => ({
+  const statusHookEntry = ({ async = false, timeout = HOOK_TIMEOUT_SECONDS } = {}) => ({
     matcher: '',
     hooks: [{
       type: 'command',
       command: `${process.execPath} ${statusHook}`,
-      timeout: HOOK_TIMEOUT_SECONDS,
+      timeout,
       ...(async ? { async: true } : {}),
     }],
   })
@@ -210,9 +217,9 @@ export function buildCmd({
         hooks: [{
           type: 'command',
           command: `${process.execPath} ${notificationHook}`,
-          timeout: HOOK_TIMEOUT_SECONDS,
+          timeout: PROMPT_HOOK_TIMEOUT_SECONDS,
         }],
-      }, statusHookEntry()],
+      }, statusHookEntry({ timeout: PROMPT_HOOK_TIMEOUT_SECONDS })],
       SessionStart: [statusHookEntry()],
       PreToolUse: [statusHookEntry({ async: true })],
       Stop: [statusHookEntry({ async: true })],
