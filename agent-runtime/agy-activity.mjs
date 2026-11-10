@@ -256,6 +256,17 @@ export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(
   let rawName = textField(call, 2)
   if (rawName === 'call_mcp_tool' && args?.ServerName && args?.ToolName) {
     rawName = `${args.ServerName}__${args.ToolName}`
+    // The call's own arguments, not agy's wrapper around them: a report's
+    // summary, a delegation's brief and a thread's task id live under
+    // `Arguments`, and the card reads them from the input.
+    let inner = args.Arguments
+    if (typeof inner === 'string') {
+      try { inner = JSON.parse(inner) } catch { inner = null }
+    }
+    const summary = args.toolSummary
+    args = inner && typeof inner === 'object' && !Array.isArray(inner) ? { ...inner } : {}
+    // agy's own one-line description of the call rides on the wrapper.
+    if (summary && args.toolSummary === undefined) args.toolSummary = summary
   }
   if (!rawName) return events
   const base = toolBaseName(rawName)

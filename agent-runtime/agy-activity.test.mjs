@@ -69,7 +69,8 @@ test('an MCP tool step resolves to server slash tool with its summary', () => {
   assert.equal(events[0].tool, 'tlda/login')
   assert.equal(events[0].id, 'call_171354')
   assert.equal(events[0].arg, 'Login to tlda')
-  assert.equal(events[0].input.ToolName, 'login')
+  assert.equal(events[0].input.ToolName, undefined, "the input is the call's arguments, not agy's wrapper")
+  assert.equal(events[0].input.toolSummary, 'Login to tlda')
 })
 
 test('noise tools and non-activity steps emit nothing', () => {
@@ -386,9 +387,20 @@ test('a tool we have not mapped keeps its own name and arguments', () => {
   assert.deepEqual(event.input, { Action: 'status', TaskId: 'conv/task-18', toolSummary: 'Check task 18 status' })
 })
 
-test('an MCP call is untouched by the native mapping', () => {
+test("an MCP call carries the call's own arguments, not agy's wrapper", () => {
   const [event] = agyStepEvents(nativeCall('call_mcp_tool',
     { ServerName: 'tlda', ToolName: 'inbox', Arguments: {} }), () => false)
   assert.equal(event.tool, 'tlda/inbox')
-  assert.deepEqual(event.input, { ServerName: 'tlda', ToolName: 'inbox', Arguments: {} })
+  assert.equal(event.input, undefined, 'no arguments, no input')
+
+  // 2026-11-10: a report's summary sat under Arguments, so the card could not
+  // show it; the row read `Arguments: {"close":true,…}, ServerName: tlda`.
+  const [report] = agyStepEvents(nativeCall('call_mcp_tool',
+    { ServerName: 'tlda', ToolName: 'report', Arguments: { close: true, summary: 'Review done.' } }), () => false)
+  assert.equal(report.tool, 'tlda/report')
+  assert.deepEqual(report.input, { close: true, summary: 'Review done.' })
+
+  const [stringArgs] = agyStepEvents(nativeCall('call_mcp_tool',
+    { ServerName: 'tlda', ToolName: 'thread', Arguments: JSON.stringify({ task_id: 'fleet:abcd-123456' }) }), () => false)
+  assert.deepEqual(stringArgs.input, { task_id: 'fleet:abcd-123456' })
 })
