@@ -6341,14 +6341,21 @@ function FleetChatInner({ shape }: { shape: any }) {
 
   // Esc interrupt — document-level listener, scoped to fire only when the user
   // last clicked inside this fleet chat shape (chatActiveRef).
-  // Three tiers: 1×Esc = soft (promote a queued message above the spinner; the
-  // daemon no-ops if nothing is queued, so a single Esc never hard-interrupts),
-  // 2×Esc = hard (one Escape that stops the agent), 3×Esc = kill session.
-  // The three tiers, as one function, so the keyboard and the composer rail's
+  // Tiers: 1 = soft (promote a queued message above the spinner; the daemon
+  // no-ops if nothing is queued, so a single Esc never hard-interrupts),
+  // 2 = hard (one Escape that stops the agent), 3 = kill session.
+  // The tiers, as one function, so the keyboard and the composer rail's
   // upward slider drive the same thing rather than two implementations that
-  // drift. Skip: "we already have a keyboard version of the same control. And
-  // drive it the same way exactly." `count` is the tier, not a keypress tally --
-  // the keyboard derives it by counting Escapes, the slider by how far you drag.
+  // drift. `count` is the tier, not a keypress tally -- the keyboard derives it
+  // by counting Escapes, the slider by how far you drag.
+  //
+  // Only the slider reaches tier 3, and only when the drag leaves the chat by
+  // its top edge. On 2026-11-10 a collaborator in prec-scribe's chat killed it
+  // twice without meaning to (three Escapes, or three lines of drag, with no
+  // confirmation), and a killed agent could not be brought back from the page.
+  // Skip: "same gesture---pull up---but make the magnitude fucking huge ...
+  // like you have to pull up like past the top of the chat" and, on Escape,
+  // "maybe only use the giant mouse gesture". So Escape stops at tier 2.
   const runInterruptTier = useCallback((count: number, source: 'esc' | 'rail') => {
     const targets = sendTargetsRef.current
     if (targets.length === 0) return
@@ -6406,8 +6413,9 @@ function FleetChatInner({ shape }: { shape: any }) {
       e.preventDefault()
       e.stopPropagation()
       // Escalation is action-based: each Esc increments; any non-Esc action
-      // (keydown, pointer, message send) resets. No timing window.
-      escCountRef.current++
+      // (keydown, pointer, message send) resets. No timing window. The keyboard
+      // never reaches the kill tier: a third Escape repeats the hard interrupt.
+      escCountRef.current = Math.min(2, escCountRef.current + 1)
       runInterruptTierRef.current(escCountRef.current, 'esc')
     }
     function resetEscState() {
@@ -8578,23 +8586,36 @@ function SendHint({
   // Tier under the finger while dragging up; 0 = not dragging or below the
   // first detent.
   const [dragTier, setDragTier] = useState(0)
-  const dragRef = useRef<{ startY: number; step: number; tier: number } | null>(null)
+  const dragRef = useRef<{ startY: number; step: number; tier: number; chatTop: number | null } | null>(null)
 
   const hasTargets = sendTargets.length > 0
 
-  // Drag up on the hint to interrupt, one detent per line: soft, hard, kill.
+  // Drag up on the hint to interrupt, one detent per line: soft, then hard.
   // Skip: "it should be a slider itself, an upward slider. If you slide up a
   // full line it would be soft interrupt, another line hard interrupt, another
   // line kill. So we sort of have our interrupt controls available on touch
   // devices without keyboards." One detent is one composer line, measured off
   // the textarea so it tracks the font rather than a guessed constant.
+  //
+  // Kill is no longer the third line. It arms only when the drag carries the
+  // pointer past the top edge of the chat shape itself, so it cannot happen by
+  // a slightly long pull. Skip, 2026-11-10, after a collaborator's accidental
+  // kill: "same gesture---pull up---but make the magnitude fucking huge ...
+  // like you have to pull up like past the top of the chat". The edge is read
+  // at pointer-down from the enclosing tldraw shape box (.tl-shape), which is
+  // the chat as drawn on the canvas; .fleet-chat-shape itself is
+  // display:contents and has no box. With no such ancestor the kill tier is
+  // unreachable rather than guessed.
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     if (!hasTargets) return
     stopEventPropagation(e)
     const ta = inputRef.current as HTMLTextAreaElement | null
     const lh = ta ? parseFloat(getComputedStyle(ta).lineHeight) : NaN
     const step = Number.isFinite(lh) && lh > 0 ? lh : 16
-    dragRef.current = { startY: e.clientY, step, tier: 0 }
+    const chatEl = (e.currentTarget as HTMLElement).closest('.tl-shape') as HTMLElement | null
+    const chatRect = chatEl ? chatEl.getBoundingClientRect() : null
+    const chatTop = chatRect && chatRect.height > 0 ? chatRect.top : null
+    dragRef.current = { startY: e.clientY, step, tier: 0, chatTop }
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   }, [hasTargets, inputRef])
 
@@ -8602,7 +8623,9 @@ function SendHint({
     const d = dragRef.current
     if (!d) return
     stopEventPropagation(e)
-    const tier = Math.max(0, Math.min(3, Math.floor((d.startY - e.clientY) / d.step)))
+    const lines = Math.max(0, Math.min(2, Math.floor((d.startY - e.clientY) / d.step)))
+    const pastTop = d.chatTop !== null && e.clientY < d.chatTop
+    const tier = pastTop ? 3 : lines
     if (tier !== d.tier) { d.tier = tier; setDragTier(tier) }
   }, [])
 
