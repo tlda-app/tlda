@@ -40,6 +40,36 @@
  * than SQL's NULL.
  */
 
+const isoInstant = value => {
+  const ms = Date.parse(value)
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null
+}
+
+/**
+ * The time window a filter imposes on every row it can match: the latest
+ * `since:` and earliest `before:` among the terms of its top-level AND. A bound
+ * under an OR or a NOT restricts only part of what matches, so it is not one.
+ *
+ * The store bounds its full-text walk by the `since`/`before` options as a
+ * rowid range; a window written in the filter expression only reached the
+ * compiled timestamp test, which runs after the join, so a text search over a
+ * few minutes read the term's whole posting list and hit the 30 s search limit
+ * (testing, 2026-11-10: `kill` over four minutes of activity).
+ */
+export function conjunctiveTimeWindow(node) {
+  const window = { since: null, before: null }
+  const walk = n => {
+    if (!n) return
+    if (n.t === 'and') { walk(n.l); walk(n.r); return }
+    const at = (n.t === 'since' || n.t === 'before') ? isoInstant(n.v) : null
+    if (!at) return
+    if (n.t === 'since' && (!window.since || at > window.since)) window.since = at
+    if (n.t === 'before' && (!window.before || at < window.before)) window.before = at
+  }
+  walk(node)
+  return window
+}
+
 /**
  * Every agent-expression node the filter mentions, in walk order. The caller
  * resolves each to the SPANS it names (async, against the store) and hands the

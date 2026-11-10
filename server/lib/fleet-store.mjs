@@ -41,7 +41,7 @@ import {
   isFleetRosterAgent,
   runtimeState,
 } from '../../shared/fleet-runtime-status.mjs';
-import { agentSpanPredicate, messageFilterSqlCompiler } from './message-filter-sql.mjs';
+import { agentSpanPredicate, conjunctiveTimeWindow, messageFilterSqlCompiler } from './message-filter-sql.mjs';
 import { createTaskDocMaterializer } from './task-doc-materializer.mjs';
 import { CHAT_HISTORY_EVENT_TYPES, agentSpansCover, earlierBound, laterBound, resolveNameAt } from './fleet-history.mjs';
 
@@ -7807,6 +7807,13 @@ export class FleetStore {
   }
 
   _searchAllOnce(query, { limit = 50, agent, taskId, taskCursor = null, agentSpans = null, role, type, types, since, before, agentOnly, historyOnly, eventOnly, fromOnly, between = null, messageFilterAst = null, excludeToolActivity = false } = {}) {
+    // A window written in the filter expression bounds the query like the
+    // options do, so it reaches the full-text rowid bound below.
+    if (messageFilterAst) {
+      const window = conjunctiveTimeWindow(messageFilterAst)
+      if (window.since && (!since || Date.parse(window.since) > Date.parse(since))) since = window.since
+      if (window.before && (!before || Date.parse(window.before) < Date.parse(before))) before = window.before
+    }
     const messageFilterSql = messageFilterAst
       ? messageFilterSqlCompiler(messageFilterAst, node => node.spans || [])
       : null;

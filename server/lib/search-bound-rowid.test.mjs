@@ -85,3 +85,23 @@ test('a before bound keeps an in-window row whose id sorts above the window', as
     assert.deepEqual(ids, [8000, 9000], 'both rows before the bound must come back')
   } finally { cleanup() }
 })
+
+test('a window written in the filter expression bounds the full-text walk like the options do', async () => {
+  const { parseMessageFilter } = await import('../../shared/fleet-labels.mjs')
+  const rows = [[5000, IN, 'needle alpha']]
+  for (let i = 1; i <= 40; i++) rows.push([5000 + i, OUT, 'needle filler'])
+  rows.push([9000, IN, 'needle omega'])
+  const { store, cleanup } = storeWith(rows)
+  const statements = []
+  const prepare = store.db.prepare.bind(store.db)
+  store.db.prepare = sql => { statements.push(sql); return prepare(sql) }
+  try {
+    const got = await store.searchAll('needle', { limit: 50, messageFilterAst: parseMessageFilter(`since:${SINCE}`) })
+    assert.deepEqual(got.map(r => r.id).sort((a, b) => a - b), [5000, 9000])
+    assert.ok(statements.some(sql => /events_fts\.rowid >= \(SELECT min\(id\)/.test(sql)), 'the filter window must reach the rowid bound')
+    statements.length = 0
+    // A bound under an OR restricts only part of what matches, so it is not one.
+    await store.searchAll('needle', { limit: 50, messageFilterAst: parseMessageFilter(`since:${SINCE} | from:fleet:a`) })
+    assert.ok(!statements.some(sql => /rowid >= \(SELECT min\(id\)/.test(sql)), 'an OR-ed bound must not bound the walk')
+  } finally { cleanup() }
+})
