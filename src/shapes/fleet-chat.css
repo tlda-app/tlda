@@ -5207,6 +5207,7 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 }
 .fleet-chat-shape .build-result-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   padding: 3px 8px;
@@ -5225,9 +5226,12 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   color: var(--text);
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+.fleet-chat-shape .build-result-time {
+  flex-shrink: 0;
+  font-size: calc(var(--fleet-base-font, 11px) * 0.818182);
+  color: var(--text-dim);
 }
 .fleet-chat-shape .build-result-lint-badge {
   flex-shrink: 0;
@@ -5288,8 +5292,10 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   font-size: var(--fleet-base-font, 11px);
   color: var(--text);
   border-top: 1px solid rgba(100, 160, 220, 0.12);
-  max-height: 280px;
-  overflow-y: auto;
+  /* No height cap: wheel input over the chat scrolls the chat log, never a
+     box inside a card (CanvasClipPanel), so a capped body hid everything past
+     its cap. Open, the card shows all of it and the log scrolls. */
+  overflow-wrap: anywhere;
 }
 .fleet-chat-shape .build-result-expanded .build-result-body {
   display: block;

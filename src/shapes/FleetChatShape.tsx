@@ -4311,6 +4311,12 @@ function FleetChatInner({ shape }: { shape: any }) {
             `${esc(sourceFiles.map((f: string) => f.split('/').pop() || f).join(', '))}</p>`
           : ''
         const toggle = hasDetails ? `<span class="build-result-toggle">▾</span>` : ''
+        // Folded, the header is the card: one summary line of the result, its
+        // counts and when the build finished. It wraps rather than clipping.
+        const builtAt = m.timestamp ? new Date(m.timestamp) : null
+        const timeHtml = builtAt && !Number.isNaN(builtAt.getTime())
+          ? `<span class="build-result-time">${esc(builtAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</span>`
+          : ''
         // Status color: red = mirror/build failed; green = the version you're
         // viewing is this build; gray = a newer build you haven't loaded (or a
         // card for a doc you're not currently viewing).
@@ -4324,7 +4330,7 @@ function FleetChatInner({ shape }: { shape: any }) {
           ? `Math failed to render — <strong>${esc(projectName)}</strong>`
           : runtimeError
           ? `${runtimeErrorKind === 'capability' ? 'Document capability failed' : 'Runtime error'} — <strong>${esc(projectName)}</strong>`
-          : `Build <code>${esc(hash)}</code> — <strong>${esc(projectName)}</strong>`
+          : `Built <strong>${esc(projectName)}</strong>`
         // A failure opens with its reason showing. Collapsed, a failed card was
         // only "Build failed — <project>" over a hidden body, which is the empty
         // card Skip kept reporting; nothing marked the header as clickable.
@@ -4335,6 +4341,7 @@ function FleetChatInner({ shape }: { shape: any }) {
           `<span class="build-result-title">${title}</span>` +
           lintBadge +
           warningBadge +
+          timeHtml +
           toggle +
           `</div>` +
           (hasDetails

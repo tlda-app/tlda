@@ -69,3 +69,29 @@ test('every class the card draws has a style', () => {
     assert.ok(css.includes(`.${cls}`), `${cls} is drawn by the renderer and has no rule, so it renders as unmarked body text`)
   }
 })
+
+// The declarations of one rule, as written in fleet-chat.css.
+function rule(selector) {
+  const at = css.indexOf(`${selector} {`)
+  assert.notEqual(at, -1, `${selector} has no rule`)
+  return css.slice(at, css.indexOf('}', at))
+}
+
+// Skip, on his deck's build card: "the build card somehow both folds and
+// wraps", "folds and clips", "very unhelpful". Folded, the header is the whole
+// card: one summary line of result, counts and time, which wraps on a narrow
+// panel instead of being cut off.
+test('the folded card is a summary line that is never cut off', () => {
+  assert.match(card, /build-result-time/, 'the summary line says when the build finished')
+  assert.match(rule('.fleet-chat-shape .build-result-header'), /flex-wrap:\s*wrap/)
+  const title = rule('.fleet-chat-shape .build-result-title')
+  assert.doesNotMatch(title, /text-overflow:\s*ellipsis|white-space:\s*nowrap|overflow:\s*hidden/, 'the title is cut off instead of wrapping')
+})
+
+// Open, the card shows everything it carries. Wheel input over the chat
+// scrolls the chat log, never a box inside a card (CanvasClipPanel), so a
+// height cap on the body hid whatever lay past it.
+test('the open card shows all of its body', () => {
+  const body = rule('.fleet-chat-shape .build-result-body')
+  assert.doesNotMatch(body, /max-height|overflow(-y)?:\s*(auto|hidden|scroll)/, 'the open body is capped, so content past the cap cannot be reached')
+})
