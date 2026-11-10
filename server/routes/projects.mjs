@@ -3154,42 +3154,50 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
   let targetHumanId = null
   let targetConnections = []
 
-  if (explicitHuman) {
-    const human = await fleetStore.resolveHumanByToken(explicitHuman)
-    if (!human) {
-      return res.status(404).json({ ok: false, reason: 'human-not-found', error: `viewer human "${explicitHuman}" not found` })
-    }
-    targetHumanId = human.id
-    targetConnections = humanPresence.connectionsFor(targetHumanId)
-    if (!targetConnections.length) {
-      return res.status(409).json({
-        ok: false,
-        reason: 'human-not-here',
-        humanId: human.id,
-        friendlyName: human.friendly_name,
-        error: `viewer "${human.friendly_name || human.id}" has no active browser connection`,
-      })
-    }
-  } else {
-    const hereIds = humanPresence.hereIds()
-    if (!hereIds.length) {
-      return res.status(409).json({ ok: false, reason: 'no-human-here', error: 'no human viewer has an active browser connection' })
-    }
-    targetHumanId = await fleetStore.resolveMostRecentSpokenHuman(agentId, hereIds)
-    targetConnections = targetHumanId ? humanPresence.connectionsFor(targetHumanId) : []
-    if (!targetConnections.length) {
-      for (const candidateId of hereIds) {
-        const candidateConns = humanPresence.connectionsFor(candidateId)
-        if (candidateConns.length) {
-          targetHumanId = candidateId
-          targetConnections = candidateConns
-          break
+  // Each failure answers with the step that failed and what the server knew,
+  // never Express's HTML error page: a thrown lookup here used to reach the
+  // agent as "<!DOCTYPE html>…Internal Server Error".
+  const step = 'resolve the viewer'
+  try {
+    if (explicitHuman) {
+      const human = await fleetStore.resolveHumanByToken(explicitHuman)
+      if (!human) {
+        return res.status(404).json({ ok: false, reason: 'human-not-found', error: `viewer human "${explicitHuman}" not found` })
+      }
+      targetHumanId = human.id
+      targetConnections = humanPresence.connectionsFor(targetHumanId)
+      if (!targetConnections.length) {
+        return res.status(409).json({
+          ok: false,
+          reason: 'human-not-here',
+          humanId: human.id,
+          friendlyName: human.friendly_name,
+          error: `viewer "${human.friendly_name || human.id}" has no active browser connection`,
+        })
+      }
+    } else {
+      const hereIds = humanPresence.hereIds()
+      if (!hereIds.length) {
+        return res.status(409).json({ ok: false, reason: 'no-human-here', error: 'no human viewer has an active browser connection' })
+      }
+      targetHumanId = await fleetStore.resolveMostRecentSpokenHuman(agentId, hereIds)
+      targetConnections = targetHumanId ? humanPresence.connectionsFor(targetHumanId) : []
+      if (!targetConnections.length) {
+        for (const candidateId of hereIds) {
+          const candidateConns = humanPresence.connectionsFor(candidateId)
+          if (candidateConns.length) {
+            targetHumanId = candidateId
+            targetConnections = candidateConns
+            break
+          }
         }
       }
+      if (!targetConnections.length) {
+        return res.status(409).json({ ok: false, reason: 'no-human-here', error: 'no human viewer has an active browser connection' })
+      }
     }
-    if (!targetConnections.length) {
-      return res.status(409).json({ ok: false, reason: 'no-human-here', error: 'no human viewer has an active browser connection' })
-    }
+  } catch (err) {
+    return res.status(500).json({ ok: false, reason: 'viewer-capture-error', step, error: `viewer deck capture could not ${step}: ${err?.message || String(err)}` })
   }
 
   const requestId = `vdc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`

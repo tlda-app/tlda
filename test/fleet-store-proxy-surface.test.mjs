@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
@@ -14,7 +14,14 @@ import { FLEET_STORE_METHODS } from '../server/lib/fleet-store-methods.mjs'
 // That is how `labelCollisionMessage` got out: it is only reached when a mint
 // requests a label that collides with a living name, so the mint failed with a
 // TypeError instead of the message naming which of the three reasons it was.
-const SERVER_FILES = ['server/unified-server.mjs']
+// The routes reach the same client through `req.app.locals.fleetStore`, and a
+// call there fails the same way: the human-viewer deck capture route called
+// fleetStore.resolveHumanByToken, which was never proxied, so every `view`
+// with a human answered with Express's HTML 500 page (Nov 10).
+const SERVER_FILES = ['server/unified-server.mjs',
+  ...readdirSync(fileURLToPath(new URL('../server/routes/', import.meta.url)))
+    .filter(name => name.endsWith('.mjs') && !name.endsWith('.test.mjs'))
+    .map(name => `server/routes/${name}`)]
 
 const CALL = /\bfleetStore\??\.\s*([A-Za-z_$][\w$]*)\s*\(/g
 

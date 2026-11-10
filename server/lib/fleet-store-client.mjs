@@ -31,6 +31,7 @@ const AGENT_RESULT_SHAPE = {
   getAgentsByCloudSession: 'many',
   getAgentsByDaemonKey: 'many',
   getLiveAgentsByFriendlyName: 'many',
+  resolveHumanByToken: 'one',
   getAliveAgents: 'many',
   getPendingShellAgents: 'many',
   getDeadAgents: 'many',

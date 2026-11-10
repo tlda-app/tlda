@@ -67,6 +67,7 @@ export const FLEET_STORE_METHODS = Object.freeze([
   'getActiveTasksPage',
   'getAgent',
   'liveHumans',
+  'resolveHumanByToken',
   'resolveMostRecentSpokenHuman',
   'getAgentDisplayNames',
   'getLabelDefinition',
