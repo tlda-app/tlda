@@ -138,7 +138,7 @@ import { createAgentLauncher } from '../agent-launch/agent-launch.mjs'
 import { evictNoticeFor } from '../daemon/evict-notice.mjs'
 import { launchMintProcess } from '../agent-launch/index.mjs'
 import { listRuntimeSessionNames, listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateOwnedTmuxPane, terminateTmuxSession } from '../agent-launch/tmux.mjs'
-import { sanitizeSessionName } from '../agent-launch/identity.mjs'
+import { repoRoot, sanitizeSessionName } from '../agent-launch/identity.mjs'
 import { resolvePartialMintRuntime } from '../daemon/partial-mint-runtime-recovery.mjs'
 import { resolvePartialMintPermissionAuthority } from '../daemon/partial-mint-permission-authority.mjs'
 import { markAgentDead, wsMintShell } from '../agent-launch/register.mjs'
@@ -173,6 +173,7 @@ import {
 } from '../shared/project-worlds.mjs'
 import { agentCapFromConfig, createAgentCapGate } from '../daemon/agent-cap.mjs'
 import { loadLocallyBoundProjects as loadBoundProjectMetadata } from '../daemon/locally-bound-projects.mjs'
+import { recipeForWake } from '../shared/bot-declaration.mjs'
 const log = createLogger('daemon')
 const recordSourceTiming = createSourceTimingLog(log)
 
@@ -1269,7 +1270,7 @@ async function rpcNotificationSymptom({ agent_id, symptom, observed_at, detail, 
     let wakeResult = null
     const performed = await performNotificationSymptomAction({
       symptom,
-      ensureProcess: async () => { wakeResult = await rpcWake({ fleet_id: agent_id, agent_id }); return wakeResult },
+      ensureProcess: async () => { wakeResult = await rpcWake({ fleet_id: agent_id, agent_id }, { cause: `notification with no reader (${symptom})` }); return wakeResult },
       suggestRestart: () => terminalRpc.notifyConnectionDisconnected({ agent_id }),
     })
     if (performed) {
@@ -2072,7 +2073,7 @@ const wakeMint = createDaemonWakeCore({
     const modelOverride = resolveWakeModelOverride({ facts, requestedModel: wakeParams.model, config: wakePermission.config })
     assertWakeModelGrant({ ...wakePermission, override: modelOverride, permissionGrant: ledgerGrant })
     const processFact = await launchMintProcess({
-      ...(facts.launchRecipe || {}),
+      ...recipeForWake(facts.launchRecipe, facts.mintId, { repoRoot: repoRoot() }),
       ...modelOverride,
       claudeCenter: wakeParams.claudeCenter ?? facts.launchRecipe?.claudeCenter,
       config: wakePermission.config || facts.launchRecipe?.config,
@@ -2314,9 +2315,13 @@ async function rpcMint(params = {}) {
   }
 }
 
-async function rpcWake(params = {}) {
+async function rpcWake(params = {}, { cause = 'unstated' } = {}) {
   const identifier = params.mint_id || params.mintId || params.fleet_id || params.fleetId || params.name
   const facts = mintStore.resolve(identifier)
+  // Every wake says who asked. A wake the log cannot explain is a loop nobody
+  // can find: the teacher bot was started 13,356 times from 2026-10-31 and the
+  // only trace here was its liveness flapping.
+  log.info(`wake requested: agent=${facts?.fleetId || identifier} name=${facts?.friendlyName || '?'} cause=${cause}`)
   // A retired identity does not get a process. Every wake reaches this one
   // function -- the server RPC, the notification-symptom remedy, and the local
   // lifecycle socket -- so refusing here closes all three, and the local socket
@@ -2512,7 +2517,7 @@ machineRpc.register({
   'notification-symptom': rpcNotificationSymptom,
   ...agentLauncher.handlers,
   'mint': rpcMint,
-  'wake': rpcWake,
+  'wake': params => rpcWake(params, { cause: `server request${params?.fleet_operation?.sender ? ` from ${params.fleet_operation.sender}` : ''}` }),
   ...localArtifacts.handlers,
   'mirror-shadow-ref': shadowMirror.mirrorShadowRef,
   'project-git-remote': ({ project, operation, ...params }) => sourceSync.remoteOperation(project, operation, params),
@@ -2554,7 +2559,7 @@ function startLocalLifecycleRpc() {
         const op = String(request.op || '').trim()
         const handlers = {
           mint: rpcMint,
-          wake: rpcWake,
+          wake: params => rpcWake(params, { cause: 'local lifecycle socket (tlda agent wake on this machine)' }),
           restart: rpcRestart,
           spawn: agentLauncher.handlers.spawn,
           'project-source-link': rpcLinkProjectSource,

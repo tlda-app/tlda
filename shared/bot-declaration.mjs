@@ -77,3 +77,20 @@ export function botLaunchFromDeclaration(mintId, { repoRoot = process.cwd() } = 
     ),
   }
 }
+
+const BOT_LAUNCH_FIELDS = ['botScript', 'bot_script', 'script', 'botName', 'bot_name', 'botPidFile', 'bot_pid_file',
+  'botHeartbeatFile', 'bot_heartbeat_file', 'botWaitChannel', 'bot_wait_channel', 'botEnv', 'bot_env']
+
+/**
+ * The stored launch recipe as a wake should replay it. For a bot that
+ * bots.yaml declares, the recipe's bot launch fields are left out, so the
+ * launcher takes them from the declaration as it stands now. Replayed, they
+ * are explicit parameters and win over the declaration, so a bot kept the
+ * script and env it had at its first mint: the teacher bot's script moved on
+ * 2026-10-31 and every wake after that relaunched the old path and crashed.
+ * Anything not declared keeps its recipe unchanged.
+ */
+export function recipeForWake(recipe, mintId, options = {}) {
+  if (!recipe || !botLaunchFromDeclaration(mintId, options)) return recipe || {}
+  return Object.fromEntries(Object.entries(recipe).filter(([key]) => !BOT_LAUNCH_FIELDS.includes(key)))
+}
