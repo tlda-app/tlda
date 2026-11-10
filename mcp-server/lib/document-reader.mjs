@@ -47,36 +47,95 @@ import {
 } from './document-view.mjs';
 
 
-let inProcessDeckCaptureChain = Promise.resolve();
-async function withDeckCaptureLock(lockDir, fn) {
-  const prev = inProcessDeckCaptureChain;
+// A capture runs for up to its runner's 600 s, so a capture of the same deck
+// waits that long, plus a margin, before giving up.
+export const DECK_CAPTURE_LOCK_WAIT_MS = 660_000;
+
+const fencedLockError = error => error?.code === 'EPERM' || error?.code === 'EACCES' || error?.code === 'ENOENT';
+
+const inProcessDeckCaptureChains = new Map();
+
+/**
+ * One capture at a time per deck build (`key`), across every agent on this
+ * box. Captures of different decks run side by side; a second capture of the
+ * same build waits for the first and then finds its result reusable. The
+ * holder is written beside the lock, so a capture that gives up says who held
+ * it, for which deck, and since when.
+ */
+export async function withDeckCaptureLock(lockDir, fn, { key = 'all', owner = null, waitMs = DECK_CAPTURE_LOCK_WAIT_MS } = {}) {
+  const prev = inProcessDeckCaptureChains.get(key) || Promise.resolve();
   let releaseInProcess;
-  inProcessDeckCaptureChain = new Promise((resolve) => { releaseInProcess = resolve; });
+  const mine = new Promise((resolve) => { releaseInProcess = resolve; });
+  const tail = prev.then(() => mine);
+  inProcessDeckCaptureChains.set(key, tail);
   await prev;
   let releaseFileLock = null;
+  const ownerPath = lockDir ? path.join(lockDir, `.capture-${key}.owner.json`) : null;
   try {
     if (lockDir) {
+      const waitStarted = Date.now();
       try {
         fs.mkdirSync(lockDir, { recursive: true });
-        releaseFileLock = await lockfile.lock(lockDir, {
-          lockfilePath: path.join(lockDir, '.capture.lock'),
+        // proper-lockfile tracks a lock by the path it is given, so each deck
+        // build needs its own path or two keys release each other's locks.
+        releaseFileLock = await lockfile.lock(path.join(lockDir, `.capture-${key}`), {
+          lockfilePath: path.join(lockDir, `.capture-${key}.lock`),
           stale: 180_000,
           realpath: false,
-          retries: { retries: 120, minTimeout: 500, maxTimeout: 2000, factor: 1.2 },
+          retries: { retries: 10_000, minTimeout: 1000, maxTimeout: 5000, factor: 1.2, maxRetryTime: waitMs },
         });
       } catch (lockErr) {
-        // Seatbelt-fenced sessions without lockDir write access still serialize in-process
-        if (lockErr?.code !== 'EPERM' && lockErr?.code !== 'EACCES' && lockErr?.code !== 'ENOENT') {
-          throw lockErr;
+        if (lockErr?.code === 'ELOCKED') {
+          let holder = null;
+          try { holder = JSON.parse(fs.readFileSync(ownerPath, 'utf8')); } catch { /* holder file absent: say so below */ }
+          const waited = Math.round((Date.now() - waitStarted) / 1000);
+          const held = holder
+            ? `It is held by ${holder.agent || 'an unnamed agent'} (pid ${holder.pid}) capturing ${holder.project} slides ${holder.slides}, since ${holder.startedAt} (${Math.round((Date.now() - Date.parse(holder.startedAt)) / 1000)} s ago).`
+            : 'The holder did not record itself.';
+          const err = new Error(`The deck capture lock for this deck build was still held after waiting ${waited} s. ${held}`);
+          err.code = 'ELOCKED';
+          throw err;
         }
+        // Seatbelt-fenced sessions without lockDir write access still serialize in-process
+        if (!fencedLockError(lockErr)) throw lockErr;
+      }
+      if (releaseFileLock && owner) {
+        try { fs.writeFileSync(ownerPath, JSON.stringify({ ...owner, pid: process.pid, startedAt: new Date().toISOString() })); } catch { /* the holder record is a courtesy for waiters; the lock itself is held */ }
       }
     }
     return await fn();
   } finally {
     if (releaseFileLock) {
+      try { fs.rmSync(ownerPath, { force: true }); } catch { /* a stale holder file is overwritten by the next holder */ }
       await releaseFileLock();
     }
     releaseInProcess();
+    if (inProcessDeckCaptureChains.get(key) === tail) inProcessDeckCaptureChains.delete(key);
+  }
+}
+
+/**
+ * The capture index is one file every agent's reader rewrites. Captures of
+ * different decks now finish concurrently, so each read-modify-write of it
+ * holds this short lock.
+ */
+export async function withCaptureRecordLock(recordPath, fn) {
+  let release = null;
+  try {
+    fs.mkdirSync(path.dirname(recordPath), { recursive: true });
+    release = await lockfile.lock(recordPath, {
+      lockfilePath: `${recordPath}.lock`,
+      stale: 30_000,
+      realpath: false,
+      retries: { retries: 200, minTimeout: 50, maxTimeout: 500, factor: 1.3 },
+    });
+  } catch (lockErr) {
+    if (!fencedLockError(lockErr)) throw lockErr;
+  }
+  try {
+    return await fn();
+  } finally {
+    if (release) await release();
   }
 }
 
@@ -789,6 +848,7 @@ function viewUploadCache(recordPath, artifactId) {
           st.capturedAt = capturedAt;
           delete st.png;
         }
+        const record = await withCaptureRecordLock(recordPath, async () => {
         const record = loadPointerRecord(recordPath);
         record.captures = record.captures || {};
         // Same-key entries share one artifact identity (identity excludes
@@ -815,6 +875,9 @@ function viewUploadCache(recordPath, artifactId) {
           viewUploads: prior?.viewUploads || {},
         };
         savePointerRecord(recordPath, record);
+        return record;
+        });
+        const newBytes = result.states.reduce((n, st) => n + (st.pngBytes || 0), 0);
         if (forView) {
           const entry = record.captures[artifactId];
           return { ...assembleDeckReadBlocks({ states: result.states,
@@ -839,7 +902,7 @@ function viewUploadCache(recordPath, artifactId) {
           coldMs: Date.now() - startedAt,
           message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${result.states.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same view call (same resolution)${deliveryCheck ? ' with check:true to receive the delivery-check verdict' : ' to receive the images'}.`,
         });
-        });
+        }, { key: artifactIdFor(identity).slice(0, 16), owner: { agent: process.env.FLEET_ID || null, project, slides: selectionSpec } });
       } catch (e) {
         if (forView) throw e;
         deliverOperationMailboxCompletion(mailbox, 'failed', {
