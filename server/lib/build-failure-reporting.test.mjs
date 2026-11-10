@@ -49,6 +49,13 @@ test('failed-build reporting reaches the reader signal and conversation event', 
   assert.equal(sentinel?.[2]?.sourceRevision, 'bad-revision')
   assert.match(sentinel?.[2]?.errorsJson || '', /Undefined control sequence/)
 
+  // The queue's settle path reports again after the worker; it records the
+  // status but sends no second card.
+  calls.length = 0
+  await reportBuildFailure('failed-project', 'LaTeX produced 1 error(s)', 'bad-revision', 2, { alreadyReported: true })
+  assert.equal(calls.filter(call => call[0] === 'emitGlobalEvent' && call[1] === 'build-card').length, 0)
+  assert.ok(calls.some(call => call[0] === 'writeSentinel'), 'the status is still recorded')
+
   for (const unknownSuccess of [null, '']) {
     await updateProject('failed-project', { lastBuildSuccess: unknownSuccess })
     calls.length = 0

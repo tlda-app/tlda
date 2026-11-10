@@ -2774,10 +2774,15 @@ async function recordPersistentBuildStatus(name, errorMessage, sourceRevision, a
   }
 }
 
+// `alreadyReported`: the worker that ran this build already reported the same
+// failure, card and notice included; the queue's settle path then records the
+// status again but must not send a second card. 2026-11-10 23:32Z: one failed
+// build of card-wrap-owner-card-check sent two identical cards in one second.
 export async function reportBuildFailure(name, message, sourceRevision = null, acceptSeq = null, options = {}) {
   await recordPersistentBuildStatus(name, message, sourceRevision, acceptSeq, [], options)
   await signalBuildStatus(name, message, [], options)
   signalBuildProgress(name, 'failed', message)
+  if (options.alreadyReported) return
   await emitBuildFailureCard(name, message, options)
   await maybeNotifyCacheFailure(name, message, sourceRevision)
 }

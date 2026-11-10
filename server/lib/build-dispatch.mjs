@@ -2160,7 +2160,7 @@ async function recordDisposition(job, state, result = null) {
   // start-failure leaves the previous build's latex.log in place, and a stale
   // one masks the build.log line just written above on a fail-after-fail.
   try {
-    await reportBuildFailure(job.name, reason, job.sourceRevision, job.acceptSeq, { ignoreStaleLatexLog: Date.now() })
+    await reportBuildFailure(job.name, reason, job.sourceRevision, job.acceptSeq, { ignoreStaleLatexLog: Date.now(), alreadyReported: published })
   } catch (e) {
     console.error(`[build] could not record failure sentinel for ${job.name}: ${e?.message || e}`)
   }
