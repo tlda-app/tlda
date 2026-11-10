@@ -248,6 +248,12 @@ function recordUnknownCodexToolKind(kind) {
 }
 
 function renderMarkdownPrettyResult(toolName, text, ctx) {
+  return renderMarkdownBlock(humanizeToolName(toolName), text, ctx)
+}
+
+// A block of markdown under a tool line, folded to a few lines with the
+// existing "N lines — show all" control when it is long.
+function renderMarkdownBlock(label, text, ctx) {
   const lines = String(text || '').split('\n')
   const h = ctx?.foldHeights?.toolMarkdown ?? 12
   const shouldFold = h > 0 && lines.length > h
@@ -259,7 +265,7 @@ function renderMarkdownPrettyResult(toolName, text, ctx) {
     : ''
   const md = ctx.renderMarkdown ? ctx.renderMarkdown(esc(text)) : esc(text)
   return `<div class="tool-pretty-result tool-pretty-markdown code-block-wrap">
-    <div class="code-block-header"><span class="code-block-lang">${esc(humanizeToolName(toolName))}</span>${toggleHtml}</div>
+    <div class="code-block-header"><span class="code-block-lang">${esc(label)}</span>${toggleHtml}</div>
     <div class="pretty-msg-body fold-body${foldCls}"${foldStyle}>${md}</div>
   </div>`
 }
@@ -462,6 +468,72 @@ function callArgValue(value) {
   const text = typeof value === 'string' ? value : (JSON.stringify(value) ?? String(value))
   const oneLine = text.replace(/\s+/g, ' ').trim()
   return oneLine.length > CALL_ARG_VALUE_MAX ? `${oneLine.slice(0, CALL_ARG_VALUE_MAX - 1)}…` : oneLine
+}
+
+// Whether the one-line call drops anything: a value clipped to
+// CALL_ARG_VALUE_MAX, a line break folded away, or arguments cut at
+// CALL_ARGS_MAX. Such a row gets the full arguments behind a click, so no row
+// ends in an ellipsis with no way to read the rest.
+function callArgEntries(input) {
+  return input && typeof input === 'object'
+    ? Object.entries(input).filter(([key]) => !key.startsWith('_semantic') && key !== '_unknownCodexToolKind')
+    : []
+}
+
+export function toolCallArgsClipped(input, fallbackArg = '') {
+  const entries = callArgEntries(input)
+  if (!entries.length) {
+    const text = String(fallbackArg || '')
+    return text.length > CALL_ARG_VALUE_MAX || text.includes('\n')
+  }
+  const call = toolCallArgs(input, fallbackArg)
+  if (call.endsWith(', …')) return true
+  return entries.some(([, value]) => {
+    const text = typeof value === 'string' ? value : (JSON.stringify(value) ?? String(value))
+    return text.length > CALL_ARG_VALUE_MAX || text.includes('\n')
+  })
+}
+
+export function renderFullCallArgs(input, fallbackArg = '') {
+  const entries = callArgEntries(input)
+  const rows = entries.length
+    ? entries.map(([key, value]) => {
+      const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+      return `<div class="tool-full-arg"><span class="tool-full-arg-key">${esc(key)}:</span><pre style="white-space:pre-wrap;word-break:break-word;margin:0">${esc(text ?? '')}</pre></div>`
+    }).join('')
+    : `<pre style="white-space:pre-wrap;word-break:break-word;margin:0">${esc(String(fallbackArg || ''))}</pre>`
+  return `<div class="code-block-wrap tool-full-args">
+    <div class="code-block-header"><span class="code-block-toggle" onclick="(function(e){var w=e.closest('.code-block-wrap'),p=w.querySelector('.fold-body');if(p.style.display==='none'){p.style.display='';e.textContent='hide arguments'}else{p.style.display='none';e.textContent='show all arguments'}})(this)">show all arguments</span></div>
+    <div class="fold-body" style="display:none">${rows}</div>
+  </div>`
+}
+
+// The task a report or delegate call is about: named in its arguments, or, for
+// a delegate (a mint names none), in the result the call returned.
+export function callTaskId(input, prettyResult = '') {
+  if (input?.task_id) return String(input.task_id)
+  const match = String(prettyResult || '').match(/\bfleet:[0-9a-f]{4}-[0-9a-z]{6,}\b/)
+  return match ? match[0] : ''
+}
+
+// What a report or delegate call says, drawn as the thing itself: the report's
+// summary, or the delegation's brief. A brief given as a file never reaches the
+// call's arguments, so it is read from the task the call created.
+function renderTaskCallBody(toolName, input, prettyResult, ctx) {
+  const tool = humanizeToolName(toolName)
+  if (!input || typeof input !== 'object') return ''
+  if (tool === 'tlda/report' && typeof input.summary === 'string' && input.summary) {
+    return renderMarkdownBlock('report', input.summary, ctx)
+  }
+  if (tool === 'delegate') {
+    if (typeof input.message === 'string' && input.message) return renderMarkdownBlock('brief', input.message, ctx)
+    const taskId = callTaskId(input, prettyResult)
+    if (taskId) {
+      const json = esc(JSON.stringify({ kind: 'task', task_id: taskId }))
+      return `<div class="semantic-operation-body task-brief-body" data-semantic-operation="${json}"></div>`
+    }
+  }
+  return ''
 }
 
 export function toolCallArgs(input, fallbackArg = '') {
@@ -1218,6 +1290,10 @@ export function renderActivityGroup(group, ctx) {
       const cmdAttr = cmd ? ` data-cmd="${esc(cmd)}"` : ''
       const copyBtn = cmd ? `<span class="tool-copy" title="Copy command">⎘</span>` : ''
       const showArg = arg && !codeCardHtml
+      const taskBodyHtml = renderTaskCallBody(t._toolName, t._toolInput, t._prettyResult, ctx)
+      const fullArgsHtml = showArg && !t._mergedArgs && !isSkill && toolCallArgsClipped(t._toolInput, t._toolArg)
+        ? renderFullCallArgs(t._toolInput, t._toolArg)
+        : ''
       // For a propose_edit the diff card already shows the change; its result text
       // ("**Proposal proposal-N**…") is only consumed to extract the id above, so
       // don't also render it as a raw result block under the card.
@@ -1240,6 +1316,8 @@ export function renderActivityGroup(group, ctx) {
         + detail
         + copyBtn
         + `</div>`
+        + taskBodyHtml
+        + fullArgsHtml
         + diffHtml
         + codeCardHtml
         + prettyHtml

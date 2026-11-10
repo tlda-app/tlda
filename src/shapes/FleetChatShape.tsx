@@ -2262,6 +2262,37 @@ function useFloatingCollapse(host: HTMLElement) {
 // A thread renders open, drawn by the same visualization the transcript used to
 // feed. The messages come out of the database instead, so the gap marker in the
 // middle expands to the actual messages rather than to another ellipsis.
+// The brief of a task, read from the task itself: a delegation whose brief was
+// given as a file carries none in its call, so its activity row draws the
+// stored message here.
+const TASK_BRIEF_CACHE = new Map<string, string>()
+function TaskBriefView({ taskId, renderCtx }: { taskId: string; renderCtx: any }) {
+  const [html, setHtml] = useState(TASK_BRIEF_CACHE.get(taskId) ?? '')
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!taskId || TASK_BRIEF_CACHE.has(taskId)) return
+    let live = true
+    fleetEphemeral('task-by-id', { task_id: taskId }).then((reply: any) => {
+      const task = reply?.task
+      if (!task) throw new Error(`Task ${taskId} not found`)
+      const text = String(task.message || task.description || '')
+      const md = renderCtx?.renderMarkdown ? renderCtx.renderMarkdown(esc(text)) : esc(text)
+      const lines = text.split('\n').length
+      const drawn = `<div class="tool-pretty-result tool-pretty-markdown code-block-wrap">`
+        + `<div class="code-block-header"><span class="code-block-lang">brief · ${esc(taskId)}</span></div>`
+        + `<div class="pretty-msg-body fold-body${lines > 12 ? ' code-collapsed' : ''}"${lines > 12 ? ' style="max-height:16.8em"' : ''}>${md}</div>`
+        + (lines > 12 ? `<div class="code-block-header"><span class="code-block-toggle" onclick="(function(e){var p=e.closest('.code-block-wrap').querySelector('.fold-body');if(p.classList.contains('code-collapsed')){p.classList.remove('code-collapsed');p.style.maxHeight='';e.textContent='collapse'}else{p.classList.add('code-collapsed');p.style.maxHeight='16.8em';e.textContent='${lines} lines — show all'}})(this)">${lines} lines — show all</span></div>` : '')
+        + `</div>`
+      TASK_BRIEF_CACHE.set(taskId, drawn)
+      if (live) setHtml(drawn)
+    }).catch((err: any) => { if (live) setError(err?.message || 'task read failed') })
+    return () => { live = false }
+  }, [taskId, renderCtx])
+  if (error) return <div className="tool-detail">{`brief of ${taskId} unavailable: ${error}`}</div>
+  if (!html) return <div className="tool-detail">{`loading the brief of ${taskId}…`}</div>
+  return <div dangerouslySetInnerHTML={{ __html: html }} />
+}
+
 function ThreadChatOperationView({
   descriptor,
   renderCtx,
@@ -3528,7 +3559,9 @@ const ChatMessageRow = memo(function ChatMessageRow({
       // both, since wrapping the thread branch too broke its floating collapse
       // button (regressed in 1bbe00cc0, fixed here).
       root.render(
-        descriptor.kind === 'thread'
+        descriptor.kind === 'task'
+          ? <TaskBriefView taskId={String(descriptor.task_id || '')} renderCtx={semanticRenderCtx} />
+          : descriptor.kind === 'thread'
           ? <ThreadChatOperationView
               descriptor={descriptor}
               renderCtx={semanticRenderCtx}
