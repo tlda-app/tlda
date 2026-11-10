@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 12
+export const WALK_VERSION = 13
 
 export interface LinearLayoutRect {
   left: number

@@ -1191,13 +1191,12 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           || document.querySelector('.reveal .slides section.present')
           || document.querySelector('.reveal .slides section');
         if (!slide) return reject(new Error('No active slide section to rasterize'));
-        var rect = slide.getBoundingClientRect ? slide.getBoundingClientRect() : null;
-        var rawH = rect ? rect.height : 1000;
-        var calcH = (slide.offsetHeight > 0 && rect)
-          ? Math.max(rect.height, slide.scrollHeight * rect.height / slide.offsetHeight)
-          : rawH;
-        var w = Math.max(1, Math.ceil((rect && rect.width) || slide.offsetWidth || 1290));
-        var h = Math.max(1, Math.ceil(calcH || 1000));
+        // The copy below renders at layout size with no transform, so the box is
+        // the slide's layout size too. The on-screen rect is after Reveal's
+        // scale (0.82 in a 1200 px window, 0.98 in the capture clone) and
+        // cropped the right and bottom of every slide by that factor.
+        var w = Math.max(1, Math.ceil(slide.offsetWidth || 1290));
+        var h = Math.max(1, Math.ceil(Math.max(slide.offsetHeight, slide.scrollHeight) || 1000));
         var ground = (typeof slideBackground === 'string' && slideBackground && slideBackground !== 'transparent')
           ? slideBackground
           : '#ffffff';
@@ -1235,6 +1234,17 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
             } catch (_) { /* tainted cross-origin image falls back to original src */ }
           }
         }
+        // The computed copy also declares the logical insets and sizes, after the
+        // physical ones; setting left/top/width/height edits those earlier
+        // declarations in place, so the logical ones won. Reveal positions a
+        // slide at inset-inline-start 645px, inset-block-start 500px, which put
+        // the slide's top left corner at (645, 500) in the raster.
+        ['inset', 'inset-block', 'inset-inline', 'inset-block-start', 'inset-block-end',
+          'inset-inline-start', 'inset-inline-end', 'top', 'right', 'bottom', 'left',
+          'inline-size', 'block-size', 'min-inline-size', 'min-block-size',
+          'max-inline-size', 'max-block-size', 'margin', 'margin-block', 'margin-inline',
+          'margin-block-start', 'margin-block-end', 'margin-inline-start', 'margin-inline-end'
+        ].forEach(function(prop) { clone.style.removeProperty(prop); });
         clone.style.position = 'relative';
         clone.style.left = '0px';
         clone.style.top = '0px';
