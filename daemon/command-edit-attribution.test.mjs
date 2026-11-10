@@ -52,3 +52,26 @@ test('a shell command that names a saved file attributes the save to its agent',
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// 2026-11-10 23:32Z: `cd <project> && cat > main.tex <<'EOF'` from an agent
+// whose working directory is elsewhere still went unattributed: the file is
+// named relative to the directory the command changes into.
+test('a command that changes directory and names the file relative to it attributes the save', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-command-attribution-cd-'))
+  try {
+    mkdirSync(join(dir, 'transcripts'), { recursive: true })
+    const project = join(dir, 'project')
+    const elsewhere = join(dir, 'elsewhere')
+    mkdirSync(project, { recursive: true })
+    mkdirSync(elsewhere, { recursive: true })
+    const main = join(project, 'main.tex')
+    writeFileSync(main, 'x')
+    const ingestor = ingestorFor(dir, [{ id: 'fleet:writer', cwd: elsewhere }])
+    ingestor.recordCommand('fleet:writer', `cd ${project} && cat > main.tex <<'EOF'\n\\\\documentclass{article}\nEOF`)
+    assert.equal(ingestor.resolveEditor([main]).at(-1)?.agentId, 'fleet:writer')
+    ingestor.recordCommand('fleet:other', `cd ${elsewhere} && cat > main.tex <<'EOF'\nx\nEOF`)
+    assert.equal(ingestor.resolveEditor([main]).at(-1)?.agentId, 'fleet:writer', 'a command writing main.tex in another directory is not this save')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -900,11 +900,23 @@ export function createJsonlIngestor({
     _recentCommands.push({ agentId, cwd: agent?.cwd ? canonPath(agent.cwd) : null, command, ts: now })
     while (_recentCommands.length && (now - _recentCommands[0].ts > EDIT_ATTRIBUTION_WINDOW_MS || _recentCommands.length > 500)) _recentCommands.shift()
   }
+  // The directories a command names a file relative to: the agent's working
+  // directory, and every directory it changes into (`cd dir && cat > file`).
+  function commandDirs(entry) {
+    const dirs = entry.cwd ? [entry.cwd] : []
+    for (const match of entry.command.matchAll(/(?:^|[;&|(\s])cd\s+(['"]?)([^'"\s;&|)]+)\1/g)) {
+      const target = match[2].replace(/^~(?=\/|$)/, os.homedir())
+      const base = entry.cwd || os.homedir()
+      dirs.push(canonPath(path.resolve(base, target)))
+    }
+    return dirs
+  }
   function commandNames(entry, absPath) {
     if (entry.command.includes(absPath)) return true
-    if (!entry.cwd) return false
-    const rel = path.relative(entry.cwd, absPath)
-    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel) && entry.command.includes(rel)
+    return commandDirs(entry).some(dir => {
+      const rel = path.relative(dir, absPath)
+      return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel) && entry.command.includes(rel)
+    })
   }
   // Resolve the most-recent agent who edited one of the given absolute paths
   // within the recency window: an Edit/Write record first, then a shell
