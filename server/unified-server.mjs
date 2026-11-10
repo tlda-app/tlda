@@ -5181,6 +5181,8 @@ app.get('/api/education/check/:agentId', async (req, res) => {
     if (source) input.source = source
     if (name) input.name = name
     if (command) input.command = command
+    // Recompute this call's block rather than returning debt from earlier activity.
+    pendingEducation.delete(agentId)
     await checkQualifications(agentId, tool, file, input, skillReads)
   }
 
