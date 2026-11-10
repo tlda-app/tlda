@@ -142,6 +142,7 @@ import { hostedCompletionOwner, needsLocalAttachmentCopy } from './lib/hosted-co
 import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-events.mjs'
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
+import { reanimateNotificationText } from './lib/reanimate-notification.mjs'
 import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot, assertTypedRoomRecord } from './lib/sync-rooms.mjs'
 import { emitShapeChangedDebounced } from './lib/webhooks.mjs'
 import { classroomRoomAccess } from '../shared/classroom-rooms.mjs'
@@ -1379,6 +1380,12 @@ async function reanimateAgent(agentQuery) {
   // around a message that had never once arrived. The reanimated agent is told
   // when it logs in, which is the only moment it can be told anything.
   await fleetStore.updateAgentMeta?.(before.id, { pendingReturnNotice: noticeText })
+  // Step 2: prompt it. Parking the notice is not enough on its own: a resumed
+  // session waits for input and never calls login() unprompted, and mail sent
+  // while it was dead published nothing. See server/lib/reanimate-notification.mjs.
+  const prompt = await publishAgentNotification(revived || before,
+    reanimateNotificationText(await fleetStore.getInboxDeliveryCount?.(before.id)), null, {})
+  if (!prompt.ok) console.warn(`[reanimate] ${before.id}: the prompt to log in was not published: ${prompt.error || prompt.reason}`)
   await measureHotOp('fleet-ws lifecycle reanimate insert', `agent=${before.id}`, () => fleetStore.insertEventRecord({
     type: 'lifecycle',
     timestamp: new Date().toISOString(),
@@ -1393,6 +1400,7 @@ async function reanimateAgent(agentQuery) {
     agent_id: before.id,
     agent: revived.friendly_name || before.id,
     notice: noticeText,
+    notified: !!prompt.ok,
     wake: spawnResult,
   }
 }
