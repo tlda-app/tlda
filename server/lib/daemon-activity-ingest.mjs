@@ -1,6 +1,13 @@
 import { cardIsBuiltFromResult } from '../../shared/activity-tool-classification.mjs'
 import { boundActivityMetadata, boundActivityPayload } from '../../shared/activity-payload-bounds.mjs'
 
+// The task a delegation created, as its result names it: "… delegated
+// [fleet:7340-mw9o6fq2] to …" or "Delegated to x [fleet:…]: …".
+function delegationResultTaskId(result) {
+  const text = typeof result === 'string' ? result : JSON.stringify(result ?? '')
+  return text.match(/\bfleet:[0-9a-f]{4}-[0-9a-z]{6,}\b/)?.[0] || null
+}
+
 export function shouldStoreDaemonActivity(msg) {
   return msg?.tool !== '_usage' && msg?.tool !== '_prettyResult'
 }
@@ -66,6 +73,10 @@ export function normalizeDaemonActivityEvent(msg, { serverReceivedAtMs = Date.no
       // rest of the pretty-print cards re-read what they show at render time,
       // so carrying their output here would be payload nobody reads.
       prettyResult: input?._unknownCodexToolKind || cardIsBuiltFromResult(tool) ? prettyResult : null,
+      // The one fact a delegation's card needs from its result: the task it
+      // created, whose stored brief the card reads. A delegation by file names
+      // no task in its arguments. The result text itself does not cross.
+      resultTaskId: /delegate$/.test(String(tool || '')) ? delegationResultTaskId(prettyResult) : null,
       origTool,
       status,
       duration,

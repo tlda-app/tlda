@@ -51,7 +51,7 @@ test('a delegation whose brief is a file mounts the task it created', () => {
 })
 
 test('a clipped argument line opens to every argument in full', () => {
-  const doc = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__report', _toolInput: { task_id: 'fleet:a4f6-mwb95q6y', close: true, summary }, _toolStatus: 'completed' }])
+  const doc = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__task-append', _toolInput: { task_id: 'fleet:a4f6-mwb95q6y', message: summary }, _toolStatus: 'completed' }])
   const line = doc.querySelector('.tool-arg').textContent
   assert.ok(line.includes('…'), 'the one-line call is clipped')
   const full = doc.querySelector('.tool-full-args')
@@ -62,4 +62,17 @@ test('a clipped argument line opens to every argument in full', () => {
 test('a short call has no full-arguments control', () => {
   const doc = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__inbox', _toolInput: { view: 'recent' }, _toolStatus: 'completed' }])
   assert.equal(doc.querySelector('.tool-full-args'), null)
+})
+
+test("a report's row says the act, and a delegation by file reads its task from the result's task id", () => {
+  const report = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__report', _toolInput: { task_id: 'fleet:a4f6-mwb95q6y', close: true, verified: true, summary }, _toolStatus: 'completed' }])
+  assert.equal(report.querySelector('.tool-arg').textContent, 'closed task fleet:a4f6-mwb95q6y (verified)')
+  assert.equal((report.body.textContent.match(/five-slide package/g) || []).length, 2, 'the summary below, and once more only behind "show all arguments"')
+
+  const mint = render([{
+    from: 'fleet:scribe', _toolName: 'mcp__tlda__delegate', _toolStatus: 'completed', _resultTaskId: 'fleet:7340-mw9o6fq2',
+    _toolInput: { mint: { name: 'nsw-calc-argon', model: 'argon', effort: 'high' }, description: 'Redesign NSW calculation slides', file: 'brief.md', selector: 'brief' },
+  }])
+  assert.equal(mint.querySelector('.tool-arg').textContent, 'minted nsw-calc-argon (argon, high) → Redesign NSW calculation slides [fleet:7340-mw9o6fq2]')
+  assert.deepEqual(JSON.parse(mint.querySelector('.task-brief-body').getAttribute('data-semantic-operation')), { kind: 'task', task_id: 'fleet:7340-mw9o6fq2' })
 })

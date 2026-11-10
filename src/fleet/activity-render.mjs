@@ -510,8 +510,9 @@ export function renderFullCallArgs(input, fallbackArg = '') {
 
 // The task a report or delegate call is about: named in its arguments, or, for
 // a delegate (a mint names none), in the result the call returned.
-export function callTaskId(input, prettyResult = '') {
+export function callTaskId(input, prettyResult = '', resultTaskId = '') {
   if (input?.task_id) return String(input.task_id)
+  if (resultTaskId) return String(resultTaskId)
   const match = String(prettyResult || '').match(/\bfleet:[0-9a-f]{4}-[0-9a-z]{6,}\b/)
   return match ? match[0] : ''
 }
@@ -519,7 +520,7 @@ export function callTaskId(input, prettyResult = '') {
 // What a report or delegate call says, drawn as the thing itself: the report's
 // summary, or the delegation's brief. A brief given as a file never reaches the
 // call's arguments, so it is read from the task the call created.
-function renderTaskCallBody(toolName, input, prettyResult, ctx) {
+function renderTaskCallBody(toolName, input, prettyResult, ctx, resultTaskId = '') {
   const tool = humanizeToolName(toolName)
   if (!input || typeof input !== 'object') return ''
   if (tool === 'tlda/report' && typeof input.summary === 'string' && input.summary) {
@@ -527,11 +528,30 @@ function renderTaskCallBody(toolName, input, prettyResult, ctx) {
   }
   if (tool === 'delegate') {
     if (typeof input.message === 'string' && input.message) return renderMarkdownBlock('brief', input.message, ctx)
-    const taskId = callTaskId(input, prettyResult)
+    const taskId = callTaskId(input, prettyResult, resultTaskId)
     if (taskId) {
       const json = esc(JSON.stringify({ kind: 'task', task_id: taskId }))
       return `<div class="semantic-operation-body task-brief-body" data-semantic-operation="${json}"></div>`
     }
+  }
+  return ''
+}
+
+// The act a report or delegation performed, in one line.
+export function taskCallActLine(toolName, input, resultTaskId = '') {
+  const tool = humanizeToolName(toolName)
+  if (!input || typeof input !== 'object') return ''
+  if (tool === 'tlda/report' && input.task_id) {
+    return `${input.close ? 'closed task' : 'reported on task'} ${input.task_id}${input.verified ? ' (verified)' : ''}`
+  }
+  if (tool === 'delegate') {
+    if (input.help) return 'listed delegation choices'
+    const desc = input.description ? ` → ${input.description}` : ''
+    const task = resultTaskId || input.task_id ? ` [${resultTaskId || input.task_id}]` : ''
+    if (input.mint && typeof input.mint === 'object') {
+      return `minted ${input.mint.name || 'an agent'}${input.mint.model ? ` (${input.mint.model}${input.mint.effort ? `, ${input.mint.effort}` : ''})` : ''}${desc}${task}`
+    }
+    if (input.agent) return `${input.task_id && input.message ? 'handed task to' : 'delegated to'} ${input.agent}${desc}${task}`
   }
   return ''
 }
@@ -1206,7 +1226,7 @@ export function renderActivityGroup(group, ctx) {
     // Skip was looking at when he asked what these even were.
     headerSummary = lastTool._toolInput?.waitingOn
       ? `Waiting for output: ${esc(lastTool._toolInput.waitingOn)}${extra}`
-      : `${esc(lastTool._toolName)}: ${esc(toolCallArgs(lastTool._toolInput, lastTool._toolArg))}${extra}`
+      : `${esc(lastTool._toolName)}: ${esc(taskCallActLine(lastTool._toolName, lastTool._toolInput, lastTool._resultTaskId) || toolCallArgs(lastTool._toolInput, lastTool._toolArg))}${extra}`
   } else if (lastText && lastText._text) {
     headerSummary = esc(lastText._text.split('\n')[0])
   }
@@ -1338,7 +1358,11 @@ export function renderActivityGroup(group, ctx) {
       const cmdAttr = cmd ? ` data-cmd="${esc(cmd)}"` : ''
       const copyBtn = cmd ? `<span class="tool-copy" title="Copy command">⎘</span>` : ''
       const showArg = arg && !codeCardHtml
-      const taskBodyHtml = renderTaskCallBody(t._toolName, t._toolInput, t._prettyResult, ctx)
+      const taskBodyHtml = renderTaskCallBody(t._toolName, t._toolInput, t._prettyResult, ctx, t._resultTaskId)
+      // A report or delegation's row says the act; the call is behind "show all
+      // arguments" and the summary or brief is drawn below.
+      const taskAct = taskCallActLine(t._toolName, t._toolInput, t._resultTaskId)
+      if (taskAct) arg = esc(taskAct)
       const fullArgsHtml = showArg && !t._mergedArgs && !isSkill && toolCallArgsClipped(t._toolInput, t._toolArg)
         ? renderFullCallArgs(t._toolInput, t._toolArg)
         : ''
