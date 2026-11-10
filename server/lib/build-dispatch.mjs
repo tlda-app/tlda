@@ -28,6 +28,8 @@ import { broadcastSignal, putShape, updateShape, emitGlobalEvent, getOrCreateRoo
 import { parse as parseYaml } from 'yaml'
 import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject, STALE_LATEX_LOG_ERROR_PREFIX } from './project-store.mjs'
 import { listArtifactCacheMisses } from './build-artifacts.mjs'
+import { buildIdTime, pageBuildIds } from './asset-retention.mjs'
+import { requireBuildDiskRoom } from './data-disk-health.mjs'
 import { DOC_VERSION_SENTINEL_ID, writeSentinel } from './sentinel.mjs'
 import { atomicWrite } from '../../shared/atomic-write.mjs'
 import { finalizeBuildVersion } from './build-runner.mjs'
@@ -381,29 +383,6 @@ function restoreAside(live, held) {
 // unless both page-infos name a time-keyed build id on every page.
 const RETENTION_FILE = '_assets-retention.json'
 const SUPERSEDED_RETENTION_MS = 24 * 60 * 60 * 1000
-// Build ids are `<Date.now() base36>-<n>`. A name that parses as base36 but
-// reads as a time before any build was made (`build-legacy`) is not one.
-const EARLIEST_BUILD_ID_MS = Date.parse('2020-01-01T00:00:00Z')
-const buildIdTime = id => {
-  const match = /^([0-9a-z]+)-[0-9a-z]+$/.exec(id)
-  const time = match ? parseInt(match[1], 36) : NaN
-  return Number.isFinite(time) && time >= EARLIEST_BUILD_ID_MS ? time : null
-}
-
-// Null unless EVERY page names a build id in the time-keyed form: a page with
-// no id, or an id whose age cannot be read, means the tree it loads from
-// cannot be told apart from a superseded one, so nothing may be dropped.
-function pageBuildIds(output) {
-  try {
-    const pages = JSON.parse(readFileSync(join(output, 'page-info.json'), 'utf8'))
-    if (!Array.isArray(pages) || !pages.length) return null
-    const ids = pages.map(page => page?.build?.buildId)
-    if (!ids.every(id => typeof id === 'string' && buildIdTime(id) !== null)) return null
-    return new Set(ids)
-  } catch {
-    return null
-  }
-}
 
 // When each tree was first found unserved, from RETENTION_FILE, keeping only
 // well-formed entries: version 1, a finite time no earlier than the tree's own
@@ -1442,7 +1421,8 @@ export function createDispatcherWithOptions(transport, options = {}) {
   // published while a build is in flight, so the two must not be confused.
   const scopedTransport = {
     ...transport,
-    start: (job, handlers) => withScopeHeads(job)
+    start: (job, handlers) => requireBuildDiskRoom(getProjectsDir())
+      .then(() => withScopeHeads(job))
       .then(headed => withBuildTree(headed))
       .then(prepared => transport.start(prepared, handlers)),
   }
