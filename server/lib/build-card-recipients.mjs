@@ -39,6 +39,13 @@ export function projectAgentIds(agents, project) {
     .map(agent => agent.id)
 }
 
+// The awake agents working on a project, read from the fleet store. The store
+// client answers asynchronously; 9fc8d0881 passed its Promise straight to
+// projectAgentIds, which threw, and every card with no saver was lost.
+export async function workingAgentIdsFromStore(fleetStore, project) {
+  return projectAgentIds(await fleetStore.getAliveAgents(), project)
+}
+
 // The app lane hears that a project's saves go unattributed, not every card:
 // once per project per window.
 export function createUnattributedNotice({ windowMs = 6 * 60 * 60 * 1000, now = () => Date.now() } = {}) {

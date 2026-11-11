@@ -33,7 +33,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // First import: takes the broker password out of process.env before any other
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
-import { buildCardRecipients, createUnattributedNotice, projectAgentIds, UNATTRIBUTED_BUILD_CARD_AGENT } from './lib/build-card-recipients.mjs'
+import { buildCardRecipients, createUnattributedNotice, workingAgentIdsFromStore, UNATTRIBUTED_BUILD_CARD_AGENT } from './lib/build-card-recipients.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
 import { agentRowToSend, changedDaemonCapabilities, createOutageRowLedger, createRoutedDaemonKeys, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
@@ -3874,7 +3874,7 @@ onGlobalEvent(async (event) => {
     // the agents working on the project get it, and the app lane hears only
     // that the saver could not be identified. Never an owner address: see
     // build-card-recipients.mjs.
-    const workingAgents = editedBy ? [] : projectAgentIds(fleetStore.getAliveAgents(), docName)
+    const workingAgents = editedBy ? [] : await workingAgentIdsFromStore(fleetStore, docName)
     const subs = buildCardRecipients({
       subscribers: await tldaFeedback.subscribers(docName),
       editedBy,

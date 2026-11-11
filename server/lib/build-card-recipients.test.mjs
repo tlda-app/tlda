@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildCardRecipients, createUnattributedNotice, projectAgentIds } from './build-card-recipients.mjs'
+import { buildCardRecipients, createUnattributedNotice, projectAgentIds, workingAgentIdsFromStore } from './build-card-recipients.mjs'
 
 const agents = [
   { id: 'fleet:writer', cwd: '/Users/skip/work/teaching/qtm285-materials/_projects/nsw-precision-nov05', runtime_status: 'awake' },
@@ -34,4 +34,9 @@ test('the app lane hears about unattributed saves once per project per window', 
   assert.equal(notice('other'), true)
   t = 1500
   assert.equal(notice('deck'), true)
+})
+
+test('the working agents are read from a store that answers with a Promise', async () => {
+  const store = { getAliveAgents: async () => agents }
+  assert.deepEqual(await workingAgentIdsFromStore(store, 'nsw-precision-nov05'), ['fleet:writer'])
 })
