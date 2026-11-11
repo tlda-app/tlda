@@ -89,7 +89,7 @@ export async function listLazyMarkdownColumns(name, { project = null, srcDir = g
     if (!await markdownSourceForOutputFile(srcDir, outputFile)) return parts
   }
   const roots = []
-  for (const root of await projectDocumentRoots(name)) {
+  for (const root of await projectDocumentRoots(name, { project })) {
     if (root?.format !== 'markdown') continue
     if (outputFile !== null && markdownColumnFileForSource(root.path) !== outputFile) continue
     const column = await markdownProjectRootColumn(name, root.path, { srcDir })

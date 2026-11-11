@@ -90,7 +90,10 @@ test('a requested page excludes unrelated Markdown roots and included files', as
     'included.md': 'Included content.\n',
     'upper.MD': '# Uppercase extension\n',
   })
-  const project = { format: 'qmd', mainFile: 'decks/slides.qmd' }
+  const project = {
+    format: 'qmd', mainFile: 'decks/slides.qmd',
+    documentRoots: ['decks/slides.qmd', 'notes.md', 'upper.MD'],
+  }
   assert.deepEqual(await listLazyMarkdownColumns('deck-page', {
     project, srcDir, outputFile: 'decks/slides.html',
   }), [])

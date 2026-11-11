@@ -18,12 +18,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { closeProjectStore, createProject, initProjectStore, projectDocumentRoots, sourceDir } from './project-store.mjs'
+import { closeProjectStore, createProject, initProjectStore, projectDocumentRoots, sourceDir, updateProject } from './project-store.mjs'
 
-async function project(name, files) {
+async function project(name, files, documentRoots = ['main.tex']) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-docroots-'))
   await initProjectStore(root)
-  createProject({ name, title: name, mainFile: 'main.tex', format: 'svg' })
+  createProject({ name, title: name, mainFile: documentRoots[0], format: 'svg', documentRoots })
   for (const [file, content] of Object.entries(files)) {
     const path = join(sourceDir(name), file)
     mkdirSync(join(path, '..'), { recursive: true })
@@ -42,7 +42,8 @@ test('the server computes documents from a materialized tree with no git in it',
     'sections/intro.tex': String.raw`\section{Intro}`,
     'figures/plot.png': 'png bytes',
     'notes.md': '# Notes',
-  })
+    'unrelated.md': '[main](main.tex)',
+  }, ['main.tex', 'notes.md'])
   try {
     const roots = await projectDocumentRoots('paper-project')
     assert.deepEqual(roots.map(r => r.path).sort(), ['main.tex', 'notes.md'],
@@ -55,16 +56,15 @@ test('the server computes documents from a materialized tree with no git in it',
   }
 })
 
-test('adding a document to the tree changes the answer, with nothing re-declared', async () => {
-  // The whole point of computing it. The stored field is written once at link
-  // time and nothing recomputes it, so a project's idea of its documents was a
-  // snapshot of the moment somebody linked it.
-  const root = await project('growing', { 'first.tex': String.raw`\documentclass{article}` })
+test('unreached checkout files become server documents only when declared', async () => {
+  const root = await project('growing', { 'first.tex': String.raw`\documentclass{article}` }, ['first.tex'])
   try {
     assert.deepEqual((await projectDocumentRoots('growing')).map(r => r.path), ['first.tex'])
     writeFileSync(join(sourceDir('growing'), 'second.tex'), String.raw`\documentclass{article}`)
+    assert.deepEqual((await projectDocumentRoots('growing')).map(r => r.path), ['first.tex'])
+    await updateProject('growing', { documentRoots: ['first.tex', 'second.tex'] })
     assert.deepEqual((await projectDocumentRoots('growing')).map(r => r.path).sort(), ['first.tex', 'second.tex'],
-      'the new paper is a document immediately, without anyone declaring it')
+      'a newly declared document appears without a completed-scan cache')
   } finally {
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })
