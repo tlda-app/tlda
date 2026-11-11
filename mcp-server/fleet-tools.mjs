@@ -127,7 +127,7 @@ import {
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs';
 import { formatLoginMarker } from '../agent-runtime/daemon-jsonl-hot-path.mjs';
 import { resolveMintFacts } from '../daemon/mint-store.mjs';
-import { matchesLocalParentThread, parentTranscriptContainsToolUse } from './lib/native-parent-thread.mjs';
+import { matchesLocalParentThread, parentTranscriptContainsToolUse, sessionMayHaveNativeChildren } from './lib/native-parent-thread.mjs';
 import { normalizeThreadFilterExpression } from './lib/thread-filter-normalize.mjs';
 import { regionTransferDiff, transferRegion } from './lib/region-transfer.mjs';
 import { brokerSocketUrl, createBrokerInbox } from './lib/broker-inbox.mjs';
@@ -3322,12 +3322,15 @@ export function inboxViewForArgs(args = {}) {
   return normalizeInboxView(args?.view || 'default');
 }
 
-export const LOOKUP_RETRY_WINDOW_MS = 2000;
+// The server answers by asking the daemon for its routes, which took 2-5 s on
+// testing, so one attempt may use the whole window.
+export const LOOKUP_RETRY_WINDOW_MS = Number(process.env.TLDA_NATIVE_LOOKUP_WINDOW_MS) || 15000;
 
 export async function nativeChildBinding(threadId, toolUseId, { retry = false } = {}) {
   if ((!threadId && !toolUseId) || !PARENT_AGENT_ID) return null;
   if (threadId && isLocalParentThread(threadId)) return null;
   if (toolUseId && isLocalParentToolUse(toolUseId)) return null;
+  if (!threadId && toolUseId && !sessionMayHaveNativeChildren(parentMintFacts().sessionPath || null)) return null;
   const selectors = [
     threadId ? { value: threadId, kind: 'native' } : null,
     toolUseId ? { value: toolUseId, kind: 'tool-use' } : null,
@@ -3356,7 +3359,7 @@ export async function nativeChildBinding(threadId, toolUseId, { retry = false } 
       try {
         res = await fleetFetch(
           `${TLDA_FLEET_SERVER}/api/fleet/native-subagent-binding/${encodeURIComponent(PARENT_AGENT_ID)}/${encodeURIComponent(selector.value)}${query}`,
-          { signal: AbortSignal.timeout(2000) },
+          { signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) },
         );
       } catch (e) {
         lastError = e;
@@ -3423,7 +3426,14 @@ export async function handleFleetTool(name, args, context = {}) {
         { retry: name === 'login' },
       );
     } catch (error) {
-      process.stderr.write(`[fleet] native child identity lookup failed before ${name}; using local MCP identity: ${error.message}\n`);
+      // Only a caller that may be a native child gets here: a parent with no
+      // native children never asks. With no answer, acting as the local
+      // (parent) identity would let a child log in, chat and report as its
+      // parent, so the call is refused with what the lookup observed.
+      return {
+        content: [{ type: 'text', text: `${name} refused at ${new Date().toISOString()}: could not establish whether this caller is a native subagent of ${PARENT_AGENT_ID}, so it cannot act as either identity. Lookup error: ${error.message}` }],
+        isError: true,
+      };
     }
   }
   return TOOL_IDENTITY.run({
