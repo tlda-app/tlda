@@ -40,6 +40,7 @@ import { getPref, setPref, subscribePref } from '../preferences'
 import { deckWritingShapeId } from '../loaders/deckWriting'
 import { navigateToPage, navigateToAnchor, parseHeadings, renderTocTitle, stripTex, type TocLevel, type TocEntry } from './helpers'
 import { computeRealLevelFolded } from './tocFoldPolicy'
+import { documentInView } from './tocDocumentInView'
 import { hasSourceMapping } from '../../shared/document-formats.mjs'
 
 
@@ -508,8 +509,13 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     }
     return 0
   }, [editor, doc, documentsOnCanvas])
-  const [pageInView, setPageInView] = useState(1)
-  useEffect(() => { if (pageUnderCentre) setPageInView(pageUnderCentre) }, [pageUnderCentre])
+  // Held by the document's name, not its page number, so a page set that
+  // changes while the view is over a gap cannot point the outline elsewhere.
+  const documentNames = useMemo(() => (doc?.pages ?? []).map(page => String(page.file ?? page.shapeId)), [doc?.pages])
+  const [heldDocument, setHeldDocument] = useState<string | null>(null)
+  const inView = documentInView(documentNames, pageUnderCentre, heldDocument)
+  useEffect(() => { if (inView.held !== heldDocument) setHeldDocument(inView.held) }, [inView.held, heldDocument])
+  const pageInView = documentsOnCanvas ? inView.page : 1
   const isOtherDocument = (i: number) => !!documentsOnCanvas && !normalizedQuery && (items[i]?.canvasPage ?? 1) !== pageInView
   const isDocumentTitleRow = (i: number) => i === 0 || items[i - 1]?.canvasPage !== items[i]?.canvasPage
 
