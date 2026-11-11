@@ -72,24 +72,20 @@ function beforeDivFence(state: EditorState, range: { from: number; to: number })
 /**
  * Stillness for every fold: gutter chevrons, placeholders, CodeMirror's own
  * fold shortcuts, R chunks on open, and the depth commands all dispatch
- * CodeMirror fold effects, and moving the head into a fold or deleting
- * across one changes the folded set with no effect at all. One observer on
- * the effects and on the folded set itself keeps the Follow wheel window
- * honest no matter which control folded; an update that folds nothing fires
- * nothing. A fold pauses Follow until the reader's next wheel.
+ * CodeMirror fold effects. The effect-free native paths (the head entering
+ * a fold, a delete touching one) only ever remove folds, and adding one
+ * always carries foldEffect, so a smaller folded count after the update
+ * means a fold closed or opened with no effect. Mapping surviving folds
+ * through a document change keeps the count, so typing before a shut fold
+ * does nothing. An update that folds nothing fires nothing. A fold pauses
+ * Follow until the reader's next wheel.
  */
-function foldedSignature(state: EditorState) {
-  const parts: string[] = []
-  foldedRanges(state).between(0, state.doc.length, (from, to) => { parts.push(`${from}-${to}`) })
-  return parts.join(',')
-}
-
 export function foldStillness(onFold: () => void): Extension {
   return EditorView.updateListener.of(update => {
     for (const tr of update.transactions) {
       if (tr.effects.some(e => e.is(foldEffect) || e.is(unfoldEffect))) { onFold(); return }
     }
-    if (foldedSignature(update.startState) !== foldedSignature(update.state)) onFold()
+    if (foldedRanges(update.state).size < foldedRanges(update.startState).size) onFold()
   })
 }
 

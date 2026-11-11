@@ -333,6 +333,68 @@ test('a selection that unfolds nothing leaves follow alone', async t => {
   assert.equal(h.navCalls.length, 1, 'the reader’s scroll is still followed')
 })
 
+test('a document change before an untouched closed fold leaves follow alone', async t => {
+  const cases = {
+    insertion: { from: 0, to: 0, insert: 'x' },
+    deletion: { from: 0, to: 1, insert: '' },
+    // An incoming collaborative edit arrives as a bare transaction, with no
+    // user event on it.
+    remote: { from: 2, to: 9, insert: 'Part' },
+  } as const
+  for (const [name, change] of Object.entries(cases)) {
+    await t.test(name, async st => {
+      const h = await harness(st, { observer: true })
+      h.foldDepth(1)
+      assert.equal(h.foldedNow().length, 1, 'one fold is in place')
+      h.view.dispatch({ selection: { anchor: 0 } })
+      h.wheel()
+      h.scroll()
+      assert.equal(h.rafQueue.size, 1, 'the reader scroll queues one follow')
+      h.view.dispatch({ changes: { from: change.from, to: change.to, insert: change.insert } })
+      assert.equal(h.foldedNow().length, 1, 'the fold stays shut, mapped through the change')
+      assert.equal(h.rafQueue.size, 1, 'a change that folds nothing drops nothing')
+      assert.ok(Date.now() < h.refs.sourceScrollUntilRef.current, 'the wheel window stays open')
+      h.flush()
+      assert.equal(h.navCalls.length, 1, 'the reader’s own scroll still navigates')
+    })
+  }
+})
+
+test('a deletion that removes a folded range drops follow', async t => {
+  const h = await harness(t, { observer: true })
+  h.foldDepth(1)
+  const target = h.foldedNow()[0]
+  assert.ok(target, 'a fold is in place')
+  h.view.dispatch({ selection: { anchor: 0 } })
+  h.wheel()
+  h.scroll()
+  assert.equal(h.rafQueue.size, 1, 'the reader scroll queues one follow')
+  h.view.dispatch({ changes: { from: target.from, to: target.to }, userEvent: 'delete' })
+  assert.equal(h.foldedNow().length, 0, 'the deletion removes the folded range')
+  assert.equal(h.rafQueue.size, 0, 'the removal drops the queued follow')
+  assert.ok(Date.now() >= h.refs.sourceScrollUntilRef.current, 'the removal closes the wheel window')
+  h.scroll()
+  h.flush()
+  h.flush()
+  assert.equal(h.navCalls.length, 0, 'the removal never navigates')
+})
+
+test('a deletion removing a fold without the observation navigates', async t => {
+  const h = await harness(t, { observer: false })
+  h.foldDepth(1)
+  const target = h.foldedNow()[0]
+  assert.ok(target, 'a fold is in place')
+  h.view.dispatch({ selection: { anchor: 0 } })
+  h.wheel()
+  h.scroll()
+  h.view.dispatch({ changes: { from: target.from, to: target.to }, userEvent: 'delete' })
+  assert.equal(h.foldedNow().length, 0, 'the deletion removes the folded range')
+  h.scroll()
+  h.flush()
+  h.flush()
+  assert.ok(h.navCalls.length >= 1, 'the instrument sees navigation when fold removal is unobserved')
+})
+
 test('the live extensions list observes folds', () => {
   const liveStart = componentSource.indexOf('            sourceEditorHistoryKeymap,')
   const liveEnd = componentSource.indexOf('keymap.of([...defaultKeymap, ...historyKeymap])', liveStart)
