@@ -210,8 +210,16 @@ function logDiscard(key, msg, data) {
   console.warn(`[deepgram-sdk-bridge] ${msg} ${JSON.stringify(payload)}`)
 }
 
+// Which bridge process answered. Sent first on every connection so a caller can
+// prove a URL reaches THIS bridge and not merely something that upgrades: config
+// apply compares the instance behind the browser's direct URL with the instance
+// behind the loopback bridge URL before pointing browsers at it. Clients that do
+// not know `hello` ignore it.
+const BRIDGE_INSTANCE = randomUUID()
+
 wss.on('connection', (browserWs) => {
   console.log(`[deepgram-sdk-bridge] browser connected (${wss.clients.size} total)`)
+  sendToBrowser(browserWs, { type: 'hello', implementation: 'sdk', instance: BRIDGE_INSTANCE, protocol: VOICE_BRIDGE_PROTOCOL })
 
   const client = new DeepgramClient({ apiKey: API_KEY })
   let dg = null

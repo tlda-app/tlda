@@ -1,5 +1,4 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, openSync, closeSync, realpathSync, mkdirSync, chmodSync, lstatSync } from 'node:fs'
-import { request as httpsRequest } from 'node:https'
 import { join, dirname, basename, resolve, isAbsolute } from 'node:path'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -7,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { execFileSync, spawn } from 'node:child_process'
 import { createConnection } from 'node:net'
 import YAML from 'yaml'
+import { voiceRouteReachesBridge } from './voice-route-probe.mjs'
 import { requireTeachingOperation } from '../../shared/teaching-guard.mjs'
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 import { cliEnvironment } from '../../server/lib/claude-cloud-executors.mjs'
@@ -231,10 +231,12 @@ export function validateMacRoleConfigChange(before, after) {
     validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
     const { deepgramDirectUrl: previousDirect, ...oldRest } = before
     const { deepgramDirectUrl: _nextDirect, ...newRest } = after
-    // Setting it back is allowed to one place only: this role's own bridge
-    // behind its own origin's /voice route. The Oct 27 clear (chat#9889639)
-    // put dictation on the app server's relay, which "an app-server restart
-    // cuts"; the bridge on the role's own hostname needs no ACL change.
+    // Setting it back is allowed in one shape only: a wss://<host>/voice route.
+    // That the host is this role's own is not knowable from the file; the apply
+    // proves it before changing anything (voiceRouteReachesBridge compares the
+    // bridge instance behind this URL with the one behind deepgramBridgeUrl).
+    // The Oct 27 clear (chat#9889639) put dictation on the app server's relay,
+    // which "an app-server restart cuts".
     const nextDirect = after.deepgramDirectUrl
     if (!previousDirect && typeof nextDirect === 'string' && /^wss:\/\/[a-z0-9.-]+\/voice$/i.test(nextDirect)
       && before.deepgramBridgeUrl && isDeepStrictEqual(oldRest, newRest)) {
@@ -242,7 +244,7 @@ export function validateMacRoleConfigChange(before, after) {
     }
     if (!previousDirect || Object.hasOwn(after, 'deepgramDirectUrl') || !before.deepgramBridgeUrl
       || !isDeepStrictEqual(oldRest, newRest)) {
-      throw new Error('Voice route apply may only remove the browser direct URL, or set it to this role\'s own wss://<host>/voice route, preserving the existing bridge and every unrelated setting')
+      throw new Error('Voice route apply may only remove the browser direct URL, or set it to a wss://<host>/voice route (proved at apply to reach this role\'s bridge), preserving the existing bridge and every unrelated setting')
     }
     return { added: [], voiceDirectCleared: true }
   }
@@ -467,29 +469,6 @@ export async function transitionMacRoleConfig({ install, stop, start, verify, re
 // A role script runs without any launch token the apply was given: the
 // launcher hands the testing server its token from the secrets file, and
 // nothing else in the role may inherit it from here.
-// Whether a voice URL reaches the Deepgram bridge rather than the app: a
-// WebSocket upgrade there gets the bridge's 101 or 426, where the app's
-// fallback answers 200 with its HTML (voice-owner, 2026-11-11).
-export function voiceRouteReachesBridge(url, request = httpsRequest) {
-  const target = new URL(url.replace(/^wss:/, 'https:'))
-  return new Promise((resolveProbe, rejectProbe) => {
-    const req = request(target, {
-      method: 'GET',
-      headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==' },
-      timeout: 8000,
-    })
-    req.on('upgrade', (res, socket) => { socket.destroy(); resolveProbe(101) })
-    req.on('response', res => {
-      res.resume()
-      if (res.statusCode === 426) resolveProbe(426)
-      else rejectProbe(new Error(`${url} does not reach the voice bridge: an upgrade got HTTP ${res.statusCode} (${res.headers['content-type'] || 'no content type'}); its serve route is missing, so nothing was changed`))
-    })
-    req.on('timeout', () => { req.destroy(); rejectProbe(new Error(`${url} did not answer an upgrade within 8 s; nothing was changed`)) })
-    req.on('error', error => rejectProbe(new Error(`${url} could not be reached (${error.message}); nothing was changed`)))
-    req.end()
-  })
-}
-
 export function runScript(role, name, environment = process.env, args = []) {
   const env = Object.fromEntries(Object.entries(environment).filter(([key]) => !key.startsWith('TLDA_LAUNCH_TOKEN')))
   return new Promise((accept, reject) => {
@@ -736,8 +715,16 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
     // serve entry is published first (role-serve.sh, idempotent and additive)
     // and probed, so a route that still reaches the app changes nothing else.
     if (voiceDirectSet) {
-      operations.runScript(role, 'role-serve.sh', environment)
-      await operations.voiceRouteReachesBridge(newConfig.deepgramDirectUrl)
+      try {
+        await operations.runScript(role, 'role-serve.sh', environment)
+      } catch (error) {
+        throw new Error(`Publishing the role's serve routes (role-serve.sh) failed: ${error.message}. No configuration was changed.`)
+      }
+      try {
+        await operations.voiceRouteReachesBridge(newConfig.deepgramDirectUrl, oldConfig.deepgramBridgeUrl)
+      } catch (error) {
+        throw new Error(`${error.message}. role-serve.sh had already published the role's tailnet serve routes (idempotent, tailnet-only); no configuration was changed.`)
+      }
     }
     // Prior secret files are held in memory for rollback, never in the apply
     // log, because they are credentials.

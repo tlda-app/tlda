@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, cpSync, existsSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import YAML from 'yaml'
 import { fileURLToPath } from 'node:url'
 import { macRoleConfigTarget, macRoleListeners, macRoleLoops, assertMacRoleCheckout, applyMacRoleConfig, verifyRole, validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift, prepareNewCloudAccounts } from './config-apply-mac-role.mjs'
@@ -1092,18 +1092,103 @@ test('role voice apply can set the direct endpoint to its own /voice route and n
   }
 })
 
-test('the voice route probe accepts the bridge and refuses the app', async () => {
-  const { EventEmitter } = await import('node:events')
-  const { voiceRouteReachesBridge } = await import('./config-apply-mac-role.mjs')
-  const answering = answer => () => {
-    const req = new EventEmitter()
-    req.end = () => setImmediate(() => answer(req))
-    req.destroy = () => {}
-    return req
+test('the voice route probe proves which bridge answers, and refuses anything else with what it answered', async t => {
+  const { createServer } = await import('node:http')
+  const { WebSocketServer } = await import('ws')
+  const { voiceBridgeInstance, voiceRouteReachesBridge } = await import('./voice-route-probe.mjs')
+  const listen = async server => { await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close()); return server.address().port }
+
+  // A bridge: hello first, with its instance.
+  const bridgeHttp = createServer()
+  const bridge = new WebSocketServer({ server: bridgeHttp })
+  bridge.on('connection', socket => socket.send(JSON.stringify({ type: 'hello', implementation: 'sdk', instance: 'bridge-a', protocol: 2 })))
+  t.after(() => bridge.close())
+  const bridgePort = await listen(bridgeHttp)
+  assert.equal(await voiceBridgeInstance(`ws://127.0.0.1:${bridgePort}/voice`), 'bridge-a')
+
+  // The app's fallback: an upgrade gets HTML.
+  const app = createServer((_req, res) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end('<!doctype html>') })
+  const appPort = await listen(app)
+  await assert.rejects(voiceBridgeInstance(`ws://127.0.0.1:${appPort}/voice`), /does not reach the voice bridge: an upgrade got HTTP 200 \(text\/html/)
+
+  // Something that upgrades but is not a bridge (or a bridge older than the hello).
+  const silentHttp = createServer()
+  const silent = new WebSocketServer({ server: silentHttp })
+  t.after(() => silent.close())
+  const silentPort = await listen(silentHttp)
+  await assert.rejects(voiceBridgeInstance(`ws://127.0.0.1:${silentPort}/voice`, { timeoutMs: 200 }), /sent no voice bridge hello/)
+
+  // Nothing listening.
+  await assert.rejects(voiceBridgeInstance('ws://127.0.0.1:1/voice'), /could not be reached/)
+
+  // The direct URL must reach the SAME bridge as the role's own bridge URL.
+  const instances = { 'ws://127.0.0.1:8180': 'bridge-a', 'wss://tlda.example.test/voice': 'bridge-a', 'wss://other.example.test/voice': 'bridge-b' }
+  const probe = async url => instances[url]
+  assert.equal(await voiceRouteReachesBridge('wss://tlda.example.test/voice', 'ws://127.0.0.1:8180', probe), 'bridge-a')
+  await assert.rejects(voiceRouteReachesBridge('wss://other.example.test/voice', 'ws://127.0.0.1:8180', probe), /reaches a voice bridge, but not this role's: it answered as instance bridge-b/)
+})
+
+// The publication of the serve route is awaited before the probe, a failed
+// publication stops the apply, and every refusal says what had already happened.
+test('setting the direct voice URL publishes the route, waits for it, proves the bridge, then applies', async t => {
+  const role = mkdtempSync(join(tmpdir(), 'config-testing-voice-role-'))
+  t.after(() => rmSync(role, { recursive: true, force: true }))
+  for (const directory of ['config/deployments/imac-testing', 'bin', 'run']) mkdirSync(join(role, directory), { recursive: true })
+  writeFileSync(join(role, 'config/imac.env'), "IMAC_ROLE_LISTENERS='testing voice'\n")
+  for (const script of ['role-stop.sh', 'role-start.sh', 'role-ports.sh', 'role-serve.sh']) writeFileSync(join(role, 'bin', script), '#!/bin/sh\nexit 99\n')
+  symlinkSync(fileURLToPath(new URL('../..', import.meta.url)), join(role, 'checkout'))
+  const target = macRoleConfigTarget(role, 'testing')
+  mkdirSync(dirname(target.source), { recursive: true }); mkdirSync(dirname(target.installed), { recursive: true })
+  const config = { tokenGating: true, deepgramBridgeUrl: 'ws://127.0.0.1:8180' }
+  writeFileSync(target.source, YAML.stringify(config)); writeFileSync(target.installed, YAML.stringify(config))
+  const directory = join(role, 'config-apply'), file = join(role, 'requested.yaml')
+  mkdirSync(directory, { mode: 0o700 })
+  writeFileSync(file, YAML.stringify({ ...config, deepgramDirectUrl: 'wss://tlda.example.test/voice' }))
+  let sequence = 0
+  const run = async ({ serve, probe }) => {
+    const calls = []
+    let published = false
+    const operations = {
+      requireTeachingOperation: async () => { calls.push('guard') },
+      verifyRole: async () => { calls.push('verify'); return { testing: 200 } },
+      runScript: async (_role, script) => {
+        calls.push(script)
+        if (script === 'role-serve.sh') {
+          await new Promise(resolve => setTimeout(resolve, 30))
+          if (serve === 'fail') throw new Error('role-serve.sh exited 1')
+          published = true
+        }
+        if (script === 'role-start.sh') writeFileSync(target.installed, readFileSync(target.source))
+      },
+      voiceRouteReachesBridge: async (directUrl, bridgeUrl) => {
+        calls.push(`probe:${published}`)
+        assert.equal(directUrl, 'wss://tlda.example.test/voice'); assert.equal(bridgeUrl, 'ws://127.0.0.1:8180')
+        if (probe === 'other') throw new Error(`${directUrl} reaches a voice bridge, but not this role's`)
+      },
+    }
+    const applyLog = { directory, id: String(++sequence) }
+    try {
+      await applyMacRoleConfig({ role, envName: 'testing', file, environment: {}, applyLog, operations,
+        readGit: args => args[0] === 'symbolic-ref' ? 'main' : 'a'.repeat(40) })
+      return { calls }
+    } catch (error) {
+      return { calls, error }
+    }
   }
-  const response = (status, type) => req => { const res = new EventEmitter(); res.statusCode = status; res.headers = type ? { 'content-type': type } : {}; res.resume = () => {}; req.emit('response', res) }
-  assert.equal(await voiceRouteReachesBridge('wss://tlda.example.test/voice', answering(req => req.emit('upgrade', {}, { destroy() {} }))), 101)
-  assert.equal(await voiceRouteReachesBridge('wss://tlda.example.test/voice', answering(response(426))), 426)
-  await assert.rejects(voiceRouteReachesBridge('wss://tlda.example.test/voice', answering(response(200, 'text/html'))), /does not reach the voice bridge: an upgrade got HTTP 200 \(text\/html\)/)
-  await assert.rejects(voiceRouteReachesBridge('wss://tlda.example.test/voice', answering(response(502))), /HTTP 502/)
+  const prior = readFileSync(target.source, 'utf8')
+
+  const failedPublication = await run({ serve: 'fail' })
+  assert.match(failedPublication.error?.message || '', /Publishing the role's serve routes \(role-serve.sh\) failed: role-serve.sh exited 1\. No configuration was changed\./)
+  assert.ok(!failedPublication.calls.some(call => call.startsWith('probe')), 'no probe after a failed publication')
+  assert.equal(readFileSync(target.source, 'utf8'), prior)
+
+  const wrongBridge = await run({ serve: 'ok', probe: 'other' })
+  assert.match(wrongBridge.error?.message || '', /not this role's\. role-serve.sh had already published the role's tailnet serve routes .* no configuration was changed\./)
+  assert.ok(wrongBridge.calls.includes('probe:true'), 'the probe ran only after the publication finished')
+  assert.equal(readFileSync(target.source, 'utf8'), prior)
+
+  const applied = await run({ serve: 'ok', probe: 'ok' })
+  assert.equal(applied.error, undefined, applied.error?.stack)
+  assert.deepEqual(applied.calls.slice(0, 4), ['guard', 'verify', 'role-serve.sh', 'probe:true'])
+  assert.equal(YAML.parse(readFileSync(target.source, 'utf8')).deepgramDirectUrl, 'wss://tlda.example.test/voice')
 })

@@ -143,6 +143,14 @@ const ALLOWED = {
       + 'stand-in bridge that counts its connections and once against a closed port. This is the voice '
       + 'PCM/control relay, not the fleet envelope/acknowledgment protocol; the raw client is the wire under test.',
   },
+  'cli/lib/voice-route-probe.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'Config apply, before pointing browsers at a direct voice URL, opens one short-lived socket to that URL and one to '
+      + 'the loopback bridge URL, reads the bridge\'s first `hello` message and compares the instance ids, then closes. '
+      + 'This is a one-shot identity probe of the voice PCM/transcript bridge, not a fleet connection; there is nothing '
+      + 'durable to send and no reconnection wanted.',
+  },
   'tests/deepgram-bridge-redial.test.mjs': {
     count: 1,
     category: 'tooling',
