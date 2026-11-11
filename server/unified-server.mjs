@@ -170,6 +170,7 @@ import { applyEmailPolicyDelivery, createEmailNotificationTransport, createSmtpT
 import { buildRuntimeStatus } from './lib/runtime-status.mjs'
 import { createAgentRuntimeStatusStore, RUNTIME_KIND, RUNTIME_STATUS } from './lib/agent-runtime-status.mjs'
 import { createHumanPresenceTracker } from './lib/human-presence.mjs'
+import { createCloudSeatPresence } from './lib/cloud-seat-presence.mjs'
 import { createPresenceContext } from './lib/presence-context.mjs'
 import { createAgentHookHandler, PRESENCE_HOOK_EVENTS, PRESENCE_FORCED_HOOK_EVENTS } from './lib/agent-hook.mjs'
 import { pendingNativeSubagentNotifications } from './lib/native-subagent-notifications.mjs'
@@ -951,6 +952,23 @@ function markAgentNotAlive(agentId, detail = {}) {
   clearEphemeralState(agentId)
   return durableWrite
 }
+
+// A cloud seat has no daemon to report its process, so its liveness comes from
+// its own MCP socket instead; see server/lib/cloud-seat-presence.mjs.
+function isCloudSeat(agent) {
+  return !!agent?.metadata?.cloud_session_id
+    && Object.hasOwn(serverRuntimeConfig.cloudMachines || {}, agent.metadata.cloud_machine)
+}
+
+const cloudSeatPresence = createCloudSeatPresence({
+  onAlive: (agentId, atMs) => markAgentAlive(agentId, atMs, { source: 'cloud-mcp-connected' }),
+  onGone: (agentId, atMs) => {
+    // A seat retired meanwhile was already recorded dead; this is no verdict on it.
+    void fleetStore.getAgent(agentId).then(agent => {
+      if (agent && !agent.dead) return markAgentNotAlive(agentId, { source: 'cloud-mcp-disconnected', reason: 'cloud-mcp-socket-closed', atMs })
+    }).catch(e => console.error(`[liveness] cloud seat ${agentId} disconnect not recorded: ${e?.message || e}`))
+  },
+})
 
 function recordExplicitCheckAliveLiveness(liveness) {
   const agentId = liveness?.agent_id
@@ -2013,6 +2031,7 @@ async function handleFleetWsFrame(ws, raw) {
         access.epoch++
         filterSubscriptions.dropConnection(ws)
         humanPresence.detach(ws)
+        cloudSeatPresence.detach(ws)
         if (agentFleetConnections.get(ws._tldaAgentId) === ws) agentFleetConnections.delete(ws._tldaAgentId)
         ws._tldaAgentId = null
         ws._tldaLaunchPrincipal = null
@@ -7733,6 +7752,7 @@ server.on('upgrade', async (req, socket, head) => {
         wsFleetClients.delete(ws)
         filterSubscriptions.dropConnection(ws)
         humanPresence.detach(ws)
+        cloudSeatPresence.detach(ws)
         // A doc subscription is durable and outlives this socket. Closing it
         // used to tear down the agent's tlda-feedback watches, which silently
         // disarmed every subscription whose row was still in the table.
@@ -7747,6 +7767,7 @@ server.on('upgrade', async (req, socket, head) => {
         wsFleetClients.delete(ws)
         filterSubscriptions.dropConnection(ws)
         humanPresence.detach(ws)
+        cloudSeatPresence.detach(ws)
         if (ws._tldaAgentId && agentFleetConnections.get(ws._tldaAgentId) === ws) {
           agentFleetConnections.delete(ws._tldaAgentId)
           if (_viewingContext.delete(ws._tldaAgentId)) {
@@ -8220,6 +8241,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           agentFleetConnections.set(msg.agent_id, ws)
           ws._tldaAgentId = msg.agent_id
           ws._tldaLaunchPrincipal = msg.agent_id
+          if (isCloudSeat(current)) cloudSeatPresence.attach(ws, msg.agent_id)
         }
         acceptBinding()
         sendFleetResponseFrame(ws, { id, result: previous.payload })
@@ -8877,6 +8899,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       noteDaemonCapabilitiesChanged({ routes: true })
       agentFleetConnections.set(loginAgentId, ws)
       ws._tldaAgentId = loginAgentId
+      if (isCloudSeat(existing)) cloudSeatPresence.attach(ws, loginAgentId)
       // The one identity this socket logged in as, which a launch is
       // attributed to. A shell reservation or register binds an identity to
       // the socket too, without a login, and clears this.
