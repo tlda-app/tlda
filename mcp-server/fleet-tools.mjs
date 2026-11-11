@@ -4488,7 +4488,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     if (!data || typeof data !== 'object' || data.error || !data.ok) {
       return { content: [{ type: 'text', text: `Task append failed: ${data?.error || 'no result from fleet server'}` }], isError: true };
     }
-    return { content: [{ type: 'text', text: formatTaskAppendResult(data) }] };
+    return { content: [{ type: 'text', text: formatTaskAppendResult(data, { taskId: task_id, operationId }) }] };
   }
 
   // ---- tasks ----
@@ -7210,7 +7210,17 @@ function spawnMailboxLabel(data) {
   return name ? `${name} (${data.agent_id || 'no agent id yet'})` : String(data.agent_id || data.mailbox_id);
 }
 
-export function formatTaskAppendResult(data) {
+export function formatTaskAppendResult(data, { taskId = null, operationId = null } = {}) {
+  // A durable send that has no server reply yet is not an append: it is held
+  // locally and resent. Reporting it as one printed "Appended to [undefined]
+  // for undefined (undefined chars)" (nsw-manager-astra, 2026-11-11).
+  if (data.queued || !data.task_id) {
+    const op = data.operation_id || operationId;
+    return `Not confirmed yet: the follow-up to [${taskId || 'the task'}] is held locally because the fleet server has not answered${op ? ` (operation ${op})` : ''}. It is resent automatically, and a resend is never appended twice; do not send it again. The task brief shows it once it lands.`;
+  }
+  if (data.duplicate) {
+    return `Already on [${data.task_id}]: this follow-up is a resend of an operation that had landed, so nothing was appended twice.`;
+  }
   const head = `Appended to [${data.task_id}] for ${data.owner} (${data.appended_chars} chars).`;
   if (data.nudged) return `${head} ${data.owner} has arrived and was nudged to re-read it.`;
   if (data.nudge_skipped === 'pending') {

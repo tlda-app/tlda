@@ -9078,6 +9078,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         caller,
         message,
         ownerRow,
+        operationId: clientOperationId,
         onNudge: async (agentId, text) => {
           try {
             const wake = await requestWake(agentId, text, caller.id)
@@ -9106,6 +9107,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       appended_chars: message.length,
       nudged: outcome.nudged,
       nudge_skipped: outcome.nudgeSkipped,
+      ...(outcome.duplicate ? { duplicate: true } : {}),
     })
     return
   }

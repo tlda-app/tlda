@@ -93,17 +93,26 @@ export async function transferTaskLifecycle({
   }
 }
 
+// The marker a follow-up carries for the operation that appended it, so the
+// same operation sent again is recognised. An HTML comment: the brief renders
+// as Markdown and the reader sees nothing of it.
+export function appendOperationMarker(operationId) {
+  return `<!-- tlda-append-operation: ${String(operationId).replace(/--/g, '')} -->`
+}
+
 export function appendTaskMessage(task, {
   fromAgentId,
   message,
   appendedAt = new Date().toISOString(),
+  operationId = null,
 }) {
   if (!task?.id) throw new Error('missing task')
   if (!fromAgentId) throw new Error('missing appending agent')
   if (!message) throw new Error('missing message')
 
   const existing = task.message || task.description || ''
-  const addition = `### Appended by ${fromAgentId}\n\nAt: ${appendedAt}\n\n${message}`
+  const marker = operationId ? `\n${appendOperationMarker(operationId)}` : ''
+  const addition = `### Appended by ${fromAgentId}${marker}\n\nAt: ${appendedAt}\n\n${message}`
   return existing ? `${existing}\n\n---\n\n${addition}` : addition
 }
 
@@ -131,6 +140,7 @@ export async function appendTaskLifecycle({
   appendedAt = new Date().toISOString(),
   ownerRow = null,
   onNudge = null,
+  operationId = null,
 }) {
   if (!fleetStore) throw new Error('missing fleetStore')
   if (!task?.id) throw new Error('missing task')
@@ -139,9 +149,16 @@ export async function appendTaskLifecycle({
   if (!canAppendTask({ caller, task })) {
     throw new Error(`task-append refused: ${caller?.id || 'unknown caller'} is neither the owner nor the delegator of [${task.id}] (owner ${task.agent}, delegator ${task.delegated_by})`)
   }
+  // The same operation sent again appends nothing. A durable send is resent
+  // when its reply is lost, and the server's own replay record is written
+  // after the reply: a restart between the two (testing's deploy at 07:53 UTC
+  // on 2026-11-11) appended one follow-up to fleet:6748-mwbthu5u twice.
+  if (operationId && String(task.message || task.description || '').includes(appendOperationMarker(operationId))) {
+    return { task, nudged: false, nudgeSkipped: 'already-appended', duplicate: true }
+  }
   const appendedTask = {
     ...task,
-    message: appendTaskMessage(task, { fromAgentId: caller.id, message, appendedAt }),
+    message: appendTaskMessage(task, { fromAgentId: caller.id, message, appendedAt, operationId }),
   }
   await fleetStore.upsertTask(appendedTask)
   // Nudge on append-after-arrival only: a pending owner reads the follow-up at

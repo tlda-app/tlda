@@ -243,3 +243,27 @@ test('transfers a task by keeping its id and appending the delegation message', 
     options: { unread: true },
   })
 })
+
+// 2026-11-11: nsw-manager-astra's follow-up to fleet:6748-mwbthu5u landed twice,
+// at 07:53:20 and 07:53:47 UTC, around testing's deploy restart: the durable
+// resend arrived before the server had recorded the first result.
+test('the same append operation sent again appends nothing', async () => {
+  let stored = { id: 'fleet:t', agent: 'fleet:owner', delegated_by: 'fleet:boss', status: 'open', message: 'Brief.' }
+  const fleetStore = { upsertTask: async next => { stored = next } }
+  const append = () => appendTaskLifecycle({
+    fleetStore, task: stored, caller: { id: 'fleet:boss' }, message: 'Evidence found.',
+    ownerRow: { id: 'fleet:owner', dead: false }, onNudge: async () => ({ nudged: true }), operationId: 'fleet:boss:mcp-task-append:1',
+  })
+  const first = await append()
+  assert.equal(first.nudged, true)
+  const second = await append()
+  assert.equal(second.duplicate, true)
+  assert.equal(second.nudged, false)
+  assert.equal(stored.message.split('Evidence found.').length - 1, 1, 'the follow-up is in the brief once')
+  const other = await appendTaskLifecycle({
+    fleetStore, task: stored, caller: { id: 'fleet:boss' }, message: 'Evidence found.',
+    ownerRow: { id: 'fleet:owner', dead: false }, onNudge: async () => ({ nudged: true }), operationId: 'fleet:boss:mcp-task-append:2',
+  })
+  assert.equal(other.duplicate, undefined, 'a different operation with the same words is a new follow-up')
+  assert.equal(stored.message.split('Evidence found.').length - 1, 2)
+})
