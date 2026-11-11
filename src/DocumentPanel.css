@@ -310,6 +310,16 @@ html[data-theme="dark"] .agent-indicator[data-agent="todd"].agent-stale {
   color: rgba(0, 0, 0, 0.6);
 }
 
+/* Open, the panel is as wide as its rows, from the closed strip's width up to
+   a share of the screen: a fixed 250px column wrapped every title on a 5K
+   display. */
+.doc-panel:hover,
+.doc-panel-open {
+  width: max-content;
+  min-width: var(--panel-full-width);
+  max-width: min(40vw, 640px);
+}
+
 .doc-panel:hover .doc-panel-tabs,
 .doc-panel:hover .doc-panel-content,
 .doc-panel:hover .search-input-wrap,
@@ -1339,10 +1349,6 @@ html[data-theme="dark"] .toc-row-error { color: #fbbf24; }
   pointer-events: none;
 }
 
-.toc-title {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
 
 /* What kind of course item a chapter is: homework, a lecture deck. Sits at the
    end of the row so the titles stay aligned down the column, and is monochrome
