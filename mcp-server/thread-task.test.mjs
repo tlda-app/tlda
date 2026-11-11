@@ -226,19 +226,46 @@ test('task since includes its boundary and until excludes its boundary', async t
   assert.match(textOf(result), /handshake.*receiver.*not row/i)
 })
 
-test('huge multibyte brief fits the whole reply budget even with empty bounded history', async t => {
+const briefNextOf = result => JSON.parse(/thread\((\{[^\n]*"brief_offset"[^\n]*\})\)/.exec(textOf(result))?.[1] || 'null')
+
+// Reads every page of a long brief, returning the pages and the brief text
+// they carry, joined.
+async function readBrief(first) {
+  const pages = [first]
+  for (let next = briefNextOf(first); next; next = briefNextOf(pages.at(-1))) {
+    pages.push(await handleFleetTool('thread', next))
+    assert.ok(pages.length < 100, 'brief paging did not end')
+  }
+  const text = pages.map(page => {
+    const body = textOf(page).replace(/^(?:Environment: [^\n]*\n)?# Task [^\n]*\n\n## Current brief[^\n]*\n\n/, '')
+    const cut = body.search(/\n\n\[Current brief: bytes |\n\n## Recorded task events/)
+    return cut < 0 ? '' : body.slice(0, cut)
+  }).join('')
+  return { pages, text }
+}
+
+test('a long multibyte brief pages in full, then its events follow', async t => {
   const f = await setup(t)
   const brief = '🦆漢é'.repeat(25000)
   await f.store.upsertTask({ ...f.store.getTask(f.taskA), message: brief })
-  const result = await handleFleetTool('thread', { task_id: f.taskA, since: '2099-01-01T00:00:00Z', env: 'thread-task-test' })
-  assert.ok(Buffer.byteLength(textOf(result)) <= 25000, `${Buffer.byteLength(textOf(result))} bytes`)
-  assert.match(textOf(result), /## Current brief/)
-  assert.match(textOf(result), /brief truncated/i)
-  assert.match(textOf(result), /task-by-id/)
-  assert.match(textOf(result), /No messages found/)
-  assert.doesNotMatch(textOf(result), /�/)
-  const record = await f.transport.ephemeral('task-by-id', { task_id: f.taskA })
-  assert.equal(record.task.message, brief, 'the named existing record operation recovers the full stored brief')
+  const first = await handleFleetTool('thread', { task_id: f.taskA, since: '2099-01-01T00:00:00Z', env: 'thread-task-test' })
+  const { pages, text } = await readBrief(first)
+  assert.ok(pages.length > 2, `${pages.length} pages`)
+  for (const page of pages) {
+    assert.ok(Buffer.byteLength(textOf(page)) <= 25000, `${Buffer.byteLength(textOf(page))} bytes`)
+    assert.doesNotMatch(textOf(page), /�/)
+  }
+  assert.equal(text, brief, 'the pages carry the whole stored brief, in order')
+  assert.match(textOf(pages.at(-1)), /No messages found/)
+  assert.doesNotMatch(pages.map(textOf).join('\n'), /task-by-id|node --input-type/)
+})
+
+test('a brief offset inside a character is refused', async t => {
+  const f = await setup(t)
+  await f.store.upsertTask({ ...f.store.getTask(f.taskA), message: '🦆'.repeat(10000) })
+  const result = await handleFleetTool('thread', { task_id: f.taskA, brief_offset: 1 })
+  assert.equal(result.isError, true, textOf(result))
+  assert.match(textOf(result), /character boundary/)
 })
 
 test('byte-limited event page uses timestamp and id and does not repeat a huge brief', async t => {
@@ -246,7 +273,8 @@ test('byte-limited event page uses timestamp and id and does not repeat a huge b
   await f.store.upsertTask({ ...f.store.getTask(f.taskA), message: 'huge brief '.repeat(8000) })
   f.store.db.prepare('UPDATE events SET timestamp = ?, text = ? WHERE id IN (?, ?)')
     .run(f.at(2), 'large event body '.repeat(900), f.prior.id, f.current.id)
-  const first = await handleFleetTool('thread', { task_id: f.taskA, types: ['report'], page_size: 20 })
+  const { pages } = await readBrief(await handleFleetTool('thread', { task_id: f.taskA, types: ['report'], page_size: 20 }))
+  const first = pages.at(-1)
   assert.ok(Buffer.byteLength(textOf(first)) <= 25000)
   assert.deepEqual(idsOf(first), [f.prior.id], textOf(first).slice(-1000))
   const next = await handleFleetTool('thread', nextOf(first))

@@ -20,25 +20,6 @@ function utf8Prefix(text, limit) {
   return encoded.subarray(0, end).toString('utf8')
 }
 
-function briefRecovery(taskId, env) {
-  // A literal client invocation of the existing record operation, using the
-  // same configured environment/credential route as the MCP. No secret is
-  // interpolated into this command, its arguments or its URL.
-  const command = [
-    "node --input-type=module <<'TLDA_BRIEF'",
-    "import WebSocket from 'ws';",
-    "import { getFleetServerUrl, getRwToken } from './shared/config.mjs';",
-    'const credential = process.env.TLDA_TOKEN_AGENT || process.env.TLDA_TOKEN_RW || getRwToken();',
-    `const ws = new WebSocket(getFleetServerUrl(${JSON.stringify(env)}).replace(/^http/, 'ws') + '/ws/fleet', { headers: credential ? { Authorization: 'Bearer ' + credential } : {} });`,
-    "const timer = setTimeout(() => { console.error('task-by-id did not reply within 15 seconds'); ws.terminate(); process.exitCode = 1; }, 15000);",
-    "ws.on('error', error => { clearTimeout(timer); console.error(error.message); process.exitCode = 1; });",
-    `ws.on('open', () => ws.send(JSON.stringify({ type: 'task-by-id', id: 'full-brief', task_id: ${JSON.stringify(taskId)} })));`,
-    "ws.on('message', raw => { const reply = JSON.parse(String(raw)); if (reply.id !== 'full-brief') return; clearTimeout(timer); ws.close(); if (reply.error || !reply.result?.task) { console.error(reply.error || 'Task not found'); process.exitCode = 1; } else process.stdout.write(reply.result.task.message || reply.result.task.description || ''); });",
-    'TLDA_BRIEF',
-  ].join('\n')
-  return `Full stored brief: run from the canonical tlda checkout (configured bearer is sent only in a request header):\n\n\`\`\`sh\n${command}\n\`\`\``
-}
-
 export function formatTaskThreadPage({ task, args, rows, overflow = false, env, since, until,
   emptyMessage = 'No messages found for the given criteria.', imageNote = '', budget = 25000 }) {
   const options = { task_id: task.id, env }
@@ -49,20 +30,33 @@ export function formatTaskThreadPage({ task, args, rows, overflow = false, env, 
   if (since) options.since = since
   if (until) options.until = until
   const continuation = row => `thread(${JSON.stringify({ ...options, cursor: { timestamp: row.timestamp, id: row.id } })})`
-  let heading = `# Task ${task.id}\n\n`
-  if (!args.cursor) {
-    const brief = task.message || task.description || '(No stored brief.)'
-    const excerpt = utf8Prefix(brief, 8000)
-    heading += `## Current brief\n\n${excerpt}`
-    if (bytes(excerpt) < bytes(brief)) {
-      // This existing operation reads the exact task, including closed tasks;
-      // inbox() alone would only recover briefs belonging to its current reader.
-      heading += `\n\n[Current brief truncated: ${bytes(excerpt)} of ${bytes(brief)} UTF-8 bytes shown.]\n\n${briefRecovery(task.id, env)}`
-    }
-    heading += '\n\n'
-  }
-  heading += '## Recorded task events\n\nBounds: since inclusive; until exclusive. The cursor advances after (timestamp, id).\n'
+  const top = `# Task ${task.id}\n\n`
+  const eventsHeading = '## Recorded task events\n\nBounds: since inclusive; until exclusive. The cursor advances after (timestamp, id).\n'
     + 'Scope handshake confirms receiver support, not row-level proof; recorded task_id selects the rows.\n\n'
+  let heading = top
+  if (!args.cursor) {
+    // A brief longer than one page pages by byte offset, like the events after
+    // it; the events start on the page where the brief ends.
+    const brief = Buffer.from(task.message || task.description || '(No stored brief.)', 'utf8')
+    const from = args.brief_offset ?? 0
+    if (from > brief.length || (from < brief.length && (brief[from] & 0xc0) === 0x80)) {
+      throw new Error(`brief_offset ${from} is not a character boundary of this task's ${brief.length}-byte brief; pass the offset a thread page gave.`)
+    }
+    const rest = brief.subarray(from).toString('utf8')
+    const title = from ? `## Current brief, from byte ${from} of ${brief.length}\n\n` : '## Current brief\n\n'
+    const whole = from && !rest ? '' : `${title}${rest}\n\n`
+    // Room left for at least the first event once the brief is shown.
+    const eventRoom = 4000
+    if (bytes(top + whole + eventsHeading) + eventRoom > budget) {
+      const footer = end => `\n\n[Current brief: bytes ${from}–${end} of ${brief.length} shown.] `
+        + `Continue with \`thread(${JSON.stringify({ ...options, brief_offset: end })})\`; the task's recorded events follow the end of the brief.`
+      const room = budget - bytes(top + title + footer(brief.length))
+      const chunk = utf8Prefix(rest, room)
+      return top + title + chunk + footer(from + bytes(chunk))
+    }
+    heading += whole
+  }
+  heading += eventsHeading
   const compose = (shown, more) => heading
     + (shown.length ? `Showing ${shown.length} recorded event(s).\n\n${shown.map(row => row.text).join(separator)}` : emptyMessage)
     + (more ? `\n\n⚠️ More messages exist after this page. Continue with \`${continuation(shown.at(-1))}\`` : '')

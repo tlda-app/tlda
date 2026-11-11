@@ -2422,7 +2422,8 @@ export function getFleetTools() {
         properties: {
           agent: { type: 'string', description: 'The other party — name, friendly name, or fleet: id. Returns the conversation between you and them: everything either of you said to the other, both directions (shorthand for filter="me <> <agent>"). Try this first; it is what you want unless you specifically want someone else\'s wider traffic. Required unless task_id or filter is given.' },
           filter: { type: 'string', description: 'Explicit unified message filter, for reads that are NOT between you and one other agent. What the shapes mean: "me <> skip" is the conversation between you and Skip, which is what agent: "skip" already gives you; "from:skip" is Skip talking to EVERYONE, most of it to other agents and not to you; "skip <> tabby" is someone else\'s two-party conversation; "from:(chief | tabby) & type:chat" combines terms. If what you want is what someone said to you, use agent instead.' },
-          task_id: { type: 'string', description: 'Task ID — reads the current brief on the first page, then recorded task events oldest first across ownership transfers. Task bounds are since inclusive and until exclusive. Scope confirmation is a receiver-version handshake, not proof about individual rows. Brief/event excerpts share the 25,000-byte text budget; truncation names the existing full-record route.' },
+          task_id: { type: 'string', description: 'Task ID — reads the current brief on the first page, then recorded task events oldest first across ownership transfers. Task bounds are since inclusive and until exclusive. Scope confirmation is a receiver-version handshake, not proof about individual rows. The brief and events share the 25,000-byte text budget; a longer brief pages with brief_offset, and the events start on the page where it ends.' },
+          brief_offset: { type: 'integer', minimum: 0, description: 'Task-only: continue reading a long brief from this UTF-8 byte offset. Pass the value a thread page gave, with the same task, bounds and environment.' },
           cursor: { type: 'object', description: 'Task-only continuation returned by thread. Pass it unchanged with the same task, bounds, types, limit and environment; it advances after timestamp plus event id and suppresses the already-shown current brief.', properties: { timestamp: { type: 'string', format: 'date-time' }, id: { type: 'integer', minimum: 1 } }, required: ['timestamp', 'id'], additionalProperties: false },
           message_id: { type: ['number', 'string'], description: 'Read ONE message by the id the system already gave you — the number in inbox()\'s `id:2923649`, the id chat() returns, the id approval_id and amend_id take. Accepts the bare number or its canonical form ("chat#2923649"). Use it whenever you have an id and want the message it names; the other arguments read conversations, this one dereferences a single id.' },
           hydrate: { type: 'boolean', description: 'Deliver attached images as image content alongside the text (default false — history reads describe images without loading pixels). A single message_id read hydrates by default.' },
@@ -5799,6 +5800,10 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     try {
       taskCursor = normalizeTaskThreadCursor(args.cursor);
       if (taskCursor && (!args.task_id || args.message_id)) throw new Error('A task continuation cursor requires task_id only.');
+      if (args.brief_offset !== undefined) {
+        if (!Number.isSafeInteger(args.brief_offset) || args.brief_offset < 0) throw new Error('brief_offset must be a non-negative integer byte offset.');
+        if (!args.task_id || args.message_id || args.cursor) throw new Error('brief_offset requires task_id, without cursor or message_id.');
+      }
       resolvedSince = parseTimestamp(args.since);
       resolvedUntil = parseTimestamp(args.until);
     } catch (e) {
