@@ -720,7 +720,7 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
         // EditorView.updateListener fires and saves to shape props
       }
       const onVoiceCursor = () => cmViewRef.current?.state.selection.main.head ?? 0
-      setVoiceAccumulator({ applyEdit: onVoiceEdit, getCursor: onVoiceCursor, label: 'note', element: view.dom })
+      setVoiceAccumulator({ applyEdit: onVoiceEdit, getCursor: onVoiceCursor, label: 'note' })
 
       // Re-register accumulator whenever CodeMirror regains focus.
       // If a chat composer took the sink via setVoiceTarget (which clears
@@ -729,7 +729,7 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
       // This comment used to say setVoiceTarget "calls hardResetVoice"; it never did,
       // and it did not clear _accumulator either. Believing it already enforced
       // one-target-at-a-time is what left dictation welded to a voice note.
-      const onCmFocus = () => setVoiceAccumulator({ applyEdit: onVoiceEdit, getCursor: onVoiceCursor, label: 'note', element: view.dom })
+      const onCmFocus = () => setVoiceAccumulator({ applyEdit: onVoiceEdit, getCursor: onVoiceCursor, label: 'note' })
       view.dom.addEventListener('focus', onCmFocus, true)
 
       // Dispatch pending entry mode (from 'i' or ':' key when note was selected)

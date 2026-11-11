@@ -861,7 +861,6 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       getCursor: () => voiceSessionRef.current?.view.state.selection.main.head ?? 0,
       onStop: voiceStopRef.current!,
       label,
-      element: view.dom,
     })
   }
 
