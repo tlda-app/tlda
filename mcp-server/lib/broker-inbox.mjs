@@ -15,6 +15,12 @@ export const BIND_RETRY_MS = 30_000
 // A notice shown before the harness is known to be listening is handed back
 // and shown again after each of these, then acknowledged.
 export const UNHEARD_RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 120_000, 240_000]
+// How soon a notice the harness asked to hold is offered again. A hold is the
+// harness waiting for the person typing in its terminal to finish
+// (fleet-tools.mjs, waitingForTypist), not a failure: it is handed back to the
+// broker rather than kept here, because a notice kept past the consumer's
+// ack_wait would be delivered a second time.
+export const HOLD_RECHECK_MS = 1_000
 
 async function loadNatsClient() {
   const [{ wsconnect }, { jetstream }] = await Promise.all([import('@nats-io/nats-core'), import('@nats-io/jetstream')])
@@ -50,10 +56,15 @@ export function createBrokerInbox({
   // terminated, and what to record when that happens. Unbounded by default.
   maxFailedDeliveries = Infinity,
   gaveUp = () => {},
+  holdRecheckMs = HOLD_RECHECK_MS,
 }) {
   let nc = null
   let stopped = false
   const iterators = new Set()
+  // When each notice now on hold was first held, by subject and stream
+  // sequence (urgent and ordinary are separate streams), so the harness can
+  // bound the hold. Removed when the notice is settled.
+  const heldSince = new Map()
   const redacted = url.replace(/token=[^&]+/, 'token=***')
 
   async function handle(m) {
@@ -66,12 +77,19 @@ export function createBrokerInbox({
     }
     let surfaced = false
     let failure = 'the harness declined it'
+    const seq = `${m.subject}\0${m.seq}`
     try {
-      surfaced = await surface(payload)
+      surfaced = await surface(payload, { heldSinceMs: heldSince.get(seq) ?? null })
+      if (surfaced === 'hold') {
+        if (!heldSince.has(seq)) heldSince.set(seq, Date.now())
+        try { m.nak(holdRecheckMs) } catch (error) { if (!stopped) log(`[broker-inbox] could not hand back a held notification (subject ${m.subject}): ${error.message}`) }
+        return
+      }
     } catch (error) {
       failure = error.message
       log(`[broker-inbox] could not show a notification (subject ${m.subject}): ${error.message}; redelivery in ${redeliverAfterFailureMs}ms`)
     }
+    heldSince.delete(seq)
     const attempts = m.info?.deliveryCount || 1
     if (!surfaced && attempts >= maxFailedDeliveries) {
       log(`[broker-inbox] gave up on a notification (subject ${m.subject}) after ${attempts} failed showings: ${failure}`)

@@ -127,6 +127,7 @@ import {
 } from '../shared/fleet-transport.mjs';
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs';
 import { formatLoginMarker } from '../agent-runtime/daemon-jsonl-hot-path.mjs';
+import { stripGhostSpans } from '../agent-runtime/status-classifier.mjs';
 import { resolveMintFacts } from '../daemon/mint-store.mjs';
 import { matchesLocalParentThread, parentTranscriptContainsToolUse, sessionMayHaveNativeChildren } from './lib/native-parent-thread.mjs';
 import { normalizeThreadFilterExpression } from './lib/thread-filter-normalize.mjs';
@@ -7433,13 +7434,14 @@ function armBrokerInbox() {
 }
 
 // Put one notice in front of the harness, by whatever means its kind has.
-export async function deliverChannelNotice(content, meta = {}) {
+export async function deliverChannelNotice(content, meta = {}, hold = {}) {
   if (!content) return false;
   const kind = harnessKindFromEnv();
   switch (kind) {
     case 'claude':
       return notifyOverClaudeChannel(content, meta);
     case 'codex':
+      if (await waitingForTypist('codex', codexComposerEmpty, hold)) return 'hold';
       return typeNotificationIntoPane(content, 400);
     // Muse owns the wake into its level-triggered loop: the notice is
     // accepted (and acknowledged) here, and the loop submits while TLDA
@@ -7449,10 +7451,95 @@ export async function deliverChannelNotice(content, meta = {}) {
     case 'goose':
       return typeNotificationIntoPane(content, 0);
     case 'agy':
+      if (await waitingForTypist('agy', agyComposerEmpty, hold)) return 'hold';
       return submitNotificationIntoAgyPane(content);
     default:
       throw new Error(`Unhandled harness kind: ${kind}`);
   }
+}
+
+// A notice typed into a terminal someone is typing in lands in the middle of
+// what they are writing (Skip, 2026-11-11, chat#10379692: "i cannot type into
+// a codex terminal while attached"). So while a tmux client is attached to the
+// agent's session -- `tlda agent attach`, raw tmux, or the app's terminal view
+// -- a Codex or agy notice is held until the composer is empty, then delivered
+// as before; detached, nothing is held ("the fancy version while attached and
+// the unfancy while not"). The hold is bounded, never a buffer or an
+// indefinite wait (his objection of 2026-11-08, chat#10225009): at
+// ATTACHED_NOTICE_HOLD_MS, or when the client list or the pane cannot be read,
+// the notice is delivered as before and the log says which. The broker inbox
+// keeps the time a notice was first held and offers it again every
+// HOLD_RECHECK_MS (lib/broker-inbox.mjs).
+export const ATTACHED_NOTICE_HOLD_MS = 120_000;
+
+function tmuxClientCount(sessionName) {
+  return new Promise((resolve, reject) => {
+    execFile('tmux', ['list-clients', '-t', sessionName, '-F', '#{client_tty}'], { timeout: 5000 }, (err, stdout) => {
+      if (err) reject(new Error(`list-clients failed for ${sessionName}: ${err.message}`));
+      else resolve(String(stdout || '').split('\n').filter(line => line.trim()).length);
+    });
+  });
+}
+
+// Codex's composer is its last `›` line; empty, it holds only its dim
+// placeholder (agent-runtime/status-classifier.mjs). Null when no composer is
+// on the pane.
+export function codexComposerEmpty(styledPane) {
+  const lines = String(styledPane || '').split('\n').map(line => stripGhostSpans(line).trim());
+  const at = lines.findLastIndex(line => line.startsWith('›'));
+  return at === -1 ? null : lines[at] === '›';
+}
+
+// agy's composer is its last `>` line and that line's wrapped continuation.
+export function agyComposerEmpty(styledPane) {
+  const region = agyComposerRegion(String(styledPane || '').split('\n').map(line => stripGhostSpans(line)).join('\n'));
+  return region === null ? null : region.replace(/^\s*>/, '').trim() === '';
+}
+
+// True while this notice should be held for the person typing. Every way out
+// of a hold is logged with how long it lasted.
+export async function waitingForTypist(harness, composerEmpty, { heldSinceMs = null } = {}, {
+  sessionName = process.env.FLEET_TMUX_SESSION,
+  clientCount = tmuxClientCount,
+  capture = tmuxCapturePaneStyled,
+  now = Date.now,
+  log = line => process.stderr.write(line + '\n'),
+} = {}) {
+  if (!sessionName) return false;
+  const held = heldSinceMs === null ? null : `${((now() - heldSinceMs) / 1000).toFixed(1)}s`;
+  const say = what => log(`[fleet-channel] ${harness} notice in ${sessionName}: ${what}`);
+  let clients;
+  try {
+    clients = await clientCount(sessionName);
+  } catch (e) {
+    say(`client list unreadable (${e.message}); delivering now${held ? ` after ${held} held` : ''}`);
+    return false;
+  }
+  if (clients === 0) {
+    if (held) say(`detached after ${held} held; delivering now`);
+    return false;
+  }
+  let empty;
+  try {
+    empty = composerEmpty(await capture(sessionName));
+  } catch (e) {
+    say(`pane unreadable (${e.message}); delivering now${held ? ` after ${held} held` : ''}`);
+    return false;
+  }
+  if (empty === null) {
+    say(`no composer found on the pane; delivering now${held ? ` after ${held} held` : ''}`);
+    return false;
+  }
+  if (empty) {
+    if (held) say(`held ${held} while attached until the composer emptied; delivering now`);
+    return false;
+  }
+  if (heldSinceMs !== null && now() - heldSinceMs >= ATTACHED_NOTICE_HOLD_MS) {
+    say(`delivering into a non-empty composer at the bound, after ${held} held while attached`);
+    return false;
+  }
+  if (heldSinceMs === null) say(`attached and the composer is not empty; holding up to ${ATTACHED_NOTICE_HOLD_MS / 1000}s`);
+  return true;
 }
 
 // This agent's notifications, from the broker. Started once the channel has
@@ -7473,7 +7560,7 @@ async function ensureBrokerInbox() {
   const inbox = createBrokerInbox({
     url: brokerSocketUrl(TLDA_FLEET_WS_SERVER, _tldaToken),
     agentId,
-    surface: payload => deliverChannelNotice(payload.text, { event_type: 'notification', priority: payload.priority }),
+    surface: (payload, hold = {}) => deliverChannelNotice(payload.text, { event_type: 'notification', priority: payload.priority }, hold),
     // Until a Claude has called a tool, a notice shown may have reached no
     // listener; it is handed back and shown again (see `_clientListedTools`).
     heard: () => _clientHasRequested || !claudeHarness(),

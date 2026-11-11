@@ -27,7 +27,7 @@ async function unusedPort() {
   return port
 }
 
-async function broker(t, agentId) {
+async function broker(t, agentId, { ackWait = '30s' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'broker-inbox-unheard-'))
   const port = await unusedPort()
   const wsPort = await unusedPort()
@@ -50,7 +50,7 @@ async function broker(t, agentId) {
   for (const deadline = Date.now() + 10_000; ;) {
     try {
       admin(`for (const stream of notifyStreamConfigs({ maxBytes: 1048576, maxAge: '1h', duplicateWindow: '1m' })) await jsm.streams.add(stream)
-        for (const cls of NOTIFY_CLASSES) await jsm.consumers.add(NOTIFY_STREAM[cls], notifyConsumerConfig(agentId, cls, '30s'))`)
+        for (const cls of NOTIFY_CLASSES) await jsm.consumers.add(NOTIFY_STREAM[cls], notifyConsumerConfig(agentId, cls, '${ackWait}'))`)
       break
     } catch (error) {
       if (Date.now() > deadline) throw error
@@ -120,4 +120,39 @@ test('a notice that keeps failing is given up after the bound and recorded, not 
   await sleep(4000)
   assert.equal(shown.length, 3, 'three showings, then none')
   assert.deepEqual(gaveUp, [{ text: '📬 Check your inbox().', attempts: 3, error: 'pane would not take it' }])
+})
+
+test('a notice held for a person typing is offered again with when it was first held, past ack_wait, and shown once', { skip, timeout: 60_000 }, async (t) => {
+  // Held in the MCP, a notice outlived the consumer's ack_wait and was
+  // delivered a second time; handed back instead, it is offered again on the
+  // inbox's schedule and carries when its hold began, so the harness can
+  // bound it (fleet-tools.mjs waitingForTypist).
+  const agentId = 'fleet:held-for-typist'
+  const { wsUrl, publish } = await broker(t, agentId, { ackWait: '1s' })
+  const offers = []
+  const shown = []
+  const gaveUp = []
+  const inbox = createBrokerInbox({
+    url: wsUrl, agentId, holdRecheckMs: 300, maxFailedDeliveries: 1, gaveUp: info => gaveUp.push(info),
+    surface: async (payload, hold) => {
+      offers.push({ at: Date.now(), heldSinceMs: hold?.heldSinceMs ?? null })
+      if (offers.length < 8) return 'hold'
+      shown.push(payload.text)
+      return true
+    },
+  })
+  t.after(() => inbox.stop())
+  await inbox.start()
+  publish('📬 Check your inbox().')
+  for (const deadline = Date.now() + 15_000; shown.length < 1 && Date.now() < deadline;) await sleep(50)
+  assert.deepEqual(shown, ['📬 Check your inbox().'])
+  assert.equal(offers[0].heldSinceMs, null, 'the first offer has not been held')
+  const since = offers[1].heldSinceMs
+  assert.ok(Number.isFinite(since))
+  assert.ok(offers.slice(1).every(offer => offer.heldSinceMs === since), 'every later offer carries when the hold began')
+  assert.ok(offers.at(-1).at - offers[0].at > 1000, 'the hold outlasted ack_wait')
+  assert.deepEqual(gaveUp, [], 'a hold is not a failed delivery')
+  await sleep(2500)
+  assert.equal(shown.length, 1, 'shown once: not delivered again after the hold outlasted ack_wait')
+  assert.equal(offers.length, 8, 'no offer beyond the one that showed it')
 })
