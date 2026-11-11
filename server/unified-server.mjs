@@ -2623,6 +2623,17 @@ function cloudLaunchAlternative(reason) {
   return `\n\nA cloud session runs off this box and outside its cap: \`cloud_launch\` with machine ${machines.map(name => `\`${name}\``).join(' or ')}, a name, and the prompt as its first turn.`
 }
 
+// A mint's outcome goes to whoever minted. An agent hears it in chat. A person
+// who minted from the app is shown it on the mint's own card, which polls
+// this mailbox until it settles (FleetAgentsShape), so a chat copy put it in
+// their inbox instead -- Skip got "ordinary-sampling has not answered yet"
+// in his chat at 04:05 on 2026-11-11, for a mint whose owner was fleet:skip.
+async function chatMintOwner(entry, text, metadata) {
+  const owner = await fleetStore.getAgent(entry.ownerId)
+  if (owner?.human) return
+  return fleetStore.chat('fleet:tlda', entry.ownerId, text, metadata)
+}
+
 function deliverSpawnLaunchFailure(entry, detail) {
   if (entry.kind !== 'spawn' || !entry.ownerId) return
   const label = detail.label || entry.meta?.name || entry.meta?.agentId || 'mint'
@@ -2632,9 +2643,8 @@ function deliverSpawnLaunchFailure(entry, detail) {
   // every caller was told it worked; a delivery that silently no-ops when the
   // method is missing reproduces exactly that failure one layer up. Let it throw
   // into the catch below, which says so.
-  Promise.resolve(fleetStore.chat(
-    'fleet:tlda',
-    entry.ownerId,
+  Promise.resolve(chatMintOwner(
+    entry,
     `**mint failed** — \`${label}\` never launched.\n\n${reason}${cloudLaunchAlternative(reason)}\n\nagent_id: \`${agentId || '(none)'}\` · mailbox: \`${entry.id}\``,
     { type: 'spawn_launch_failed', mailbox_id: entry.id, agent_id: agentId, reason },
   )).catch(e => console.error(`[spawn-mailbox] failed to deliver ${entry.id}: ${e.message}`))
@@ -2723,9 +2733,8 @@ function deliverSpawnNoAnswer(entry, detail) {
   // Not optional-chained, for the same reason the launch-failure delivery is not:
   // a delivery that silently no-ops when the method is missing reproduces the
   // exact defect it exists to close.
-  Promise.resolve(observed()).then(terminal => fleetStore.chat(
-    'fleet:tlda',
-    entry.ownerId,
+  Promise.resolve(observed()).then(terminal => chatMintOwner(
+    entry,
     // Worded as what it is: a launch still in progress. Ending this with the
     // label `login-timeout` read as a failure, and on 2026-11-11 a caller killed
     // eight mints at this notice that were on their way to logging in.
