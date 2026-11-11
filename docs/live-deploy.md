@@ -178,9 +178,14 @@ explicit-operation receipt from each loaded writer. CLI invocations must use the
 current installed runtime. Record those code-reload intervals and recover using
 the original operation after consistent canonical files and code are loaded.
 
-Keep queued proposals and on-disk edits intact during sender refusal. Do not
-relabel an old explicit operation or an unclassified startup retry as `edit`.
-Machine startup recovery without operation provenance refuses. Server startup
+Keep queued proposals and on-disk edits intact during sender refusal. Content
+a settle finds in the checkout is an edit, whether the watcher saw it change or
+the startup or recovery sweep found it afterwards, so a settle's commit that
+records no operation is sent as `edit`. A recorded explicit operation
+(`rebuild`, `relink`, `base-propagation`) is never relabelled as `edit`;
+teaching windows still gate those. A re-send of an old proposal keeps the
+operation its commit records; one that records none is refused, and the
+startup settle that follows sends that content as the edit it is. Server startup
 continues already-admitted queue recovery but refuses first admission of a bare
 retained ref without operation provenance. A subsequent real
 edit has its own edit provenance, while source-room recovery retains its typed
