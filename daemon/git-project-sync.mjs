@@ -1230,6 +1230,23 @@ export function createGitProjectSync({
     return trees.includes(tree)
   }
 
+  // The dropped files this settle's edit touched: those that differ from the
+  // working tree the previous proposal was settled from (its build-tree
+  // trailer). A drop is news when the edit that left it out changed it; the
+  // rest were said when they last changed. Derived from refs that survive a
+  // restart, so a daemon start does not say them all again (it held "already
+  // reported" in memory, and after the 2026-11-11 07:53 deploy about 20
+  // projects re-announced their scratch notes). With no previous proposal,
+  // everything dropped is new.
+  async function droppedByThisEdit(dropped, previousProposal, settled) {
+    if (!dropped.length || !previousProposal) return dropped
+    const previousTree = parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', previousProposal])).stdout)
+    if (!previousTree) return dropped
+    if (previousTree === settled) return []
+    const changed = new Set((await git(['diff', '--name-only', '-z', previousTree, settled, '--', ...dropped])).stdout.split('\0').filter(Boolean))
+    return dropped.filter(file => changed.has(file))
+  }
+
   async function commitSettledTree({ sourceOperation = null } = {}) {
     const conflicts = await unresolved()
     if (conflicts.length) return { ok: false, status: 'conflicted', conflicted: conflicts }
@@ -1371,6 +1388,7 @@ export function createGitProjectSync({
       roots: filtered.roots || configuredRoots,
       members: filtered.members || members,
       dropped: filtered.dropped || [],
+      settled,
     }
   }
 
@@ -1638,8 +1656,11 @@ export function createGitProjectSync({
     const branchStatus = await workBranchStatus()
     if (!branchStatus.ok) { outcome(`branch:${branchStatus.status || 'refused'}`); return branchStatus }
     const previousProposal = await rev(localRef)
-    const committed = await commitSettledTree({ sourceOperation: explicitOperation })
-    if (!committed.ok) { outcome(`commit:${committed.status || 'failed'}`); return committed }
+    const settledTree = await commitSettledTree({ sourceOperation: explicitOperation })
+    if (!settledTree.ok) { outcome(`commit:${settledTree.status || 'failed'}`); return settledTree }
+    // A settle runs on every save and at every daemon start; it says only the
+    // drops its own edit touched. An explicit submit (`submit`) says them all.
+    const committed = { ...settledTree, dropped: await droppedByThisEdit(settledTree.dropped, previousProposal, settledTree.settled) }
     outcome(`committed members=${committed.members?.length ?? '-'} dropped=${committed.dropped?.length ?? 0} prevProposal=${previousProposal ? previousProposal.slice(0, 12) : '-'}`, committed.revision)
     // Revision-level submit idempotency: one save submits once. This runs
     // inside the serialized chain, so a recovery settle queued behind a watch

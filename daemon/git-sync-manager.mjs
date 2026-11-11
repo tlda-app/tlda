@@ -610,12 +610,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     let watcher
     let indexWatcher
     // A settle driven by the file watcher has nobody at a terminal reading its
-    // return value, so the documents it left out are said out loud instead. Only
-    // when the set CHANGES: the same settle runs on every save, and a warning
-    // that repeats on every save is one people stop reading — which is the same
-    // silence one layer up. This is the shape reportInvalidProjectSourceOwners
-    // already uses in bin/fleet-daemon.mjs for the same reason.
-    let reportedDropped = null
+    // return value, so the documents it left out are said out loud instead,
+    // once: the settle reports a drop only when its own edit touched it.
     const refusalsTold = createRefusalWindow(syncRefusalReminderMs)
     let branchRefusalTimer = null
     let branchRefusalPending = null
@@ -657,10 +653,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       branchRefusalTimer = setTimeout(() => { void check() }, branchRefusalAfterMs)
       branchRefusalTimer.unref?.()
     }
+    // The settle reports only the drops its own edit touched, so there is
+    // nothing to remember here between settles or across a restart.
     async function reportDroppedDocuments(dropped = []) {
-      const signature = dropped.join('\n')
-      if (signature === reportedDropped) return
-      reportedDropped = signature
       if (!dropped.length) return
       await onDocumentsDropped({ project: item.project, sourceDir: item.sourceDir, dropped })
     }
@@ -777,7 +772,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           // Deduplicated on purpose. This fires on EVERY settle, so reporting
           // each one would put thousands of messages in front of somebody,
           // which is a worse failure than the silence it replaces. The
-          // signature is the same shape `reportedDropped` uses above.
+          // signature is one string per distinct refusal.
           //
           // AND ONLY FOR AN ACTUAL EDIT. The first version of this reported
           // from the startup sweep too, which runs once per binding at daemon

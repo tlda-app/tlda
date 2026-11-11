@@ -175,8 +175,12 @@ async function droppedDocumentIsNamed(root) {
   check(printed.some(line => line.includes('outline.md')),
     'the CLI names the file to the person who ran the command')
 
-  // The watcher path has nobody at a terminal, so the report goes out as a
-  // message instead. This is the hop the daemon turns into a `daemon-warning`.
+  // The watcher path has nobody at a terminal, so a drop goes out as a
+  // message instead (the hop the daemon turns into a `daemon-warning`). It is
+  // said by the settle whose edit touched the dropped file, judged against the
+  // previous proposal's tree, which survives a daemon restart.
+  // The first settle's proposal (the push above is a separate submit, said at
+  // the terminal) has said nothing on this path yet, so it says the drop once.
   await settleThroughTheWatcher(manager, checkout, submissions, 'an ordinary edit')
   check(reports.length === 1 && reports[0].dropped.join(',') === 'outline.md',
     `a watcher settle raises the report once: ${JSON.stringify(reports.map(item => item.dropped))}`)
@@ -184,13 +188,13 @@ async function droppedDocumentIsNamed(root) {
   // A warning that fires on every save is a warning nobody reads.
   await settleThroughTheWatcher(manager, checkout, submissions, 'another ordinary edit')
   check(reports.length === 1,
-    `the same drop set settling again does not repeat it: reports=${reports.length}`)
+    `an edit that did not touch the dropped file says nothing: reports=${reports.length}`)
 
-  // A drop set that CHANGES is a new thing to say.
+  // A newly dropped document is a new thing to say, and it is what is said.
   await fs.promises.writeFile(path.join(checkout, 'notes.md'), '# notes\n')
   await settleThroughTheWatcher(manager, checkout, submissions, 'a second unreferenced document')
-  check(reports.length === 2 && reports[1].dropped.join(',') === 'notes.md,outline.md',
-    `a changed drop set is reported: ${JSON.stringify(reports.at(-1)?.dropped)}`)
+  check(reports.length === 2 && reports[1].dropped.join(',') === 'notes.md',
+    `a newly dropped document is reported: ${JSON.stringify(reports.at(-1)?.dropped)}`)
 
   // And when the drop is repaired, the report stops and says nothing new.
   await git(checkout, ['rm', '-q', 'outline.md', 'notes.md'])
