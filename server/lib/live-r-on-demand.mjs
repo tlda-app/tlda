@@ -5,6 +5,7 @@ const ORIGINAL_PROCESS = /  const process = async \(context, inputs\) => \{\s*co
 export const LIVE_R_PROCESS = `  // tlda-live-r-on-demand: retain startup work until an existing Run action.
   const runCellIds = new Set(TLDA_RUN_CELL_IDS);
   const startupRuns = new WeakMap();
+  const startupWork = [];
   let requested = false;
   let firstContext;
   let firstReplacement;
@@ -57,7 +58,22 @@ export const LIVE_R_PROCESS = `  // tlda-live-r-on-demand: retain startup work u
       await evaluator.process(job.inputs);
       return evaluator.container;
       })();
+      if (startup) startupWork.push(job.work);
       return job.work;
+  };
+
+  // The deck console is another explicit Run action on this same runtime.
+  // Release the retained setup before evaluating a calculation in globalenv.
+  process.startConsole = async () => {
+    if (!requested) {
+      requested = true;
+      document.removeEventListener("input", requestRun, true);
+      indicatorContainer.classList.remove("d-none");
+      releaseRun();
+      releaseEvaluation();
+    }
+    await Promise.all(startupWork);
+    return ensureWebR();
   }`
 
 /** Change only the known shared-runtime prelude in an app-served reveal deck. */

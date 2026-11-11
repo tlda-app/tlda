@@ -27,6 +27,7 @@ import { suppressFleetHudCameraTracking } from './wm/fleet-hud-state'
 import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIndex } from './useYjsSync'
 import { getRole } from './viewerRole'
 import { DeckWorkflowControls } from './DeckWorkflow'
+import { DeckRConsole } from './DeckRConsole'
 import {
   deckPositionKey,
   fragmentKeyForReport,
@@ -1060,6 +1061,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       style={containerStyle}
       className={`slides-navigator${writingInView ? ' slides-navigator--writing' : ''}`}
     >
+      <DeckRConsole key={deckIdentity} editor={editor} box={controlBoxes()[currentSlide]} />
       <DeckWorkflowControls document={document} slideCorners={slideCorners} deckLoads={deckLoads} arrangementControl={!embedded && document.deckLayout?.rects.length ? (
         <button
           className="bookLayersBadge slides-arrangement-button"

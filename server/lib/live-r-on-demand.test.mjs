@@ -88,6 +88,25 @@ test('a manual Run before its process registration opens the same boot gate',asy
   assert.equal(h.calls[0].inputs.value,7)
 })
 
+test('console Run releases retained setup and reuses the deck runtime',async()=>{
+  const h=harness(LIVE_R_PROCESS)
+  let release
+  const wait=new Promise(resolve=>{release=resolve})
+  const jobs=[h.process(h.first,{wait}),h.process(h.second,{})]
+  await Promise.resolve()
+  assert.equal(h.bootCount,0,'opening a deck still does not boot R')
+  let ready=false
+  const consoleSession=h.process.startConsole().then(runtime=>{ready=true;return runtime})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(ready,false,'console waits for retained setup to finish')
+  assert.deepEqual(h.calls.map(call=>call.code),['setup-one','setup-two'])
+  release()
+  await Promise.all(jobs)
+  assert.equal(await consoleSession,h.runtime,'console receives the same runtime as the cells')
+  await h.process(h.visible,{value:9})
+  assert.equal(h.calls.at(-1).inputs.value,9,'ordinary Run remains usable after console Run')
+})
+
 test('counterfactual: the original prelude starts R during startup with no Run event',async()=>{
   const h=harness(originalProcess)
   await Promise.all([h.process(h.first,{}),h.process(h.visible,{})])
