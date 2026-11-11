@@ -31,13 +31,15 @@
 //
 //   node bin/reclaim-build-caches.mjs --executor-cache <dir> --projects <dir> [--idle-days 7] [--keep-days 7] [--apply]
 //
-// --project <name> applies rule 2 to that one project and skips rule 1. The
-// build worker runs it that way, detached, after each completed build
-// (`server/lib/reclaim-after-build.mjs`); idle workspaces stay this manual run.
+// Rule 1 runs only with --projects. Without it, rule 2 runs alone, over every
+// project in the store; --project <name> narrows rule 2 to that one project.
+// The build worker runs rule 2 alone, detached, after each completed build
+// (`server/lib/reclaim-after-build.mjs`), so a project that stops building is
+// still evicted when any other builds; idle workspaces stay this manual run.
 // The executor cache is the artifact store root wherever the worker ran, which
 // on the server's own fork is its projects directory.
 //
-//   node bin/reclaim-build-caches.mjs --executor-cache <dir> --project <name> [--keep-days 7] [--apply]
+//   node bin/reclaim-build-caches.mjs --executor-cache <dir> [--project <name>] [--keep-days 7] [--apply]
 
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
@@ -53,15 +55,15 @@ const PROJECTS = arg('projects')
 const PROJECT = arg('project')
 const IDLE_DAYS = Number(arg('idle-days', 7))
 const KEEP_DAYS = Number(arg('keep-days', 7))
-if (!EXECUTOR || (!PROJECTS && !PROJECT)) {
-  console.error('usage: reclaim-build-caches.mjs --executor-cache <dir> (--projects <dir> [--idle-days 7] | --project <name>) [--keep-days 7] [--apply]')
+if (!EXECUTOR || (PROJECTS && PROJECT)) {
+  console.error('usage: reclaim-build-caches.mjs --executor-cache <dir> [--projects <dir> [--idle-days 7] | --project <name>] [--keep-days 7] [--apply]')
   process.exit(2)
 }
 // Said by the reclaim itself, because the worker that starts it has usually
 // exited by the time it finishes: a failure carries its project and code into
 // the same log as its removals.
 process.on('exit', code => {
-  if (code) console.error(`[reclaim] ${PROJECT || 'whole store'}: exited with code ${code}`)
+  if (code) console.error(`[reclaim] ${PROJECT || 'every project'}: exited with code ${code}`)
 })
 const now = Date.now()
 const idleCutoff = now - IDLE_DAYS * 86400000
@@ -104,9 +106,9 @@ const removals = []
 const plan = (rule, path, bytes, why, project = null) => removals.push({ rule, path, bytes, why, project })
 const notes = []
 
-// Rule 1: workspace caches. Not per project: a build has just touched its own.
+// Rule 1: workspace caches. Only with --projects, which says which exist.
 const projectExists = name => existsSync(join(PROJECTS, name, 'project.json'))
-for (const name of PROJECT ? [] : readdirSync(EXECUTOR)) {
+for (const name of PROJECTS ? readdirSync(EXECUTOR) : []) {
   if (name.startsWith('.')) continue
   const dir = join(EXECUTOR, name)
   let st
@@ -227,7 +229,7 @@ for (const r of removals) {
   byRule[r.rule].count++
   byRule[r.rule].bytes += r.bytes
 }
-console.log(`${APPLY ? 'APPLY' : 'DRY RUN'}  executor-cache=${EXECUTOR}  ${PROJECT ? `project=${PROJECT}` : `projects=${PROJECTS}  idle-days=${IDLE_DAYS}`}  keep-days=${KEEP_DAYS}`)
+console.log(`${APPLY ? 'APPLY' : 'DRY RUN'}  executor-cache=${EXECUTOR}  ${PROJECTS ? `projects=${PROJECTS}  idle-days=${IDLE_DAYS}` : `artifacts of ${PROJECT ? `project=${PROJECT}` : 'every project'}`}  keep-days=${KEEP_DAYS}`)
 for (const note of notes) console.log(note)
 for (const [rule, { count, bytes }] of Object.entries(byRule)) console.log(`  ${rule.padEnd(10)} ${String(count).padStart(5)} dirs  ${gb(bytes).padStart(7)} GB`)
 console.log(`  total      ${String(removals.length).padStart(5)} dirs  ${gb(removals.reduce((s, r) => s + r.bytes, 0)).padStart(7)} GB`)

@@ -1,6 +1,8 @@
-// Reclaim one project's retained artifacts after a completed build, by the rule
+// Evict retained artifacts after a completed build, by the rule
 // `bin/reclaim-build-caches.mjs` states: keep the selected, the newest and
-// anything retained within the last 7 days, remove the rest.
+// anything retained within the last 7 days, remove the rest. Every project in
+// the store is judged, not only the one that built: a project that stops
+// building would otherwise keep every old build it ever retained.
 //
 // OFF THE BUILD'S PATH. The queue settles a row when its worker exits, so work
 // done in the worker before exiting delays the next build. This starts the
@@ -15,15 +17,14 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { artifactStoreDir } from './build-artifacts.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'reclaim-build-caches.mjs')
 
 export function reclaimAfterBuild({ project, storeRoot, spawnProcess = spawn, log = console.error }) {
   try {
-    // Most formats retain nothing, and a process per build would find nothing.
-    if (!existsSync(artifactStoreDir(project, storeRoot))) return null
-    const child = spawnProcess(process.execPath, [SCRIPT, '--executor-cache', storeRoot, '--project', project, '--apply', '--list'], {
+    // A store nothing has retained into has nothing to evict.
+    if (!existsSync(join(storeRoot, '.build-artifacts'))) return null
+    const child = spawnProcess(process.execPath, [SCRIPT, '--executor-cache', storeRoot, '--apply', '--list'], {
       detached: true,
       stdio: ['ignore', 'inherit', 'inherit'],
     })

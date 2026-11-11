@@ -1,5 +1,5 @@
 /**
- * **A completed build reclaims its own project's retained artifacts, by the
+ * **A completed build evicts retained artifacts across the whole store, by the
  * existing rule, and nothing else.**
  *
  * The store is laid out as `retainArtifact` and `referenceArtifactOnBranch`
@@ -37,8 +37,14 @@ function select(storeRoot, project, root, branch, buildId, extra = {}) {
 }
 
 // The worker's spawn, with output piped here instead of inherited, so the
-// test reads what the executor log would.
-const piped = (command, args, options) => spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
+// test reads what the executor log would. The helper unrefs its child so the
+// worker can exit first; here the test is waiting on that child, so it stays
+// referenced, or node:test sees an idle loop and cancels every test.
+const piped = (command, args, options) => {
+  const child = spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
+  child.unref = () => child
+  return child
+}
 
 function reclaim(storeRoot, project, onOutput = () => {}) {
   return new Promise(resolve => {
@@ -167,7 +173,7 @@ test('a removal that fails exits non-zero and says so with its project', async (
     assert.match(out, /FAILED .*\/old/)
     // Said by the reclaim itself, for when the worker has already exited, and
     // by the helper when it is still there to hear it.
-    assert.match(out, /\[reclaim\] book: exited with code 1/)
+    assert.match(out, /\[reclaim\] every project: exited with code 1/)
     assert.deepEqual(logged, ['[reclaim] book: retained-artifact reclaim exited with code 1'])
   } finally {
     chmodSync(rootDir, 0o755)
@@ -229,29 +235,38 @@ test('a retain in flight is never taken for the newest build', async () => {
   }
 })
 
-test('a project\'s reclaim leaves every other project alone', async () => {
+test('a build evicts every project\'s old builds, so a project that stopped building is evicted too', async () => {
   const root = store()
   try {
     build(root, 'book', 'a.qmd', 'main', 'newest', 20)
     const mine = build(root, 'book', 'a.qmd', 'main', 'old', 30)
-    build(root, 'other', 'a.qmd', 'main', 'newest', 20)
-    const theirs = build(root, 'other', 'a.qmd', 'main', 'old', 30)
-    // A project whose name is a prefix of this one's.
-    build(root, 'book-two', 'a.qmd', 'main', 'newest', 20)
-    const prefixed = build(root, 'book-two', 'a.qmd', 'main', 'old', 30)
-    // An idle workspace, which only the manual whole-store run takes.
+    // A project that has not built since: only another project's build
+    // reaches it.
+    const idleNewest = build(root, 'idle', 'a.qmd', 'main', 'newest', 60)
+    const idleSelected = build(root, 'idle', 'a.qmd', 'main', 'selected', 90)
+    select(root, 'idle', 'a.qmd', 'main', 'selected')
+    const theirs = build(root, 'idle', 'a.qmd', 'main', 'old', 80)
+    // An idle workspace, which only the manual run with --projects takes.
     mkdirSync(join(root, 'stale', 'source'), { recursive: true })
     const { code, out } = await reclaim(root, 'book')
     assert.equal(code, 0, out)
     assert.ok(!existsSync(mine), out)
-    assert.ok(existsSync(theirs), out)
-    assert.ok(existsSync(prefixed), out)
+    assert.ok(!existsSync(theirs), out)
+    assert.ok(existsSync(idleNewest), out)
+    assert.ok(existsSync(idleSelected), out)
+    assert.equal(readArtifact('idle', 'a.qmd', 'main', { storeRoot: root }).buildId, 'selected')
     assert.ok(existsSync(join(root, 'stale')), out)
-    assert.match(out, /APPLY .* project=book /)
-    // The whole-store dry run still sees the other projects' removals.
+    assert.match(out, /APPLY .* artifacts of every project /)
+    assert.match(out, /removed 2 dirs/)
+    // --project still narrows the rule to one project.
+    const later = build(root, 'idle', 'a.qmd', 'main', 'later-old', 70)
+    const one = spawnSync(process.execPath, [SCRIPT, '--executor-cache', root, '--project', 'book', '--apply'], { encoding: 'utf8' })
+    assert.equal(one.status, 0, one.stderr)
+    assert.ok(existsSync(later), one.stdout)
+    // The manual run with --projects still takes idle workspaces too.
     const all = spawnSync(process.execPath, [SCRIPT, '--executor-cache', root, '--projects', join(root, 'none')], { encoding: 'utf8' })
     assert.equal(all.status, 0, all.stderr)
-    assert.match(all.stdout, /artifact\s+2 dirs/)
+    assert.match(all.stdout, /artifact\s+1 dirs/)
     assert.match(all.stdout, /workspace\s+1 dirs/)
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -276,8 +291,13 @@ test('a reclaim that cannot start, or fails, is logged and never thrown to the b
       spawnProcess: (command, args, options) => piped(command, ['-e', 'process.exit(3)'], options) })
     assert.equal(await new Promise(resolve => failing.on('exit', resolve)), 3)
     assert.match(logged.at(-1), /\[reclaim\] book: retained-artifact reclaim exited with code 3/)
-    // A project with nothing retained starts nothing at all.
-    assert.equal(reclaimAfterBuild({ project: 'latex-paper', storeRoot: root, log: line => logged.push(line) }), null)
+    // A store nothing has retained into starts nothing at all.
+    const empty = store()
+    try {
+      assert.equal(reclaimAfterBuild({ project: 'latex-paper', storeRoot: empty, log: line => logged.push(line) }), null)
+    } finally {
+      rmSync(empty, { recursive: true, force: true })
+    }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
