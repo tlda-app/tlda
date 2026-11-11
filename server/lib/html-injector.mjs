@@ -3897,6 +3897,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         current: current,
         total: total,
         slideBox: slideBox,
+        // This bridge carries out a slide hover's conditional return
+        // (tlda-hover-return below); a bridge without it gets no hover steps.
+        hoverReturn: true,
       }, '*');
     }
 
@@ -4111,6 +4114,27 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       underCommand(e.data.requestId, function() { handleParentMessage(e); });
     });
     function handleParentMessage(e) {
+      // A slide hover's return, decided here against Reveal's live state at
+      // the moment it is carried out: back to where the deck was before the
+      // hover only if the deck is exactly at the slide and step the hover put
+      // it at; otherwise someone moved it since, and it is left alone. The
+      // answer names the request and says which was done.
+      if (e.data.type === 'tlda-hover-return') {
+        var expect = e.data.expect || {};
+        var to = e.data.to || {};
+        var live = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
+        var liveAt = live ? (Reveal.getIndices(live) || {}) : {};
+        var returned = !!live && liveAt.h === expect.indexh && (liveAt.v || 0) === (expect.indexv || 0)
+          && getVisibleFragmentCount().current === expect.current;
+        if (returned) {
+          handleParentMessage({ data: { type: 'tlda-slide-goto', indexh: to.indexh, indexv: to.indexv || 0, requestId: e.data.requestId } });
+          handleParentMessage({ data: { type: 'tlda-fragment-goto', indexh: to.indexh, indexv: to.indexv || 0, current: to.current, requestId: e.data.requestId } });
+        }
+        if (window.parent !== window) {
+          window.parent.postMessage({ type: 'tlda-hover-return-result', shapeId: shapeId, requestId: e.data.requestId || null, returned: returned }, '*');
+        }
+        return;
+      }
       // Step the fragment directly rather than through next()/prev(). In the
       // deck strip nothing scrolls, so reveal's scroll view treats next() as a
       // navigation it cannot perform and the fragment never advances -- which
