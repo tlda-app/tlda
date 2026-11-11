@@ -24,6 +24,7 @@ import { yCollab } from 'y-codemirror.next'
 import { vim, getCM, Vim, CodeMirror as CM5 } from '@replit/codemirror-vim'
 import { latex } from 'codemirror-lang-latex'
 import { foldRChunks, quartoEditing } from './source-editor-quarto'
+import { foldToDepth, unfoldToFull } from './source-editor-fold'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 
@@ -2451,6 +2452,19 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
               ))}
             </fieldset>
           ))}
+          {/\.(qmd|md|markdown|rmd)$/i.test(file || '') && (
+            <fieldset>
+              <legend>Fold the source</legend>
+              {([[1, 'Sections', 'Ctrl-Alt-1'], [2, 'Slides', 'Ctrl-Alt-2'], [3, 'Top bullets', 'Ctrl-Alt-3'], [0, 'Unfold all', 'Ctrl-Alt-0']] as const).map(([depth, label, key]) => (
+                <button key={depth} type="button" title={key} onClick={() => {
+                  const view = cmViewRef.current
+                  if (view && depth) foldToDepth(view, depth)
+                  else if (view) unfoldToFull(view)
+                  setSettingsOpen(false)
+                }}>{label}</button>
+              ))}
+            </fieldset>
+          )}
         </div>
       )}
       {showVersionPicker && (

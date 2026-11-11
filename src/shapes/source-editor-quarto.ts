@@ -16,6 +16,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
 import { deckPageRoutes, deckSlides } from '../sourceSlideHover'
 import { rChunkRanges } from './source-editor-chunks'
+import { foldDepthKeymap } from './source-editor-fold'
 
 // legacy-modes types its parsers against @codemirror/streamparser; the parser
 // objects are the ones StreamLanguage takes.
@@ -115,6 +116,7 @@ export function quartoEditing(): Extension {
     ...quartoMarks.map(m => marksPlugin(m.re, m.cls)),
     foldGutter(),
     keymap.of(foldKeymap),
+    keymap.of(foldDepthKeymap),
     bracketMatching(),
     quartoTheme,
   ]

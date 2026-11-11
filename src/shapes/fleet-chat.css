@@ -4868,6 +4868,18 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   display: block;
   cursor: pointer;
 }
+.fleet-source-editor-settings fieldset button {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.fleet-source-editor-settings fieldset button:hover {
+  color: var(--text-bright, #c0c0d4);
+}
 .fleet-source-editor-conflict {
   position: absolute;
   right: 6px;
