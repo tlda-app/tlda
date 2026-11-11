@@ -7,8 +7,10 @@ import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as Y from 'yjs'
 import { createSourceRoomDaemon } from './source-room-daemon.mjs'
 import { createGitProjectSync } from '../../daemon/git-project-sync.mjs'
+import { sourceTextDiff } from './source-text-diff.mjs'
 
 const execFile = promisify(execFileCb)
 
@@ -49,7 +51,7 @@ for (const aligns of [false, true]) test(`an unchanged adoption ${aligns ? 'succ
   }
 })
 
-async function connectedRoom(t, publishHeld) {
+async function connectedRoom(t, publishHeld, options = {}) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-connected-adoption-'))
   const working = join(root, 'paper', '.source-room', 'working')
   const remote = join(root, 'server.git')
@@ -93,6 +95,7 @@ async function connectedRoom(t, publishHeld) {
     readClientSourceManifest: async () => ['doc.qmd'], gitSyncManagerForProject: () => manager,
     serializedPublication: async (_project, operation) => operation(), pushDelayMs: 60_000,
     log: { info() {}, error() {}, warn: value => warnings.push(value) },
+    ...options,
   })
   t.after(() => { daemon.closeAll(); rmSync(root, { recursive: true, force: true }) })
   const room = await daemon.getRoom('paper', 'doc.qmd')
@@ -173,4 +176,41 @@ test('a connected unpublished draft is retained after a refused adoption moves t
   assert.equal(await git('ls-files', '--stage', '--', 'notes.md'), beforeOtherIndex)
   assert.equal(await git('status', '--porcelain=v1', '--', 'notes.md'), beforeOtherStatus)
   assert.equal(readFileSync(join(working, 'notes.md'), 'utf8'), 'unrelated local notes\n')
+})
+
+test('typing while an accepted-source diff runs survives reconciliation', async t => {
+  let armed = false
+  let signalEntered, release
+  const entered = new Promise(resolve => { signalEntered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  const textDiff = async (before, after) => {
+    if (armed) {
+      armed = false
+      signalEntered()
+      await gate
+    }
+    return sourceTextDiff(before, after)
+  }
+  const { daemon, room, working, pin, advance } = await connectedRoom(t, true, { textDiff })
+  await daemon.submitFiles('paper', { expectedRevision: pin, files: [{ path: 'doc.qmd', content: '# Accepted document\n' }] })
+  await advance('# Accepted document\n\nUnchanged middle.\n\nUnchanged tail.\n')
+  const offline = new Y.Doc()
+  t.after(() => offline.destroy())
+  Y.applyUpdate(offline, Y.encodeStateAsUpdate(room.ydoc))
+  const offlineText = offline.getText('source')
+  offlineText.delete(offlineText.toString().indexOf('Unchanged middle.'), 'Unchanged middle.\n'.length)
+  armed = true
+  const pending = advance('# New accepted title\n\nUnchanged middle.\n\nUnchanged tail.\n')
+  await entered
+  room.ytext.insert(room.ytext.length, '\nTyped while diffing.\n')
+  release()
+  const revision = await pending
+  const expected = '# New accepted title\n\nUnchanged middle.\n\nUnchanged tail.\n\nTyped while diffing.\n'
+  assert.equal(room.ytext.toString(), expected)
+  assert.equal(readFileSync(join(working, 'doc.qmd'), 'utf8'), expected)
+  assert.equal(room.heldRevision, revision)
+  assert.equal(room.blocked, false)
+  assert.equal(room.submission.content, expected)
+  Y.applyUpdate(offline, Y.encodeStateAsUpdate(room.ydoc))
+  assert.equal(offlineText.toString(), expected.replace('Unchanged middle.\n', ''), 'offline deletion keeps its character identity through the worker diff')
 })

@@ -7,6 +7,7 @@ import { promisify } from 'util'
 import { atomicWrite } from '../../shared/atomic-write.mjs'
 import * as Y from 'yjs'
 import { diff } from '@codemirror/merge'
+import { sourceTextDiff } from './source-text-diff.mjs'
 import { parseGuardedSourcePinTrailer } from '../../shared/guarded-source-pin-trailers.mjs'
 
 const execFileAsync = promisify(execFileCb)
@@ -167,11 +168,10 @@ function mergeText({ base, current, incoming, project, filePath }) {
   }
 }
 
-function replaceYText(ytext, text) {
+function replaceYText(ytext, text, changes = diff(ytext.toString(), text)) {
   // Keep unchanged Yjs items: disconnected editors can still have deletions
   // and insertions anchored to them. Recreating the whole file resurrects
   // deleted text and moves offline insertions to a different place.
-  const changes = diff(ytext.toString(), text)
   ytext.doc?.transact(() => {
     for (let i = changes.length - 1; i >= 0; i -= 1) {
       const change = changes[i]
@@ -211,6 +211,7 @@ export function createSourceRoomDaemon({
   // writes run inside it so the pin check sees a stable accepted head, and
   // running unlocked is not a fallback.
   serializedPublication,
+  textDiff = sourceTextDiff,
 }) {
   if (typeof gitSyncManagerForProject !== 'function') {
     throw new Error('createSourceRoomDaemon requires gitSyncManagerForProject')
@@ -595,7 +596,14 @@ export function createSourceRoomDaemon({
     // conflicted merge carries git's markers, and putting those in the document
     // publishes them. The room keeps what the person typed and reports that it
     // is holding.
-      if (!merged.conflicted && merged.text !== room.ytext.toString()) replaceYText(room.ytext, merged.text)
+      if (!merged.conflicted && merged.text !== current.text) {
+        const changes = await textDiff(current.text, merged.text)
+        // Typing continues while the diff runs. Its offsets describe exactly
+        // `current`, so reconcile again against the live text if it changed;
+        // never apply stale offsets or overwrite the newly typed characters.
+        if (!sameValue(roomValue(room), current)) return reconcileRoomToRevision(room, lifecycle, revision)
+        replaceYText(room.ytext, merged.text, changes)
+      }
       room.workingPresent = present
       room.heldRevision = revision || null
       if (!merged.conflicted) {
