@@ -10,6 +10,16 @@ import { childFailureDetail, streamChildOutput } from './child-output.mjs'
 
 const execFileAsync = promisify(execFile)
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+const restoreScript = `
+sources <- .libPaths()
+if (file.exists("renv/activate.R")) source("renv/activate.R") else renv::load(project=getwd())
+locked <- renv::lockfile_read("renv.lock")$Packages
+installed <- installed.packages(lib.loc=sources)
+available <- intersect(names(locked), rownames(installed))
+matching <- Filter(function(package) identical(unname(installed[package, "Version"]), locked[[package]]$Version), available)
+if (length(matching)) renv::hydrate(packages=matching, sources=sources, prompt=FALSE)
+renv::restore(prompt=FALSE)
+`
 
 // Build instances are disposable; a renv library keyed by their source path
 // is always cold. Keep the library beside the executor's other private caches.
@@ -53,8 +63,9 @@ export async function prepareRenvEnvironment({
   try {
     if (!existsSync(ready)) {
       log(`[renv] ${name}: restoring lockfile ${key.slice(0, 12)} with R ${version}`)
-      const running = run(join(bin, 'Rscript'), ['--vanilla', '-e',
-        'if (file.exists("renv/activate.R")) source("renv/activate.R") else renv::load(project=getwd()); renv::restore(prompt=FALSE)'],
+      // Seed only matching installed versions; restore still reconciles their
+      // complete records against the lock before this library becomes ready.
+      const running = run(join(bin, 'Rscript'), ['--vanilla', '-e', restoreScript],
       { cwd: projectDir, env: renderEnv, maxBuffer: 32 * 1024 * 1024 })
       const detach = streamChildOutput(running.child, name)
       try {
