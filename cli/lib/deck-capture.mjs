@@ -52,7 +52,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -245,8 +245,17 @@ export async function readSlideMarks(page, { deckPaths, slideId }) {
  */
 export const CAPTURE_SLOTS = Math.max(1, Number(process.env.TLDA_CAPTURE_SLOTS) || 2)
 
-export function captureSlotDir() {
-  return join(homedir(), '.config', 'tlda', 'deck-capture-slots')
+/**
+ * Inside the capture artifacts root, which every agent's fence lets it write
+ * (agent-launch/fence.mjs grants <config>/deck-capture-artifacts/**). The
+ * first home, ~/.config/tlda/deck-capture-slots, was outside it, so a fenced
+ * agent's view failed with EPERM on mkdir (2026-11-10, nsw-calc-argon and
+ * nsw-geometry-astra). Resolved the way the fence and the reader resolve the
+ * config directory, so all three name the same place.
+ */
+export function captureSlotDir(env = process.env) {
+  const configDir = resolve(process.cwd(), env.TLDA_CONFIG_DIR || join(homedir(), '.config', 'tlda'))
+  return join(configDir, 'deck-capture-artifacts', 'slots')
 }
 
 function pidAlive(pid) {

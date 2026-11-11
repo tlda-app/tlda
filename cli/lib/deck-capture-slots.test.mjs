@@ -38,3 +38,20 @@ test('a ticket left by a dead process does not hold the line', async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('the slot queue lives where every agent fence lets the runner write', async () => {
+  const { captureSlotDir } = await import('./deck-capture.mjs')
+  const { fenceSettings } = await import('../../agent-launch/fence.mjs')
+  const { pathPatternMatcher } = await import('../../bin/fence-seatbelt.mjs')
+  const policy = { workspace: '/opt/example/workspace', read_roots: [], write_roots: [], git: 'read' }
+  for (const env of [{}, { TLDA_CONFIG_DIR: '/opt/example/config' }]) {
+    const roots = fenceSettings(policy, { env }).filesystem.allowWrite
+    const probe = join(captureSlotDir(env), 'queue', 'ticket')
+    const writable = roots.some(root => {
+      const m = pathPatternMatcher(root)
+      const re = m.match(/^\(regex #"(.*)"\)$/)
+      return re ? new RegExp(re[1]).test(probe) : (m.startsWith('(subpath') && probe.startsWith(m.match(/"(.*)"/)[1]))
+    })
+    assert.ok(writable, `${probe} is outside the fence's write roots`)
+  }
+})
