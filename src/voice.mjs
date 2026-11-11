@@ -15,6 +15,7 @@ import { log } from './logger.ts'
 import { getPref, normalizeRadioSubtitleDwellSec, parseCsvPref, subscribePref, whenPrefsLoaded } from './preferences.ts'
 import { DEFAULT_PCM_BACKLOG_MAX_BYTES, PCM_BYTES_PER_SECOND, PcmBacklog, deliverVoiceComposition, isPriorFinalSuffixEcho, normalizeTranscriptText as normalizeDeepgramText, partitionAtCursor, pcmInputLevel, trimSubmittedPrefixFromDeepgramText, voiceIndicatorState } from './voice-indicator.mjs'
 import { agentKeytermNames } from './voice-keyterms.mjs'
+import { VOICE_BRIDGE_PROTOCOL } from '../shared/voice-bridge-protocol.mjs'
 import { getFleetAgents, getFleetEvents } from './fleet/fleet-data.ts'
 import { getHumanId } from './fleet/fleet-data.mjs'
 import { terminalGlyphNode } from './fleet/terminal-glyph.mjs'
@@ -3213,7 +3214,16 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     // Before composer epoch/content guards: these words belong to captured
     // audio, including a late final after Wrap, not to the current text field.
     if (relay === _deepgramWs) {
-      if (msg.type === 'status' && msg.status === 'connected') _timedAudioSupported = msg.recordingTranscript === 1
+      if (msg.type === 'status' && msg.status === 'connected') {
+        _timedAudioSupported = msg.recordingTranscript === 1
+        // A bridge older than this client does not redial after an upstream failure,
+        // and this client no longer asks it to: say so in the log rather than leave a
+        // held-forever session unexplained.
+        const protocol = Number.isInteger(msg.protocol) ? msg.protocol : 1
+        if (protocol < VOICE_BRIDGE_PROTOCOL) {
+          vdiscard('bridge-protocol', 'voice bridge is older than this client', { bridgeProtocol: protocol, clientProtocol: VOICE_BRIDGE_PROTOCOL })
+        }
+      }
       if (msg.type === 'transcript' && msg.text && _recordingTranscripts.size) {
         if (!Array.isArray(msg.words)) {
           recordingTranscriptError('This voice bridge cannot attach speech timing to a sticky yet.')

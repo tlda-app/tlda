@@ -16,6 +16,7 @@ import { join } from 'path'
 import { homedir } from 'os'
 import { randomUUID } from 'node:crypto'
 import { VoiceAudioClock } from '../../shared/voice-audio-clock.mjs'
+import { VOICE_BRIDGE_PROTOCOL } from '../../shared/voice-bridge-protocol.mjs'
 
 const PORT = process.argv.includes('--port')
   ? parseInt(process.argv[process.argv.indexOf('--port') + 1])
@@ -531,7 +532,7 @@ wss.on('connection', (browserWs) => {
         // which does NOT open the gate. This was silent.
         console.warn(`[deepgram-sdk-bridge] epoch_ready SUPPRESSED (stale transition) epoch=${epoch} activeEpoch=${activeEpoch} attemptId=${attemptId}/${connectionAttemptId}`)
       }
-      sendToBrowser(browserWs, { type: 'status', status: 'connected', implementation: 'sdk', epoch, recordingTranscript: 1 })
+      sendToBrowser(browserWs, { type: 'status', status: 'connected', implementation: 'sdk', epoch, recordingTranscript: 1, protocol: VOICE_BRIDGE_PROTOCOL })
       // Clear before re-arming: without this, an `open` that fires twice on one socket
       // (the SDK carries its own reconnectAttempts) orphans the previous 3s interval,
       // which then keeps a dead session alive forever and defeats the idle cutoff.
