@@ -606,14 +606,16 @@ export async function launchMintProcess(params) {
     )
   }
   if (requestedKind === 'codex') {
+    const kickoffReport = {}
     const delivered = await (params._deps?.injectCodexPrompt || injectCodexPrompt)(
       tmuxSession,
       codex.kickoffPrompt(name),
-      { tmuxSocket: params.tmuxSocket },
+      { tmuxSocket: params.tmuxSocket, report: kickoffReport },
     )
     assertCodexKickoffDelivered(delivered, tmuxSession, {
       crashLogPath: params.crashLogPath,
-      detail: { name, mint_id: mintId, fleet_id: fleetId, path: 'mint' },
+      detail: { name, mint_id: mintId, fleet_id: fleetId, path: 'mint', stage: kickoffReport.stage || null,
+        elapsedMs: kickoffReport.elapsedMs ?? null, paneTail: kickoffReport.pane || null },
     })
   }
   if (requestedKind === 'agy') {

@@ -39,7 +39,9 @@ export function recordKickoffFailure(tmuxSession, crashLogPath, detail = {}, eve
 export function assertCodexKickoffDelivered(delivered, tmuxSession, { crashLogPath = null, detail = {} } = {}) {
   if (delivered) return
   recordKickoffFailure(tmuxSession, crashLogPath, detail)
-  const error = new Error(`Codex fleet kickoff was not delivered in tmux session ${tmuxSession}`)
+  const seen = typeof detail?.stage === 'string' && detail.stage
+    ? ` (last seen after ${detail.elapsedMs ?? '?'}ms: ${detail.stage})` : ''
+  const error = new Error(`Codex fleet kickoff was not delivered in tmux session ${tmuxSession}${seen}`)
   error.name = 'SpawnError'
   error.code = 'launch-failed'
   error.reason = 'launch-failed'

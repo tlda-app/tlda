@@ -733,8 +733,19 @@ export async function injectCodexPrompt(session, prompt, {
   tmuxSocket = process.env.TMUX_SOCKET || null,
   tmuxExec = tmux,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  // Filled with what the last look saw, so a kickoff that is not delivered
+  // says why: a wake at load 40-60 on 2026-11-11 failed this way and left no
+  // trace of whether Codex was still starting, busy, or ignoring the paste.
+  report = null,
 } = {}) {
   const deadline = Date.now() + timeoutMs
+  const startedAt = Date.now()
+  const saw = (stage, pane = '') => {
+    if (!report) return
+    report.stage = stage
+    report.elapsedMs = Date.now() - startedAt
+    report.pane = String(pane).split('\n').slice(-12).join('\n')
+  }
   const promptMarker = kickoffMarker(prompt)
   const composerState = (pane = '') => paneComposerState('codex', pane, promptMarker)
   // The status line says `model: loading` until the model is up. Read the LAST
@@ -813,7 +824,9 @@ export async function injectCodexPrompt(session, prompt, {
       // the wait that ran out of budget -- and it ran out holding a full
       // composer that nothing ever submitted. Gating the paste on the same
       // signal costs the same wait and cannot produce that state.
-      if (promptReady && !busy && !mcpStarting && !modelLoading(stdout)) {
+      if (!(promptReady && !busy && !mcpStarting && !modelLoading(stdout))) {
+        saw(!promptReady ? 'no-composer' : busy ? 'harness-busy' : mcpStarting ? 'mcp-starting' : 'model-loading', stdout)
+      } else {
         // Escape cancels Codex MCP startup even after the prompt first appears.
         // A directly observed ready prompt is cleared with C-u; Escape is never a startup action.
         await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxWindowTarget(session), 'C-u')
@@ -827,7 +840,7 @@ export async function injectCodexPrompt(session, prompt, {
         const shown = await tmuxExec(tmuxSocket, 'capture-pane', '-t', exactTmuxWindowTarget(session), '-p').catch(() => ({ stdout: '' }))
         // Not visible yet. Retrying is safe -- the next attempt opens with C-u --
         // but the text is already in there, so the exit below has to clear it.
-        if (!composerState(shown.stdout).containsMarker) continue
+        if (!composerState(shown.stdout).containsMarker) { saw('paste-not-shown', shown.stdout); continue }
         await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxWindowTarget(session), 'Enter')
         while (Date.now() < deadline) {
           await sleep(500)
@@ -840,6 +853,7 @@ export async function injectCodexPrompt(session, prompt, {
           const state = composerState(submitted.stdout)
           if (state.busyAfter) return true
           if (state.promptIndex >= 0 && !state.containsMarker) return true
+          saw('not-submitted', submitted.stdout)
           // Still in the composer. Re-send Enter rather than waiting it out: a
           // submitted prompt has already left the composer, so Enter on an empty
           // one does nothing, which makes the retry safe to repeat.
@@ -847,8 +861,9 @@ export async function injectCodexPrompt(session, prompt, {
         }
         return await abandonAfterPaste()
       }
-    } catch {
+    } catch (error) {
       // Prompt polling tolerates transient tmux capture failures until timeout.
+      saw(`capture-failed: ${error?.message || error}`)
     }
     await sleep(1000)
   }
