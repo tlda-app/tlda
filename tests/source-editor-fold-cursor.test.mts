@@ -23,7 +23,7 @@ function captureScroll(doc: string, head: number, op: 'fold' | 'unfold', coords:
   let spec: { effects?: Array<{ value?: unknown }> } | null = null
   const view = {
     state,
-    scrollDOM: { getBoundingClientRect: () => ({ top: SCROLLER_TOP, height: 600 }) },
+    scrollDOM: { scrollTop: 100, getBoundingClientRect: () => ({ top: SCROLLER_TOP, height: 600 }) },
     documentTop: SCROLLER_TOP,
     lineBlockAt: () => ({ top: BLOCK_TOP }),
     coordsAtPos: () => coords,
