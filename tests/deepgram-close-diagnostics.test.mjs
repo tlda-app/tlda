@@ -37,7 +37,6 @@ function harness() {
     WebSocket: Socket, URL, deepgramBridgeUrl: () => 'wss://example.invalid',
     showRecordingHud() {}, vlog(msg, data) { logs.push({ msg, data }) }, showDontSpeak() {},
     recordingTranscriptError() {},
-    keepInterimOnRelayLoss() {},
     stopDeepgramMic() {}, deepgramHealthLabel: () => 'mic live', dgStartMsg: () => '{"type":"start"}',
     onDeepgramMessage() {},
     setTimeout(fn, ms) { const id = ++nextTimer; timers.set(id, { fn, ms }); return id },
