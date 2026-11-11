@@ -121,9 +121,38 @@ export function servedMemberTitle(name) {
     const toc = JSON.parse(readFileSync(join(outputDir(name), 'toc.json'), 'utf8'))
     const head = Array.isArray(toc) ? toc[0] : null
     const title = typeof head?.title === 'string' ? head.title.trim() : ''
-    return title || null
+    return title ? withoutRenderedChapterNumber(name, title) : null
   } catch {
     return null
+  }
+}
+
+/**
+ * The member's title without the chapter number its own render put in front.
+ *
+ * Each item renders alone, in its own checkout, and Quarto numbers it from
+ * that checkout's chapter list as it stood when the item last built. Items
+ * built on different days therefore carry numbers from different books ("11"
+ * three times in qtm285-book, measured 2026-11-11). The book's own order is
+ * the number; the index shows the item in that order.
+ *
+ * Only the text Quarto marked as the number comes off: the rendered heading's
+ * `<span class="chapter-number">`. A title an author wrote with a number in it
+ * ("1.1 Calibration") has no such span and is left alone.
+ */
+function withoutRenderedChapterNumber(name, title) {
+  try {
+    const pages = JSON.parse(readFileSync(join(outputDir(name), 'page-info.json'), 'utf8'))
+    const file = Array.isArray(pages) ? pages[0]?.file : null
+    if (typeof file !== 'string' || !file) return title
+    const html = readFileSync(join(outputDir(name), file), 'utf8')
+    const heading = /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html)?.[1] || ''
+    const number = /<span class="chapter-number">([^<]*)<\/span>/i.exec(heading)?.[1]?.trim()
+    if (!number || !title.startsWith(number)) return title
+    const rest = title.slice(number.length)
+    return /^\s/.test(rest) && rest.trim() ? rest.trim() : title
+  } catch {
+    return title
   }
 }
 
