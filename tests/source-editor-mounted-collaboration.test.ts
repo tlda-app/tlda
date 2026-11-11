@@ -27,13 +27,16 @@ for (const [aliceFirst, preserveSelection] of [[true, true], [false, true], [fal
   const end = source.indexOf("        view.dom.addEventListener('focusout'", start)
   assert.ok(start >= 0 && end > start)
   const blurHandler = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
-  function peer(doc: InstanceType<typeof Y.Doc>, id: string) {
+  // The editor's choice of when to send for a build (preferences 'source-save-trigger'):
+  // after a typing pause (the default), on leaving the editor, or only on Cmd-S.
+  function peer(doc: InstanceType<typeof Y.Doc>, id: string, trigger: 'pause' | 'leave' | 'manual' = 'pause') {
     let remote = false, flushes = 0
     const text = doc.getText('source')
     const view = new EditorView({ parent: document.getElementById(id)!, state: EditorState.create({ doc: text.toString(),
       extensions: [history(), remoteEditsStayOutOfHistory(() => remote), yCollab(text, null)] }) })
     const flushWriteRef = { current: () => { flushes++ } }
-    const handler = new Function('view', 'flushWriteRef', `${blurHandler}; return handleWriteOnBlur`)(view, flushWriteRef)
+    const saveTriggerRef = { current: trigger }
+    const handler = new Function('view', 'flushWriteRef', 'saveTriggerRef', `${blurHandler}; return handleWriteOnBlur`)(view, flushWriteRef, saveTriggerRef)
     view.dom.addEventListener('focusout', handler)
     return { view, text, flushes: () => flushes, receive(update: Uint8Array) { remote = true; try { Y.applyUpdate(doc, update, 'source-room') } finally { remote = false } } }
   }
@@ -61,6 +64,13 @@ for (const [aliceFirst, preserveSelection] of [[true, true], [false, true], [fal
   assert.equal(alice.flushes(), 0)
   alice.view.dom.dispatchEvent(new dom.window.FocusEvent('focusout', { bubbles: true, relatedTarget: document.getElementById('outside') }))
   assert.equal(alice.flushes(), 1)
+  // Leaving the editor sends after a pause and on leaving; with only Cmd-S chosen it does not.
+  for (const [trigger, sends] of [['pause', 1], ['leave', 1], ['manual', 0]] as const) {
+    const other = peer(new Y.Doc(), 'b', trigger)
+    other.view.dom.dispatchEvent(new dom.window.FocusEvent('focusout', { bubbles: true, relatedTarget: document.getElementById('outside') }))
+    assert.equal(other.flushes(), sends, `${trigger}: leaving the editor`)
+    other.view.destroy()
+  }
   if (preserveSelection) {
     assert.equal(alice.view.state.selection.main.head, cursor)
     assert.equal(alice.view.state.doc.lineAt(cursor).number, 2)
