@@ -1,8 +1,8 @@
 import { execFile } from 'child_process'
 import { promisify } from 'util'
-import { exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
 import { classifyPane, paneReadyForInput, paneAllowsCompletedTurn, shouldDisarm, stripGhostSpans, THINKING_SCAN_LINES } from '../agent-runtime/status-classifier.mjs'
 import { isObservableDaemonProcessBinding } from '../agent-runtime/daemon-process-binding.mjs'
+import { captureTmuxPanes } from './tmux-pane-batch.mjs'
 
 const execFileP = promisify(execFile)
 
@@ -53,9 +53,8 @@ export function createAgentStatus({
       { timeout: 3000, encoding: 'utf8' })
     return { sessions: stdout.trim().split('\n').filter(Boolean) }
   },
-  capturePane = (tmuxSession) => execFileP('tmux',
-    [...(tmuxArgs || []), 'capture-pane', '-t', exactTmuxWindowTarget(tmuxSession), '-e', '-p', '-S', `-${THINKING_SCAN_LINES}`],
-    { timeout: 3000, encoding: 'utf8' }),
+  capturePane = null,
+  capturePanes = sessions => captureTmuxPanes(sessions, { tmuxArgs, lines: THINKING_SCAN_LINES, escapes: true }),
 } = {}) {
   if (!Number.isFinite(statusScanMs) || statusScanMs <= 0) {
     throw new Error(`createAgentStatus requires statusScanMs (got ${JSON.stringify(statusScanMs)})`)
@@ -288,11 +287,20 @@ export function createAgentStatus({
     return LIVE.has(activity) || LIVE.has(effective)
   }
 
-  async function scanAgent(agent) {
-    const atMs = now()
+  async function scanAgent(agent, batch = null) {
+    const atMs = batch?.atMs ?? now()
     let pane = null
     try {
-      ;({ stdout: pane } = await capturePane(agent.tmux_session))
+      if (batch) {
+        if (!batch.panes.has(agent.tmux_session)) throw new Error('pane capture unavailable')
+        pane = batch.panes.get(agent.tmux_session)
+      } else if (capturePane) {
+        ;({ stdout: pane } = await capturePane(agent.tmux_session))
+      } else {
+        const panes = await capturePanes([agent.tmux_session])
+        if (!panes.has(agent.tmux_session)) throw new Error('pane capture unavailable')
+        pane = panes.get(agent.tmux_session)
+      }
     } catch {
       const admitted = getAdmit()({ agentId: agent.id, source: 'pane-scrape', atMs, activity: STATUS.UNKNOWN })
       return admitted?.activity === true
@@ -360,14 +368,32 @@ export function createAgentStatus({
         scanAgain = false
         const atMs = now()
         const agents = getAgents()
+        const candidates = []
         for (const agentId of [...armedSince.keys()]) {
           const agent = agents.find(row => row.id === agentId)
           if (!isObservableDaemonProcessBinding(agent)) {
             disarmAgent(agentId, { forget: true })
             continue
           }
+          candidates.push(agent)
+        }
+        let batch = null
+        if (!capturePane) {
+          let panes = new Map()
+          try {
+            panes = await capturePanes(candidates.map(agent => agent.tmux_session))
+          } catch (error) {
+            // Failed capture is unknown activity for every candidate. Never
+            // retain a prior pane or infer that a missing reading is idle.
+            panes = new Map()
+            log?.warn?.(`agent status capture failed: ${error?.message || error}`)
+          }
+          batch = { panes, atMs }
+        }
+        for (const agent of candidates) {
+          const agentId = agent.id
           let busy = false
-          try { busy = await scanAgent(agent) } catch { busy = false }
+          try { busy = await scanAgent(agent, batch) } catch { busy = false }
           if (busy) armedSince.set(agentId, atMs)
           else if (shouldDisarm(atMs, armedSince.get(agentId) || 0, false, statusLingerMs)) disarmAgent(agentId)
         }

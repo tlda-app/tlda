@@ -36,6 +36,23 @@ const PANE_UNKNOWN = {
   agentId: 'fleet:a', source: 'pane-scrape', atMs: Date.now(), activity: 'unknown',
 }
 
+test('a status sweep batches armed panes and keeps missing captures unknown', async () => {
+  const agents = ['a', 'b'].map(id => ({ id: `fleet:${id}`, tmux_session: `fleet-${id}` }))
+  const readings = []
+  const batches = []
+  const status = createAgentStatus({
+    getAgents: () => agents,
+    getAdmit: () => reading => { readings.push(reading); return { activity: true } },
+    harnessForAgent: () => ({ kind: 'claude' }),
+    isConnected: () => true, statusScanMs: 1000,
+    capturePanes: async sessions => { batches.push(sessions); return new Map([['fleet-a', 'Working…\nesc to interrupt']]) },
+  })
+  for (const agent of agents) status.armAgent(agent.id)
+  await status.scanStatus()
+  assert.deepEqual(batches, [['fleet-a', 'fleet-b']])
+  assert.deepEqual(readings.map(r => [r.agentId, r.activity]), [['fleet:a', 'thinking'], ['fleet:b', 'unknown']])
+})
+
 test('sustained text generation is working when the pane still shows a spinner', async () => {
   const { status, sent } = scanner({
     panes: ['draft text streaming\nWorking…\nesc to interrupt'],

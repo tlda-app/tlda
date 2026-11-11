@@ -3,6 +3,7 @@ import fs from 'fs'
 import { promisify } from 'util'
 import { shouldPromptSweepAgent } from '../agent-runtime/status-classifier.mjs'
 import { exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
+import { captureTmuxPanes } from './tmux-pane-batch.mjs'
 
 const execFileP = promisify(execFile)
 
@@ -190,6 +191,7 @@ export function createPromptPlan({
       do {
         sweepAgain = false
         const sweptSessions = new Set()
+        const candidates = []
         for (const agent of getAgents()) {
           if (!agent.tmux_session) continue
           const surfaced = surfacedPrompts.has(agent.tmux_session)
@@ -197,15 +199,27 @@ export function createPromptPlan({
           if (sweptSessions.has(agent.tmux_session)) continue
           sweptSessions.add(agent.tmux_session)
           if (hasActiveTerminalWatch(agent.tmux_session)) continue
+          candidates.push(agent)
+        }
+        let panes = new Map()
+        try { panes = await captureTmuxPanes(candidates.map(agent => agent.tmux_session), { tmuxArgs: TMUX_ARGS, lines: 80, run }) } catch { /* next sweep retries */ }
+        for (const agent of candidates) {
           try {
-            const { stdout } = await run('tmux',
-              [...TMUX_ARGS, 'capture-pane', '-t', exactTmuxWindowTarget(agent.tmux_session), '-p', '-S', '-80'],
-              { timeout: 2000, encoding: 'utf8', maxBuffer: 512 * 1024 })
+            if (!panes.has(agent.tmux_session)) continue
+            const stdout = panes.get(agent.tmux_session)
             const stripped = stripAnsi(stdout)
             const result = detectPrompt(stdout)
             if (result.type === 'auto-accept') {
               const lastAccept = promptCooldowns.get(agent.tmux_session)
               if (lastAccept && Date.now() - lastAccept < 10_000) continue
+              // Earlier agents may have awaited input locks after the batch
+              // was read. An action needs this pane's current prompt; ordinary
+              // no-prompt scans still cost only the single batch process.
+              const fresh = await run('tmux',
+                [...TMUX_ARGS, 'capture-pane', '-t', exactTmuxWindowTarget(agent.tmux_session), '-p', '-S', '-80'],
+                { timeout: 2000, encoding: 'utf8', maxBuffer: 512 * 1024 })
+              const current = detectPrompt(fresh.stdout)
+              if (current.type !== result.type || current.reason !== result.reason || current.acceptKey !== result.acceptKey) continue
               promptCooldowns.set(agent.tmux_session, Date.now())
               surfacedPrompts.delete(agent.tmux_session)
               await autoAcceptPrompt(agent.tmux_session, result.reason, result.acceptKey)
