@@ -22,6 +22,14 @@ export function createHtmlFrameController(host: HTMLElement, options: {
   address?: (url: string) => FrameAddress | null
   /** How long to wait for the replacement to report that address before revealing it anyway. */
   addressWaitMs?: number
+  /**
+   * A replacement for the visible frame `outgoing` started being prepared
+   * (true), or stopped: committed, failed or set aside (false). The end names
+   * the same frame as its start. Preparation covers every settle attempt. A
+   * slide hover on that frame puts the deck back and lets go when one starts
+   * (src/sourceSlideHover.ts).
+   */
+  onStaging?: (preparing: boolean, outgoing: HTMLIFrameElement) => void
 }) {
   let active: HTMLIFrameElement | null = null
   let staging: HTMLIFrameElement | null = null
@@ -39,7 +47,14 @@ export function createHtmlFrameController(host: HTMLElement, options: {
     try { if (event.source === staging.contentWindow) reports.set(event.data.type, event) } catch { /* Unreadable frames have no replayable reports. */ }
   }
   view?.addEventListener('message', rememberReport)
-  function discardStaging() { staging?.remove(); staging = null; reports.clear() }
+  // The visible frame onStaging(true) was said for, while its replacement is prepared.
+  let announced: HTMLIFrameElement | null = null
+  function stagingEnded() {
+    const outgoing = announced
+    announced = null
+    if (outgoing) options.onStaging?.(false, outgoing)
+  }
+  function discardStaging() { staging?.remove(); staging = null; reports.clear(); stagingEnded() }
   // Address a hidden frame and wait for its own report of being there. The
   // message is repeated because the frame's bridge may not be listening yet,
   // and the wait is bounded so a frame that never answers is still revealed.
@@ -94,7 +109,11 @@ export function createHtmlFrameController(host: HTMLElement, options: {
     frame.scrolling = 'no'
     frame.allow = 'cross-origin-isolated'
     frame.style.cssText = 'width:100%;height:100%;border:none;background:transparent;display:block;position:absolute;inset:0;'
-    if (active) { frame.style.visibility = 'hidden'; frame.style.pointerEvents = 'none' }
+    if (active) {
+      frame.style.visibility = 'hidden'; frame.style.pointerEvents = 'none'
+      announced = active
+      options.onStaging?.(true, active)
+    }
     const ready = new Promise<void>((resolve, reject) => {
       frame.addEventListener('load', () => resolve(), { once: true })
       frame.addEventListener('error', () => reject(new Error('Document load failed')), { once: true })
@@ -133,6 +152,7 @@ export function createHtmlFrameController(host: HTMLElement, options: {
       // of "the shape's frame" during commit and the replay below sees only
       // the new frame, not the old one that precedes it in document order.
       previous?.remove()
+      stagingEnded()
       options.onCommit(frame, swapped)
       const startupReports = [...reports.values()]
       reports.clear()

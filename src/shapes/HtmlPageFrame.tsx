@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type MutableRefObject } from 'react'
 import { createHtmlFrameController, type FrameAddress } from '../htmlFrameUpdate'
 
-export function HtmlPageFrame({ url, title, active, frameRef, onCommit, onError, onDispose, isFailed, address }: {
+export function HtmlPageFrame({ url, title, active, frameRef, onCommit, onError, onDispose, isFailed, address, onStaging }: {
   url: string
   title: string
   active: boolean
@@ -11,15 +11,17 @@ export function HtmlPageFrame({ url, title, active, frameRef, onCommit, onError,
   onDispose: (frame: HTMLIFrameElement) => void
   isFailed: (frame: HTMLIFrameElement) => boolean
   address?: (url: string) => FrameAddress | null
+  onStaging?: (preparing: boolean, outgoing: HTMLIFrameElement) => void
 }) {
   const host = useRef<HTMLDivElement>(null)
   const controller = useRef<ReturnType<typeof createHtmlFrameController> | null>(null)
-  const latest = useRef({ url, title, active, onCommit, onError, onDispose, frameRef, isFailed, address })
-  latest.current = { url, title, active, onCommit, onError, onDispose, frameRef, isFailed, address }
+  const latest = useRef({ url, title, active, onCommit, onError, onDispose, frameRef, isFailed, address, onStaging })
+  latest.current = { url, title, active, onCommit, onError, onDispose, frameRef, isFailed, address, onStaging }
   useLayoutEffect(() => {
     const instance = createHtmlFrameController(host.current!, {
       isFailed: frame => latest.current.isFailed(frame),
       address: nextUrl => latest.current.address?.(nextUrl) ?? null,
+      onStaging: (preparing, outgoing) => latest.current.onStaging?.(preparing, outgoing),
       onCommit: (frame, swapped) => {
         frame.title = latest.current.title
         frame.style.pointerEvents = latest.current.active ? 'auto' : 'none'

@@ -298,7 +298,9 @@ CodeMirror's own features, and none adds a panel.
   live view chat's reference hovers use. Inside a fragment it shows that step
   by stepping the live deck there, and puts the deck back on the slide and
   step it was on when the viewer closes, unless the reader moved it
-  meanwhile; a build while the viewer is open does not count as the reader.
+  meanwhile. When a build starts while the viewer is open, the deck is put
+  back at once and the viewer stays; the rebuilt deck comes up where the
+  reader was.
   Following and the elastic offer do not count the hover's step as the
   reader's. An option in the settings view turns the stepping off.
 - **Holding the deck still.** When a deck strip re-lays out (a rebuilt

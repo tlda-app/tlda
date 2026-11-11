@@ -37,6 +37,7 @@ import { deckLayout, deckArrangementOptions, DECK_FRAME_OUTSET, withMeasuredHeig
 import { deckArrangementLevel, deckArrangementPresented, pageOrArrangementNearViewport } from '../loaders/deckWriting'
 import { holdDeckStill } from '../deckCameraHold'
 import { deckReloadAddress, noteDeckFragmentReport, noteDeckFrameLoaded } from '../deckFramePlace'
+import { deckFrameCommitted, deckRebuildEnded, deckRebuildStarting } from '../sourceSlideHover'
 import { isDeckNavActive, postDeckNavActive, slideIframe } from '../deckNavHandshake'
 import { clearHtmlTextSelection, recordHtmlTextSelection } from '../htmlSelection'
 import { attachRglFigureSync } from '../rglFigureSync'
@@ -2098,10 +2099,15 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
               // Only a reload of the document on screen is brought to where
               // it is, read from the visible frame itself.
               address={nextUrl => deckReloadAddress(shape.id, iframeRef.current, nextUrl)}
+              // A slide hover never carries its step across a build: it puts
+              // the deck back when one starts preparing (src/sourceSlideHover.ts).
+              onStaging={(preparing, outgoing) => (preparing ? deckRebuildStarting : deckRebuildEnded)(shape.id, outgoing)}
               onCommit={swapped => {
                 const frame = iframeRef.current
                 if (!frame) return
                 handleIframeLoad(swapped)
+                // Whatever a slide hover held for the document before this one does not carry over.
+                deckFrameCommitted(shape.id, frame)
                 setFrameEpoch(epoch => epoch + 1)
               }}
               onError={(url, error) => {

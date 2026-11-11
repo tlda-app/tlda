@@ -248,3 +248,53 @@ test('a different document is revealed at once, without being addressed', async 
     assert.deepEqual(s.sent.filter(m => m.type.endsWith('-goto')), [], 'it is not sent to a slide address')
   } finally { s.close() }
 })
+
+test('onStaging says when a replacement for the visible frame is being prepared, and when it stops', async () => {
+  const dom = new JSDOM('<div id="host"></div>', { url: 'https://example.test/' })
+  const host = dom.window.document.getElementById('host')!
+  const said: boolean[] = []
+  const controller = createHtmlFrameController(host, {
+    onCommit: () => {}, onError: () => {}, isFailed: () => false, onStaging: preparing => said.push(preparing),
+  })
+  try {
+    const first = controller.setUrl('/doc?_tldaReload=1')
+    ;(host.lastElementChild as HTMLIFrameElement).dispatchEvent(new dom.window.Event('load')); await first
+    assert.deepEqual(said, [], 'the first frame is not a replacement')
+    // A replacement, set aside by a newer one before it loads.
+    void controller.setUrl('/doc?_tldaReload=2')
+    assert.deepEqual(said, [true])
+    const third = controller.setUrl('/doc?_tldaReload=3')
+    assert.deepEqual(said, [true, false, true], 'the set-aside one ends, the newer one starts')
+    ;(host.lastElementChild as HTMLIFrameElement).dispatchEvent(new dom.window.Event('load')); await third
+    assert.deepEqual(said, [true, false, true, false], 'committed')
+  } finally { controller.dispose(); dom.window.close() }
+})
+
+test('onStaging ends, naming the frame it started for, when the replacement fails, is cancelled, or the controller is disposed', async () => {
+  const dom = new JSDOM('<div id="host"></div>', { url: 'https://example.test/' })
+  const host = dom.window.document.getElementById('host')!
+  const said: Array<[boolean, HTMLIFrameElement]> = []
+  let fail = false
+  const controller = createHtmlFrameController(host, {
+    onCommit: () => {}, onError: () => {}, isFailed: () => fail, onStaging: (preparing, outgoing) => said.push([preparing, outgoing]),
+  })
+  try {
+    const first = controller.setUrl('/doc?_tldaReload=1')
+    const visible = host.lastElementChild as HTMLIFrameElement
+    visible.dispatchEvent(new dom.window.Event('load')); await first
+    // Fails: the replacement loads an error document.
+    fail = true
+    const failing = controller.setUrl('/doc?_tldaReload=2')
+    ;(host.lastElementChild as HTMLIFrameElement).dispatchEvent(new dom.window.Event('load')); await failing
+    assert.deepEqual(said, [[true, visible], [false, visible]], 'failed')
+    fail = false
+    // Cancelled: the visible frame's own URL is asked for again.
+    void controller.setUrl('/doc?_tldaReload=3')
+    await controller.setUrl('/doc?_tldaReload=1')
+    assert.deepEqual(said.slice(2), [[true, visible], [false, visible]], 'cancelled')
+    // Disposed while a replacement is being prepared.
+    void controller.setUrl('/doc?_tldaReload=4')
+    controller.dispose()
+    assert.deepEqual(said.slice(4), [[true, visible], [false, visible]], 'disposed')
+  } finally { dom.window.close() }
+})

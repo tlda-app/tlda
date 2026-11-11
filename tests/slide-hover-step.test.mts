@@ -2,14 +2,30 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 
+// Hovering a fragment line steps the deck there and puts it back on close,
+// unless the reader moved it meanwhile. A step never crosses a build: when the
+// deck shape starts preparing a rebuilt frame, the hover puts the deck back
+// and lets go. Deck frames here are put on the page by the app's own frame
+// controller (src/htmlFrameUpdate.ts), in its real order: a replacement is
+// loaded hidden, settled where the old frame is by the controller's own
+// commands, registered as the shape's frame only at commit, and the reports it
+// sent while hidden are replayed once, latest of each kind, after commit; its
+// onStaging is wired to the hover as HtmlPageShape wires it.
+//
 // A deck with a vertical stack, so a slide's place in the strip (its page
 // index) and its own address (h/v) differ: the hovered slide is page 2 of the
-// strip and slide h3 v1.
-const DECK = `
-  <section id="before" data-index-h="2" data-index-v="0"><p class="fragment" data-fragment-index="0">x</p></section>
-  <section id="stack-top" data-index-h="3" data-index-v="0"><p>top</p></section>
-  <section id="their-peers" data-index-h="3" data-index-v="1"><p class="fragment" data-fragment-index="0">a</p><p class="fragment" data-fragment-index="1">b</p></section>`
-const dom = new JSDOM(`<body>${DECK}</body>`, { url: 'https://tlda.invalid/?project=p' })
+// strip and slide h3 v1. The reader's place before the hover is slide "before".
+const slideHtml = (slides: Array<{ id: string; fragments: number; v?: number }>) => {
+  let h = 1
+  return slides.map((s, i) => {
+    if (i > 0 && !s.v) h += 1
+    const fragments = Array.from({ length: s.fragments }, (_, k) => `<p class="fragment" data-fragment-index="${k}">${s.id} ${k}</p>`).join('')
+    return `<section id="${s.id}" data-index-h="${h}" data-index-v="${s.v || 0}">${fragments}</section>`
+  }).join('')
+}
+const DECK = slideHtml([{ id: 'title', fragments: 0 }, { id: 'before', fragments: 1 }, { id: 'stack-top', fragments: 0 }, { id: 'their-peers', fragments: 2, v: 1 }])
+
+const dom = new JSDOM('<body><div id="host"></div></body>', { url: 'https://tlda.invalid/?project=p' })
 Object.assign(dom.window, { __TLDA_CONFIG__: { store: { http: 'https://store.invalid' }, database: { http: 'https://database.invalid' } } })
 Object.assign(globalThis, { window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage })
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator })
@@ -25,31 +41,40 @@ const mainEditor = {
 ;(dom.window as unknown as { __tldraw_editor__: unknown }).__tldraw_editor__ = mainEditor
 
 const { htmlIframeElements } = await import('../src/htmlIframeRegistry')
+const { createHtmlFrameController } = await import('../src/htmlFrameUpdate')
 const hover = await import('../src/sourceSlideHover')
+const place = await import('../src/deckFramePlace')
 const { setCameraForApp, cameraIsAppMade } = await import('../src/appCameraMoves')
 
-// A deck frame that behaves like the bridge in server/lib/html-injector.mjs on
+// A deck frame that behaves like the bridge (server/lib/html-injector.mjs) on
 // the points that matter here:
 // - commands arrive asynchronously, in order (postMessage);
 // - Reveal fires its slide and fragment events synchronously inside the call
-//   that causes them, and each reports the deck's state naming the command
-//   being carried out as its cause (none for the reader's own steps);
-// - slide-goto and fragment-goto each also reply 50 ms later, tagged, with the
-//   deck's state at that time;
+//   that causes them, and each reports the deck's state naming the running
+//   command as its cause (none for the reader's own steps);
+// - slide-goto and fragment-goto each also reply 50 ms later, tagged;
 // - reports address the slide by its own h/v; argumentless getIndices is the
 //   strip position, as in Reveal's scroll view;
-// - a new frame reports its first state as a load (cause tlda-frame-load);
+// - the first report is the load marker, on a timer after loading;
 // - every report is a snapshot taken when it is posted, delivered later.
 const sent: Array<Record<string, unknown>> = []
-type Frame = ReturnType<typeof makeFrame>
-let frame: Frame
-function makeFrame(html: string) {
+type Fake = ReturnType<typeof fakeFrame>
+function fakeFrame(html: string, loadMarkerMs: number, latencyMs = 0) {
   const doc = new JSDOM(`<body>${html}</body>`).window.document
   const pages = () => Array.from(doc.querySelectorAll('section'))
   const address = (section: Element) => ({ h: Number(section.getAttribute('data-index-h')), v: Number(section.getAttribute('data-index-v')) })
   const state = { current: pages()[0], command: null as string | null }
   const shown = () => state.current.querySelectorAll('.fragment.visible').length
   const contentWindow = {
+    // The bridge's listener, reached directly (same origin): carried out in this task.
+    MessageEvent: dom.window.MessageEvent,
+    dispatchEvent(event: MessageEvent) {
+      const message = event.data as Record<string, unknown>
+      sent.push(message)
+      state.command = typeof message.requestId === 'string' ? message.requestId : null
+      try { carryOut(message) } finally { state.command = null }
+      return true
+    },
     Reveal: {
       getCurrentSlide: () => state.current,
       getIndices: (slide?: Element) => slide ? address(slide) : { h: pages().indexOf(state.current), v: 0 },
@@ -57,9 +82,10 @@ function makeFrame(html: string) {
     postMessage(message: Record<string, unknown>) {
       sent.push(message)
       setTimeout(() => {
+        // latencyMs: a busy frame carries a command out a little later.
         state.command = typeof message.requestId === 'string' ? message.requestId : null
         try { carryOut(message) } finally { state.command = null }
-      }, 0)
+      }, latencyMs)
     },
   }
   const post = (requestId: string | null, cause: string | null = requestId) => {
@@ -67,7 +93,6 @@ function makeFrame(html: string) {
     const data = { type: 'tlda-fragment-state', shapeId: 'deck', requestId, cause, indexh: at.h, indexv: at.v, current: shown() }
     setTimeout(() => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source: contentWindow as unknown as Window })), 0)
   }
-  // Reveal's event listener: report under whatever command is running.
   const revealEvent = () => post(null, state.command)
   const stepTo = (count: number) => {
     const fragments = Array.from(state.current.querySelectorAll('.fragment'))
@@ -91,60 +116,111 @@ function makeFrame(html: string) {
       setTimeout(() => post(id), 50)
     }
   }
-  htmlIframeElements.set('deck', { contentWindow, contentDocument: doc } as unknown as HTMLIFrameElement)
   return {
-    contentWindow, post,
+    contentWindow, doc,
+    loaded() { setTimeout(() => post(null, 'tlda-frame-load'), loadMarkerMs) },
     // The reader stepping inside the frame: Reveal's events, under no command.
     readerSteps: (count: number) => stepTo(count),
-    goToSlide: (h: number, v: number) => {
-      const target = pages().find(s => address(s).h === h && address(s).v === v)
-      if (target) state.current = target
-    },
-    at: () => ({ ...address(state.current), current: shown() }),
+    at: () => ({ id: state.current.id, ...address(state.current), current: shown() }),
   }
 }
 
-const settle = (ms = 120) => new Promise(resolve => setTimeout(resolve, ms))
-const found = { box: { shapeId: 'deck', x: 0, y: 0, w: 1290, h: 1000, indexh: 3, indexv: 1, id: 'their-peers', title: 'Their Peers?' }, step: 2 }
-const lastFragmentGoto = () => sent.filter(m => m.type === 'tlda-fragment-goto').at(-1)
+// The deck shape, wired as HtmlPageShape is: the canvas frame's controller
+// registers its frame at commit (noteHtmlIframeLoaded), reads the place for a
+// reload from the visible frame (deckReloadAddress), notes each load
+// (noteDeckFrameLoaded) and tells the hover (onStaging, deckFrameCommitted);
+// the fragment handler notes every report of the registered frame.
+dom.window.addEventListener('message', (event: MessageEvent) => {
+  const data = event.data
+  const frame = htmlIframeElements.get('deck')
+  if (data?.type !== 'tlda-fragment-state' || !frame || event.source !== frame.contentWindow) return
+  const back = place.noteDeckFragmentReport('deck', { indexh: data.indexh, indexv: data.indexv, current: data.current }, true)
+  if (back) frame.contentWindow?.postMessage({ type: 'tlda-fragment-goto', ...back, requestId: 'fragment-restore:deck' }, '*')
+})
+const host = dom.window.document.getElementById('host')!
+let controller = createHtmlFrameController(host, { onCommit: () => {}, onError: () => {}, isFailed: () => false })
+let live: Fake
+// The frame being committed: the controller's onCommit makes it the live one.
+let committing: Fake | null = null
+let urlSeq = 0
+function newController() {
+  controller.dispose()
+  controller = createHtmlFrameController(host, {
+    onCommit: (frame, placed) => {
+      htmlIframeElements.set('deck', frame)
+      live = committing!
+      place.noteDeckFrameLoaded('deck', frame.getAttribute('src') || '', placed)
+      hover.deckFrameCommitted('deck', frame)
+    },
+    onStaging: (preparing, outgoing) => (preparing ? hover.deckRebuildStarting : hover.deckRebuildEnded)('deck', outgoing),
+    onError: () => {},
+    isFailed: () => false,
+    address: url => place.deckReloadAddress('deck', htmlIframeElements.get('deck') ?? null, url),
+    addressWaitMs: 2000,
+  })
+}
+// Load a deck through the controller, as a build does: the first load is
+// revealed at once; a reload is staged hidden, settled, then committed.
+async function load(html = DECK, loadMarkerMs = 200, loadMs = 300, latencyMs = 0) {
+  const fake = fakeFrame(html, loadMarkerMs, latencyMs)
+  committing = fake
+  const done = controller.setUrl(`https://tlda.invalid/docs/p/deck.html?_tldaDeck=1&_tldaReload=${++urlSeq}`)
+  const iframe = host.lastElementChild as HTMLIFrameElement
+  Object.defineProperty(iframe, 'contentWindow', { value: fake.contentWindow })
+  Object.defineProperty(iframe, 'contentDocument', { value: fake.doc })
+  // Loading takes time; the old frame stays visible and usable meanwhile.
+  await settle(loadMs)
+  iframe.dispatchEvent(new dom.window.Event('load'))
+  fake.loaded()
+  await done
+  return fake
+}
+// Start a rebuild and stop while its replacement is still loading.
+function startRebuild(html = DECK) {
+  let finish!: () => Promise<Fake>
+  const begun = new Promise<void>(resolve => {
+    const fake = fakeFrame(html, 200)
+    committing = fake
+    const done = controller.setUrl(`https://tlda.invalid/docs/p/deck.html?_tldaDeck=1&_tldaReload=${++urlSeq}`)
+    const iframe = host.lastElementChild as HTMLIFrameElement
+    Object.defineProperty(iframe, 'contentWindow', { value: fake.contentWindow })
+    Object.defineProperty(iframe, 'contentDocument', { value: fake.doc })
+    finish = async () => { iframe.dispatchEvent(new dom.window.Event('load')); fake.loaded(); await done; return fake }
+    resolve()
+  })
+  return begun.then(() => finish)
+}
+const rebuild = load
 
-// The reader's own place: slide h2, its one fragment shown.
-async function reset() {
+const settle = (ms = 150) => new Promise(resolve => setTimeout(resolve, ms))
+const found = { box: { shapeId: 'deck', x: 0, y: 0, w: 1290, h: 1000, indexh: 3, indexv: 1, id: 'their-peers', title: 'Their Peers?' }, step: 2 }
+const lastFragmentGoto = () => sent.filter(m => m.type === 'tlda-fragment-goto' && String(m.requestId).startsWith('slide-hover:')).at(-1)
+
+// A fresh deck, the reader on slide "before" (h2) with its one fragment shown.
+async function reset(latencyMs = 0) {
   hover.hideSlide()
   await settle()
-  frame = makeFrame(DECK)
+  newController()
+  await load(DECK, 200, 300, latencyMs)
+  await settle(300)
+  live.contentWindow.postMessage({ type: 'tlda-slide-goto', indexh: 2, indexv: 0 })
+  await settle()
+  live.readerSteps(1)
+  await settle()
   sent.length = 0
-  frame.readerSteps(1)
-  await settle()
 }
 
-// A build replaces the frame while the hover is open: the new frame loads on
-// the slide the old one showed with nothing shown, Reveal fires an event while
-// it settles, the frame reports its load, and the app replays the fragments
-// the old frame showed, as HtmlPageShape does.
-async function rebuild(html = DECK) {
-  const old = frame.at()
-  frame = makeFrame(html)
-  frame.goToSlide(old.h, old.v)
-  frame.post(null, null)
-  await settle(20)
-  frame.post(null, 'tlda-frame-load')
-  await settle(20)
-  for (let i = 0; i < old.current; i++) frame.contentWindow.postMessage({ type: 'tlda-fragment-next', requestId: `fragment-restore:deck:${i + 1}` })
-  await settle()
-}
-
-test('an untouched hover held open past every report returns the deck, by its slide address, on close', async () => {
+test('an untouched hover held open past every report returns the deck, by its slide, on close', async () => {
   await reset()
   hover.stepDeckToFragment(found.box, found.step)
   await settle()
-  assert.deepEqual(frame.at(), { h: 3, v: 1, current: 2 }, 'stepped to the hovered fragment of h3 v1')
+  assert.deepEqual(live.at(), { id: 'their-peers', h: 3, v: 1, current: 2 }, 'stepped to the hovered fragment of h3 v1')
   assert.equal(hover.deckFragmentsAreHovers('deck'), true, 'following reads the step as the hover\'s')
   hover.hideSlide()
   await settle()
   const back = lastFragmentGoto()
-  assert.deepEqual({ h: back?.indexh, v: back?.indexv, current: back?.current }, { h: 2, v: 0, current: 1 }, 'returned to the slide address and count the reader had')
-  assert.deepEqual(frame.at(), { h: 2, v: 0, current: 1 })
+  assert.deepEqual({ h: back?.indexh, v: back?.indexv, current: back?.current }, { h: 2, v: 0, current: 1 })
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 })
   assert.equal(hover.deckFragmentsAreHovers('deck'), true, 'the return is the hover\'s too')
 })
 
@@ -152,23 +228,21 @@ test('the reader stepping inside the reply interval keeps their navigation, and 
   await reset()
   hover.stepDeckToFragment(found.box, found.step)
   await settle(10)
-  // The commands have run; their 50 ms replies are still to come.
-  frame.readerSteps(1)
+  live.readerSteps(1)
   await settle()
-  assert.equal(hover.deckFragmentsAreHovers('deck'), false, 'the state the late reply describes is the reader\'s')
+  assert.equal(hover.deckFragmentsAreHovers('deck'), false)
   const before = sent.length
   hover.hideSlide()
   await settle()
   assert.equal(sent.length, before, 'no return: the reader\'s navigation stands')
-  assert.deepEqual(frame.at(), { h: 3, v: 1, current: 1 })
 })
 
-test('away and back counts as navigation: no return, and the state is the reader\'s', async () => {
+test('away and back counts as navigation: no return', async () => {
   await reset()
   hover.stepDeckToFragment(found.box, found.step)
   await settle()
-  frame.readerSteps(1)
-  frame.readerSteps(2)
+  live.readerSteps(1)
+  live.readerSteps(2)
   await settle()
   assert.equal(hover.deckFragmentsAreHovers('deck'), false)
   const before = sent.length
@@ -183,8 +257,7 @@ test('a reader step just after the hover closes is the reader\'s', async () => {
   await settle()
   hover.hideSlide()
   await settle(10)
-  // The return has run; its replies are still to come.
-  frame.readerSteps(0)
+  live.readerSteps(0)
   await settle()
   assert.equal(hover.deckFragmentsAreHovers('deck'), false)
 })
@@ -203,61 +276,199 @@ test('a reader camera move during the hover cancels the return; the app\'s own c
   hover.stepDeckToFragment(found.box, found.step)
   await settle()
   setCameraForApp(mainEditor, { x: 0, y: -63, z: 1 })
-  before = sent.length
   hover.hideSlide()
   await settle()
-  assert.ok(sent.length > before, 'a held camera is not the reader: the deck returns')
-  assert.deepEqual(frame.at(), { h: 2, v: 0, current: 1 })
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 }, 'a held camera is not the reader: the deck returns')
 })
 
 test('the app sets A, the reader goes to B and back to exactly A: the return to A is the reader\'s', async () => {
   await reset()
   setCameraForApp(mainEditor, { x: 0, y: -100, z: 1 })
-  assert.equal(cameraIsAppMade(mainEditor, mainEditor.getCamera()), true)
   hover.stepDeckToFragment(found.box, found.step)
   await settle()
   mainEditor.setCamera({ x: 0, y: -140, z: 1 })
   mainEditor.setCamera({ x: 0, y: -100, z: 1 })
-  assert.equal(cameraIsAppMade(mainEditor, mainEditor.getCamera()), false, 'following and the recording read A as the reader\'s')
+  assert.equal(cameraIsAppMade(mainEditor, mainEditor.getCamera()), false)
   const before = sent.length
   hover.hideSlide()
   await settle()
   assert.equal(sent.length, before, 'the hover\'s return is cancelled')
 })
 
-test('a build while the hover is open is not the reader: on close the rebuilt deck returns to the place before the hover', async () => {
+test('a build while the hover is open: the deck goes back when it starts, the new frame comes up where the reader was, and closing sends nothing', async () => {
+  await reset()
+  hover.stepDeckToFragment(found.box, found.step)
+  await settle()
+  assert.deepEqual(live.at(), { id: 'their-peers', h: 3, v: 1, current: 2 })
+  const finish = await startRebuild()
+  await settle()
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 }, 'put back on the frame still showing, as the build starts')
+  await finish()
+  await settle(400)
+  assert.equal(htmlIframeElements.get('deck')?.contentWindow, live.contentWindow, 'the replacement is the shape\'s frame')
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 }, 'the controller brought the new frame to the reader\'s place')
+  const before = sent.length
+  hover.hideSlide()
+  await settle()
+  assert.equal(sent.length, before, 'nothing left to put back')
+})
+
+test('closing the hover while the build is being prepared: the new frame still comes up where the reader was', async () => {
+  await reset()
+  hover.stepDeckToFragment(found.box, found.step)
+  await settle()
+  const finish = await startRebuild()
+  hover.hideSlide()
+  await settle()
+  await finish()
+  await settle(400)
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 })
+})
+
+test('no step is taken while a build is being prepared', async () => {
+  await reset()
+  const finish = await startRebuild()
+  hover.stepDeckToFragment(found.box, found.step)
+  await settle()
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 }, 'the visible frame was not stepped')
+  assert.equal(sent.filter(m => String(m.requestId).startsWith('slide-hover:')).length, 0)
+  await finish()
+  await settle(400)
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 })
+})
+
+test('after a build, a reader step stands, and a new hover steps and returns on the new frame', async () => {
   await reset()
   hover.stepDeckToFragment(found.box, found.step)
   await settle()
   await rebuild()
-  assert.deepEqual(frame.at(), { h: 3, v: 1, current: 2 }, 'the app replayed the hover\'s step into the new frame')
+  await settle(400)
+  live.readerSteps(0)
+  await settle()
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 0 }, 'the reader\'s step')
+  assert.equal(hover.deckFragmentsAreHovers('deck'), false, 'and it is the reader\'s to following')
+  hover.stepDeckToFragment(found.box, found.step)
+  await settle()
+  assert.deepEqual(live.at(), { id: 'their-peers', h: 3, v: 1, current: 2 }, 'a fresh step on the new frame')
   hover.hideSlide()
   await settle()
-  assert.deepEqual(frame.at(), { h: 2, v: 0, current: 1 }, 'the new frame went back to the pre-hover slide and count')
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 0 }, 'and back to the reader\'s place on it')
 })
 
-test('after a build, the reader stepping in the new frame keeps their navigation', async () => {
+test('a build that renumbers the slides: no hover state crosses it, and no return follows it', async () => {
   await reset()
   hover.stepDeckToFragment(found.box, found.step)
   await settle()
+  await rebuild(slideHtml([{ id: 'title', fragments: 0 }, { id: 'inserted', fragments: 0 }, { id: 'before', fragments: 1 }, { id: 'stack-top', fragments: 0 }, { id: 'their-peers', fragments: 1, v: 1 }]))
+  await settle(400)
+  assert.equal(hover.deckFragmentsAreHovers('deck'), false, 'no remembered hover state describes the new frame')
+  const before = sent.length
+  hover.hideSlide()
+  await settle()
+  assert.equal(sent.length, before)
+})
+
+// A document view of the same deck: its own frame controller, its frame not
+// the registered one, wired to the hover as every HtmlPageShape copy is.
+function documentView() {
+  const viewHost = dom.window.document.createElement('div')
+  dom.window.document.body.appendChild(viewHost)
+  let failNext = false
+  const view = createHtmlFrameController(viewHost, {
+    onCommit: frame => hover.deckFrameCommitted('deck', frame),
+    onStaging: (preparing, outgoing) => (preparing ? hover.deckRebuildStarting : hover.deckRebuildEnded)('deck', outgoing),
+    onError: () => {},
+    isFailed: () => failNext,
+  })
+  const begin = () => {
+    const fake = fakeFrame(DECK, 200)
+    const done = view.setUrl(`https://tlda.invalid/docs/p/deck.html?_tldaDeck=1&_tldaReload=${++urlSeq}&view=1`)
+    const iframe = viewHost.lastElementChild as HTMLIFrameElement
+    Object.defineProperty(iframe, 'contentWindow', { value: fake.contentWindow })
+    Object.defineProperty(iframe, 'contentDocument', { value: fake.doc })
+    return async (fail = false) => { failNext = fail; iframe.dispatchEvent(new dom.window.Event('load')); await done }
+  }
+  return { begin, close: () => view.dispose() }
+}
+const hoverSteps = () => sent.filter(m => String(m.requestId).startsWith('slide-hover:')).length
+
+for (const [name, endView] of [
+  ['finishes', (f: (fail?: boolean) => Promise<void>) => f()],
+  ['fails', (f: (fail?: boolean) => Promise<void>) => f(true)],
+] as const) {
+  test(`two views of one deck: the document view's build ${name} first, the canvas frame is still being prepared, and no step is taken on it`, async () => {
+    await reset()
+    const view = documentView()
+    await view.begin()()
+    const viewBuild = view.begin()
+    const finishCanvas = await startRebuild()
+    await endView(viewBuild)
+    await settle()
+    hover.stepDeckToFragment(found.box, found.step)
+    await settle()
+    assert.equal(hoverSteps(), 0, 'the canvas frame is still being replaced')
+    await finishCanvas()
+    await settle(400)
+    hover.stepDeckToFragment(found.box, found.step)
+    await settle()
+    assert.deepEqual(live.at(), { id: 'their-peers', h: 3, v: 1, current: 2 }, 'once it is committed the hover steps the new frame')
+    view.close()
+  })
+}
+
+test('two views of one deck: the canvas build finishes first while the document view prepares, and the hover steps the canvas', async () => {
+  await reset()
+  const view = documentView()
+  await view.begin()()
+  const viewBuild = view.begin()
   await rebuild()
-  frame.readerSteps(1)
+  await settle(400)
+  hover.stepDeckToFragment(found.box, found.step)
   await settle()
-  const before = sent.length
-  hover.hideSlide()
-  await settle()
-  assert.equal(sent.length, before, 'no return')
-  assert.deepEqual(frame.at(), { h: 3, v: 1, current: 1 })
+  assert.deepEqual(live.at(), { id: 'their-peers', h: 3, v: 1, current: 2 })
+  await viewBuild()
+  view.close()
 })
 
-test('a build that removed the pre-hover slide leaves the deck where it is on close', async () => {
+test('two views of one deck: the document view closes while the canvas is being prepared, and no step is taken until the canvas commits', async () => {
+  await reset()
+  const view = documentView()
+  await view.begin()()
+  view.begin()
+  const finishCanvas = await startRebuild()
+  view.close()
+  hover.stepDeckToFragment(found.box, found.step)
+  await settle()
+  assert.equal(hoverSteps(), 0)
+  await finishCanvas()
+  await settle(400)
+})
+
+test('a new document loaded in the frame the hover stepped: nothing the hover held carries over, and closing sends nothing into it', async () => {
   await reset()
   hover.stepDeckToFragment(found.box, found.step)
   await settle()
-  await rebuild(DECK.replace(/<section id="before"[^]*?<\/section>/, ''))
-  const before = sent.length
+  // A navigation inside the visible frame: the controller commits it with no preparation.
+  htmlIframeElements.get('deck')!.dispatchEvent(new dom.window.Event('load'))
+  await settle()
+  const before = hoverSteps()
   hover.hideSlide()
   await settle()
-  assert.equal(sent.length, before, 'nothing to go back to')
-  assert.deepEqual(frame.at(), { h: 3, v: 1, current: 2 })
+  assert.equal(hoverSteps(), before, 'no return is sent into the new document')
+  assert.equal(hover.deckFragmentsAreHovers('deck'), false)
+})
+
+test('the hover\'s return still on its way when the controller reads the place: the new frame comes up at the returned place', async () => {
+  // A busy visible frame: it carries the hover's return out 120 ms after it is sent.
+  await reset(120)
+  hover.stepDeckToFragment(found.box, found.step)
+  await settle(400)
+  assert.deepEqual(live.at(), { id: 'their-peers', h: 3, v: 1, current: 2 })
+  const old = live
+  // The build loads at once, before the old frame has carried out the return.
+  const finish = await startRebuild()
+  await finish()
+  await settle(600)
+  assert.notEqual(live, old)
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 })
 })
