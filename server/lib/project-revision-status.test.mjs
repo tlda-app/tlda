@@ -33,18 +33,24 @@ test('a settled submission reads as the queue settled it, with its reason', () =
   assert.equal(read({ state: 'killed', reason: null }).build.result.reason, 'this build was stopped without a recorded reason')
 })
 
-test('a recorded outcome, a row the queue does not hold, and no queue at all keep the stored phase', () => {
+test('a recorded outcome and no queue at all keep the stored phase', () => {
   const settled = queue({ 29240: { state: 'complete' } })
   assert.equal(projectRevisionStatus([row({ state: 'build_failed' })], { submission: settled }).status, 'error', 'a worker record outranks the queue')
-  assert.equal(projectRevisionStatus([row({ state: 'pending' }, 7)], { submission: settled }).status, 'building', 'no submission 7 in the queue')
   assert.equal(projectRevisionStatus([row({ state: 'pending' })], { submission: null }).status, 'building', 'no queue to ask')
 })
 
-test('a submission id the queue gave to another build is not this row\'s: the stored phase stands', () => {
+test('a pending row whose submission this queue does not hold is unresolved, and says so', () => {
+  const status = projectRevisionStatus([row({ state: 'pending' }, 7)], { submission: queue({ 29240: { state: 'complete' } }) })
+  assert.equal(status.status, 'unresolved')
+  assert.equal(status.build.result.reason, 'submission 7 is not in this queue')
+})
+
+test('a submission id the queue gave to another build is not this row\'s: unresolved, naming that build', () => {
   // Preview serves revisions promoted from testing, whose rows name testing's
   // submission ids; preview's own queue may use the same id for another build.
-  const other = queue({ 29240: { state: 'complete', project: 'deck', revision: 'aaaa' } })
-  assert.equal(projectRevisionStatus([row({ state: 'pending' })], { submission: other }).status, 'building')
+  const other = projectRevisionStatus([row({ state: 'pending' })], { submission: queue({ 29240: { state: 'complete', project: 'deck', revision: 'aaaa' } }) })
+  assert.equal(other.status, 'unresolved')
+  assert.equal(other.build.result.reason, 'submission 29240 in this queue is for deck at aaaa, not this revision')
   const sameProjectOtherRevision = queue({ 29240: { state: 'complete', revision: 'bbbb' } })
-  assert.equal(projectRevisionStatus([row({ state: 'pending' })], { submission: sameProjectOtherRevision }).status, 'building')
+  assert.equal(projectRevisionStatus([row({ state: 'pending' })], { submission: sameProjectOtherRevision }).status, 'unresolved')
 })

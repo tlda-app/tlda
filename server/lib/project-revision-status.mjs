@@ -4,10 +4,10 @@
 // what the queue settled it as. Stored, the word outlived its attempt: on 31
 // October 2026 a re-admission reset 359 settled rows to `pending`, and the ten
 // that were their project's latest read `building` with no build, bregman among
-// them. A row whose submission the queue does not hold keeps its stored phase,
-// and so does one whose id this queue gave to another build: a revision
-// promoted from another server names that server's submission, and only a
-// submission for the same project and revision is the one the row means.
+// them. A row whose submission this queue does not hold, or holds for another
+// build, is `unresolved`, saying which: nothing here is building it, and a
+// revision promoted from another server names that server's submission, which
+// only a submission for the same project and revision can be.
 let readSubmission = null
 export function setBuildSubmissionReader(reader) { readSubmission = typeof reader === 'function' ? reader : null }
 
@@ -35,7 +35,12 @@ function settledBuild(queued) {
 export function buildAsQueued(row, { submission = readSubmission } = {}) {
   if (!submission || !['pending', 'leased'].includes(row?.build?.state) || row.acceptSeq == null) return row?.build
   const queued = submission(row.acceptSeq)
-  if (!queued || queued.project !== row.project || queued.revision !== row.sourceRevision) return row.build
+  if (!queued) {
+    return { ...row.build, state: 'unresolved', result: { ok: false, reason: `submission ${row.acceptSeq} is not in this queue` } }
+  }
+  if (queued.project !== row.project || queued.revision !== row.sourceRevision) {
+    return { ...row.build, state: 'unresolved', result: { ok: false, reason: `submission ${row.acceptSeq} in this queue is for ${queued.project} at ${String(queued.revision).slice(0, 12)}, not this revision` } }
+  }
   if (['pending', 'running'].includes(queued.state)) return row.build
   return { ...row.build, ...settledBuild(queued), settledInQueue: queued.state }
 }
@@ -57,6 +62,7 @@ export function projectRevisionStatus(lifecycles, { submission = readSubmission 
       : pending ? 'building'
         : terminal === 'cancelled' ? 'cancelled'
           : terminal === 'superseded' ? 'superseded'
+            : terminal === 'unresolved' ? 'unresolved'
             : terminal === 'not_required' ? 'not_required'
               : terminal === 'partial' ? 'partial'
                 : 'success',
