@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fleetLayoutAxis, isTwoMarginLayoutShape, planFleetLayoutShapes } from '../src/shapes/fleet-layout-plan.ts'
+import { isTwoMarginLayoutShape, planFleetLayoutShapes } from '../src/shapes/fleet-layout-plan.ts'
 import { computeFleetBoundsFromShapes } from '../src/overlays/fleet-bounds.ts'
 import { computeFleetHudDefaultAnchor, fleetHudNearMarginFarEdge, translateFleetHudAnchorForDocumentWrap } from '../src/overlays/fleet-hud-anchor.ts'
 import { readFileSync } from 'node:fs'
@@ -84,17 +84,7 @@ test('Writing is the existing two-margin layout with only DocView and source ret
   }
 })
 
-test('two-margin choices use the vertical HUD axis in either document arrangement', () => {
-  for (const variant of ['both-margins', 'writing']) {
-    assert.equal(fleetLayoutAxis(variant, 'x'), 'y', `${variant}: horizontal slides retain side margins`)
-    assert.equal(fleetLayoutAxis(variant, 'y'), 'y', `${variant}: vertical slides retain side margins`)
-  }
-  for (const variant of ['single-chat', 'two-chat', '3-col', '2x2', 'big-chat', undefined]) {
-    for (const axis of ['x', 'y']) assert.equal(fleetLayoutAxis(variant, axis), axis, `${variant}: retain ordinary policy`)
-  }
-})
-
-test('the shared axis moves the real WM layer while the failed horizontal policy does not', () => {
+test('the HUD stays fixed along deck flow and moves across it', () => {
   // Camera scale retained from the RVS native failure. The input corresponds
   // to its 160-screen-pixel wheel; use production WM transforms, not a second
   // implementation of camera arithmetic.
@@ -108,12 +98,8 @@ test('the shared axis moves the real WM layer while the failed horizontal policy
     const after = readFleetHudOverlayLayer(wm).camera
     return { x: after.x - before.x, y: after.y - before.y }
   }
-  assert.deepEqual(displacement('x'), { x: 0, y: 0 }, 'counterfactual: reproduce the measured old pin policy')
-  for (const variant of ['both-margins', 'writing']) {
-    for (const axis of ['x', 'y']) {
-      assert.deepEqual(displacement(fleetLayoutAxis(variant, axis)), { x: -160, y: 0 })
-    }
-  }
+  assert.deepEqual(displacement('x'), { x: 0, y: 0 }, 'horizontal navigation does not drag the HUD')
+  assert.deepEqual(displacement('y'), { x: -160, y: 0 }, 'vertical layouts ride horizontal panning')
 })
 
 test('retained layouts do not opt into the new shared plan on reload', () => {
@@ -121,6 +107,28 @@ test('retained layouts do not opt into the new shared plan on reload', () => {
   assert.equal(isTwoMarginLayoutShape({ meta: { fleetLayout: 'writing' } }), false)
   for (const variant of ['both-margins', 'writing']) {
     assert.ok(layout(variant, 'y', 0).every(isTwoMarginLayoutShape))
+  }
+})
+
+test('turning side margins above and below the deck preserves gaps, sizes and the reverse turn', () => {
+  const module = { exports: {} }
+  const code = ts.transpileModule(readFileSync(new URL('../src/shapes/fleet-layout-wrap.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText
+  runInNewContext(code, { module, exports: module.exports, require: () => ({ isMyFleetShape: () => true }) })
+  const { turnFleetPanel } = module.exports
+  const vertical = { x: 500, y: 100, w: 400, h: 600 }
+  const horizontal = { x: 100, y: 200, w: 900, h: 450 }
+  const panels = [
+    { x: 265, y: 150, w: 200, h: 300 },
+    { x: 935, y: 120, w: 250, h: 500 },
+  ]
+  for (const [i, panel] of panels.entries()) {
+    const turned = { ...panel, ...turnFleetPanel(panel, vertical, horizontal, 'y') }
+    assert.equal(i === 0 ? horizontal.y - turned.y - turned.h : turned.y - horizontal.y - horizontal.h, 35)
+    const back = turnFleetPanel(turned, horizontal, vertical, 'x')
+    assert.equal(back.x, panel.x)
+    assert.equal(back.y, panel.y)
   }
 })
 

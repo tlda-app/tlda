@@ -1,5 +1,6 @@
 import type { Editor, TLShape } from 'tldraw'
 import { isMyFleetShape } from './fleet-ownership'
+import type { Axis } from './document-flow-axis'
 
 export type WrapDocumentBounds = { x: number; y: number; w: number; h: number }
 
@@ -11,6 +12,34 @@ export type FleetLayoutWrapPlan = {
   /** How far the document's top edge moved. */
   dy: number
   moves: Array<{ id: string; x: number; y: number }>
+}
+
+/** Turn the margins with the document without rotating or resizing the panels.
+ * Coordinates are screen pixels: HUD panels keep their size while the document
+ * changes zoom. Keep each panel's distance from its document edge and its
+ * centre along the flow; applying the reverse turn restores the same rectangle. */
+export function turnFleetPanel(
+  panel: WrapDocumentBounds,
+  source: WrapDocumentBounds,
+  target: WrapDocumentBounds,
+  sourceAxis: Axis,
+): { x: number; y: number } {
+  const vertical = sourceAxis === 'y'
+  const near = vertical ? source.x : source.y
+  const span = vertical ? source.w : source.h
+  const pNear = vertical ? panel.x : panel.y
+  const pSpan = vertical ? panel.w : panel.h
+  const targetNear = vertical ? target.y : target.x
+  const targetSpan = vertical ? target.h : target.w
+  const nextSpan = vertical ? panel.h : panel.w
+  const before = pNear + pSpan / 2 < near + span / 2
+  const across = before
+    ? targetNear - (near - pNear - pSpan) - nextSpan
+    : targetNear + targetSpan + (pNear - near - span)
+  const along = vertical
+    ? target.x + (panel.y + panel.h / 2 - source.y) - panel.w / 2
+    : target.y + (panel.x + panel.w / 2 - source.x) - panel.h / 2
+  return vertical ? { x: along, y: across } : { x: across, y: along }
 }
 
 /**

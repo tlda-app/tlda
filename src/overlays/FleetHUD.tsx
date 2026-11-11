@@ -33,7 +33,7 @@ import { getLayoutReadabilityTokens } from '../readabilityProfile'
 import { isDocumentPageShape, spatialDeckStripInView } from '../shapes/document-pages'
 import { isDeckWritingShape } from '../loaders/deckWriting'
 import { documentPageFlowAxis as documentFlowAxis, getFleetLayoutDocumentBounds } from '../shapes/fleet-layout-context'
-import { fleetLayoutAxis, isTwoMarginLayoutShape } from '../shapes/fleet-layout-plan'
+import { isTwoMarginLayoutShape } from '../shapes/fleet-layout-plan'
 import { crossAxis, type Axis } from '../shapes/document-flow-axis'
 import { ANCHOR_RULES, hudAnyPanelOnScreen, readStoredAnchor, resolveAnchorAfterFlowFlip, shouldTrackDeckTops, type HudAnchorBounds } from './fleet-hud-anchor-rule'
 import { fleetTouchGestureActiveRef, postTouchTelemetry, setTouchDiagStatus, useFleetGestures } from './useFleetGestures'
@@ -48,10 +48,8 @@ function twoMarginHud(editor: Editor): boolean {
   return editor.getCurrentPageShapes().some(shape => isMyFleetShape(shape) && isTwoMarginLayoutShape(shape))
 }
 
-// The shared two-margin plan keeps its left/right margins in either slide
-// arrangement. Other presets retain the document's ordinary flow policy.
 function fleetHudLayoutAxis(editor: Editor): Axis {
-  return fleetLayoutAxis(twoMarginHud(editor) ? 'both-margins' : undefined, documentFlowAxis(editor))
+  return documentFlowAxis(editor)
 }
 
 function getDocumentPageBounds(editor: Editor) {

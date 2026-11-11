@@ -146,8 +146,8 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
     <div className="deck-options-toolbar">
       {arrangementControl}
       <details className="bookLayersControl deck-options" data-notices={notices.length > 0}>
-        <summary className="bookLayersBadge" aria-label="Deck options" title={notices.length ? notices.join('\n') : 'Deck options'}>
-          Deck <span aria-hidden="true">⌄</span>
+        <summary className="bookLayersBadge" aria-label="Deck depth" title={notices.length ? notices.join('\n') : 'Deck depth'}>
+          Depth {choice.global?.depth || 4} <span aria-hidden="true">⌄</span>
           {notices.length ? <span className="deck-notice-marker" aria-label="Slide notices available">•</span> : null}
         </summary>
         <div className="bookLayersPopup deck-options-popup">

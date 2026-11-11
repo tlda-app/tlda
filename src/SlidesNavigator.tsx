@@ -20,8 +20,8 @@ import { spatialDeckStripInView } from './shapes/document-pages'
 import { getFleetLayoutDocumentBounds } from './shapes/fleet-layout-context'
 import { isTwoMarginLayoutShape } from './shapes/fleet-layout-plan'
 import { isMyFleetShape } from './shapes/fleet-ownership'
-import { wrapFleetLayoutAroundDocument } from './shapes/fleet-layout-wrap'
-import { dispatchFleetHudWrap } from './wm/editor-host-bridge'
+import { turnFleetPanel } from './shapes/fleet-layout-wrap'
+import { dispatchFleetHudReset } from './wm/editor-host-bridge'
 import { FLEET_HUD_VIEWPORT_ID } from './wm/fleet-hud-layer'
 import { suppressFleetHudCameraTracking } from './wm/fleet-hud-state'
 import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIndex } from './useYjsSync'
@@ -535,15 +535,11 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           const viewed: unknown = spatialDeckStripInView(editor)?.shape
           const viewingWriting = isDeckWritingShape(viewed) && viewed.meta.canonicalDeckShapeId === document.pages[0]?.shapeId
           if (!userMovedCamera && !viewingWriting) {
-            const margins = twoMarginViewBeforeSwitch()
-            if (margins === null) return
             lastFitHeightsRef.current = heights
             const fittedDocument = documentForFit(document, layout.rects)
-            const refitBox = slideBoxes(fittedDocument)[aimIndex]
             const refit = navigateToSlide(editor, fittedDocument, aimIndex, false)
             if (refit) {
               lastNavTargetRef.current = refit
-              if (refitBox) carryTwoMarginView(margins, refitBox)
             }
           }
         }
@@ -716,14 +712,9 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     storeSlide(deckPositionKey(document.name), clamped)
     const page = boxes[clamped]
     const writing = page && page.shapeId !== document.pages[0]?.shapeId && document.deckLayout?.rects.length
-    // A preview slide move runs across the shared two-margin HUD's ride axis,
-    // so the margins would stay with the slide just left and the move would be
-    // saved as a deliberate pan. Carry them like the arrangement switches do: the move
-    // is immediate because the carry and the HUD's wrap rebase both read the
-    // camera this navigation sets, synchronously.
-    // With the panes present but their slide bounds unreadable (null) the move
-    // is still navigation, not a pan: suppress it either way.
-    const margins = writing ? undefined : twoMarginViewBeforeSwitch('navigation')
+    // Ordinary navigation runs along the HUD's pinned axis. Only a direction
+    // change turns the two margin groups; stepping slides must not drag them.
+    const margins = forcePreview && writingInView ? twoMarginViewBeforeSwitch() : undefined
     if (margins !== undefined) suppressFleetHudCameraTracking()
     const navTarget = writing && boxes[currentSlide]
       ? { ...editor.getCamera(), y: editor.getCamera().y + boxes[currentSlide].y - page.y }
@@ -748,7 +739,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     if (!applyingRemoteSlideRef.current && shapeId && getRole() === 'presenter') {
       broadcastSlideIndex(shapeId, clamped)
     }
-  }, [editor, document, totalSlides, currentSlide, controlBoxes, previewBoxes])
+  }, [editor, document, totalSlides, currentSlide, controlBoxes, previewBoxes, writingInView])
 
   useEffect(() => {
     const activate = (event: MessageEvent) => {
@@ -894,47 +885,57 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     }
   }, [handleNext, handlePrev, controlBoxes, currentSlide, goToSlide, deckLoads, writingInView])
 
-  const twoMarginViewBeforeSwitch = (purpose: 'switch' | 'navigation' = 'switch') => {
+  const twoMarginViewBeforeSwitch = () => {
     if (!editor.getCurrentPageShapes().some(shape => isMyFleetShape(shape) && isTwoMarginLayoutShape(shape))) return undefined
     const bounds = getFleetLayoutDocumentBounds(editor, 'both-margins')
     if (!bounds) {
-      // Navigation reports its own outcome after the move; a switch is refused here.
-      if (purpose === 'switch') {
-        console.warn('[SlidesNavigator] Two-margin view switch refused: loaded slide bounds unavailable; camera and layout unchanged', {
-          project: document.name, viewedShape: spatialDeckStripInView(editor)?.shape.id,
-          camera: editor.getCamera(), observedAt: new Date().toISOString(),
-        })
-      }
+      console.warn('[SlidesNavigator] Two-margin view switch refused: loaded slide bounds unavailable; camera and layout unchanged', {
+        project: document.name, viewedShape: spatialDeckStripInView(editor)?.shape.id,
+        camera: editor.getCamera(), observedAt: new Date().toISOString(),
+      })
       return null
     }
     // The HUD's camera places the panels on screen; with the panels panned away
     // from their default it is the only way to tell which margin each is in.
-    let hud: { x: number; z: number } | null = null
+    let hud: { x: number; y: number; z: number } | null = null
     try { hud = editor.getViewport(FLEET_HUD_VIEWPORT_ID as TLViewportId).camera } catch { hud = null }
-    return { bounds, camera: editor.getCamera(), hud }
+    return { bounds, camera: editor.getCamera(), hud, vertical: writingInView, slide: controlBoxes()[currentSlide] }
   }
 
   const carryTwoMarginView = (
     from: ReturnType<typeof twoMarginViewBeforeSwitch>,
-    target: { x: number; width: number },
+    target: { x: number; y: number; width: number; height: number },
   ) => {
-    if (!from) return
+    if (!from?.hud) return
     const camera = editor.getCamera()
-    // Left or right margin is decided on screen: the slide's screen centre,
-    // expressed in the panels' frame (screen = (panel.x + hud.x) * hud.z).
-    const sourceCenterScreen = (from.bounds.minLeft + from.camera.x) * from.camera.z
-      + (from.bounds.maxRight - from.bounds.minLeft) * from.camera.z / 2
-    const plan = wrapFleetLayoutAroundDocument(editor,
-      { x: from.bounds.minLeft, y: 0, w: (from.bounds.maxRight - from.bounds.minLeft) * from.camera.z, h: 0 },
-      { x: target.x, y: 0, w: target.width * camera.z, h: 0 },
-      isTwoMarginLayoutShape,
-      from.hud ? sourceCenterScreen / from.hud.z - from.hud.x : undefined,
-    )
-    // The wrap preserves each margin's offset; this camera fit can also move
-    // the document edge on screen. Carry that displacement with the anchor,
-    // preserving an already positioned HUD rather than selecting a default.
-    const screenDx = (target.x + camera.x) * camera.z - (from.bounds.minLeft + from.camera.x) * from.camera.z
-    dispatchFleetHudWrap({ dx: plan.dx, dy: plan.dy, screenDx })
+    const oldSlide = from.slide
+    if (!oldSlide) return
+    const source = {
+      x: (oldSlide.x + from.camera.x) * from.camera.z,
+      y: (oldSlide.y + from.camera.y) * from.camera.z,
+      w: oldSlide.width * from.camera.z, h: oldSlide.height * from.camera.z,
+    }
+    const next = {
+      x: (target.x + camera.x) * camera.z, y: (target.y + camera.y) * camera.z,
+      w: target.width * camera.z, h: target.height * camera.z,
+    }
+    const hud = from.hud
+    const moves = editor.getCurrentPageShapes().flatMap(shape => {
+      if (!isMyFleetShape(shape) || !isTwoMarginLayoutShape(shape)) return []
+      const bounds = editor.getShapePageBounds(shape.id)
+      if (!bounds) return []
+      const point = turnFleetPanel({
+        x: (bounds.x + hud.x) * hud.z, y: (bounds.y + hud.y) * hud.z,
+        w: bounds.w * hud.z, h: bounds.h * hud.z,
+      }, source, next, from.vertical ? 'y' : 'x')
+      const offset = shape.meta.fleetLayoutOffset as { x: number; y: number } | undefined
+      return [{ id: shape.id, type: shape.type,
+        x: target.x + (offset?.x ?? 0) + point.x - next.x,
+        y: target.y + (offset?.y ?? 0) + point.y - next.y,
+      }]
+    })
+    editor.run(() => editor.updateShapes(moves), { history: 'ignore' })
+    dispatchFleetHudReset()
   }
 
   const showWriting = () => {
@@ -957,12 +958,13 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     // Include the blank writing space and leave a usable side margin. The
     // ordinary preview's slide fit remains unchanged.
     const z = fitZoomForBox(vp, { width: first.width * 1.6, height: first.height * 2 }, DECK_FRAME_OUTSET)
+    if (margins) suppressFleetHudCameraTracking()
     editor.setCamera({
       x: -shape.x - first.x + (vp.width / z - first.width) / 2,
       y: -shape.y - first.y + DECK_FRAME_OUTSET,
       z,
     }, margins ? undefined : { animation: { duration: 350 } })
-    carryTwoMarginView(margins, { x: shape.x + first.x, width: first.width })
+    carryTwoMarginView(margins, { x: shape.x + first.x, y: shape.y + first.y, width: first.width, height: first.height })
     keepDeckPresentation(editor, shape.id, presentationShapeId)
   }
 
@@ -1013,7 +1015,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     alignItems: 'center',
     justifyContent: 'center',
     fontSize: 20,
-    color: 'var(--color-text, #333)',
+    color: 'var(--tl-color-text)',
     transition: 'background 0.15s, opacity 0.15s',
     WebkitTapHighlightColor: 'transparent',
     pointerEvents: 'auto',
@@ -1054,9 +1056,9 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           onTouchEnd={stopEventPropagation}
           onClick={() => writingInView ? showPreview() : showWriting()}
           disabled={!writingInView && editor.getIsReadonly()}
-          aria-label={writingInView ? 'Return to deck preview' : 'Open deck writing arrangement'}
+          aria-label={writingInView ? 'Arrange slides horizontally' : 'Arrange slides vertically'}
         >
-          {writingInView ? 'Preview' : 'Writing'}
+          {writingInView ? 'Horizontal' : 'Vertical'}
         </button>
       ) : null} />
       <button
@@ -1079,11 +1081,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       </button>
       <span className="slides-nav-counter">
         {currentSlide + 1} / {totalSlides}
-        {fragmentInfo && fragmentInfo.total > 0 && (
-          <span style={{ fontSize: 11, opacity: 0.65, marginLeft: 4 }}>
-            ({fragmentInfo.current}/{fragmentInfo.total})
-          </span>
-        )}
         {rectSourceMismatch && reportedRectsRef.current && (
           <span
             className="slides-nav-counter-mismatch"
@@ -1123,6 +1120,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         disabled={advanceDisabled}
         aria-label="Advance"
       >
+        {hasFragments && <span className="slides-fragment-counter">{fragmentInfo.current} / {fragmentInfo.total}</span>}
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <polyline points="9 6 15 12 9 18" />
         </svg>
@@ -1178,9 +1176,18 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           display: flex;
           align-items: center;
           justify-content: center;
-          color: var(--color-text, #333);
+          color: var(--tl-color-text);
           pointer-events: none;
-          opacity: 0.82;
+          font-size: 11px;
+          font-variant-numeric: tabular-nums;
+          opacity: var(--ui-tone-dormant);
+        }
+        .slides-fragment-counter {
+          position: absolute;
+          right: 34px;
+          white-space: nowrap;
+          font-size: 10px;
+          font-variant-numeric: tabular-nums;
         }
         .tl-theme__dark .slides-navigator {
           color: #e0e0e0 !important;
@@ -1203,9 +1210,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           color: #8a4b00;
           background: rgba(255, 176, 32, 0.22);
           pointer-events: auto;
-        }
-        .tl-theme__dark .slides-nav-counter {
-          color: #e0e0e0 !important;
         }
         .tl-theme__dark .slides-nav-counter-mismatch {
           color: #ffca69 !important;

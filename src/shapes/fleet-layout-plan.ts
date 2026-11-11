@@ -15,10 +15,6 @@ export function isTwoMarginLayoutShape(shape: { meta?: Record<string, unknown> }
   return shape.meta?.fleetLayout === 'both-margins'
 }
 
-export function fleetLayoutAxis(variant: unknown, documentAxis: Axis): Axis {
-  return isTwoMarginLayout(variant) ? 'y' : documentAxis
-}
-
 export type FleetLayoutShapePlan = {
   id: string
   type: any

@@ -3,7 +3,7 @@ import { getLayoutReadabilityTokens } from '../readabilityProfile'
 import { isCanvasPageShape, isDocumentPageShape, spatialDeckStripInView } from './document-pages'
 import { CANONICAL_FLOW_LEAD, laneDy, layoutOffset } from './fleet-layout-geometry'
 import { crossAxis, documentFlowAxis, type Axis } from './document-flow-axis'
-import { fleetLayoutAxis, isTwoMarginLayout, type FleetLayoutPlanInput, type FleetLayoutVariant } from './fleet-layout-plan'
+import { isTwoMarginLayout, type FleetLayoutPlanInput, type FleetLayoutVariant } from './fleet-layout-plan'
 import { currentDocumentInfo } from '../loaders/types'
 import { deckLayout } from '../loaders/deckLayout'
 import { isDeckWritingShape } from '../loaders/deckWriting'
@@ -92,9 +92,7 @@ export function buildFleetLayoutPlanInput({
   const gap = layoutTokens.gap
   const marginGap = layoutTokens.marginGap
 
-  // Both two-margin choices keep left/right margins and horizontal panning
-  // independently of the arrangement of the slides inside the document.
-  const flowAxis = fleetLayoutAxis(variant, documentFlowAxis(editor, getDocumentPageBounds))
+  const flowAxis = documentFlowAxis(editor, getDocumentPageBounds)
   const marginAxis = crossAxis(flowAxis)
 
   // A layout is sized against the screen dimension on the axis it is PINNED to,
@@ -217,7 +215,9 @@ export function buildFleetLayoutPlanInput({
     docMaxRight: isTwoMarginLayout(variant)
       ? docBounds.minLeft + projectedDocumentSpan(point => editor.pageToScreen(point), docBounds, 'x')
       : docBounds.maxRight,
-    docMaxBottom: docBounds.maxBottom,
+    docMaxBottom: isTwoMarginLayout(variant)
+      ? docBounds.minTop + projectedDocumentSpan(point => editor.pageToScreen(point), docBounds, 'y')
+      : docBounds.maxBottom,
     flowAxis,
     dx,
     dy,
