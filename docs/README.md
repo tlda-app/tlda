@@ -42,6 +42,8 @@ the release archive.
 
 - [Frontend boundaries](frontend-boundaries.md) — classroom/workspace ownership
   contract and reviewed controls extraction; real-app verification outstanding
+- [Where a book item's book-level files come from](book-item-config-source.md) —
+  why book items render a stale `_quarto.yml`, and the proposed change; awaiting a decision
 
 The schemas exposed by the running CLI and MCP server remain authoritative for
 exact command/tool arguments.
