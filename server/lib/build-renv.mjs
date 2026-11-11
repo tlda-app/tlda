@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -10,6 +10,9 @@ import { childFailureDetail, streamChildOutput } from './child-output.mjs'
 
 const execFileAsync = promisify(execFile)
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+export const RENV_LOCK_OPTIONS = { realpath: false, stale: 120000, update: 15000 }
+export const renvCacheRoot = (env = process.env) =>
+  join(env.TLDA_BUILD_EXECUTOR_ROOT || join(homedir(), '.cache', 'tlda-build-executor'), 'renv-libraries')
 const restoreScript = `
 sources <- .libPaths()
 if (file.exists("renv/activate.R")) source("renv/activate.R") else renv::load(project=getwd())
@@ -27,7 +30,7 @@ renv::restore(prompt=FALSE)
 // restore over the packages a running render is using.
 export async function prepareRenvEnvironment({
   projectDir, name, log = console.log, env = process.env,
-  cacheRoot = join(env.TLDA_BUILD_EXECUTOR_ROOT || join(homedir(), '.cache', 'tlda-build-executor'), 'renv-libraries'),
+  cacheRoot = renvCacheRoot(env),
   run = execFileAsync,
 }) {
   let bytes
@@ -54,13 +57,16 @@ export async function prepareRenvEnvironment({
     }
   }
   const key = digest(bytes)
-  const library = join(cacheRoot, digest(name), key, digest(`${version}\n${platform}`))
+  const library = join(cacheRoot, digest(`${key}\n${version}\n${platform}`))
   const ready = join(library, '.tlda-restored')
   const renderEnv = { ...env, QUARTO_R: bin, RENV_PATHS_LIBRARY: library }
-  await mkdir(library, { recursive: true })
-  const release = await lockfile.lock(library, { stale: 120000, update: 15000,
+  await mkdir(cacheRoot, { recursive: true })
+  const release = await lockfile.lock(library, { ...RENV_LOCK_OPTIONS,
     retries: { retries: 1800, minTimeout: 1000, maxTimeout: 2000 } })
   try {
+    // Reclaim takes this same lock. Recreate only after acquiring it, so a
+    // removal between lookup and lock acquisition is an ordinary cold restore.
+    await mkdir(library, { recursive: true })
     if (!existsSync(ready)) {
       log(`[renv] ${name}: restoring lockfile ${key.slice(0, 12)} with R ${version}`)
       // Seed only matching installed versions; restore still reconciles their
@@ -79,6 +85,8 @@ export async function prepareRenvEnvironment({
     } else {
       log(`[renv] ${name}: reusing lockfile ${key.slice(0, 12)} with R ${version}`)
     }
+    const now = new Date()
+    await utimes(library, now, now)
   } finally {
     await release()
   }

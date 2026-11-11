@@ -1,6 +1,6 @@
 /**
  * **A completed build evicts retained artifacts across the whole store, by the
- * existing rule, and nothing else.**
+ * existing rule, and reclaims idle shared renv libraries.**
  *
  * The store is laid out as `retainArtifact` and `referenceArtifactOnBranch`
  * write it, with retention times set in provenance. The reclaim runs as the
@@ -8,14 +8,16 @@
  */
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import lockfile from 'proper-lockfile'
 
 import { artifactDir, artifactStoreDir, readArtifact, rootStoreDir, withArtifactSelectionLock } from './build-artifacts.mjs'
 import { reclaimAfterBuild } from './reclaim-after-build.mjs'
+import { prepareRenvEnvironment, RENV_LOCK_OPTIONS } from './build-renv.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'reclaim-build-caches.mjs')
 const DAY = 86400000
@@ -46,11 +48,11 @@ const piped = (command, args, options) => {
   return child
 }
 
-function reclaim(storeRoot, project, onOutput = () => {}) {
+function reclaim(storeRoot, project, onOutput = () => {}, renvRoot = join(storeRoot, 'renv-libraries')) {
   return new Promise(resolve => {
     const logged = []
-    const child = reclaimAfterBuild({ project, storeRoot, log: line => logged.push(line), spawnProcess: piped })
-    assert.ok(child, 'a project with retained artifacts starts a reclaim')
+    const child = reclaimAfterBuild({ project, storeRoot, renvRoot, log: line => logged.push(line), spawnProcess: piped })
+    assert.ok(child, 'retained artifacts or renv libraries start a reclaim')
     let out = ''
     child.stdout.on('data', chunk => { out += chunk; onOutput(out) })
     child.stderr.on('data', chunk => { out += chunk })
@@ -316,12 +318,80 @@ test('a reclaim that cannot start, or fails, is logged and never thrown to the b
     // A store nothing has retained into starts nothing, and says where it looked.
     const empty = store()
     try {
-      assert.equal(reclaimAfterBuild({ project: 'latex-paper', storeRoot: empty, log: line => logged.push(line) }), null)
-      assert.equal(logged.at(-1), `[reclaim] latex-paper: nothing to evict, no retained-artifact store at ${join(empty, '.build-artifacts')}`)
+      const renvRoot = join(empty, 'renv-libraries')
+      assert.equal(reclaimAfterBuild({ project: 'latex-paper', storeRoot: empty, renvRoot, log: line => logged.push(line) }), null)
+      assert.equal(logged.at(-1), `[reclaim] latex-paper: nothing to evict, no retained-artifact store at ${join(empty, '.build-artifacts')} or renv cache at ${renvRoot}`)
     } finally {
       rmSync(empty, { recursive: true, force: true })
     }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('the real reclaim command removes idle renv libraries, preserves restores and reuse, and allows a cold restore', async t => {
+  const root = store()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  // A server-forked worker's renv root differs from its artifact store. This
+  // must fail if the post-build command forgets to pass the render's cache root.
+  const cache = join(root, 'runtime-cache')
+  const sweep = () => reclaim(root, 'book', undefined, cache)
+  const projectDir = join(root, 'source')
+  mkdirSync(projectDir)
+  writeFileSync(join(projectDir, 'renv.lock'), JSON.stringify({ R: { Version: '4.6.1' }, Packages: {} }))
+  let restores = 0
+  const prepare = () => prepareRenvEnvironment({ projectDir, name: 'book', cacheRoot: cache, env: {}, log() {},
+    run: async (_file, args) => {
+      if (args[2].startsWith('cat(')) return { stdout: '4.6.1\nexample-platform\n/example/R/bin' }
+      restores++
+      return { stdout: '' }
+    },
+  })
+  const { RENV_PATHS_LIBRARY: library } = await prepare()
+  const old = new Date(Date.now() - 10 * DAY)
+  const age = path => utimesSync(path, old, old)
+  age(library)
+  // Both a failed restore without a ready marker and the retired project-keyed
+  // layout must expire too, otherwise the repair leaves permanent disk usage.
+  const abandoned = join(cache, 'a'.repeat(64))
+  const legacyProject = join(cache, 'b'.repeat(64))
+  const legacy = join(legacyProject, 'c'.repeat(64), 'd'.repeat(64))
+  for (const path of [abandoned, legacy]) {
+    mkdirSync(path, { recursive: true })
+    writeFileSync(join(path, 'package-data'), 'regenerable')
+    age(path)
+  }
+  const outside = join(root, 'outside')
+  mkdirSync(outside)
+  age(outside)
+  symlinkSync(outside, join(cache, 'e'.repeat(64)))
+  const args = [SCRIPT, '--executor-cache', root, '--renv-cache', cache, '--project', 'book', '--list']
+  const dry = spawnSync(process.execPath, args, { encoding: 'utf8' })
+  assert.equal(dry.status, 0, dry.stderr)
+  assert.match(dry.stdout, /renv\s+3 dirs/)
+  for (const path of [library, abandoned, legacy]) assert.ok(existsSync(path), 'dry run removes nothing')
+
+  const release = await lockfile.lock(library, RENV_LOCK_OPTIONS)
+  try {
+    const result = await sweep()
+    assert.equal(result.code, 0, result.out)
+    assert.ok(existsSync(library), 'a restore lock prevents eviction')
+    assert.ok(!existsSync(abandoned), 'a failed restore expires')
+    assert.ok(!existsSync(legacyProject), 'the old layout and its empty parents expire')
+    assert.ok(existsSync(outside), 'symlinks are not followed')
+    assert.match(result.out, /removed 2 dirs/)
+  } finally {
+    await release()
+  }
+  await prepare()
+  assert.equal(restores, 1, 'reuse needs no restore')
+  const recent = await sweep()
+  assert.equal(recent.code, 0, recent.out)
+  assert.ok(existsSync(library), 'reuse refreshes the idle age')
+  age(library)
+  const idle = await sweep()
+  assert.equal(idle.code, 0, idle.out)
+  assert.ok(!existsSync(library), 'the library expires when idle again')
+  await prepare()
+  assert.equal(restores, 2, 'an evicted library is restored on demand')
 })

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -18,25 +18,38 @@ async function setup(t) {
   return { first, second, options: { name: 'course:deck', cacheRoot: join(base, 'cache'), env: {}, log() {} } }
 }
 
-test('different build instances reuse one restored library; changed locks and projects stay isolated', async t => {
+test('projects share a restored library by lockfile and R runtime; reuse refreshes its idle age', async t => {
   const { first, second, options } = await setup(t)
   const restores = []
+  let version = '4.6.1'
+  let platform = 'example-platform'
   const run = async (_file, args, settings) => {
-    if (args[2].startsWith('cat(')) return { stdout: '4.6.1\nexample-platform\n/example/R/bin' }
+    if (args[2].startsWith('cat(')) return { stdout: `${version}\n${platform}\n/example/R/bin` }
     restores.push(settings.env.RENV_PATHS_LIBRARY)
     return { stdout: '' }
   }
   const a = await prepareRenvEnvironment({ ...options, projectDir: first, run })
-  const b = await prepareRenvEnvironment({ ...options, projectDir: second, run })
+  const old = new Date(Date.now() - 10 * 86400000)
+  await utimes(a.RENV_PATHS_LIBRARY, old, old)
+  const beforeReuse = Date.now()
+  const b = await prepareRenvEnvironment({ ...options, projectDir: second, name: 'other', run })
   assert.equal(a.RENV_PATHS_LIBRARY, b.RENV_PATHS_LIBRARY)
   assert.equal(a.QUARTO_R, '/example/R/bin', 'Quarto must use the R that restored the library')
   assert.equal(restores.length, 1)
+  assert.ok((await stat(a.RENV_PATHS_LIBRARY)).mtimeMs >= beforeReuse - 1)
   await writeFile(join(second, 'renv.lock'), JSON.stringify({ R: { Version: '4.6.1' }, Packages: { knitr: { Version: '1.51' } } }))
   const changed = await prepareRenvEnvironment({ ...options, projectDir: second, run })
   const other = await prepareRenvEnvironment({ ...options, projectDir: second, name: 'other', run })
   assert.notEqual(changed.RENV_PATHS_LIBRARY, a.RENV_PATHS_LIBRARY)
-  assert.notEqual(other.RENV_PATHS_LIBRARY, changed.RENV_PATHS_LIBRARY)
-  assert.equal(restores.length, 3)
+  assert.equal(other.RENV_PATHS_LIBRARY, changed.RENV_PATHS_LIBRARY)
+  assert.equal(restores.length, 2)
+  version = '4.6.2'
+  const newerR = await prepareRenvEnvironment({ ...options, projectDir: second, run })
+  assert.notEqual(newerR.RENV_PATHS_LIBRARY, changed.RENV_PATHS_LIBRARY)
+  platform = 'other-platform'
+  const otherPlatform = await prepareRenvEnvironment({ ...options, projectDir: second, run })
+  assert.notEqual(otherPlatform.RENV_PATHS_LIBRARY, newerR.RENV_PATHS_LIBRARY)
+  assert.equal(restores.length, 4)
 })
 
 test('an incompatible R refuses before restore and a failed restore is retried', async t => {

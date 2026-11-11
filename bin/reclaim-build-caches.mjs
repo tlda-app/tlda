@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Reclaim the two build stores that grow without bound on a tlda box, by rule.
+// Reclaim regenerable build caches on a tlda box, by rule.
 //
 // Measured on the office iMac, 2026-10-21 02:30 EDT, with 20 GB free of 460:
 //   executor-cache                 62 GB
@@ -24,6 +24,8 @@
 //      evicted one is rebuilt when asked for. History renders from the shadow
 //      repo, not from this store. An age window kept every save of a deck being
 //      edited (one deck, 352 builds, 9.7 GB in one week, 2026-11-11).
+//   3. A RENV LIBRARY unused for --idle-days is removed under its restore
+//      lock. Identical lockfiles and R runtimes share a library across projects.
 //
 // Nothing under projects/ is touched: source-lifecycle, output, shadow-repo
 // and recordings need a rule of their own, and that rule is Skip's to set.
@@ -32,19 +34,23 @@
 //
 //   node bin/reclaim-build-caches.mjs --executor-cache <dir> --projects <dir> [--idle-days 7] [--apply]
 //
-// Rule 1 runs only with --projects. Without it, rule 2 runs alone, over every
+// Rule 1 runs only with --projects. Without it, rule 2 runs over every
 // project in the store; --project <name> narrows rule 2 to that one project.
-// The build worker runs rule 2 alone, detached, after each completed build
+// The build worker runs rules 2 and 3, detached, after each completed build
 // (`server/lib/reclaim-after-build.mjs`), so a project that stops building is
 // still evicted when any other builds; idle workspaces stay this manual run.
+// Rule 3 visits the shared renv cache (--renv-cache, default
+// <executor-cache>/renv-libraries) regardless of --project.
 // The executor cache is the artifact store root wherever the worker ran, which
 // on the server's own fork is its projects directory.
 //
 //   node bin/reclaim-build-caches.mjs --executor-cache <dir> [--project <name>] [--apply]
 
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import lockfile from 'proper-lockfile'
 import { artifactStoreDir, slug, withArtifactSelectionLock } from '../server/lib/build-artifacts.mjs'
+import { RENV_LOCK_OPTIONS } from '../server/lib/build-renv.mjs'
 
 const arg = (name, fallback = null) => {
   const i = process.argv.indexOf(`--${name}`)
@@ -54,9 +60,10 @@ const APPLY = process.argv.includes('--apply')
 const EXECUTOR = arg('executor-cache')
 const PROJECTS = arg('projects')
 const PROJECT = arg('project')
+const RENV = resolve(arg('renv-cache', join(EXECUTOR || '.', 'renv-libraries')))
 const IDLE_DAYS = Number(arg('idle-days', 7))
 if (!EXECUTOR || (PROJECTS && PROJECT)) {
-  console.error('usage: reclaim-build-caches.mjs --executor-cache <dir> [--projects <dir> [--idle-days 7] | --project <name>] [--apply]')
+  console.error('usage: reclaim-build-caches.mjs --executor-cache <dir> [--projects <dir> | --project <name>] [--renv-cache <dir>] [--idle-days 7] [--apply]')
   process.exit(2)
 }
 // Said by the reclaim itself, because the worker that starts it has usually
@@ -121,7 +128,7 @@ for (const name of PROJECTS ? readdirSync(EXECUTOR) : []) {
   if (touched < idleCutoff) plan('workspace', dir, sizeOf(dir), `idle ${Math.floor((now - touched) / 86400000)} days`)
 }
 
-// Rule 2: retained artifacts that are neither selected, nor newest, nor recent.
+// Rule 2: retained artifacts that are neither selected nor newest.
 //
 // What reads a project's store: preview, the link phase and course publication
 // take a root's selection, else its newest build that still has output
@@ -145,6 +152,49 @@ for (const projectDir of projectDirs) {
   for (const build of removableBuilds(projectDir, notes, judged)) {
     plan('artifact', build.dir, sizeOf(build.dir), build.why, project)
   }
+}
+
+// Rule 3: renv libraries unused for --idle-days. Their directory mtime is
+// refreshed under the restore lock on every use; package mtimes are unrelated
+// to use. Include the former project/lock/runtime layout so upgrading does not
+// leave those caches behind. Only hash directories are traversed, never package
+// trees or symlinks. --project still sweeps this shared, project-independent cache.
+function renvLibraries(dir, depth = 0) {
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return []
+  const children = dirs(dir).filter(name => /^[a-f0-9]{64}$/.test(name))
+  if (depth > 0 && (!children.length || depth === 3)) return [dir]
+  return children.flatMap(name => renvLibraries(join(dir, name), depth + 1))
+}
+for (const library of renvLibraries(RENV)) {
+  const touched = statSync(library).mtimeMs
+  if (touched < idleCutoff) plan('renv', library, sizeOf(library), `idle ${Math.floor((now - touched) / 86400000)} days`)
+}
+
+async function removeIdleRenv(path) {
+  let release
+  try {
+    release = await lockfile.lock(path, { ...RENV_LOCK_OPTIONS, retries: 0 })
+  } catch (error) {
+    if (error.code === 'ELOCKED' || error.code === 'ENOENT') return false
+    throw error
+  }
+  let removed = false
+  try {
+    const st = lstatSync(path, { throwIfNoEntry: false })
+    if (!st || st.mtimeMs >= idleCutoff) return false
+    removed = removeContained(RENV, path)
+  } finally {
+    await release()
+  }
+  // Only the obsolete nested layout has parents below RENV. Remove empty
+  // containers too; a sibling library or lock keeps its parent in place.
+  for (let parent = join(path, '..'); removed && parent !== RENV; parent = join(parent, '..')) {
+    try { rmdirSync(parent) } catch (error) {
+      if (error.code === 'ENOTEMPTY' || error.code === 'EEXIST' || error.code === 'ENOENT') break
+      throw error
+    }
+  }
+  return removed
 }
 
 // The rule itself, run at planning and again under the selection lock just
@@ -255,7 +305,8 @@ if (APPLY) {
           }
           return removeContained(artifacts, r.path)
         })
-        : removeContained(EXECUTOR, r.path)
+        : r.rule === 'renv' ? await removeIdleRenv(r.path)
+          : removeContained(EXECUTOR, r.path)
       if (went) { freed += r.bytes; removed++ }
     } catch (error) {
       // One failed removal must not stop the rest; it is reported, the summary
