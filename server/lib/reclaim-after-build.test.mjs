@@ -61,7 +61,7 @@ function reclaim(storeRoot, project, onOutput = () => {}) {
 
 const store = () => mkdtempSync(join(tmpdir(), 'reclaim-after-build-'))
 
-test('the keep rule, per project: selected, newest with output, recent, and selections on other branches stay', async () => {
+test('the keep rule, per project: selected, newest with output, and selections on other branches stay', async () => {
   const root = store()
   try {
     const chapter = 'chapters/chapter-a.qmd'
@@ -92,6 +92,27 @@ test('the keep rule, per project: selected, newest with output, recent, and sele
     // The reader's view is unchanged: the selection still resolves to bytes.
     assert.equal(readArtifact('book', chapter, 'main', { storeRoot: root }).buildId, 'selected')
     assert.equal(readArtifact('book', 'notes.qmd', 'draft', { storeRoot: root }).buildId, 'referenced')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('every save of a deck being edited is evicted but the selected and the newest, however recent', async () => {
+  const root = store()
+  try {
+    const deck = 'decks/deck.qmd'
+    // Saves from the last hour: no age keeps any of them.
+    const saves = [5, 4, 3, 2].map(hours => build(root, 'deck', deck, 'main', `save-${hours}h`, hours / 24))
+    const selected = build(root, 'deck', deck, 'main', 'selected', 6 / 24)
+    select(root, 'deck', deck, 'main', 'selected')
+    const newest = build(root, 'deck', deck, 'main', 'newest', 1 / 24)
+    const { code, out } = await reclaim(root, 'deck')
+    assert.equal(code, 0, out)
+    for (const dir of saves) assert.ok(!existsSync(dir), `${dir} is evicted:\n${out}`)
+    assert.ok(existsSync(selected), out)
+    assert.ok(existsSync(newest), out)
+    assert.match(out, /artifacts  6 builds with a retention time in 1 project\(s\); the rule keeps 2 \(selected, or newest with output\)/)
+    assert.equal(readArtifact('deck', deck, 'main', { storeRoot: root }).buildId, 'selected')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -256,7 +277,7 @@ test('a build evicts every project\'s old builds, so a project that stopped buil
     assert.ok(existsSync(idleSelected), out)
     assert.equal(readArtifact('idle', 'a.qmd', 'main', { storeRoot: root }).buildId, 'selected')
     assert.ok(existsSync(join(root, 'stale')), out)
-    assert.match(out, /APPLY .* artifacts of every project /)
+    assert.match(out, /APPLY .* artifacts of every project$/m)
     assert.match(out, /removed 2 dirs/)
     assert.match(out, /artifacts  5 builds with a retention time in 2 project\(s\); the rule keeps 3/)
     // --project still narrows the rule to one project.

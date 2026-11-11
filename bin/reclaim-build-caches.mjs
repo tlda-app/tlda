@@ -19,17 +19,18 @@
 //      whose project no longer exists, is removed.
 //   2. A RETAINED ARTIFACT (server/lib/build-artifacts.mjs) is one immutable
 //      build of one root. Preview reads the SELECTED one, else the NEWEST
-//      (server/lib/preview-integration.mjs). Every artifact that is not
-//      selected, not the newest, and older than --keep-days is removed.
-//      Rebuilding a pruned revision costs one render; keeping every build
-//      cost the disk.
+//      (server/lib/preview-integration.mjs). Every artifact that is neither
+//      selected nor the newest is removed: compiled builds are cache, and an
+//      evicted one is rebuilt when asked for. History renders from the shadow
+//      repo, not from this store. An age window kept every save of a deck being
+//      edited (one deck, 352 builds, 9.7 GB in one week, 2026-11-11).
 //
 // Nothing under projects/ is touched: source-lifecycle, output, shadow-repo
 // and recordings need a rule of their own, and that rule is Skip's to set.
 //
 // Dry by default; --apply removes. Prints what each rule would take.
 //
-//   node bin/reclaim-build-caches.mjs --executor-cache <dir> --projects <dir> [--idle-days 7] [--keep-days 7] [--apply]
+//   node bin/reclaim-build-caches.mjs --executor-cache <dir> --projects <dir> [--idle-days 7] [--apply]
 //
 // Rule 1 runs only with --projects. Without it, rule 2 runs alone, over every
 // project in the store; --project <name> narrows rule 2 to that one project.
@@ -39,7 +40,7 @@
 // The executor cache is the artifact store root wherever the worker ran, which
 // on the server's own fork is its projects directory.
 //
-//   node bin/reclaim-build-caches.mjs --executor-cache <dir> [--project <name>] [--keep-days 7] [--apply]
+//   node bin/reclaim-build-caches.mjs --executor-cache <dir> [--project <name>] [--apply]
 
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
@@ -54,9 +55,8 @@ const EXECUTOR = arg('executor-cache')
 const PROJECTS = arg('projects')
 const PROJECT = arg('project')
 const IDLE_DAYS = Number(arg('idle-days', 7))
-const KEEP_DAYS = Number(arg('keep-days', 7))
 if (!EXECUTOR || (PROJECTS && PROJECT)) {
-  console.error('usage: reclaim-build-caches.mjs --executor-cache <dir> [--projects <dir> [--idle-days 7] | --project <name>] [--keep-days 7] [--apply]')
+  console.error('usage: reclaim-build-caches.mjs --executor-cache <dir> [--projects <dir> [--idle-days 7] | --project <name>] [--apply]')
   process.exit(2)
 }
 // Said by the reclaim itself, because the worker that starts it has usually
@@ -67,7 +67,6 @@ process.on('exit', code => {
 })
 const now = Date.now()
 const idleCutoff = now - IDLE_DAYS * 86400000
-const keepCutoff = now - KEEP_DAYS * 86400000
 
 function sizeOf(dir) {
   let total = 0
@@ -211,7 +210,6 @@ function judgeProject(projectDir, project, notes, counts) {
       for (const build of builds) {
         if (selected.has(build.buildId)) continue
         if (build.buildId === newest) continue
-        if (build.retainedAt >= keepCutoff) continue
         removable.push({ ...build, why: `${project} ${root}: not selected (${[...selected].join(', ') || 'none'}), not newest (${newest || 'none'}), ${Math.floor((now - build.retainedAt) / 86400000)} days old` })
       }
     }
@@ -233,11 +231,11 @@ for (const r of removals) {
   byRule[r.rule].count++
   byRule[r.rule].bytes += r.bytes
 }
-console.log(`${APPLY ? 'APPLY' : 'DRY RUN'}  executor-cache=${EXECUTOR}  ${PROJECTS ? `projects=${PROJECTS}  idle-days=${IDLE_DAYS}` : `artifacts of ${PROJECT ? `project=${PROJECT}` : 'every project'}`}  keep-days=${KEEP_DAYS}`)
+console.log(`${APPLY ? 'APPLY' : 'DRY RUN'}  executor-cache=${EXECUTOR}  ${PROJECTS ? `projects=${PROJECTS}  idle-days=${IDLE_DAYS}` : `artifacts of ${PROJECT ? `project=${PROJECT}` : 'every project'}`}`)
 for (const note of notes) console.log(note)
 if (projectDirs.length) {
   judged.kept = judged.builds - removals.filter(r => r.rule === 'artifact').length
-  console.log(`  artifacts  ${judged.builds} builds with a retention time in ${projectDirs.length} project(s); the rule keeps ${judged.kept} (selected, newest with output, or under ${KEEP_DAYS} days)`)
+  console.log(`  artifacts  ${judged.builds} builds with a retention time in ${projectDirs.length} project(s); the rule keeps ${judged.kept} (selected, or newest with output)`)
 }
 for (const [rule, { count, bytes }] of Object.entries(byRule)) console.log(`  ${rule.padEnd(10)} ${String(count).padStart(5)} dirs  ${gb(bytes).padStart(7)} GB`)
 console.log(`  total      ${String(removals.length).padStart(5)} dirs  ${gb(removals.reduce((s, r) => s + r.bytes, 0)).padStart(7)} GB`)

@@ -1,6 +1,6 @@
 // Evict retained artifacts after a completed build, by the rule
-// `bin/reclaim-build-caches.mjs` states: keep the selected, the newest and
-// anything retained within the last 7 days, remove the rest. Every project in
+// `bin/reclaim-build-caches.mjs` states: keep the selected and the newest,
+// remove the rest. Every project in
 // the store is judged, not only the one that built: a project that stops
 // building would otherwise keep every old build it ever retained.
 //
