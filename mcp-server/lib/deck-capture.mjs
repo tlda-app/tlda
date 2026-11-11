@@ -229,6 +229,11 @@ export function identitySatisfies(manifestIdentity, currentIdentity) {
     if (a === undefined || b === undefined || a === 'unknown' || b === 'unknown') return false
     if (a !== b) return false
   }
+  // The runner and a person's browser draw different pixels for the same
+  // bytes; a capture is reused only by the renderer that drew it. An entry
+  // from before the field is known by its asset scope.
+  const rendererOf = id => id.renderer ?? 'runner'
+  if (rendererOf(manifestIdentity) !== rendererOf(currentIdentity)) return false
   // Marks laid over the slides are in the pixels; none and some differ.
   if ((manifestIdentity.overlaySha ?? null) !== (currentIdentity.overlaySha ?? null)) return false
   const mc = manifestIdentity.capture
@@ -478,7 +483,10 @@ export function savePointerRecord(recordPath, record) {
 
 export function findReusableCapture(record, currentIdentity) {
   for (const capture of Object.values(record.captures || {})) {
-    if (identitySatisfies(capture.identity, currentIdentity)) return capture
+    const identity = capture.manifest?.assetBytes?.scope === 'viewer-window-clone' && !capture.identity?.renderer
+      ? { ...capture.identity, renderer: 'viewer' }
+      : capture.identity
+    if (identitySatisfies(identity, currentIdentity)) return capture
   }
   return null
 }

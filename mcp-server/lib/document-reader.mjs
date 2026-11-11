@@ -711,10 +711,14 @@ function viewUploadCache(recordPath, artifactId) {
           }
         }
 
-        // The person's-browser path draws no annotations and serves the live
-        // build: a capture that asked for either fails with the runner's reason.
-        if (!result && localRunnerError && (overlay || resolved.version)) throw localRunnerError;
-        if (!result && (explicitHuman || localRunnerError)) {
+        // A failed runner capture fails with its own cause. It used to fall
+        // back, unannounced, to a person's open browser, whose in-page
+        // rasterizer draws a different picture (no web fonts, a white ground:
+        // overlapping lines on nsw-identification-nov03 slide 17, 2026-11-10)
+        // and filed it under the runner's identity, so every later view of
+        // that build was served the substitute.
+        if (!result && localRunnerError) throw localRunnerError;
+        if (!result && explicitHuman) {
           try {
             const viewerResp = await serverFetch(`/api/projects/${encodeURIComponent(project)}/viewer-deck-capture`, {
               method: 'POST',
@@ -765,7 +769,9 @@ function viewUploadCache(recordPath, artifactId) {
               }
               result = {
                 ok: true,
-                identity,
+                // Drawn by the person's browser, not the runner: its own
+                // identity, so neither is ever served as the other.
+                identity: { ...identity, renderer: 'viewer' },
                 assetBytes: {
                   digest: identity.deckBytes,
                   responses: 1,
@@ -781,16 +787,8 @@ function viewUploadCache(recordPath, artifactId) {
               };
             }
           } catch (viewerErr) {
-            if (explicitHuman) {
-              throw new Error(`viewer deck capture for human "${explicitHuman}" failed: ${viewerErr.message || String(viewerErr)}`);
-            }
-            if (localRunnerError) {
-              throw localRunnerError;
-            }
+            throw new Error(`viewer deck capture for human "${explicitHuman}" failed: ${viewerErr.message || String(viewerErr)}`);
           }
-        }
-        if (!result && localRunnerError) {
-          throw localRunnerError;
         }
         if (!result?.ok) throw new Error(result?.error || 'capture reported failure');
         if (identity.overlaySha) result.identity.overlaySha = identity.overlaySha;
