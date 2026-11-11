@@ -455,3 +455,27 @@ test('linked worktrees and symlink aliases serialize by their real Git common di
   assert.equal(started.length, 3)
   assert.equal(peak, 1)
 })
+
+test('sync state is answered from the running sync, says saving while a settle runs, and unknown with no runtime', async t => {
+  let release
+  const settling = new Promise(resolve => { release = resolve })
+  let entered
+  const reached = new Promise(resolve => { entered = resolve })
+  const { root, manager } = await startupScenario(t, {
+    createProjectSync: () => ({
+      ...projectSync(async () => {}),
+      syncState: async () => ({ onWorkBranch: true, unproposed: false, lastProposal: 'abc' }),
+      editClusterSettled: async () => { entered(); await settling; return { ok: true, status: 'equal-tree' } },
+    }),
+  })
+  manager.bindSource('paper', path.join(root, 'paper'))
+  manager.bindSource('idle', path.join(root, 'idle'))
+  await assert.rejects(manager.remoteOperation('missing', 'sync-state'), /not bound on this daemon/)
+  assert.deepEqual(await manager.remoteOperation('idle', 'sync-state'), { state: 'unknown', reason: 'idle has no running sync on this daemon' })
+  const syncing = manager.sync()
+  await reached
+  assert.deepEqual(await manager.remoteOperation('paper', 'sync-state'), { state: 'saving' })
+  release()
+  await syncing
+  assert.deepEqual(await manager.remoteOperation('paper', 'sync-state'), { state: 'read', onWorkBranch: true, unproposed: false, lastProposal: 'abc' })
+})

@@ -1447,6 +1447,15 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   async function remoteOperation(project, operation, params = {}) {
     const item = record(project)
     if (!item) throw new Error(`project ${project} is not bound on this daemon`)
+    // Whether this checkout holds content its project lacks, for the server's
+    // health readers. Answered from git now; nothing records it. A settle in
+    // flight is the tree changing under the reader, so it is reported as such.
+    if (operation === 'sync-state') {
+      const runtime = runtimes.get(project)
+      if (!runtime) return { state: 'unknown', reason: `${project} has no running sync on this daemon` }
+      if (runtime.settleInFlight) return { state: 'saving' }
+      return { state: 'read', ...(await runtime.sync.syncState()) }
+    }
     const remotes = createGitRemotes({
       sourceDir: item.sourceDir,
       run: (file, args, options) => {

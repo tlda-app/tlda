@@ -2567,10 +2567,23 @@ export function createGitProjectSync({
       git(['rev-parse', `${inputs}^{tree}`]),
     ])
     if (head.stdout.trim() !== built.stdout.trim()) return false
-    if ((await git(['status', '--porcelain', '-z', '--untracked-files=no'])).stdout) return false
+    // No index refresh: a reader asks this on every page load, and must not
+    // take the index lock from the person's own git command or a settle.
+    if ((await git(['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=no'])).stdout) return false
     const captured = diskSourceMembers().captureFiles
     if (!captured.length) return true
     return !(await git(['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...captured])).stdout
+  }
+
+  // What a reader needs to say whether this checkout holds content its project
+  // lacks, read from git now: the branch it stands on, whether it holds
+  // anything no proposal carries, and its last proposal, which the server
+  // checks against its own accepted head.
+  async function syncState() {
+    const branch = await workBranchStatus()
+    const lastProposal = await rev(localRef)
+    if (!branch.ok) return { onWorkBranch: false, head: branch.head, workBranch: branch.workBranch, reason: branch.reason, lastProposal }
+    return { onWorkBranch: true, unproposed: !(await settledAtLastProposal()), lastProposal }
   }
 
   /**
@@ -2789,6 +2802,7 @@ export function createGitProjectSync({
     headChanged: revision => serialized(() => headChanged(revision)),
     recover: options => serialized(() => recover(options)),
     settledAtLastProposal: () => serialized(settledAtLastProposal),
+    syncState: () => serialized(syncState),
     members: () => serialized(members),
     watchedMembers: () => serialized(watchedMembers),
     dirtyTrackedMembers: () => serialized(dirtyTrackedMembers),
