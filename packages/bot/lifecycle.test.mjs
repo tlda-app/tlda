@@ -102,6 +102,11 @@ test('transport fixture proves inertness, commands, help, unknown help, and reco
   await turn()
   assert.equal(handled, 1)
   assert.equal(messages, 1)
+  transport.sockets[0].event({ event: 'filter-event', data: { subId: 'bot-chat-fleet:fixture', updateOnly: true, event: {
+    type: 'chat', from_id: 'fleet:user', recipients: ['fleet:fixture'], text: 'probe',
+  } } })
+  await turn()
+  assert.equal(handled, 1, 'an updateOnly re-send of a handled chat runs no command')
   for (const text of ['help', 'missing']) {
     transport.sockets[0].event({ event: 'fleet-event', data: {
       type: 'chat', from_id: 'fleet:user', recipients: ['fleet:fixture'], text,

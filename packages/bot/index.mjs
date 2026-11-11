@@ -456,6 +456,14 @@ export function createBot({
     }
     if (!isCanonical()) return;
     // The server wraps chats in a fleet-event envelope: { event, data: { type, from_id, recipients, text } }.
+    // An updateOnly push re-sends an event whose row changed (a read receipt,
+    // an amend). Running its command again answered one message once per
+    // update, the 2026-11-11 reply storm, so updateOnly pushes run nothing.
+    // Cost: a command stored while this bot was disconnected can first reach
+    // it as an updateOnly refresh (the subscription asks for window: 0), and
+    // is now dropped where it used to run by accident. That missed-command
+    // gap across a disconnect predates this and has no owner yet.
+    if (msg.event === 'filter-event' && msg.data?.updateOnly) return;
     if (msg.event === 'filter-event') {
       msg = { event: 'fleet-event', data: msg.data?.event || {} };
     }
