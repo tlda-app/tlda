@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createPreviewCopyReceiver, isFlyPrivate, isLoopbackPeer, peerCheckFor, previewCopyReceiverConfig, startPreviewCopyReceiver } from './preview-copy.mjs'
-import { sendPreviewCopy } from '../lib/publish-copy.mjs'
+import { previewManifest, sendPreviewCopy } from '../lib/publish-copy.mjs'
 
 test('a peer is on the private network and nothing else is', () => {
   assert.equal(isFlyPrivate('fdaa:45:76e5:a7b:818:69c9:8d77:2'), true)
@@ -219,6 +219,30 @@ test('a copy whose bytes changed on the wire is refused and writes nothing', asy
       /400.*not ffffffffffff/s,
     )
     assert.equal(readFileSync(join(staticDir, 'intact.html'), 'utf8'), 'still here')
+  } finally { host.close() }
+})
+
+test('a prepared manifest is reused and changed staging bytes are still refused', async () => {
+  const staticDir = join(mkdtempSync(join(tmpdir(), 'preview-prepared-host-')), 'site')
+  mkdirSync(staticDir, { recursive: true })
+  writeFileSync(join(staticDir, 'intact.html'), 'still here')
+  const from = mkdtempSync(join(tmpdir(), 'preview-prepared-build-'))
+  writeFileSync(join(from, 'page.html'), 'prepared page')
+  const manifest = await previewManifest(from)
+  const host = await receiverOn(staticDir)
+  try {
+    // If the sender silently hashes again, this succeeds; the supplied
+    // snapshot must instead reach the receiver and reject changed bytes.
+    writeFileSync(join(from, 'page.html'), 'changed after preparation')
+    await assert.rejects(
+      sendPreviewCopy({ from, url: host.url, secret: 'shhh', manifest }),
+      /assembled preview tree does not match manifest root/,
+    )
+    assert.equal(readFileSync(join(staticDir, 'intact.html'), 'utf8'), 'still here')
+    writeFileSync(join(from, 'page.html'), 'prepared page')
+    const sent = await sendPreviewCopy({ from, url: host.url, secret: 'shhh', manifest })
+    assert.equal(sent.rootSha256, manifest.rootSha256)
+    assert.deepEqual(await previewManifest(staticDir), manifest)
   } finally { host.close() }
 })
 

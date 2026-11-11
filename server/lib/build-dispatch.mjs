@@ -1878,7 +1878,7 @@ function dispatcher() { return activeDispatcher || initBuildDispatcher() }
  * committed file in the repo he is already working in, and the next proposal
  * carries it. No command, no API call, no agent in the path.
  */
-async function liveRootsDeclaredAt(project, revision) {
+export async function liveRootsDeclaredAt(project, revision) {
   if (!revision) return null
   let text
   try {
@@ -1891,8 +1891,12 @@ async function liveRootsDeclaredAt(project, revision) {
     // that is one file over. agent-icck measured the same defect in the Part
     // stamp (`45bfcad9d`); this is the same rule as
     // `qmd-doc-closure.findBookConfig`.
-    for (const name of ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']) {
-      const bytes = await git.readRevisionFile(revision, name)
+    const names = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
+    // Missing candidates and symlink pointer blobs are ordinary here. Read
+    // them in one Git batch instead of paying for a subprocess per candidate.
+    const candidates = await git.readRevisionFiles(revision, names)
+    for (const name of names) {
+      const bytes = candidates.get(name)
       if (!bytes) continue
       const candidate = bytes.toString('utf8')
       let parsed

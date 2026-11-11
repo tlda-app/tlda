@@ -810,7 +810,7 @@ export async function runPreviewIntegration({
           return { delivered: false, reason: 'tree unchanged', root: manifest.rootSha256, members: prepared.linkedMembers, skipped, landingLinksNotCarried: staticHalf.missingLinks }
         }
       }
-      const sent = await sendPreviewCopy({ from: staging, url: receiverUrl, secret })
+      const sent = await sendPreviewCopy({ from: staging, url: receiverUrl, secret, manifest })
       log(`[preview-integration] delivered ${sent.files} changed file(s), root ${sent.rootSha256.slice(0, 12)}${clientPreserved ? ', installed client/config preserved' : ''}`)
       return { delivered: true, root: sent.rootSha256, files: sent.files, members: prepared.linkedMembers, skipped, landingLinksNotCarried: staticHalf.missingLinks }
     } finally {

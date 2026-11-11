@@ -482,9 +482,14 @@ function tarArchive(from, archive, spawnImpl) {
   })
 }
 
-/** Send only blobs whose hashes differ from the receiver's current tree. */
-export async function sendPreviewCopy({ from, url, secret, fetchImpl = fetch, spawnImpl = spawn }) {
-  const manifest = await previewManifest(from)
+/**
+ * Send only blobs whose hashes differ from the receiver's current tree.
+ * A caller that already hashed its private staging tree may carry that exact
+ * manifest through; the staging tree must remain unchanged until delivery.
+ * The receiver still verifies every byte before switching the served tree.
+ */
+export async function sendPreviewCopy({ from, url, secret, manifest = null, fetchImpl = fetch, spawnImpl = spawn }) {
+  manifest ??= await previewManifest(from)
   const previous = await readRemoteManifest(url, secret, fetchImpl)
   const previousFiles = new Map((Array.isArray(previous?.files) ? previous.files : []).map(file => [file.path, file.sha256]))
   const changed = manifest.files.filter(file => previousFiles.get(file.path) !== file.sha256).map(file => file.path)
