@@ -39,6 +39,7 @@ test('real room manager never publishes a held file through watch, index, startu
   let duringSubmission = null
   let acceptProposals = true
   let daemon
+  let documentRoots = [{ path: 'doc.qmd', format: 'qmd' }]
   const makeManager = () => createGitSyncManager({
     bindingsFile: join(root, 'bindings.json'), daemonId: 'source-room-test', server: 'http://unused.test',
     remoteUrlFor: () => remote, preserveAcceptedBuildTree: true, automaticEdits: false,
@@ -64,7 +65,7 @@ test('real room manager never publishes a held file through watch, index, startu
   }
   let publication = Promise.resolve()
   daemon = createSourceRoomDaemon({
-    projectDir: project => join(root, project), readProject: async name => ({ name, mainFile: 'doc.qmd', documentRoots: [{ path: 'doc.qmd', format: 'qmd' }] }),
+    projectDir: project => join(root, project), readProject: async name => ({ name, mainFile: 'doc.qmd', documentRoots }),
     sourceLifecycleStore: async () => ({ gitRepository: async () => repository }),
     serializedPublication: (_project, operation) => {
       const result = publication.then(operation)
@@ -198,16 +199,28 @@ test('real room manager never publishes a held file through watch, index, startu
   // Resolve the held file first so this measures membership, not a conflict.
   await daemon.submitFiles('paper', { expectedRevision: accepted, files: [{ path: 'doc.qmd', content: room.ytext.toString() }] })
   await daemon.headChanged('paper', accepted)
-  const transcript = '# Transcript\n\nA second editable document.\n'
-  const added = await daemon.submitFiles('paper', { expectedRevision: accepted, files: [{ path: 'transcript.md', content: transcript }] })
+  const notes = '# Notes\n\nA second editable document.\n'
+  const added = await daemon.submitFiles('paper', { expectedRevision: accepted, files: [{ path: 'notes.md', content: notes }] })
   assert.equal(added.status, 202)
-  assert.equal(await git('show', `${accepted}:transcript.md`), transcript.trimEnd())
+  assert.equal(await git('show', `${accepted}:notes.md`), notes.trimEnd())
   assert.match(await git('show', `${accepted}:doc.qmd`), /Third browser sentence/)
   await daemon.headChanged('paper', accepted)
-  const recording = await daemon.getRoom('paper', 'transcript.md')
-  recording.ytext.insert(recording.ytext.length, 'Words appended through the recording source room.\n')
-  await daemon.flushRoom(recording)
+  const notesRoom = await daemon.getRoom('paper', 'notes.md')
+  notesRoom.ytext.insert(notesRoom.ytext.length, 'An ordinary browser edit.\n')
+  await daemon.flushRoom(notesRoom)
   await daemon.headChanged('paper', accepted)
-  assert.equal(await git('show', `${accepted}:transcript.md`), recording.ytext.toString().trimEnd())
-  assert.equal(recording.submission, null, 'the recording room observes accepted project source')
+  assert.equal(await git('show', `${accepted}:notes.md`), notesRoom.ytext.toString().trimEnd())
+  assert.equal(notesRoom.submission, null, 'the browser room observes accepted project source')
+  // A removed document must not return when a different room saves, even
+  // while metadata still names the old root across a server/daemon rollout.
+  documentRoots = [...documentRoots, { path: 'notes.md', format: 'markdown' }]
+  const removed = await daemon.submitFiles('paper', { expectedRevision: accepted, deletedFiles: ['notes.md'] })
+  assert.equal(removed.status, 202)
+  await daemon.headChanged('paper', accepted)
+  documentRoots = [{ path: 'doc.qmd', format: 'qmd' }]
+  await manager.sync([{ name: 'paper', mainFile: 'doc.qmd', documentRoots }], { prepareOnly: true })
+  healthy.ytext.insert(healthy.ytext.length, 'Edit after deleting notes.\n')
+  await daemon.flushRoom(healthy)
+  await daemon.headChanged('paper', accepted)
+  assert.ok(!(await git('ls-tree', '-r', '--name-only', accepted)).split('\n').includes('notes.md'))
 })

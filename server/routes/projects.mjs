@@ -718,13 +718,13 @@ router.get('/:name', async (req, res) => {
 async function submitClickedProjectFile(req, name, sourcePath) {
   const absolute = String(sourcePath || '')
   if (!absolute.startsWith('/') || !/\.(md|markdown)$/i.test(absolute)) return null
-  // A stored upload is a static attachment. A sender's absolute source path
-  // names a live file: inability to reach its owner is not permission to copy
-  // the older uploaded bytes and call that copy live.
+  // A sender's absolute path is live only when a bound checkout owns it.
+  // Failure to reach that owner must still refuse, rather than copy old bytes.
   if (resolve(absolute).startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`)) return null
   const adopt = req.app?.locals?.adoptClickedSourceDocument
   if (!adopt) throw new Error(`${name}: live source ownership lookup is unavailable; uploaded bytes were not substituted`)
   const adopted = await adopt(name, absolute)
+  if (!adopted) return null
   const submission = adopted?.submission
   if (!adopted?.tracked || !adopted.path || !submission?.ok || !submission.revision) {
     throw new Error(`${name}: clicked checkout document ${absolute} was not submitted: ${JSON.stringify(submission || adopted)}`)
@@ -806,64 +806,6 @@ export async function waitForServedDocument(name, projectPath, outputFile, revis
   throw new Error(`${name}: ${projectPath} was not servable from a published revision within 120 seconds (requested revision ${revision || 'current head'})`)
 }
 
-// A click whose file is not in a bound checkout enters the project's
-// versioned source — the same boundary every edit rides. The upload is
-// filed under its sender's last two segments and pinned to the branch
-// head that the collision check was read at, so a re-click of the same
-// file reopens the branch's CURRENT content and never overwrites it with
-// the old upload. (Skip, 2026-10-04: "it should be added to whatever
-// fucking project i click on it from" and "we ONLY have live updating
-// documents. that's the fucking design." — the branch file is the live
-// versioned document, not a display copy.)
-async function submitClickedUploadToBranch(req, name, body) {
-  const daemon = req.app?.locals?.sourceRoomDaemon
-  if (!daemon?.submitFiles) return { ok: false, reason: 'no-source-room' }
-  const parsed = new URL(String(body?.sourceUrl || ''), 'https://tlda.invalid')
-  const uploadPath = parsed.pathname === '/api/file' && parsed.searchParams.get('path')
-  if (!uploadPath) return { ok: false, reason: 'not-an-uploaded-file' }
-  const upload = resolve(uploadPath)
-  if (!upload.startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`)) return { ok: false, reason: 'outside-upload-dir' }
-  // The sender's last directory as well as the filename: a bare basename
-  // makes the resolution far too loose — any notes.md anywhere would match
-  // this one — and two segments cost nothing.
-  const senderPath = String(body?.sourcePath || upload).replace(/\\/g, '/')
-  const segments = senderPath.split('/').filter(Boolean).slice(-2)
-  const branchPath = segments.join('/')
-  const leaf = segments[segments.length - 1] || ''
-  if (!branchPath || segments.some(part => part.startsWith('.')) || !/\.(md|markdown)$/i.test(leaf)) {
-    return { ok: false, reason: 'unusable-name', branchPath }
-  }
-  // Head first, then the collision check AT that head, then a write pinned
-  // to it. Reading the head afterwards would leave a gap: a writer who took
-  // this name in between would move the head, the pin would match theirs,
-  // and their file would be overwritten. An occupied name means a re-click:
-  // the branch's current content is the document, not the upload.
-  let expectedRevision, occupied
-  try {
-    const git = await (await sourceLifecycleStore(name)).gitRepository()
-    expectedRevision = (await git.head(name)) || null
-    const manifest = expectedRevision ? await git.readManifest(expectedRevision) : []
-    occupied = manifest.some(entry => String(entry?.path ?? entry) === branchPath)
-  } catch (error) {
-    return { ok: false, reason: 'branch-tree-unreadable', branchPath, detail: error.message }
-  }
-  if (occupied) return { ok: true, branchPath, revision: expectedRevision, reused: true }
-  let content
-  try {
-    content = await readFile(upload, 'utf8')
-  } catch (error) {
-    return { ok: false, reason: 'unreadable-upload', detail: error.message }
-  }
-  const submitted = await daemon.submitFiles(name, {
-    files: [{ path: branchPath, content, encoding: 'utf8' }],
-    expectedRevision,
-  })
-  if (!submitted || submitted.status >= 400) {
-    return { ok: false, reason: 'submit-refused', status: submitted?.status, detail: submitted?.body?.error || null }
-  }
-  return { ok: true, branchPath, revision: submitted?.body?.revision || null, reused: false }
-}
-
 // The exact branch file that was just filed or found, resolved directly:
 // we know precisely which branch file this is, and going back through the
 // path resolver would re-enter the author-absolute-path guard.
@@ -895,35 +837,11 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
     // Once the checkout identifies the file, a failed submission is an error;
     // falling back to the upload would silently replace the reader's source.
     const local = await submitClickedProjectFile(req, name, req.body?.sourcePath)
-    if (!local) {
-      const filed = await submitClickedUploadToBranch(req, name, req.body)
-      if (filed.ok) {
-        emitGlobalEvent('project-changed', { name })
-        const outputFile = markdownColumnFileForSource(filed.branchPath)
-        // Fresh filings and re-clicks alike: the response is the reader's
-        // promise, so it waits for the document's revision to be published
-        // and the docs resolvers to find it (see waitForServedDocument). A
-        // re-click of an occupied name is no exception — source occupancy is
-        // not proof of service.
-        await waitForServedDocument(name, filed.branchPath, outputFile, filed.revision)
-        return res.json({
-          ok: true,
-          ...liveDocumentForBranchPath({ project: name, projectPath: filed.branchPath, title: req.body?.title, provenance: req.body?.provenance }),
-          branchAdd: { path: filed.branchPath, revision: filed.revision, reused: filed.reused },
-          outputFile,
-        })
-      }
-      if (filed.reason !== 'not-an-uploaded-file' && filed.reason !== 'outside-upload-dir') {
-        // The upload was usable but the branch write did not land. Say what
-        // happened rather than falling through to a slower leg.
-        console.warn(`[projects] clicked-upload branch filing failed for ${name}: ${JSON.stringify(filed)}`)
-        return res.status(500).json({ ok: false, error: `${name}: filing the clicked file into the project branch failed (${filed.reason})`, filing: filed })
-      }
-    }
     const attachment = local ? null : await addClickedAttachment(req, name, req.body)
     const projectPath = local?.path || attachment.projectPath
     const outputFile = markdownColumnFileForSource(projectPath)
     await waitForServedDocument(name, projectPath, outputFile, local?.revision || attachment?.revision)
+    emitGlobalEvent('project-changed', { name })
     const result = liveDocumentForBranchPath({
       project: name,
       projectPath,

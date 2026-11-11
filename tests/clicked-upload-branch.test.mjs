@@ -39,7 +39,7 @@ function stubApp() {
   app.use(express.json())
   app.locals.adoptClickedSourceDocument = async (...args) => {
     calls.push(['adoptClickedSourceDocument', ...args])
-    throw new Error(`Project ${PROJECT} has no source checkout binding`)
+    return null
   }
   app.locals.sourceRoomDaemon = {
     submitFiles: async (name, body) => {
@@ -54,10 +54,15 @@ function stubApp() {
       })
       const git = await lifecycle.gitRepository()
       const parent = await git.head(name)
+      const previous = parent ? await git.readManifest(parent) : []
+      const replaced = new Set((body.files || []).map(file => file.path))
       const revision = await git.acceptRevision({
         project: name,
         parent,
-        files: body?.files || [],
+        files: [
+          ...previous.filter(file => !replaced.has(file.path)).map(file => ({ path: file.path, sha: file.sha256 })),
+          ...(body.files || []),
+        ],
         message: 'test clicked-file filing',
       })
       await git.advanceHead(name, revision, parent)
@@ -107,15 +112,15 @@ test('a click files the upload into the project branch and resolves that file di
   assert.equal(res.body.ok, true)
   assert.equal(res.body.kind, 'project-document')
   assert.equal(res.body.live, true)
-  assert.equal(res.body.projectPath, 'scratch/register-proposals.md')
-  assert.equal(res.body.outputFile, 'scratch/register-proposals.html')
-  assert.equal(res.body.branchAdd.path, 'scratch/register-proposals.md')
-  assert.equal(res.body.branchAdd.reused, false)
+  assert.equal(res.body.projectPath, '1791406522606-register-proposals.md')
+  assert.equal(res.body.outputFile, '1791406522606-register-proposals.html')
+  assert.equal(res.body.branchAdd.projectPath, '1791406522606-register-proposals.md')
+  assert.equal(res.body.branchAdd.added, true)
   const submitted = calls.filter(([op]) => op === 'submitFiles')
   assert.equal(submitted.length, 1, `exactly one submission: ${JSON.stringify(calls)}`)
   const [, name, body] = submitted[0]
   assert.equal(name, PROJECT)
-  assert.equal(body.files[0].path, 'scratch/register-proposals.md')
+  assert.equal(body.files[0].path, '1791406522606-register-proposals.md')
   assert.equal(body.files[0].content, '# Register proposals\n\nv1\n')
   assert.equal(body.files[0].encoding, 'utf8')
   assert.equal(body.expectedRevision, null)
@@ -150,13 +155,43 @@ test('a refused checkout submission never substitutes the older uploaded bytes',
   assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 0)
 })
 
-test('unreachable live source with an uploaded copy fails without filing the copy', async () => {
+test('a sender path outside every bound checkout files its uploaded attachment', async () => {
   const { app, calls } = stubApp()
   const upload = writeUpload('old-outline.md', '# Stale outline\n')
   const res = await postParts(app, { sourcePath: '/author/outline.md', sourceUrl: upload.url })
-  assert.equal(res.status, 500)
-  assert.match(res.body.error, /no source checkout binding/)
-  assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 0)
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(res.body.projectPath, 'old-outline.md')
+  assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 1)
+})
+
+test('distinct uploads with the same sender filename stay distinct; a re-click preserves edits', async () => {
+  const { app, calls } = stubApp()
+  const first = writeUpload('1791406522700-chat.md', '# First range\n')
+  const second = writeUpload('1791406522800-chat.md', '# Second range\n')
+  const click = upload => postParts(app, { sourcePath: 'chat.md', sourceUrl: upload.url })
+  const a = await click(first)
+  const b = await click(second)
+  assert.equal(a.status, 200, JSON.stringify(a.body))
+  assert.equal(b.status, 200, JSON.stringify(b.body))
+  assert.notEqual(a.body.projectPath, b.body.projectPath)
+  const lifecycle = await sourceLifecycleStore(PROJECT)
+  const git = await lifecycle.gitRepository()
+  const accepted = await git.head(PROJECT)
+  const files = await git.readRevisionFiles(accepted, [a.body.projectPath, b.body.projectPath])
+  assert.equal(files.get(a.body.projectPath).toString(), '# First range\n')
+  assert.equal(files.get(b.body.projectPath).toString(), '# Second range\n')
+  await app.locals.sourceRoomDaemon.submitFiles(PROJECT, {
+    files: [{ path: b.body.projectPath, content: '# Edited second range\n', encoding: 'utf8' }],
+    expectedRevision: accepted,
+  })
+  const submits = calls.filter(([op]) => op === 'submitFiles').length
+  const reopened = await click(second)
+  assert.equal(reopened.status, 200, JSON.stringify(reopened.body))
+  assert.equal(reopened.body.projectPath, b.body.projectPath)
+  assert.equal(reopened.body.branchAdd.added, false)
+  assert.equal(calls.filter(([op]) => op === 'submitFiles').length, submits)
+  const edited = await git.readRevisionFiles(await git.head(PROJECT), [b.body.projectPath])
+  assert.equal(edited.get(b.body.projectPath).toString(), '# Edited second range\n')
 })
 
 test('a stored upload path remains a legitimate static attachment', async () => {

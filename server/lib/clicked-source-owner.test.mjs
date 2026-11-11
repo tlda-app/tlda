@@ -50,13 +50,18 @@ for (const [name, options, message] of [
   ['failed membership lookup', { answers: { first: false, owner: new Error('lookup failed') } }, /lookup failed/],
   ['unknown candidate alongside an owner', { answers: { first: new Error('lookup failed'), owner: true } }, /cannot verify ownership/],
   ['owner disconnects after lookup', { disconnectAfterLookup: true }, /disconnected after ownership/],
-  ['no owner', { answers: { first: false, owner: false } }, /no bound checkout owns/],
-  ['no bindings', { answers: {} }, /no source checkout binding/],
 ]) test(`${name} refuses before any adoption`, async () => {
   const f = fixture(options)
   await assert.rejects(f.run(), message)
   assert.ok(f.calls.every(([, op]) => op !== 'adopt-document'))
 })
+for (const [name, answers] of [['no bindings', {}], ['all checkouts answered no', { first: false, second: false }]]) {
+  test(`${name} identifies an attachment without adopting a checkout file`, async () => {
+    const f = fixture({ answers })
+    assert.equal(await f.run(), null)
+    assert.ok(f.calls.every(([, operation]) => operation === 'repo-path'))
+  })
+}
 test('failed adoption stays with the owner and does not try another daemon', async () => {
   const f = fixture({ failAdopt: true })
   await assert.rejects(f.run(), /verified owner owner.*owner transport failed.*not substituted/)

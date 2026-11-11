@@ -11,7 +11,7 @@ export const ADOPTION_TIMEOUT_MS = 600_000
 
 export async function adoptClickedSourceDocument({ project, path, bindings, isConnected, send }) {
   const keys = [...new Set(bindings.map(binding => binding.daemonKey))]
-  if (!keys.length) throw Object.assign(new Error(`${project}: no source checkout binding for live file ${path}; uploaded bytes were not substituted`), { status: 409 })
+  if (!keys.length) return null
   const answers = await Promise.all(keys.map(async key => {
     try {
       if (!isConnected(key)) throw new Error('daemon disconnected')
@@ -24,7 +24,10 @@ export async function adoptClickedSourceDocument({ project, path, bindings, isCo
   if (owners.length > 1) throw Object.assign(new Error(`${project}: live file ${path} has ambiguous checkout ownership: ${owners.map(item => item.key).join(', ')}; nothing adopted`), { status: 409 })
   const failures = answers.filter(item => item.error)
   if (failures.length) throw Object.assign(new Error(`${project}: cannot verify ownership of live file ${path}: ${failures.map(item => `${item.key}: ${item.error}`).join('; ')}; uploaded bytes were not substituted`), { status: 503 })
-  if (!owners.length) throw Object.assign(new Error(`${project}: no bound checkout owns live file ${path}; uploaded bytes were not substituted`), { status: 409 })
+  // A sender's absolute attachment path need not belong to any checkout.
+  // Only a completed negative lookup permits the caller to file the upload;
+  // an unavailable or ambiguous owner above still refuses the operation.
+  if (!owners.length) return null
   const owner = owners[0]
   try {
     if (!isConnected(owner.key)) throw new Error('daemon disconnected after ownership lookup')
