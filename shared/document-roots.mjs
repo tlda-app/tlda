@@ -4,8 +4,11 @@ import { scanTexDeps } from './tex-deps.mjs'
 
 const DOCUMENT_FORMATS = new Set(['svg', 'png', 'html', 'diff', 'slides', 'markdown', 'qmd', 'pdf'])
 
-export function normalizeDocumentRoots(documentRoots, { mainFile = null, format = 'svg' } = {}) {
+export function normalizeDocumentRoots(documentRoots, { mainFile = null, format = 'svg', existing = [] } = {}) {
   const roots = Array.isArray(documentRoots) ? documentRoots : []
+  const previousFormats = new Map((Array.isArray(existing) ? existing : [])
+    .filter(root => root && typeof root.path === 'string' && DOCUMENT_FORMATS.has(root.format))
+    .map(root => [root.path.replace(/\\/g, '/').replace(/^\.?\//, ''), root.format]))
   const result = []
   const seen = new Set()
   for (const value of roots) {
@@ -13,16 +16,18 @@ export function normalizeDocumentRoots(documentRoots, { mainFile = null, format 
     if (typeof path !== 'string' || !path.trim()) continue
     const normalizedPath = path.replace(/\\/g, '/').replace(/^\.?\//, '')
     if (!normalizedPath || seen.has(normalizedPath)) continue
-    const candidateFormat = typeof value === 'object' ? value.format : format
-    const rootFormat = DOCUMENT_FORMATS.has(candidateFormat) ? candidateFormat : format
+    // A format belongs to its root. Path-only replacements retain a prior
+    // declaration; new paths derive from their own extension. The project
+    // format is only a fallback for a path whose type cannot be inferred.
+    const candidateFormat = typeof value === 'object' ? value.format : null
+    const rootFormat = DOCUMENT_FORMATS.has(candidateFormat) ? candidateFormat
+      : previousFormats.get(normalizedPath) || formatForDocumentPath(normalizedPath)
+        || (DOCUMENT_FORMATS.has(format) ? format : 'svg')
     result.push({ path: normalizedPath, format: rootFormat })
     seen.add(normalizedPath)
   }
   if (result.length === 0 && typeof mainFile === 'string' && mainFile.trim()) {
-    result.push({
-      path: mainFile.replace(/\\/g, '/').replace(/^\.?\//, ''),
-      format: DOCUMENT_FORMATS.has(format) ? format : 'svg',
-    })
+    return normalizeDocumentRoots([mainFile], { format, existing })
   }
   return result
 }
@@ -222,9 +227,7 @@ export async function documentRootsIn(files, read, { roots = files } = {}) {
     }
   }
 
-  return candidates
-    .filter(file => reached.has(file) && !included.has(file))
-    .map(file => ({ path: file, format: DOCUMENT_EXTENSION_FORMATS.get(path.extname(file).toLowerCase()) }))
+  return normalizeDocumentRoots(candidates.filter(file => reached.has(file) && !included.has(file)))
 }
 
 

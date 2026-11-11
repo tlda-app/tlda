@@ -301,6 +301,21 @@ try {
   ok('the relink sends the unchanged typed declaration', JSON.stringify(relinkRequests.at(-1)?.documentRoots) === JSON.stringify(mixedBefore.documentRoots), JSON.stringify(relinkRequests.at(-1)))
   ok('the relink sends its current base', JSON.stringify(relinkRequests.at(-1)?.expectedDocumentRoots) === JSON.stringify(mixedBefore.documentRoots), JSON.stringify(relinkRequests.at(-1)))
   ok('the stored Markdown note remains Markdown', (await roots()).join(', ') === 'deck.qmd:qmd, notes.md:markdown', (await roots()).join(', '))
+
+  console.log('\nan explicit mixed replacement preserves existing types and infers the new note independently')
+  writeFileSync(join(authorRepo, 'new.markdown'), '# Another note\n')
+  const explicitBefore = await fetch(`${serverUrl}/api/projects/${projectName}`).then(r => r.json())
+  const explicitRequestsBefore = relinkRequests.length
+  const explicitMixed = await runCli(['project', 'link', projectName, 'deck.qmd', 'notes.md', 'new.markdown'])
+  ok('the explicit mixed relink succeeds', explicitMixed.status === 0, `${explicitMixed.stdout}\n${explicitMixed.stderr}`)
+  ok('the CLI submitted the explicit replacement', relinkRequests.length === explicitRequestsBefore + 1)
+  ok('the replacement supplies its current base', JSON.stringify(relinkRequests.at(-1)?.expectedDocumentRoots) === JSON.stringify(explicitBefore.documentRoots), JSON.stringify(relinkRequests.at(-1)))
+  ok('the request formats both notes as Markdown', JSON.stringify(relinkRequests.at(-1)?.documentRoots) === JSON.stringify([
+    { path: 'deck.qmd', format: 'qmd' },
+    { path: 'notes.md', format: 'markdown' },
+    { path: 'new.markdown', format: 'markdown' },
+  ]), JSON.stringify(relinkRequests.at(-1)))
+  ok('the stored mixed replacement keeps both note formats', (await roots()).join(', ') === 'deck.qmd:qmd, notes.md:markdown, new.markdown:markdown', (await roots()).join(', '))
 } finally {
   await new Promise(res => server.close(res))
   await new Promise(res => daemon.close(res))

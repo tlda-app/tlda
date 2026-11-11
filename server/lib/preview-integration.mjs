@@ -23,6 +23,7 @@ import { createHash } from 'node:crypto'
 import lockfile from 'proper-lockfile'
 import { atomicWrite } from '../../shared/atomic-write.mjs'
 import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
+import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { bookItemProjectName } from '../../shared/quarto-project-config.mjs'
 import { linkBookOffLoop, retainedLessonOutputs } from './book-link.mjs'
 import { describeArtifactMiss, listRootArtifacts, retainedArtifact } from './build-artifacts.mjs'
@@ -361,8 +362,7 @@ function integrationManifestEntry({ pages, spec, contentTime }) {
     title: 'Prediction, Inference, and Causality I',
     mainFile: 'index.qmd',
     format: 'qmd',
-    documentRoots: [...(spec.documents || []), ...(spec.decks || [])]
-      .map(path => ({ path, format: /\.md$/i.test(path) && !/\.qmd$/i.test(path) ? 'markdown' : 'qmd' })),
+    documentRoots: normalizeDocumentRoots([...(spec.documents || []), ...(spec.decks || [])]),
     pages: pages.length,
     pageFiles,
     classSiteUrl: 'https://qtm285.github.io/static',

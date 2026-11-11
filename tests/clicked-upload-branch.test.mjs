@@ -498,6 +498,38 @@ for (const order of ['upload-first', 'checkout-first']) {
   })
 }
 
+test('path-only server relink retains a mixed declaration and infers new roots by their own types', async t => {
+  const { readProject, updateProject } = await import('../server/lib/project-store.mjs')
+  const name = 'mixed-root-relink'
+  const existing = [
+    { path: 'deck.qmd', format: 'qmd' },
+    { path: 'notes.md', format: 'markdown' },
+    { path: 'quarto.md', format: 'qmd' },
+  ]
+  createProject({ name, mainFile: 'deck.qmd', format: 'qmd', documentRoots: existing })
+  const { app } = stubApp()
+  const server = await new Promise(resolve => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s))
+  })
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, relink: true, mainFile: 'deck.qmd', format: 'qmd',
+      documentRoots: ['deck.qmd', 'notes.md', 'quarto.md', 'new.markdown'], expectedDocumentRoots: existing }),
+  })
+  const body = await response.json()
+  assert.equal(response.status, 200, JSON.stringify(body))
+  const expected = [...existing, { path: 'new.markdown', format: 'markdown' }]
+  assert.deepEqual(body.documentRoots, expected)
+  assert.deepEqual((await readProject(name)).documentRoots, expected)
+
+  // The generic physical writer obeys the same rule even without the route.
+  const updated = await updateProject(name, { documentRoots: [...expected.map(root => root.path), 'paper.tex'] })
+  assert.deepEqual(updated.documentRoots, [...expected, { path: 'paper.tex', format: 'svg' }])
+  const created = createProject({ name: 'mixed-root-create', mainFile: 'deck.qmd', format: 'qmd', documentRoots: ['deck.qmd', 'notes.md'] })
+  assert.deepEqual(created.documentRoots, existing.slice(0, 2))
+})
+
 test.after(async () => {
   await closeProjectStore()
   rmSync(root, { recursive: true, force: true })

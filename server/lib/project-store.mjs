@@ -254,7 +254,7 @@ export async function addProjectDocumentRoot(name, path) {
     const roots = normalizeDocumentRoots(project.documentRoots, project)
     if (roots.some(root => root.path === normalized)) return project
     return updateProject(name, {
-      documentRoots: [...roots, { path: normalized, format }],
+      documentRoots: normalizeDocumentRoots([...roots, normalized]),
     }, { expected: { documentRoots: project.documentRoots, mainFile: project.mainFile, format: project.format } })
   })
 }

@@ -1548,11 +1548,10 @@ async function cmdCreate() {
     format = formatForDocumentPath(mainArg)
     if (format) console.log(dim(`  Inferred format: ${format} (from --main ${mainArg})`))
   }
-  const inferDocumentRootFormat = path => format || formatForDocumentPath(path) || 'svg'
   const projectDocumentRoots = documentRootsToDeclare({
     supplied: rootArgs.length ? normalizeDocumentRoots(
-      documentRoots.map(path => ({ path, format: inferDocumentRootFormat(path) })),
-      { mainFile: mainArg, format: format || 'svg' },
+      documentRoots,
+      { mainFile: mainArg, format: format || 'svg', existing: relinkBase?.documentRoots },
     ) : [],
     existing: existingRecord?.documentRoots,
     mainFile: mainArg,

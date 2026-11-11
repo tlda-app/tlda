@@ -16,7 +16,38 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { documentRootsIn, formatForDocumentPath } from './document-roots.mjs'
+import { documentRootsIn, formatForDocumentPath, normalizeDocumentRoots } from './document-roots.mjs'
+
+test('path-only replacement retains existing formats and infers each new root independently', () => {
+  const existing = [
+    { path: 'deck.qmd', format: 'qmd' },
+    { path: 'notes.md', format: 'markdown' },
+    { path: 'quarto.md', format: 'qmd' },
+    { path: 'slides.html', format: 'slides' },
+  ]
+  assert.deepEqual(normalizeDocumentRoots(
+    ['./deck.qmd', 'notes.md', 'quarto.md', 'slides.html', 'new.markdown', 'paper.tex', 'article.pdf'],
+    { format: 'qmd', existing },
+  ), [
+    ...existing,
+    { path: 'new.markdown', format: 'markdown' },
+    { path: 'paper.tex', format: 'svg' },
+    { path: 'article.pdf', format: 'pdf' },
+  ])
+})
+
+test('new root types do not inherit a project format, while explicit root formats remain authoritative', () => {
+  assert.deepEqual(normalizeDocumentRoots(['deck.qmd', 'notes.md'], { format: 'qmd' }), [
+    { path: 'deck.qmd', format: 'qmd' },
+    { path: 'notes.md', format: 'markdown' },
+  ])
+  assert.deepEqual(normalizeDocumentRoots([], { mainFile: 'notes.md', format: 'qmd' }), [
+    { path: 'notes.md', format: 'markdown' },
+  ])
+  assert.deepEqual(normalizeDocumentRoots([{ path: 'notes.md', format: 'qmd' }], {
+    existing: [{ path: 'notes.md', format: 'markdown' }],
+  }), [{ path: 'notes.md', format: 'qmd' }])
+})
 
 test('declared entry points restrict reads to their transitive include closure', async () => {
   const tree = {

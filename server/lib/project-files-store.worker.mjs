@@ -10,6 +10,7 @@ import BM25Vectorizer from 'wink-nlp/utilities/bm25-vectorizer.js'
 import winkIts from 'wink-nlp/src/its.js'
 
 import { normalizeSourceManifest, sourceManifestContext } from '../../shared/source-manifest.mjs'
+import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { resolveContainedPath } from './path-containment.mjs'
 import { documentBlocks, documentPassages } from '../../shared/document-passages.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
@@ -562,7 +563,10 @@ function updateProject(projectName, updates, condition = null) {
       throw new Error(`${projectName}: ${field} changed while its book action was pending; project metadata was preserved`)
     }
   }
-  Object.assign(project, updates)
+  const documentRoots = Object.hasOwn(updates, 'documentRoots')
+    ? normalizeDocumentRoots(updates.documentRoots, { existing: project.documentRoots })
+    : null
+  Object.assign(project, updates, documentRoots ? { documentRoots } : {})
   delete project.parentProject
   writeFileSync(join(projectsDir, projectName, 'project.json'), JSON.stringify(project, null, 2))
   return project

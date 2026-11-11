@@ -8,6 +8,7 @@ import { createRemoteGitBridge } from './remote-git-bridge.mjs'
 import { historySeedRef } from '../shared/history-seed-ref.mjs'
 import { createGitRemotes } from '../shared/git-remotes.mjs'
 import { nearestEnclosingProjects } from '../shared/project-picker.mjs'
+import { normalizeDocumentRoots } from '../shared/document-roots.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { createSourceTimingLog } from '../shared/source-timing-log.mjs'
 import { createStagedIndexWatcher } from './staged-index-watcher.mjs'
@@ -1607,7 +1608,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         }
         bindSource(project, item.sourceDir, { documentRoots: declared })
       } else if (roots.length && !roots.some(root => (root.path || root) === tracked.path)) {
-        bindSource(project, item.sourceDir, { documentRoots: [...roots, { path: tracked.path, format: 'markdown' }] })
+        bindSource(project, item.sourceDir, { documentRoots: normalizeDocumentRoots([...roots, tracked.path]) })
       }
       // A staged addition outside the old closure has no watcher event. The
       // click must submit it explicitly and return that transaction's result.
