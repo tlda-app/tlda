@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { stopEventPropagation, useValue, type Editor } from 'tldraw'
 import { slideIframe } from './deckNavHandshake'
-import rLogo from './assets/r-logo.svg'
 import './DeckRConsole.css'
+
+const rLogo = new URL('./assets/r-logo.svg', import.meta.url).href
 
 type SlideBox = { x: number; y: number; width: number; height: number; shapeId: string }
 type RCapture = { output: Array<{ type: string; data: unknown }>; images: ImageBitmap[] }
@@ -43,7 +44,7 @@ export function DeckRConsole({ editor, boxes }: { editor: Editor; boxes: SlideBo
   // These are canvas coordinates projected through the main camera. Neither
   // opening nor typing changes the camera, the slide, or any other shape.
   const positions = useValue('deck-r-console-positions', () => {
-    const z = editor.getZoomLevel()
+    const z = editor.getCamera().z
     const at = (x: number, y: number) => {
       const point = editor.pageToScreen({ x, y })
       return { left: point.x, top: point.y, transform: `scale(${z})` }
