@@ -30,7 +30,7 @@ import { requireTeachingOperation, teachingOverrideFromRequest } from '../../sha
 import { RESOLVED_UPLOAD_DIR } from './fleet.mjs'
 import { roomAccessFor } from '../lib/room-access.mjs'
 import {
-  createProject, readProject, updateProject, listProjects,
+  createProject, readProject, updateProject, listProjects, addProjectDocumentRoot,
   readProjectMeta,
   listSourceFiles, hashSourceFiles, readSourceFileAsync, readSourceFileBytesAsync, writeSourceFileAsync, deleteSourceFileAsync, readBuildLogAsync, buildLogModifiedAsync, sourceDir as getSourceDir, outputDir as getOutputDir,
   extractBuildErrors, extractPipelineWarningsAsync, getProjectsDir, projectDir as getProjectDir,
@@ -555,25 +555,28 @@ router.post('/', requireOperatorWrite, async (req, res) => {
       return res.json({ ...project, restored: true })
     }
     if (existing) {
-      const relinkedFormat = format || formatForDocumentPath(mainFile) || undefined
-      const project = await updateProject(name, {
-        ...(mainFile ? { mainFile } : {}),
-        ...(relinkedFormat ? { format: relinkedFormat } : {}),
-        // The source format, renderer and document format on the record are
-        // what the build routes by, and they outrank `format` when present. A
-        // project first linked as markdown keeps building as markdown after a
-        // relink to a .qmd unless they are cleared so they derive from the new
-        // format again; the next build writes them back.
-        ...(relinkedFormat ? { sourceFormat: null, renderer: null, documentFormat: null, renderedFormat: null } : {}),
-        documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format: relinkedFormat }),
+      const { project, removedRoots } = await serializeProjectStoreOperation(name, async () => {
+        const current = await readProject(name)
+        if (!current) throw new Error(`Project ${name} disappeared while relinking`)
+        const relinkedFormat = format || formatForDocumentPath(mainFile) || undefined
+        const project = await updateProject(name, {
+          ...(mainFile ? { mainFile } : {}),
+          ...(relinkedFormat ? { format: relinkedFormat } : {}),
+          // The source format, renderer and document format on the record are
+          // what the build routes by, and they outrank `format` when present. A
+          // project first linked as markdown keeps building as markdown after a
+          // relink to a .qmd unless they are cleared so they derive from the new
+          // format again; the next build writes them back.
+          ...(relinkedFormat ? { sourceFormat: null, renderer: null, documentFormat: null, renderedFormat: null } : {}),
+          documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format: relinkedFormat }),
+        }, { expected: { documentRoots: current.documentRoots, mainFile: current.mainFile, format: current.format } })
+        // Explicit relinking still replaces the selection, including removals.
+        const kept = new Set((project.documentRoots || []).map(root => typeof root === 'string' ? root : root?.path))
+        const removedRoots = (current.documentRoots || [])
+          .map(root => typeof root === 'string' ? root : root?.path)
+          .filter(path => path && !kept.has(path))
+        return { project, removedRoots }
       })
-      // What the relink took out, so the caller can say so: the roots are
-      // replaced by the ones named, and a root that is no longer named stops
-      // syncing without anything else reporting it.
-      const kept = new Set((project.documentRoots || []).map(root => typeof root === 'string' ? root : root?.path))
-      const removedRoots = (existing.documentRoots || [])
-        .map(root => typeof root === 'string' ? root : root?.path)
-        .filter(path => path && !kept.has(path))
       emitGlobalEvent('project-changed', { name })
       return res.status(200).json({ ...project, relinked: true, removedRoots })
     }
@@ -870,6 +873,11 @@ export async function waitForServedDocument(name, projectPath, outputFile, revis
     if (contains) {
       const project = await readProject(name)
       if (project) {
+        const declared = normalizeDocumentRoots(project.documentRoots, project)
+        if (!declared.some(root => root.path === projectPath)
+          && await access(join(srcDir, projectPath)).then(() => true, () => false)) {
+          throw Object.assign(new Error(`${name}: accepted Markdown file ${projectPath} exists in project source but is missing its declared document root (source revision ${head}); the document cannot be opened`), { status: 409 })
+        }
         const columns = await listLazyMarkdownColumns(name, { project, srcDir, outputFile })
         const column = columns.find(item => item.file === outputFile)
           || (project.format === 'markdown'
@@ -928,17 +936,10 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
         : await findAcceptedBranchMarkdown(name, req.body?.sourcePath)
     const projectPath = local?.path || filed.projectPath
     if (filed) {
-      // The filed upload or accepted branch markdown is a project document. Declare it
-      // through the same metadata writer before the reader looks within the declared closure.
-      await serializeProjectStoreOperation(name, async () => {
-        const project = await readProject(name)
-        if (!project) throw new Error(`Project ${name} disappeared while filing ${projectPath}`)
-        const roots = normalizeDocumentRoots(project.documentRoots, project)
-        if (roots.some(root => root.path === projectPath)) return
-        await updateProject(name, {
-          documentRoots: [...roots, { path: projectPath, format: 'markdown' }],
-        }, { expected: { documentRoots: project.documentRoots, mainFile: project.mainFile, format: project.format } })
-      })
+      // Checkout adoption declares its document through the owning daemon.
+      // Filed uploads need the same membership before the viewer resolves them,
+      // including re-clicks of files accepted before they were declared.
+      await addProjectDocumentRoot(name, projectPath)
     }
     const outputFile = markdownColumnFileForSource(projectPath)
     const servedColumn = await waitForServedDocument(name, projectPath, outputFile, local?.revision || filed?.revision)
@@ -1364,6 +1365,17 @@ router.get('/:name/document-roots', requireRead, async (req, res) => {
     res.json({ documentRoots: await projectDocumentRoots(req.params.name) })
   } catch (e) {
     res.status(500).json({ error: `Could not read the source tree for "${req.params.name}": ${e.message}` })
+  }
+})
+
+// Adoption is additive; explicit relinking above still replaces the selection.
+router.post('/:name/document-roots', requireOperatorWrite, async (req, res) => {
+  try {
+    const project = await addProjectDocumentRoot(req.params.name, req.body?.path)
+    emitGlobalEvent('project-changed', { name: project.name })
+    res.json({ documentRoots: project.documentRoots })
+  } catch (error) {
+    res.status(error.status || 409).json({ error: error.message })
   }
 })
 

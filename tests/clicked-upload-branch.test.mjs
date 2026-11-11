@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -153,6 +154,19 @@ test('a refused checkout submission never substitutes the older uploaded bytes',
   assert.equal(res.status, 500)
   assert.match(res.body.error, /WrongHead/)
   assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 0)
+})
+
+test('an accepted file with a missing declaration refuses before waiting for its viewer', { timeout: 10000 }, async () => {
+  const { app } = stubApp()
+  app.locals.adoptClickedSourceDocument = async name => {
+    const submitted = await app.locals.sourceRoomDaemon.submitFiles(name, {
+      files: [{ path: 'undeclared.md', content: '# Accepted but undeclared\n' }],
+    })
+    return { tracked: true, path: 'undeclared.md', submission: { ok: true, revision: submitted.body.revision } }
+  }
+  const res = await postParts(app, { sourcePath: '/author/undeclared.md' })
+  assert.equal(res.status, 409, JSON.stringify(res.body))
+  assert.match(res.body.error, /undeclared\.md.*exists.*missing.*document root/i)
 })
 
 test('a sender path outside every bound checkout files its uploaded attachment', async () => {
@@ -389,6 +403,91 @@ test('a project-relative file already in the accepted source is declared as it s
     server.close()
   }
 })
+
+for (const order of ['upload-first', 'checkout-first']) {
+  test(`overlapping upload and checkout adoption preserve both roots: ${order}`, { timeout: 30000 }, async t => {
+    const { readProject } = await import('../server/lib/project-store.mjs')
+    const { createGitSyncManager } = await import('../daemon/git-sync-manager.mjs')
+    const name = `clicked-${order}`
+    const initialRoots = [{ path: 'main.qmd', format: 'qmd' }]
+    createProject({ name, mainFile: 'main.qmd', format: 'qmd', documentRoots: initialRoots })
+    writeFileSync(join(projectsDir, name, 'source', 'main.qmd'), '# Main\n')
+    const checkout = join(root, name)
+    const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe' })
+    git('init', '-b', 'main', checkout)
+    writeFileSync(join(checkout, 'main.qmd'), '# Main\n')
+    git('-C', checkout, 'add', '.')
+    git('-C', checkout, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'base')
+    writeFileSync(join(checkout, 'adopted.md'), '# Adopted\n')
+    const { app } = stubApp()
+    const server = await new Promise(resolve => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s))
+    })
+    t.after(() => { server.closeAllConnections(); server.close() })
+    const post = async (path, body) => {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects${path}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      })
+      const result = await response.json()
+      assert.equal(response.status, 200, JSON.stringify(result))
+      return result
+    }
+    const entered = Promise.withResolvers()
+    const resume = Promise.withResolvers()
+    t.after(() => resume.resolve())
+    const manager = createGitSyncManager({
+      bindingsFile: join(root, `${name}-bindings.json`), daemonId: name, server: 'http://unused.test',
+      log: { info() {}, warn() {}, error() {} }, watch: () => ({ on() {}, close() {} }),
+      addDocumentRoot: async request => {
+        assert.deepEqual(request, { project: name, path: 'adopted.md' }, 'adoption sends no stale root list')
+        if (order === 'upload-first') { entered.resolve(); await resume.promise }
+        const result = await post(`/${name}/document-roots`, { path: request.path })
+        return result.documentRoots
+      },
+      createProjectSync: () => ({
+        members: async () => [], watchedMembers: async () => [], recover: async () => ({ ok: true }),
+        editClusterSettled: async () => ({ ok: true, status: 'equal-tree', revision: null }),
+        submitCurrent: async () => ({ ok: true, revision: null }), fetchHead: async () => null,
+        standOnWorkBranch: async () => ({ ok: true }), setDocumentRoots() {},
+      }),
+    })
+    t.after(() => manager.closeAll())
+    // Both orders start with the same old checkout binding, before the upload.
+    manager.bindSource(name, checkout, { documentRoots: initialRoots })
+    const adopt = () => manager.remoteOperation(name, 'adopt-document', { path: join(checkout, 'adopted.md') })
+    const upload = writeUpload(`${name}-upload.md`, '# Uploaded\n')
+    const clickUpload = () => post(`/${name}/parts`, { sourcePath: upload.abs, sourceUrl: upload.url })
+    let filed
+    if (order === 'upload-first') {
+      const adopting = adopt()
+      await entered.promise
+      filed = await clickUpload()
+      resume.resolve()
+      await adopting
+    } else {
+      const submitFiles = app.locals.sourceRoomDaemon.submitFiles
+      app.locals.sourceRoomDaemon.submitFiles = async (...args) => {
+        entered.resolve()
+        await resume.promise
+        return submitFiles(...args)
+      }
+      const filing = clickUpload()
+      await entered.promise
+      await adopt()
+      resume.resolve()
+      filed = await filing
+    }
+    const roots = (await readProject(name)).documentRoots
+    assert.deepEqual(roots.map(root => root.path).sort(), ['main.qmd', 'adopted.md', filed.projectPath].sort())
+    await adopt()
+    assert.deepEqual((await readProject(name)).documentRoots, roots, 'adoption re-click retains the upload')
+
+    // Explicit relinking is still a replacement, unlike a clicked addition.
+    const relinked = await post('', { name, relink: true, mainFile: 'main.qmd', format: 'qmd', documentRoots: initialRoots })
+    assert.deepEqual(relinked.documentRoots, initialRoots)
+    assert.deepEqual(relinked.removedRoots.sort(), ['adopted.md', filed.projectPath].sort())
+  })
+}
 
 test.after(async () => {
   await closeProjectStore()

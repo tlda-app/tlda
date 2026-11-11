@@ -823,8 +823,8 @@ const sourceSync = createGitSyncManager({
   },
   // The server's record is the authority for a project's documents, so a
   // root the daemon adds (the in-app adopt click) is written there first.
-  declareDocumentRoots: async ({ project, documentRoots }) => {
-    const record = await daemonApi('POST', '/api/projects', { name: project, relink: true, documentRoots })
+  addDocumentRoot: async ({ project, path }) => {
+    const record = await daemonApi('POST', `/api/projects/${encodeURIComponent(project)}/document-roots`, { path })
     return record?.documentRoots || null
   },
   // A notice with no state: this checkout's sync state may have changed, so

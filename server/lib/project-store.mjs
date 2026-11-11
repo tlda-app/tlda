@@ -240,6 +240,25 @@ export async function updateProject(name, updates, condition = null) {
   return sharedProject
 }
 
+// Clicked checkout documents and filed uploads add one member to the current
+// declaration. Neither caller may replace it with a list read before the click.
+export async function addProjectDocumentRoot(name, path) {
+  const normalized = typeof path === 'string' ? path.replace(/\\/g, '/').replace(/^\.\//, '') : ''
+  const format = formatForDocumentPath(normalized)
+  if (!format || normalized.startsWith('/') || normalized.split('/').includes('..')) {
+    throw Object.assign(new Error(`${name}: invalid project document path ${JSON.stringify(path)}`), { status: 400 })
+  }
+  return serializeProjectStoreOperation(name, async () => {
+    const project = await readProject(name)
+    if (!project) throw Object.assign(new Error(`Project ${name} not found`), { status: 404 })
+    const roots = normalizeDocumentRoots(project.documentRoots, project)
+    if (roots.some(root => root.path === normalized)) return project
+    return updateProject(name, {
+      documentRoots: [...roots, { path: normalized, format }],
+    }, { expected: { documentRoots: project.documentRoots, mainFile: project.mainFile, format: project.format } })
+  })
+}
+
 /**
  * Snapshot the mutable source-transaction surfaces. The returned transaction
  * must be committed or rolled back exactly once. Rollback is deliberately not

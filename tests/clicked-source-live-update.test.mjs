@@ -12,7 +12,7 @@ writeFileSync(join(process.env.TLDA_CONFIG_DIR, 'server.yaml'), `uploadDir: ${JS
 const express = (await import('express')).default
 const { createGitSyncManager } = await import('../daemon/git-sync-manager.mjs')
 const { adoptClickedSourceDocument } = await import('../server/lib/clicked-source-owner.mjs')
-const { initProjectStore, closeProjectStore, createProject, sourceLifecycleStore } = await import('../server/lib/project-store.mjs')
+const { initProjectStore, closeProjectStore, createProject, sourceLifecycleStore, readProject } = await import('../server/lib/project-store.mjs')
 const { publishBuildInstance } = await import('../server/lib/build-dispatch.mjs')
 const { initSyncRooms, closeAllRooms, putShape, getRecord } = await import('../server/lib/sync-rooms.mjs')
 const { markdownDocumentColumnForOutputFile } = await import('../server/lib/document-columns.mjs')
@@ -49,6 +49,14 @@ test('nonowner-first click adopts the original file and native edits refresh its
       bindingsFile: join(root, 'bindings.json'), daemonId: 'owner', server: 'http://unused.test',
       remoteUrlFor: () => repository.gitDir, quietMs: 30, recoverySweepMs: 60000,
       log: { info() {}, warn(x) { warnings.push(String(x)) }, error(x) { warnings.push(String(x)) } },
+      addDocumentRoot: async ({ project, path }) => {
+        const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects/${project}/document-roots`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }),
+        })
+        const result = await response.json()
+        assert.equal(response.status, 200, JSON.stringify(result))
+        return result.documentRoots
+      },
       onProposalSubmitted: async ({ revision }) => {
         const instance = join(root, `instance-${++seq}`)
         mkdirSync(join(instance, 'source'), { recursive: true })
@@ -91,6 +99,7 @@ test('nonowner-first click adopts the original file and native edits refresh its
     assert.equal(body.projectPath, 'outline.md')
     assert.equal(body.title, 'Shared outline')
     assert.equal(body.live, true)
+    assert.deepEqual((await readProject('paper')).documentRoots.map(root => root.path), ['main.md', 'outline.md'])
     assert.deepEqual(calls, [['nonowner', 'repo-path'], ['owner', 'repo-path'], ['owner', 'adopt-document']])
     assert.equal(git(checkout, 'ls-files', 'outline.md'), 'outline.md')
     const source = join(projects, 'paper', 'source', 'outline.md')

@@ -128,7 +128,7 @@ export function describeRecoveryProbeFailure({ project, sourceDir, error, observ
     + `(recovery probe failed at ${when}): ${detail}`
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncChanged = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, declareDocumentRoots = null, resolveProposalActor = null, preserveAcceptedBuildTree = false, automaticEdits = true, recoveryOperation = 'unknown', syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncChanged = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, addDocumentRoot = null, resolveProposalActor = null, preserveAcceptedBuildTree = false, automaticEdits = true, recoveryOperation = 'unknown', syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
   const recordSourceTiming = createSourceTimingLog(log)
 
@@ -1598,12 +1598,16 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       // Writing only the binding left the two disagreeing, and the next
       // metadata refresh would have taken the adopted document away again.
       const roots = record(project).documentRoots || []
-      if (roots.length && !roots.some(root => (root.path || root) === tracked.path)) {
-        const wanted = [...roots, { path: tracked.path, format: 'markdown' }]
-        const declared = typeof declareDocumentRoots === 'function'
-          ? await declareDocumentRoots({ project, documentRoots: wanted })
-          : null
-        bindSource(project, item.sourceDir, { documentRoots: Array.isArray(declared) && declared.length ? declared : wanted })
+      if (typeof addDocumentRoot === 'function') {
+        // Send the addition, never this daemon's possibly stale full list.
+        // Re-clicks also refresh the binding from the current server record.
+        const declared = await addDocumentRoot({ project, path: tracked.path })
+        if (!Array.isArray(declared) || !declared.some(root => (root.path || root) === tracked.path)) {
+          throw new Error(`${project}: document addition did not confirm ${tracked.path}`)
+        }
+        bindSource(project, item.sourceDir, { documentRoots: declared })
+      } else if (roots.length && !roots.some(root => (root.path || root) === tracked.path)) {
+        bindSource(project, item.sourceDir, { documentRoots: [...roots, { path: tracked.path, format: 'markdown' }] })
       }
       // A staged addition outside the old closure has no watcher event. The
       // click must submit it explicitly and return that transaction's result.
