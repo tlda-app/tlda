@@ -1234,9 +1234,18 @@ export function createSourceRoomDaemon({
 
   function resumeOrdinarySubmission(room) {
     if (!room.submission || room.blocked || room.writeError || room.guardedPending) return
+    // Only what someone asked to send goes on being sent. Text typed and not
+    // yet sent stays held through an accepted change, as it does through a
+    // restart: re-arming it here published an edit the person had chosen to
+    // keep until they said so.
+    const asked = room.flushWanted || ['submitting', 'retry_wait', 'queued'].includes(room.submission.state)
     const value = roomValue(room)
     if (room.submission.content !== value.text || (room.submission.workingPresent ?? true) !== value.present) {
       room.submission = newSubmission(room)
+    }
+    if (!asked) {
+      persistRoom(room)
+      return
     }
     if (room.submission.state === 'submitting') room.submission.state = 'retry_wait'
     room.queued = true

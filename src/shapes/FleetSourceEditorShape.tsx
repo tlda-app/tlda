@@ -742,6 +742,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const [offscreenRight, setOffscreenRight] = useState(0)
   // A Cmd-click that names another file waits here for that file to load.
   const pendingJumpRef = useRef<SourceJump | null>(null)
+  // A send asked for while the room was unreachable, owed on reconnect.
+  const flushOwedRef = useRef(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const cmHostRef = useRef<HTMLDivElement>(null)
   const cmViewRef = useRef<EditorView | null>(null)
@@ -1436,9 +1438,11 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   }
   const flushSourceRoom = () => {
     if (!sourceRoomSocketRef.current?.send(JSON.stringify({ type: 'flush' }))) {
+      flushOwedRef.current = true
       showSourceRoomDisconnected()
       return
     }
+    flushOwedRef.current = false
     setStatus('syncing')
     setStatusText('Syncing...')
   }
@@ -1710,7 +1714,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
                 // Exchange its missing state after merging the room snapshot;
                 // replacing the buffer here would lose local work and undo.
                 socket.send(JSON.stringify({ type: 'update', update: uint8ToBase64(Y.encodeStateAsUpdate(ydoc, serverVector)) }))
-                flushSourceRoom()
+                // Reconnecting is not a request to build. Send only the flush
+                // the person asked for while the connection was down.
+                if (flushOwedRef.current) flushSourceRoom()
               }
             })
           },
