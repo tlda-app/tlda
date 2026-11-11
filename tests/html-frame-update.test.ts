@@ -298,3 +298,37 @@ test('onStaging ends, naming the frame it started for, when the replacement fail
     assert.deepEqual(said.slice(4), [[true, visible], [false, visible]], 'disposed')
   } finally { dom.window.close() }
 })
+
+test('beforeTarget is awaited inside the preparation, before the outgoing frame\'s place is read; a newer build meanwhile supersedes', async () => {
+  const dom = new JSDOM('<div id="host"></div>', { url: 'https://example.test/' })
+  const host = dom.window.document.getElementById('host')!
+  const events: string[] = []
+  let release!: () => void
+  const controller = createHtmlFrameController(host, {
+    onCommit: () => events.push('commit'), onError: () => {}, isFailed: () => false,
+    onStaging: preparing => events.push(preparing ? 'preparing' : 'prepared'),
+    beforeTarget: outgoing => { events.push(`wait ${outgoing === visible}`); return new Promise<void>(resolve => { release = resolve }) },
+    address: () => { events.push('read'); return null },
+  })
+  let visible: HTMLIFrameElement | null = null
+  try {
+    const first = controller.setUrl('/doc?_tldaReload=1')
+    visible = host.lastElementChild as HTMLIFrameElement
+    visible.dispatchEvent(new dom.window.Event('load')); await first
+    events.length = 0
+    const second = controller.setUrl('/doc?_tldaReload=2')
+    ;(host.lastElementChild as HTMLIFrameElement).dispatchEvent(new dom.window.Event('load'))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.deepEqual(events, ['preparing', 'wait true'], 'waiting, inside the preparation, before any read')
+    // A newer build arrives while it waits: the older one is set aside and reads nothing.
+    const third = controller.setUrl('/doc?_tldaReload=3')
+    release()
+    await second
+    assert.ok(!events.includes('read') || events.indexOf('read') > events.lastIndexOf('wait true'))
+    ;(host.lastElementChild as HTMLIFrameElement).dispatchEvent(new dom.window.Event('load'))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    release()
+    await third
+    assert.deepEqual(events, ['preparing', 'wait true', 'prepared', 'preparing', 'wait true', 'read', 'prepared', 'commit'])
+  } finally { controller.dispose(); dom.window.close() }
+})

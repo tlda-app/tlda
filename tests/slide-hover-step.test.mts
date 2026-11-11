@@ -63,18 +63,9 @@ function fakeFrame(html: string, loadMarkerMs: number, latencyMs = 0) {
   const doc = new JSDOM(`<body>${html}</body>`).window.document
   const pages = () => Array.from(doc.querySelectorAll('section'))
   const address = (section: Element) => ({ h: Number(section.getAttribute('data-index-h')), v: Number(section.getAttribute('data-index-v')) })
-  const state = { current: pages()[0], command: null as string | null }
+  const state = { current: pages()[0], command: null as string | null, hold: false, held: [] as Array<() => void> }
   const shown = () => state.current.querySelectorAll('.fragment.visible').length
   const contentWindow = {
-    // The bridge's listener, reached directly (same origin): carried out in this task.
-    MessageEvent: dom.window.MessageEvent,
-    dispatchEvent(event: MessageEvent) {
-      const message = event.data as Record<string, unknown>
-      sent.push(message)
-      state.command = typeof message.requestId === 'string' ? message.requestId : null
-      try { carryOut(message) } finally { state.command = null }
-      return true
-    },
     Reveal: {
       getCurrentSlide: () => state.current,
       getIndices: (slide?: Element) => slide ? address(slide) : { h: pages().indexOf(state.current), v: 0 },
@@ -91,7 +82,10 @@ function fakeFrame(html: string, loadMarkerMs: number, latencyMs = 0) {
   const post = (requestId: string | null, cause: string | null = requestId) => {
     const at = address(state.current)
     const data = { type: 'tlda-fragment-state', shapeId: 'deck', requestId, cause, indexh: at.h, indexv: at.v, current: shown() }
-    setTimeout(() => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source: contentWindow as unknown as Window })), 0)
+    const deliver = () => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source: contentWindow as unknown as Window }))
+    // Held: a report still in flight.
+    if (state.hold) state.held.push(deliver)
+    else setTimeout(deliver, 0)
   }
   const revealEvent = () => post(null, state.command)
   const stepTo = (count: number) => {
@@ -121,6 +115,8 @@ function fakeFrame(html: string, loadMarkerMs: number, latencyMs = 0) {
     loaded() { setTimeout(() => post(null, 'tlda-frame-load'), loadMarkerMs) },
     // The reader stepping inside the frame: Reveal's events, under no command.
     readerSteps: (count: number) => stepTo(count),
+    holdReports: () => { state.hold = true },
+    releaseReports: () => { state.hold = false; for (const deliver of state.held.splice(0)) setTimeout(deliver, 0) },
     at: () => ({ id: state.current.id, ...address(state.current), current: shown() }),
   }
 }
@@ -134,7 +130,8 @@ dom.window.addEventListener('message', (event: MessageEvent) => {
   const data = event.data
   const frame = htmlIframeElements.get('deck')
   if (data?.type !== 'tlda-fragment-state' || !frame || event.source !== frame.contentWindow) return
-  const back = place.noteDeckFragmentReport('deck', { indexh: data.indexh, indexv: data.indexv, current: data.current }, true)
+  const cause = !('cause' in data) ? undefined : typeof data.cause === 'string' ? data.cause : null
+  const back = place.noteDeckFragmentReport('deck', event.source as unknown as Window, { indexh: data.indexh, indexv: data.indexv, current: data.current }, true, cause)
   if (back) frame.contentWindow?.postMessage({ type: 'tlda-fragment-goto', ...back, requestId: 'fragment-restore:deck' }, '*')
 })
 const host = dom.window.document.getElementById('host')!
@@ -146,13 +143,14 @@ let urlSeq = 0
 function newController() {
   controller.dispose()
   controller = createHtmlFrameController(host, {
-    onCommit: (frame, placed) => {
+    onCommit: (frame, swapped) => {
       htmlIframeElements.set('deck', frame)
       live = committing!
-      place.noteDeckFrameLoaded('deck', frame.getAttribute('src') || '', placed)
+      place.noteDeckFrameLoaded('deck', frame.contentWindow, frame.getAttribute('src') || '', swapped, true)
       hover.deckFrameCommitted('deck', frame)
     },
     onStaging: (preparing, outgoing) => (preparing ? hover.deckRebuildStarting : hover.deckRebuildEnded)('deck', outgoing),
+    beforeTarget: hover.deckFrameSettled,
     onError: () => {},
     isFailed: () => false,
     address: url => place.deckReloadAddress('deck', htmlIframeElements.get('deck') ?? null, url),
@@ -374,21 +372,24 @@ function documentView() {
   const viewHost = dom.window.document.createElement('div')
   dom.window.document.body.appendChild(viewHost)
   let failNext = false
+  let viewFake: Fake | null = null
   const view = createHtmlFrameController(viewHost, {
     onCommit: frame => hover.deckFrameCommitted('deck', frame),
     onStaging: (preparing, outgoing) => (preparing ? hover.deckRebuildStarting : hover.deckRebuildEnded)('deck', outgoing),
+    beforeTarget: hover.deckFrameSettled,
     onError: () => {},
     isFailed: () => failNext,
   })
   const begin = () => {
     const fake = fakeFrame(DECK, 200)
+    viewFake = fake
     const done = view.setUrl(`https://tlda.invalid/docs/p/deck.html?_tldaDeck=1&_tldaReload=${++urlSeq}&view=1`)
     const iframe = viewHost.lastElementChild as HTMLIFrameElement
     Object.defineProperty(iframe, 'contentWindow', { value: fake.contentWindow })
     Object.defineProperty(iframe, 'contentDocument', { value: fake.doc })
     return async (fail = false) => { failNext = fail; iframe.dispatchEvent(new dom.window.Event('load')); await done }
   }
-  return { begin, close: () => view.dispose() }
+  return { begin, close: () => view.dispose(), frame: () => view.getFrame(), fake: () => viewFake! }
 }
 const hoverSteps = () => sent.filter(m => String(m.requestId).startsWith('slide-hover:')).length
 
@@ -471,4 +472,61 @@ test('the hover\'s return still on its way when the controller reads the place: 
   await settle(600)
   assert.notEqual(live, old)
   assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 })
+})
+
+test('a build starting before the hover\'s step has been carried out, the replacement loading after it: the new frame comes up where the reader was', async () => {
+  // A busy visible frame: each command is carried out 100 ms after it is sent.
+  await reset(100)
+  hover.stepDeckToFragment(found.box, found.step)
+  // The build starts at once: the return is posted behind the step.
+  const finish = await startRebuild()
+  await settle(250)
+  // The replacement loads after both have been carried out.
+  await finish()
+  await settle(600)
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 })
+})
+
+test('a reader\'s step still in flight when the build starts: their step stands, and no return is sent over it', async () => {
+  await reset()
+  hover.stepDeckToFragment(found.box, found.step)
+  await settle()
+  const old = live
+  old.holdReports()
+  old.readerSteps(1)
+  const before = hoverSteps()
+  const finish = await startRebuild()
+  await settle()
+  assert.equal(hoverSteps(), before, 'no return sent')
+  await finish()
+  old.releaseReports()
+  await settle(600)
+  assert.deepEqual(live.at(), { id: 'their-peers', h: 3, v: 1, current: 1 })
+})
+
+test('the shape\'s frame changes to an already-loaded second frame during a hover: no return into it, a new hover there starts afresh, and its build puts it back', async () => {
+  await reset()
+  const view = documentView()
+  await view.begin()()
+  await settle(300)
+  const second = view.fake()
+  second.readerSteps(0)
+  hover.stepDeckToFragment(found.box, found.step)
+  await settle()
+  assert.deepEqual(live.at(), { id: 'their-peers', h: 3, v: 1, current: 2 })
+  // The document view's frame takes over the shape's layout: registered with no load.
+  const secondPlace = second.at()
+  htmlIframeElements.set('deck', view.frame()!)
+  hover.hideSlide()
+  await settle()
+  assert.deepEqual(second.at(), secondPlace, 'the first frame\'s saved place is not sent into the second')
+  // A new hover steps the second frame and records its own place.
+  hover.stepDeckToFragment(found.box, found.step)
+  await settle()
+  assert.deepEqual(second.at(), { id: 'their-peers', h: 3, v: 1, current: 2 })
+  // A build of the second frame puts it back to its own place first.
+  view.begin()
+  await settle()
+  assert.deepEqual(second.at(), secondPlace)
+  view.close()
 })

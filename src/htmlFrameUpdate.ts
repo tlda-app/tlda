@@ -30,6 +30,12 @@ export function createHtmlFrameController(host: HTMLElement, options: {
    * (src/sourceSlideHover.ts).
    */
   onStaging?: (preparing: boolean, outgoing: HTMLIFrameElement) => void
+  /**
+   * Resolves when the outgoing frame is ready to be read for the place to
+   * settle its replacement at: anything the app sent it has been carried out
+   * (a slide hover's return, src/sourceSlideHover.ts). Bounded by its giver.
+   */
+  beforeTarget?: (outgoing: HTMLIFrameElement) => Promise<void>
 }) {
   let active: HTMLIFrameElement | null = null
   let staging: HTMLIFrameElement | null = null
@@ -127,6 +133,10 @@ export function createHtmlFrameController(host: HTMLElement, options: {
       if (options.isFailed(frame)) throw new Error('The server returned an error document')
       try { await frame.contentDocument?.fonts?.ready } catch { /* Cross-origin documents cannot expose readiness details. */ }
       if (!isCurrent()) return
+      if (active && options.beforeTarget) {
+        await options.beforeTarget(active)
+        if (!isCurrent()) return
+      }
       const first = active ? options.address?.(url) ?? null : null
       let want = first && { ...first }
       const swapped = !!want
