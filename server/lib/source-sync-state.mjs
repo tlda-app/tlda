@@ -1,3 +1,5 @@
+import { coalesceInflight } from '../../shared/inflight-coalesce.mjs'
+
 // "Your save was not published", computed when a reader asks, from what each
 // binding's daemon reads in its checkout and what this server holds. Nothing
 // records it: a stored mark outlived its cause (nsw-precision-nov05,
@@ -55,9 +57,11 @@ export async function projectSyncHealth(project, { bindings = [], connected, ask
 }
 
 // The same answer for every bound project at once, for the index page: each
-// connected daemon is asked once for all its bindings, not once per project.
-// A daemon that does not know the request, or fails, makes its projects
-// unknown, as a failed single read does.
+// connected daemon is asked once for all its bindings, not once per project,
+// and a reader arriving while a daemon's pass is in flight shares it. A daemon
+// that does not know the request, or fails, makes its projects unknown, as a
+// failed single read does.
+const daemonPassesInflight = new Map()
 export async function projectsSyncHealth(projects, { bindingsFor, connected, askDaemonAll, reached, keptPublications = () => [] }) {
   const daemons = new Set()
   for (const project of projects) {
@@ -65,7 +69,9 @@ export async function projectsSyncHealth(projects, { bindingsFor, connected, ask
   }
   const answers = new Map()
   await Promise.all([...daemons].map(async daemonKey => {
-    try { answers.set(daemonKey, await askDaemonAll(daemonKey)) } catch (error) { answers.set(daemonKey, error) }
+    try {
+      answers.set(daemonKey, await coalesceInflight(daemonPassesInflight, daemonKey, () => askDaemonAll(daemonKey)))
+    } catch (error) { answers.set(daemonKey, error) }
   }))
   const health = {}
   for (const project of projects) {

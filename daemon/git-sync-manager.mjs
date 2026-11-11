@@ -12,6 +12,7 @@ import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-c
 import { createSourceTimingLog } from '../shared/source-timing-log.mjs'
 import { createStagedIndexWatcher } from './staged-index-watcher.mjs'
 import { credentialFreeGitUrl, gitHttpInvocation, sourceOperationGitOptions } from '../shared/git-http-credentials.mjs'
+import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
@@ -1432,8 +1433,10 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   // Every binding's sync state in one answer, so the index page asks each
-  // daemon once instead of once per project. Four bindings at a time.
-  async function syncStates() {
+  // daemon once instead of once per project. Four bindings at a time, and one
+  // pass in flight however many readers ask while it runs.
+  const syncStatesInflight = new Map()
+  async function readSyncStates() {
     const projects = [...runtimes.keys()]
     const states = {}
     let next = 0
@@ -1603,7 +1606,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     pollRemote: (project, ...args) => withProjectOperation(project, () => pollRemote(project, ...args)),
     standOnWorkBranch: (project, ...args) => withProjectOperation(project, () => standOnWorkBranch(project, ...args)),
     remoteOperation: (project, ...args) => withProjectOperation(project, () => remoteOperation(project, ...args)),
-    syncStates,
+    syncStates: () => coalesceInflight(syncStatesInflight, 'all', readSyncStates),
     submit: (project, ...args) => withProjectOperation(project, () => submit(project, ...args)),
     submitRoomFiles: (project, ...args) => withProjectOperation(project, () => submitRoomFiles(project, ...args)),
     publishRevision: (project, ...args) => withProjectOperation(project, () => publishRevision(project, ...args)),

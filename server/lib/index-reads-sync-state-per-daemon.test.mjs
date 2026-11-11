@@ -49,3 +49,45 @@ test('the projects health route reads sync state in the batch and keeps eight ro
   assert.doesNotMatch(route, /locals\??\.projectSyncHealth\b/, 'never the per-project read')
   assert.match(route, /Math\.min\(8, projects\.length\)/)
 })
+
+test('readers arriving while a daemon pass is in flight share it', async () => {
+  let passes = 0
+  const pending = []
+  const options = {
+    bindingsFor: () => [{ daemonKey: 'mini' }],
+    connected: () => true,
+    askDaemonAll: () => { passes++; return new Promise(resolve => { pending.push(resolve) }) },
+    reached: async () => true,
+  }
+  const first = projectsSyncHealth(['paper'], options)
+  const second = projectsSyncHealth(['paper'], options)
+  await new Promise(resolve => setImmediate(resolve))
+  for (const finish of pending) finish({ paper: { state: 'read', onWorkBranch: true, unproposed: false } })
+  const [a, b] = await Promise.all([first, second])
+  assert.equal(passes, 1, 'two concurrent index loads run one pass')
+  assert.deepEqual(a, b)
+  await projectsSyncHealth(['paper'], { ...options, askDaemonAll: async () => { passes++; return {} } })
+  assert.equal(passes, 2, 'a later load, after the pass ended, asks again: nothing is kept')
+})
+
+test('the daemon runs one pass however many readers ask while it runs', async () => {
+  const { createGitSyncManager } = await import('../../daemon/git-sync-manager.mjs')
+  const manager = createGitSyncManager({ bindingsFile: '/nonexistent/bindings.json', daemonId: 'd', server: 'http://unused.test', log: { info() {}, warn() {}, error() {} } })
+  try {
+    const first = manager.syncStates()
+    assert.equal(manager.syncStates(), first, 'the second reader is handed the pass in flight')
+    await first
+  } finally { await manager.closeAll() }
+})
+
+test('tlda doctor reads rooms only, so it starts no pass and answers inside its timeout', () => {
+  const route = (() => {
+    const source = readFileSync(new URL('../routes/projects.mjs', import.meta.url), 'utf8')
+    const start = source.indexOf("router.get('/health'")
+    return source.slice(start, source.indexOf('router.', start + 1))
+  })()
+  assert.match(route, /req\.query\?\.only === 'rooms' \? \{\}/)
+  const cli = readFileSync(new URL('../../cli/tlda.mjs', import.meta.url), 'utf8')
+  assert.match(cli, /api\('GET', '\/api\/projects\/health\?only=rooms'/)
+  assert.doesNotMatch(cli, /api\('GET', '\/api\/projects\/health'[,)]/)
+})

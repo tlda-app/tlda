@@ -7969,7 +7969,7 @@ async function cmdDoctor() {
   // 8. Sync health (docs with broken sync stores)
   if (serverRunning) {
     try {
-      const health = await api('GET', '/api/projects/health', null, { timeoutMs: 5000 })
+      const health = await api('GET', '/api/projects/health?only=rooms', null, { timeoutMs: 5000 })
       const broken = Object.entries(health).filter(([, v]) => !v.ok)
       if (broken.length === 0) {
         ok('All doc sync stores healthy')

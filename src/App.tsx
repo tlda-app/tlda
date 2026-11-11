@@ -1095,23 +1095,30 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     }
   }, [])
 
-  // Sync health is computed when asked, so the index asks again when it can
-  // have changed: for one project on its `sync-changed` event, and for all of
-  // them each time the event stream reopens, since events sent while it was
-  // down were missed. Fetched once and kept, a red row outlived its cause.
+  // Sync health is computed when asked: for every project once, at load, and
+  // for one project on its `sync-changed` event. A reopened event stream may
+  // have missed events, so it re-asks the projects it shows red or unknown,
+  // which a missed recovery would leave stale. A refusal first raised in that
+  // gap shows on the next load, or when the daemon repeats it, every 30
+  // minutes while it holds. Fetched once and kept, a red row outlived its
+  // cause.
   useEffect(() => {
+    let shown: Record<string, { ok: boolean; sync?: string }> = {}
     const readAll = () => fetch(`${ASSET_BASE}/api/projects/health`)
       .then(r => r.ok ? r.json() : {})
-      .then(setDocHealth)
+      .then(health => { shown = health; setDocHealth(health) })
       .catch(e => console.warn('[app] projects/health fetch failed:', e.message))
     const readOne = (name: string) => fetch(`${ASSET_BASE}/api/projects/${encodeURIComponent(name)}/sync/health`)
       .then(r => (r.ok ? r.json() : null))
-      .then(health => { if (health) setDocHealth(previous => ({ ...previous, [name]: health })) })
+      .then(health => { if (health) { shown = { ...shown, [name]: health }; setDocHealth(previous => ({ ...previous, [name]: health })) } })
       .catch(e => console.warn(`[app] ${name} sync health fetch failed:`, e.message))
     let opened = false
     void readAll()
     return listenToProjectEvents({
-      onOpen: () => { if (opened) void readAll(); opened = true },
+      onOpen: () => {
+        if (opened) for (const [name, health] of Object.entries(shown)) if (!health.ok || health.sync === 'unknown') void readOne(name)
+        opened = true
+      },
       onEvent: event => { if (event.type === 'sync-changed' && typeof event.name === 'string') void readOne(event.name) },
     })
   }, [])

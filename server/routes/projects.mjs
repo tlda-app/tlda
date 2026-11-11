@@ -410,6 +410,7 @@ router.post('/history/shadow/index', requireRead, async (req, res) => {
 // whether its saves reached it. The second is asked of each connected daemon
 // once for all its bindings (`projectsSyncHealth`), not once per project; a
 // red row is a refusal that holds, never a daemon that cannot be reached.
+// `?only=rooms` reads rooms alone, for a caller with a short timeout.
 router.get('/health', requireRead, async (req, res) => {
   const health = {}
   const dir = getProjectsDir()
@@ -417,7 +418,7 @@ router.get('/health', requireRead, async (req, res) => {
   for (const project of await listProjects()) {
     if (await pathExists(join(dir, project.name, 'sync-snapshot.json'))) projects.push(project.name)
   }
-  const syncing = Promise.resolve(req.app?.locals?.projectsSyncHealth?.(projects) ?? {})
+  const syncing = Promise.resolve(req.query?.only === 'rooms' ? {} : req.app?.locals?.projectsSyncHealth?.(projects) ?? {})
     .catch(error => { console.warn(`[projects/health] sync state could not be read: ${error?.message || error}`); return {} })
   let next = 0
   await Promise.all(Array.from({ length: Math.min(8, projects.length) }, async () => {
