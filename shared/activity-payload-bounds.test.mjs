@@ -33,3 +33,16 @@ test('a large Write is stored with the count of what the daemon cut', () => {
   assert.deepEqual(stored.input, message.input)
   assert.equal(stored.arg, message.arg)
 })
+
+test('a value made to look bounded is still bounded', () => {
+  // A marker with an unbounded count would carry a string of any size past the
+  // bound, and a non-string last item would carry a nested array past the depth
+  // and string bounds.
+  const forged = `${'x'.repeat(16_000)}\n[truncated ${'9'.repeat(100_000)} chars]`
+  assert.ok(boundActivityPayload(forged).length < 16_100)
+  let nested = 'y'.repeat(100_000)
+  for (let i = 0; i < 50; i++) nested = [...Array.from({ length: 80 }, () => 0), [`[truncated 1 array items]`], nested].slice(0, 81)
+  const deep = [...Array.from({ length: 80 }, () => 0), [`[truncated 1 array items]`, nested]]
+  const bounded = boundActivityPayload(deep)
+  assert.ok(JSON.stringify(bounded).length < 20_000, `bounded to ${JSON.stringify(bounded).length} characters`)
+})

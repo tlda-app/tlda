@@ -7,8 +7,10 @@ const DEFAULT_OBJECT_KEYS_LIMIT = 120
 // sending (agent-runtime/activity-send.mjs) and on the server before storing --
 // so a value it already bounded passes through unchanged: re-cut, its marker
 // would count the old marker's characters, not what was cut.
-const TRUNCATED_STRING_TAIL = /^\n\[truncated \d+ chars\]$/
-const TRUNCATED_ARRAY_ITEM = /^\[truncated \d+ array items\]$/
+// The digits are capped so a marker cannot itself carry an unbounded value
+// past the bound.
+const TRUNCATED_STRING_TAIL = /^\n\[truncated \d{1,15} chars\]$/
+const TRUNCATED_ARRAY_ITEM = /^\[truncated \d{1,15} array items\]$/
 
 function truncateString(value, limit) {
   if (typeof value !== 'string' || value.length <= limit) return value
@@ -29,7 +31,7 @@ export function boundActivityPayload(value, options = {}, depth = 0) {
   if (depth >= depthLimit) return '[truncated nested value]'
 
   if (Array.isArray(value)) {
-    const bounded = value.length === arrayLimit + 1 && TRUNCATED_ARRAY_ITEM.test(value[arrayLimit])
+    const bounded = value.length === arrayLimit + 1 && typeof value[arrayLimit] === 'string' && TRUNCATED_ARRAY_ITEM.test(value[arrayLimit])
     const out = value.slice(0, arrayLimit).map(item => boundActivityPayload(item, options, depth + 1))
     if (bounded) out.push(value[arrayLimit])
     else if (value.length > arrayLimit) out.push(`[truncated ${value.length - arrayLimit} array items]`)
