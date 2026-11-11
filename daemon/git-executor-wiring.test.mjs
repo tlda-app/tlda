@@ -108,6 +108,8 @@ test('actual shutdown closes the executor before stopping source watchers and ex
   const events = []
   const context = vm.createContext({
     log: { info() {} }, daemonGitExecutor: { close: reason => { events.push(`executor:${reason}`); return Promise.resolve() } },
+    // Stopping agy polling flushes its last activity (0c3c7d56b).
+    agySupervisor: { stopActivityPolling: () => events.push('agy') },
     jsonlIngestor: { shutdown: () => events.push('ingester') }, editOperationStore: { close: () => events.push('store') },
     teardownWatchers: () => events.push('watchers'), unlinkPidfileIfOwnPid: () => events.push('pidfile'), PID_FILE: 'pidfile',
     // The goodbye is bounded: the exit timer is armed before the broker link closes.
@@ -118,7 +120,7 @@ test('actual shutdown closes the executor before stopping source watchers and ex
   const run = vm.runInContext(`(${shutdown.getText(ast)})`, context)
   assert.equal(run('SIGTERM'), undefined)
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(events, ['executor:SIGTERM', 'ingester', 'store', 'watchers', 'pidfile', 'exit-bound:2000', 'bye', 'exit:0'])
+  assert.deepEqual(events, ['executor:SIGTERM', 'agy', 'ingester', 'store', 'watchers', 'pidfile', 'exit-bound:2000', 'bye', 'exit:0'])
 })
 
 test('the separate execFile seam retains current redaction and the explicit runGit override', async () => {
