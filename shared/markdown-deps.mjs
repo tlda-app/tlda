@@ -379,7 +379,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
   }
 }
 
-function diskMemberPaths(member, root, excluded) {
+export function diskMemberPaths(member, root, excluded = () => false) {
   const allowed = absolute => {
     const rel = path.relative(root, absolute).replace(/\\/g, '/')
     return !rel || (rel !== '..' && !rel.startsWith('../') && !path.isAbsolute(rel) && !excluded(rel))

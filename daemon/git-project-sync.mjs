@@ -6,11 +6,11 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
 import { buildTreeMessageBody, parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
-import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
+import { diskMemberPaths, scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn } from '../shared/document-roots.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { isGeneratedSourceHistoryPath, isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
-import { computeDocClosure } from '../shared/qmd-doc-closure.mjs'
+import { computeDocClosure, scanQuartoConfigInputs } from '../shared/qmd-doc-closure.mjs'
 import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
 import { DECK_PROFILE, SUPPLEMENTAL_PROFILE, qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
 import { BOOK_NAMES, QUARTO_NAMES, bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
@@ -2673,6 +2673,24 @@ export function createGitProjectSync({
       })
       for (const file of closure.captureFiles) if (!isBookLevelPath(file)) captureFiles.add(file)
       for (const file of closure.watchFiles) watchFiles.add(file)
+      if (/\.qmd$/i.test(root)) {
+        // Configuration names build inputs even when the document never
+        // mentions them. Capture these in the full build tree; the filtered
+        // revision's book-owned membership rules remain in filteredProjectCommit.
+        const inputs = scanQuartoConfigInputs(sourceDir, root, { deriveCourseBookSpec, qmdDeckRenderRoots, qmdChunkSourcedFiles })
+        const realRoot = fs.realpathSync.native(sourceDir)
+        for (const file of inputs.files) {
+          for (const member of diskMemberPaths(file, realRoot) || []) {
+            captureFiles.add(member)
+            watchFiles.add(member)
+          }
+        }
+        for (const item of inputs.missing) {
+          if (item.path && !item.path.includes('*')) {
+            for (const member of diskMemberPaths(item.path, realRoot) || []) watchFiles.add(member)
+          }
+        }
+      }
     }
     return { captureFiles: [...captureFiles], watchFiles: [...watchFiles] }
   }

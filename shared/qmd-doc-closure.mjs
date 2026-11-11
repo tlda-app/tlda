@@ -75,12 +75,12 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
 import { scanMarkdownDeps } from './markdown-deps.mjs'
-import { BOOK_NAMES, METADATA_NAMES, QUARTO_NAMES, bookRootsFrom, findQuartoProjectConfig, isAnyProjectConfig, metadataChainFor } from './quarto-project-config.mjs'
+import { BOOK_NAMES, METADATA_NAMES, QUARTO_NAMES, bookRootsFrom, findQuartoProjectConfig, findQuartoProjectConfigSync, isAnyProjectConfig, metadataChainFor } from './quarto-project-config.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from './source-manifest.mjs'
 
 const QMD_PROFILE_NAMES = ['_quarto-slides.yml', '_quarto-slides.yaml', '_quarto-supplemental.yml', '_quarto-supplemental.yaml']
 const MARKDOWN_EXT = /\.(?:md|markdown|qmd)$/i
-const FILE_EXT_REF = /\.(?:lua|py|js|mjs|css|scss|sass|html|tex|bib|csl|json|yml|yaml)$/i
+const FILE_EXT_REF = /\.(?:lua|py|r|sh|bash|js|mjs|css|scss|sass|html|tex|bib|csl|json|yml|yaml)$/i
 
 // Base formats a format extension can be composed with: `format:
 // r-wasm/live-revealjs` is extension `r-wasm/live` on base `revealjs`, so the
@@ -610,6 +610,21 @@ export class DocClosureBuilder {
     if (node && typeof node === 'object') {
       for (const [key, value] of Object.entries(node)) {
         const next = [...keyPath, key]
+        if (key === 'pre-render' || key === 'post-render') {
+          for (const command of Array.isArray(value) ? value : [value]) {
+            // Literal file arguments only. Never execute a command to discover
+            // its inputs, or interpret shell substitutions as project paths.
+            if (typeof command !== 'string') continue
+            const words = command.match(/"[^"\n]*"|'[^'\n]*'|[^\s]+/g) || []
+            for (const word of words) {
+              const file = word.replace(/^(['"])(.*)\1$/, '$2')
+              if (file.startsWith('-') || file.startsWith('/') || /[$`|;&<>]/.test(file) || !FILE_EXT_REF.test(file)) continue
+              const resolved = this.resolve(fromRel, file)
+              if (resolved) this.addTreeOrFile(fromRel, file, resolved)
+            }
+          }
+          continue
+        }
         if (key === 'format' && value && typeof value === 'object' && !Array.isArray(value)) {
           for (const formatName of Object.keys(value)) this.noteFormatName(fromRel, formatName)
         }
@@ -821,6 +836,34 @@ export class DocClosureBuilder {
 
 export function computeDocClosure(courseDir, docRel, deps, options = {}) {
   return new DocClosureBuilder(courseDir, docRel, deps, options).build()
+}
+
+/** Authored configuration inputs for the existing full build-tree capture. */
+export function scanQuartoConfigInputs(projectDir, root, deps) {
+  const closure = new DocClosureBuilder(projectDir, root, deps, { requireComplete: false })
+  const config = findQuartoProjectConfigSync(projectDir, { eligible: isAnyProjectConfig, fallback: true })
+  const configs = new Set(metadataChainFor(projectDir, root))
+  if (config) configs.add(config.rel)
+  for (const profile of QMD_PROFILE_NAMES) {
+    if (!existsSync(join(projectDir, profile))) continue
+    const parsed = readYamlFile(join(projectDir, profile))
+    if (parsed?.project?.render?.includes(root) || (profile.startsWith('_quarto-slides.') && deps.qmdDeckRenderRoots(projectDir).includes(root))) {
+      configs.add(profile)
+    }
+  }
+  for (const file of configs) {
+    const resolved = closure.resolve(root, `/${file}`)
+    if (resolved) closure.addFile(resolved.refPath, resolved.realAbs)
+    closure.collectQuartoRefs(file, readYamlFile(join(projectDir, file)))
+  }
+  if (existsSync(join(projectDir, root))) {
+    closure.collectQuartoRefs(root, frontMatterOf(readFileSync(join(projectDir, root), 'utf8')))
+  }
+  closure.resolveShortFilters()
+  if (closure.outside.length) {
+    throw new DocClosureError(closure.outside.map(entry => `${entry.from}: ${entry.ref} escapes the project (${entry.real})`).join('\n'))
+  }
+  return { files: [...closure.sources.keys()], missing: closure.missing }
 }
 
 /**

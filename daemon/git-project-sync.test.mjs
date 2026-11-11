@@ -1,14 +1,53 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile as execFileCb } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { createGitProjectSync } from './git-project-sync.mjs'
+import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
 
 const execFile = promisify(execFileCb)
 async function git(cwd, args) { return execFile('git', args, { cwd, encoding: 'utf8', timeout: 30000 }) }
+
+test('configured inputs enter the full build tree without capturing unrelated untracked files', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-configured-inputs-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const checkout = join(root, 'checkout')
+  const remote = join(root, 'server.git')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'Config input test'])
+  await git(checkout, ['config', 'user.email', 'config@example.test'])
+  writeFileSync(join(checkout, 'deck.qmd'), '# Deck\n')
+  writeFileSync(join(checkout, '_quarto.yml'), 'project:\n  type: default\n  pre-render: python3 "bin/generate homework.py"\nfilters:\n  - hooks/solution.lua\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-qm', 'project config'])
+  await git(checkout, ['checkout', '-b', 'tlda/deck'])
+  mkdirSync(join(checkout, 'bin'))
+  mkdirSync(join(checkout, 'filters'))
+  symlinkSync('filters', join(checkout, 'hooks'))
+  writeFileSync(join(checkout, 'bin/generate homework.py'), 'print("generate")\n')
+  writeFileSync(join(checkout, 'filters/solution.lua'), 'return {}\n')
+  writeFileSync(join(checkout, 'private.txt'), 'unrelated untracked work\n')
+  const sync = createGitProjectSync({ sourceDir: checkout, project: 'deck', daemonId: 'test', bindingId: 'deck', remote, documentRoots: ['deck.qmd'] })
+  const watched = await sync.watchedMembers()
+  assert.ok(watched.includes('bin/generate homework.py'))
+  assert.ok(watched.includes('filters/solution.lua'))
+  const settled = await sync.editClusterSettled()
+  assert.equal(settled.status, 'SubmittedToBuildQueue')
+  const message = (await git(remote, ['show', '-s', '--format=%B', settled.revision])).stdout
+  const buildTree = parseBuildTreeTrailer(message)
+  assert.ok(buildTree)
+  assert.equal((await git(remote, ['show', `${buildTree}:bin/generate homework.py`])).stdout, 'print("generate")\n')
+  assert.equal((await git(remote, ['show', `${buildTree}:filters/solution.lua`])).stdout, 'return {}\n')
+  assert.equal((await git(remote, ['show', `${buildTree}:hooks`])).stdout, 'filters')
+  const files = (await git(remote, ['ls-tree', '-r', '--name-only', buildTree])).stdout
+  assert.doesNotMatch(files, /private.txt/)
+  const filteredFiles = (await git(remote, ['ls-tree', '-r', '--name-only', settled.revision])).stdout
+  assert.doesNotMatch(filteredFiles, /bin\/generate homework.py/, 'the book-owned revision rule remains intact')
+})
 
 test('a main merge completed during settle keeps its history and index, then the next settle publishes it', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-main-merge-during-settle-'))
