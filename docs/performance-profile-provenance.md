@@ -6,6 +6,8 @@ triggered profiles and live samples together under a 30 GiB budget. Agent and
 automated-browser evidence has a separate 256 MiB budget. Trimming removes the
 oldest files within each audience; agent traffic cannot evict human evidence.
 Metadata is co-retained in each profile. Sampling rates are unchanged.
+Records whose viewer is not yet known also use the human pool, so identity
+loading cannot expose a person's early recordings to agent-pool eviction.
 
 ## Join and interpretation
 

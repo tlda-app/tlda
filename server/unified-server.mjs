@@ -5182,7 +5182,7 @@ app.post('/api/client-profile', async (req, res) => {
     const line = JSON.stringify(record)
     try {
       const audience = await resolvePerfAudience({ body: record })
-      await clientEvidence.appendTriggeredProfile({ audience: audience || 'agent', at: new Date(),
+      await clientEvidence.appendTriggeredProfile({ audience: audience || 'human', at: new Date(),
         loadedSha: record.loadedSha, text: line + '\n' })
     } catch (error) {
       return res.status(String(error?.code).startsWith('CLIENT_EVIDENCE_DISK') ? 507 : 500)

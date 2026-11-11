@@ -135,11 +135,11 @@ function storeFailureStatus(error) {
  *   windows go to its audience pools and the legacy directory is left as it is
  * @param {(input: {body: object, metadata: object|null, req: object}) => Promise<'human'|'agent'|null>} [options.resolveAudience]
  * @param {'human'|'agent'} [options.unknownAudience]  pool for a window the resolver
- *   cannot place. 'agent' by default, so an unplaceable window can never evict a
- *   person's records; the count is reported as `unresolved`.
+ *   cannot place. 'human' by default, preserving windows sent before identity
+ *   loads; the count is reported as `unresolved`.
  * @param {object} [options.log]
  */
-export function createClientProfileWindowHandler({ baseDir, maxBytes = MAX_BYTES, evidenceStore = null, resolveAudience = null, unknownAudience = 'agent', log = console } = {}) {
+export function createClientProfileWindowHandler({ baseDir, maxBytes = MAX_BYTES, evidenceStore = null, resolveAudience = null, unknownAudience = 'human', log = console } = {}) {
   if (!baseDir) throw new Error('client profile window sink requires a base directory')
 
   let written = 0
