@@ -33,7 +33,7 @@ const deck = [
 ].join('\n')
 
 const state = EditorState.create({ doc: deck, extensions: [markdown({ base: markdownLanguage })] })
-const lines = (depth: 1 | 2 | 3) => depthFoldRanges(state, depth)
+const lines = (depth: 1 | 2 | 3) => depthFoldRanges(state, depth).ranges
   .map(r => [state.doc.lineAt(r.from).number, state.doc.lineAt(r.to).number])
 
 test('depth 1 folds each section, through its last line before the next section', () => {

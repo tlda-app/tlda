@@ -24,7 +24,7 @@ import { yCollab } from 'y-codemirror.next'
 import { vim, getCM, Vim, CodeMirror as CM5 } from '@replit/codemirror-vim'
 import { latex } from 'codemirror-lang-latex'
 import { foldRChunks, quartoEditing } from './source-editor-quarto'
-import { consumeFoldScroll, foldSequence, foldToDepth, unfoldToFull } from './source-editor-fold'
+import { foldAppScroll, foldToDepth, unfoldToFull } from './source-editor-fold'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 
@@ -1858,6 +1858,17 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             EditorView.lineWrapping,
             sourceEditorTheme,
 	            EditorView.updateListener.of((update) => {
+	              for (const tr of update.transactions) if (tr.annotation(foldAppScroll)) {
+	                // A fold is the app changing the layout, not the reader
+	                // scrolling: close the wheel window and drop any queued
+	                // follow, so nothing the fold scrolls is followed. The
+	                // reader's next wheel opens the window again.
+	                sourceScrollUntilRef.current = 0
+	                if (sourceScrollRafRef.current !== null) {
+	                  cancelAnimationFrame(sourceScrollRafRef.current)
+	                  sourceScrollRafRef.current = null
+	                }
+	              }
 	              if ((update.viewportChanged || update.selectionSet || update.docChanged) && motionRef.current === 'elastic') {
 	                noteEditorLines(update.view)
 	              }
@@ -2100,23 +2111,13 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const handleSourceScroll = (e: any) => {
     if (!followSource) return
     const view = cmViewRef.current
-    if (!view || e.target !== view.scrollDOM) return
-    // A fold command's own scroll is the app keeping the cursor line still,
-    // not the reader scrolling: ignore exactly the attributed position. Any
-    // other position is the reader's, and expires the mark with it.
-    if (consumeFoldScroll(view.scrollDOM, view.scrollDOM.scrollTop)) return
-    if (Date.now() >= sourceScrollUntilRef.current) return
+    if (!view || e.target !== view.scrollDOM || Date.now() >= sourceScrollUntilRef.current) return
     if (sourceScrollRafRef.current !== null) cancelAnimationFrame(sourceScrollRafRef.current)
-    const queuedFoldCount = foldSequence(view.scrollDOM)
     sourceScrollRafRef.current = requestAnimationFrame(() => {
       sourceScrollRafRef.current = null
       if (getPref('source-editor-motion') !== 'follow') return
       const view = cmViewRef.current
       if (!view || statusRef.current === 'dirty' || statusRef.current === 'syncing') return
-      // A fold replaced the layout this scroll was read from; the centre line
-      // it would follow is gone. The fold's own scroll is ignored above, and
-      // a later user scroll follows normally.
-      if (foldSequence(view.scrollDOM) !== queuedFoldCount) return
       const rect = view.scrollDOM.getBoundingClientRect()
       const block = view.lineBlockAtHeight(rect.top + rect.height / 2 - view.documentTop)
       const atEnd = view.scrollDOM.scrollTop + view.scrollDOM.clientHeight >= view.scrollDOM.scrollHeight - 1

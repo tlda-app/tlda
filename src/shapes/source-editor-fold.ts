@@ -1,6 +1,7 @@
 import type { EditorState, StateEffect } from '@codemirror/state'
+import { Annotation } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
-import { ensureSyntaxTree, foldEffect, foldable, foldedRanges, forceParsing, syntaxTree, unfoldEffect } from '@codemirror/language'
+import { ensureSyntaxTree, foldEffect, foldable, foldedRanges, syntaxTree, syntaxTreeAvailable, unfoldEffect } from '@codemirror/language'
 import { rChunkRanges } from './source-editor-chunks'
 
 /**
@@ -18,12 +19,16 @@ const HEADING = /^(?:ATX|Setext)Heading(\d)$/
  *
  * Traversal and folding service read one tree: this state's parse, advanced
  * and installed first, so a heading the traversal sees is one the service
- * can fold. A heading outside a partial tree is skipped by both, never
- * half-folded.
+ * can fold. `complete` tells whether that tree spans the document; without a
+ * full tree the caller must not replace the fold set from these ranges.
  */
-export function depthFoldRanges(state: EditorState, depth: FoldDepth): Array<{ from: number; to: number }> {
+export function depthFoldRanges(state: EditorState, depth: FoldDepth): {
+  ranges: Array<{ from: number; to: number }>
+  complete: boolean
+} {
   ensureSyntaxTree(state, state.doc.length, 1000)
   const parsed = state.update({}).state
+  const complete = syntaxTreeAvailable(parsed, parsed.doc.length)
   const tree = syntaxTree(parsed)
   const starts = new Set<number>()
   tree.iterate({
@@ -47,7 +52,7 @@ export function depthFoldRanges(state: EditorState, depth: FoldDepth): Array<{ f
     return range ? [depth === 3 ? beforeDivFence(parsed, range) : range] : []
   })
   // CodeMirror adds folds to its range set in document order.
-  return [...ranges, ...rChunkRanges(parsed)].sort((a, b) => a.from - b.from || b.to - a.to)
+  return { ranges: [...ranges, ...rChunkRanges(parsed)].sort((a, b) => a.from - b.from || b.to - a.to), complete }
 }
 
 // Markdown does not know Quarto's `:::` divs: it reads a closing fence after
@@ -65,35 +70,12 @@ function beforeDivFence(state: EditorState, range: { from: number; to: number })
 }
 
 /**
- * The scroll positions fold commands made, by scroller. After a fold moves
- * the editor's scroll to keep the cursor line still, the resulting position
- * is the app's, not the reader's: the Follow scroll handler ignores exactly
- * a scroll at that position. Like the camera marks in appCameraMoves this
- * names the change itself, never a window — a different position is the
- * reader's and expires the mark, including a return to it afterwards. A fold
- * that moves no scroll records nothing, so there is never a pending mark to
- * swallow a later reader scroll. Keyed by scroller, so replacing the view
- * invalidates the mark with it.
+ * A fold command's transaction. The Follow scroll handler closes the reader's
+ * wheel window on it: the fold is the app changing the layout, not the
+ * reader scrolling, so nothing it scrolls is followed. The reader's next
+ * wheel opens the window again.
  */
-const foldScrollMarks = new WeakMap<object, { sequence: number; scrollTop: number }>()
-let nextFoldSequence = 1
-
-/** The fold generation for this scroller; a queued follow yields when it changes. */
-export function foldSequence(scrollDOM: object) {
-  return foldScrollMarks.get(scrollDOM)?.sequence ?? 0
-}
-
-/**
- * Whether this scroller position is a fold's own scroll. Consumes the mark
- * either way: a match is the fold's, anything else is the reader's and the
- * mark expires with it.
- */
-export function consumeFoldScroll(scrollDOM: object, scrollTop: number) {
-  const mark = foldScrollMarks.get(scrollDOM)
-  if (!mark) return false
-  foldScrollMarks.delete(scrollDOM)
-  return mark.scrollTop === scrollTop
-}
+export const foldAppScroll = Annotation.define<boolean>()
 
 // Keep the cursor line where it is on screen through a fold change; when it
 // was off screen, centre it. Measured on the caret's own visual row: the
@@ -117,25 +99,19 @@ function replaceFolds(view: EditorView, ranges: Array<{ from: number; to: number
   const head = view.state.selection.main.head
   // A fold holding the cursor stays open, so the line being edited stays shown.
   for (const range of ranges) if (!(head > range.from && head <= range.to)) effects.push(foldEffect.of(range))
-  const scroller = view.scrollDOM
-  const before = scroller.scrollTop
-  view.dispatch({ effects: [...effects, keepCursorLine(view)] })
-  // Complete the fold's own scroll operation now: this read flushes the
-  // scheduled measurement, so CodeMirror applies the scroll synchronously and
-  // the position read after it is the operation's observed result. A fold
-  // that moved no scroll leaves no mark.
-  view.coordsAtPos(head)
-  const after = scroller.scrollTop
-  if (after !== before) foldScrollMarks.set(scroller, { sequence: nextFoldSequence++, scrollTop: after })
+  view.dispatch({ effects: [...effects, keepCursorLine(view)], annotations: foldAppScroll.of(true) })
 }
 
-/** Fold the whole source to a depth, replacing the folds it had. */
+/**
+ * Fold the whole source to a depth, replacing the folds it had. When the
+ * parse is still incomplete after the budget, the existing folds are left as
+ * they are and the command reports false, so the keystroke visibly does
+ * nothing rather than half of it.
+ */
 export function foldToDepth(view: EditorView, depth: FoldDepth) {
-  // Bring the view's own parse current first; the ranges below install what
-  // they read too, so they agree with the folding service with or without a
-  // view. The default budget applies, nothing longer.
-  forceParsing(view, view.state.doc.length)
-  replaceFolds(view, depthFoldRanges(view.state, depth))
+  const { ranges, complete } = depthFoldRanges(view.state, depth)
+  if (!complete) return false
+  replaceFolds(view, ranges)
   return true
 }
 
@@ -146,8 +122,9 @@ export function unfoldToFull(view: EditorView) {
 }
 
 export const foldDepthKeymap = [
-  { key: 'Ctrl-Alt-1', run: (view: EditorView) => foldToDepth(view, 1) },
-  { key: 'Ctrl-Alt-2', run: (view: EditorView) => foldToDepth(view, 2) },
-  { key: 'Ctrl-Alt-3', run: (view: EditorView) => foldToDepth(view, 3) },
+  // A refused fold still handles its keystroke: nothing folds, and nothing types.
+  { key: 'Ctrl-Alt-1', run: (view: EditorView) => { foldToDepth(view, 1); return true } },
+  { key: 'Ctrl-Alt-2', run: (view: EditorView) => { foldToDepth(view, 2); return true } },
+  { key: 'Ctrl-Alt-3', run: (view: EditorView) => { foldToDepth(view, 3); return true } },
   { key: 'Ctrl-Alt-0', run: unfoldToFull },
 ]
