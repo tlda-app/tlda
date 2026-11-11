@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { buildQuartoProject, linkedDeck } from './build-quarto-project.mjs'
+import { buildQuartoProject, linkedDeck, withProjectPreRenderDisabled } from './build-quarto-project.mjs'
+import { parse as parseYaml } from 'yaml'
 import { retainArtifact } from './build-artifacts.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
 import { finalizeDocumentBuild } from './document-build-finalizer.mjs'
@@ -27,6 +28,27 @@ const CHAPTER_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Ch
 <main><h1>Chapter Title</h1><p>prose without a single slide container</p></main>
 </body></html>
 `
+
+test('a derived render retains project settings and restores the authored config on failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quarto-derived-context-'))
+  const configPath = join(dir, '_quarto.yml')
+  const original = '# authored config\nproject:\n  type: default\n  render: [homework/master.qmd]\n  pre-render: [python3 bin/generate.py]\nformat: live-html\nfilters: [project-filter.lua]\n'
+  writeFileSync(configPath, original)
+  try {
+    const failure = new Error('render failed')
+    await assert.rejects(withProjectPreRenderDisabled(dir, async () => {
+      const config = parseYaml(readFileSync(configPath, 'utf8'))
+      assert.ok(config.project.render.includes('homework/master.handout.qmd'))
+      assert.equal(config.format, 'live-html')
+      assert.deepEqual(config.filters, ['project-filter.lua'])
+      assert.deepEqual(config.project['pre-render'], [])
+      throw failure
+    }, 'homework/master.handout.qmd'), error => error === failure)
+    assert.equal(readFileSync(configPath, 'utf8'), original)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 function writeLinkedPage(into, file, html) {
   const abs = join(into, file)

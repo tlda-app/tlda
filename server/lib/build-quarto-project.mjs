@@ -305,7 +305,7 @@ export function ordinaryRootsToCompile(declared, projectDir, changedFiles, hasRe
   })
 }
 
-async function withProjectPreRenderDisabled(projectDir, render) {
+export async function withProjectPreRenderDisabled(projectDir, render, derivedRoot = null) {
   const configPath = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
     .map(name => join(projectDir, name))
     .find(path => existsSync(path))
@@ -315,8 +315,12 @@ async function withProjectPreRenderDisabled(projectDir, render) {
   if (document.errors.length) {
     throw new Error(`${configPath}: ${document.errors.map(error => error.message).join('; ')}`)
   }
-  if (!document.hasIn(['project', 'pre-render'])) return render()
+  if (!derivedRoot && !document.hasIn(['project', 'pre-render'])) return render()
   document.setIn(['project', 'pre-render'], [])
+  // Quarto treats a file outside project.render as a standalone document,
+  // losing the project's extensions, filters and format settings. A generated
+  // handout belongs to the same project as its master for this render only.
+  if (derivedRoot) document.setIn(['project', 'render'], [derivedRoot])
   writeFileSync(configPath, document.toString())
   try {
     return await render()
@@ -495,7 +499,7 @@ export async function buildQuartoProject(name, log = console.log, {
             throw new Error(`[qmd] ${root}: pre-render did not generate ${handoutRoot}`)
           }
           const templateResult = await withProjectPreRenderDisabled(projectDir, () =>
-            renderRoot({ projectDir, root: handoutRoot, name, log }))
+            renderRoot({ projectDir, root: handoutRoot, name, log }), handoutRoot)
           results = [masterResult, templateResult]
         }
       } finally {
