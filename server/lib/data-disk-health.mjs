@@ -1,7 +1,7 @@
 import { readFile, statfs } from 'node:fs/promises'
 import { atomicWriteAsync } from '../../shared/atomic-write.mjs'
 import { diskHealthConfig } from '../../shared/daemon-config-schema.mjs'
-import { UNATTRIBUTED_BUILD_CARD_AGENT } from './build-card-recipients.mjs'
+import { APP_LANE_AGENT } from './build-card-recipients.mjs'
 export { diskHealthConfig }
 
 // One async filesystem query per tick. Crossing state belongs beside the opened
@@ -73,7 +73,7 @@ export function createDataDiskHealth({ dbPath, config, sendChat, measure = statf
       const observation = snapshot
       try {
         await sendChat({
-          from: 'fleet:tlda', to: UNATTRIBUTED_BUILD_CARD_AGENT,
+          from: 'fleet:tlda', to: APP_LANE_AGENT,
           message: `Server-data disk space below ${thresholdBytes / 1e9} GB: ${observation.freeBytes} bytes available of ${observation.totalBytes} at ${observation.observedAt}.`,
           metadata: { type: 'disk_space_warning', thresholdBytes, ...observation },
         })

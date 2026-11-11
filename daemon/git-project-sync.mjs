@@ -1137,7 +1137,7 @@ export function createGitProjectSync({
     if (generated.length) await git(['update-index', '--force-remove', '--', ...generated], { env })
   }
 
-  async function settledCommit({ extraAdd = [] } = {}) {
+  async function settledCommit({ extraAdd = [], keepAbsent = false, deletions = [] } = {}) {
     const previousHead = await rev(workBranchRef)
     const head = await rev('HEAD')
     const indexPath = path.resolve(sourceDir, (await git(['rev-parse', '--git-path', 'index'])).stdout.trim())
@@ -1174,6 +1174,19 @@ export function createGitProjectSync({
       // along exactly as `commit -a` would carry staged ones.
       if (extraAdd.length) await git(['--literal-pathspecs', 'add', '--', ...extraAdd], { env })
       await git(['add', '-u'], { env })
+      // A source room's tree holds the files it has written, not the whole
+      // project: accepted files it never materialized are tracked at HEAD and
+      // absent on disk, and `add -u` records each as deleted. Every browser
+      // save's baseline deleted nsw-precision-nov05's data/georgia_county_info.csv
+      // that way (2026-11-10), in history pushed under the revision, and a
+      // merge of that baseline against the accepted head drops the file. A
+      // room deletes only what its request names.
+      if (keepAbsent && head) {
+        const named = new Set(deletions)
+        const absent = (await git(['diff', '--cached', '--name-only', '-z', '--diff-filter=D', head], { env })).stdout
+          .split('\0').filter(filePath => filePath && !named.has(filePath))
+        if (absent.length) await git(['--literal-pathspecs', 'reset', '-q', head, '--', ...absent], { env })
+      }
       await discardGeneratedOutputs(env)
       // Attribution needs the paths in THIS edit, not every member of the
       // project. The temporary index already contains exactly the settle Git is
@@ -1897,7 +1910,7 @@ export function createGitProjectSync({
           throw error
         }
       })
-    const baselineState = await settledCommit({ extraAdd: preserve })
+    const baselineState = await settledCommit({ extraAdd: preserve, keepAbsent: true, deletions: deletedFiles })
     const baseline = baselineState ? baselineState.commit : null
     // Candidate base. A guarded SHA reuses the existing fixed-pin merge
     // judgment: `combineWithAcceptedHead` merges entirely in the object
