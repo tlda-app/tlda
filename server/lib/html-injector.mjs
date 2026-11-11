@@ -2601,6 +2601,65 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 </script>
 `
 
+// A figure keeps its own size, whatever else is on its slide (Skip,
+// 2026-11-11): slides have unbounded height and grow downward; nothing
+// resizes to fit, neither pictures nor text. "Both clipping and resizing turn
+// slides that might be a little ungainly into slides that are unusable."
+//
+// Two rules in reveal and its Quarto theme size a figure from the slide box:
+//
+// - `r-stretch`/`stretch`. Quarto adds `r-stretch` to a slide's lone figure
+//   unless the slide is `.nostretch`, and reveal's layout then writes inline
+//   width and height that fit the figure into the configured height minus
+//   everything else on the slide. On a slide whose text passes that height the
+//   remainder is 0 and the figure is drawn as a speck ("How to Write Subsample
+//   Means", nsw-identification-nov03, 2026-11-11); every added line of text
+//   shrinks it. Reveal re-runs that sizing on every layout pass, and it
+//   overwrites the figure's authored inline width (`style="width:100.0%"`
+//   there), so it cannot be undone afterwards -- only not started.
+//   `unstretchSlideFigures` drops the classes from the HTML before reveal
+//   loads, which is `.nostretch` for every slide: reveal finds nothing to
+//   size and the figure keeps its authored width.
+// - The theme's `.reveal img, .reveal video {max-height:95%}`: for a figure
+//   that is a direct child of the section, 95% of the section's height. In the
+//   canvas strip a section is as tall as its grown rect, so the cap moved with
+//   the slide's text. The width cap stays: width is authored and fixed, and
+//   figures, like text, wrap left to right.
+//
+// Quarto aligns an extracted figure with rules qualified by the stretch class
+// (`.reveal .slide > img.r-stretch.quarto-figure-center`); the first three rules
+// below are those, unqualified, so an alignment the author asked for survives.
+// One style element, injected into every deck and never removed, so the
+// canvas strip, Classroom and a published deck opened directly size a figure
+// the same way.
+const SLIDE_FIGURE_OWN_SIZE_CSS = [
+  '.reveal .slide>img.quarto-figure-center{display:block;margin-left:auto;margin-right:auto}',
+  '.reveal .slide>img.quarto-figure-left{display:block;margin-left:0;margin-right:auto}',
+  '.reveal .slide>img.quarto-figure-right{display:block;margin-left:auto;margin-right:0}',
+  '.reveal .slides section>img,.reveal .slides section>video{max-height:none!important}',
+].join('\n')
+const SLIDE_FIGURE_OWN_SIZE_STYLE = `
+<style id="tlda-slide-figure-own-size">
+${SLIDE_FIGURE_OWN_SIZE_CSS}
+</style>
+`
+
+const STRETCH_CLASS_TOKENS = new Set(['r-stretch', 'stretch'])
+
+/**
+ * Remove reveal's stretch classes from every img and video in a deck, so no
+ * figure is sized from the room its slide has left. See
+ * SLIDE_FIGURE_OWN_SIZE_CSS.
+ */
+export function unstretchSlideFigures(html) {
+  return html.replace(/<(?:img|video)\b[^>]*>/gi, tag =>
+    tag.replace(/(\sclass\s*=\s*)(["'])(.*?)\2/i, (attr, prefix, quote, value) => {
+      const kept = value.split(/\s+/).filter(token => token && !STRETCH_CLASS_TOKENS.has(token))
+      if (kept.length === value.split(/\s+/).filter(Boolean).length) return attr
+      return kept.length ? `${prefix}${quote}${kept.join(' ')}${quote}` : ''
+    }))
+}
+
 // Bridge script for reveal.js slides format.
 // Navigates to the target slide, disables reveal's own navigation,
 // and handles fragment stepping via postMessage from parent.
@@ -2742,9 +2801,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     if (found) deckHeld = { section: found.section, index: found.index };
     if (!found || Reveal.getCurrentSlide() === found.section) return;
     Reveal.setCurrentScrollPage(found.section, found.index, 0);
-    // Moving the page ran reveal's stretch sizing against the pinned section
-    // height; put the authored figure sizes back.
-    restoreStretchFigures(found.section);
   }
 
   // Put reveal back on the page the parent addressed after a layout pass moved
@@ -2764,9 +2820,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (!pages.length || current !== deckSectionOf(pages[0])) return false;
     }
     Reveal.setCurrentScrollPage(deckHeld.section, deckHeld.index, 0);
-    // Moving the page ran reveal's stretch sizing against the pinned section
-    // height, which leaves every stretch figure on the page at 0x0.
-    restoreStretchFigures(deckHeld.section);
     return true;
   }
 
@@ -3023,18 +3076,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // The parent already supplied the page boxes. Native Reveal.layout()
     // rebuilds viewport-sized scroll pages and progress markers here, forcing
     // layout after the writes above and resetting the current slide/fragment.
-    // Keep authored figure sizing without rebuilding Reveal's scroll geometry.
-    restoreStretchFigures();
+    // Figures keep their own size by stylesheet (SLIDE_FIGURE_OWN_SIZE_CSS).
 
-    // Section tops, after authored stretch sizing: measuring before the
-    // restoration above would read pre-stretch figure sizes. Grown
+    // Section tops. Grown
     // pages pin at 0 (the severed-equation repair); fitting pages take
     // reveal's own offset when its centring condition holds --
     // config.center, or the slide's own .center class -- and stacks and
     // uncentred pages pin like grown ones. The scroll view forces section
     // height to the slide box, so content height needs the temporary
-    // height:auto: the same measure dance restoreStretchFigures does, with
-    // the previous inline value put back exactly.
+    // height:auto, with the previous inline value put back exactly.
     var centerDefault = deckConfig.center !== false;
     for (var q = 0; q < pages.length; q++) {
       var rectQ = byIndex[q];
@@ -3056,73 +3106,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         secTop = Math.max((rectQ.height - contentH) / 2, 0);
       }
       pages[q].style.setProperty('--tlda-section-top', Math.round(secTop) + 'px');
-    }
-  }
-
-  // ---- authored r-stretch restoration (deck mode only) --------------------
-  //
-  // Reveal sizes section > .stretch/.r-stretch by measuring the parent
-  // section with a temporary inline height:auto and aspect-fitting the
-  // element into config height minus that measurement. In scroll view the
-  // section carries height:var(--slide-height)!important from reveal's own
-  // CSS, which the temporary inline rule loses to, so the measurement
-  // reads the full slide height, the remainder is 0, and every loaded
-  // stretch figure lands at 0x0 — sticky, re-asserted by every later
-  // layout pass.
-  //
-  // This mirrors reveal's pass exactly — same selector rooted at the
-  // slides element, same measure dance, same aspect-fit arithmetic, same
-  // inputs (getConfig returns reveal's live config object, the same one
-  // its sizing reads, so these are its inputs by reference — not the
-  // computed slide size, which is a different object), same inline-px
-  // output — except the section is made measurable with a temporary
-  // height:auto !important whose previous inline value is put back
-  // exactly before return. Unloaded elements are skipped untouched, which
-  // matches reveal's ignored-NaNpx net effect. Nothing else is sized, and
-  // the pass calls neither layout nor configure, so it cannot recurse.
-  function restoreStretchFigures(section) {
-    if (!deckMode) return;
-    if (typeof Reveal === 'undefined' || !Reveal.getSlidesElement || !Reveal.getConfig) return;
-    var slidesEl = Reveal.getSlidesElement();
-    if (!slidesEl) return;
-    var config = Reveal.getConfig() || {};
-    var slideW = config.width;
-    var slideH = config.height;
-    if (typeof slideW !== 'number' || typeof slideH !== 'number' || !(slideW > 0) || !(slideH > 0)) return;
-    // A media load changes only its containing slide. Measuring every slide
-    // for every arriving image repeatedly forces layout across the whole deck.
-    var els = section
-      ? section.querySelectorAll(':scope > .stretch, :scope > .r-stretch')
-      : slidesEl.querySelectorAll('section > .stretch, section > .r-stretch');
-    for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      var isMedia = /(img|video)/i.test(el.nodeName || '');
-      var natW = 0;
-      var natH = 0;
-      if (isMedia) {
-        natW = el.naturalWidth || el.videoWidth || 0;
-        natH = el.naturalHeight || el.videoHeight || 0;
-        if (!(natW > 0) || !(natH > 0)) continue;
-      }
-      var parent = el.parentNode;
-      if (!parent) continue;
-      var prevH = el.style.height;
-      var prevParentH = parent.style.getPropertyValue('height');
-      var prevParentPri = parent.style.getPropertyPriority('height');
-      el.style.height = '0px';
-      parent.style.setProperty('height', 'auto', 'important');
-      var remaining = slideH - parent.offsetHeight;
-      if (prevH) el.style.height = prevH; else el.style.removeProperty('height');
-      if (prevParentH) parent.style.setProperty('height', prevParentH, prevParentPri);
-      else parent.style.removeProperty('height');
-      if (isMedia) {
-        var n = Math.min(slideW / natW, remaining / natH);
-        el.style.width = (natW * n) + 'px';
-        el.style.height = (natH * n) + 'px';
-      } else {
-        el.style.width = slideW + 'px';
-        el.style.height = remaining + 'px';
-      }
     }
   }
 
@@ -3188,9 +3171,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (tldaNavStyle) { tldaNavStyle.remove(); tldaNavStyle = null; }
       if (tldaNativeConfig) Reveal.configure(tldaNativeConfig);
     }
-    // Every configure() above ends in a layout pass, which re-ran reveal's
-    // stretch sizing against the pinned section height.
-    restoreStretchFigures();
   }
 
   // Registered outside init: a handshake arriving before Reveal is ready is
@@ -3264,15 +3244,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // before Reveal is ready are already complete at the first pass, and every
   // later arrival fires this natively. Reveal swaps data-src to src in its
   // own visibility sweep and in loadSlidesNear, but no layout pass follows
-  // either, so without this a lazily loaded stretch figure keeps whatever
-  // the last pass wrote for it — usually 0x0. Load does not bubble, hence
-  // capture. This is the native signal, not polling. Video elements never
-  // fire load for data readiness, so they get their own earliest sufficient
-  // native signal below; same pass, no separate sizing.
+  // either. Load does not bubble, hence capture. Video elements never fire
+  // load for data readiness, so they get their own earliest sufficient
+  // native signal below.
   document.addEventListener('load', function(e) {
     if (!deckMode || !e.target || (e.target.nodeName || '').toLowerCase() !== 'img') return;
-    var section = e.target.closest('section');
-    if (section) restoreStretchFigures(section);
     // Re-evaluate --tlda-section-top after a late or lazy image load: a slide
     // whose figure was 0px at initial layout had a tall centering offset that
     // would otherwise push the now-loaded content past the bottom of the rect.
@@ -3280,24 +3256,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   }, true);
   document.addEventListener('loadedmetadata', function(e) {
     if (!deckMode || !e.target || (e.target.nodeName || '').toLowerCase() !== 'video') return;
-    var section = e.target.closest('section');
-    if (section) restoreStretchFigures(section);
     if (pendingDeckLayout) applyDeckLayout(pendingDeckLayout);
   }, true);
   document.addEventListener('dragstart', function(e) {
     if (e.target && e.target.closest && e.target.closest('img, svg')) e.preventDefault();
   }, true);
-
-  // Window resize is the one native trigger that re-runs reveal's sizing
-  // behind this bridge: its handler calls the internal layout directly, so
-  // wrapping the public Reveal.layout would never see it, and reveal's own
-  // resize event fires only when the scale changed. Deferred one microtask
-  // so it runs after reveal's handler — required, because every configure()
-  // unbinds and re-binds reveal's resize listener after this one.
-  window.addEventListener('resize', function() {
-    if (!deckMode) return;
-    Promise.resolve().then(restoreStretchFigures);
-  });
 
   function init() {
     if (typeof Reveal === 'undefined' || !Reveal.isReady || !Reveal.isReady()) {
@@ -3325,18 +3288,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       });
     }
 
-    // MathJax can lay out the scroll-view deck after navigation has settled.
-    // Reveal collapses stretch figures during that pass; restore them before
-    // it returns so a capture cannot paint between layout and a later timer.
-    if (deckMode && typeof Reveal.layout === 'function') {
-      var revealLayout = Reveal.layout;
-      Reveal.layout = function() {
-        var result = revealLayout.apply(this, arguments);
-        restoreStretchFigures();
-        return result;
-      };
-    }
-
     bindXrefHovers();
     bindSplitXrefNavigation();
 
@@ -3356,12 +3307,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }
         applyDeckLayout(pendingDeckLayout);
       })();
-      // Size whatever reveal's own initialize-time passes left behind: images
-      // already loaded get authored sizes now, and later arrivals are covered
-      // by the load listener above. (Moving the scroll-view page does run
-      // reveal's stretch sizing: goto, and the bridge's own re-addressing, call
-      // restoreStretchFigures after the move.)
-      restoreStretchFigures();
     }
 
     // Signal parent that this slide is ready to show (triggers fade-in)
@@ -3396,15 +3341,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     Reveal.on('slidechanged', function(ev) {
       if (legacySlideLock && (ev.indexh !== indexh || ev.indexv !== indexv)) {
         Reveal.slide(indexh, indexv, 0);
-      }
-      // Reveal's scroll view moves its current page on its own (the first
-      // page at load, then whichever the strip's tracking picks), and each move
-      // runs its stretch sizing against the pinned section height, which leaves
-      // every lone figure in the strip at 0x0. The sizing lands after this event
-      // returns, so the authored sizes go back on the next task.
-      if (deckMode) {
-        var changedSlide = ev && ev.currentSlide;
-        setTimeout(function() { restoreStretchFigures(changedSlide); }, 0);
       }
       if (deckMode && holdDeckAddress(ev.currentSlide)) return;
       if (deckMode) {
@@ -3896,10 +3832,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
                 Reveal.setCurrentScrollPage(gotoSection, gi, 0);
               }
               loadSlidesNear(gotoPages, gi);
-              // Same move as the bridge's other re-addressing: reveal's stretch
-              // sizing ran and left the page's figures at 0x0, and no image
-              // load follows when the page's images are already loaded.
-              restoreStretchFigures(gotoSection);
               movedByScrollPage = true;
               gotoTargetSection = gotoSection;
               break;
@@ -3940,7 +3872,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         if (e.data.scrollIntoView === true) {
           var gotoRequestId = e.data.requestId;
           whenCurrentSlideImagesLoaded(10000, function() {
-            restoreStretchFigures();
             reportFragmentState(gotoRequestId);
             reportSlideHeight();
           }, gotoTargetSection);
@@ -4263,6 +4194,7 @@ export function injectSlidesBridge(html, { publication = false, deferLiveR = tru
   // an empty page in every view. Skip decided to hide it (Nov 9); its content
   // moves to the next slide so the setup it holds still runs.
   html = foldHiddenOnlySlides(html)
+  html = unstretchSlideFigures(html)
   // App reading/navigation must not allocate a full R runtime. Publications
   // keep their own bytes and behavior; this is the app's served deck path.
   if (!publication && deferLiveR) html = deferLiveRUntilRun(html)
@@ -4284,7 +4216,7 @@ export function injectSlidesBridge(html, { publication = false, deferLiveR = tru
   const headCloseMatch = /(<\/head>)(\s*<body\s)/i.exec(patched)
   if (headCloseMatch) {
     const headCloseIdx = headCloseMatch.index
-    patched = patched.slice(0, headCloseIdx) + publicationScript(FAULT_BEACON_SCRIPT, publication) + SLIDES_STANDALONE_LAYOUT_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, publication) + patched.slice(headCloseIdx)
+    patched = patched.slice(0, headCloseIdx) + publicationScript(FAULT_BEACON_SCRIPT, publication) + SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, publication) + patched.slice(headCloseIdx)
   }
   const bodyCloseIdx = patched.lastIndexOf('</body>')
   if (bodyCloseIdx !== -1) {

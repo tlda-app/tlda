@@ -135,8 +135,8 @@ test('the capture goto (scrollIntoView, walk-only) reports through the wait; the
   const segment = bridge.slice(goto, bridge.indexOf("e.data.type === 'tlda-deck-layout'", goto))
   assert.ok(segment.includes('if (e.data.scrollIntoView === true) {') && segment.includes('whenCurrentSlideImagesLoaded(10000'),
     'the walk-only path waits for the slide images')
-  assert.ok(segment.includes('restoreStretchFigures();') && segment.includes('reportFragmentState(gotoRequestId);'),
-    'and then restores stretch sizing and answers the same request id')
+  assert.ok(segment.includes('reportFragmentState(gotoRequestId);'),
+    'and then answers the same request id')
   assert.ok(segment.includes('setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);'),
     'the live navigator path is unchanged')
 })
