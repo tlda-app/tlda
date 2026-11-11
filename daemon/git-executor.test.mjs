@@ -202,6 +202,6 @@ test('children run below agents and the person, and the daemon keeps its own pri
   t.after(() => executor.close('test finished'))
   // The child waits until it has been reniced, then reports its own niceness.
   const { stdout } = await executor.execFile('/bin/sh', ['-c', 'sleep 0.2; ps -o nice= -p $$'])
-  assert.equal(Number(stdout.trim()), 10)
+  assert.equal(Number(stdout.trim()), Math.max(own, Math.min(19, own + 10)), 'ten below this process, as nice -n 10')
   assert.equal(getPriority(), own, 'this process was not reniced')
 })
