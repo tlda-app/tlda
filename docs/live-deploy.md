@@ -199,9 +199,12 @@ when the window ends.
 
 1. Refuses every ref except `refs/heads/main` (and the `daemon` ref, below).
 2. Refuses a sha that differs from canonical `main`.
-3. Rejects conflict markers, server `.mjs` files that fail `node --check`, and
-   server boot imports the image will not have
+3. Rejects conflict markers, server `.mjs` files that fail V8 module syntax
+   parsing, and server boot imports the image will not have
    (`scripts/check-server-imports.mjs`).
+   The deployment-owned `check-server-syntax.mjs` parses all server modules
+   in one Node process without linking or evaluating them. It reports the
+   checked file count and elapsed time and refuses an empty server tree.
 4. Takes a lock so two pushes cannot forward at once.
 5. Pushes the sha to the receiver. The receiver
    (`scripts/imac-role/role-deploy.mjs`; mechanism in
@@ -217,8 +220,8 @@ when the window ends.
    launcher) to a release directory for the sha, restarts the daemon, and waits
    for its `tlda-runtime sha=<sha>` boot stamp.
 
-The first several minutes of a push print little: tree validation runs before
-the lock and before any log file exists. Each forwarded attempt then writes
+Tree validation runs before the lock and before any log file exists; its syntax
+summary appears in the push output. Each forwarded attempt then writes
 `<deploy-repo>/deploy-logs/<timestamp>-<sha>-imac.log`; the receiver keeps its
 own per-sha log under its `deploy.git/deploy-logs/`. Read these before
 inferring anything from `ps`.
