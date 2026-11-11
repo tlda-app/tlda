@@ -94,10 +94,12 @@ function stableSemanticJson(value) {
   return JSON.stringify(value)
 }
 
+// The fleet's own thread and search reads, by exact name: Muse's `web_search`
+// and the hosted `document_search` are not fleet chat searches.
 function semanticOperationKind(toolName) {
   const tool = normalizedToolName(toolName)
-  if (tool.includes('thread')) return 'thread'
-  if (tool.includes('search')) return 'search'
+  if (/(^|\/)thread$/.test(tool)) return 'thread'
+  if (/(^|\/)search$/.test(tool) && !/web/.test(tool)) return 'search'
   return ''
 }
 
@@ -477,7 +479,7 @@ function callArgValue(value) {
 // ends in an ellipsis with no way to read the rest.
 function callArgEntries(input) {
   return input && typeof input === 'object'
-    ? Object.entries(input).filter(([key]) => !key.startsWith('_semantic') && key !== '_unknownCodexToolKind')
+    ? Object.entries(input).filter(([key]) => !key.startsWith('_semantic') && key !== '_unknownCodexToolKind' && key !== 'edit_operation')
     : []
 }
 
@@ -527,6 +529,9 @@ function renderTaskCallBody(toolName, input, prettyResult, ctx, resultTaskId = '
   if (tool === 'tlda/report' && typeof input.summary === 'string' && input.summary) {
     return renderMarkdownBlock('report', input.summary, ctx)
   }
+  if ((tool === 'tlda/task-append' || tool === 'tlda/task_append') && typeof input.message === 'string' && input.message) {
+    return renderMarkdownBlock('appended', input.message, ctx)
+  }
   if (tool === 'delegate') {
     if (typeof input.message === 'string' && input.message) return renderMarkdownBlock('brief', input.message, ctx)
     const taskId = callTaskId(input, prettyResult, resultTaskId)
@@ -542,6 +547,9 @@ function renderTaskCallBody(toolName, input, prettyResult, ctx, resultTaskId = '
 export function taskCallActLine(toolName, input, resultTaskId = '') {
   const tool = humanizeToolName(toolName)
   if (!input || typeof input !== 'object') return ''
+  if ((tool === 'tlda/task-append' || tool === 'tlda/task_append') && input.task_id) {
+    return `appended to task ${input.task_id}`
+  }
   if (tool === 'tlda/report' && input.task_id) {
     return `${input.close ? 'closed task' : 'reported on task'} ${input.task_id}${input.verified ? ' (verified)' : ''}`
   }
@@ -554,6 +562,25 @@ export function taskCallActLine(toolName, input, resultTaskId = '') {
     }
     if (input.agent) return `${input.task_id && input.message ? 'handed task to' : 'delegated to'} ${input.agent}${desc}${task}`
   }
+  return ''
+}
+
+// A file tool's act from its own arguments, so the row leads with the file's
+// name rather than a path clipped before it.
+export function fileToolActLine(toolName, input) {
+  if (!input || typeof input !== 'object') return ''
+  const tool = String(toolName || '').toLowerCase()
+  const file = input.file_path || input.path || ''
+  if (!file || typeof file !== 'string') return ''
+  const name = file.split('/').pop()
+  if (tool === 'read') {
+    const start = Number(input.offset)
+    const count = Number(input.limit)
+    if (Number.isFinite(start) && start > 0 && Number.isFinite(count) && count > 0) return `read ${name} lines ${start}–${start + count - 1}`
+    if (Number.isFinite(start) && start > 0) return `read ${name} from line ${start}`
+    return `read ${name}`
+  }
+  if (tool === 'edit' || tool === 'multiedit') return `edited ${name}`
   return ''
 }
 
@@ -592,9 +619,7 @@ function renderResultDigest(result, ctx, failed) {
 export function toolCallArgs(input, fallbackArg = '') {
   // `_semantic*` keys are stamped onto _toolInput by the dedup merge, not by the
   // agent — they were never part of the call.
-  const entries = input && typeof input === 'object'
-    ? Object.entries(input).filter(([key]) => !key.startsWith('_semantic') && key !== '_unknownCodexToolKind')
-    : []
+  const entries = callArgEntries(input)
   if (!entries.length) return fallbackArg ? callArgValue(fallbackArg) : ''
   let out = ''
   for (const [key, value] of entries) {
@@ -1470,7 +1495,7 @@ export function renderActivityGroup(group, ctx) {
       if (taskAct) arg = esc(taskAct)
       // A call whose result says what it did leads with that, even over a
       // code card: "edited deck.qmd (+3 −21)" rather than the python that did it.
-      const resultAct = taskAct ? '' : resultActLine(t._toolResult)
+      const resultAct = taskAct ? '' : (resultActLine(t._toolResult) || fileToolActLine(t._toolName, t._toolInput))
       if (resultAct) arg = esc(resultAct)
       const failed = Boolean(t._toolResult?.error) || t._toolStatus === 'error'
       const resultHtml = renderResultDigest(t._toolResult, ctx, failed)

@@ -51,7 +51,7 @@ test('a delegation whose brief is a file mounts the task it created', () => {
 })
 
 test('a clipped argument line opens to every argument in full', () => {
-  const doc = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__task-append', _toolInput: { task_id: 'fleet:a4f6-mwb95q6y', message: summary }, _toolStatus: 'completed' }])
+  const doc = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__annotations', _toolInput: { project: 'nsw-precision-nov05', note: summary }, _toolStatus: 'completed' }])
   const line = doc.querySelector('.tool-arg').textContent
   assert.ok(line.includes('…'), 'the one-line call is clipped')
   const full = doc.querySelector('.tool-full-args')
