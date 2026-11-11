@@ -4,7 +4,10 @@
 // what the queue settled it as. Stored, the word outlived its attempt: on 31
 // October 2026 a re-admission reset 359 settled rows to `pending`, and the ten
 // that were their project's latest read `building` with no build, bregman among
-// them. A row whose submission the queue does not hold keeps its stored phase.
+// them. A row whose submission the queue does not hold keeps its stored phase,
+// and so does one whose id this queue gave to another build: a revision
+// promoted from another server names that server's submission, and only a
+// submission for the same project and revision is the one the row means.
 let readSubmission = null
 export function setBuildSubmissionReader(reader) { readSubmission = typeof reader === 'function' ? reader : null }
 
@@ -28,17 +31,19 @@ function settledBuild(queued) {
   return { state: 'cancelled', result: { ok: false, reason: `the build queue settled this revision as ${JSON.stringify(queued.state)}, a state this server does not recognize` } }
 }
 
-function buildAsQueued(row, submission) {
-  if (!submission || !['pending', 'leased'].includes(row.build?.state) || row.acceptSeq == null) return row.build
+/** A lifecycle row's build phase, with a pending one read through the queue. */
+export function buildAsQueued(row, { submission = readSubmission } = {}) {
+  if (!submission || !['pending', 'leased'].includes(row?.build?.state) || row.acceptSeq == null) return row?.build
   const queued = submission(row.acceptSeq)
-  if (!queued || ['pending', 'running'].includes(queued.state)) return row.build
+  if (!queued || queued.project !== row.project || queued.revision !== row.sourceRevision) return row.build
+  if (['pending', 'running'].includes(queued.state)) return row.build
   return { ...row.build, ...settledBuild(queued), settledInQueue: queued.state }
 }
 
 export function projectRevisionStatus(lifecycles, { submission = readSubmission } = {}) {
   const latest = [...(lifecycles || [])].sort((a, b) => (b.acceptSeq ?? 0) - (a.acceptSeq ?? 0))[0] || null
   if (!latest) return { status: 'unknown', phase: null, sourceRevision: null, acceptSeq: null }
-  const revision = { ...latest, build: buildAsQueued(latest, submission) }
+  const revision = { ...latest, build: buildAsQueued(latest, { submission }) }
   const phases = ['build', 'version']
   const failed = phases.find(phase => ['build_failed', 'version_failed'].includes(revision[phase]?.state))
   const pending = phases.find(phase => ['pending', 'leased'].includes(revision[phase]?.state))

@@ -7,20 +7,14 @@ import { join } from 'node:path'
 import { BuildQueueStore } from './build-queue-store.mjs'
 import { closeProjectStore, createProject, initProjectStore, sourceLifecycleStore } from './project-store.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
-import { createDispatcherWithOptions } from './build-dispatch.mjs'
+import { acceptedRevisionBuildStatus, createDispatcherWithOptions } from './build-dispatch.mjs'
 
-// EVERY terminal state and reason has to leave a disposition. A settled queue
-// row whose revision keeps the `pending` its admission wrote reads `building`
-// for a build that will never run again, and the comment in `recordDisposition`
-// says so itself: "without a terminal build phase the revision keeps the
-// `pending` the admission wrote and reads `building` forever."
-//
-// `superseded` and `needs-rebase` were given that treatment, and `failed` has
-// it. `cancelled` -- what `killBuild` writes for every pending row of a project
-// and what `killRevision` defaults to -- fell past both and wrote nothing.
-// Three previous commits (9a5b58d07, 5a39e699c, 015da6de5) each closed one of
-// these paths and left this one open, so the test is written over the whole set
-// of terminal dispositions rather than over the one reason that bit us.
+// EVERY terminal state and reason has to end `building`. A settled queue row
+// whose revision keeps the `pending` its admission wrote read `building` for a
+// build that would never run again; three commits (9a5b58d07, 5a39e699c,
+// 015da6de5) each closed one terminal path by recording a phase and left the
+// next open. The status now reads a pending build through its queue
+// submission, so the test runs over the whole set of terminal dispositions.
 const settleTick = () => new Promise(resolve => setTimeout(resolve, 60))
 const statusOf = async name => projectRevisionStatus((await sourceLifecycleStore(name)).listRevisionLifecycles(name))
 
@@ -131,6 +125,23 @@ test('a completed row whose worker never recorded its result does not stay pendi
   const after = await statusOf('paper')
   assert.notEqual(after.build.state, 'pending', 'a settled row must not leave the revision reading building')
   assert.notEqual(after.status, 'building')
+})
+
+test('errors --wait ends on a build that finished without reporting', async t => {
+  // The wait read only the stored phase, and the record that used to end it
+  // here was the silent-completion record, now gone (trust review, task
+  // fleet:dfb4-mwc2n2no): without the queue's reading it waits for good.
+  const h = harness(t, 'tlda-disposition-silent-wait-')
+  const dispatcher = await h.start()
+  const revision = 'a'.repeat(40)
+  const admitted = await dispatcher.admitBuild('paper', { revision, daemonId: 'd1', branch: 'main' })
+  await settleTick()
+  await h.worker('paper').onExit(0, null, '')
+  await settleTick()
+  const outcome = await acceptedRevisionBuildStatus('paper', revision, admitted.id, dispatcher)
+  assert.equal(outcome.terminal, true, 'the wait ends')
+  assert.equal(outcome.ok, true)
+  assert.equal(outcome.build.state, 'built')
 })
 
 test('a worker that did record its result keeps that record', async t => {

@@ -146,10 +146,10 @@ export class BuildQueueStore {
       .get(project, revision) || null
   }
 
-  /** One submission's queue state and reason by its id (a lifecycle row's `acceptSeq`), or null. */
+  /** One submission by its id (a lifecycle row's `acceptSeq`): what it built and how it stands, or null. */
   submission(id) {
-    const row = this.db.prepare('SELECT state, terminal_reason FROM build_submissions WHERE id = ?').get(id)
-    return row ? { state: row.state, reason: row.terminal_reason } : null
+    const row = this.db.prepare('SELECT project, revision, state, terminal_reason FROM build_submissions WHERE id = ?').get(id)
+    return row ? { project: row.project, revision: row.revision, state: row.state, reason: row.terminal_reason } : null
   }
 
   list(state = null, project = null) {

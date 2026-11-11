@@ -3,7 +3,8 @@ import test from 'node:test'
 import { projectRevisionStatus } from './project-revision-status.mjs'
 
 const row = (build, acceptSeq = 29240) => ({ project: 'bregman', sourceRevision: '91838f48', acceptSeq, build })
-const queue = states => id => states[id] || null
+// The submissions a queue holds, by id; each is for the row's own build unless it says otherwise.
+const queue = states => id => (states[id] ? { project: 'bregman', revision: '91838f48', ...states[id] } : null)
 
 test('a pending row is building only while the queue holds its submission pending or running', () => {
   for (const state of ['pending', 'running']) {
@@ -37,4 +38,13 @@ test('a recorded outcome, a row the queue does not hold, and no queue at all kee
   assert.equal(projectRevisionStatus([row({ state: 'build_failed' })], { submission: settled }).status, 'error', 'a worker record outranks the queue')
   assert.equal(projectRevisionStatus([row({ state: 'pending' }, 7)], { submission: settled }).status, 'building', 'no submission 7 in the queue')
   assert.equal(projectRevisionStatus([row({ state: 'pending' })], { submission: null }).status, 'building', 'no queue to ask')
+})
+
+test('a submission id the queue gave to another build is not this row\'s: the stored phase stands', () => {
+  // Preview serves revisions promoted from testing, whose rows name testing's
+  // submission ids; preview's own queue may use the same id for another build.
+  const other = queue({ 29240: { state: 'complete', project: 'deck', revision: 'aaaa' } })
+  assert.equal(projectRevisionStatus([row({ state: 'pending' })], { submission: other }).status, 'building')
+  const sameProjectOtherRevision = queue({ 29240: { state: 'complete', revision: 'bbbb' } })
+  assert.equal(projectRevisionStatus([row({ state: 'pending' })], { submission: sameProjectOtherRevision }).status, 'building')
 })

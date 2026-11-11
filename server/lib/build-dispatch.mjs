@@ -181,7 +181,7 @@ async function refreshPreviewCopy(name) {
   }
 }
 import { projectRevisionStatus, resolveScopeHeads } from './source-lifecycle.mjs'
-import { setBuildSubmissionReader } from './project-revision-status.mjs'
+import { buildAsQueued, setBuildSubmissionReader } from './project-revision-status.mjs'
 import { planLifecycleReconciliation, summarizeReconciliation } from './lifecycle-reconciliation.mjs'
 import { reportBuildFailure } from './build-runner.mjs'
 import { emitBuildComplete } from './webhooks.mjs'
@@ -1513,7 +1513,8 @@ export function createDispatcherWithOptions(transport, options = {}) {
       const lifecycle = await sourceLifecycleStore(job.name)
       const { publishedHead, scopeHead } = resolveScopeHeads(
         null,
-        lifecycle.listRevisionLifecycles(job.name),
+        // A build that finished without reporting still counts as built here.
+        lifecycle.listRevisionLifecycles(job.name).map(row => ({ ...row, build: buildAsQueued(row) })),
         job.sourceRevision,
         job.acceptSeq,
       )
@@ -2374,12 +2375,11 @@ function findRevisionAttempt(store, project, revision, submissionId) {
   return { rows, recorded: rows.find(row => row.id === submissionId) || null }
 }
 
-export async function acceptedRevisionBuildStatus(project, revision, submissionId) {
+export async function acceptedRevisionBuildStatus(project, revision, submissionId, queue = dispatcher()) {
   requireExactRebuildRevision(project, revision)
   if (!Number.isSafeInteger(submissionId) || submissionId < 1) {
     throw Object.assign(new Error(`${project}: submissionId must be a positive integer`), { status: 400 })
   }
-  const queue = dispatcher()
   const { rows, recorded } = findRevisionAttempt(queue.store, project, revision, submissionId)
   if (!recorded) {
     throw Object.assign(new Error(`${project}: submission ${submissionId} for ${revision} ${rows.length ? 'was replaced' : 'is absent'}`), { status: 409 })
@@ -2391,12 +2391,19 @@ export async function acceptedRevisionBuildStatus(project, revision, submissionI
     return { ...status, ok: false, error: `${project}: submission ${submissionId} for ${revision} ended ${recorded.state}: ${recorded.terminal_reason || 'no reason recorded'}` }
   }
   const lifecycle = await sourceLifecycleStore(project)
-  const build = lifecycle.listRevisionLifecycles(project).find(item => item.sourceRevision === revision)?.build
+  const row = lifecycle.listRevisionLifecycles(project).find(item => item.sourceRevision === revision)
+  // The worker's own record, when it is this attempt's; otherwise the queue's
+  // reading of the settled submission. A worker killed between its render and
+  // its result message records nothing, and this wait has to end on the queue.
+  const stored = row?.build
+  const fresh = stored && !['pending', 'leased'].includes(stored.state)
+    && Date.parse(stored.updatedAt) >= Date.parse(recorded.created_at)
+  const build = fresh ? stored : (buildAsQueued(row)?.settledInQueue ? buildAsQueued(row) : stored)
   const recheck = findRevisionAttempt(queue.store, project, revision, submissionId)
   if (!recheck.recorded) {
     throw Object.assign(new Error(`${project}: submission ${submissionId} for ${revision} was replaced while reading its outcome`), { status: 409 })
   }
-  if (!build || !(Date.parse(build.updatedAt) >= Date.parse(recorded.created_at))) {
+  if (!build || !(fresh || build.settledInQueue)) {
     // A complete attempt is not the revision's verdict while the revision can
     // still produce one: siblings may be rendering, or the aggregate may owe
     // its record. Only an already-failed revision — every row terminal with a
