@@ -2575,6 +2575,18 @@ function deliverSpawnMailboxCompletion(entry, status, detail) {
 // string. NOT for the login clock at the readiness settle: a timeout is not a
 // failure (Skip 7/22, reasoned out in the onExpire comment above), and that
 // decision is left exactly as it is.
+// A cap refusal names the box's own remedies (hibernate one, raise the cap)
+// and not the one that adds no load to it: a cloud machine, which the daemon
+// cannot name because cloud machines are server configuration. Callers on a
+// loaded Mini kept retrying the mint instead.
+function cloudLaunchAlternative(reason) {
+  if (!/refused: .*\bcap is \d+/.test(reason)) return ''
+  const machines = Object.entries(serverRuntimeConfig.cloudMachines || {})
+    .filter(([, machine]) => machine?.launch).map(([name]) => name)
+  if (!machines.length) return ''
+  return `\n\nA cloud session runs off this box and outside its cap: \`cloud_launch\` with machine ${machines.map(name => `\`${name}\``).join(' or ')}, a name, and the prompt as its first turn.`
+}
+
 function deliverSpawnLaunchFailure(entry, detail) {
   if (entry.kind !== 'spawn' || !entry.ownerId) return
   const label = detail.label || entry.meta?.name || entry.meta?.agentId || 'mint'
@@ -2587,7 +2599,7 @@ function deliverSpawnLaunchFailure(entry, detail) {
   Promise.resolve(fleetStore.chat(
     'fleet:tlda',
     entry.ownerId,
-    `**mint failed** — \`${label}\` never launched.\n\n${reason}\n\nagent_id: \`${agentId || '(none)'}\` · mailbox: \`${entry.id}\``,
+    `**mint failed** — \`${label}\` never launched.\n\n${reason}${cloudLaunchAlternative(reason)}\n\nagent_id: \`${agentId || '(none)'}\` · mailbox: \`${entry.id}\``,
     { type: 'spawn_launch_failed', mailbox_id: entry.id, agent_id: agentId, reason },
   )).catch(e => console.error(`[spawn-mailbox] failed to deliver ${entry.id}: ${e.message}`))
 }
@@ -2658,10 +2670,14 @@ function deliverSpawnNoAnswer(entry, detail) {
     try {
       const agent = await fleetStore.getAgent?.(agentId)
       if (!agent) return `I could not look at ${label}'s terminal: no agent row for \`${agentId}\`.`
-      const { seat, error: seatError } = await agentRouteOrError(agent)
-      if (!seat) return `I could not look at ${label}'s terminal: ${seatError}.`
+      // An agent that has not logged in has no daemon route -- login is what
+      // writes one -- so asking for the route here failed on every notice this
+      // sends. The mint recorded which daemon it launched on; ask that one.
+      const route = await fleetStore.getAgentDaemonRoute?.(agent.id)
+      const daemonKey = route?.daemon_key || agent.metadata?.spawn_daemon_key || null
+      if (!daemonKey) return `I could not look at ${label}'s terminal: no daemon route and no recorded launch daemon for \`${agentId}\`.`
       const observedAt = new Date().toISOString()
-      const { pane } = await sendDaemonEphemeral(seat.daemon_key, 'capture-pane', { agent_id: agent.id, lines: 60 })
+      const { pane } = await sendDaemonEphemeral(daemonKey, 'capture-pane', { agent_id: agent.id, lines: 60 })
       if (typeof pane !== 'string' || !pane.trim()) return `I looked at ${label}'s terminal at ${observedAt} and it was empty.`
       return observedTerminalReport(label, pane, observedAt)
     } catch (e) {
@@ -2674,7 +2690,10 @@ function deliverSpawnNoAnswer(entry, detail) {
   Promise.resolve(observed()).then(terminal => fleetStore.chat(
     'fleet:tlda',
     entry.ownerId,
-    `**\`${label}\` has not answered yet** — it launched, and did not log in before the deadline.\n\n${terminal}\n\nIt may still arrive; the roster is where it shows up if it does.\n\nagent_id: \`${agentId || '(none)'}\` · mailbox: \`${entry.id}\` · ${detail.reason || 'login-timeout'}`,
+    // Worded as what it is: a launch still in progress. Ending this with the
+    // label `login-timeout` read as a failure, and on 2026-11-11 a caller killed
+    // eight mints at this notice that were on their way to logging in.
+    `**\`${label}\` has not logged in yet** — it launched and is still starting; under load a launch can take a few minutes to reach login. Nothing has failed: the mint keeps waiting, and the agent appears in the roster, with its task, when it logs in. Killing or re-minting it now throws away a launch that may be about to arrive.\n\n${terminal}\n\nagent_id: \`${agentId || '(none)'}\` · mailbox: \`${entry.id}\``,
     { type: 'spawn_no_answer', mailbox_id: entry.id, agent_id: agentId, reason: detail.reason || 'login-timeout' },
   )).catch(e => console.error(`[spawn-mailbox] failed to deliver no-answer for ${entry.id}: ${e.message}`))
 }

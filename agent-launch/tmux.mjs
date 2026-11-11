@@ -13,6 +13,41 @@ import { parseProcessTree, walkSubtree } from './process-tree.mjs'
 const execFileP = promisify(execFile)
 const AGENT_NICE_INCREMENT = 5
 
+// One whole-box process snapshot, for runtime censuses. Under heavy load a
+// single `ps` can time out or exit nonzero, and the cap gate reads a failed
+// census as an unknown count and refuses the launch -- so one bad sample became
+// a refused mint (2026-11-11, load 40-60). A snapshot is retried a bounded
+// number of times before it is reported as failed, and the failure says what
+// each attempt did instead of the bare "Command failed".
+const PS_ARGS = ['-eo', 'pid,ppid,args']
+const PS_TIMEOUT_MS = 15000
+
+function describePsFailure(error, elapsedMs) {
+  const how = error?.killed || error?.signal
+    ? `killed by ${error.signal || 'signal'} after ${elapsedMs}ms (timeout ${PS_TIMEOUT_MS}ms)`
+    : `${error?.code !== undefined ? `exit ${error.code}` : (error?.message || 'failed')} after ${elapsedMs}ms`
+  const stderr = String(error?.stderr || '').trim()
+  return stderr ? `${how}: ${stderr}` : how
+}
+
+export async function readProcessSnapshot({
+  exec = execFileP, attempts = 3, retryDelayMs = 500,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now,
+} = {}) {
+  const failures = []
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const started = now()
+    try {
+      const { stdout } = await exec('ps', PS_ARGS, { timeout: PS_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+      return stdout
+    } catch (error) {
+      failures.push(`attempt ${attempt}: ${describePsFailure(error, now() - started)}`)
+      if (attempt < attempts) await sleep(retryDelayMs)
+    }
+  }
+  throw new Error(`ps ${PS_ARGS.join(' ')} failed ${attempts} times (${failures.join('; ')})`)
+}
+
 export function tmuxArgs(tmuxSocket, ...args) {
   return [...(tmuxSocket ? ['-L', tmuxSocket] : []), ...args]
 }
@@ -117,8 +152,7 @@ export async function sessionRuntimeState(session, { tmuxSocket = process.env.TM
     const panePids = panes.stdout.trim().split(/\s+/).filter(Boolean)
     // tmux answered and the session has no panes. That is an observation.
     if (!panePids.length) return { runtime: false, mcp: false, daemonKey: null, fleetId: null, envName: null, probed: true }
-    const ps = await execFileP('ps', ['-eo', 'pid,ppid,args'], { timeout: 15000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
-    return { ...runtimeStateFromProcessList(panePids, ps.stdout), probed: true }
+    return { ...runtimeStateFromProcessList(panePids, await readProcessSnapshot()), probed: true }
   } catch {
     // Missing tmux sessions or ps failures mean no confirmed runtime.
   }
@@ -255,7 +289,7 @@ export function runtimeSessionsFromProcessList(paneText, psText) {
   return { names, uncertain, probed: uncertain.length === 0, sessionNames: [...sessionNames], paneIds, panesProbed: true }
 }
 
-export async function listRuntimeSessionNames({ tmuxSocket = process.env.TMUX_SOCKET || null } = {}) {
+export async function listRuntimeSessionNames({ tmuxSocket = process.env.TMUX_SOCKET || null, snapshot = readProcessSnapshot } = {}) {
   let paneText
   try {
     const panes = await tmux(tmuxSocket, 'list-panes', '-a', '-F', '#{session_name}\t#{pane_dead}\t#{pane_pid}\t#{pane_id}')
@@ -268,8 +302,8 @@ export async function listRuntimeSessionNames({ tmuxSocket = process.env.TMUX_SO
     return { probed: false, names: [], uncertain: [`tmux: ${detail}`], panesProbed: false, observedAt: new Date().toISOString() }
   }
   try {
-    const ps = await execFileP('ps', ['-eo', 'pid,ppid,args'], { timeout: 15000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
-    let result = runtimeSessionsFromProcessList(paneText, ps.stdout)
+    const ps = await snapshot()
+    let result = runtimeSessionsFromProcessList(paneText, ps)
     if (result.uncertain.length > 0) {
       // A pane process that exited between `tmux list-panes` and `ps` (ESRCH)
       // is no longer running; a newly forked or transient PID race is resolved
@@ -287,13 +321,13 @@ export async function listRuntimeSessionNames({ tmuxSocket = process.env.TMUX_SO
         }
         return line
       }).join('\n')
-      const retryPs = await execFileP('ps', ['-eo', 'pid,ppid,args'], { timeout: 15000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
-      result = runtimeSessionsFromProcessList(filteredPaneLines, `${ps.stdout}\n${retryPs.stdout}`)
+      const retryPs = await snapshot()
+      result = runtimeSessionsFromProcessList(filteredPaneLines, `${ps}\n${retryPs}`)
     }
     return { ...result, observedAt: new Date().toISOString() }
   } catch (error) {
     const sessions = [...new Set(paneText.split('\n').map(line => line.split('\t')).filter(([, dead]) => dead !== '1').map(([name]) => name).filter(Boolean))]
-    return { ...runtimeSessionsFromProcessList(paneText, ''), probed: false, names: [], uncertain: [`ps: ${error.message}; unverified sessions: ${sessions.join(', ') || '(none)'}`], observedAt: new Date().toISOString() }
+    return { ...runtimeSessionsFromProcessList(paneText, ''), probed: false, names: [], uncertain: [`${error.message}; unverified sessions: ${sessions.join(', ') || '(none)'}`], observedAt: new Date().toISOString() }
   }
 }
 

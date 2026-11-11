@@ -10,7 +10,10 @@ export function createAgentRouteResolver({
     throw new Error('agent route resolver requires daemon key')
   }
 
-  return function resolveAgentRoute({ agent_id: agentId } = {}) {
+  // A pane capture needs only the tmux session, which a mint binds at launch,
+  // before the agent logs in and its session id is observed. Everything else
+  // routes by session and keeps requiring one.
+  return function resolveAgentRoute({ agent_id: agentId } = {}, { requireSession = true } = {}) {
     const fleetId = String(agentId || '').trim()
     if (!fleetId) throw new Error('agent_id required')
 
@@ -19,13 +22,13 @@ export function createAgentRouteResolver({
     if (row.daemonKey !== ownerKey) {
       throw new Error(`agent ${fleetId} is not owned by daemon ${ownerKey}`)
     }
-    if (!row.sessionId || !row.tmuxSession) {
+    if ((requireSession && !row.sessionId) || !row.tmuxSession) {
       throw new Error(`agent route unavailable for ${fleetId}`)
     }
 
     return {
       agent_id: fleetId,
-      session_id: row.sessionId,
+      session_id: row.sessionId || null,
       tmux_session: row.tmuxSession,
       session_kind: row.sessionKind || null,
     }

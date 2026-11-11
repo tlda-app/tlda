@@ -372,7 +372,7 @@ export function createTerminalRpc({
 
   async function rpcCapturePane(args = {}) {
     if (!resolveAgentRoute) throw new Error('agent route resolution unavailable')
-    const route = resolveAgentRoute(args)
+    const route = resolveAgentRoute(args, { requireSession: false })
     const tmuxSession = route.tmux_session
     const sessionId = route.session_id
     const agentId = route.agent_id
