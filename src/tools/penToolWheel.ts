@@ -1,6 +1,6 @@
 import { DefaultColorStyle, type Editor } from 'tldraw'
 import { getPref } from '../preferences'
-import { CROSS_ROWS, ZONE_HIGHLIGHT_MASK_URL, ZONE_PENCIL_MASK_URL } from '../highlighterSlots'
+import { BROWSE_ICON_URL, CROSS_ROWS, TLDRAW_ICON_BASE, ZONE_HIGHLIGHT_MASK_URL, ZONE_PENCIL_MASK_URL } from '../highlighterSlots'
 import { distance, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
 import { deckPresentation, isDeckNavActive, requestDeckStep, type DeckStep } from '../deckNavHandshake'
 
@@ -17,8 +17,10 @@ export const penToolWheel = {
   ghostMs: 500,
   /** Motionless time before it solidifies and the tools become selectable. */
   solidMs: 1000,
-  /** Fade-in of the targets once solid. */
+  /** Fade-in of the icons once solid, and of the colors in the color turn. */
   iconFadeMs: 100,
+  /** Fade-out on close. */
+  closeFadeMs: 150,
   /** Circle radius, in small-highlighter widths. */
   radiusWidths: 3,
   /** Floor on the radius in screen px, so the targets stay usable zoomed out. */
@@ -28,6 +30,22 @@ export const penToolWheel = {
   /** Returning to the middle of the original circle keeps the current color. */
   colorDeadRatio: 0.45,
   slideStepRatio: 1.35,
+  // The ring is one faint band with a hole at each point ("little circular
+  // holes with stuff in it"). Sizes are screen px; only the radius follows zoom.
+  /** Width of the band, and of the rim around each hole. */
+  bandWidthPx: 5,
+  /** A tool hole's diameter. */
+  holePx: 28,
+  /** A color hole's diameter, in the color turn. */
+  colorHolePx: 20,
+  /** The band's opacity: reading A of "thicker, higher alpha lines"
+   * (`--ui-tone-dormant`). Reading B is 0.55 (`--ui-tone-rest`). */
+  bandOpacity: 0.2,
+  /** While ghosted (still, not yet solid), the band is drawn at this fraction of `bandOpacity`. */
+  ghostOpacityFactor: 0.4,
+  /** Icons at rest (`--ui-tone-rest`), and under the pen or current (`--ui-tone-active`). */
+  iconRestOpacity: 0.55,
+  iconActiveOpacity: 0.85,
 }
 
 type Point = { x: number; y: number }
@@ -45,22 +63,22 @@ export const WHEEL_TARGETS: { tool: WheelTarget; dx: number; dy: number }[] = [
   { tool: 'prev', dx: -1, dy: 0 },
 ]
 
-/** How a target looks: exactly as its dot in the HighlighterSlider cross. The
- * eraser and Browse are rings with their icon in the row's color; pen and
- * highlighter are filled with the active color and carry the white
- * overlay-blended tool icon. */
-export function wheelDotLook(tool: WheelTool, colorId: string) {
-  if (tool === 'eraser' || tool === 'select') {
-    const slot = CROSS_ROWS.find(s => s.id === tool)!
-    const color = slot.color || '#888'
-    return { fill: 'none', ring: color as string | null, maskUrl: slot.svgIcon!, iconColor: color, blend: 'normal' as 'overlay' | 'normal' }
-  }
-  const fill = CROSS_ROWS.find(s => s.id === colorId)?.color ?? '#ffc940'
-  return { fill, ring: null as string | null, maskUrl: tool === 'draw' ? ZONE_PENCIL_MASK_URL : ZONE_HIGHLIGHT_MASK_URL, iconColor: 'white', blend: 'overlay' as 'overlay' | 'normal' }
+/** What sits in a tool's hole: the slider's tldraw icon. Pen and highlighter
+ * are a disc of the active color carrying the white overlay icon, as on the
+ * slider; the eraser and Browse are the bare icon in the text color, since the
+ * hole's rim is their ring. */
+export function wheelIcon(tool: WheelTool, colorId: string): { maskUrl: string; fill: string | null } {
+  if (tool === 'eraser') return { maskUrl: `${TLDRAW_ICON_BASE}#tool-eraser`, fill: null }
+  if (tool === 'select') return { maskUrl: BROWSE_ICON_URL, fill: null }
+  return { maskUrl: tool === 'draw' ? ZONE_PENCIL_MASK_URL : ZONE_HIGHLIGHT_MASK_URL, fill: wheelColorHex(colorId) }
 }
 
-/** The color wheel's discrete segments: the slider's nine colors, in its row
- * order, clockwise from 12 o'clock. */
+export function wheelColorHex(colorId: string): string {
+  return CROSS_ROWS.find(s => s.id === colorId)?.color ?? '#ffc940'
+}
+
+/** The color turn's holes: the slider's nine colors, in its row order,
+ * clockwise from 12 o'clock before rotation. */
 export const WHEEL_COLORS = CROSS_ROWS.filter(s => s.id !== 'eraser' && s.id !== 'select')
 
 /** The color under `point` in a color wheel centered at `center`: none in the
@@ -102,6 +120,9 @@ export type WheelView = {
   colorRotation?: number; navigation?: boolean; step?: DeckStep | null
 }
 
+/** The ghost clicker set a wheel step leaves at its lift point. The deck's
+ * navigator draws it; a later wheel step replaces it, and using the ordinary
+ * deck clicker clears it. */
 export type WheelClicker = Point & { shapeId: string; step: DeckStep }
 let clicker: WheelClicker | null = null
 const clickerListeners = new Set<() => void>()
@@ -135,7 +156,6 @@ export function beginPenToolWheel(editor: Editor, opts: {
 }) {
   if (!penToolWheel.enabled()) return null
   const radius = wheelRadius(editor.getZoomLevel())
-  penWheelClicker.set(null)
   const presentation = deckPresentation(editor)
   const navigation = !!presentation && isDeckNavActive(presentation.ownerShapeId)
   const toolId = editor.getCurrentToolId()

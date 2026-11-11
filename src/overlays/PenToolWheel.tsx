@@ -1,128 +1,118 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react'
-import { stopEventPropagation, useEditor, useValue } from 'tldraw'
-import { requestDeckStep } from '../deckNavHandshake'
+import { useId, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { useEditor, useValue } from 'tldraw'
+import { ChevronGlyph, SlideJumpGlyph } from '../DeckNavControls'
 import { CrossDot } from '../shapes/HighlighterSliderShape'
-import { penToolWheel, penToolWheelView, penWheelClicker, wheelDotLook, WHEEL_COLORS, WHEEL_TARGETS, type WheelView } from '../tools/penToolWheel'
+import { penToolWheel, penToolWheelView, wheelColorHex, wheelIcon, WHEEL_COLORS, WHEEL_TARGETS, type WheelView } from '../tools/penToolWheel'
 
-// The slider's dot is 14 px and 20 px when it is the pick; these are the same
-// dots at twice the size, for a Pencil.
-const DOT_SIZE = 28
-const PICK_SIZE = 40
+/** The slider's sizes, for the color turn's swatches: 14 px, and 20 px when picked. */
+const SWATCH_PX = 14
+const PICKED_SWATCH_PX = 20
+const TOOL_DISC_PX = 22
+const ICON_PX = 18
 
-/** The second step: the chosen tool's colors as discrete segments around the
- * original circle, the one under the pen opaque, and the tool's dot in the middle showing
- * the color a lift would commit. */
-function ColorWheel({ view }: { view: WheelView }) {
-  const { radius, colorTool, color, colorHover, colorRotation = 0 } = view
-  const step = 2 * Math.PI / WHEEL_COLORS.length
-  const at = (angle: number, r: number) => `${radius + r * Math.sin(angle)} ${radius - r * Math.cos(angle)}`
-  const inner = radius * penToolWheel.colorDeadRatio
-  return <>
-    <svg width={radius * 2} height={radius * 2} style={{ position: 'absolute', inset: 0 }}>
-      {WHEEL_COLORS.map((slot, i) => {
-        const a0 = colorRotation + (i - 0.5) * step, a1 = colorRotation + (i + 0.5) * step
-        const picked = slot.id === colorHover
-        return <path key={slot.id} fill={slot.color}
-          fillOpacity={picked ? 0.95 : 0.45}
-          stroke={slot.id === color ? 'rgba(40,40,40,0.8)' : 'white'} strokeWidth={slot.id === color ? 2 : 1}
-          style={{ transition: 'fill-opacity 0.08s' }}
-          d={`M ${at(a0, inner)} L ${at(a0, radius)} A ${radius} ${radius} 0 0 1 ${at(a1, radius)} L ${at(a1, inner)} A ${inner} ${inner} 0 0 0 ${at(a0, inner)} Z`} />
-      })}
-    </svg>
-    <div style={{ position: 'absolute', left: radius - PICK_SIZE / 2, top: radius - PICK_SIZE / 2 }}>
-      <CrossDot size={PICK_SIZE} opacity={0.9} {...wheelDotLook(colorTool!, colorHover ?? color!)} />
-    </div>
-  </>
+type Point = { x: number; y: number }
+
+/** An icon drawn through a mask in the current text color. */
+function MaskIcon({ url, size, opacity }: { url: string; size: number; opacity: number }) {
+  const mask = `url("${url}")`
+  return <span style={{
+    display: 'block', width: size, height: size, opacity, transition: 'opacity 0.08s',
+    backgroundColor: 'currentColor',
+    WebkitMaskImage: mask, maskImage: mask,
+    WebkitMaskSize: '100%', maskSize: '100%',
+    WebkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat',
+    WebkitMaskPosition: 'center', maskPosition: 'center',
+  }} />
 }
 
-function StepIcon({ previous, slide = false }: { previous: boolean; slide?: boolean }) {
-  return <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
-    style={{ transform: previous ? 'rotate(180deg)' : undefined }} aria-hidden="true">
-    <path d="m9 5 7 7-7 7" />
-    {slide && <path d="M19 5v14" />}
+/** The ring: one band along the circle with a hole cut through it at each
+ * point, the band widening into a rim around each hole. Nothing sits on it. */
+function Band({ size, radius, points, hole, opacity }: { size: number; radius: number; points: Point[]; hole: number; opacity: number }) {
+  const id = useId()
+  const c = size / 2
+  const { bandWidthPx: band } = penToolWheel
+  return <svg width={size} height={size} style={{ position: 'absolute', inset: 0, overflow: 'visible' }}>
+    <mask id={id} maskUnits="userSpaceOnUse" x={0} y={0} width={size} height={size}>
+      <circle cx={c} cy={c} r={radius} fill="none" stroke="white" strokeWidth={band} />
+      {points.map((p, i) => <circle key={`rim${i}`} cx={c + p.x} cy={c + p.y} r={hole / 2 + band} fill="white" />)}
+      {points.map((p, i) => <circle key={`hole${i}`} cx={c + p.x} cy={c + p.y} r={hole / 2} fill="black" />)}
+    </mask>
+    <rect width={size} height={size} fill="currentColor" mask={`url(#${id})`}
+      style={{ opacity, transition: 'opacity 250ms ease' }} />
   </svg>
 }
 
-/** A reusable click target at the release point; any click elsewhere dismisses it. */
-function GhostClicker() {
-  const clicker = useSyncExternalStore(penWheelClicker.subscribe, penWheelClicker.get)
-  const button = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
-    if (!clicker) return
-    const dismiss = (event: Event) => {
-      if (!button.current || !event.composedPath().includes(button.current)) penWheelClicker.set(null)
-    }
-    const documents = new Set<Document>()
-    const attach = () => {
-      for (const doc of [document, ...Array.from(document.querySelectorAll('iframe'), frame => frame.contentDocument)]) {
-        if (!doc || documents.has(doc)) continue
-        documents.add(doc)
-        doc.addEventListener('pointerdown', dismiss, true)
-      }
-    }
-    attach()
-    document.addEventListener('load', attach, true)
-    return () => {
-      document.removeEventListener('load', attach, true)
-      documents.forEach(doc => doc.removeEventListener('pointerdown', dismiss, true))
-    }
-  }, [clicker])
-  if (!clicker) return null
-  const previous = clicker.step.endsWith('prev'), slide = clicker.step.startsWith('slide')
-  return <button ref={button} className="pen-wheel-clicker"
-    aria-label={`${previous ? 'Previous' : 'Next'}${slide ? ' slide' : ''}`}
-    onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
-    onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation}
-    onClick={event => { stopEventPropagation(event); requestDeckStep(clicker.shapeId, clicker.step) }}
-    style={{ position: 'fixed', left: clicker.x - 22, top: clicker.y - 22, width: 44, height: 44,
-      display: 'grid', placeItems: 'center', border: 0, padding: 0, background: 'none',
-      color: 'var(--tl-color-text)', opacity: 0.45, zIndex: 9999, pointerEvents: 'auto', touchAction: 'none' }}>
-    <StepIcon previous={previous} slide={slide} />
-  </button>
+/** Something centered on a point of the circle. */
+function At({ size, p, children, style }: { size: number; p: Point; children: ReactNode; style?: CSSProperties }) {
+  return <div style={{
+    position: 'absolute', left: size / 2 + p.x, top: size / 2 + p.y, transform: 'translate(-50%, -50%)',
+    display: 'flex', alignItems: 'center', justifyContent: 'center', ...style,
+  }}>{children}</div>
 }
 
-/** The circle of tools shown while the pen is held still. Ghosted and inactive
- * after the first half second; solid, with its six positions, after the second.
- * Its tools are the HighlighterSlider's dots. Reaching the pen or highlighter
- * without lifting turns it into that tool's color wheel. */
+/** The tool wheel shown while the pen is held still: a faint band with six
+ * holes at the vertices of a regular hexagon. Ghosted (band only) after the
+ * first half second; solid, with the icons fading into their holes, after the
+ * second. Reaching the pen or highlighter without lifting re-cuts the same band
+ * into the nine color holes. */
 export function PenToolWheel() {
   const editor = useEditor()
   const view = useSyncExternalStore(penToolWheelView.subscribe, penToolWheelView.get)
   const colorId = useValue('pen-wheel-color', () =>
     (editor.getInstanceState().stylesForNextShape?.['tldraw:color'] as string) || 'yellow', [editor])
-  if (!view) return <GhostClicker />
+  if (!view) return null
+  return <Wheel view={view} colorId={colorId} />
+}
+
+function Wheel({ view, colorId }: { view: WheelView; colorId: string }) {
   const { phase, x, y, radius, current, hover } = view
-  const solid = phase === 'solid' || phase === 'colors'
-  const pick = hover ?? current
+  const { bandWidthPx, holePx, colorHolePx, bandOpacity, ghostOpacityFactor, iconRestOpacity, iconActiveOpacity, iconFadeMs, closeFadeMs } = penToolWheel
   const colors = !!view.colorTool
+  const size = 2 * (radius + holePx / 2 + bandWidthPx) + 4
+  const tone = (active: boolean) => active ? iconActiveOpacity : iconRestOpacity
+  const toolPoints = WHEEL_TARGETS.map(t => ({ x: t.dx * radius, y: t.dy * radius }))
+  const step = 2 * Math.PI / WHEEL_COLORS.length
+  const rotation = view.colorRotation ?? 0
+  const colorPoints = WHEEL_COLORS.map((_, i) => {
+    const a = rotation + i * step
+    return { x: radius * Math.sin(a), y: -radius * Math.cos(a) }
+  })
+  const hard = !!view.step?.startsWith('slide')
   return (
-    <><GhostClicker /><div
-      aria-hidden="true"
-      style={{
-        position: 'fixed', left: x - radius, top: y - radius, width: radius * 2, height: radius * 2,
-        borderRadius: '50%', boxSizing: 'border-box', pointerEvents: 'none', zIndex: 9999,
-        color: 'var(--tl-color-text)',
-        border: `${solid ? 2 : 1}px solid color-mix(in srgb, currentColor ${solid ? 60 : 35}%, transparent)`,
-        background: 'none',
-        opacity: phase === 'ghost' ? 0.55 : solid ? 1 : 0,
-        transition: `opacity ${phase === 'closing' ? 150 : 250}ms ease`,
-      }}
-    >
-      {colors ? <ColorWheel view={view} /> : WHEEL_TARGETS.map(({ tool, dx, dy }) => {
-        const navigation = tool === 'prev' || tool === 'next'
-        if (navigation && !view.navigation) return null
-        const picked = tool === pick
-        return (
-          <div key={tool} style={{
-            position: 'absolute', left: radius + dx * radius - PICK_SIZE / 2, top: radius + dy * radius - PICK_SIZE / 2,
-            width: PICK_SIZE, height: PICK_SIZE, display: 'flex', alignItems: 'center', justifyContent: 'center',
-            opacity: solid ? 1 : 0, transition: `opacity ${penToolWheel.iconFadeMs}ms ease`,
-          }}>
-            {navigation ? <span style={{ opacity: picked ? 0.9 : 0.55 }}><StepIcon previous={tool === 'prev'} slide={picked && !!view.step?.startsWith('slide')} /></span>
-              : <CrossDot size={picked ? PICK_SIZE : DOT_SIZE} opacity={picked ? 0.9 : 0.55} {...wheelDotLook(tool, colorId)} />}
-          </div>
-        )
-      })}
-    </div></>
+    <div aria-hidden="true" style={{
+      position: 'fixed', left: x - size / 2, top: y - size / 2, width: size, height: size,
+      pointerEvents: 'none', zIndex: 9999, color: 'var(--tl-color-text)',
+      opacity: phase === 'closing' ? 0 : 1, transition: `opacity ${closeFadeMs}ms ease`,
+    }}>
+      <Band size={size} radius={radius} points={colors ? colorPoints : toolPoints} hole={colors ? colorHolePx : holePx}
+        opacity={bandOpacity * (phase === 'ghost' ? ghostOpacityFactor : 1)} />
+      <div style={{ position: 'absolute', inset: 0, opacity: phase === 'solid' ? 1 : 0, transition: `opacity ${iconFadeMs}ms ease` }}>
+        {WHEEL_TARGETS.map(({ tool }, i) => {
+          const p = toolPoints[i]
+          if (tool === 'prev' || tool === 'next') {
+            if (!view.navigation) return null
+            const previous = tool === 'prev'
+            return <At key={tool} size={size} p={p} style={{ opacity: tone(hover === tool), transition: 'opacity 0.08s' }}>
+              {hard && hover === tool ? <SlideJumpGlyph previous={previous} size={ICON_PX} /> : <ChevronGlyph previous={previous} size={ICON_PX} />}
+            </At>
+          }
+          const icon = wheelIcon(tool, colorId)
+          const opacity = tone(tool === hover || tool === current)
+          return <At key={tool} size={size} p={p}>
+            {icon.fill
+              ? <CrossDot size={TOOL_DISC_PX} opacity={opacity} fill={icon.fill} ring={null} maskUrl={icon.maskUrl} iconColor="white" blend="overlay" />
+              : <MaskIcon url={icon.maskUrl} size={ICON_PX} opacity={opacity} />}
+          </At>
+        })}
+      </div>
+      {colors && <div style={{ position: 'absolute', inset: 0, opacity: phase === 'colors' ? 1 : 0, transition: `opacity ${iconFadeMs}ms ease` }}>
+        {WHEEL_COLORS.map((slot, i) => <At key={slot.id} size={size} p={colorPoints[i]}>
+          {slot.id === view.colorHover
+            ? <CrossDot size={PICKED_SWATCH_PX} opacity={0.9} fill={wheelColorHex(slot.id)} ring={null}
+                maskUrl={wheelIcon(view.colorTool!, slot.id).maskUrl} iconColor="white" blend="overlay" />
+            : <div style={{ width: SWATCH_PX, height: SWATCH_PX, borderRadius: '50%', background: slot.color, opacity: iconRestOpacity }} />}
+        </At>)}
+      </div>}
+    </div>
   )
 }

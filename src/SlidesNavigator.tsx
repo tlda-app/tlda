@@ -9,7 +9,7 @@
  * - Animated camera transitions between slides
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { stopEventPropagation, useValue, type Editor, type TLViewportId } from 'tldraw'
 import { DECK_STEP_EVENT, keepDeckPresentation, postDeckNavActive, releaseDeckPresentation, setDeckNavActive, slideIframe, type DeckStep } from './deckNavHandshake'
 import { isLinearizeRequested, runQueryTriggeredLinearize } from './linearizeDeckExport'
@@ -28,7 +28,8 @@ import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIn
 import { getRole } from './viewerRole'
 import { DeckWorkflowControls } from './DeckWorkflow'
 import { DeckRConsole } from './DeckRConsole'
-import { DeckNavControls } from './DeckNavControls'
+import { DeckNavControls, GhostDeckClicker, type GhostClickerAnchor } from './DeckNavControls'
+import { penWheelClicker } from './tools/penToolWheel'
 import { deckNavContainerStyle } from './deckNavStyle'
 import {
   deckPositionKey,
@@ -38,6 +39,11 @@ import {
   prevSlideAction,
   resolveInitialSlide,
 } from './slidesFragmentState'
+
+/** The ghost control that sits under the pen wheel's lift point, per step. */
+const GHOST_ANCHOR: Record<DeckStep, GhostClickerAnchor> = {
+  next: 'advance', prev: 'prev-fragment', 'slide-next': 'next-slide', 'slide-prev': 'prev-slide',
+}
 
 function readStoredSlide(key: string): string | null {
   try {
@@ -998,6 +1004,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     }
   }
 
+  const ghost = useSyncExternalStore(penWheelClicker.subscribe, penWheelClicker.get)
   const nav = (
     <div
       style={{ ...deckNavContainerStyle, zIndex: 'var(--tlda-z-managed-surface, 9000)' as unknown as number }}
@@ -1018,14 +1025,15 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           {writingInView ? 'Horizontal' : 'Vertical'}
         </button>
       ) : null} />
+      {/* Using the ordinary clicker evaporates the pen wheel's ghost set. */}
       <DeckNavControls
         currentSlide={currentSlide}
         totalSlides={totalSlides}
         fragment={fragmentInfo}
-        onPrevSlide={handlePrevSlideOnly}
-        onNextSlide={handleNextSlideOnly}
-        onAdvance={handleNext}
-        onPrevFragment={() => handleFragmentStep('prev')}
+        onPrevSlide={() => { penWheelClicker.set(null); handlePrevSlideOnly() }}
+        onNextSlide={() => { penWheelClicker.set(null); handleNextSlideOnly() }}
+        onAdvance={() => { penWheelClicker.set(null); handleNext() }}
+        onPrevFragment={() => { penWheelClicker.set(null); handleFragmentStep('prev') }}
         counterNote={rectSourceMismatch && reportedRectsRef.current && (
           <span
             className="slides-nav-counter-mismatch"
@@ -1036,6 +1044,20 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           </span>
         )}
       />
+      {ghost && ghost.shapeId === document.pages[0]?.shapeId && (
+        <GhostDeckClicker
+          x={ghost.x}
+          y={ghost.y}
+          anchor={GHOST_ANCHOR[ghost.step]}
+          currentSlide={currentSlide}
+          totalSlides={totalSlides}
+          fragment={fragmentInfo}
+          onPrevSlide={handlePrevSlideOnly}
+          onNextSlide={handleNextSlideOnly}
+          onAdvance={handleNext}
+          onPrevFragment={() => handleFragmentStep('prev')}
+        />
+      )}
     </div>
   )
 

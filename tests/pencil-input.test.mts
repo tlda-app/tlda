@@ -37,7 +37,7 @@ const { togglePencilBrowse, pencilHoldGestures } = await import('../src/tools/pe
 // The hold gestures ship off. The tests below exercise the gesture code itself, so
 // they run with it on; the tests that assert the shipped default turn it off.
 pencilHoldGestures.enabled = true
-const { penToolWheel, penToolWheelView, penWheelClicker, wheelColorAt, wheelDotLook, wheelRadius, wheelTargetAt, WHEEL_COLORS, WHEEL_TARGETS } = await import('../src/tools/penToolWheel')
+const { penToolWheel, penToolWheelView, penWheelClicker, wheelColorAt, wheelIcon, wheelRadius, wheelTargetAt, WHEEL_COLORS, WHEEL_TARGETS } = await import('../src/tools/penToolWheel')
 const { keepDeckPresentation, setDeckNavActive, DECK_STEP_EVENT } = await import('../src/deckNavHandshake')
 const { setPref } = await import('../src/preferences')
 setPref('pen-tool-wheel', false)
@@ -736,24 +736,17 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
       assert.equal(wheelTargetAt(c, { x: 400, y: 400 }, R()), null, 'outside selects nothing')
     })
 
-    test('targets look like the slider: pen and highlighter carry the active color, eraser and Browse do not', () => {
+    test('holes carry the slider\'s icons: pen and highlighter in the active color, eraser and Browse bare', () => {
       for (const [id, hex] of [['yellow', '#ffc940'], ['light-red', '#dc2626'], ['violet', '#c77cff']]) {
-        for (const tool of ['draw', 'highlight'] as const) {
-          const look = wheelDotLook(tool, id)
-          assert.equal(look.fill, hex, `${tool} is filled with ${id}`)
-          assert.equal(look.ring, null)
-          assert.equal(look.iconColor, 'white')
-          assert.equal(look.blend, 'overlay')
-        }
+        for (const tool of ['draw', 'highlight'] as const) assert.equal(wheelIcon(tool, id).fill, hex, `${tool} is filled with ${id}`)
         for (const tool of ['eraser', 'select'] as const) {
-          const look = wheelDotLook(tool, id)
-          assert.equal(look.fill, 'none', `${tool} is a ring, not a color`)
-          assert.ok(look.ring, `${tool} has a ring`)
-          assert.equal(look.blend, 'normal')
-          assert.deepEqual(look, wheelDotLook(tool, 'violet'), `${tool} ignores the active color`)
+          assert.equal(wheelIcon(tool, id).fill, null, `${tool} has no color and no ring: the hole's rim is its ring`)
+          assert.deepEqual(wheelIcon(tool, id), wheelIcon(tool, 'violet'), `${tool} ignores the active color`)
         }
       }
-      assert.notEqual(wheelDotLook('draw', 'yellow').maskUrl, wheelDotLook('highlight', 'yellow').maskUrl)
+      assert.match(wheelIcon('eraser', 'yellow').maskUrl, /#tool-eraser$/)
+      assert.match(wheelIcon('draw', 'yellow').maskUrl, /#tool-pencil$/)
+      assert.match(wheelIcon('highlight', 'yellow').maskUrl, /#tool-highlight$/)
     })
 
     test('zoomed out, the circle keeps a minimum radius and its six targets stay apart', () => {
@@ -840,6 +833,38 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
           penWheelClicker.set(null)
           editor.dispose()
         }
+      }
+    })
+
+    test('a tap elsewhere keeps the ghost clicker set; the next wheel step replaces it', t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+      const { editor, pointer } = setup()
+      keepDeckPresentation(editor, 'shape:deck')
+      setDeckNavActive('shape:deck', true)
+      try {
+        editor.setCurrentTool('draw')
+        solidHold(t, pointer)
+        win('pointermove', 100 + R(), 100)
+        win('pointerup', 100 + R(), 100)
+        pointer('pointer_up', 100 + R(), 100)
+        const left = penWheelClicker.get()
+        assert.deepEqual(left, { x: 100 + R(), y: 100, shapeId: 'shape:deck', step: 'next' })
+        // A quick pen tap elsewhere: it starts a hold that never solidifies.
+        pointer('pointer_down', 300, 300)
+        t.mock.timers.tick(100)
+        win('pointerup', 300, 300)
+        pointer('pointer_up', 300, 300)
+        assert.equal(penWheelClicker.get(), left, 'the ghost set stays through a tap elsewhere')
+        // Positive control: a new wheel step moves it to the new lift point.
+        solidHold(t, pointer)
+        win('pointermove', 100 - 1.5 * R(), 100)
+        win('pointerup', 100 - 1.5 * R(), 100)
+        pointer('pointer_up', 100 - 1.5 * R(), 100)
+        assert.deepEqual(penWheelClicker.get(), { x: 100 - 1.5 * R(), y: 100, shapeId: 'shape:deck', step: 'slide-prev' })
+      } finally {
+        setDeckNavActive('shape:deck', false)
+        penWheelClicker.set(null)
+        editor.dispose()
       }
     })
 
