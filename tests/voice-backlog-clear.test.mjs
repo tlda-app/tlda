@@ -116,7 +116,7 @@ test('a tap in the composer still retires queued speech, and the log says how mu
   }
 })
 
-test('a transcript reset carries held speech forward and says so; nothing is discarded', async () => {
+test('a transcript reset that discards queued speech logs its reason; an empty clear logs nothing', async () => {
   installBrowserGlobals()
   const voice = await import('../src/voice.mjs')
   const { __test, setVoiceTarget, resetTranscript } = voice
@@ -138,12 +138,11 @@ test('a transcript reset carries held speech forward and says so; nothing is dis
 
     __test.queueBacklogFrame(pcm(0.25))
     resetTranscript()
-    assert.deepEqual(discardLines(__test.voiceLogs()), [])
-    assert.equal(__test.backlogSnapshot().frames, 1)
-    const carried = __test.voiceLogs().filter(line => line.includes('carried held speech forward'))
-    assert.equal(carried.length, 1)
-    assert.match(carried[0], /"reason":"reset transcript"/)
-    assert.match(carried[0], /"seconds":0.25/)
+    const lines = discardLines(__test.voiceLogs())
+    assert.equal(lines.length, 1)
+    assert.equal(lines[0].reason, 'reset transcript')
+    assert.equal(lines[0].frames, 1)
+    assert.equal(lines[0].seconds, 0.25)
   } finally {
     __test.setRecording(false)
   }
