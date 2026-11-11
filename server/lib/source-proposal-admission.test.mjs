@@ -164,3 +164,20 @@ test('identifies a deliberately slow stage as dominant', async () => {
   assert.equal(stages.reduce((a, b) => a.durationMs > b.durationMs ? a : b).stage, 'lifecycle-store')
   assert.equal(f.logs.length, 1)
 })
+
+test('the accepted head proposed again, already built, is unchanged and queues nothing', async () => {
+  const built = { sourceRevision: 'r1', acceptSeq: 4, build: { state: 'built' } }
+  const f = fixture({ sourceLifecycleStore: async () => ({ gitRepository: async () => ({ gitDir: '/git' }), listRevisionLifecycles: () => [built] }) })
+  await f.handler(f.ws, { id: 2, project: 'paper', ref: 'proposal', revision: 'r1' }, { receivedAt: 0 })
+  assert.equal(f.calls.length, 0, 'nothing admitted')
+  assert.equal(f.sent[0].result.ok, true)
+  assert.equal(f.sent[0].result.unchanged, true)
+  // An explicit rerun still queues, and a head whose build is not recorded as
+  // built is not taken as done.
+  const rerun = fixture({ sourceLifecycleStore: async () => ({ gitRepository: async () => ({ gitDir: '/git' }), listRevisionLifecycles: () => [built] }) })
+  await rerun.handler(rerun.ws, { id: 3, project: 'paper', ref: 'proposal', revision: 'r1', retry_terminal: true }, { receivedAt: 0 })
+  assert.equal(rerun.calls[0].retryTerminal, true)
+  const unbuilt = fixture()
+  await unbuilt.handler(unbuilt.ws, { id: 4, project: 'paper', ref: 'proposal', revision: 'r1' }, { receivedAt: 0 })
+  assert.equal(unbuilt.calls.length, 1)
+})

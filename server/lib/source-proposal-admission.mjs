@@ -1,4 +1,5 @@
 import { requireSourceOperation } from '../../shared/teaching-guard.mjs'
+import { projectRevisionStatus } from './project-revision-status.mjs'
 
 export function createSourceProposalAdmissionHandler({
   parseDaemonProposalRef, sourceLifecycleStore, listProposalRefs, admitProposal,
@@ -35,7 +36,19 @@ export function createSourceProposalAdmissionHandler({
       const proposal = proposals.find(item => item.ref === ref && item.revision === revision)
       proposalFound = !!proposal
       if (!proposal) throw new Error(`${project}: proposal ref is not present`)
-      hasCurrentLifecycle = lifecycle.listRevisionLifecycles(project).some(item => item.sourceRevision === revision)
+      const lifecycles = lifecycle.listRevisionLifecycles(project)
+      hasCurrentLifecycle = lifecycles.some(item => item.sourceRevision === revision)
+      // The accepted head, already built, proposed again is unchanged: nothing
+      // to queue. A daemon re-proposes its retained revision after each
+      // restart, and once those were admitted (326f4d825) every testing deploy
+      // rebuilt about 13 idle projects whose old queue rows had been pruned.
+      // An explicit rerun (retry_terminal) still queues.
+      const head = projectRevisionStatus(lifecycles)
+      if (msg.retry_terminal !== true && head.sourceRevision === revision && head.build?.state === 'built') {
+        if (msg.id) ws.send(JSON.stringify({ id: msg.id, result: { ok: true, project, revision, submissionId: null, state: 'complete', startedOnce: true, terminalReason: null, lifecyclePresent: true, unchanged: true } }))
+        ok = true
+        return
+      }
       const row = await timed('queue-admission', () => admitProposal({ project, ...proposal, ...(msg.retry_terminal === true ? { kind: 'rebuild' } : {}) }, { retryTerminal: msg.retry_terminal === true || !hasCurrentLifecycle }))
       submissionId = row.id
       // Stamp who caused this revision, so the build card can be addressed to
