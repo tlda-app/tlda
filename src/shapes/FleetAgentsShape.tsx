@@ -985,6 +985,15 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       ]),
     ]
   }, [optimisticAgents, agents, childFolding.visibleAgents, sortKey, view.foldProjects, currentDoc, projectContextNames, priority, groupOverrides])
+  // Names use the panel's monospace font. Reserve the same full-name column in
+  // the header and every virtualized row, including names outside the viewport.
+  const nameColumns = useMemo(() => rowItems.reduce((longest, item) => {
+    if (item.type === 'group') return longest
+    const name = item.type === 'agent' ? agentDisplayLabel(item.agent)
+      : item.opt.assignedName || item.opt.name || '…'
+    const columns = Array.from(name).reduce((width, char) => width + (char.codePointAt(0)! > 255 ? 2 : 1), 0)
+    return Math.max(longest, columns + (item.type === 'agent' && item.agent.dead ? 8 : 0))
+  }, 16), [rowItems])
 
   // Clean up any permanent pill shapes that were children of this panel (legacy)
   const cleanedRef = useRef(false)
@@ -1052,23 +1061,30 @@ function FleetAgentsInner({ shape }: { shape: any }) {
             onChange={e => setPref('fleet-agents-view', { ...view, foldProjects: e.target.checked })} />
             <span className="docview-source-label">Fold by project</span>
           </label>
+          {!frameId?.startsWith('shape:') && <label className="docview-source-row">
+            <input type="checkbox" checked={showDead} onChange={e => setShowDead(e.target.checked)} />
+            <span className="docview-source-label">Show dead agents{showDead && deadTotal != null ? ` (${deadAgents.length}/${deadTotal})` : ''}</span>
+          </label>}
           {usesContactOrder && contactError && <span role="status">Contact order unavailable: {contactError}</span>}
         </div>}
 
         {/* Keep the roster mounted so switching views preserves its scroll position. */}
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0,
           visibility: settingsOpen ? 'hidden' : 'visible' }}>
+        <div className="fleet-agents-table-scroll">
+        <div className="fleet-agents-table" style={{ '--fleet-agent-name-columns': nameColumns } as CSSProperties}>
         {/* Header with sort toggle */}
         <div
           className="fleet-agents-header"
           onPointerDown={(e) => stopEventPropagation(e)}
         >
           <span className="fleet-agents-unread-dot" />
-          <span style={{ width: 20, flexShrink: 0 }} />
+          <span className="fleet-agents-row-controls" />
           <span className="fleet-agents-col-name fleet-agents-sort-header"
             onPointerUp={(e) => { e.stopPropagation(); if (sortKey === 'name') setSortAsc(p => !p); else { setSortKey('name'); setSortAsc(false) } }}
             style={{ cursor: 'pointer' }}
           >Agent {sortKey === 'name' ? (sortAsc ? '▴' : '▾') : ''}</span>
+          <span className="fleet-agents-col-model">Model</span>
           <span className="fleet-agents-col-seen fleet-agents-sort-header"
             onPointerUp={(e) => { e.stopPropagation(); if (sortKey === 'active') setSortAsc(p => !p); else { setSortKey('active'); setSortAsc(false) } }}
             style={{ cursor: 'pointer' }}
@@ -1079,13 +1095,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
             style={{ cursor: 'pointer' }}
           >Task {sortKey === 'status' ? (sortAsc ? '▴' : '▾') : ''}</span>
           <span className="fleet-agents-col-labels">Label</span>
-          {!frameId?.startsWith('shape:') && (
-            <span className="fleet-agents-sort-header"
-              onPointerUp={(e) => { e.stopPropagation(); setShowDead(p => !p) }}
-              style={{ cursor: 'pointer' }}
-              title={showDead ? 'Hide dead agents' : 'Show dead agents (snapshot of the 200 most recently seen)'}
-            >Dead{showDead ? ' ✓' : ''}{showDead && deadTotal != null ? ` ${deadAgents.length}/${deadTotal}` : ''}</span>
-          )}
         </div>
 
         {/* Agent rows — scrollable flat list */}
@@ -1143,6 +1152,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
           />
         )}
 
+        </div>
+        </div>
         {/* Footer */}
         <div className="fleet-agents-footer">
           <span>
@@ -1334,6 +1345,7 @@ function OptimisticAgentRow({
           {isError && <span className="fleet-agents-opt-error-icon" aria-hidden="true">✗</span>}
           <span style={{ opacity: 0.75 }}>{nameText}</span>
         </span>
+        <span className="fleet-agents-col-model">{modelStr}</span>
         <span className="fleet-agents-col-seen">now</span>
         <span className="fleet-agents-col-ctx" />
         <span className="fleet-agents-col-task" style={{ opacity: isError || unconfirmed ? 1 : 0.6 }} title={opt.errorMessage} role={isError ? 'alert' : undefined}>
