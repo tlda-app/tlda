@@ -949,13 +949,6 @@ html[data-theme="dark"] .toc-deck-light--red { color: #ef4444; }
   color: #b45309;
 }
 
-.toc-bipartite-chip--unaccounted {
-  border-color: rgba(180, 35, 24, 0.32);
-  background: rgba(180, 35, 24, 0.08);
-  color: #b42318;
-  cursor: default;
-}
-
 .toc-bipartite-chip--note,
 .toc-bipartite-chip--more,
 .toc-bipartite-chip--self {
@@ -1097,12 +1090,6 @@ html[data-theme="dark"] .toc-bipartite-chip--disused {
   border-color: rgba(251, 191, 36, 0.35);
   background: rgba(245, 158, 11, 0.16);
   color: #fcd34d;
-}
-
-html[data-theme="dark"] .toc-bipartite-chip--unaccounted {
-  border-color: rgba(248, 113, 113, 0.35);
-  background: rgba(239, 68, 68, 0.14);
-  color: #fca5a5;
 }
 
 html[data-theme="dark"] .toc-bipartite-chip--note,

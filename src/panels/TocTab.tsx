@@ -847,24 +847,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   function renderBipartiteBadges(i: number, h: TocItem) {
     const data = bipartiteByRow.get(i)
     const isSourcePage = doc?.format === 'slides' && (h.page ?? 1) > 1
-    if (!data || (data.neighbors.length === 0 && data.notes.length === 0)) {
-      // A source section with no card to a slide and no note saying why it
-      // was left out: nobody has accounted for it. Only a section whose page
-      // is on this canvas can carry a card, so a page that is not loaded here
-      // (a routed single-document view, or a solutions page) says nothing.
-      if (!isSourcePage || h.level === 'part' || h.level === 'divider' || h.level === 'chapter') return null
-      if (!doc?.pages[(h.page ?? 1) - 1]) return null
-      return (
-        <span className="toc-bipartite-badges">
-          <span
-            className="toc-bipartite-chip toc-bipartite-chip--unaccounted"
-            title="No card to a slide and no note saying why it is unused"
-          >
-            unaccounted
-          </span>
-        </span>
-      )
-    }
+    if (!data || (data.neighbors.length === 0 && data.notes.length === 0)) return null
     const isDisused = data.neighbors.length === 0 && data.notes.length > 0
     return (
       <span

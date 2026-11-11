@@ -166,8 +166,12 @@ the real app at 2560 px or wider.
    graph already reads. *What he'd see:* no `unaccounted` on the homework.
    Inside a real source document, the sections no edge reaches show
    `unused`.
-4. **Rename the mark.** "unaccounted" becomes "unused", his own word
-   ("use/disused"), shown only inside a source document per step 3.
+4. **The "unaccounted" mark is removed.** It was not in his words, which are
+   "use/disused/where used". It also called every non-deck page source
+   material. The repair deletes the mark, and a row now shows only the edges
+   and notes that really reach it. A note on a homework section still reads
+   "disused", because `isSourcePage` still decides that. That part waits on
+   decision B.
 5. **Locked edges.** This is new data on an existing shape: a `locked` flag
    in the card's `meta`, set from the card's own button panel, shown as 🔒 on
    the chip. *What he'd see:* locked edges marked in the ToC and the fan.
