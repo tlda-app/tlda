@@ -748,8 +748,6 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const [offscreenRight, setOffscreenRight] = useState(0)
   // A Cmd-click that names another file waits here for that file to load.
   const pendingJumpRef = useRef<SourceJump | null>(null)
-  // A send asked for while the room was unreachable, owed on reconnect.
-  const flushOwedRef = useRef(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const cmHostRef = useRef<HTMLDivElement>(null)
   const cmViewRef = useRef<EditorView | null>(null)
@@ -825,7 +823,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const voiceStopRef = useRef<(() => void) | null>(null)
   const queueWriteRef = useRef<((text: string) => void) | null>(null)
   const flushWriteRef = useRef<(() => void) | null>(null)
-  const sourceRoomSocketRef = useRef<{ send: (data: string) => boolean; close: () => void; readonly readyState: number } | null>(null)
+  // The open file's room socket. A send asked for while it is unreachable is
+  // owed to that room (flushOwed), sent when it reconnects, and gone with it.
+  const sourceRoomSocketRef = useRef<{ send: (data: string) => boolean; close: () => void; readonly readyState: number; flushOwed: boolean } | null>(null)
   const sourceRoomDisconnectReasonRef = useRef('Source room is not connected')
   const sourceRoomApplyingRemoteRef = useRef(false)
   // True only while a collaborator's update is being applied to the Y.Doc, which
@@ -1471,12 +1471,13 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     setStatusText(`Not connected — new edits remain in this editor until it reconnects. ${sourceRoomDisconnectReasonRef.current}`)
   }
   const flushSourceRoom = () => {
-    if (!sourceRoomSocketRef.current?.send(JSON.stringify({ type: 'flush' }))) {
-      flushOwedRef.current = true
+    const room = sourceRoomSocketRef.current
+    if (!room?.send(JSON.stringify({ type: 'flush' }))) {
+      if (room) room.flushOwed = true
       showSourceRoomDisconnected()
       return
     }
-    flushOwedRef.current = false
+    room.flushOwed = false
     setStatus('syncing')
     setStatusText('Syncing...')
   }
@@ -1676,6 +1677,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         // plain JSON, so it must not use the tldraw adapter's chunked framing.
         const socket = {
           _ws: null as WebSocket | null,
+          flushOwed: false,
           get readyState() { return synced ? this._ws?.readyState ?? WebSocket.CLOSED : WebSocket.CONNECTING },
           send(data: string) {
             if (!synced || this._ws?.readyState !== WebSocket.OPEN) return false
@@ -1749,8 +1751,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
                 // replacing the buffer here would lose local work and undo.
                 socket.send(JSON.stringify({ type: 'update', update: uint8ToBase64(Y.encodeStateAsUpdate(ydoc, serverVector)) }))
                 // Reconnecting is not a request to build. Send only the flush
-                // the person asked for while the connection was down.
-                if (flushOwedRef.current) flushSourceRoom()
+                // the person asked of this room while it was down; a send owed
+                // to a file the editor has left went with that file's room.
+                if (socket.flushOwed && sourceRoomSocketRef.current === socket) flushSourceRoom()
               }
             })
           },
