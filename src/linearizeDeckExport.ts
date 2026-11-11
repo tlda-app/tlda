@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 13
+export const WALK_VERSION = 14
 
 export interface LinearLayoutRect {
   left: number
@@ -457,6 +457,25 @@ async function collectFigures(driver: CloneDriver): Promise<LinearFigure[]> {
   return Array.isArray(data.figures) ? data.figures : []
 }
 
+/**
+ * The opaque color this viewer's canvas paints behind a deck: the deck
+ * document is transparent in deck mode, so this is the color its slides are
+ * seen on. The headless runner grounds its screenshots on the same two
+ * elements (cli/lib/deck-capture.mjs), so both captures share a ground.
+ */
+function viewerGround(): string | undefined {
+  for (const selector of ['.tl-background', '.tl-container']) {
+    const el = document.querySelector(selector)
+    if (!el) continue
+    const color = getComputedStyle(el).backgroundColor
+    if (!color || color === 'transparent') continue
+    const alpha = color.match(/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([\d.]+)\s*\)$/)
+    if (alpha && Number(alpha[1]) < 1) continue
+    return color
+  }
+  return undefined
+}
+
 async function rasterSlideInClone(driver: CloneDriver, opts: { viewportW?: number; viewportH?: number; dsf?: number } = {}): Promise<{
   pngBase64: string
   clip: { x: number; y: number; width: number; height: number }
@@ -471,7 +490,7 @@ async function rasterSlideInClone(driver: CloneDriver, opts: { viewportW?: numbe
     clip?: { x: number; y: number; width: number; height: number }
     ground?: string
   }>('tlda-slide-png', 30_000, data => data.requestId === requestId)
-  driver.window.postMessage({ type: 'tlda-raster-slide', requestId, ...opts }, '*')
+  driver.window.postMessage({ type: 'tlda-raster-slide', requestId, ...opts, ground: viewerGround() }, '*')
   const data = await answer
   if (!data.ok || !data.pngBase64) fail(`in-viewer slide raster failed: ${data.error || 'empty pngBase64'}`)
   return {

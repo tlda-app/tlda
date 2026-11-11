@@ -1185,117 +1185,251 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     });
   });
 
-  function tldaRasterizeCurrentSlide(opts) {
-    return new Promise(function(resolve, reject) {
-      try {
-        var slide = (window.Reveal && typeof window.Reveal.getCurrentSlide === 'function' && window.Reveal.getCurrentSlide())
-          || document.querySelector('.reveal .slides section.present')
-          || document.querySelector('.reveal .slides section');
-        if (!slide) return reject(new Error('No active slide section to rasterize'));
-        // The copy below renders at layout size with no transform, so the box is
-        // the slide's layout size too. The on-screen rect is after Reveal's
-        // scale (0.82 in a 1200 px window, 0.98 in the capture clone) and
-        // cropped the right and bottom of every slide by that factor.
-        var w = Math.max(1, Math.ceil(slide.offsetWidth || 1290));
-        var h = Math.max(1, Math.ceil(Math.max(slide.offsetHeight, slide.scrollHeight) || 1000));
-        var ground = (typeof slideBackground === 'string' && slideBackground && slideBackground !== 'transparent')
-          ? slideBackground
-          : '#ffffff';
-        var clone = slide.cloneNode(true);
-        var origEls = [slide].concat(Array.prototype.slice.call(slide.querySelectorAll('*')));
-        var cloneEls = [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*')));
-        for (var i = 0; i < origEls.length && i < cloneEls.length; i++) {
-          var orig = origEls[i];
-          var copy = cloneEls[i];
-          if (!orig || !copy || !copy.style) continue;
-          var cs = window.getComputedStyle(orig);
-          if (cs.cssText) {
-            copy.style.cssText = cs.cssText;
-          } else {
-            for (var j = 0; j < cs.length; j++) {
-              var prop = cs[j];
-              copy.style.setProperty(prop, cs.getPropertyValue(prop), cs.getPropertyPriority(prop));
-            }
-          }
-          if (orig.tagName === 'CANVAS') {
-            try {
-              var canvasImg = document.createElement('img');
-              canvasImg.src = orig.toDataURL('image/png');
-              canvasImg.style.cssText = copy.style.cssText;
-              if (copy.parentNode) copy.parentNode.replaceChild(canvasImg, copy);
-            } catch (_) { /* tainted cross-origin canvas falls back to original node */ }
-          } else if (orig.tagName === 'IMG' && orig.complete && orig.naturalWidth > 0) {
-            try {
-              var ic = document.createElement('canvas');
-              ic.width = orig.naturalWidth;
-              ic.height = orig.naturalHeight;
-              ic.getContext('2d').drawImage(orig, 0, 0);
-              copy.setAttribute('src', ic.toDataURL('image/png'));
-              copy.removeAttribute('srcset');
-            } catch (_) { /* tainted cross-origin image falls back to original src */ }
-          }
+  // ---- in-viewer slide rasterizer -------------------------------------------
+  //
+  // A capture in a viewer's window cannot take a native screenshot, so the
+  // slide is drawn into an SVG image and from there onto a canvas. An SVG
+  // image loads nothing from outside itself, so it carries everything the
+  // slide's look depends on: the deck's own style sheets (so pseudo-element
+  // bullets, list markers and fragment states render as in the deck), their
+  // fonts and url() images inlined as data, and the slide inside a copy of
+  // its ancestors' classes so descendant selectors still match. The first
+  // version copied each element's computed style instead; it lost the fonts,
+  // the pseudo-elements and the ground, and drew white slides with
+  // overlapping lines (nsw-identification-nov03 slide 17, 2026-11-10).
+  var tldaRasterAssets = null;
+
+  function tldaFetchDataUrl(url, cache) {
+    if (cache[url]) return cache[url];
+    cache[url] = fetch(url, { credentials: 'same-origin' }).then(function(r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.blob();
+    }).then(function(blob) {
+      return new Promise(function(resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function() { resolve(reader.result); };
+        reader.onerror = function() { reject(reader.error); };
+        reader.readAsDataURL(blob);
+      });
+    }).catch(function() { return null; });
+    return cache[url];
+  }
+
+  // Every url(...) in a CSS text, resolved against base and replaced by data.
+  function tldaInlineCssUrls(css, base, cache) {
+    var parts = [];
+    var urls = [];
+    var at = 0;
+    for (;;) {
+      var i = css.indexOf('url(', at);
+      if (i < 0) break;
+      var j = css.indexOf(')', i);
+      if (j < 0) break;
+      var raw = css.slice(i + 4, j).trim();
+      var q = raw.charAt(0);
+      if (q === '"' || q === "'") raw = raw.slice(1, -1);
+      parts.push(css.slice(at, i));
+      if (!raw || raw.indexOf('data:') === 0 || raw.charAt(0) === '#') {
+        parts.push(css.slice(i, j + 1));
+      } else {
+        var abs;
+        try { abs = new URL(raw, base).href; } catch (e) { abs = null; }
+        parts.push(abs ? { url: abs } : css.slice(i, j + 1));
+        if (abs) urls.push(abs);
+      }
+      at = j + 1;
+    }
+    parts.push(css.slice(at));
+    return Promise.all(urls.map(function(u) { return tldaFetchDataUrl(u, cache); })).then(function() {
+      return Promise.all(parts.map(function(p) {
+        if (typeof p === 'string') return p;
+        return tldaFetchDataUrl(p.url, cache).then(function(data) { return data ? 'url("' + data + '")' : 'url("' + p.url + '")'; });
+      }));
+    }).then(function(done) { return done.join(''); });
+  }
+
+  // The deck's style sheets as one CSS text with every url() inlined.
+  // Computed once per document: the sheets and fonts do not change per slide.
+  function tldaRasterCss() {
+    if (tldaRasterAssets) return tldaRasterAssets;
+    var cache = {};
+    // A sheet's text with its @import rules expanded in place: an SVG image
+    // loads no imports, and the deck's Roboto arrives through one (the
+    // Quarto theme imports Google Fonts). A cross-origin sheet hides its
+    // rules, so its text is fetched instead.
+    function sheetText(sheet, href) {
+      var base = href || sheet && sheet.href || document.baseURI;
+      var rules = null;
+      try { rules = sheet ? sheet.cssRules : null; } catch (e) { rules = null; }
+      if (!rules) {
+        if (!href && !(sheet && sheet.href)) return Promise.resolve('');
+        return fetch(href || sheet.href).then(function(r) { return r.ok ? r.text() : ''; }).catch(function() { return ''; })
+          .then(function(css) { return tldaInlineCssUrls(css, base, cache); });
+      }
+      return Promise.all(Array.prototype.map.call(rules, function(rule) {
+        if (rule.type === 3) {
+          var target = null;
+          try { target = new URL(rule.href, base).href; } catch (e) { target = null; }
+          var inner = null;
+          var readable = false;
+          try { inner = rule.styleSheet; readable = !!(inner && inner.cssRules); } catch (e) { readable = false; }
+          return readable ? sheetText(inner, null) : sheetText(null, target);
         }
-        // The computed copy also declares the logical insets and sizes, after the
-        // physical ones; setting left/top/width/height edits those earlier
-        // declarations in place, so the logical ones won. Reveal positions a
-        // slide at inset-inline-start 645px, inset-block-start 500px, which put
-        // the slide's top left corner at (645, 500) in the raster.
-        ['inset', 'inset-block', 'inset-inline', 'inset-block-start', 'inset-block-end',
-          'inset-inline-start', 'inset-inline-end', 'top', 'right', 'bottom', 'left',
-          'inline-size', 'block-size', 'min-inline-size', 'min-block-size',
-          'max-inline-size', 'max-block-size', 'margin', 'margin-block', 'margin-inline',
-          'margin-block-start', 'margin-block-end', 'margin-inline-start', 'margin-inline-end'
-        ].forEach(function(prop) { clone.style.removeProperty(prop); });
-        clone.style.position = 'relative';
-        clone.style.left = '0px';
-        clone.style.top = '0px';
-        clone.style.margin = '0px';
-        clone.style.transform = 'none';
-        clone.style.width = w + 'px';
-        clone.style.height = h + 'px';
-        clone.style.boxSizing = 'border-box';
-        clone.style.overflow = 'visible';
-        clone.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
-        var serialized = new XMLSerializer().serializeToString(clone);
+        return tldaInlineCssUrls(rule.cssText, base, cache);
+      })).then(function(parts) { return parts.join('\\n'); });
+    }
+    tldaRasterAssets = Promise.all(Array.prototype.map.call(document.styleSheets, function(sheet) { return sheetText(sheet, null); }))
+      .then(function(texts) { return texts.join('\\n'); });
+    return tldaRasterAssets;
+  }
+
+  function tldaImageDataUrl(img) {
+    try {
+      var c = document.createElement('canvas');
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext('2d').drawImage(img, 0, 0);
+      return c.toDataURL('image/png');
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function tldaRasterizeCurrentSlide(opts) {
+    var slide = (window.Reveal && typeof window.Reveal.getCurrentSlide === 'function' && window.Reveal.getCurrentSlide())
+      || document.querySelector('.reveal .slides section.present')
+      || document.querySelector('.reveal .slides section');
+    if (!slide) return Promise.reject(new Error('No active slide section to rasterize'));
+    var w = Math.max(1, Math.ceil(slide.offsetWidth || 1290));
+    var h = Math.max(1, Math.ceil(Math.max(slide.offsetHeight, slide.scrollHeight) || 1000));
+    // The ground: the viewer canvas's own colour when the walk found an
+    // opaque one, else the deck theme's background (--r-background-color),
+    // which is what the canvas takes on from the deck. The deck document
+    // itself is transparent in deck mode, so neither comes from its boxes.
+    var themeGround = getComputedStyle(document.documentElement).getPropertyValue('--r-background-color').trim();
+    var ground = (opts && typeof opts.ground === 'string' && opts.ground) || themeGround || '#ffffff';
+    return tldaRasterCss().then(function(css) {
+      var clone = slide.cloneNode(true);
+      var origEls = [slide].concat(Array.prototype.slice.call(slide.querySelectorAll('*')));
+      var cloneEls = [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*')));
+      var imageJobs = [];
+      for (var i = 0; i < origEls.length && i < cloneEls.length; i++) {
+        var orig = origEls[i];
+        var copy = cloneEls[i];
+        var tag = orig.tagName;
+        if (tag === 'CANVAS') {
+          try {
+            var ci = document.createElement('img');
+            ci.setAttribute('src', orig.toDataURL('image/png'));
+            ci.setAttribute('style', 'width:' + orig.offsetWidth + 'px;height:' + orig.offsetHeight + 'px;' + (copy.getAttribute('style') || ''));
+            ci.className = copy.className;
+            if (copy.parentNode) copy.parentNode.replaceChild(ci, copy);
+          } catch (e) { /* a tainted canvas stays as drawn: blank */ }
+        } else if (tag === 'IMG') {
+          var data = orig.complete && orig.naturalWidth > 0 ? tldaImageDataUrl(orig) : null;
+          if (data) {
+            copy.setAttribute('src', data);
+            copy.removeAttribute('srcset');
+          } else if (orig.currentSrc || orig.src) {
+            (function(c, u) {
+              imageJobs.push(fetch(u).then(function(r) { return r.ok ? r.blob() : null; }).then(function(b) {
+                if (!b) return;
+                return new Promise(function(res) { var fr = new FileReader(); fr.onload = function() { c.setAttribute('src', fr.result); c.removeAttribute('srcset'); res(); }; fr.readAsDataURL(b); });
+              }).catch(function(err) {
+                // An image the viewer cannot fetch would draw as nothing;
+                // mark its place instead so the capture does not pass a gap
+                // off as content.
+                c.setAttribute('alt', 'image not loaded: ' + (err && err.message ? err.message : 'fetch failed'));
+                c.setAttribute('style', (c.getAttribute('style') || '') + ';outline:2px dashed #888;');
+              }));
+            })(copy, orig.currentSrc || orig.src);
+          }
+        } else if (tag === 'IFRAME' || tag === 'VIDEO' || tag === 'OBJECT' || tag === 'EMBED') {
+          // An embedded document cannot be drawn into an image. Say so in
+          // its place rather than leave a blank that reads as content.
+          var note = document.createElement('div');
+          note.setAttribute('style', 'box-sizing:border-box;width:' + orig.offsetWidth + 'px;height:' + orig.offsetHeight + 'px;border:2px dashed #888;color:#666;font:16px sans-serif;display:flex;align-items:center;justify-content:center;text-align:center;');
+          note.textContent = 'embedded ' + tag.toLowerCase() + ' (not drawn in a viewer capture)';
+          if (copy.parentNode) copy.parentNode.replaceChild(note, copy);
+        }
+      }
+      return Promise.all(imageJobs).then(function() {
+        // Place the slide at the origin, at its layout size, whatever Reveal's
+        // own positioning rules say.
+        ['position', 'left', 'top', 'right', 'bottom', 'inset', 'margin', 'transform', 'width', 'height', 'display', 'opacity', 'visibility'].forEach(function(p) { clone.style.removeProperty(p); });
+        clone.style.setProperty('position', 'relative', 'important');
+        clone.style.setProperty('inset', 'auto', 'important');
+        clone.style.setProperty('left', '0', 'important');
+        clone.style.setProperty('top', '0', 'important');
+        clone.style.setProperty('margin', '0', 'important');
+        clone.style.setProperty('transform', 'none', 'important');
+        clone.style.setProperty('width', w + 'px', 'important');
+        clone.style.setProperty('min-height', h + 'px', 'important');
+        clone.style.setProperty('display', 'block', 'important');
+        clone.style.setProperty('opacity', '1', 'important');
+        clone.style.setProperty('visibility', 'visible', 'important');
+        // The slide's ancestors as plain boxes with the same classes, so the
+        // deck's descendant selectors (.reveal .slides section ...) match.
+        var node = clone;
+        for (var el = slide.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+          var box = document.createElement('div');
+          if (el.className && typeof el.className === 'string') box.className = el.className;
+          if (el.id) box.id = el.id;
+          box.setAttribute('style', 'position:relative !important;inset:auto !important;left:0 !important;top:0 !important;margin:0 !important;padding:0 !important;transform:none !important;width:' + w + 'px !important;height:auto !important;min-height:0 !important;overflow:visible !important;display:block !important;background:transparent !important;zoom:1 !important;');
+          box.appendChild(node);
+          node = box;
+        }
+        // Body-level inheritance (font, colour) that selectors on body supply.
+        var bs = getComputedStyle(document.body);
+        var root = document.createElement('div');
+        root.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+        root.className = (document.documentElement.className || '') + ' ' + (document.body.className || '');
+        root.setAttribute('style', 'width:' + w + 'px;height:' + h + 'px;overflow:hidden;background:transparent;font-family:' + bs.fontFamily.split('"').join("'") + ';font-size:' + bs.fontSize + ';color:' + bs.color + ';line-height:' + bs.lineHeight + ';');
+        var style = document.createElement('style');
+        style.textContent = css;
+        root.appendChild(style);
+        root.appendChild(node);
+        var serialized = new XMLSerializer().serializeToString(root);
         var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">'
-          + '<rect width="100%" height="100%" fill="' + ground.replace(/"/g, '&quot;') + '"/>'
-          + '<foreignObject x="0" y="0" width="' + w + '" height="' + h + '">'
-          + serialized
-          + '</foreignObject></svg>';
+          + '<rect width="100%" height="100%" fill="' + String(ground).split('"').join('&quot;') + '"/>'
+          + '<foreignObject x="0" y="0" width="' + w + '" height="' + h + '">' + serialized + '</foreignObject></svg>';
         var viewportW = Number(opts && opts.viewportW) || 1400;
         var dsf = Number(opts && opts.dsf) || 1;
         var scale = Math.min(1, viewportW / 1400) * dsf;
         var outW = Math.max(1, Math.ceil(w * scale));
         var outH = Math.max(1, Math.ceil(h * scale));
-        var img = new Image();
-        img.onload = function() {
-          try {
-            var outCanvas = document.createElement('canvas');
-            outCanvas.width = outW;
-            outCanvas.height = outH;
-            var ctx = outCanvas.getContext('2d');
-            ctx.fillStyle = ground;
-            ctx.fillRect(0, 0, outW, outH);
-            ctx.drawImage(img, 0, 0, outW, outH);
-            var dataUrl = outCanvas.toDataURL('image/png');
-            var comma = dataUrl.indexOf(',');
-            resolve({
-              pngBase64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl,
-              box: { x: 0, y: 0, w: w, h: h },
-              clip: { x: 0, y: 0, width: outW, height: outH },
-              ground: ground,
-            });
-          } catch (err) {
-            reject(err);
-          }
-        };
-        img.onerror = function() {
-          reject(new Error('Failed to load serialized slide SVG into Image'));
-        };
-        img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-      } catch (err) {
-        reject(err);
-      }
+        // A data: URL, not a blob: URL: Chrome taints a canvas that draws a
+        // foreignObject SVG from a blob, and a tainted canvas cannot export.
+        var url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+        return new Promise(function(resolve, reject) {
+          var img = new Image();
+          img.onload = function() {
+            try {
+              var outCanvas = document.createElement('canvas');
+              outCanvas.width = outW;
+              outCanvas.height = outH;
+              var ctx = outCanvas.getContext('2d');
+              ctx.fillStyle = ground;
+              ctx.fillRect(0, 0, outW, outH);
+              ctx.drawImage(img, 0, 0, outW, outH);
+              var dataUrl = outCanvas.toDataURL('image/png');
+              var comma = dataUrl.indexOf(',');
+              resolve({
+                pngBase64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl,
+                box: { x: 0, y: 0, w: w, h: h },
+                clip: { x: 0, y: 0, width: outW, height: outH },
+                ground: ground,
+              });
+            } catch (err) {
+              reject(err);
+            }
+          };
+          img.onerror = function() {
+            reject(new Error('Failed to load serialized slide SVG into Image'));
+          };
+          img.src = url;
+        });
+      });
     });
   }
 
