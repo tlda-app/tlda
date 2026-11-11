@@ -85,6 +85,23 @@ test('confirmed death closes the open turn; suspicion does not', () => {
   assert.deepEqual(alive.closedTurns, [])
 })
 
+// The reader ran minutes behind under load (2026-11-11) and every live turn
+// edge it read late was dropped here. A record from the live tail is new
+// however old its timestamp; anything else at that age is still dropped.
+test('a late live-tail transcript reading is admitted; the same reading not from the live tail is not', () => {
+  const late = { agentId: 'fleet:a', source: EVIDENCE_SOURCE.TRANSCRIPT, atMs: 1_000_000 - 5 * EVIDENCE_STALE_MS,
+    activity: 'thinking', turnId: 'turn-a', transcriptBinding: 'watch-a\0session-a', recordKey: 7 }
+  const live = setup()
+  live.admit({ ...late, live: true })
+  assert.equal(live.activities.length, 1)
+  assert.equal(live.activities[0][1], 'thinking')
+  assert.equal(live.warnings.length, 0)
+  const replay = setup()
+  assert.equal(replay.admit(late), undefined)
+  assert.equal(replay.activities.length, 0)
+  assert.match(replay.warnings[0], /stale/)
+})
+
 test('stale evidence is dropped at the boundary', () => {
   const { admit, processes, warnings } = setup()
   assert.equal(

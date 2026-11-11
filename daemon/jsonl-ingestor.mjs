@@ -1753,7 +1753,10 @@ export function createJsonlIngestor({
         const admit = typeof getAdmit === 'function' ? getAdmit() : null
         if (typeof admit !== 'function') continue
         const envelope = harnessFactsToEnvelope(output.facts, agentId)
-        if (envelope && Number.isSafeInteger(output.recordKey)) admit({ ...envelope,
+        // `live`: past the catchup gate above, so this record was appended
+        // after the reader caught up. Its age says how far behind the reader
+        // is, not whether it is history.
+        if (envelope && Number.isSafeInteger(output.recordKey)) admit({ ...envelope, live: true,
           transcriptBinding: `${pw.watchId}\0${pw.sessionId}`, recordKey: output.recordKey })
         else admit({ agentId, source: 'transcript', atMs: nowMs(), activity: 'unknown' })
       } else if (output.type === 'context') {

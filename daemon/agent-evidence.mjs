@@ -76,7 +76,14 @@ export function createEvidenceAdmission({ liveness, activity, log, now = () => D
     if (!agentId || typeof agentId !== 'string') return drop('no agent', envelope)
     if (!SOURCES.has(source)) return drop('unknown source', envelope)
     if (!Number.isFinite(atMs)) return drop('no observation time', envelope)
-    if (now() - atMs > EVIDENCE_STALE_MS) {
+    // A transcript record from the live tail is new to its reader however old
+    // its timestamp: under load the reader runs minutes behind, and dropping
+    // what it reads late discarded live turns wholesale (1,348 drops in the
+    // 04:00 UTC hour on 2026-11-11, at load 40-60), leaving working agents at
+    // `unknown`. History is excluded where it is read, by the catchup gate,
+    // and a reader behind the file cannot confirm idle (transcript-not-caught-up).
+    const liveTranscript = source === EVIDENCE_SOURCE.TRANSCRIPT && envelope.live === true
+    if (!liveTranscript && now() - atMs > EVIDENCE_STALE_MS) {
       // A missed old work edge cannot authorize a destructive decision from
       // an older idle fact. It remains stale for status, and idle is unknown.
       if (activityValue !== undefined) activity?.invalidateIdle?.(agentId)
