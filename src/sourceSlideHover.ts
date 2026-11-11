@@ -90,6 +90,9 @@ export function showSlide(found: FoundSlide, near: ClientRect, source: string) {
     shapeIds: [],
     label: step !== null ? `${label} · step ${step}` : label,
     chipRect: near,
+    // The box is the slide's own; without this the viewer shows a fixed
+    // 800-wide strip from x 0, which suits a PDF page and misses a deck.
+    useFullBounds: true,
     owner: isDeviceReady() ? { userId: getHumanId(), deviceId: getDeviceId() } : { userId: '', deviceId: '' },
     source,
     viewport: { w: window.innerWidth, h: window.innerHeight },
@@ -98,6 +101,18 @@ export function showSlide(found: FoundSlide, near: ClientRect, source: string) {
 
 export function hideSlide() {
   dispatchManagedAnnotationViewerHide()
+}
+
+/**
+ * Hide on leaving the hovered text, unless the pointer went into the viewer:
+ * the viewer opens over that text and closes itself when the pointer leaves
+ * it. Hiding on the way in removed it at once (chat's hovers make the same
+ * exception).
+ */
+export function hideSlideUnlessIntoViewer(event: MouseEvent) {
+  const into = event.relatedTarget
+  if (into instanceof Element && into.closest('.annotation-viewer')) return
+  hideSlide()
 }
 
 /** The deck pages on the canvas, as `/docs/<project>/<file>.html` routes. */

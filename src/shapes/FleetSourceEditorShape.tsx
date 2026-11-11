@@ -87,10 +87,11 @@ function slideHover(currentFile: () => string) {
     if (pos === null) return
     const line = view.state.doc.lineAt(pos)
     if (line.number === shownLine) return
-    const rect = view.coordsAtPos(pos)
-    const near = rect
-      ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.right - rect.left, height: rect.bottom - rect.top }
-      : { left: x, top: y, right: x, bottom: y, width: 0, height: 0 }
+    // The viewer is placed against the hovered line, not one character of it.
+    const content = view.contentDOM.getBoundingClientRect()
+    const block = view.lineBlockAt(pos)
+    const top = view.documentTop + block.top
+    const near = { left: content.left, top, right: content.right, bottom: top + block.height, width: content.width, height: block.height }
     const show = (found: FoundSlide | null) => {
       if (!found) return false
       showSlide(found, near, 'source-editor')
@@ -128,7 +129,13 @@ function slideHover(currentFile: () => string) {
       timer = window.setTimeout(() => { timer = null; settle(view, clientX, clientY) }, SLIDE_HOVER_SETTLE_MS)
       return false
     },
-    mouseleave() { hide(); return false },
+    mouseleave(event) {
+      if (timer !== null) window.clearTimeout(timer)
+      timer = null
+      if (shownLine !== null) hideSlideUnlessIntoViewer(event)
+      shownLine = null
+      return false
+    },
     keydown() { hide(); return false },
   })
 }
@@ -157,7 +164,7 @@ import {
 import { editorWheelLineDelta, htmlShapeForSourceFile, shouldReuseTrackedSourceAnchor, shouldScrollEditorForAnchor } from '../sourceCursorTracking'
 import { getVimMode, subscribeVimMode } from '../vimMode'
 import { registerBrowserSourceEditor, type SourceJump } from '../sourceEditorJump'
-import { hideSlide, showSlide, slideForId, slideForSourceLine, type FoundSlide } from '../sourceSlideHover'
+import { hideSlide, hideSlideUnlessIntoViewer, showSlide, slideForId, slideForSourceLine, type FoundSlide } from '../sourceSlideHover'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { clearVoiceAccumulator, notifyAccumulatorCursorMoved, setVoiceAccumulator } from '../voice.mjs'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
@@ -729,6 +736,10 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const [deckAnchor, setDeckAnchor] = useState<{ file: string; line: number | null } | null>(null)
   const [editorLines, setEditorLines] = useState<{ first: number; last: number; cursor: number } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // How far, in the shape's own pixels, its right edge runs past the window.
+  // The button panel and the status line's offers sit at that edge, so they
+  // move in by this much rather than sit off-screen.
+  const [offscreenRight, setOffscreenRight] = useState(0)
   // A Cmd-click that names another file waits here for that file to load.
   const pendingJumpRef = useRef<SourceJump | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -1073,6 +1084,25 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       setFile(targetFile)
     },
   }), [doc?.projectName, file])
+
+  useEffect(() => {
+    const measure = () => {
+      const el = containerRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      const scale = rect.width / (el.offsetWidth || rect.width || 1)
+      const past = Math.max(0, Math.min(rect.right - window.innerWidth, rect.width - 48))
+      const next = Math.round(past / (scale || 1))
+      setOffscreenRight(prev => (Math.abs(prev - next) < 4 ? prev : next))
+    }
+    measure()
+    const interval = window.setInterval(measure, 500)
+    window.addEventListener('resize', measure)
+    return () => {
+      window.clearInterval(interval)
+      window.removeEventListener('resize', measure)
+    }
+  }, [])
 
   useEffect(() => {
     lastReaderKeyRef.current = null
@@ -2289,7 +2319,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 	      ref={containerRef}
 	      className={`fleet-shape fleet-source-editor fleet-chat-shape${reserveStatusBar ? ' fleet-source-editor-with-status' : ''}${showVersionPicker ? ' fleet-source-editor-with-version-picker' : ''}${versionPickerBusy ? ' fleet-source-editor-version-busy' : ''}`}
       data-fleet-layout={isTwoMarginLayoutShape(shape) ? 'both-margins' : undefined}
-      style={{ width: shape.props.w, height: shape.props.h, ...styleVars }}
+      style={{ width: shape.props.w, height: shape.props.h, ...styleVars, ['--source-editor-offscreen-right' as string]: `${offscreenRight}px` }}
       onPointerDown={handlePointerDown}
       onPointerMove={stopEventPropagation}
       onKeyDown={handleKeyDown}

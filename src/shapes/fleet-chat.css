@@ -206,6 +206,14 @@ html.mousemove .fleet-shape:not(.fleet-chat-shape):not(.fleet-search-shape):hove
   opacity: var(--ui-tone-full);
   background: rgba(128, 128, 128, 0.12);
 }
+/* A source editor running past the window's right edge keeps its panel and
+   its status-line offers at the edge you can see (the shape measures how far). */
+.fleet-source-editor > .fleet-btn-group {
+  right: calc(-1px + var(--source-editor-offscreen-right, 0px));
+}
+.fleet-source-editor .fleet-source-editor-status {
+  padding-right: calc(10px + var(--source-editor-offscreen-right, 0px));
+}
 /* The ordinary source controls remain discoverable in both two-margin choices. */
 .fleet-source-editor[data-fleet-layout="both-margins"] > .fleet-btn-group {
   opacity: var(--ui-tone-full);

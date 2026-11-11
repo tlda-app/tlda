@@ -124,7 +124,7 @@ import {
   dispatchManagedAnnotationViewerHide,
   dispatchManagedAnnotationViewerRequest,
 } from '../wm/annotation-viewer-surface'
-import { hideSlide, showSlide, slideForId } from '../sourceSlideHover'
+import { hideSlideUnlessIntoViewer, showSlide, slideForId } from '../sourceSlideHover'
 import { createLightboxSurfaceRequest } from '../wm/lightbox-surface'
 import {
   dismissManagedSurface,
@@ -4962,7 +4962,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         const found = slideForId(chip.dataset.docUrl, chip.dataset.slide)
         if (found) {
           showSlide({ ...found, step: frame > 0 ? frame - 1 : found.step }, chip.getBoundingClientRect(), `${shape.id}:slide-link`)
-          chip.addEventListener('mouseleave', hideSlide, { once: true })
+          chip.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
           return
         }
       }
