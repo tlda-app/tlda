@@ -25,6 +25,7 @@ import type { Editor, TLRecord, TLShapeId } from 'tldraw'
 import { FLEET_SHAPE_TYPES } from '../shapes/fleet-panel-registry'
 import { discardDraft, persistAndDeliverDraft, persistDraftCheckpoint, retryPendingDrafts } from './draftOutbox'
 import { WarpRecorder } from '../../shared/annotation-thread.mjs'
+import { cameraIsAppMade } from '../appCameraMoves'
 import type { RecordingTranscript, TranscriptCapture } from './recordingTranscript'
 
 // A Classroom recorder uses the console; the writing entry supplies its existing
@@ -951,6 +952,9 @@ function attachEditor(capture: Capture, editor: Editor): void {
     if (!capture.editor || capture.paused) return
     const c = capture.editor.getCamera()
     const last = capture.lastCamera
+    // A camera the app set (a deck holding its slide still while it re-lays
+    // out) is not the lecturer moving; it is not recorded as their camera.
+    if (cameraIsAppMade(capture.editor, c)) return
     if (!last || c.x !== last.x || c.y !== last.y || c.z !== last.z) {
       capture.events.push({ t: now(capture), kind: 'camera', x: c.x, y: c.y, z: c.z })
       capture.lastCamera = { x: c.x, y: c.y, z: c.z }

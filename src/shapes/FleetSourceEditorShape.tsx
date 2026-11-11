@@ -166,6 +166,7 @@ import { getVimMode, subscribeVimMode } from '../vimMode'
 import { registerBrowserSourceEditor, type SourceJump } from '../sourceEditorJump'
 import { hideSlide, hideSlideUnlessIntoViewer, showSlide, slideForId, slideForSourceLine, type FoundSlide } from '../sourceSlideHover'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
+import { cameraIsAppMade, cameraKeyOf } from '../appCameraMoves'
 import { clearVoiceAccumulator, notifyAccumulatorCursorMoved, setVoiceAccumulator } from '../voice.mjs'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
 import { isTwoMarginLayoutShape } from './fleet-layout-plan'
@@ -580,19 +581,22 @@ function fileBelongsToAnchorDocument(file: string, anchor: { shapeId?: string; s
   return !!doc && htmlDocumentHasSourceFile(doc, file)
 }
 
+// Every deck frame's shown fragments.
+function deckFragmentsKey(mainEditor: any): string {
+  return JSON.stringify((mainEditor.getCurrentPageShapes?.() || [])
+    .filter((shape: any) => shape.type === 'html-page')
+    .map((shape: any) => [shape.id,
+      Array.from(htmlIframeElements.get(shape.id)?.contentDocument?.querySelectorAll('.fragment.visible') || [])
+        .map(el => `${el.closest('section')?.id}:${el.getAttribute('data-fragment-index')}`)]))
+}
+
 // Where the reader has put themselves: the camera and the fragments they have
 // stepped to. Only a change here moves the editor. A rebuild is not on it: it
 // swaps every frame's URL and re-measures the slides, and when it counted as
 // navigation, each save scrolled the line being typed out of the editor.
 function readerPositionKey(mainEditor: any): string {
   const camera = mainEditor.getCamera?.()
-  return JSON.stringify([camera?.x, camera?.y, camera?.z,
-    ...(mainEditor.getCurrentPageShapes?.() || [])
-      .filter((shape: any) => shape.type === 'html-page')
-      .map((shape: any) => [shape.id,
-        Array.from(htmlIframeElements.get(shape.id)?.contentDocument?.querySelectorAll('.fragment.visible') || [])
-          .map(el => `${el.closest('section')?.id}:${el.getAttribute('data-fragment-index')}`)]),
-  ])
+  return JSON.stringify([camera?.x, camera?.y, camera?.z, deckFragmentsKey(mainEditor)])
 }
 
 function centerDocumentOnSourceLine(mainEditor: any, lookup: LookupData | null, file: string, line: number) {
@@ -732,6 +736,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const saveTriggerRef = useRef(saveTrigger)
   saveTriggerRef.current = saveTrigger
   const lastReaderKeyRef = useRef<string | null>(null)
+  // The camera and fragments behind lastReaderKeyRef, to tell whose change it was.
+  const lastReaderPartsRef = useRef<{ camera: string; fragments: string } | null>(null)
   // Elastic mode: where the deck is, and which lines the editor shows.
   const [deckAnchor, setDeckAnchor] = useState<{ file: string; line: number | null } | null>(null)
   const [editorLines, setEditorLines] = useState<{ first: number; last: number; cursor: number } | null>(null)
@@ -1096,17 +1102,30 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       const next = Math.round(past / (scale || 1))
       setOffscreenRight(prev => (Math.abs(prev - next) < 4 ? prev : next))
     }
+    // Measured when something that can move the panel happens: the main
+    // canvas's camera, this panel's own size, the window. Nothing at rest.
+    let frame: number | null = null
+    const schedule = () => {
+      if (frame !== null) return
+      frame = requestAnimationFrame(() => { frame = null; measure() })
+    }
     measure()
-    const interval = window.setInterval(measure, 500)
-    window.addEventListener('resize', measure)
+    const mainEditor = typeof window === 'undefined' ? undefined
+      : (window as Window & { __tldraw_editor__?: { store?: { listen: (fn: () => void, filter: { scope: 'session'; source: 'all' }) => () => void } } }).__tldraw_editor__
+    const unlisten = mainEditor?.store?.listen(schedule, { scope: 'session', source: 'all' })
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
+    if (containerRef.current) resize?.observe(containerRef.current)
+    window.addEventListener('resize', schedule)
     return () => {
-      window.clearInterval(interval)
-      window.removeEventListener('resize', measure)
+      if (frame !== null) cancelAnimationFrame(frame)
+      unlisten?.()
+      resize?.disconnect()
+      window.removeEventListener('resize', schedule)
     }
   }, [])
 
   useEffect(() => {
-    lastReaderKeyRef.current = null
+    lastReaderKeyRef.current = null; lastReaderPartsRef.current = null
     if (motion === 'elastic' && cmViewRef.current) noteEditorLines(cmViewRef.current)
     if (motion !== 'elastic') setDeckAnchor(null)
   }, [motion])
@@ -1195,12 +1214,27 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       if (cancelled || motionRef.current === 'off') return
       const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
       const readerKey = readerPositionKey(mainEditor)
-      // Nothing the reader did: a rebuild, a re-measure, an edit arriving.
+      // Nothing changed, or only a rebuild, a re-measure, an edit arriving.
       if (readerKey === lastReaderKeyRef.current) return
+      // Whose change it was: a camera the app set (a deck holding its slide
+      // still while it re-lays out) is the app's; any other camera change is
+      // the reader's. Every fragment change still counts as the reader's,
+      // including a slide hover stepping the live deck to a fragment: telling
+      // the hover's step apart comes with the hover's return.
+      const camera = mainEditor.getCamera?.()
+      const parts = { camera: camera ? cameraKeyOf(camera) : '', fragments: deckFragmentsKey(mainEditor) }
+      const seen = lastReaderPartsRef.current
+      const noteSeen = () => { lastReaderKeyRef.current = readerKey; lastReaderPartsRef.current = parts }
+      const readerMoved = !seen || parts.fragments !== seen.fragments
+        || (parts.camera !== seen.camera && !(camera && cameraIsAppMade(mainEditor, camera)))
+      if (!readerMoved) {
+        noteSeen()
+        return
+      }
       if (motionRef.current === 'elastic') {
         // Nothing moves; just note where the deck is, for the offer to rejoin.
         const at = htmlSourceAnchorForViewport(mainEditor) || sourceAnchorForViewport(mainEditor, lookup)
-        lastReaderKeyRef.current = readerKey
+        noteSeen()
         setDeckAnchor(at?.anchored ? { file: normalizeFile(at.file), line: at.line } : null)
         return
       }
@@ -1208,14 +1242,14 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       // the deck did meanwhile is absorbed, not replayed when they stop.
       if (cmViewRef.current?.hasFocus || statusRef.current === 'dirty' || statusRef.current === 'syncing'
         || Date.now() < sourceScrollUntilRef.current) {
-        lastReaderKeyRef.current = readerKey
+        noteSeen()
         return
       }
       if (sourceDrivenPositionRef.current === readerKey) return
       sourceDrivenPositionRef.current = null
       const next = sourceAnchorForViewport(mainEditor, lookup) || htmlSourceAnchorForViewport(mainEditor)
       if (!next) return
-      lastReaderKeyRef.current = readerKey
+      noteSeen()
       setSourceSplit(next.source === 'synctex' && next.anchored ? sourceSplitForAnchor(lookup, next) : null)
       setTrackedAnchor(prev => {
         const nextLine = next.anchored ? next.line : null
@@ -2339,7 +2373,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           onPointerDown={stopEventPropagation}
           onClick={() => {
             followedSlideRef.current = null
-            lastReaderKeyRef.current = null
+            lastReaderKeyRef.current = null; lastReaderPartsRef.current = null
             setPref('source-editor-motion', MOTION_NEXT[motion])
           }}
           title={`Motion: ${MOTION_LABELS[motion]} — click for ${MOTION_LABELS[MOTION_NEXT[motion]]}`}
@@ -2365,7 +2399,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
                     type="radio"
                     name={`${shape.id}-${group.pref}`}
                     checked={getPref(group.pref) === option.value}
-                    onChange={() => { lastReaderKeyRef.current = null; setPref(group.pref, option.value as never) }}
+                    onChange={() => { lastReaderKeyRef.current = null; lastReaderPartsRef.current = null; setPref(group.pref, option.value as never) }}
                   />
                   {option.label}
                 </label>

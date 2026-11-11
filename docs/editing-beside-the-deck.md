@@ -295,16 +295,25 @@ CodeMirror's own features, and none adds a panel.
   now), when leaving the editor, or only on Cmd-S or a click on the status line.
 - **Slide hovers.** Resting the pointer on a slide's title, on a line inside a
   fragment, or on a slide link opens that slide in the annotation viewer, the
-  live view chat's reference hovers use. Inside a fragment it shows that step.
+  live view chat's reference hovers use. Inside a fragment it shows that step
+  by stepping the live deck there, and for now leaves the deck at that step
+  when the viewer closes; following and the elastic offer count that step as
+  the reader's. Putting the deck back, and telling the hover's step from the
+  reader's, come next.
+- **Holding the deck still.** When a deck strip re-lays out (a rebuilt
+  frame's figures arriving), the camera moves by exactly the change in the
+  slide at the centre of the view, so on screen nothing does. It is this
+  reader's alone: nothing while cameras are linked, nothing while the reader
+  points, pans or moves the camera. Following, the elastic offer and the
+  recording count that move as the app's, not the reader's.
 - **One link form.** The existing place link takes a line, a range (`#L12-L40`),
   or a slide by its id with an optional frame (`#their-peers:frame-3`). It stays
   an ordinary, copyable link in chat; hovering a slide link shows the slide.
   Each slide's corner menu on the deck has **Copy link**. In the editor,
   completion appears only after `/docs/` or `.html#`, never for ordinary words.
 
-Not built yet from this proposal's options: keeping the deck still on screen
-when slide heights are re-measured (option 2's camera half), presence (option
-6), the held-conflict diff (option 8) and the margin marks (option 7).
+Not built yet from this proposal's options: presence (option 6), the
+held-conflict diff (option 8) and the margin marks (option 7).
 
 ## Defaults
 

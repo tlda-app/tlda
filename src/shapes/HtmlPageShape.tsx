@@ -35,6 +35,7 @@ import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId
 import { PDF_HEIGHT } from '../layoutConstants'
 import { deckLayout, deckArrangementOptions, DECK_FRAME_OUTSET, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
 import { deckArrangementLevel, deckArrangementPresented, pageOrArrangementNearViewport } from '../loaders/deckWriting'
+import { holdDeckStill } from '../deckCameraHold'
 import { isDeckNavActive, postDeckNavActive, slideIframe } from '../deckNavHandshake'
 import { clearHtmlTextSelection, recordHtmlTextSelection } from '../htmlSelection'
 import { attachRglFigureSync } from '../rglFigureSync'
@@ -1851,6 +1852,9 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         // The frames are this same layout, drawn as canvas overlays below —
         // one source of position, read twice, never two answers.
         setDeckFrameRects(layout.rects)
+        // The canvas's own frame, not a viewer's copy: keep the slide being
+        // looked at where it is on screen while the strip re-lays out.
+        if (!viewportId) holdDeckStill(editor, shape.id, layout.rects, deckArrangementOptions(shape.props.url || '').mode === 'vertical' ? 'y' : 'x')
         // The shape is the whole strip, so the CANVAS pans across the slides
         // rather than the iframe scrolling between them.
         const deckShape = editor.store.get(shape.id)
