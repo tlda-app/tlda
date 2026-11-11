@@ -431,3 +431,52 @@ Standalone `swap` and `rollback` retain their externally supplied expected
 roots. Their shared-state path defaults to `<served dir>.integration-state.json`;
 use `--state-path` when the publisher declares another path. They also acquire
 STATE before LIVE and do not skip exclusion when the state file is absent.
+
+## Restarts, remote access and machine settings
+
+What it takes for the serving Mac to come back on its own, and to be reached
+when it does not. Recorded 2026-11-10, after a restart kept testing down for six
+hours. The machine is being replaced, so this is also the checklist for its
+successor.
+
+**What happened.** At 07:23 EST the iMac's watchdog rebooted it. The memory
+compressor was at its segment limit on a 16 GB machine. Preview integration had
+been making two full copies of the 2.8 GB static site after every build
+(c573762f4 makes them APFS clones). Three things then kept testing down until
+someone logged in:
+
+- FileVault holds a restart that is not an authenticated restart at the unlock
+  screen.
+- The standalone Tailscale app runs only once a user is logged in.
+- The role's services start only from `role-start.sh`.
+
+**Boot start.** `role-boot-install.sh` installs one LaunchDaemon per role root,
+from `role-boot.plist.in`. It runs `role-start.sh` at boot as the role's user,
+before any login. Install it once from the role's installed `bin/`; it asks for
+the account's password:
+
+```sh
+sh ~/apps/tlda/bin/role-boot-install.sh
+```
+
+It takes effect at the next boot. `role-start.sh` refuses a root that is already
+running, so a manual start afterwards is harmless.
+
+**Machine settings**, all in System Settings:
+
+- **FileVault.** It must be off, or able to unlock at boot. Otherwise none of
+  the above runs after a crash.
+- **Energy:**
+  - "Start up automatically after a power failure" on;
+  - "Wake for network access" on;
+  - system sleep off.
+- **Sharing → Screen Sharing** on. Reach it at `vnc://<tailnet address>` from
+  any tailnet machine. It does not help at the FileVault unlock screen.
+- **Tailscale** must run before login. Either use the standalone app's setting
+  for that, or install the `tailscaled` system daemon instead of the app.
+- **Memory.** Keep the desktop apps (IDE, mail, video calls) off the serving
+  machine, or give it more memory than 16 GB. Builds, preview integration and
+  the servers share it.
+
+On a university-managed machine (Jamf, InvGate), FileVault and Sharing can be
+locked by management policy. A machine the owner controls avoids that.
