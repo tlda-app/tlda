@@ -1,19 +1,17 @@
 #!/usr/bin/env node
 /**
  * `tlda project add` puts a file into a project by putting it on the project's
- * branch — staged, submitted, and nothing re-declared.
+ * branch — staged, declared additively, and submitted.
  *
  * Skip, 2026-09-02 02:28:21 EDT: *"do we not need an add when we want to like,
  * pull a new file from main into our tlda project?"*
  *
- * WHAT THIS HAS TO CATCH. The command must NOT write the stored declaration:
- * a project's documents are the ones on its branch, and the re-declare path
- * (PATCH /document-roots and the propagation it fed) is deleted. It must not
- * unlink or reseed either — the project's tlda branch and its history are what
+ * The additive write must preserve the existing roots and each file's format.
+ * It must not unlink or reseed — the project's tlda branch and its history are what
  * `tlda project merge` maps back out — and it must stage an untracked file,
  * because the settle carries tracked changes only. An existing local selection
- * must retain its roots and include each added document. And an explicit root change
- * on the already-existing project must be REFUSED, not silently ignored.
+ * must retain its roots and include each added document. An explicit Quarto
+ * relink carries the root declaration read before the operation as its base.
  *
  * The express router from server/routes/projects.mjs is
  * mounted and listening, the project store is initialised the way a server
@@ -87,10 +85,12 @@ const projectRoutes = (await import('../server/routes/projects.mjs')).default
 // against what the command actually did rather than against a reading of the
 // source.
 let documentRootPatches = 0
+const relinkRequests = []
 const app = express()
 app.use(express.json({ limit: '10mb' }))
 app.use((req, _res, next) => {
   if (req.method === 'PATCH' && /\/document-roots$/.test(req.path)) documentRootPatches++
+  if (req.method === 'POST' && req.path === '/api/projects' && req.body?.relink) relinkRequests.push(req.body)
   next()
 })
 app.use('/api/projects', projectRoutes)
@@ -206,8 +206,8 @@ try {
   ok('the existing local selection includes the new document',
     JSON.stringify(daemonOps.at(-1)?.params.documentRoots) === JSON.stringify(['main.tex', 'appendix.tex']),
     JSON.stringify(daemonOps.map(o => o.params.documentRoots)))
-  ok('the stored record is untouched — the branch is the record now',
-    (await roots()).join(', ') === 'main.tex:svg', (await roots()).join(', '))
+  ok('the stored declaration preserves the original root and adds the document',
+    (await roots()).join(', ') === 'main.tex:svg, appendix.tex:svg', (await roots()).join(', '))
 
   console.log('\nthe project keeps the branch and history it already had')
   ok('the tlda branch is at the same commit',
@@ -229,7 +229,7 @@ try {
   ok('the second run succeeds', again.status === 0, `${again.stdout}\n${again.stderr}`)
   ok('it still wrote nothing to the record', documentRootPatches === 0,
     `${documentRootPatches} patch(es) reached the record`)
-  ok('the stored record is still untouched', (await roots()).join(', ') === 'main.tex:svg', (await roots()).join(', '))
+  ok('repeating the addition does not duplicate roots', (await roots()).join(', ') === 'main.tex:svg, appendix.tex:svg', (await roots()).join(', '))
 
   console.log('\n--from pulls a file that is only on another branch')
   const pulled = await runCli(['project', 'add', 'notes.md', '--from', 'main', '--project', projectName])
@@ -241,6 +241,7 @@ try {
   ok('adding another document preserves the previous local selection',
     JSON.stringify(daemonOps.at(-1)?.params.documentRoots) === JSON.stringify(['main.tex', 'appendix.tex', 'notes.md']),
     JSON.stringify(daemonOps.at(-1)?.params.documentRoots))
+  ok('the Markdown addition retains its own format', (await roots()).join(', ') === 'main.tex:svg, appendix.tex:svg, notes.md:markdown', (await roots()).join(', '))
 
   console.log('\nwhat it refuses')
   const patchesBeforeRefusals = documentRootPatches
@@ -277,6 +278,15 @@ try {
   ok('and none of them unlinked anything',
     !daemonOps.some(op => op.op === 'project-source-unlink'),
     JSON.stringify(daemonOps.map(o => o.op)))
+
+  console.log('\nan explicit Quarto relink carries its current base before removing roots')
+  writeFileSync(join(authorRepo, 'deck.qmd'), '# Deck\n')
+  git(authorRepo, 'add', 'deck.qmd')
+  const beforeRelink = await fetch(`${serverUrl}/api/projects/${projectName}`).then(r => r.json())
+  const relinked = await runCli(['project', 'link', projectName, 'deck.qmd'])
+  ok('the CLI relink succeeds', relinked.status === 0, `${relinked.stdout}\n${relinked.stderr}`)
+  ok('the caller sends the base it read', JSON.stringify(relinkRequests.at(-1)?.expectedDocumentRoots) === JSON.stringify(beforeRelink.documentRoots), JSON.stringify(relinkRequests.at(-1)))
+  ok('an intentional current-base replacement removes the old roots', (await roots()).join(', ') === 'deck.qmd:qmd', (await roots()).join(', '))
 } finally {
   await new Promise(res => server.close(res))
   await new Promise(res => daemon.close(res))

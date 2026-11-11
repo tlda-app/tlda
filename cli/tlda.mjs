@@ -1407,7 +1407,7 @@ async function cmdCreate() {
   //
   // So: roots are required to CREATE a project and optional to relink one. An
   // existing project keeps the declaration it has, including an empty one.
-  const existingProject = rootArgs.length === 0 && name
+  const existingProject = name
     ? await api('GET', `/api/projects/${encodeURIComponent(name)}`).catch(() => null)
     : null
   if (!name || (rootArgs.length === 0 && !existingProject)) { console.error('Usage: tlda project link <name> <root> [root ...] [--version <branch>@<commit>]'); process.exit(1) }
@@ -1416,7 +1416,9 @@ async function cmdCreate() {
   // as its roots. Re-inferring them on a relink is how relinking a markdown
   // project went looking for a .tex file with \documentclass -- the CLI
   // guessing at facts the record already holds.
-  const existingRecord = (existingProject?.project || existingProject) || null
+  const relinkBase = (existingProject?.project || existingProject) || null
+  const expectedDocumentRoots = relinkBase?.documentRoots
+  const existingRecord = rootArgs.length === 0 ? relinkBase : null
   let format = getFlag('format') || existingRecord?.format || null
   let dir = resolve('.')
   let repoRoot
@@ -1577,7 +1579,7 @@ async function cmdCreate() {
 
     // Create or update project
     try {
-      const project = await createProjectApi({ name, title, mainFile: slidesMain || deckHtml[0], format: 'slides', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'slides' })), relink: true })
+      const project = await createProjectApi({ name, title, mainFile: slidesMain || deckHtml[0], format: 'slides', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'slides' })), expectedDocumentRoots, relink: true })
       console.log(green(project.relinked ? relinkedMessage(name, project) : `Created slides project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
@@ -1609,7 +1611,7 @@ async function cmdCreate() {
 
     // Create or update project
     try {
-      const project = await createProjectApi({ name, title, mainFile: mainArg || null, format: 'html', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'html' })), relink: true })
+      const project = await createProjectApi({ name, title, mainFile: mainArg || null, format: 'html', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'html' })), expectedDocumentRoots, relink: true })
       console.log(green(project.relinked ? relinkedMessage(name, project) : `Created HTML project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
@@ -1665,7 +1667,7 @@ async function cmdCreate() {
     console.log(dim(`  Main file: ${mainFile}`))
 
     try {
-      const project = await api('POST', '/api/projects', { name, title, mainFile, format: 'qmd', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'qmd' })), relink: true })
+      const project = await api('POST', '/api/projects', { name, title, mainFile, format: 'qmd', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'qmd' })), expectedDocumentRoots, relink: true })
       console.log(green(project.relinked ? relinkedMessage(name, project) : `Created Quarto project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
@@ -1742,7 +1744,7 @@ async function cmdCreate() {
     console.log(dim(`  Main file: ${mainFile}`))
 
     try {
-      const project = await createProjectApi({ name, title, mainFile, format: 'markdown', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'markdown' })), relink: true })
+      const project = await createProjectApi({ name, title, mainFile, format: 'markdown', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'markdown' })), expectedDocumentRoots, relink: true })
       console.log(green(project.relinked ? relinkedMessage(name, project) : `Created markdown project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
@@ -2043,9 +2045,8 @@ async function cmdProjectAdd() {
   // first, and the binding is given exactly the list the server then holds.
   // Writing only the local binding, as this used to, let the two disagree: a
   // root the server never heard of, later deleted, stopped every settle.
-  const recorded = (project.documentRoots || []).map(root => typeof root === 'string' ? root : root?.path).filter(Boolean)
-  if (recorded.length && addedRoots.some(root => !recorded.includes(root))) {
-    await api('POST', '/api/projects', { name, relink: true, documentRoots: [...new Set([...recorded, ...addedRoots])] })
+  for (const path of addedRoots) {
+    await api('POST', `/api/projects/${encodeURIComponent(name)}/document-roots`, { path })
   }
   const linked = await finishCliOperation('project add submission', async () => {
     const projectMetadata = await api('GET', `/api/projects/${encodeURIComponent(name)}`)

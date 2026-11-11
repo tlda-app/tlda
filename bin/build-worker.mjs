@@ -11,6 +11,7 @@ import { getBuildReporter, setBuildReporter, setBuildOutputSink } from '../serve
 import { getProjectsDir, initProjectStore, readProject, projectDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
 import { reasonWithStack } from '../server/lib/child-output.mjs'
 import { ordinaryRootsToCompile } from '../server/lib/build-quarto-project.mjs'
+import { quartoDocumentRootPaths } from '../shared/document-roots.mjs'
 import { describeArtifactMiss, retainedArtifact } from '../server/lib/build-artifacts.mjs'
 import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
@@ -221,8 +222,8 @@ export function declaredRootOf(project) {
   const clean = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
   const stored = Array.isArray(project?.documentRoots) ? project.documentRoots : []
   const paths = stored.map(entry => (typeof entry === 'string' ? entry : entry?.path)).filter(Boolean)
-  if (paths.length > 0) return [...new Set(paths.map(clean))]
-  return project?.mainFile ? [clean(project.mainFile)] : []
+  const roots = paths.length > 0 ? [...new Set(paths.map(clean))] : project?.mainFile ? [clean(project.mainFile)] : []
+  return project?.format === 'qmd' ? quartoDocumentRootPaths(roots, project) : roots
 }
 
 

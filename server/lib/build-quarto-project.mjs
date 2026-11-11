@@ -16,6 +16,7 @@ import { copyReaderInputs } from './reader-inputs.mjs'
 import { injectQuartoSourceLines, stampQuartoSourceLines } from './quarto-source-lines.mjs'
 import { linkBook } from './book-link.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
+import { quartoDocumentRootPaths } from '../../shared/document-roots.mjs'
 import { qmdDeckRenderRoots, qmdSupplementalRenderRoots } from '../../shared/qmd-deck-roots.mjs'
 import { withBookRenderMetadata } from './book-render-metadata.mjs'
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -464,7 +465,7 @@ export async function buildQuartoProject(name, log = console.log, {
   // declared here" while the render phase had compiled and retained both).
   // Absent a snapshot nothing changes: the passed declared/ordinary roots
   // stand exactly as before, which is the legacy contract.
-  const declared = liveRoots !== null ? liveRoots : (declaredRoots || (ordinaryRoots || []))
+  const declared = quartoDocumentRootPaths(liveRoots !== null ? liveRoots : (declaredRoots || (ordinaryRoots || [])), project)
   const readerRoots = declared.filter(root => wantsReaderCompanion(projectDir, root))
   if (readerRoots.length && declared.length !== 1) {
     throw new Error(`[qmd] ${name}: a reader companion requires exactly one declared deck root`)
@@ -479,7 +480,7 @@ export async function buildQuartoProject(name, log = console.log, {
   // an unrelated edit to chapter B threw chapter A's error.
   const cacheMisses = []
   const toCompile = liveRootsToCompile !== null
-    ? liveRootsToCompile
+    ? quartoDocumentRootPaths(liveRootsToCompile, project)
     : ordinaryRootsToCompile(declared, projectDir, changedFiles, root => !!retainedArtifact(name, root, branch, {
       storeRoot,
       onMiss: (miss) => {

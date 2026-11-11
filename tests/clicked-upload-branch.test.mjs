@@ -424,12 +424,12 @@ for (const order of ['upload-first', 'checkout-first']) {
       const s = app.listen(0, '127.0.0.1', () => resolve(s))
     })
     t.after(() => { server.closeAllConnections(); server.close() })
-    const post = async (path, body) => {
+    const post = async (path, body, expectedStatus = 200) => {
       const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects${path}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       })
       const result = await response.json()
-      assert.equal(response.status, 200, JSON.stringify(result))
+      assert.equal(response.status, expectedStatus, JSON.stringify(result))
       return result
     }
     const entered = Promise.withResolvers()
@@ -482,8 +482,17 @@ for (const order of ['upload-first', 'checkout-first']) {
     await adopt()
     assert.deepEqual((await readProject(name)).documentRoots, roots, 'adoption re-click retains the upload')
 
+    // An old daemon posts a full list calculated before the upload existed.
+    // The receiver must preserve the upload even before that daemon upgrades.
+    const staleList = [...initialRoots, { path: 'adopted.md', format: 'markdown' }]
+    for (const base of [{}, { expectedDocumentRoots: initialRoots }]) {
+      const refused = await post('', { name, relink: true, documentRoots: staleList, ...base }, 409)
+      assert.ok(refused.error.includes(filed.projectPath), refused.error)
+      assert.deepEqual((await readProject(name)).documentRoots, roots)
+    }
+
     // Explicit relinking is still a replacement, unlike a clicked addition.
-    const relinked = await post('', { name, relink: true, mainFile: 'main.qmd', format: 'qmd', documentRoots: initialRoots })
+    const relinked = await post('', { name, relink: true, mainFile: 'main.qmd', format: 'qmd', documentRoots: initialRoots, expectedDocumentRoots: roots })
     assert.deepEqual(relinked.documentRoots, initialRoots)
     assert.deepEqual(relinked.removedRoots.sort(), ['adopted.md', filed.projectPath].sort())
   })

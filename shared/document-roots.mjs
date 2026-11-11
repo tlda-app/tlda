@@ -34,6 +34,23 @@ export function latexDocumentRootPaths(documentRoots, { mainFile = null, format 
   return [...new Set([mainFile, ...declared, ...xrSiblings].filter(Boolean))]
 }
 
+// Project membership includes lazily served Markdown beside compiled documents.
+// Keep the declared format when selecting roots for Quarto, including an
+// explicitly Quarto-rendered .md root; do not route every member to that compiler.
+export function quartoDocumentRootPaths(paths, project = {}) {
+  const clean = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
+  const formats = new Map((project.documentRoots || [])
+    .filter(root => root && typeof root === 'object' && root.path && root.format)
+    .map(root => [clean(root.path), root.format]))
+  return paths.filter(path => {
+    const normalized = clean(path)
+    const format = formats.get(normalized)
+      || (normalized === clean(project.mainFile || '') ? project.format : null)
+      || formatForDocumentPath(normalized) || project.format
+    return format === 'qmd'
+  })
+}
+
 /**
  * document-roots.mjs — the documents a project has, COMPUTED from its branch.
  *

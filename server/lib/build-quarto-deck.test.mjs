@@ -196,7 +196,7 @@ test('linkedDeck rejects every non-deck shape', () => {
 // liveRootsToCompile [] so no quarto binary runs. What this crosses is the
 // production path from the linker's page list through detection to the
 // manifest -- the exact stretch that stamped every deck html-pages.
-async function buildFromRetained({ name, root, html, project }) {
+async function buildFromRetained({ name, root, html, project, note = false, reader = false }) {
   const base = mkdtempSync(join(tmpdir(), 'tlda-quarto-deck-build-'))
   const projectDir = join(base, 'tree')
   const outputDir = join(base, 'out')
@@ -204,20 +204,60 @@ async function buildFromRetained({ name, root, html, project }) {
   const seed = join(base, 'seed')
   mkdirSync(projectDir, { recursive: true })
   writeLinkedPage(seed, root.replace(/\.qmd$/i, '.html'), html)
+  const buildId = reader ? 'retained-reader-build' : null
+  if (note) {
+    writeLinkedPage(projectDir, 'notes.md', '# An independent note\n')
+    writeLinkedPage(projectDir, root, `${reader ? '---\ntlda:\n  reader: true\n---\n' : ''}# Deck\n`)
+  }
+  if (reader) {
+    const file = `_assets/${buildId}/reader/deck.html`
+    writeLinkedPage(seed, file, CHAPTER_HTML)
+    writeFileSync(join(seed, 'reader-companion.json'), JSON.stringify({
+      kind: 'reader', root, sourceRevision: 'rev-1', buildId, file, href: `/docs/${name}/${file}`,
+    }))
+  }
   await retainArtifact({
     project: name, root, branch: 'main', fromDir: seed,
-    sourceRevision: 'rev-1', storeRoot,
+    sourceRevision: 'rev-1', storeRoot, buildId,
   })
   const result = await buildQuartoProject(name, () => {}, {
     projectDir, outputDir,
-    liveRootsToCompile: [],
-    ordinaryRoots: [root],
+    liveRootsToCompile: note ? null : [],
+    ordinaryRoots: note ? [root, 'notes.md'] : [root],
+    changedFiles: note ? ['notes.md'] : null,
     branch: 'main',
     sourceRevision: 'rev-1',
     storeRoot,
     project,
   })
   return { result, outputDir, base }
+}
+
+for (const reader of [false, true]) {
+  test(`an independent Markdown root leaves the retained deck${reader ? ' and reader companion' : ''} unchanged`, async () => {
+    const project = { name: 'mixed-deck', mainFile: 'deck.qmd', format: 'qmd', documentRoots: [
+      { path: 'deck.qmd', format: 'qmd' }, { path: 'notes.md', format: 'markdown' },
+    ] }
+    const { result, outputDir, base } = await buildFromRetained({
+      name: project.name, root: project.mainFile, html: DECK_HTML, project, note: true, reader,
+    })
+    try {
+      assert.equal(result.ok, true)
+      assert.deepEqual(result.compiled, [], 'a note-only edit invokes no Quarto compile')
+      assert.equal(result.linked, 1, 'the note is not linked into the deck')
+      assert.equal(result.manifest.pages.length, 1)
+      assert.equal(result.manifest.pages[0].build.sourceRevision, 'rev-1')
+      assert.equal(readFileSync(join(outputDir, 'deck.html'), 'utf8'), DECK_HTML)
+      assert.equal(existsSync(join(outputDir, 'notes.html')), false)
+      if (reader) {
+        const companion = JSON.parse(readFileSync(join(outputDir, 'reader-companion.json'), 'utf8'))
+        assert.equal(companion.buildId, result.manifest.pages[0].build.buildId)
+        assert.equal(readFileSync(join(outputDir, companion.file), 'utf8'), CHAPTER_HTML)
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
 }
 
 test('rejecting a chapter logs no parser warning', () => {

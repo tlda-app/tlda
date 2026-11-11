@@ -24,7 +24,7 @@ import { createHash, randomUUID } from 'crypto'
 import { access, mkdir, readFile, readdir, rm, unlink, writeFile } from 'fs/promises'
 import { existsSync, readFileSync, readdirSync, mkdirSync, statSync, writeFileSync } from 'fs'
 import { join, basename, dirname, resolve, sep, isAbsolute } from 'path'
-import { promisify } from 'util'
+import { promisify, isDeepStrictEqual } from 'util'
 import { configuredReadToken, requireRead, requireOperatorWrite } from '../lib/auth.mjs'
 import { requireTeachingOperation, teachingOverrideFromRequest } from '../../shared/teaching-guard.mjs'
 import { RESOLVED_UPLOAD_DIR } from './fleet.mjs'
@@ -531,7 +531,7 @@ function isDevbotHealthProbe(body) {
 // Create project
 router.post('/', requireOperatorWrite, async (req, res) => {
   try {
-    const { name, title, mainFile, format, documentRoots, relink, restore } = req.body
+    const { name, title, mainFile, format, documentRoots, expectedDocumentRoots, relink, restore } = req.body
     if (!name) return res.status(400).json({ error: 'name is required' })
     if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
       return res.status(400).json({ error: 'name must be lowercase alphanumeric with hyphens' })
@@ -559,6 +559,15 @@ router.post('/', requireOperatorWrite, async (req, res) => {
         const current = await readProject(name)
         if (!current) throw new Error(`Project ${name} disappeared while relinking`)
         const relinkedFormat = format || formatForDocumentPath(mainFile) || undefined
+        const nextRoots = normalizeDocumentRoots(documentRoots, { mainFile, format: relinkedFormat })
+        const kept = new Set(nextRoots.map(root => root.path))
+        const removedRoots = (current.documentRoots || [])
+          .map(root => typeof root === 'string' ? root : root?.path)
+          .filter(path => path && !kept.has(path))
+        const hasBase = Object.hasOwn(req.body, 'expectedDocumentRoots')
+        if ((removedRoots.length || hasBase) && (!hasBase || !isDeepStrictEqual(expectedDocumentRoots, current.documentRoots))) {
+          throw new Error(`${name}: relink refused; it would remove document roots ${JSON.stringify(removedRoots)} without a matching current declaration. Received base ${JSON.stringify(expectedDocumentRoots) ?? 'none'}; current documentRoots ${JSON.stringify(current.documentRoots)}. Project metadata was preserved.`)
+        }
         const project = await updateProject(name, {
           ...(mainFile ? { mainFile } : {}),
           ...(relinkedFormat ? { format: relinkedFormat } : {}),
@@ -568,13 +577,9 @@ router.post('/', requireOperatorWrite, async (req, res) => {
           // relink to a .qmd unless they are cleared so they derive from the new
           // format again; the next build writes them back.
           ...(relinkedFormat ? { sourceFormat: null, renderer: null, documentFormat: null, renderedFormat: null } : {}),
-          documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format: relinkedFormat }),
+          documentRoots: nextRoots,
         }, { expected: { documentRoots: current.documentRoots, mainFile: current.mainFile, format: current.format } })
         // Explicit relinking still replaces the selection, including removals.
-        const kept = new Set((project.documentRoots || []).map(root => typeof root === 'string' ? root : root?.path))
-        const removedRoots = (current.documentRoots || [])
-          .map(root => typeof root === 'string' ? root : root?.path)
-          .filter(path => path && !kept.has(path))
         return { project, removedRoots }
       })
       emitGlobalEvent('project-changed', { name })

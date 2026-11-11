@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ordinaryRootsToCompile } from './build-quarto-project.mjs'
+import { quartoDocumentRootPaths } from '../../shared/document-roots.mjs'
 
 // Opening a markdown chip from chat adds the .md to the project. That used to
 // re-render every chapter, R chunks and all, for a file no chapter uses.
@@ -17,6 +18,23 @@ function project() {
 }
 const roots = ['exams/final.qmd', 'exams/midterm.qmd']
 const retained = () => true
+
+test('lazy Markdown membership stays out of Quarto roots but included Markdown still invalidates its deck', () => {
+  const dir = project()
+  try {
+    const record = { format: 'qmd', mainFile: roots[0], documentRoots: [
+      ...roots.map(path => ({ path, format: 'qmd' })),
+      { path: 'notes.md', format: 'markdown' },
+      { path: 'authored.md', format: 'qmd' },
+    ] }
+    const selected = quartoDocumentRootPaths([...roots, 'notes.md', 'authored.md'], record)
+    assert.deepEqual(selected, [...roots, 'authored.md'], 'explicit Quarto Markdown retains its renderer')
+    writeFileSync(join(dir, 'notes.md'), '# Notes\n')
+    assert.deepEqual(ordinaryRootsToCompile(selected, dir, ['notes.md'], retained), [])
+    writeFileSync(join(dir, roots[0]), '# Deck\n\n{{< include ../notes.md >}}\n')
+    assert.deepEqual(ordinaryRootsToCompile(selected, dir, ['notes.md'], retained), [roots[0]])
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
 
 test('a markdown file no root uses compiles no root', () => {
   const dir = project()
