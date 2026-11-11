@@ -28,7 +28,10 @@ export function voiceBridgeInstance(url, { timeoutMs = 8000, loopbackBridge = fa
     const timer = setTimeout(() => settle(new Error(`${url} upgraded but sent no voice bridge hello within ${timeoutMs / 1000} s: either it is not the Deepgram bridge, or the bridge there predates the hello and must be redeployed first`)), timeoutMs)
     try {
       const relaxed = loopbackBridge && LOOPBACK_HOSTS.has(new URL(url).hostname)
-      socket = new WebSocket(url, relaxed ? { rejectUnauthorized: false } : {})
+      // Verification is set on the connection itself: agent shells, where `tlda config
+      // apply` runs, export NODE_TLS_REJECT_UNAUTHORIZED=0, and the process default
+      // would then accept a certificate his browser refuses.
+      socket = new WebSocket(url, { rejectUnauthorized: !relaxed })
     } catch (error) {
       settle(new Error(`${url} could not be opened (${error.message})`))
       return

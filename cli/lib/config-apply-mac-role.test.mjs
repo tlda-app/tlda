@@ -1140,6 +1140,17 @@ test('the voice route probe proves which bridge answers, and refuses anything el
   await assert.rejects(voiceRouteReachesBridge(`wss://127.0.0.1:${tlsPort}/voice`, `wss://127.0.0.1:${tlsPort}/voice`),
     /presents a TLS certificate that does not verify/)
 
+  // Agent shells export NODE_TLS_REJECT_UNAUTHORIZED=0, and `tlda config apply` runs
+  // from one. The probe must still refuse the certificate his browser would refuse.
+  const previousTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
+  try {
+    await assert.rejects(voiceBridgeInstance(`wss://127.0.0.1:${tlsPort}/voice`), /presents a TLS certificate that does not verify .*a browser would refuse this route/)
+  } finally {
+    if (previousTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
+    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = previousTls
+  }
+
   // The direct URL must reach the SAME bridge as the role's own bridge URL.
   const instances = { 'ws://127.0.0.1:8180': 'bridge-a', 'wss://tlda.example.test/voice': 'bridge-a', 'wss://other.example.test/voice': 'bridge-b' }
   const probe = async (url, options = {}) => {
