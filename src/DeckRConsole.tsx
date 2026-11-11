@@ -1,30 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { stopEventPropagation, useValue, type Editor } from 'tldraw'
 import { slideIframe } from './deckNavHandshake'
+import { runDeckCalculation, type RSession } from './deckRSession'
 import './DeckRConsole.css'
 
 const rLogo = new URL('./assets/r-logo.svg', import.meta.url).href
 
 type SlideBox = { x: number; y: number; width: number; height: number; shapeId: string }
-type RCapture = { output: Array<{ type: string; data: unknown }>; images: ImageBitmap[] }
-type RShelter = { captureR(code: string, options: { withAutoprint: boolean; captureGraphics: boolean }): Promise<RCapture>; purge(): Promise<void> }
-type RSession = { Shelter: new () => Promise<RShelter> }
-type RPrelude = { ensureWebR(): Promise<RSession>; process: { startConsole?: () => Promise<RSession> } }
-type DeckWindow = Window & { _ojs?: { ojsConnector?: { mainModule?: { value(name: string): Promise<RPrelude> } } } }
-
-/** Use the live deck's session, including its deferred setup, only on Run. */
-export async function runDeckCalculation(frame: HTMLIFrameElement | null, code: string): Promise<string> {
-  const module = (frame?.contentWindow as DeckWindow | null)?._ojs?.ojsConnector?.mainModule
-  if (!module) throw new Error('This deck’s R session is not available yet.')
-  const prelude = await module.value('webROjs')
-  const session = await (prelude.process.startConsole?.() ?? prelude.ensureWebR())
-  const shelter = await new session.Shelter()
-  try {
-    const result = await shelter.captureR(code, { withAutoprint: true, captureGraphics: false })
-    return result.output.map(item => typeof item.data === 'string' ? item.data : JSON.stringify(item.data)).join('\n')
-  } finally { await shelter.purge() }
-}
-
 const CONSOLE_HEIGHT = 224
 
 export function DeckRConsole({ editor, boxes }: { editor: Editor; boxes: SlideBox[] }) {
@@ -35,7 +17,29 @@ export function DeckRConsole({ editor, boxes }: { editor: Editor; boxes: SlideBo
   const [running, setRunning] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const mounted = useRef(true)
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const standalone = useRef<Promise<RSession> | null>(null)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      void standalone.current?.then(session => session.close(), () => {})
+      standalone.current = null
+    }
+  }, [])
+
+  const standaloneSession = () => {
+    // A deck without R cells still gets one lazy session. Opening the console
+    // does not import or initialize it; later calculations retain its values.
+    standalone.current ??= (async () => {
+      const url = 'https://webr.r-wasm.org/v0.5.8/webr.mjs'
+      const { WebR } = await import(/* @vite-ignore */ url)
+      const session = new WebR({ baseUrl: new URL('.', url).href })
+      try { await session.init() }
+      catch (error) { session.close(); throw error }
+      return session as RSession
+    })()
+    return standalone.current
+  }
 
   useEffect(() => {
     if (openSlide !== null) input.current?.focus({ preventScroll: true })
@@ -60,7 +64,7 @@ export function DeckRConsole({ editor, boxes }: { editor: Editor; boxes: SlideBo
     setRunning(true)
     setOutput('Running…')
     try {
-      const text = await runDeckCalculation(slideIframe(box.shapeId), code)
+      const text = await runDeckCalculation(slideIframe(box.shapeId), code, standaloneSession)
       if (mounted.current) setOutput(text || 'Completed.')
     } catch (error) {
       if (mounted.current) setOutput(error instanceof Error ? error.message : String(error))

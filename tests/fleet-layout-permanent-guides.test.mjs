@@ -15,7 +15,6 @@ function planInput(variant, overrides = {}) {
     anchorX: 100,
     anchorY: 200,
     docMaxRight: 900,
-    docMaxBottom: 1600,
     flowAxis: 'y',
     dx: 0,
     gap: 12,

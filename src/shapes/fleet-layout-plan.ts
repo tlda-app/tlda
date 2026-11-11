@@ -58,7 +58,6 @@ export type FleetLayoutPlanInput = {
   anchorX: number
   anchorY: number
   docMaxRight: number
-  docMaxBottom: number
   flowAxis: Axis
   dx: number
   dy?: number
@@ -120,7 +119,6 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
     anchorX,
     anchorY,
     docMaxRight,
-    docMaxBottom,
     flowAxis,
     dx,
     gap,
@@ -282,21 +280,14 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
   } else {
     const innerWide = innerColumnW
     const configuredWide = Math.round(columnW * 1.5)
-    // A document has two margins across its flow, and this variant uses both:
-    // the first group sits before the document's near edge (via the anchor), the
-    // source editor after its far edge, each one marginGap away. Skip: "for these
-    // sort of two margin layouts, you could do the same top and bottom." Which
-    // pair of margins that is falls out of the flow axis rather than being
-    // chosen — a document running down leaves left and right, one running across
-    // leaves above and below.
-    //
-    // dx is zero for this variant: both groups are positioned against document
-    // edges, which belong to the document coordinate frame. Owner separation is
-    // carried by the layout's vertical lane instead.
-    const docFar = flowAxis === 'x' ? docMaxBottom : docMaxRight
-    const secondMarginStart = docFar + marginGap + (flowAxis === 'x' ? 0 : dx)
-    const rightChatX = flowAxis === 'x' ? anchorX : secondMarginStart
-    const rightChatY = flowAxis === 'x' ? secondMarginStart + (input.dy ?? 0) : anchorY
+    // Horizontal decks keep every panel above the slide, including the source
+    // editor. A lower band covers content when a slide grows downward. Vertical
+    // flow still uses both side margins; horizontal flow puts the source beside
+    // the other columns, with their bottom edges aligned above the deck.
+    const rightChatX = flowAxis === 'x'
+      ? anchorX + leftW + gap + innerWide + marginGap
+      : docMaxRight + marginGap + dx
+    const rightChatY = anchorY
 
     shapes.push(
       panelShape('fleet-chat', {

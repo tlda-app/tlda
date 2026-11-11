@@ -16,8 +16,6 @@ export type DocumentPageBounds = {
   minLeft: number
   minTop: number
   maxRight: number
-  /** Needed by the transposed layout: when pages flow across, the second margin
-   *  is BELOW the document, the way it is to the right of a stacked one. */
   maxBottom: number
 }
 
@@ -215,9 +213,6 @@ export function buildFleetLayoutPlanInput({
     docMaxRight: isTwoMarginLayout(variant)
       ? docBounds.minLeft + projectedDocumentSpan(point => editor.pageToScreen(point), docBounds, 'x')
       : docBounds.maxRight,
-    docMaxBottom: isTwoMarginLayout(variant)
-      ? docBounds.minTop + projectedDocumentSpan(point => editor.pageToScreen(point), docBounds, 'y')
-      : docBounds.maxBottom,
     flowAxis,
     dx,
     dy,

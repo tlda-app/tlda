@@ -45,27 +45,48 @@ export function turnFleetPanel(
 /** Move each margin as a group, preserving the arrangement inside it.
  * Turning individual panels separates stacked rows according to their widths
  * and heights. The margin's bounding rectangle is what changes sides; the
- * panels retain their offsets within that rectangle. */
+ * panels retain their offsets within that rectangle. The source editor is the
+ * second group by structure, since both groups sit above a horizontal deck. */
 export function turnFleetPanels(
-  panels: readonly (WrapDocumentBounds & { id: string })[],
+  panels: readonly (WrapDocumentBounds & { id: string; sourceEditor: boolean })[],
   source: WrapDocumentBounds,
   target: WrapDocumentBounds,
   sourceAxis: Axis,
 ): Array<{ id: string; x: number; y: number }> {
   const vertical = sourceAxis === 'y'
-  const before = (panel: WrapDocumentBounds) => vertical
-    ? panel.x + panel.w / 2 < source.x + source.w / 2
-    : panel.y + panel.h / 2 < source.y + source.h / 2
-  return [true, false].flatMap(near => {
-    const group = panels.filter(panel => before(panel) === near)
-    if (!group.length) return []
+  const groups = [false, true].map(sourceEditor => {
+    const group = panels.filter(panel => panel.sourceEditor === sourceEditor)
+    if (!group.length) return null
     const x = Math.min(...group.map(panel => panel.x))
     const y = Math.min(...group.map(panel => panel.y))
-    const bounds = { x, y,
+    return { group, bounds: { x, y,
       w: Math.max(...group.map(panel => panel.x + panel.w)) - x,
       h: Math.max(...group.map(panel => panel.y + panel.h)) - y,
+    } }
+  })
+  const near = groups[0]?.bounds
+  const nearTurned = near && turnFleetPanel(near, source, target, sourceAxis)
+  return groups.flatMap((entry, index) => {
+    if (!entry) return []
+    const { group, bounds } = entry
+    const { x, y } = bounds
+    let turned = turnFleetPanel(bounds, source, target, sourceAxis)
+    if (index === 1 && near && nearTurned) {
+      const gap = vertical ? source.x - near.x - near.w : source.y - near.y - near.h
+      if (vertical) {
+        turned = {
+          x: nearTurned.x + near.w + gap + (y + bounds.h - near.y - near.h),
+          y: target.y - (x - source.x - source.w) - bounds.h,
+        }
+      } else if (y + bounds.h / 2 < source.y + source.h / 2) {
+        turned = {
+          x: target.x + target.w + (source.y - y - bounds.h),
+          y: nearTurned.y + near.h - bounds.h + (x - near.x - near.w - gap),
+        }
+      }
+      // A retained source panel below the deck still turns from its actual
+      // edge. The next horizontal turn puts it above, like a newly chosen plan.
     }
-    const turned = turnFleetPanel(bounds, source, target, sourceAxis)
     return group.map(panel => ({ id: panel.id,
       x: panel.x + turned.x - x, y: panel.y + turned.y - y,
     }))

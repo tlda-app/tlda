@@ -14,7 +14,7 @@ function layout(variant, flowAxis, dy, totalH = 600) {
     variant, myId: 'owner', myDevice: 'device',
     anchorX: (flowAxis === 'x' ? -1200 : -700) + dx,
     anchorY: (flowAxis === 'x' ? -35 - totalH : -1200) + dy,
-    docMaxRight: 1400, docMaxBottom: 1000,
+    docMaxRight: 1400,
     flowAxis, dx, dy, gap: 12, marginGap: 35,
     leftW: 200, columnW: 300, innerColumnW: 250,
     totalH, agentsH: 220, searchH: totalH - 232,
@@ -39,15 +39,18 @@ function project(shapes, flowAxis) {
   }))
 }
 
-test('both margins share the 80000-unit owner lane, including the far source', () => {
+test('all horizontal panels stay above the deck in the same owner lane', () => {
   const shapes = layout('both-margins', 'x', 80000)
   const source = shapes.find(s => s.id === 'source-editor')
-  assert.equal(source.y, 81035)
+  assert.equal(source.y, 79365)
+  assert.ok(shapes.every(shape => shape.y + shape.props.h <= 79965))
+  const otherRight = Math.max(...shapes.filter(shape => shape !== source).map(shape => shape.x + shape.props.w))
+  assert.equal(source.x - otherRight, 35)
   const panels = shapes.map(shape => ({ bounds: box(shape), offset: shape.meta.fleetLayoutOffset }))
   assert.equal(fleetHudNearMarginFarEdge(panels, 0, 'y'), 79965)
   assert.equal(fleetHudNearMarginFarEdge(panels.map(p => ({ bounds: p.bounds })), 0, 'y'), undefined,
     'positive control: the unshifted detector must miss this near group')
-  assert.equal(project(shapes, 'x').find(s => s.id === 'source-editor').y, 1085)
+  assert.equal(project(shapes, 'x').find(s => s.id === 'source-editor').y, -585)
 })
 
 test('repeated layout selections and viewport sizes retain lane-independent screen geometry', () => {
@@ -192,8 +195,8 @@ test('Both margins keeps stacked panels together when the deck changes direction
     { id: 'search', x: 586, y: -460, w: 476, h: 544 },
     { id: 'chat', x: 1072, y: -809, w: 951, h: 670 },
     { id: 'docview', x: 1072, y: -129, w: 951, h: 213 },
-    { id: 'source', x: 586, y: 1238, w: 1427, h: 893 },
-  ]
+    { id: 'source', x: 2077, y: -809, w: 1427, h: 893 },
+  ].map(panel => ({ ...panel, sourceEditor: panel.id === 'source' }))
   const turned = turnFleetPanels(panels, horizontal, vertical, 'x')
     .map(point => ({ ...panels.find(panel => panel.id === point.id), ...point }))
   const near = turned.filter(panel => panel.id !== 'source')
@@ -215,4 +218,20 @@ test('Both margins keeps stacked panels together when the deck changes direction
   const oldAgents = turnFleetPanel(panels[1], horizontal, vertical, 'x')
   const oldSearch = turnFleetPanel(panels[2], horizontal, vertical, 'x')
   assert.notEqual(oldAgents.x, oldSearch.x)
+  // Writing retains only the short DocView and full-height source editor.
+  // Their unequal heights must neither overlap nor lose their bottom alignment.
+  const writing = panels.filter(panel => ['docview', 'source'].includes(panel.id))
+  const writingVertical = turnFleetPanels(writing, horizontal, vertical, 'x')
+    .map(point => ({ ...writing.find(panel => panel.id === point.id), ...point }))
+  const writingBack = turnFleetPanels(writingVertical, vertical, horizontal, 'y')
+  for (const original of writing) {
+    const restored = writingBack.find(panel => panel.id === original.id)
+    assert.equal(restored.x, original.x)
+    assert.equal(restored.y, original.y)
+  }
+  const retained = panels.map(panel => panel.sourceEditor ? { ...panel, x: 586, y: 1238 } : panel)
+  const corrected = turnFleetPanels(retained, horizontal, vertical, 'x')
+    .map(point => ({ ...retained.find(panel => panel.id === point.id), ...point }))
+  const above = turnFleetPanels(corrected, vertical, horizontal, 'y')
+  assert.ok(above.every(point => point.y + panels.find(panel => panel.id === point.id).h <= horizontal.y - 54))
 })
