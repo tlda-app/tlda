@@ -170,11 +170,14 @@ function projectApiPath(projectName: string, path: string) {
   return `${STORE_API}/api/projects/${encodeURIComponent(projectName)}${path}`
 }
 
-function sourceSyncPath(projectName: string, sourceFile: string) {
+function sourceSyncPath(projectName: string, sourceFile: string, editedBy: string) {
   const base = new URL(STORE_API)
   base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:'
   base.pathname = `/source-sync/${encodeURIComponent(projectName)}/${encodeURIComponent(sourceFile)}`
   base.search = ''
+  // Names the editor on the revisions its typing produces. Not `name=`, which
+  // sets the opener's identity.
+  if (editedBy) base.searchParams.set('editedBy', editedBy)
   return appendToken(base.toString())
 }
 
@@ -1488,7 +1491,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             })
           },
         }
-        const reconnect = new ReconnectManager(socket, () => sourceSyncPath(doc!.projectName, sourcePath))
+        const reconnect = new ReconnectManager(socket, () => sourceSyncPath(doc!.projectName, sourcePath, shape.props.userId || shape.props.deviceId || ''))
         roomSocket = socket
         sourceRoomSocketRef.current?.close()
         sourceRoomSocketRef.current = socket

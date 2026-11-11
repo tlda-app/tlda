@@ -75,3 +75,24 @@ test('a command that changes directory and names the file relative to it attribu
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// 2026-11-11: card-wrap-owner ran `git log -- decks/deck.qmd` in a project and
+// was credited with the next browser save there. A read writes nothing.
+test('a read-only command that names the file does not attribute the save', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-command-attribution-read-'))
+  try {
+    mkdirSync(join(dir, 'transcripts'), { recursive: true })
+    const project = join(dir, 'project')
+    mkdirSync(join(project, 'decks'), { recursive: true })
+    const deck = join(project, 'decks', 'deck.qmd')
+    writeFileSync(deck, 'x')
+    const ingestor = ingestorFor(dir, [{ id: 'fleet:reader', cwd: join(dir, 'elsewhere') }])
+    ingestor.recordCommand('fleet:reader', `cd ${project} && git log --numstat -- decks/deck.qmd 2>/dev/null | sort | head`)
+    ingestor.recordCommand('fleet:reader', `cat ${deck} | rg -n slide`)
+    assert.deepEqual(ingestor.resolveEditor([deck]), [], 'reads credit nobody')
+    ingestor.recordCommand('fleet:reader', `cd ${project} && sed -i '' 's/a/b/' decks/deck.qmd`)
+    assert.equal(ingestor.resolveEditor([deck]).at(-1)?.agentId, 'fleet:reader', 'sed -i is a write')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

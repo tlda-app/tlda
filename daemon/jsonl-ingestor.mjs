@@ -894,8 +894,14 @@ export function createJsonlIngestor({
   // Consulted only when no Edit/Write record matches.
   /** @type {{ agentId: string, cwd: string|null, command: string, ts: number }[]} */
   const _recentCommands = []
+  // Only a command that can write a file counts. A read (`git log`, `cat`, `rg`)
+  // in a project's directory credited the next save there to whoever read it:
+  // card-wrap-owner ran `git log` in nsw-precision-nov05 and received the build
+  // cards for Dan's browser edits (2026-11-11).
+  const COMMAND_WRITES_RE = /(?:^|[^0-9&>])>{1,2}\s*(?!&|\/dev\/null)\S|\b(?:sed|perl)\s+(?:-\w+\s+)*-i|\b(?:python3?|node|ruby|tee|mv|cp|rm|rsync|patch|apply_patch|truncate|touch|ln)\b|\bgit\s+(?:checkout|restore|apply|am|merge|pull|reset|stash|cherry-pick|rebase|switch|mv|rm)\b/
   function recordCommand(agentId, command) {
     if (!agentId || typeof command !== 'string' || !command) return
+    if (!COMMAND_WRITES_RE.test(command)) return
     const agent = getAgents().find(item => item.id === agentId)
     const now = Date.now()
     _recentCommands.push({ agentId, cwd: agent?.cwd ? canonPath(agent.cwd) : null, command, ts: now })

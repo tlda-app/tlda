@@ -40,3 +40,11 @@ test('the working agents are read from a store that answers with a Promise', asy
   const store = { getAliveAgents: async () => agents }
   assert.deepEqual(await workingAgentIdsFromStore(store, 'nsw-precision-nov05'), ['fleet:writer'])
 })
+
+// 2026-11-11: once the browser editor names its editor, a person's own save
+// must still not reach them. It goes to the agents working on the project.
+test('a person who saved does not get the card; the project agents do', () => {
+  const ids = projectAgentIds(agents, 'nsw-precision-nov05')
+  const recipients = buildCardRecipients({ subscribers: [], editedBy: 'fleet:skip', editorIsHuman: true, projectAgentIds: ids })
+  assert.deepEqual(recipients, ['fleet:writer'])
+})

@@ -338,10 +338,13 @@ function sourceRoomGitManager(project) {
     // This manager owns only persisted source-room edit transactions. Machine
     // daemon recovery has no such origin evidence and stays unknown.
     recoveryOperation: 'edit',
-    // The browser leg has no observed identity in this pipeline, so its
-    // commits stamp the gap explicitly rather than inventing an actor.
-    // Held work, not unrecorded history.
-    resolveProposalActor: () => ({ unknown: 'browser-actor-unwired' }),
+    // The editor names itself on its socket and on a whole-file submission;
+    // the room keeps the latest name per file. A save with no name (an older
+    // client, an upload filing, a history restore) still stamps the gap.
+    resolveProposalActor: ({ project: eventProject, members }) => {
+      const actor = sourceRoomDaemon.editorFor(eventProject, members)
+      return actor ? { actor } : { unknown: 'browser-actor-unwired' }
+    },
     // The scheme has to be the LISTENER'S. These were hardcoded `http://`, so on
     // a TLS preview -- which is what `tlda-dev serve` stands up -- the server
     // talked to itself over a scheme it was not listening on. The push does not
@@ -2135,31 +2138,42 @@ const _lastDaemonActivityAt = new Map()  // agentId → timestamp (ms)
 let _lastDaemonPipeTouchAtMs = null
 const _viewingContext = new Map()   // agentId → { doc, page, sourceLine, ... , updatedAt }
 let _lastReaperStatus = null       // latest reaper snapshot from daemon
-const _daemonWarnDedup = new Map() // project → { eventId, count, lastSeen, baseText }
+const _daemonWarnDedup = new Map() // project + warning → { eventIds, count, lastSeen, baseText }
 const DAEMON_WARN_DEDUP_MS = 5 * 60 * 1000
 
-async function publishOwnerWarningEvent({ project, baseText, metadataType, severity, keySuffix = '' }) {
+async function publishSyncWarningEvent({ project, baseText, metadataType, severity, keySuffix = '' }) {
   const now = Date.now()
   const metadata = { type: metadataType, docName: project, severity }
-  const recipients = new Set([SERVER_OWNER_ID])
+  // A daemon's sync error is the system's, not a person's: the agents working
+  // on the project hear it, and with none working the app lane does. Never an
+  // owner address (Skip, 2026-11-10, chat#10294406-10294410: "Why is anything
+  // getting sent to an owner address?"); wildfire-plos's wrong-branch warning
+  // reached him every half hour for a project nobody had touched.
+  const working = project && fleetStore ? await workingAgentIdsFromStore(fleetStore, project) : []
+  const recipients = working.length ? working : [UNATTRIBUTED_BUILD_CARD_AGENT]
 
-  // Per-(project, recipient) dedup so the ×N counter is correct for each.
-  for (const to of recipients) {
-    const key = `${project || ''}|${to}${keySuffix}`
-    const existing = _daemonWarnDedup.get(key)
-    if (existing && (now - existing.lastSeen) < DAEMON_WARN_DEDUP_MS) {
-      existing.count++
-      existing.lastSeen = now
-      const updatedText = `${existing.baseText} (×${existing.count})`
-      await fleetStore?.updateEventText(existing.eventId, updatedText)
-      broadcastEvent('event-update', { id: existing.eventId, text: updatedText })
-    } else {
-      const event = await fleetStore?.share?.({ type: 'chat', from: 'fleet:tlda', to, text: baseText, metadata })
-      if (event) {
-        _daemonWarnDedup.set(key, { eventId: event.id, count: 1, lastSeen: now, baseText })
-      }
+  // One dedup slot per (project, warning), so the ×N counter counts repeats of
+  // the warning however its recipients change.
+  const key = `${project || ''}${keySuffix}`
+  const existing = _daemonWarnDedup.get(key)
+  if (existing && (now - existing.lastSeen) < DAEMON_WARN_DEDUP_MS) {
+    existing.count++
+    existing.lastSeen = now
+    const updatedText = `${existing.baseText} (×${existing.count})`
+    for (const eventId of existing.eventIds) {
+      await fleetStore?.updateEventText(eventId, updatedText)
+      broadcastEvent('event-update', { id: eventId, text: updatedText })
     }
+    return
   }
+  const eventIds = []
+  for (const name of recipients) {
+    const to = name.startsWith('fleet:') ? name : (await fleetStore?.findAgent(name))?.id
+    if (!to) continue
+    const event = await fleetStore?.share?.({ type: 'chat', from: 'fleet:tlda', to, text: baseText, metadata })
+    if (event) eventIds.push(event.id)
+  }
+  if (eventIds.length) _daemonWarnDedup.set(key, { eventIds, count: 1, lastSeen: now, baseText })
 }
 
 async function publishAdmissionOutcome({ project, ref, revision, error, stage = null }) {
@@ -2169,7 +2183,7 @@ async function publishAdmissionOutcome({ project, ref, revision, error, stage = 
   if (!error) {
     // The outcome succeeded: clear only this slot's own refusal alarms,
     // leaving every other slot's standing.
-    const prefix = `${project || ''}|${SERVER_OWNER_ID}|admission|${slot}|`
+    const prefix = `${project || ''}|admission|${slot}|`
     for (const key of _daemonWarnDedup.keys()) {
       if (key.startsWith(prefix)) _daemonWarnDedup.delete(key)
     }
@@ -2196,7 +2210,7 @@ async function publishAdmissionOutcome({ project, ref, revision, error, stage = 
   // project, slot, and cause coalesce, while a distinct slot or cause stays
   // visible rather than vanishing behind another refusal's count.
   const named = revision != null ? `proposal ${String(revision).slice(0, 12)} refused` : `stage ${stage} failed`
-  await publishOwnerWarningEvent({
+  await publishSyncWarningEvent({
     project,
     baseText: `⚠️ admission failure on **${project}**: ${named} (${cause})`,
     metadataType: 'admission_failure',
@@ -3822,7 +3836,7 @@ onGlobalEvent(async (event) => {
     }
   }
   if (event?.type === 'build-card' && fleetStore && event.name) {
-    const { name: docName, hash, summary, lintFindings = [], mirrorFailed, buildFailed, katexError, errors = [], warnings = [], lastMirrorSuccess, lastBuildSuccess, buildFiles, editedBy } = event
+    const { name: docName, hash, summary, lintFindings = [], mirrorFailed, buildFailed, katexError, errors = [], warnings = [], lastMirrorSuccess, lastBuildSuccess, buildFiles, editedBy, syncRefused } = event
     let cardWarnings = warnings
     if (!buildFailed) {
       try {
@@ -3874,13 +3888,20 @@ onGlobalEvent(async (event) => {
     // the agents working on the project get it, and the app lane hears only
     // that the saver could not be identified. Never an owner address: see
     // build-card-recipients.mjs.
-    const workingAgents = editedBy ? [] : await workingAgentIdsFromStore(fleetStore, docName)
+    // A browser names its editor by the person's id, or by a device id when
+    // nobody is signed in; either way no agent caused the save.
+    const saver = editedBy ? await fleetStore.findAgent(editedBy) : null
+    const editorIsHuman = !!editedBy && (!saver || !!saver.human)
+    const workingAgents = editedBy && !editorIsHuman ? [] : await workingAgentIdsFromStore(fleetStore, docName)
     const subs = buildCardRecipients({
       subscribers: await tldaFeedback.subscribers(docName),
       editedBy,
+      editorIsHuman,
       projectAgentIds: workingAgents,
     })
-    if (!editedBy && noteUnattributedBuildCard(docName)) {
+    // A refused sync is not a save: wildfire-plos's checkout standing on the
+    // wrong branch reported "a save ... with no saver" every half hour.
+    if (!editedBy && !syncRefused && noteUnattributedBuildCard(docName)) {
       const appLane = await fleetStore.findAgent(UNATTRIBUTED_BUILD_CARD_AGENT)
       const notice = `A save of ${docName} built (${hash || 'no build'}) with no saver identified; its card went to ${workingAgents.length ? `the ${workingAgents.length} awake agent(s) working on it` : 'no agent, since none awake is working on it'}. Further unattributed saves of ${docName} in the next six hours are not reported.`
       if (appLane?.id) await fleetStore.chat('fleet:tlda', appLane.id, notice, { type: 'build_unattributed', name: docName, hash: hash || null })
@@ -4831,8 +4852,9 @@ async function emitKatexErrorCard(docName, error, page) {
     lastBuildSuccess: null,
     buildFiles: null,
   }
-  const subs = new Set(await tldaFeedback.subscribers(docName))
-  subs.add(SERVER_OWNER_ID)
+  // The agents working on the document, never an owner address: see
+  // build-card-recipients.mjs.
+  const subs = new Set([...await tldaFeedback.subscribers(docName), ...await workingAgentIdsFromStore(fleetStore, docName)])
   for (const agentId of subs) {
     await fleetStore.chat('fleet:tlda', agentId, text, metadata)
   }
@@ -4848,8 +4870,7 @@ async function emitRuntimeErrorCard(docName, error, page, kind) {
     runtimeError: error, runtimeErrorKind: kind, errors: [], warnings: [],
     lastMirrorSuccess: null, lastBuildSuccess: null, buildFiles: null,
   }
-  const subs = new Set(await tldaFeedback.subscribers(docName))
-  subs.add(SERVER_OWNER_ID)
+  const subs = new Set([...await tldaFeedback.subscribers(docName), ...await workingAgentIdsFromStore(fleetStore, docName)])
   for (const agentId of subs) await fleetStore.chat('fleet:tlda', agentId, text, metadata)
 }
 
@@ -7457,7 +7478,7 @@ server.on('upgrade', async (req, socket, head) => {
     const remotePort = req.socket.remotePort
     sourceRoomWss.handleUpgrade(req, socket, head, (ws) => {
       trackWs(ws, { kind: 'source-sync', project, filePath, remoteAddr, remotePort })
-      sourceRoomDaemon.handleSocket(project, filePath, ws).catch(error => {
+      sourceRoomDaemon.handleSocket(project, filePath, ws, { editedBy: url.searchParams.get('editedBy') }).catch(error => {
         try { ws.send(JSON.stringify({ type: 'error', message: error?.message || String(error) })) } catch {
           // Best-effort notify: the socket may already be gone.
         }
@@ -12499,11 +12520,11 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       // A refused save builds nothing, so no build card would ever say so.
       // This one says why, where build results already appear.
       if (String(msg.warning || '').startsWith('sync-refused:')) {
-        emitGlobalEvent('build-card', { name: project, hash: null, summary: null, buildFailed: `nothing was built, because the save did not reach the project: ${message}` })
+        emitGlobalEvent('build-card', { name: project, hash: null, summary: null, syncRefused: true, buildFailed: `nothing was built, because the save did not reach the project: ${message}` })
       }
     }
 
-    await publishOwnerWarningEvent({ project, baseText, metadataType: 'daemon_warning', severity: severity || 'warning' })
+    await publishSyncWarningEvent({ project, baseText, metadataType: 'daemon_warning', severity: severity || 'warning' })
     return
   }
 
@@ -12513,7 +12534,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     const { project } = msg
     if (project) {
       setSentinelSyncError(project, null)
-      _daemonWarnDedup.delete(`${project}|${SERVER_OWNER_ID}`)
+      _daemonWarnDedup.delete(project)
     }
     return
   }

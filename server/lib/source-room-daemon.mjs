@@ -226,6 +226,25 @@ export function createSourceRoomDaemon({
     return `${project}\0${filePath}`
   }
 
+  // Who last edited each file through the room: the editor's own id from its
+  // socket, or `editedBy` on a whole-file submission. The commit that carries
+  // the edit is stamped from this, so the revision names its editor instead of
+  // `browser-actor-unwired`. One name per file, the latest: a revision answers
+  // "whose push", never "whose line".
+  const editors = new Map()
+  function noteEditor(project, filePath, editedBy) {
+    const id = typeof editedBy === 'string' ? editedBy.trim() : ''
+    if (!id || id.length > 200 || /\s/.test(id)) return
+    editors.set(roomKey(project, filePath), id)
+  }
+  function editorFor(project, members = []) {
+    for (const filePath of members) {
+      const id = editors.get(roomKey(project, filePath))
+      if (id) return id
+    }
+    return null
+  }
+
   function roomPaths(project, filePath) {
     const root = join(projectDir(project), '.source-room')
     const encoded = encodedPath(filePath)
@@ -1149,7 +1168,7 @@ export function createSourceRoomDaemon({
     })
   }
 
-  async function handleSocket(project, filePath, ws) {
+  async function handleSocket(project, filePath, ws, { editedBy = null } = {}) {
     const projectRecord = await readProject(project)
     if (!projectRecord) {
       sendJson(ws, { type: 'error', message: 'Project not found' })
@@ -1169,7 +1188,11 @@ export function createSourceRoomDaemon({
       let message
       try { message = JSON.parse(String(data)) } catch { return }
       if (message?.type === 'update' && typeof message.update === 'string') {
+        // A reconnecting viewer sends its catch-up state too; only an update
+        // that changes the text names an editor.
+        const before = Y.encodeStateVector(room.ydoc)
         Y.applyUpdate(room.ydoc, new Uint8Array(Buffer.from(message.update, 'base64')), CLIENT_ORIGIN)
+        if (!Buffer.from(before).equals(Buffer.from(Y.encodeStateVector(room.ydoc)))) noteEditor(project, filePath, editedBy)
       } else if (message?.type === 'flush') {
         log.info?.(`[source-room] ${room.project}:${room.filePath} flush received ${new Date().toISOString()}`)
         void flushRoom(room)
@@ -1320,6 +1343,7 @@ export function createSourceRoomDaemon({
       }
     }
     const filePaths = new Set(files.map(file => file.path))
+    for (const filePath of [...filePaths, ...deletedFiles]) noteEditor(project, filePath, payload.editedBy)
     for (const filePath of deletedFiles) {
       if (filePaths.has(filePath)) throw new Error(`source-room path is both written and deleted: ${filePath}`)
     }
@@ -1435,6 +1459,7 @@ export function createSourceRoomDaemon({
     submitFiles,
     flushRoom,
     noteSyncRefused,
+    editorFor,
     closeAll() {
       for (const room of rooms.values()) {
         if (room.timer) clearTimeout(room.timer)
