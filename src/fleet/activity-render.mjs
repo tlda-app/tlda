@@ -1330,6 +1330,20 @@ export function dedupTools(toolItems) {
 
 // --- Main renderer ---
 
+// A delegation and a report each have their card, drawn from the delegate or
+// report event: the card Skip likes. The agent's own call that made it is the
+// same act a second time, and 23fe72ffd drew it with the whole brief, so every
+// Codex delegation showed twice (Skip, 2026-11-11, chat#10344028: "did they
+// ruin the thing I liked too or did they just build a second shitty version of
+// something that already existed and looked good?"). A call that succeeded
+// is left to its card; one that failed made no card and stays.
+function drawnByItsCard(t) {
+  const tool = humanizeToolName(t._toolName)
+  if (tool !== 'delegate' && tool !== 'tlda/report') return false
+  if (t._toolInput?.help) return false
+  return !(t._toolResult?.error || t._toolStatus === 'error' || t._toolStatus === 'failed')
+}
+
 export function renderActivityGroup(group, ctx) {
   const { agentLabel, getNickClass, getAgents } = ctx
   const m = group[group.length - 1]
@@ -1339,10 +1353,11 @@ export function renderActivityGroup(group, ctx) {
   const ctxPct = m._ctxPct ?? agent?.context_pct
   const ctxHtml = ctxPct != null ? `<span class="activity-ctx">${ctxPct}%</span>` : ''
 
-  const tools = group.filter(t => t._toolName)
+  const tools = group.filter(t => t._toolName && !drawnByItsCard(t))
   const lastTool = tools.length ? tools[tools.length - 1] : null
   const texts = group.filter(t => t._isText)
   const lastText = texts.length ? texts[texts.length - 1] : null
+  if (!tools.length && !texts.length) return ''
 
   // The collapsed card's row, same call the tool lines carry. Note this row does
   // not currently draw: its CSS is `:not(.collapsed)`, and nothing in this client
@@ -1374,7 +1389,7 @@ export function renderActivityGroup(group, ctx) {
     if (t._isText) {
       if (currentTools.length) { segments.push({ type: 'tools', items: currentTools }); currentTools = [] }
       segments.push({ type: 'text', item: t })
-    } else {
+    } else if (!drawnByItsCard(t)) {
       currentTools.push(t)
     }
   }

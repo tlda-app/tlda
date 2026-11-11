@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 
-import { renderActivityGroup } from '../src/fleet/activity-render.mjs'
+import { renderActivityGroup, taskCallActLine } from '../src/fleet/activity-render.mjs'
 
 const CTX = {
   agentLabel: () => 'prec-scribe',
@@ -26,28 +26,33 @@ const CTX = {
 const render = group => new JSDOM(renderActivityGroup(group, CTX)).window.document
 const summary = "Dan's five-slide package is applied and built (nsw-precision-nov05 build 8cb8c3, all five slides checked against his list, nothing left open)."
 
-test("a closing report shows its whole summary", () => {
-  const doc = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__report', _toolInput: { task_id: 'fleet:a4f6-mwb95q6y', close: true, summary }, _toolStatus: 'completed' }])
-  const block = doc.querySelector('.tool-pretty-markdown')
-  assert.ok(block, 'the report renders a body')
-  assert.ok(block.textContent.includes(summary), 'with the whole summary, not 80 characters of it')
+// 2026-11-11 (chat#10344028): a report or delegation that happened is read in
+// its card, drawn from the report or delegate event. The call that made it is
+// the same act again, so it draws nothing; showing the brief there made every
+// Codex delegation appear twice, the second time as "sloppy garbage".
+test('a report or delegation that happened is left to its card', () => {
+  for (const call of [
+    { _toolName: 'mcp__tlda__report', _toolInput: { task_id: 'fleet:a4f6-mwb95q6y', close: true, summary } },
+    { _toolName: 'mcp__tlda__delegate', _toolInput: { agent: 'nsw-calc-argon', message: 'Redesign the calculation slides.' } },
+    { _toolName: 'tlda/delegate', _toolInput: { agent: 'guidance', message: 'Investigate.' } },
+  ]) {
+    assert.equal(renderActivityGroup([{ from: 'fleet:scribe', _toolStatus: 'completed', ...call }], CTX), '', call._toolName)
+  }
 })
 
-test('a delegation with a message shows the whole brief', () => {
-  const brief = 'Redesign the calculation slides.\n\nRead the thread first.\n'.repeat(5)
-  const doc = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__delegate', _toolInput: { agent: 'nsw-calc-argon', message: brief }, _toolStatus: 'completed' }])
+test('alongside other work the group keeps the other rows and drops only the delegation', () => {
+  const doc = render([
+    { from: 'fleet:scribe', _toolName: 'Read', _toolInput: { file_path: '/x/brief.md' }, _toolStatus: 'completed' },
+    { from: 'fleet:scribe', _toolName: 'tlda/delegate', _toolInput: { agent: 'guidance', message: 'Investigate.' }, _toolStatus: 'completed' },
+  ])
+  const names = [...doc.querySelectorAll('.tool-line')].map(line => line.dataset.toolName)
+  assert.deepEqual(names, ['Read'])
+})
+
+test('a delegation that failed made no card, so its row shows what it tried', () => {
+  const brief = 'Redesign the calculation slides.\n\nRead the thread first.\n'
+  const doc = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__delegate', _toolInput: { agent: 'nsw-calc-argon', message: brief }, _toolStatus: 'error', _toolResult: { error: true, line: 'Delegate failed: no such agent' } }])
   assert.ok(doc.querySelector('.tool-pretty-markdown').textContent.includes('Read the thread first.'))
-})
-
-test('a delegation whose brief is a file mounts the task it created', () => {
-  const doc = render([{
-    from: 'fleet:scribe', _toolName: 'mcp__tlda__delegate', _toolStatus: 'completed',
-    _toolInput: { mint: { name: 'nsw-calc-argon', model: 'argon' }, file: 'nsw-calc-redesign-brief.md', selector: 'brief' },
-    _prettyResult: 'Minted nsw-calc-argon and delegated [fleet:7340-mw9o6fq2] to fleet:734068af',
-  }])
-  const mount = doc.querySelector('.task-brief-body')
-  assert.ok(mount, 'the row mounts the task brief')
-  assert.deepEqual(JSON.parse(mount.getAttribute('data-semantic-operation')), { kind: 'task', task_id: 'fleet:7340-mw9o6fq2' })
 })
 
 test('a clipped argument line opens to every argument in full', () => {
@@ -64,15 +69,10 @@ test('a short call has no full-arguments control', () => {
   assert.equal(doc.querySelector('.tool-full-args'), null)
 })
 
-test("a report's row says the act, and a delegation by file reads its task from the result's task id", () => {
-  const report = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__report', _toolInput: { task_id: 'fleet:a4f6-mwb95q6y', close: true, verified: true, summary }, _toolStatus: 'completed' }])
-  assert.equal(report.querySelector('.tool-arg').textContent, 'closed task fleet:a4f6-mwb95q6y (verified)')
-  assert.equal((report.body.textContent.match(/five-slide package/g) || []).length, 2, 'the summary below, and once more only behind "show all arguments"')
-
-  const mint = render([{
-    from: 'fleet:scribe', _toolName: 'mcp__tlda__delegate', _toolStatus: 'completed', _resultTaskId: 'fleet:7340-mw9o6fq2',
-    _toolInput: { mint: { name: 'nsw-calc-argon', model: 'argon', effort: 'high' }, description: 'Redesign NSW calculation slides', file: 'brief.md', selector: 'brief' },
-  }])
-  assert.equal(mint.querySelector('.tool-arg').textContent, 'minted nsw-calc-argon (argon, high) → Redesign NSW calculation slides [fleet:7340-mw9o6fq2]')
-  assert.deepEqual(JSON.parse(mint.querySelector('.task-brief-body').getAttribute('data-semantic-operation')), { kind: 'task', task_id: 'fleet:7340-mw9o6fq2' })
+test("the act line names what a report or delegation did (used when the call failed and has no card)", () => {
+  assert.equal(taskCallActLine('mcp__tlda__report', { task_id: 'fleet:a4f6-mwb95q6y', close: true, verified: true, summary }), 'closed task fleet:a4f6-mwb95q6y (verified)')
+  assert.equal(
+    taskCallActLine('mcp__tlda__delegate', { mint: { name: 'nsw-calc-argon', model: 'argon', effort: 'high' }, description: 'Redesign NSW calculation slides', file: 'brief.md', selector: 'brief' }, 'fleet:7340-mw9o6fq2'),
+    'minted nsw-calc-argon (argon, high) → Redesign NSW calculation slides [fleet:7340-mw9o6fq2]',
+  )
 })
