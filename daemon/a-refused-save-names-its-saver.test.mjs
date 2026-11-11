@@ -95,3 +95,16 @@ test('each agent whose save is refused is named on its own refusal, once', async
     assert.match(refused[0].reason, /git -C .* merge c{40}/, 'the notice keeps its reason and the merge command')
   } finally { await manager.closeAll() }
 })
+
+test('the refusals remembered are only those inside the reminder interval', async () => {
+  const { createRefusalWindow } = await import('./git-sync-manager.mjs')
+  const window = createRefusalWindow(30 * 60 * 1000)
+  for (let saver = 0; saver < 100; saver++) assert.equal(window.shouldTell(`WrongHead\nabc\n\nfleet:${saver}`, saver * 60_000), true)
+  assert.ok(window.size <= 30, `a day of savers leaves only the last half hour's, not ${window.size}`)
+  assert.equal(window.shouldTell('WrongHead\nabc\n\nfleet:99', 99 * 60_000 + 1), false, 'a repeat inside the interval is still not told')
+  assert.equal(window.shouldTell('WrongHead\nabc\n\nfleet:99', 129 * 60_000), true, 'and is told again once it has passed')
+  const room = createRefusalWindow(0)
+  assert.equal(room.shouldTell('x', 1), true)
+  assert.equal(room.shouldTell('x', 1), true, 'a zero interval tells every refusal, as the source room needs')
+  assert.equal(room.size, 1)
+})

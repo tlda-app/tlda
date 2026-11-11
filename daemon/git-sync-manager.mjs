@@ -38,6 +38,24 @@ function bindingId(project, sourceDir) {
 }
 
 const SYNC_REFUSAL_REMINDER_MS = 30 * 60 * 1000
+
+// Which refusals were told within the reminder interval, one per signature
+// (refusal and saver). Entries older than the interval are dropped whenever
+// one is told, so the map holds only what the interval needs, however many
+// savers and reasons a long-lived daemon sees.
+export function createRefusalWindow(windowMs) {
+  const told = new Map() // signature → when it was last told
+  return {
+    shouldTell(signature, now) {
+      for (const [key, at] of told) if (now - at >= windowMs) told.delete(key)
+      if (told.has(signature)) return false
+      told.set(signature, now)
+      return true
+    },
+    clear: () => told.clear(),
+    get size() { return told.size },
+  }
+}
 // Startup recovery and head changes share this many git pipelines, and
 // repository preparation has as many of its own. Each start of the testing
 // daemon re-settled about 60 projects four at a time beside four preparations
@@ -574,7 +592,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // already uses in bin/fleet-daemon.mjs for the same reason.
     let reportedDropped = null
     let reportedRefusal = null
-    const refusalsTold = new Map() // signature → when it was last told
+    const refusalsTold = createRefusalWindow(syncRefusalReminderMs)
     let branchRefusalTimer = null
     let branchRefusalPending = null
     function cancelBranchRefusal() {
@@ -652,9 +670,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       // deploying the room report: the first refusal (at room load) was told,
       // the person's own save a minute later hit the same refusal, was
       // deduplicated, and the editor stayed at "Syncing...".
-      if (now - (refusalsTold.get(signature) ?? -Infinity) < syncRefusalReminderMs) return
+      if (!refusalsTold.shouldTell(signature, now)) return
       reportedRefusal = signature
-      refusalsTold.set(signature, now)
       // A settle refusal overwrites whatever was visible, including a recovery
       // probe's: the visible refusal is no longer the probe's to clear.
       await onSyncRefused({
