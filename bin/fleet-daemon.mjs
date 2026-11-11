@@ -464,6 +464,14 @@ function sendActivityDeliveryMetrics(reason = 'snapshot') {
 
 function bufferActivity(agentId, evts) {
   const daemonReceivedAtMs = Date.now()
+  const activeDaemonKey = `${MACHINE_ID}:${ACTIVE_ENV}`
+  const activeBinding = permissionLedger.getProcessBinding(agentId, activeDaemonKey)
+  // Resolve this batch's source paths from its one binding. Projecting the
+  // entire fleet per event blocks source saves behind activity ingestion.
+  const agent = projectJsonlAgentsFromProcessBindings(activeBinding ? [activeBinding] : [], {
+    daemonKey: activeDaemonKey,
+  })[0] || agents.find(item => item.id === agentId)
+  const cwd = agent?.cwd || agent?.metadata?.cwd
   daemonActivityDeliveryCounters.record(
     ACTIVITY_DELIVERY_STAGES.JSONL_EXTRACTED,
     { type: 'activity-event' },
@@ -480,8 +488,6 @@ function bufferActivity(agentId, evts) {
       daemonReceivedAtMs,
     }
     const filePath = stamped?.input?.file_path || stamped?.input?.path
-    const agent = currentJsonlBindingAgents().find(item => item.id === agentId) || agents.find(item => item.id === agentId)
-    const cwd = agent?.cwd || agent?.metadata?.cwd
     const absolutePath = filePath && (path.isAbsolute(filePath) ? filePath : (cwd ? path.resolve(cwd, filePath) : null))
     const source = absolutePath ? sourceSync.sourceFileForAbsolutePath(absolutePath) : null
     const operation = stamped?.input?.edit_operation
@@ -503,8 +509,6 @@ function bufferActivity(agentId, evts) {
   // A JSONL line is a per-turn heartbeat. Warm the liveness cache keyed by
   // tmux_session so rpcCheckAlive / wake read "alive" from observed activity,
   // without a fleet-wide background demotion sweep.
-  const activeDaemonKey = `${MACHINE_ID}:${ACTIVE_ENV}`
-  const activeBinding = permissionLedger.getProcessBinding(agentId, activeDaemonKey)
   if (activeBinding?.tmuxSession) alivenessCache.set(activeBinding.tmuxSession, true)
   const toolActivity = [...stampedEvents].reverse().find(event =>
     event?.tool && !String(event.tool).startsWith('_'))

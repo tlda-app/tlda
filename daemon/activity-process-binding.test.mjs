@@ -6,6 +6,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 
 import { PermissionLedger } from '../agent-launch/permission-ledger.mjs'
+import { projectJsonlAgentsFromProcessBindings } from './jsonl-local-bindings.mjs'
 
 function createLedger(t) {
   const dir = mkdtempSync(path.join(tmpdir(), 'tlda-activity-binding-'))
@@ -160,6 +161,7 @@ test('actual bufferActivity uses the point lookup and preserves admission/cache 
   add('fleet:unbound', { session: null })
   add('fleet:other', { daemon: 'machine:preview' })
   ledger.listProcessBindings = () => { throw new Error('activity must not scan the roster') }
+  ledger.listProcessBindingSummaries = () => { throw new Error('activity must not scan the roster summaries') }
   const source = readFileSync(new URL('../bin/fleet-daemon.mjs', import.meta.url), 'utf8')
   const start = source.indexOf('function bufferActivity(')
   const end = source.indexOf('\nfunction bufferHistoricalActivity(', start)
@@ -167,9 +169,15 @@ test('actual bufferActivity uses the point lookup and preserves admission/cache 
   const cache = new Map()
   const admitted = []
   const sent = []
+  const resolvedPaths = []
+  let pointReads = 0
+  const pointLookup = ledger.getProcessBinding.bind(ledger)
+  ledger.getProcessBinding = (...args) => { pointReads++; return pointLookup(...args) }
   const bufferActivity = runInNewContext(`(${source.slice(start, end)})`, {
-    permissionLedger: ledger, MACHINE_ID: 'machine', ACTIVE_ENV: 'testing', path,
-    agents: [], alivenessCache: cache, admitEvidence: value => admitted.push(value),
+    permissionLedger: ledger, projectJsonlAgentsFromProcessBindings, MACHINE_ID: 'machine', ACTIVE_ENV: 'testing', path,
+    currentJsonlBindingAgents() { throw new Error('activity must not project the full fleet') },
+    agents: [{ id: 'fleet:live', cwd: '/server-fallback' }], alivenessCache: cache, admitEvidence: value => admitted.push(value),
+    sourceSync: { sourceFileForAbsolutePath(file) { resolvedPaths.push(file); return null } },
     daemonActivityDeliveryCounters: { record() {} }, ACTIVITY_DELIVERY_STAGES: { JSONL_EXTRACTED: 'extracted' },
     sendMsg: value => sent.push(value), ACTIVITY_HEALTH_OK: 'ok',
     ACTIVITY_HEALTH_BOUNDARIES: { LAST_ACTIVITY: 'last-activity' },
@@ -184,4 +192,20 @@ test('actual bufferActivity uses the point lookup and preserves admission/cache 
   assert.ok(admitted.every(row => row.source === 'transcript' && row.tool === 'Bash'))
   assert.deepEqual([...cache.keys()], ['fleet-test'])
   assert.equal(sent.length, 6)
+  assert.equal(pointReads, 6)
+
+  ledger.db.prepare('UPDATE permission_grants SET session_id = ?, session_kind = ?, cwd = ? WHERE id = ?')
+    .run('live-session', 'codex', '/bound-checkout', 'fleet:live')
+  pointReads = 0
+  bufferActivity('fleet:live', [
+    { tool: 'Read', input: { file_path: 'decks/one.qmd' } },
+    { tool: 'Read', input: { file_path: 'decks/two.qmd' } },
+  ])
+  assert.equal(pointReads, 1, 'one binding read for the entire batch')
+  assert.deepEqual(resolvedPaths, ['/bound-checkout/decks/one.qmd', '/bound-checkout/decks/two.qmd'])
+  // Preserve the old projection's eligibility rule: an incomplete process
+  // binding must still use the roster cwd, even if it carries its own cwd.
+  ledger.db.prepare('UPDATE permission_grants SET session_kind = NULL WHERE id = ?').run('fleet:live')
+  bufferActivity('fleet:live', [{ tool: 'Read', input: { file_path: 'fallback.qmd' } }])
+  assert.equal(resolvedPaths.at(-1), '/server-fallback/fallback.qmd')
 })
