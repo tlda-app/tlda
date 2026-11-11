@@ -150,3 +150,23 @@ test('persistent bot confirmation failures exhaust the configured attempts inste
     /after 6 attempts:.*fleet-probe.*no live runtime.*Observed at/)
   assert.equal(attempts, 6)
 })
+
+// deck-ui-owner, 2026-11-11: the launch started the process and then failed to
+// deliver the login kickoff. The wake used to answer `alreadyAlive` and drop
+// the error; the process will not log in, and the result has to say so.
+test('a launch that started a process and then failed reports incomplete, not already alive', async () => {
+  let probes = 0
+  const wake = createDaemonWakeCore({
+    store: {
+      resolve: () => facts,
+      updateProcessState: (mintId, state) => ({ ...facts, processState: state }),
+    },
+    processAlive: async () => { probes += 1; return probes > 1 },
+    retryPolicy: () => ({ attempts: 6, delayMs: 0 }),
+    resumeSession: async () => { throw new Error('Codex fleet kickoff was not delivered in tmux session fleet-x (last seen after 60000ms: mcp-starting)') },
+  })
+  const result = await wake({ fleet_id: 'fleet:abc' })
+  assert.equal(result.alreadyAlive, undefined)
+  assert.equal(result.resumed, true)
+  assert.match(result.incomplete, /kickoff was not delivered .*mcp-starting/)
+})

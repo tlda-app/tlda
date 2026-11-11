@@ -172,6 +172,8 @@ import { buildRuntimeStatus } from './lib/runtime-status.mjs'
 import { createAgentRuntimeStatusStore, RUNTIME_KIND, RUNTIME_STATUS } from './lib/agent-runtime-status.mjs'
 import { createHumanPresenceTracker } from './lib/human-presence.mjs'
 import { createCloudSeatPresence } from './lib/cloud-seat-presence.mjs'
+import { createCloudMachineRoutes } from './lib/cloud-machine-routes.mjs'
+import { createMintOwnerNotice } from './lib/mint-owner-notice.mjs'
 import { createPresenceContext } from './lib/presence-context.mjs'
 import { createAgentHookHandler, PRESENCE_HOOK_EVENTS, PRESENCE_FORCED_HOOK_EVENTS } from './lib/agent-hook.mjs'
 import { pendingNativeSubagentNotifications } from './lib/native-subagent-notifications.mjs'
@@ -759,10 +761,8 @@ function daemonTerminalInputAllowed(daemonKey) {
 
 // Each daemon's transport state, projected into its agents' rows on the way
 // out rather than written into every one of them.
-// A route whose daemon key names a cloud machine: no daemon ever says hello there.
-function isCloudMachineKey(daemonKey) {
-  return Object.hasOwn(serverRuntimeConfig.cloudMachines || {}, String(daemonKey).split(':')[0])
-}
+// serverRuntimeConfig is read on each call; it is defined further down.
+const { isCloudMachineKey, isCloudSeat, refuseCloudMachineRpc } = createCloudMachineRoutes(() => serverRuntimeConfig.cloudMachines)
 
 const daemonTransport = createDaemonTransport({ helloless: isCloudMachineKey })
 
@@ -959,10 +959,6 @@ function markAgentNotAlive(agentId, detail = {}) {
 
 // A cloud seat has no daemon to report its process, so its liveness comes from
 // its own MCP socket instead; see server/lib/cloud-seat-presence.mjs.
-function isCloudSeat(agent) {
-  return !!agent?.metadata?.cloud_session_id
-    && Object.hasOwn(serverRuntimeConfig.cloudMachines || {}, agent.metadata.cloud_machine)
-}
 
 const cloudSeatPresence = createCloudSeatPresence({
   onAlive: (agentId, atMs) => markAgentAlive(agentId, atMs, { source: 'cloud-mcp-connected' }),
@@ -1583,16 +1579,6 @@ function isTransientRpcError(err) {
 // The loop itself lives in server/lib/spawn-launch-rpc.mjs so a test can drive it.
 function sendDaemonRpcDurableAttempt(machineId, op, params = {}, opts = {}) {
   return daemonRpcSender.durable(machineId, op, params, opts)
-}
-
-// A cloud machine's route names a daemon that does not exist: the session runs
-// in Anthropic's cloud and nothing ever says hello on that key. A durable send
-// there waited for that daemon forever, so a kill of a cloud agent was "queued,
-// completion unconfirmed" and never happened (codex-test-run, 2026-11-11). It
-// is refused at once, with the reason, and not as a transient error.
-function refuseCloudMachineRpc(machineId, operation) {
-  if (!machineId || !isCloudMachineKey(machineId)) return
-  throw new Error(`${machineId} is a cloud machine and runs no daemon, so ${operation} has nothing to run it`)
 }
 
 const serverDaemonTransport = createFleetOperationTransport({
@@ -2623,16 +2609,10 @@ function cloudLaunchAlternative(reason) {
   return `\n\nA cloud session runs off this box and outside its cap: \`cloud_launch\` with machine ${machines.map(name => `\`${name}\``).join(' or ')}, a name, and the prompt as its first turn.`
 }
 
-// A mint's outcome goes to whoever minted. An agent hears it in chat. A person
-// who minted from the app is shown it on the mint's own card, which polls
-// this mailbox until it settles (FleetAgentsShape), so a chat copy put it in
-// their inbox instead -- Skip got "ordinary-sampling has not answered yet"
-// in his chat at 04:05 on 2026-11-11, for a mint whose owner was fleet:skip.
-async function chatMintOwner(entry, text, metadata) {
-  const owner = await fleetStore.getAgent(entry.ownerId)
-  if (owner?.human) return
-  return fleetStore.chat('fleet:tlda', entry.ownerId, text, metadata)
-}
+const chatMintOwner = createMintOwnerNotice({
+  getAgent: id => fleetStore.getAgent(id),
+  chat: (...args) => fleetStore.chat(...args),
+})
 
 function deliverSpawnLaunchFailure(entry, detail) {
   if (entry.kind !== 'spawn' || !entry.ownerId) return

@@ -361,3 +361,35 @@ test('Codex prompt injection does not infer delivery from a failed post-Enter ca
   assert.equal(delivered, false)
   assert.equal(enterCount, 1)
 })
+
+// A resumed Codex pane shows its transcript. Both woken agents on 2026-11-11
+// had "Thinking aloud is not an order" in theirs, from their guidance, and a
+// whole-pane busy test would hold that idle pane as busy for the whole budget.
+test('a word in the resumed transcript does not hold an idle Codex as busy', async () => {
+  const prompt = 'Call login() and check your inbox.'
+  let composer = ''
+  const tmuxExec = async (_socket, command, ...args) => {
+    if (command === 'capture-pane') {
+      return { stdout: ['  - Thinking aloud is not an order and does not go into the artifact.', '',
+        '■ Conversation interrupted - use /feedback if something went wrong', '', '', `› ${composer || 'Ask Codex to do anything'}`, '',
+        '  GPT-6-Astra high · /example/work · Task'].join('\n') }
+    }
+    const literal = args.indexOf('-l')
+    if (literal >= 0) composer += args[literal + 1]
+    if (['C-u', 'Enter'].includes(args.at(-1))) composer = ''
+    return { stdout: '' }
+  }
+  const delivered = await injectCodexPrompt('fleet-agent', prompt, { timeoutMs: 2000, tmuxExec, sleep: async () => {} })
+  assert.equal(delivered, true)
+})
+
+test('a kickoff that is not delivered says what the pane last showed', async () => {
+  const report = {}
+  const tmuxExec = async () => ({ stdout: 'Starting MCP servers (1/3): tlda\n\n› Ask Codex to do anything' })
+  const delivered = await injectCodexPrompt('fleet-agent', 'Call login()', {
+    timeoutMs: 50, tmuxExec, report, sleep: ms => new Promise(resolve => setTimeout(resolve, Math.min(ms, 5))),
+  })
+  assert.equal(delivered, false)
+  assert.equal(report.stage, 'mcp-starting')
+  assert.match(report.pane, /Starting MCP servers/)
+})
