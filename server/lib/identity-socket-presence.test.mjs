@@ -1,14 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createCloudSeatPresence } from './cloud-seat-presence.mjs'
+import { createIdentitySocketPresence } from './identity-socket-presence.mjs'
 
 function harness() {
   const events = []
   const timers = []
   let clock = 1000
-  const presence = createCloudSeatPresence({
-    onAlive: (id, at) => events.push(['alive', id, at]),
-    onGone: (id, at) => events.push(['gone', id, at]),
+  const presence = createIdentitySocketPresence({
+    socketKey: '_tldaCloudSeatId',
+    onPresent: (id, at) => events.push(['alive', id, at]),
+    onAbsent: (id, at) => events.push(['gone', id, at]),
     graceMs: 60_000,
     now: () => clock,
     schedule: (fn, ms) => { const timer = { fn, due: clock + ms, cancelled: false }; timers.push(timer); return timer },

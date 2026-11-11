@@ -171,9 +171,8 @@ import { applyEmailPolicyDelivery, createEmailNotificationTransport, createSmtpT
 import { buildRuntimeStatus } from './lib/runtime-status.mjs'
 import { createAgentRuntimeStatusStore, RUNTIME_KIND, RUNTIME_STATUS } from './lib/agent-runtime-status.mjs'
 import { createHumanPresenceTracker } from './lib/human-presence.mjs'
-import { createCloudSeatPresence } from './lib/cloud-seat-presence.mjs'
-import { createCloudMachineRoutes } from './lib/cloud-machine-routes.mjs'
-import { createMintOwnerNotice } from './lib/mint-owner-notice.mjs'
+import { createIdentitySocketPresence } from './lib/identity-socket-presence.mjs'
+import { createMintProgressNotice } from './lib/mint-owner-notice.mjs'
 import { createPresenceContext } from './lib/presence-context.mjs'
 import { createAgentHookHandler, PRESENCE_HOOK_EVENTS, PRESENCE_FORCED_HOOK_EVENTS } from './lib/agent-hook.mjs'
 import { pendingNativeSubagentNotifications } from './lib/native-subagent-notifications.mjs'
@@ -761,10 +760,26 @@ function daemonTerminalInputAllowed(daemonKey) {
 
 // Each daemon's transport state, projected into its agents' rows on the way
 // out rather than written into every one of them.
-// serverRuntimeConfig is read on each call; it is defined further down.
-const { isCloudMachineKey, isCloudSeat, refuseCloudMachineRpc } = createCloudMachineRoutes(() => serverRuntimeConfig.cloudMachines)
+// A cloud machine's route never says hello: its session runs in Anthropic's
+// cloud. serverRuntimeConfig is read on each call; it is defined further down.
+const daemonTransport = createDaemonTransport({
+  helloless: daemonKey => Object.hasOwn(serverRuntimeConfig.cloudMachines || {}, String(daemonKey).split(':')[0]),
+})
 
-const daemonTransport = createDaemonTransport({ helloless: isCloudMachineKey })
+// A route whose key no daemon ever greets has no daemon behind it: nothing
+// there holds the agent's process, so nothing there can kill it, capture its
+// pane, list its native children or hibernate it. The route itself stays --
+// delivery to such a seat goes by its route -- but every path that reaches for
+// the agent's process asks this first, rather than each path knowing which
+// kinds of machine have no daemon.
+function daemonless(daemonKey) {
+  return !!daemonKey && daemonTransport.get(daemonKey) === null
+}
+
+async function processRoute(agentId) {
+  const route = agentId ? await fleetStore?.getAgentDaemonRoute?.(agentId) : null
+  return route && !daemonless(route.daemon_key) ? route : null
+}
 
 function agentWithTerminalCapability(agent) {
   if (!agent) return agent
@@ -957,12 +972,14 @@ function markAgentNotAlive(agentId, detail = {}) {
   return durableWrite
 }
 
-// A cloud seat has no daemon to report its process, so its liveness comes from
-// its own MCP socket instead; see server/lib/cloud-seat-presence.mjs.
-
-const cloudSeatPresence = createCloudSeatPresence({
-  onAlive: (agentId, atMs) => markAgentAlive(agentId, atMs, { source: 'cloud-mcp-connected' }),
-  onGone: (agentId, atMs) => {
+// An agent with no daemon to report its process -- a cloud session -- is alive
+// while its own MCP process holds a socket logged in as it. The grace keeps a
+// transport reconnect from reading as the session ending.
+const daemonlessSeatPresence = createIdentitySocketPresence({
+  socketKey: '_tldaDaemonlessSeatId',
+  graceMs: 60_000,
+  onPresent: (agentId, atMs) => markAgentAlive(agentId, atMs, { source: 'cloud-mcp-connected' }),
+  onAbsent: (agentId, atMs) => {
     // A seat retired meanwhile was already recorded dead; this is no verdict on it.
     void fleetStore.getAgent(agentId).then(agent => {
       if (agent && !agent.dead) return markAgentNotAlive(agentId, { source: 'cloud-mcp-disconnected', reason: 'cloud-mcp-socket-closed', atMs })
@@ -1583,18 +1600,18 @@ function sendDaemonRpcDurableAttempt(machineId, op, params = {}, opts = {}) {
 
 const serverDaemonTransport = createFleetOperationTransport({
   name: 'server-daemon',
-  sendEphemeral: (operation, payload, options) => (refuseCloudMachineRpc(payload.machineId, operation),
+  sendEphemeral: (operation, payload, options) =>
     sendDaemonRpcAttempt(payload.machineId, operation, {
       ...payload.params,
       operation_id: payload.params?.operation_id || options.envelope.operation_id,
       fleet_operation: options.envelope,
-    }, options.rpcOptions)),
-  sendDurable: (operation, payload, options) => (refuseCloudMachineRpc(payload.machineId, operation),
+    }, options.rpcOptions),
+  sendDurable: (operation, payload, options) =>
     sendDaemonRpcDurableAttempt(payload.machineId, operation, {
       ...payload.params,
       operation_id: payload.params?.operation_id || options.envelope.operation_id,
       fleet_operation: options.envelope,
-    }, { ...options.rpcOptions, requestId: options.envelope.operation_id })),
+    }, { ...options.rpcOptions, requestId: options.envelope.operation_id }),
   observe: event => {
     if (event.stage === 'started') {
       fleetStore.beginTransportOperation(event.envelope)
@@ -2040,7 +2057,7 @@ async function handleFleetWsFrame(ws, raw) {
         access.epoch++
         filterSubscriptions.dropConnection(ws)
         humanPresence.detach(ws)
-        cloudSeatPresence.detach(ws)
+        daemonlessSeatPresence.detach(ws)
         if (agentFleetConnections.get(ws._tldaAgentId) === ws) agentFleetConnections.delete(ws._tldaAgentId)
         ws._tldaAgentId = null
         ws._tldaLaunchPrincipal = null
@@ -2317,7 +2334,7 @@ async function getTrustedIdleSeconds() {
   const candidates = runtimeStatusStore.aliveAgentIds()
   if (!candidates.length) return result
   for (const agent of await fleetStore.getAgentsByIds(candidates)) {
-    if (!trustedIdleCandidate(agent, { isCloudMachineKey })) continue
+    if (!trustedIdleCandidate(agent, { daemonless })) continue
     const agentId = agent.id
     const runtime = runtimeStatusStore.project(agent)
     if (runtime.status !== 'awake') continue
@@ -2619,7 +2636,7 @@ function cloudLaunchAlternative(reason) {
   return `\n\nA cloud session runs off this box and outside its cap: \`cloud_launch\` with machine ${machines.map(name => `\`${name}\``).join(' or ')}, a name, and the prompt as its first turn.`
 }
 
-const chatMintOwner = createMintOwnerNotice({
+const chatMintProgress = createMintProgressNotice({
   getAgent: id => fleetStore.getAgent(id),
   chat: (...args) => fleetStore.chat(...args),
 })
@@ -2633,8 +2650,9 @@ function deliverSpawnLaunchFailure(entry, detail) {
   // every caller was told it worked; a delivery that silently no-ops when the
   // method is missing reproduces exactly that failure one layer up. Let it throw
   // into the catch below, which says so.
-  Promise.resolve(chatMintOwner(
-    entry,
+  Promise.resolve(fleetStore.chat(
+    'fleet:tlda',
+    entry.ownerId,
     `**mint failed** — \`${label}\` never launched.\n\n${reason}${cloudLaunchAlternative(reason)}\n\nagent_id: \`${agentId || '(none)'}\` · mailbox: \`${entry.id}\``,
     { type: 'spawn_launch_failed', mailbox_id: entry.id, agent_id: agentId, reason },
   )).catch(e => console.error(`[spawn-mailbox] failed to deliver ${entry.id}: ${e.message}`))
@@ -2723,7 +2741,7 @@ function deliverSpawnNoAnswer(entry, detail) {
   // Not optional-chained, for the same reason the launch-failure delivery is not:
   // a delivery that silently no-ops when the method is missing reproduces the
   // exact defect it exists to close.
-  Promise.resolve(observed()).then(terminal => chatMintOwner(
+  Promise.resolve(observed()).then(terminal => chatMintProgress(
     entry,
     // Worded as what it is: a launch still in progress. Ending this with the
     // label `login-timeout` read as a failure, and on 2026-11-11 a caller killed
@@ -2843,6 +2861,7 @@ async function retireAgentOnOwningDaemon(agentId, reason = null, { retired = tru
     const route = await fleetStore.getAgentDaemonRoute?.(agentId)
     const agent = route ? null : await fleetStore.getAgent?.(agentId)
     const daemonKey = route?.daemon_key || agent?.metadata?.spawn_daemon_key || null
+    if (daemonless(daemonKey)) return false
     if (!daemonKey) {
       console.warn(`[fleet] retirement for ${agentId} not sent: no owning daemon resolvable`)
       return false
@@ -4052,11 +4071,12 @@ function agentDaemonAddress(agent) {
 // destroy routing information the server could not rebuild, so the route now
 // survives death (see fleetStore.markDead) and the liveness test is stated.
 async function agentRouteOrError(agent) {
-  if (!agent?.id) return { error: 'agent has no daemon route' }
+  if (!agent?.id) return { error: 'agent has no daemon route', noDaemon: true }
   if (agent.dead) return { error: 'agent is dead' }
-  const seat = await fleetStore?.getAgentDaemonRoute?.(agent.id)
-  if (!seat) return { error: 'agent has no daemon route' }
-  return { seat }
+  const route = await fleetStore?.getAgentDaemonRoute?.(agent.id)
+  if (!route) return { error: 'agent has no daemon route', noDaemon: true }
+  if (daemonless(route.daemon_key)) return { error: `${route.daemon_key} runs no daemon, so nothing there holds this agent's process`, noDaemon: true }
+  return { seat: route }
 }
 
 function terminalRpcPayload(agent, seat, extra = {}) {
@@ -5689,9 +5709,9 @@ app.get('/api/local-image', requireRead, async (req, res) => {
 // These mirror WS message handlers so UI buttons (fetch POST) can reach them.
 
 async function agentRouteOrHttpError(res, agent) {
-  const seat = agent?.id ? await fleetStore?.getAgentDaemonRoute?.(agent.id) : null
+  const { seat, error } = await agentRouteOrError(agent)
   if (!seat) {
-    res.status(409).json({ error: 'agent has no daemon route' })
+    res.status(409).json({ error })
     return null
   }
   return seat
@@ -5766,16 +5786,15 @@ app.post('/api/soft-interrupt', requireRead, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
 
-// A cloud seat has no daemon and no terminal to kill. Killing it retires the
-// identity, which stops delivery and refuses the session's next login; the
-// cloud session itself is not ended, because the server holds no call that
-// ends one, and the result says so with the session it left running.
-async function killSessionOnSeat(agent, seat) {
-  if (isCloudSeat(agent)) {
-    return { cloud_session_left_running: agent.metadata.cloud_session_id,
-      note: 'cloud seat retired; its cloud session is not ended by the server and stops on its own' }
-  }
-  return sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat))
+// With no daemon behind an agent there is no process the server can signal,
+// and retiring the identity is the whole kill: delivery stops and the next
+// login is refused. Whatever runs elsewhere -- a cloud session -- is not
+// ended by this, and the result says so rather than claiming it was.
+async function killSession(agent) {
+  const { seat, error, noDaemon } = await agentRouteOrError(agent)
+  if (seat) return { seat, result: await sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat)) }
+  if (!noDaemon) throw new Error(error)
+  return { seat: null, result: { no_process_signalled: error } }
 }
 
 app.post('/api/kill-session', requireRead, async (req, res) => {
@@ -5784,10 +5803,8 @@ app.post('/api/kill-session', requireRead, async (req, res) => {
   if (!fleetStore) return res.status(503).json({ error: 'Fleet not initialized' })
   const agent = await fleetStore.findAgent(agentQuery)
   if (!agent) return res.status(404).json({ error: 'agent not found' })
-  const seat = await agentRouteOrHttpError(res, agent)
-  if (!seat) return
   try {
-    const result = await killSessionOnSeat(agent, seat)
+    const { seat, result } = await killSession(agent)
     if (result?.terminal_unresolved) {
       throw new Error(`${seat.daemon_key} has no terminal binding for ${agent.friendly_name || agent.id}; nothing was killed or retired: ${result.reason}`)
     }
@@ -7042,7 +7059,7 @@ const fleetRouter = createFleetRouter({
   reanimateAgent,
   requireOperationRead: requireOperatorWrite,
   projectAgentForClient: agentWithDaemonCapabilities,
-  cloudMachineNames: Object.keys(serverRuntimeConfig.cloudMachines || {}),
+  daemonless,
 })
 app.use(fleetRouter)
 
@@ -7604,7 +7621,7 @@ server.on('upgrade', async (req, socket, head) => {
     const agentId = url.searchParams.get('agent')
     if (!agentId || !fleetStore) { socket.destroy(); return }
     const agent = await fleetStore.findAgent(agentId)
-    const seat = agent ? await fleetStore.getAgentDaemonRoute?.(agent.id) : null
+    const seat = agent ? await processRoute(agent.id) : null
     if (!agent || !seat) {
       // Decline cleanly with a JSON message before close so the UI shows
       // a useful error instead of "WebSocket error".
@@ -7807,7 +7824,7 @@ server.on('upgrade', async (req, socket, head) => {
         wsFleetClients.delete(ws)
         filterSubscriptions.dropConnection(ws)
         humanPresence.detach(ws)
-        cloudSeatPresence.detach(ws)
+        daemonlessSeatPresence.detach(ws)
         // A doc subscription is durable and outlives this socket. Closing it
         // used to tear down the agent's tlda-feedback watches, which silently
         // disarmed every subscription whose row was still in the table.
@@ -7822,7 +7839,7 @@ server.on('upgrade', async (req, socket, head) => {
         wsFleetClients.delete(ws)
         filterSubscriptions.dropConnection(ws)
         humanPresence.detach(ws)
-        cloudSeatPresence.detach(ws)
+        daemonlessSeatPresence.detach(ws)
         if (ws._tldaAgentId && agentFleetConnections.get(ws._tldaAgentId) === ws) {
           agentFleetConnections.delete(ws._tldaAgentId)
           if (_viewingContext.delete(ws._tldaAgentId)) {
@@ -7935,7 +7952,7 @@ setInterval(() => { void releaseHeldNotifications('retry') }, HELD_NOTIFICATION_
 async function reportNotificationSymptom(agent, symptom, traceId = null) {
   if (!symptom) return
   const observedAt = new Date().toISOString()
-  const route = await fleetStore.getAgentDaemonRoute?.(agent.id)
+  const route = await processRoute(agent.id)
   const daemonKey = route?.daemon_key || null
   // Open point 4: what the server does when it has no daemon to report to. It
   // records the symptom and stops. Not a fallback — nothing is retried and
@@ -8296,7 +8313,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           agentFleetConnections.set(msg.agent_id, ws)
           ws._tldaAgentId = msg.agent_id
           ws._tldaLaunchPrincipal = msg.agent_id
-          if (isCloudSeat(current)) cloudSeatPresence.attach(ws, msg.agent_id)
+          if (daemonless(replayRoute.daemon_key)) daemonlessSeatPresence.attach(ws, msg.agent_id)
         }
         acceptBinding()
         sendFleetResponseFrame(ws, { id, result: previous.payload })
@@ -8954,7 +8971,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       noteDaemonCapabilitiesChanged({ routes: true })
       agentFleetConnections.set(loginAgentId, ws)
       ws._tldaAgentId = loginAgentId
-      if (isCloudSeat(existing)) cloudSeatPresence.attach(ws, loginAgentId)
+      if (daemonless(routeProof.daemon_key)) daemonlessSeatPresence.attach(ws, loginAgentId)
       // The one identity this socket logged in as, which a launch is
       // attributed to. A shell reservation or register binds an identity to
       // the socket too, without a login, and clears this.
@@ -10881,10 +10898,8 @@ async function dispatchFleetWsMessage(ws, msg) {
     const { agent: agentQuery } = msg
     const agent = await fleetStore.findAgent(agentQuery)
     if (!agent) { error('agent not found'); return }
-    const { seat, error: seatError } = await agentRouteOrError(agent)
-    if (!seat) { error(seatError); return }
     try {
-      const result = await killSessionOnSeat(agent, seat)
+      const { seat, result } = await killSession(agent)
       if (result?.terminal_unresolved) {
         error(`${seat.daemon_key} has no terminal binding for ${agent.friendly_name || agent.id}; nothing was killed or retired: ${result.reason}`)
         return

@@ -32,12 +32,12 @@ test('the runtime store keeps the idle start only while the agent reads idle', (
 
 test('a cloud-routed agent is not offered as idle: there is no session to hibernate, and its "idle" is only time since its turn began', async () => {
   const { trustedIdleCandidate } = await import('./trusted-idle.mjs')
-  const isCloudMachineKey = key => key.split(':')[0] === 'claude-cloud-david'
-  assert.equal(trustedIdleCandidate({ id: 'fleet:a', route_daemon_key: 'mini:testing' }, { isCloudMachineKey }), true)
+  const daemonless = key => !!key && key.split(':')[0] === 'claude-cloud-david'
+  assert.equal(trustedIdleCandidate({ id: 'fleet:a', route_daemon_key: 'mini:testing' }, { daemonless }), true)
   // book-projects-owner and three others, 2026-11-11: Todd ordered them down
   // and the kill waited for a daemon that does not exist.
-  assert.equal(trustedIdleCandidate({ id: 'fleet:b', route_daemon_key: 'claude-cloud-david:cloud' }, { isCloudMachineKey }), false)
+  assert.equal(trustedIdleCandidate({ id: 'fleet:b', route_daemon_key: 'claude-cloud-david:cloud' }, { daemonless }), false)
   for (const agent of [null, { id: 'fleet:c', dead: true }, { id: 'fleet:d', human: true }, { id: 'fleet:e', metadata: { shell: true } }]) {
-    assert.equal(trustedIdleCandidate(agent, { isCloudMachineKey }), false)
+    assert.equal(trustedIdleCandidate(agent, { daemonless }), false)
   }
 })

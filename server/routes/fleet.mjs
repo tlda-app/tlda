@@ -206,7 +206,7 @@ function brokerHealthFields(health) {
   return health && typeof health === 'object' ? health : { broker: health }
 }
 
-export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null, brokerHealth = () => null, projectAgentForClient = agent => agent, cloudMachineNames = [] }) {
+export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null, brokerHealth = () => null, projectAgentForClient = agent => agent, daemonless = () => false }) {
   const router = Router()
 
   router.get('/api/fleet/operations/:operationId', requireOperationRead, async (req, res) => {
@@ -250,13 +250,13 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     const seat = await agentRouteOrHttpError(res, parent)
     if (!seat) return
     // Only a daemon registers native children (its transcript ingestor binds
-    // them). An agent on a cloud machine has no daemon by construction, so it
+    // them). A parent routed to a key no daemon greets -- a cloud session --
     // has none, and that is an answer: asking its absent daemon returned 503,
     // which the MCP retries as "no answer" until its window closes, so every
     // tool call of every cloud agent, login included, was refused
     // (cloud-qual-4, 2026-11-11 03:29 UTC).
-    if (cloudMachineNames.includes(String(seat.daemon_key).split(':')[0])) {
-      res.status(404).json({ ok: false, error: 'native child binding not found: a cloud machine has no daemon, so its agents have no registered native children' })
+    if (daemonless(seat.daemon_key)) {
+      res.status(404).json({ ok: false, error: `native child binding not found: ${seat.daemon_key} runs no daemon, so its agents have no registered native children` })
       return
     }
     try {

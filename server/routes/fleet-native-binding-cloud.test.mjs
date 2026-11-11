@@ -26,7 +26,7 @@ async function withRoute(routes, fn) {
     daemonConnections: new Map(),
     resolveSpawnTarget: null,
     requireOperationRead: (req, res, next) => next(),
-    cloudMachineNames: ['claude-cloud-x'],
+    daemonless: key => !!key && key.split(':')[0] === 'claude-cloud-x',
   }))
   const server = http.createServer(app)
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -41,7 +41,7 @@ test('a cloud agent has no native children: the lookup answers 404 at once, with
   await withRoute({ 'fleet:cloud': { daemon_key: 'claude-cloud-x:cloud' } }, async (base, asked) => {
     const res = await fetch(`${base}/api/fleet/native-subagent-binding/fleet%3Acloud/toolu_1?selector=tool-use`)
     assert.equal(res.status, 404)
-    assert.match((await res.json()).error, /cloud machine has no daemon/)
+    assert.match((await res.json()).error, /runs no daemon, so its agents have no registered native children/)
     assert.deepEqual(asked, [])
   })
 })

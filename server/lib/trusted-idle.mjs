@@ -14,11 +14,12 @@ export function trustedIdleMs({ nowMs, aliveSinceMs, lastActivityAtMs = null, id
 }
 
 // Whether an agent is offered to lifecycle-policy readers at all. Hibernating
-// means ending a session a daemon holds; a cloud-routed agent has none, and
-// the server sees no cloud activity, so its "idle" was only the time since its
-// turn began (2026-11-11: Todd ordered four cloud agents down, likely
-// mid-turn, and each kill waited for a daemon that does not exist).
-export function trustedIdleCandidate(agent, { isCloudMachineKey }) {
+// means ending a session a daemon holds; an agent routed to a key no daemon
+// greets (a cloud session) has none, and the server sees no activity there, so
+// its "idle" was only the time since its turn began (2026-11-11: Todd ordered
+// four cloud agents down, likely mid-turn, and each kill waited for a daemon
+// that does not exist).
+export function trustedIdleCandidate(agent, { daemonless }) {
   if (!agent || agent.dead || agent.human || agent.metadata?.shell) return false
-  return !(agent.route_daemon_key && isCloudMachineKey(agent.route_daemon_key))
+  return !daemonless(agent.route_daemon_key)
 }
