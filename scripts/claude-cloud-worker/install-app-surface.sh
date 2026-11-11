@@ -74,8 +74,8 @@ fi
 moved=(); placed=()
 rollback() {
   local item
-  for item in "${placed[@]}"; do rm -rf "${claude:?}/$item"; done
-  for item in "${moved[@]}"; do mv "$old/$item" "$claude/$item"; done
+  for item in ${placed[@]+"${placed[@]}"}; do rm -rf "${claude:?}/$item"; done
+  for item in ${moved[@]+"${moved[@]}"}; do mv "$old/$item" "$claude/$item"; done
 }
 for item in "${items[@]}"; do
   if [ -e "$claude/$item" ]; then
@@ -85,14 +85,14 @@ for item in "${items[@]}"; do
   mv "$stage/$item" "$claude/$item" 2>>"$work/install.err" || { rollback; echo "tlda app surface: not installed; placing $item failed: $(head -c 300 "$work/install.err"). Everything was put back."; exit 0; }
   placed+=("$item")
 done
-for item in "${retired[@]}"; do
+for item in ${retired[@]+"${retired[@]}"}; do
   mv "$claude/$item" "$old/$item" 2>>"$work/install.err" || { rollback; echo "tlda app surface: not installed; removing the retired $item failed: $(head -c 300 "$work/install.err"). Everything was put back."; exit 0; }
   moved+=("$item")
 done
-skills=("${items[@]:1}"); skills=("${skills[@]#skills/}")
-gone=("${retired[@]#skills/}")
-{ printf '%s\n' "${skills[@]}" > "$record.$$" && mv "$record.$$" "$record"; } 2>>"$work/install.err" || { rm -f "$record.$$"; rollback; echo "tlda app surface: not installed; recording the installed skills in $record failed. Everything was put back."; exit 0; }
-echo "tlda app surface: installed ~/.claude/CLAUDE.md and ${#skills[@]} skills (${skills[*]})${gone[*]:+; removed retired skills (${gone[*]})} from $source, sha256 $got, generated $generated"
+skills=(); for item in "${items[@]:1}"; do skills+=("${item#skills/}"); done
+gone=(); for item in ${retired[@]+"${retired[@]}"}; do gone+=("${item#skills/}"); done
+{ printf '%s\n' ${skills[@]+"${skills[@]}"} > "$record.$$" && mv "$record.$$" "$record"; } 2>>"$work/install.err" || { rm -f "$record.$$"; rollback; echo "tlda app surface: not installed; recording the installed skills in $record failed. Everything was put back."; exit 0; }
+echo "tlda app surface: installed ~/.claude/CLAUDE.md and ${#skills[@]} skills (${skills[*]-})${gone[*]+; removed retired skills (${gone[*]})} from $source, sha256 $got, generated $generated"
 echo
 echo "<app-lane-guidance source=\"$source\" sha256=\"$got\">"
 cat "$claude/CLAUDE.md"
