@@ -76,6 +76,8 @@ export interface DeckLayout {
   rects: DeckSlideRect[]
   stripWidth: number
   stripHeight: number
+  /** The deck's authored slide height, which a grown rect's height exceeds. */
+  slideHeight?: number
 }
 
 export const DEFAULT_DECK_GAP = 0.5
@@ -163,7 +165,7 @@ export function deckLayout(slides: DeckSlide[], options: DeckLayoutOptions): Dec
   const right = rects.reduce((max, r) => Math.max(max, r.x + r.width), width)
   const bottom = rects.reduce((max, r) => Math.max(max, r.y + r.height), height)
 
-  return { rects, stripWidth: right, stripHeight: bottom }
+  return { rects, stripWidth: right, stripHeight: bottom, slideHeight: height }
 }
 
 /**
@@ -205,6 +207,34 @@ export function fitZoomForBox(
   pad: number,
 ): number {
   return Math.min(1, viewport.width / (box.width + pad * 2), viewport.height / (box.height + pad * 2))
+}
+
+/**
+ * The camera that shows a slide. The zoom comes from the slide's authored
+ * box, never from its measured height: a slide is not rescaled because its
+ * content grew (Skip, 2026-11-11: slides have unbounded height and nothing
+ * resizes to fit). A slide that fits its authored box is centred, as before;
+ * a grown one is placed with its top at the top of the view and runs on
+ * below it, for the reader to scroll down, as Classroom presents it.
+ *
+ * This used to fit the grown box, so every line added to a slide, and every
+ * figure that finished loading on it, zoomed the whole slide out on screen.
+ * Without an authored height (a document laid out before this field existed)
+ * the box is its own authored size.
+ */
+export function slideCamera(
+  viewport: { width: number; height: number },
+  box: { x: number; y: number; width: number; height: number },
+  authoredHeight: number | undefined,
+  pad: number,
+): { x: number; y: number; z: number } {
+  const authored = authoredHeight !== undefined && authoredHeight > 0 ? Math.min(box.height, authoredHeight) : box.height
+  const z = fitZoomForBox(viewport, { width: box.width, height: authored }, pad)
+  return {
+    x: -box.x + (viewport.width / z - box.width) / 2,
+    y: box.height > authored ? -box.y + pad : -box.y + (viewport.height / z - box.height) / 2,
+    z,
+  }
 }
 
 /**

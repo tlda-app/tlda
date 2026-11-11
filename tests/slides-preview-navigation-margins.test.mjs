@@ -3,7 +3,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
-import { deckLayout, documentForFit, fitZoomForBox } from '../src/loaders/deckLayout.ts'
+import { deckLayout, documentForFit, fitZoomForBox, slideCamera } from '../src/loaders/deckLayout.ts'
 
 const source = readFileSync(new URL('../src/SlidesNavigator.tsx', import.meta.url), 'utf8')
 const ast = ts.createSourceFile('SlidesNavigator.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
@@ -38,7 +38,7 @@ function scenario(writingInView = false) {
     reportedRectsRef: { current: null }, deckLoads: 0,
     lastNavTargetRef: { current: null }, applyingRemoteSlideRef: { current: false },
     setCurrentSlide: i => { current = i }, storeSlide() {}, deckPositionKey() {}, setFragmentInfo() {}, resetSlideFragmentsToStart() {},
-    documentForFit, fitZoomForBox, DECK_FRAME_OUTSET: 12, fragmentState: new Map(), fragmentKeyForBox: () => 'k',
+    documentForFit, fitZoomForBox, slideCamera, DECK_FRAME_OUTSET: 12, fragmentState: new Map(), fragmentKeyForBox: () => 'k',
     getDeckSyncShapeId: () => null, getRole: () => 'viewer', broadcastSlideIndex() {},
     slideIframe: () => ({ contentWindow: { postMessage() {} } }), keepDeckPresentation() {},
     spatialDeckStripInView: () => writingInView ? { shape: { id: 'deck-writing' } } : null,

@@ -3,8 +3,10 @@ import test from 'node:test'
 
 import {
   DECK_FRAME_OUTSET,
+  deckLayout,
   documentForFit,
   fitZoomForBox,
+  slideCamera,
   withMeasuredHeights,
 } from '../src/loaders/deckLayout'
 import type { SvgDocument } from '../src/loaders/types'
@@ -38,6 +40,41 @@ test('fitZoomForBox fits grown boxes lower and authored boxes as before', () => 
   assert.ok(Math.abs(authored - 834 / 1024) < 1e-9, `authored z=${authored}`)
   assert.ok(Math.abs(grown - 834 / 1459) < 1e-9, `grown z=${grown}`)
   assert.ok(grown < authored, 'the tall slide zooms out to fit')
+})
+
+test('slideCamera zooms a grown slide exactly as its authored box and puts its top at the top', () => {
+  const pad = DECK_FRAME_OUTSET
+  const at = { x: 1935, y: 0 }
+  const fitting = slideCamera(VIEWPORT, { ...at, ...AUTHORED }, AUTHORED.height, pad)
+  const grown = slideCamera(VIEWPORT, { ...at, ...GROWN }, AUTHORED.height, pad)
+  assert.equal(grown.z, fitting.z, 'more content does not zoom the slide out')
+  assert.ok(Math.abs(fitting.z - 834 / 1024) < 1e-9, `z=${fitting.z}`)
+  assert.equal(grown.x, fitting.x)
+  assert.equal(grown.y, -at.y + pad, 'the grown slide starts at the top of the view, its frame inside it')
+  // Below the view is canvas to scroll to, not a cut: nothing about the box shrank.
+  assert.ok((GROWN.height + grown.y) * grown.z > VIEWPORT.height)
+})
+
+test('slideCamera centres a fitting slide as before, and fits the box when there is no authored height', () => {
+  const pad = DECK_FRAME_OUTSET
+  const box = { x: 0, y: 0, ...AUTHORED }
+  const z = fitZoomForBox(VIEWPORT, AUTHORED, pad)
+  assert.deepEqual(slideCamera(VIEWPORT, box, AUTHORED.height, pad), {
+    x: (VIEWPORT.width / z - AUTHORED.width) / 2,
+    y: (VIEWPORT.height / z - AUTHORED.height) / 2,
+    z,
+  })
+  const strip = { x: 0, y: 0, width: 5000, height: 1435 }
+  assert.equal(slideCamera(VIEWPORT, strip, undefined, 0).z, fitZoomForBox(VIEWPORT, strip, 0))
+})
+
+test('deckLayout carries the authored slide height its grown rects exceed', () => {
+  const layout = deckLayout([
+    { index: 0, indexh: 0, indexv: 0 },
+    { index: 1, indexh: 1, indexv: 0, measuredHeight: 1435 },
+  ], AUTHORED)
+  assert.equal(layout.slideHeight, 1000)
+  assert.deepEqual(layout.rects.map(r => r.height), [1000, 1435])
 })
 
 test('fitZoomForBox never exceeds 1 and lets width bind', () => {

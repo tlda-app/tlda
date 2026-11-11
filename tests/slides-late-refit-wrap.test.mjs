@@ -3,7 +3,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
-import { deckLayout, documentForFit, fitZoomForBox, withMeasuredHeights } from '../src/loaders/deckLayout.ts'
+import { deckLayout, documentForFit, fitZoomForBox, slideCamera, withMeasuredHeights } from '../src/loaders/deckLayout.ts'
 import { isDeckWritingShape } from '../src/loaders/deckWriting.ts'
 import { isTwoMarginLayoutShape } from '../src/shapes/fleet-layout-plan.ts'
 import { translateFleetHudAnchorForDocumentWrap } from '../src/overlays/fleet-hud-anchor.ts'
@@ -59,7 +59,7 @@ function scenario({ shared = true, userMoved = false, viewingWriting = false, mi
     setRectSourceMismatch() {}, console: { warn() {} },
     landingResolvedRef: { current: null }, lastFitHeightsRef: { current: [1000] }, lastNavTargetRef: { current: initialCamera },
     setDeckLoads() {}, setCurrentSlide() {}, storeSlide() {}, deckPositionKey() {}, resolveInitialSlide() {},
-    deckLayout, withMeasuredHeights, documentForFit, fitZoomForBox, DECK_FRAME_OUTSET: 12,
+    deckLayout, withMeasuredHeights, documentForFit, fitZoomForBox, slideCamera, DECK_FRAME_OUTSET: 12,
     slideIframe: () => frame, keepDeckPresentation() {}, isDeckWritingShape, fragmentState: new Map(), fragmentKeyForSlide() {},
     spatialDeckStripInView: () => viewingWriting ? { shape: { type: 'html-page', meta: { managedKind: 'deck-writing', canonicalDeckShapeId: 'deck' } } } : null,
     twoMarginViewBeforeSwitch: () => !shared ? undefined : missingBounds ? null : { bounds: { minLeft: x, maxRight: x + width }, camera: { ...camera } },

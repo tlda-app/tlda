@@ -51,23 +51,44 @@ addEventListener('message', e => {
 })
 </script>`
 
-// Every figure's size in slide widths (reveal scales a whole slide to its
-// viewport, the canvas draws it 1:1, so pixels differ by surface and slide
-// widths do not), and how far each slide's content reaches past the box that
-// holds it: the page rect on the strip, the document on a standalone page.
-const measure = frame => frame.evaluate(() => [...document.querySelectorAll('section.slide')].filter(s => s.querySelector('img')).map(section => {
+// The slides that carry a figure, by id.
+const figureSlides = frame => frame.evaluate(() =>
+  [...document.querySelectorAll('section.slide')].filter(s => s.querySelector('img')).map(s => s.id))
+
+// One slide's figure size in thousandths of a slide width (reveal scales a
+// whole slide to its viewport, the canvas draws it 1:1, so pixels differ by
+// surface and slide widths do not), and how far its content reaches past what
+// the reader can see of it. On the strip that is the slide's page rect. On a
+// page reveal presents itself it is the window, after the slide is made
+// current and every scroller is taken to its end: content past that is
+// content nobody can reach.
+const measureSlide = (frame, id) => frame.evaluate(async id => {
+  const section = document.getElementById(id)
+  const page = section.closest('.scroll-page')
+  if (!page) {
+    const at = window.Reveal.getIndices(section)
+    window.Reveal.slide(at.h, at.v)
+    await new Promise(resolve => setTimeout(resolve, 800))
+    for (const el of [document.scrollingElement, document.documentElement, document.body]) if (el) el.scrollTop = el.scrollHeight
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  }
   const img = section.querySelector('img')
   const box = img.getBoundingClientRect()
   let bottom = 0
   for (const el of section.querySelectorAll('*')) {
     const r = el.getBoundingClientRect()
-    if (r.height) bottom = Math.max(bottom, r.bottom + window.scrollY)
+    if (r.height) bottom = Math.max(bottom, r.bottom)
   }
-  const page = section.closest('.scroll-page')
-  const holder = page ? page.getBoundingClientRect().bottom + window.scrollY : document.documentElement.scrollHeight
+  const holder = page ? page.getBoundingClientRect().bottom : window.innerHeight
   const unit = section.getBoundingClientRect().width / 1000
-  return { slide: section.id, width: Math.round(box.width / unit), height: Math.round(box.height / unit), past: Math.max(0, Math.round(bottom - holder)) }
-}))
+  return { slide: id, width: Math.round(box.width / unit), height: Math.round(box.height / unit), past: Math.max(0, Math.round(bottom - holder)) }
+}, id)
+
+const measure = async frame => {
+  const out = []
+  for (const id of await figureSlides(frame)) out.push(await measureSlide(frame, id))
+  return out
+}
 
 test('a figure keeps its size on a tall slide, and nothing clips, on every surface', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'tlda-tall-slide-'))

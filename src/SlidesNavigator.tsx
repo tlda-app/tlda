@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { stopEventPropagation, useValue, type Editor, type TLViewportId } from 'tldraw'
 import { DECK_STEP_EVENT, keepDeckPresentation, postDeckNavActive, releaseDeckPresentation, setDeckNavActive, slideIframe, type DeckStep } from './deckNavHandshake'
 import { isLinearizeRequested, runQueryTriggeredLinearize } from './linearizeDeckExport'
-import { DECK_FRAME_OUTSET, deckLayout, documentForFit, fitZoomForBox, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
+import { DECK_FRAME_OUTSET, deckLayout, documentForFit, fitZoomForBox, slideCamera, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
 import type { SvgDocument } from './svgDocumentLoader'
 import { isDeckWritingShape, reconcileDeckWritingShape, writingLayoutForDocument } from './loaders/deckWriting'
 import { spatialDeckStripInView } from './shapes/document-pages'
@@ -109,21 +109,13 @@ function navigateToSlide(editor: Editor, document: SvgDocument, index: number, a
   const page = slideBoxes(document)[index]
   if (!page) return null
   const vp = editor.getViewportScreenBounds()
-  // Keep the whole slide visible and centered. Width-only fitting clips decks
-  // whose authored aspect ratio is taller than the browser viewport, which
-  // makes adjacent slides appear to jump between centered and cut off.
-  // Fit the padded frame, not the bare authored rect: exact-fitting the rect
-  // puts the slide edges — and the parent-drawn frame around them — at the
-  // viewport edges with zero breathing room (measured: fresh camera y=0
-  // z=0.838, title clipped at top). The slideless fallback box is the whole
-  // strip with no frame in it, so it fits exactly as before.
+  // Zoom from the authored slide box, padded so the parent-drawn frame has
+  // breathing room (measured: exact-fitting put the title at the viewport
+  // edge). A grown slide keeps that zoom and starts at the top of the view
+  // (slideCamera). The slideless fallback box is the whole strip with no
+  // frame in it, so it fits exactly as before.
   const pad = document.deckLayout?.rects?.length ? DECK_FRAME_OUTSET : 0
-  const z = fitZoomForBox(vp, page, pad)
-  const target = {
-    x: -page.x + (vp.width / z - page.width) / 2,
-    y: -page.y + (vp.height / z - page.height) / 2,
-    z,
-  }
+  const target = slideCamera(vp, page, document.deckLayout?.rects?.length ? document.deckLayout.slideHeight : undefined, pad)
   // Keep reveal's own address in step, so fragments and anything reading
   // getIndices() answer for the slide the camera is actually on.
   if (page.indexh !== undefined) {
@@ -459,10 +451,11 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       // This frame is newly up, so anything holding a reference to its document
       // is holding the previous one.
       setDeckLoads(n => n + 1)
-      // Grow the fit rectangles when the extent carries measured heights, and
-      // re-fit the current slide: the camera fitted authored rects at mount,
-      // and boxes grown since would otherwise stay cut at the window edge.
-      // Without animation -- a jump to the correct fit, not a new motion.
+      // Take the grown rectangles when the extent carries measured heights, and
+      // re-place the current slide: the camera placed authored rects at mount,
+      // and a slide that has grown since starts at the top of the view rather
+      // than centred (slideCamera). The zoom does not change with the height.
+      // Without animation -- a jump to the correct place, not a new motion.
       //
       // Only when the camera is still where the navigator put it. If the user
       // has panned since the last navigation, the settle keeps the grown
