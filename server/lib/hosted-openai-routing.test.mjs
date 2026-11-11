@@ -14,6 +14,7 @@ const root = mkdtempSync(join(tmpdir(), 'tlda-openai-routing-'))
 process.env.TLDA_CONFIG_DIR = root
 writeFileSync(join(root, 'server.yaml'), '{}\n')
 const { FleetStore } = await import('./fleet-store.mjs')
+const { FleetStoreClient } = await import('./fleet-store-client.mjs')
 after(() => rmSync(root, { recursive: true, force: true }))
 const hash = value => createHash('sha256').update(value).digest('hex')
 const session = { parent: 'opaque-parent-conversation', pm: 'opaque-pm-conversation', foreign: 'opaque-other-owner-conversation' }
@@ -616,4 +617,49 @@ test('a dead or revoked label never locks its account out', async t => {
     { _meta: { 'openai/session': 'dot-conversation', 'openai/subject': 'skip-account' } })
   assert.equal(selected.binding.recipientId, third.recipient_id)
   assert.equal(selected.binding.hostedThreadId, third.hosted_thread_id)
+})
+
+test('owner-label enrollment works through the worker-backed store the server runs', async t => {
+  // The server's fleet store runs in a worker, so every argument crosses a
+  // structured-clone boundary. A function argument cannot cross it, and the
+  // in-process store the other tests use would never notice.
+  const store = new FleetStoreClient(join(root, randomBytes(6).toString('hex') + '.db'), { taskDoc: false })
+  await store.ready(); t.after(() => store.close())
+  const selected = config(); enableLabels(selected); selected.ownerLabelEnrollment.maxMembers = 10
+  const environment = { OWNER_TOKEN: randomBytes(32).toString('hex'), OTHER_TOKEN: randomBytes(32).toString('hex') }
+  for (const id of [...selected.bindings.map(row => row.recipientId), 'fleet:peer']) {
+    await store.upsertAgent({ id, friendly_name: id.slice(6), human: false, dead: false })
+  }
+  const service = createHostedEvents(selected, { fleetStore: store, environment, sendChat: async () => ({ ok: true }),
+    queueCli: async () => { throw new Error('no provider CLI here') } })
+  await service.rehydrate()
+  const owner = await service.authenticateOwner('Bearer ' + environment.OWNER_TOKEN)
+  const resolve = async (session, subject) => (await service.resolveRequest(owner, null, 'tools/call',
+    { _meta: { 'openai/session': session, 'openai/subject': subject } }))?.binding
+
+  // 1. A live label: two conversations of one account reach one recipient.
+  const live = await resolve('worker-a1', 'account-a')
+  assert.match(live.recipientId, /^fleet:chatgpt-[a-f0-9]{24}$/)
+  assert.equal((await resolve('worker-a2', 'account-a')).recipientId, live.recipientId)
+
+  // 2. A dead label, called from its own conversation: a fresh label for the account.
+  await store.upsertAgent({ id: live.recipientId, dead: true })
+  const fromSame = await resolve('worker-a1', 'account-a')
+  assert.ok(fromSame, 'the account is not locked out')
+  assert.notEqual(fromSame.recipientId, live.recipientId)
+  assert.equal((await store.getAgent(live.recipientId)).dead, true)
+  assert.equal((await resolve('worker-a2', 'account-a')).recipientId, fromSame.recipientId)
+
+  // 3. A dead label, called from another conversation: a fresh label for the account.
+  const other = await resolve('worker-b1', 'account-b')
+  await store.upsertAgent({ id: other.recipientId, dead: true })
+  const fromOther = await resolve('worker-b2', 'account-b')
+  assert.ok(fromOther, 'the account is not locked out')
+  assert.notEqual(fromOther.recipientId, other.recipientId)
+  assert.equal((await resolve('worker-b1', 'account-b')).recipientId, fromOther.recipientId)
+
+  // A restarted service rebuilds both fresh labels from the store.
+  const restarted = createHostedEvents(selected, { fleetStore: store, environment, sendChat: async () => ({ ok: true }) })
+  await restarted.rehydrate()
+  for (const id of [fromSame.recipientId, fromOther.recipientId]) assert.equal(restarted.configured(id), true, id)
 })

@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
-import { hostedBindingOwner, validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
+import { hostedBindingOwner, ownerLabelDigest, ownerLabelRecipientId, validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 import { callbackUrl, postWebhook, signingKey, webhookHeaders } from './hosted-event-webhook.mjs'
 import { createHostedFleetReader } from './hosted-fleet-reader.mjs'
 import { createHostedMessaging } from './hosted-messaging.mjs'
@@ -158,21 +158,21 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
         && holders.some(value => value.recipientId === labelTemplate.recipientId)
         && !thread && !['server/discover', 'tools/list', 'events/subscribe', 'events/unsubscribe'].includes(method)
         && await allowed(bindings.get(labelTemplate.recipientId))) {
-        const labelDigestFor = selector => digest(JSON.stringify([config.namespace, labelTemplate.openaiCloud.owner, selector]))
-        const labelDigest = labelDigestFor(fingerprint)
-        const recipientId = `fleet:chatgpt-${labelDigest.slice(0, 24)}`
-        let derived = null
-        const enrolled = await fleetStore.resolveHostedOwnerLabel({ namespace: config.namespace,
-          owner: labelTemplate.openaiCloud.owner, selectorHash: fingerprint, accountHash: account, recipientId,
-          recipientFor: selector => { derived = selector; return `fleet:chatgpt-${labelDigestFor(selector).slice(0, 24)}` },
+        const owner = labelTemplate.openaiCloud.owner
+        const labelDigest = ownerLabelDigest(config.namespace, owner, fingerprint)
+        const recipientId = ownerLabelRecipientId(config.namespace, owner, fingerprint)
+        // The store runs in a worker: everything sent and returned here is data.
+        const label = await fleetStore.resolveHostedOwnerLabel({ namespace: config.namespace,
+          owner, selectorHash: fingerprint, accountHash: account, recipientId,
           template: labelTemplate, maxMembers: enrollment.maxMembers ?? 50 })
+        const enrolled = label?.recipientId
         if (enrolled) {
           const hostedThreadId = `owner-label-${labelDigest}`
           conversation = bindings.get(enrolled)
           // A fresh label the store just derived for an account whose label died
           // is built from the selector it derived, the same construction rehydrate uses.
-          if (!conversation && derived && enrolled === `fleet:chatgpt-${labelDigestFor(derived).slice(0, 24)}`) {
-            conversation = ownerLabelBinding(enrolled, `owner-label-${labelDigestFor(derived)}`, derived, account)
+          if (!conversation && label.derived && enrolled === ownerLabelRecipientId(config.namespace, owner, label.selectorHash)) {
+            conversation = ownerLabelBinding(enrolled, `owner-label-${ownerLabelDigest(config.namespace, owner, label.selectorHash)}`, label.selectorHash, account)
             bindings.set(enrolled, conversation)
           }
           if (!conversation && enrolled !== recipientId) return deny('owner-label-conflict')
@@ -452,8 +452,8 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       // here would hand that conversation today's scope instead -- enrollment
       // would refuse the member that a restart silently readmits.
       if (!isDeepStrictEqual(label.template, labelTemplate)) continue
-      const labelDigest = digest(JSON.stringify([config.namespace, label.owner, label.selectorHash]))
-      if (`fleet:chatgpt-${labelDigest.slice(0, 24)}` !== label.recipientId) continue
+      const labelDigest = ownerLabelDigest(config.namespace, label.owner, label.selectorHash)
+      if (ownerLabelRecipientId(config.namespace, label.owner, label.selectorHash) !== label.recipientId) continue
       bindings.set(label.recipientId, ownerLabelBinding(label.recipientId, `owner-label-${labelDigest}`, label.selectorHash, label.accountHash))
       restored++
     }

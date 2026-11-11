@@ -1,4 +1,13 @@
+import { createHash } from 'node:crypto'
 import { parseFilter } from './fleet-labels.mjs'
+
+// An owner label's digest, from which both its recipient id
+// (fleet:chatgpt-<first 24>) and its route key (owner-label-<digest>) come.
+// One formula for the hosted service and the fleet store, so a label the store
+// derives is the label the service rebuilds.
+export const ownerLabelDigest = (namespace, owner, selector) =>
+  createHash('sha256').update(JSON.stringify([namespace, owner, selector])).digest('hex')
+export const ownerLabelRecipientId = (namespace, owner, selector) => `fleet:chatgpt-${ownerLabelDigest(namespace, owner, selector).slice(0, 24)}`
 
 export const hostedBindingOwner = binding => binding.claudeCloud ? `claude:${binding.claudeCloud.accountContext}`
   : binding.openaiCloud ? `openai:${binding.openaiCloud.owner}` : `binding:${binding.recipientId}`

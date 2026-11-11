@@ -30,6 +30,7 @@ import { allTermFtsQuery, anyTermFtsQuery, ftsQueryTerms } from '../../shared/ft
 import { parseUnifiedFilter } from '../../shared/unified-filter-grammar.mjs';
 import { setRecipientAttachmentState } from '../../shared/inbox-reference-materialization.mjs';
 import { normalizeActivityHealth } from '../../shared/activity-health.mjs';
+import { ownerLabelRecipientId } from '../../shared/hosted-events-config.mjs';
 
 // isFleetRosterAgent only. fleetRosterCategory went with the count's move:
 // the store no longer categorises an agent, it is told which ids are alive and
@@ -3383,8 +3384,11 @@ export class FleetStore {
   // label stays as it is, and the account moves to a fresh label. When the
   // call comes from the dead label's own (tombstoned) conversation, the fresh
   // label's selector is derived from that conversation and the dead recipient,
-  // through recipientFor, so its recipient id stays reproducible on restart.
-  resolveHostedOwnerLabel({ namespace, owner, selectorHash, accountHash = null, recipientId, recipientFor = null, template, maxMembers }) {
+  // and its recipient id from that selector, here in the store, so it stays
+  // reproducible on restart. Everything crossing the worker boundary is data:
+  // the answer is the label's recipient id, its selector, and whether that
+  // selector was derived rather than the caller's own.
+  resolveHostedOwnerLabel({ namespace, owner, selectorHash, accountHash = null, recipientId, template, maxMembers }) {
     return this.db.transaction(() => {
       const usable = row => {
         const agent = this.getAgent(row.recipient_id);
@@ -3392,14 +3396,16 @@ export class FleetStore {
       };
       if (accountHash) {
         const account = this.db.prepare('SELECT * FROM hosted_owner_labels WHERE namespace = ? AND owner = ? AND account_hash = ?').get(namespace, owner, accountHash);
-        if (account && usable(account)) return account.recipient_id;
+        if (account && usable(account)) return { recipientId: account.recipient_id, selectorHash: account.selector_hash, derived: false };
         if (account) this.db.prepare('UPDATE hosted_owner_labels SET account_hash = NULL WHERE recipient_id = ?').run(account.recipient_id);
       }
       let prior = this.db.prepare('SELECT * FROM hosted_owner_labels WHERE namespace = ? AND owner = ? AND selector_hash = ?').get(namespace, owner, selectorHash);
       const templateJson = JSON.stringify(template);
-      while (prior && !usable(prior) && accountHash && recipientFor) {
+      let derived = false;
+      while (prior && !usable(prior) && accountHash) {
         selectorHash = crypto.createHash('sha256').update(JSON.stringify([selectorHash, prior.recipient_id])).digest('hex');
-        recipientId = recipientFor(selectorHash);
+        recipientId = ownerLabelRecipientId(namespace, owner, selectorHash);
+        derived = true;
         prior = this.db.prepare('SELECT * FROM hosted_owner_labels WHERE namespace = ? AND owner = ? AND selector_hash = ?').get(namespace, owner, selectorHash);
       }
       if (prior) {
@@ -3408,7 +3414,7 @@ export class FleetStore {
         if (accountHash && !prior.account_hash) {
           this.db.prepare('UPDATE hosted_owner_labels SET account_hash = ? WHERE namespace = ? AND owner = ? AND selector_hash = ?').run(accountHash, namespace, owner, selectorHash);
         }
-        return prior.recipient_id;
+        return { recipientId: prior.recipient_id, selectorHash, derived };
       }
       const count = this.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels WHERE namespace = ? AND owner = ?').get(namespace, owner).n;
       if (count >= maxMembers || this.getAgent(recipientId)
@@ -3419,7 +3425,7 @@ export class FleetStore {
         registered_at: createdAt, metadata: { owner_controlled_label: { namespace, owner, selectorHash, templateRecipientId: template.recipientId, attested: false } } });
       if (!this.getAgent(recipientId)) throw new Error('Owner label registration failed');
       this._reseedMandatoryDeliverySlots(recipientId);
-      return recipientId;
+      return { recipientId, selectorHash, derived };
     }).immediate();
   }
 
