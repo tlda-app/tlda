@@ -80,7 +80,12 @@ const context = vm.createContext({
   noteClientRequest() {}, educationGate: async () => null, TOOLS_NEEDING_BUILD: new Set(),
   documentReader: reader, handleFleetTool, getActiveEnvName: () => 'output-test',
   listAnnotations: async () => ({ annotations: [] }), collectDrawnShapes: async () => [],
-  resolveDeckForRead: async () => ({ deckFile: 'deck.html', deckHtml: '<section>text</section>', slides: [{ index: 0, frames: 1, title: 'Accepted text', id: 'accepted' }] }),
+  // Only the 'deck' project is a slide deck, as on a real server; a screenshot
+  // of a deck is refused (the canvas cannot draw slides), so 'paper' is not one.
+  resolveDeckForRead: async project => {
+    if (project !== 'deck') throw new Error(`deck: project "${project}" has no slides deck page`)
+    return { deckFile: 'deck.html', deckHtml: '<section>text</section>', slides: [{ index: 0, frames: 1, title: 'Accepted text', id: 'accepted' }] }
+  },
   ...deck, CONFIG_DIR: dir, PROJECT_ROOT: path.resolve(import.meta.dirname, '..'),
   runDeckRead: async () => deck.assembleDeckReadBlocks({ states, manifest: { artifactId: 'a'.repeat(64), capturedAt: event.timestamp }, pngBytesFor: () => Buffer.from('png') }),
   resolveMarkdownSelectorBody, operationMailboxStartedResult,
@@ -242,4 +247,11 @@ test('native-child inbox persists before both ordinary and parent notification A
   assert.match(readFileSync(destination, 'utf8'), /The full task brief must survive/)
   assert.equal(nativeContext._inboxBriefSeen.get('native-task'), 'The full task brief must survive a failed write.')
   assert.deepEqual(acks, ['ack-inbox', 'native-subagent-notification-ack'])
+})
+
+test('a screenshot of a slide deck is refused with the call that draws slides, not returned blank', async () => {
+  const result = await dispatch({ params: { name: 'screenshot', arguments: { project: 'deck' } } })
+  assert.equal(result.isError, true)
+  assert.match(result.content[0].text, /cannot draw slides/)
+  assert.match(result.content[0].text, /view\(\{ project: "deck"/)
 })
