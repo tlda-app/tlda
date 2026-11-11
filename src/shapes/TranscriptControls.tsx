@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { stopEventPropagation, type Editor } from 'tldraw'
+import { stopEventPropagation, type Editor, type TLShapePartial } from 'tldraw'
 import { DATABASE_HTTP } from '../activeConfig'
 import { searchFleet } from '../fleet-data-adapter'
 import { chatTranscriptMarkdown, readChatRange } from '../fleet/chat-transcript.mjs'
@@ -32,7 +32,8 @@ export function TranscriptControls({ editor, shape, project, recipients }: {
 
   const openSource = async (path: string) => {
     const source = editor.getCurrentPageShapes().find((s: any) => s.type === 'fleet-source-editor' && isMyFleetShape(s))
-    if (source) editor.updateShape({ id: source.id, type: source.type, props: { file: path, title: path, line: 1 } } as any)
+    // Fleet shapes use the runtime schema but are not in tldraw's built-in type map.
+    if (source) editor.updateShape({ id: source.id, type: source.type, props: { file: path, title: path, line: 1 } } as TLShapePartial)
     else await createFleetShape(editor, 'fleet-source-editor', shape.x + shape.props.w + 20, shape.y, { file: path, title: path, line: 1 })
     writeFleetHudExpanded(true)
     dispatchFleetHudToggle({ expanded: true })
