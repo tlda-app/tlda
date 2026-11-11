@@ -3,7 +3,7 @@ import type { Editor, TLRecord, TLShapeId } from 'tldraw'
 import { DeckNavControls } from '../DeckNavControls'
 import { deckNavContainerStyle } from '../deckNavStyle'
 import { postDeckNavActive, setDeckNavActive, slideIframe } from '../deckNavHandshake'
-import { DECK_FRAME_OUTSET, deckLayout, fitZoomForBox, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
+import { DECK_FRAME_OUTSET, deckLayout, slideCamera, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
 import { deckPositionKey, fragmentKeyForSlide, nextSlideAction, prevSlideAction, resolveInitialSlide, type FragmentCounts } from '../slidesFragmentState'
 
 /**
@@ -16,11 +16,10 @@ import { deckPositionKey, fragmentKeyForSlide, nextSlideAction, prevSlideAction,
  * bridge's own `tlda-fragment-*` / `tlda-slide-goto` messages. Nothing here is
  * a second layout: a tall slide grows its own rect exactly as on testing.
  *
- * The camera differs from testing's navigator in one respect, by Skip's rule
- * that slides never clip and never rescale (2026-11-11): the zoom comes from
- * the deck's AUTHORED slide size, once, and never from a slide's measured
- * height. A slide that fits is centred, as on testing; a taller one opens at
- * its top at the same zoom and the reader pans down it.
+ * The camera is testing's (slideCamera), by Skip's rule that slides never clip
+ * and never rescale (2026-11-11): the zoom comes from the deck's AUTHORED slide
+ * size, never from a slide's measured height. A slide that fits is centred; a
+ * taller one opens at its top at the same zoom and the reader pans down it.
  *
  * Mounted for every Classroom page. A page that is not a deck never reports an
  * extent, so this renders nothing for it.
@@ -41,13 +40,8 @@ export function ClassroomDeckNavigator({ editor, shapeId, anchor, documentKey }:
     const page = editor.getShape(shapeId)
     if (!rect || !page) return
     const box = { x: page.x + rect.x, y: page.y + rect.y, width: rect.width, height: rect.height }
-    const vp = editor.getViewportScreenBounds()
-    const z = fitZoomForBox(vp, authored, DECK_FRAME_OUTSET)
-    const x = -box.x + (vp.width / z - box.width) / 2
-    const y = box.height + DECK_FRAME_OUTSET * 2 <= vp.height / z
-      ? -box.y + (vp.height / z - box.height) / 2
-      : -box.y + DECK_FRAME_OUTSET
-    editor.setCamera({ x, y, z }, animate ? { animation: { duration: 350 } } : undefined)
+    // The same camera rule testing's navigator uses (slideCamera), so the two surfaces cannot drift.
+    editor.setCamera(slideCamera(editor.getViewportScreenBounds(), box, authored.height, DECK_FRAME_OUTSET), animate ? { animation: { duration: 350 } } : undefined)
     frameWindow()?.postMessage({ type: 'tlda-slide-goto', indexh: rect.indexh, indexv: rect.indexv }, '*')
   }, [editor, shapeId, frameWindow])
 
