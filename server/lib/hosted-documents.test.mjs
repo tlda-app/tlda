@@ -267,3 +267,23 @@ test('ref reads only the files the source listing names, at the accepted revisio
     }
   }
 })
+
+test('a document read the server itself fails names the failure instead of an internal error', async t => {
+  // A project search during a restart: the server's own API is unreachable.
+  const down = setup(t, { documentRead: true }, { serverFetch: async () => { throw new Error('Server not reachable at http://127.0.0.1:5176 (ECONNREFUSED)') } })
+  await assert.rejects(down.service.tool(await down.binding(), 'documents', { query: 'Lecture6' }), error => {
+    assert.equal(error.code, -32603); assert.equal(error.status, 502)
+    assert.equal(error.message, 'Document read documents failed: Server not reachable at http://127.0.0.1:5176 (ECONNREFUSED)')
+    assert.deepEqual(error.data, { tool: 'documents' })
+    return true
+  })
+  const failing = setup(t, { documentRead: true }, { serverFetch: async () => { throw Object.assign(new Error('Project index unavailable'), { status: 503 }) } })
+  await assert.rejects(failing.service.tool(await failing.binding(), 'documents', {}), error => {
+    assert.equal(error.message, 'Document read documents failed (HTTP 503): Project index unavailable')
+    assert.deepEqual(error.data, { tool: 'documents', upstream_status: 503 })
+    return true
+  })
+  // A refusal stays a refusal.
+  const missing = setup(t, { documentRead: true }, { serverFetch: async () => { throw Object.assign(new Error('not found'), { status: 404 }) } })
+  await assert.rejects(missing.service.tool(await missing.binding(), 'documents', {}), error => error.code === -32602 && /refused \(HTTP 404\)/.test(error.message))
+})

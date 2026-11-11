@@ -324,7 +324,12 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       catch (error) {
         if (error.code === -32602) throw rpcError(-32602, error.message)
         if ([403, 404].includes(error.status)) throw rpcError(-32602, `Document read refused (HTTP ${error.status}): ${error.message}`)
-        throw error
+        // Anything else is this server failing its own read: a timeout, its API
+        // unreachable mid-restart, a 5xx. The caller gets what failed, and so
+        // does the log, instead of a bare internal error neither can act on.
+        const detail = `${name} failed${error.status ? ` (HTTP ${error.status})` : ''}: ${error.message || error}`
+        console.error(`[hosted-events] document read ${detail}`)
+        throw rpcError(-32603, `Document read ${detail}`, { tool: name, ...(error.status ? { upstream_status: error.status } : {}) }, 502)
       }
     }
     if (name === 'inbox') {
