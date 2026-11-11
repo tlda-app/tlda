@@ -119,3 +119,33 @@ test('with no primary named the collections still derive and the result says so'
   assert.equal(named.primaryOwner, CARRIER)
   assert.equal(named.primaryNote, undefined)
 })
+
+test('an item checkout carrying a stale copy of the course config is not a book', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'book-item-carrier-'))
+  const previous = process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH
+  process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = join(root, 'no-bindings.json')
+  await initProjectStore(join(root, 'projects'))
+  t.after(async () => {
+    await closeProjectStore()
+    if (previous === undefined) delete process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH
+    else process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = previous
+    rmSync(root, { recursive: true, force: true })
+  })
+  const config = chapters => `book:\n  chapters:\n${chapters.map(item => `    - ${item}`).join('\n')}\n`
+  // The book renders from its index, the manifest's first item.
+  createProject({ name: CARRIER, mainFile: 'index.qmd', format: 'quarto' })
+  await accept(CARRIER, [
+    { path: '_quarto.yml', content: config(['index.qmd', 'chapters/a.qmd', 'chapters/b.qmd']) },
+    { path: 'index.qmd', content: '---\ntitle: Book\n---\n' },
+  ])
+  // A chapter's checkout synced the course config when the book had a
+  // different chapter list, as chapter-bias-and-coverage did on testing.
+  createProject({ name: 'a', mainFile: 'chapters/a.qmd', format: 'quarto' })
+  await accept('a', [
+    { path: '_quarto.yml', content: config(['index.qmd', 'chapters/a.qmd', 'chapters/old.qmd']) },
+    { path: 'chapters/a.qmd', content: '---\ntitle: A\n---\n' },
+  ])
+  const { collections, errors } = await deriveBookCollections({ primary: CARRIER })
+  assert.deepEqual(errors, [])
+  assert.deepEqual(collections.map(collection => collection.owner), [CARRIER])
+})

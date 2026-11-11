@@ -178,6 +178,12 @@ async function boundIndexManifest(owner, items, records, boundProjects) {
   }
 }
 
+function rootsOf(record) {
+  const declared = (record?.documentRoots || []).map(root => root?.path).filter(Boolean)
+  const roots = declared.length ? declared : [record?.mainFile].filter(Boolean)
+  return roots.map(root => String(root).replace(/^\.\//, ''))
+}
+
 async function deriveOne(name, records, boundProjects, primary = configuredPrimaryBook()) {
   let status
   try {
@@ -201,6 +207,13 @@ async function deriveOne(name, records, boundProjects, primary = configuredPrima
     if (primaryError) return { error: primaryError }
     return null
   }
+  // An item checkout carries the course's `_quarto.yml` as a book-level file,
+  // so every chapter would otherwise read as a book of its own, holding the
+  // manifest as it stood when that item last synced (8 such copies of
+  // qtm285-book on testing, 2026-11-11). A project whose own root is one of
+  // the manifest's items past the first is that item; only the book renders
+  // from the first.
+  if (name !== primary && rootsOf(records.get(name)).some(root => items.indexOf(root) > 0)) return null
   let levels = config ? bookRootLevelsFrom(config.parsed) : new Map()
   if (name === primary) {
     const live = await boundIndexManifest(name, items, records, boundProjects)
