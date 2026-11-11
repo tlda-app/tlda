@@ -710,7 +710,14 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         // take the second path, so a proposal could be rejected on every attempt
         // and leave no trace anywhere -- no log, no retry, no state change. That
         // silence is what made "in-app editing does nothing" cost hours to find.
-        const result = await sync.editClusterSettled({ explicitOperation: fromEdit ? 'edit' : recoveryOperation })
+        // Whatever reached here is the checkout's content, changed by a person
+        // or an agent: an edit, whether the watcher saw it happen or the
+        // startup and recovery sweeps found it afterwards. Sent as an unknown
+        // operation, the server refuses it by design, so an edit made around
+        // a restart stayed unpublished until someone edited again (2026-11-10,
+        // a 125-line deck change from 23:01 UTC reached the server at 03:18
+        // only by a manual rebuild; ~40 projects carried one).
+        const result = await sync.editClusterSettled({ explicitOperation: 'edit' })
         if (!runtimeIsActive(runtime)) return
         if (result && result.ok === false) {
           if (result.status === 'not-on-work-branch') watchBranchRefusal()
@@ -749,7 +756,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         }
         if (result?.ok) {
           cancelBranchRefusal()
-          if (result.revision) await publishProjections(item.project, result.revision, { explicitOperation: fromEdit ? 'edit' : recoveryOperation })
+          if (result.revision) await publishProjections(item.project, result.revision, { explicitOperation: 'edit' })
           await clearSyncRefusal()
           await reportDroppedDocuments(result.dropped || [])
         }
@@ -874,8 +881,17 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         recordSourceTiming('source-startup-recovery', { phase: 'start', project: item.project, bindingId: item.bindingId, revision, startedAt })
         if (!runtimeIsActive(runtime)) return runtime
         startRemotePolling()
-        const recovered = await sync.recover({ explicitOperation: recoveryOperation })
-        revision = recovered?.revision || null
+        // A refused re-send must not stop the settle below: that settle is what
+        // carries an edit made around the restart, and it was skipped whenever
+        // recover() threw, which it did on every restart for a proposal the
+        // server will never take. The refusal is still raised after it.
+        let recoverError = null
+        try {
+          const recovered = await sync.recover({ explicitOperation: recoveryOperation })
+          revision = recovered?.revision || null
+        } catch (error) {
+          recoverError = error
+        }
         if (!runtimeIsActive(runtime)) return runtime
         await refreshWatchedMembers()
         if (!runtimeIsActive(runtime)) return runtime
@@ -883,6 +899,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         // to this watcher and were never captured at localRef for recover(). The
         // ordinary settle compares trees and captures any outstanding edit.
         await settleEditCluster({ trigger: 'startup' })
+        if (recoverError) throw recoverError
         if (!runtimeIsActive(runtime)) return runtime
         if (remoteBridge) await withProjectOperation(item.project, () => remoteBridge.poll())
         outcome = 'returned'

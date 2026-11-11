@@ -20,6 +20,12 @@ async function startupScenario(t, options) {
     watch: () => Object.assign(new EventEmitter(), { close() {} }),
     log: { info() {}, warn() {}, error() {} },
     ...options,
+    // The manager reads the watched set separately from the members
+    // (e00c263cd); these stubs watch exactly their members.
+    ...(options.createProjectSync ? { createProjectSync: (...args) => {
+      const sync = options.createProjectSync(...args)
+      return { watchedMembers: () => sync.members(), ...sync }
+    } } : {}),
   })
   t.after(async () => { await manager.closeAll(); await rm(root, { recursive: true, force: true }) })
   return { root, manager }
@@ -32,11 +38,12 @@ for (const failure of [false, true]) {
   test(`throwing timing logs preserve recovery ${failure ? 'failure' : 'success'}`, async t => {
     const original = new Error('original recovery failure')
     let settled = 0, logFailures = 0
+    const operations = []
     const { root, manager } = await startupScenario(t, {
       log: { info(line) { if (line.startsWith('[source-startup-recovery] ')) { logFailures++; throw new Error('diagnostic logging failed') } }, warn() {}, error() {} },
       createProjectSync: () => ({
         ...projectSync(async () => { if (failure) throw original; return { revision: 'observed-revision' } }),
-        editClusterSettled: async () => { settled++; return { ok: true, status: 'equal-tree' } },
+        editClusterSettled: async ({ explicitOperation }) => { settled++; operations.push(explicitOperation); return { ok: true, status: 'equal-tree' } },
       }),
     })
     manager.bindSource('project', path.join(root, 'project'))
@@ -45,11 +52,13 @@ for (const failure of [false, true]) {
         assert.equal(error.errors[0].cause, original, 'the original recovery error must survive both logging failures')
         return true
       })
-      assert.equal(settled, 0)
     } else {
       await manager.sync()
-      assert.equal(settled, 1)
     }
+    // The startup settle runs whether or not the re-send was refused, and it
+    // carries what it finds as the edit it is.
+    assert.equal(settled, 1)
+    assert.deepEqual(operations, ['edit'])
     assert.equal(logFailures, 2, 'both start and end emission failures were exercised')
   })
 }
@@ -123,6 +132,7 @@ test('a stalled recovery does not prevent later watchers, while startup stays bo
         } finally { active-- }
       },
       members: async () => ['main.md'],
+      watchedMembers: async () => ['main.md'],
       editClusterSettled: async () => ({ ok: true, status: 'equal-tree' }),
     }),
     onSourceStartupWarning: warning => warnings.push(warning),

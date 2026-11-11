@@ -12,9 +12,7 @@
 // when that agent can't be identified, to the agents working on that project
 // ... The app lane gets only the defect that the cause could not be
 // identified").
-// The app lane: the one address for a defect of the system itself, and for a
-// card whose cause could not be identified.
-export const APP_LANE_AGENT = 'app-pm'
+export const UNATTRIBUTED_BUILD_CARD_AGENT = 'app-pm'
 
 //
 // A person's save is not theirs to hear about either: guidance, app section,
