@@ -758,9 +758,12 @@ function daemonTerminalInputAllowed(daemonKey) {
 
 // Each daemon's transport state, projected into its agents' rows on the way
 // out rather than written into every one of them.
-const daemonTransport = createDaemonTransport({
-  helloless: daemonKey => Object.hasOwn(serverRuntimeConfig.cloudMachines || {}, daemonKey.split(':')[0]),
-})
+// A route whose daemon key names a cloud machine: no daemon ever says hello there.
+function isCloudMachineKey(daemonKey) {
+  return Object.hasOwn(serverRuntimeConfig.cloudMachines || {}, String(daemonKey).split(':')[0])
+}
+
+const daemonTransport = createDaemonTransport({ helloless: isCloudMachineKey })
 
 function agentWithTerminalCapability(agent) {
   if (!agent) return agent
@@ -1581,20 +1584,30 @@ function sendDaemonRpcDurableAttempt(machineId, op, params = {}, opts = {}) {
   return daemonRpcSender.durable(machineId, op, params, opts)
 }
 
+// A cloud machine's route names a daemon that does not exist: the session runs
+// in Anthropic's cloud and nothing ever says hello on that key. A durable send
+// there waited for that daemon forever, so a kill of a cloud agent was "queued,
+// completion unconfirmed" and never happened (codex-test-run, 2026-11-11). It
+// is refused at once, with the reason, and not as a transient error.
+function refuseCloudMachineRpc(machineId, operation) {
+  if (!machineId || !isCloudMachineKey(machineId)) return
+  throw new Error(`${machineId} is a cloud machine and runs no daemon, so ${operation} has nothing to run it`)
+}
+
 const serverDaemonTransport = createFleetOperationTransport({
   name: 'server-daemon',
-  sendEphemeral: (operation, payload, options) =>
+  sendEphemeral: (operation, payload, options) => (refuseCloudMachineRpc(payload.machineId, operation),
     sendDaemonRpcAttempt(payload.machineId, operation, {
       ...payload.params,
       operation_id: payload.params?.operation_id || options.envelope.operation_id,
       fleet_operation: options.envelope,
-    }, options.rpcOptions),
-  sendDurable: (operation, payload, options) =>
+    }, options.rpcOptions)),
+  sendDurable: (operation, payload, options) => (refuseCloudMachineRpc(payload.machineId, operation),
     sendDaemonRpcDurableAttempt(payload.machineId, operation, {
       ...payload.params,
       operation_id: payload.params?.operation_id || options.envelope.operation_id,
       fleet_operation: options.envelope,
-    }, { ...options.rpcOptions, requestId: options.envelope.operation_id }),
+    }, { ...options.rpcOptions, requestId: options.envelope.operation_id })),
   observe: event => {
     if (event.stage === 'started') {
       fleetStore.beginTransportOperation(event.envelope)
@@ -5723,6 +5736,18 @@ app.post('/api/soft-interrupt', requireRead, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
 
+// A cloud seat has no daemon and no terminal to kill. Killing it retires the
+// identity, which stops delivery and refuses the session's next login; the
+// cloud session itself is not ended, because the server holds no call that
+// ends one, and the result says so with the session it left running.
+async function killSessionOnSeat(agent, seat) {
+  if (isCloudSeat(agent)) {
+    return { cloud_session_left_running: agent.metadata.cloud_session_id,
+      note: 'cloud seat retired; its cloud session is not ended by the server and stops on its own' }
+  }
+  return sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat))
+}
+
 app.post('/api/kill-session', requireRead, async (req, res) => {
   const { agent: agentQuery } = req.body || {}
   if (!agentQuery) return res.status(400).json({ error: 'Missing agent' })
@@ -5732,7 +5757,7 @@ app.post('/api/kill-session', requireRead, async (req, res) => {
   const seat = await agentRouteOrHttpError(res, agent)
   if (!seat) return
   try {
-    const result = await sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat))
+    const result = await killSessionOnSeat(agent, seat)
     if (result?.terminal_unresolved) {
       throw new Error(`${seat.daemon_key} has no terminal binding for ${agent.friendly_name || agent.id}; nothing was killed or retired: ${result.reason}`)
     }
@@ -10827,7 +10852,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     const { seat, error: seatError } = await agentRouteOrError(agent)
     if (!seat) { error(seatError); return }
     try {
-      const result = await sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat))
+      const result = await killSessionOnSeat(agent, seat)
       if (result?.terminal_unresolved) {
         error(`${seat.daemon_key} has no terminal binding for ${agent.friendly_name || agent.id}; nothing was killed or retired: ${result.reason}`)
         return
