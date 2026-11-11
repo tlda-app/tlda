@@ -5002,7 +5002,8 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 }
 .docview-source-row:hover { background: rgba(0,0,0,0.05); }
 .tl-theme__dark .docview-source-row:hover { background: rgba(255,255,255,0.05); }
-.docview-source-row input[type="checkbox"] {
+.docview-source-row input[type="checkbox"],
+.docview-source-row input[type="radio"] {
   margin: 0;
   cursor: pointer;
 }

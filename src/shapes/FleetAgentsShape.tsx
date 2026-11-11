@@ -18,7 +18,7 @@ import {
   type TLShapeId,
 } from 'tldraw'
 import { fleetAgentsProps } from '../../shared/shapes/fleet-panel-schema.mjs'
-import { useState, useCallback, useMemo, useRef, useEffect, memo, forwardRef, useContext, type CSSProperties } from 'react'
+import { useState, useCallback, useMemo, useRef, useEffect, useId, memo, forwardRef, useContext, type CSSProperties } from 'react'
 import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
@@ -601,6 +601,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const sortKey = view.sort
   const setSortKey = (sort: SortKey) => setPref('fleet-agents-view', { ...view, sort })
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const settingsId = useId()
   const groupOverrides = useValue('agents expanded groups', () => panelGroupOverrides.get()[shape.id] || {}, [shape.id])
   const [sortAsc, setSortAsc] = useState(false)
 
@@ -1022,23 +1023,41 @@ function FleetAgentsInner({ shape }: { shape: any }) {
         }}
       >
         <FleetPanelButtonGroup editor={editor} shape={shape}>
-          <button title="Sort and fold agents" aria-label="Sort and fold agents" aria-expanded={settingsOpen}
-            onClick={() => setSettingsOpen(open => !open)}>≡</button>
+          <button className={`fleet-layout-btn${settingsOpen ? ' active' : ''}`}
+            title={settingsOpen ? 'Back to agents' : 'Sort and fold agents'}
+            aria-label={settingsOpen ? 'Back to agents' : 'Sort and fold agents'}
+            aria-expanded={settingsOpen} aria-controls={settingsId}
+            onClick={() => setSettingsOpen(open => !open)}>{settingsOpen ? '▢' : '≡'}</button>
         </FleetPanelButtonGroup>
-        {settingsOpen && <div className="fleet-agents-view-menu" onPointerDown={stopEventPropagation}>
-          <label>Sort <select aria-label="Sort agents" value={sortKey} onChange={e => { setSortKey(e.target.value as SortKey); setSortAsc(false) }}>
-            <option value="priority">Priority</option>
-            <option value="project">Project</option>
-            <option value="contact">Contacted you recently</option>
-            <option value="active">Acted recently</option>
-            <option value="name">Name</option>
-            <option value="status">Status</option>
-          </select></label>
-          <label><input type="checkbox" checked={view.foldProjects}
-            onChange={e => setPref('fleet-agents-view', { ...view, foldProjects: e.target.checked })} /> Fold by project</label>
+        {settingsOpen && <div id={settingsId} className="docview-sources-overlay"
+          style={{ overflowY: 'auto' }} onPointerDown={stopEventPropagation}
+          onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setSettingsOpen(false) } }}>
+          <div className="docview-sources-header">
+            <span>Sort and fold</span>
+            <button className="docview-sources-back" onClick={() => setSettingsOpen(false)}>Back to agents</button>
+          </div>
+          <div role="radiogroup" aria-label="Sort agents">
+            {([
+              ['priority', 'Priority'], ['project', 'Project'], ['contact', 'Contacted you recently'],
+              ['active', 'Acted recently'], ['name', 'Name'], ['status', 'Status'],
+            ] as const).map(([value, label]) => (
+              <label key={value} className="docview-source-row">
+                <input type="radio" name={`${settingsId}-sort`} value={value} checked={sortKey === value}
+                  onChange={() => { setSortKey(value); setSortAsc(false) }} />
+                <span className="docview-source-label">{label}</span>
+              </label>
+            ))}
+          </div>
+          <label className="docview-source-row"><input type="checkbox" checked={view.foldProjects}
+            onChange={e => setPref('fleet-agents-view', { ...view, foldProjects: e.target.checked })} />
+            <span className="docview-source-label">Fold by project</span>
+          </label>
           {sortKey === 'contact' && contactError && <span role="status">Contact order unavailable: {contactError}</span>}
         </div>}
 
+        {/* Keep the roster mounted so switching views preserves its scroll position. */}
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0,
+          visibility: settingsOpen ? 'hidden' : 'visible' }}>
         {/* Header with sort toggle */}
         <div
           className="fleet-agents-header"
@@ -1247,6 +1266,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               }}
             >+</button>
           </span>
+        </div>
         </div>
       </div>
     </HTMLContainer>
