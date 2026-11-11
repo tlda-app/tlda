@@ -2252,7 +2252,7 @@ export function getFleetTools() {
           occurrence: { type: 'number', description: 'Which occurrence of the quote, when it occurs more than once (1-based; default 1).' },
           remove: { type: 'string', description: 'Instead of marking, remove the mark with this id (as returned when it was made).' },
           mark_id: { type: 'string', description: 'Change an existing mark (its status, its slide, or both) instead of making a new one.' },
-          slide_id: { type: 'string', description: 'The slide this part is about, by its section id ("spread", as deck_overview lists ids; Skip may set one with {#id}). Omit and a new mark takes the slide Skip was looking at when he sent the message. Go by what he said ("the matrix slide", "next slide") over where he was looking.' },
+          slide_id: { type: 'string', description: 'The slide this part is about, by its section id ("spread", as view({ overview: true }) lists ids; Skip may set one with {#id}). Omit and a new mark takes the slide Skip was looking at when he sent the message. Go by what he said ("the matrix slide", "next slide") over where he was looking.' },
           slide_title: { type: 'string', description: 'The slide\'s title, with slide_id.' },
           new_slide_after_id: { type: 'string', description: 'Instead of slide_id: this part asks for a slide that does not exist yet, after the slide with this id.' },
           unplaced: { type: 'boolean', description: 'This part is about no slide.' },

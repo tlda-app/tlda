@@ -140,7 +140,6 @@ export async function withCaptureRecordLock(recordPath, fn) {
 
 export function createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   configDir: CONFIG_DIR, environment, projectRoot: PROJECT_ROOT,
-  startOperationMailbox, operationMailboxStartedResult, deliverOperationMailboxCompletion,
   pinRenderedRevision = false, correlateMetadataRequests = false, noteToCaller = () => {} }) {
   // The runner waits for one of the box's capture slots and says where it
   // stands in line on stderr; the caller hears each change, not silence.
@@ -412,10 +411,7 @@ function viewUploadCache(recordPath, artifactId) {
       ...(withIdentity && { structuredContent: { project: doc, file: relFile, ...(args.version ? { version: historyVersion } : { sourceRevision }), startLine: off + 1, endLine: end, totalLines: total, hasMore: end < total || Boolean(capNote), content: body } }) };
   }
 
-  /** Captures running now, by resolved deck and exact selection: a repeat call attaches, it does not restart. */
-  const deckCapturesInFlight = new Map();
-
-  async function runDeckRead(project, args, { forView = false, info } = {}) {
+  async function runDeckRead(project, args, { info } = {}) {
     let resolved;
     try {
       resolved = await resolveDeckForRead(project, { deckFile: args?.deckFile, info, version: args?.version });
@@ -445,8 +441,6 @@ function viewUploadCache(recordPath, artifactId) {
       return { content: [{ type: 'text', text: `view: ${e.message}` }], isError: true };
     }
     const resolution = args?.resolution ?? 'full';
-    const framesDesc = selection.frames ? `frames ${selection.frames.join(',')}` : 'all fragment states';
-    const resDesc = resolution === 'full' ? 'full resolution' : `resolution ${resolution}`;
     const bridge = extractSlidesBridge(resolved.deckHtml);
     if (!bridge) {
       return { content: [{ type: 'text', text: `view: served deck "${resolved.deckFile}" carries no recognizable slides bridge; refusing unpinned capture.` }], isError: true };
@@ -523,7 +517,6 @@ function viewUploadCache(recordPath, artifactId) {
         ? { ...r, content: [{ type: 'text', text: notes.join('\n') }, ...r.content] }
         : r;
     };
-    const inFlightKey = forView ? null : JSON.stringify([project, resolved.deckFile, identity.deckBytes, wantedSlides, selection.frames || null, resolution, identity.overlaySha || null]);
     const recordPath = pointerRecordPath(CONFIG_DIR, getActiveEnvName());
     // Ready path: one manifest covering every requested (slide, frame),
     // served pinned to the artifact walked — never merged with live
@@ -564,45 +557,18 @@ function viewUploadCache(recordPath, artifactId) {
           manifest: { artifactId: reusable.artifactId, capturedAt: reusable.capturedAt, identity: reusable.identity },
           pngBytesFor: (st) => bytesByKey.get(`${st.slideIndex}:${st.frame}`),
         });
-        process.stderr.write(`[mcp] deck_read ready: ${project} slides ${wantedSlides.join(',')} (${states.length} states) in ${Date.now() - t0}ms\n`);
+        process.stderr.write(`[mcp] view ready: ${project} slides ${wantedSlides.join(',')} (${states.length} states) in ${Date.now() - t0}ms\n`);
         return withAnnotationNote({ content, uploadCache: viewUploadCache(recordPath, reusable.artifactId),
           provenance: { artifactId: reusable.artifactId, identity: reusable.identity, selection, capturedAt: reusable.capturedAt } });
       } catch (e) {
-        process.stderr.write(`[mcp] deck_read reusable artifact unusable, preparing: ${e.message}\n`);
+        process.stderr.write(`[mcp] view reusable artifact unusable, preparing: ${e.message}\n`);
       }
     }
     // Miss path: restricted classes refuse (captures persist box-locally,
-    // never to network storage); everything else prepares asynchronously.
-    // The 30s Codex tool ceiling rules out a synchronous capture here, so
-    // preparation always takes the mailbox.
+    // never to network storage).
     const refused = captureRefusal({ projectName: project, pageEntry: resolved.pageEntry });
     if (refused) return { content: [{ type: 'text', text: `view: ${refused}` }], isError: true };
-    // A repeat of the same call while its capture is still running ATTACHES to
-    // that capture: same mailbox, same receipt, nothing restarted. Measured
-    // 2026-10-21 (qa-deck-recovery, two models independently): the receipt
-    // said "repeat this call when the completion arrives", both repeated at
-    // once, each repeat started a new capture under a new mailbox id and
-    // silently discarded the running one, and both concluded the tool was
-    // broken. The failure looked like success. Keyed on the resolved deck and
-    // the exact selection, which is what the capture is keyed on.
-    const inFlight = inFlightKey ? deckCapturesInFlight.get(inFlightKey) : null;
-    if (inFlight) {
-      return operationMailboxStartedResult(inFlight.mailbox, {
-        extra: `project: ${project}\nselection: slides ${wantedSlides.join(',')} (${framesDesc}, ${resDesc})\nThis capture is already running (started ${Math.round((Date.now() - inFlight.startedAt) / 1000)} s ago) and this call attached to it; nothing was restarted. Do not call again until its completion message arrives in chat; that message says when to repeat this call to read the images.`,
-      });
-    }
-    const mailbox = forView ? null : startOperationMailbox('deck-capture', {
-      label: `${project} slides ${wantedSlides.join(',')} (${framesDesc}, ${resDesc})`,
-      project,
-      slides: wantedSlides,
-      frames: selection.frames,
-      resolution,
-    });
-    if (!forView && !mailbox) {
-      return { content: [{ type: 'text', text: 'view: no active agent; mailbox preparation unavailable.' }], isError: true };
-    }
     const startedAt = Date.now();
-    if (inFlightKey) deckCapturesInFlight.set(inFlightKey, { mailbox, startedAt, identity });
     const selectionSpec = wantedSlides.join(',');
     const fragmentsSpec = selection.frames ? selection.frames.join(',') : null;
     const preparation = (async () => {
@@ -638,8 +604,7 @@ function viewUploadCache(recordPath, artifactId) {
                 for (const st of cachedStates) {
                   bytesByKey.set(`${st.slideIndex}:${st.frame}`, readDeckPngBytes(lockedReusable, st));
                 }
-                if (forView) {
-                  return withAnnotationNote({
+                return withAnnotationNote({
                     ...assembleDeckReadBlocks({
                       states: cachedStates,
                       manifest: { artifactId: lockedReusable.artifactId, capturedAt: lockedReusable.capturedAt, identity: lockedReusable.identity },
@@ -648,20 +613,6 @@ function viewUploadCache(recordPath, artifactId) {
                     uploadCache: viewUploadCache(recordPath, lockedReusable.artifactId),
                     provenance: { artifactId: lockedReusable.artifactId, identity: lockedReusable.identity, selection, capturedAt: lockedReusable.capturedAt },
                   });
-                }
-                const cachedBytes = cachedStates.reduce((n, st) => n + (st.pngBytes || 0), 0);
-                const kb = Math.round(cachedBytes / 1024);
-                const coldSec = Math.round((Date.now() - startedAt) / 1000);
-                deliverOperationMailboxCompletion(mailbox, 'completed', {
-                  label: `${project} slides ${selectionSpec} (${framesDesc}, ${resDesc})`,
-                  doc: project,
-                  artifactId: lockedReusable.artifactId,
-                  states: cachedStates.length,
-                  bytes: cachedBytes,
-                  coldMs: Date.now() - startedAt,
-                  message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${cachedStates.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same view call (same resolution) to receive the images.`,
-                });
-                return;
               }
             } catch {
               // Fall through to fresh capture when cached bytes are unreadable
@@ -867,39 +818,14 @@ function viewUploadCache(recordPath, artifactId) {
         return record;
         });
         const newBytes = result.states.reduce((n, st) => n + (st.pngBytes || 0), 0);
-        if (forView) {
-          const entry = record.captures[artifactId];
-          return withAnnotationNote({ ...assembleDeckReadBlocks({ states: result.states,
-            manifest: { artifactId, capturedAt, identity: result.identity },
-            pngBytesFor: st => readDeckPngBytes(entry, st) }),
-            uploadCache: viewUploadCache(recordPath, artifactId),
-            provenance: { artifactId, identity: result.identity, selection, capturedAt } });
-        }
-        const coldSec = Math.round((Date.now() - startedAt) / 1000);
-        const kb = Math.round(newBytes / 1024);
-        // Ready announcement, not pixels: the completion says what is ready
-        // and names the exact re-call; the images arrive via that deck_read
-        // as direct blocks, which keeps range completeness independent of
-        // thread hydration caps. No thumbnail substitute for full states.
-        // Counts describe this preparation, not the merged artifact total.
-        deliverOperationMailboxCompletion(mailbox, 'completed', {
-          label: `${project} slides ${selectionSpec} (${framesDesc}, ${resDesc})`,
-          doc: project,
-          artifactId,
-          states: result.states.length,
-          bytes: newBytes,
-          coldMs: Date.now() - startedAt,
-          message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${result.states.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same view call (same resolution) to receive the images.`,
-        });
+        const entry = record.captures[artifactId];
+        return withAnnotationNote({ ...assembleDeckReadBlocks({ states: result.states,
+          manifest: { artifactId, capturedAt, identity: result.identity },
+          pngBytesFor: st => readDeckPngBytes(entry, st) }),
+          uploadCache: viewUploadCache(recordPath, artifactId),
+          provenance: { artifactId, identity: result.identity, selection, capturedAt } });
         }, { key: artifactIdFor(identity).slice(0, 16), owner: { agent: process.env.FLEET_ID || null, project, slides: selectionSpec } });
-      } catch (e) {
-        if (forView) throw e;
-        deliverOperationMailboxCompletion(mailbox, 'failed', {
-          label: `${project} slides ${selectionSpec} (${framesDesc}, ${resDesc})`,
-          error: e.message || String(e),
-        });
       } finally {
-        if (inFlightKey && deckCapturesInFlight.get(inFlightKey)?.mailbox === mailbox) deckCapturesInFlight.delete(inFlightKey);
         if (tmpDir) {
           try {
             fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -909,10 +835,7 @@ function viewUploadCache(recordPath, artifactId) {
         }
       }
     })();
-    if (forView) return preparation;
-    return operationMailboxStartedResult(mailbox, {
-      extra: `project: ${project}\nselection: slides ${selectionSpec} (${framesDesc}, ${resDesc})\nThe capture is running. Do not call again until its completion message arrives in chat; a repeat call before then attaches to this capture and starts nothing new. The completion message says when to repeat this call to read the images.`,
-    });
+    return preparation;
   }
 
   async function runView(args) {
@@ -958,7 +881,7 @@ function viewUploadCache(recordPath, artifactId) {
         const hint = htmlEntries.length ? '; it has served HTML pages — select those with lines or heading' : '';
         return withMetadataRequestId({ content: [{ type: 'text', text: `view: project "${project}" has no slides deck page${hint}.` }], isError: true });
       }
-      const result = await runDeckRead(project, { ...args, deckFile: args?.file ?? args?.deckFile }, { forView: true, info });
+      const result = await runDeckRead(project, { ...args, deckFile: args?.file ?? args?.deckFile }, { info });
       return withMetadataRequestId(result);
     }
 

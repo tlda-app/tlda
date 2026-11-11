@@ -104,7 +104,7 @@ chat_mark(message_id: 9800804, quote: "exact words", status: "live")
 
 ### Tie a mark to a slide
 
-For a deck, add `slide_id` (the section id `deck_overview` lists, such as
+For a deck, add `slide_id` (the section id `view({ overview: true })` lists, such as
 `estimating-it`) and, when the deck is not the one Skip was viewing, `deck`.
 `slide_title` names the slide; `new_slide_after_id` says the part asks for a slide
 that does not exist yet; `unplaced: true` says the part is about no slide. Without

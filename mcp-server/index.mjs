@@ -2327,41 +2327,9 @@ const listTools = () => ({
         required: ['project'],
       },
     },
-    {
-      name: 'deck_overview',
-      description: 'Lightweight ordered index of a slide deck for navigation: slide numbers, titles, fragment counts with stable per-frame refs, stable ids, slide-level QMD source lines, and prepared capture refs when available. No images, no browser. Use the exact titles/ids/refs it returns to select deck_read calls.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          project: { type: 'string', description: 'Deck project name.' },
-          deckFile: { type: 'string', description: 'Built deck filename, when the project holds more than one eligible deck (the ambiguity error lists them).' },
-          resolution: { type: 'string', description: 'Capture resolution the prepared refs describe: "full" (default, 1400px) or "half" (700px, cheaper to read).' },
-        },
-        required: ['project'],
-      },
-    },
-    {
-      name: 'deck_read',
-      description: 'Read deck slides as ordered text and complete slide images: each requested fragment state arrives with its QMD source location, visible slide image, and visible text. Ordinary reads require exactly one range, title, or slideId; fragments optionally narrows to 1-based frame numbers within each selected slide and otherwise includes all states. A new or changed ordinary read starts async preparation; its completion arrives in chat, then repeat the same call for the images.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          project: { type: 'string', description: 'Deck project name.' },
-          range: { type: 'string', description: '1-based slide selection, e.g. "2-4" or "1-3,5".' },
-          title: { type: 'string', description: 'Exact slide title (must match uniquely).' },
-          slideId: { type: 'string', description: 'Exact nonempty slide section id (must match uniquely).' },
-          fragments: { type: 'string', description: '1-based frame selection within each selected slide, e.g. "1-2"; omit for all states.' },
-          deckFile: { type: 'string', description: 'Built deck filename, when the project holds more than one eligible deck (the ambiguity error lists them).' },
-          resolution: { type: 'string', description: 'Capture resolution for the images: "full" (default, 1400px) or "half" (700px, cheaper to read); repeat the same value on the re-call.' },
-        },
-        required: ['project'],
-      },
-    },
     VIEW_TOOL,
     ...getFleetTools(),
   ].filter(tool => ![
-    'deck_overview',
-    'deck_read',
     'reply_note',
     'draw_arrow',
     'set_understanding',
@@ -2526,15 +2494,13 @@ function formatStrokeResult(r, projectName, prefix, entry, agent) {
 }
 
 // ---- Deck reading: multimodal deck access over normal MCP ----
-// deck_overview serves the slide index (titles, fragment counts + refs,
-// stable ids, slide-level source lines, prepared capture refs) from the
-// served deck bytes — no capture, no browser. deck_read serves complete
-// per-fragment-state slide images plus pinned text from a captured artifact,
-// preparing one asynchronously on a miss. Capture runs the existing client
-// walk headless (cli/lib/deck-capture drives it; the walk stays the single
-// state enumerator); PNGs stay box-local under the artifact dir, and a
-// box-local pointer record maps artifact identity to manifests (reuse is
-// same-box by construction; nothing reaches network storage).
+// view({ overview: true }) serves the slide index (titles, fragment counts +
+// refs, stable ids, slide-level source lines, prepared capture refs) from the
+// served deck bytes, with no capture and no browser. view with a slide
+// selection serves per-fragment-state slide images plus pinned text: the
+// client walk runs in a viewer's window, else headless (cli/lib/deck-capture);
+// PNGs stay box-local under the artifact dir, and a box-local pointer record
+// maps artifact identity to manifests.
 
 // Capture geometry comes from the request's named resolution
 // (resolveCaptureOpts in ./lib/deck-capture.mjs; default full), never from a
@@ -2575,8 +2541,6 @@ const TOOLS_NEEDING_BUILD = new Set([
   'viewer', 'annotations',
   'draw',
   'ref',
-  'deck_overview',
-  'deck_read',
   'view',
 ]);
 
@@ -2584,9 +2548,8 @@ const TOOLS_NEEDING_BUILD = new Set([
 
 const documentReader = createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   configDir: CONFIG_DIR, environment: getActiveEnvName, projectRoot: INVOKED_PROJECT_ROOT,
-  startOperationMailbox, operationMailboxStartedResult, deliverOperationMailboxCompletion,
   correlateMetadataRequests: true, noteToCaller: noteToActiveAgent });
-const { resolveDeckForRead, runDeckRead } = documentReader;
+const { resolveDeckForRead } = documentReader;
 
 server.setRequestHandler(CallToolRequestSchema, (request) => {
   // Proof the harness is running turns, which is what queued-mail announcement
@@ -3517,9 +3480,9 @@ const handleToolWithOutput = withToolOutput(async (request) => {
     return { content: [{ type: 'text', text: `Preamble set to document "${doc}"${vnote} — ${count} macro(s) available. Your chat math and source-edit activity now render with ${doc}'s preamble; outgoing chat math is also linted with it. Physics-package commands are always available too.` }] };
   }
 
-  if (name === 'deck_overview' || (name === 'view' && args?.overview === true)) {
+  if (name === 'view' && args?.overview === true) {
     const project = args?.project;
-    if (!project) return { content: [{ type: 'text', text: 'deck_overview: `project` is required.' }], isError: true };
+    if (!project) return { content: [{ type: 'text', text: 'view: `project` is required.' }], isError: true };
     let resolved;
     try {
       resolved = await resolveDeckForRead(project, { deckFile: args?.file ?? args?.deckFile });
@@ -3528,7 +3491,7 @@ const handleToolWithOutput = withToolOutput(async (request) => {
     }
     // Prepared capture refs, when this box holds a reusable artifact for the
     // CURRENT served bytes. Best-effort: overview is navigation and never
-    // fails on identity or store reads; deck_read re-resolves honestly.
+    // fails on identity or store reads; a capture re-resolves honestly.
     // `resolution` selects which capture the refs describe (default full);
     // `prepared` keeps its exact shape for that resolution, and
     // `preparedByResolution` shows every named resolution alongside, so
@@ -3537,7 +3500,7 @@ const handleToolWithOutput = withToolOutput(async (request) => {
     try {
       captureOpts = resolveCaptureOpts(args?.resolution);
     } catch (e) {
-      return { content: [{ type: 'text', text: `deck_overview: ${e.message}` }], isError: true };
+      return { content: [{ type: 'text', text: `view: ${e.message}` }], isError: true };
     }
     const resolution = args?.resolution ?? 'full';
     let prepared = null;
@@ -3634,15 +3597,6 @@ const handleToolWithOutput = withToolOutput(async (request) => {
   // the same path rather than a second implementation. It returns the
   // captured bytes, plus provenance and content-keyed upload
   // reuse for view's asynchronous completion.
-
-  if (name === 'deck_read') {
-    const project = args?.project;
-    if (!project) return { content: [{ type: 'text', text: `${name}: \`project\` is required.` }], isError: true };
-    const result = await runDeckRead(project, { ...args, deckFile: args?.file ?? args?.deckFile });
-    delete result.uploadCache;
-    delete result.provenance;
-    return result;
-  }
 
   // ---- view: one agent-focused view over a document's rendered content ----
   //

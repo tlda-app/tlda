@@ -113,7 +113,7 @@ export function parseSlideRange(spec, label = 'slide') {
 /**
  * Stable fragment reference for one rendered state: the slide's section id
  * when it has one, else its slide number — plus the 1-based frame. Overview
- * advertises these; deck_read headers echo them, so a state can be named
+ * advertises these; view headers echo them, so a state can be named
  * across calls without re-describing it.
  */
 export function fragmentRef({ slideIndex, slideId, frame }) {
@@ -285,7 +285,7 @@ export function captureRefusal({ projectName, pageEntry }) {
 }
 
 /**
- * Resolve a deck_read selection against overview slides. Exactly one of
+ * Resolve a view selection against overview slides. Exactly one of
  * range (1-based "1-3,5"), title (exact), or slideId selects slides; the
  * optional fragments modifier ("1-3,5", same syntax) selects 1-based frames
  * within each selected slide, defaulting to all states. Titles and ids must
@@ -352,7 +352,7 @@ export function resolveSelection(slides, { range, title, slideId, fragments } = 
 }
 
 /**
- * Per-image byte ceiling for deck_read image blocks: the same 10MB the
+ * Per-image byte ceiling for view image blocks: the same 10MB the
  * photo-slot path enforces per image. A complete slide PNG at deck
  * resolution is far smaller; exceeding it signals a capture fault (wrong
  * viewport, unbounded slide), so assembly throws naming the state instead
