@@ -29,7 +29,8 @@ The owner is not chosen by request content. Other owners cannot enroll through
 this policy. Missing/invalid bearer, malformed selector, conflicting explicit
 thread, inactive template or exhausted cap fails closed.
 
-On an otherwise valid authenticated MCP request carrying a new selector, the
+On an otherwise valid authenticated MCP request carrying a new selector and an
+account (`_meta["openai/subject"]`, below) that holds no label yet, the
 existing fleet SQLite worker atomically creates one `chatgpt-<24 hex digest>`
 agent. The digest includes namespace, owner and the full selector digest. Its
 canonical mandatory direct/group delivery subscriptions are seeded in the same
@@ -50,8 +51,13 @@ conversation of that account reaches the same recipient, with the same route
 key, inbox and subscriptions. The account is caller-supplied and unverified,
 exactly like `openai/session`; the bearer still authorizes the owner, and a
 bearer holder can still select any label. Conversations of one account that are
-open at the same time share that one inbox. A call without `openai/subject`
-selects by conversation as before. `hosted_binding` reports
+open at the same time share that one inbox. A label is created only for an
+account that has none. A call without `openai/subject` creates no agent: it
+reaches a label its conversation already has (a configured member, or one
+enrolled before accounts were recorded), and is otherwise refused with HTTP 403
+and a JSON-RPC error (`data.rejection: "missing-account"`) whose message names
+the missing field and what to do. Discovery and `tools/list` without it work as
+before and create nothing. `hosted_binding` reports
 `account_fingerprint` when the label has an account.
 
 A label enrolled before accounts were recorded adopts the account of its own

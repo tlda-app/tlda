@@ -7,7 +7,7 @@ import { after, test } from 'node:test'
 import express from 'express'
 import { createHostedEvents, HOSTED_EVENT_NAME, MCP_VERSION } from './hosted-events.mjs'
 import { createHostedEventsRouter } from '../routes/hosted-events.mjs'
-import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
+import { ownerLabelDigest, ownerLabelRecipientId, validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 import { moveOwnerLabelAccount } from '../../scripts/hosted-owner-label-account.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'tlda-openai-routing-'))
@@ -25,6 +25,18 @@ const config = () => ({ namespace: 'openai-test', callbackOrigins: ['https://cal
 const enableLabels = c => { c.ownerLabelEnrollment = { enabled: true, templateRecipientId: 'fleet:pm', maxMembers: 3 } }
 const eventParams = (recipient, path = recipient) => ({ name: HOSTED_EVENT_NAME, arguments: { recipient_id: `fleet:${recipient}` },
   delivery: { mode: 'webhook', url: `https://callback.example/${path}`, secret: 'whsec_' + Buffer.alloc(32, 3).toString('base64') }, ttlMs: 60000 })
+
+// A label enrolled before accounts were recorded, as an older deployment's
+// store holds it; no request can make one now. The service restores it.
+async function legacyLabel(f, conversation) {
+  const selectorHash = hash(conversation)
+  const label = await f.store.resolveHostedOwnerLabel({ namespace: f.config.namespace, owner: 'test-owner', selectorHash,
+    recipientId: ownerLabelRecipientId(f.config.namespace, 'test-owner', selectorHash),
+    template: f.config.bindings.find(row => row.recipientId === f.config.ownerLabelEnrollment.templateRecipientId),
+    maxMembers: f.config.ownerLabelEnrollment.maxMembers ?? 50 })
+  await f.service.rehydrate()
+  return { recipient_id: label.recipientId, hosted_thread_id: `owner-label-${ownerLabelDigest(f.config.namespace, 'test-owner', selectorHash)}` }
+}
 
 async function setup(t, customize = () => {}) {
   const store = new FleetStore(join(root, randomBytes(6).toString('hex') + '.db'), { taskDoc: false })
@@ -60,7 +72,10 @@ async function setup(t, customize = () => {}) {
       'io.modelcontextprotocol/protocolVersion': MCP_VERSION,
       'io.modelcontextprotocol/clientInfo': { name: 'isolated-http-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {},
       ...(conversation !== undefined ? { 'openai/session': conversation } : {}),
-      ...(subject !== undefined ? { 'openai/subject': subject } : {}),
+      // A ChatGPT client sends its account with every call. Unless a test names
+      // one (or null, for none), each conversation stands for its own account.
+      ...((subject === undefined && typeof conversation === 'string') ? { 'openai/subject': 'account-of-' + conversation }
+        : (subject !== undefined && subject !== null) ? { 'openai/subject': subject } : {}),
     } } }) })
     return { status: response.status, headers: response.headers, body: await response.json() }
   }
@@ -148,7 +163,7 @@ test('restart reuses persisted labels; death tombstone survives revival and cons
   t.after(() => reopened.close())
   const service = createHostedEvents(f.config, { fleetStore: reopened, environment: f.environment })
   const resolve = async () => service.resolveRequest(await service.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN), undefined,
-    'tools/call', { _meta: { 'openai/session': 'restart-label' } })
+    'tools/call', { _meta: { 'openai/session': 'restart-label', 'openai/subject': 'account-of-restart-label' } })
   const selected = await resolve()
   assert.equal(selected.binding.recipientId, first.recipient_id)
   assert.equal(selected.binding.hostedThreadId, first.hosted_thread_id)
@@ -191,7 +206,7 @@ test('dead-agent upsert also tombstones the exact selector without blocking a fr
   const agent = await f.store.getAgent(first.recipient_id)
   await f.store.upsertAgent({ ...agent, dead: true })
   await f.store.upsertAgent({ ...agent, dead: false })
-  assert.equal((await f.call('hosted_binding', {}, { conversation: 'removed-label' })).status, 403)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'removed-label', subject: null })).status, 403)
   assert.equal((await f.call('hosted_binding', {}, { conversation: 'fresh-after-removal' })).status, 200)
 })
 
@@ -524,19 +539,26 @@ test('two conversations of one ChatGPT account reach one owner label', async t =
   // Counterfactuals: another account, and conversations with no account, stay apart.
   const other = await bind('account-conversation-3', 'account-b')
   assert.notEqual(other.recipient_id, first.recipient_id)
-  const bare1 = await bind('bare-conversation-1'), bare2 = await bind('bare-conversation-2')
-  assert.notEqual(bare1.recipient_id, bare2.recipient_id)
-  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 4)
+  // A conversation without an account creates no agent: it is refused, saying why.
+  for (const conversation of ['bare-conversation-1', 'bare-conversation-2']) {
+    const refused = await f.call('hosted_binding', {}, { conversation, subject: null })
+    assert.equal(refused.status, 403)
+    assert.equal(refused.body.error.data.rejection, 'missing-account')
+    assert.match(refused.body.error.message, /openai\/subject/)
+  }
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 2)
 
-  // A conversation enrolled before accounts were recorded adopts its account
-  // on its own next call; that account's other conversations then reach it.
-  const legacy = bare1
+  // A conversation enrolled before accounts were recorded still resolves by
+  // its conversation, and adopts its account on its own next call that has one;
+  // that account's other conversations then reach it.
+  const legacy = await legacyLabel(f, 'bare-conversation-1')
+  assert.equal((await bind('bare-conversation-1', null)).recipient_id, legacy.recipient_id)
   assert.equal((await bind('bare-conversation-1', 'account-c')).recipient_id, legacy.recipient_id)
   assert.equal((await bind('later-conversation', 'account-c')).recipient_id, legacy.recipient_id)
   // A conversation already tied to one account cannot be claimed by another.
   const refused = await f.call('hosted_binding', {}, { conversation: 'bare-conversation-1', subject: 'account-d' })
   assert.equal(refused.status, 403)
-  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 4)
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 3)
 
   // After a restart and its restore, an account reaches its label from a
   // conversation the new process never saw, with the label's own route key.
@@ -554,7 +576,7 @@ test('two conversations of one ChatGPT account reach one owner label', async t =
 test('an account moves to an older label: dry run, apply, then restart', async t => {
   const f = await setup(t, c => { enableLabels(c); c.ownerLabelEnrollment.maxMembers = 10 })
   const bind = async (conversation, subject) => (await f.call('hosted_binding', {}, { conversation, subject })).body.result.structuredContent
-  const old = await bind('old-conversation')                    // enrolled before accounts were recorded
+  const old = await legacyLabel(f, 'old-conversation')          // enrolled before accounts were recorded
   const current = await bind('new-conversation', 'the-account') // the account's current label
   assert.notEqual(current.recipient_id, old.recipient_id)
   const move = apply => moveOwnerLabelAccount(f.store.db, { namespace: 'openai-test', from: current.recipient_id, to: old.recipient_id, apply })
@@ -606,7 +628,7 @@ test('a dead or revoked label never locks its account out', async t => {
   assert.equal((await bind('dot-conversation', 'skip-account')).recipient_id, third.recipient_id)
 
   // Counterfactual: without an account, a dead conversation stays refused.
-  assert.equal((await f.call('hosted_binding', {}, { conversation: 'dot-conversation' })).status, 403)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'dot-conversation', subject: null })).status, 403)
 
   // A restarted server rebuilds the fresh labels from the store and reaches the live one.
   const restarted = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
@@ -662,4 +684,47 @@ test('owner-label enrollment works through the worker-backed store the server ru
   const restarted = createHostedEvents(selected, { fleetStore: store, environment, sendChat: async () => ({ ok: true }) })
   await restarted.rehydrate()
   for (const id of [fromSame.recipientId, fromOther.recipientId]) assert.equal(restarted.configured(id), true, id)
+})
+
+test('through the worker store, a label is created only for an account that has none', async t => {
+  const store = new FleetStoreClient(join(root, randomBytes(6).toString('hex') + '.db'), { taskDoc: false })
+  await store.ready(); t.after(() => store.close())
+  const selected = config(); enableLabels(selected); selected.ownerLabelEnrollment.maxMembers = 10
+  const environment = { OWNER_TOKEN: randomBytes(32).toString('hex'), OTHER_TOKEN: randomBytes(32).toString('hex') }
+  for (const id of [...selected.bindings.map(row => row.recipientId), 'fleet:peer']) {
+    await store.upsertAgent({ id, friendly_name: id.slice(6), human: false, dead: false })
+  }
+  const service = createHostedEvents(selected, { fleetStore: store, environment, sendChat: async () => ({ ok: true }) })
+  const app = express(); app.use(createHostedEventsRouter(service, { ready: service.rehydrate() }))
+  const server = app.listen(0, '127.0.0.1'); await new Promise(done => server.once('listening', done))
+  t.after(async () => { server.closeAllConnections(); await new Promise(done => server.close(done)) })
+  const rpc = async (method, params, meta) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/mcp/hosted`, { method: 'POST', headers: {
+      authorization: 'Bearer ' + environment.OWNER_TOKEN, 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': method,
+      ...(method === 'tools/call' ? { 'mcp-name': params.name } : {}) },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 7, method, params: { ...params, _meta: { 'io.modelcontextprotocol/protocolVersion': MCP_VERSION,
+        'io.modelcontextprotocol/clientInfo': { name: 'worker-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {}, ...meta } } }) })
+    return { status: response.status, body: await response.json() }
+  }
+  const labels = async () => (await store.listHostedOwnerLabels(selected.namespace)).length
+
+  // No account: refused with what was missing and what to do, and no agent.
+  const refused = await rpc('tools/call', { name: 'hosted_binding', arguments: {} }, { 'openai/session': 'no-account-conversation' })
+  assert.equal(refused.status, 403)
+  assert.equal(refused.body.id, 7)
+  assert.equal(refused.body.error.data.rejection, 'missing-account')
+  assert.match(refused.body.error.message, /no ChatGPT account.*openai\/subject.*creates none/s)
+  assert.equal(await labels(), 0)
+  // Discovery without an account still works and still creates nothing.
+  assert.equal((await rpc('tools/list', {}, { 'openai/session': 'no-account-conversation' })).status, 200)
+  assert.equal(await labels(), 0)
+
+  // With the account: the first call enrolls; every later conversation reaches it.
+  const first = await rpc('tools/call', { name: 'hosted_binding', arguments: {} }, { 'openai/session': 'conversation-1', 'openai/subject': 'the-account' })
+  assert.equal(first.status, 200)
+  for (const conversation of ['conversation-2', 'conversation-3']) {
+    const again = await rpc('tools/call', { name: 'hosted_binding', arguments: {} }, { 'openai/session': conversation, 'openai/subject': 'the-account' })
+    assert.equal(again.body.result.structuredContent.recipient_id, first.body.result.structuredContent.recipient_id)
+  }
+  assert.equal(await labels(), 1)
 })

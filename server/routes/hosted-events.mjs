@@ -111,11 +111,19 @@ export function createHostedEventsRouter(service, { observe, ready = null, appSu
       if (meta[META + 'protocolVersion'] !== MCP_VERSION) throw rpcError(-32022, 'Unsupported protocol version', { supported: [MCP_VERSION], requested: meta[META + 'protocolVersion'] })
       const info = meta[META + 'clientInfo']
       if (!object(info) || typeof info.name !== 'string' || !info.name || typeof info.version !== 'string' || !info.version || !object(meta[META + 'clientCapabilities'])) throw rpcError(-32602, 'Required MCP client metadata is missing')
-      const selected = await service.resolveRequest(owner, headerValue(req.headers['x-tlda-hosted-thread']), body.method, params, noteDenial)
+      let rejection = null
+      const selected = await service.resolveRequest(owner, headerValue(req.headers['x-tlda-hosted-thread']), body.method, params,
+        observation => { rejection = observation.rejection; noteDenial(observation) })
       // The bearer authenticated an owner; the refusal is of the selected
       // recipient or selector, not of the credential. A 401 here tells an MCP
       // client its credential is bad and sends it to re-authenticate -- which
       // a static-bearer connection cannot do -- so this is 403.
+      // A request without its ChatGPT account is the one refusal the caller
+      // can act on, and the answer is shown on the ChatGPT side: say what was
+      // missing and what to do. Every other refusal stays generic.
+      if (!selected && rejection === 'missing-account') return res.status(403).json({ jsonrpc: '2.0', id, error: { code: -32001,
+        message: 'This request carries no ChatGPT account (_meta["openai/subject"]). tlda gives a ChatGPT account one agent and creates none for a request without one. Make the request from a ChatGPT client that sends openai/subject, or from a conversation already linked to tlda.',
+        data: { rejection: 'missing-account', missing: '_meta["openai/subject"]' } } })
       if (!selected) return res.status(403).json({ error: 'Forbidden hosted recipient' })
       const { binding, discoveryBindings, fingerprint } = selected
       if (observe && binding) {

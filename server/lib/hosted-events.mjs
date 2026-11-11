@@ -154,10 +154,14 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       }
       // The bearer authorizes the owner, NOT the asserted selector. Enrollment
       // creates an explicitly unverified owner-controlled label with no extra scope.
-      if (hasSession && fingerprint && !conversation && labelTemplate
+      // A label is created only for an ACCOUNT that has none: a call without
+      // openai/subject reaches a label it already has, or none, and never makes
+      // an agent, since one empty agent per conversation is the defect.
+      const enrolls = hasSession && fingerprint && !conversation && labelTemplate
         && holders.some(value => value.recipientId === labelTemplate.recipientId)
         && !thread && !['server/discover', 'tools/list', 'events/subscribe', 'events/unsubscribe'].includes(method)
-        && await allowed(bindings.get(labelTemplate.recipientId))) {
+      if (enrolls && !account) return deny('missing-account')
+      if (enrolls && await allowed(bindings.get(labelTemplate.recipientId))) {
         const owner = labelTemplate.openaiCloud.owner
         const labelDigest = ownerLabelDigest(config.namespace, owner, fingerprint)
         const recipientId = ownerLabelRecipientId(config.namespace, owner, fingerprint)
