@@ -28,7 +28,7 @@ test('a tool call ingests one row: started records are dropped, the terminal car
   assert.deepEqual(completed.blocks[0], {
     type: 'tool_use',
     name: 'Read',
-    input: { file_path: 'AGENTS.md' },
+    input: { path: 'AGENTS.md' },
     id: 'call-1',
     status: 'completed',
     correlationId: 'call-1',

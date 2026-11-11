@@ -2,7 +2,6 @@
 // internal event shape consumed by the shared JSONL activity extractor.
 
 import { editOperation, textChange } from './edit-operation.mjs'
-import { activityResult } from '../shared/activity-result.mjs'
 import { extractIdentityFromText } from './daemon-jsonl-hot-path.mjs'
 
 const NATIVE_NAME_MAP = {
@@ -10,7 +9,6 @@ const NATIVE_NAME_MAP = {
   bash_input: 'BashOutput',
   edit_file: 'Edit',
   read_file: 'Read',
-  read_skill: 'Skill',
   search: 'Grep',
   write_file: 'Write',
 }
@@ -34,13 +32,7 @@ function parseArgs(value) {
 
 function normalizeInput(name, input, id) {
   if (!input || typeof input !== 'object') return {}
-  // The shell row leads with the agent's own description of the call; without
-  // it every one of the 1,674 bash calls in the catalogue read as bare commands.
-  if (name === 'bash' && input.command != null) {
-    const out = { command: input.command }
-    if (input.description != null) out.description = input.description
-    return out
-  }
+  if (name === 'bash' && input.command != null) return { command: input.command }
   if (name === 'bash_input') {
     return {
       session: input.session_id ?? input.sessionId ?? 'unknown',
@@ -49,143 +41,22 @@ function normalizeInput(name, input, id) {
         : (input.input == null || input.input === '' ? 'wait for output' : `send ${JSON.stringify(input.input)}`),
     }
   }
-  // The Edit triple the diff card draws. The muse-native keys are renamed away
-  // so the card shows one file and one diff, not both vocabularies; the
-  // edit_operation hashes stay for edit attribution (the renderer keeps them
-  // out of every argument view).
-  if (name === 'edit_file') {
+  if (name === 'edit_file' || name === 'write_file') {
     const filePath = input.path ?? input.file_path
     if (filePath == null) return input
-    const before = input.find || ''
-    const after = input.replace || ''
-    return {
-      file_path: filePath,
-      old_string: before,
-      new_string: after,
-      edit_operation: editOperation(name, id, [filePath], [textChange(filePath, before, after)]),
-    }
-  }
-  if (name === 'write_file') {
-    const filePath = input.path ?? input.file_path
-    if (filePath == null) return input
+    const before = name === 'edit_file' ? (input.find || '') : ''
+    const after = name === 'edit_file' ? (input.replace || '') : (input.content || '')
     return {
       ...input,
       file_path: filePath,
-      edit_operation: editOperation(name, id, [filePath], [textChange(filePath, '', input.content || '')]),
+      edit_operation: editOperation(name, id, [filePath], [textChange(filePath, before, after)]),
     }
-  }
-  if (name === 'read_file') {
-    const filePath = input.file_path ?? input.path
-    if (filePath == null) return input
-    const { path: _dropped, ...rest } = input
-    return { ...rest, file_path: filePath }
-  }
-  // The Skill card reads input.skill; the read_skill argument is `name`.
-  if (name === 'read_skill') {
-    if (input.name == null) return input
-    return { skill: input.name }
-  }
-  // The search card reads the singular `path`; muse passes `paths`.
-  if (name === 'search') {
-    if (!Array.isArray(input.paths) || input.paths.length === 0 || input.path != null) return input
-    const { paths, ...rest } = input
-    return { ...rest, path: paths.map(String).join(', ') }
   }
   return input
 }
 
-// A bash result is JSON {exit_code, output, ...}: exit 0 is the row's outcome
-// line, a non-zero exit is its failure. Anything unparseable carries no digest
-// rather than a wrong one.
-function bashExitOf(text) {
-  if (!text) return null
-  let parsed
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    return null
-  }
-  if (!parsed || typeof parsed !== 'object' || !Number.isFinite(Number(parsed.exit_code))) return null
-  const output = String(parsed.output ?? '').split('\n').map(line => line.trim()).find(Boolean) || ''
-  return { code: Number(parsed.exit_code), output }
-}
-
-// A read result prefixes every line `N|`: the first and last numbers are the
-// range. The end is the file's own end unless the result says more lines follow.
-function readRangeOf(file, text) {
-  if (file == null) return null
-  const read = { file: String(file) }
-  let start = null, end = null
-  for (const match of String(text || '').matchAll(/^(\d+)\|/gm)) {
-    const n = Number(match[1])
-    if (start == null) start = n
-    end = n
-  }
-  if (start == null) return read
-  read.start = start
-  read.end = end
-  if (!/\(more lines below\)/.test(String(text || ''))) read.total = end
-  return read
-}
-
-// The digest of what one call did, per shared/activity-result.mjs. Terminal
-// facts (the failure reason) ride the terminal row; result-text facts (a shell
-// exit, a read's lines) join on the completion the result batch releases.
-function museResultForCall({ name, input, reason, text }) {
-  let error = reason || null
-  let line = null
-  let read = null
-  if (name === 'bash' && text != null) {
-    const exit = bashExitOf(text)
-    if (exit) {
-      if (exit.code === 0) {
-        if (!error) line = 'exit 0'
-      } else if (!error) {
-        error = exit.output ? `exit ${exit.code}: ${exit.output}` : `exit ${exit.code}`
-      }
-    }
-  } else if (name === 'read_file' && text != null) {
-    read = readRangeOf(input?.file_path ?? input?.path, text)
-  }
-  return activityResult({ error, line, read })
-}
-
-// Whether the result text says anything the terminal row does not already: a
-// parsed shell exit, or a read's numbered lines. Other calls' completions would
-// only repeat the terminal row, so no second row is emitted for them.
-function completionSaysMore(name, input, reason, text) {
-  if (name === 'bash') return reason == null && bashExitOf(text) != null
-  if (name === 'read_file') return readRangeOf(input?.file_path ?? input?.path, text)?.start != null
-  return false
-}
-
 export function createMuseRecordParser() {
   const pendingCalls = new Map()
-  // Terminal facts per call until its result batch lands, so the result text
-  // (a shell exit, a read's lines) can join the row as its digest. Entries pop
-  // when their result arrives; a result that never lands (a crash between the
-  // terminal write and its batch) orphans its entry, evicted oldest-first past
-  // the cap. The terminal row itself always emits, so an orphan costs only the
-  // digest, never the row.
-  const pendingTerms = new Map()
-  const PENDING_TERMS_MAX = 1000
-  function rememberTerm(callId, term) {
-    pendingTerms.set(callId, term)
-    if (pendingTerms.size > PENDING_TERMS_MAX) pendingTerms.delete(pendingTerms.keys().next().value)
-  }
-  function toolUseBlock(callId, { name, input, status, reason, text }) {
-    const block = {
-      type: 'tool_use',
-      name: NATIVE_NAME_MAP[name] || name,
-      input,
-      id: callId,
-      status,
-      correlationId: callId,
-    }
-    const result = museResultForCall({ name, input, reason, text })
-    if (result) block.result = result
-    return block
-  }
   // Display labels for live execution tasks, by task id. Tool executions
   // resolve from their committed input at started time; linked display
   // labels (reminders and the like) arrive on task_stream_linked. Pruned on
@@ -223,20 +94,9 @@ export function createMuseRecordParser() {
       // never sets it — effect records hold no text there — so this branch
       // only fires for MSP-mapped records. Emitted as a tool_result block so
       // the extractor's pretty-print gate sees the same shape it sees for
-      // durable tool results, plus the completion row when the text says more
-      // than the terminal row, exactly as the durable batch below.
+      // durable tool results.
       if (event.kind === 'msp_tool_result_inline' && event.tool_call_id && event.text != null) {
-        const held = pendingTerms.get(event.tool_call_id)
-        if (held) pendingTerms.delete(event.tool_call_id)
-        const resultBlock = { type: 'tool_result', id: event.tool_call_id, text: event.text, is_error: !!event.is_error }
-        if (!held || !completionSaysMore(held.name, held.input, held.reason, event.text)) {
-          return { type: 'user', timestamp: ts, blocks: [resultBlock] }
-        }
-        return {
-          type: 'assistant',
-          timestamp: ts,
-          blocks: [toolUseBlock(event.tool_call_id, { ...held, text: event.text }), resultBlock],
-        }
+        return { type: 'user', timestamp: ts, blocks: [{ type: 'tool_result', id: event.tool_call_id, text: event.text, is_error: !!event.is_error }] }
       }
       // write_todos is the one tool that never produces effect records: its
       // commit is followed by task records and this snapshot, never by a
@@ -267,55 +127,12 @@ export function createMuseRecordParser() {
         // downstream anyway. Observed across 836 results in the wild:
         // {text, tool_call_id, tool_call_index} with no image parts;
         // revisit if image-bearing results appear.
-        //
-        // The batch also releases what the terminal could not say: a shell
-        // exit, a read's lines. Each id that matches a remembered terminal
-        // emits a completion row under the terminal row's own id, which the
-        // client folds onto it; anything else emits only its tool_result, as
-        // before. is_error comes from the terminal's outcome — the batch
-        // carries no per-result flag.
-        const uses = []
-        const results = []
+        const blocks = []
         for (const result of event.results || []) {
           if (!result?.tool_call_id) continue
-          const held = pendingTerms.get(result.tool_call_id)
-          if (held) pendingTerms.delete(result.tool_call_id)
-          const text = result.text ?? ''
-          if (held && completionSaysMore(held.name, held.input, held.reason, text)) {
-            uses.push(toolUseBlock(result.tool_call_id, { ...held, text }))
-          }
-          results.push({ type: 'tool_result', id: result.tool_call_id, text, is_error: held ? held.status === 'error' : false })
+          blocks.push({ type: 'tool_result', id: result.tool_call_id, text: result.text ?? '', is_error: false })
         }
-        if (!uses.length) return results.length ? { type: 'user', timestamp: ts, blocks: results } : null
-        return { type: 'assistant', timestamp: ts, blocks: [...uses, ...results] }
-      }
-      // The only readable thinking: reasoning_committed is always empty, and
-      // for wonder and wonderful this summary is nearly their only narration.
-      // One _reasoning row per model response (the card draws it dim); the
-      // deltas are prefixes of this commit and stay out.
-      if (event.kind === 'reasoning_summary_committed' && event.text) {
-        const id = record.id || `rs:${event.message_id || ts}`
-        return {
-          type: 'assistant',
-          timestamp: ts,
-          blocks: [{
-            type: 'tool_use',
-            name: '_reasoning',
-            input: { text: event.text },
-            id,
-            status: 'completed',
-            correlationId: id,
-          }],
-        }
-      }
-      // A failed turn ends the thread here: without this line a stalled
-      // agent's thread just stops, with no word why.
-      if (event.kind === 'model_failure_terminal_intent') {
-        return {
-          type: 'assistant',
-          timestamp: ts,
-          blocks: [{ type: 'text', text: `Stopped: ${event.reason || 'model call failed'}` }],
-        }
+        return blocks.length ? { type: 'user', timestamp: ts, blocks } : null
       }
       // A linked display label names the task for later transitions. The
       // harness's own name wins over anything resolved later at started time.
@@ -404,21 +221,18 @@ export function createMuseRecordParser() {
     const name = effect.tool_name || pending.name
     const input = normalizeInput(name, pending.input || {}, callId)
     pendingCalls.delete(callId)
-    // The row emits here, at its own record, carrying what the terminal knows:
-    // the failure reason. What only the result text knows (a shell exit, a
-    // read's lines) joins on the completion row the result batch releases
-    // under this same id, which the client folds onto this row.
-    const held = {
-      name,
-      input,
-      status: effect.outcome?.kind === 'failed' ? 'error' : 'completed',
-      reason: effect.outcome?.reason || null,
-    }
-    rememberTerm(callId, held)
+    const status = effect.outcome?.kind === 'failed' ? 'error' : 'completed'
     return {
       type: 'assistant',
       timestamp: ts,
-      blocks: [toolUseBlock(callId, held)],
+      blocks: [{
+        type: 'tool_use',
+        name: NATIVE_NAME_MAP[name] || name,
+        input,
+        id: callId,
+        status,
+        correlationId: callId,
+      }],
     }
   }
 }

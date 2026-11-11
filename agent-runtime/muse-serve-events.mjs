@@ -74,12 +74,7 @@ export function mspViewNotificationToParserRecords(msg, { now = Date.now } = {})
         record: {
           call_id: callId,
           tool_name: item.tool || null,
-          // The failure reason rides the outcome like the durable terminal's,
-          // so serve rows fail with the same digest through the same parser.
-          outcome: {
-            kind: failed ? 'failed' : 'completed',
-            ...(item.failureReason != null ? { reason: String(item.failureReason) } : {}),
-          },
+          outcome: { kind: failed ? 'failed' : 'completed' },
         },
       },
     })

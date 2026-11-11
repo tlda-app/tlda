@@ -104,10 +104,6 @@ export function extractActivityEvents(events, { operationIdFor } = {}) {
         if (block.duration) evt.duration = block.duration
         if (block.correlationId) evt.correlationId = block.correlationId
         if (Object.keys(input).length > 0) evt.input = input
-        // What the call did, per shared/activity-result.mjs, joined by its
-        // harness's parser. Only muse sets this today; other harnesses pass
-        // through unchanged.
-        if (block.result) evt.result = block.result
         if ((isPrettyPrintTool(name) || input._unknownCodexToolKind) && block.id) {
           if (toolResults.has(block.id)) {
             evt.prettyResult = truncatePrettyResult(toolResults.get(block.id), name)
