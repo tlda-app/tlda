@@ -118,7 +118,7 @@ import { listProposalRefs, parseDaemonProposalRef } from './lib/git-proposals.mj
 import { createSourceProposalAdmissionConnectionDispatcher, createSourceProposalAdmissionHandler } from './lib/source-proposal-admission.mjs'
 import { admitDaemonHeartbeat } from './lib/daemon-heartbeat-admission.mjs'
 import { annotateIdleFreshness } from './lib/trusted-idle-freshness.mjs'
-import { trustedIdleMs } from './lib/trusted-idle.mjs'
+import { trustedIdleCandidate, trustedIdleMs } from './lib/trusted-idle.mjs'
 import projectRoutes from './routes/projects.mjs'
 import { createInFlightRequestTracker } from './lib/in-flight-request-tracker.mjs'
 import { attachProjectInfoObservation } from './lib/http-project-info-observation.mjs'
@@ -2321,7 +2321,7 @@ async function getTrustedIdleSeconds() {
   const candidates = runtimeStatusStore.aliveAgentIds()
   if (!candidates.length) return result
   for (const agent of await fleetStore.getAgentsByIds(candidates)) {
-    if (!agent || agent.dead || agent.human || agent.metadata?.shell) continue
+    if (!trustedIdleCandidate(agent, { isCloudMachineKey })) continue
     const agentId = agent.id
     const runtime = runtimeStatusStore.project(agent)
     if (runtime.status !== 'awake') continue
