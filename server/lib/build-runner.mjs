@@ -2099,6 +2099,7 @@ export async function finalizeBuildVersion({
   sourceRevision,
   acceptSeq,
   lastBuildSuccess,
+  emitSuccessCard = true,
   forceEmpty = false,
   snapshotSourceDir,
   expectedHistoryHead,
@@ -2108,7 +2109,7 @@ export async function finalizeBuildVersion({
   if (typeof _reporter.finalizeBuildVersion === 'function') {
     await _reporter.finalizeBuildVersion(name, {
       expectedPages, svgsReadyAt: svgsReadyAt ?? Date.now(), buildErrSnapshot, buildWarnSnapshot,
-      sourceRevision, acceptSeq, lastBuildSuccess, forceEmpty,
+      sourceRevision, acceptSeq, lastBuildSuccess, forceEmpty, emitSuccessCard,
     })
     return { hash: null, committed: false, deferred: true }
   }
@@ -2140,7 +2141,7 @@ export async function finalizeBuildVersion({
   // which is what made every change summary since throw.
   const hash7 = recorded.hash.slice(0, 7)
 
-  if (!recorded.committed) return recorded
+  if (!recorded.committed || !emitSuccessCard) return recorded
   try {
     // A committed shadow version IS the success record, so the success
     // `build-card` is emitted for every committed version — not only when the
@@ -2730,6 +2731,9 @@ function signalBuildProgress(name, phase, detail) {
 }
 
 async function currentBuildStatusPayload(name, errorMessage, extraWarnings = [], options = {}) {
+  if (options.rootFailures?.length) {
+    return { errors: options.rootFailures.map(({ root, error }) => ({ file: root, message: error })), warnings: extraWarnings }
+  }
   const { errors, warnings } = await extractBuildErrors(name, options)
   const signaledErrors = (errorMessage && errors.length === 0)
     ? [{ message: errorMessage, file: 'build' }]
@@ -2784,7 +2788,17 @@ export async function reportBuildFailure(name, message, sourceRevision = null, a
   await signalBuildStatus(name, message, [], options)
   signalBuildProgress(name, 'failed', message)
   if (options.alreadyReported) return
-  await emitBuildFailureCard(name, message, options, sourceRevision)
+  if (options.rootFailures?.length) {
+    for (const failure of options.rootFailures) {
+      const published = options.publishedRoots?.length
+        ? ` Successful roots published: ${options.publishedRoots.join(', ')}.` : ''
+      await emitBuildFailureCard(name, `${failure.root}: ${failure.error}.${published}`, {
+        ...options, rootFailures: [failure],
+      }, sourceRevision)
+    }
+  } else {
+    await emitBuildFailureCard(name, message, options, sourceRevision)
+  }
   await maybeNotifyCacheFailure(name, message, sourceRevision)
 }
 
@@ -2847,7 +2861,7 @@ async function emitBuildFailureCard(name, message, options = {}, sourceRevision 
     errors: errors.slice(0, 5),
     warnings: warnings.slice(0, 5),
     buildFiles,
-    lastBuildSuccess: (await readProject(name))?.lastBuildSuccess || null,
+    lastBuildSuccess: options.publishedRoots?.length ? null : (await readProject(name))?.lastBuildSuccess || null,
     editedBy: await resolveEditedBy(name, sourceRevision),
   })
 }

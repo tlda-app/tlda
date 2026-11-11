@@ -446,12 +446,14 @@ export async function buildQuartoProject(name, log = console.log, {
     profileRoots.includes(options.root) ? [] : bookMetadata, () => compileQuartoRoot(options))
 
   const compiled = []
+  const rootFailures = []
   // A submission renders error-tolerantly — one broken chunk must not blank
   // the whole page. See prepareErrorTolerantQuartoRoot for the mechanism and
   // why it is scoped to submissions.
   const errorTolerant = isSubmissionProjectName(name)
   for (const root of toCompile) {
     let readerSource = null
+    let sourceRestored = true
     try {
       if (readerRoots.includes(root)) {
         readerSource = mkdtempSync(join(tmpdir(), 'tlda-reader-'))
@@ -467,6 +469,7 @@ export async function buildQuartoProject(name, log = console.log, {
       // roots like notebooks) render exactly as before.
       // The tolerant metadata and the marked root are separate files, so their
       // order does not matter; both restores run even if the first throws.
+      sourceRestored = false
       const tolerant = errorTolerant ? prepareErrorTolerantQuartoRoot(projectDir, root, log) : null
       const marked = prepareMarkedQuartoRoot(projectDir, root, log)
       let results
@@ -501,6 +504,7 @@ export async function buildQuartoProject(name, log = console.log, {
         } finally {
           restoreErrorTolerantQuartoRoot(tolerant)
         }
+        sourceRestored = true
       }
       for (const output of results) {
         if (marked) stampRenderedQuartoRoot(output.outputPath, root, marked.count, log, marked.files, marked.ranges)
@@ -558,6 +562,15 @@ export async function buildQuartoProject(name, log = console.log, {
       const renderMsForRoot = results.reduce((total, result) => total + (result.ms || 0), 0)
       compiled.push({ root, ms: renderMsForRoot, buildId: retained.buildId, retainMs })
       log(`[qmd] retained ${root} as ${retained.buildId}: render ${renderMsForRoot}ms over ${results.length} output(s), stage+retain ${retainMs}ms`)
+    } catch (error) {
+      // A damaged shared build tree cannot safely render another root. An
+      // ordinary render/staging failure leaves that root's previous artifact
+      // selected, and must not prevent its siblings from rendering or linking.
+      if (!sourceRestored) throw error
+      const message = error?.message || String(error)
+      rootFailures.push({ root, error: message })
+      log(`[qmd] ${root}: failed; continuing with sibling roots: ${message}`)
+      for (const stream of [error?.stdout, error?.stderr]) if (stream) log(stream)
     } finally {
       if (readerSource) rmSync(readerSource, { recursive: true, force: true })
     }
@@ -617,7 +630,7 @@ export async function buildQuartoProject(name, log = console.log, {
   // once stores `documentFormat: 'html'`, which is exactly what this read
   // before -- so the linked bytes are the authority, read by the same parser
   // the slides builder uses.
-  const deck = linkedDeck({ outputDir, pages: toc.pages, declaredRoots: declared })
+  const deck = linkedDeck({ outputDir, pages: toc.pages, declaredRoots: toc.entries.filter(entry => entry.built).map(entry => entry.root) })
   const companionFile = READER_COMPANION_FILE
   if (readerRoots.length) {
     const companion = readReaderCompanion(outputDir)
@@ -661,7 +674,13 @@ export async function buildQuartoProject(name, log = console.log, {
 
   return {
     manifest,
-    ok: true,
+    ok: rootFailures.length === 0,
+    ...(rootFailures.length ? {
+      rootFailures,
+      publishedRoots: compiled.map(entry => entry.root),
+      error: rootFailures.map(failure => `${failure.root}: ${failure.error}`).join('\n'),
+      buildStatus: compiled.length ? 'partial' : 'failed',
+    } : {}),
     compiled,
     linked: toc.entries.length,
     unbuilt: toc.entries.filter(entry => !entry.built).map(entry => entry.root),

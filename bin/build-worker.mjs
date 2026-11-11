@@ -449,7 +449,8 @@ process.on('message', async (msg) => {
       console.error(`[build-worker] could not preserve diagnostics for ${msg.name}: ${diagError?.message || diagError}`)
     }
     try {
-      await callParent('reportBuildFailure', [msg.name, e?.message || String(e), msg.sourceRevision, msg.acceptSeq, {}])
+      await callParent('reportBuildFailure', [msg.name, e?.message || String(e), msg.sourceRevision, msg.acceptSeq,
+        documentFailure?.rootFailures ? { rootFailures: documentFailure.rootFailures, publishedRoots: documentFailure.publishedRoots } : {}])
     } catch (reportError) {
       e.message = `${e?.message || String(e)}; build failure delivery failed: ${reportError?.message || reportError}`
     }
@@ -644,7 +645,10 @@ process.on('message', async (msg) => {
         // staged a standing page or stub): the publish below still runs so
         // the last good output keeps serving, and the row fails after it.
         documentOk = docResult?.ok !== false
-        if (!documentOk) documentFailure = { error: docResult?.error ?? null, stubServed: docResult?.stubServed === true }
+        if (!documentOk) documentFailure = {
+          error: docResult?.error ?? null, stubServed: docResult?.stubServed === true,
+          rootFailures: docResult?.rootFailures, publishedRoots: docResult?.publishedRoots,
+        }
       }
     }
     // A full project build replaces the whole published set. The unit-overlay
@@ -688,14 +692,20 @@ process.on('message', async (msg) => {
       // published. Read-only against live: the publish above already ran.
       const detail = documentFailure?.error || 'unknown render failure'
       let served = null
-      if (documentFailure?.stubServed) {
+      if (documentFailure?.rootFailures) {
+        const roots = documentFailure.publishedRoots || []
+        served = roots.length ? `published successful roots: ${roots.join(', ')}; failed roots retain their previous output if available`
+          : 'failed roots retain their previous output if available'
+      } else if (documentFailure?.stubServed) {
         served = 'serving a placeholder until a build succeeds'
       } else {
         served = existsSync(join(liveProject, 'output', 'page-info.json'))
           ? 'the last good output keeps serving'
           : 'nothing published yet'
       }
-      await failBuild(new Error(`[qmd] ${msg.name} failed to render: ${detail}; ${served}`))
+      await failBuild(new Error(documentFailure?.rootFailures
+        ? `${detail}; ${served}`
+        : `[qmd] ${msg.name} failed to render: ${detail}; ${served}`))
       return
     }
     // The result carries the row's document identity so the server's

@@ -74,6 +74,10 @@ export async function buildDocument(project, context, services = {}) {
     sourceRevision: context.sourceRevision,
     acceptSeq: context.acceptSeq,
     ...(result.version || {}),
+    ...(result.ok === false ? {
+      emitSuccessCard: false,
+      ...(result.rootFailures ? { buildErrSnapshot: result.rootFailures.map(({ root, error }) => ({ file: root, message: error })) } : {}),
+    } : {}),
     // An early-published build committed its source mid-queue, so the end
     // snapshot would report unchanged and the sentinel rewrite would be a
     // same-hash no-op — leaving the viewer on the intermediate state while
@@ -108,6 +112,9 @@ export async function buildDocument(project, context, services = {}) {
     adapter: adapter.id,
     manifest: result.manifest,
     ok: documentOk,
-    ...(documentOk ? {} : { error: result.error ?? null, stubServed: result.stubServed === true }),
+    ...(documentOk ? {} : {
+      error: result.error ?? null, stubServed: result.stubServed === true,
+      ...(result.rootFailures ? { rootFailures: result.rootFailures, publishedRoots: result.publishedRoots } : {}),
+    }),
   }
 }

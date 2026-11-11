@@ -218,6 +218,32 @@ test('a quarto chapter still builds an html manifest', async () => {
   }
 })
 
+test('failed roots still link a retained sibling deck and report each failure', async () => {
+  const project = { name: 'partial-deck', mainFile: 'decks/deck.qmd', format: 'qmd' }
+  const { base, outputDir } = await buildFromRetained({
+    name: project.name, root: project.mainFile, html: DECK_HTML, project,
+  })
+  const failed = ['homework/missing.qmd', 'chapters/missing.qmd']
+  try {
+    const result = await buildQuartoProject(project.name, () => {}, {
+      projectDir: join(base, 'tree'), outputDir, storeRoot: join(base, 'store'),
+      sourceRevision: 'rev-2', project,
+      ordinaryRoots: [project.mainFile, ...failed], liveRootsToCompile: failed,
+    })
+    assert.equal(result.ok, false)
+    assert.deepEqual(result.rootFailures.map(failure => failure.root), failed)
+    assert.ok(result.rootFailures.every(failure => /not in the build tree/.test(failure.error)))
+    assert.equal(result.manifest.view.kind, 'slides')
+    assert.equal(result.manifest.pages[0].slides.length, 3)
+    assert.equal(result.manifest.pages[0].build.sourceRevision, 'rev-1')
+    assert.deepEqual(result.unbuilt, failed)
+    assert.deepEqual(result.publishedRoots, [])
+    assert.equal(readFileSync(join(outputDir, 'decks/deck.html'), 'utf8'), DECK_HTML)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
 test('the finalizer persists renderedFormat only when the build produced one', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-quarto-deck-finalizer-'))
   try {

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { reportBuildFailure, setBuildReporter } from './build-runner.mjs'
+import { buildDocument } from './build-document.mjs'
 import { closeProjectStore, createProject, initProjectStore, projectDir, updateProject } from './project-store.mjs'
 
 test('failed-build reporting reaches the reader signal and conversation event', async t => {
@@ -55,6 +56,44 @@ test('failed-build reporting reaches the reader signal and conversation event', 
   await reportBuildFailure('failed-project', 'LaTeX produced 1 error(s)', 'bad-revision', 2, { alreadyReported: true })
   assert.equal(calls.filter(call => call[0] === 'emitGlobalEvent' && call[1] === 'build-card').length, 0)
   assert.ok(calls.some(call => call[0] === 'writeSentinel'), 'the status is still recorded')
+
+  calls.length = 0
+  const rootFailures = [
+    { root: 'homework/one.qmd', error: 'missing generator one.py' },
+    { root: 'homework/two.qmd', error: 'missing filter two.lua' },
+  ]
+  await reportBuildFailure('failed-project', 'Two roots failed', 'partial-revision', 3, {
+    rootFailures, publishedRoots: ['decks/deck.qmd'],
+  })
+  const cards = calls.filter(call => call[0] === 'emitGlobalEvent' && call[1] === 'build-card')
+  assert.equal(cards.length, 2)
+  for (const [index, card] of cards.entries()) {
+    assert.deepEqual(card[2].errors, [{ file: rootFailures[index].root, message: rootFailures[index].error }])
+    assert.match(card[2].buildFailed, /Successful roots published: decks\/deck.qmd/)
+    assert.equal(card[2].lastBuildSuccess, null, 'do not claim all pages still serve the previous version')
+  }
+  const partialSentinel = calls.find(call => call[0] === 'writeSentinel')
+  assert.equal(JSON.parse(partialSentinel[2].errorsJson).length, 2)
+
+  const versionCalls = []
+  const completions = []
+  const partial = { ok: false, rootFailures, publishedRoots: ['decks/deck.qmd'], manifest: { pages: [] } }
+  const services = {
+    adapter: { id: 'test-adapter', build: async () => partial },
+    versioner: async details => versionCalls.push(details),
+    finalizer: async () => {},
+    completer: (...args) => completions.push(args),
+  }
+  const document = await buildDocument({}, { name: 'failed-project', sourceRevision: 'partial-revision' }, services)
+  assert.deepEqual(document.rootFailures, rootFailures, 'the worker receives the root failures')
+  assert.deepEqual(document.publishedRoots, ['decks/deck.qmd'])
+  assert.equal(versionCalls[0].emitSuccessCard, false)
+  assert.equal(completions.length, 0)
+  await buildDocument({}, { name: 'failed-project' }, {
+    ...services, adapter: { id: 'test-adapter', build: async () => ({ manifest: { pages: [] } }) },
+  })
+  assert.equal(versionCalls[1].emitSuccessCard, undefined, 'successful builds retain their normal card')
+  assert.equal(completions.length, 1)
 
   for (const unknownSuccess of [null, '']) {
     await updateProject('failed-project', { lastBuildSuccess: unknownSuccess })
