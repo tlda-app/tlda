@@ -154,10 +154,14 @@ test('a broker that refuses a connected daemon\'s records is not up, and says wh
   const connection = createDaemonConnection('mini:testing', () => {})
   connection.readyState = 1
   const connections = new Map([['mini:testing', connection]])
-  const health = () => brokerHealthState({ configured: true, connected: true, linked: true, connections })
+  let nowMs = Date.parse('2026-11-10T06:24:10Z')
+  const health = () => brokerHealthState({ configured: true, connected: true, linked: true, connections, nowMs })
   connection._heardHeartbeat({ type: 'daemon-heartbeat' })
   assert.deepEqual(health(), { broker: 'up' })
   connection._heardHeartbeat({ type: 'daemon-heartbeat', publish_failing_since: '2026-11-10T06:24:06.359Z', publish_error: 'lmb missing', held: 18 })
+  // Seconds of failure are a slow broker under load, not a refusal.
+  assert.deepEqual(health(), { broker: 'up' })
+  nowMs = Date.parse('2026-11-10T06:25:07Z')
   assert.deepEqual(health(), {
     broker: 'refusing',
     brokerRefusals: [{ daemon: 'mini:testing', since: '2026-11-10T06:24:06.359Z', error: 'lmb missing', held: 18 }],

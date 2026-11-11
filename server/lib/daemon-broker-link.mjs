@@ -119,11 +119,19 @@ export function createDaemonConnection(daemonKey, publishDown, { now = Date.now,
 // or refusing -- connected, but a connected daemon's heartbeat says its records
 // are not being stored. Connected alone is not up: on 2026-11-10 the broker
 // refused every daemon record for 1 h 47 min while health read "up".
-export function brokerHealthState({ configured, connected, linked, connections }) {
+// A refusal counts once it has lasted this long. Under load a publish times
+// out and goes through again seconds later (2026-11-11, Mini at load 60:
+// failures cleared in 3-5 s and health flapped to "refusing"); a broken store
+// does not recover (the 06:24 failure lasted 1 h 47 min). Both begin as
+// timeouts, so duration is what tells them apart.
+export const BROKER_REFUSAL_AFTER_MS = 60_000
+
+export function brokerHealthState({ configured, connected, linked, connections, nowMs = Date.now() }) {
   if (!configured) return { broker: 'off' }
   if (!connected || !linked) return { broker: 'connecting' }
   const brokerRefusals = [...(connections?.values?.() || [])]
-    .filter(connection => connection.readyState === 1 && connection._brokerRefusal)
+    .filter(connection => connection.readyState === 1 && connection._brokerRefusal
+      && nowMs - Date.parse(connection._brokerRefusal.since) >= BROKER_REFUSAL_AFTER_MS)
     .map(connection => ({ daemon: connection._daemonKey, ...connection._brokerRefusal }))
   return brokerRefusals.length ? { broker: 'refusing', brokerRefusals } : { broker: 'up' }
 }
