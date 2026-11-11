@@ -987,19 +987,85 @@ export function renderUnifiedEditDiff(input, ctx, opts = {}) {
 }
 
 // One line for a long call: what it did, with the whole text behind a click.
-function commandSummaryLine(command) {
-  const text = String(command || '')
-  const first = text.split('\n')[0].trim()
-  const heredoc = first.match(/^(?:cat|tee(?:\s+-a)?)\s*(>>?)?\s*(\S+?)\s*<<-?\s*['"]?(\w+)['"]?/)
-  if (heredoc) {
-    const [, redirect, target, tag] = heredoc
-    const rest = text.split('\n').slice(1)
-    const end = rest.findIndex(line => line.trim() === tag)
-    const bodyLines = end >= 0 ? end : rest.length
-    const verb = redirect === '>>' || /\btee\s+-a\b/.test(first) ? 'appended to' : 'wrote'
-    return `${verb} ${target}, ${bodyLines} lines`
+// What a shell command did, in one line, for the habits agents actually have.
+// From the 2026-11-10 transcript catalogue: reads by `sed -n 'a,bp' f`, cat,
+// head and tail; searches by rg and grep; heredoc writes, often behind
+// `cd dir &&` or written `cat <<'EOF' > f`. Returns '' when no habit matches.
+function basenameOf(path) {
+  return String(path || '').replace(/^['"]|['"]$/g, '').split('/').pop()
+}
+
+// Split a command into its steps at `&&`, `;` and newlines outside quotes.
+function shellSteps(text) {
+  const steps = []
+  let current = '', quote = null
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (quote) { current += ch; if (ch === quote) quote = null; continue }
+    if (ch === '"' || ch === "'") { quote = ch; current += ch; continue }
+    if (ch === ';' || ch === '\n' || (ch === '&' && text[i + 1] === '&')) {
+      steps.push(current); current = ''
+      if (ch === '&') i++
+      continue
+    }
+    current += ch
   }
-  return `${first} … ${text.split('\n').length} lines`
+  steps.push(current)
+  return steps.map(step => step.trim()).filter(Boolean)
+}
+
+export function commandActLine(command) {
+  const text = String(command || '')
+  const lines = text.split('\n')
+  // A heredoc that writes a file, wherever it sits in the first line.
+  const first = lines[0]
+  const heredoc = first.match(/\b(?:cat|tee(?:\s+-a)?)\s*(?:(>>?)\s*(\S+?)\s*<<-?\s*['"]?(\w+)['"]?|<<-?\s*['"]?(\w+)['"]?\s*(>>?)\s*(\S+))/)
+  if (heredoc) {
+    const redirect = heredoc[1] || heredoc[5]
+    const target = heredoc[2] || heredoc[6]
+    const tag = heredoc[3] || heredoc[4]
+    if (target) {
+      const rest = lines.slice(1)
+      const end = rest.findIndex(line => line.trim() === tag)
+      const bodyLines = end >= 0 ? end : rest.length
+      const verb = redirect === '>>' || /\btee\s+-a\b/.test(first) ? 'appended to' : 'wrote'
+      return `${verb} ${basenameOf(target)}, ${bodyLines} lines`
+    }
+  }
+  if (lines.length > 3) return ''
+  // Steps of a one-line pipeline of reads and searches.
+  const steps = shellSteps(text)
+    .filter(step => !/^(cd|echo|printf|true)\b/.test(step))
+  const acts = []
+  for (const step of steps) {
+    const sed = step.match(/^(?:nl\s+-ba\s+(\S+)\s*\|\s*)?sed\s+-n\s+['"]?([\d,p;]+)['"]?\s*(\S+)?/)
+    if (sed) {
+      const file = sed[3] || sed[1]
+      const ranges = [...sed[2].matchAll(/(\d+)(?:,(\d+))?p/g)].map(m => m[2] ? `${m[1]}–${m[2]}` : m[1])
+      if (file && ranges.length) { acts.push(`read ${basenameOf(file)} lines ${ranges.join(', ')}`); continue }
+    }
+    const headTail = step.match(/^(head|tail)\s+(?:-n\s*)?-?(\d+)\s+(\S+)$/)
+    if (headTail) { acts.push(`read ${basenameOf(headTail[3])} (${headTail[1] === 'head' ? 'first' : 'last'} ${headTail[2]} lines)`); continue }
+    const cat = step.match(/^cat\s+(?:-n\s+)?([^\s|<>]+)$/)
+    if (cat) { acts.push(`read ${basenameOf(cat[1])}`); continue }
+    const search = step.match(/^(rg|grep)\b(?:\s+-[\w-]+(?:\s+\d+)?)*\s+(['"])(.+?)\2\s*(.*)$/) || step.match(/^(rg|grep)\b(?:\s+-[\w-]+(?:\s+\d+)?)*\s+([^\s'"-]\S*)()\s*(.*)$/)
+    if (search) {
+      const pattern = search[3] || search[2]
+      const where = (search[4] || '').split('|')[0].trim()
+      acts.push(`searched /${pattern}/${where ? ` in ${where.split(/\s+/).map(basenameOf).join(', ')}` : ''}`)
+      continue
+    }
+    return ''
+  }
+  return acts.join('; ')
+}
+
+function commandSummaryLine(command, description = '') {
+  const act = commandActLine(command)
+  if (act) return act
+  if (description) return String(description)
+  const text = String(command || '')
+  return `${text.split('\n')[0].trim()} … ${text.split('\n').length} lines`
 }
 
 function collapsedCallCard(lang, summary, copySource, bodyHtml) {
@@ -1035,8 +1101,13 @@ export function renderCodeCard(toolName, input, ctx) {
     // A command of more than two lines is one line until opened. Skip,
     // 2026-11-10 (chat#10307688): a heredoc writing a brief was dumped whole
     // into the card, 32 lines, twice.
-    if (String(source).split('\n').length > 2) {
-      return collapsedCallCard('bash', commandSummaryLine(source), source,
+    // The row is the act: a recognised habit, else the agent's own one-line
+    // description of the call (Claude's `description`, agy's `toolSummary`),
+    // else the command when it is short. The command is behind "show all".
+    const description = input.description || input.toolSummary || ''
+    const act = commandActLine(source)
+    if (act || description || String(source).split('\n').length > 2) {
+      return collapsedCallCard('bash', commandSummaryLine(source, description), source,
         `<pre class="code-bash"><code data-lang="bash" data-highlighted="1">${highlighted}</code></pre>`)
     }
     const h = ctx?.foldHeights?.bash ?? 10
