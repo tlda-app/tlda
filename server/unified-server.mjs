@@ -6935,6 +6935,7 @@ const fleetRouter = createFleetRouter({
   reanimateAgent,
   requireOperationRead: requireOperatorWrite,
   projectAgentForClient: agentWithDaemonCapabilities,
+  cloudMachineNames: Object.keys(serverRuntimeConfig.cloudMachines || {}),
 })
 app.use(fleetRouter)
 
