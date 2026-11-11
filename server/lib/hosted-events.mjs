@@ -113,11 +113,27 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     const deny = rejection => {
       // Called only after authenticating the owner. Never include raw selectors
       // or credentials; diagnostics must not change the authorization decision.
+      // The configured recipients the bearer matched name its group without a
+      // credential or a machine path; enrolled labels are left out so the list
+      // stays bounded. Whether the thread had the owner-label shape is a fact
+      // about its prefix, never the selector itself.
       try { onDenied({ rejection, ...(holders[0].openaiCloud ? { owner: holders[0].openaiCloud.owner } : {}),
+        holder_recipients: holders.filter(value => !value.ownerControlledLabel).map(value => value.recipientId),
+        ...(thread ? { thread_owner_label: thread.startsWith('owner-label-') } : {}),
         ...(fingerprint ? { conversation_fingerprint: fingerprint } : {}) }) } catch { /* observation only */ }
       return null
     }
-    const explicit = thread ? holders.find(value => value.hostedThreadId === thread) : null
+    let explicit = thread ? holders.find(value => value.hostedThreadId === thread) : null
+    // An owner label's route key names a label the store already holds. If its
+    // binding is not in memory yet -- the startup rehydrate is not awaited, or
+    // it failed -- rebuild from the store, with rehydrate's own checks, before
+    // refusing. Enrollment cannot do it: it runs only without a thread.
+    if (thread && !explicit && thread.startsWith('owner-label-') && labelTemplate
+      && holders.some(value => value.recipientId === labelTemplate.recipientId)) {
+      await rehydrate()
+      holders = [...bindings.values()].filter(value => equal(holders[0].token, value.token))
+      explicit = holders.find(value => value.hostedThreadId === thread) || null
+    }
     if (thread && !explicit) return deny('unknown-thread')
     let binding, discoveryBindings = null
     if (holders[0].openaiCloud) {

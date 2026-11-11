@@ -258,7 +258,8 @@ test('private denial categories distinguish owner and selectors without exposing
     assert.equal(result.status, 401)
     assert.deepEqual(result.body, { error: 'Unauthorized hosted recipient' })
     assert.deepEqual(f.observations.at(-1), { rejection,
-      ...(rejection === 'owner-authentication-failed' ? {} : { owner: 'test-owner' }),
+      ...(rejection === 'owner-authentication-failed' ? {} : { owner: 'test-owner', holder_recipients: ['fleet:parent', 'fleet:pm'] }),
+      ...(options.thread ? { thread_owner_label: false } : {}),
       ...(fingerprint ? { conversation_fingerprint: fingerprint } : {}) })
   }
   assert.equal((await f.rpc('events/subscribe', eventParams('foreign'))).status, 401)
@@ -445,4 +446,50 @@ test('a ChatGPT conversation without an event subscription is told how to set on
   assert.equal((await f.rpc('events/subscribe', eventParams('parent'), { conversation: session.parent })).status, 200)
   const after = await f.call('hosted_binding', {}, { conversation: session.parent })
   assert.equal(after.body.result.content.some(item => /no event subscription/.test(item.text)), false)
+})
+
+test('an owner-label thread whose binding is not in memory resolves from the store', async t => {
+  // The startup rehydrate is not awaited, and enrollment runs only without a
+  // thread, so a label's own route key used to be refused as unknown-thread
+  // until something else restored its binding.
+  const f = await setup(t, enableLabels)
+  const enrolled = (await f.call('hosted_binding', {}, { conversation: 'a-label-conversation' })).body.result.structuredContent
+  const restarted = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
+  assert.equal(restarted.configured(enrolled.recipient_id), false, 'nothing restored yet')
+  const denied = []
+  const selected = await restarted.resolveRequest(await restarted.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN),
+    enrolled.hosted_thread_id, 'tools/call', { _meta: { 'openai/session': 'a-label-conversation' } }, value => denied.push(value))
+  assert.deepEqual(denied, [])
+  assert.equal(selected.binding.recipientId, enrolled.recipient_id)
+  assert.equal(selected.binding.hostedThreadId, enrolled.hosted_thread_id)
+
+  // A route key the store never issued is still refused, and says it had the shape.
+  const fresh = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
+  const unknown = 'owner-label-' + '0'.repeat(64)
+  assert.equal(await fresh.resolveRequest(await fresh.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN),
+    unknown, 'tools/call', { _meta: {} }, value => denied.push(value)), null)
+  assert.deepEqual(denied, [{ rejection: 'unknown-thread', owner: 'test-owner', holder_recipients: ['fleet:parent', 'fleet:pm'], thread_owner_label: true }])
+
+  // Another owner's bearer cannot reach this owner's labels through the store.
+  denied.length = 0
+  assert.equal(await fresh.resolveRequest(await fresh.authenticateOwner('Bearer ' + f.environment.OTHER_TOKEN),
+    enrolled.hosted_thread_id, 'tools/call', { _meta: {} }, value => denied.push(value)), null)
+  assert.equal(denied[0].rejection, 'unknown-thread')
+  assert.deepEqual(denied[0].holder_recipients, ['fleet:foreign'])
+})
+
+test('a claude cloud bearer with another session as its thread names its binding in the denial', async t => {
+  // The shape testing recorded: no owner and no fingerprint, so the bearer
+  // matched a Claude cloud binding, and the thread was a session it is not bound to.
+  const f = await setup(t, (c, env) => {
+    c.bindings.push({ recipientId: 'fleet:cloud', hostedThreadId: 'session_bound', tokenEnv: 'CLOUD_TOKEN',
+      claudeCloud: { mode: 'cli', accountContext: '/accounts/example' } })
+    env.CLOUD_TOKEN = randomBytes(32).toString('hex')
+  })
+  const result = await f.call('hosted_binding', {}, { credential: f.environment.CLOUD_TOKEN, thread: 'session_other' })
+  assert.equal(result.status, 401)
+  assert.deepEqual(f.observations.at(-1), { rejection: 'unknown-thread', holder_recipients: ['fleet:cloud'], thread_owner_label: false })
+  assert.equal(JSON.stringify(f.observations).includes('/accounts/example'), false, 'no account path is recorded')
+  const bound = await f.call('hosted_binding', {}, { credential: f.environment.CLOUD_TOKEN })
+  assert.equal(bound.body.result.structuredContent.hosted_thread_id, 'session_bound')
 })
