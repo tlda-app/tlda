@@ -3,9 +3,6 @@
 // remove the rest. Every project in
 // the store is judged, not only the one that built: a project that stops
 // building would otherwise keep every old build it ever retained.
-// The same command reclaims shared renv libraries unused for 7 days. Their
-// root follows the render environment, which can differ from storeRoot for
-// a worker forked directly by the server.
 //
 // OFF THE BUILD'S PATH. The queue settles a row when its worker exits, so work
 // done in the worker before exiting delays the next build. This starts the
@@ -20,21 +17,19 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { renvCacheRoot } from './build-renv.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'reclaim-build-caches.mjs')
 
-export function reclaimAfterBuild({ project, storeRoot, renvRoot = renvCacheRoot(), spawnProcess = spawn, log = console.error }) {
+export function reclaimAfterBuild({ project, storeRoot, spawnProcess = spawn, log = console.error }) {
   try {
     // A store nothing has retained into has nothing to evict, and says where
     // it looked, so a store root that is not where builds retain shows here.
     const store = join(storeRoot, '.build-artifacts')
-    if (!existsSync(store) && !existsSync(renvRoot)) {
-      log(`[reclaim] ${project}: nothing to evict, no retained-artifact store at ${store} or renv cache at ${renvRoot}`)
+    if (!existsSync(store)) {
+      log(`[reclaim] ${project}: nothing to evict, no retained-artifact store at ${store}`)
       return null
     }
-    const child = spawnProcess(process.execPath, [SCRIPT, '--executor-cache', storeRoot,
-      '--renv-cache', renvRoot, '--apply', '--list'], {
+    const child = spawnProcess(process.execPath, [SCRIPT, '--executor-cache', storeRoot, '--apply', '--list'], {
       detached: true,
       stdio: ['ignore', 'inherit', 'inherit'],
     })
