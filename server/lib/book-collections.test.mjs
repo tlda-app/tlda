@@ -260,3 +260,28 @@ test('servedMemberTitle reads the built page title, null when there is none', ()
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('servedMemberTitle drops only the chapter number the item’s own render marked', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'book-title-numbers-'))
+  const member = (name, title, heading) => {
+    const root = join(dir, name)
+    mkdirSync(join(root, 'output', 'chapters'), { recursive: true })
+    writeFileSync(join(root, 'output', 'toc.json'), JSON.stringify([{ title, level: 'chapter', page: 1 }]))
+    writeFileSync(join(root, 'output', 'page-info.json'), JSON.stringify([{ file: 'chapters/item.html', title }]))
+    writeFileSync(join(root, 'output', 'chapters', 'item.html'), `<html><body><header><h1 class="title">${heading}</h1></header><h1 id="later">Later</h1></body></html>`)
+    setProjectPathOverride(name, root)
+  }
+  try {
+    // Quarto's numbered chapter heading, as served for chapter-sampling.
+    member('numbered', '11  Random Variables and Moments',
+      '<span class="chapter-number">11</span>&nbsp; <span class="chapter-title">Random Variables and Moments</span>')
+    assert.equal(servedMemberTitle('numbered'), 'Random Variables and Moments')
+    // An author's own number, as served for part1-one-sample: no span, kept.
+    member('authored', '1.1 Calibration', '1.1 Calibration')
+    assert.equal(servedMemberTitle('authored'), '1.1 Calibration')
+  } finally {
+    setProjectPathOverride('numbered')
+    setProjectPathOverride('authored')
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
