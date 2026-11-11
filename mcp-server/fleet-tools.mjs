@@ -468,22 +468,14 @@ async function postChatAuthoredSuggestions(suggestions, recipients, { messageId 
 //
 // Never throws: the body is already baked into the message, so a failed upload
 // costs the click-to-open affordance, not the content. The caller warns.
-// One retry: a reference sent without its copy has no address, so the reader
-// can neither open it nor right-click it (app-qc-reviewer, 2026-11-11: two
-// such references among the last day's file-sourced messages).
 async function withUploadedSourceFile(source, fleetServerUrl) {
   if (!source?.file) return { source, error: null };
-  let lastError = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const { url } = await uploadFileToServer(source.file, fleetServerUrl);
-      return { source: { ...source, url }, error: null };
-    } catch (e) {
-      lastError = e;
-      if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 500));
-    }
+  try {
+    const { url } = await uploadFileToServer(source.file, fleetServerUrl);
+    return { source: { ...source, url }, error: null };
+  } catch (e) {
+    return { source, error: e.message };
   }
-  return { source, error: lastError?.message || String(lastError) };
 }
 
 async function bundleSharedMarkdownImages(body, sourceFile, fleetServerUrl) {
@@ -4084,7 +4076,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
           extra += `\n\nNote: the inline \`.suggest\` section rendered cleanly, but its chips were NOT re-posted (amend edits the message text, not its already-posted chips).`;
         }
         if (sharedFileUploadError) {
-          extra += `\n\n⚠ **Shared file upload failed — the amended text is live, but its file chip won't open** (${sharedFileUploadError}).`;
+          extra += `\n\n⚠ **The file's copy did not reach the server, so its reference in the message has no link** (${sharedFileUploadError}). The text is live. To give it its link, send the same amend again: \`chat({ amend_id: ${args.amend_id}, file: ${JSON.stringify(args.file || '')}, selector: ${JSON.stringify(args.selector || '')} })\`.`;
         }
         return { content: [{ type: 'text', text: `Amended message ${data.event_id} in place.${extra}` }] };
       } catch (e) {
@@ -4327,7 +4319,8 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     // The shared file's content was delivered (it is the message body), but the
     // upload that makes its chip openable failed, so clicking it will do nothing.
     if (sharedFileUploadError) {
-      warning += `\n\n⚠ **Shared file uploaded failed — the message was delivered, but its file chip won't open** (${sharedFileUploadError}).`;
+      const amendCall = messageId != null ? `chat({ amend_id: ${messageId}, file: ${JSON.stringify(args.file || '')}, selector: ${JSON.stringify(args.selector || '')} })` : 'chat({ amend_id: <this message id>, file, selector })';
+      warning += `\n\n⚠ **The file's copy did not reach the server, so its reference in the message has no link** (${sharedFileUploadError}). The message was delivered. To give the reference its link, amend with the same file: \`${amendCall}\`.`;
     }
 
     // Render-VALIDITY: prominent — Skip sees broken output unless the agent

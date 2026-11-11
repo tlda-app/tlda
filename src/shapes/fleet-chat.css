@@ -3542,9 +3542,29 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
 .fleet-chat-shape .ref-chip {
   position: relative;
 }
-/* A reference with a URL is an <a>; it keeps the reference's own colour. */
-.fleet-chat-shape a.ref-chip { text-decoration: none; }
-.fleet-chat-shape a.ref-chip-doc { color: var(--text-bright, #c0c0d4); }
+/* A reference with an address is a plain web link, drawn like every other link
+   in chat: no box, the browser's own link style. Skip, 2026-11-11: "links not
+   [chips]" (chat#10331098); a small icon may mark it, "whatever. subtle"
+   (chat#10331454). The specificity beats the .ref-chip box rules above. */
+.fleet-chat-shape a.ref-chip,
+.fleet-chat-shape a.ref-chip:hover,
+.fleet-chat-shape a.ref-chip.ref-chip-doc,
+.fleet-chat-shape a.ref-chip.ref-chip-doc:hover {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: revert;
+  text-decoration: revert;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  max-width: none;
+  white-space: normal;
+  cursor: pointer;
+}
+.fleet-chat-shape a.ref-chip .ref-chip-doc-icon { margin-right: 2px; font-size: 0.85em; }
 .fleet-chat-shape .ref-chip:hover {
   background: rgba(147, 112, 219, 0.25);
   border-color: rgba(147, 112, 219, 0.4);

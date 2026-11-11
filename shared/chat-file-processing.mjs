@@ -91,13 +91,23 @@ export function resolveFilePath(filePath, cwd, options = {}) {
 // disk. See rewriteMarkdownDepsToUrls in shared/markdown-deps.mjs.
 // Returns { url, fileName, mimeType } or throws on failure.
 export async function uploadBufferToServer(buf, fileName, serverBaseUrl, timeoutMs = 10000) {
-  const res = await fetch(`${serverBaseUrl}/api/upload`, {
-    method: 'POST',
-    headers: { 'x-filename': encodeURIComponent(fileName) },
-    body: buf,
-    signal: AbortSignal.timeout(timeoutMs),
-  })
-  if (!res.ok) throw new Error(`upload failed: HTTP ${res.status}`)
+  const target = `${serverBaseUrl}/api/upload`
+  let res
+  try {
+    res = await fetch(target, {
+      method: 'POST',
+      headers: { 'x-filename': encodeURIComponent(fileName) },
+      body: buf,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (error) {
+    // fetch's own message is "fetch failed"; what failed is in its cause
+    // (ECONNREFUSED while the server restarts, ENOTFOUND, a TLS error...).
+    const cause = error?.cause
+    const why = cause ? [cause.code, cause.message].filter(Boolean).join(' ') : (error?.name === 'TimeoutError' ? `no answer within ${timeoutMs} ms` : error?.message)
+    throw new Error(`POST ${target} at ${new Date().toISOString()} failed: ${why || String(error)}`, { cause: error })
+  }
+  if (!res.ok) throw new Error(`POST ${target} at ${new Date().toISOString()} answered HTTP ${res.status}`)
   const data = await res.json()
   if (!data.url) throw new Error('upload returned no url')
   const url = new URL(data.url, serverBaseUrl).toString()

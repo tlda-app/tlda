@@ -6,7 +6,7 @@ import type { TLShapeId } from 'tldraw'
 import { showBuildErrorInReferenceDocviews } from '../docviewReference'
 import type { BuildError } from '../useYjsSync'
 import { splitErrorMessage } from './build-error-message.mjs'
-import { agoLabel, buildListModel } from './build-list-model.mjs'
+import { agoLabel, buildListModel, projectLastLabel } from './build-list-model.mjs'
 import { useOutsidePointerDown, within } from '../outside-pointerdown'
 import type { ListedProject } from './build-list-model.mjs'
 import { onBuildProgressSignal, onBuildQueueSignal } from '../useYjsSync'
@@ -202,7 +202,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   // presence; live legacy state (churn, editing) wins over a stale result;
   // the stale result still shows rather than nothing, keeping the Last
   // section and its panel one glance away.
-  const label = queueSummary || legacy || lastCompact || buildCard?.label
+  const label = queueSummary || legacy || lastCompact || buildCard?.label || projectLastLabel(list)
   if (!label) return null
 
   const sections = queueDetailSections({ current: queue.current, last: queue.last })

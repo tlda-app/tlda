@@ -54,3 +54,12 @@ test('ages read like the Agents panel', () => {
   assert.equal(agoLabel(now - 8 * 60_000, now), '8m')
   assert.equal(agoLabel(now - 3 * 3600_000, now), '3h')
 })
+
+test("with no live build signal the pill still says this project's last build", async () => {
+  const { projectLastLabel } = await import('./build-list-model.mjs')
+  const failed = buildListModel({ projectName: 'nsw-precision-nov05', projects: [nsw], now, errors: [{ file: 'homework/homework-nsw-power.qmd', message: 'x' }] })
+  assert.equal(projectLastLabel(failed, now), 'Last: failed · homework-nsw-power · 8m')
+  const built = buildListModel({ projectName: 'candy-oct27', projects: [candy], now })
+  assert.equal(projectLastLabel(built, now), 'Last: built · Candy — working draft · 17m')
+  assert.equal(projectLastLabel(buildListModel({ projectName: 'never-built', projects: [], now }), now), null)
+})

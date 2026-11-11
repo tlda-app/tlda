@@ -90,6 +90,21 @@ export function buildListModel({ projectName, projects = [], errors = [], buildi
   }
 }
 
+// The pill's line when no build signal is live: this project's own last
+// build, as the server records it. A fresh load of a project that had not
+// built in the last few minutes showed no pill at all, so there was nothing
+// to click (trust review of 3aa7db645). A project that never built has none.
+/** @param {ReturnType<typeof buildListModel>} model @param {number} [now] */
+export function projectLastLabel(model, now = Date.now()) {
+  const documents = model?.thisProject?.documents || []
+  const at = documents.find(row => row.at != null)?.at
+  if (at == null) return null
+  const failed = documents.filter(row => row.state === 'failed').map(row => row.label)
+  return failed.length
+    ? `Last: failed · ${failed.join(', ')} · ${agoLabel(at, now)}`
+    : `Last: built · ${model.thisProject.label} · ${agoLabel(at, now)}`
+}
+
 /** @param {number | null} at @param {number} [now] */
 export function agoLabel(at, now = Date.now()) {
   if (at == null) return ''
