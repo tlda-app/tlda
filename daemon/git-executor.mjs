@@ -1,9 +1,14 @@
 import { execFile as execFileCallback } from 'node:child_process'
+import { setPriority } from 'node:os'
 import { promisify } from 'node:util'
 import { Worker, isMainThread, parentPort } from 'node:worker_threads'
 import { redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 
 const execFile = promisify(execFileCallback)
+// Source sync runs below agents and the person's own work: on 2026-11-11 the
+// daemon's git children held the Mini's load near 25. Niceness is set on the
+// child once it exists; what it starts after that inherits it.
+const CHILD_NICENESS = 10
 const ERROR_FIELDS = ['name', 'message', 'stack', 'code', 'errno', 'syscall', 'path', 'spawnargs', 'killed', 'signal', 'stdout', 'stderr', 'cmd']
 const ERROR_TYPES = { Error, TypeError, RangeError, SyntaxError }
 
@@ -30,7 +35,12 @@ if (!isMainThread) {
   parentPort.on('message', async ({ id, file, args, options }) => {
     let reply
     try {
-      const result = await execFile(file, args, options)
+      const running = execFile(file, args, options)
+      // No pid means no child (a failed spawn). An undefined pid would be
+      // read as 0, this process, and renice the whole daemon.
+      const pid = running.child?.pid
+      if (pid) try { setPriority(pid, CHILD_NICENESS) } catch { /* already exited */ }
+      const result = await running
       reply = { id, ok: true, stdout: encode(result.stdout), stderr: encode(result.stderr) }
     } catch (error) {
       reply = { id, ok: false, error: encodeError(error) }

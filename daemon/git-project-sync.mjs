@@ -2553,6 +2553,26 @@ export function createGitProjectSync({
     return { ok: true, status: 'current', revision: local || fetched }
   }
 
+  // Nothing for a settle to find: the checkout stands on its work branch with
+  // no tracked edit and no untracked file a document root names, and its HEAD
+  // is the tree its last proposal was built from. Read from git each time, so
+  // there is no record of "settled" to go stale. A room overlays the accepted
+  // build tree instead, so its HEAD never matches and it always settles.
+  async function settledAtLastProposal() {
+    const local = await rev(localRef)
+    const inputs = local && parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', local])).stdout)
+    if (!inputs || await currentBranchRef() !== workBranchRef) return false
+    const [head, built] = await Promise.all([
+      git(['rev-parse', 'HEAD^{tree}']),
+      git(['rev-parse', `${inputs}^{tree}`]),
+    ])
+    if (head.stdout.trim() !== built.stdout.trim()) return false
+    if ((await git(['status', '--porcelain', '-z', '--untracked-files=no'])).stdout) return false
+    const captured = diskSourceMembers().captureFiles
+    if (!captured.length) return true
+    return !(await git(['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...captured])).stdout
+  }
+
   /**
    * Put this checkout on its work branch, so the daemon commits under the author.
    *
@@ -2768,6 +2788,7 @@ export function createGitProjectSync({
     submitRoomFiles: options => serialized(() => submitRoomFiles(options)),
     headChanged: revision => serialized(() => headChanged(revision)),
     recover: options => serialized(() => recover(options)),
+    settledAtLastProposal: () => serialized(settledAtLastProposal),
     members: () => serialized(members),
     watchedMembers: () => serialized(watchedMembers),
     dirtyTrackedMembers: () => serialized(dirtyTrackedMembers),

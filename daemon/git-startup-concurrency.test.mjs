@@ -63,7 +63,22 @@ for (const failure of [false, true]) {
   })
 }
 
-test('every local watcher and its member filter are ready before all four recovery slots stall', async t => {
+test('startup settles a checkout that changed since its last proposal, and skips one that did not', async t => {
+  const settled = []
+  const { root, manager } = await startupScenario(t, {
+    createProjectSync: ({ project }) => ({
+      ...projectSync(async () => {}),
+      settledAtLastProposal: async () => project === 'clean',
+      editClusterSettled: async () => { settled.push(project); return { ok: true, status: 'equal-tree' } },
+    }),
+  })
+  manager.bindSource('clean', path.join(root, 'clean'))
+  manager.bindSource('dirty', path.join(root, 'dirty'))
+  await manager.sync()
+  assert.deepEqual(settled, ['dirty'])
+})
+
+test('every local watcher and its member filter are ready before both recovery slots stall', async t => {
   let release
   const stalled = new Promise(resolve => { release = resolve })
   const callbacks = new Map(), started = [], edits = [], registrationCounts = []
@@ -84,11 +99,11 @@ test('every local watcher and its member filter are ready before all four recove
   const syncing = manager.sync()
   try {
     const deadline = Date.now() + 2000
-    while (started.length < 4 && Date.now() < deadline) await delay(10)
-    assert.equal(started.length, 4)
-    assert.equal(trace.filter(event => event.phase === 'start').length, 4, 'recovery starts must be recorded before the network wait')
+    while (started.length < 2 && Date.now() < deadline) await delay(10)
+    assert.equal(started.length, 2)
+    assert.equal(trace.filter(event => event.phase === 'start').length, 2, 'recovery starts must be recorded before the network wait')
     assert.equal(trace.filter(event => event.phase === 'end').length, 0, 'a stalled recovery must not look complete')
-    assert.deepEqual(registrationCounts, [12, 12, 12, 12], 'no recovery may begin before the last local watcher')
+    assert.deepEqual(registrationCounts, [12, 12], 'no recovery may begin before the last local watcher')
     assert.equal(manager.watchedProjects().length, 12, 'network recovery must not gate any later watcher')
     callbacks.get(path.join(root, 'project-11'))('change', '.git/index')
     await delay(300)
@@ -145,7 +160,7 @@ test('a stalled recovery does not prevent later watchers, while startup stays bo
     const deadline = Date.now() + 2000
     while (started.length < 12 && Date.now() < deadline) await delay(10)
     assert.equal(started.length, 12, 'all later projects must start while the first recovery is stalled')
-    assert.ok(peak > 1 && peak <= 4, `expected at most four concurrent recoveries, observed ${peak}`)
+    assert.ok(peak > 1 && peak <= 2, `expected at most two concurrent recoveries, observed ${peak}`)
     assert.equal(manager.watchedProjects().length, 12)
     assert.equal(warnings.length, 1)
     assert.equal(warnings[0].project, 'project-1')
@@ -167,7 +182,7 @@ test('a stalled recovery does not prevent later watchers, while startup stays bo
   assert.match(failed.error, /broken remote/)
 })
 
-test('overlapping sync calls share the four initialization slots', async t => {
+test('overlapping sync calls share the two recovery slots', async t => {
   let release
   const stalled = new Promise(resolve => { release = resolve })
   const started = []
@@ -182,21 +197,21 @@ test('overlapping sync calls share the four initialization slots', async t => {
   })
   const dirs = Array.from({ length: 8 }, (_, i) => path.join(root, `project-${i}`))
   dirs.forEach((dir, i) => manager.bindSource(`project-${i}`, dir))
-  allowed = new Set(dirs.slice(0, 4))
+  allowed = new Set(dirs.slice(0, 2))
   const first = manager.sync()
   let second
   try {
     const deadline = Date.now() + 2000
-    while (started.length < 4 && Date.now() < deadline) await delay(10)
-    assert.equal(started.length, 4)
-    allowed = new Set(dirs.slice(4))
+    while (started.length < 2 && Date.now() < deadline) await delay(10)
+    assert.equal(started.length, 2)
+    allowed = new Set(dirs.slice(2))
     second = manager.sync()
     await delay(100)
-    assert.equal(started.length, 4, 'the second sync must wait for the manager-wide slots')
+    assert.equal(started.length, 2, 'the second sync must wait for the manager-wide slots')
     assert.equal(manager.watchedProjects().length, 8, 'a later registration batch must not wait for network slots')
   } finally { release(); await Promise.all([first, second]) }
   assert.equal(started.length, 8)
-  assert.equal(peak, 4)
+  assert.equal(peak, 2)
 })
 
 for (const teardown of ['unbind and replace', 'close']) {
@@ -234,16 +249,16 @@ for (const teardown of ['unbind and replace', 'close']) {
       while (!predicate() && Date.now() < deadline) await delay(10)
       assert.ok(predicate())
     }
-    allowed = new Set(dirs.slice(0, 4))
+    allowed = new Set(dirs.slice(0, 2))
     const first = manager.sync()
     let second, closing
     try {
-      await waitFor(() => recovered.length === 4)
-      allowed = new Set(dirs.slice(4))
+      await waitFor(() => recovered.length === 2)
+      allowed = new Set(dirs.slice(2))
       second = manager.sync()
       await waitFor(() => manager.watchedProjects().length === 8)
       await delay(30)
-      assert.equal(recovered.length, 4, 'the second batch is waiting for network slots')
+      assert.equal(recovered.length, 2, 'the second batch is waiting for network slots')
       if (teardown === 'close') {
         blockClose = true
         closing = manager.closeAll()
@@ -262,9 +277,9 @@ for (const teardown of ['unbind and replace', 'close']) {
       assert.ok(results.every(result => result.status === 'fulfilled'))
       if (teardown === 'close') {
         assert.equal(settled.length, 0, 'in-flight recoveries cannot continue to settle after close begins')
-        assert.equal(recovered.length, 4, 'all queued runtimes are invalid before the first watcher closes')
+        assert.equal(recovered.length, 2, 'all queued runtimes are invalid before the first watcher closes')
         const cancelled = trace.filter(event => event.phase === 'end')
-        assert.equal(cancelled.length, 4)
+        assert.equal(cancelled.length, 2)
         assert.ok(cancelled.every(event => event.outcome === 'cancelled'))
       } else {
         assert.ok(recovered.includes('project-7:1'), 'other queued runtimes still recover')
@@ -383,8 +398,8 @@ for (const replace of [false, true, 'unchanged']) {
     const syncing = manager.sync()
     try {
       const deadline = Date.now() + 2000
-      while (paused < 4 && Date.now() < deadline) await delay(10)
-      assert.equal(paused, 4, 'four local preparation slots are held before the fifth reservation')
+      while (paused < 2 && Date.now() < deadline) await delay(10)
+      assert.equal(paused, 2, 'both local preparation slots are held before the fifth reservation')
       assert.ok(!initialized.some(item => item.project === 'project-4'))
       manager.unbindSource('project-4')
       const replacementRoots = [replace === 'unchanged' ? 'old.md' : 'new.md']

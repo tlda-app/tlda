@@ -194,3 +194,14 @@ test('concurrent replies settle their own invocation out of order and ref only p
   assert.deepEqual((await Promise.all(results)).map(result => result.stdout), Array.from({ length: 64 }, (_, i) => String(i)))
   assert.equal(worker.listenerCount('message'), 1, 'one reply listener per worker lifetime')
 })
+
+test('children run below agents and the person, and the daemon keeps its own priority', async t => {
+  const { getPriority } = await import('node:os')
+  const own = getPriority()
+  const executor = createDaemonGitExecutor()
+  t.after(() => executor.close('test finished'))
+  // The child waits until it has been reniced, then reports its own niceness.
+  const { stdout } = await executor.execFile('/bin/sh', ['-c', 'sleep 0.2; ps -o nice= -p $$'])
+  assert.equal(Number(stdout.trim()), 10)
+  assert.equal(getPriority(), own, 'this process was not reniced')
+})

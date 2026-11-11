@@ -36,7 +36,12 @@ function bindingId(project, sourceDir) {
 }
 
 const SYNC_REFUSAL_REMINDER_MS = 30 * 60 * 1000
-const STARTUP_CONCURRENCY = 4
+// Startup recovery and head changes share this many git pipelines, and
+// repository preparation has as many of its own. Each start of the testing
+// daemon re-settled about 60 projects four at a time beside four preparations
+// and the welcome's head changes, about nine pipelines at once, and the Mini's
+// load reached 25 (2026-11-11).
+const GIT_CONCURRENCY = 2
 
 // Recovery-probe backoff for a project whose checkout cannot be read. The
 // first retry waits the base, each further failure doubles it, and the cap
@@ -152,11 +157,11 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   function assertCurrentStart(item, reservation) {
     if (closed || starts.get(item.project) !== reservation || !bindingIsCurrent(item)) throw cancelledStart(item.project)
   }
-  function startupLimiter() {
+  function gitLimiter() {
     const waiters = []
     let active = 0
     return async run => {
-      if (active >= STARTUP_CONCURRENCY) await new Promise(resolve => waiters.push(resolve))
+      if (active >= GIT_CONCURRENCY) await new Promise(resolve => waiters.push(resolve))
       else active++
       try { return await run() } finally {
         const next = waiters.shift()
@@ -166,9 +171,10 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     }
   }
   // Local preparation cannot borrow a slot held by network recovery. A later
-  // welcome can add bindings while all four recovery operations are waiting.
-  const withStartupSlot = startupLimiter()
-  const withRecoverySlot = startupLimiter()
+  // welcome can add bindings while every recovery operation is waiting.
+  const withStartupSlot = gitLimiter()
+  // Startup recovery and head changes share the other.
+  const withGitSlot = gitLimiter()
   // Object identity is the runtime generation: rebinding the same project
   // cannot make work captured from its removed runtime current again.
   const runtimeIsActive = runtime => runtimes.get(runtime.item.project) === runtime
@@ -220,7 +226,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     if (runtime.startupStarted) return Promise.resolve(runtime)
     runtime.startupStarted = true
     const recovering = serializeRepository(repositoryRecoveries, runtime.repository,
-      () => runtimeIsActive(runtime) ? runtime.recoverStartup() : runtime, withRecoverySlot)
+      () => runtimeIsActive(runtime) ? runtime.recoverStartup() : runtime, withGitSlot)
     runtime.startupRecovery = recovering
     recovering.then(
       () => { runtime.startupRecovery = null },
@@ -897,8 +903,11 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         if (!runtimeIsActive(runtime)) return runtime
         // Re-derive edits made while the daemon was down: they emitted no event
         // to this watcher and were never captured at localRef for recover(). The
-        // ordinary settle compares trees and captures any outstanding edit.
-        await settleEditCluster({ trigger: 'startup' })
+        // ordinary settle compares trees and captures any outstanding edit. A
+        // checkout unchanged since its last proposal has none: settling it
+        // anyway cost every project a full settle on every daemon start.
+        if (await sync.settledAtLastProposal?.()) log.info?.(`${item.project}: unchanged since its last proposal; no startup settle`)
+        else await settleEditCluster({ trigger: 'startup' })
         if (recoverError) throw recoverError
         if (!runtimeIsActive(runtime)) return runtime
         if (remoteBridge) await withProjectOperation(item.project, () => remoteBridge.poll())
@@ -1222,7 +1231,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         }
       }
     }
-    await Promise.all(Array.from({ length: Math.min(STARTUP_CONCURRENCY, items.length) }, () => startNext()))
+    await Promise.all(Array.from({ length: Math.min(GIT_CONCURRENCY, items.length) }, () => startNext()))
     log.info?.(`source watcher registration completed: ${prepared.length}/${items.length} eligible bindings in ${Date.now() - startedAt}ms`)
     // No recovery, proposal admission or initial remote poll belongs ahead of
     // another binding's local watcher. The daemon already runs sync() in the
@@ -1238,7 +1247,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           }
         }
       }
-      await Promise.all(Array.from({ length: Math.min(STARTUP_CONCURRENCY, prepared.length) }, () => recoverNext()))
+      await Promise.all(Array.from({ length: Math.min(GIT_CONCURRENCY, prepared.length) }, () => recoverNext()))
       log.info?.(`source startup recovery completed: ${prepared.length} bindings, ${failures.length} failures, ${Date.now() - startedAt}ms since registration began`)
     }
     if (failures.length) {
@@ -1257,17 +1266,17 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     if (!automaticEdits) {
       // Persisted room text includes genuine held drafts. Neither the open
       // cluster nor post-mirror dirt is permission to publish those bytes.
-      const result = await runtime.sync.headChanged(revision)
+      const result = await withGitSlot(() => runtime.sync.headChanged(revision))
       await runtime.refreshWatchedMembers()
       return result
     }
-    const result = await runtime.cluster.serializeMirror(
+    const result = await withGitSlot(() => runtime.cluster.serializeMirror(
       () => runtime.sync.headChanged(revision),
       // Ordinary settles capture tracked edits, including staged additions.
       // Keep missed-watch recovery without arming a settle solely for
       // untracked files that its git add -u will leave out.
       async () => Boolean((await execFile('git', ['status', '--porcelain', '-z', '--untracked-files=no'], { cwd: item.sourceDir, encoding: 'utf8' })).stdout),
-    )
+    ))
     await runtime.refreshWatchedMembers()
     if (result?.ok && runtime.remoteBridge && revision) await runtime.remoteBridge.publish(revision)
     return result
