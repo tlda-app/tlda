@@ -741,3 +741,53 @@ test('a cleared pane still confirms idle without any present-tense evidence', as
   assert.equal(verdict.held, false, verdict.reason)
   assert.equal(verdict.reason, 'local-idle-confirmed')
 })
+
+// nsw-manager-astra, 2026-11-11: a Codex manager whose native children sent it
+// their results mid-turn. The records are the rollout's own, in order, with the
+// message text and ids replaced. Both used to read `unknown`, which cleared the
+// turn's completion, so the turn never closed and the agent sat at `unknown`.
+test('a native child message mid-turn is work, and the turn still completes', async () => {
+  const h = harness()
+  const read = (type, payload) => {
+    const facts = extractCodexStatusFacts({ timestamp: h.timestamp(), type, payload })
+    if (facts) h.edge(facts)
+  }
+  read('event_msg', { type: 'task_started', turn_id: 'turn-a' })
+  read('inter_agent_communication_metadata', { trigger_turn: false })
+  read('response_item', {
+    type: 'agent_message', id: 'amsg_example', author: '/root/read_early', recipient: '/root',
+    content: [{ type: 'input_text', text: 'Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/read_early\nPayload:\nexample' }],
+  })
+  read('event_msg', { type: 'task_complete', turn_id: 'turn-a' })
+  h.advance(25 * 60_000)
+  assert.equal((await h.inspect()).held, false)
+})
+
+// The same agent's pane while it worked, captured with escapes as the daemon
+// captures it; the conversation above the status line is dropped and the
+// footer's path and task replaced. Codex draws the status line dim and bolds
+// `esc`, so a raw read sees `esc<SGR> to interrupt` and a ghost-stripped read
+// sees no line at all. Either way it did not read as working, and a recorded
+// completion released an agent that was visibly mid-turn.
+const CODEX_WORKING_PANE = [
+  '\x1b[1m\x1b[38;2;128;128;128m•\x1b[0m Explored',
+  '  └ Read notes.md',
+  '',
+  '\x1b[1m\x1b[38;2;128;128;128m•\x1b[0m \x1b[2mWorking\x1b[0m \x1b[2m(15m 36s • \x1b[0;1mesc\x1b[0;2m to interrupt)\x1b[0m',
+  '',
+  '',
+  '\x1b[1m\x1b[38;2;255;178;66m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m',
+  '',
+  '  \x1b[38;2;246;226;183mGPT-6-Astra max\x1b[39m · \x1b[38;2;171;223;167m/example/work\x1b[39m · \x1b[38;2;180;190;254mTask\x1b[39m · Main [defaul…  ⚠ \x1b[38;2;196;167;103m3 warnings\x1b[39m · \x1b[1mf2\x1b[0m to view',
+].join('\n')
+
+test('a working Codex pane refuses a recorded completion', async () => {
+  const h = harness()
+  h.start()
+  h.complete()
+  h.advance(25 * 60_000)
+  assert.equal((await h.inspect()).held, false, 'eligible before the pane changes')
+  h.pane(CODEX_WORKING_PANE)
+  h.advance(25 * 60_000)
+  assert.equal((await h.inspect()).held, true)
+})
