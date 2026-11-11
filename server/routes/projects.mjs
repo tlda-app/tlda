@@ -3133,6 +3133,12 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
     ? Math.min(Number(req.body.timeoutMs), 300000)
     : 180000
 
+  // One line when the request goes out and one when it ends, so the server
+  // log says which browser was asked and what came of it.
+  const startedAt = Date.now()
+  const logLine = `[viewer-deck-capture] ${requestId} ${req.params.name} human=${targetHumanId} agent=${agentId || '-'}`
+  const logEnd = how => console.log(`${logLine} ${how} after ${Math.round((Date.now() - startedAt) / 1000)}s`)
+
   try {
     const outcomePromise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -3169,11 +3175,14 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
         overlay,
       },
     })
+    console.log(`${logLine} sent (${Array.isArray(req.body?.slides) ? req.body.slides.length : 0} slide(s), wait ${Math.round(timeoutMs / 1000)}s)`)
 
     const outcome = await outcomePromise
     if (!outcome?.ok) {
+      logEnd(`failed: ${outcome?.error || 'no reason given'}`)
       return res.status(502).json({ ok: false, reason: 'viewer-capture-failed', humanId: targetHumanId, error: outcome?.error || 'viewer deck capture reported failure' })
     }
+    logEnd(`ok, ${(outcome.states || []).length} state(s)`)
     res.json({
       ok: true,
       humanId: targetHumanId,
@@ -3181,6 +3190,7 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
       walkSummary: outcome.walkSummary || null,
     })
   } catch (err) {
+    logEnd(`ended: ${err?.message || String(err)}`)
     res.status(504).json({ ok: false, reason: 'viewer-capture-timeout', humanId: targetHumanId, error: err?.message || String(err) })
   }
 })
