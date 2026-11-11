@@ -206,7 +206,7 @@ function brokerHealthFields(health) {
   return health && typeof health === 'object' ? health : { broker: health }
 }
 
-export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null, brokerHealth = () => null, projectAgentForClient = agent => agent, daemonless = () => false }) {
+export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null, brokerHealth = () => null, appLane = async () => null, projectAgentForClient = agent => agent, daemonless = () => false }) {
   const router = Router()
 
   router.get('/api/fleet/operations/:operationId', requireOperationRead, async (req, res) => {
@@ -1415,11 +1415,14 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
   })
 
   // --- GET /api/health ---
-  router.get('/api/health', (req, res) => {
+  router.get('/api/health', async (req, res) => {
     res.json({
       ok: true,
       fleet: 'embedded',
       disk: diskHealth(),
+      // Who a defect of the system itself reaches, resolved now: an empty
+      // holders list means such notices are reaching nobody.
+      appLane: await appLane().catch(() => null),
       store: fleetStore ? 'up' : 'down',
       // The message broker: off (not configured), connecting, up, or refusing
       // (connected, but not storing a daemon's records: brokerRefusals says

@@ -14,16 +14,19 @@ after(() => rm(configDir, { recursive: true, force: true }))
 const { createFleetRouter } = await import('../routes/fleet.mjs')
 
 let fixtureSequence = 0
-function fixture({ enabled = true, failSend = false, statePath = join(configDir, `state-${++fixtureSequence}.json`) } = {}) {
+function fixture({ enabled = true, failSend = false, nobodyOnCall = false, statePath = join(configDir, `state-${++fixtureSequence}.json`) } = {}) {
   let free = 12e9, fail = false
   const sent = [], paths = [], errors = []
   const monitor = createDataDiskHealth({
     dbPath: '/isolated/data/fleet.db', config: { alertsEnabled: enabled },
-    statePath, log: { error: message => errors.push(message) },
+    statePath, log: { error: message => errors.push(message), warn: message => errors.push(message) },
     now: () => new Date('2026-01-01T00:00:00Z'),
     measure: async p => { paths.push(p); if (fail) throw new Error('/secret/path: EIO'); return { bavail: free, bsize: 1, blocks: 100e9 } },
-    sendChat: async payload => { sent.push(payload); if (failSend) throw new Error('unconfirmed insert') },
-    appLane: async () => ['fleet:oncall'],
+    sendChat: async payload => {
+      sent.push(payload)
+      if (failSend) throw new Error('unconfirmed insert')
+      if (nobodyOnCall) throw new Error('No recipients matched: "on-call"')
+    },
   })
   return { monitor, sent, paths, errors, statePath, free: n => { free = n }, fail: b => { fail = b } }
 }
@@ -64,7 +67,14 @@ test('crossings deduplicate independently and rearm only above each threshold', 
   assert.equal(f.sent.length, 2)
   for (const free of [6e9, 4e9, 11e9, 4e9]) { f.free(free); await f.monitor.check() }
   assert.deepEqual(f.sent.map(p => p.metadata.thresholdBytes), [10e9, 5e9, 5e9, 10e9, 5e9])
-  assert.ok(f.sent.every(p => p.from === 'fleet:tlda' && p.to === 'fleet:oncall'), 'to the on-call holder, not a name')
+  assert.ok(f.sent.every(p => p.from === 'fleet:tlda' && p.to === 'on-call'), 'one message to the on-call label, not a name')
+})
+
+test('with nobody on call the crossing is latched and shown, not reported as sent', async () => {
+  const f = fixture({ nobodyOnCall: true }); f.free(9e9)
+  await f.monitor.check()
+  assert.equal(f.monitor.snapshot().lastAlert.status, 'no-recipient')
+  assert.match(f.errors.join('\n'), /nobody holds on-call/)
 })
 
 test('first startup below both thresholds alerts immediately; restarts preserve that episode', async () => {

@@ -21,7 +21,14 @@ function harness() {
     share: async event => { chats.push(event); return { id: chats.length } },
     updateEventText: async (id, text) => { updates.push({ id, text }) },
   }
-  const notices = createSyncWarningNotices({ fleetStore, now: () => clock, log: { warn() {} } })
+  const notices = createSyncWarningNotices({
+    fleetStore,
+    tellAppLane: async (text, metadata) => {
+      const event = await fleetStore.share({ type: 'chat', from: 'fleet:tlda', to: 'fleet:cccc3333', text, metadata })
+      return { event_ids: [event.id] }
+    },
+    now: () => clock,
+  })
   const refuse = actor => notices.publish({ project: 'nsw-precision', baseText: '⚠️ daemon sync error on **nsw-precision**: refused; git -C /x merge abc', metadataType: 'daemon_warning', severity: 'critical', actor })
   return { chats, updates, refuse, later: ms => { clock += ms } }
 }

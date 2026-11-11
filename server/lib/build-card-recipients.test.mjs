@@ -53,18 +53,3 @@ test('a person who saved does not get the card; the project agents do', () => {
   const recipients = buildCardRecipients({ subscribers: [], editedBy: 'fleet:skip', editorIsHuman: true, projectAgentIds: ids })
   assert.deepEqual(recipients, ['fleet:writer'])
 })
-
-test('the app lane is whoever holds the on-call label, not a name', async () => {
-  const { appLaneAgentIds } = await import('./build-card-recipients.mjs')
-  // 2026-11-11: app-pm was renamed app-ops and the name went to a different
-  // agent, so everything addressed to "app-pm" reached a PM instead.
-  const agents = [
-    { id: 'fleet:ops', friendly_name: 'app-ops', labels: ['on-call'] },
-    { id: 'fleet:pm', friendly_name: 'app-pm', labels: [] },
-    { id: 'fleet:gone', labels: ['on-call'], dead: true },
-    { id: 'fleet:todd', labels: ['on-call', 'bot'] },
-    { id: 'fleet:skip', labels: ['on-call'], human: true },
-  ]
-  assert.deepEqual(appLaneAgentIds(agents), ['fleet:ops'])
-  assert.deepEqual(appLaneAgentIds([{ id: 'fleet:pm', labels: [] }]), [], 'no holder: nobody, so the caller logs')
-})

@@ -33,7 +33,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // First import: takes the broker password out of process.env before any other
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
-import { appLaneAgentIdsFromStore, buildCardRecipients, createUnattributedNotice, workingAgentIdsFromStore } from './lib/build-card-recipients.mjs'
+import { APP_LANE_LABEL, buildCardRecipients, createUnattributedNotice, workingAgentIdsFromStore } from './lib/build-card-recipients.mjs'
 import { createSyncWarningNotices } from './lib/sync-warning-notices.mjs'
 import { createFigureProseMemory, figureProseChangesInShadow } from './lib/figure-prose-lint.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
@@ -2011,7 +2011,9 @@ async function surfaceFleetWsError(ws, msg, err) {
       : stack
     fleetWsLog.error({ peer, type, requestId, stack: fullStack }, 'fleet WS message failed')
 
-    if (!fleetStore) return
+    // The report is itself a chat through this handler: a chat that fails
+    // while reporting a failure stays in this log instead of reporting itself.
+    if (!fleetStore || msg?.metadata?.type === 'fleet_runtime_error') return
     const text = [
       '**Fleet runtime error**',
       `peer: \`${peer}\``,
@@ -2021,21 +2023,8 @@ async function surfaceFleetWsError(ws, msg, err) {
       fullStack.slice(0, 4000),
       '```',
     ].join('\n')
-    // A server defect is the app lane's (the on-call holders), never an
-    // owner address; with nobody on call it stays in this log.
-    const appLane = await appLaneAgentIdsFromStore(fleetStore)
-    if (!appLane.length) {
-      fleetWsLog.error({ err: err?.message || String(err), messageType: type }, 'fleet runtime error with nobody on call to tell')
-      return
-    }
-    for (const to of appLane) {
-      await fleetStore.chat('fleet:tlda', to, text, {
-        type: 'fleet_runtime_error',
-        wsPeer: peer,
-        messageType: type,
-        requestId,
-      })
-    }
+    // A server defect is the app lane's, never an owner address.
+    await tellAppLane(text, { type: 'fleet_runtime_error', wsPeer: peer, messageType: type, requestId })
   } catch (reportErr) {
     fleetWsLog.error({
       originalError: err?.stack || err?.message || String(err),
@@ -2216,7 +2205,25 @@ const _lastDaemonActivityAt = new Map()  // agentId → timestamp (ms)
 let _lastDaemonPipeTouchAtMs = null
 const _viewingContext = new Map()   // agentId → { doc, page, sourceLine, ... , updatedAt }
 let _lastReaperStatus = null       // latest reaper snapshot from daemon
-const syncWarningNotices = createSyncWarningNotices({ fleetStore, broadcastEvent: (...args) => broadcastEvent(...args) })
+// The app lane is one address, the on-call label, sent like any other chat:
+// the chat path resolves who holds it now (a name changes hands, as app-pm's
+// did on 2026-11-11). With nobody holding it, the notice stays in this log and
+// /api/health shows its holders as none, resolved on each request.
+async function tellAppLane(text, metadata = {}) {
+  try {
+    return await dispatchInternalChat({ from: 'fleet:tlda', to: APP_LANE_LABEL, message: text, metadata })
+  } catch (error) {
+    if (!/No recipients matched/.test(error?.message || '')) throw error
+    console.warn(`[app-lane] nobody holds ${APP_LANE_LABEL}; not sent: ${String(text).slice(0, 300)}`)
+    return null
+  }
+}
+
+const syncWarningNotices = createSyncWarningNotices({
+  fleetStore,
+  tellAppLane,
+  broadcastEvent: (...args) => broadcastEvent(...args),
+})
 const publishSyncWarningEvent = syncWarningNotices.publish
 
 async function publishAdmissionOutcome({ project, ref, revision, error, stage = null }) {
@@ -3747,26 +3754,7 @@ async function reportFleetIncident({ severity = 'warning', component, operation,
     JSON.stringify(compactObject({ actors, evidence, error }), null, 2).slice(0, 3000),
     '```',
   ].join('\n')
-  const appLane = await appLaneAgentIdsFromStore(fleetStore)
-  if (!appLane.length) {
-    console.warn(`[fleet-incident] nobody on call to tell: ${component}/${operation}`)
-    return null
-  }
-  let first = null
-  for (const to of appLane) {
-    const event = await fleetStore.chat('fleet:tlda', to, text, {
-      type: 'fleet_incident',
-      severity,
-      component,
-      operation,
-      actors,
-      impact,
-      evidence,
-      error,
-    })
-    first ??= event
-  }
-  return first
+  await tellAppLane(text, { type: 'fleet_incident', severity, component, operation, actors, impact, evidence, error })
 }
 
 async function reconcileActivityHealthIncident(agent, health, helloTrace = null) {
@@ -3997,10 +3985,8 @@ onGlobalEvent(async (event) => {
     // A refused sync is not a save: wildfire-plos's checkout standing on the
     // wrong branch reported "a save ... with no saver" every half hour.
     if (!editedBy && !syncRefused && noteUnattributedBuildCard(docName)) {
-      const appLane = await appLaneAgentIdsFromStore(fleetStore)
       const notice = `A save of ${docName} built (${hash || 'no build'}) with no saver identified; its card went to ${workingAgents.length ? `the ${workingAgents.length} awake agent(s) working on it` : 'no agent, since none awake is working on it'}. Further unattributed saves of ${docName} in the next six hours are not reported.`
-      for (const to of appLane) await fleetStore.chat('fleet:tlda', to, notice, { type: 'build_unattributed', name: docName, hash: hash || null })
-      if (!appLane.length) console.warn(`[build:${docName}@${hash}] ${notice}`)
+      await tellAppLane(notice, { type: 'build_unattributed', name: docName, hash: hash || null })
     }
 
     for (const agentId of subs) {
@@ -4346,7 +4332,6 @@ const dataDiskHealth = createDataDiskHealth({
   dbPath: fleetStore.resolvedDbPath,
   config: serverRuntimeConfig.diskHealth,
   sendChat: payload => dispatchInternalChat(payload),
-  appLane: () => appLaneAgentIdsFromStore(fleetStore),
 })
 app.locals.classroomReaderUrls = classroomReaderUrls(serverRuntimeConfig.classroomReaderUrls)
 const cloudCliQueue = createCliQueue()
@@ -7080,6 +7065,7 @@ function clearEphemeralState(agentId) {
 }
 const fleetRouter = createFleetRouter({
   diskHealth: dataDiskHealth.snapshot,
+  appLane: async () => ({ label: APP_LANE_LABEL, holders: await fleetStore.resolveChatRecipients(parseFilter(APP_LANE_LABEL), { filter: APP_LANE_LABEL }) }),
   // `up` once the broker accepted this server and the daemon link started, and
   // no connected daemon says its records are refused; the client reconnects on
   // its own after that.
