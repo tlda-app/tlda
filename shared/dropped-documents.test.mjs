@@ -17,12 +17,3 @@ test('a book-owned drop does not claim that no root reaches it', () => {
 test('an unreached drop keeps its message', () => {
   assert.match(describeDropped(['outline.md']), /no document root reaches it: outline\.md\./)
 })
-
-test('only a dropped book-owned file is worth telling anyone; a file no root reaches is outside the project by design', async () => {
-  const { reportableDropped } = await import('./dropped-documents.mjs')
-  // 2026-11-11 07:53: after a deploy every project's startup settle sent "not
-  // in the revision -- no document root reaches them" for scratch notes, an
-  // AGENTS.md and other decks: about 20 notices, none of them a problem.
-  assert.deepEqual(reportableDropped(['notes/scratch.md', 'AGENTS.md', 'decks/other.qmd']), [])
-  assert.deepEqual(reportableDropped(['notes/scratch.md', 'shared/shared-code.qmd', '_quarto.yml']), ['shared/shared-code.qmd', '_quarto.yml'])
-})

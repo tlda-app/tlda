@@ -36,12 +36,3 @@ export function describeDropped(dropped) {
   }
   return parts.join(' ')
 }
-
-// Which dropped files are worth telling anyone. A file no document root
-// reaches is outside the project by design, so it is logged and not reported:
-// after a deploy on 2026-11-11 every project's startup settle reported its
-// scratch notes and neighbouring decks, about 20 notices with nothing wrong.
-// A book-owned file is different: an author's edit to it was left out.
-export function reportableDropped(dropped) {
-  return partitionDropped(dropped).bookOwned
-}
