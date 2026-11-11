@@ -1,31 +1,14 @@
 import { readFile, statfs } from 'node:fs/promises'
 import { atomicWriteAsync } from '../../shared/atomic-write.mjs'
 import { diskHealthConfig } from '../../shared/daemon-config-schema.mjs'
-import { UNATTRIBUTED_BUILD_CARD_AGENT } from './build-card-recipients.mjs'
 export { diskHealthConfig }
-
-// Below this much free space no build starts. A full data disk on the iMac
-// hangs the machine past remote recovery (2026-11-10: tailnet, SSH and HTTPS
-// all silent), and builds are what write fastest; the warnings below fire
-// first, at twice this and at this.
-export const BUILD_FLOOR_BYTES = 10_000_000_000 // decimal GB
-
-// Refuses with the measurement, so the refusal reaches the build's failure
-// path and its card says what was observed.
-export async function requireBuildDiskRoom(path, measure = statfs) {
-  const fs = await measure(path)
-  const freeBytes = fs.bavail * fs.bsize
-  if (freeBytes < BUILD_FLOOR_BYTES) {
-    throw new Error(`build not started: ${(freeBytes / 1e9).toFixed(1)} GB free on the server's data disk at ${new Date().toISOString()}, below the ${BUILD_FLOOR_BYTES / 1e9} GB build floor`)
-  }
-}
 
 // One async filesystem query per tick. Crossing state belongs beside the opened
 // database, so a server restart does not turn the same low-space episode into a
 // new warning. It records attempted sends, including their uncertain outcomes.
 export function createDataDiskHealth({ dbPath, config, sendChat, measure = statfs, now = () => new Date(), statePath = `${dbPath}.disk-health.json`, log = console }) {
   const { intervalMs, alertsEnabled } = diskHealthConfig(config)
-  const thresholds = [2 * BUILD_FLOOR_BYTES, BUILD_FLOOR_BYTES]
+  const thresholds = [10_000_000_000, 5_000_000_000] // decimal GB
   let armed = new Set(thresholds)
   let restored = false
   let snapshot = { volume: 'server-data', status: 'pending', freeBytes: null, totalBytes: null, observedAt: null }
@@ -41,9 +24,9 @@ export function createDataDiskHealth({ dbPath, config, sendChat, measure = statf
     }
     if (saved !== undefined) {
       if (!saved || saved.version !== 1 || !Array.isArray(saved.armed)
+        || saved.armed.some(value => !thresholds.includes(value))
         || new Set(saved.armed).size !== saved.armed.length) throw new Error('invalid disk-health crossing state')
-      // State saved under other thresholds says nothing about these: all armed.
-      if (saved.armed.every(value => thresholds.includes(value))) armed = new Set(saved.armed)
+      armed = new Set(saved.armed)
     }
     restored = true
   }
@@ -89,7 +72,7 @@ export function createDataDiskHealth({ dbPath, config, sendChat, measure = statf
       const observation = snapshot
       try {
         await sendChat({
-          from: 'fleet:tlda', to: UNATTRIBUTED_BUILD_CARD_AGENT,
+          from: 'fleet:tlda', to: 'app-owner-night | chief-mini-opus',
           message: `Server-data disk space below ${thresholdBytes / 1e9} GB: ${observation.freeBytes} bytes available of ${observation.totalBytes} at ${observation.observedAt}.`,
           metadata: { type: 'disk_space_warning', thresholdBytes, ...observation },
         })

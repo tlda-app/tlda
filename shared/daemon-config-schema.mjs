@@ -320,7 +320,7 @@ export function diskHealthConfig(value = {}) {
   if (value.alertsEnabled !== undefined && typeof value.alertsEnabled !== 'boolean') {
     throw new Error('diskHealth.alertsEnabled must be boolean')
   }
-  return { intervalMs, alertsEnabled: value.alertsEnabled !== false }
+  return { intervalMs, alertsEnabled: value.alertsEnabled === true }
 }
 
 export function validateServerConfigTopLevel(root, label = 'server config') {

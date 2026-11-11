@@ -46,7 +46,7 @@ Disk health changes preserve every other parsed field,
 including all hosted bindings and cloud machines; mixing changes is refused.
 Only `alertsEnabled` and `intervalMs` are supported (30,000–3,600,000 milliseconds);
 thresholds and recipients remain fixed. Removing `diskHealth` restores defaults:
-alerts enabled, 60,000 milliseconds. Declared/installed disk settings must match
+alerts disabled, 60,000 milliseconds. Declared/installed disk settings must match
 before apply, and full installed configuration readback remains required after
 startup and rollback. It writes the
 authority inside the apply operation, retains its exact previous bytes in the

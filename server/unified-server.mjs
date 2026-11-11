@@ -66,7 +66,6 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { CONFIG_DIR, DEFAULT_PORT, getActiveEnvName, getFleetServerUrl, getRwToken, getServerUrl, hasTls, loadServerConfig, resolveConfig } from '../shared/config.mjs'
 import { createLagProfiler } from './lib/lag-profiler.mjs'
 import { createDataDiskHealth } from './lib/data-disk-health.mjs'
-import { sweepSupersededAssets } from './lib/asset-retention.mjs'
 import { createContinuousProfiler } from './lib/continuous-profiler.mjs'
 import { createFleetFrameStallTracker, resolveStallMs } from './lib/fleet-frame-stalls.mjs'
 import { createClientLogHandler } from './lib/client-log-sink.mjs'
@@ -4227,17 +4226,6 @@ const dataDiskHealth = createDataDiskHealth({
   config: serverRuntimeConfig.diskHealth,
   sendChat: payload => dispatchInternalChat(payload),
 })
-// Hourly, every project: the publish-time drop only reaches projects that
-// keep building (asset-retention.mjs).
-let assetSweep = null
-const runAssetSweep = () => {
-  if (assetSweep) return
-  assetSweep = sweepSupersededAssets(PROJECTS_DIR, { serialize: serializedPublication })
-    .then(({ removed }) => { if (removed.length) console.log(`[asset-sweep] removed ${removed.length} superseded _assets tree(s)`) })
-    .catch(error => console.error(`[asset-sweep] ${error?.message || error}`))
-    .finally(() => { assetSweep = null })
-}
-let assetSweepTimer = null
 app.locals.classroomReaderUrls = classroomReaderUrls(serverRuntimeConfig.classroomReaderUrls)
 const cloudCliQueue = createCliQueue()
 const cloudMachineWake = serverRuntimeConfig.cloudMachines ? createCloudMachineWake({ machines: serverRuntimeConfig.cloudMachines, fleetStore, queueCli: cloudCliQueue }) : null
@@ -12581,7 +12569,6 @@ async function generateManifest() {
 let shuttingDown = false
 function shutdown() {
   dataDiskHealth.stop()
-  clearInterval(assetSweepTimer)
   if (shuttingDown) return // prevent double-shutdown
   shuttingDown = true
   console.log('\nShutting down...')
@@ -12678,9 +12665,6 @@ await traceStartupPhase('recover-build-publications', () => recoverBuildPublicat
 markStartupPhase('listen', 'start')
 server.listen(PORT, HOST, () => {
   dataDiskHealth.start()
-  runAssetSweep()
-  assetSweepTimer = setInterval(runAssetSweep, 60 * 60 * 1000)
-  assetSweepTimer.unref?.()
   markStartupPhase('listen', 'callback')
   // The routes need to ask the app what it serves — the mount touches the
   // bytes (solutions variants, metadata aliases, 404 semantics), so reading
