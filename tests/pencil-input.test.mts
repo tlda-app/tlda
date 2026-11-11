@@ -37,7 +37,7 @@ const { togglePencilBrowse, pencilHoldGestures } = await import('../src/tools/pe
 // The hold gestures ship off. The tests below exercise the gesture code itself, so
 // they run with it on; the tests that assert the shipped default turn it off.
 pencilHoldGestures.enabled = true
-const { penToolWheel, penToolWheelView, penWheelClicker, wheelColorAt, wheelIcon, wheelRadius, wheelTargetAt, WHEEL_COLORS, WHEEL_TARGETS } = await import('../src/tools/penToolWheel')
+const { beginPenToolWheel, penToolWheel, penToolWheelView, penWheelClicker, wheelColorAt, wheelIcon, wheelRadius, wheelTargetAt, WHEEL_COLORS, WHEEL_TARGETS } = await import('../src/tools/penToolWheel')
 const { keepDeckPresentation, setDeckNavActive, DECK_STEP_EVENT } = await import('../src/deckNavHandshake')
 const { setPref } = await import('../src/preferences')
 setPref('pen-tool-wheel', false)
@@ -834,6 +834,28 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
           editor.dispose()
         }
       }
+    })
+
+    test('a solid hold stops the page under the pen selecting text, and gives it back at lift', t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+      const { editor } = setup()
+      const root = document.documentElement
+      root.style.userSelect = 'text'
+      const toScreen = (e: PointerEvent) => ({ x: e.clientX, y: e.clientY })
+      try {
+        beginPenToolWheel(editor, { pointerId: 1, start: { x: 100, y: 100 }, sources: [document], toScreen })
+        t.mock.timers.tick(999)
+        assert.equal(root.style.userSelect, 'text', 'before it solidifies the page is untouched')
+        t.mock.timers.tick(1)
+        assert.equal(root.style.userSelect, 'none')
+        penEvent(document as unknown as Element, 'pointerup', 100, 100, 'pen', 1)
+        assert.equal(root.style.userSelect, 'text', 'restored at lift')
+        // A hold that moves before solidifying never touches it.
+        beginPenToolWheel(editor, { pointerId: 1, start: { x: 100, y: 100 }, sources: [document], toScreen })
+        penEvent(document as unknown as Element, 'pointermove', 140, 100, 'pen', 1)
+        t.mock.timers.tick(1000)
+        assert.equal(root.style.userSelect, 'text')
+      } finally { root.style.userSelect = ''; editor.dispose() }
     })
 
     test('a tap elsewhere keeps the ghost clicker set; the next wheel step replaces it', t => {

@@ -171,9 +171,23 @@ export function beginPenToolWheel(editor: Editor, opts: {
     penToolWheelView.set({ phase: 'colors', x: opts.start.x, y: opts.start.y, radius, current, hover: tool, colorTool: tool, color, colorRotation: rotation, colorHover: wheelColorAt(opts.start, point, radius, rotation) })
   }
   const ghostTimer = setTimeout(() => { if (!done) show('ghost') }, penToolWheel.ghostMs)
+  // Once solid the pen is the wheel's: the page under it must not select text
+  // as the pen moves (over a slide, its iframe would otherwise highlight the
+  // words the pen crosses). Restored at lift.
+  const documents = [...new Set(opts.sources.map(s => 'documentElement' in s ? s as Document : (s as Node).ownerDocument).filter((d): d is Document => !!d))]
+  const savedUserSelect: string[] = []
+  const holdSelection = () => documents.forEach((doc, i) => {
+    savedUserSelect[i] = doc.documentElement.style.userSelect
+    doc.documentElement.style.userSelect = 'none'
+    doc.getSelection()?.removeAllRanges()
+  })
+  const releaseSelection = () => documents.forEach((doc, i) => {
+    if (savedUserSelect[i] !== undefined) doc.documentElement.style.userSelect = savedUserSelect[i]
+  })
   const solidTimer = setTimeout(() => {
     if (done) return
     solid = true
+    holdSelection()
     opts.onSolid?.()
     show('solid')
   }, penToolWheel.solidMs)
@@ -184,6 +198,7 @@ export function beginPenToolWheel(editor: Editor, opts: {
     done = true
     clearTimeout(ghostTimer)
     clearTimeout(solidTimer)
+    if (solid) releaseSelection()
     for (const s of opts.sources) {
       s.removeEventListener('pointermove', onMove, true)
       s.removeEventListener('pointerup', onUp, true)
