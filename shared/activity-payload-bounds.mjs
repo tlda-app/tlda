@@ -3,8 +3,16 @@ const DEFAULT_DEPTH_LIMIT = 6
 const DEFAULT_ARRAY_LIMIT = 80
 const DEFAULT_OBJECT_KEYS_LIMIT = 120
 
+// The bound is applied twice to an activity card -- on the daemon before
+// sending (agent-runtime/activity-send.mjs) and on the server before storing --
+// so a value it already bounded passes through unchanged: re-cut, its marker
+// would count the old marker's characters, not what was cut.
+const TRUNCATED_STRING_TAIL = /^\n\[truncated \d+ chars\]$/
+const TRUNCATED_ARRAY_ITEM = /^\[truncated \d+ array items\]$/
+
 function truncateString(value, limit) {
   if (typeof value !== 'string' || value.length <= limit) return value
+  if (TRUNCATED_STRING_TAIL.test(value.slice(limit))) return value
   const omitted = value.length - limit
   return `${value.slice(0, limit)}\n[truncated ${omitted} chars]`
 }
@@ -21,17 +29,22 @@ export function boundActivityPayload(value, options = {}, depth = 0) {
   if (depth >= depthLimit) return '[truncated nested value]'
 
   if (Array.isArray(value)) {
+    const bounded = value.length === arrayLimit + 1 && TRUNCATED_ARRAY_ITEM.test(value[arrayLimit])
     const out = value.slice(0, arrayLimit).map(item => boundActivityPayload(item, options, depth + 1))
-    if (value.length > arrayLimit) out.push(`[truncated ${value.length - arrayLimit} array items]`)
+    if (bounded) out.push(value[arrayLimit])
+    else if (value.length > arrayLimit) out.push(`[truncated ${value.length - arrayLimit} array items]`)
     return out
   }
 
   const out = {}
   const entries = Object.entries(value)
-  for (const [key, item] of entries.slice(0, objectKeysLimit)) {
+  const bounded = Number.isInteger(value.__truncatedKeys) && entries.length === objectKeysLimit + 1
+  const kept = bounded ? entries.filter(([key]) => key !== '__truncatedKeys') : entries.slice(0, objectKeysLimit)
+  for (const [key, item] of kept) {
     out[key] = boundActivityPayload(item, options, depth + 1)
   }
-  if (entries.length > objectKeysLimit) out.__truncatedKeys = entries.length - objectKeysLimit
+  if (bounded) out.__truncatedKeys = value.__truncatedKeys
+  else if (entries.length > objectKeysLimit) out.__truncatedKeys = entries.length - objectKeysLimit
   return out
 }
 
