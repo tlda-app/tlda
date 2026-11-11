@@ -33,6 +33,7 @@ import { injectFileAppSwitch } from './presentation-switch.mjs'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
 import { patchStagedTreeForDestination, previewManifest, sendPreviewCopy, swapPreviewCopyIntoPlace } from './publish-copy.mjs'
+import { copyTree } from './clone-tree.mjs'
 import { readAcceptedCourseSources } from './course-preview-sources.mjs'
 import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
 
@@ -218,14 +219,14 @@ export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = []
     // Keeping its metadata too prevents preserved pages becoming orphan files.
     // Integration also runs in the writing server, whose event loop forwards
     // voice audio. Yield while carrying the full previously served tree.
-    await cp(previous, staticDir, { recursive: true, dereference: true })
+    await copyTree(previous, staticDir, { dereference: true })
   }
   mkdirSync(staticDir, { recursive: true })
   const bookDir = join(staticDir, 'book')
   if (!previousStaticDir) await rm(bookDir, { recursive: true, force: true })
   mkdirSync(bookDir, { recursive: true })
   for (const entry of readdirSync(linkedBookDir)) {
-    await cp(join(linkedBookDir, entry), join(bookDir, entry), { recursive: true })
+    await copyTree(join(linkedBookDir, entry), join(bookDir, entry))
   }
   let skippedAssets = []
   if (assets.length) {
@@ -404,7 +405,7 @@ export async function installPreparedPreview({ spec, items, outputs, contentTime
     const incoming = join(work, 'incoming'), linkedBookDir = join(work, 'linked')
     // Carry issued bytes before review, including recorded-resource paths. The
     // writer never adopts an omitted destination file after this stage.
-    if (existsSync(staticDir)) await cp(staticDir, incoming, { recursive: true, dereference: true })
+    if (existsSync(staticDir)) await copyTree(staticDir, incoming, { dereference: true })
     else mkdirSync(incoming, { recursive: true })
     const selected = items || []
     if (!selected.length) throw new Error('The prepared preview has no retained members')
@@ -767,7 +768,7 @@ export async function runPreviewIntegration({
           // Content and generated entry pages are assembled below. Keep the
           // installed shell and supporting files, including its dynamic assets.
           if (['static', 'app', '.tlda-preview-manifest.json', 'index.html'].includes(entry.name)) continue
-          await cp(join(staticDir, entry.name), join(staging, entry.name), { recursive: true, dereference: true })
+          await copyTree(join(staticDir, entry.name), join(staging, entry.name), { dereference: true })
         }
       }
       writeFileSync(join(staging, 'index.html'), ROOT_REDIRECT)
