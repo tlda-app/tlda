@@ -1285,7 +1285,8 @@ async function rpcNotificationSymptom({ agent_id, symptom, observed_at, detail, 
     })
     if (performed) {
       log.warn(`[notification-symptom] ${agent_id}: ${symptom} -> ${performed}`
-        + (performed === 'wake' ? ` (${wakeResult?.alreadyAlive ? 'no-op: process already alive' : 'started a process'})` : ''))
+        + (performed === 'wake' ? ` (${wakeResult?.alreadyAlive ? 'no-op: process already alive' : 'started a process'}`
+          + `${wakeResult?.incomplete ? `, but it will not log in: ${wakeResult.incomplete}` : ''})` : ''))
       if (performed === 'wake' && wakeResult?.alreadyAlive) {
         // The gap signature: a live process with no usable channel, and the
         // notification that prompted this report went nowhere. A lone one is

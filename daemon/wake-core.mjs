@@ -261,6 +261,15 @@ export function createDaemonWakeCore({
       const detail = resumeError?.message ? `: ${resumeError.message}` : ''
       throw new Error(`wake did not produce a live runtime for ${facts.mintId}${detail}`)
     }
+    // A runtime came up but the launch reported a failure after starting it --
+    // for Codex, a login kickoff that never reached the composer. The process
+    // is real, so this is not a failed wake; but it is not an agent coming up
+    // either, since nothing will log in. It used to fall through to
+    // `alreadyAlive` (nothing returned, so nothing "resumed"), which is false
+    // twice over: the process was just started, and the error was discarded.
+    if (resumeError) {
+      return { ok: true, resumed: true, incomplete: resumeError.message, ...facts, ...(latestProcess || {}) }
+    }
     if (!resumed) {
       return { ok: true, alreadyAlive: true, ...facts }
     }

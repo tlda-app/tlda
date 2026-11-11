@@ -794,8 +794,18 @@ export async function injectCodexPrompt(session, prompt, {
       // in that transcript may belong to the previous process, so they cannot
       // decide whether this prompt delivery succeeded. The paste-marker check
       // below is the authority for delivery in the current process.
-      const promptReady = stdout.split('\n').some((line) => line.trimStart().startsWith('›'))
-      const busy = ['Working', 'Transmuting', 'Thinking', 'esc to interrupt', 'ESC to interrupt'].some((marker) => stdout.includes(marker))
+      const lines = stdout.split('\n')
+      const promptIndex = lines.findLastIndex((line) => line.trimStart().startsWith('›'))
+      const promptReady = promptIndex >= 0
+      // Busy is the live status line just above the composer, never a word in
+      // the transcript, for the same reason as the model status below. A resumed
+      // pane's history held "Thinking aloud is not an order" from the agent's
+      // guidance, so a whole-pane test read an idle Codex as busy for the whole
+      // budget and the login kickoff was never sent: woken agents sat at the
+      // prompt, never logged in, and could not be reached (deck-ui-owner and
+      // transcript-owner, 2026-11-11).
+      const busy = promptReady && lines.slice(Math.max(0, promptIndex - 4), promptIndex)
+        .some((line) => /esc to interrupt/i.test(line))
       const mcpStarting = stdout.includes('Starting MCP servers')
       // Wait for the model BEFORE pasting, not after. Waiting after the paste is
       // what parked prompts in the composer: the wait shared one deadline with
