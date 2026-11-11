@@ -84,8 +84,37 @@ start_marker() {
 # line -- so a pid reused by any later process is never signalled. A pidfile
 # without that line (written before role-start recorded it) is not trusted.
 # Anything else is left alone and named, and the stop fails.
-# *.pid covers *.child.pid: each pidfile is visited once.
+#
+# Loops before children. A loop respawns its child whenever the child exits,
+# so a child pidfile checked while its loop runs names a moving target: a
+# crash-looping child (one that cannot bind its port, say) exits between the
+# checks below and was refused as foreign, failing the stop and with it the
+# deploy (2026-11-11, the tunnel loop). With the loop stopped first, the child
+# pidfile names the last child, which either still runs or is gone.
+#
+# A process that exits during the checks is gone, not foreign: each refusal
+# looks again first, so only a process still alive is ever refused.
+gone() {
+  kill -0 "$1" 2>/dev/null && return 1
+  rm -f "$2"
+  return 0
+}
+LOOP_PIDFILES=""
+CHILD_PIDFILES=""
 for pidfile in "$ROLE"/run/*.pid; do
+  case "$pidfile" in
+    *.child.pid) CHILD_PIDFILES="$CHILD_PIDFILES $pidfile" ;;
+    *) LOOP_PIDFILES="$LOOP_PIDFILES $pidfile" ;;
+  esac
+done
+stopped_loops=""
+# Role paths contain no spaces (role-start builds them from $HOME/apps/tlda).
+for pidfile in $LOOP_PIDFILES -- $CHILD_PIDFILES; do
+  if [ "$pidfile" = "--" ]; then
+    # Let the stopped loops exit before their children's pidfiles are read.
+    [ -n "$stopped_loops" ] && sleep 1
+    continue
+  fi
   [ -e "$pidfile" ] || continue
   case "$KEEP_BROKER:$pidfile" in 1:*/run/broker.pid|1:*/run/broker.child.pid|1:*/run/preview-broker.pid|1:*/run/preview-broker.child.pid) continue ;; esac
   pid=$(head -n 1 "$pidfile" | head -c 32 | tr -d ' ')
@@ -100,20 +129,24 @@ for pidfile in "$ROLE"/run/*.pid; do
     continue
   fi
   if [ -z "$stored" ]; then
+    gone "$pid" "$pidfile" && continue
     echo "role-stop: $pidfile names pid $pid but records no start time, so it cannot be told from a reused pid; it was left running and the pidfile kept" >&2
     REFUSED=1; REFUSED_PIDS="$REFUSED_PIDS $pid"; continue
   fi
   if ! in_role "$pid"; then
+    gone "$pid" "$pidfile" && continue
     echo "role-stop: $pidfile names pid $pid, which is not running from this role ($ROLE or $CHECKOUT_REAL); it was left running and the pidfile kept" >&2
     REFUSED=1; REFUSED_PIDS="$REFUSED_PIDS $pid"; continue
   fi
   live=$(start_marker "$pid")
   if [ "$live" != "$stored" ]; then
+    gone "$pid" "$pidfile" && continue
     echo "role-stop: $pidfile names pid $pid, which started at '$live', not at the recorded '$stored': a reused pid; it was left running and the pidfile kept" >&2
     REFUSED=1; REFUSED_PIDS="$REFUSED_PIDS $pid"; continue
   fi
   kill "$pid" 2>/dev/null || true
   rm -f "$pidfile"
+  case "$pidfile" in *.child.pid) ;; *) stopped_loops=1 ;; esac
 done
 sleep 1
 

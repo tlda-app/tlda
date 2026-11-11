@@ -190,6 +190,26 @@ test('a pidfile with no recorded start time is not trusted, even for a process o
   assert.equal(alive(own), true)
 })
 
+// The loop role-start runs, with a child that exits at once, as the tunnel
+// child did while another process held its port: the child pidfile names a
+// new short-lived pid every few milliseconds. Stopping it must not refuse a
+// child that exited mid-check as foreign.
+test('a crash-looping child does not fail the stop: its loop is stopped first, and a child gone mid-check is gone', NEED_LSOF, async t => {
+  const [app, broker] = [await freePort(), await freePort()]
+  const r = role(t, { appPorts: [app], brokerPorts: [broker] })
+  const run = join(r.root, 'run')
+  const loop = spawn('sh', ['-c', `while true; do sh -c 'sleep 0.02' & cp=$!; { echo $cp; ps -o lstart= -p $cp; } >'${run}/tunnel.child.pid'; wait $cp; done`], { cwd: r.checkout, stdio: 'ignore', detached: true })
+  loop.unref()
+  t.after(() => { try { process.kill(-loop.pid, 'SIGKILL') } catch { /* the stop already ended the loop */ } })
+  await new Promise(resolve => setTimeout(resolve, 300))
+  fs.writeFileSync(join(run, 'tunnel.pid'), `${loop.pid}\n${marker(loop.pid)}\n`)
+  const result = stop(r)
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(alive(loop.pid), false, 'the loop is stopped')
+  assert.equal(fs.existsSync(join(run, 'tunnel.child.pid')), false)
+})
+
 test('role-port listeners whose pidfiles were refused stay running through the port step; a true orphan is still stopped', NEED_LSOF, async t => {
   const [legacyPort, reusedPort, orphanPort, broker] = [await freePort(), await freePort(), await freePort(), await freePort()]
   const r = role(t, { appPorts: [legacyPort, reusedPort, orphanPort], brokerPorts: [broker] })
