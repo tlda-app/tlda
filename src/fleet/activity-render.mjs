@@ -1358,6 +1358,10 @@ export function renderActivityGroup(group, ctx) {
   const texts = group.filter(t => t._isText)
   const lastText = texts.length ? texts[texts.length - 1] : null
   if (!tools.length && !texts.length) return ''
+  // What the card draws, not what the group holds: a delegate or report call
+  // left to its own card is not a row here (app-qc-reviewer: a badge of 7 over
+  // 6 rows).
+  const drawnCount = tools.length + texts.length
 
   // The collapsed card's row, same call the tool lines carry. Note this row does
   // not currently draw: its CSS is `:not(.collapsed)`, and nothing in this client
@@ -1378,7 +1382,7 @@ export function renderActivityGroup(group, ctx) {
 
   const badge = `<span class="activity-badge">`
     + `<span class="activity-agent ${fromCls}">${esc(nick)}</span> `
-    + (group.length > 1 ? `<span class="activity-count">${group.length}</span> ` : '')
+    + (drawnCount > 1 ? `<span class="activity-count">${drawnCount}</span> ` : '')
     + `<span class="activity-signal"></span>`
     + ctxHtml
     + `</span>`
@@ -1571,7 +1575,7 @@ export function renderActivityGroup(group, ctx) {
     <div class="activity-header">
       <span class="activity-agent ${fromCls}">${esc(nick)}</span>
       <span class="activity-last-tool">${headerSummary}</span>
-      ${group.length > 1 ? `<span class="activity-count">${group.length}</span>` : ''}
+      ${drawnCount > 1 ? `<span class="activity-count">${drawnCount}</span>` : ''}
       <span class="activity-signal"></span>
       ${ctxHtml}
     </div>

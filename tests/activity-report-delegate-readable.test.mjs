@@ -76,3 +76,12 @@ test("the act line names what a report or delegation did (used when the call fai
     'minted nsw-calc-argon (argon, high) → Redesign NSW calculation slides [fleet:7340-mw9o6fq2]',
   )
 })
+
+test('the group badge counts the rows it draws, not a delegation left to its card', () => {
+  const doc = render([
+    { from: 'fleet:scribe', _toolName: 'Read', _toolInput: { file_path: '/x/a.md' }, _toolStatus: 'completed' },
+    { from: 'fleet:scribe', _toolName: 'Bash', _toolInput: { command: 'ls' }, _toolStatus: 'completed' },
+    { from: 'fleet:scribe', _toolName: 'tlda/delegate', _toolInput: { agent: 'guidance', message: 'Investigate.' }, _toolStatus: 'completed' },
+  ])
+  assert.equal([...doc.querySelectorAll('.activity-count')].map(badge => badge.textContent).every(count => count === '2'), true)
+})
