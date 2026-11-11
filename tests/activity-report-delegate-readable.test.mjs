@@ -85,3 +85,24 @@ test('the group badge counts the rows it draws, not a delegation left to its car
   ])
   assert.equal([...doc.querySelectorAll('.activity-count')].map(badge => badge.textContent).every(count => count === '2'), true)
 })
+
+// Trust review of aaf4bdeb6: the suppression also hid a delegate or report
+// still running or with no status, so a pending or failed one showed nothing.
+test('a delegate or report that has not completed stays visible until its card exists', () => {
+  for (const status of ['started', undefined, 'error']) {
+    const doc = render([{ from: 'fleet:scribe', _toolName: 'tlda/delegate', _toolInput: { agent: 'guidance', message: 'Investigate.' }, _toolStatus: status }])
+    assert.deepEqual([...doc.querySelectorAll('.tool-line')].map(line => line.dataset.toolName), ['tlda/delegate'], String(status))
+  }
+})
+
+// The badge counts rows as drawn: dedupTools folds consecutive reads of
+// different files into one row, so four reads draw one row.
+test('the badge counts rows after repeated calls are merged', () => {
+  const doc = render([
+    ...['a', 'b', 'c', 'd'].map(name => ({ from: 'fleet:scribe', _toolName: 'Read', _toolArg: `/x/${name}.md`, _toolInput: { file_path: `/x/${name}.md` }, _toolStatus: 'completed' })),
+    { from: 'fleet:scribe', _toolName: 'Bash', _toolArg: 'ls', _toolInput: { command: 'ls' }, _toolStatus: 'completed' },
+  ])
+  const rows = doc.querySelectorAll('.tool-line').length
+  assert.equal(rows, 2)
+  assert.equal([...doc.querySelectorAll('.activity-count')].map(badge => badge.textContent).every(count => count === String(rows)), true)
+})

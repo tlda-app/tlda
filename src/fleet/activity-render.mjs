@@ -1341,7 +1341,10 @@ function drawnByItsCard(t) {
   const tool = humanizeToolName(t._toolName)
   if (tool !== 'delegate' && tool !== 'tlda/report') return false
   if (t._toolInput?.help) return false
-  return !(t._toolResult?.error || t._toolStatus === 'error' || t._toolStatus === 'failed')
+  // Only a call that completed made its card. A started call, or one with no
+  // status yet, stays as its row until it completes, and so does a failure
+  // (trust review of aaf4bdeb6: a pending or failed call vanished).
+  return t._toolStatus === 'completed' && !t._toolResult?.error
 }
 
 export function renderActivityGroup(group, ctx) {
@@ -1358,10 +1361,6 @@ export function renderActivityGroup(group, ctx) {
   const texts = group.filter(t => t._isText)
   const lastText = texts.length ? texts[texts.length - 1] : null
   if (!tools.length && !texts.length) return ''
-  // What the card draws, not what the group holds: a delegate or report call
-  // left to its own card is not a row here (app-qc-reviewer: a badge of 7 over
-  // 6 rows).
-  const drawnCount = tools.length + texts.length
 
   // The collapsed card's row, same call the tool lines carry. Note this row does
   // not currently draw: its CSS is `:not(.collapsed)`, and nothing in this client
@@ -1380,13 +1379,6 @@ export function renderActivityGroup(group, ctx) {
     headerSummary = esc(lastText._text.split('\n')[0])
   }
 
-  const badge = `<span class="activity-badge">`
-    + `<span class="activity-agent ${fromCls}">${esc(nick)}</span> `
-    + (drawnCount > 1 ? `<span class="activity-count">${drawnCount}</span> ` : '')
-    + `<span class="activity-signal"></span>`
-    + ctxHtml
-    + `</span>`
-
   const segments = []
   let currentTools = []
   for (const t of group) {
@@ -1400,6 +1392,7 @@ export function renderActivityGroup(group, ctx) {
   if (currentTools.length) segments.push({ type: 'tools', items: currentTools })
 
   let lineNum = 1
+  let drawnTexts = 0
   const detailHtml = segments.map((seg, segIndex) => {
     if (seg.type === 'text') {
       const t = seg.item
@@ -1407,6 +1400,7 @@ export function renderActivityGroup(group, ctx) {
         .replace(/<(?:task-notification|system-reminder|local-command-caveat|command-name|command-message|command-args|local-command-stdout)[^>]*>[\s\S]*?<\/(?:task-notification|system-reminder|local-command-caveat|command-name|command-message|command-args|local-command-stdout)>/g, '')
         .trim()
       if (fullText.includes('[Request interrupted by user]')) {
+        drawnTexts++
         return `<div class="activity-status-badge interrupt-badge">⏸ interrupted</div>`
       }
       if (isFullyMarked(fullText)) return ''
@@ -1421,7 +1415,9 @@ export function renderActivityGroup(group, ctx) {
       const allLines = fullText.split('\n')
       const long = allLines.length > 12 || fullText.length > 800
       const body = ctx.renderMarkdown ? ctx.renderMarkdown(esc(fullText)) : esc(fullText)
-      return fullText ? `<div class="activity-text-block${long ? ' scrollable' : ''}"><div class="pretty-msg-body">${body}</div></div>` : ''
+      if (!fullText) return ''
+      drawnTexts++
+      return `<div class="activity-text-block${long ? ' scrollable' : ''}"><div class="pretty-msg-body">${body}</div></div>`
     }
     const deduped = dedupTools(seg.items)
     const toolLines = deduped.map(t => {
@@ -1556,6 +1552,17 @@ export function renderActivityGroup(group, ctx) {
       <div class="tool-run-body">${toolLines}</div>
     </div>`
   }).join('')
+
+  // The rows the card draws, counted once they are drawn: tool rows after
+  // dedupTools merges repeats, text blocks that are not empty or fully marked,
+  // and no delegate or report call left to its card.
+  const drawnCount = drawnTexts + (lineNum - 1)
+  const badge = `<span class="activity-badge">`
+    + `<span class="activity-agent ${fromCls}">${esc(nick)}</span> `
+    + (drawnCount > 1 ? `<span class="activity-count">${drawnCount}</span> ` : '')
+    + `<span class="activity-signal"></span>`
+    + ctxHtml
+    + `</span>`
 
   const latency = m._activityLatency || {}
   const latencyAttrs = [
