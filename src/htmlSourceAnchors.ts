@@ -158,6 +158,21 @@ function loadedDocumentUrl(iframe: HTMLIFrameElement): string {
   }
 }
 
+type ScreenToPage = { screenToPage?: (point: { x: number; y: number }) => { x: number; y: number } }
+
+/** The frame's box on the canvas, read from where it is laid out on screen. */
+function iframeCanvasPlacement(iframe: HTMLIFrameElement): { x: number; y: number; w: number; h: number } | null {
+  const editor = typeof window === 'undefined' ? undefined : (window as Window & { __tldraw_editor__?: ScreenToPage }).__tldraw_editor__
+  if (!editor?.screenToPage || typeof iframe.getBoundingClientRect !== 'function') return null
+  const rect = iframe.getBoundingClientRect()
+  if (!(rect.width > 0) || !(rect.height > 0)) return null
+  const topLeft = editor.screenToPage({ x: rect.left, y: rect.top })
+  const bottomRight = editor.screenToPage({ x: rect.right, y: rect.bottom })
+  const w = bottomRight.x - topLeft.x
+  const h = bottomRight.y - topLeft.y
+  return w > 0 && h > 0 ? { x: topLeft.x, y: topLeft.y, w, h } : null
+}
+
 function htmlAnchorContext(
   shape: { id: string; props?: { h?: number; source?: string; url?: string } },
   bounds: any,
@@ -187,10 +202,16 @@ function htmlAnchorContext(
     anchor: unanchoredHtmlAnchor('missing-iframe', file, shapeId),
   }
 
-  const pageY = boundsValue(bounds, 'y')
-  const pageX = boundsValue(bounds, 'x')
-  const pageW = boundsValue(bounds, 'w')
-  const pageH = boundsValue(bounds, 'h') || Number(shape?.props?.h || 0)
+  // Where the frame itself sits on the canvas. A deck's frame is larger than
+  // its shape (it keeps a margin past the strip so slides never clip), so the
+  // shape's bounds are not the frame's: scaling by them shrank a 1290-wide
+  // slide to 315 and put it 270 units high. Measure the frame where it is
+  // laid out; fall back to the shape's bounds when it is not on screen.
+  const placed = iframeCanvasPlacement(iframe)
+  const pageY = placed ? placed.y : boundsValue(bounds, 'y')
+  const pageX = placed ? placed.x : boundsValue(bounds, 'x')
+  const pageW = placed ? placed.w : boundsValue(bounds, 'w')
+  const pageH = placed ? placed.h : boundsValue(bounds, 'h') || Number(shape?.props?.h || 0)
   const iframeH = iframe.clientHeight || pageH
   const scrollY = iframe.contentWindow?.scrollY || doc.documentElement?.scrollTop || doc.body?.scrollTop || 0
   const iframeW = iframe.clientWidth || pageW
