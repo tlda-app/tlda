@@ -14,7 +14,9 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import http from 'node:http'
+import { runInNewContext } from 'node:vm'
 import { createSourceMapArchiveGate } from './lib/source-map-archive.mjs'
+import { createHeldNotifications } from './lib/held-notifications.mjs'
 
 const ts = createRequire(import.meta.url)('typescript')
 const express = createRequire(import.meta.url)('express')
@@ -81,6 +83,71 @@ test('source-map capture does not suspend module evaluation while assets are reg
   const lastLine = sf.getLineAndCharacterOfPosition(mount.end).line + 1
   const awaits = moduleLevelAwaits(sf).filter(line => line >= firstLine && line <= lastLine)
   assert.deepEqual(awaits, [], `source-map capture suspends module evaluation at line(s) ${awaits.join(', ')}`)
+})
+
+test('a notification held before the broker connects is published on connection', async () => {
+  // Execute the server's actual notification and startup wiring. Only the
+  // broker connection and external effects are controlled; no retry timer can
+  // mask a missing release on the initial connection.
+  const declaration = name => {
+    const matches = sf.statements.filter(statement =>
+      (ts.isFunctionDeclaration(statement) && statement.name?.text === name)
+      || (ts.isVariableStatement(statement) && statement.declarationList.declarations.some(item => item.name.getText(sf) === name)))
+    assert.equal(matches.length, 1, `expected one server declaration for ${name}`)
+    return matches[0].getText(sf)
+  }
+  let brokerStart = callNamed('createFleetBroker')
+  while (brokerStart && !ts.isIfStatement(brokerStart)) brokerStart = brokerStart.parent
+  assert.equal(brokerStart?.expression.getText(sf), 'serverRuntimeConfig.broker')
+
+  let connect
+  const connection = new Promise(resolve => { connect = resolve })
+  let observeRelease
+  const released = new Promise(resolve => { observeRelease = resolve })
+  const published = []
+  const notifications = runInNewContext([
+    ...['fleetBroker', 'daemonBrokerLink', 'notificationMsgId', 'publishAgentNotification', 'requestWake', 'heldNotifications', 'releaseHeldNotifications'].map(declaration),
+    `function startBroker() { ${brokerStart.getText(sf)} }`,
+    '({ startBroker, requestWake, heldNotifications })',
+  ].join('\n'), {
+    createHeldNotifications,
+    createFleetBroker: () => connection,
+    startDaemonBrokerLink: async () => ({}),
+    serverRuntimeConfig: { broker: { url: 'nats://127.0.0.1:4222' } },
+    brokerPasswordEnvironment: {},
+    fleetStore: { getAgent: async id => ({ id }), getInboxDeliveryCount: async () => 1 },
+    hostedEvents: null,
+    cloudMachineWake: null,
+    isReservedShellAgent: () => false,
+    controlPlaneTraces: { append() {} },
+    recordNotificationOutcome: async (item, change) => { if (change.delivery === 'notified') observeRelease(item) },
+    console: { log() {}, error(message) { throw new Error(message) } },
+  })
+  notifications.startBroker()
+  const result = await notifications.requestWake('fleet:startup-check', 'held startup notification', null, 'startup-check', { sourceEventId: 42 })
+  assert.equal(result.status, 'notification-held')
+  assert.equal(notifications.heldNotifications.size(), 1)
+  assert.equal(published.length, 0, 'the disconnected broker cannot receive the notification')
+
+  connect({
+    connected: () => true,
+    onReconnect() {},
+    transport: {},
+    publishNotification: async notification => { published.push(notification); return { class: 'msg', duplicate: false } },
+    readerSymptom: async () => null,
+  })
+  let timer
+  try {
+    await Promise.race([
+      released,
+      new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('held notification was not released when the broker connected')), 500) }),
+    ])
+  } finally { clearTimeout(timer) }
+  assert.equal(notifications.heldNotifications.size(), 0)
+  assert.equal(published.length, 1)
+  assert.equal(published[0].agentId, 'fleet:startup-check')
+  assert.equal(published[0].text, 'held startup notification')
+  assert.equal(published[0].msgId, '42:fleet:startup-check')
 })
 
 for (const [label, archiveReady, expectedWarnings] of [
