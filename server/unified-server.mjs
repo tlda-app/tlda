@@ -135,7 +135,8 @@ import { createCliQueue, createRoutineFire } from './lib/claude-cloud-executors.
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
 import { cloudLoginRouteForAgent } from './lib/cloud-login-route.mjs'
 import { createCloudJoin } from './lib/cloud-join.mjs'
-import { createCloudSessionReader } from './lib/claude-cloud-session-access.mjs'
+import { createCloudSessionReader, createCloudSessionStateReader } from './lib/claude-cloud-session-access.mjs'
+import { createCloudLaunchWatch } from './lib/cloud-launch-watch.mjs'
 import { createCloudLaunch } from './lib/cloud-launch.mjs'
 import { createHostedDocuments } from './lib/hosted-documents.mjs'
 import { hostedCompletionOwner, needsLocalAttachmentCopy } from './lib/hosted-completion-delivery.mjs'
@@ -4300,6 +4301,13 @@ if (serverRuntimeConfig.broker) {
 const cloudJoin = createCloudJoin({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore, readSession: createCloudSessionReader() })
 const _cloudLaunchInflight = new Map()
 const cloudLaunch = createCloudLaunch({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore, fireRoutine: createRoutineFire(), cloudJoin, formatCollisions: formatNameCollisions })
+const watchCloudLaunch = createCloudLaunchWatch({
+  machines: serverRuntimeConfig.cloudMachines || {},
+  readSessionState: createCloudSessionStateReader(),
+  fleetStore,
+  retire: (agentId, reason) => markAgentDeadAndRetire(agentId, reason),
+  notify: (to, text, metadata) => fleetStore.chat('fleet:tlda', to, text, metadata),
+})
 if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
 
 app.use(createGitHttpHandler({
@@ -8484,6 +8492,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       launched = await coalesceInflight(_cloudLaunchInflight, clientOperationId, () => cloudLaunch({ machine: msg.machine, name: msg.name, prompt: msg.prompt, launchedBy }))
     } catch (e) { error(e.message); return }
     reply({ ok: true, ...launched })
+    watchCloudLaunch({ machine: msg.machine, session: launched.session_id, agentId: launched.agent_id, name: launched.name, launchedBy, sessionUrl: launched.session_url })
     return
   }
 
