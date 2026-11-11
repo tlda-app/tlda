@@ -1,5 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react'
 import { PrettyName } from './PrettyName'
+import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
+import { fleetAgentProject } from './fleet-agent-panel-order'
 import {
   fleetAgentLabelColor,
   isNativeFleetSubagent,
@@ -97,13 +99,9 @@ export type FleetAgentDirectoryTask = {
 }
 
 function fleetAgentFolderLabel(row: FleetAgentDirectoryRowModel, knownProjects: readonly string[] = []): FleetAgentLabelChip | null {
-  const projectLabel = row.labels.find((label) => label.startsWith('project:'))?.slice('project:'.length).trim()
   const cwdLabel = row.labels.find((label) => label.startsWith('cwd:'))?.slice('cwd:'.length).trim()
-  const projectNameLabels = new Set(knownProjects.filter(Boolean))
-  const plainProjectLabel = row.labels.find((label) => projectNameLabels.has(label)) || ''
   const cwd = row.cwd || cwdLabel || ''
-  const inferredProject = projectNameLabels.has(row.cwdLabel) ? row.cwdLabel : ''
-  const project = row.project || projectLabel || plainProjectLabel || inferredProject
+  const project = fleetAgentProject(row.agent, knownProjects)
   if (project) {
     return {
       label: `project:${project}`,
@@ -281,6 +279,7 @@ export function FleetAgentDirectoryRow({
       data-agent-id={row.id}
       data-agent-name={row.exactName}
       data-agent-row-state={stateLabel}
+      data-runtime-status={row.agent?.dead ? 'dead' : runtimeStatusName(row.agent)}
     >
       <div
         className="fleet-agents-row-main"
@@ -356,6 +355,7 @@ export function FleetAgentDirectoryRow({
           {contextPct != null ? `${contextPct}%` : ''}
         </span>
         <span className="fleet-agents-col-task" title={taskTitle}>
+          {row.dimmed && <span className="fleet-agents-health">{row.agent?.dead ? 'dead' : row.human ? 'away' : 'hibernating'} </span>}
           {row.activityHealth && <span className="fleet-agents-health">{row.activityHealth}</span>}
           <span>{taskDesc ? taskDesc.substring(0, 50) : ''}</span>
         </span>

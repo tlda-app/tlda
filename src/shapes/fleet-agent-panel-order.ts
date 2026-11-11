@@ -1,0 +1,59 @@
+export type AgentPanelSort = 'priority' | 'project' | 'contact' | 'active' | 'name' | 'status'
+
+/** The same project identity the directory's folder chip displays. */
+export function fleetAgentProject(agent: any, knownProjects: readonly string[] = []): string {
+  const meta = agent?.metadata || {}
+  const labels: string[] = agent?.labels || []
+  const cwd = String(meta.cwd || agent?.cwd || labels.find(label => label.startsWith('cwd:'))?.slice(4) || '').split('/').filter(Boolean).at(-1) || ''
+  return String(meta.project || meta.doc || agent?.project ||
+    labels.find(label => label.startsWith('project:'))?.slice(8) ||
+    labels.find(label => knownProjects.includes(label)) ||
+    (knownProjects.includes(cwd) ? cwd : '')).trim()
+}
+
+export function agentPanelPriority(agent: any, context: {
+  project: string
+  document: string
+  documentAuthor?: string
+  conversation: ReadonlySet<string>
+  knownProjects: readonly string[]
+}): number {
+  const project = fleetAgentProject(agent, context.knownProjects)
+  const meta = agent?.metadata || {}
+  const documentMatch = !!context.document && [project, meta.document, meta.file, meta.doc].includes(context.document)
+  return (context.conversation.has(agent.id) ? 4 : 0)
+    + (documentMatch || context.documentAuthor === agent.id ? 2 : 0)
+    + (context.project && project === context.project ? 1 : 0)
+}
+
+export type AgentPanelGroup = { key: string; title: string; agents: any[]; folded: boolean }
+
+export function agentPanelGroups(agents: any[], options: {
+  sort: AgentPanelSort
+  foldProjects: boolean
+  project: string
+  knownProjects: readonly string[]
+  priority: ReadonlyMap<string, number>
+  overrides: Record<string, boolean>
+}): AgentPanelGroup[] {
+  const groups = new Map<string, AgentPanelGroup>()
+  for (const agent of agents) {
+    const project = fleetAgentProject(agent, options.knownProjects)
+    const key = options.foldProjects ? `project:${project}`
+      : options.sort === 'priority' ? ((options.priority.get(agent.id) || 0) > 0 ? 'priority' : 'other') : 'all'
+    let group = groups.get(key)
+    if (!group) {
+      const folded = options.foldProjects ? project !== options.project : key === 'other'
+      group = { key, title: options.foldProjects ? project || 'No project' : key === 'other' ? 'Other agents' : '',
+        agents: [], folded: options.overrides[key] ?? folded }
+      groups.set(key, group)
+    }
+    group.agents.push(agent)
+  }
+  const result = [...groups.values()]
+  if (options.foldProjects) result.sort((a, b) =>
+    Number(b.key === `project:${options.project}`) - Number(a.key === `project:${options.project}`)
+      || a.title.localeCompare(b.title))
+  else if (options.sort === 'priority') result.sort((a, b) => Number(b.key === 'priority') - Number(a.key === 'priority'))
+  return result
+}

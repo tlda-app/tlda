@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
 import type { Editor, TLShape } from 'tldraw'
+import { useValue } from 'tldraw'
+import { maximizeFleetPanel, maximizedFleetPanel, restoreFleetPanel, lockMaximizedFleetSize } from './fleet-maximize'
 import { selectFleetShapeForLayout } from './fleet-utils'
 
 type FleetPanelButtonGroupProps = {
@@ -15,6 +17,7 @@ function stopPanelEvent(e: { stopPropagation: () => void }) {
 }
 
 function FleetPanelBaseButtons({ editor, shape }: { editor: Editor; shape: TLShape }) {
+  const maximized = useValue('panel maximized', () => maximizedFleetPanel.get()?.id === shape.id, [shape.id])
   return (
     <>
       <button
@@ -27,6 +30,14 @@ function FleetPanelBaseButtons({ editor, shape }: { editor: Editor; shape: TLSha
       >
         ×
       </button>
+      <button className="fleet-maximize-btn" title={maximized ? 'Restore' : 'Maximize'}
+        aria-label={maximized ? 'Restore' : 'Maximize'}
+        onPointerUp={e => { stopPanelEvent(e); if (maximized) restoreFleetPanel(); else maximizeFleetPanel(editor, shape) }}>
+        {maximized ? '↙' : '↗'}
+      </button>
+      {maximized && <button className="fleet-lock-size-btn" title="Lock size for all maximized shapes"
+        aria-label="Lock size for all maximized shapes"
+        onPointerUp={e => { stopPanelEvent(e); lockMaximizedFleetSize() }}>▣</button>}
       <button
         className="fleet-layout-btn"
         onPointerUp={(e) => {

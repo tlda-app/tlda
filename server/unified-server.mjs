@@ -8304,6 +8304,13 @@ async function dispatchFleetWsMessage(ws, msg) {
     return
   }
 
+  if (type === 'agent-contacts') {
+    const recipientId = ws._tldaAgentId
+    if (!recipientId) { error('agent-contacts requires a logged-in reader'); return }
+    reply({ contacts: await fleetStore.getLatestContactsTo(recipientId) })
+    return
+  }
+
   if (type === 'tasks-page') {
     const page = await fleetStore.getActiveTasksPage({
       limit: msg.limit,

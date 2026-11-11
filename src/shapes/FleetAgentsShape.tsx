@@ -8,6 +8,7 @@
  */
 import {
   BaseBoxShapeUtil,
+  atom,
   HTMLContainer,
   stopEventPropagation,
   useEditor,
@@ -22,7 +23,11 @@ import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
-import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetBookCollections, useFleetIdentity, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetBookCollections, useFleetIdentity, useFleetEvents, receiveFilterEvents, resolveFleetAgentLabelIds, fleetEphemeral, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
+import { subscribeChat } from '../fleet/chat-subscription.mjs'
+import { fleetParticipantResolver } from '../fleet/participant-resolver'
+import { agentPanelGroups, agentPanelPriority, fleetAgentProject, type AgentPanelSort } from './fleet-agent-panel-order'
+import { currentSpatialDocument, spatialWorldDocuments } from '../spatialDocumentWorld'
 import { bookPickerRows } from '../../shared/project-picker.mjs'
 import { dropPillOnTarget } from './FleetPillShape'
 import { deleteFleetPill } from './fleet-pill-forensics'
@@ -37,7 +42,7 @@ import { cancelWMDrop, finishWMDrop, updateWMDrop } from '../wm/drop-targets'
 import { useAvailableSpawnModels } from '../fleet/useAvailableSpawnModels'
 import { ProjectContext } from '../PanelContext'
 import { activeMintToken, applyMintCandidate, parseMintInput } from '../fleet/mint-input'
-import { subscribePref } from '../preferences'
+import { getPref, setPref, subscribePref } from '../preferences'
 import { getReadabilityProfile, readabilityStyleVars } from '../readabilityProfile'
 import {
   FleetAgentDirectoryRow,
@@ -189,7 +194,9 @@ function canSubmitSpawn(input: string, projects: string[], currentDoc: string): 
   return !project || projects.includes(project)
 }
 
-type SortKey = 'active' | 'name' | 'status'
+type SortKey = AgentPanelSort
+const currentConversationShape = atom<{ editor: Editor; id: TLShapeId } | null>('agents current conversation', null)
+const panelGroupOverrides = atom<Record<string, Record<string, boolean>>>('agents expanded groups', {})
 
 // --- Optimistic spawn card ---
 // Appears immediately when the user submits a spawn; disappears when the real
@@ -208,6 +215,7 @@ interface OptimisticAgent extends MintOutcome {
 type AgentListItem =
   | { type: 'optimistic'; opt: OptimisticAgent }
   | { type: 'agent'; agent: any }
+  | { type: 'group'; key: string; title: string; count: number; folded: boolean }
 
 function matchingAgentForOptimistic(opt: OptimisticAgent, agents: any[]): any | undefined {
   return confirmedMintAgent(opt, agents)
@@ -590,7 +598,12 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     if (notice) setSpawnNotice(notice)
   }, [agents, optimisticAgents])
 
-  const [sortKey, setSortKey] = useState<SortKey>('active')
+  const [view, setView] = useState(() => getPref('fleet-agents-view'))
+  useEffect(() => subscribePref(() => setView(getPref('fleet-agents-view'))), [])
+  const sortKey = view.sort
+  const setSortKey = (sort: SortKey) => setPref('fleet-agents-view', { ...view, sort })
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const groupOverrides = useValue('agents expanded groups', () => panelGroupOverrides.get()[shape.id] || {}, [shape.id])
   const [sortAsc, setSortAsc] = useState(false)
 
   // Show-dead toggle (tail-11): hiding the dead is a panel option, default
@@ -636,7 +649,75 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // Spawn input — always visible, fetches projects for autocomplete.
   // Starts empty/ghosted; the ghost shows the currently viewed project.
   const [spawnDoc, setSpawnDoc] = useState('')
-  const { id: userId } = useFleetIdentity()
+  const { id: userId, name: userName } = useFleetIdentity()
+  useEffect(() => {
+    const rememberChat = (event: Event) => {
+      const target = event.target instanceof Element ? event.target : null
+      const chat = target?.closest('.fleet-chat-shape')?.closest('[data-shape-id]')
+      if (chat) currentConversationShape.set({ editor, id: chat.getAttribute('data-shape-id') as TLShapeId })
+    }
+    document.addEventListener('pointerdown', rememberChat, true)
+    document.addEventListener('focusin', rememberChat, true)
+    return () => {
+      document.removeEventListener('pointerdown', rememberChat, true)
+      document.removeEventListener('focusin', rememberChat, true)
+    }
+  }, [editor])
+  const conversationFilter = useValue('agents-current-conversation', () => {
+    const current = currentConversationShape.get()
+    const chat: any = current?.editor === editor && editor.getShape(current.id)
+    return JSON.stringify(chat?.props?.filter || [])
+  }, [editor])
+  const conversation = useMemo(() => new Set<string>(
+    (JSON.parse(conversationFilter) as string[][][]).flat()
+      .filter(([role]) => role === 'to' || role === 'from')
+      .flatMap(([, value]) => resolveFleetAgentLabelIds(value))
+      .filter(id => id !== userId),
+  ), [conversationFilter, agents, userId])
+  const viewedDocument = useValue('agents-viewed-document', () => {
+    const node = currentSpatialDocument(editor, spatialWorldDocuments(editor, currentDoc))
+    return JSON.stringify({ document: node?.documentRef.path || currentDoc, documentAuthor: node?.documentRef.authorId })
+  }, [editor, currentDoc])
+  const contactFilter = useMemo<[string, string][][] | null>(() =>
+    sortKey === 'contact' && userId ? [[['to', userId], ['type', 'chat']]] : null, [sortKey, userId])
+  const contactBuffer = contactFilter ? `chat:agent-contacts:${shape.id}` : null
+  const contactEvents = useFleetEvents(contactFilter, frameId, contactBuffer)
+  const [contactHistory, setContactHistory] = useState<Array<{ agentId: string; timestamp: string }>>([])
+  const [contactError, setContactError] = useState('')
+  useEffect(() => {
+    if (!contactFilter || frameId?.startsWith('shape:')) return
+    let cancelled = false
+    setContactHistory([])
+    setContactError('')
+    fleetEphemeral('agent-contacts', {}).then((result: any) => {
+      if (!cancelled) setContactHistory(result.contacts)
+    }).catch((error: Error) => { if (!cancelled) setContactError(error.message) })
+    return () => { cancelled = true }
+  }, [contactFilter, frameId])
+  useEffect(() => {
+    if (!contactFilter || !contactBuffer) return
+    return subscribeChat(contactFilter, 200, (rows, meta) => receiveFilterEvents(contactBuffer, rows, meta),
+      { humanId: userId, humanName: userName, correlationKey: contactBuffer })
+  }, [contactFilter, contactBuffer, userId, userName])
+  const contacts = useMemo(() => {
+    const resolve = fleetParticipantResolver(agents, userId, userName || '')
+    const result = new Map(contactHistory.map(row => [row.agentId, Date.parse(row.timestamp) || 0]))
+    for (const event of contactEvents) {
+      if (event.type !== 'chat') continue
+      const id = resolve(event.from || event.from_id || event.agent)
+      if (id && id !== userId) result.set(id, Math.max(result.get(id) || 0, Date.parse(event.ts || event.timestamp) || 0))
+    }
+    return result
+  }, [contactEvents, contactHistory, agents, userId, userName])
+  useEffect(() => { if (sortKey === 'contact') ensureFleetAgentsHeld([...contacts.keys()]) }, [contacts, sortKey])
+  // Grouping and non-activity sorts must include agents beyond the activity page.
+  useEffect(() => {
+    if (frameId?.startsWith('shape:') || (sortKey === 'active' && !view.foldProjects)) return
+    let cancelled = false
+    const load = async () => { while (!cancelled && await loadNextAgentsPage()) { /* bounded transport pages */ } }
+    void load()
+    return () => { cancelled = true }
+  }, [sortKey, view.foldProjects, frameId, agentTotals.total])
   // Live project list — re-fetches on the server's `projects-updated` event so a
   // newly-created project shows up here without a manual reload.
   const allProjectChoices = useFleetProjectChoices()
@@ -646,6 +727,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   }, [allProjectChoices])
   const projectList = useMemo(() => projectChoices.filter(project => !project.archived).map(project => project.name), [projectChoices])
   const projectContextNames = useMemo(() => projectChoices.map(project => project.name), [projectChoices])
+  const priority = useMemo(() => new Map(listedAgents.map(agent => [agent.id, agentPanelPriority(agent, {
+    project: currentDoc, ...JSON.parse(viewedDocument), conversation, knownProjects: projectContextNames,
+  })])), [listedAgents, currentDoc, viewedDocument, conversation, projectContextNames])
   const projectParents = useMemo(() => Object.fromEntries(projectChoices.map(project => [project.name, project.pickerParent])), [projectChoices])
   const projectAssociations = useMemo(() => Object.fromEntries(projectChoices
     .filter(project => project.parentProject)
@@ -788,6 +872,12 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     for (const id of bandStateRef.current.keys()) if (!liveIds.has(id)) bandStateRef.current.delete(id)
     const dir = sortAsc ? 1 : -1
     list.sort((a, b) => {
+      if (sortKey === 'priority') return (priority.get(b.id) || 0) - (priority.get(a.id) || 0)
+        || agentDisplayLabel(a, listedAgents).localeCompare(agentDisplayLabel(b, listedAgents))
+      if (sortKey === 'project') return fleetAgentProject(a, projectContextNames).localeCompare(fleetAgentProject(b, projectContextNames))
+        || agentDisplayLabel(a, listedAgents).localeCompare(agentDisplayLabel(b, listedAgents))
+      if (sortKey === 'contact') return (contacts.get(b.id) || 0) - (contacts.get(a.id) || 0)
+        || agentDisplayLabel(a, listedAgents).localeCompare(agentDisplayLabel(b, listedAgents))
       if (sortKey === 'name') return dir * agentDisplayLabel(a, listedAgents).localeCompare(agentDisplayLabel(b, listedAgents))
       if (sortKey === 'status') {
         const order: Record<string, number> = { awake: 0, hibernating: 1 }
@@ -832,7 +922,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       families.push(family)
     }
     return families.flat()
-  }, [listedAgents, directoryContext, sortKey, sortAsc])
+  }, [listedAgents, directoryContext, sortKey, sortAsc, priority, contacts, projectContextNames])
 
   // Playback has its own fixed roster; live panels use server-provided totals
   // that remain stable as virtualized pages materialize.
@@ -891,11 +981,15 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     })
     return [
       ...unfoldingItems,
-      ...childFolding.visibleAgents
-        .filter(agent => !unfoldedAgentIds.has(agent.id))
-        .map((agent) => ({ type: 'agent' as const, agent })),
+      ...agentPanelGroups(childFolding.visibleAgents.filter(agent => !unfoldedAgentIds.has(agent.id)), {
+        sort: sortKey, foldProjects: view.foldProjects, project: currentDoc,
+        knownProjects: projectContextNames, priority, overrides: groupOverrides,
+      }).flatMap((group): AgentListItem[] => [
+        ...(group.title ? [{ type: 'group' as const, key: group.key, title: group.title, count: group.agents.length, folded: group.folded }] : []),
+        ...(group.folded ? [] : group.agents.map(agent => ({ type: 'agent' as const, agent }))),
+      ]),
     ]
-  }, [optimisticAgents, agents, childFolding.visibleAgents])
+  }, [optimisticAgents, agents, childFolding.visibleAgents, sortKey, view.foldProjects, currentDoc, projectContextNames, priority, groupOverrides])
 
   // Clean up any permanent pill shapes that were children of this panel (legacy)
   const cleanedRef = useRef(false)
@@ -933,7 +1027,23 @@ function FleetAgentsInner({ shape }: { shape: any }) {
           position: 'relative',
         }}
       >
-        <FleetPanelButtonGroup editor={editor} shape={shape} />
+        <FleetPanelButtonGroup editor={editor} shape={shape}>
+          <button title="Sort and fold agents" aria-label="Sort and fold agents" aria-expanded={settingsOpen}
+            onClick={() => setSettingsOpen(open => !open)}>≡</button>
+        </FleetPanelButtonGroup>
+        {settingsOpen && <div className="fleet-agents-view-menu" onPointerDown={stopEventPropagation}>
+          <label>Sort <select aria-label="Sort agents" value={sortKey} onChange={e => { setSortKey(e.target.value as SortKey); setSortAsc(false) }}>
+            <option value="priority">Priority</option>
+            <option value="project">Project</option>
+            <option value="contact">Contacted you recently</option>
+            <option value="active">Acted recently</option>
+            <option value="name">Name</option>
+            <option value="status">Status</option>
+          </select></label>
+          <label><input type="checkbox" checked={view.foldProjects}
+            onChange={e => setPref('fleet-agents-view', { ...view, foldProjects: e.target.checked })} /> Fold by project</label>
+          {sortKey === 'contact' && contactError && <span role="status">Contact order unavailable: {contactError}</span>}
+        </div>}
 
         {/* Header with sort toggle */}
         <div
@@ -978,7 +1088,14 @@ function FleetAgentsInner({ shape }: { shape: any }) {
             overscan={240}
             endReached={() => { void loadNextAgentsPage() }}
             itemContent={(_, item) => (
-              item.type === 'optimistic' ? (
+              item.type === 'group' ? (
+                <button className="fleet-agents-group" aria-expanded={!item.folded}
+                  onPointerDown={stopEventPropagation}
+                  onClick={() => panelGroupOverrides.set({ ...panelGroupOverrides.get(),
+                    [shape.id]: { ...panelGroupOverrides.get()[shape.id], [item.key]: !item.folded } })}>
+                  {item.folded ? '▸' : '▾'} {item.title} ({item.count})
+                </button>
+              ) : item.type === 'optimistic' ? (
                 <OptimisticAgentRow
                   opt={item.opt}
                   onStartDrag={startDrag}

@@ -11,6 +11,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { react, useValue } from 'tldraw'
 import type { Editor, TLShape, TLShapeId, TLViewportId } from 'tldraw'
 import { CanvasClipPanel, syncCanvasClipPanelViewportCamera, type ClipBounds } from '../CanvasClipPanel'
+import { maximizedFleetPanel } from '../shapes/fleet-maximize'
 import { useFleetIdentity } from '../fleet-data-adapter'
 import { FleetBasestarGlyph } from '../pills/FleetIconPill'
 import { isPhoneFleetDefaultViewport } from '../pills/fleet-phone-default'
@@ -1105,6 +1106,11 @@ export function FleetHUD({
     let panelMovedByUser = false
 
     const unsub = mainEditor.store.listen(({ changes }) => {
+      // The quiet view temporarily resizes one shared shape. Its geometry
+      // must not reposition the normal HUD; restoring it updates bounds again.
+      const maximizedId = maximizedFleetPanel.get()?.id
+      if (maximizedId && !Object.keys(changes.added).length && !Object.keys(changes.removed).length &&
+        Object.values(changes.updated).every(([, to]) => to.id === maximizedId)) return
       const humanId = getHumanId()
       const deviceId = getDeviceId()
       const isFleetChange = (record: any) =>

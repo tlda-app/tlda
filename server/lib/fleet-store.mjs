@@ -6921,6 +6921,19 @@ export class FleetStore {
     return true;
   }
 
+  // One timestamp per correspondent, including contacts outside any loaded
+  // chat window. Addressing is historical; current subscriptions are irrelevant.
+  getLatestContactsTo(recipientId) {
+    return this.db.prepare(`
+      SELECT e.from_id AS agentId, MAX(e.timestamp) AS timestamp
+      FROM recipients r INDEXED BY idx_recipients_agent_ts
+      CROSS JOIN events e ON e.id = r.event_id
+      WHERE r.agent_id = ? AND e.type = 'chat' AND e.from_id != ?
+      GROUP BY e.from_id
+      ORDER BY timestamp DESC
+    `).all(recipientId, recipientId);
+  }
+
   // Most recent chat message authored by `fromId` — the default amend target.
   getLatestChatFrom(fromId) {
     const row = this.db.prepare(

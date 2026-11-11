@@ -9,6 +9,7 @@ import { Fragment, createContext, createElement, useContext, useSyncExternalStor
 import { useEditor, useValue } from 'tldraw'
 import type { Editor, TLShapeId, TLViewportId } from 'tldraw'
 import { FLEET_HUD_VIEWPORT_ID } from '../wm/fleet-hud-layer'
+import { FLEET_MAXIMIZED_VIEWPORT_ID } from './fleet-maximize'
 import { CLASSROOM_DOCVIEW_PLAYBACK_VIEWPORT_ID } from '../overlays/classroom-doc-view-playback-selection'
 
 const MARGIN_PX = 400  // screen pixels of hysteresis on each side
@@ -51,7 +52,7 @@ export function useMainCanvasFleetShapeHiddenByHud(): boolean {
     isFleetHudOpenBodyState,
     () => false,
   )
-  if (viewportId) return viewportId !== FLEET_HUD_VIEWPORT_ID
+  if (viewportId) return viewportId !== FLEET_HUD_VIEWPORT_ID && viewportId !== FLEET_MAXIMIZED_VIEWPORT_ID
   return hudOpen
 }
 

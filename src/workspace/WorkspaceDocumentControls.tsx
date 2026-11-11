@@ -6,6 +6,7 @@ import { AgentAttentionOverlay } from '../overlays/AgentAttentionOverlay'
 import { FleetToolGhost } from '../overlays/FleetToolGhost'
 import { FleetNudgeGuides } from '../overlays/FleetNudgeGuides'
 import { FleetHUD } from '../overlays/FleetHUD'
+import { FleetMaximizedPanel } from '../overlays/FleetMaximizedPanel'
 import { FleetIconPill } from '../pills/FleetIconPill'
 import { fetchDocConfig } from '../pageSource'
 import { describeBuildCurrency, shortRevision } from '../pills/build-currency.mjs'
@@ -211,5 +212,5 @@ export function WorkspaceDocumentPills({ editor }: DocumentControlState) {
 }
 
 export function WorkspaceDocumentOverlays({ editor }: DocumentControlState) {
-  return editor && <FleetHUD mainEditor={editor} />
+  return editor && <><FleetHUD mainEditor={editor} /><FleetMaximizedPanel editor={editor} /></>
 }

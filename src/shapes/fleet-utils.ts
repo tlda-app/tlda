@@ -5,6 +5,7 @@ import { getHumanId, getHumanName, getDeviceId, whenDeviceReady } from '../fleet
 // @ts-ignore — vanilla JS module
 import { isDocumentPageShape } from './document-pages'
 import { setFleetNudgeGuides, clearFleetNudgeGuides } from './fleet-nudge-guides'
+import { maximizedFleetPanel } from './fleet-maximize'
 import {
   closestFleetNudgeGuide,
   completeFleetNudgeGuides,
@@ -261,6 +262,7 @@ export function nudgeFleetPanelTranslate(
 ): TLShapePartial | void {
   // Every exit clears. A guide left standing outlives the drag that drew it and
   // then points at nothing.
+  if (maximizedFleetPanel.get()?.id === current.id) return clearFleetNudgeGuides()
   if (current.parentId !== editor.getCurrentPageId()) return clearFleetNudgeGuides()
   if (!isMyFleetShape(current)) return clearFleetNudgeGuides()
 
@@ -361,6 +363,10 @@ export function nudgeFleetPanelResize<T extends TLBaseBoxShape>(
   // `resizeBox` builds a fresh record with fresh props every call, so the pull
   // is written onto it rather than spread into another copy.
   const box = resizeBox(shape, info)
+  if (maximizedFleetPanel.get()?.id === shape.id) {
+    clearFleetNudgeGuides()
+    return box
+  }
   const resized = () => {
     if (options.additionalGuides?.length) {
       setFleetNudgeGuides(editor, options.additionalGuides, options.isActive)
