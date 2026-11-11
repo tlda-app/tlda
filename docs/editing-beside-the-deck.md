@@ -126,8 +126,8 @@ between ours and theirs is made without seeing what theirs is.
 During one stretch of my test, the source connection closed and reopened every
 few seconds for about a minute ("Not connected … Source socket closed (1006)").
 While the status is an error, following stops entirely; it resumed after the
-reconnect. I did not find the cause of the disconnects. That goes to the app
-lane separately; it is not part of this proposal.
+reconnect. The disconnects were a deploy restarting the testing server at that
+time, not an editor fault.
 
 ## Options
 
