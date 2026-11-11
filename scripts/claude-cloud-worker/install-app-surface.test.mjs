@@ -14,15 +14,19 @@ const script = path.join(path.dirname(new URL(import.meta.url).pathname), 'insta
 const TOKEN = 'x'.repeat(40)
 
 // The guidance machine's home, with the bundle where the generator writes it.
-async function guidanceHome() {
+async function guidanceHome({ rootClaude = true, skills = ['builder'] } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'app-surface-src-'))
   const src = path.join(home, 'surface')
-  fs.mkdirSync(path.join(src, 'skills', 'builder'), { recursive: true })
-  fs.writeFileSync(path.join(src, 'CLAUDE.md'), '# App lane guidance\nmarker-7f3a\n')
-  fs.writeFileSync(path.join(src, 'skills', 'builder', 'SKILL.md'), '---\nname: builder\ndescription: test\n---\nbuild\n')
+  for (const name of skills) {
+    fs.mkdirSync(path.join(src, 'skills', name), { recursive: true })
+    fs.writeFileSync(path.join(src, 'skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: test\n---\nbuild\n`)
+  }
+  // A CLAUDE.md one level down must never stand in for the root one.
+  fs.writeFileSync(path.join(src, 'skills', skills[0], 'CLAUDE.md'), 'nested, not the surface\n')
+  if (rootClaude) fs.writeFileSync(path.join(src, 'CLAUDE.md'), '# App lane guidance\nmarker-7f3a\n')
   const out = path.join(home, '.tlda', 'configs-team', 'app')
   fs.mkdirSync(out, { recursive: true })
-  await run('tar', ['-czf', path.join(out, 'claude-surface.tar.gz'), '-C', src, 'CLAUDE.md', 'skills'])
+  await run('tar', ['-czf', path.join(out, 'claude-surface.tar.gz'), '-C', src, ...fs.readdirSync(src)])
   return home
 }
 
@@ -38,9 +42,29 @@ async function serve(appSurface, { binding = { claudeCloud: { accountContext: '/
   return { server, port: server.address().port }
 }
 
-async function install({ port, token = TOKEN, home }) {
-  const { stdout } = await run('bash', [script], { env: { ...process.env, HOME: home, PROXY: `127.0.0.1:${port}`, TLDA_FLEET_SERVER: 'http://fleet.test', TLDA_HOSTED_TOKEN: token } })
+async function install({ port, token = TOKEN, home, cwd = home, pathPrefix = null }) {
+  const env = { ...process.env, HOME: home, PROXY: `127.0.0.1:${port}`, TLDA_FLEET_SERVER: 'http://fleet.test', TLDA_HOSTED_TOKEN: token }
+  if (pathPrefix) env.PATH = `${pathPrefix}:${env.PATH}`
+  const { stdout } = await run('bash', [script], { env, cwd })
   return stdout
+}
+
+function previousSurface() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'app-surface-dst-'))
+  fs.mkdirSync(path.join(home, '.claude', 'skills', 'builder'), { recursive: true })
+  fs.writeFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'previous')
+  fs.writeFileSync(path.join(home, '.claude', 'skills', 'builder', 'SKILL.md'), 'previous builder')
+  return home
+}
+
+function snapshot(home) {
+  const out = {}
+  const walk = dir => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) walk(full); else out[path.relative(home, full)] = fs.readFileSync(full, 'utf8')
+  } }
+  walk(path.join(home, '.claude'))
+  return out
 }
 
 test('a cloud session installs the app surface the guidance daemon holds, and prints its CLAUDE.md', async t => {
@@ -92,4 +116,33 @@ test('the surface is not served before the hosted bindings are restored', async 
   release()
   assert.equal((await pending).status, 404)
   assert.equal(asked, true)
+})
+
+test('a bundle with no CLAUDE.md at its root is refused, whatever CLAUDE.md lies elsewhere', async t => {
+  const source = await guidanceHome({ rootClaude: false })
+  const { server, port } = await serve(async () => ({ ...(await readAppSurface({ home: source })), source: 's' }))
+  t.after(() => server.close())
+  const home = previousSurface()
+  const before = snapshot(home)
+  // Run from a directory holding a CLAUDE.md, as the hook runs in a repository.
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'app-surface-cwd-'))
+  fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), 'the repository, not the surface')
+  const out = await install({ port, home, cwd })
+  assert.match(out, /has no CLAUDE\.md at its root\. Its top level: skills .*unchanged/)
+  assert.deepEqual(snapshot(home), before)
+})
+
+test('a failure partway through the swap puts every item back and says so', async t => {
+  const source = await guidanceHome({ skills: ['builder', 'checker'] })
+  const { server, port } = await serve(async () => ({ ...(await readAppSurface({ home: source })), source: 's' }))
+  t.after(() => server.close())
+  const home = previousSurface()
+  const before = snapshot(home)
+  // mv refuses only when placing the second skill, after CLAUDE.md and builder are swapped in.
+  const shim = fs.mkdtempSync(path.join(os.tmpdir(), 'app-surface-shim-'))
+  fs.writeFileSync(path.join(shim, 'mv'), '#!/bin/bash\ncase "$2" in */.claude/skills/checker) echo "mv: injected failure" >&2; exit 1;; esac\nexec /bin/mv "$@"\n', { mode: 0o755 })
+  const out = await install({ port, home, pathPrefix: shim })
+  assert.match(out, /not installed; placing skills\/checker failed: mv: injected failure.*Everything was put back/)
+  assert.deepEqual(snapshot(home), before)
+  assert.deepEqual(fs.readdirSync(path.join(home, '.claude')).filter(name => name.startsWith('.app-surface')), [], 'no staging left behind')
 })

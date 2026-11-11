@@ -413,9 +413,12 @@ connection. These pieces give a session the tlda tools over the tailnet:
   `.tar.gz` of `CLAUDE.md` and `skills/`) from `GET /mcp/hosted/app-surface`
   with the session's `TLDA_HOSTED_TOKEN`, checks it against the `X-Tlda-Sha256`
   the server sends, and installs it as `~/.claude/CLAUDE.md` and
-  `~/.claude/skills/<name>/`, leaving other skills alone. It prints one status
-  line naming the source and sha256, then the CLAUDE.md text. A failed fetch
-  says why and changes nothing. It runs on every start, never in the cached
+  `~/.claude/skills/<name>/`, leaving other skills alone. The bundle must hold
+  `CLAUDE.md` at its root. The install is all or nothing: every item is staged
+  and checked against the bundle, then swapped in, and any failure puts back
+  what was there. It prints one status line naming the source and sha256, then
+  the CLAUDE.md text. A failed fetch or install says what failed and changes
+  nothing. It runs on every start, never in the cached
   setup, because the surface is regenerated many times a day. The server
   answers only a bearer bound to a Claude cloud session. It asks the daemon
   named by that session's cloud machine (`appSurfaceDaemon` below), which reads

@@ -32,24 +32,46 @@ mkdir -p "$work/x" && tar -xzf "$work/bundle.tar.gz" -C "$work/x" 2>"$work/tar.e
   echo "tlda app surface: not installed; the bundle (sha256 $got) did not unpack: $(head -c 300 "$work/tar.err")"
   exit 0
 }
-# The bundle holds CLAUDE.md and skills/ at its root or one directory down.
-root=$(dirname "$(find "$work/x" -maxdepth 2 -name CLAUDE.md -type f | head -1)")
+# The bundle holds CLAUDE.md, and optionally skills/<name>/, at its root.
+root="$work/x"
 if [ ! -f "$root/CLAUDE.md" ]; then
-  echo "tlda app surface: not installed; the bundle (sha256 $got) holds no CLAUDE.md. Its top level: $(ls "$work/x" | head -10 | tr '\n' ' ')"
+  echo "tlda app surface: not installed; the bundle (sha256 $got) has no CLAUDE.md at its root. Its top level: $(ls -A "$root" | head -10 | tr '\n' ' '). The previous ~/.claude/CLAUDE.md and skills are unchanged."
   exit 0
 fi
-mkdir -p "$HOME/.claude/skills"
-cp "$root/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
-skills=()
-if [ -d "$root/skills" ]; then
-  for dir in "$root"/skills/*/; do
-    [ -d "$dir" ] || continue
-    name=$(basename "$dir")
-    rm -rf "$HOME/.claude/skills/$name" && cp -R "$dir" "$HOME/.claude/skills/$name" && skills+=("$name")
-  done
+
+# All or nothing. Stage every item beside its destination, check the staged
+# copy against the bundle, then swap each item in, keeping what it replaces.
+# A failure at any step puts back what was there and says what failed.
+claude="$HOME/.claude"
+stage="$claude/.app-surface-stage.$$"; old="$claude/.app-surface-old.$$"
+trap 'rm -rf "$work" "$stage" "$old"' EXIT
+mkdir -p "$claude/skills" "$stage/skills" "$old/skills" || { echo "tlda app surface: not installed; could not create staging under $claude. Nothing was changed."; exit 0; }
+items=("CLAUDE.md")
+for dir in "$root"/skills/*/; do [ -d "$dir" ] && items+=("skills/$(basename "$dir")"); done
+for item in "${items[@]}"; do
+  cp -R "$root/$item" "$stage/$item" 2>>"$work/install.err" || { echo "tlda app surface: not installed; staging $item failed: $(head -c 300 "$work/install.err"). Nothing was changed."; exit 0; }
+done
+if ! diff -r "$root/CLAUDE.md" "$stage/CLAUDE.md" >/dev/null || { [ -d "$root/skills" ] && ! diff -r "$root/skills" "$stage/skills" >/dev/null; }; then
+  echo "tlda app surface: not installed; the staged copy differs from the bundle (sha256 $got). Nothing was changed."
+  exit 0
 fi
+moved=(); placed=()
+rollback() {
+  local item
+  for item in "${placed[@]}"; do rm -rf "${claude:?}/$item"; done
+  for item in "${moved[@]}"; do mv "$old/$item" "$claude/$item"; done
+}
+for item in "${items[@]}"; do
+  if [ -e "$claude/$item" ]; then
+    mv "$claude/$item" "$old/$item" 2>>"$work/install.err" || { rollback; echo "tlda app surface: not installed; moving the existing $item aside failed: $(head -c 300 "$work/install.err"). Everything was put back."; exit 0; }
+    moved+=("$item")
+  fi
+  mv "$stage/$item" "$claude/$item" 2>>"$work/install.err" || { rollback; echo "tlda app surface: not installed; placing $item failed: $(head -c 300 "$work/install.err"). Everything was put back."; exit 0; }
+  placed+=("$item")
+done
+skills=("${items[@]:1}"); skills=("${skills[@]#skills/}")
 echo "tlda app surface: installed ~/.claude/CLAUDE.md and ${#skills[@]} skills (${skills[*]}) from $source, sha256 $got, generated $generated"
 echo
 echo "<app-lane-guidance source=\"$source\" sha256=\"$got\">"
-cat "$root/CLAUDE.md"
+cat "$claude/CLAUDE.md"
 echo "</app-lane-guidance>"
