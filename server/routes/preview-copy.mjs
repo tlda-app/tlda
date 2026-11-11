@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createWriteStream, existsSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -9,6 +9,7 @@ import { pipeline } from 'node:stream/promises'
 import express, { Router } from 'express'
 
 import { previewManifest, swapPreviewCopyIntoPlace } from '../lib/publish-copy.mjs'
+import { copyTree } from '../lib/clone-tree.mjs'
 
 /**
  * Take a copy of a build from the box that made it.
@@ -235,7 +236,9 @@ export function createPreviewCopyReceiver({ staticDir, secret, log = console, ma
       }
 
       await rm(incoming, { recursive: true, force: true })
-      if (existsSync(staticDir)) await cp(staticDir, incoming, { recursive: true })
+      // Cloned, not rewritten: a copy that changes a few files must not write
+      // the whole served site again (2.8 GB on the iMac, once per build).
+      if (existsSync(staticDir)) await copyTree(staticDir, incoming)
       else await mkdir(incoming, { recursive: true })
       const unpack = await run('tar', ['xzf', archive, '-C', incoming])
       if (unpack.code !== 0) {

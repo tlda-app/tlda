@@ -241,3 +241,44 @@ test('an interrupted transfer leaves the previous complete tree serving', async 
     assert.equal(readFileSync(join(staticDir, 'intact.html'), 'utf8'), 'still here')
   } finally { host.close() }
 })
+
+test('taking a copy that changes one file clones the served tree instead of rewriting it', { skip: process.platform !== 'darwin' }, async () => {
+  // Every received copy began by copying the whole served site into
+  // `incoming`. On the iMac that is 2.8 GB per copy: 3.1 GB written by each
+  // new server's first copy, and one more full copy after every build. Free
+  // space cannot show it (the old tree is deleted at the swap), so this counts
+  // the bytes this process writes; a clone is made by `cp -c` and writes none.
+  const { execFileSync } = await import('node:child_process')
+  const { randomBytes } = await import('node:crypto')
+  const written = () => Number(execFileSync('python3', ['-c', [
+    'import ctypes, sys',
+    'lib = ctypes.CDLL("/usr/lib/libproc.dylib")',
+    'class RI(ctypes.Structure): _fields_ = [("uuid", ctypes.c_uint8*16)] + [(n, ctypes.c_uint64) for n in "a b c d e f g h i j k l m n o p read written".split()]',
+    'r = RI(); lib.proc_pid_rusage(int(sys.argv[1]), 2, ctypes.byref(r)); print(r.written)',
+  ].join('\n'), String(process.pid)], { encoding: 'utf8' }).trim())
+  const root = mkdtempSync(join(tmpdir(), 'preview-clone-'))
+  const staticDir = join(root, 'site')
+  const from = join(root, 'build')
+  for (const dir of [staticDir, from]) mkdirSync(join(dir, 'book'), { recursive: true })
+  const big = randomBytes(256 * 1024 * 1024)
+  writeFileSync(join(from, 'book', 'big.bin'), big)
+  writeFileSync(join(from, 'book', 'a.html'), 'first')
+  const server = await startPreviewCopyReceiver({ staticDir, secret: 'shhh', port: 0, host: '127.0.0.1' })
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/api/preview-copy`
+    await sendPreviewCopy({ from, url, secret: 'shhh' })
+    writeFileSync(join(from, 'book', 'a.html'), 'second')
+    execFileSync('sync')
+    const before = written()
+    const sent = await sendPreviewCopy({ from, url, secret: 'shhh' })
+    execFileSync('sync')
+    const writtenMb = (written() - before) / 1048576
+    assert.equal(sent.files, 1)
+    assert.equal(readFileSync(join(staticDir, 'book', 'a.html'), 'utf8'), 'second')
+    assert.ok(readFileSync(join(staticDir, 'book', 'big.bin')).equals(big))
+    assert.ok(writtenMb < 64, `taking a one-file copy wrote ${Math.round(writtenMb)} MB`)
+  } finally {
+    server.close()
+    execFileSync('rm', ['-rf', root])
+  }
+})
