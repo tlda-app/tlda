@@ -1517,7 +1517,6 @@ agySupervisor = createAgySupervisor({
   log,
   getAgents: currentJsonlBindingAgents,
   bufferActivity,
-  indexEntries: entries => sendMsg({ type: 'jsonl-index', entries }),
   submitStatus: envelope => admitEvidence(envelope),
   isNoise: base => ACTIVITY_NOISE.has(base),
 })

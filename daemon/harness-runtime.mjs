@@ -70,7 +70,7 @@ export function createHarnessRuntime({
         parseLine: parseSessionLine,
         parseRecord: parseSessionRecord,
         usesClaudeSessionIds: true,
-        backfillSearch: true,
+        backfillSearch: false,
       },
     },
     codex: {
@@ -81,7 +81,7 @@ export function createHarnessRuntime({
         parseLine: parseCodexLine,
         parseRecord: parseCodexRecord,
         usesClaudeSessionIds: false,
-        backfillSearch: true,
+        backfillSearch: false,
       },
     },
     muse: {
