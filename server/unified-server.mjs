@@ -33,7 +33,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // First import: takes the broker password out of process.env before any other
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
-import { buildCardRecipients, UNATTRIBUTED_BUILD_CARD_AGENT } from './lib/build-card-recipients.mjs'
+import { buildCardRecipients, createUnattributedNotice, projectAgentIds, UNATTRIBUTED_BUILD_CARD_AGENT } from './lib/build-card-recipients.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
 import { agentRowToSend, changedDaemonCapabilities, createOutageRowLedger, createRoutedDaemonKeys, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
@@ -3799,6 +3799,9 @@ async function reportDaemonEventFailure(msg, operation, error) {
   }
 }
 
+// Unattributed build cards reach the app lane once per project per window.
+const noteUnattributedBuildCard = createUnattributedNotice()
+
 // Tell browsers to refresh their project list when project state changes.
 onGlobalEvent(async (event) => {
   if (event?.type === 'project-parent-changed') {
@@ -3864,16 +3867,22 @@ onGlobalEvent(async (event) => {
     }
 
     // Address the card to the agent whose edit triggered this build (resolved by
-    // the daemon at proposal time) plus any monitor subscribers; an unattributed
-    // save goes to the app lane. Never to an owner address: see
-    // build-card-recipients.mjs for his ruling.
-    const appLane = editedBy ? null : await fleetStore.findAgent(UNATTRIBUTED_BUILD_CARD_AGENT)
-    if (!editedBy && !appLane) console.warn(`[build:${docName}@${hash}] no saver recorded and no ${UNATTRIBUTED_BUILD_CARD_AGENT} agent to address the card to`)
+    // the daemon at proposal time) plus any monitor subscribers. With no saver,
+    // the agents working on the project get it, and the app lane hears only
+    // that the saver could not be identified. Never an owner address: see
+    // build-card-recipients.mjs.
+    const workingAgents = editedBy ? [] : projectAgentIds(fleetStore.getAliveAgents(), docName)
     const subs = buildCardRecipients({
       subscribers: await tldaFeedback.subscribers(docName),
       editedBy,
-      appLaneAgentId: appLane?.id || null,
+      projectAgentIds: workingAgents,
     })
+    if (!editedBy && noteUnattributedBuildCard(docName)) {
+      const appLane = await fleetStore.findAgent(UNATTRIBUTED_BUILD_CARD_AGENT)
+      const notice = `A save of ${docName} built (${hash || 'no build'}) with no saver identified; its card went to ${workingAgents.length ? `the ${workingAgents.length} awake agent(s) working on it` : 'no agent, since none awake is working on it'}. Further unattributed saves of ${docName} in the next six hours are not reported.`
+      if (appLane?.id) await fleetStore.chat('fleet:tlda', appLane.id, notice, { type: 'build_unattributed', name: docName, hash: hash || null })
+      else console.warn(`[build:${docName}@${hash}] ${notice}`)
+    }
 
     for (const agentId of subs) {
       await fleetStore.chat('fleet:tlda', agentId, text, metadata)

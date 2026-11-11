@@ -1,25 +1,37 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildCardRecipients } from './build-card-recipients.mjs'
+import { buildCardRecipients, createUnattributedNotice, projectAgentIds } from './build-card-recipients.mjs'
 
-test('a build card goes to the saver and the subscribers, never to an owner address', () => {
-  assert.deepEqual(buildCardRecipients({ subscribers: ['fleet:watcher'], editedBy: 'fleet:writer', appLaneAgentId: 'fleet:app-pm' }).sort(),
+const agents = [
+  { id: 'fleet:writer', cwd: '/Users/skip/work/teaching/qtm285-materials/_projects/nsw-precision-nov05', runtime_status: 'awake' },
+  { id: 'fleet:asleep', cwd: '/Users/skip/work/teaching/qtm285-materials/_projects/nsw-precision-nov05', runtime_status: 'hibernating' },
+  { id: 'fleet:elsewhere', cwd: '/Users/skip/work/tlda', runtime_status: 'awake' },
+  { id: 'fleet:skip', human: true, cwd: '/Users/skip/work/teaching/qtm285-materials/_projects/nsw-precision-nov05', runtime_status: 'awake' },
+]
+
+test('a build card goes to the saver and the subscribers', () => {
+  assert.deepEqual(buildCardRecipients({ subscribers: ['fleet:watcher'], editedBy: 'fleet:writer', projectAgentIds: ['fleet:other'] }).sort(),
     ['fleet:watcher', 'fleet:writer'])
 })
 
-test('a card for an unattributed save goes to the app lane, with any subscribers', () => {
-  assert.deepEqual(buildCardRecipients({ subscribers: [], editedBy: null, appLaneAgentId: 'fleet:app-pm' }), ['fleet:app-pm'])
-  assert.deepEqual(buildCardRecipients({ subscribers: ['fleet:watcher'], editedBy: null, appLaneAgentId: 'fleet:app-pm' }).sort(),
-    ['fleet:app-pm', 'fleet:watcher'])
-})
-
-test('with no saver, no subscriber and no app lane agent, the card has no recipient', () => {
-  assert.deepEqual(buildCardRecipients({ subscribers: [], editedBy: null, appLaneAgentId: null }), [])
+test('with no saver, the card goes to the awake agents working on the project, never a human or a sleeping agent', () => {
+  const ids = projectAgentIds(agents, 'nsw-precision-nov05')
+  assert.deepEqual(ids, ['fleet:writer'])
+  assert.deepEqual(buildCardRecipients({ subscribers: [], editedBy: null, projectAgentIds: ids }), ['fleet:writer'])
 })
 
 test('a card nobody can be credited with never addresses Skip', () => {
-  for (const appLaneAgentId of ['fleet:app-pm', null]) {
-    const recipients = buildCardRecipients({ subscribers: [], editedBy: null, appLaneAgentId })
-    assert.ok(!recipients.includes('fleet:skip'), `addressed ${recipients.join(', ')}`)
-  }
+  const recipients = buildCardRecipients({ subscribers: [], editedBy: null, projectAgentIds: projectAgentIds(agents, 'nsw-precision-nov05') })
+  assert.ok(!recipients.includes('fleet:skip'))
+  assert.deepEqual(buildCardRecipients({ subscribers: [], editedBy: null, projectAgentIds: [] }), [])
+})
+
+test('the app lane hears about unattributed saves once per project per window', () => {
+  let t = 0
+  const notice = createUnattributedNotice({ windowMs: 1000, now: () => t })
+  assert.equal(notice('deck'), true)
+  assert.equal(notice('deck'), false)
+  assert.equal(notice('other'), true)
+  t = 1500
+  assert.equal(notice('deck'), true)
 })

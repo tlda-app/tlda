@@ -6,13 +6,48 @@
 // informed about an agent's fucking build error." That reverses his 2026-09-12
 // "I am fine being an addressee".
 //
-// A save the daemon could not attribute is an app-lane problem, so the card
-// then goes to the app lane's PM as well, rather than to nobody.
+// When no saver was identified, the card goes to the agents working on that
+// project; the app lane gets only the defect that the saver could not be
+// identified (guidance, app section: "routed to the agent that caused it, or,
+// when that agent can't be identified, to the agents working on that project
+// ... The app lane gets only the defect that the cause could not be
+// identified").
 export const UNATTRIBUTED_BUILD_CARD_AGENT = 'app-pm'
 
-export function buildCardRecipients({ subscribers = [], editedBy = null, appLaneAgentId = null } = {}) {
+export function buildCardRecipients({ subscribers = [], editedBy = null, projectAgentIds = [] } = {}) {
   const recipients = new Set(subscribers.filter(Boolean))
   if (editedBy) recipients.add(editedBy)
-  else if (appLaneAgentId) recipients.add(appLaneAgentId)
+  else for (const id of projectAgentIds) if (id) recipients.add(id)
   return [...recipients]
+}
+
+// An agent works on a project when its working directory is that project's own
+// directory (`_projects/<project>`, or a checkout named for it) or inside it.
+// The same reading as the search tool's `project` filter: a cwd path or a
+// project basename.
+export function agentWorksOnProject(cwd, project) {
+  if (!cwd || !project) return false
+  const parts = String(cwd).split('/').filter(Boolean)
+  return parts.includes(project)
+}
+
+// Awake, not human, working on the project. A hibernating agent is not
+// working on anything now, and a card would wake it.
+export function projectAgentIds(agents, project) {
+  return (agents || [])
+    .filter(agent => agent && !agent.human && !agent.dead && agent.runtime_status === 'awake' && agentWorksOnProject(agent.cwd, project))
+    .map(agent => agent.id)
+}
+
+// The app lane hears that a project's saves go unattributed, not every card:
+// once per project per window.
+export function createUnattributedNotice({ windowMs = 6 * 60 * 60 * 1000, now = () => Date.now() } = {}) {
+  const last = new Map()
+  return project => {
+    const at = now()
+    const prior = last.get(project)
+    if (prior != null && at - prior < windowMs) return false
+    last.set(project, at)
+    return true
+  }
 }
