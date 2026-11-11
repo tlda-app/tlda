@@ -27,12 +27,16 @@ import { blobToDataUrl, getImageDimensions } from '../loaders/imageLoader'
 import { PAGE_GAP } from '../layoutConstants'
 import { ClassroomNavigation } from './ClassroomNavigation'
 import { solutionEntry } from './solutionEntry'
+import { ClassroomDeckNavigator } from './ClassroomDeck'
 
 export interface ClassroomPage { documentKey: string; file: string; width?: number; height?: number; title?: string; sourceUrl?: string; anchor?: string }
 const params = () => new URLSearchParams(window.location.search)
 const documentUrl = (page: ClassroomPage) => page.sourceUrl || `${STORE_HTTP}/docs/${encodeURIComponent(page.documentKey)}/${page.file.split('/').map(encodeURIComponent).join('/')}`
 const annotationVisibility = (shape: TLShape) => ['html-page', 'svg-page', 'doc-version', 'doc-clip', 'inline-doc'].includes(shape.type as string) || (shape.type as string).startsWith('fleet-') ? 'hidden' as const : 'inherit' as const
-const readerComponents = { Toolbar: () => <DefaultToolbar><SelectToolbarItem /><DrawToolbarItem /><HighlightToolbarItem /><EraserToolbarItem /></DefaultToolbar> }
+// Testing's presentation chrome (SvgDocument): no page, main or share menus, no
+// cursor chat, and the compact layout that folds the style panel into the toolbar.
+const readerComponents = { PageMenu: null, MainMenu: null, SharePanel: null, CursorChatBubble: null,
+  Toolbar: () => <DefaultToolbar><SelectToolbarItem /><DrawToolbarItem /><HighlightToolbarItem /><EraserToolbarItem /></DefaultToolbar> }
 
 function receivedPage(submission: Submission): ClassroomPage | null {
   return submission.pagePath ? { documentKey: submission.contentRef, file: submission.pagePath, width: 1041, height: 1000 } : null
@@ -317,7 +321,7 @@ export function ClassroomDocument({ page, identity, assignment, submission, stat
     return save
   }, [editor, mine, common, writeTarget])
   return <ClassroomNavigation.Provider value={navigation}><section className="classroom-reader" aria-label={page.title || 'Homework reader'}>
-    <Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents}
+    <Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents} forceMobile
       persistenceKey={`classroom-reader:${page.documentKey}/${page.file}:${owner || 'local'}`}
       onMount={documentEditor => {
         ;(window as Window & { __tldraw_shape_utils__?: typeof CLASSROOM_SHAPE_UTILS }).__tldraw_shape_utils__ = CLASSROOM_SHAPE_UTILS
@@ -329,6 +333,7 @@ export function ClassroomDocument({ page, identity, assignment, submission, stat
         } else if (!media) documentEditor.updateShape({ id: shapeId, type: 'html-page', props: { url: appendToken(documentUrl(page)) } } as unknown as TLShapePartial)
         return () => setEditor(null)
       }} />
+    {editor && !media && <ClassroomDeckNavigator editor={editor} shapeId={shapeId} anchor={page.anchor} documentKey={`${page.documentKey}/${page.file}`} />}
     {mediaError && <div className="classroom-message" role="alert">{mediaError}{media && <button type="button" onClick={() => retryMedia(value => value + 1)}>Retry document</button>}</div>}
     {media && !mediaReady && !mediaError && <div className="classroom-media-progress" role="status">{mediaProgress}</div>}
     {identity && mineRoom && <SyncedLayer roomId={mineRoom} documentEditor={editor} target={writeTarget === 'mine'} onEditor={setMine} />}

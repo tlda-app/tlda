@@ -20,3 +20,5 @@ html,body,#root{margin:0;width:100%;height:100%;font-family:system-ui,sans-serif
 .classroom-device-settings{padding:4px 12px}
 .classroom-media-progress{position:absolute;left:12px;top:48px;z-index:510;background:var(--tl-color-panel,#fff);padding:4px}
 .classroom-reader>.classroom-message{position:absolute;left:12px;top:48px;z-index:530;background:var(--tl-color-panel,#fff)}
+/* The watermark as testing tones it (App.css): a licence term, kept at its measured literal. */
+.classroom-reader [class*="watermark"]{opacity:.12!important;bottom:max(6px,env(safe-area-inset-bottom))!important;left:max(16px,env(safe-area-inset-left))!important;right:auto!important}

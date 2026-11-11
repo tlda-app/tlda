@@ -28,6 +28,8 @@ import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIn
 import { getRole } from './viewerRole'
 import { DeckWorkflowControls } from './DeckWorkflow'
 import { DeckRConsole } from './DeckRConsole'
+import { DeckNavControls } from './DeckNavControls'
+import { deckNavContainerStyle } from './deckNavStyle'
 import {
   deckPositionKey,
   fragmentKeyForReport,
@@ -998,60 +1000,9 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     })
   }, [editor, document, controlBoxes, previewBoxes, writingInView, deckLoads])
 
-  const containerStyle: React.CSSProperties = {
-    position: 'fixed',
-    inset: 0,
-    zIndex: 'var(--tlda-z-top-control)',
-    pointerEvents: 'none',
-    userSelect: 'none',
-    WebkitUserSelect: 'none',
-    touchAction: 'none',
-    fontFamily: '-apple-system, BlinkMacSystemFont, sans-serif',
-    fontSize: 14,
-  }
-
-  const btnStyle: React.CSSProperties = {
-    width: 48,
-    height: 72,
-    borderRadius: 999,
-    border: 'none',
-    background: 'transparent',
-    boxShadow: 'none',
-    cursor: 'pointer',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    fontSize: 20,
-    color: 'var(--tl-color-text)',
-    transition: 'background 0.15s, opacity 0.15s',
-    WebkitTapHighlightColor: 'transparent',
-    pointerEvents: 'auto',
-    position: 'fixed',
-    top: '50%',
-    transform: 'translateY(-50%)',
-    opacity: 0.14,
-  }
-
-  const disabledBtnStyle: React.CSSProperties = {
-    ...btnStyle,
-    opacity: 0.1,
-    cursor: 'default',
-  }
-
-  const hasNextFragment = !!fragmentInfo && fragmentInfo.current < fragmentInfo.total
-  const hasPrevFragment = !!fragmentInfo && fragmentInfo.current > 0
-  const hasFragments = !!fragmentInfo && fragmentInfo.total > 0
-  const isFirst = currentSlide === 0
-  const isLastSlide = currentSlide === totalSlides - 1
-  const advanceDisabled = isLastSlide && !hasNextFragment
-
-  // Buttons stop pointer/touch propagation (the chrome convention —
-  // RecognizeButton, DocumentPanel buttons): tldraw does not ignore button
-  // targets, so without this an arrow tap under the pen tool would start a
-  // pen mark. The container itself is pointer-events none.
   const nav = (
     <div
-      style={containerStyle}
+      style={deckNavContainerStyle}
       className={`slides-navigator${writingInView ? ' slides-navigator--writing' : ''}`}
     >
       <DeckRConsole key={deckIdentity} editor={editor} box={controlBoxes()[currentSlide]} />
@@ -1069,27 +1020,15 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           {writingInView ? 'Horizontal' : 'Vertical'}
         </button>
       ) : null} />
-      <button
-        className="slides-nav-button slides-nav-button--prev"
-        style={{ ...(isFirst ? disabledBtnStyle : btnStyle), left: 'max(72px, calc(env(safe-area-inset-left) + 72px))' }}
-        onClick={handlePrevSlideOnly}
-        onPointerDown={stopEventPropagation}
-        onPointerUp={stopEventPropagation}
-        onTouchStart={stopEventPropagation}
-        onTouchEnd={stopEventPropagation}
-        disabled={isFirst}
-        aria-label="Previous slide"
-      >
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <g transform="rotate(180 12 12)">
-            <polyline points="7 6 13 12 7 18" />
-            <line x1="17" y1="6" x2="17" y2="18" />
-          </g>
-        </svg>
-      </button>
-      <span className="slides-nav-counter">
-        {currentSlide + 1} / {totalSlides}
-        {rectSourceMismatch && reportedRectsRef.current && (
+      <DeckNavControls
+        currentSlide={currentSlide}
+        totalSlides={totalSlides}
+        fragment={fragmentInfo}
+        onPrevSlide={handlePrevSlideOnly}
+        onNextSlide={handleNextSlideOnly}
+        onAdvance={handleNext}
+        onPrevFragment={() => handleFragmentStep('prev')}
+        counterNote={rectSourceMismatch && reportedRectsRef.current && (
           <span
             className="slides-nav-counter-mismatch"
             role="status"
@@ -1098,59 +1037,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
             ⚠ {rectSourceMismatch.reported} ≠ {rectSourceMismatch.parsed}
           </span>
         )}
-      </span>
-      {hasPrevFragment && (
-        <button
-          className="slides-nav-button slides-nav-button--prev-fragment"
-          style={{ ...btnStyle, right: 'max(116px, calc(env(safe-area-inset-right) + 116px))' }}
-          onClick={() => handleFragmentStep('prev')}
-          onPointerDown={stopEventPropagation}
-          onPointerUp={stopEventPropagation}
-          onTouchStart={stopEventPropagation}
-          onTouchEnd={stopEventPropagation}
-          aria-label="Previous fragment"
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="15 18 9 12 15 6" />
-          </svg>
-        </button>
-      )}
-      <button
-        className="slides-nav-button slides-nav-button--next"
-        style={{ ...(advanceDisabled ? disabledBtnStyle : btnStyle), right: hasFragments
-          ? 'max(64px, calc(env(safe-area-inset-right) + 64px))'
-          : 'max(54px, calc(env(safe-area-inset-right) + 54px))' }}
-        onClick={handleNext}
-        onPointerDown={stopEventPropagation}
-        onPointerUp={stopEventPropagation}
-        onTouchStart={stopEventPropagation}
-        onTouchEnd={stopEventPropagation}
-        disabled={advanceDisabled}
-        aria-label="Advance"
-      >
-        {hasFragments && <span className="slides-fragment-counter">{fragmentInfo.current} / {fragmentInfo.total}</span>}
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <polyline points="9 6 15 12 9 18" />
-        </svg>
-      </button>
-      {hasFragments && (
-        <button
-          className="slides-nav-button slides-nav-button--next-slide"
-          style={{ ...(isLastSlide ? disabledBtnStyle : btnStyle), right: 'max(12px, calc(env(safe-area-inset-right) + 12px))' }}
-          onClick={handleNextSlideOnly}
-          onPointerDown={stopEventPropagation}
-          onPointerUp={stopEventPropagation}
-          onTouchStart={stopEventPropagation}
-          onTouchEnd={stopEventPropagation}
-          disabled={isLastSlide}
-          aria-label="Next slide"
-        >
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="7 6 13 12 7 18" />
-            <line x1="17" y1="6" x2="17" y2="18" />
-          </svg>
-        </button>
-      )}
+      />
     </div>
   )
 
@@ -1163,49 +1050,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       <style>{`
         .slides-arrangement-button {
           pointer-events: auto;
-        }
-        .slides-navigator button:active {
-          background: transparent !important;
-          opacity: 0.7 !important;
-        }
-        .slides-navigator button:hover {
-          opacity: 0.6 !important;
-        }
-        /* Skip: "just text plz--no background. and place lower so it's under
-           the voicehud---we no bg it should fit". #voice-hud is fixed at
-           bottom: 20px and is 19px tall, so 3px clears it with the counter in
-           the strip underneath. Same offset at every width — the voice HUD it
-           sits under has one too. */
-        .slides-nav-counter {
-          position: fixed;
-          left: 50%;
-          bottom: 3px;
-          transform: translateX(-50%);
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          color: var(--tl-color-text);
-          pointer-events: none;
-          font-size: 11px;
-          font-variant-numeric: tabular-nums;
-          opacity: var(--ui-tone-dormant);
-        }
-        .slides-fragment-counter {
-          position: absolute;
-          right: 34px;
-          white-space: nowrap;
-          font-size: 10px;
-          font-variant-numeric: tabular-nums;
-        }
-        .tl-theme__dark .slides-navigator {
-          color: #e0e0e0 !important;
-        }
-        .tl-theme__dark .slides-navigator button {
-          color: #e0e0e0 !important;
-          background: transparent !important;
-        }
-        .tl-theme__dark .slides-navigator button:active {
-          background: transparent !important;
         }
         /* Beside the counter that is already there, not a panel of its own:
            it says the deck and the build disagree about the slide list, in
@@ -1222,12 +1066,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         .tl-theme__dark .slides-nav-counter-mismatch {
           color: #ffca69 !important;
           background: rgba(255, 176, 32, 0.18);
-        }
-        @media (max-width: 900px), (pointer: coarse) {
-          .slides-nav-button {
-            width: 44px !important;
-            height: 84px !important;
-          }
         }
         body.slides-mode .tl-background,
         body.slides-mode .tl-container {

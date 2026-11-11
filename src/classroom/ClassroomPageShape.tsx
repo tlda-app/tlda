@@ -6,6 +6,7 @@ import { HtmlPageFrame } from '../shapes/HtmlPageFrame'
 import { htmlIframeElements, noteHtmlIframeLoaded } from '../htmlIframeRegistry'
 import { applyIframeDarkMode } from '../iframeTheme'
 import { ClassroomNavigation } from './ClassroomNavigation'
+import { isDeckNavActive } from '../deckNavHandshake'
 
 /** The shared HTML frame and bridge, without the writing workspace composition. */
 type ClassroomPageShape = TLBaseShape<'html-page', { w: number; h: number; url: string }>
@@ -35,6 +36,12 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
   const dark = useValue('Classroom document theme', () => editor.user.getIsDarkMode(), [editor])
   const source = new URL(shape.props.url, window.location.href)
   source.searchParams.set('_tldaShape', shape.id)
+  // Deck mode, for every page: the flags are read only by a reveal deck's
+  // bridge and by reveal itself (the scroll view is taken at initialize), so a
+  // chapter ignores them, and a deck reports its extent to ClassroomDeck
+  // instead of locking to its first slide as a legacy per-slide frame.
+  source.searchParams.set('_tldaDeck', '1')
+  source.searchParams.set('view', 'scroll')
   if (retry) source.searchParams.set('_tldaReload', String(retry))
   useEffect(() => {
     if (!navigation?.anchor) return
@@ -68,7 +75,8 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
         if (typeof data.targetPath === 'string' && data.targetPath) navigation?.open(element.src, data.targetPath, data.anchor, data.targetTitle)
         else if (!move(typeof data.anchor === 'string' ? data.anchor : '')) pendingAnchor.current = data.anchor || ''
       }
-      if (data.type === 'tlda-resize' && Number.isFinite(data.height) && data.height > 0) {
+      // A deck's size is its strip (ClassroomDeck); its bridge's height reports measure one slide.
+      if (data.type === 'tlda-resize' && Number.isFinite(data.height) && data.height > 0 && !isDeckNavActive(shape.id)) {
         const current = editor.getShape(shape.id) as unknown as ClassroomPageShape | undefined
         if (current && Math.abs(current.props.h - Math.max(200, data.height)) > 1)
           editor.store.put([{ ...current, props: { ...current.props, h: Math.max(200, Math.round(data.height)) } } as unknown as TLRecord])
