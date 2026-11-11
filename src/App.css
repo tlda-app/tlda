@@ -1,38 +1,8 @@
+@import './tldrawChrome.css';
+
 .App {
   position: fixed;
   inset: 0;
-}
-
-:root {
-  --tlda-z-tldraw-chrome: 1000;
-  --tlda-z-fleet-shape: 8200;
-  --tlda-z-canvas-overlay: 8300;
-  --tlda-z-fleet-hud: 8400;
-  --tlda-z-hud-toolbar: 8500;
-  --tlda-z-managed-surface: 9000;
-  --tlda-z-top-control: 11000;
-  --tlda-z-top-control-popover: 11001;
-  --tlda-z-modal: 12000;
-  /* Fog, not white (Skip, 2026-10-06, after asking six times): "anything but
-     fucking white ... tlda's fog background color". Embedded documents are
-     deliberately transparent so the canvas shows through, so this is the
-     colour his decks and chapters actually paint. Matches the Fog Light
-     theme's canvas in themes.css. */
-  --tlda-canvas-background: #d2dfe3;
-  /* No plate behind figures (Skip's call, 2026-10-05): transparent in every
-     theme, so the page shows through. Was fixed white so authored colours
-     read on the page they were drawn on; he wants the fill gone. */
-  --tlda-figure-plate: transparent;
-  --ui-tone-hidden: 0;
-  --ui-tone-dormant: 0.2;
-  --ui-tone-rest: 0.55;
-  --ui-tone-active: 0.85;
-  --ui-tone-full: 1;
-}
-
-html[data-theme="dark"],
-.tl-theme__dark {
-  --tlda-canvas-background: #0f0f1a;
 }
 
 /* Tldraw renders its loading screen before onMount can copy our saved color
@@ -78,13 +48,6 @@ body.tlda-pan-mode iframe {
   pointer-events: none !important;
 }
 
-/* Canvas background */
-.tl-background {
-  background-color: var(--tlda-canvas-background) !important;
-}
-.tl-theme__dark .tl-background {
-  background-color: var(--tlda-canvas-background) !important;
-}
 
 /* Ribbon lane — subtle base strip, theme-adaptive */
 .ribbon-lane {
@@ -94,103 +57,6 @@ body.tlda-pan-mode iframe {
   background: rgba(255, 255, 255, 0.12);
 }
 
-/* Raise tlui-layout above the fleet HUD (z-index 999, position: fixed).
-   tlui-layout's contain:strict means internal z-indexes are local to its stacking
-   context — setting z-index on __bottom alone never helped against the HUD. */
-.tlui-layout {
-  z-index: var(--tlda-z-tldraw-chrome) !important;
-}
-
-/* Keep native TLDraw overlays (laser/scribbles, collaborators) above SVG page text. */
-.tl-canvas-overlays {
-  z-index: var(--tlda-z-canvas-overlay) !important;
-}
-
-/* tldraw pads the vertical toolbar's LEFT edge with --tl-sab, which it defines
-   as env(safe-area-inset-bottom). On iPad that inset is ~20px in both
-   orientations, so the toolbar sits a constant distance off the left edge —
-   the same in landscape and portrait, and invisible on desktop where the inset
-   is 0. A left-edge padding reads the left inset.
-   Upstream bug, tldraw 5.2.0 — re-check on upgrade and delete this if fixed.
-   Narrow on purpose: --tl-sab is correct where it is also used, for the
-   horizontal toolbar's bottom padding, so the token itself must not change. */
-.tlui-layout .tlui-main-toolbar--vertical {
-  padding-left: calc(var(--tl-space-3) + env(safe-area-inset-left));
-}
-
-/* Shrink and fade toolbar controls (color dot keeps its inline color) */
-.tlui-layout__bottom {
-  z-index: var(--tlda-z-tldraw-chrome) !important;
-  zoom: 0.6;
-  --tl-color-text-1: rgba(0, 0, 0, 0.15);
-  --tl-color-text: rgba(0, 0, 0, 0.15);
-  --tl-color-text-3: rgba(0, 0, 0, 0.08);
-  --tl-color-selected: rgba(0, 0, 0, 0.04);
-  --tl-color-selected-contrast: rgba(0, 0, 0, 0.1);
-  --tl-color-low: rgba(255, 255, 255, 0.3);
-  --tl-color-panel: rgba(255, 255, 255, 0.3);
-  --tl-shadow-2: none;
-  --tl-shadow-3: none;
-}
-
-/* Compensate popup position for toolbar zoom (popups portal outside the zoomed container) */
-/* Zoom the wrapper for correct positioning, counter-zoom content for working interactions */
-[data-radix-popper-content-wrapper]:not(:has(.tlui-tooltip)) {
-  zoom: 0.6;
-}
-
-[data-radix-popper-content-wrapper]:not(:has(.tlui-tooltip)) > * {
-  zoom: calc(1 / 0.6);
-  --tl-color-text-1: rgba(0, 0, 0, 0.15);
-  --tl-color-text: rgba(0, 0, 0, 0.15);
-  --tl-color-text-3: rgba(0, 0, 0, 0.08);
-  --tl-color-selected: rgba(0, 0, 0, 0.04);
-  --tl-color-selected-contrast: rgba(0, 0, 0, 0.1);
-  --tl-color-low: rgba(255, 255, 255, 0.3);
-  --tl-color-panel: rgba(255, 255, 255, 0.3);
-  --tl-shadow-2: none;
-  --tl-shadow-3: none;
-}
-
-/* Fade the color picker button (has inline style="color: ...") */
-.tlui-main-toolbar__mobile-style-panel .tlui-button {
-  color: rgba(0, 0, 0, 0.15) !important;
-}
-
-[class*="tlui-"][class*="actions"],
-[class*="tlui-"][class*="extras"],
-[class*="tlui-"][class*="buttons"],
-[class*="tlui-"][class*="panel"],
-[class*="tlui-"][class*="menu"],
-.tlui-toolbar {
-  background: rgba(255, 255, 255, 0.3) !important;
-  border-radius: 8px !important;
-  border: none !important;
-  box-shadow: none !important;
-}
-
-
-[class*="tlui-"][class*="menu"] {
-  opacity: var(--ui-tone-dormant);
-  zoom: 0.6;
-}
-
-/* Tone down tldraw watermark to match fleet pills visual salience.
-   A measured literal, not a tone: it is a licence term, so it must not go
-   lower, and `--ui-tone-dormant` (0.2) is the nearest named step rather than
-   this value. `30f766084` normalized it to that step and took it 67% brighter. */
-[class*="watermark"] {
-  opacity: 0.12 !important;
-  bottom: max(6px, env(safe-area-inset-bottom)) !important;
-  left: max(16px, env(safe-area-inset-left)) !important;
-  right: auto !important;
-}
-/* Move the unlicensed "get a license" button to top-left so it doesn't overlap build pill */
-[class*="watermark"][data-unlicensed] {
-  top: max(6px, env(safe-area-inset-top)) !important;
-  left: max(6px, env(safe-area-inset-left)) !important;
-  bottom: auto !important;
-}
 
 
 
@@ -1286,88 +1152,8 @@ body.text-select-mode ::selection {
   }
 }
 
-/* Dark mode overrides */
-.tl-theme__dark .tlui-layout__bottom {
-  --tl-color-text-1: rgba(255, 255, 255, 0.15);
-  --tl-color-text: rgba(255, 255, 255, 0.15);
-  --tl-color-text-3: rgba(255, 255, 255, 0.08);
-  --tl-color-selected: rgba(255, 255, 255, 0.04);
-  --tl-color-selected-contrast: rgba(255, 255, 255, 0.1);
-  --tl-color-low: rgba(0, 0, 0, 0.3);
-  --tl-color-panel: rgba(0, 0, 0, 0.3);
-}
-
-.tl-theme__dark [data-radix-popper-content-wrapper]:not(:has(.tlui-tooltip)) > * {
-  --tl-color-text-1: rgba(255, 255, 255, 0.15);
-  --tl-color-text: rgba(255, 255, 255, 0.15);
-  --tl-color-text-3: rgba(255, 255, 255, 0.08);
-  --tl-color-selected: rgba(255, 255, 255, 0.04);
-  --tl-color-selected-contrast: rgba(255, 255, 255, 0.1);
-  --tl-color-low: rgba(0, 0, 0, 0.3);
-  --tl-color-panel: rgba(0, 0, 0, 0.3);
-}
-
-.tl-theme__dark .tlui-main-toolbar__mobile-style-panel .tlui-button {
-  color: rgba(255, 255, 255, 0.15) !important;
-}
-
-.tl-theme__dark [class*="tlui-"][class*="actions"],
-.tl-theme__dark [class*="tlui-"][class*="extras"],
-.tl-theme__dark [class*="tlui-"][class*="buttons"],
-.tl-theme__dark [class*="tlui-"][class*="panel"],
-.tl-theme__dark [class*="tlui-"][class*="menu"],
-.tl-theme__dark .tlui-toolbar {
-  background: rgba(0, 0, 0, 0.3) !important;
-}
-
 .tl-theme__dark .exit-pen-mode-btn {
   color: rgba(255, 255, 255, 0.8);
-}
-
-/* iPad / touch-device overrides */
-@media (pointer: coarse) {
-  .tlui-layout__bottom {
-    zoom: 0.85;
-    --tl-color-text-1: rgba(0, 0, 0, 0.25);
-    --tl-color-text: rgba(0, 0, 0, 0.25);
-    --tl-color-text-3: rgba(0, 0, 0, 0.12);
-  }
-
-  [data-radix-popper-content-wrapper]:not(:has(.tlui-tooltip)) {
-    zoom: 0.85;
-  }
-
-  [data-radix-popper-content-wrapper]:not(:has(.tlui-tooltip)) > * {
-    zoom: calc(1 / 0.85);
-    --tl-color-text-1: rgba(0, 0, 0, 0.25);
-    --tl-color-text: rgba(0, 0, 0, 0.25);
-    --tl-color-text-3: rgba(0, 0, 0, 0.12);
-  }
-
-  .tlui-main-toolbar__mobile-style-panel .tlui-button {
-    color: rgba(0, 0, 0, 0.25) !important;
-  }
-
-  [class*="tlui-"][class*="menu"] {
-    opacity: var(--ui-tone-dormant);
-    zoom: 0.85;
-  }
-
-  .tl-theme__dark .tlui-layout__bottom {
-    --tl-color-text-1: rgba(255, 255, 255, 0.25);
-    --tl-color-text: rgba(255, 255, 255, 0.25);
-    --tl-color-text-3: rgba(255, 255, 255, 0.12);
-  }
-
-  .tl-theme__dark [data-radix-popper-content-wrapper]:not(:has(.tlui-tooltip)) > * {
-    --tl-color-text-1: rgba(255, 255, 255, 0.25);
-    --tl-color-text: rgba(255, 255, 255, 0.25);
-    --tl-color-text-3: rgba(255, 255, 255, 0.12);
-  }
-
-  .tl-theme__dark .tlui-main-toolbar__mobile-style-panel .tlui-button {
-    color: rgba(255, 255, 255, 0.25) !important;
-  }
 }
 
 /* Book viewer tab bar */

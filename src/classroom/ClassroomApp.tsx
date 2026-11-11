@@ -8,7 +8,7 @@ import { DATABASE_HTTP, STORE_HTTP, STORE_WS, LICENSE_KEY, ACTIVE_CONFIG } from 
 import { INLINE_ASSETS } from '../inlineAssets'
 import { appendToken } from '../authToken'
 import { classroomApi, type Assignment, type ClassroomIdentity, type ClassRoomAccess, type CourseStatus, type Submission } from './api'
-import { classroomCourseId, rememberClassroomToken } from './classroomToken'
+import { classroomCourseId, readClassroomToken, rememberClassroomToken } from './classroomToken'
 import { CLASSROOM_SESSION_READY } from './privateTransport'
 import { ClassroomReaderConnection } from './ClassroomReaderConnection'
 import { CLASSROOM_BINDING_UTILS, CLASSROOM_SHAPE_UTILS, CLASSROOM_TOOLS } from './classroomShapeUtils'
@@ -85,9 +85,16 @@ export function ClassroomApp() {
     void classroomApi.me().then(async actor => {
       const next = await classroomApi.status(actor.courseId)
       if (!cancelled) { setIdentity(actor); setStatus(next) }
-    }).catch(failure => { if (!cancelled) { setIdentity(null); setStatus(null); setError(failure.message) } })
+    }).catch(failure => {
+      if (cancelled) return
+      setIdentity(null); setStatus(null)
+      // 401 with no credential held is "not signed in", which the credential
+      // form below already says; only a held credential being refused is news.
+      if (failure.status !== 401) setError(failure.message)
+      else if (readClassroomToken(courseId)) setError('This Classroom credential was not accepted.')
+    })
     return () => { cancelled = true }
-  }, [revision])
+  }, [revision, courseId])
   useEffect(() => {
     if (!identity || !assignmentId) { setSubmission(null); return }
     if (identity.role === 'instructor' && !studentId) return
@@ -175,33 +182,37 @@ export function ClassroomApp() {
     } catch (failure) { setError((failure as Error).message) }
     finally { setBusy(false) }
   }
+  // A document page is a reading and presenting surface: its strip carries the
+  // homework controls only when the page belongs to a homework. The course view
+  // (no page) keeps every control.
+  const homeworkInView = !page || !!assignment
   if (params().get('workspace') === 'classroom-register') return <ClassroomRegistration />
   return <ClassroomReaderConnection><main className="classroom-app">
     <header className="classroom-toolbar">
       <strong>{status?.course.title || 'Classroom'}</strong>
       {page && <button type="button" onClick={() => void saveSticky().then(saved => { if (saved) { setPage(null); setAssignmentId(''); setSubmission(null); reload() } })}>Course</button>}
       {identity && <span>{identity.role === 'student' ? identity.displayName || 'Your work' : 'Instructor'}</span>}
-      {identity?.role === 'instructor' && status && <label>Student <select aria-label="Student" value={studentId} onChange={event => {
+      {identity?.role === 'instructor' && status && homeworkInView && <label>Student <select aria-label="Student" value={studentId} onChange={event => {
         const id = event.target.value; void saveSticky().then(saved => { if (saved) setStudentId(id) })
       }}><option value="">Choose student</option>{status.rows.map(row => <option key={row.id} value={row.id}>{row.displayName}</option>)}</select></label>}
-      {status && <label>Homework <select aria-label="Homework" value={assignmentId} onChange={event => {
+      {status && homeworkInView && <label>Homework <select aria-label="Homework" value={assignmentId} onChange={event => {
         const id = event.target.value; void saveSticky().then(saved => { if (saved) { setAssignmentId(id); setPage(null); setSubmission(null) } })
       }}>
         <option value="">Choose homework</option>{status.assignments.map(row => <option key={row.id} value={row.id}>{row.title}</option>)}
       </select></label>}
-      {identity && <label>Hand-in <input aria-label="Built hand-in ZIP" type="file" accept=".zip" disabled={busy || (identity.role === 'instructor' && !studentId)} onChange={event => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = '' }} /></label>}
+      {identity && homeworkInView && <label>Hand-in <input aria-label="Built hand-in ZIP" type="file" accept=".zip" disabled={busy || (identity.role === 'instructor' && !studentId)} onChange={event => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = '' }} /></label>}
       {submission && <button type="button" onClick={() => setPage(receivedPage(submission))}>Open your handed-in work</button>}
       {assignment?.solutionsDocKey && <button type="button" onClick={() => void openSolutions(assignment).catch(failure => setError(failure.message))}>Open your returned homework</button>}
       {assignment && <span>{assignment.dueAt ? `Due ${new Date(assignment.dueAt).toLocaleString()}` : 'No recorded deadline'}</span>}
       {page && ACTIVE_CONFIG.publicationUrl && !page.file.startsWith('received/') && !page.documentKey.startsWith('submission-')
         && <a href={new URL(page.file.replace(/^(?:app|_book)\//, ''), ACTIVE_CONFIG.publicationUrl).href}>Static</a>}
+      {!identity && <form className="classroom-credential" onSubmit={event => { event.preventDefault(); rememberClassroomToken(courseId, heldCredential.trim()); setHeldCredential(''); reload() }}>
+        <label>Continue with your existing Classroom credential <input aria-label="Existing Classroom credential" type="password" value={heldCredential} onChange={event => setHeldCredential(event.target.value)} autoComplete="off" /></label>
+        <button type="submit" disabled={!heldCredential.trim()}>Continue</button>
+      </form>}
     </header>
     {error && <div role="alert" className="classroom-message">{error}<button type="button" onClick={routeReady ? reload : () => window.location.reload()}>Retry connection</button></div>}
-    {!identity && <form className="classroom-credential" onSubmit={event => { event.preventDefault(); rememberClassroomToken(courseId, heldCredential.trim()); setHeldCredential(''); reload() }}>
-      <label>Continue with your existing Classroom credential <input aria-label="Existing Classroom credential" type="password" value={heldCredential} onChange={event => setHeldCredential(event.target.value)} autoComplete="off" /></label>
-      <button type="submit" disabled={!heldCredential.trim()}>Continue</button>
-    </form>}
-    {identity && <details className="classroom-device-settings"><summary>Classroom access</summary><ClassroomDeviceTransferSettings /></details>}
+    {identity && !page && <details className="classroom-device-settings"><summary>Classroom access</summary><ClassroomDeviceTransferSettings /></details>}
     {!page && status && <section className="classroom-gradebook"><table><thead><tr><th>Student</th>{status.assignments.map(row => <th key={row.id}>{row.title}</th>)}</tr></thead>
       <tbody>{status.rows.map(row => <tr key={row.id}><th>{row.displayName}</th>{status.assignments.map(assignment => {
         const cell = row.assignments.find(cell => cell.assignmentId === assignment.id)
