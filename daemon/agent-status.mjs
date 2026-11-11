@@ -1,6 +1,6 @@
 import { execFile } from 'child_process'
 import { promisify } from 'util'
-import { classifyPane, paneReadyForInput, paneAllowsCompletedTurn, shouldDisarm, stripGhostSpans, THINKING_SCAN_LINES } from '../agent-runtime/status-classifier.mjs'
+import { classifyPane, paneReadyForInput, paneAllowsCompletedTurn, shouldDisarm, THINKING_SCAN_LINES } from '../agent-runtime/status-classifier.mjs'
 import { isObservableDaemonProcessBinding } from '../agent-runtime/daemon-process-binding.mjs'
 import { captureTmuxPanes } from './tmux-pane-batch.mjs'
 
@@ -308,7 +308,7 @@ export function createAgentStatus({
 
     const classified = paneActivity(
       harnessForAgent(agent).kind,
-      stripGhostSpans(pane),
+      pane,
       classifierState.get(agent.id) || null,
       atMs,
     )

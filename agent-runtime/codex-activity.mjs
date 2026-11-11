@@ -340,7 +340,7 @@ export function extractCodexStatusFacts(record) {
   // Compaction rewrites history inside the open turn; the turn's own
   // task_complete still closes it, and open tools stay tracked.
   if (o.type === 'compacted') return null
-  if (!p) return ['session_meta', 'turn_context', 'world_state', 'token_usage_record'].includes(o.type)
+  if (!p) return ['session_meta', 'turn_context', 'world_state', 'token_usage_record', 'inter_agent_communication_metadata'].includes(o.type)
     ? null : { ts, turn: 'unknown' }
 
   if (o.type === 'event_msg') {
@@ -375,13 +375,19 @@ export function extractCodexStatusFacts(record) {
       if (!isToolCallId(p.call_id)) return { ts, turn: 'unknown' }
       return { ts, turnId: null, turn: null, tool: 'close', callId: p.call_id ?? null, toolName: null }
     }
-    if (p.type === 'message' || p.type === 'reasoning') return { ts, work: true }
+    // A native child's message to this agent (Codex multi-agent), arriving in
+    // the open turn. Work, like any other message; it was `unknown`, and one
+    // unknown envelope cleared the turn's completion and held the display at
+    // unknown until the next turn opened (nsw-manager-astra, 2026-11-11).
+    if (p.type === 'message' || p.type === 'reasoning' || p.type === 'agent_message') return { ts, work: true }
     // The developer-role declaration of the tools available to this turn.
     if (p.type === 'additional_tools') return null
     return { ts, turn: 'unknown' }
   }
 
-  if (['session_meta', 'turn_context', 'world_state', 'token_usage_record'].includes(o.type)) return null
+  // `inter_agent_communication_metadata` precedes a native child's message and
+  // carries only whether it triggers a turn; the message itself is the signal.
+  if (['session_meta', 'turn_context', 'world_state', 'token_usage_record', 'inter_agent_communication_metadata'].includes(o.type)) return null
   return { ts, turn: 'unknown' }
 }
 

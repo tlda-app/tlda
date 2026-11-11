@@ -91,7 +91,14 @@ const AGY_SURVEY_QUESTION_RE = /^How's the CLI experience so far\? Help us impro
 const AGY_SURVEY_CHOICES_RE = /^\[1\] Good\s+\[2\] Fine\s+\[3\] Bad\s+\[0\] Skip$/
 export const AGY_APPROVAL_RE = /Run this command\?|Allow access to this file\?|Requesting permission for:/
 export const AGY_TRUST_DIALOG_RE = /Do you trust the contents of this project\?/
-export function classifyPane(harnessKind, pane, prevState = null, now = 0) {
+export function classifyPane(harnessKind, rawPane, prevState = null, now = 0) {
+  // Escape codes are dropped here and dim text is kept. Codex draws its whole
+  // live status line dim and bolds `esc`, so a raw capture reads
+  // `esc<SGR> to interrupt` and a ghost-stripped one has lost the line
+  // entirely: either way a working Codex never read as thinking from its pane
+  // (nsw-manager-astra, 2026-11-11). Ghost spans matter only for what sits in
+  // the composer, which is not what this reads.
+  const pane = String(rawPane ?? '').replace(ANSI_RE, '')
   if (harnessKind === 'agy') {
     const tail = lastLines(pane, 12)
     const approval = AGY_APPROVAL_RE.test(tail)
