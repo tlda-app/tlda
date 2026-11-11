@@ -143,6 +143,13 @@ const ALLOWED = {
       + 'stand-in bridge that counts its connections and once against a closed port. This is the voice '
       + 'PCM/control relay, not the fleet envelope/acknowledgment protocol; the raw client is the wire under test.',
   },
+  'tests/deepgram-bridge-redial.test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'Connects to the real loopback Deepgram SDK bridge, kills its upstream and checks that the bridge redials itself '
+      + 'and keeps serving start, PCM and transcript messages, against a mocked SDK. '
+      + 'This is the voice PCM/transcript protocol, not the fleet envelope/acknowledgment protocol; the raw client is the wire under test.',
+  },
   'tests/deepgram-bridge-epochs.test.mjs': {
     count: 1,
     category: 'tooling',
