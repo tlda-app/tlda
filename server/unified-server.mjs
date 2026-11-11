@@ -8305,7 +8305,7 @@ async function dispatchFleetWsMessage(ws, msg) {
   }
 
   if (type === 'agent-contacts') {
-    const recipientId = ws._tldaAgentId
+    const recipientId = ws._tldaHumanId || ws._tldaAgentId
     if (!recipientId) { error('agent-contacts requires a logged-in reader'); return }
     reply({ contacts: await fleetStore.getLatestContactsTo(recipientId) })
     return
