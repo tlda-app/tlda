@@ -1,7 +1,8 @@
 /**
  * SyncErrorPill — quiet sibling of BuildErrorPill for mirror/source sync
- * failures. Reads `syncErrorJson` from the doc-version sentinel so the state
- * survives reconnects and stays separate from build errors.
+ * failures. Asks the server whether this project's saves reached it
+ * (`/sync/health`, computed from its checkouts when asked) on mount, on the
+ * project's `sync-changed` event, and whenever the event stream reopens.
  *
  * It stays mounted in the build pills row and anchors itself bottom-right, with
  * the app's warnings: bottom-left is the document build-error surface, and sync
@@ -9,10 +10,10 @@
  */
 import { useState, useEffect, useRef, useContext } from 'react'
 import { useEditor } from 'tldraw'
-import type { TLShapeId } from 'tldraw'
 import { ProjectContext } from '../PanelContext'
 import { useWorkshopEffects } from '../workshopEffects'
 import { STORE_HTTP } from '../activeConfig'
+import { listenToProjectEvents } from '../projectEvents'
 import { isMyFleetShape } from '../shapes/fleet-utils'
 import { dispatchFleetHudReset, dispatchFleetHudToggle } from '../wm/editor-host-bridge'
 import { writeFleetHudExpanded } from '../wm/fleet-hud-state'
@@ -58,29 +59,36 @@ function conflictHolder(conflict: { source?: string; owner?: any }): string | nu
 export function SyncErrorPill() {
   const workshopEffects = useWorkshopEffects()
   const editor = useEditor()
-  const [sentinelErrors, setSentinelErrors] = useState<SyncError[]>([])
+  const [syncErrors, setSyncErrors] = useState<SyncError[]>([])
   const [projectErrors, setProjectErrors] = useState<SyncError[]>([])
   const [showList, setShowList] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const doc = useContext(ProjectContext)
-  const errors = [...projectErrors, ...sentinelErrors]
+  const errors = [...projectErrors, ...syncErrors]
 
   useEffect(() => {
-    if (!editor) return
-    // The listener runs on every store change; the errors change only when the
-    // sentinel's JSON does, so only that sets state.
-    let lastJson: string | undefined
-    const read = () => {
-      const s = editor.store.get('shape:doc-version--sentinel' as TLShapeId)
-      const json = (s as any)?.props?.syncErrorJson || ''
-      if (json === lastJson) return
-      lastJson = json
-      if (!json) { setSentinelErrors([]); return }
-      try { const arr = JSON.parse(json); setSentinelErrors(Array.isArray(arr) ? arr : []) } catch { setSentinelErrors([]) }
+    const name = doc?.projectName
+    // Operator diagnostics: a student's view asks nothing about sync.
+    if (!workshopEffects || !name) return
+    let cancelled = false
+    const read = async () => {
+      try {
+        const res = await fetch(`${STORE_HTTP}/api/projects/${encodeURIComponent(name)}/sync/health`)
+        const health = res.ok ? await res.json() : null
+        if (cancelled) return
+        // Unknown (a daemon that could not be asked) is not an error to show.
+        setSyncErrors(health && health.ok === false ? [{ kind: 'sync-error', message: health.error }] : [])
+      } catch {
+        if (!cancelled) setSyncErrors([])
+      }
     }
-    read()
-    return editor.store.listen(read, { scope: 'all' })
-  }, [editor])
+    void read()
+    const stop = listenToProjectEvents({
+      onOpen: () => { void read() },
+      onEvent: event => { if (event.type === 'sync-changed' && event.name === name) void read() },
+    })
+    return () => { cancelled = true; stop() }
+  }, [doc?.projectName, workshopEffects])
 
   useEffect(() => {
     if (!workshopEffects || !doc?.projectName) return

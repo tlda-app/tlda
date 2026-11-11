@@ -111,7 +111,7 @@ import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { clearSourceEditsForAgent, recordSourceEditActivity, recordSourceEditTurnEnded } from './lib/source-edit-activity.mjs'
 import { killAllBuilds, setShadowMirrorHandler, adoptShadowHistoryRef, setCacheFailureNotifier } from './lib/build-runner.mjs'
 import { createShadowMirrorRpcHandler } from './lib/shadow-mirror-rpc.mjs'
-import { admitProposal, initBuildDispatcher, isViewedFromViewing, killAllDispatchedBuilds, notifyBuildViewingChanged, recoverBuildPublications, recoverProposalBuilds, serializedPublication, setAdmissionOutcomeNotifier, setBuildHeadNotifier, setBuildIsViewedProvider } from './lib/build-dispatch.mjs'
+import { admitProposal, initBuildDispatcher, keptPublicationTransactions, isViewedFromViewing, killAllDispatchedBuilds, notifyBuildViewingChanged, recoverBuildPublications, recoverProposalBuilds, serializedPublication, setAdmissionOutcomeNotifier, setBuildHeadNotifier, setBuildIsViewedProvider } from './lib/build-dispatch.mjs'
 import { migrateAllProjectParts } from './lib/migrate-project-parts.mjs'
 import { createGitHttpHandler } from './lib/git-http.mjs'
 import { parseHistorySeedRef } from '../shared/history-seed-ref.mjs'
@@ -147,6 +147,7 @@ import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-eve
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
 import { reanimateNotificationText } from './lib/reanimate-notification.mjs'
+import { projectSyncHealth as computeProjectSyncHealth } from './lib/source-sync-state.mjs'
 import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, emitGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot, assertTypedRoomRecord } from './lib/sync-rooms.mjs'
 import { emitShapeChangedDebounced } from './lib/webhooks.mjs'
 import { classroomRoomAccess } from '../shared/classroom-rooms.mjs'
@@ -495,6 +496,8 @@ const sourceProposalAdmissionHandler = createSourceProposalAdmissionHandler({
   updateProject,
   recordServerPerfEvent,
   slowThresholdMs: HOT_OP_WARN_MS,
+  // A save admitted from a checkout can end its "not published".
+  onAdmitted: ({ project }) => emitGlobalEvent('sync-changed', { name: project }),
 })
 const eventLoopDelay = monitorEventLoopDelay({ resolution: 20 })
 const stopMemorySampler = startMemorySampler()
@@ -6965,6 +6968,20 @@ app.locals.sendFleetPush = sendFleetPush
 app.locals.sendDaemonEphemeral = sendDaemonEphemeral
 app.locals.sourceRoomDaemon = sourceRoomDaemon
 app.locals.sendProjectSourceDaemon = sendProjectSourceDaemon
+// Whether a project's checkouts hold saves that have not reached it, computed
+// when asked (lib/source-sync-state.mjs); nothing stores the answer.
+app.locals.projectSyncHealth = name => computeProjectSyncHealth(name, {
+  bindings: sourceBindingsForProject(name),
+  connected: daemonKey => daemonConnections.has(daemonKey),
+  askDaemon: (daemonKey, project) => sendDaemonEphemeral(daemonKey, 'project-git-remote', { project, operation: 'sync-state' }, { timeoutMs: 10000 }),
+  reached: async revision => {
+    const lifecycle = await sourceLifecycleStore(name)
+    if (lifecycle.listRevisionLifecycles(name).some(row => row.sourceRevision === revision)) return true
+    const git = await lifecycle.gitRepository()
+    return git.isAncestor(revision, await git.head(name))
+  },
+  keptPublications: () => keptPublicationTransactions(name),
+})
 app.locals.mintableProjectNames = async userId => {
   const caller = userId && await fleetStore.getAgent(userId)
   if (!caller) throw new Error('Mint project choices require a registered reader')
@@ -12669,6 +12686,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       // A refused save builds nothing, so no build card would ever say so.
       // This one says why, where build results already appear.
       if (String(msg.warning || '').startsWith('sync-refused:')) {
+        emitGlobalEvent('sync-changed', { name: project })
         emitGlobalEvent('build-card', { name: project, hash: null, summary: null, syncRefused: true, buildFailed: `nothing was built, because the save did not reach the project: ${message}` })
       }
     }
@@ -12684,6 +12702,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     if (project) {
       setSentinelSyncError(project, null)
       _daemonWarnDedup.delete(project)
+      emitGlobalEvent('sync-changed', { name: project })
     }
     return
   }

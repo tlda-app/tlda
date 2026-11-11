@@ -181,3 +181,16 @@ test('the accepted head proposed again, already built, is unchanged and queues n
   await unbuilt.handler(unbuilt.ws, { id: 4, project: 'paper', ref: 'proposal', revision: 'r1' }, { receivedAt: 0 })
   assert.equal(unbuilt.calls.length, 1)
 })
+
+test('an admitted save is announced to readers, and a refused one is not', async () => {
+  const admitted = []
+  const f = fixture({ onAdmitted: event => { admitted.push(event) } })
+  await f.handler(f.ws, { id: 1, project: 'paper', ref: 'proposal', revision: 'r1' }, { receivedAt: 0 })
+  assert.deepEqual(admitted, [{ project: 'paper', daemonKey: 'daemon' }])
+  const refused = fixture({ onAdmitted: event => { admitted.push(event) }, admitProposal: async () => { throw new Error('refused') } })
+  await refused.handler(refused.ws, { id: 2, project: 'paper', ref: 'proposal', revision: 'r1' }, { receivedAt: 0 })
+  assert.equal(admitted.length, 1)
+  const failing = fixture({ onAdmitted: () => { throw new Error('stream closed') } })
+  await failing.handler(failing.ws, { id: 3, project: 'paper', ref: 'proposal', revision: 'r1' }, { receivedAt: 0 })
+  assert.equal(failing.sent[0].result.ok, true, 'a failed announcement leaves the admission answered')
+})

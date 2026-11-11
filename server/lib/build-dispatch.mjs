@@ -532,6 +532,20 @@ function returnLiveAssets(transaction, liveProject) {
 let rollbackFaultForTest = null
 export function setPublicationRollbackFaultForTest(fault) { rollbackFaultForTest = fault }
 
+// Publication transactions running now, by directory: every other
+// `.build-publish-*` directory in a project is one a failed restore kept.
+const publicationsInFlight = new Set()
+
+/** The kept publication transactions of a project, read from its directory. */
+export function keptPublicationTransactions(name) {
+  const liveProject = projectDir(name)
+  let entries
+  try { entries = readdirSync(liveProject, { withFileTypes: true }) } catch { return [] }
+  return entries
+    .filter(entry => entry.isDirectory() && entry.name.startsWith('.build-publish-') && !publicationsInFlight.has(join(liveProject, entry.name)))
+    .map(entry => entry.name)
+}
+
 // A rollback or recovery that could not finish keeps its transaction, which
 // may hold the only copy of the previous output, and says so where the
 // project's owner sees it: the sentinel's sync-error badge, as a critical
@@ -1117,6 +1131,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
 
     const old = {}
     let keepTransaction = false
+    publicationsInFlight.add(transaction)
     try {
       const currentHead = await git.head(name)
       // A guarded head that moved during staging refuses visibly, like
@@ -1305,6 +1320,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       }
       throw error
     } finally {
+      publicationsInFlight.delete(transaction)
       // A process crash leaves this directory and its marker. Startup recovery
       // uses the Git ref to choose the only honest side before removing it.
       //

@@ -4,6 +4,7 @@ import type { SvgDocument } from './loaders/types'
 import { fetchDocumentManifest, loadDocumentByFormat } from './loaders/documentFormatLoader'
 import { clearDocumentStores } from './stores'
 import { initToken, fetchAuthLevel, canPublishRecording, isPresentPermissionKnown, subscribeCanPresent } from './authToken'
+import { listenToProjectEvents } from './projectEvents'
 import { attachAppRecordingEditor, isAppRecordingOn, recordsByDefault, setAppRecording } from './recording/recorder'
 import { isClassroomSurface } from './classroom/classroomSurface'
 import { WorkshopEffectsContext } from './workshopEffects'
@@ -1035,7 +1036,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const [archived, setArchived] = useState<ArchivedProject[]>([])
   const [restoredKeys, setRestoredKeys] = useState<Set<string>>(new Set())
   const [restoredProjects, setRestoredProjects] = useState<Record<string, DocConfig>>({})
-  const [docHealth, setDocHealth] = useState<Record<string, { ok: boolean; error?: string }>>({})
+  const [docHealth, setDocHealth] = useState<Record<string, { ok: boolean; error?: string; sync?: string; reason?: string }>>({})
   const [historyIndex, setHistoryIndex] = useState<ProjectHistoryIndex | null>(null)
   const [changelogs, setChangelogs] = useState<Record<string, ProjectChangelog>>({})
   const [historyError, setHistoryError] = useState<string | null>(null)
@@ -1094,16 +1095,32 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     }
   }, [])
 
+  // Sync health is computed when asked, so the index asks again when it can
+  // have changed: for one project on its `sync-changed` event, and for all of
+  // them each time the event stream reopens, since events sent while it was
+  // down were missed. Fetched once and kept, a red row outlived its cause.
+  useEffect(() => {
+    const readAll = () => fetch(`${ASSET_BASE}/api/projects/health`)
+      .then(r => r.ok ? r.json() : {})
+      .then(setDocHealth)
+      .catch(e => console.warn('[app] projects/health fetch failed:', e.message))
+    const readOne = (name: string) => fetch(`${ASSET_BASE}/api/projects/${encodeURIComponent(name)}/sync/health`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(health => { if (health) setDocHealth(previous => ({ ...previous, [name]: health })) })
+      .catch(e => console.warn(`[app] ${name} sync health fetch failed:`, e.message))
+    let opened = false
+    void readAll()
+    return listenToProjectEvents({
+      onOpen: () => { if (opened) void readAll(); opened = true },
+      onEvent: event => { if (event.type === 'sync-changed' && typeof event.name === 'string') void readOne(event.name) },
+    })
+  }, [])
+
   useEffect(() => {
     fetch(`${ASSET_BASE}/api/projects/meta`)
       .then(r => r.ok ? r.json() : {})
       .then(setMeta)
       .catch(e => console.warn('[app] projects/meta fetch failed:', e.message))
-    // Fetch sync health for all docs
-    fetch(`${ASSET_BASE}/api/projects/health`)
-      .then(r => r.ok ? r.json() : {})
-      .then(setDocHealth)
-      .catch(e => console.warn('[app] projects/health fetch failed:', e.message))
     fetch(`${ASSET_BASE}/api/fleet-config`)
       .then(r => r.ok ? r.json() as Promise<FleetConfigResponse> : Promise.resolve<FleetConfigResponse>({}))
       .then(data => {
@@ -1716,7 +1733,13 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
         onPointerCancel={() => { pointerStart.current = null; setDragPreview(null) }}
         onClick={() => onRowClick(key, config)}
       >
-        <div className="project-index-name" style={depth ? { paddingLeft: 10 + depth * 18 } : undefined}>
+        <div
+          className="project-index-name"
+          style={depth ? { paddingLeft: 10 + depth * 18 } : undefined}
+          // Whether saves reached the project could not be asked just now:
+          // said quietly, never as a red row.
+          title={health?.sync === 'unknown' ? `Sync state unknown: ${health.reason}` : undefined}
+        >
           {isBroken && <span className="picker-health-dot" title={health.error || 'Sync error'} />}
           <a href={`?project=${key}`} onClick={e => e.preventDefault()}>{pickerTitle(key, displayName || config.name || key)}</a>
           <span className="picker-date">{relativeTime(meta[key]?.lastBuild || config.lastBuild)}{displayName && displayName !== key ? ` · ${key}` : ''}</span>

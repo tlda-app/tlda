@@ -6,6 +6,7 @@ export function createSourceProposalAdmissionHandler({
   updateProject, recordServerPerfEvent, performanceNow = () => performance.now(), nowMs = () => Date.now(),
   log = message => console.warn(message), slowThresholdMs = 50,
   checkExplicitOperation = requireSourceOperation,
+  onAdmitted = () => {},
 }) {
   return async function handleSourceProposalAdmission(ws, msg, context = {}) {
     const { project, ref, revision } = msg
@@ -87,6 +88,12 @@ export function createSourceProposalAdmissionHandler({
       // still be the receipt for a caller that timed out, and the perf ring is
       // too small for that join to wait on. Unaddressed fast frames stay quiet.
       if (msg.id || !ok || detail.totalMs >= slowThresholdMs) log(`[source-proposal-admit] ${JSON.stringify(detail)}`)
+      // Best effort: the admission already succeeded.
+      if (ok) {
+        try { onAdmitted({ project, daemonKey: ws._daemonKey }) } catch (e) {
+          log(`[source-proposal-admit] ${project}: telling readers the sync state changed failed: ${e.message}`)
+        }
+      }
     }
   }
 }

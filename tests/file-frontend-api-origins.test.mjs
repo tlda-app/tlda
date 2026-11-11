@@ -156,7 +156,7 @@ test('HTML doc-view does not request LaTeX proof metadata; mapped documents keep
 
 test('student sync diagnostics and private-page copy probe stay inactive; operator keeps its probe', async () => {
   const calls = []
-  effect('pills/SyncErrorPill.tsx', '/api/projects/', {
+  for (const marker of ['sourceSyncConflicts', '/sync/health']) effect('pills/SyncErrorPill.tsx', marker, {
     workshopEffects: false, doc: { projectName: 'project' },
     fetch: url => { calls.push(url); throw new Error('unexpected student probe') },
   })

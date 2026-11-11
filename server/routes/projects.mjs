@@ -86,7 +86,6 @@ import { readShadowChangelog, readShadowIndexInfo } from '../lib/shadow-changelo
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner } from '../lib/source-sync-conflicts.mjs'
 import { classroomPrincipal, requireClassroomDocumentAccess, requireClassroomDocumentReader } from './classroom.mjs'
 import { formatForDocumentPath, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
-import { sourceSyncError } from '../lib/source-sync-error.mjs'
 import { CopyLiveRoomError, copyLiveRoomSnapshot } from '../lib/copy-live-room.mjs'
 import { CopySubmissionTreeError, copySubmissionTree } from '../lib/copy-submission-tree.mjs'
 
@@ -407,22 +406,30 @@ router.post('/history/shadow/index', requireRead, async (req, res) => {
 })
 
 // GET /health — check sync health for all docs that have a snapshot
+// Sync health is asked of each project's checkouts now (`projectSyncHealth`),
+// a few projects at a time; a red row is a refusal that holds, never a daemon
+// that cannot be reached.
 router.get('/health', requireRead, async (req, res) => {
   const health = {}
   const dir = getProjectsDir()
+  const projects = []
   for (const project of await listProjects()) {
-    const snapPath = join(dir, project.name, 'sync-snapshot.json')
-    if (!await pathExists(snapPath)) continue
-    try {
-      const room = await getOrCreateRoom(syncRoomName(project.name))
-      const snapshot = room.getCurrentSnapshot()
-      const shapes = snapshot.documents?.filter(d => d.state?.typeName === 'shape').length || 0
-      const syncError = sourceSyncError(snapshot)
-      health[project.name] = syncError ? { ok: false, shapes, error: syncError } : { ok: true, shapes }
-    } catch (e) {
-      health[project.name] = { ok: false, error: e.message }
-    }
+    if (await pathExists(join(dir, project.name, 'sync-snapshot.json'))) projects.push(project.name)
   }
+  const syncHealth = req.app?.locals?.projectSyncHealth
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(8, projects.length) }, async () => {
+    while (next < projects.length) {
+      const name = projects[next++]
+      try {
+        const room = await getOrCreateRoom(syncRoomName(name))
+        const shapes = room.getCurrentSnapshot().documents?.filter(d => d.state?.typeName === 'shape').length || 0
+        health[name] = { shapes, ...(syncHealth ? await syncHealth(name) : { ok: true }) }
+      } catch (e) {
+        health[name] = { ok: false, error: e.message }
+      }
+    }
+  }))
   res.json(health)
 })
 
@@ -2557,8 +2564,8 @@ router.get('/:name/sync/health', requireRead, async (req, res) => {
     const room = await getOrCreateRoom(syncRoomName(req.params.name))
     const snapshot = room.getCurrentSnapshot()
     const shapeCount = snapshot.documents?.filter(d => d.state?.typeName === 'shape').length || 0
-    const syncError = sourceSyncError(snapshot)
-    res.json(syncError ? { ok: false, shapes: shapeCount, error: syncError } : { ok: true, shapes: shapeCount })
+    const syncHealth = req.app?.locals?.projectSyncHealth
+    res.json({ shapes: shapeCount, ...(syncHealth ? await syncHealth(req.params.name) : { ok: true }) })
   } catch (e) {
     res.json({ ok: false, error: e.message })
   }
