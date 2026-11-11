@@ -2555,6 +2555,13 @@ export function createGitProjectSync({
     await adoptWorkBranch()
     const conflicts = await unresolved()
     if (conflicts.length) return { ok: false, status: 'conflicted', conflicted: conflicts }
+    // Ask for the accepted head before comparing with it. The fetched ref is
+    // only as new as the last head this daemon heard of, so a proposal the
+    // server accepted after that read as outstanding and was proposed again on
+    // every restart, and the startup settle after this one pushed it again
+    // too: each re-proposal of an accepted head queued a rebuild of an idle
+    // project, whose failures reached people who had not touched it.
+    await fetchHead()
     const fetched = await rev(fetchedRef)
     const local = await rev(localRef)
     if (local && (!fetched || !(await isAncestor(local, fetched)))) {

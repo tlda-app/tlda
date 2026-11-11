@@ -29,6 +29,12 @@ function sourceOperationOf(options) {
   return null
 }
 
+// What git says when the server has no shared head yet, as on a new project.
+function noSharedHead(args) {
+  const source = args.at(-1).replace(/^\+/, '').split(':')[0]
+  return Object.assign(new Error(`fatal: couldn't find remote ref ${source}`), { code: 128, stderr: `fatal: couldn't find remote ref ${source}` })
+}
+
 test('a proposal refused with 502 during a restart is re-sent with edit and accepted', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-resend-edit-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -51,7 +57,8 @@ test('a proposal refused with 502 during a restart is re-sent with edit and acce
       }
       return { stdout: `To ${REMOTE}\n*\tHEAD:refs/tlda/proposals/x\t[new reference]\nDone\n`, stderr: '' }
     }
-    if (args.includes('fetch') || args.includes('ls-remote')) return { stdout: '', stderr: '' }
+    if (args.includes('fetch')) throw noSharedHead(args)
+    if (args.includes('ls-remote')) return { stdout: '', stderr: '' }
     return execFile('git', args, { cwd: checkout, encoding: 'utf8', timeout: 30000, ...options })
   }
   const options = { sourceDir: checkout, project: 'paper', daemonId: 'daemon', bindingId: 'paper', remote: REMOTE, documentRoots: ['paper.md'], runGit, log: { info() {}, warn() {} } }
@@ -98,7 +105,8 @@ test('a settle that reuses a stranded explicit proposal sends it as the operatio
       if (refuse) throw Object.assign(new Error('fatal: teaching window'), { code: 128, stderr: 'teaching window' })
       return { stdout: `To ${REMOTE}\n*\tHEAD:refs/tlda/proposals/x\t[new reference]\nDone\n`, stderr: '' }
     }
-    if (args.includes('fetch') || args.includes('ls-remote')) return { stdout: '', stderr: '' }
+    if (args.includes('fetch')) throw noSharedHead(args)
+    if (args.includes('ls-remote')) return { stdout: '', stderr: '' }
     return execFile('git', args, { cwd: checkout, encoding: 'utf8', timeout: 30000, ...options })
   }
   const sync = createGitProjectSync({ sourceDir: checkout, project: 'paper', daemonId: 'daemon', bindingId: 'paper', remote: REMOTE, documentRoots: ['paper.md'], runGit, log: { info() {}, warn() {} } })
@@ -134,7 +142,8 @@ test('recovery leaves a stranded commit that records no operation to the settle,
       if (refuse) throw Object.assign(new Error('fatal: missing or unknown operation metadata'), { code: 128, stderr: 'refused' })
       return { stdout: `To ${REMOTE}\n*\tHEAD:refs/tlda/proposals/x\t[new reference]\nDone\n`, stderr: '' }
     }
-    if (args.includes('fetch') || args.includes('ls-remote')) return { stdout: '', stderr: '' }
+    if (args.includes('fetch')) throw noSharedHead(args)
+    if (args.includes('ls-remote')) return { stdout: '', stderr: '' }
     return execFile('git', args, { cwd: checkout, encoding: 'utf8', timeout: 30000, ...options })
   }
   const options = { sourceDir: checkout, project: 'paper', daemonId: 'daemon', bindingId: 'paper', remote: REMOTE, documentRoots: ['paper.md'], runGit, log: { info() {}, warn() {} } }

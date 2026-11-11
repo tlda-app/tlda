@@ -119,7 +119,8 @@ test('recover submits local work the server never saw, without moving the shared
   const f = await fixture({ local: { 'local.tex': 'local\n' }, accepted: { 'accepted.tex': 'accepted\n' } })
   await f.sync.headChanged(f.revision)
 
-  const result = await f.sync.recover()
+  // The commit records no operation, so the caller names one.
+  const result = await f.sync.recover({ explicitOperation: 'edit' })
 
   assert.equal(result.status, 'SubmittedToBuildQueue')
   assert.equal(f.submitted.length, 1)
