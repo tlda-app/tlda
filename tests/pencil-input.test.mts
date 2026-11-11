@@ -3,7 +3,7 @@ import test, { after, afterEach, beforeEach, describe } from 'node:test'
 import { JSDOM } from 'jsdom'
 
 const dom = new JSDOM('<!doctype html><body><div id="editor"></div></body>', { pretendToBeVisual: true, url: 'https://example.test' })
-for (const key of ['window', 'document', 'localStorage', 'sessionStorage', 'location', 'navigator', 'Element', 'HTMLElement', 'HTMLCanvasElement', 'Node', 'DOMParser', 'XMLSerializer', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame'] as const) {
+for (const key of ['window', 'document', 'CustomEvent', 'localStorage', 'sessionStorage', 'location', 'navigator', 'Element', 'HTMLElement', 'HTMLCanvasElement', 'Node', 'DOMParser', 'XMLSerializer', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame'] as const) {
   Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true })
 }
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
@@ -37,7 +37,8 @@ const { togglePencilBrowse, pencilHoldGestures } = await import('../src/tools/pe
 // The hold gestures ship off. The tests below exercise the gesture code itself, so
 // they run with it on; the tests that assert the shipped default turn it off.
 pencilHoldGestures.enabled = true
-const { penToolWheel, penToolWheelView, wheelColorAt, wheelDotLook, wheelRadius, wheelTargetAt, WHEEL_COLORS, WHEEL_TARGETS } = await import('../src/tools/penToolWheel')
+const { penToolWheel, penToolWheelView, penWheelClicker, wheelColorAt, wheelDotLook, wheelRadius, wheelTargetAt, WHEEL_COLORS, WHEEL_TARGETS } = await import('../src/tools/penToolWheel')
+const { keepDeckPresentation, setDeckNavActive, DECK_STEP_EVENT } = await import('../src/deckNavHandshake')
 const { setPref } = await import('../src/preferences')
 setPref('pen-tool-wheel', false)
 const { pickButtonHighlightSlot } = await import('../src/highlighterSlots')
@@ -704,6 +705,10 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
   // --- pen tool wheel: runs with the preference on; every test above runs with it off.
   describe('pen tool wheel', () => {
     const R = () => wheelRadius(1)
+    const target = (tool: string, c = { x: 100, y: 100 }) => {
+      const slot = WHEEL_TARGETS.find(slot => slot.tool === tool)!
+      return { x: c.x + slot.dx * R(), y: c.y + slot.dy * R() }
+    }
     // Shipped configuration: the wheel on, the old hold-to-erase gestures off.
     beforeEach(() => { setPref('pen-tool-wheel', true); pencilHoldGestures.enabled = false })
     afterEach(() => { setPref('pen-tool-wheel', false); pencilHoldGestures.enabled = true })
@@ -714,13 +719,19 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
       t.mock.timers.tick(1000)
     }
 
-    test('targets sit at 12, 3, 6 and 9 o\'clock, three small highlighter widths out', () => {
+    test('six targets sit on a regular hexagon, with the tools and navigation in opposite pairs', () => {
       assert.ok(Math.abs(R() - 3 * 16 * 1.125 * 1.12) < 1e-9)
       const c = { x: 100, y: 100 }
-      assert.equal(wheelTargetAt(c, { x: 100, y: 100 - R() }, R()), 'eraser')
-      assert.equal(wheelTargetAt(c, { x: 100 + R(), y: 100 }, R()), 'highlight')
-      assert.equal(wheelTargetAt(c, { x: 100, y: 100 + R() }, R()), 'select')
-      assert.equal(wheelTargetAt(c, { x: 100 - R(), y: 100 }, R()), 'draw')
+      assert.equal(WHEEL_TARGETS.length, 6)
+      for (const [i, slot] of WHEEL_TARGETS.entries()) {
+        assert.equal(wheelTargetAt(c, target(slot.tool), R()), slot.tool)
+        const next = WHEEL_TARGETS[(i + 1) % 6]
+        assert.ok(Math.abs(Math.hypot(slot.dx - next.dx, slot.dy - next.dy) - 1) < 1e-9)
+      }
+      for (const [a, b] of [['eraser', 'select'], ['highlight', 'draw'], ['next', 'prev']]) {
+        assert.ok(Math.abs(target(a).x + target(b).x - 200) < 1e-9)
+        assert.ok(Math.abs(target(a).y + target(b).y - 200) < 1e-9)
+      }
       assert.equal(wheelTargetAt(c, c, R()), null, 'the middle selects nothing')
       assert.equal(wheelTargetAt(c, { x: 400, y: 400 }, R()), null, 'outside selects nothing')
     })
@@ -745,7 +756,7 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
       assert.notEqual(wheelDotLook('draw', 'yellow').maskUrl, wheelDotLook('highlight', 'yellow').maskUrl)
     })
 
-    test('zoomed out, the circle keeps a minimum radius and its four targets stay apart', () => {
+    test('zoomed out, the circle keeps a minimum radius and its six targets stay apart', () => {
       assert.equal(wheelRadius(0.4), penToolWheel.minRadiusPx, 'three widths at zoom 0.4 would be ~24 px')
       assert.ok(Math.abs(wheelRadius(1) - 3 * 16 * 1.125 * 1.12) < 1e-9, 'at zoom 1 the spec value is unchanged')
       const r = wheelRadius(0.4)
@@ -753,7 +764,7 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
       const centers = WHEEL_TARGETS.map(t => ({ tool: t.tool, x: 100 + t.dx * r, y: 100 + t.dy * r }))
       for (const a of centers) {
         assert.equal(wheelTargetAt({ x: 100, y: 100 }, a, r), a.tool)
-        for (const b of centers) if (a !== b) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 2 * hit + 28, `${a.tool} and ${b.tool} targets stay apart`)
+        for (const b of centers) if (a !== b) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 2 * hit, `${a.tool} and ${b.tool} hit areas stay apart`)
       }
     })
 
@@ -783,14 +794,14 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
 
     test('releasing on a target selects that tool, from drawing tools and highlighter alike', t => {
       t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
-      const cases: [string, number, number][] = [['eraser', 100, 100 - R()], ['highlight', 100 + R(), 100], ['select', 100, 100 + R()], ['draw', 100 - R(), 100]]
-      for (const from of ['draw', 'highlight']) {
-        for (const [tool, x, y] of cases) {
+      for (const from of ['draw', 'highlight', 'eraser']) {
+        for (const tool of ['eraser', 'highlight', 'select', 'draw']) {
+          const { x, y } = target(tool)
           const { editor, pointer } = setup()
           try {
             editor.setCurrentTool(from)
             solidHold(t, pointer)
-            assert.equal(penToolWheelView.get()?.current, from === 'draw' ? 'draw' : 'highlight', 'the dot marks the current tool')
+            assert.equal(penToolWheelView.get()?.current, from, 'the dot marks the current tool')
             win('pointermove', x, y)
             assert.equal(penToolWheelView.get()?.hover, tool)
             win('pointerup', x, y)
@@ -799,6 +810,54 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
           } finally { editor.dispose() }
         }
       }
+    })
+
+    test('navigation steps fragments at the circle and slides past it, retaining a clicker at release', t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+      for (const direction of [-1, 1]) for (const hard of [false, true]) for (const active of [false, true]) {
+        const { editor, pointer } = setup()
+        const calls: unknown[] = []
+        const record = (event: Event) => calls.push((event as CustomEvent).detail)
+        window.addEventListener(DECK_STEP_EVENT, record)
+        keepDeckPresentation(editor, 'shape:deck')
+        setDeckNavActive('shape:deck', active)
+        try {
+          editor.setCurrentTool('draw')
+          solidHold(t, pointer)
+          const x = 100 + direction * R() * (hard ? 1.5 : 1)
+          const step = `${hard ? 'slide' : 'fragment'}-${direction < 0 ? 'prev' : 'next'}`
+          win('pointermove', x, 100)
+          assert.equal(penToolWheelView.get()?.step, active ? step : null)
+          win('pointerup', x, 100)
+          pointer('pointer_up', x, 100)
+          assert.deepEqual(calls, active ? [{ shapeId: 'shape:deck', step }] : [], 'inactive navigator is the positive control')
+          assert.deepEqual(penWheelClicker.get(), active ? { x, y: 100, shapeId: 'shape:deck', step } : null)
+          assert.equal(editor.getCurrentToolId(), 'draw')
+          assert.equal(editor.getCurrentPageShapes().length, 0)
+        } finally {
+          window.removeEventListener(DECK_STEP_EVENT, record)
+          setDeckNavActive('shape:deck', false)
+          penWheelClicker.set(null)
+          editor.dispose()
+        }
+      }
+    })
+
+    test('an eraser hold opens the wheel without deleting the mark underneath', t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+      const { editor, pointer } = setup()
+      try {
+        pointer('pointer_down', 100, 100)
+        pointer('pointer_move', 120, 100)
+        pointer('pointer_up', 120, 100)
+        const before = editor.getCurrentPageShapes()
+        editor.setCurrentTool('eraser')
+        solidHold(t, pointer)
+        assert.equal(penToolWheelView.get()?.phase, 'solid')
+        win('pointerup', 100, 100)
+        pointer('pointer_up', 100, 100)
+        assert.deepEqual(editor.getCurrentPageShapes(), before)
+      } finally { editor.dispose() }
     })
 
     test('release outside the circle selects nothing', t => {
@@ -898,14 +957,15 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
         t.mock.timers.tick(1000)
         assert.equal(penToolWheelView.get()?.phase, 'solid')
         assert.equal(penToolWheelView.get()?.current, 'select')
-        penEvent(surface, 'pointermove', 50 - R(), 50)
-        penEvent(surface, 'pointerup', 50 - R(), 50)
+        const p = target('draw', { x: 50, y: 50 })
+        penEvent(surface, 'pointermove', p.x, p.y)
+        penEvent(surface, 'pointerup', p.x, p.y)
         assert.equal(editor.getCurrentToolId(), 'draw')
       } finally { detach(); surface.remove(); editor.dispose() }
     })
     // A point in the color wheel centered at c, on the segment of `colorId`, at 0.65 of the radius.
-    const onColor = (c: { x: number; y: number }, colorId: string) => {
-      const angle = WHEEL_COLORS.findIndex(s => s.id === colorId) * 2 * Math.PI / WHEEL_COLORS.length
+    const onColor = (c: { x: number; y: number }, colorId: string, rotation = 0) => {
+      const angle = rotation + WHEEL_COLORS.findIndex(s => s.id === colorId) * 2 * Math.PI / WHEEL_COLORS.length
       return { x: c.x + 0.65 * R() * Math.sin(angle), y: c.y - 0.65 * R() * Math.cos(angle) }
     }
 
@@ -916,30 +976,29 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
       assert.equal(wheelColorAt(c, { x: 100, y: 100 - 0.65 * R() }, R()), 'black', '12 o\'clock is the first color')
       assert.equal(wheelColorAt(c, c, R()), null, 'the middle keeps the current color')
       assert.equal(wheelColorAt(c, { x: 100, y: 100 - 1.2 * R() }, R()), null, 'outside the wheel keeps the current color')
-      assert.ok(penToolWheel.colorDeadRatio > penToolWheel.targetRadiusRatio, 'anywhere the pen can reach a target is the wheel\'s neutral middle')
     })
 
-    test('reaching the pen or highlighter without lifting turns the ring into a color wheel centered there; lifting on a color commits tool and color', t => {
+    test('reaching a drawing tool keeps the original circle; a second turn commits tool and color', t => {
       t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
-      for (const [from, tool, dx] of [['highlight', 'draw', -1], ['draw', 'highlight', 1]] as const) {
+      for (const [from, tool] of [['highlight', 'draw'], ['draw', 'highlight']] as const) {
         const { editor, pointer } = setup()
         try {
           editor.setStyleForNextShapes(DefaultColorStyle, 'yellow')
           editor.setCurrentTool(from)
           solidHold(t, pointer)
           // The pen enters the target's hit area at its near edge, then finishes the stroke onto the dot.
-          const reach = { x: 100 + dx * R(), y: 100 }
-          const edge = { x: reach.x - dx * R() * penToolWheel.targetRadiusRatio * 0.95, y: 100 }
+          const reach = target(tool)
+          const edge = { x: 100 + (reach.x - 100) * 0.65, y: 100 + (reach.y - 100) * 0.65 }
           win('pointermove', edge.x, edge.y)
           const view = penToolWheelView.get()!
           assert.equal(view.phase, 'colors')
           assert.equal(view.colorTool, tool)
-          assert.deepEqual({ x: view.x, y: view.y }, reach, 'centered on the dot the pen reached')
+          assert.deepEqual({ x: view.x, y: view.y }, { x: 100, y: 100 }, 'the circle never moves from the original hold')
           assert.equal(view.color, 'yellow')
-          assert.equal(view.colorHover, null, 'nothing picked on entering')
-          win('pointermove', reach.x + dx * 4, reach.y)
-          assert.equal(penToolWheelView.get()?.colorHover, null, 'finishing the stroke onto the dot, a little past it, picks nothing')
-          const p = onColor(reach, 'light-blue')
+          assert.equal(view.colorHover, 'yellow', 'entering preserves the current color')
+          win('pointermove', reach.x, reach.y)
+          assert.ok([null, 'yellow'].includes(penToolWheelView.get()?.colorHover ?? null), 'finishing the stroke onto the dot keeps its color')
+          const p = onColor({ x: 100, y: 100 }, 'light-blue', view.colorRotation)
           win('pointermove', p.x, p.y)
           assert.equal(penToolWheelView.get()?.colorHover, 'light-blue')
           // The tool's own target position no longer selects anything: the pen is the color wheel's.
@@ -963,11 +1022,11 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
           editor.setStyleForNextShapes(DefaultColorStyle, 'violet')
           editor.setCurrentTool('draw')
           solidHold(t, pointer)
-          const reach = { x: 100 + R(), y: 100 }
+          const reach = target('highlight')
           win('pointermove', reach.x, reach.y)
-          const p = onColor(reach, 'orange')
+          const p = onColor({ x: 100, y: 100 }, 'orange', penToolWheelView.get()?.colorRotation)
           win('pointermove', p.x, p.y)
-          const end = lift === 'middle' ? reach : { x: reach.x + 2 * R(), y: reach.y }
+          const end = lift === 'middle' ? { x: 100, y: 100 } : { x: 100 + 2 * R(), y: 100 }
           win('pointermove', end.x, end.y)
           assert.equal(penToolWheelView.get()?.colorHover, null)
           win('pointerup', end.x, end.y)
@@ -989,10 +1048,10 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
       try {
         penEvent(surface, 'pointerdown', 200, 200)
         t.mock.timers.tick(1000)
-        const reach = { x: 200 - R(), y: 200 }
+        const reach = target('draw', { x: 200, y: 200 })
         penEvent(surface, 'pointermove', reach.x, reach.y)
         assert.equal(penToolWheelView.get()?.phase, 'colors')
-        const p = onColor(reach, 'light-green')
+        const p = onColor({ x: 200, y: 200 }, 'light-green', penToolWheelView.get()?.colorRotation)
         penEvent(surface, 'pointermove', p.x, p.y)
         penEvent(surface, 'pointerup', p.x, p.y)
         assert.equal(editor.getCurrentToolId(), 'draw')

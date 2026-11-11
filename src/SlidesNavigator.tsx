@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { stopEventPropagation, useValue, type Editor, type TLViewportId } from 'tldraw'
-import { keepDeckPresentation, postDeckNavActive, releaseDeckPresentation, setDeckNavActive, slideIframe } from './deckNavHandshake'
+import { DECK_STEP_EVENT, keepDeckPresentation, postDeckNavActive, releaseDeckPresentation, setDeckNavActive, slideIframe, type DeckStep } from './deckNavHandshake'
 import { isLinearizeRequested, runQueryTriggeredLinearize } from './linearizeDeckExport'
 import { DECK_FRAME_OUTSET, deckLayout, documentForFit, fitZoomForBox, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
 import type { SvgDocument } from './svgDocumentLoader'
@@ -795,6 +795,19 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     if (!box || !counts || (direction === 'next' ? counts.current >= counts.total : counts.current <= 0)) return
     stepFragment(box.shapeId, direction, box)
   }, [currentSlide, controlBoxes])
+
+  useEffect(() => {
+    const step = (event: Event) => {
+      const detail = (event as CustomEvent<{ shapeId: string; step: DeckStep }>).detail
+      if (detail?.shapeId !== document.pages[0]?.shapeId) return
+      if (detail.step === 'slide-next') handleNextSlideOnly()
+      else if (detail.step === 'slide-prev') handlePrevSlideOnly()
+      else if (detail.step === 'fragment-next') handleFragmentStep('next')
+      else if (detail.step === 'fragment-prev') handleFragmentStep('prev')
+    }
+    window.addEventListener(DECK_STEP_EVENT, step)
+    return () => window.removeEventListener(DECK_STEP_EVENT, step)
+  }, [document, handleNextSlideOnly, handlePrevSlideOnly, handleFragmentStep])
 
   // Advance and keyboard forward step fragments before changing slides.
   const handleNext = useCallback(() => {

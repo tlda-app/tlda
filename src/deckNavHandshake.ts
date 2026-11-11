@@ -15,6 +15,12 @@ import type { Editor } from 'tldraw'
 
 const navActiveDecks = new Set<string>()
 
+export type DeckStep = 'fragment-next' | 'fragment-prev' | 'slide-next' | 'slide-prev'
+export const DECK_STEP_EVENT = 'tlda-deck-step'
+export function requestDeckStep(shapeId: string, step: DeckStep): void {
+  window.dispatchEvent(new CustomEvent(DECK_STEP_EVENT, { detail: { shapeId, step } }))
+}
+
 export type DeckPresentation = { shapeId: string; ownerShapeId: string }
 const presentations = new WeakMap<Editor, Atom<DeckPresentation | null>>()
 

@@ -20,7 +20,8 @@ import type {
   TLViewportId,
 } from '@tldraw/editor'
 import { getHumanId } from '../fleet/fleet-data.mjs'
-import { togglePencilBrowse } from './pencilGestures'
+import { isPlainPencil, togglePencilBrowse } from './pencilGestures'
+import { beginPenToolWheel } from './penToolWheel'
 
 // Not in type declarations but exists at runtime
 const isAccelKey = (inputs: any): boolean =>
@@ -40,6 +41,7 @@ class RibbonEraserIdle extends StateNode {
 
 class RibbonEraserPointing extends StateNode {
   static override id = 'pointing'
+  private wheel?: ReturnType<typeof beginPenToolWheel>
 
   _isHoldingAccelKey = false
 
@@ -47,6 +49,10 @@ class RibbonEraserPointing extends StateNode {
     const tool = this.parent as RibbonEraserTool
     tool.viewportId = info.viewportId
     this._isHoldingAccelKey = isAccelKey(this.editor.inputs)
+    if (isPlainPencil(info) && !tool.isTemporary()) this.wheel = beginPenToolWheel(this.editor, {
+      pointerId: info.pointerId, start: { x: info.point.x, y: info.point.y }, sources: [window],
+      toScreen: event => ({ x: event.clientX, y: event.clientY }), onSolid: () => this.cancel(),
+    })
 
     const zoomLevel = tool.getInputZoom()
     const currentPageShapesSorted = tool.getInputShapes()
@@ -96,10 +102,12 @@ class RibbonEraserPointing extends StateNode {
   override onKeyDown() { this._isHoldingAccelKey = isAccelKey(this.editor.inputs) }
 
   override onLongPress(info: TLPointerEventInfo) {
-    this.parent.transition('erasing', info)
+    if (!this.wheel) this.parent.transition('erasing', info)
   }
 
   override onExit(_info: any, to: string) {
+    if (!this.wheel?.isSolid()) this.wheel?.cancel()
+    this.wheel = undefined
     if (to !== 'erasing') {
       this.editor.setErasingShapes([])
     }
