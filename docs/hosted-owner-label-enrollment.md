@@ -39,6 +39,37 @@ ordinary roster. `hosted_binding` reports
 `identity_trust: unverified-owner-controlled-label` and `selector_fingerprint`.
 Existing explicit bindings and their result fields are unchanged.
 
+### One label per ChatGPT account
+
+A label follows the ChatGPT account that uses it, not one conversation. When a
+call carries `_meta["openai/subject"]`, its SHA-256 is the label's account: every
+conversation of that account reaches the same recipient, with the same route
+key, inbox and subscriptions. The account is caller-supplied and unverified,
+exactly like `openai/session`; the bearer still authorizes the owner, and a
+bearer holder can still select any label. Conversations of one account that are
+open at the same time share that one inbox. A call without `openai/subject`
+selects by conversation as before. `hosted_binding` reports
+`account_fingerprint` when the label has an account.
+
+A label enrolled before accounts were recorded adopts the account of its own
+conversation's next call that carries one. A conversation already tied to one
+account cannot be claimed by another (`owner-label-conflict`). One account holds
+at most one label; while that label is revoked or dead, the account is refused
+rather than given a fresh label.
+
+To move an account to another live label of the same owner and template, after
+its current label has recorded it:
+
+```sh
+node scripts/hosted-owner-label-account.mjs --db <fleet.db> --namespace <ns> \
+  --from fleet:chatgpt-<current> --to fleet:chatgpt-<target>           # dry run
+node scripts/hosted-owner-label-account.mjs --db <fleet.db> --namespace <ns> \
+  --from fleet:chatgpt-<current> --to fleet:chatgpt-<target> --apply
+```
+
+It moves only the account record; both agents, their inboxes and route keys stay
+as they are. A running server keeps the old mapping in memory until it restarts.
+
 The `hosted_owner_labels` table in the existing database is both the durable
 mapping and enrollment audit: it records namespace, owner, selector digest,
 recipient, template snapshot, creation time and revocation time. Registration

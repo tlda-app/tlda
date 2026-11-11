@@ -50,9 +50,9 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   // conversation enrolls and when a restarting server rebuilds what it already
   // registered. Two copies of this would drift, and a binding whose `key` does
   // not match is a recipient whose stored subscriptions cannot be found.
-  function ownerLabelBinding(recipientId, hostedThreadId, selectorHash) {
+  function ownerLabelBinding(recipientId, hostedThreadId, selectorHash, accountHash = null) {
     const token = environment[labelTemplate.tokenEnv]
-    return { ...labelTemplate, recipientId, hostedThreadId, token, ownerControlledLabel: true,
+    return { ...labelTemplate, recipientId, hostedThreadId, token, ownerControlledLabel: true, accountHash,
       openaiCloud: { ...labelTemplate.openaiCloud, sessionHash: selectorHash },
       key: digest(JSON.stringify([config.namespace, recipientId, hostedThreadId, token])) }
   }
@@ -110,6 +110,9 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   async function resolveRequest(holders, thread, method, params, onDenied = () => {}) {
     if (!holders?.length) return null
     const fingerprint = openaiConversationFingerprint(params._meta?.['openai/session'])
+    // The ChatGPT account. Like the conversation, it is caller-supplied and
+    // unverified; it decides which label the bearer's caller reaches, nothing more.
+    const account = openaiConversationFingerprint(params._meta?.['openai/subject'])
     const deny = rejection => {
       // Called only after authenticating the owner. Never include raw selectors
       // or credentials; diagnostics must not change the authorization decision.
@@ -140,7 +143,17 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       // The bearer owns this entire group. Metadata and headers select within
       // it; neither proves that the caller is OpenAI or owns a particular task.
       const hasSession = Object.hasOwn(params._meta || {}, 'openai/session')
-      let conversation = hasSession && fingerprint ? holders.find(value => value.openaiCloud.sessionHash === fingerprint) : null
+      // A configured member is selected by its conversation. An owner label is
+      // selected by its account when the call carries one, so a new conversation
+      // of the same account reaches the same label; a label whose account is not
+      // recorded yet goes through the store, which records it.
+      let conversation = null
+      if (hasSession && fingerprint) {
+        conversation = holders.find(value => !value.ownerControlledLabel && value.openaiCloud.sessionHash === fingerprint)
+          || (account && holders.find(value => value.ownerControlledLabel && value.accountHash === account))
+          || holders.find(value => value.ownerControlledLabel && value.openaiCloud.sessionHash === fingerprint && (!account || value.accountHash === account))
+          || null
+      }
       // The bearer authorizes the owner, NOT the asserted selector. Enrollment
       // creates an explicitly unverified owner-controlled label with no extra scope.
       if (hasSession && fingerprint && !conversation && labelTemplate
@@ -150,17 +163,23 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
         const labelDigest = digest(JSON.stringify([config.namespace, labelTemplate.openaiCloud.owner, fingerprint]))
         const recipientId = `fleet:chatgpt-${labelDigest.slice(0, 24)}`
         const enrolled = await fleetStore.resolveHostedOwnerLabel({ namespace: config.namespace,
-          owner: labelTemplate.openaiCloud.owner, selectorHash: fingerprint, recipientId,
+          owner: labelTemplate.openaiCloud.owner, selectorHash: fingerprint, accountHash: account, recipientId,
           template: labelTemplate, maxMembers: enrollment.maxMembers ?? 50 })
         if (enrolled) {
           const hostedThreadId = `owner-label-${labelDigest}`
+          // An account's label can be another conversation's row; its route key
+          // and stored subscriptions are that row's, so build it from the store.
+          if (enrolled !== recipientId && !bindings.has(enrolled)) await rehydrate()
           conversation = bindings.get(enrolled)
+          if (!conversation && enrolled !== recipientId) return deny('owner-label-conflict')
           if (conversation && (!conversation.ownerControlledLabel
             || conversation.tokenEnv !== labelTemplate.tokenEnv
             || conversation.openaiCloud.owner !== labelTemplate.openaiCloud.owner
-            || conversation.openaiCloud.sessionHash !== fingerprint)) return deny('owner-label-conflict')
-          if (!conversation) {
-            conversation = ownerLabelBinding(enrolled, hostedThreadId, fingerprint)
+            || (!account && conversation.openaiCloud.sessionHash !== fingerprint)
+            || (account && conversation.accountHash && conversation.accountHash !== account))) return deny('owner-label-conflict')
+          if (conversation) conversation.accountHash ||= account
+          else {
+            conversation = ownerLabelBinding(enrolled, hostedThreadId, fingerprint, account)
             bindings.set(enrolled, conversation)
           }
         }
@@ -426,7 +445,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       if (!isDeepStrictEqual(label.template, labelTemplate)) continue
       const labelDigest = digest(JSON.stringify([config.namespace, label.owner, label.selectorHash]))
       if (`fleet:chatgpt-${labelDigest.slice(0, 24)}` !== label.recipientId) continue
-      bindings.set(label.recipientId, ownerLabelBinding(label.recipientId, `owner-label-${labelDigest}`, label.selectorHash))
+      bindings.set(label.recipientId, ownerLabelBinding(label.recipientId, `owner-label-${labelDigest}`, label.selectorHash, label.accountHash))
       restored++
     }
     return { restored }
@@ -528,6 +547,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       if (binding.ownerControlledLabel) {
         value.identity_trust = 'unverified-owner-controlled-label'
         value.selector_fingerprint = binding.openaiCloud.sessionHash
+        if (binding.accountHash) value.account_fingerprint = binding.accountHash
       } else {
         if (fingerprint) value.conversation_fingerprint = fingerprint
         if (binding.openaiCloud) value.configured_conversation_fingerprint = binding.openaiCloud.sessionHash

@@ -8,6 +8,7 @@ import express from 'express'
 import { createHostedEvents, HOSTED_EVENT_NAME, MCP_VERSION } from './hosted-events.mjs'
 import { createHostedEventsRouter } from '../routes/hosted-events.mjs'
 import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
+import { moveOwnerLabelAccount } from '../../scripts/hosted-owner-label-account.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'tlda-openai-routing-'))
 process.env.TLDA_CONFIG_DIR = root
@@ -50,7 +51,7 @@ async function setup(t, customize = () => {}) {
   const server = app.listen(0, '127.0.0.1'); await new Promise(done => server.once('listening', done))
   t.after(async () => { server.closeAllConnections(); await new Promise(done => server.close(done)); store.close() })
   const url = `http://127.0.0.1:${server.address().port}/mcp/hosted`
-  async function rpc(method, params = {}, { conversation, credential = environment.OWNER_TOKEN, thread, raw } = {}) {
+  async function rpc(method, params = {}, { conversation, subject, credential = environment.OWNER_TOKEN, thread, raw } = {}) {
     const response = await fetch(url, { method: 'POST', headers: {
       authorization: 'Bearer ' + credential, 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': method,
       ...(method === 'tools/call' ? { 'mcp-name': params.name } : {}), ...(thread ? { 'x-tlda-hosted-thread': thread } : {}),
@@ -58,6 +59,7 @@ async function setup(t, customize = () => {}) {
       'io.modelcontextprotocol/protocolVersion': MCP_VERSION,
       'io.modelcontextprotocol/clientInfo': { name: 'isolated-http-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {},
       ...(conversation !== undefined ? { 'openai/session': conversation } : {}),
+      ...(subject !== undefined ? { 'openai/subject': subject } : {}),
     } } }) })
     return { status: response.status, headers: response.headers, body: await response.json() }
   }
@@ -496,4 +498,76 @@ test('a claude cloud bearer with another session as its thread names its binding
   assert.equal(JSON.stringify(f.observations).includes('/accounts/example'), false, 'no account path is recorded')
   const bound = await f.call('hosted_binding', {}, { credential: f.environment.CLOUD_TOKEN })
   assert.equal(bound.body.result.structuredContent.hosted_thread_id, 'session_bound')
+})
+
+test('two conversations of one ChatGPT account reach one owner label', async t => {
+  const f = await setup(t, c => { enableLabels(c); c.ownerLabelEnrollment.maxMembers = 10 })
+  const bind = async (conversation, subject) => {
+    const result = await f.call('hosted_binding', {}, { conversation, subject })
+    assert.equal(result.status, 200, JSON.stringify(result.body))
+    return result.body.result.structuredContent
+  }
+  // Positive control: one account, two conversations, one recipient and route key.
+  const first = await bind('account-conversation-1', 'account-a')
+  const second = await bind('account-conversation-2', 'account-a')
+  assert.equal(second.recipient_id, first.recipient_id)
+  assert.equal(second.hosted_thread_id, first.hosted_thread_id)
+  assert.equal(first.account_fingerprint, hash('account-a'))
+  // Counterfactuals: another account, and conversations with no account, stay apart.
+  const other = await bind('account-conversation-3', 'account-b')
+  assert.notEqual(other.recipient_id, first.recipient_id)
+  const bare1 = await bind('bare-conversation-1'), bare2 = await bind('bare-conversation-2')
+  assert.notEqual(bare1.recipient_id, bare2.recipient_id)
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 4)
+
+  // A conversation enrolled before accounts were recorded adopts its account
+  // on its own next call; that account's other conversations then reach it.
+  const legacy = bare1
+  assert.equal((await bind('bare-conversation-1', 'account-c')).recipient_id, legacy.recipient_id)
+  assert.equal((await bind('later-conversation', 'account-c')).recipient_id, legacy.recipient_id)
+  // A conversation already tied to one account cannot be claimed by another.
+  const refused = await f.call('hosted_binding', {}, { conversation: 'bare-conversation-1', subject: 'account-d' })
+  assert.equal(refused.status, 403)
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 4)
+
+  // After a restart, an account reaches its label from a conversation the new
+  // process never saw, with the label's own route key, before and after rehydrate.
+  const cold = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
+  const owner = await cold.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN)
+  const selected = await cold.resolveRequest(owner, null, 'tools/call', { _meta: { 'openai/session': 'cold-conversation', 'openai/subject': 'account-a' } })
+  assert.equal(selected.binding.recipientId, first.recipient_id)
+  assert.equal(selected.binding.hostedThreadId, first.hosted_thread_id)
+  const warm = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
+  await warm.rehydrate()
+  const again = await warm.resolveRequest(await warm.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN), null, 'tools/call',
+    { _meta: { 'openai/session': 'warm-conversation', 'openai/subject': 'account-c' } })
+  assert.equal(again.binding.recipientId, legacy.recipient_id)
+})
+
+test('an account moves to an older label: dry run, apply, then restart', async t => {
+  const f = await setup(t, c => { enableLabels(c); c.ownerLabelEnrollment.maxMembers = 10 })
+  const bind = async (conversation, subject) => (await f.call('hosted_binding', {}, { conversation, subject })).body.result.structuredContent
+  const old = await bind('old-conversation')                    // enrolled before accounts were recorded
+  const current = await bind('new-conversation', 'the-account') // the account's current label
+  assert.notEqual(current.recipient_id, old.recipient_id)
+  const move = apply => moveOwnerLabelAccount(f.store.db, { namespace: 'openai-test', from: current.recipient_id, to: old.recipient_id, apply })
+
+  assert.throws(() => moveOwnerLabelAccount(f.store.db, { namespace: 'openai-test', from: old.recipient_id, to: current.recipient_id }), /has no account recorded yet/)
+  const dry = move(false)
+  assert.equal(dry.wouldChange, true)
+  assert.equal((await bind('third-conversation', 'the-account')).recipient_id, current.recipient_id, 'a dry run changes nothing')
+
+  assert.equal(move(true).changed, true)
+  assert.throws(() => move(true), /has no account recorded yet/, 'a second apply refuses and changes nothing')
+  const restarted = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
+  await restarted.rehydrate()
+  const owner = await restarted.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN)
+  for (const conversation of ['new-conversation', 'fourth-conversation', 'old-conversation']) {
+    const selected = await restarted.resolveRequest(owner, null, 'tools/call', { _meta: { 'openai/session': conversation, 'openai/subject': 'the-account' } })
+    assert.equal(selected?.binding.recipientId, old.recipient_id, conversation)
+    assert.equal(selected.binding.hostedThreadId, old.hosted_thread_id)
+  }
+  // The label the account left stays an ordinary live agent.
+  assert.equal((await f.store.getAgent(current.recipient_id)).dead, false)
+  assert.equal(f.store.hostedOwnerLabelActive(current.recipient_id), true)
 })

@@ -945,6 +945,14 @@ export class FleetStore {
     if (!wiretapCols.some(c => c.name === 'ended_at')) {
       this.db.exec("ALTER TABLE wiretaps ADD COLUMN ended_at TEXT");
     }
+    // An owner label follows the ChatGPT account (openai/subject) that uses it,
+    // not one conversation. A row enrolled before this records its account the
+    // first time its own conversation calls with one. One account, one label.
+    if (!this.db.prepare("PRAGMA table_info(hosted_owner_labels)").all().some(c => c.name === 'account_hash')) {
+      this.db.exec("ALTER TABLE hosted_owner_labels ADD COLUMN account_hash TEXT");
+    }
+    this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_hosted_owner_labels_account
+      ON hosted_owner_labels(namespace, owner, account_hash) WHERE account_hash IS NOT NULL`);
     // Dropped rather than left to `IF NOT EXISTS`, because the thing being
     // changed IS the message body: an existing database keeps whatever text the
     // trigger was created with, so editing the string above without this is
@@ -3367,20 +3375,35 @@ export class FleetStore {
     return this.getAgent(agent.id);
   }
 
-  resolveHostedOwnerLabel({ namespace, owner, selectorHash, recipientId, template, maxMembers }) {
+  // With an account, the account's label wins over the conversation's: every
+  // conversation of one account reaches one recipient. A conversation's own
+  // row without an account takes this one; a row already holding another
+  // account refuses. Without an account, the conversation selects as before.
+  resolveHostedOwnerLabel({ namespace, owner, selectorHash, accountHash = null, recipientId, template, maxMembers }) {
     return this.db.transaction(() => {
+      const usable = row => {
+        const agent = this.getAgent(row.recipient_id);
+        return !row.revoked_at && !!agent && !agent.dead && isDeepStrictEqual(JSON.parse(row.template_json), template);
+      };
+      if (accountHash) {
+        const account = this.db.prepare('SELECT * FROM hosted_owner_labels WHERE namespace = ? AND owner = ? AND account_hash = ?').get(namespace, owner, accountHash);
+        if (account) return usable(account) ? account.recipient_id : null;
+      }
       const prior = this.db.prepare('SELECT * FROM hosted_owner_labels WHERE namespace = ? AND owner = ? AND selector_hash = ?').get(namespace, owner, selectorHash);
       const templateJson = JSON.stringify(template);
       if (prior) {
-        const agent = this.getAgent(prior.recipient_id);
-        if (prior.revoked_at || !agent || agent.dead || !isDeepStrictEqual(JSON.parse(prior.template_json), template)) return null;
+        if (!usable(prior)) return null;
+        if (accountHash && prior.account_hash && prior.account_hash !== accountHash) return null;
+        if (accountHash && !prior.account_hash) {
+          this.db.prepare('UPDATE hosted_owner_labels SET account_hash = ? WHERE namespace = ? AND owner = ? AND selector_hash = ?').run(accountHash, namespace, owner, selectorHash);
+        }
         return prior.recipient_id;
       }
       const count = this.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels WHERE namespace = ? AND owner = ?').get(namespace, owner).n;
       if (count >= maxMembers || this.getAgent(recipientId)
         || this.db.prepare('SELECT id FROM agents WHERE friendly_name = ?').get(recipientId.slice(6))) return null;
       const createdAt = new Date().toISOString();
-      this.db.prepare('INSERT INTO hosted_owner_labels (namespace, owner, selector_hash, recipient_id, template_json, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(namespace, owner, selectorHash, recipientId, templateJson, createdAt);
+      this.db.prepare('INSERT INTO hosted_owner_labels (namespace, owner, selector_hash, account_hash, recipient_id, template_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(namespace, owner, selectorHash, accountHash, recipientId, templateJson, createdAt);
       this.upsertAgent({ id: recipientId, friendly_name: recipientId.slice(6), human: false, dead: false,
         registered_at: createdAt, metadata: { owner_controlled_label: { namespace, owner, selectorHash, templateRecipientId: template.recipientId, attested: false } } });
       if (!this.getAgent(recipientId)) throw new Error('Owner label registration failed');
@@ -3398,9 +3421,9 @@ export class FleetStore {
   // bindings it already registered instead of waiting for each conversation to
   // come back and re-enroll. Revoked and dead rows stay out.
   listHostedOwnerLabels(namespace) {
-    return this.db.prepare('SELECT namespace, owner, selector_hash, recipient_id, template_json FROM hosted_owner_labels WHERE namespace = ? AND revoked_at IS NULL ORDER BY created_at')
+    return this.db.prepare('SELECT namespace, owner, selector_hash, account_hash, recipient_id, template_json FROM hosted_owner_labels WHERE namespace = ? AND revoked_at IS NULL ORDER BY created_at')
       .all(namespace)
-      .map(row => ({ namespace: row.namespace, owner: row.owner, selectorHash: row.selector_hash,
+      .map(row => ({ namespace: row.namespace, owner: row.owner, selectorHash: row.selector_hash, accountHash: row.account_hash,
         recipientId: row.recipient_id, template: JSON.parse(row.template_json) }))
       .filter(row => { const agent = this.getAgent(row.recipientId); return !!agent && !agent.dead; });
   }
