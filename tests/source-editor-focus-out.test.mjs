@@ -15,14 +15,16 @@ function between(start, end) {
 const handlers = between('  const showSourceRoomDisconnected =', '  const queueSecondaryWrite =')
   + between('        const handleWriteOnBlur =', "        view.dom.addEventListener('focusout'")
 
-function editor(connected = true) {
+function editor(connected = true, trigger = 'pause') {
   const timers = new Map(), sent = [], statuses = []
   let id = 0
   const internal = {}
   const bindings = {
     window: { setTimeout: fn => { timers.set(++id, fn); return id }, clearTimeout: key => timers.delete(key) },
+    HELD_WRITE: -1,
+    saveTriggerRef: { current: trigger },
     WebSocket: { OPEN: 1 },
-    sourceRoomSocketRef: { current: { readyState: connected ? 1 : 3, send: data => { if (connected) sent.push(JSON.parse(data)); return connected } } },
+    sourceRoomSocketRef: { current: { readyState: connected ? 1 : 3, flushOwed: false, send: data => { if (connected) sent.push(JSON.parse(data)); return connected } } },
     sourceRoomDisconnectReasonRef: { current: 'fixture socket closed' },
     setStatus: value => statuses.push(value), setStatusText: value => statuses.push(value),
     saveSeqRef: { current: 0 }, writeTimerRef: { current: null },
@@ -31,7 +33,7 @@ function editor(connected = true) {
     view: { dom: { contains: target => target === internal } },
   }
   const js = ts.transpileModule(handlers, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
-  const api = new Function(...Object.keys(bindings), `${js}; return {queueWrite, handleWriteOnBlur}`)(...Object.values(bindings))
+  const api = new Function(...Object.keys(bindings), `${js}; return {queueWrite, flushWrite, handleWriteOnBlur}`)(...Object.values(bindings))
   return { ...api, internal, timers, sent, statuses }
 }
 
@@ -58,6 +60,16 @@ test('focus moving within the editor leaves the pending save armed', () => {
   assert.deepEqual(e.sent, [{ type: 'flush' }])
 })
 
+test('with sending only when asked, leaving the editor sends nothing; Cmd-S does', () => {
+  const e = editor(true, 'manual')
+  e.queueWrite()
+  assert.equal(e.timers.size, 0, 'no idle send armed')
+  e.handleWriteOnBlur({ relatedTarget: null })
+  assert.deepEqual(e.sent, [])
+  e.flushWrite()
+  assert.deepEqual(e.sent, [{ type: 'flush' }])
+})
+
 test('disconnected focus-out reports retained edits rather than syncing', () => {
   const e = editor(false)
   e.queueWrite()
@@ -80,6 +92,7 @@ test('selecting the voice target preserves Vim search focus inside the editor', 
   let accumulator
   const bindings = {
     document, voiceSessionRef, voiceUpdateRef: { current: () => {} }, voiceStopRef: { current: () => {} },
+    getPref: key => key === 'source-editor-voice-target',
     setVoiceAccumulator: value => { accumulator = value },
   }
   const helper = between('  const activateVoiceEditor =', '\n  useEffect(() => {\n    const onUpdate = voiceUpdateRef.current')
