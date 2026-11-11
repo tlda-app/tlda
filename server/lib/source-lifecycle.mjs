@@ -30,6 +30,7 @@ export function resolveScopeHeads(scopeHeadsFromJob, lifecycles, sourceRevision,
     return {
       publishedHead: scopeHeadsFromJob.publishedHead ?? null,
       scopeHead: scopeHeadsFromJob.scopeHead ?? null,
+      scopeBuildSucceeded: scopeHeadsFromJob.scopeBuildSucceeded === true,
       blind: false,
     }
   }
@@ -38,9 +39,15 @@ export function resolveScopeHeads(scopeHeadsFromJob, lifecycles, sourceRevision,
     .filter(row => (row.acceptSeq ?? 0) < (acceptSeq ?? Number.MAX_SAFE_INTEGER))
     .filter(row => row.sourceRevision && row.sourceRevision !== sourceRevision)
   const publishedHead = prior.at(-1)?.sourceRevision || null
-  const scopeHead = prior.filter(row => ['built', 'partial', 'not_required'].includes(row.build?.state)).at(-1)?.sourceRevision || null
+  const scope = prior.filter(row => ['built', 'partial', 'not_required'].includes(row.build?.state)).at(-1)
+  const scopeHead = scope?.sourceRevision || null
+  // Source-only publications keep the previous render. They cannot turn a
+  // partial/failed render into proof that identical source needs no work.
+  // Derive this from existing dispositions; never store another status.
+  const rendered = prior.filter(row => ['built', 'partial', 'build_failed'].includes(row.build?.state)).at(-1)
+  const scopeBuildSucceeded = rendered?.build.state === 'built' && rendered.build.result?.ok !== false
   const blind = !scopeHead && !rows.some(row => row.sourceRevision === sourceRevision)
-  return { publishedHead, scopeHead, blind }
+  return { publishedHead, scopeHead, scopeBuildSucceeded, blind }
 }
 
 export { projectRevisionStatus } from './project-revision-status.mjs'

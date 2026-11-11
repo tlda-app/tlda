@@ -8,7 +8,7 @@
 // server process where the live rooms actually are. See setBuildReporter.
 
 import { getBuildReporter, setBuildReporter, setBuildOutputSink } from '../server/lib/build-runner.mjs'
-import { getProjectsDir, initProjectStore, readProject, projectDir, sourceDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
+import { getProjectsDir, initProjectStore, readProject, projectDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
 import { reasonWithStack } from '../server/lib/child-output.mjs'
 import { ordinaryRootsToCompile } from '../server/lib/build-quarto-project.mjs'
 import { describeArtifactMiss, retainedArtifact } from '../server/lib/build-artifacts.mjs'
@@ -210,7 +210,7 @@ export async function renderRelevance(msg, lifecycle) {
     // no journal row at all, which the server always writes at admission, so a
     // missing self row proves absence rather than youth. Transitional: once no
     // sender omits the field, the local read below is dead and goes (stage 3).
-    const { publishedHead, scopeHead, blind } = resolveScopeHeads(
+    const { publishedHead, scopeHead, scopeBuildSucceeded, blind } = resolveScopeHeads(
       msg.scopeHeads ?? null,
       lifecycle.listRevisionLifecycles(msg.name),
       msg.sourceRevision,
@@ -267,51 +267,20 @@ export async function renderRelevance(msg, lifecycle) {
     // would silently adopt any suppression the function grows later, and two of
     // the verdicts it already returns must not suppress a render.
     const outsideTree = decision.build === false && decision.reason === 'outside-tree'
-    // A change to a document no root reads -- the markdown file a chat chip
-    // just added -- has nothing to render: it is served from source, and every
-    // root links its retained build unchanged. Skip: "This is a different
-    // document in the same project, and it should not rebuild." Judged on the
-    // published source, which is enough: a root's closure can only differ in
-    // this revision if a file in it changed, and that file is in the change.
     const ordinaryRoots = declaredRootOf(project)
-    let otherDocument = false
-    if (project?.format === 'qmd' && !forceRebuild && !Array.isArray(msg.liveRoots)
-      && ordinaryRoots.length > 0 && scopeChangedFiles.length > 0) {
-      const relevanceSourceDir = sourceDir(msg.name)
-      const rootDecisions = []
-      const cacheMisses = []
-      // MISSING COMPILED BYTES ARE A CACHE MISS, so the root reads as
-      // unretained and this decision keeps the revision rather than skipping
-      // it as "read by no root". `readArtifact` raised here instead, and the
-      // raise reached every declared root, not only the one that lost its
-      // bytes -- one evicted chapter refused the whole project's next build.
-      const rootsToCompile = ordinaryRootsToCompile(
-        ordinaryRoots,
-        relevanceSourceDir,
-        scopeChangedFiles,
-        root => !!retainedArtifact(msg.name, root, msg.branch || 'main', {
-          onMiss: (miss) => {
-            cacheMisses.push({ root: miss.root, cause: miss.cause, buildId: miss.buildId, sourceRevision: miss.sourceRevision })
-            console.log(`[build-worker] ${msg.name}: ${describeArtifactMiss(miss)}; this root has no retained build`)
-          },
-        }),
-        rootDecision => rootDecisions.push(rootDecision),
-      )
-      console.log(`[build-worker] ${msg.name}: ordinary-root relevance ${JSON.stringify({
-        sourceRevision: msg.sourceRevision,
-        sourceDir: relevanceSourceDir,
-        ordinaryRoots,
-        scopeChangedFiles,
-        liveRootsIsArray: Array.isArray(msg.liveRoots),
-        rootDecisions,
-        rootsToCompile,
-        cacheMisses,
-      })}`)
-      otherDocument = rootsToCompile.length === 0
-    }
+    // The revision tree is the document's source closure. A different full
+    // build tree (for example an agent-guidance edit) does not make identical,
+    // successfully built source need rendering again. Compare against built
+    // scope, not the previous admission: failed/superseded edits still need work.
+    // Old servers omit the success verdict, so they conservatively keep rendering.
+    const roots = Array.isArray(msg.liveRoots) ? msg.liveRoots : ordinaryRoots
+    const unchangedBuiltSource = !forceRebuild && scopeBuildSucceeded && scopeHead
+      && scopeChangedFiles.length === 0
+      && existsSync(join(projectDir(msg.name), 'output'))
+      && (project?.format !== 'qmd' || roots.every(root => !!retainedArtifact(msg.name, root, msg.branch || 'main')))
     return {
-      skip: (outsideTree || otherDocument) && !forceRebuild,
-      reason: forceRebuild ? 'forced-rebuild' : otherDocument ? `read by no root (${scopeChangedFiles.join(', ')})` : decision.reason,
+      skip: (unchangedBuiltSource || outsideTree) && !forceRebuild,
+      reason: forceRebuild ? 'forced-rebuild' : unchangedBuiltSource ? 'unchanged since the successful build' : decision.reason,
       changedFiles,
       scopeChangedFiles,
       // The last revision that actually built, which the scope set diffs
@@ -387,6 +356,35 @@ export async function renderRelevance(msg, lifecycle) {
     }
   } catch (e) {
     throw new Error(`[build-worker] ${msg.name}: could not identify the changed source; refusing a whole-project fallback: ${e.message}`)
+  }
+}
+
+// Inspect includes only in the accepted build's materialized source. The
+// executor seed carries compiler caches, not necessarily any document source;
+// scanning it made an included-file edit appear unrelated and skip rendering.
+export function ordinarySourceRelevance(msg, relevance, acceptedSource) {
+  if (!relevance || relevance.skip || msg.kind === 'rebuild' || Array.isArray(msg.liveRoots)
+    || relevance.ordinaryRoots.length === 0 || relevance.scopeChangedFiles.length === 0) return
+  const { ordinaryRoots, scopeChangedFiles } = relevance
+  const rootDecisions = []
+  const cacheMisses = []
+  const rootsToCompile = ordinaryRootsToCompile(
+    ordinaryRoots, acceptedSource, scopeChangedFiles,
+    root => !!retainedArtifact(msg.name, root, msg.branch || 'main', {
+      onMiss: miss => {
+        cacheMisses.push({ root: miss.root, cause: miss.cause, buildId: miss.buildId, sourceRevision: miss.sourceRevision })
+        console.log(`[build-worker] ${msg.name}: ${describeArtifactMiss(miss)}; this root has no retained build`)
+      },
+    }),
+    rootDecision => rootDecisions.push(rootDecision),
+  )
+  console.log(`[build-worker] ${msg.name}: ordinary-root relevance ${JSON.stringify({
+    sourceRevision: msg.sourceRevision, sourceDir: acceptedSource, ordinaryRoots,
+    scopeChangedFiles, liveRootsIsArray: false, rootDecisions, rootsToCompile, cacheMisses,
+  })}`)
+  if (rootsToCompile.length === 0) {
+    relevance.skip = true
+    relevance.reason = `read by no root (${scopeChangedFiles.join(', ')})`
   }
 }
 
@@ -523,6 +521,7 @@ process.on('message', async (msg) => {
     })
     const materializedAt = Date.now()
     instanceProject = instance.project
+    if (isQmd) ordinarySourceRelevance(msg, relevance, join(instanceProject, 'source'))
     // Say what the silent half of the build just spent. Without this the gap
     // between "revision accepted" and the first Quarto line is unexplained
     // minutes, and a build doing invisible work is indistinguishable from one

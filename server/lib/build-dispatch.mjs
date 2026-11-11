@@ -1608,7 +1608,7 @@ export function createDispatcherWithOptions(transport, options = {}) {
   async function withScopeHeads(job) {
     try {
       const lifecycle = await sourceLifecycleStore(job.name)
-      const { publishedHead, scopeHead } = resolveScopeHeads(
+      const { publishedHead, scopeHead, scopeBuildSucceeded } = resolveScopeHeads(
         null,
         // A build that finished without reporting still counts as built here.
         lifecycle.listRevisionLifecycles(job.name).map(row => ({ ...row, build: buildAsQueued(row) })),
@@ -1628,7 +1628,7 @@ export function createDispatcherWithOptions(transport, options = {}) {
       const row = lifecycle.listRevisionLifecycles(job.name)
         .find(entry => entry.sourceRevision === job.sourceRevision)
       const liveRoots = Array.isArray(row?.liveRoots) ? row.liveRoots : null
-      return { ...job, scopeHeads: { publishedHead, scopeHead }, liveRoots }
+      return { ...job, scopeHeads: { publishedHead, scopeHead, scopeBuildSucceeded }, liveRoots }
     } catch (error) {
       console.error(`[build:${job.name}] scope-head lookup failed, sending job without heads: ${error?.message || error}`)
       return job
