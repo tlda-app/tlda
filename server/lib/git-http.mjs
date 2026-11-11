@@ -175,6 +175,15 @@ async function deliverAdmissionOutcome(report, detail) {
   }
 }
 
+// A failed service is answered 500 with git's stderr as the body, but the
+// pushing git client prints only "HTTP 500", so without this line the reason
+// existed nowhere anyone could read it (chat-to-file-disposable-georgia on
+// testing, 2026-11-11: two failed first pushes, no cause in the server log).
+function logServiceFailure({ project, endpoint, service, daemonId, gitDir, result }) {
+  const stderr = String(result.stderr || '').trim() || '(git wrote nothing to stderr)'
+  console.error(`[git-http] ${project}: ${service} ${endpoint} for daemon ${daemonId || '?'} exited ${result.code} in ${gitDir}; answered 500. git stderr: ${stderr.slice(0, 4000)}`)
+}
+
 export function createGitHttpHandler({ resolveIdentity, repositoryForProject, admitProposal, reportAdmissionOutcome = null }) {
   return async function gitHttp(req, res, next) {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
@@ -223,6 +232,7 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
     if (endpoint === 'info/refs') {
       const result = await runService({ service, gitDir, project, daemonId: credentials.daemonId, advertise: true })
       if (result.code !== 0) {
+        logServiceFailure({ project, endpoint, service, daemonId: credentials.daemonId, gitDir, result })
         res.status(500).end(result.stderr)
         return
       }
@@ -265,6 +275,7 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
         }
       }
     }
+    if (result.code !== 0) logServiceFailure({ project, endpoint, service, daemonId: credentials.daemonId, gitDir, result })
     res.status(result.code === 0 ? 200 : 500)
     res.setHeader('Content-Type', `application/x-${service}-result`)
     res.end(result.stdout.length ? result.stdout : result.stderr)

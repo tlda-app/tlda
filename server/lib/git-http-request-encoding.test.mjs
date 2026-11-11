@@ -125,3 +125,41 @@ test('a malformed body is answered 500 and the server survives', { timeout: 30_0
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+// The pushing git client prints only "HTTP 500", so the server log is the one
+// place the reason can be read.
+test('a service answered 500 logs its project, service and git stderr', { timeout: 30_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-git-http-log-'))
+  const gitDir = join(root, 'repo.git')
+  execFileSync('git', ['init', '--bare', '-q', gitDir])
+  const handler = createGitHttpHandler({
+    resolveIdentity: () => ({ kind: 'operator', groups: [] }),
+    repositoryForProject: async () => ({ gitDir }),
+    admitProposal: async () => {},
+  })
+  const server = createServer((req, res) => {
+    res.status = code => { res.statusCode = code; return res }
+    handler(req, res, () => { res.statusCode = 404; res.end() })
+  })
+  const logged = []
+  const original = console.error
+  console.error = (...args) => { logged.push(args.join(' ')) }
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address()
+    const response = await fetch(`http://127.0.0.1:${port}/git/paper/git-upload-pack`, {
+      method: 'POST',
+      headers: { authorization: `Basic ${Buffer.from('mini-testing:token').toString('base64')}`, 'content-encoding': 'gzip' },
+      body: Buffer.from('not gzip'),
+    })
+    assert.equal(response.status, 500)
+    const line = logged.find(entry => entry.startsWith('[git-http] paper:'))
+    assert.ok(line, `no [git-http] line for the 500; logged: ${JSON.stringify(logged)}`)
+    assert.match(line, /git-upload-pack git-upload-pack for daemon mini-testing exited 1/)
+    assert.match(line, /git stderr: request body:/)
+  } finally {
+    console.error = original
+    await new Promise(resolve => server.close(resolve))
+    rmSync(root, { recursive: true, force: true })
+  }
+})
