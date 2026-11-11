@@ -106,7 +106,22 @@ test('a reply too large for the broker reaches its caller as an error, not as si
   assert.equal(replies[0].result, undefined)
 })
 
-test('an activity card whose tool input is too large goes without the input, and the cards after it go', async t => {
+test('a Write of a large file is sent with its input bounded as the server stores it', async t => {
+  const b = broker(1024 * 1024)
+  const daemon = transport(t, b)
+  await daemon.start()
+  const content = 'x'.repeat(2 * 1024 * 1024)
+  const sent = sendActivityEvents('fleet:a', [
+    { tool: 'Write', arg: 'big.qmd', input: { file_path: 'big.qmd', content }, ts: 1 },
+  ], message => daemon.send(message))
+  assert.equal(sent, true)
+  await drained(daemon)
+  assert.equal(b.stored.length, 1)
+  assert.equal(b.stored[0].input.file_path, 'big.qmd')
+  assert.equal(b.stored[0].input.content, `${'x'.repeat(16_000)}\n[truncated ${content.length - 16_000} chars]`)
+})
+
+test('an activity card still too large after the bounds goes without the input, and the cards after it go', async t => {
   // A Write of a large file carries the whole file as the card's input.
   // Thrown on, the refusal stopped the transcript tail delivering it, and the
   // tail re-read the same record at every restart.
