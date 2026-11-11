@@ -308,8 +308,11 @@ when slide heights are re-measured (option 2's camera half), presence (option
 
 ## Defaults
 
-Motion starts on **follow**, the behaviour people already have, with the two
-fixes above. Sending for a build starts on **after a typing pause**, as now.
+Motion starts on **elastic** for everyone: nothing moves on its own, and the
+editor offers to rejoin the document when the two are apart. Someone who chose
+follow or off keeps that choice; both stay available under the ↳ button and in
+the editor's settings view. Sending for a build starts on **after a typing
+pause**, as now.
 Cmd-click starts on **this editor when it is on screen**: with a browser editor
 beside the deck, Cmd-click lands there, and with none it opens the local editor
 as before.

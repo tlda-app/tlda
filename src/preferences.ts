@@ -152,7 +152,9 @@ const DEFAULTS = {
   // follow = each follows the other's scrolling (never while you type, never
   // on a rebuild); elastic = nothing moves on its own, and the editor offers to
   // bring the two back together when they drift apart; off = nothing moves.
-  'source-editor-motion': 'follow' as 'follow' | 'elastic' | 'off',
+  // Elastic by default (Skip, chat#10359219: "You can make elastic the default for everyone").
+  // A stored choice of follow or off still wins: the default fills only an unset preference.
+  'source-editor-motion': 'elastic' as 'follow' | 'elastic' | 'off',
   // What sends the editor's text to the app for a build: a typing pause (and
   // leaving the editor), leaving the editor only, or Cmd-S / the status click.
   'source-save-trigger': 'pause' as 'pause' | 'leave' | 'manual',
