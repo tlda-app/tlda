@@ -36,6 +36,7 @@ import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
 import { appLaneAgentIdsFromStore, buildCardRecipients, createUnattributedNotice, workingAgentIdsFromStore } from './lib/build-card-recipients.mjs'
 import { createFigureProseMemory, figureProseChangesInShadow } from './lib/figure-prose-lint.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
+import { fleetSearchLimit } from '../shared/fleet-search-limits.mjs'
 import { agentRowToSend, changedDaemonCapabilities, createOutageRowLedger, createRoutedDaemonKeys, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
@@ -9223,6 +9224,9 @@ async function dispatchFleetWsMessage(ws, msg) {
   // ---- fleet-search: unified search across fleet events + session JSONL text ----
   if (type === 'fleet-search') {
     try {
+      // Refuse oversized requests before resolving filters or starting a
+      // worker query. Silent truncation breaks old clients' continuation tests.
+      msg.limit = fleetSearchLimit(msg.limit)
       const taskCursor = normalizeTaskThreadCursor(msg.task_cursor)
       if (taskCursor && !msg.task_id) throw new Error('A task continuation cursor requires task_id.')
       const searchRequestContext = {

@@ -7480,6 +7480,13 @@ export class FleetStore {
     // label) is still bad. A fix has to keep each branch index-ordered while
     // avoiding N round trips; this is not that fix.
     const agentIds = [...new Set(Array.isArray(agent) ? agent : [agent])];
+    // recipients.timestamp is copied from its event. Bound the driving index
+    // as well as the joined row; an events-only bound walks all old mail first.
+    const receivedBounds = [];
+    const receivedParams = [];
+    if (sinceTs) { receivedBounds.push('r.timestamp > ?'); receivedParams.push(sinceTs); }
+    if (untilTs) { receivedBounds.push('r.timestamp <= ?'); receivedParams.push(untilTs); }
+    const receivedSql = receivedBounds.length ? ' AND ' + receivedBounds.join(' AND ') : '';
     const sentBranch = `SELECT * FROM (SELECT ${cols} FROM events WHERE from_id = ?${tailSql} ORDER BY ${order} LIMIT ?)`;
     // `events.id IN (SELECT event_id FROM recipients WHERE agent_id = ?)` had no
     // bound on the subquery, so SQLite materialized EVERY id the agent had ever
@@ -7496,10 +7503,10 @@ export class FleetStore {
     // event timestamp is doing in that table, per queryChatHistory's note.
     const receivedBranch = `SELECT * FROM (SELECT ${cols} FROM events
       JOIN recipients r ON r.event_id = events.id
-      WHERE r.agent_id = ?${tailSql}
+      WHERE r.agent_id = ?${receivedSql}${tailSql}
       ORDER BY ${recvOrder} LIMIT ?)`;
     const sql = `SELECT * FROM (${sentBranch} UNION ${receivedBranch}) ORDER BY ${order} LIMIT ?`;
-    const params = [agentIds[0], ...tailParams, limit, agentIds[0], ...tailParams, limit, limit];
+    const params = [agentIds[0], ...tailParams, limit, agentIds[0], ...receivedParams, ...tailParams, limit, limit];
     const rows = this.db.prepare(sql).all(...params);
     if (beforeId) rows.reverse();
     return FleetStore.hydrateEvents(rows);
@@ -7552,15 +7559,20 @@ export class FleetStore {
         AND EXISTS (SELECT 1 FROM recipients rc
           WHERE rc.event_id = events.id AND rc.agent_id IN (${ph(to)}))${tailSql}
       ORDER BY events.timestamp ${order}, events.id ${order} LIMIT ?)`;
+    const receivedBounds = [];
+    const receivedParams = [];
+    if (sinceTs) { receivedBounds.push('r.timestamp > ?'); receivedParams.push(sinceTs); }
+    if (untilTs) { receivedBounds.push('r.timestamp <= ?'); receivedParams.push(untilTs); }
+    const receivedSql = receivedBounds.length ? ' AND ' + receivedBounds.join(' AND ') : '';
     const receivedBranch = (to, from) => `SELECT * FROM (SELECT ${cols} FROM events
       JOIN recipients r ON r.event_id = events.id
-      WHERE r.agent_id IN (${ph(to)}) AND events.from_id IN (${ph(from)})${tailSql}
+      WHERE r.agent_id IN (${ph(to)}) AND events.from_id IN (${ph(from)})${receivedSql}${tailSql}
       ORDER BY r.timestamp ${order}, r.event_id ${order} LIMIT ?)`;
     const sql = `SELECT * FROM (${sentBranch(a, b)} UNION ${receivedBranch(a, b)})
       ORDER BY timestamp ${order}, id ${order} LIMIT ?`;
     const rows = this.db.prepare(sql).all(
       ...a, ...b, ...tailParams, limit,
-      ...a, ...b, ...tailParams, limit,
+      ...a, ...b, ...receivedParams, ...tailParams, limit,
       limit,
     );
     return FleetStore.hydrateEvents(rows);

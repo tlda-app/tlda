@@ -54,6 +54,25 @@ const row = (id, timestamp) => ({
   text: `message ${id}`, timestamp, metadata: null,
 })
 
+test('time-bounded threads use the ordinary page size with overflow detection', async () => {
+  const calls = installTransport([])
+  const result = await handleFleetTool('thread', {
+    agent: 'fleet:skip', since: '2026-09-01T00:00:00.000Z', until: '2026-09-02T00:00:00.000Z',
+  })
+  assert.equal(result.isError, undefined)
+  assert.equal(calls.find(call => call.operation === 'fleet-search').payload.limit, 201)
+})
+
+test('oversized and invalid thread pages fail before sending a query', async () => {
+  for (const page_size of [10000, 501, 0, -1, 1.5]) {
+    const calls = installTransport([])
+    const result = await handleFleetTool('thread', { agent: 'fleet:skip', page_size })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /page_size must be an integer from 1 to 500/)
+    assert.equal(calls.some(call => call.operation === 'fleet-search'), false)
+  }
+})
+
 test('a since-bounded empty pair names the window, not the pair', async () => {
   installTransport([])
 

@@ -34,6 +34,7 @@ import { canonicalEventReference, parseCanonicalEventReference } from '../shared
 import { chatCardMarkdown } from '../src/fleet/chat-card-markdown.mjs';
 import { eventBodyMarkdown } from '../src/fleet/thread-markdown.mjs';
 import { formatTaskThreadPage, normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs';
+import { MAX_THREAD_PAGE_SIZE } from '../shared/fleet-search-limits.mjs';
 
 // What a thread read is FOR, when the caller did not say otherwise.
 //
@@ -2429,7 +2430,7 @@ export function getFleetTools() {
           until: { type: 'string', description: 'ISO timestamp, relative shorthand ("30s", "20m", "2h", "1d"), or the literal "now" — only messages before this time.' },
           include_delegations: { type: 'boolean', description: 'Include task delegations (default true).' },
           types: { type: 'array', items: { type: 'string' }, description: 'Filter to specific event types. Valid values: chat, amend, delegate, task_done, task_update, report, activity, login, register, lifecycle. OMIT for the default, which is the conversation plus what agents said in their own terminal — chat, amend, delegations, reports, task transitions, and the prose half of activity — with tool calls and their results left out. Naming types yourself replaces that default entirely, so types: ["activity"] is how you ask for the tool calls and an empty array means every type, and reading one `message_id` always returns exactly that event whatever its type.' },
-          page_size: { type: 'number', description: 'Max messages per page (default 200; when both since and until are set, the default is the whole window). For task reads use the emitted timestamp-plus-id cursor; other reads continue with since set to the last timestamp. Always honoured when explicitly supplied.' },
+          page_size: { type: 'number', description: 'Max messages per page (default 200, max 500, including time-bounded reads). For task reads use the emitted timestamp-plus-id cursor; other reads continue with since set to the last timestamp. Always honoured when explicitly supplied.' },
           limit: { type: 'number', description: 'Alias of page_size — the fleet-wide spelling (search and roster both use limit). page_size wins when both are given.' },
           project: { type: 'string', description: 'Project name — when provided, each message is annotated with the shadow repo version hash active at that time.' },
         },
@@ -5803,26 +5804,17 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     } catch (e) {
       return { content: [{ type: 'text', text: `Thread failed: ${e.message}` }], isError: true };
     }
-    // When both bounds are set the caller committed to a finite range, so the
-    // DEFAULT is to grab the whole window in one shot; otherwise page in 200s.
-    //
-    // A default is not a veto. This read `isBounded ? 10_000 : (args.page_size
-    // || 200)`, which threw away an explicitly supplied `page_size` on exactly
-    // the calls where the caller had most reason to give one: asking for 20
-    // messages inside a window returned up to ten thousand. That is the same
-    // defect as `search` refusing a bounded call with a small limit — a term
-    // the caller supplied not reaching the query — and here it lands as a
-    // flood rather than an error, which is worse for a reader who dictates.
-    //
-    // The window still defaults to whole, so nothing changes for a caller who
-    // does not ask; `page_size` is now honoured when it is written down.
-    const isBounded = !!(resolvedSince && resolvedUntil);
+    // A time window bounds dates, not the number or size of its messages.
+    // Use ordinary pagination for bounded reads too.
     // `limit` is the fleet-wide spelling for "at most N rows" (search, roster),
     // so a caller passing it to thread is following the convention, not making
     // something up. It used to be silently ignored here — `limit: 3` returned
     // the whole 200-row page — which is a supplied term not reaching the query.
     // Honoured as an alias; the documented `page_size` wins when both are given.
-    const pageSize = args.page_size || args.limit || (isBounded ? 10_000 : 200);
+    const pageSize = args.page_size ?? args.limit ?? 200;
+    if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > MAX_THREAD_PAGE_SIZE) {
+      return { content: [{ type: 'text', text: `Thread failed: page_size must be an integer from 1 to ${MAX_THREAD_PAGE_SIZE}; received ${String(pageSize)}.` }], isError: true };
+    }
 
     const parseEventMetadata = (metadata) => {
       if (!metadata) return {};
@@ -5880,17 +5872,11 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       };
     };
 
-    // What a thread read can actually do about its own deadline. The generic
-    // transport sentence names the socket and the number, so it reads as a
-    // network fault; the thing that expires here is almost always the query --
-    // a bounded thread (since AND until both set) raises the row limit to
-    // 10,000, and an unbounded one takes `page_size`. Skip hit this at
-    // 45,000ms and asked for the message, 2026-09-01 23:14:01.
+    // Report the actual request that missed its deadline. A timeout alone
+    // cannot establish whether the query, transport, or server caused it.
     const threadReadDeadlineError = ({ type, deadlineMs }) => new Error(
       `the thread read (${type}) did not come back within ${deadlineMs}ms. `
-      + `This is the query being larger than the deadline, not the server being down. `
-      + `Ask for less of it: lower page_size (currently ${pageSize}), or narrow the window with since/until. `
-      + `A thread with BOTH since and until set is bounded and reads up to 10,000 rows in one go, which is the shape that most often expires.`,
+      + `Requested page_size ${pageSize}, since ${resolvedSince || '(unbounded)'}, until ${resolvedUntil || '(unbounded)'}. No query result was received.`,
     );
 
     const fetchEventsForTask = async (taskId) => {

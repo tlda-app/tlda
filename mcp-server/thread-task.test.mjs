@@ -25,6 +25,7 @@ const { __setFleetTransportForTest, handleFleetTool } = await import('./fleet-to
 const { FleetStore } = await import('../server/lib/fleet-store.mjs')
 const { appendTaskLifecycle } = await import('../server/lib/task-lifecycle.mjs')
 const { normalizeTaskThreadCursor } = await import('../shared/task-thread-page.mjs')
+const { fleetSearchLimit } = await import('../shared/fleet-search-limits.mjs')
 after(() => rmSync(dir, { recursive: true, force: true }))
 
 // Execute the actual search dispatch with its store/reply boundaries supplied.
@@ -35,7 +36,7 @@ const start = source.indexOf("  if (type === 'fleet-search') {")
 const end = source.indexOf('  const previewForWake = ', start)
 assert.ok(start > 0 && end > start)
 const dispatchSearch = new (Object.getPrototypeOf(async function () {}).constructor)(
-  'type', 'msg', 'fleetSearchStore', 'reply', 'error', 'stampNames', 'randomUUID', 'normalizeTaskThreadCursor', source.slice(start, end),
+  'type', 'msg', 'fleetSearchStore', 'reply', 'error', 'stampNames', 'randomUUID', 'normalizeTaskThreadCursor', 'fleetSearchLimit', source.slice(start, end),
 )
 
 async function setup(t) {
@@ -84,7 +85,7 @@ async function setup(t) {
         let result
         await dispatchSearch('fleet-search', payload, store,
           value => { result = value }, message => { throw new Error(message) },
-          async rows => rows, randomUUID, normalizeTaskThreadCursor)
+          async rows => rows, randomUUID, normalizeTaskThreadCursor, fleetSearchLimit)
         return result
       }
       throw new Error(`unexpected operation ${operation}`)
