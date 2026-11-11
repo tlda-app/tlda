@@ -105,6 +105,9 @@ const gb = bytes => (bytes / 1073741824).toFixed(1)
 const removals = []
 const plan = (rule, path, bytes, why, project = null) => removals.push({ rule, path, bytes, why, project })
 const notes = []
+// Every retained build judged by rule 2 and how many the rule kept, so a run
+// that removes nothing says what it kept rather than only that it removed 0.
+const judged = { builds: 0, kept: 0 }
 
 // Rule 1: workspace caches. Only with --projects, which says which exist.
 const projectExists = name => existsSync(join(PROJECTS, name, 'project.json'))
@@ -140,17 +143,17 @@ const projectDirs = !existsSync(artifacts) ? []
   : safeDirs(artifacts).map(project => join(artifacts, project))
 for (const projectDir of projectDirs) {
   const project = projectDir.slice(artifacts.length + 1)
-  for (const build of removableBuilds(projectDir, notes)) {
+  for (const build of removableBuilds(projectDir, notes, judged)) {
     plan('artifact', build.dir, sizeOf(build.dir), build.why, project)
   }
 }
 
 // The rule itself, run at planning and again under the selection lock just
 // before each removal, so a selection written in between is honoured.
-function removableBuilds(projectDir, notes = []) {
+function removableBuilds(projectDir, notes = [], counts = null) {
   const project = projectDir.slice(artifacts.length + 1)
   try {
-    return judgeProject(projectDir, project, notes)
+    return judgeProject(projectDir, project, notes, counts)
   } catch (error) {
     // A directory that could not be listed may hold a selection, so a
     // project read incompletely has nothing removed.
@@ -159,7 +162,7 @@ function removableBuilds(projectDir, notes = []) {
   }
 }
 
-function judgeProject(projectDir, project, notes) {
+function judgeProject(projectDir, project, notes, counts) {
   // `<held-on branch slug>/<root slug>` -> build ids some selection names.
   const selectedHere = new Map()
   // Roots with a selection that exists and cannot be read. What it selects is
@@ -202,6 +205,7 @@ function judgeProject(projectDir, project, notes) {
         }
         builds.push({ buildId, dir, retainedAt, hasOutput: existsSync(join(dir, 'output')) })
       }
+      if (counts) counts.builds += builds.length
       // The newest a reader would fall back to, so one with output.
       const newest = builds.filter(build => build.hasOutput).sort((a, b) => b.retainedAt - a.retainedAt)[0]?.buildId || null
       for (const build of builds) {
@@ -231,6 +235,10 @@ for (const r of removals) {
 }
 console.log(`${APPLY ? 'APPLY' : 'DRY RUN'}  executor-cache=${EXECUTOR}  ${PROJECTS ? `projects=${PROJECTS}  idle-days=${IDLE_DAYS}` : `artifacts of ${PROJECT ? `project=${PROJECT}` : 'every project'}`}  keep-days=${KEEP_DAYS}`)
 for (const note of notes) console.log(note)
+if (projectDirs.length) {
+  judged.kept = judged.builds - removals.filter(r => r.rule === 'artifact').length
+  console.log(`  artifacts  ${judged.builds} builds with a retention time in ${projectDirs.length} project(s); the rule keeps ${judged.kept} (selected, newest with output, or under ${KEEP_DAYS} days)`)
+}
 for (const [rule, { count, bytes }] of Object.entries(byRule)) console.log(`  ${rule.padEnd(10)} ${String(count).padStart(5)} dirs  ${gb(bytes).padStart(7)} GB`)
 console.log(`  total      ${String(removals.length).padStart(5)} dirs  ${gb(removals.reduce((s, r) => s + r.bytes, 0)).padStart(7)} GB`)
 if (process.argv.includes('--list')) for (const r of removals) console.log(`  - [${r.rule}] ${r.path}  ${gb(r.bytes)} GB  (${r.why})`)

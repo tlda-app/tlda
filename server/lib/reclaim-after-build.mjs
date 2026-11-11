@@ -22,8 +22,13 @@ const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 
 
 export function reclaimAfterBuild({ project, storeRoot, spawnProcess = spawn, log = console.error }) {
   try {
-    // A store nothing has retained into has nothing to evict.
-    if (!existsSync(join(storeRoot, '.build-artifacts'))) return null
+    // A store nothing has retained into has nothing to evict, and says where
+    // it looked, so a store root that is not where builds retain shows here.
+    const store = join(storeRoot, '.build-artifacts')
+    if (!existsSync(store)) {
+      log(`[reclaim] ${project}: nothing to evict, no retained-artifact store at ${store}`)
+      return null
+    }
     const child = spawnProcess(process.execPath, [SCRIPT, '--executor-cache', storeRoot, '--apply', '--list'], {
       detached: true,
       stdio: ['ignore', 'inherit', 'inherit'],

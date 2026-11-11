@@ -258,6 +258,7 @@ test('a build evicts every project\'s old builds, so a project that stopped buil
     assert.ok(existsSync(join(root, 'stale')), out)
     assert.match(out, /APPLY .* artifacts of every project /)
     assert.match(out, /removed 2 dirs/)
+    assert.match(out, /artifacts  5 builds with a retention time in 2 project\(s\); the rule keeps 3/)
     // --project still narrows the rule to one project.
     const later = build(root, 'idle', 'a.qmd', 'main', 'later-old', 70)
     const one = spawnSync(process.execPath, [SCRIPT, '--executor-cache', root, '--project', 'book', '--apply'], { encoding: 'utf8' })
@@ -291,10 +292,11 @@ test('a reclaim that cannot start, or fails, is logged and never thrown to the b
       spawnProcess: (command, args, options) => piped(command, ['-e', 'process.exit(3)'], options) })
     assert.equal(await new Promise(resolve => failing.on('exit', resolve)), 3)
     assert.match(logged.at(-1), /\[reclaim\] book: retained-artifact reclaim exited with code 3/)
-    // A store nothing has retained into starts nothing at all.
+    // A store nothing has retained into starts nothing, and says where it looked.
     const empty = store()
     try {
       assert.equal(reclaimAfterBuild({ project: 'latex-paper', storeRoot: empty, log: line => logged.push(line) }), null)
+      assert.equal(logged.at(-1), `[reclaim] latex-paper: nothing to evict, no retained-artifact store at ${join(empty, '.build-artifacts')}`)
     } finally {
       rmSync(empty, { recursive: true, force: true })
     }
