@@ -73,7 +73,11 @@ export function createHostedEventsRouter(service, { observe } = {}) {
       const info = meta[META + 'clientInfo']
       if (!object(info) || typeof info.name !== 'string' || !info.name || typeof info.version !== 'string' || !info.version || !object(meta[META + 'clientCapabilities'])) throw rpcError(-32602, 'Required MCP client metadata is missing')
       const selected = await service.resolveRequest(owner, headerValue(req.headers['x-tlda-hosted-thread']), body.method, params, noteDenial)
-      if (!selected) return res.status(401).set('WWW-Authenticate', 'Bearer').json({ error: 'Unauthorized hosted recipient' })
+      // The bearer authenticated an owner; the refusal is of the selected
+      // recipient or selector, not of the credential. A 401 here tells an MCP
+      // client its credential is bad and sends it to re-authenticate -- which
+      // a static-bearer connection cannot do -- so this is 403.
+      if (!selected) return res.status(403).json({ error: 'Forbidden hosted recipient' })
       const { binding, discoveryBindings, fingerprint } = selected
       if (observe && binding) {
         try { observe(requestMetaObservation(binding, body.method, params.name, meta)) } catch { /* observation never fails a request */ }

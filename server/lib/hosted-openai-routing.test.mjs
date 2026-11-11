@@ -59,7 +59,7 @@ async function setup(t, customize = () => {}) {
       'io.modelcontextprotocol/clientInfo': { name: 'isolated-http-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {},
       ...(conversation !== undefined ? { 'openai/session': conversation } : {}),
     } } }) })
-    return { status: response.status, body: await response.json() }
+    return { status: response.status, headers: response.headers, body: await response.json() }
   }
   const call = (name, args = {}, options = {}) => rpc('tools/call', { name, arguments: args }, options)
   return { store, environment, config: selected, claims, sends, posts, observations, post, service, rpc, call }
@@ -121,10 +121,10 @@ test('enrollment refuses foreign owners, invalid credentials, malformed selector
     { conversation: 'new', credential: 'invalid' },
     { conversation: '' }, { conversation: 12 }, { conversation: 'x'.repeat(4097) },
     { conversation: 'new', thread: 'task-pm' },
-  ]) assert.equal((await f.call('hosted_binding', {}, options)).status, 401)
+  ]) assert.equal((await f.call('hosted_binding', {}, options)).status, options.credential === 'invalid' ? 401 : 403, JSON.stringify(options))
   assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 0)
   const disabled = await setup(t, c => { enableLabels(c); c.ownerLabelEnrollment.enabled = false })
-  assert.equal((await disabled.call('hosted_binding', {}, { conversation: 'new' })).status, 401)
+  assert.equal((await disabled.call('hosted_binding', {}, { conversation: 'new' })).status, 403)
 })
 
 test('cap is durable and concurrent different selectors cannot over-enroll', async t => {
@@ -152,7 +152,7 @@ test('restart reuses persisted labels; death tombstone survives revival and cons
   await reopened.markDead(first.recipient_id)
   await reopened.markAlive(first.recipient_id)
   assert.equal(await resolve(), null)
-  assert.equal((await f.call('hosted_binding', {}, { conversation: 'fresh-label' })).status, 401)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'fresh-label' })).status, 403)
   assert.ok(reopened.db.prepare('SELECT revoked_at FROM hosted_owner_labels').get().revoked_at)
 })
 
@@ -178,8 +178,8 @@ test('persisted labels refuse template scope changes, disabled policy and inacti
     assert.equal(selected, null)
   }
   await f.store.markDead('fleet:pm')
-  assert.equal((await f.call('hosted_binding', {}, { conversation: 'scope-label' })).status, 401)
-  assert.equal((await f.call('hosted_binding', {}, { conversation: 'another-label' })).status, 401)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'scope-label' })).status, 403)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'another-label' })).status, 403)
 })
 
 test('dead-agent upsert also tombstones the exact selector without blocking a fresh label', async t => {
@@ -188,7 +188,7 @@ test('dead-agent upsert also tombstones the exact selector without blocking a fr
   const agent = await f.store.getAgent(first.recipient_id)
   await f.store.upsertAgent({ ...agent, dead: true })
   await f.store.upsertAgent({ ...agent, dead: false })
-  assert.equal((await f.call('hosted_binding', {}, { conversation: 'removed-label' })).status, 401)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'removed-label' })).status, 403)
   assert.equal((await f.call('hosted_binding', {}, { conversation: 'fresh-after-removal' })).status, 200)
 })
 
@@ -233,7 +233,7 @@ test('unknown, foreign-owner, missing and conflicting selectors cannot fall back
     { conversation: session.pm, thread: 'task-parent' }, { conversation: session.pm, thread: 'task-foreign' },
     { conversation: session.pm, credential: f.environment.OTHER_TOKEN },
     { conversation: session.pm, thread: 'nonexistent-thread' },
-  ]) assert.equal((await f.call('hosted_binding', {}, options)).status, 401, JSON.stringify(options))
+  ]) assert.equal((await f.call('hosted_binding', {}, options)).status, 403, JSON.stringify(options))
   assert.deepEqual(f.claims, [])
   assert.equal((await f.rpc('server/discover', {}, { credential: 'wrong', raw: '{' })).status, 401, 'authentication precedes JSON parsing')
   assert.equal((await f.call('hosted_binding', {}, { conversation: session.pm, thread: 'task-pm' })).status, 200)
@@ -255,17 +255,21 @@ test('private denial categories distinguish owner and selectors without exposing
   ]
   for (const [options, rejection, fingerprint] of cases) {
     const result = await f.call('hosted_binding', {}, options)
-    assert.equal(result.status, 401)
-    assert.deepEqual(result.body, { error: 'Unauthorized hosted recipient' })
+    // A bad credential is 401; a refusal after the owner authenticated is 403,
+    // so an MCP client does not take it as a credential to re-authenticate.
+    const authFailed = rejection === 'owner-authentication-failed'
+    assert.equal(result.status, authFailed ? 401 : 403)
+    assert.deepEqual(result.body, { error: authFailed ? 'Unauthorized hosted recipient' : 'Forbidden hosted recipient' })
+    assert.equal(result.headers.get('www-authenticate'), authFailed ? 'Bearer' : null)
     assert.deepEqual(f.observations.at(-1), { rejection,
       ...(rejection === 'owner-authentication-failed' ? {} : { owner: 'test-owner', holder_recipients: ['fleet:parent', 'fleet:pm'] }),
       ...(options.thread ? { thread_owner_label: false } : {}),
       ...(fingerprint ? { conversation_fingerprint: fingerprint } : {}) })
   }
-  assert.equal((await f.rpc('events/subscribe', eventParams('foreign'))).status, 401)
+  assert.equal((await f.rpc('events/subscribe', eventParams('foreign'))).status, 403)
   assert.equal(f.observations.at(-1).rejection, 'unknown-recipient')
   await f.store.upsertAgent({ id: 'fleet:pm', dead: true })
-  assert.equal((await f.call('hosted_binding', {}, { conversation: session.pm })).status, 401)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: session.pm })).status, 403)
   assert.equal(f.observations.at(-1).rejection, 'recipient-unavailable')
   const recorded = JSON.stringify(f.observations)
   for (const raw of [f.environment.OWNER_TOKEN, f.environment.OTHER_TOKEN, 'invalid-private-bearer', 'raw-secret-session', 'unknown-private-thread', ...Object.values(session)]) assert.equal(recorded.includes(raw), false)
@@ -311,9 +315,9 @@ test('metadata-free event lifecycle stays within the bearer group and preserves 
   const oldBinding = await old.authenticate('Bearer ' + f.environment.OWNER_TOKEN)
   const parentSubscription = await old.subscribe(oldBinding, eventParams('parent'))
   assert.equal(await f.service.hasRoute('fleet:parent'), true, 'enrollment does not invalidate existing callback ownership')
-  assert.equal((await f.rpc('events/subscribe', eventParams('foreign'))).status, 401)
-  assert.equal((await f.rpc('events/subscribe', eventParams('parent'), { conversation: session.pm })).status, 401)
-  assert.equal((await f.rpc('events/subscribe', eventParams('pm'), { thread: 'task-parent' })).status, 401)
+  assert.equal((await f.rpc('events/subscribe', eventParams('foreign'))).status, 403)
+  assert.equal((await f.rpc('events/subscribe', eventParams('parent'), { conversation: session.pm })).status, 403)
+  assert.equal((await f.rpc('events/subscribe', eventParams('pm'), { thread: 'task-parent' })).status, 403)
   const first = await f.rpc('events/subscribe', eventParams('pm'))
   assert.equal(first.status, 200)
   const renewed = await f.rpc('events/subscribe', eventParams('pm'))
@@ -338,14 +342,14 @@ test('legacy and both Claude sessions preserve existing selection semantics', as
       ...['one', 'two'].map(name => ({ recipientId: `fleet:claude-${name}`, hostedThreadId: `session_${name}`, tokenEnv: 'CLAUDE_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/example' } })))
   })
   assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.LEGACY_TOKEN })).body.result.structuredContent.recipient_id, 'fleet:legacy')
-  assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN })).status, 401)
+  assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN })).status, 403)
   for (const name of ['one', 'two']) {
     const result = await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN, thread: `session_${name}` })
     assert.equal(result.status, 200); assert.equal(result.body.result.structuredContent.recipient_id, `fleet:claude-${name}`)
   }
-  assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN, thread: 'task-pm' })).status, 401)
+  assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN, thread: 'task-pm' })).status, 403)
   await f.store.upsertAgent({ id: 'fleet:claude-one', dead: true })
-  assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN })).status, 401, 'a retired member does not make a shared Claude token unambiguous')
+  assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN })).status, 403, 'a retired member does not make a shared Claude token unambiguous')
   assert.equal((await f.call('hosted_binding', {}, { credential: f.environment.CLAUDE_TOKEN, thread: 'session_two' })).status, 200)
 })
 
@@ -353,7 +357,7 @@ test('revoked members cannot execute or appear in generic owner discovery', asyn
   const f = await setup(t)
   await f.store.upsertAgent({ id: 'fleet:parent', dead: true })
   assert.deepEqual((await f.rpc('events/list')).body.result.events[0].inputSchema.properties.recipient_id.enum, ['fleet:pm'])
-  assert.equal((await f.call('hosted_binding', {}, { conversation: session.parent })).status, 401)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: session.parent })).status, 403)
   assert.equal((await f.call('hosted_binding', {}, { conversation: session.pm })).status, 200)
   f.environment.OWNER_TOKEN = randomBytes(32).toString('hex')
   assert.equal((await f.call('hosted_binding', {}, { conversation: session.pm })).status, 401, 'runtime credential replacement revokes the loaded route')
@@ -487,7 +491,7 @@ test('a claude cloud bearer with another session as its thread names its binding
     env.CLOUD_TOKEN = randomBytes(32).toString('hex')
   })
   const result = await f.call('hosted_binding', {}, { credential: f.environment.CLOUD_TOKEN, thread: 'session_other' })
-  assert.equal(result.status, 401)
+  assert.equal(result.status, 403)
   assert.deepEqual(f.observations.at(-1), { rejection: 'unknown-thread', holder_recipients: ['fleet:cloud'], thread_owner_label: false })
   assert.equal(JSON.stringify(f.observations).includes('/accounts/example'), false, 'no account path is recorded')
   const bound = await f.call('hosted_binding', {}, { credential: f.environment.CLOUD_TOKEN })

@@ -128,7 +128,7 @@ test('Claude-style stdio client reads, acknowledges and replies through the host
     // Controls: a binding the server does not hold, and a credential it rejects.
     const mismatched = startBridge({ ...bridgeEnv, TLDA_HOSTED_THREAD_ID: 'session_someoneelse' }); bridges.push(mismatched)
     const refusedInit = await mismatched.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: 'test' } })
-    assert.match(refusedInit.error.message, /refused \(HTTP 401\): Unauthorized hosted recipient/)
+    assert.match(refusedInit.error.message, /refused \(HTTP 403\): Forbidden hosted recipient/)
     const wrongToken = startBridge({ ...bridgeEnv, TLDA_HOSTED_TOKEN: randomBytes(32).toString('hex') }); bridges.push(wrongToken)
     const unauthorized = await wrongToken.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: 'test' } })
     assert.match(unauthorized.error.message, /refused \(HTTP 401\): Unauthorized hosted recipient/)

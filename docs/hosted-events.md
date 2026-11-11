@@ -203,7 +203,7 @@ openaiCloud:
 The same token variable and value may be shared only within this explicit owner;
 cross-owner and Claude/OpenAI sharing are rejected. Omitted `openaiCloud` preserves
 legacy and Claude routing. On an enrolled connection, a tool call without a
-recognized conversation refuses with 401; it does not inherit the parent. An
+recognized conversation refuses with 403; it does not inherit the parent. An
 explicit bearer-owned thread header remains available for operator configuration
 readback. When both selectors are supplied, they must select the same member.
 The selected binding's document, fleet and chat scopes, receipts and retry
@@ -227,7 +227,14 @@ selector. Keep selectors in private deployment configuration. A truncated trace
 digest cannot supply the full selector. A header-only operator read confirms
 loaded configuration; it does not prove native conversation selection.
 
-Denied requests retain the same generic HTTP 401 response. Private bounded
+A request whose bearer authenticates no owner is refused with HTTP 401 and
+`WWW-Authenticate: Bearer`. Every refusal after the owner authenticates -- an
+unknown, unbound, conflicting or missing selector, or an unavailable recipient --
+is refused with the same generic HTTP 403 and no `WWW-Authenticate`. The caller
+already holds a valid credential, so 403 reveals nothing new to it. A 401 there
+would tell an MCP client that its credential is bad, and a static-bearer
+connection such as the ChatGPT tunnel cannot re-authenticate. ChatGPT's
+reconnect needs a browser OAuth setup URL, and this endpoint serves none. Private bounded
 control-plane traces record `hosted.request-denied` with a fixed rejection
 category. Failed owner authentication records that category alone. Only after
 owner authentication succeeds can a denial record the configured OpenAI owner
