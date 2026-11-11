@@ -516,15 +516,24 @@ function viewUploadCache(recordPath, artifactId) {
           ? `Annotations drawn over the slides (marks on the canvas now, placed on their slides at this build): ${slidesWithMarks.map(([index, entry]) => `slide ${index + 1}: ${Object.entries(entry.kinds).map(([kind, n]) => `${n} ${kind}`).join(', ')}`).join('; ')}. Stroke widths are approximate.`
           : 'Annotations: none on the selected slides.';
     }
-    const withAnnotationNote = r => (annotationNote && Array.isArray(r?.content) && !r.isError)
-      ? { ...r, content: [{ type: 'text', text: annotationNote }, ...r.content] }
-      : r;
+    let captureNote = null;
+    const withAnnotationNote = r => {
+      const notes = [annotationNote, captureNote].filter(Boolean);
+      return (notes.length && Array.isArray(r?.content) && !r.isError)
+        ? { ...r, content: [{ type: 'text', text: notes.join('\n') }, ...r.content] }
+        : r;
+    };
     const inFlightKey = forView ? null : JSON.stringify([project, resolved.deckFile, identity.deckBytes, wantedSlides, selection.frames || null, resolution, identity.overlaySha || null]);
     const recordPath = pointerRecordPath(CONFIG_DIR, getActiveEnvName());
     // Ready path: one manifest covering every requested (slide, frame),
     // served pinned to the artifact walked — never merged with live
     // overview metadata. Any gap falls through to preparation.
-    const reusable = findReusableCapture(loadPointerRecord(recordPath), identity);
+    // Either renderer's capture of the same bytes serves a plain call; a call
+    // naming a human, or wanting marks or a version, takes only its own.
+    const anyRenderer = !(typeof args?.human === 'string' && args.human.trim()) && args?.annotations === undefined && args?.version === undefined;
+    const findReusable = record => findReusableCapture(record, identity)
+      || (anyRenderer ? findReusableCapture(record, { ...identity, renderer: 'viewer' }) : null);
+    const reusable = findReusable(loadPointerRecord(recordPath));
     if (reusable) {
       try {
         const bySlide = new Map();
@@ -601,7 +610,7 @@ function viewUploadCache(recordPath, artifactId) {
       try {
         const artifactsRoot = captureArtifactsRoot(CONFIG_DIR, getActiveEnvName());
         return await withDeckCaptureLock(artifactsRoot, async () => {
-          const lockedReusable = findReusableCapture(loadPointerRecord(recordPath), identity);
+          const lockedReusable = findReusable(loadPointerRecord(recordPath));
           if (lockedReusable) {
             try {
               const bySlide = new Map();
@@ -668,8 +677,11 @@ function viewUploadCache(recordPath, artifactId) {
         });
 
         let result = null;
-        let localRunnerError = null;
-        if (!explicitHuman) {
+        // The headless runner on this box: Skip's fallback when no viewer
+        // can take the capture ("if there is no viewer that can be used we
+        // could back off to the current shit design", 2026-11-10 23:54).
+        const runRunner = async () => {
+          let localRunnerError = null;
           const deckHtmlPath = path.join(tmpDir, 'resolved-deck.html');
           fs.writeFileSync(deckHtmlPath, resolved.deckHtml);
           const overlayPath = overlay ? path.join(tmpDir, 'annotation-overlay.json') : null;
@@ -709,22 +721,20 @@ function viewUploadCache(recordPath, artifactId) {
           } catch (runnerErr) {
             localRunnerError = runnerErr;
           }
-        }
+          if (localRunnerError) throw localRunnerError;
+        };
 
-        // A failed runner capture fails with its own cause. It used to fall
-        // back, unannounced, to a person's open browser, whose in-page
-        // rasterizer draws a different picture (no web fonts, a white ground:
-        // overlapping lines on nsw-identification-nov03 slide 17, 2026-11-10)
-        // and filed it under the runner's identity, so every later view of
-        // that build was served the substitute.
-        if (!result && localRunnerError) throw localRunnerError;
-        if (!result && explicitHuman) {
+        // Skip's design: the capture runs in a tiny iframe in a viewer's
+        // window (2026-11-03, "they're meant to capture in a tiny iframe in a
+        // viewer's window"). The viewer is the named human, else the connected
+        // human this agent most recently spoke to (the server's rule).
+        const runViewer = async () => {
           try {
             const viewerResp = await serverFetch(`/api/projects/${encodeURIComponent(project)}/viewer-deck-capture`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                human: explicitHuman,
+                human: explicitHuman || null,
                 agentId: callerAgentId,
                 deckFile: identity.deckFile,
                 slides: wantedSlides,
@@ -733,7 +743,7 @@ function viewUploadCache(recordPath, artifactId) {
                 viewportW: identity.capture.viewportW,
                 viewportH: identity.capture.viewportH,
                 dsf: identity.capture.dsf,
-                timeoutMs: explicitHuman ? 90000 : 25000,
+                timeoutMs: 90000,
               }),
             });
             if (viewerResp?.ok && Array.isArray(viewerResp.states) && viewerResp.states.length > 0) {
@@ -767,6 +777,7 @@ function viewUploadCache(recordPath, artifactId) {
                   figureCount: st.sample?.figureCount || 0,
                 });
               }
+              if (!viewerResp?.ok) throw new Error(viewerResp?.error || viewerResp?.reason || 'the viewer answered without a capture');
               result = {
                 ok: true,
                 // Drawn by the person's browser, not the runner: its own
@@ -787,7 +798,27 @@ function viewUploadCache(recordPath, artifactId) {
               };
             }
           } catch (viewerErr) {
-            throw new Error(`viewer deck capture for human "${explicitHuman}" failed: ${viewerErr.message || String(viewerErr)}`);
+            throw new Error(`viewer deck capture${explicitHuman ? ` for human "${explicitHuman}"` : ''} failed: ${viewerErr.message || String(viewerErr)}`);
+          }
+          if (!result) throw new Error('the viewer returned no captured states');
+        };
+
+        // A viewer first. The viewer path cannot yet draw canvas marks or a
+        // past version, so those go to the runner. A named human is a
+        // requirement: if that viewer fails, the capture fails. Otherwise a
+        // viewer that cannot be used falls back to the runner, and the
+        // completion says so.
+        if (overlay || resolved.version) {
+          await runRunner();
+        } else if (explicitHuman) {
+          await runViewer();
+        } else {
+          try {
+            await runViewer();
+          } catch (viewerErr) {
+            result = null;
+            captureNote = `Drawn by the headless capture on this box: no viewer could take it (${viewerErr.message}).`;
+            await runRunner();
           }
         }
         if (!result?.ok) throw new Error(result?.error || 'capture reported failure');
