@@ -27,7 +27,7 @@ import { linkBookOffLoop, retainedLessonOutputs } from './book-link.mjs'
 import { describeArtifactMiss, listRootArtifacts, retainedArtifact } from './build-artifacts.mjs'
 import { declaredEntriesOfRevision } from './build-quarto-project.mjs'
 import { ROOT_REDIRECT, publicationRedirect } from './course-publication-build.mjs'
-import { extractHtmlToc } from './html-toc-extractor.mjs'
+import { extractHtmlTocAsync } from './html-toc-extractor.mjs'
 import { injectBridge, injectPublicationBridge, injectSlidesBridge } from './html-injector.mjs'
 import { injectFileAppSwitch } from './presentation-switch.mjs'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
@@ -279,7 +279,7 @@ export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = []
       : injectBridge(html, '', '', { publication: true }))
   }
   writeFileSync(join(staticDir, 'page-info.json'), `${JSON.stringify(pages, null, 2)}\n`)
-  const toc = extractHtmlToc(staticDir, pages)
+  const toc = await extractHtmlTocAsync(staticDir, pages)
   writeFileSync(join(staticDir, 'toc.json'), `${JSON.stringify(toc, null, 2)}\n`)
   const missingLinks = landingLinksNotCarried(landing, staticDir)
   for (const href of missingLinks) log(`[preview-integration] landing link not carried: ${href}`)
@@ -349,9 +349,9 @@ async function installClient({ staging, pages, distDir, configDir, publicationCo
     for (const page of pages) {
       const file = join(staging, 'static', page.file)
       if (!existsSync(file)) continue
-      const html = readFileSync(file, 'utf8')
+      const html = await readFile(file, 'utf8')
       const stamped = injectFileAppSwitch(injectPublicationBridge(html), `static/${page.file}`, courseId)
-      if (stamped !== html) writeFileSync(file, stamped)
+      if (stamped !== html) await writeFile(file, stamped)
     }
   }
   return preserved

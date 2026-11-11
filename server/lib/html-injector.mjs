@@ -22,6 +22,7 @@ import { privatePageCaptureScript } from './private-page-capture.mjs'
 import { EMBEDDED_PAGE_CHROME_CSS } from '../../shared/html-snapshot-resources.mjs'
 import { deferLiveRUntilRun } from './live-r-on-demand.mjs'
 import { foldHiddenOnlySlides } from './slides-parser.mjs'
+import { lastBodyCloseIndex } from './html-body.mjs'
 
 const FAULT_BEACON_SCRIPT = `
 <script>
@@ -4097,7 +4098,7 @@ export function injectPublicationBridge(html) {
   const bodyBlock = `<!--tlda-publication-body-->${body}<!--/tlda-publication-body-->`
   const open = /<head\b[^>]*>/i.exec(source)
   let result = open ? source.slice(0, open.index + open[0].length) + headBlock + source.slice(open.index + open[0].length) : headBlock + source
-  const at = result.toLowerCase().lastIndexOf('</body>')
+  const at = lastBodyCloseIndex(result)
   result = at < 0 ? result + bodyBlock : result.slice(0, at) + bodyBlock + result.slice(at)
   return result
 }

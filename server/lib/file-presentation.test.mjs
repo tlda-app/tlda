@@ -3,6 +3,7 @@ import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import { injectPublicationBridge, hasDocumentBridge } from './html-injector.mjs'
 import { injectFileAppSwitch } from './presentation-switch.mjs'
+import { lastBodyCloseIndex } from './html-body.mjs'
 import { refreshPublishedSiteReader } from './publish-copy.mjs'
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -10,6 +11,18 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 
 const original = '<!doctype html><html><head><title>Course page</title></head><body><main id="content">Keep this page.</main></body></html>'
+
+test('publication controls use the last body close regardless of case', () => {
+  for (const ending of ['</body>', '</BODY>', '</BoDy>']) {
+    const source = `<html><head></head><body><script>const template = "</BODY>"</script>${ending}</html>`
+    assert.equal(lastBodyCloseIndex(source), source.lastIndexOf(ending))
+    const switched = injectFileAppSwitch(source, 'static/index.html', 'course')
+    assert.ok(switched.endsWith(`<!--/tlda-file-app-switch-->${ending}</html>`))
+    const bridged = injectPublicationBridge(source)
+    assert.ok(bridged.endsWith(`<!--/tlda-publication-body-->${ending}</html>`))
+  }
+  assert.equal(lastBodyCloseIndex('<p>No body tag</p>'), -1)
+})
 
 test('course reconciliation decorates placed pages while retaining issued App links byte-for-byte', async () => {
   const root = await mkdtemp(join(tmpdir(), 'publication-decoration-'))

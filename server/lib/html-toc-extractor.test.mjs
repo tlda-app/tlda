@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { extractHtmlToc } from './html-toc-extractor.mjs'
+import { extractHtmlToc, extractHtmlTocAsync } from './html-toc-extractor.mjs'
 
 const CHAPTER_HTML = '<html><body><section id="what-a-sample-is"><h2>What a sample is</h2></section></body></html>'
 
-test('grouped qmd slides produce a navigable chapter and slide TOC', () => {
+test('grouped qmd slides produce a navigable chapter and slide TOC', async () => {
   const outputDir = mkdtempSync(join(tmpdir(), 'tlda-qmd-toc-'))
   mkdirSync(join(outputDir, 'lectures'))
   writeFileSync(join(outputDir, 'lectures', 'one-slide-0.html'), '<h1 id="first">First</h1>')
@@ -18,7 +18,7 @@ test('grouped qmd slides produce a navigable chapter and slide TOC', () => {
   ]
   writeFileSync(join(outputDir, 'page-info.json'), JSON.stringify(pageInfo))
 
-  assert.deepEqual(extractHtmlToc(outputDir, pageInfo), [
+  assert.deepEqual(await extractHtmlTocAsync(outputDir, pageInfo), [
     { title: 'First', level: 'chapter', page: 1 },
     { title: 'Second', level: 'section', page: 2 },
   ])
@@ -35,7 +35,7 @@ test('grouped qmd slides produce a navigable chapter and slide TOC', () => {
  * Fixtures are disposable, per AGENTS.md §"NEVER DISCUSS HIS PAPERS. VERIFY ON
  * A NEW PROJECT".
  */
-test('a declared page whose HTML was not produced fails the build', () => {
+test('a declared page whose HTML was not produced fails the build', async () => {
   const outputDir = mkdtempSync(join(tmpdir(), 'tlda-toc-missing-page-'))
   try {
     writeFileSync(join(outputDir, 'intro.html'), CHAPTER_HTML)
@@ -45,6 +45,7 @@ test('a declared page whose HTML was not produced fails the build', () => {
     ]
     writeFileSync(join(outputDir, 'page-info.json'), JSON.stringify(pageInfo))
 
+    await assert.rejects(extractHtmlTocAsync(outputDir, pageInfo), /sampling\.html.*was not produced/)
     assert.throws(() => extractHtmlToc(outputDir, pageInfo), (err) => {
       // Diagnosable from the build log alone: the declaring file and the
       // missing path are both named.
@@ -58,7 +59,7 @@ test('a declared page whose HTML was not produced fails the build', () => {
   }
 })
 
-test('a structural entry that declares no file is not a missing page', () => {
+test('a structural entry that declares no file is not a missing page', async () => {
   const outputDir = mkdtempSync(join(tmpdir(), 'tlda-toc-structural-'))
   try {
     writeFileSync(join(outputDir, 'sampling.html'), CHAPTER_HTML)
@@ -68,7 +69,7 @@ test('a structural entry that declares no file is not a missing page', () => {
     ]
     writeFileSync(join(outputDir, 'page-info.json'), JSON.stringify(pageInfo))
 
-    assert.deepEqual(extractHtmlToc(outputDir, pageInfo), [
+    assert.deepEqual(await extractHtmlTocAsync(outputDir, pageInfo), [
       { title: 'Chapter 1: Sampling', level: 'chapter', page: 2 },
       { title: 'What a sample is', level: 'subsection', page: 2, anchor: 'what-a-sample-is' },
     ])
@@ -77,7 +78,7 @@ test('a structural entry that declares no file is not a missing page', () => {
   }
 })
 
-test('extractHtmlToc carries data-source-line onto heading rows', () => {
+test('extractHtmlToc carries data-source-line onto heading rows', async () => {
   const outputDir = mkdtempSync(join(tmpdir(), 'tlda-toc-source-line-'))
   try {
     writeFileSync(
@@ -87,7 +88,7 @@ test('extractHtmlToc carries data-source-line onto heading rows', () => {
     const pageInfo = [{ file: 'source.html', title: 'Source Document' }]
     writeFileSync(join(outputDir, 'page-info.json'), JSON.stringify(pageInfo))
 
-    assert.deepEqual(extractHtmlToc(outputDir, pageInfo), [
+    assert.deepEqual(await extractHtmlTocAsync(outputDir, pageInfo), [
       { title: 'Source Document', level: 'chapter', page: 1 },
       { title: 'Section One', level: 'subsection', page: 1, anchor: 'sec-one', line: 14 },
       { title: 'Section Two', level: 'subsection', page: 1, anchor: 'sec-two', line: 42 },

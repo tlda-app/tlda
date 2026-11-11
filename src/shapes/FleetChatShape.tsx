@@ -2652,9 +2652,12 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     return { starts, total }
   }, [geometryVersion, items, itemKeySignature])
 
+  // Content updates recreate itemKeys even when the tail row is unchanged.
+  // Depending on that array re-runs the viewport effect, forcing layout and
+  // another render in every chat panel. Only the last key is read here.
+  const lastItemKey = itemKeys[itemKeys.length - 1]
   const tailTop = useCallback((nextViewportHeight = viewportHeight) => {
-    const lastKey = itemKeys[itemKeys.length - 1]
-    const lastRow = lastKey ? rowElsRef.current.get(lastKey) : null
+    const lastRow = lastItemKey ? rowElsRef.current.get(lastItemKey) : null
     // Rows lay out in flow inside the slice, so the last row's offsetTop IS
     // its slice coordinate — honest by construction, no estimate in it. The
     // slice is the offsetParent (position: absolute), so no chain to walk.
@@ -2664,7 +2667,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       viewportHeight: nextViewportHeight,
       fallbackTotal: geometry.total,
     })
-  }, [geometry.total, itemKeys, viewportHeight])
+  }, [geometry.total, lastItemKey, viewportHeight])
 
   const clampTop = useCallback((top: number) => Math.max(0, Math.min(top, tailTop())), [tailTop])
 

@@ -6,6 +6,7 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, statSync } from 'fs'
+import { readFile } from 'node:fs/promises'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 
@@ -124,7 +125,7 @@ function extractHeadings(html, pageNum, chapterTitle, tocLevel) {
   return entries
 }
 
-export function extractHtmlToc(outputDir, providedPageInfo = null) {
+function* htmlTocPages(outputDir, providedPageInfo = null) {
   const pageInfoPath = join(outputDir, 'page-info.json')
 
   if (!existsSync(pageInfoPath)) {
@@ -182,7 +183,7 @@ export function extractHtmlToc(outputDir, providedPageInfo = null) {
       continue
     }
 
-    const html = readFileSync(htmlPath, 'utf8')
+    const html = yield htmlPath
 
     // Build display title for the TOC entry. The position prefix comes off
     // every entry, in or out of a part — see `stripPositionPrefix`. A title
@@ -204,6 +205,21 @@ export function extractHtmlToc(outputDir, providedPageInfo = null) {
   }
 
   return toc
+}
+
+export function extractHtmlToc(outputDir, providedPageInfo = null) {
+  const pages = htmlTocPages(outputDir, providedPageInfo)
+  let next = pages.next()
+  while (!next.done) next = pages.next(readFileSync(next.value, 'utf8'))
+  return next.value
+}
+
+/** Yield between pages when extracting on the application's event loop. */
+export async function extractHtmlTocAsync(outputDir, providedPageInfo = null) {
+  const pages = htmlTocPages(outputDir, providedPageInfo)
+  let next = pages.next()
+  while (!next.done) next = pages.next(await readFile(next.value, 'utf8'))
+  return next.value
 }
 
 function extractToc(projectName) {
