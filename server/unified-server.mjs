@@ -11947,7 +11947,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       ? Number(process.env.TLDA_TEST_DAEMON_HELLO_DELAY_MS || 0)
       : 0
     if (helloDelayMs > 0) await new Promise(resolve => setTimeout(resolve, helloDelayMs))
-    const { machine_id, env_name, user, hostname, version, boot_id, install_path, connection_attempt_id, capabilities, source_bindings } = msg
+    const { machine_id, env_name, user, hostname, version, boot_id, install_path, runtime_sha, connection_attempt_id, capabilities, source_bindings } = msg
     if (!machine_id || !env_name) return
     const daemonKey = daemonAddress(machine_id, env_name)
     // §4b backstop: a daemon address is owned by ONE daemon install. If another
@@ -12029,6 +12029,9 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     ws._daemonKey = daemonKey
     ws._bootId = boot_id
     ws._installPath = install_path
+    // The release the daemon runs. Its install path names the declared runtime
+    // root, which a later deploy re-points; an older daemon sends none.
+    ws._runtimeSha = typeof runtime_sha === 'string' && /^[0-9a-f]{40}$/.test(runtime_sha) ? runtime_sha : null
     ws._user = user
     ws._hostname = hostname
     ws._version = version

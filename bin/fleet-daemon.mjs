@@ -85,7 +85,7 @@ import {
 import { terminalInputAllowedFromConfig } from '../shared/terminal-input-policy.mjs'
 const VERSION = '0.1.1'
 import { createLogger } from '../shared/logger.mjs'
-import { resolveDaemonIsolation } from '../shared/daemon-identity.mjs'
+import { daemonInstallIdentity, resolveDaemonIsolation } from '../shared/daemon-identity.mjs'
 import { sendActivityEvents } from '../agent-runtime/activity-send.mjs'
 import { createActivityDeliveryCounters, ACTIVITY_DELIVERY_STAGES } from '../shared/activity-delivery-counters.mjs'
 import {
@@ -136,7 +136,7 @@ import { BUFFER_BACKPRESSURE_PAUSE_AT } from '../daemon/broker-transport.mjs'
 import { EditOperationStore } from '../daemon/edit-operation-store.mjs'
 import { reconcileDaemonRoster } from '../daemon/roster-reconcile.mjs'
 import { createAgentLauncher } from '../agent-launch/agent-launch.mjs'
-import { evictNoticeFor } from '../daemon/evict-notice.mjs'
+import { evictNoticeFor, exitCodeForEvictNotice } from '../daemon/evict-notice.mjs'
 import { launchMintProcess } from '../agent-launch/index.mjs'
 import { listRuntimeSessionNames, listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateOwnedTmuxPane, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { mintSessionName, repoRoot } from '../agent-launch/identity.mjs'
@@ -356,6 +356,17 @@ const SERVER = getDaemonFleetServerUrl()
     process.exit(1)
   }
 }
+// What the server knows this daemon's install by (shared/daemon-identity.mjs
+// daemonInstallIdentity): the declared runtime root's path when it runs from
+// it, so an upgrade is the same install; INSTALL_PATH otherwise. The hello,
+// the goodbye and the refusal it reads all name this. RUNTIME_SHA is the
+// release it actually runs, which the declared path no longer says.
+const DAEMON_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const INSTALL_IDENTITY = (() => {
+  const { runtimeRoot, declared } = getRuntimeRoot(ACTIVE_ENV, DAEMON_ROOT)
+  return daemonInstallIdentity({ scriptRealPath: INSTALL_PATH, actualRoot: DAEMON_ROOT, runtimeRoot, declared })
+})()
+const RUNTIME_SHA = readCheckoutSha(DAEMON_ROOT)
 // Scoped singleton lock. Same path for a given machine + environment no matter
 // which install/worktree launched us, so daemons that claim the same local
 // environment collide while stable/testing lanes can coexist.
@@ -2651,7 +2662,7 @@ const brokerLink = createDaemonBrokerTransport({
   onConnected: ({ reconnect }) => onBrokerConnected(reconnect),
   onDisconnected: reason => onBrokerDisconnected(reason),
   bootId: BOOT_ID,
-  installPath: INSTALL_PATH,
+  installPath: INSTALL_IDENTITY,
   log,
 })
 
@@ -2782,7 +2793,8 @@ function onBrokerConnected(reconnect) {
     hostname: HOSTNAME,
     version: VERSION,
     boot_id: BOOT_ID,
-    install_path: INSTALL_PATH,
+    install_path: INSTALL_IDENTITY,
+    runtime_sha: RUNTIME_SHA,
     capabilities: {
       terminalInputAllowed: terminalRpc.capabilities.terminalInputAllowed,
     },
@@ -2910,10 +2922,10 @@ async function handleServerMessage(msg) {
   }
   if (msg.type === 'daemon-evict') {
     // Every daemon on the address reads this frame (daemon/evict-notice.mjs).
-    const notice = evictNoticeFor(msg, { bootId: BOOT_ID, installPath: INSTALL_PATH })
+    const notice = evictNoticeFor(msg, { bootId: BOOT_ID, installPath: INSTALL_IDENTITY })
     if (notice === 'refused') {
       log.error(`daemon address refused by the server: ${msg.reason || 'held by another daemon'} (held by boot_id=${msg.held_by_boot_id ?? '?'}) — exiting`)
-      shutdown('refused-by-server')
+      shutdown('refused-by-server', exitCodeForEvictNotice(notice))
       return
     }
     if (notice === 'replaced') {
@@ -2963,7 +2975,7 @@ void _singletonLockFd
 
 try { fs.writeFileSync(PID_FILE, String(process.pid)) } catch (e) { log.warn(`failed to write PID file: ${e.message}`) }
 
-function shutdown(signal) {
+function shutdown(signal, exitCode = 0) {
   // Log WHY we're dying so the next post-mortem isn't a scavenger hunt.
   log.info(`shutdown via ${signal || 'unknown'} signal; saving cursors and exiting`)
   void daemonGitExecutor.close(signal || 'shutdown')
@@ -2974,7 +2986,7 @@ function shutdown(signal) {
   unlinkPidfileIfOwnPid(PID_FILE, process.pid)
   // Say goodbye so the server marks this daemon gone now rather than after
   // missed heartbeats; bounded, because shutdown must not hang on the network.
-  const exit = () => process.exit(0)
+  const exit = () => process.exit(exitCode)
   setTimeout(exit, 2000).unref?.()
   brokerLink.close().then(exit, exit)
 }
@@ -3038,9 +3050,8 @@ log.info(`  user        = ${USER}@${HOSTNAME}`)
     log.error(verdict.message)
     process.exit(1)
   }
-  const sha = readCheckoutSha(actualRoot)
   log.info(`  runtime     = ${actualRoot}${declared ? ' (declared)' : ''}`)
-  log.info(runtimeStampLine({ sha, root: actualRoot, env: ACTIVE_ENV }))
+  log.info(runtimeStampLine({ sha: RUNTIME_SHA, root: actualRoot, env: ACTIVE_ENV }))
 }
 startHeartbeat()
 // Bots are independent, launchd-owned services (bots.yaml) — the daemon no

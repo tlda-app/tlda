@@ -11,10 +11,11 @@
 //      can never share one machine_id, no matter how the rig is misconfigured.
 
 import { realpathSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { resolveRepoIdentity } from './repo-identity.mjs'
+import { runtimeRootsMatch } from './runtime-root.mjs'
 
 // A daemon script path that lives inside a git worktree — main-tree daemons run
 // from <repo>/bin, worktree daemons from <repo>/.worktrees/<name>/bin,
@@ -113,6 +114,24 @@ export function resolveDaemonIsolation({ env = {}, scriptPath = '', declaredRunt
   }
 
   return { usingCustomConfigDir, usingCustomProjectsDir, isolated, refuseReason: null }
+}
+
+// The install path a daemon reports to the server, which daemonHelloDecision
+// compares to tell one install from another. A release cut by the deploy hook
+// is a new directory per commit behind one declared symlink
+// (environments.<env>.runtimeRoot), so the script's real path made every
+// upgrade "a different install": refused until the old daemon's goodbye
+// arrived or its boot went unheard for 45 s (2026-11-11 21:46Z, a daemon-only
+// ship refused and down for four minutes). A daemon running from its declared
+// root reports that root's path, the same across releases, so an upgrade is
+// the same install with a newer boot. Any other tree -- a dev rig, another
+// checkout -- reports its real path and is still told apart.
+//   scriptRealPath: the daemon script's real path
+//   actualRoot:     the tree it runs from
+//   runtimeRoot, declared: getRuntimeRoot() for its environment
+export function daemonInstallIdentity({ scriptRealPath, actualRoot, runtimeRoot, declared }) {
+  if (declared && runtimeRoot && runtimeRootsMatch(runtimeRoot, actualRoot)) return join(runtimeRoot, 'bin', 'fleet-daemon.mjs')
+  return scriptRealPath
 }
 
 // Server-side backstop for the daemon-hello handler. Given the currently-held

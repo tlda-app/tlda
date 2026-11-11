@@ -57,7 +57,13 @@ export function daemonRuntimeStatus({
     const installPath = ws?._installPath || null
     const daemonHost = ws?._hostname || null
     let identity = { available: false, reason: 'install_path unavailable' }
-    if (installPath) {
+    // The daemon's own word for the release it runs comes first. Its install
+    // path names the declared runtime root, which a deploy re-points before
+    // the daemon restarts, so reading the checkout there would name the next
+    // release. A daemon that sends none is read from its path, as before.
+    if (ws?._runtimeSha) {
+      identity = { available: true, gitSha: ws._runtimeSha, source: 'daemon-hello' }
+    } else if (installPath) {
       if (daemonHost && daemonHost !== localHostname && daemonHost !== hostShort) {
         identity = { available: false, reason: 'daemon is on a remote host' }
       } else {
@@ -68,6 +74,7 @@ export function daemonRuntimeStatus({
       machine_id: machineId,
       hostname: daemonHost,
       install_path: installPath,
+      runtime_sha: ws?._runtimeSha || null,
       connected: ws?.readyState === 1,
       identity,
     }

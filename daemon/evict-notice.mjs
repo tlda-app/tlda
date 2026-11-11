@@ -14,3 +14,13 @@ export function evictNoticeFor(msg, { bootId, installPath }) {
   if (msg.replaced_by_boot_id && String(msg.replaced_by_boot_id) !== String(bootId)) return 'replaced'
   return null
 }
+
+// The exit status for a daemon leaving on a notice. A refusal means this
+// daemon did not start, so it exits 75 (EX_TEMPFAIL): launchd restarts it as
+// before, and whoever started it by hand sees that it failed. Before, it
+// exited 0 and a hand-started daemon stayed down with nothing saying so
+// (2026-11-11 21:46-21:50Z). Being replaced by a newer boot is a clean exit.
+export const REFUSED_EXIT_CODE = 75
+export function exitCodeForEvictNotice(notice) {
+  return notice === 'refused' ? REFUSED_EXIT_CODE : 0
+}
