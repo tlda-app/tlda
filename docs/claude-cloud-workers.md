@@ -278,6 +278,29 @@ chosen before a cloud route, so the recorded session and machine are inert
 while it exists. `/mcp/hosted` remains the transport for hosted connections that
 are not on the tailnet, such as ChatGPT conversations.
 
+### Working in a cloud session
+
+Measured in a launched session on 2026-11-11 (4 cores, 16 GB, about 29 GB
+free disk per session):
+
+- **Reaching tailnet hosts.** The worker's tailnet runs in userspace and
+  serves `localhost:1055` as both a SOCKS5 and an HTTP proxy. Its HTTP
+  `CONNECT` answers 502 for HTTPS, so `HTTPS_PROXY=http://localhost:1055 curl …`
+  fails; use SOCKS: `curl --socks5-hostname localhost:1055 https://<server>/…`.
+  The tlda MCP server and Chromium both connect through it.
+- **Headless browser.** The cloud image ships its own Playwright browsers in
+  `/opt/pw-browsers`, which need not match the build the repository's Playwright
+  version expects, so launching without a path fails with "Executable doesn't
+  exist". Launch with `executablePath: '/opt/pw-browsers/chromium'`, the
+  `--no-sandbox` argument and `proxy: { server: 'socks5://localhost:1055' }`.
+- **Setup changes reach sessions late.** The environment's setup script, and so
+  `setup.sh`, runs only when the environment's cache is rebuilt: when its setup
+  script or allowed hosts change, or after about seven days
+  ([environment caching](https://code.claude.com/docs/en/cloud-environments#environment-caching)).
+  The repository is cloned fresh for every session, so the SessionStart hook
+  runs the repository's copy; a change to `setup.sh` itself needs the
+  environment's setup script edited in claude.ai to take effect.
+
 ## Configuration
 
 This section describes the binding route that existing hosted workers still
