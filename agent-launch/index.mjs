@@ -291,13 +291,13 @@ function spawnEnv(params = {}, config = {}, requestedKind = '', { resume = false
   }
   if (agentConfigDir) {
     // Claude center (Max vs Team account) applies only to claude lanes:
-    // a launch follows its explicit center or ~/.tlda/centers/current. A resume
+    // a launch follows its explicit account or daemon.yaml's default. A resume
     // keeps its original tree. Presence of CLAUDE_CODE_OAUTH_TOKEN in
     // this env means "center-selected", so an inherited one is dropped.
     let effectiveDir = agentConfigDir
     if (requestedKind === 'claude') {
       delete env.CLAUDE_CODE_OAUTH_TOKEN
-      const center = resolveClaudeCenterLaunch({ agentConfigDir, resume, center: params.claudeCenter })
+      const center = resolveClaudeCenterLaunch({ agentConfigDir, resume, center: params.claudeCenter, accounts: config.accounts })
       if (center) {
         effectiveDir = center.agentConfigDir
         env.CLAUDE_CODE_OAUTH_TOKEN = center.oauthToken
@@ -542,7 +542,7 @@ export async function launchMintProcess(params) {
     acknowledgeNoSecurity: !!params.acknowledgeNoSecurity,
     harnessOptions: modelResolved.spec?.harnessOptions || null,
   })
-  assertClaudeCenterModel({ center: params.claudeCenter, kind: requestedKind, model, harnessOptions: launchPolicy.harnessOptions })
+  assertClaudeCenterModel({ center: params.claudeCenter, kind: requestedKind, model, harnessOptions: launchPolicy.harnessOptions, accounts: config?.accounts })
   const resumeId = params.resumeId || params.sessionId || params.session_id || null
   // A resume re-presents an already-observed id — unless the caller is
   // resuming a provisional one (a wake of a never-joined mint, whose only
@@ -569,6 +569,7 @@ export async function launchMintProcess(params) {
     sessionBaseConfigured = claudeProjectsBaseForConfig(config || {})
     const resolved = (params._deps?.resolveClaudeSessionBase || resolveClaudeSessionBase)(resumeId, {
       configuredAgentConfigDir: typeof config?.agentConfigDir === 'string' ? config.agentConfigDir : null,
+      accounts: config?.accounts,
     })
     sessionBase = resolved?.found || null
     if (!sessionBase) {
@@ -1270,6 +1271,7 @@ async function spawnRespawn(params) {
     handle = findClaudeSession(agent, {
       ...identityOptions,
       sessionOverride: params.sessionId || params.session_id,
+      accounts: config?.accounts,
     })
   } else if (requestedKind === 'codex') {
     const resolved = await (deps.resolveCodexResumeHandle || resolveCodexResumeHandle)(agent, {

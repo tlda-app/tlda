@@ -24,6 +24,8 @@ export async function runWakeRouteLifecycle({
   daemonKey,
   ownerDaemon,
   traceId = null,
+  // Wake parameters beyond the identity, e.g. `claudeCenter` for an account move.
+  wakeParams = {},
   sendDaemonDurable,
   // Bounds for the wake RPC itself. Defaulted to `null` rather than to a number
   // so this module states no policy about how long a wake may take — that
@@ -56,7 +58,7 @@ export async function runWakeRouteLifecycle({
   // every one of them existed to get text typed into a pane by the daemon. The
   // return notice they uniquely carried is handed over by `login()` now, which
   // is why this could be removed without losing a behaviour.
-  const wakePayload = { fleet_id: agentId }
+  const wakePayload = { ...wakeParams, fleet_id: agentId }
   const spawnResult = rpcOptions
     ? await sendDaemonDurable(daemonKey, 'wake', wakePayload, rpcOptions)
     : await sendDaemonDurable(daemonKey, 'wake', wakePayload)

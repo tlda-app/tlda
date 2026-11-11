@@ -2,7 +2,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { extractLoginMarkerFromText } from '../agent-runtime/daemon-jsonl-hot-path.mjs'
-import { counterpartConfigDir } from './claude-center.mjs'
+import { claudeAccountConfigRoots, counterpartConfigDirs } from './claude-center.mjs'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const UUID_SCAN_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i
@@ -31,10 +31,9 @@ export function claudeProjectsBaseForConfig(config = {}) {
 // The session is there; only the search was too narrow. Read-only presence
 // scan, same as every other candidate: nothing is copied between bases, and
 // this runs last so a configured or default hit always wins.
-function laneSweepCandidates(home) {
+function laneSweepCandidates(home, accounts) {
   const out = []
-  for (const configsRoot of ['configs', 'configs-team']) {
-    const root = path.join(home, '.tlda', configsRoot)
+  for (const root of claudeAccountConfigRoots({ accounts, home })) {
     let entries
     try {
       entries = fs.readdirSync(root, { withFileTypes: true })
@@ -60,7 +59,7 @@ function laneSweepCandidates(home) {
 // find the owning base and launch there, never copy transcripts between
 // bases. Presence (not content) is the test — the harness is the authority
 // on whether a file resumes, and this only answers where it would look.
-export function resolveClaudeSessionBase(sessionId, { configuredAgentConfigDir = null, defaultBase = null, laneSweepHome = null } = {}) {
+export function resolveClaudeSessionBase(sessionId, { configuredAgentConfigDir = null, defaultBase = null, laneSweepHome = null, accounts } = {}) {
   const configuredDir = typeof configuredAgentConfigDir === 'string' && configuredAgentConfigDir.trim()
     ? configuredAgentConfigDir.trim()
     : null
@@ -75,8 +74,8 @@ export function resolveClaudeSessionBase(sessionId, { configuredAgentConfigDir =
     // A session started under the other center (Max vs Team) lives in that
     // center's copy of the same lane; the configured lane alone cannot see
     // it. Presence of the exact session file decides, never a copy.
-    const counterpart = counterpartConfigDir(configuredDir)
-    if (counterpart && counterpart !== configuredDir) {
+    for (const counterpart of counterpartConfigDirs(configuredDir, { accounts, home: laneSweepHome || os.homedir() })) {
+      if (counterpart === configuredDir) continue
       candidates.push({
         kind: 'bundle',
         name: path.basename(counterpart),
@@ -91,7 +90,7 @@ export function resolveClaudeSessionBase(sessionId, { configuredAgentConfigDir =
     agentConfigDir: null,
     projectsBase: claudeProjectsBase(defaultBase),
   })
-  candidates.push(...laneSweepCandidates(laneSweepHome || os.homedir()))
+  candidates.push(...laneSweepCandidates(laneSweepHome || os.homedir(), accounts))
   const searched = []
   const seen = new Set()
   for (const candidate of candidates) {
@@ -257,20 +256,22 @@ export function agentConfigDirForSessionPath(jsonlPath) {
   return path.dirname(claudeDir)
 }
 
-function counterpartProjectsBase(projectsBase) {
+function counterpartProjectsBases(projectsBase, accounts) {
   const agentConfigDir = projectsBase ? agentConfigDirForSessionPath(path.join(projectsBase, 'x', 'x.jsonl')) : null
-  const counterpart = agentConfigDir ? counterpartConfigDir(agentConfigDir) : null
-  return counterpart ? path.join(counterpart, 'claude', 'projects') : null
+  return agentConfigDir
+    ? counterpartConfigDirs(agentConfigDir, { accounts }).map(counterpart => path.join(counterpart, 'claude', 'projects'))
+    : []
 }
 
 // The bases a session lookup searches, in order: the given base first (an
 // omitted base is carried through as undefined, which the downstream
 // lookups resolve to the default tree), then the other center's copy of
 // the same lane when the given base names one.
-function claudeSessionBases(projectsBase) {
+function claudeSessionBases(projectsBase, accounts) {
   const bases = [projectsBase]
-  const counterpart = counterpartProjectsBase(projectsBase)
-  if (counterpart && counterpart !== projectsBase) bases.push(counterpart)
+  for (const counterpart of counterpartProjectsBases(projectsBase, accounts)) {
+    if (counterpart !== projectsBase) bases.push(counterpart)
+  }
   return bases
 }
 
@@ -278,8 +279,8 @@ function claudeSessionBases(projectsBase) {
 // runtime that switched account center after its launch recipe was recorded
 // writes under the other center's copy of the lane. Presence of the exact
 // session file decides; nothing is copied between bases.
-export function claudeJsonlPathAcrossCenters(sessionId, { projectsBase } = {}) {
-  for (const base of claudeSessionBases(projectsBase)) {
+export function claudeJsonlPathAcrossCenters(sessionId, { projectsBase, accounts } = {}) {
+  for (const base of claudeSessionBases(projectsBase, accounts)) {
     const found = claudeJsonlPath(sessionId, { projectsBase: base })
     if (found) return found
   }
@@ -287,8 +288,8 @@ export function claudeJsonlPathAcrossCenters(sessionId, { projectsBase } = {}) {
 }
 
 export function findClaudeSession(agent, options = {}) {
-  const { projectsBase, sessionOverride } = options
-  const bases = claudeSessionBases(projectsBase)
+  const { projectsBase, sessionOverride, accounts } = options
+  const bases = claudeSessionBases(projectsBase, accounts)
   const primary = sessionOverride || agent?.session_id
   if (primary) {
     const rec = indexedSessionRecord(primary, options)

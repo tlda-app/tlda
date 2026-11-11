@@ -23,7 +23,7 @@ import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
-import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, useFleetEvents, receiveFilterEvents, resolveFleetAgentLabelIds, fleetEphemeral, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, useFleetEvents, receiveFilterEvents, resolveFleetAgentLabelIds, fleetEphemeral, fleetDurable, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
 import { subscribeChat } from '../fleet/chat-subscription.mjs'
 import { useFleetChatAgents } from '../fleet-data-adapter'
 import { fleetParticipantResolver } from '../fleet/participant-resolver'
@@ -295,6 +295,8 @@ const FleetAgentListItem = memo(function FleetAgentListItem({
         cycle,
       ) : undefined}
       onHibernate={() => hibernateSession(agent.id)}
+      onLoadAccounts={() => fleetEphemeral('agent-accounts', { agent: agent.id })}
+      onMoveAccount={(account) => fleetDurable('move-account', { agent: agent.id, account })}
       onAgentPointerDown={(e, r) => { e.stopPropagation(); startDrag(e, 'agent', r.exactName, r.displayName, r.color) }}
       onLabelPointerDown={(e, label) => startDrag(e, 'label', label, label, fleetAgentLabelColor(label))}
     />

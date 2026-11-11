@@ -75,6 +75,16 @@ models:
             low: {}
             medium: {}
             high: {}
+# The accounts a Claude launch may bill to. Each account keeps its own copy of
+# every lane under configRoot and its own OAuth token file. A launch uses
+# `default`; the agents panel and `tlda agent wake --center <account>` move an
+# agent to another one, keeping its conversation.
+# accounts:
+#   claude:
+#     default: personal
+#     values:
+#       personal: { configRoot: ~/.tlda/configs, token: ~/.claude/.fleet-oauth-token }
+#       team: { configRoot: ~/.tlda/configs-team, token: ~/.tlda/centers/team/oauth-token }
 regions: {}
 profiles: {}
 grants: {}

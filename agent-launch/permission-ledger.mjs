@@ -1075,7 +1075,9 @@ export function withDaemonModelAliases(config = {}, daemonConfig = {}) {
     : {}
   // No daemon models AND no daemon profiles: return an empty daemon authority.
   // Fail closed: no profiles means no permission profiles.
-  if (!Object.keys(daemonModels).length && !Object.keys(daemonProfiles).length) return { permissionProfiles: {} }
+  if (!Object.keys(daemonModels).length && !Object.keys(daemonProfiles).length) {
+    return { permissionProfiles: {}, ...(daemonConfig?.accounts ? { accounts: daemonConfig.accounts } : {}) }
+  }
   const { aliases, harnessOptions, modelSpecs, defaultModel } = normalizeDaemonModelRows(daemonModels)
   // Permission grants, model aliases, specs, and catalog are daemon-owned.
   return {
@@ -1092,6 +1094,8 @@ export function withDaemonModelAliases(config = {}, daemonConfig = {}) {
     // not redesign. Carries the project's agent config folder through the
     // readDaemonConfigForCwd join into the launch config spawnEnv reads.
     ...(daemonConfig.agentConfigDir ? { agentConfigDir: daemonConfig.agentConfigDir } : {}),
+    // The accounts a launch may bill to (agent-launch/claude-center.mjs).
+    ...(daemonConfig.accounts ? { accounts: daemonConfig.accounts } : {}),
   }
 }
 

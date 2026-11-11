@@ -59,6 +59,10 @@ export const DAEMON_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // at the point of use, not here: a notice typo must degrade to a visible
   // reason, never to a daemon that refuses to start or a mint that fails.
   'rereadNotice',
+  // The accounts a launch may bill to, per harness, in the `{ default, values }`
+  // form: `accounts.claude.values.<name> = { configRoot, token }`. Read and
+  // validated by claudeAccounts() in agent-launch/claude-center.mjs.
+  'accounts',
 ])
 
 // Like DAEMON_CONFIG_TOP_LEVEL_KEYS, a CLOSED allow-list: the server refuses to

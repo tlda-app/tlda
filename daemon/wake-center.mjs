@@ -1,14 +1,34 @@
-import { validateClaudeCenter } from '../agent-launch/claude-center.mjs'
+import { claudeCenterChoices, readClaudeCenter, validateClaudeCenter } from '../agent-launch/claude-center.mjs'
 
-export function resolveWakeClaudeCenter({ facts, requestedCenter } = {}) {
-  if (requestedCenter === undefined) return undefined
-  const center = validateClaudeCenter(requestedCenter)
+function accountSelectionRefusal(facts) {
   const recipe = facts?.launchRecipe
   if (recipe?.kind !== 'claude' || facts?.processState?.harness !== 'claude'
     || !facts?.sessionId || !facts?.sessionPath) {
-    throw Object.assign(new Error('Account selection requires an existing Claude-native session'), { permanent: true })
+    return 'Account selection requires an existing Claude-native session'
   }
+  return null
+}
+
+export function resolveWakeClaudeCenter({ facts, requestedCenter, accounts } = {}) {
+  if (requestedCenter === undefined) return undefined
+  const center = validateClaudeCenter(requestedCenter, { accounts })
+  const refusal = accountSelectionRefusal(facts)
+  if (refusal) throw Object.assign(new Error(refusal), { permanent: true })
   return center
+}
+
+// What the agents panel offers for one agent: the accounts it can be moved to
+// and the one it runs on now. An agent with no explicit selection runs on the
+// configured default account, so that is what it reports.
+export function agentAccountChoices({ facts, home, accounts } = {}) {
+  const refusal = accountSelectionRefusal(facts)
+  if (refusal) return { ok: true, harness: facts?.processState?.harness || facts?.launchRecipe?.kind || null, accounts: [], current: null, reason: refusal }
+  return {
+    ok: true,
+    harness: 'claude',
+    accounts: claudeCenterChoices(home, accounts),
+    current: facts.launchRecipe.claudeCenter || readClaudeCenter(home, accounts),
+  }
 }
 
 export function recordWakeClaudeCenter({ store, mintId, center, result } = {}) {

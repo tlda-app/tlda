@@ -53,7 +53,7 @@
  */
 
 import { retiredRefusal } from '../daemon/retired-refusal.mjs'
-import { recordWakeClaudeCenter, resolveWakeClaudeCenter } from '../daemon/wake-center.mjs'
+import { agentAccountChoices, recordWakeClaudeCenter, resolveWakeClaudeCenter } from '../daemon/wake-center.mjs'
 import { createRestart } from '../daemon/restart-core.mjs'
 import { readAppSurface } from '../daemon/app-surface.mjs'
 import { WebSocket } from 'ws'
@@ -573,6 +573,7 @@ jsonlIngestor = createJsonlIngestor({
   museHistoryFile: MUSE_HISTORY_FILE,
   projectsDir: PROJECTS_DIR,
   jsonlTranscriptRoots: daemonSpawnConfig.jsonlTranscriptRoots,
+  accounts: daemonSpawnConfig.accounts,
   daemonDir: path.dirname(fileURLToPath(import.meta.url)),
   log,
   sendMsg,
@@ -2365,7 +2366,7 @@ async function rpcWake(params = {}, { cause = 'unstated' } = {}) {
   // looking for a flag they have no way to read.
   const retired = retiredRefusal(facts, identifier)
   if (retired) throw retired
-  const claudeCenter = resolveWakeClaudeCenter({ facts, requestedCenter: params.claudeCenter })
+  const claudeCenter = resolveWakeClaudeCenter({ facts, requestedCenter: params.claudeCenter, accounts: loadDaemonLaunchConfig().accounts })
   if (claudeCenter !== undefined && await mintProcessAlive(facts)) {
     throw new Error(`wake refused for "${facts.friendlyName}": the existing runtime is still alive; hibernate it before selecting an account`)
   }
@@ -2548,6 +2549,12 @@ machineRpc.register({
   'mint': rpcMint,
   'wake': params => rpcWake(params, { cause: `server request${params?.fleet_operation?.sender ? ` from ${params.fleet_operation.sender}` : ''}` }),
   'app-surface': () => readAppSurface(),
+  'agent-accounts': params => {
+    const identifier = params.fleet_id || params.fleetId
+    const facts = mintStore.resolve(identifier)
+    if (!facts) return { ok: false, error: `no mint row for ${identifier} on ${MACHINE_ID}:${ACTIVE_ENV}` }
+    return agentAccountChoices({ facts, accounts: loadDaemonLaunchConfig().accounts })
+  },
   ...localArtifacts.handlers,
   'mirror-shadow-ref': shadowMirror.mirrorShadowRef,
   'project-git-remote': ({ project, operation, ...params }) => sourceSync.remoteOperation(project, operation, params),

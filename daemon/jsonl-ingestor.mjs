@@ -7,6 +7,7 @@ import path from 'path'
 import { ledgerSessionId, tailLedgerSessionInput } from '../agent-runtime/ledger-session-tail.mjs'
 import { codexRolloutIsTopLevel } from '../agent-runtime/resolve-transcript.mjs'
 import { agentConfigDirForSessionPath, resolveClaudeSessionBase } from '../agent-launch/resume.mjs'
+import { claudeAccountConfigRoots } from '../agent-launch/claude-center.mjs'
 import { harnessFactsToEnvelope } from '../agent-runtime/codex-activity.mjs'
 import {
   ACTIVITY_HEALTH_BOUNDARIES,
@@ -394,6 +395,8 @@ export function createJsonlIngestor({
   selectAgentKind,
   harnessAdapters,
   jsonlTranscriptRoots = null,
+  // daemon.yaml's `accounts:`; each Claude account's config root holds lanes.
+  accounts,
   permissionLedger,
   bufferActivity,
   bufferHistoricalActivity = bufferActivity,
@@ -959,13 +962,12 @@ export function createJsonlIngestor({
     if (configuredTranscriptRoots !== null) return configuredTranscriptRoots
     // Lanes launch codex with CODEX_HOME=<agentConfigDir>/codex and claude
     // with CLAUDE_CONFIG_DIR=<agentConfigDir>/claude (agent-launch/index.mjs),
-    // where a lane is ~/.tlda/configs/<lane> or its Team-center copy
-    // ~/.tlda/configs-team/<lane> (agent-launch/claude-center.mjs). Their
-    // sessions, and the native subagent transcripts beside them, live outside
-    // the default roots, so scan the existing lane roots too.
+    // where a lane is <configRoot>/<lane> under one of the accounts' config
+    // roots (agent-launch/claude-center.mjs). Their sessions, and the native
+    // subagent transcripts beside them, live outside the default roots, so
+    // scan the existing lane roots too.
     const laneRoots = []
-    for (const center of ['configs', 'configs-team']) {
-      const lanesBase = path.join(os.homedir(), '.tlda', center)
+    for (const lanesBase of claudeAccountConfigRoots({ accounts })) {
       let lanes = []
       try { lanes = fs.readdirSync(lanesBase) } catch { continue } // no lanes for this center
       for (const lane of lanes) {
@@ -1160,6 +1162,7 @@ export function createJsonlIngestor({
       try {
         const { found } = resolveSessionBase(agent.session_id, {
           configuredAgentConfigDir: agentConfigDirForSessionPath(agent.session_path),
+          accounts,
         })
         const recoveredPath = found?.sessionPath
         if (!recoveredPath || path.basename(recoveredPath) !== `${agent.session_id}.jsonl`

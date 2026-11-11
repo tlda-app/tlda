@@ -38,7 +38,7 @@ export function resolveWakeModelOverride({ facts, requestedModel, config, resolv
   if (modelSpec.harness !== 'claude' || !modelSpec.available || !modelSpec.verified) {
     throw refuse(`model "${requestedModel}" is not an available, verified Claude-native model`)
   }
-  const resolved = resolveSessionBase(facts.sessionId, { configuredAgentConfigDir: config?.agentConfigDir || null })
+  const resolved = resolveSessionBase(facts.sessionId, { configuredAgentConfigDir: config?.agentConfigDir || null, accounts: config?.accounts })
   let samePath = false
   try {
     samePath = !!resolved?.found?.sessionPath && realpathSync(resolved.found.sessionPath) === realpathSync(facts.sessionPath)

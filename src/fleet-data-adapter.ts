@@ -1258,6 +1258,7 @@ export const updateOptimisticEvent = _updateOptimisticEvent
 export const removeOptimisticEvent = _removeOptimisticEvent
 export const reconcileOptimistic = _reconcileOptimistic
 export const fleetEphemeral = _fleetEphemeral
+export const fleetDurable = _fleetDurable
 export { receiveFilterEvents, resolveFilter }
 
 const BADGE_FILTER_WINDOW = 1

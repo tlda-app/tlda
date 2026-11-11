@@ -2458,7 +2458,8 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   opacity: var(--fleet-agents-content-active);
 }
 .fleet-agents-shape .fleet-agents-metadata-chip[data-kind="model"],
-.fleet-agents-shape .fleet-agents-metadata-chip[data-kind="option"] {
+.fleet-agents-shape .fleet-agents-metadata-chip[data-kind="option"],
+.fleet-agents-shape .fleet-agents-metadata-chip[data-kind="account"] {
   background: rgba(122, 158, 200, 0.12);
   border-color: rgba(122, 158, 200, 0.22);
 }
@@ -2491,6 +2492,21 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
 .fleet-agents-shape .fleet-agents-metadata-chip[data-kind="subscription"] .fleet-agents-metadata-glyph {
   color: rgba(var(--subscription-tone), 0.9);
   opacity: var(--fleet-agents-content-full);
+}
+/* Another account the agent can move to: the account chip, as a button, at
+   rest until hovered; armed (one press made) it shows at full strength. */
+.fleet-agents-shape .fleet-agents-account-choice {
+  font: inherit;
+  cursor: pointer;
+  opacity: var(--fleet-agents-content-dormant);
+}
+.fleet-agents-shape .fleet-agents-account-choice:hover,
+.fleet-agents-shape .fleet-agents-account-choice[data-armed="true"] {
+  opacity: var(--fleet-agents-content-full);
+}
+.fleet-agents-shape .fleet-agents-account-choice:disabled {
+  cursor: not-allowed;
+  text-decoration: line-through;
 }
 .fleet-agents-shape .fleet-agents-metadata-chip[data-kind="activity"] {
   color: #d79a62;

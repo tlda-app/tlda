@@ -115,7 +115,12 @@ function centerTrees() {
   const maxLane = path.join(home, '.tlda', 'configs', 'app')
   const teamLane = path.join(home, '.tlda', 'configs-team', 'app')
   for (const lane of [maxLane, teamLane]) fs.mkdirSync(path.join(lane, 'claude', 'projects', '-workspace-project'), { recursive: true })
-  return { home, maxLane, teamLane }
+  // The two accounts as daemon.yaml declares them, rooted in this home.
+  const accounts = { claude: { default: 'max', values: {
+    max: { configRoot: path.join(home, '.tlda', 'configs'), token: path.join(home, 'max-token') },
+    team: { configRoot: path.join(home, '.tlda', 'configs-team'), token: path.join(home, 'team-token') },
+  } } }
+  return { home, maxLane, teamLane, accounts }
 }
 
 function writeCenterSession(lane, sessionId) {
@@ -125,9 +130,9 @@ function writeCenterSession(lane, sessionId) {
 }
 
 test('a session in the team counterpart tree is found from the max lane config', () => {
-  const { maxLane, teamLane } = centerTrees()
+  const { maxLane, teamLane, accounts } = centerTrees()
   const sessionPath = writeCenterSession(teamLane, SID)
-  const { found, searched } = resolveClaudeSessionBase(SID, { configuredAgentConfigDir: maxLane, defaultBase: makeBase().projects })
+  const { found, searched } = resolveClaudeSessionBase(SID, { configuredAgentConfigDir: maxLane, defaultBase: makeBase().projects, accounts })
   assert.ok(found)
   assert.equal(found.kind, 'bundle')
   assert.equal(found.agentConfigDir, teamLane)
@@ -136,11 +141,11 @@ test('a session in the team counterpart tree is found from the max lane config',
 })
 
 test('findClaudeSession finds a team-tree session from the max projects base', () => {
-  const { maxLane, teamLane } = centerTrees()
+  const { maxLane, teamLane, accounts } = centerTrees()
   writeCenterSession(teamLane, SID)
   const found = findClaudeSession(
     { id: 'fleet:example', session_id: SID },
-    { projectsBase: path.join(maxLane, 'claude', 'projects') },
+    { projectsBase: path.join(maxLane, 'claude', 'projects'), accounts },
   )
   assert.ok(found)
   assert.equal(found.sessionId, SID)

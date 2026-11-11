@@ -11100,6 +11100,64 @@ async function dispatchFleetWsMessage(ws, msg) {
     return
   }
 
+  // ---- agent-accounts / move-account ----
+  // The account an agent bills to. The owning daemon answers which accounts it
+  // can launch this agent on; a move is the restart above with the account
+  // passed to the wake, so the agent keeps its conversation and identity. The
+  // choice is checked against the daemon's list before the kill, so a refused
+  // account never leaves the agent hibernated.
+  if (type === 'agent-accounts' || type === 'move-account') {
+    const { agent: agentQuery } = msg
+    const agent = await fleetStore.findAgent(agentQuery)
+    if (!agent) { error('agent not found'); return }
+    if (agent.human) { error('a human has no account to move'); return }
+    if (agent.dead) { error('agent is dead; reanimate it instead'); return }
+    const { seat, error: seatError } = await agentRouteOrError(agent)
+    if (!seat) { error(seatError); return }
+    const ownerDaemon = daemonConnections.get(seat.daemon_key)
+    if (!ownerDaemon || ownerDaemon.readyState !== 1) {
+      error(`No fleet-daemon connected for ${seat.daemon_key}`)
+      return
+    }
+    try {
+      const choices = await sendDaemonDurable(seat.daemon_key, 'agent-accounts', { fleet_id: agent.id })
+      if (type === 'agent-accounts') { reply({ agent: agent.friendly_name || agent.id, ...choices }); return }
+      const account = typeof msg.account === 'string' ? msg.account : ''
+      const choice = (choices?.accounts || []).find(row => row.name === account)
+      if (!choice) {
+        error(`${agent.friendly_name || agent.id} cannot move to account "${account}": ${choices?.reason || `${seat.daemon_key} offers ${(choices?.accounts || []).map(row => row.name).join(', ') || 'no accounts'}`}`)
+        return
+      }
+      if (!choice.available) { error(`account "${account}" is unavailable on ${seat.daemon_key}: ${choice.reason}`); return }
+      if (choices.current === account) { reply({ ok: true, agent: agent.friendly_name || agent.id, account, action: 'unchanged' }); return }
+      await sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat))
+      const result = await runWakeRouteLifecycle({
+        agentId: agent.id,
+        agent,
+        daemonKey: seat.daemon_key,
+        ownerDaemon,
+        wakeParams: { claudeCenter: account },
+        sendDaemonDurable,
+        rpcOptions: wakeRpcOptions(),
+        appendControlTrace: (event) => controlPlaneTraces.append(event),
+        getAgentDaemonRoute: (id) => fleetStore.getAgentDaemonRoute(id),
+        insertWakeLifecycleEvent: async () => {
+          await fleetStore.insertEventRecord({
+            type: 'lifecycle',
+            timestamp: new Date().toISOString(),
+            from: agent.id,
+            to: agent.id,
+            text: `Moved to account ${account}`,
+            unread: false,
+          }, { notify: false })
+        },
+      })
+      broadcastState()
+      reply({ ok: true, agent: agent.friendly_name || agent.id, account, action: result.action })
+    } catch (e) { error(e.message) }
+    return
+  }
+
   // ---- interrupt ----
   if (type === 'interrupt') {
     const { agent: agentQuery } = msg

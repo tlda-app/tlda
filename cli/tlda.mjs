@@ -5799,7 +5799,7 @@ export async function runFleetSpawn(spawnArgs, {
   const explicitCenterArg = hasRawFlag(spawnArgs, 'center') ? flagFromRaw(spawnArgs, 'center') : undefined
   if (explicitCenterArg !== undefined) {
     const { validateClaudeCenter } = await import('../agent-launch/claude-center.mjs')
-    validateClaudeCenter(explicitCenterArg)
+    validateClaudeCenter(explicitCenterArg, { accounts: readDaemonConfig(defaultDaemonConfigPath(configDir)).accounts })
     if (spawnMode !== 'respawn') throw new Error('--center is supported only by agent wake')
   }
   // A warned option value is available and still launches; choosing it prints
@@ -6834,7 +6834,7 @@ Usage:
   tlda agent mint <name> [--model model] [--cwd path] [--permissions <profile>]
   tlda agent enlist --kind <codex|claude> <session-id> [name] [--permissions <profile>]
   tlda agent message <agent> <text>    break-glass; this machine only, see below
-  tlda agent wake <agent> [--model model] [--permissions <profile>] [--center max|team]
+  tlda agent wake <agent> [--model model] [--permissions <profile>] [--center <account>]
   tlda agent reanimate <agent>
   tlda agent move <agent> [name@][box:]env
   tlda agent set-mint-machine <agent-or-user> <machine>
@@ -6853,8 +6853,9 @@ For an existing Claude session, wake --model may explicitly select another confi
 Claude-native model for that launch, preserving the session and durable grant. Hibernate
 the old runtime first. Without an override, wake replays the saved model recipe.
 For an existing Claude session, wake --center selects and saves that agent's account
-after a successful resume. Hibernate the old runtime first. Without --center, wake
-uses the saved account selection, or the global selector if none was saved.
+after a successful resume; the accounts are daemon.yaml's accounts.claude. Hibernate the
+old runtime first. Without --center, wake uses the saved account selection, or the
+configured default if none was saved.
 
 message is BREAK-GLASS and does two things, one of which does not work yet:
   It DOES reach an agent on this machine when the server is unreachable, because it
