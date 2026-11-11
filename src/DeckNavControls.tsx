@@ -39,6 +39,14 @@ const disabledBtnStyle: CSSProperties = {
   cursor: 'default',
 }
 
+/** A button laid out by the forward cluster's row rather than placed on its own. */
+const inCluster: CSSProperties = { position: 'static', top: 'auto', transform: 'none' }
+/** >|: glyph close beside >, hit zone running to the screen edge. */
+const edgeButton: CSSProperties = {
+  width: 'auto', justifyContent: 'flex-start', paddingLeft: 0,
+  paddingRight: 'max(12px, calc(env(safe-area-inset-right) + 12px))',
+}
+
 // Buttons stop pointer/touch propagation (the chrome convention --
 // RecognizeButton, DocumentPanel buttons): tldraw does not ignore button
 // targets, so without this an arrow tap under the pen tool would start a
@@ -87,41 +95,46 @@ export function DeckNavControls({ currentSlide, totalSlides, fragment, onPrevSli
       {currentSlide + 1} / {totalSlides}
       {counterNote}
     </span>
-    {hasPrevFragment && (
+    {/* The forward cluster reads as one control, Skip's "< 3/4 > >|": the
+        fragment count sits between its two arrows, and >| is close beside >.
+        > keeps a full finger target; >| is rare, so it is narrow on the >
+        side and its hit zone runs out to the screen edge instead. Slots are
+        reserved, so > does not move between slides with and without
+        fragments. */}
+    <div className="slides-nav-cluster">
       <button
         className="slides-nav-button slides-nav-button--prev-fragment"
-        style={{ ...btnStyle, right: 'max(116px, calc(env(safe-area-inset-right) + 116px))' }}
+        style={{ ...btnStyle, ...inCluster, visibility: hasPrevFragment ? 'visible' : 'hidden' }}
         onClick={onPrevFragment}
         {...swallow}
+        disabled={!hasPrevFragment}
         aria-label="Previous fragment"
       >
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <polyline points="15 18 9 12 15 6" />
         </svg>
       </button>
-    )}
-    <button
-      className="slides-nav-button slides-nav-button--next"
-      style={{ ...(advanceDisabled ? disabledBtnStyle : btnStyle), right: hasFragments
-        ? 'max(64px, calc(env(safe-area-inset-right) + 64px))'
-        : 'max(54px, calc(env(safe-area-inset-right) + 54px))' }}
-      onClick={onAdvance}
-      {...swallow}
-      disabled={advanceDisabled}
-      aria-label="Advance"
-    >
-      {hasFragments && <span className="slides-fragment-counter">{fragment.current} / {fragment.total}</span>}
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <polyline points="9 6 15 12 9 18" />
-      </svg>
-    </button>
-    {hasFragments && (
+      <span className="slides-fragment-counter" style={{ visibility: hasFragments ? 'visible' : 'hidden' }}>
+        {hasFragments ? `${fragment.current} / ${fragment.total}` : '0 / 0'}
+      </span>
+      <button
+        className="slides-nav-button slides-nav-button--next"
+        style={{ ...(advanceDisabled ? disabledBtnStyle : btnStyle), ...inCluster }}
+        onClick={onAdvance}
+        {...swallow}
+        disabled={advanceDisabled}
+        aria-label="Advance"
+      >
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <polyline points="9 6 15 12 9 18" />
+        </svg>
+      </button>
       <button
         className="slides-nav-button slides-nav-button--next-slide"
-        style={{ ...(isLastSlide ? disabledBtnStyle : btnStyle), right: 'max(12px, calc(env(safe-area-inset-right) + 12px))' }}
+        style={{ ...(isLastSlide ? disabledBtnStyle : btnStyle), ...inCluster, ...edgeButton, visibility: hasFragments ? 'visible' : 'hidden' }}
         onClick={onNextSlide}
         {...swallow}
-        disabled={isLastSlide}
+        disabled={isLastSlide || !hasFragments}
         aria-label="Next slide"
       >
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -129,7 +142,7 @@ export function DeckNavControls({ currentSlide, totalSlides, fragment, onPrevSli
           <line x1="17" y1="6" x2="17" y2="18" />
         </svg>
       </button>
-    )}
+    </div>
     <style>{DECK_NAV_CSS}</style>
   </>
 }
@@ -161,12 +174,22 @@ const DECK_NAV_CSS = `
     font-variant-numeric: tabular-nums;
     opacity: var(--ui-tone-dormant, 0.2);
   }
+  .slides-nav-cluster {
+    position: fixed;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    pointer-events: none;
+  }
   .slides-fragment-counter {
-    position: absolute;
-    right: 34px;
     white-space: nowrap;
     font-size: 10px;
     font-variant-numeric: tabular-nums;
+    color: var(--tl-color-text);
+    opacity: 0.14;
+    pointer-events: none;
   }
   .tl-theme__dark .slides-navigator {
     color: #e0e0e0 !important;
@@ -180,8 +203,10 @@ const DECK_NAV_CSS = `
   }
   @media (max-width: 900px), (pointer: coarse) {
     .slides-nav-button {
-      width: 44px !important;
       height: 84px !important;
+    }
+    .slides-nav-button:not(.slides-nav-button--next-slide) {
+      width: 44px !important;
     }
   }
 `
