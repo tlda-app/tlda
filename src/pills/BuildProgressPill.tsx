@@ -2,6 +2,12 @@ import { useWorkshopEffects } from '../workshopEffects'
 import { STORE_HTTP } from '../activeConfig'
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useEditor } from 'tldraw'
+import type { TLShapeId } from 'tldraw'
+import { showBuildErrorInReferenceDocviews } from '../docviewReference'
+import type { BuildError } from '../useYjsSync'
+import { splitErrorMessage } from './build-error-message.mjs'
+import { agoLabel, buildListModel } from './build-list-model.mjs'
+import type { ListedProject } from './build-list-model.mjs'
 import { onBuildProgressSignal, onBuildQueueSignal } from '../useYjsSync'
 import { getSignalReplayMs } from '../../shared/signals.ts'
 import type { SvgDocument } from '../svgDocumentLoader'
@@ -41,6 +47,33 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   const [rawLine, setRawLine] = useState<string | null>(null)
   const [showQueue, setShowQueue] = useState(false)
   const queuePanelRef = useRef<HTMLDivElement>(null)
+  const [projects, setProjects] = useState<ListedProject[]>([])
+  const [errors, setErrors] = useState<BuildError[]>([])
+  const [folded, setFolded] = useState<Record<string, boolean>>({})
+
+  // This project's current errors, from the doc-version sentinel BuildErrorPill
+  // reads; each names the document root it belongs to.
+  useEffect(() => {
+    const read = (): BuildError[] => {
+      const sentinel = editor.store.get('shape:doc-version--sentinel' as TLShapeId)
+      const json = (sentinel?.props as { errorsJson?: string } | undefined)?.errorsJson
+      if (!json) return []
+      try { const parsed = JSON.parse(json); return Array.isArray(parsed) ? parsed : [] } catch { return [] }
+    }
+    setErrors(read())
+    return editor.store.listen(() => setErrors(read()), { scope: 'all' })
+  }, [editor])
+
+  // Every project's last build, read when the list opens.
+  useEffect(() => {
+    if (!showQueue) return
+    let live = true
+    fetch(`${STORE_HTTP}/api/projects`)
+      .then(response => (response.ok ? response.json() : null))
+      .then(body => { if (live && Array.isArray(body?.projects)) setProjects(body.projects) })
+      .catch(() => {})
+    return () => { live = false }
+  }, [showQueue])
 
   useEffect(() => {
     const read = () => {
@@ -175,6 +208,13 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   if (!label) return null
 
   const sections = queueDetailSections({ current: queue.current, last: queue.last })
+  const list = buildListModel({ projectName: document.name, projects, errors, building: queue.current != null })
+  const group = (key: string, title: string, count: number) => (
+    <button className="fleet-agents-group" aria-expanded={!folded[key]}
+      onClick={() => setFolded(state => ({ ...state, [key]: !state[key] }))}>
+      {folded[key] ? '▸' : '▾'} {title} ({count})
+    </button>
+  )
 
   return (
     <>
@@ -186,13 +226,31 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
       >
         {label}
       </span>
-      {showQueue && sections && (
+      {showQueue && (
         <div
-          className="build-queue-panel"
+          className="build-queue-panel build-list-panel"
           ref={queuePanelRef}
           onPointerDown={e => e.stopPropagation()}
         >
-          {hasQueue && <>
+          {group('this', 'This Project', list.thisProject.documents.length)}
+          {!folded.this && list.thisProject.documents.map(row => {
+            const located = row.errors.find(error => error.line != null)
+            return (
+              <div key={row.key} className={`build-list-row ${row.state}`}>
+                <div
+                  className={'build-list-row-main' + (located ? ' clickable' : '')}
+                  title={row.path}
+                  onClick={located ? () => { void showBuildErrorInReferenceDocviews(editor, document.name, located) } : undefined}
+                >
+                  <span className="build-list-col-name">{row.label}</span>
+                  <span className="build-list-col-state">{row.state}</span>
+                  <span className="build-list-col-detail">{row.errors.length ? splitErrorMessage(row.errors[0].message).head : ''}</span>
+                  <span className="build-list-col-seen">{agoLabel(row.at)}</span>
+                </div>
+              </div>
+            )
+          })}
+          {!folded.this && sections && hasQueue && <>
           <div className="build-queue-section">Now</div>
           {sections.now.lines.map((line, i) => (
             <div key={`now-${i}`} className="build-queue-item">{line}</div>
@@ -206,21 +264,32 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
             <div key={`last-${i}`} className="build-queue-item">{line}</div>
           ))}
           </>}
-          {rawLine && (
+          {!folded.this && rawLine && (
             <>
               <div className="build-queue-section">Latest compiler output</div>
               <div className="build-queue-item diagnostic">{rawLine}</div>
             </>
           )}
-          {buildCard && (
+          {!folded.this && buildCard && (
             <>
               <div className="build-queue-section">Latest recorded build card · {new Date(buildCard.timestamp).toLocaleString()}</div>
               <div className="build-queue-item">{buildCard.markdown}</div>
             </>
           )}
-          <div className="build-queue-item">
+          {!folded.this && <div className="build-queue-item">
             <a href={projectBuildLogUrl(document.name)} target="_blank" rel="noopener noreferrer">Current project build log and status (JSON)</a>
-          </div>
+          </div>}
+          {group('others', 'Other projects', list.others.length)}
+          {!folded.others && list.others.map(row => (
+            <div key={row.key} className={`build-list-row ${row.state}`}>
+              <div className="build-list-row-main" title={row.documents.join(', ')}>
+                <span className="build-list-col-name">{row.label}</span>
+                <span className="build-list-col-state">{row.state}</span>
+                <span className="build-list-col-detail">{row.documents.join(', ')}</span>
+                <span className="build-list-col-seen">{agoLabel(row.at)}</span>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </>

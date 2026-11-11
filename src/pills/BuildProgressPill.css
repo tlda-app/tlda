@@ -70,3 +70,65 @@ html[data-theme="dark"] .build-queue-item {
 html[data-theme="dark"] .build-queue-item.diagnostic {
   color: rgba(255, 255, 255, 0.3);
 }
+
+/* The build list: grouped like the Agents panel (its .fleet-agents-group fold
+   button, its 24px rows with name, detail and a right-aligned age). */
+.build-list-panel {
+  min-width: 320px;
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 11px;
+  color: #444;
+}
+.build-list-panel .fleet-agents-group {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  text-align: left;
+  font: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font-size: 10px;
+  color: rgba(0, 0, 0, 0.45);
+}
+.build-list-row-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 8px 0 18px;
+}
+.build-list-row-main.clickable { cursor: pointer; }
+.build-list-row-main:hover { background: rgba(100, 140, 255, 0.05); }
+.build-list-col-name {
+  flex-shrink: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.build-list-col-state {
+  flex-shrink: 0;
+  width: 52px;
+  font-size: 10px;
+  opacity: 0.6;
+}
+.build-list-row.failed .build-list-col-state { color: var(--red, #d9342b); opacity: 1; }
+.build-list-col-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  opacity: 0.6;
+}
+.build-list-col-seen {
+  width: 32px;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 10px;
+  opacity: 0.45;
+}
+html[data-theme="dark"] .build-list-panel { color: #bbb; }
+html[data-theme="dark"] .build-list-panel .fleet-agents-group { color: rgba(255, 255, 255, 0.4); }
