@@ -202,6 +202,29 @@ test('a reloaded deck is brought to where it was while hidden, and revealed only
   } finally { s.close() }
 })
 
+test('a reader step on the visible frame while the replacement settles is where the replacement is revealed', async () => {
+  const s = addressedSetup()
+  try {
+    const first = s.controller.setUrl('/same-document?_tldaReload=1'); const old = s.host.lastElementChild as HTMLIFrameElement
+    old.dispatchEvent(new s.dom.window.Event('load')); await first
+    const second = s.controller.setUrl('/same-document?_tldaReload=2'); const next = s.host.lastElementChild as HTMLIFrameElement
+    s.watch(next)
+    next.dispatchEvent(new s.dom.window.Event('load'))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.deepEqual(s.sent.at(-1), { type: 'tlda-fragment-goto', indexh: 3, indexv: 1, current: 2 }, 'settling at the place read when it loaded')
+    // The reader steps the visible frame back one step meanwhile; the deck shape records it.
+    s.want.current = 1
+    s.report(next, { indexh: 3, indexv: 1, current: 2 })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(next.style.visibility, 'hidden', 'not revealed at the stale place')
+    assert.deepEqual(s.sent.at(-1), { type: 'tlda-fragment-goto', indexh: 3, indexv: 1, current: 1 }, 'settling again where the reader is now')
+    s.report(next, { indexh: 3, indexv: 1, current: 1 })
+    await second
+    assert.equal(next.style.visibility, '')
+    assert.equal(s.controller.getFrame(), next)
+  } finally { s.close() }
+})
+
 test('a replacement that never reports its address is still revealed after the bound', async () => {
   const s = addressedSetup(60)
   try {

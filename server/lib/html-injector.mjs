@@ -3797,7 +3797,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     }
 
     // Report fragment state to parent (for SlidesNavigator)
-    function reportFragmentState(requestId) {
+    function reportFragmentState(requestId, cause) {
       if (window.parent === window) return;
       var slide = Reveal.getCurrentSlide();
       if (!slide) return;
@@ -3888,6 +3888,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       window.parent.postMessage({
         type: 'tlda-fragment-state',
         requestId: typeof requestId === 'string' ? requestId : null,
+        // The command whose carrying out sent this report: the one it answers,
+        // or the one running when Reveal fired the event it reports.
+        cause: typeof cause === 'string' ? cause : typeof requestId === 'string' ? requestId : null,
         shapeId: shapeId,
         indexh: at.h,
         indexv: at.v || 0,
@@ -4047,7 +4050,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 
     // Report initial fragment state
     setTimeout(reportSlideBackground, 50);
-    setTimeout(reportFragmentState, 200);
+    // A frame's first report says it is a load, not a reader's step: a parent
+    // that stepped the old frame (a slide hover) must not take it for one.
+    setTimeout(function() { reportFragmentState(null, 'tlda-frame-load'); }, 200);
     setTimeout(reportSlideHeight, 200);
     setTimeout(reportSlideHeight, 800);
     setTimeout(reportSlideHeight, 2000);

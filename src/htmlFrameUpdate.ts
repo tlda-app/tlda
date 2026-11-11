@@ -5,7 +5,12 @@ export type FrameAddress = { indexh: number; indexv: number; current: number }
 
 /** One live frame, and at most one replacement being prepared behind it. */
 export function createHtmlFrameController(host: HTMLElement, options: {
-  onCommit: (frame: HTMLIFrameElement) => void
+  /**
+   * A frame is now the visible one. `swapped`: this load was the controller's
+   * swap, which took a place from the outgoing frame and settled the frame
+   * there, confirmed or not (settling is bounded and reveals regardless).
+   */
+  onCommit: (frame: HTMLIFrameElement, swapped: boolean) => void
   onError: (url: string, error: string) => void
   isFailed: (frame: HTMLIFrameElement) => boolean
   /**
@@ -103,10 +108,20 @@ export function createHtmlFrameController(host: HTMLElement, options: {
       if (options.isFailed(frame)) throw new Error('The server returned an error document')
       try { await frame.contentDocument?.fonts?.ready } catch { /* Cross-origin documents cannot expose readiness details. */ }
       if (!isCurrent()) return
-      const want = active ? options.address?.(url) ?? null : null
-      if (want) {
+      const first = active ? options.address?.(url) ?? null : null
+      let want = first && { ...first }
+      const swapped = !!want
+      // The visible frame stays usable while this one settles. Reveal only
+      // once the place read from the visible frame is the place this one was
+      // settled at; if the reader moved meanwhile, settle again where they
+      // are now. While they keep moving, the visible frame stays, which is
+      // where they are. The last read and the reveal below run in one task.
+      while (want) {
         await settleAt(frame, want)
         if (!isCurrent()) return
+        const now = options.address?.(url) ?? null
+        if (!now || (now.indexh === want.indexh && now.indexv === want.indexv && now.current === want.current)) break
+        want = { ...now }
       }
       const previous = active
       frame.style.visibility = ''
@@ -118,7 +133,7 @@ export function createHtmlFrameController(host: HTMLElement, options: {
       // of "the shape's frame" during commit and the replay below sees only
       // the new frame, not the old one that precedes it in document order.
       previous?.remove()
-      options.onCommit(frame)
+      options.onCommit(frame, swapped)
       const startupReports = [...reports.values()]
       reports.clear()
       for (const event of startupReports) view?.dispatchEvent(event)
@@ -126,7 +141,7 @@ export function createHtmlFrameController(host: HTMLElement, options: {
       try { frame.contentWindow?.postMessage({ type: 'tlda-request-figures' }, '*') } catch { /* Optional refresh must not reject a loaded page. */ }
       frame.addEventListener('load', () => {
         if (disposed || active !== frame) return
-        options.onCommit(frame)
+        options.onCommit(frame, false)
       })
     } catch (error) {
       if (isCurrent()) {
@@ -134,7 +149,7 @@ export function createHtmlFrameController(host: HTMLElement, options: {
           // Initial opens retain the existing named error-placeholder path.
           active = frame
           staging = null
-          options.onCommit(frame)
+          options.onCommit(frame, false)
         } else {
           discardStaging()
           options.onError(url, String(error))

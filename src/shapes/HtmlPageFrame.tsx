@@ -6,7 +6,7 @@ export function HtmlPageFrame({ url, title, active, frameRef, onCommit, onError,
   title: string
   active: boolean
   frameRef: MutableRefObject<HTMLIFrameElement | null>
-  onCommit: () => void
+  onCommit: (swapped: boolean) => void
   onError: (url: string, error: string) => void
   onDispose: (frame: HTMLIFrameElement) => void
   isFailed: (frame: HTMLIFrameElement) => boolean
@@ -20,11 +20,11 @@ export function HtmlPageFrame({ url, title, active, frameRef, onCommit, onError,
     const instance = createHtmlFrameController(host.current!, {
       isFailed: frame => latest.current.isFailed(frame),
       address: nextUrl => latest.current.address?.(nextUrl) ?? null,
-      onCommit: (frame) => {
+      onCommit: (frame, swapped) => {
         frame.title = latest.current.title
         frame.style.pointerEvents = latest.current.active ? 'auto' : 'none'
         latest.current.frameRef.current = frame
-        latest.current.onCommit()
+        latest.current.onCommit(swapped)
       },
       onError: (failedUrl, error) => latest.current.onError(failedUrl, error),
     })

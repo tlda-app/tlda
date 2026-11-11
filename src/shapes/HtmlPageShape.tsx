@@ -18,7 +18,7 @@ import { isClassroomDocumentWorkspace } from '../classroom/classroomDocumentWork
 import { isClassroomSurface } from '../classroom/classroomSurface'
 import { presentationLocationMatchesPage, presentationRoute } from '../presentationRoute'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
-import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, isSameDocumentReload, htmlPageReloadUrl, withoutReloadToken } from '../html-page-navigation-helpers'
+import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, htmlPageReloadUrl } from '../html-page-navigation-helpers'
 import { isMyFleetShape } from './fleet-ownership'
 import { isDocumentPageShape } from './document-pages'
 import { staleFigureShapeIds } from './figureReportInvalidation'
@@ -36,6 +36,7 @@ import { PDF_HEIGHT } from '../layoutConstants'
 import { deckLayout, deckArrangementOptions, DECK_FRAME_OUTSET, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
 import { deckArrangementLevel, deckArrangementPresented, pageOrArrangementNearViewport } from '../loaders/deckWriting'
 import { holdDeckStill } from '../deckCameraHold'
+import { deckReloadAddress, noteDeckFragmentReport, noteDeckFrameLoaded } from '../deckFramePlace'
 import { isDeckNavActive, postDeckNavActive, slideIframe } from '../deckNavHandshake'
 import { clearHtmlTextSelection, recordHtmlTextSelection } from '../htmlSelection'
 import { attachRglFigureSync } from '../rglFigureSync'
@@ -217,23 +218,6 @@ export const htmlScrollyRegions = new Map<string, ScrollyRegion[]>()
 // re-reported, which is what used to leave them painting stale figures.
 const htmlFigureKeys = new Map<string, string>()
 
-// Last fragment step reported per deck shape, with the slide it was on.
-// A deck reload rewrites only `_tldaReload`: the slide address survives, but
-// which frame of the slide is showing does not, so the restored document
-// snaps back to frame zero and the picture on screen changes under the
-// presenter with no user action. The reported step rides here across the
-// reload and is re-applied once the fresh document reports in.
-//
-// Both books live at module scope, not in component refs: the reload path can
-// remount the shape component (fresh refs would forget the token history and
-// the restore would never fire — measured) and the module maps are this
-// file's own idiom for per-shape bridge state.
-const htmlFragmentStates = new Map<string, { step: number; indexh: number; indexv: number }>()
-const htmlLastLoads = new Map<string, { token: string | null; document: string }>()
-const htmlFragmentRestores = new Map<string, boolean>()
-// Where each deck frame last reported being, for bringing a reloaded copy there before it is shown.
-const htmlFrameAddresses = new Map<string, { indexh: number; indexv: number; current: number }>()
-const htmlFragmentRestoreTries = new Map<string, number>()
 
 // Post-hydration figure reconcile, called once per document from the
 // synced-remote effect in SvgDocument. Any baseline present now was set by a
@@ -1066,7 +1050,8 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
   const loadFailed = failedForUrl !== null && failedForUrl === shape.props.url
 
   // Also send on iframe load
-  const handleIframeLoad = useCallback(() => {
+  // `swapped`: the load was the frame controller's swap, which placed it itself.
+  const handleIframeLoad = useCallback((swapped = false) => {
     const iframe = iframeRef.current
     if (!iframe?.contentWindow) return
     // A missing file loads "successfully" as far as the frame is concerned:
@@ -1078,15 +1063,10 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
     } else {
       setFailedForUrl(null)
     }
-    // A load whose token moved while the document identity stayed is a reload
-    // of what is already on screen; mark the fragment restore that the next
-    // state report will carry out. A URL naming a different document is a
-    // navigation, not a reload, and must not replay an old step.
-    const src = iframe.getAttribute('src') || shape.props.url || ''
-    const token = src.match(/_tldaReload=(\d+)/)?.[1] || null
-    const prev = htmlLastLoads.get(shape.id)
-    htmlLastLoads.set(shape.id, { token, document: withoutReloadToken(src) })
-    htmlFragmentRestores.set(shape.id, isSameDocumentReload(prev, token, src))
+    // A reload of the document on screen that the controller did not place
+    // gets the reader's step replayed into it (src/deckFramePlace.ts). A URL
+    // naming a different document is a navigation and replays nothing.
+    noteDeckFrameLoaded(shape.id, iframe.contentWindow, iframe.getAttribute('src') || shape.props.url || '', swapped, ownsPageLayoutRef.current)
     // Registers the element AND releases anyone waiting for this document — the
     // reload path needs to know its own navigation finished, not merely that
     // some load happened. A failed load finished too: holding its waiters to
@@ -1645,41 +1625,12 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         return
       }
       if (e.data?.type === 'tlda-fragment-state' && e.data.shapeId === shape.id) {
-        const step = Number(e.data.current) || 0
         const indexh = Number(e.data.indexh) || 0
         const indexv = Number(e.data.indexv) || 0
-        if (ownsPageLayout) htmlFrameAddresses.set(shape.id, { indexh, indexv, current: step })
-        if (step > 0) htmlFragmentStates.set(shape.id, { step, indexh, indexv })
-        // Restore after a same-document reload: the fresh document reports
-        // frame zero even though the presenter was further in. Replay the
-        // app's own fragment-next message — the exact one a live step sends —
-        // until the bridge reports the remembered step back, one step per
-        // report so the replay never outruns the reveal transitions. A report
-        // from a different slide (a pre-init transient, or a live navigation)
-        // doesn't match the remembered address, so nothing replays across
-        // slides; a bounded try count keeps a wedged bridge from looping.
-        if (htmlFragmentRestores.get(shape.id)) {
-          const last = htmlFragmentStates.get(shape.id)
-          if (last && last.indexh === indexh && last.indexv === indexv) {
-            if (last.step > step) {
-              const tries = (htmlFragmentRestoreTries.get(shape.id) || 0) + 1
-              htmlFragmentRestoreTries.set(shape.id, tries)
-              if (tries <= 12) {
-                iframeRef.current?.contentWindow?.postMessage({
-                  type: 'tlda-fragment-next',
-                  indexh,
-                  indexv,
-                }, '*')
-              } else {
-                htmlFragmentRestores.set(shape.id, false)
-                htmlFragmentRestoreTries.set(shape.id, 0)
-              }
-            } else {
-              htmlFragmentRestores.set(shape.id, false)
-              htmlFragmentRestoreTries.set(shape.id, 0)
-            }
-          }
-        }
+        // A remounted frame of the shape's own is sent back to the reader's
+        // place once, on its start-up report (src/deckFramePlace.ts).
+        const back = noteDeckFragmentReport(shape.id, (e.source as Window | null) ?? null, { indexh, indexv, current: Number(e.data.current) || 0 }, ownsPageLayout, typeof e.data.cause === 'string' ? e.data.cause : null)
+        if (back) iframeRef.current?.contentWindow?.postMessage({ type: 'tlda-fragment-goto', ...back }, '*')
         return
       }
       if (e.data?.type === 'tlda-figures' && e.data.shapeId === shape.id) {
@@ -2142,16 +2093,13 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
               url={urlWithParams}
               active={iframePointerActive}
               isFailed={isFailedDocumentLoad}
-              address={nextUrl => {
-                // Only a reload of the document on screen is brought to where it was.
-                const last = htmlLastLoads.get(shape.id)
-                const at = htmlFrameAddresses.get(shape.id)
-                return last && at && last.document === withoutReloadToken(nextUrl) ? at : null
-              }}
-              onCommit={() => {
+              // Only a reload of the document on screen is brought to where
+              // it is, read from the visible frame itself.
+              address={nextUrl => deckReloadAddress(shape.id, iframeRef.current, nextUrl)}
+              onCommit={swapped => {
                 const frame = iframeRef.current
                 if (!frame) return
-                handleIframeLoad()
+                handleIframeLoad(swapped)
                 setFrameEpoch(epoch => epoch + 1)
               }}
               onError={(url, error) => {
