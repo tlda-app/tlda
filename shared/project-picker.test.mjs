@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bookPickerRows, nearestEnclosingProjects, projectPickerRows } from './project-picker.mjs'
+import { bookPickerRows, nearestEnclosingProjects, projectPickerRows, duplicateProjectTitles } from './project-picker.mjs'
 
 test('directory parents use the nearest bound ancestor, never a name or path prefix', () => {
   const bindings = [
@@ -86,16 +86,11 @@ test('with no primary book nothing is reordered, because nothing says which book
   assert.deepEqual(bookPickerRows(projects, parents, undefined), projectPickerRows(projects, parents))
 })
 
-test('explicit course associations keep mint choices under their parent instead of an old book carrier', () => {
-  const collections = [{ owner: 'old-book', primary: true,
-    members: [{ name: 'chapter', state: 'linked' }, { name: 'other-chapter', state: 'linked' }] }]
-  const projects = ['old-book', 'course', 'chapter', 'other-chapter']
-  assert.deepEqual(bookPickerRows(projects, {}, collections, () => true, { chapter: 'course' }), [
-    { project: 'old-book', depth: 0 },
-    { project: 'other-chapter', depth: 1 },
-    { project: 'course', depth: 0 },
-    { project: 'chapter', depth: 1 },
-  ])
+test('duplicate titles show distinct project names without relabeling unique titles', () => {
+  assert.deepEqual([...duplicateProjectTitles([
+    { name: 'old', title: 'Course' }, { name: 'live', title: 'Course' },
+    { name: 'live', title: 'Course' }, { name: 'chapter', title: 'Chapter' },
+  ])], ['Course'])
 })
 
 test('a primary book whose own project is gone still orders its items', () => {

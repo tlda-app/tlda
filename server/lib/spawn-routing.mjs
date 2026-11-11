@@ -1,5 +1,11 @@
 export const SPAWN_MACHINE_PREF_KEY = 'spawn_machine_id'
 
+export function mintableProjects(projects, bindings, route) {
+  const key = `${route.machine_id}:${route.env_name}`
+  const bound = new Set(bindings.filter(binding => binding.daemonKey === key).map(binding => binding.project))
+  return projects.filter(project => !project.archived && bound.has(project.name))
+}
+
 function daemonKey(machineId, envName) {
   return `${machineId}:${envName}`
 }

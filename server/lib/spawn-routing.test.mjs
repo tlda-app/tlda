@@ -1,11 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { resolveSpawnMachine } from './spawn-routing.mjs'
+import { resolveSpawnMachine, mintableProjects } from './spawn-routing.mjs'
 
 const daemonConnections = (entries = [['mini', 'testing'], ['air', 'testing']]) =>
   new Map(entries.map(([machine, env]) => [`${machine}:${env}`, { _machineId: machine, _envName: env }]))
 const noPrefs = { getFleetPref: async () => null }
+
+test('mint choices exclude archived, unbound and other-machine or other-environment projects', () => {
+  const projects = [{ name: 'live' }, { name: 'old', archived: true }, { name: 'unbound' }, { name: 'elsewhere' }, { name: 'other-env' }]
+  const bindings = [
+    { project: 'live', daemonKey: 'one:testing' }, { project: 'old', daemonKey: 'one:testing' },
+    { project: 'elsewhere', daemonKey: 'two:testing' }, { project: 'other-env', daemonKey: 'one:preview' },
+  ]
+  assert.deepEqual(mintableProjects(projects, bindings, { machine_id: 'one', env_name: 'testing' }), [{ name: 'live' }])
+  assert.deepEqual(mintableProjects(projects, bindings, { machine_id: 'two', env_name: 'testing' }), [{ name: 'elsewhere' }])
+})
 
 test('a caller with a route mints to its own machine with two daemons connected', async () => {
   const route = await resolveSpawnMachine({

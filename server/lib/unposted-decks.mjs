@@ -8,11 +8,11 @@
 
 const escape = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 
-/** Deck projects under `parent` whose page the index html does not link. */
-export function unpostedDecks(html, projects, parent) {
+/** Deck projects in the bound `course` checkout whose page the index html does not link. */
+export function unpostedDecks(html, projects, course) {
   const linked = new Set([...String(html).matchAll(/decks\/([A-Za-z0-9._-]+)\.html/g)].map(match => match[1]))
   return projects
-    .filter(project => !project.archived && project.parentProject === parent
+    .filter(project => !project.archived && project.pickerParent === course
       && /^decks\/[^/]+\.qmd$/.test(project.mainFile || '')
       && !linked.has(project.mainFile.slice('decks/'.length, -'.qmd'.length)))
     .sort((a, b) => a.name.localeCompare(b.name))

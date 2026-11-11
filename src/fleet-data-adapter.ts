@@ -1056,21 +1056,36 @@ export async function fetchSharedDocs(): Promise<Array<{ doc: string; title: str
  * changes; this re-fetches `/api/projects` on that event so the spawn form's
  * project list updates without a manual reload.
  */
-export interface FleetProjectChoice { name: string; pickerParent?: string | null; parentProject?: string | null; archived?: boolean }
+export interface FleetProjectChoice { name: string; title?: string; pickerParent?: string | null; archived?: boolean }
 
-export function useFleetProjectChoices(): FleetProjectChoice[] {
+function useFleetProjectListing(mintUserId?: string | null) {
   const [projects, setProjects] = useState<FleetProjectChoice[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const requestId = useRef(0)
 
   const refetch = useCallback(() => {
-    fetch('/api/projects')
-      .then(r => r.ok ? r.json() : { projects: [] })
+    const request = ++requestId.current
+    if (mintUserId !== undefined && !mintUserId) { setProjects([]); setLoading(false); setError(''); return }
+    setLoading(true)
+    setError('')
+    if (mintUserId !== undefined) setProjects([])
+    const query = mintUserId ? `?purpose=mint&user=${encodeURIComponent(mintUserId)}` : ''
+    return fetch(`/api/projects${query}`)
+      .then(async r => {
+        const data = await r.json()
+        if (!r.ok) throw new Error(data.error || `Project list failed (${r.status})`)
+        return data
+      })
       .then((data: any) => {
+        if (request !== requestId.current) return
         const list = Array.isArray(data) ? data : (data.projects || [])
-        setProjects(list.map((p: any) => ({ name: p.name, pickerParent: p.pickerParent, parentProject: p.parentProject, archived: p.archived }))
+        setProjects(list.map((p: any) => ({ name: p.name, title: p.title, pickerParent: p.pickerParent, archived: p.archived }))
           .sort((a: FleetProjectChoice, b: FleetProjectChoice) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
       })
-      .catch(e => console.warn('[fleet] projects fetch failed:', e.message))
-  }, [])
+      .catch(e => { if (request === requestId.current) { setError(e.message); console.warn('[fleet] projects fetch failed:', e.message) } })
+      .finally(() => { if (request === requestId.current) setLoading(false) })
+  }, [mintUserId])
 
   useEffect(() => {
     refetch()
@@ -1080,10 +1095,18 @@ export function useFleetProjectChoices(): FleetProjectChoice[] {
       if (cancelled) return
       unsub = subscribe('projects', null, refetch)
     })
-    return () => { cancelled = true; unsub?.() }
+    return () => { cancelled = true; requestId.current++; unsub?.() }
   }, [refetch])
 
-  return projects
+  return { projects, loading, error, refresh: refetch }
+}
+
+export function useFleetProjectChoices(): FleetProjectChoice[] {
+  return useFleetProjectListing().projects
+}
+
+export function useFleetMintProjects(userId: string | null | undefined) {
+  return useFleetProjectListing(userId || null)
 }
 
 /**

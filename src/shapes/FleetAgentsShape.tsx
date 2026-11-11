@@ -23,7 +23,7 @@ import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
-import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetBookCollections, useFleetIdentity, useFleetEvents, receiveFilterEvents, resolveFleetAgentLabelIds, fleetEphemeral, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, useFleetEvents, receiveFilterEvents, resolveFleetAgentLabelIds, fleetEphemeral, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
 import { subscribeChat } from '../fleet/chat-subscription.mjs'
 import { fleetParticipantResolver } from '../fleet/participant-resolver'
 import { agentPanelGroups, agentPanelPriority, fleetAgentProject, type AgentPanelSort } from './fleet-agent-panel-order'
@@ -186,12 +186,10 @@ function projectUnresolvable(input: string, projects: string[], currentDoc: stri
   return !hasPrefixMatch
 }
 
-// Submit is allowed only when the effective project is empty (spawn with no
-// cwd) or resolves exactly to a known project.
+// A mint needs an active checkout on the caller's target machine.
 function canSubmitSpawn(input: string, projects: string[], currentDoc: string): boolean {
-  if (!projects.length) return true
   const project = effectiveProject(input, currentDoc)
-  return !project || projects.includes(project)
+  return !!project && projects.includes(project)
 }
 
 type SortKey = AgentPanelSort
@@ -721,19 +719,14 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // Live project list — re-fetches on the server's `projects-updated` event so a
   // newly-created project shows up here without a manual reload.
   const allProjectChoices = useFleetProjectChoices()
-  const projectChoices = useMemo(() => {
-    const parents = new Set(allProjectChoices.filter(project => !project.archived).map(project => project.parentProject))
-    return allProjectChoices.filter(project => !project.archived || parents.has(project.name))
-  }, [allProjectChoices])
-  const projectList = useMemo(() => projectChoices.filter(project => !project.archived).map(project => project.name), [projectChoices])
-  const projectContextNames = useMemo(() => projectChoices.map(project => project.name), [projectChoices])
+  const { projects: projectChoices, loading: mintProjectsLoading, error: mintProjectsError, refresh: refreshMintProjects } = useFleetMintProjects(userId)
+  const projectList = useMemo(() => projectChoices.map(project => project.name), [projectChoices])
+  const projectContextNames = useMemo(() => allProjectChoices.map(project => project.name), [allProjectChoices])
+  const defaultMintProject = projectList.includes(currentDoc) ? currentDoc : ''
   const priority = useMemo(() => new Map(listedAgents.map(agent => [agent.id, agentPanelPriority(agent, {
     project: currentDoc, ...JSON.parse(viewedDocument), conversation, knownProjects: projectContextNames,
   })])), [listedAgents, currentDoc, viewedDocument, conversation, projectContextNames])
   const projectParents = useMemo(() => Object.fromEntries(projectChoices.map(project => [project.name, project.pickerParent])), [projectChoices])
-  const projectAssociations = useMemo(() => Object.fromEntries(projectChoices
-    .filter(project => project.parentProject)
-    .map(project => [project.name, project.parentProject])), [projectChoices])
   const bookCollections = useFleetBookCollections()
   const parsedSpawn = useMemo(() => parseMintInput(spawnDoc), [spawnDoc])
   const spawnAvailabilityProject = parsedSpawn.project || currentDoc
@@ -761,8 +754,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // item's checkout: the book leads the list and its items follow in manifest
   // order. Outside the book the directory rule still applies.
   const projectCandidateRows = useMemo(
-    () => bookPickerRows(projectContextNames, projectParents, bookCollections, project => rawCandidates.includes(project), projectAssociations),
-    [projectContextNames, projectParents, bookCollections, rawCandidates, projectAssociations],
+    () => bookPickerRows(projectList, projectParents, bookCollections, project => rawCandidates.includes(project)),
+    [projectList, projectParents, bookCollections, rawCandidates],
   )
   const segCandidates = segPos === 1 ? projectCandidateRows.filter(row => rawCandidates.includes(row.project)).map(row => row.project) : rawCandidates
   const projectInvalid = useMemo(
@@ -774,12 +767,13 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // done here — friendly-name uniqueness is a separate concern handled server-side.
   const [spawnError, setSpawnError] = useState('')
   const spawnValidationError = projectInvalid
-    ? `No project '${effectiveProject(spawnDoc, currentDoc)}'`
+    ? `Project '${effectiveProject(spawnDoc, currentDoc)}' is unavailable on the mint machine`
     : ''
-  const spawnInvalid = projectInvalid || !!spawnError
-  const spawnTooltip = spawnError || spawnValidationError || 'Mint agent'
+  const spawnInvalid = projectInvalid || !!spawnError || mintProjectsLoading || !!mintProjectsError || !projectList.length
+  const spawnTooltip = spawnError || mintProjectsError || spawnValidationError || (mintProjectsLoading ? 'Loading mint projects' : !projectList.length ? 'No active projects bound on the mint machine' : 'Mint agent')
   const submitSpawn = useCallback(() => {
     if (!canSubmitSpawn(spawnDoc, projectList, currentDoc)) {
+      setSpawnError(`Project '${effectiveProject(spawnDoc, currentDoc)}' is unavailable on the mint machine`)
       spawnInputRef.current?.focus()
       return
     }
@@ -807,10 +801,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   }, [spawnDoc, projectList, currentDoc, parsedSpawn, defaultSpawnModel, requestMint])
   const dropdownOpen = spawnFocused && !dropdownDismissed && segCandidates.length > 0
   const spawnDefaults = useMemo<[string, string, string]>(() => [
-    currentDoc || projectList[0] || '',
+    defaultMintProject || projectList[0] || '',
     catName,
     defaultSpawnModel,
-  ], [currentDoc, projectList, catName, defaultSpawnModel])
+  ], [defaultMintProject, projectList, catName, defaultSpawnModel])
   const chooseSpawnField = useCallback((pos: number) => {
     setSpawnDoc(current => moveToSpawnSegment(current, pos, spawnDefaults))
     setDropdownIdx(-1)
@@ -1120,7 +1114,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                   expanded={expandedId === item.agent.id}
                   childCount={childFolding.childCounts.get(item.agent.id) || 0}
                   childrenFolded={childFolding.foldedParentIds.has(item.agent.id)}
-                  knownProjects={projectList}
+                  knownProjects={projectContextNames}
                   clock={rowClock}
                   onCycle={cycleAgentState}
                   startDrag={startDrag}
@@ -1160,7 +1154,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                   ))}
                 </div>
                 <div className="fleet-agents-mint-choices" aria-label={`${SEG_LABELS[segPos - 1] || 'field'} choices`}>
-                  {spawnModelInfo.loading && segPos === 3 ? (
+                  {segPos === 1 && (mintProjectsLoading || mintProjectsError) ? (
+                    <span className="fleet-agents-mint-empty">{mintProjectsError || 'Loading mint projects…'}</span>
+                  ) : spawnModelInfo.loading && segPos === 3 ? (
                     <span className="fleet-agents-mint-empty">asking daemon…</span>
                   ) : spawnModelInfo.error && segPos === 3 ? (
                     <span className="fleet-agents-mint-empty">models unavailable</span>
@@ -1193,7 +1189,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                 autoCorrect="off"
                 name="tlda-fleet-agent-spawn-target"
                 spellCheck={false}
-                onFocus={() => setSpawnFocused(true)}
+                onFocus={() => { setSpawnFocused(true); void refreshMintProjects() }}
                 onBlur={(e) => {
                   if (e.currentTarget.closest('.fleet-agents-spawn-btns')?.contains(e.relatedTarget as Node | null)) return
                   setSpawnFocused(false)
@@ -1221,7 +1217,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                       acceptCandidate(segCandidates[dropdownIdx])
                     } else {
                       // Staged: complete one token per Tab.
-                      const seg = getStagedTabCompletion(spawnDoc, projectList, catName, currentDoc, spawnModels, defaultSpawnModel, activeOptionSpecs)
+                      const seg = getStagedTabCompletion(spawnDoc, projectList, catName, defaultMintProject, spawnModels, defaultSpawnModel, activeOptionSpecs)
                       if (seg) { e.preventDefault(); setSpawnDoc(spawnDoc + seg); setDropdownDismissed(true) }
                     }
                   } else if (e.key === 'Enter') {
@@ -1235,7 +1231,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                 }}
                 placeholder={spawnFocused ? '' : 'mint a new agent'}
               />
-              {spawnFocused && <span className="fleet-agents-spawn-ghost"><span style={{ visibility: 'hidden' }}>{spawnDoc}</span>{getGhostCompletion(spawnDoc, projectList, catName, currentDoc, spawnModels, defaultSpawnModel, activeOptionSpecs)}</span>}
+              {spawnFocused && <span className="fleet-agents-spawn-ghost"><span style={{ visibility: 'hidden' }}>{spawnDoc}</span>{getGhostCompletion(spawnDoc, projectList, catName, defaultMintProject, spawnModels, defaultSpawnModel, activeOptionSpecs)}</span>}
               {(spawnInvalid || spawnNotice) && (
                 <span id="fleet-agents-spawn-error" className={'fleet-agents-spawn-error' + (!spawnInvalid ? ' fleet-agents-spawn-notice' : '')} role={spawnInvalid ? 'alert' : 'status'}>
                   {spawnInvalid ? spawnTooltip : spawnNotice}

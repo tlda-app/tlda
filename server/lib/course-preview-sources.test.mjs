@@ -3,13 +3,15 @@ import assert from 'node:assert/strict'
 import { readAcceptedCourseSources } from './course-preview-sources.mjs'
 
 const revision = 'a'.repeat(40)
-function acceptedSources({ changed = false, associated = true } = {}) {
+function acceptedSources({ changed = false, related = true, rootIndex = false } = {}) {
   const calls = []
   const records = [
-    { name: 'index', mainFile: 'index.qmd', parentProject: associated ? 'course' : null },
-    { name: 'homework-06', mainFile: 'homework/homework-06.qmd', parentProject: 'course' },
-    { name: 'homework-06-solutions', mainFile: 'homework/homework-06-solutions.qmd', parentProject: 'course' },
-    { name: 'other', mainFile: 'chapters/other.qmd', parentProject: 'another-course' },
+    { name: 'index', mainFile: 'index.qmd', ...(related ? { pickerParent: rootIndex ? null : 'course' } : {}) },
+    { name: 'homework-06', mainFile: 'homework/homework-06.qmd', pickerParent: rootIndex ? 'index' : 'course' },
+    { name: 'homework-06-solutions', mainFile: 'homework/homework-06-solutions.qmd', pickerParent: rootIndex ? 'index' : 'course' },
+    { name: 'other', mainFile: 'chapters/other.qmd', pickerParent: 'another-course' },
+    { name: 'unbound', mainFile: 'chapters/unbound.qmd' },
+    { name: 'outside', mainFile: 'chapters/outside.qmd', pickerParent: null },
   ]
   return { calls, fetchImpl: async url => {
     const path = new URL(url).pathname
@@ -23,17 +25,20 @@ function acceptedSources({ changed = false, associated = true } = {}) {
   } }
 }
 
-test('Preview reads unready associated members without admitting other courses or solution roots', async () => {
-  const io = acceptedSources()
-  const result = await readAcceptedCourseSources({ serverUrl: 'https://source.invalid', token: 'test-only',
-    boundProjects: null, previewCourse: 'index', fetchImpl: io.fetchImpl })
-  assert.deepEqual(result.previewRoots, ['homework/homework-06.qmd'])
-  assert.match(result.sources['homework/homework-06.qmd'], /ready: false/)
-  assert.ok(!io.calls.some(path => path.includes('/other/')))
+test('Preview selects checkout siblings for an item index and checkout children for a root index', async () => {
+  for (const rootIndex of [false, true]) {
+    const io = acceptedSources({ rootIndex })
+    const result = await readAcceptedCourseSources({ serverUrl: 'https://source.invalid', token: 'test-only',
+      boundProjects: null, previewCourse: 'index', fetchImpl: io.fetchImpl })
+    assert.deepEqual(result.previewRoots, ['homework/homework-06.qmd'])
+    assert.match(result.sources['homework/homework-06.qmd'], /ready: false/)
+    assert.ok(result.sources['index.qmd'])
+    assert.ok(!io.calls.some(path => /\/(?:other|unbound|outside)\//.test(path)))
+  }
 })
 
 test('Preview refuses to guess a course or read a moving accepted source', async () => {
-  for (const [options, error] of [[{ associated: false }, /no parent association/], [{ changed: true }, /changed revision/]]) {
+  for (const [options, error] of [[{ related: false }, /no unambiguous checkout relationship/], [{ changed: true }, /changed revision/]]) {
     const io = acceptedSources(options)
     await assert.rejects(readAcceptedCourseSources({ serverUrl: 'https://source.invalid', token: 'test-only',
       boundProjects: null, previewCourse: 'index', fetchImpl: io.fetchImpl }), error)

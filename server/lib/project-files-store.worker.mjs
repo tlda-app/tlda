@@ -490,7 +490,7 @@ function searchContent(query, options = {}) {
     .slice(0, limit)
 }
 
-function migrateLegacyClientSourceManifests() {
+function migrateLegacyProjectMetadata() {
   if (!existsSync(projectsDir)) return
   for (const name of readdirSync(projectsDir)) {
     const projectPath = join(projectsDir, name, 'project.json')
@@ -504,8 +504,9 @@ function migrateLegacyClientSourceManifests() {
     if (Array.isArray(project.clientSourceManifest) && count.get(name).count === 0) {
       seed(name, normalizeSourceManifest(project.clientSourceManifest, sourceManifestContext(project)))
     }
-    if (Object.prototype.hasOwnProperty.call(project, 'clientSourceManifest')) {
+    if (Object.hasOwn(project, 'clientSourceManifest') || Object.hasOwn(project, 'parentProject')) {
       delete project.clientSourceManifest
+      delete project.parentProject
       writeFileSync(projectPath, JSON.stringify(project, null, 2))
     }
   }
@@ -562,11 +563,12 @@ function updateProject(projectName, updates, condition = null) {
     }
   }
   Object.assign(project, updates)
+  delete project.parentProject
   writeFileSync(join(projectsDir, projectName, 'project.json'), JSON.stringify(project, null, 2))
   return project
 }
 
-if (!searchOnly) migrateLegacyClientSourceManifests()
+if (!searchOnly) migrateLegacyProjectMetadata()
 
 function checkpointProjectPart(payload) {
   const { nowValue, ...options } = payload || {}

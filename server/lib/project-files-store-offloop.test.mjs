@@ -35,6 +35,7 @@ test('project files worker preserves migration, ordering, atomic replace, and lo
     title: 'Legacy Search',
     mainFile: 'main.tex',
     clientSourceManifest: ['z.tex', './a.tex', 'z.tex'],
+    parentProject: 'retired-wrapper',
   }))
   writeFileSync(join(outputDir, 'search-index.json'), JSON.stringify([{
     page: 1,
@@ -48,6 +49,7 @@ test('project files worker preserves migration, ordering, atomic replace, and lo
     await client.ready()
     assert.deepEqual(await client.read('legacy'), ['a.tex', 'z.tex'])
     assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(projectDir, 'project.json'), 'utf8')), 'clientSourceManifest'), false)
+    assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(projectDir, 'project.json'), 'utf8')), 'parentProject'), false)
 
     await assert.rejects(client.replace('legacy', ['next.tex', 'next.tex']))
     assert.deepEqual(await client.read('legacy'), ['a.tex', 'z.tex'])
@@ -127,6 +129,7 @@ test('project metadata reads and updates run through the project files worker', 
     assert.deepEqual((await listProjects()).map(project => project.name), ['paper'])
     assert.match((await readProjectMeta()).paper.lastAnnotated, /^\d{4}-\d{2}-\d{2}T/)
     assert.equal((await updateProject('paper', { title: 'Revised' })).title, 'Revised')
+    assert.equal(Object.hasOwn(await updateProject('paper', { parentProject: 'retired-wrapper' }), 'parentProject'), false)
     assert.equal((await readProject('paper')).title, 'Revised')
   } finally {
     await closeProjectStore()

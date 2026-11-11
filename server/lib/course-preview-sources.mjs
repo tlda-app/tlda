@@ -15,12 +15,15 @@ export async function readAcceptedCourseSources({
   const { projects } = await listing.json()
   if (!Array.isArray(projects)) throw new Error('Ready-material project read returned no project records')
   const records = new Map(projects.map(record => [record.name, record]))
-  const courseParent = previewCourse ? records.get(previewCourse)?.parentProject : null
-  if (previewCourse && !courseParent) throw new Error(`Preview course ${previewCourse} has no parent association; nothing was prepared`)
+  const previewRecord = previewCourse ? records.get(previewCourse) : null
+  if (previewCourse && !(previewRecord?.pickerParent === null || typeof previewRecord?.pickerParent === 'string')) {
+    throw new Error(`Preview course ${previewCourse} has no unambiguous checkout relationship; nothing was prepared`)
+  }
+  const course = previewCourse ? previewRecord.pickerParent || previewCourse : null
   const sources = {}
   const previewRoots = []
   for (const record of projects) {
-    if (previewCourse && record.name !== previewCourse && record.parentProject !== courseParent) continue
+    if (previewCourse && record.name !== previewCourse && record.name !== course && record.pickerParent !== course) continue
     const roots = new Set([record.mainFile, ...(record.documentRoots || []).map(entry => typeof entry === 'string' ? entry : entry?.path)])
     let observedRevision
     for (const root of roots) {

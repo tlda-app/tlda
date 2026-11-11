@@ -16,7 +16,7 @@ import { BookViewer } from './BookViewer'
 import { DocumentWithLayers } from './classroom/DocumentWithLayers'
 import { IdentityPicker } from './IdentityPicker'
 import { getHeldFleetAgents, searchFleet, sendMessage, useFleetAgents, useFleetIdentity, useFleetProjectChoices } from './fleet-data-adapter'
-import { projectPickerRows } from '../shared/project-picker.mjs'
+import { projectPickerRows, duplicateProjectTitles } from '../shared/project-picker.mjs'
 import { subscribeChat } from './fleet/chat-subscription.mjs'
 import { convertChatEvent } from './fleet/convert-chat-event.mjs'
 import { sendViewingContext } from './fleet/fleet-data.mjs'
@@ -1028,8 +1028,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const directoryParents = Object.fromEntries(projectChoices
     .filter(project => project.pickerParent !== undefined)
     .map(project => [project.name, project.pickerParent]))
-  const associatedParentKeys = new Set(projectChoices.flatMap(project => project.parentProject ? [project.parentProject] : []))
-  const associatedKeys = new Set([...associatedParentKeys, ...projectChoices.filter(project => project.parentProject).map(project => project.name)])
+  const directoryParentKeys = new Set(projectChoices.flatMap(project => project.pickerParent ? [project.pickerParent] : []))
   const [telemetryUrl, setTelemetryUrl] = useState<string | null>(null)
   const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set())
   const [starredKeys, setStarredKeys] = useState<Set<string>>(new Set(
@@ -1191,9 +1190,8 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   // grouping yet — search and grouping apply when rows render below.
   const documentEntries = Object.entries({ ...manifest, ...restoredProjects })
     .filter(([key]) => !hiddenKeys.has(key) && !key.startsWith('report-'))
-  // An archived document may still name a live association. Render only its
-  // group label, never restore or open that archived document as the course.
-  const associationOnlyKeys = new Set([...associatedParentKeys].filter(parent =>
+  // Bound enclosing directories can group documents without a rendered page.
+  const associationOnlyKeys = new Set([...directoryParentKeys].filter(parent =>
     !documentEntries.some(([key]) => key === parent)
     && documentEntries.some(([key]) => directoryParents[key] === parent)))
   const baseEntries: [string, DocConfig][] = [
@@ -1226,11 +1224,13 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     )),
   }))
 
-  // Collections anchored to a rendered owner row. A collection whose owner has
-  // no row (archived, hidden) renders no container — it cannot anchor one.
+  // A checkout inside another project is an item, even when its source closure
+  // includes the enclosing book's manifest. Only the primary book overrides
+  // directory nesting. An archived or hidden owner cannot anchor a container.
   const anchoredByOwner: Record<string, BookCollection> = Object.fromEntries(
     effectiveCollections
-      .filter(collection => baseEntriesByKey[collection.owner] && !associatedKeys.has(collection.owner))
+      .filter(collection => baseEntriesByKey[collection.owner]
+        && (collection.primary || !directoryParents[collection.owner]))
       .map(collection => [collection.owner, collection]),
   )
   // The primary book keeps its linked members in manifest order, including
@@ -1685,6 +1685,16 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     })))
   }
 
+  const duplicateTitles = duplicateProjectTitles([
+    ...projectChoices,
+    ...archived,
+    ...baseEntries.map(([name, config]) => ({ name, title: config.name })),
+    ...Object.values(anchoredByOwner).flatMap(collection => [
+      { name: collection.owner, title: collection.title }, ...collection.members,
+    ]),
+  ])
+  const pickerTitle = (name: string, title: string) => duplicateTitles.has(title) ? `${title} (${name})` : title
+
   const openCompletedBookItem = async (key: string) => {
     try {
       const config = await fetchDocConfig(key)
@@ -1721,7 +1731,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       >
         <div className="project-index-name" style={depth ? { paddingLeft: 10 + depth * 18 } : undefined}>
           {isBroken && <span className="picker-health-dot" title={health.error || 'Sync error'} />}
-          <a href={`?project=${key}`} onClick={e => e.preventDefault()}>{displayName || config.name || key}</a>
+          <a href={`?project=${key}`} onClick={e => e.preventDefault()}>{pickerTitle(key, displayName || config.name || key)}</a>
           <div className="project-name-controls" onPointerDown={event => event.stopPropagation()}>
             <ProjectNameControls project={key} title={displayName || config.name || key} apiBase={ASSET_BASE}
               onTitleChanged={title => titleChanged(key, title)} />
@@ -1824,7 +1834,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
             title={expanded ? 'Fold chapters' : 'Unfold chapters'}
           >{expanded ? '▾' : '▸'}</span>
           {isBroken && <span className="picker-health-dot" title={health.error || 'Sync error'} />}
-          <a href={`?project=${owner}`} onClick={e => e.preventDefault()}>{displayTitle}</a>
+          <a href={`?project=${owner}`} onClick={e => e.preventDefault()}>{pickerTitle(owner, displayTitle)}</a>
           <div className="project-name-controls" onPointerDown={event => event.stopPropagation()}>
             <ProjectNameControls project={owner} title={displayTitle} apiBase={ASSET_BASE}
               onTitleChanged={title => titleChanged(owner, title)} />
@@ -1854,7 +1864,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     >
       <div className="project-index-name">
         <span className="picker-health-dot" title="Unlinked chapter" />
-        <span className="picker-archived-name">{member.title}</span>
+        <span className="picker-archived-name">{pickerTitle(member.name, member.title)}</span>
         <span className="picker-date">{member.state === 'no-project' ? 'No project' : member.state === 'unbound' ? 'Not bound' : 'Root mismatch'}</span>
       </div>
       <div className="project-index-agents" />
@@ -1866,7 +1876,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const renderCompletedRow = (owner: string, member: BookCollectionMember) => (
     <div key={`book:${owner}:${member.name}`} className="project-index-row book-child-row book-completed-row">
       <div className="project-index-name">
-        <a href={`?project=${encodeURIComponent(member.name)}`} onClick={event => { event.preventDefault(); void openCompletedBookItem(member.name) }}>{member.title}</a>
+        <a href={`?project=${encodeURIComponent(member.name)}`} onClick={event => { event.preventDefault(); void openCompletedBookItem(member.name) }}>{pickerTitle(member.name, member.title)}</a>
         <span className="picker-date">Completed · Read</span>
         {bookItemErrors[member.name] && <span className="picker-error-hint" role="alert">{bookItemErrors[member.name]}</span>}
       </div>
@@ -1970,7 +1980,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
                     onPointerCancel={() => { pointerStart.current = null; setDragPreview(null) }}
                   >
                     <div className="project-index-name">
-                      <span className="picker-archived-name">{p.title || p.name}</span>
+                      <span className="picker-archived-name">{pickerTitle(p.name, p.title || p.name)}</span>
                       <div className="project-name-controls" onPointerDown={event => event.stopPropagation()}>
                         <ProjectNameControls project={p.name} title={p.title || p.name} apiBase={ASSET_BASE}
                           onTitleChanged={title => titleChanged(p.name, title)} />

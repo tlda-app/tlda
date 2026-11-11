@@ -173,7 +173,7 @@ import { createHumanPresenceTracker } from './lib/human-presence.mjs'
 import { createPresenceContext } from './lib/presence-context.mjs'
 import { createAgentHookHandler, PRESENCE_HOOK_EVENTS, PRESENCE_FORCED_HOOK_EVENTS } from './lib/agent-hook.mjs'
 import { pendingNativeSubagentNotifications } from './lib/native-subagent-notifications.mjs'
-import { resolveSpawnMachine, SPAWN_MACHINE_PREF_KEY } from './lib/spawn-routing.mjs'
+import { resolveSpawnMachine, mintableProjects, SPAWN_MACHINE_PREF_KEY } from './lib/spawn-routing.mjs'
 import { admitNeverJoinedVerdict, notifyOwningDaemonOfFailure } from './lib/never-joined-admission.mjs'
 import { announceDeadIdentityLogin, deadIdentityRefusal } from './lib/dead-identity-login.mjs'
 import { admitWakeBaseResolved } from './lib/wake-base-admission.mjs'
@@ -3147,6 +3147,12 @@ async function performSpawnRelay(caller, msg) {
     onDaemonMissing: (machineId, context, detail) => logSpawnDaemonMiss(machineId, context, detail),
   })
   const machineId = route.machine_id
+  if (fresh && project) {
+    const record = await readProject(project)
+    if (!record || !mintableProjects([record], Object.values(readSourceBindingRegistry().bindings || {}), route).length) {
+      throw new Error(`Project "${project}" is not an active project bound on ${route.machine_id}:${route.env_name}`)
+    }
+  }
   const resolved = resolveSpawnTarget
     ? await resolveSpawnTarget(spawnName, shouldRespawn && !refresh, {
         fresh: !!fresh,
@@ -3840,10 +3846,6 @@ const noteUnattributedBuildCard = createUnattributedNotice()
 
 // Tell browsers to refresh their project list when project state changes.
 onGlobalEvent(async (event) => {
-  if (event?.type === 'project-parent-changed') {
-    broadcastEvent('projects-updated', { name: event.name })
-    return
-  }
   if (event?.type === 'source-edit') {
     await pushFilteredEvent(event)
   }
@@ -6823,10 +6825,15 @@ app.use('/docs', async (req, res, next) => {
             }
             res.set(privatePageIdentityHeaders(capturePolicy))
             // A course index lists its decks that no schedule row links yet.
-            const page = servedFilePath === 'index.html' && project.mainFile === 'index.qmd' && project.parentProject
-              ? withUnpostedDecks(html, unpostedDecks(html, await listProjects(), project.parentProject),
-                deck => servedMemberTitle(deck.name) || deck.title || deck.name)
-              : html
+            let page = html
+            if (servedFilePath === 'index.html' && project.mainFile === 'index.qmd') {
+              const parents = app.locals.projectPickerParents()
+              if (Object.hasOwn(parents, name)) {
+                const projects = (await listProjects()).map(record => ({ ...record, pickerParent: parents[record.name] }))
+                page = withUnpostedDecks(html, unpostedDecks(html, projects, parents[name] || name),
+                  deck => servedMemberTitle(deck.name) || deck.title || deck.name)
+              }
+            }
             const injected = injectBridge(page, `/docs/${name}/`, await ownWorkUrlFor(req, filePath), { privatePageCapture: capturePolicy })
             res.type('html').send(injected)
             return
@@ -6850,6 +6857,13 @@ app.locals.sendFleetPush = sendFleetPush
 app.locals.sendDaemonEphemeral = sendDaemonEphemeral
 app.locals.sourceRoomDaemon = sourceRoomDaemon
 app.locals.sendProjectSourceDaemon = sendProjectSourceDaemon
+app.locals.mintableProjectNames = async userId => {
+  const caller = userId && await fleetStore.getAgent(userId)
+  if (!caller) throw new Error('Mint project choices require a registered reader')
+  const route = await resolveSpawnMachine({ caller, fresh: true, fleetStore, daemonConnections })
+  return new Set(mintableProjects(await listProjects(), Object.values(readSourceBindingRegistry().bindings || {}), route)
+    .map(project => project.name))
+}
 app.locals.projectPickerParents = () => {
   const parents = {}
   const byProject = new Map()
