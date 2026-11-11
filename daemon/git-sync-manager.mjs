@@ -1199,13 +1199,16 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         if (!project) {
           log.warn(`${item.project}: no server metadata in the project list — starting from the local binding`)
         }
-        // The server's record of the project's documents is the authority. A
+        // Native room trees contain accepted source plus browser additions;
+        // discover their documents from that tree. Restoring the server's old
+        // root list here filters a newly created document out of its own save.
+        // The server's record of a machine checkout's documents is the authority. A
         // binding whose roots differ (written by an older `project add`, or by
         // hand) takes the server's list, so the daemon cannot keep syncing a
         // document the server no longer has or miss one it does.
         let current = item
         const serverRoots = rootPaths(project?.documentRoots)
-        if (serverRoots.length && !samePaths(serverRoots, rootPaths(item.documentRoots))) {
+        if (!preserveAcceptedBuildTree && serverRoots.length && !samePaths(serverRoots, rootPaths(item.documentRoots))) {
           log.info?.(`${item.project}: document roots follow the server's record: ${serverRoots.join(', ')} (the binding had ${rootPaths(item.documentRoots).join(', ') || 'none'})`)
           bindSource(item.project, item.sourceDir, { documentRoots: project.documentRoots })
           current = { ...item, documentRoots: project.documentRoots }

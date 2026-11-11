@@ -3,6 +3,7 @@ import * as Y from 'yjs'
 import { ReconnectManager } from '@tldraw/sync-core'
 import { STORE_HTTP } from '../activeConfig'
 import { appendToken } from '../authToken'
+import { getHumanId } from '../fleet/fleet-data.mjs'
 import { getBackend, isRecording, onRecordingChange, setRecordingDocumentTarget, stopRecording, toggleRecording } from '../voice.mjs'
 
 const api = (project: string, path: string) => `${STORE_HTTP}/api/projects/${encodeURIComponent(project)}${path}`
@@ -18,11 +19,20 @@ export async function createTranscriptDocument(project: string, file: string, co
   }
   const response = await fetch(api(project, '/source-room/files'), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ files: [{ path: file, content }], expectedRevision: state.sourceRevision }),
+    body: JSON.stringify({ files: [{ path: file, content }], expectedRevision: state.sourceRevision, editedBy: getHumanId() }),
   })
   const result = await response.json()
   if (!response.ok || !result.ok) throw new Error(result.error || 'Could not add the transcript')
-  return file
+  // The transaction queues a revision. Opening a room is not evidence that
+  // the project accepted it: wait for the file's bytes in accepted source.
+  const deadline = Date.now() + 60000
+  while (Date.now() < deadline) {
+    const saved = await fetch(api(project, `/source/${encodeURIComponent(file)}`), { cache: 'no-store' })
+    if (saved.ok && saved.headers.get('X-TLDA-Source-Revision') && await saved.text() === content) return file
+    if (!saved.ok && saved.status !== 404) throw new Error(`Could not confirm saving ${file}: ${saved.status}`)
+    await new Promise(resolve => window.setTimeout(resolve, 1000))
+  }
+  throw new Error(`${file} was submitted but has not reached the project's saved source`)
 }
 
 // The same Yjs source room as the browser editor. Appending to Y.Text leaves
@@ -34,6 +44,8 @@ export async function recordTranscriptDocument(project: string, file: string, on
   const url = new URL(api(project, ''))
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   url.pathname = `/source-sync/${encodeURIComponent(project)}/${encodeURIComponent(file)}`
+  const actor = getHumanId()
+  if (actor) url.searchParams.set('editedBy', actor)
   let handleMessage: (event: MessageEvent) => void
   let handleClose: () => void
   let ready = false
@@ -71,7 +83,7 @@ export async function recordTranscriptDocument(project: string, file: string, on
   }
   const checkSaved = async () => {
     const response = await fetch(api(project, `/source/${encodeURIComponent(file)}`), { cache: 'no-store' })
-    if (!response.ok || await response.text() !== text.toString()) return
+    if (!response.ok || !response.headers.get('X-TLDA-Source-Revision') || await response.text() !== text.toString()) return
     pending = false
     onStatus(stopping ? 'Saved' : isRecording() ? 'Recording to ' + file : 'Saved; microphone paused')
     if (stopping) finish?.()

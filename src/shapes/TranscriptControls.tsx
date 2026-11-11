@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { stopEventPropagation, type Editor, type TLShapePartial } from 'tldraw'
 import { DATABASE_HTTP } from '../activeConfig'
 import { searchFleet } from '../fleet-data-adapter'
 import { chatTranscriptMarkdown, readChatRange } from '../fleet/chat-transcript.mjs'
 import { createTranscriptDocument, recordTranscriptDocument } from '../recording/transcriptDocument'
-import { createFleetShape, isMyFleetShape } from './fleet-utils'
+import { createFleetShape, fleetPanelDefaultProps, isMyFleetShape } from './fleet-utils'
+import { getBackend } from '../voice.mjs'
 import { dispatchFleetHudToggle } from '../wm/editor-host-bridge'
 import { writeFleetHudExpanded } from '../wm/fleet-hud-state'
 import './TranscriptControls.css'
@@ -13,10 +15,10 @@ function localTime(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
 }
 
-export function TranscriptControls({ editor, shape, project, recipients }: {
+export function TranscriptControls({ editor, shape, project, recipients, open, setOpen, body }: {
   editor: Editor; shape: any; project?: string; recipients: string[]
+  open: boolean; setOpen: (open: boolean) => void; body: HTMLElement | null
 }) {
-  const [open, setOpen] = useState(false)
   const [file, setFile] = useState('transcript.md')
   const [filter, setFilter] = useState('')
   const [since, setSince] = useState(() => localTime(new Date(Date.now() - 3600000)))
@@ -34,7 +36,18 @@ export function TranscriptControls({ editor, shape, project, recipients }: {
     const source = editor.getCurrentPageShapes().find((s: any) => s.type === 'fleet-source-editor' && isMyFleetShape(s))
     // Fleet shapes use the runtime schema but are not in tldraw's built-in type map.
     if (source) editor.updateShape({ id: source.id, type: source.type, props: { file: path, title: path, line: 1 } } as TLShapePartial)
-    else await createFleetShape(editor, 'fleet-source-editor', shape.x + shape.props.w + 20, shape.y, { file: path, title: path, line: 1 })
+    else {
+      const { w, h } = fleetPanelDefaultProps('fleet-source-editor')
+      const x = shape.x
+      // Put the editor below the occupied part of this column. Creating it
+      // immediately to the chat's right lands on the next chat in writing layouts.
+      let y = shape.y + shape.props.h + 24
+      for (const other of editor.getCurrentPageShapes()) {
+        const bounds = editor.getShapePageBounds(other)
+        if (bounds && bounds.maxX > x && bounds.minX < x + w) y = Math.max(y, bounds.maxY + 24)
+      }
+      await createFleetShape(editor, 'fleet-source-editor', x, y, { w, h, file: path, title: path, line: 1 })
+    }
     writeFleetHudExpanded(true)
     dispatchFleetHudToggle({ expanded: true })
   }
@@ -71,6 +84,7 @@ export function TranscriptControls({ editor, shape, project, recipients }: {
       setRecording(false)
       return
     }
+    if (getBackend() === 'none') throw new Error('Choose a voice backend in Settings before recording')
     setStatus('Opening transcript…')
     await createTranscriptDocument(project, file, '# Transcript\n', true)
     session.current = await recordTranscriptDocument(project, file, setStatus)
@@ -90,7 +104,8 @@ export function TranscriptControls({ editor, shape, project, recipients }: {
         }
         setOpen(!open)
       }}>{recording ? '●' : '▤'}</button>
-    {open && <div className="transcript-menu" role="dialog" aria-label="Transcript" onKeyDown={e => e.stopPropagation()}>
+    {open && body && createPortal(<div className="transcript-view" role="region" aria-label="Transcript" onPointerDown={stopEventPropagation} onKeyDown={e => e.stopPropagation()}>
+      <div className="fleet-filter-mode-header"><strong>Transcript</strong><button type="button" onClick={() => setOpen(false)}>Back to chat</button></div>
       <label>Document <input aria-label="Transcript filename" value={file} disabled={recording || busy} onChange={e => setFile(e.target.value)} /></label>
       <button type="button" disabled={busy} onClick={toggleTranscript}>{recording ? 'Stop recording' : 'Record to document'}</button>
       <details>
@@ -101,7 +116,6 @@ export function TranscriptControls({ editor, shape, project, recipients }: {
         <button type="button" disabled={busy || recording} onClick={exportChat}>Add chat to project</button>
       </details>
       {status && <p role="status">{status}</p>}
-      <button type="button" onClick={() => setOpen(false)}>Close</button>
-    </div>}
+    </div>, body)}
   </div>
 }

@@ -64,7 +64,7 @@ test('real room manager never publishes a held file through watch, index, startu
   }
   let publication = Promise.resolve()
   daemon = createSourceRoomDaemon({
-    projectDir: project => join(root, project), readProject: async name => ({ name, mainFile: 'doc.qmd' }),
+    projectDir: project => join(root, project), readProject: async name => ({ name, mainFile: 'doc.qmd', documentRoots: [{ path: 'doc.qmd', format: 'qmd' }] }),
     sourceLifecycleStore: async () => ({ gitRepository: async () => repository }),
     serializedPublication: (_project, operation) => {
       const result = publication.then(operation)
@@ -194,4 +194,20 @@ test('real room manager never publishes a held file through watch, index, startu
   await git('push', remote, `${accepted}:refs/tlda/source/paper`)
   await daemon.headChanged('paper', accepted)
   assert.equal(room.blocked, true, 'new typing after an explicit resolution still receives a real three-way conflict judgment')
+  // A new browser document must survive the server's old deck-only root list.
+  // Resolve the held file first so this measures membership, not a conflict.
+  await daemon.submitFiles('paper', { expectedRevision: accepted, files: [{ path: 'doc.qmd', content: room.ytext.toString() }] })
+  await daemon.headChanged('paper', accepted)
+  const transcript = '# Transcript\n\nA second editable document.\n'
+  const added = await daemon.submitFiles('paper', { expectedRevision: accepted, files: [{ path: 'transcript.md', content: transcript }] })
+  assert.equal(added.status, 202)
+  assert.equal(await git('show', `${accepted}:transcript.md`), transcript.trimEnd())
+  assert.match(await git('show', `${accepted}:doc.qmd`), /Third browser sentence/)
+  await daemon.headChanged('paper', accepted)
+  const recording = await daemon.getRoom('paper', 'transcript.md')
+  recording.ytext.insert(recording.ytext.length, 'Words appended through the recording source room.\n')
+  await daemon.flushRoom(recording)
+  await daemon.headChanged('paper', accepted)
+  assert.equal(await git('show', `${accepted}:transcript.md`), recording.ytext.toString().trimEnd())
+  assert.equal(recording.submission, null, 'the recording room observes accepted project source')
 })

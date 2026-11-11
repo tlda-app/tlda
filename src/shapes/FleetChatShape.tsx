@@ -3696,6 +3696,8 @@ function FleetChatInner({ shape }: { shape: any }) {
   const penActive = useValue('pen-active', () => editor.getCurrentToolId() === 'draw', [editor])
   const highlighterActive = useValue('highlighter-active', () => editor.getCurrentToolId() === 'highlight', [editor])
   const [filterOpen, setFilterOpen] = useState(false)
+  const [transcriptOpen, setTranscriptOpen] = useState(false)
+  const [transcriptBody, setTranscriptBody] = useState<HTMLDivElement | null>(null)
   const [filterOpenByPill, setFilterOpenByPill] = useState(false)
   const { startDrag: startUnreadRailDrag } = usePillDrag()
   const showUnreadAgentRail = useValue('show-unread-agent-rail', () => {
@@ -8062,7 +8064,8 @@ function FleetChatInner({ shape }: { shape: any }) {
         }}
       >
         <FleetPanelButtonGroup editor={editor} shape={shape}>
-          <TranscriptControls editor={editor} shape={shape} project={doc?.projectName} recipients={sendTargets} />
+          <TranscriptControls editor={editor} shape={shape} project={doc?.projectName} recipients={sendTargets}
+            open={transcriptOpen} setOpen={open => { setTranscriptOpen(open); if (open) setFilterOpen(false) }} body={transcriptBody} />
           {shape.type === MINI_CHAT_TYPE && (
             <button
               className="fleet-home-btn"
@@ -8078,6 +8081,7 @@ function FleetChatInner({ shape }: { shape: any }) {
             onPointerUp={(e) => {
               stopEventPropagation(e)
               setFilterOpen(prev => !prev)
+              setTranscriptOpen(false)
             }}
             title="Edit traffic filter"
           >
@@ -8089,7 +8093,8 @@ function FleetChatInner({ shape }: { shape: any }) {
         </FleetPanelButtonGroup>
 
         <div
-          className={filterOpen ? 'fleet-chat-body fleet-chat-body-filtering' : 'fleet-chat-body'}
+          ref={setTranscriptBody}
+          className={filterOpen || transcriptOpen ? 'fleet-chat-body fleet-chat-body-filtering' : 'fleet-chat-body'}
           style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' }}
         >
           {/* Filter editing covers the durable reader without replacing it. */}
@@ -8187,7 +8192,7 @@ function FleetChatInner({ shape }: { shape: any }) {
             padding: 4,
             flexShrink: 0,
             position: 'relative',
-            visibility: filterOpen ? 'hidden' : 'visible',
+            visibility: filterOpen || transcriptOpen ? 'hidden' : 'visible',
           }}
         >
           {/* Terminal hover pane — floats below the input area when the terminal icon is hovered or pinned */}

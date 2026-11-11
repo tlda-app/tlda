@@ -1,13 +1,13 @@
-.transcript-control { position: relative; display: flex; }
+.transcript-control { display: flex; }
 .transcript-control > button[aria-pressed="true"] { color: #c44; }
-.transcript-menu {
-  position: absolute; top: 100%; right: 0; z-index: 10;
-  width: 280px; padding: 10px; display: grid; gap: 8px;
-  background: var(--color-panel, Canvas); color: var(--color-text, CanvasText);
-  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
-  box-shadow: 0 3px 12px #0003; font-size: 12px;
+.transcript-view {
+  position: absolute; inset: 0; z-index: 15;
+  padding: 10px; box-sizing: border-box; overflow: auto;
+  background: var(--surface, Canvas); color: var(--text, CanvasText);
+  font-size: var(--fleet-base-font, 12px);
 }
-.transcript-menu label { display: grid; gap: 3px; margin: 5px 0; }
-.transcript-menu input { width: 100%; box-sizing: border-box; font: inherit; }
-.fleet-btn-group .transcript-menu button { width: auto; height: auto; font: inherit; padding: 4px 6px; }
-.transcript-menu p { margin: 0; overflow-wrap: anywhere; }
+.transcript-view label { display: grid; gap: 3px; margin: 8px 0; }
+.transcript-view input { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; }
+.transcript-view button { width: auto; height: auto; font: inherit; padding: 4px 6px; }
+.transcript-view details { margin: 12px 0; }
+.transcript-view p { margin: 8px 0; overflow-wrap: anywhere; }
