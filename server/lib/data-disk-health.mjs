@@ -1,13 +1,12 @@
 import { readFile, statfs } from 'node:fs/promises'
 import { atomicWriteAsync } from '../../shared/atomic-write.mjs'
 import { diskHealthConfig } from '../../shared/daemon-config-schema.mjs'
-import { APP_LANE_AGENT } from './build-card-recipients.mjs'
 export { diskHealthConfig }
 
 // One async filesystem query per tick. Crossing state belongs beside the opened
 // database, so a server restart does not turn the same low-space episode into a
 // new warning. It records attempted sends, including their uncertain outcomes.
-export function createDataDiskHealth({ dbPath, config, sendChat, measure = statfs, now = () => new Date(), statePath = `${dbPath}.disk-health.json`, log = console }) {
+export function createDataDiskHealth({ dbPath, config, sendChat, appLane, measure = statfs, now = () => new Date(), statePath = `${dbPath}.disk-health.json`, log = console }) {
   const { intervalMs, alertsEnabled } = diskHealthConfig(config)
   const thresholds = [10_000_000_000, 5_000_000_000] // decimal GB
   let armed = new Set(thresholds)
@@ -71,13 +70,18 @@ export function createDataDiskHealth({ dbPath, config, sendChat, measure = statf
         return // Do not send when the restart-safe latch could not be written.
       }
       const observation = snapshot
+      const message = `Server-data disk space below ${thresholdBytes / 1e9} GB: ${observation.freeBytes} bytes available of ${observation.totalBytes} at ${observation.observedAt}.`
       try {
-        await sendChat({
-          from: 'fleet:tlda', to: APP_LANE_AGENT,
-          message: `Server-data disk space below ${thresholdBytes / 1e9} GB: ${observation.freeBytes} bytes available of ${observation.totalBytes} at ${observation.observedAt}.`,
-          metadata: { type: 'disk_space_warning', thresholdBytes, ...observation },
-        })
-        lastAlert = { thresholdBytes, observedAt, status: 'accepted' }
+        const recipients = await appLane()
+        if (!recipients.length) {
+          log.warn(`[disk-health] no on-call holder to tell: ${message}`)
+          lastAlert = { thresholdBytes, observedAt, status: 'no-recipient' }
+        } else {
+          for (const to of recipients) {
+            await sendChat({ from: 'fleet:tlda', to, message, metadata: { type: 'disk_space_warning', thresholdBytes, ...observation } })
+          }
+          lastAlert = { thresholdBytes, observedAt, status: 'accepted' }
+        }
       } catch {
         lastAlert = { thresholdBytes, observedAt, status: 'unconfirmed' }
       }

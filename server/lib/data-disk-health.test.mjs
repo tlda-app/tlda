@@ -23,6 +23,7 @@ function fixture({ enabled = true, failSend = false, statePath = join(configDir,
     now: () => new Date('2026-01-01T00:00:00Z'),
     measure: async p => { paths.push(p); if (fail) throw new Error('/secret/path: EIO'); return { bavail: free, bsize: 1, blocks: 100e9 } },
     sendChat: async payload => { sent.push(payload); if (failSend) throw new Error('unconfirmed insert') },
+    appLane: async () => ['fleet:oncall'],
   })
   return { monitor, sent, paths, errors, statePath, free: n => { free = n }, fail: b => { fail = b } }
 }
@@ -63,7 +64,7 @@ test('crossings deduplicate independently and rearm only above each threshold', 
   assert.equal(f.sent.length, 2)
   for (const free of [6e9, 4e9, 11e9, 4e9]) { f.free(free); await f.monitor.check() }
   assert.deepEqual(f.sent.map(p => p.metadata.thresholdBytes), [10e9, 5e9, 5e9, 10e9, 5e9])
-  assert.ok(f.sent.every(p => p.from === 'fleet:tlda' && p.to === 'app-pm'))
+  assert.ok(f.sent.every(p => p.from === 'fleet:tlda' && p.to === 'fleet:oncall'), 'to the on-call holder, not a name')
 })
 
 test('first startup below both thresholds alerts immediately; restarts preserve that episode', async () => {

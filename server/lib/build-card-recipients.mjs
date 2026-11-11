@@ -13,8 +13,22 @@
 // ... The app lane gets only the defect that the cause could not be
 // identified").
 // The app lane: the one address for a defect of the system itself, and for a
-// card whose cause could not be identified.
-export const APP_LANE_AGENT = 'app-pm'
+// card whose cause could not be identified. It is whoever holds this label,
+// not a name: on 2026-11-11 app-pm was renamed app-ops and the name went to a
+// different agent, so everything addressed to "app-pm" reached a PM.
+export const APP_LANE_LABEL = 'on-call'
+
+// The label's live holders. None means nobody: the caller logs instead.
+export function appLaneAgentIds(agents) {
+  return (agents || [])
+    .filter(agent => agent && !agent.dead && !agent.human
+      && Array.isArray(agent.labels) && agent.labels.includes(APP_LANE_LABEL) && !agent.labels.includes('bot'))
+    .map(agent => agent.id)
+}
+
+export async function appLaneAgentIdsFromStore(fleetStore) {
+  return appLaneAgentIds(await fleetStore.getAliveAgents())
+}
 
 //
 // A person's save is not theirs to hear about either: guidance, app section,
