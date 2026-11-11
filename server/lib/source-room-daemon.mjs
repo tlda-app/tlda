@@ -876,11 +876,11 @@ export function createSourceRoomDaemon({
     }
     room.submission = newSubmission(room)
     persistRoom(room)
-    if (room.timer) clearTimeout(room.timer)
-    room.timer = setTimeout(() => {
-      room.timer = null
-      void flushRoom(room)
-    }, pushDelayMs)
+    // The room holds the edit; an editor decides when it goes for a build,
+    // by sending `flush` (after a typing pause, on leaving the editor, or on
+    // Cmd-S, as each person chooses). Publishing here on every change too made
+    // that choice inert: every keystroke built 250 ms later whatever it was.
+    if (room.flushWanted) armSubmission(room, pushDelayMs)
   }
 
   async function sourceManifestFor(room) {
@@ -958,6 +958,8 @@ export function createSourceRoomDaemon({
   function recoverSubmission(room) {
     const submission = room.submission
     if (!submission || room.blocked || room.writeError || room.guardedPending || submission.state === 'blocked') return
+    // A dirty edit nobody asked to send stays held, as it was before the restart.
+    if (submission.state === 'dirty') return
     if (submission.state === 'submitting') submission.state = 'retry_wait'
     const due = submission.nextAttemptAt ? Date.parse(submission.nextAttemptAt) : Date.now()
     persistRoom(room)
@@ -999,7 +1001,9 @@ export function createSourceRoomDaemon({
   async function flushRoom(room) {
     const requested = { submission: room.submission, ...roomValue(room) }
     return serializedPublication(room.project, async () => {
-      if (room.submission !== requested.submission || !sameValue(roomValue(room), requested)) return
+      // A flush an editor asked for sends whatever the text is now; only a
+      // timer's flush is superseded by later typing.
+      if (!room.flushWanted && (room.submission !== requested.submission || !sameValue(roomValue(room), requested))) return
       try { return await flushCurrentRoom(room) } catch (error) {
         holdRoomError(room, error)
         return { ok: false, error: error?.message || String(error) }
@@ -1009,6 +1013,9 @@ export function createSourceRoomDaemon({
 
   async function flushCurrentRoom(room) {
     if (room.writeError || room.blocked || room.submission?.state === 'submitting') return
+    // This run answers the request; one arriving while a submission is in
+    // flight stays wanted, and is answered when that submission returns.
+    room.flushWanted = false
     // Stage timings for the browser-save path, so one real edit can be
     // located by stage (flush received -> reconcile -> queue) from the log
     // alone instead of by inference across three machines' clocks.
@@ -1067,8 +1074,8 @@ export function createSourceRoomDaemon({
       if (!sameValue(roomValue(room), { present: submission.workingPresent, text: submission.content })) {
         room.submission = newSubmission(room)
         room.queued = true
-        armSubmission(room, pushDelayMs)
-      }
+        if (room.flushWanted) armSubmission(room, pushDelayMs)
+      } else room.flushWanted = false
       persistRoom(room)
       log.info?.(`[source-room] ${room.project}:${room.filePath} flush stages: head ${stageHead - stage0}ms, reconcile ${stageReconcile - stageHead}ms, queue ${Date.now() - stageReconcile}ms (total ${Date.now() - stage0}ms to queued)`)
       broadcast(room, { type: 'status', status: 'queued', sourceRevision: room.heldRevision, building: true })
@@ -1195,6 +1202,7 @@ export function createSourceRoomDaemon({
         if (!Buffer.from(before).equals(Buffer.from(Y.encodeStateVector(room.ydoc)))) noteEditor(project, filePath, editedBy)
       } else if (message?.type === 'flush') {
         log.info?.(`[source-room] ${room.project}:${room.filePath} flush received ${new Date().toISOString()}`)
+        room.flushWanted = true
         void flushRoom(room)
       }
     })
