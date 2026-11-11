@@ -7,8 +7,6 @@ import test from 'node:test'
 const filler = Array.from({ length: 120 }, (_, i) => `filler line ${i} with enough words to take space`).join('\n')
 const doc = `# Early section\n\n${filler}\n\n# Late section beyond init\n\nlate body\n`
 
-const quartoDoc = ['# Deck', '', '```{r}', 'plot(1)', '```', '', '## Slide', '', 'text'].join('\n')
-
 async function mounted(t: import('node:test').TestContext, language: 'markdown' | 'none' | 'quarto', extra: unknown[] = [], useDoc = doc) {
   const { JSDOM } = await import('jsdom')
   const dom = new JSDOM('<!doctype html><div id="host"></div>', { url: 'https://example.com/', pretendToBeVisual: true })
@@ -106,12 +104,27 @@ test('the same key folds once the parse completes', async t => {
   assert.ok(m.foldedNow().some(r => m.view.state.doc.lineAt(r.from).number === lateLine), 'the key folds when parsed')
 })
 
+const fencedDoc = ['# Deck', '', '```{r}', '# inside the fence', '- also inside', 'plot(1)', '```',
+  '', '## Slide', '', 'text', '', '### Detail', '', 'more'].join('\n')
+
 test('a depth fold works while nested languages are still loading', async t => {
   // The real Quarto configuration loads R support asynchronously; nothing
   // async has resolved here, so the nested regions are deterministically
-  // pending while the Markdown tree already spans the document.
-  const m = await mounted(t, 'quarto', [], quartoDoc)
-  assert.equal(m.language.syntaxTreeAvailable(m.view.state, quartoDoc.length), false, 'nested regions are still pending')
+  // pending while the Markdown tree already spans the document. R loads once
+  // per process, so the before/after comparison shares this one view.
+  const m = await mounted(t, 'quarto', [], fencedDoc)
+  assert.equal(m.language.syntaxTreeAvailable(m.view.state, fencedDoc.length), false, 'nested regions are still pending')
+  const before = ([1, 2, 3] as const).map(d => m.depthFoldRanges(m.view.state, d).ranges)
   assert.equal(m.foldToDepth(m.view, 1), true, 'the Markdown tree spans the document, so the command proceeds')
   assert.ok(m.foldedNow().length > 0, 'the section folds')
+  const deadline = Date.now() + 5000
+  while (!m.language.syntaxTreeAvailable(m.view.state, fencedDoc.length)) {
+    if (Date.now() > deadline) assert.fail('the nested languages never loaded')
+    await new Promise(r => setTimeout(r, 25))
+  }
+  const after = ([1, 2, 3] as const).map(d => m.depthFoldRanges(m.view.state, d).ranges)
+  assert.deepEqual(after, before, 'all three depths read the same outer tree before and after the nested load')
+  const fenceLine = m.view.state.doc.lineAt(fencedDoc.indexOf('# inside the fence')).number
+  assert.ok(before.flat().every(r => m.view.state.doc.lineAt(r.from).number !== fenceLine),
+    'a fenced # line is no heading either way')
 })

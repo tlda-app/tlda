@@ -89,10 +89,12 @@ async function harness(t: import('node:test').TestContext, { observer, doc = dec
   const cancelFollowForFold = new Function('sourceScrollUntilRef', 'sourceScrollRafRef', 'cancelAnimationFrame',
     `${cancelSrc}; return cancelFollowForFold()`)
   const cancel = () => cancelFollowForFold(refs.sourceScrollUntilRef, refs.sourceScrollRafRef, cancelAnimationFrame)
+  let updateCount = 0
   const view = new EditorView({
     parent: document.getElementById('host')!,
     state: EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage }), language.foldGutter(),
       keymap.of(language.foldKeymap), keymap.of(foldDepthKeymap),
+      EditorView.updateListener.of(() => { updateCount++ }),
       ...(observer ? [foldStillness(cancel)] : [])] }),
   })
   refs.cmViewRef.current = view
@@ -122,6 +124,7 @@ async function harness(t: import('node:test').TestContext, { observer, doc = dec
   }
   return {
     refs, navCalls, rafQueue, flush, view, dom, language, foldedNow,
+    updates: () => updateCount,
     setMode: (next: string) => { mode.current = next },
     wheel, scroll,
     foldDepth: (depth: 1 | 2 | 3) => foldToDepth(view, depth),
@@ -255,6 +258,79 @@ test('a scroll with no wheel after a fold still follows nothing', async t => {
   h.scroll()
   h.flush()
   assert.equal(h.navCalls.length, 0, 'following needs the reader’s wheel, not the fold’s scroll')
+})
+
+test('an empty replacement with follow pending dispatches nothing', async t => {
+  const cases = {
+    'unfold-all': async (h: Harness) => { h.unfoldAll(); h.unfoldAll() },
+    'depth-without-folds': async (h: Harness) => { h.foldDepth(1) },
+  } as const
+  for (const [name, act] of Object.entries(cases)) {
+    await t.test(name, async st => {
+      const h = await harness(st, { observer: true, doc: name === 'unfold-all' ? deck : 'just\nsome\nplain\nlines' })
+      h.view.dispatch({ selection: { anchor: h.view.state.doc.length } })
+      h.wheel()
+      h.scroll()
+      assert.equal(h.rafQueue.size, 1, 'the reader scroll queues one follow')
+      const before = h.updates()
+      await act(h)
+      assert.equal(h.updates(), before, 'the empty replacement dispatches no transaction, so it scrolls nothing')
+      assert.equal(h.rafQueue.size, 1, 'the no-op leaves the reader’s queued follow alone')
+      assert.ok(Date.now() < h.refs.sourceScrollUntilRef.current, 'the no-op leaves the wheel window open')
+      h.flush()
+      assert.equal(h.navCalls.length, 1, 'only the reader’s own scroll navigates')
+    })
+  }
+})
+
+test('a selection unfolding a fold with follow pending never navigates', async t => {
+  const h = await harness(t, { observer: true })
+  h.foldDepth(1)
+  const target = h.foldedNow()[0]
+  assert.ok(target, 'a fold is in place')
+  h.view.dispatch({ selection: { anchor: 0 } })
+  assert.ok(h.foldedNow().some(r => r.from === target.from), 'the caret outside leaves the fold shut')
+  h.wheel()
+  h.scroll()
+  assert.equal(h.rafQueue.size, 1, 'the reader scroll queues one follow')
+  h.view.dispatch({ selection: { anchor: target.from + 1 } })
+  assert.ok(!h.foldedNow().some(r => r.from === target.from), 'moving the head inside unfolds without a fold effect')
+  assert.equal(h.rafQueue.size, 0, 'the unfold drops the queued follow')
+  assert.ok(Date.now() >= h.refs.sourceScrollUntilRef.current, 'the unfold closes the wheel window')
+  h.scroll()
+  h.flush()
+  h.flush()
+  assert.equal(h.navCalls.length, 0, 'the selection unfold never navigates')
+})
+
+test('a selection unfold without the observation navigates', async t => {
+  const h = await harness(t, { observer: false })
+  h.foldDepth(1)
+  const target = h.foldedNow()[0]
+  assert.ok(target, 'a fold is in place')
+  h.view.dispatch({ selection: { anchor: 0 } })
+  h.wheel()
+  h.scroll()
+  h.view.dispatch({ selection: { anchor: target.from + 1 } })
+  assert.ok(!h.foldedNow().some(r => r.from === target.from), 'moving the head inside unfolds without a fold effect')
+  h.scroll()
+  h.flush()
+  h.flush()
+  assert.ok(h.navCalls.length >= 1, 'the instrument sees navigation when selection unfolds are unobserved')
+})
+
+test('a selection that unfolds nothing leaves follow alone', async t => {
+  const h = await harness(t, { observer: true })
+  h.foldDepth(1)
+  assert.ok(h.foldedNow().length > 0, 'a fold is in place')
+  h.view.dispatch({ selection: { anchor: 0 } })
+  h.wheel()
+  h.scroll()
+  h.view.dispatch({ selection: { anchor: 5 } })
+  assert.ok(h.foldedNow().length > 0, 'the selection unfolds nothing')
+  assert.equal(h.rafQueue.size, 1, 'an update that folds nothing drops nothing')
+  h.flush()
+  assert.equal(h.navCalls.length, 1, 'the reader’s scroll is still followed')
 })
 
 test('the live extensions list observes folds', () => {

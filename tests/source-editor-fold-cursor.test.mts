@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EditorState } from '@codemirror/state'
+import { foldEffect, foldGutter } from '@codemirror/language'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { foldToDepth, unfoldToFull } from '../src/shapes/source-editor-fold'
 
@@ -15,11 +16,19 @@ const BLOCK_TOP = 200
 const CARET_TOP = SCROLLER_TOP + BLOCK_TOP + 2 * ROW
 
 function captureScroll(doc: string, head: number, op: 'fold' | 'unfold', coords: { top: number } | null = { top: CARET_TOP }) {
-  const state = EditorState.create({
+  // Depth 2: the caret-holding section stays open, so the fold that carries
+  // the scroll is a real one. Unfolding starts from a real fold for the same
+  // reason: an empty replacement dispatches nothing, so there is no scroll
+  // to capture from one.
+  let state = EditorState.create({
     doc,
     selection: { anchor: head },
-    extensions: [markdown({ base: markdownLanguage })],
+    extensions: [markdown({ base: markdownLanguage }), foldGutter()],
   })
+  if (op === 'unfold') {
+    const slideA = state.doc.line(5)
+    state = state.update({ effects: foldEffect.of({ from: slideA.to, to: state.doc.length }) }).state
+  }
   let spec: { effects?: Array<{ value?: unknown }> } | null = null
   const view = {
     state,
@@ -29,14 +38,14 @@ function captureScroll(doc: string, head: number, op: 'fold' | 'unfold', coords:
     coordsAtPos: () => coords,
     dispatch: (s: typeof spec) => { spec = s },
   }
-  if (op === 'fold') foldToDepth(view as never, 1)
+  if (op === 'fold') foldToDepth(view as never, 2)
   else unfoldToFull(view as never)
   assert.ok(spec?.effects?.length, 'the fold dispatches its cursor-keeping scroll')
   // replaceFolds appends the cursor-keeping scroll after the fold effects.
   return spec.effects[spec.effects.length - 1].value as { y: string; yMargin: number }
 }
 
-const deck = ['# Section one', '', 'a very long bullet line that wraps onto later visual rows', '', '## Slide A'].join('\n')
+const deck = ['# Section one', '', 'a very long bullet line that wraps onto later visual rows', '', '## Slide A', '', 'slide body'].join('\n')
 
 test('folding keeps the caret’s own visual row, not the logical line’s top', () => {
   const scroll = captureScroll(deck, deck.indexOf('wraps'), 'fold')

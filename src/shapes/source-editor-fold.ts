@@ -72,14 +72,24 @@ function beforeDivFence(state: EditorState, range: { from: number; to: number })
 /**
  * Stillness for every fold: gutter chevrons, placeholders, CodeMirror's own
  * fold shortcuts, R chunks on open, and the depth commands all dispatch
- * CodeMirror fold effects. One observer on those effects keeps the Follow
- * wheel window honest no matter which control folded.
+ * CodeMirror fold effects, and moving the head into a fold or deleting
+ * across one changes the folded set with no effect at all. One observer on
+ * the effects and on the folded set itself keeps the Follow wheel window
+ * honest no matter which control folded; an update that folds nothing fires
+ * nothing. A fold pauses Follow until the reader's next wheel.
  */
+function foldedSignature(state: EditorState) {
+  const parts: string[] = []
+  foldedRanges(state).between(0, state.doc.length, (from, to) => { parts.push(`${from}-${to}`) })
+  return parts.join(',')
+}
+
 export function foldStillness(onFold: () => void): Extension {
   return EditorView.updateListener.of(update => {
     for (const tr of update.transactions) {
-      if (tr.effects.some(e => e.is(foldEffect) || e.is(unfoldEffect))) { onFold(); break }
+      if (tr.effects.some(e => e.is(foldEffect) || e.is(unfoldEffect))) { onFold(); return }
     }
+    if (foldedSignature(update.startState) !== foldedSignature(update.state)) onFold()
   })
 }
 
@@ -105,6 +115,9 @@ function replaceFolds(view: EditorView, ranges: Array<{ from: number; to: number
   const head = view.state.selection.main.head
   // A fold holding the cursor stays open, so the line being edited stays shown.
   for (const range of ranges) if (!(head > range.from && head <= range.to)) effects.push(foldEffect.of(range))
+  // An empty replacement dispatches nothing and scrolls nothing: with no
+  // fold changing there is no layout for Follow to mistake.
+  if (effects.length === 0) return
   view.dispatch({ effects: [...effects, keepCursorLine(view)] })
 }
 
