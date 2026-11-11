@@ -519,14 +519,6 @@ process.on('message', async (msg) => {
       // A skipped render publishes source alone, so there is no output to seed.
       seedOutput: isQmd && !relevance?.skip,
       materializeLinks: isQmd,
-      // WHAT THE CARRIED CACHES WERE BUILT FROM. The instance seeds the
-      // previous build's knitr chunk caches, which encode the last BUILT
-      // revision; this is the set of files whose bytes differ from it, so it
-      // is exactly what decides which documents' caches are stale. The scope
-      // set, not the order set: it diffs against the last revision that
-      // actually built, which is the tree the caches hold.
-      changedFiles: isQmd && relevance ? relevance.scopeChangedFiles : null,
-      priorRevision: isQmd && relevance ? relevance.scopeHead ?? null : null,
     })
     const materializedAt = Date.now()
     instanceProject = instance.project
@@ -546,15 +538,6 @@ process.on('message', async (msg) => {
         + (t.materializedLinks ? ', links materialized' : '')
         + ')',
       )
-      // Say which caches the change set made stale. A silent re-execution is
-      // indistinguishable from a cold render, and this is the line that tells
-      // an editor why a figure moved this build.
-      for (const cleared of t.staleChunkCaches || []) {
-        console.log(`[build-worker] ${msg.name}: cleared knitr chunk cache for ${cleared.document} (${cleared.changed} changed since the last built revision)`)
-      }
-      for (const kept of t.keptChunkCaches || []) {
-        console.log(`[build-worker] ${msg.name}: kept knitr chunk cache for ${kept.document} (prose-only change since the last built revision)`)
-      }
     }
     setProjectPathOverride(msg.name, instanceProject)
     if (msg.kind === 'parts') {

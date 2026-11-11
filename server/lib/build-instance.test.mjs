@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { clearStaleChunkCaches, materializeBuildInstance } from './build-instance.mjs'
+import { materializeBuildInstance } from './build-instance.mjs'
 import { closeProjectStore, createProject, initProjectStore, setProjectPathOverride, sourceDir, sourceLifecycleStore } from './project-store.mjs'
 import { commitSnapshot, shadowRepoDir } from './shadow-repo.mjs'
 
@@ -176,200 +176,39 @@ test('version snapshots copy a scoped directory recursively', async () => {
   }
 })
 
-const STALE_DOC = `---
-title: t
----
-
-Prose here.
-
-{{< include helper.qmd >}}
-
-\`\`\`{r}
-#| label: setup
-S = 1000
-\`\`\`
-
-\`\`\`{r}
-#| label: caller
-print(S)
-\`\`\`
-`
-
-function staleFixture(newDoc) {
-  const root = mkdtempSync(join(tmpdir(), 'tlda-stale-cache-test-'))
-  mkdirSync(join(root, 'doc_cache'), { recursive: true })
-  writeFileSync(join(root, 'doc_cache', 'cache.rds'), 'cached chunks')
-  writeFileSync(join(root, 'doc.qmd'), newDoc)
-  writeFileSync(join(root, 'helper.qmd'), 'Helper prose.\n')
-  return root
-}
-
-// A prose-only edit to the document keeps its chunk cache: the regions that
-// execute did not move, so knitr's own keys would hit and deleting the cache
-// first only forces a full R re-execution.
-test('a prose-only document change keeps its knitr chunk cache', () => {
-  const root = staleFixture(STALE_DOC.replace('Prose here.', 'Prose here. More.'))
-  try {
-    const result = clearStaleChunkCaches(root, ['doc.qmd'], new Map([['doc.qmd', STALE_DOC]]))
-    assert.deepEqual(result.cleared, [])
-    assert.deepEqual(result.kept, [{ document: 'doc.qmd' }])
-    assert.equal(readFileSync(join(root, 'doc_cache', 'cache.rds'), 'utf8'), 'cached chunks')
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-// The S=1000 case the document-granular rule was written for: a helper
-// redefined in one chunk while the calling chunk's own text is untouched.
-// Same-document code moved, so the cache clears.
-test('a same-document helper redefinition clears despite an untouched caller', () => {
-  const root = staleFixture(STALE_DOC.replace('S = 1000', 'S = 100000'))
-  try {
-    const result = clearStaleChunkCaches(root, ['doc.qmd'], new Map([['doc.qmd', STALE_DOC]]))
-    assert.deepEqual(result.kept, [])
-    assert.equal(result.cleared.length, 1)
-    assert.equal(result.cleared[0].document, 'doc.qmd')
-    assert.throws(() => readFileSync(join(root, 'doc_cache', 'cache.rds')), /ENOENT/)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-// An included helper changed: the document's own bytes are identical but its
-// closure moved, so the cache clears exactly as before.
-test('an included-helper change clears even with identical document bytes', () => {
-  const root = staleFixture(STALE_DOC)
-  writeFileSync(join(root, 'helper.qmd'), 'Helper prose, redefined.\n')
-  try {
-    const result = clearStaleChunkCaches(root, ['helper.qmd'], new Map([['doc.qmd', STALE_DOC]]))
-    assert.deepEqual(result.kept, [])
-    assert.equal(result.cleared.length, 1)
-    assert.throws(() => readFileSync(join(root, 'doc_cache', 'cache.rds')), /ENOENT/)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-// Without the previous revision's bytes nothing can be proven prose: a
-// prose-only edit clears, which is the previous behavior.
-test('a prose-only change clears when the old revision is unavailable', () => {
-  const root = staleFixture(STALE_DOC.replace('Prose here.', 'Prose here. More.'))
-  try {
-    const result = clearStaleChunkCaches(root, ['doc.qmd'], null)
-    assert.deepEqual(result.kept, [])
-    assert.equal(result.cleared.length, 1)
-    const root2 = staleFixture(STALE_DOC.replace('Prose here.', 'Prose here. More.'))
-    try {
-      const missing = clearStaleChunkCaches(root2, ['doc.qmd'], new Map([['doc.qmd', null]]))
-      assert.deepEqual(missing.kept, [])
-      assert.equal(missing.cleared.length, 1)
-    } finally {
-      rmSync(root2, { recursive: true, force: true })
-    }
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-// A data file the document's R code reads changed: the closure sees it, so
-// the chunk cache clears. Before the execution-read base fix the CSV never
-// joined the closure and the edit kept serving pre-edit calculations.
-test('a data-file change clears the reading document\'s chunk cache', () => {
-  const root = mkdtempSync(join(tmpdir(), 'tlda-stale-data-test-'))
-  mkdirSync(join(root, 'chapters', 'doc_cache'), { recursive: true })
-  mkdirSync(join(root, 'data'), { recursive: true })
-  writeFileSync(join(root, 'chapters', 'doc_cache', 'cache.rds'), 'cached chunks')
-  writeFileSync(join(root, 'chapters', 'doc.qmd'), '---\ntitle: t\n---\n\n```{r}\ntown <- read.csv("data/town.csv")\n```\n')
-  writeFileSync(join(root, 'data', 'town.csv'), 'h\n1\n')
-  try {
-    const result = clearStaleChunkCaches(root, ['data/town.csv'], new Map())
-    assert.deepEqual(result.kept, [])
-    assert.equal(result.cleared.length, 1)
-    assert.equal(result.cleared[0].document, 'chapters/doc.qmd')
-    assert.throws(() => readFileSync(join(root, 'chapters', 'doc_cache', 'cache.rds')), /ENOENT/)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-test('a change outside the closure leaves caches alone', () => {
-  const root = staleFixture(STALE_DOC)
-  try {
-    const result = clearStaleChunkCaches(root, ['other.qmd'], new Map([['doc.qmd', STALE_DOC]]))
-    assert.deepEqual(result.cleared, [])
-    assert.deepEqual(result.kept, [])
-    assert.equal(readFileSync(join(root, 'doc_cache', 'cache.rds'), 'utf8'), 'cached chunks')
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-// The wiring: materialize reads the previous built revision's document bytes
-// and a prose-only change keeps the seeded chunk cache in the instance.
-test('materialize keeps a seeded chunk cache across a prose-only change', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tlda-build-instance-keep-test-'))
+// Carry opaque cache bytes; knitr owns validity for code, options and inputs.
+// The old caller metadata makes this fail against the removed invalidator.
+test('materialize carries chunk caches through source changes without reading an old revision', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-build-instance-cache-test-'))
   const live = join(root, 'live')
   let instance
   try {
+    const files = new Map([
+      ['doc.qmd', Buffer.from('---\ntitle: Changed\n---\n{{< include helper.qmd >}}\n')],
+      ['helper.qmd', Buffer.from('\x60\x60\x60{r}\nS = 100000\n\x60\x60\x60\n')],
+      ['data.csv', Buffer.from('value\n2\n')],
+    ])
     mkdirSync(join(live, 'source', 'doc_cache'), { recursive: true })
-    writeFileSync(join(live, 'source', 'doc_cache', 'cache.rds'), 'cached chunks')
-    const newDoc = STALE_DOC.replace('Prose here.', 'Prose here. More.')
+    writeFileSync(join(live, 'source', 'doc_cache', 'cache.rds'), 'opaque knitr cache')
     const lifecycle = {
-      async readRevision() { return { id: 'new', files: [
-        { path: 'doc.qmd', mode: '100644' },
-        { path: 'helper.qmd', mode: '100644' },
-      ] } },
+      async readRevision(revision) {
+        assert.equal(revision, 'new')
+        return { id: 'new', files: [...files.keys()].map(path => ({ path, mode: '100644' })) }
+      },
       async readRevisionFiles(revision, paths) {
-        return new Map(paths.map(path => {
-          const content = path === 'doc.qmd'
-            ? (revision === 'old' ? STALE_DOC : newDoc)
-            : 'Helper prose.\n'
-          return [path, Buffer.from(content)]
-        }))
+        assert.equal(revision, 'new', 'cache transport must not read the previous source revision')
+        return new Map(paths.map(path => [path, files.get(path)]))
       },
     }
     instance = await materializeBuildInstance({
       name: 'course', sourceRevision: 'new', buildTree: 'new', lifecycle,
       seedProject: live, temporaryRoot: root,
-      changedFiles: ['doc.qmd'], priorRevision: 'old',
+      changedFiles: [...files.keys()], priorRevision: 'unavailable',
     })
-    assert.equal(readFileSync(join(instance.source, 'doc_cache', 'cache.rds'), 'utf8'), 'cached chunks')
-    assert.deepEqual(instance.timings.keptChunkCaches, [{ document: 'doc.qmd' }])
-    assert.deepEqual(instance.timings.staleChunkCaches, [])
-  } finally {
-    if (instance) rmSync(instance.root, { recursive: true, force: true })
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-// A previous revision the store cannot serve degrades to clearing, never to
-// failing the render: the output is today's correct output, just slower.
-test('materialize clears chunk caches when the previous revision is unreadable', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tlda-build-instance-clear-fallback-test-'))
-  const live = join(root, 'live')
-  let instance
-  try {
-    mkdirSync(join(live, 'source', 'doc_cache'), { recursive: true })
-    writeFileSync(join(live, 'source', 'doc_cache', 'cache.rds'), 'cached chunks')
-    const newDoc = STALE_DOC.replace('Prose here.', 'Prose here. More.')
-    const lifecycle = {
-      async readRevision() { return { id: 'new', files: [
-        { path: 'doc.qmd', mode: '100644' },
-        { path: 'helper.qmd', mode: '100644' },
-      ] } },
-      async readRevisionFiles(revision, paths) {
-        if (revision === 'old') throw new Error('revision store unavailable')
-        return new Map(paths.map(path => [path, Buffer.from(path === 'doc.qmd' ? newDoc : 'Helper prose.\n')]))
-      },
-    }
-    instance = await materializeBuildInstance({
-      name: 'course', sourceRevision: 'new', buildTree: 'new', lifecycle,
-      seedProject: live, temporaryRoot: root,
-      changedFiles: ['doc.qmd'], priorRevision: 'old',
-    })
-    assert.throws(() => readFileSync(join(instance.source, 'doc_cache', 'cache.rds')), /ENOENT/)
-    assert.deepEqual(instance.timings.keptChunkCaches, [])
-    assert.equal(instance.timings.staleChunkCaches.length, 1)
+    assert.equal(readFileSync(join(instance.source, 'doc_cache', 'cache.rds'), 'utf8'), 'opaque knitr cache')
+    for (const [path, bytes] of files) assert.deepEqual(readFileSync(join(instance.source, path)), bytes)
+    writeFileSync(join(instance.source, 'doc_cache', 'cache.rds'), 'private updated cache')
+    assert.equal(readFileSync(join(live, 'source', 'doc_cache', 'cache.rds'), 'utf8'), 'opaque knitr cache')
   } finally {
     if (instance) rmSync(instance.root, { recursive: true, force: true })
     rmSync(root, { recursive: true, force: true })
