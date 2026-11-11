@@ -1298,21 +1298,51 @@ function dataTransferHasFiles(dataTransfer: DataTransfer | null | undefined): bo
   return (dataTransfer.files?.length || 0) > 0
 }
 
+function composerDropText(dataTransfer: DataTransfer): string {
+  const text = dataTransfer.getData('text/plain')
+  const uri = dataTransfer.getData('text/uri-list').split(/\r?\n/).find(line => line && !line.startsWith('#')) || ''
+  const html = dataTransfer.getData('text/html')
+  if (html) {
+    const image = new DOMParser().parseFromString(html, 'text/html').querySelector('img[src]')
+    if (image) {
+      try {
+        const url = new URL(image.getAttribute('src')!, uri || undefined)
+        if (text && text.trim() !== uri && text.trim() !== url.href) return text
+        if (url.protocol === 'https:' || url.protocol === 'http:' || url.href.startsWith('data:image/')) {
+          const alt = (image.getAttribute('alt') || 'Image').replace(/([\\\[\]])/g, '\\$1')
+          return `![${alt}](<${url.href.replace(/>/g, '%3E')}>)`
+        }
+      } catch {
+        // A non-URL image source can still carry ordinary dragged text.
+      }
+    }
+  }
+  return text || uri
+}
+
 async function dataTransferEntries(dataTransfer: DataTransfer | null | undefined): Promise<{ entries: { file: File, path: string }[], isFlat: boolean }> {
-  const items = dataTransfer?.items ? [...dataTransfer.items] : []
-  let entries: { file: File, path: string }[] = []
+  // Read every item before awaiting a directory: the browser protects the
+  // transfer once drop dispatch ends. Virtual image files need not have an entry.
+  const items = [...(dataTransfer?.items || [])]
+    .filter(item => item.kind === 'file')
+    .map(item => ({ file: item.getAsFile(), entry: item.webkitGetAsEntry?.() }))
+  const files = [...(dataTransfer?.files || [])]
+  const entries: { file: File, path: string }[] = []
   let isFlat = true
 
-  if (items.length > 0 && typeof items[0].webkitGetAsEntry === 'function') {
-    for (const item of items) {
-      const entry = item.webkitGetAsEntry()
-      if (entry) {
-        if (entry.isDirectory) isFlat = false
+  if (items.length > 0) {
+    for (const { file, entry } of items) {
+      if (entry?.isDirectory) {
+        isFlat = false
+        entries.push(...await traverseDirectory(entry))
+      } else if (file) {
+        entries.push({ file, path: file.name })
+      } else if (entry) {
         entries.push(...await traverseDirectory(entry))
       }
     }
   } else {
-    for (const file of [...(dataTransfer?.files || [])]) {
+    for (const file of files) {
       entries.push({ file, path: file.name })
     }
   }
@@ -4840,6 +4870,26 @@ function FleetChatInner({ shape }: { shape: any }) {
   const inputAreaRef = useRef<HTMLDivElement>(null)
   const dragClearTimerRef = useRef<number | null>(null)
   const [dragLozenges, setDragLozenges] = useState<Array<'image' | 'file'> | null>(null)
+  const [composerUploads, setComposerUploads] = useState<Array<{ id: number; label: string; error?: string }>>([])
+  const composerUploadId = useRef(0)
+  const uploadComposerEntries = useCallback(async (
+    source: Promise<{ entries: { file: File; path: string }[]; isFlat: boolean }>,
+    label: string,
+  ) => {
+    const id = ++composerUploadId.current
+    setComposerUploads(current => [...current, { id, label }])
+    try {
+      const { entries, isFlat } = await source
+      if (!entries.length) throw new Error('No readable files were provided')
+      const links = await uploadEntriesAsChatLinks(entries, isFlat)
+      const ta = inputRef.current as HTMLTextAreaElement | null
+      if (links.length && ta) insertIntoTextarea(ta, links.join('\n'))
+      setComposerUploads(current => current.filter(upload => upload.id !== id))
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      setComposerUploads(current => current.map(upload => upload.id === id ? { ...upload, error: reason } : upload))
+    }
+  }, [])
   const [shapeDropActive, setShapeDropActive] = useState(false)
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -5175,16 +5225,8 @@ function FleetChatInner({ shape }: { shape: any }) {
       // Only the input field accepts the drop; elsewhere on the shape, swallow it.
       if (!wasOverInput) return
 
-      const { entries, isFlat } = await dataTransferEntries(e.dataTransfer)
-      if (!entries.length) return
-
-      try {
-        const links = await uploadEntriesAsChatLinks(entries, isFlat)
-        if (links.length) chatInsertBus.dispatchEvent(new CustomEvent('insert', { detail: { chatId: shape.id, text: links.join('\n') } }))
-      } catch (err) {
-        console.error('[fleet-chat] folder-drag upload error', err)
-        chatInsertBus.dispatchEvent(new CustomEvent('insert', { detail: { chatId: shape.id, text: entries.map(({ file }) => `[${file.name}]`).join('\n') } }))
-      }
+      const label = [...(e.dataTransfer?.files || [])].map(file => file.name).join(', ') || 'files'
+      await uploadComposerEntries(dataTransferEntries(e.dataTransfer), label)
     }
 
     el.addEventListener('dragover', onDragOver, true)
@@ -5196,7 +5238,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       el.removeEventListener('dragleave', clearDrag, true)
       if (dragClearTimerRef.current) clearTimeout(dragClearTimerRef.current)
     }
-  }, [shape.id, editor])
+  }, [shape.id, editor, uploadComposerEntries])
 
   useEffect(() => {
     const element = inputAreaRef.current
@@ -6780,28 +6822,21 @@ function FleetChatInner({ shape }: { shape: any }) {
   const composerDrop = async (e: React.DragEvent<HTMLTextAreaElement>) => {
     e.preventDefault()
     e.stopPropagation()
+    if (dragClearTimerRef.current) { clearTimeout(dragClearTimerRef.current); dragClearTimerRef.current = null }
+    setDragLozenges(null)
     const ta = e.currentTarget
+    // Drag data is readable only while the browser is dispatching the event.
+    const text = composerDropText(e.dataTransfer)
 
     // External file drops — upload to fleet server, insert markdown link
-    const { entries, isFlat } = await dataTransferEntries(e.dataTransfer)
-
-    if (entries.length > 0) {
-      try {
-        const links = await uploadEntriesAsChatLinks(entries, isFlat)
-        if (links.length) insertIntoTextarea(ta, links.join('\n'))
-      } catch (err) {
-        console.error('[fleet-chat] file upload failed:', err)
-        insertIntoTextarea(ta, entries.map(({ file }) => `[${file.name}]`).join('\n'))
-      }
+    if (dataTransferHasFiles(e.dataTransfer)) {
+      const label = [...e.dataTransfer.files].map(file => file.name).join(', ') || 'files'
+      await uploadComposerEntries(dataTransferEntries(e.dataTransfer), label)
       return
     }
 
     // Text/attachment drops (from other chat elements)
-    const text = e.dataTransfer?.getData('text/plain') || ''
-    if (text) {
-      const pos = ta.selectionStart || ta.value.length
-      ta.value = ta.value.slice(0, pos) + text + ta.value.slice(pos)
-    }
+    if (text) insertIntoTextarea(ta, text)
   }
 
   const composerPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -6812,33 +6847,18 @@ function FleetChatInner({ shape }: { shape: any }) {
     if (!imageFiles.length) return
     e.preventDefault()
     e.stopPropagation()
-    const ta = e.currentTarget
     const entries = imageFiles.map((file, index) => ({
       file: file.name ? file : new File([file], `pasted-image-${index + 1}.png`, { type: file.type || 'image/png' }),
       path: file.name || `pasted-image-${index + 1}.png`,
     }))
-    try {
-      const links = await uploadEntriesAsChatLinks(entries, true)
-      if (links.length) insertIntoTextarea(ta, links.join('\n'))
-    } catch (err) {
-      console.error('[fleet-chat] image paste upload failed:', err)
-      insertIntoTextarea(ta, entries.map(({ file }) => `[${file.name}]`).join('\n'))
-    }
+    await uploadComposerEntries(Promise.resolve({ entries, isFlat: true }), entries.map(({ file }) => file.name).join(', '))
   }
 
   const composerImagePick = async (files: FileList | null) => {
     const imageFiles = [...(files || [])].filter(file => file.type.startsWith('image/'))
     if (!imageFiles.length) return
-    const ta = inputRef.current as HTMLTextAreaElement | null
-    if (!ta) return
     const entries = imageFiles.map(file => ({ file, path: file.name }))
-    try {
-      const links = await uploadEntriesAsChatLinks(entries, true)
-      if (links.length) insertIntoTextarea(ta, links.join('\n'))
-    } catch (err) {
-      console.error('[fleet-chat] image picker upload failed:', err)
-      insertIntoTextarea(ta, entries.map(({ file }) => `[${file.name}]`).join('\n'))
-    }
+    await uploadComposerEntries(Promise.resolve({ entries, isFlat: true }), imageFiles.map(file => file.name).join(', '))
   }
 
   useEffect(() => {
@@ -8512,6 +8532,16 @@ function FleetChatInner({ shape }: { shape: any }) {
               } as any}
             />
           </div>
+          {composerUploads.map(upload => (
+            <div key={upload.id} className="fleet-composer-upload-status" role="status">
+              {upload.error ? `Upload failed: ${upload.label} (${upload.error})` : `Uploading ${upload.label}…`}
+              {upload.error && <button
+                className="fleet-composer-upload-dismiss"
+                aria-label={`Dismiss upload failure for ${upload.label}`}
+                onClick={() => setComposerUploads(current => current.filter(item => item.id !== upload.id))}
+              >Dismiss</button>}
+            </div>
+          ))}
         </div>
       </div>
     </HTMLContainer>

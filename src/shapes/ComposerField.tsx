@@ -416,7 +416,8 @@ export function ComposerField({
         setVoiceTarget(e.currentTarget, voiceTargetRef.current)
       }}
       onBlur={clearVoiceOnBlur ? (e) => { clearVoiceTarget(e.currentTarget); e.currentTarget.style.boxShadow = '' } : undefined}
-      onDrop={onDrop}
+      // Claim the drop before the canvas's native bubble listener redirects it.
+      onDropCapture={onDrop}
       onDragOver={onDragOver}
       onPaste={onPaste}
       style={style}

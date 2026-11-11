@@ -4597,6 +4597,22 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   background: rgba(147, 112, 219, 0.06);
 }
 
+.fleet-chat-shape .fleet-composer-upload-status {
+  padding: 2px 8px;
+  font-size: calc(var(--fleet-base-font, 11px) * 0.909091);
+  opacity: var(--fleet-dim-alpha-60, 0.6);
+  overflow-wrap: anywhere;
+}
+
+.fleet-chat-shape .fleet-composer-upload-dismiss {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 0 0 0 6px;
+  cursor: pointer;
+}
+
 /* Terminal hover pane — read-only terminal peek, floats below input area */
 .fleet-chat-shape .fleet-terminal-hover-pane {
   position: absolute;

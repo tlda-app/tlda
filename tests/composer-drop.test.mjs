@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import test from 'node:test'
+import vm from 'node:vm'
+import React from 'react'
+import { JSDOM } from 'jsdom'
+import ts from 'typescript'
+
+const require = createRequire(import.meta.url)
+const source = readFileSync(new URL('../src/shapes/ComposerField.tsx', import.meta.url), 'utf8')
+const compiled = ts.transpileModule(source, {
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText
+const exports = {}
+vm.runInNewContext(compiled, {
+  exports,
+  require(name) {
+    if (name === 'tldraw') return { stopEventPropagation: e => e.stopPropagation() }
+    if (name === '../voice.mjs') return {
+      isRecording: () => false, onRecordingChange: () => () => {},
+      setVoiceTarget() {}, clearVoiceTarget() {},
+    }
+    if (name === '../stores/composerDraftStore') return {}
+    return require(name)
+  },
+})
+
+test('a composer drop is claimed before the native canvas listener can redirect it', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>')
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
+  const { createRoot } = await import('react-dom/client')
+  const root = createRoot(document.getElementById('root'))
+  const received = []
+  let canvasDrops = 0
+  try {
+    await React.act(async () => root.render(React.createElement('div', { 'data-canvas': true },
+      React.createElement(exports.ComposerField, {
+        keyPolicy: 'chat', sendTargets: ['recipient'], agentNames: {}, onSend() {},
+        onDrop(e) { e.preventDefault(); e.stopPropagation(); received.push(e.dataTransfer.getData('text/plain')) },
+      }))))
+    document.querySelector('[data-canvas]').addEventListener('drop', e => {
+      canvasDrops++
+      e.preventDefault()
+      e.stopPropagation()
+    })
+    const event = new dom.window.Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', { value: { getData: () => 'https://example.test/image.png' } })
+    await React.act(async () => document.querySelector('textarea').dispatchEvent(event))
+    assert.deepEqual(received, ['https://example.test/image.png'])
+    assert.equal(canvasDrops, 0)
+    assert.equal(event.defaultPrevented, true)
+  } finally {
+    await React.act(async () => root.unmount())
+    dom.window.close()
+  }
+})
+
+const chatSource = readFileSync(new URL('../src/shapes/FleetChatShape.tsx', import.meta.url), 'utf8')
+const parsed = ts.createSourceFile('FleetChatShape.tsx', chatSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+function loadCallback(name, context = {}) {
+  let callback
+  const visit = node => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(parsed) === name) callback = node.initializer
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name) callback = node
+    ts.forEachChild(node, visit)
+  }
+  visit(parsed)
+  assert.ok(callback, `${name} is present`)
+  const js = ts.transpileModule(`const loaded = ${callback.getText(parsed)}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  return vm.runInNewContext(`${js}; loaded`, { URL, Error, useCallback: fn => fn, ...context })
+}
+
+test('Chrome image drags without text/plain attach the image, while ordinary text stays text', async () => {
+  const dom = new JSDOM('')
+  const readText = loadCallback('composerDropText', { DOMParser: dom.window.DOMParser })
+  const drop = loadCallback('composerDrop', {
+    dragClearTimerRef: { current: null }, setDragLozenges() {},
+    composerDropText: readText,
+    dataTransferHasFiles: loadCallback('dataTransferHasFiles'),
+    insertIntoTextarea: (ta, text) => { ta.value += text },
+  })
+  try {
+    for (const [payload, expected] of [
+      [{ 'text/uri-list': 'https://example.test/image.png', 'text/html': '<img src="https://example.test/image.png">' }, '![Image](<https://example.test/image.png>)'],
+      [{ 'text/plain': 'A passage' }, 'A passage'],
+      [{ 'text/plain': 'A passage with an image', 'text/html': '<p>A passage with <img src="https://example.test/image.png"></p>' }, 'A passage with an image'],
+      [{ 'text/uri-list': '# a comment\r\nhttps://example.test/page' }, 'https://example.test/page'],
+    ]) {
+      const ta = { value: '' }
+      await drop({ currentTarget: ta, preventDefault() {}, stopPropagation() {}, dataTransfer: { getData: type => payload[type] || '' } })
+      assert.equal(ta.value, expected)
+    }
+  } finally { dom.window.close() }
+})
+
+test('file drops snapshot virtual files and later items before directory traversal yields', async () => {
+  let readable = true, releaseDirectory
+  const first = { name: 'thumbnail.png', type: 'image/png' }
+  const second = { name: 'second.png', type: 'image/png' }
+  const directory = { isDirectory: true }
+  const readEntries = loadCallback('dataTransferEntries', {
+    traverseDirectory: () => new Promise(resolve => { releaseDirectory = resolve }),
+  })
+  const item = (file, entry = null) => ({ kind: 'file', getAsFile: () => readable ? file : null, webkitGetAsEntry: () => readable ? entry : null })
+  const pending = readEntries({ items: [item(first), item(null, directory), item(second)], files: [first, second] })
+  readable = false
+  releaseDirectory([{ file: { name: 'inside.png' }, path: 'folder/inside.png' }])
+  const result = await pending
+  assert.equal(result.isFlat, false)
+  assert.deepEqual(Array.from(result.entries, entry => entry.path), ['thumbnail.png', 'folder/inside.png', 'second.png'])
+})
+
+test('the composer acknowledges concurrent uploads before completion and reports failure without a fake attachment', async () => {
+  let uploads = [], resolveUpload, rejectUpload
+  const ta = { value: '' }
+  const pendingUpload = new Promise(resolve => { resolveUpload = resolve })
+  const failedUpload = new Promise((_, reject) => { rejectUpload = reject })
+  const upload = loadCallback('uploadComposerEntries', {
+    composerUploadId: { current: 0 }, inputRef: { current: ta },
+    setComposerUploads: update => { uploads = update(uploads) },
+    uploadEntriesAsChatLinks: entries => entries[0].file.name === 'good.png' ? pendingUpload : failedUpload,
+    insertIntoTextarea: (ta, text) => { ta.value += text },
+  })
+  const source = name => Promise.resolve({ entries: [{ file: { name }, path: name }], isFlat: true })
+  const first = upload(source('good.png'), 'good.png')
+  const second = upload(source('bad.png'), 'bad.png')
+  assert.deepEqual(Array.from(uploads, item => item.label), ['good.png', 'bad.png'])
+  assert.equal(ta.value, '')
+  resolveUpload('![good](https://example.test/good.png)'.split('\n'))
+  await first
+  assert.equal(uploads.length, 1)
+  assert.equal(uploads[0].label, 'bad.png')
+  rejectUpload(new Error('upload failed: 503'))
+  await second
+  assert.equal(uploads[0].error, 'upload failed: 503')
+  assert.equal(ta.value, '![good](https://example.test/good.png)')
+})
