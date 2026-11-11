@@ -4359,12 +4359,13 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
 // only through that route cannot do. Rebuild them from the store, then keep
 // proved callbacks alive instead of letting the grant lapse on a recipient
 // that has no other way to renew it.
-if (hostedEvents) {
-  hostedEvents.rehydrate()
-    .then(({ restored }) => { if (restored) console.log(`[hosted-events] restored ${restored} owner-label binding(s) from the store`) })
-    .catch(error => console.warn(`[hosted-events] owner-label restore failed: ${error?.message || error}`))
-  hostedEvents.startRenewalSweep()
-}
+// The hosted route waits on this, so no request is resolved against a
+// half-restored set of bindings. It never rejects: a failed restore is logged
+// and the route serves the configured bindings.
+const hostedEventsReady = hostedEvents ? hostedEvents.rehydrate()
+  .then(({ restored }) => { if (restored) console.log(`[hosted-events] restored ${restored} owner-label binding(s) from the store`) })
+  .catch(error => console.warn(`[hosted-events] owner-label restore failed: ${error?.message || error}`)) : null
+if (hostedEvents) hostedEvents.startRenewalSweep()
 // The message broker: how agents are notified (docs/messaging-broker.md).
 // Not awaited: an unreachable broker must not hold up startup. Until it
 // connects, a notification is held (heldNotifications) and released once it
@@ -4411,7 +4412,7 @@ const watchCloudLaunch = createCloudLaunchWatch({
   retire: (agentId, reason) => markAgentDeadAndRetire(agentId, reason),
   notify: (to, text, metadata) => fleetStore.chat('fleet:tlda', to, text, metadata),
 })
-if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
+if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { ready: hostedEventsReady, observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
 
 app.use(createGitHttpHandler({
   resolveIdentity,

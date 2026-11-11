@@ -42,7 +42,9 @@ export function requestMetaTracer(traces, newTraceId) {
 
 // The installed SDK serves the legacy stdio surface. This deliberately small
 // MCP 2026-07-28 HTTP endpoint has no initialize handshake or protocol session.
-export function createHostedEventsRouter(service, { observe } = {}) {
+// `ready` settles once the service has restored what it already registered
+// (owner-label bindings); no request is resolved before it does.
+export function createHostedEventsRouter(service, { observe, ready = null } = {}) {
   const router = express.Router()
   const noteDenial = observation => { try { observe?.(observation) } catch { /* observation never fails a request */ } }
   const parse = express.json({ limit: '256kb', strict: false, inflate: false })
@@ -53,6 +55,7 @@ export function createHostedEventsRouter(service, { observe } = {}) {
     if (req.method !== 'POST') return res.status(405).set('Allow', 'POST').end()
     let id = null
     try {
+      await ready
       const owner = service ? await service.authenticateOwner(req.headers.authorization) : null
       if (service && !owner) {
         noteDenial({ rejection: 'owner-authentication-failed' })

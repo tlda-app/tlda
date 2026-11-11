@@ -454,34 +454,41 @@ test('a ChatGPT conversation without an event subscription is told how to set on
   assert.equal(after.body.result.content.some(item => /no event subscription/.test(item.text)), false)
 })
 
-test('an owner-label thread whose binding is not in memory resolves from the store', async t => {
-  // The startup rehydrate is not awaited, and enrollment runs only without a
-  // thread, so a label's own route key used to be refused as unknown-thread
-  // until something else restored its binding.
+test('the hosted route serves an owner-label thread only after the startup restore', async t => {
   const f = await setup(t, enableLabels)
   const enrolled = (await f.call('hosted_binding', {}, { conversation: 'a-label-conversation' })).body.result.structuredContent
   const restarted = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
-  assert.equal(restarted.configured(enrolled.recipient_id), false, 'nothing restored yet')
+  const owner = () => restarted.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN)
   const denied = []
-  const selected = await restarted.resolveRequest(await restarted.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN),
-    enrolled.hosted_thread_id, 'tools/call', { _meta: { 'openai/session': 'a-label-conversation' } }, value => denied.push(value))
-  assert.deepEqual(denied, [])
-  assert.equal(selected.binding.recipientId, enrolled.recipient_id)
-  assert.equal(selected.binding.hostedThreadId, enrolled.hosted_thread_id)
-
-  // A route key the store never issued is still refused, and says it had the shape.
-  const fresh = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
-  const unknown = 'owner-label-' + '0'.repeat(64)
-  assert.equal(await fresh.resolveRequest(await fresh.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN),
-    unknown, 'tools/call', { _meta: {} }, value => denied.push(value)), null)
+  // A request never rebuilds the store: before the restore its route key is unknown.
+  assert.equal(await restarted.resolveRequest(await owner(), enrolled.hosted_thread_id, 'tools/call', { _meta: {} }, value => denied.push(value)), null)
   assert.deepEqual(denied, [{ rejection: 'unknown-thread', owner: 'test-owner', holder_recipients: ['fleet:parent', 'fleet:pm'], thread_owner_label: true }])
+  assert.equal(restarted.configured(enrolled.recipient_id), false, 'a refused request restored nothing')
 
-  // Another owner's bearer cannot reach this owner's labels through the store.
+  // The route waits on the restore, so a request arriving during startup is served after it.
+  let release
+  const ready = new Promise(resolve => { release = resolve }).then(() => restarted.rehydrate())
+  const app = express(); app.use(createHostedEventsRouter(restarted, { ready }))
+  const server = app.listen(0, '127.0.0.1'); await new Promise(done => server.once('listening', done))
+  t.after(async () => { server.closeAllConnections(); await new Promise(done => server.close(done)) })
+  const pending = fetch(`http://127.0.0.1:${server.address().port}/mcp/hosted`, { method: 'POST', headers: {
+    authorization: 'Bearer ' + f.environment.OWNER_TOKEN, 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION,
+    'mcp-method': 'tools/call', 'mcp-name': 'hosted_binding', 'x-tlda-hosted-thread': enrolled.hosted_thread_id,
+  }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'hosted_binding', arguments: {}, _meta: {
+    'io.modelcontextprotocol/protocolVersion': MCP_VERSION, 'io.modelcontextprotocol/clientInfo': { name: 'isolated-http-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} } } }) })
+  await new Promise(done => setTimeout(done, 50))
+  assert.equal(restarted.configured(enrolled.recipient_id), false, 'still waiting on the restore')
+  release()
+  const response = await pending
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).result.structuredContent.recipient_id, enrolled.recipient_id)
+
+  // A route key the store never issued, and another owner's bearer, stay refused.
   denied.length = 0
-  assert.equal(await fresh.resolveRequest(await fresh.authenticateOwner('Bearer ' + f.environment.OTHER_TOKEN),
+  assert.equal(await restarted.resolveRequest(await owner(), 'owner-label-' + '0'.repeat(64), 'tools/call', { _meta: {} }, value => denied.push(value)), null)
+  assert.equal(await restarted.resolveRequest(await restarted.authenticateOwner('Bearer ' + f.environment.OTHER_TOKEN),
     enrolled.hosted_thread_id, 'tools/call', { _meta: {} }, value => denied.push(value)), null)
-  assert.equal(denied[0].rejection, 'unknown-thread')
-  assert.deepEqual(denied[0].holder_recipients, ['fleet:foreign'])
+  assert.deepEqual(denied.map(value => [value.rejection, value.holder_recipients]), [['unknown-thread', ['fleet:parent', 'fleet:pm']], ['unknown-thread', ['fleet:foreign']]])
 })
 
 test('a claude cloud bearer with another session as its thread names its binding in the denial', async t => {
@@ -530,18 +537,17 @@ test('two conversations of one ChatGPT account reach one owner label', async t =
   assert.equal(refused.status, 403)
   assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 4)
 
-  // After a restart, an account reaches its label from a conversation the new
-  // process never saw, with the label's own route key, before and after rehydrate.
-  const cold = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
-  const owner = await cold.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN)
-  const selected = await cold.resolveRequest(owner, null, 'tools/call', { _meta: { 'openai/session': 'cold-conversation', 'openai/subject': 'account-a' } })
-  assert.equal(selected.binding.recipientId, first.recipient_id)
-  assert.equal(selected.binding.hostedThreadId, first.hosted_thread_id)
+  // After a restart and its restore, an account reaches its label from a
+  // conversation the new process never saw, with the label's own route key.
   const warm = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
   await warm.rehydrate()
   const again = await warm.resolveRequest(await warm.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN), null, 'tools/call',
     { _meta: { 'openai/session': 'warm-conversation', 'openai/subject': 'account-c' } })
   assert.equal(again.binding.recipientId, legacy.recipient_id)
+  const selected = await warm.resolveRequest(await warm.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN), null, 'tools/call',
+    { _meta: { 'openai/session': 'cold-conversation', 'openai/subject': 'account-a' } })
+  assert.equal(selected.binding.recipientId, first.recipient_id)
+  assert.equal(selected.binding.hostedThreadId, first.hosted_thread_id)
 })
 
 test('an account moves to an older label: dry run, apply, then restart', async t => {

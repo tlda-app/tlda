@@ -126,17 +126,9 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
         ...(fingerprint ? { conversation_fingerprint: fingerprint } : {}) }) } catch { /* observation only */ }
       return null
     }
-    let explicit = thread ? holders.find(value => value.hostedThreadId === thread) : null
-    // An owner label's route key names a label the store already holds. If its
-    // binding is not in memory yet -- the startup rehydrate is not awaited, or
-    // it failed -- rebuild from the store, with rehydrate's own checks, before
-    // refusing. Enrollment cannot do it: it runs only without a thread.
-    if (thread && !explicit && thread.startsWith('owner-label-') && labelTemplate
-      && holders.some(value => value.recipientId === labelTemplate.recipientId)) {
-      await rehydrate()
-      holders = [...bindings.values()].filter(value => equal(holders[0].token, value.token))
-      explicit = holders.find(value => value.hostedThreadId === thread) || null
-    }
+    // The hosted route serves only after the startup rehydrate, so every label
+    // the store can restore is already here; an unknown thread is refused.
+    const explicit = thread ? holders.find(value => value.hostedThreadId === thread) : null
     if (thread && !explicit) return deny('unknown-thread')
     let binding, discoveryBindings = null
     if (holders[0].openaiCloud) {
@@ -166,18 +158,23 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
         && holders.some(value => value.recipientId === labelTemplate.recipientId)
         && !thread && !['server/discover', 'tools/list', 'events/subscribe', 'events/unsubscribe'].includes(method)
         && await allowed(bindings.get(labelTemplate.recipientId))) {
-        const labelDigest = digest(JSON.stringify([config.namespace, labelTemplate.openaiCloud.owner, fingerprint]))
+        const labelDigestFor = selector => digest(JSON.stringify([config.namespace, labelTemplate.openaiCloud.owner, selector]))
+        const labelDigest = labelDigestFor(fingerprint)
         const recipientId = `fleet:chatgpt-${labelDigest.slice(0, 24)}`
+        let derived = null
         const enrolled = await fleetStore.resolveHostedOwnerLabel({ namespace: config.namespace,
           owner: labelTemplate.openaiCloud.owner, selectorHash: fingerprint, accountHash: account, recipientId,
-          recipientFor: selector => `fleet:chatgpt-${digest(JSON.stringify([config.namespace, labelTemplate.openaiCloud.owner, selector])).slice(0, 24)}`,
+          recipientFor: selector => { derived = selector; return `fleet:chatgpt-${labelDigestFor(selector).slice(0, 24)}` },
           template: labelTemplate, maxMembers: enrollment.maxMembers ?? 50 })
         if (enrolled) {
           const hostedThreadId = `owner-label-${labelDigest}`
-          // An account's label can be another conversation's row; its route key
-          // and stored subscriptions are that row's, so build it from the store.
-          if (enrolled !== recipientId && !bindings.has(enrolled)) await rehydrate()
           conversation = bindings.get(enrolled)
+          // A fresh label the store just derived for an account whose label died
+          // is built from the selector it derived, the same construction rehydrate uses.
+          if (!conversation && derived && enrolled === `fleet:chatgpt-${labelDigestFor(derived).slice(0, 24)}`) {
+            conversation = ownerLabelBinding(enrolled, `owner-label-${labelDigestFor(derived)}`, derived, account)
+            bindings.set(enrolled, conversation)
+          }
           if (!conversation && enrolled !== recipientId) return deny('owner-label-conflict')
           if (conversation && (!conversation.ownerControlledLabel
             || conversation.tokenEnv !== labelTemplate.tokenEnv
