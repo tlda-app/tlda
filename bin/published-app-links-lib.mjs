@@ -100,7 +100,7 @@ export function preparePublishedAppLinks(root, remote) {
   if (shell.replace(marker, '') !== updatedShell.replace(marker, '')) throw new Error('App-link refresh changed the reader shell outside its marker')
   if (updatedShell !== shell) updates.set('app.html', updatedShell)
   assertAppLinksState(root, remote, before)
-  return { before, updates, pages: files.length }
+  return { before, updates, removals: new Set(), pages: files.length }
 }
 
 /**
@@ -111,6 +111,12 @@ export function preparePublishedAppLinks(root, remote) {
  * classroom` changes; any other keeps the existing shell. The page and assets
  * come from the app checkout's existing `dist/`, built with relative asset
  * references so one build serves every base path. Nothing is built here.
+ *
+ * `assets/` becomes exactly that build: a file from an earlier build is removed,
+ * and precompressed `.gz`/`.br` copies are not posted, since Pages serves
+ * neither. Adding every build and deleting none is what took the course test
+ * site past Pages' 1 GiB limit on 2026-11-09. Only the app page references
+ * `assets/`, and it is replaced in the same commit.
  */
 export async function prepareClassroomAppPage(root, plan, { app, configRoot = CONFIG_DIR }) {
   const shell = readFileSync(join(root, 'app.html'), 'utf8')
@@ -132,15 +138,18 @@ export async function prepareClassroomAppPage(root, plan, { app, configRoot = CO
   const walk = directory => readdirSync(join(dist, directory), { withFileTypes: true }).flatMap(entry => {
     const file = `${directory}/${entry.name}`
     if (entry.isDirectory()) return walk(file)
-    return entry.isFile() && !/\.map(?:\.(?:gz|br))?$/.test(file) && entry.name !== '.DS_Store' ? [file] : []
+    return entry.isFile() && !/\.(?:map|gz|br)$/.test(file) && entry.name !== '.DS_Store' ? [file] : []
   })
-  for (const file of walk('assets')) {
+  const built = new Set(walk('assets'))
+  for (const file of built) {
     const bytes = readFileSync(join(dist, file))
     if (plan.before.files.get(file)?.split(':')[1] !== hash(bytes)) updates.set(file, bytes)
   }
   if (updates.get('app.html') === shell) updates.delete('app.html')
   for (const [file, value] of updates) plan.updates.set(file, value)
-  return { name, frontend: 'classroom', files: updates.size }
+  const stale = [...plan.before.files.keys()].filter(file => file.startsWith('assets/') && !built.has(file))
+  for (const file of stale) plan.removals.add(file)
+  return { name, frontend: 'classroom', files: updates.size, removed: stale.length }
 }
 
 /** The existing publisher owns the destination; this branch stages exact paths. */
@@ -151,6 +160,7 @@ export function stagePublishedAppLinks(root, remote, plan) {
     writeFileSync(join(root, file), value)
   }
   if (plan.updates.size) siteGit(root, 'add', '--', ...plan.updates.keys())
+  if (plan.removals.size) siteGit(root, 'rm', '--quiet', '--', ...plan.removals)
   assertStagedAppLinks(root, remote, plan)
 }
 
@@ -159,11 +169,12 @@ export function assertStagedAppLinks(root, remote, plan) {
   for (const [file, value] of plan.updates) {
     expected.set(file, `${plan.before.files.get(file)?.split(':')[0] ?? 0o666 & ~process.umask()}:${hash(value)}`)
   }
+  for (const file of plan.removals) expected.delete(file)
   const staged = siteGit(root, 'diff', '--cached', '--name-only', '-z').split('\0').filter(Boolean).sort()
   if (now.head !== plan.before.head || now.branch !== plan.before.branch || now.mergeRef !== plan.before.mergeRef || now.url !== plan.before.url
     || !sameFiles(now.files, expected) || siteGit(root, 'diff', '--name-only')
     || siteGit(root, 'ls-files', '--others', '--exclude-standard')
-    || JSON.stringify(staged) !== JSON.stringify([...plan.updates.keys()].sort())) {
-    throw new Error(`Site changed during App-link staging: files ${changedFiles(expected, now.files)}; expected staged paths ${[...plan.updates.keys()].join(', ')}; actual staged paths ${staged.join(', ')}. Prepared diff retained, nothing committed or pushed`)
+    || JSON.stringify(staged) !== JSON.stringify([...plan.updates.keys(), ...plan.removals].sort())) {
+    throw new Error(`Site changed during App-link staging: files ${changedFiles(expected, now.files)}; expected staged paths ${[...plan.updates.keys(), ...plan.removals].join(', ')}; actual staged paths ${staged.join(', ')}. Prepared diff retained, nothing committed or pushed`)
   }
 }

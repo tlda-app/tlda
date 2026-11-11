@@ -110,6 +110,17 @@ try {
   assert.ok(added.every(file => file === 'app.html' || file.startsWith('assets/') || readFileSync(join(classroomReview, file), 'utf8').includes('<!--tlda-file-app-switch-->')), added.join(', '))
   assert.ok(!added.some(file => /\.map$/.test(file) || file === 'index.html'), 'no source maps or root index')
   pass(`Classroom frontend declared: app page and ${added.filter(file => file.startsWith('assets/')).length} assets staged from the app build`)
+  // assets/ becomes exactly the current build: earlier builds' files are
+  // removed and no precompressed copy is posted (Pages serves neither).
+  const deleted = git('-C', classroomReview, 'diff', '--cached', '--name-only', '--diff-filter=D').split('\n').filter(Boolean)
+  assert.ok(deleted.every(file => file.startsWith('assets/')), deleted.join(', '))
+  const listAssets = dir => execFileSync('find', [dir, '-type', 'f'], { encoding: 'utf8' }).split('\n').filter(Boolean)
+    .map(file => file.slice(dir.length - 'assets'.length))
+  const builtAssets = listAssets(join(dirname(bin), 'dist', 'assets')).filter(file => !/\.(?:map|gz|br)$/.test(file) && !file.endsWith('.DS_Store')).sort()
+  const servedAssets = git('-C', classroomReview, 'ls-files', '--', 'assets').split('\n').filter(Boolean).sort()
+  assert.deepEqual(servedAssets, builtAssets, 'the staged assets/ is exactly the current build')
+  assert.ok(!servedAssets.some(file => /\.(?:gz|br|map)$/.test(file)), 'no precompressed or source-map copies are posted')
+  pass(`assets/ replaced by the current build: ${deleted.length} files from earlier builds removed, no .gz/.br posted`)
   const remoteHead = git('-C', site, 'rev-parse', 'HEAD^')
   git('-C', join(scratch, 'destination.git'), 'update-ref', 'refs/heads/main', remoteHead, before)
   refused(['review', '--refresh-app-links', '--dry-run'], /destination has moved or differs/)

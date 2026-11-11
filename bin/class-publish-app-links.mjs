@@ -37,16 +37,17 @@ try {
     if (siteGit(root, 'remote', 'get-url', '--push', '--all', remote) !== url) throw new Error('Selected push URL changed')
   }
   verifyDestination()
-  console.log(`App-link scope: ${plan.pages} existing declared pages; ${plan.updates.size} control/shell files differ`)
+  console.log(`App-link scope: ${plan.pages} existing declared pages; ${plan.updates.size} control/shell files differ; ${plan.removals.size} stale app files removed`)
   console.log(`Prepared site HEAD: ${plan.before.head}`)
   console.log(appPage.frontend === 'classroom'
-    ? `App page: destination ${appPage.name} declares the Classroom frontend; ${appPage.files} app page/asset files differ`
+    ? `App page: destination ${appPage.name} declares the Classroom frontend; ${appPage.files} app page/asset files differ, ${appPage.removed} from earlier builds removed`
     : `App page: destination ${appPage.name} declares the ${appPage.frontend} frontend; existing app page kept`)
   for (const file of plan.updates.keys()) console.log(`M ${file}`)
+  for (const file of plan.removals) console.log(`D ${file}`)
   if (flags.includes('--dry-run')) {
     assertAppLinksState(root, remote, plan.before)
     console.log('dry run: exact App-control/shell diff only; no inventory reconciliation, rendering or writes')
-  } else if (!plan.updates.size) {
+  } else if (!plan.updates.size && !plan.removals.size) {
     console.log('no App-link changes to post; no commit or push')
   } else {
     if (stageOnly) {
