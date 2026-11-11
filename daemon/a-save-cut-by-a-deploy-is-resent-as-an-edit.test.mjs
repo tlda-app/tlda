@@ -110,3 +110,46 @@ test('a settle that reuses a stranded explicit proposal sends it as the operatio
   assert.equal(pushes[0], 'rebuild')
   assert.equal(pushes.at(-1), 'rebuild', `pushes were ${JSON.stringify(pushes)}`)
 })
+
+test('recovery leaves a stranded commit that records no operation to the settle, instead of a re-send the server must refuse', async t => {
+  // student-bootstrap-hw-2026-10-02, 2026-11-11: after every restart its
+  // re-send was refused ("missing or unknown operation metadata") and the
+  // startup settle then sent the same content as an edit. The refusal was
+  // certain in advance, so the re-send is not made.
+  const root = mkdtempSync(join(tmpdir(), 'tlda-recover-skip-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const checkout = join(root, 'checkout')
+  const git = args => execFile('git', args, { cwd: checkout, encoding: 'utf8' })
+  await execFile('git', ['init', '-b', 'main', checkout])
+  await git(['config', 'user.name', 'author'])
+  await git(['config', 'user.email', 'author@example.test'])
+  writeFileSync(join(checkout, 'paper.md'), '# Paper\n')
+  await git(['add', '-A'])
+  await git(['commit', '-m', 'base'])
+  let refuse = true
+  const pushes = []
+  const runGit = async (args, options = {}) => {
+    if (args.includes('push')) {
+      pushes.push(sourceOperationOf(options))
+      if (refuse) throw Object.assign(new Error('fatal: missing or unknown operation metadata'), { code: 128, stderr: 'refused' })
+      return { stdout: `To ${REMOTE}\n*\tHEAD:refs/tlda/proposals/x\t[new reference]\nDone\n`, stderr: '' }
+    }
+    if (args.includes('fetch') || args.includes('ls-remote')) return { stdout: '', stderr: '' }
+    return execFile('git', args, { cwd: checkout, encoding: 'utf8', timeout: 30000, ...options })
+  }
+  const options = { sourceDir: checkout, project: 'paper', daemonId: 'daemon', bindingId: 'paper', remote: REMOTE, documentRoots: ['paper.md'], runGit, log: { info() {}, warn() {} } }
+  const before = createGitProjectSync(options)
+  await before.standOnWorkBranch()
+  writeFileSync(join(checkout, 'paper.md'), '# Paper\n\nSaved by an older sender.\n')
+  await before.editClusterSettled({ explicitOperation: 'unknown' }).catch(() => null)
+  assert.deepEqual(pushes, ['unknown'])
+  refuse = false
+  const after = createGitProjectSync(options)
+  const recovered = await after.recover({ explicitOperation: 'unknown' })
+  assert.deepEqual(pushes, ['unknown'], 'no re-send the server must refuse')
+  assert.equal(recovered.ok, true)
+  assert.equal(recovered.status, 'unclassified')
+  // The settle that follows sends the content as the edit it is.
+  await after.editClusterSettled({ explicitOperation: 'edit' })
+  assert.equal(pushes.at(-1), 'edit')
+})

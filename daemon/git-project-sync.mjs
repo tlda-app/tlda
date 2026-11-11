@@ -2527,6 +2527,10 @@ export function createGitProjectSync({
       const operation = SOURCE_OPERATIONS.has(explicitOperation)
         ? explicitOperation
         : recordedSourceOperation((await git(['log', '-1', '--format=%B', local])).stdout) || explicitOperation
+      // With no operation to send it as, the server refuses it by design, so it
+      // is not sent: the settle that follows carries the checkout's content as
+      // the edit it is. Re-sending it cost a certain refusal per restart.
+      if (!SOURCE_OPERATIONS.has(operation)) return { ok: true, status: 'unclassified', revision: local }
       return pushRevision(local, { explicitOperation: operation })
     }
     // Not `applied || fetched || local`. Every write to refs/tlda/applied/<binding>
