@@ -1,7 +1,8 @@
 // Held speech — audio captured while the recognizer gate is shut or the socket is
 // backed up — is speech Skip has said and not yet seen. These tests pin the paths
 // where it used to be held and then thrown away instead of sent: a send, an editor
-// taking focus, and a recognizer error nobody recovered from.
+// taking focus, and a recognizer error nobody recovered from. And the mark that
+// shows it in the field he is dictating into.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
@@ -74,6 +75,15 @@ function relay() {
 }
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+// Timers stretch on a loaded machine; wait for the condition, not for a guess at it.
+async function until(predicate, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    if (Date.now() > deadline) return false
+    await wait(20)
+  }
+  return true
+}
 
 async function setup() {
   installBrowserGlobals()
@@ -145,7 +155,7 @@ test('the tail Deepgram finalizes after a send lands instead of being dropped as
   }
 })
 
-test('a tap still accepts the transcript as is: held speech goes', async () => {
+test('a tap still accepts the transcript as is: held speech goes, and it is not reported as lost', async () => {
   const { __test } = await setup()
   try {
     const epoch = __test.state().speechEpoch
@@ -153,6 +163,7 @@ test('a tap still accepts the transcript as is: held speech goes', async () => {
     __test.queueBacklogFrame(pcm(1))
     __test.enterEdit({ type: 'click', isTrusted: true })
     assert.equal(__test.backlogSnapshot().frames, 0)
+    assert.equal(__test.voiceLogs().filter(line => line.includes('speech lost')).length, 0)
   } finally {
     __test.setRecording(false)
   }
@@ -161,6 +172,7 @@ test('a tap still accepts the transcript as is: held speech goes', async () => {
 test('an editor taking the voice keeps recording and advances once; what was spoken into the composer stays there', async () => {
   const { voice, __test, textarea } = await setup()
   try {
+    textarea.getBoundingClientRect = () => ({ left: 10, top: 10, right: 410, bottom: 60, width: 400, height: 50 })
     __test.setRelaySocket(relay())
     const epoch = __test.state().speechEpoch
     __test.deepgramMessage({ type: 'transcript', epoch, text: 'words for the composer', is_final: false })
@@ -181,8 +193,12 @@ test('an editor taking the voice keeps recording and advances once; what was spo
 
     // The words already shown stay in the composer, every one of them.
     assert.equal(textarea.value, 'words for the composer')
-    // Held audio was spoken into the composer: it does not move to the editor.
+    // Held audio was spoken into the composer: it does not move to the editor. It is
+    // dropped, and the loss is shown on the composer.
     assert.equal(__test.backlogSnapshot().frames, 0)
+    const mark = document.querySelector('.voice-held-mark')
+    assert.match(mark.textContent, /0\.5s of speech lost/)
+    assert.equal(mark.style.left, `${Math.max(12, 410 - (mark.offsetWidth || 0) - 6)}px`)
     // The late final for the composer's utterance does not land in the editor.
     __test.deepgramMessage({ type: 'transcript', epoch, text: 'words for the composer today', is_final: true, speech_final: true })
     assert.equal(doc, '')
@@ -231,6 +247,38 @@ test('after a recognizer error the client holds his speech, asks nothing, and fl
     __test.deepgramMessage({ type: 'epoch_ready', epoch })
     assert.equal(__test.backlogSnapshot().frames, 0)
     assert.equal(ws.sent.filter(m => m.audioBytes).length, 1)
+  } finally {
+    __test.setRecording(false)
+  }
+})
+
+test('held speech shows in the field as a growing mark, and loss shows as loss', async () => {
+  const { __test, textarea } = await setup()
+  try {
+    textarea.getBoundingClientRect = () => ({ left: 10, top: 10, right: 410, bottom: 60, width: 400, height: 50 })
+    const ws = relay()
+    __test.setRelaySocket(ws)
+    ws.bufferedAmount = 1 << 20
+    __test.sendAudioChunk(pcm(1))
+    const mark = document.querySelector('.voice-held-mark')
+    assert.ok(mark, 'mark exists')
+    assert.equal(mark.style.display, 'block')
+    assert.match(mark.textContent, /^·{2} holding 1\.0s$/)
+    // It grows with the time held.
+    __test.sendAudioChunk(pcm(1))
+    assert.ok(await until(() => /^·{4} holding 2\.0s$/.test(mark.textContent)), mark.textContent)
+    assert.equal(textarea.value, '', 'the mark is never text in the field')
+
+    // Socket drains: the held audio is sent and the mark goes.
+    ws.bufferedAmount = 0
+    __test.sendAudioChunk(pcm(0.1))
+    assert.equal(__test.backlogSnapshot().frames, 0)
+    assert.ok(await until(() => mark.style.display === 'none'))
+
+    // The bridge reports it lost queued audio: that shows, with how much.
+    __test.deepgramMessage({ type: 'epoch_loss', epoch: __test.state().speechEpoch, queuedBytes: 3 * PCM_BYTES_PER_SECOND, reason: 'connect-failed' })
+    assert.equal(mark.style.display, 'block')
+    assert.match(mark.textContent, /3\.0s of speech lost/)
   } finally {
     __test.setRecording(false)
   }

@@ -454,7 +454,7 @@ const CHROME_MIN_MISSINGNESS_MARKER_MS = 100
 // current value; onresult discards callbacks from an older generation.
 // Prevents stale in-flight results from writing to the textarea after a send.
 let _speechEpoch = 0
-function advanceSpeechEpoch(reason, { discardHeld = false } = {}) {
+function advanceSpeechEpoch(reason, { discardHeld = false, lostAt = null } = {}) {
   // Audio held in the backlog is speech he has already spoken and not yet seen.
   // This used to be cleared at EVERY boundary — send, retarget, editor focus, reset —
   // so whenever the relay was slow (gate shut, socket backed up) and he pressed Enter
@@ -464,10 +464,10 @@ function advanceSpeechEpoch(reason, { discardHeld = false } = {}) {
   // next message. Only a send boundary carries it, because the next message goes from
   // the same field to the same recipients. A retarget never carries it: words spoken
   // into one field must not turn up in another, possibly addressed to a different
-  // agent, so a retarget discards held speech (logged below as "discarded queued
-  // speech" with its reason). His own edit (typing or a tap in the field, which he
+  // agent, so a retarget discards held speech and shows the loss on the field it was
+  // spoken into (`lostAt`). His own edit (typing or a tap in the field, which he
   // defined as accepting the transcript as is) and a hard reset discard it too.
-  if (discardHeld) clearDeepgramAudioBacklog(reason)
+  if (discardHeld) clearDeepgramAudioBacklog(reason, lostAt)
   _speechEpoch++
   carryHeldSpeechForward(reason)
   // The bridge gates audio on `_deepgramReadyEpoch === _speechEpoch`, so an
@@ -486,7 +486,7 @@ function advanceSpeechEpoch(reason, { discardHeld = false } = {}) {
 // Every discard of queued speech goes through here, with the boundary that caused
 // it, so the log says how much speech a tap, keystroke, send, retarget, reset or
 // recording start threw away. A clear that held nothing is not logged.
-function clearDeepgramAudioBacklog(reason) {
+function clearDeepgramAudioBacklog(reason, lostAt = null) {
   const { frames, bytes } = _deepgramAudioBacklog.clear()
   if (!frames) return
   vlog('discarded queued speech', {
@@ -496,6 +496,120 @@ function clearDeepgramAudioBacklog(reason) {
     seconds: Math.round(bytes / PCM_BYTES_PER_SECOND * 100) / 100,
     epoch: _speechEpoch,
   })
+  // His own edit (typing, or a tap in the field) is acceptance of the transcript as
+  // is; every other discard is speech he said and will not see, so it is shown where
+  // he was dictating.
+  if (!String(reason).startsWith('edit:')) noteSpeechLost(bytes, reason, lostAt)
+}
+
+// --- Held speech, shown in the target ---
+//
+// Skip, 2026-11-10 23:23 EST: "maybe chat should enter some spacers or something to
+// indicate it knows SOMETHING is there with space proportional to time ... some
+// indication it's preserved and going to be realized and if it fails that it was a
+// fuckup ... not like super heavy but something i can see when i am looking there"
+// and "i can already see like i am speaking and current status what i can't see is
+// like anything like accumulating into a target".
+//
+// So while speech is held (captured, not yet sent to the recognizer) the field he is
+// dictating into carries a quiet mark at its bottom-right corner whose dots grow with
+// the seconds held. It goes away when the held audio is sent and its words arrive.
+// If held speech is ever discarded, the mark says so, with how much, for a few
+// seconds. It is an overlay, never text in the field, so it cannot be sent.
+const HELD_MARK_MIN_SECONDS = 0.5
+const HELD_MARK_LOSS_MS = 8000
+let _heldMark = null
+let _heldMarkTimer = null
+let _heldLoss = null
+let _heldSeenDroppedBytes = 0
+
+function heldMarkTarget() {
+  if (_voiceDumping) return null
+  const el = _accumulator ? _accumulator.element : _activeTextarea
+  return el?.isConnected ? el : null
+}
+
+function formatHeldSeconds(seconds) {
+  return seconds < 10 ? `${seconds.toFixed(1)}s` : `${Math.round(seconds)}s`
+}
+
+// `at` is the field the speech was spoken into; by default the current target.
+function noteSpeechLost(bytes, why, at = null) {
+  const seconds = Math.max(0, Number(bytes) || 0) / PCM_BYTES_PER_SECOND
+  if (seconds <= 0) return
+  vlog('speech lost (shown in target)', { why: String(why || 'unspecified'), seconds: Math.round(seconds * 100) / 100 })
+  const target = at || heldMarkTarget()
+  const sameTarget = _heldLoss && _heldLoss.target === target
+  _heldLoss = { seconds: (sameTarget ? _heldLoss.seconds : 0) + seconds, until: Date.now() + HELD_MARK_LOSS_MS, target }
+  renderHeldSpeech()
+}
+
+function scheduleHeldMark() {
+  _heldMarkTimer = typeof requestAnimationFrame === 'function'
+    ? { raf: requestAnimationFrame(renderHeldSpeech) }
+    : { timeout: setTimeout(renderHeldSpeech, 250) }
+}
+
+function cancelHeldMark() {
+  if (_heldMarkTimer?.raf != null) cancelAnimationFrame(_heldMarkTimer.raf)
+  if (_heldMarkTimer?.timeout != null) clearTimeout(_heldMarkTimer.timeout)
+  _heldMarkTimer = null
+}
+
+// Re-rendered every animation frame while shown, so the mark stays on its field while
+// the canvas pans or zooms under it (a fixed overlay cannot follow a transform).
+function renderHeldSpeech() {
+  cancelHeldMark()
+  if (typeof document === 'undefined') return
+  const now = Date.now()
+  const snap = _deepgramAudioBacklog.snapshot(now)
+  // The backlog's own cap drops its OLDEST frames when it overflows; that is loss too.
+  if (snap.droppedBytes > _heldSeenDroppedBytes) {
+    const dropped = snap.droppedBytes - _heldSeenDroppedBytes
+    _heldSeenDroppedBytes = snap.droppedBytes
+    noteSpeechLost(dropped, 'held speech over the backlog cap')
+    return
+  }
+  if (_heldLoss && now > _heldLoss.until) _heldLoss = null
+  const heldSeconds = _recording && _backend === 'deepgram' ? snap.bytes / PCM_BYTES_PER_SECOND : 0
+  const showHeld = heldSeconds >= HELD_MARK_MIN_SECONDS
+  const lossTarget = _heldLoss?.target?.isConnected ? _heldLoss.target : null
+  const target = _heldLoss ? lossTarget : heldMarkTarget()
+  const rect = target?.getBoundingClientRect?.()
+  if ((!showHeld && !_heldLoss) || !rect || rect.width === 0) {
+    if (_heldMark) _heldMark.style.display = 'none'
+    if (showHeld || _heldLoss) scheduleHeldMark()
+    return
+  }
+  if (!_heldMark?.isConnected || _heldMark.ownerDocument !== document) {
+    _heldMark = document.createElement('div')
+    _heldMark.className = 'voice-held-mark'
+    _heldMark.setAttribute('aria-live', 'polite')
+    Object.assign(_heldMark.style, {
+      position: 'fixed', zIndex: '100000', pointerEvents: 'none',
+      font: '11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace',
+      padding: '1px 4px', borderRadius: '3px', whiteSpace: 'nowrap',
+      background: 'rgba(0, 0, 0, 0.35)',
+    })
+    document.body.appendChild(_heldMark)
+  }
+  let text
+  if (_heldLoss) {
+    text = `${formatHeldSeconds(_heldLoss.seconds)} of speech lost`
+    _heldMark.style.color = '#c87070'
+  } else {
+    // Proportional to time held: one dot per half second, so the mark visibly grows
+    // while he talks into a held stream.
+    const dots = '·'.repeat(Math.min(24, Math.ceil(heldSeconds * 2)))
+    text = `${dots} holding ${formatHeldSeconds(heldSeconds)}`
+    _heldMark.style.color = DOT_AMBER
+  }
+  if (_heldMark.textContent !== text) _heldMark.textContent = text
+  _heldMark.style.display = 'block'
+  const markWidth = _heldMark.offsetWidth || 0
+  _heldMark.style.left = `${Math.max(rect.left + 2, rect.right - markWidth - 6)}px`
+  _heldMark.style.top = `${Math.max(rect.top + 2, rect.bottom - (_heldMark.offsetHeight || 14) - 4)}px`
+  scheduleHeldMark()
 }
 
 function carryHeldSpeechForward(reason) {
@@ -1211,6 +1325,7 @@ function sendDeepgramAudioChunk(data, capturedAt = performance.now()) {
       !_deepgramRelayConnected || !deepgramRecognizerAcceptsAudio() || _deepgramReadyEpoch !== _speechEpoch ||
       deepgramWsBackpressured()) {
     _deepgramAudioBacklog.push(_speechEpoch, data)
+    if (!_heldMarkTimer) renderHeldSpeech()
     return true
   }
   // Earlier audio is still queued: this frame goes behind it, never ahead of it.
@@ -1760,6 +1875,7 @@ export function setVoiceTarget(textarea, targetHandle) {
   // Pending interim words go into the target they were spoken into, so this runs
   // while that target, a voice note's accumulator included, still exists.
   if (_accumulator || textarea !== _activeTextarea) showPendingTrickleWords()
+  const previousField = _accumulator ? _accumulator.element : _activeTextarea
   _accumulator = null
   if (textarea !== _activeTextarea) {
     const wasRecording = _recording
@@ -1774,7 +1890,7 @@ export function setVoiceTarget(textarea, targetHandle) {
     }
     _state = 'edit'
     _lastBoundaryWasUserEdit = false
-    advanceSpeechEpoch('retarget', { discardHeld: true })
+    advanceSpeechEpoch('retarget', { discardHeld: true, lostAt: previousField })
     _left = _interim = _right = ''
     _span = null
     if (_backend === 'deepgram') {
@@ -1846,6 +1962,7 @@ export function setVoiceAccumulator(sink) {
   // active recording session when focus re-fires (e.g. clicking within CodeMirror).
   if (_accumulator && _accumulator.applyEdit === applyEdit) return
   showPendingTrickleWords()
+  const previousField = _accumulator ? _accumulator.element : _activeTextarea
   // Deepgram keeps one live stream across targets: an editor taking the voice is the
   // same retarget as a composer taking it (setVoiceTarget). It used to stop and
   // restart recording here, which advanced the epoch twice, so the final for words
@@ -1875,7 +1992,7 @@ export function setVoiceAccumulator(sink) {
   _activeTextarea = null
   _state = 'edit'
   _lastBoundaryWasUserEdit = false
-  advanceSpeechEpoch('accumulator', { discardHeld: true })
+  advanceSpeechEpoch('accumulator', { discardHeld: true, lostAt: previousField })
   _left = _interim = _right = ''
   _span = null
   if (!restartRecorder) resetDeepgramTextState()
@@ -1885,6 +2002,7 @@ export function setVoiceAccumulator(sink) {
     onSend: sink.onSend || null,
     onStop: sink.onStop || null,
     label: label || 'note',
+    element: sink.element || null,
   }
   if (restartRecorder && wasRecording) startRecording()
   else if (_recording) showRecordingHud()
@@ -3167,6 +3285,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     if (msg.type === 'epoch_loss' || msg.type === 'epoch_error') {
       if (relay !== _deepgramWs) return
       if (msg.type === 'epoch_loss' && msg.epoch !== _speechEpoch) {
+        noteSpeechLost(msg.queuedBytes, msg.reason || 'epoch loss')
         showDontSpeak('speech lost before send')
         return
       }
@@ -3175,6 +3294,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
       _deepgramRecoveringEpoch = msg.epoch
       _deepgramRecognizerStatus = 'error'
       _deepgramRecognizerRelay = relay
+      if (msg.type === 'epoch_loss') noteSpeechLost(msg.queuedBytes, msg.reason || 'epoch loss')
       // The bridge redials its own upstream after a failure; its epoch_ready reopens
       // the gate and flushes everything held meanwhile.
       showDontSpeak(msg.type === 'epoch_loss' ? 'speech lost; recognizer recovering' : 'recognizer unavailable; recovering')
@@ -3688,7 +3808,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
         showHud('→ other chat', '#9370db')
         fadeHud(1500)
         _state = 'edit'
-        advanceSpeechEpoch('switch-chat command', { discardHeld: true })
+        advanceSpeechEpoch('switch-chat command', { discardHeld: true, lostAt: _activeTextarea })
         _left = _interim = _right = ''
         _span = null
         resetDeepgramTextState()
@@ -4794,12 +4914,15 @@ export const __test = {
     _lastBoundaryWasUserEdit = false
     if (_pendingVoiceSend) clearTimeout(_pendingVoiceSend.timer)
     _pendingVoiceSend = null
+    _heldLoss = null
+    cancelHeldMark()
     _deepgramWs = null
     _deepgramRelayConnected = false
     _deepgramRecognizerRelay = null
     _deepgramRecognizerStatus = null
     _deepgramReadyEpoch = null
     _deepgramAudioBacklog.clear()
+    _heldSeenDroppedBytes = _deepgramAudioBacklog.droppedBytes
     resetDeepgramTextState()
     _voiceBoundaryTelemetry.messageSends = 0
     _voiceBoundaryTelemetry.lineBreaks = 0
