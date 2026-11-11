@@ -12,6 +12,7 @@
  * because the settle carries tracked changes only. An existing local selection
  * must retain its roots and include each added document. An explicit Quarto
  * relink carries the root declaration read before the operation as its base.
+ * Relinking without roots preserves the formats of a mixed declaration.
  *
  * The express router from server/routes/projects.mjs is
  * mounted and listening, the project store is initialised the way a server
@@ -287,6 +288,19 @@ try {
   ok('the CLI relink succeeds', relinked.status === 0, `${relinked.stdout}\n${relinked.stderr}`)
   ok('the caller sends the base it read', JSON.stringify(relinkRequests.at(-1)?.expectedDocumentRoots) === JSON.stringify(beforeRelink.documentRoots), JSON.stringify(relinkRequests.at(-1)))
   ok('an intentional current-base replacement removes the old roots', (await roots()).join(', ') === 'deck.qmd:qmd', (await roots()).join(', '))
+
+  console.log('\na no-argument relink preserves a Quarto deck and a filed Markdown note')
+  const noteAdded = await runCli(['project', 'add', 'notes.md', '--project', projectName])
+  ok('the Markdown note is added beside the deck', noteAdded.status === 0, `${noteAdded.stdout}\n${noteAdded.stderr}`)
+  ok('the declaration has both original formats', (await roots()).join(', ') === 'deck.qmd:qmd, notes.md:markdown', (await roots()).join(', '))
+  const mixedBefore = await fetch(`${serverUrl}/api/projects/${projectName}`).then(r => r.json())
+  const requestsBefore = relinkRequests.length
+  const relinkAgain = await runCli(['project', 'link', projectName])
+  ok('the no-argument relink succeeds', relinkAgain.status === 0, `${relinkAgain.stdout}\n${relinkAgain.stderr}`)
+  ok('the CLI actually submitted the relink', relinkRequests.length === requestsBefore + 1)
+  ok('the relink sends the unchanged typed declaration', JSON.stringify(relinkRequests.at(-1)?.documentRoots) === JSON.stringify(mixedBefore.documentRoots), JSON.stringify(relinkRequests.at(-1)))
+  ok('the relink sends its current base', JSON.stringify(relinkRequests.at(-1)?.expectedDocumentRoots) === JSON.stringify(mixedBefore.documentRoots), JSON.stringify(relinkRequests.at(-1)))
+  ok('the stored Markdown note remains Markdown', (await roots()).join(', ') === 'deck.qmd:qmd, notes.md:markdown', (await roots()).join(', '))
 } finally {
   await new Promise(res => server.close(res))
   await new Promise(res => daemon.close(res))

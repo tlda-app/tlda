@@ -1431,8 +1431,7 @@ async function cmdCreate() {
   }
   const documentRoots = rootArgs.length
     ? rootArgs.map(root => relative(repoRoot, resolve(dir, root)).replace(/\\/g, '/'))
-    // The project's own declaration, carried through untouched -- including the
-    // empty one, which is a real state and not a missing value.
+    // Paths for checkout selection only. Keep the typed declaration below.
     : ((existingProject?.project || existingProject)?.documentRoots || [])
         .map(root => (typeof root === 'string' ? root : root?.path)).filter(Boolean)
   if (documentRoots.some(root => !root || root === '..' || root.startsWith('../'))) {
@@ -1550,10 +1549,15 @@ async function cmdCreate() {
     if (format) console.log(dim(`  Inferred format: ${format} (from --main ${mainArg})`))
   }
   const inferDocumentRootFormat = path => format || formatForDocumentPath(path) || 'svg'
-  const projectDocumentRoots = normalizeDocumentRoots(
-    documentRoots.map(path => ({ path, format: inferDocumentRootFormat(path) })),
-    { mainFile: mainArg, format: format || 'svg' },
-  )
+  const projectDocumentRoots = documentRootsToDeclare({
+    supplied: rootArgs.length ? normalizeDocumentRoots(
+      documentRoots.map(path => ({ path, format: inferDocumentRootFormat(path) })),
+      { mainFile: mainArg, format: format || 'svg' },
+    ) : [],
+    existing: existingRecord?.documentRoots,
+    mainFile: mainArg,
+    projectExists: Boolean(existingRecord),
+  })
 
   // Slides format: push HTML files, no TeX
   if (format === 'slides') {
@@ -1579,7 +1583,7 @@ async function cmdCreate() {
 
     // Create or update project
     try {
-      const project = await createProjectApi({ name, title, mainFile: slidesMain || deckHtml[0], format: 'slides', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'slides' })), expectedDocumentRoots, relink: true })
+      const project = await createProjectApi({ name, title, mainFile: slidesMain || deckHtml[0], format: 'slides', documentRoots: projectDocumentRoots, expectedDocumentRoots, relink: true })
       console.log(green(project.relinked ? relinkedMessage(name, project) : `Created slides project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
@@ -1611,7 +1615,7 @@ async function cmdCreate() {
 
     // Create or update project
     try {
-      const project = await createProjectApi({ name, title, mainFile: mainArg || null, format: 'html', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'html' })), expectedDocumentRoots, relink: true })
+      const project = await createProjectApi({ name, title, mainFile: mainArg || null, format: 'html', documentRoots: projectDocumentRoots, expectedDocumentRoots, relink: true })
       console.log(green(project.relinked ? relinkedMessage(name, project) : `Created HTML project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
@@ -1667,7 +1671,7 @@ async function cmdCreate() {
     console.log(dim(`  Main file: ${mainFile}`))
 
     try {
-      const project = await api('POST', '/api/projects', { name, title, mainFile, format: 'qmd', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'qmd' })), expectedDocumentRoots, relink: true })
+      const project = await api('POST', '/api/projects', { name, title, mainFile, format: 'qmd', documentRoots: projectDocumentRoots, expectedDocumentRoots, relink: true })
       console.log(green(project.relinked ? relinkedMessage(name, project) : `Created Quarto project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
@@ -1744,7 +1748,7 @@ async function cmdCreate() {
     console.log(dim(`  Main file: ${mainFile}`))
 
     try {
-      const project = await createProjectApi({ name, title, mainFile, format: 'markdown', documentRoots: projectDocumentRoots.map(root => ({ ...root, format: 'markdown' })), expectedDocumentRoots, relink: true })
+      const project = await createProjectApi({ name, title, mainFile, format: 'markdown', documentRoots: projectDocumentRoots, expectedDocumentRoots, relink: true })
       console.log(green(project.relinked ? relinkedMessage(name, project) : `Created markdown project "${name}".`))
     } catch (e) {
       if (e.message.includes('already exists')) {
