@@ -23,7 +23,6 @@ import { GradebookWorkspace } from './classroom/GradebookWorkspace'
 import { ClassroomRegistration } from './classroom/ClassroomRegistration'
 import { ClassroomDeviceTransferRedeem } from './classroom/ClassroomDeviceTransfer'
 import { ClassroomInstructorHandoff } from './classroom/ClassroomInstructorHandoff'
-import { useClassroomManifest } from './classroom/useClassroomManifest'
 import { classroomApi, type ClassroomIdentity } from './classroom/api'
 import { StudentWork } from './classroom/StudentWork'
 import { isSubmissionRef } from './classroom/submissionRoute'
@@ -202,7 +201,6 @@ function parseInitialCamera(): { x: number; y: number; z: number; page?: string;
 }
 
 function DocumentApp() {
-  useClassroomManifest()
   const [state, setState] = useState<State | null>(null)
   const viewingIdentity = useFleetIdentity()
   const loadingProject = state?.phase === 'loading' && state.roomId.startsWith('doc-')

@@ -79,41 +79,6 @@ const DEVICE_TRANSFER_TTL_MS = 10 * 60 * 1000
 // student, which is what bounds it — the expiry is not the thing keeping it safe.
 const REPAIR_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
-function xmlText(value) {
-  return String(value).replace(/[&<>"']/g, character => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
-  })[character])
-}
-
-function courseInitials(course) {
-  const words = String(course.title || course.id).trim().split(/\s+/).filter(Boolean)
-  return (words.length > 1 ? `${words[0][0]}${words.at(-1)[0]}` : words[0]?.slice(0, 2) || 'TL').toUpperCase()
-}
-
-export function classroomWebManifest({ course, project }) {
-  const start = new URL('/', 'http://tlda.invalid')
-  start.searchParams.set('project', project)
-  start.searchParams.set('course', course.id)
-  return {
-    id: `/?course=${encodeURIComponent(course.id)}`,
-    name: course.title,
-    short_name: course.id,
-    description: `${course.title} in tlda`,
-    start_url: `${start.pathname}${start.search}`,
-    scope: '/',
-    display: 'standalone',
-    background_color: '#f7f7f4',
-    theme_color: '#f7f7f4',
-    icons: [{ src: '/tlda-mark.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
-  }
-}
-
-export function classroomIconSvg(course) {
-  const label = xmlText(courseInitials(course))
-  const title = xmlText(course.title)
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-labelledby="title"><title id="title">${title}</title><rect width="192" height="192" rx="38" fill="#f7f7f4"/><path d="M44 48h104v96H44z" fill="#fff" stroke="#262626" stroke-width="8"/><text x="96" y="111" text-anchor="middle" font-family="system-ui,sans-serif" font-size="42" font-weight="700" fill="#262626">${label}</text></svg>`
-}
-
 export function classroomTransferQrSvg(value) {
   const qr = new QRCode(-1, QRErrorCorrectLevel.M)
   qr.addData(value)
@@ -420,24 +385,6 @@ export function createClassroomRouter({ store, submissionFiles, projectDir, sour
     return next()
   })
   installClassroomReaderSessionRoutes(router, { store, bases: readerUrls })
-  // The manifest and icon name a course and a project — neither is student
-  // information — so they are open. The bearer check that used to sit here
-  // (`resolveManifestAccess`) is gone: holding a class link must never be what
-  // admits a reader, and the manifest is what the link IS.
-  router.get('/courses/:courseId/manifest.webmanifest', (req, res) => {
-    const course = store.getCourse(req.params.courseId)
-    if (!course) return res.status(404).json({ error: 'Course not found' })
-    const project = String(req.query.project || '').trim()
-    if (!project) return res.status(400).json({ error: 'project is required' })
-    res.set('Cache-Control', 'private, no-store')
-    res.type('application/manifest+json').send(classroomWebManifest({ course, project }))
-  })
-  router.get('/courses/:courseId/icon.svg', (req, res) => {
-    const course = store.getCourse(req.params.courseId)
-    if (!course) return res.status(404).json({ error: 'Course not found' })
-    res.set('Cache-Control', 'private, no-store')
-    res.type('image/svg+xml').send(classroomIconSvg(course))
-  })
   // Self-enrolment is the product: a student with no credential yet arrives and
   // leaves holding a per-person token. Gating this on a bearer would make the
   // class link the credential, which is exactly the model being removed. The

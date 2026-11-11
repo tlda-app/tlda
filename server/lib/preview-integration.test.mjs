@@ -399,6 +399,12 @@ test('static half regenerates the landing, carries selected outputs and zips, an
     .map(page => readFileSync(join(h.staticDir, page.file), 'utf8'))
   assert.ok(stampedPages.length && stampedPages.every(html => html.includes('data-tlda-app-link-access') && html.includes('course=course-control')),
     'every carried page has the current App control for the declared course')
+  // Preview is its own home-screen app, named apart from testing's "tlda", from any page.
+  assert.ok(stampedPages.every(html => (html.match(/<!--tlda-home-screen-->/g) || []).length === 1 && html.includes('content="tlda preview"')),
+    'every carried page names Preview as a home-screen app, once')
+  assert.match(servedShell(), /<!--tlda-home-screen-->[^]*apple-mobile-web-app-title" content="tlda preview"/)
+  const homeScreen = JSON.parse(readFileSync(join(h.staticDir, 'manifest.webmanifest'), 'utf8'))
+  assert.deepEqual([homeScreen.name, homeScreen.start_url, homeScreen.scope, homeScreen.display], ['tlda preview', './static/', './', 'standalone'])
   const redeployedState = readFileSync(base.statePath, 'utf8')
   assert.notEqual(JSON.parse(redeployedState).handledAppFingerprint, JSON.parse(establishedState).handledAppFingerprint)
   // A changed destination configuration replaces the served configuration.

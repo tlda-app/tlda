@@ -29,7 +29,7 @@ import { declaredEntriesOfRevision } from './build-quarto-project.mjs'
 import { ROOT_REDIRECT, publicationRedirect } from './course-publication-build.mjs'
 import { extractHtmlTocAsync } from './html-toc-extractor.mjs'
 import { injectBridge, injectPublicationBridge, injectSlidesBridge } from './html-injector.mjs'
-import { injectFileAppSwitch } from './presentation-switch.mjs'
+import { injectFileAppSwitch, injectHomeScreen } from './presentation-switch.mjs'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
 import { patchStagedTreeForDestination, previewManifest, sendPreviewCopy, swapPreviewCopyIntoPlace } from './publish-copy.mjs'
@@ -335,6 +335,18 @@ function updateCarriedPreviewDocument(staging, pages, contentTime) {
 }
 
 /**
+ * Preview as an iPad home-screen app, named apart from testing's "tlda". It
+ * opens on the course home, where the day's deck is chosen; scope is the whole
+ * site, so course pages, decks and the Classroom app stay inside it.
+ */
+const PREVIEW_APP_NAME = 'tlda preview'
+function previewWebManifest() {
+  return { name: PREVIEW_APP_NAME, short_name: PREVIEW_APP_NAME, start_url: './static/', scope: './', display: 'standalone',
+    background_color: '#d2dfe3', theme_color: '#d2dfe3',
+    icons: [{ src: 'tlda-icon-192.png', sizes: '192x192', type: 'image/png' }, { src: 'tlda-icon-512.png', sizes: '512x512', type: 'image/png' }] }
+}
+
+/**
  * Install the app and its destination configuration on the staged tree, then
  * stamp every carried page with the publication bridge and the current App
  * control for the course its manifest declares, as the course site's pages are.
@@ -350,9 +362,12 @@ async function installClient({ staging, pages, distDir, configDir, publicationCo
       const file = join(staging, 'static', page.file)
       if (!existsSync(file)) continue
       const html = await readFile(file, 'utf8')
-      const stamped = injectFileAppSwitch(injectPublicationBridge(html), `static/${page.file}`, courseId)
+      const stamped = injectHomeScreen(injectFileAppSwitch(injectPublicationBridge(html), `static/${page.file}`, courseId), `static/${page.file}`, PREVIEW_APP_NAME)
       if (stamped !== html) await writeFile(file, stamped)
     }
+    const shell = join(staging, 'app.html')
+    if (existsSync(shell)) await writeFile(shell, injectHomeScreen(await readFile(shell, 'utf8'), 'app.html', PREVIEW_APP_NAME))
+    await writeFile(join(staging, 'manifest.webmanifest'), `${JSON.stringify(previewWebManifest(), null, 2)}\n`)
   }
   return preserved
 }

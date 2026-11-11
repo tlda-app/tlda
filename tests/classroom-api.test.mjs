@@ -164,32 +164,6 @@ test('a student registers a required preferred name and optional pronouns', asyn
   } finally { f.close() }
 })
 
-test('a class-scoped web app manifest carries only the class and project, never a token', async () => {
-  const f = await serverFixture()
-  try {
-    // Open, with or without any credential: the manifest names a course and a
-    // project, neither of which is student information, and holding a class
-    // link must never be what admits a reader. A token in the URL would rebuild
-    // the bearer-as-capability model this change removes.
-    assert.equal((await f.request('/courses/qtm285/manifest.webmanifest?project=course-book', '')).status, 200)
-    const response = await f.request('/courses/qtm285/manifest.webmanifest?project=course-book&token=read-access', '')
-    assert.equal(response.status, 200)
-    assert.equal(response.headers.get('content-type'), 'application/manifest+json; charset=utf-8')
-    const manifest = await response.json()
-    assert.equal(manifest.name, 'QTM 285')
-    assert.equal(manifest.display, 'standalone')
-    const start = new URL(manifest.start_url, 'https://class.example')
-    assert.equal(start.searchParams.get('project'), 'course-book')
-    assert.equal(start.searchParams.get('course'), 'qtm285')
-    assert.equal(start.searchParams.get('token'), null)
-    assert.equal(start.searchParams.has('classroomToken'), false)
-    assert.equal(manifest.icons.length, 1)
-    assert.equal(manifest.icons[0].src, '/tlda-mark.svg')
-    assert.doesNotMatch(JSON.stringify(manifest), /ada-secret|classroomToken/)
-
-  } finally { f.close() }
-})
-
 test('a student transfers their enrollment to one new device without exposing or replacing either credential', async () => {
   const f = await serverFixture()
   try {
