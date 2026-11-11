@@ -1,29 +1,12 @@
 import { stringifyPerfTelemetry } from './perfTelemetry.ts'
-import { clientLogUrl } from './crashBeacon'
+import { log, perfLogDeliverySnapshot } from './logger'
 
 export function postLivePerf(data: Record<string, unknown>) {
-  const payload = {
-    ts: new Date().toISOString(),
-    level: 'info',
-    ns: 'live-perf',
-    msg: 'live perf sample',
-    data,
-  }
   try {
-    const body = stringifyPerfTelemetry(payload)
-    const url = clientLogUrl()
-    if (navigator.sendBeacon) {
-      const ok = navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))
-      if (ok) return
-    }
-    void fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body,
-      keepalive: true,
-    }).catch(() => {
-      // Telemetry upload is best effort; asynchronous network failure is intentionally contained.
-    })
+    // Reuse the logger's acknowledged, bounded retry queue. Beacon acceptance
+    // only meant the browser queued bytes; it never proved the server saved them.
+    const sanitized = JSON.parse(stringifyPerfTelemetry({ ...data, logDelivery: perfLogDeliverySnapshot() }))
+    log.metric('live-perf', 'live perf sample', sanitized)
   } catch (err) {
     // Telemetry upload is best effort; losing it must not break the viewer.
     console.warn('[live-perf] sample upload failed', err)

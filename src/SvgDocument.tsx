@@ -18,6 +18,7 @@ import type { TLComponents, Editor, TLPageId, TLShapeId } from 'tldraw'
 import 'tldraw/tldraw.css'
 import { probe } from './perf-probe'
 import { installLivePerfProbe } from './livePerfProbe'
+import { observedSyncConnect } from './canvasSyncSocket.mjs'
 import { downloadEmergencyDump } from './emergencyDump'
 import { MathNoteShapeUtil, setMathNoteEntryMode } from './shapes/MathNoteShape'
 import { TocDropTargetShapeUtil } from './shapes/TocDropTargetShape'
@@ -968,8 +969,11 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
     // Signals from server's broadcastSignal (e.g., POST /signal endpoint)
     if (data?.key) dispatchSignalDirect(data.key, data)
   }, [])
+  // `connect` builds exactly the adapter and URL useSync builds for `uri`
+  // (see canvasSyncSocket.mjs), with socket open/close observation added.
+  const syncConnect = useMemo(() => observedSyncConnect(syncUri, { room: roomId }), [syncUri, roomId])
   const storeWithStatus = useSync({
-    uri: syncUri,
+    connect: syncConnect,
     shapeUtils,
     bindingUtils,
     assets: INLINE_ASSETS,

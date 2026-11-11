@@ -22,8 +22,8 @@ import { isAutomatedBrowser } from '../cameraLink'
 import { longTaskFrameRole } from '../longTaskFrameRole'
 import { stringifyPerfTelemetry } from '../perfTelemetry'
 import { postLivePerf } from '../livePerfUpload'
-import { readLivePerfViewer } from '../livePerfViewer'
-import { perfTabId } from '../perfTabId'
+import { readPerfContext } from '../livePerfViewer'
+import { clientLogUrl } from '../crashBeacon'
 
 const GESTURE_END_MS = 200 // camera quiet for this long ends the gesture
 const MIN_FRAMES = 12 // ignore tiny nudges
@@ -101,17 +101,25 @@ function postProfile(kind: string, summary: unknown, trace: SelfProfilingTrace) 
   const record = {
     ts: new Date().toISOString(),
     kind,
+    ...readPerfContext(),
     doc: new URLSearchParams(window.location.search).get('project') || undefined,
     href: window.location.href,
     summary,
     readableStacks: hasReadableFrameName(trace),
     trace,
   }
-  void fetch('/api/client-profile', {
+  void fetch(clientLogUrl().replace(/\/api\/log$/, '/api/client-profile'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: stringifyPerfTelemetry(record),
-  }).catch(() => {})
+    signal: AbortSignal.timeout(30_000),
+  }).then(async response => {
+    if (!response.ok || (await response.json()).ok !== true) throw new Error(`triggered profile HTTP ${response.status}`)
+    postLivePerf({ kind: 'profile-upload', ...readPerfContext(), profileAt: record.ts, acknowledged: true })
+  }).catch(error => {
+    postLivePerf({ kind: 'profile-upload', ...readPerfContext(), profileAt: record.ts,
+      acknowledged: false, error: error instanceof Error ? error.message : String(error) })
+  })
 }
 
 /**
@@ -314,7 +322,7 @@ export function usePanPerfLog(editorRef: RefObject<Editor | null>, editorMounted
       // session, which joins to no tab. Observed, not yet explained: on
       // 2026-10-24, 12 of the 13 slow-pan profiles in client-profile.jsonl had
       // no matching `pan-perf` row in client.log.
-      postLivePerf({ kind: 'pan', tabId: perfTabId, viewer: readLivePerfViewer(), doc: docName, ...summary })
+      postLivePerf({ kind: 'pan', ...readPerfContext(), doc: docName, ...summary })
       if (summary.max > PROFILE_SLOW_FRAME_MS || summary.over50 >= 1) {
         const trace = await tracePromise
         if (trace) postProfile('pan-profile', summary, trace)

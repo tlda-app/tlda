@@ -5,8 +5,8 @@
 // its `const` was initialized, and the server crash-looped until the deploy
 // rolled back. A whole-server boot against a local broker did not reproduce it:
 // whether the broker or the awaited work finishes first depends on the machine.
-// So this reads the order itself: no module-level await may sit between the
-// broker start and the definitions its connect callback calls.
+// Check the structural repair: connect after initialization, and wait for map
+// capture in requests instead of suspending module evaluation.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -30,17 +30,52 @@ function moduleLevelAwaits(sf) {
   return lines
 }
 
-test('no module-level await between the broker start and what its connect callback calls', () => {
-  const source = readFileSync(file, 'utf8')
-  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
-  const lineOf = pattern => {
-    const index = source.search(pattern)
-    assert.ok(index >= 0, `unified-server.mjs no longer contains ${pattern}; update this test to the new names`)
-    return source.slice(0, index).split('\n').length
+const sf = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+
+function callNamed(name) {
+  const calls = []
+  const visit = node => {
+    if (ts.isCallExpression(node) && node.expression.getText(sf) === name) calls.push(node)
+    ts.forEachChild(node, visit)
   }
-  const brokerStart = lineOf(/createFleetBroker\(serverRuntimeConfig\.broker/)
-  const released = lineOf(/^const releaseHeldNotifications\b/m)
-  const between = moduleLevelAwaits(sf).filter(line => line > brokerStart && line < released)
-  assert.deepEqual(between, [],
-    `module-level await at line(s) ${between.join(', ')} lets the broker connect (line ${brokerStart}) run before releaseHeldNotifications is defined (line ${released})`)
+  visit(sf)
+  assert.equal(calls.length, 1, `expected one ${name} call; update the startup check if its name changes`)
+  return calls[0]
+}
+
+test('broker starts after module initialization in the final listen callback', () => {
+  const broker = callNamed('createFleetBroker')
+  const listen = callNamed('server.listen')
+  let callback = broker.parent
+  while (callback && !ts.isFunctionLike(callback)) callback = callback.parent
+  assert.ok(callback && callback.parent === listen, 'broker must connect inside the listen callback, after module initialization')
+  assert.equal(sf.statements.at(-1).expression, listen, 'listen must follow every module definition')
+
+  const definitions = new Map()
+  for (const statement of sf.statements) {
+    if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) definitions.set(declaration.name.getText(sf), declaration)
+    } else if (ts.isFunctionDeclaration(statement) && statement.name) {
+      definitions.set(statement.name.text, statement)
+    } else if (ts.isImportDeclaration(statement)) {
+      const bindings = statement.importClause?.namedBindings
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const binding of bindings.elements) definitions.set(binding.name.text, binding)
+      }
+    }
+  }
+  for (const name of ['heldNotifications', 'releaseHeldNotifications', 'startDaemonBrokerLink', 'dispatchDaemonMessage', 'handleDaemonGone', 'daemonConnections']) {
+    assert.ok(definitions.has(name), `missing startup dependency ${name}`)
+    assert.ok(definitions.get(name).end < listen.getStart(), `${name} must be initialized before the broker starts`)
+  }
+})
+
+test('source-map capture does not suspend module evaluation while assets are registered', () => {
+  const archive = callNamed('archiveServedSourceMaps')
+  const mount = sf.statements.find(statement => statement.pos <= archive.pos && statement.end >= archive.end)
+  assert.ok(mount, 'source-map capture must have a module statement')
+  const firstLine = sf.getLineAndCharacterOfPosition(mount.getStart()).line + 1
+  const lastLine = sf.getLineAndCharacterOfPosition(mount.end).line + 1
+  const awaits = moduleLevelAwaits(sf).filter(line => line >= firstLine && line <= lastLine)
+  assert.deepEqual(awaits, [], `source-map capture suspends module evaluation at line(s) ${awaits.join(', ')}`)
 })

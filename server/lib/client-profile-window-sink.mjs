@@ -123,17 +123,28 @@ function safeToken(value, fallback) {
   return token || fallback
 }
 
+function storeFailureStatus(error) {
+  return String(error?.code).startsWith('CLIENT_EVIDENCE_DISK') ? 507 : 500
+}
+
 /**
  * @param {object} options
- * @param {string} options.baseDir   directory holding the window directory
- * @param {number} [options.maxBytes] disk budget for retained windows
+ * @param {string} options.baseDir   directory holding the legacy window directory
+ * @param {number} [options.maxBytes] disk budget for the legacy window directory
+ * @param {object} [options.evidenceStore]  createClientEvidenceStore(); when given,
+ *   windows go to its audience pools and the legacy directory is left as it is
+ * @param {(input: {body: object, metadata: object|null, req: object}) => Promise<'human'|'agent'|null>} [options.resolveAudience]
+ * @param {'human'|'agent'} [options.unknownAudience]  pool for a window the resolver
+ *   cannot place. 'human' by default, preserving windows sent before identity
+ *   loads; the count is reported as `unresolved`.
  * @param {object} [options.log]
  */
-export function createClientProfileWindowHandler({ baseDir, maxBytes = MAX_BYTES, log = console } = {}) {
+export function createClientProfileWindowHandler({ baseDir, maxBytes = MAX_BYTES, evidenceStore = null, resolveAudience = null, unknownAudience = 'human', log = console } = {}) {
   if (!baseDir) throw new Error('client profile window sink requires a base directory')
 
   let written = 0
   let refused = 0
+  let unresolved = 0
 
   return async function clientProfileWindowHandler(req, res) {
     const body = req.body
@@ -148,7 +159,8 @@ export function createClientProfileWindowHandler({ baseDir, maxBytes = MAX_BYTES
     // Serialized once, since its length is both what gets written and what the
     // size check is made against.
     const profile = toCpuprofile(trace)
-    const metadata = clientProfileMetadata(body.metadata)
+    const candidateMetadata = clientProfileMetadata(body.metadata)
+    const metadata = candidateMetadata?.tabId === body.tab ? candidateMetadata : null
     // Old clients remain readable, but receive no invented provenance. New
     // metadata is co-retained with the trace under the SAME byte budget.
     if (metadata && metadata.tabId === body.tab) {
@@ -163,8 +175,32 @@ export function createClientProfileWindowHandler({ baseDir, maxBytes = MAX_BYTES
       return res.status(413).json({ ok: false, error: `window is ${serialized.length} bytes, limit is ${MAX_WINDOW_BYTES}` })
     }
 
-    const dir = clientProfileDirFor(baseDir)
     const at = new Date(typeof body.at === 'string' ? body.at : Date.now())
+    if (evidenceStore) {
+      let audience = null
+      try {
+        audience = resolveAudience ? await resolveAudience({ body, metadata, req }) : null
+      } catch (error) {
+        log.log?.(`[client-profile-window] audience resolver failed: ${error.message}`)
+      }
+      if (audience !== 'human' && audience !== 'agent') { unresolved += 1; audience = unknownAudience }
+      try {
+        const result = await evidenceStore.writeProfileWindow({
+          audience,
+          at: Number.isNaN(at.getTime()) ? new Date() : at,
+          tab: metadata && metadata.tabId === body.tab ? metadata.tabId : safeToken(body.tab, 'tab'),
+          loadedSha: metadata?.loadedSha || null,
+          serialized,
+        })
+        written += 1
+        return res.json({ ok: true, ...result, written, unresolved })
+      } catch (error) {
+        log.log?.(`[client-profile-window] ${audience} write failed: ${error.message}`)
+        return res.status(storeFailureStatus(error)).json({ ok: false, error: error.message, audience })
+      }
+    }
+
+    const dir = clientProfileDirFor(baseDir)
     const stamp = (Number.isNaN(at.getTime()) ? new Date() : at).toISOString().replace(/[:.]/g, '-')
     // Two tabs rolling in the same millisecond would otherwise overwrite each
     // other, and the one that survived would look like the only one profiling.

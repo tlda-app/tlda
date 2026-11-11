@@ -39,6 +39,7 @@ import {
   patchFleetEventInStores,
 } from './fleet-data.ts'
 import { log } from '../logger.ts'
+import { createSocketTransitionTracker } from '../socketTransitions.mjs'
 import { clearChromeCondition, setChromeCondition } from '../chrome/conditions.ts'
 import { noteProjection, recordFilterNameIds } from './chat-freeze-probe.mjs'
 import { dispatchFilterEvent, dispatchFilterEvents, setChatSubscriptionTransport, refreshChatSubscriptionIdentity, resubscribeAll } from './chat-subscription.mjs'
@@ -886,6 +887,11 @@ export async function dismissItem(id) {
 
 // --- WebSocket connection ---
 let _ws = null
+// Observation only: one record per open/close of the fleet socket.
+const _fleetSocketTransitions = createSocketTransitionTracker('fleet')
+// Why this tab closed its own socket, for the next close record; null = the
+// server or network closed it.
+let _fleetCloseCause = null
 let _reconnectDelay = 1000
 let _connected = false
 let _disconnectedAt = 0
@@ -1097,6 +1103,7 @@ function _startHeartbeat() {
       // close() drives the existing onclose path, which nulls _ws, schedules
       // the backoff retry and resubscribes on reopen. No second reconnect
       // route, exactly as the never-opened watchdog does above.
+      _fleetCloseCause = 'silence-watchdog'
       try { _ws.close() } catch { /* onclose still fires the reconnect path */ }
     }
   }, 10_000)
@@ -1117,6 +1124,7 @@ function _armConnectTimeout(ws) {
     })
     // close() drives the existing onclose path, which nulls _ws and schedules
     // the retry with backoff. No second reconnect route.
+    _fleetCloseCause = 'connect-watchdog'
     try { ws.close() } catch { /* onclose still fires the reconnect path */ }
   }, WS_CONNECT_TIMEOUT_MS)
 }
@@ -1295,6 +1303,7 @@ export function connect() {
   _armConnectTimeout(_ws)
 
   _ws.onopen = () => {
+    _fleetSocketTransitions.opened()
     _clearConnectTimeout()
     _socketHumanId = null
     _lastWsOpenAt = Date.now()
@@ -1400,6 +1409,8 @@ export function connect() {
   }
 
   _ws.onclose = (ev) => {
+    _fleetSocketTransitions.closed({ code: ev?.code, reason: ev?.reason, wasClean: ev?.wasClean, cause: _fleetCloseCause })
+    _fleetCloseCause = null
     _clearConnectTimeout()
     _socketHumanId = null
     _lastWsCloseAt = Date.now()

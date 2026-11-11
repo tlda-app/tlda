@@ -13,6 +13,9 @@
 // payloads here instead.
 
 import { getHumanId, getHumanName } from './fleet/fleet-data.mjs'
+import { perfSessionId, perfTabId } from './perfTabId'
+import { isAutomatedBrowser } from './cameraLink'
+import { getAppShellFreshnessSummary } from './appShellFreshness'
 
 export type LivePerfViewer = {
   id: string | null
@@ -28,4 +31,9 @@ export function readLivePerfViewer(): LivePerfViewer {
   } catch {
     return { id: null, name: null }
   }
+}
+
+export function readPerfContext() {
+  return { tabId: perfTabId, sessionId: perfSessionId, viewer: readLivePerfViewer(),
+    automated: !!isAutomatedBrowser(), loadedSha: getAppShellFreshnessSummary().loadedSha }
 }
