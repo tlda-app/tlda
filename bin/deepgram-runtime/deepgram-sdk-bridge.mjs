@@ -110,7 +110,7 @@ function rmsOfPcm(buf) {
   return Math.sqrt(sumSq / n)
 }
 
-console.log(`[deepgram-sdk-bridge] idle cutoff ${IDLE_CUTOFF_MS}ms; resume RMS ${RESUME_RMS_THRESHOLD}; preroll ${PREROLL_MS}ms; redials only on real audio / explicit start`)
+console.log(`[deepgram-sdk-bridge] idle cutoff ${IDLE_CUTOFF_MS}ms; resume RMS ${RESUME_RMS_THRESHOLD}; preroll ${PREROLL_MS}ms; redials on real audio, explicit start, or by itself after a connect failure or recognizer error (backoff to 30 s)`)
 
 const KEYWORDS = [
   'Bregman', 'estimand', 'estimands', 'Riesz', 'RKHS', 'Hilbert',
@@ -317,6 +317,35 @@ wss.on('connection', (browserWs) => {
     }
   }
 
+  // REDIAL AFTER A FAILURE THAT STOPS THE BROWSER SENDING. A connect failure, a
+  // Deepgram error and a queue overflow each tell the browser `epoch_error` or
+  // `status: error`, and the browser then HOLDS his audio instead of sending it. The
+  // only other ways back here are an inbound audio frame or a `start` — so with
+  // nobody redialing, both sides waited and his speech buffered indefinitely (Skip,
+  // 2026-10-27 and 2026-11-10). The bridge owns its upstream, so it redials it: once
+  // per failure, on the same exponential backoff connectDeepgram() enforces (capped at
+  // 30 s), and only while the browser is still here and has not said stop. This is
+  // not the self-redial-on-every-close that caused the 555K storm: an ordinary or
+  // idle close does not arm it, and backoff bounds it.
+  let redialTimer = null
+  function scheduleRedial(reason) {
+    if (redialTimer || manuallyClosed || browserWs.readyState !== 1) return
+    const delayMs = Math.min(30000, 1000 * 2 ** Math.max(0, reconnectFailures - 1))
+    console.log(`[deepgram-sdk-bridge] redial in ${delayMs}ms after ${reason} (epoch ${activeEpoch}, failures ${reconnectFailures})`)
+    redialTimer = setTimeout(() => {
+      redialTimer = null
+      if (manuallyClosed || browserWs.readyState !== 1) return
+      retireEpoch(`redial: ${reason}`)
+      epochTransition = createEpochTransition(activeEpoch, connectionAttemptId + 1)
+      idleClosed = false
+      connectDeepgram(activeEpoch)
+    }, delayMs)
+  }
+  function cancelRedial() {
+    clearTimeout(redialTimer)
+    redialTimer = null
+  }
+
   function revokeConnectionAttempt(context) {
     connectionAttemptId++
     connecting = null
@@ -490,6 +519,7 @@ wss.on('connection', (browserWs) => {
           transition.state = 'recovering'
           sendToBrowser(browserWs, { type: 'epoch_error', epoch, reason: 'queue-drain-failed' })
           emitBridgeTelemetry()
+          scheduleRedial('queue-drain-failed')
           return
         }
         flushedChunks += queuedCount
@@ -624,6 +654,7 @@ wss.on('connection', (browserWs) => {
       if (!connectionIsCurrent(connection, attemptId)) return
       console.error('[deepgram-sdk-bridge] Deepgram error:', err.message)
       sendToBrowser(browserWs, { type: 'status', status: 'error', error: err.message, implementation: 'sdk', epoch: activeEpoch, attemptId })
+      scheduleRedial('deepgram error')
     })
   }
 
@@ -637,6 +668,7 @@ wss.on('connection', (browserWs) => {
         transition.state = 'recovering'
         sendToBrowser(browserWs, { type: 'epoch_error', epoch: transition.epoch, reason: 'queue-overflow' })
         emitBridgeTelemetry()
+        scheduleRedial('queue-overflow')
         return false
       }
     }
@@ -723,6 +755,7 @@ wss.on('connection', (browserWs) => {
       }
       if (epoch === activeEpoch && attemptId === connectionAttemptId) {
         sendToBrowser(browserWs, { type: 'status', status: 'error', error: err.message, implementation: 'sdk', epoch, attemptId })
+        scheduleRedial('connect failed')
       }
       emitBridgeTelemetry()
       return null
@@ -827,6 +860,7 @@ wss.on('connection', (browserWs) => {
           sendToBrowser(browserWs, { type: 'epoch_error', epoch: msg.epoch, reason: 'non-monotone-epoch' })
           return
         }
+        cancelRedial()
         // ONE path for advancing the epoch on a healthy session: keep the socket.
         // This used to call retireEpoch('superseded') + connectDeepgram() every time,
         // which redialed Deepgram after every message he sent. Nothing about a new
@@ -845,6 +879,7 @@ wss.on('connection', (browserWs) => {
         reconnectFailures = 0
         connectDeepgram(activeEpoch)
       } else if (msg.type === 'start') {
+        cancelRedial()
         // Explicit user intent (voice ON / resume after idle): clear the idle
         // gate and reset the backoff so we connect immediately. Pick up any
         // client-tuned conservation params (Skip's Preferences).
@@ -857,6 +892,7 @@ wss.on('connection', (browserWs) => {
         }
         connectDeepgram(activeEpoch)
       } else if (msg.type === 'stop') {
+        cancelRedial()
         // Voice OFF must end the upstream Deepgram session, or it stays open
         // (held by the 3 s KeepAlive) and keeps billing. The client tears down
         // the mic on stop but leaves this WS open for a later 'start', so tab
@@ -875,6 +911,7 @@ wss.on('connection', (browserWs) => {
   })
 
   browserWs.on('close', () => {
+    cancelRedial()
     console.log(`[deepgram-sdk-bridge] browser disconnected (${wss.clients.size} total)`)
     disconnectDeepgram()
   })

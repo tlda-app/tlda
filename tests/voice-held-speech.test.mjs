@@ -169,13 +169,13 @@ test('a tap still accepts the transcript as is: held speech goes, and it is not 
   }
 })
 
-test('an editor taking the voice keeps recording, advances once, and keeps the in-flight final', async () => {
+test('an editor taking the voice keeps recording and advances once; what was spoken into the composer stays there', async () => {
   const { voice, __test, textarea } = await setup()
   try {
+    textarea.getBoundingClientRect = () => ({ left: 10, top: 10, right: 410, bottom: 60, width: 400, height: 50 })
     __test.setRelaySocket(relay())
     const epoch = __test.state().speechEpoch
-    __test.deepgramMessage({ type: 'transcript', epoch, text: 'words for the editor', is_final: false })
-    assert.match(textarea.value, /^words/)
+    __test.deepgramMessage({ type: 'transcript', epoch, text: 'words for the composer', is_final: false })
     __test.queueBacklogFrame(pcm(0.5))
 
     let doc = ''
@@ -190,55 +190,63 @@ test('an editor taking the voice keeps recording, advances once, and keeps the i
     assert.deepEqual(recordingChanges, [])
     assert.equal(__test.state().recording, true)
     assert.equal(__test.state().speechEpoch, epoch + 1)
-    assert.equal(__test.backlogSnapshot().frames, 1)
 
-    // Deepgram finishes the utterance on the epoch it was spoken in.
-    __test.deepgramMessage({ type: 'transcript', epoch, text: 'words for the editor today', is_final: true, speech_final: true })
-    assert.match(doc, /words for the editor today/)
+    // The words already shown stay in the composer, every one of them.
+    assert.equal(textarea.value, 'words for the composer')
+    // Held audio was spoken into the composer: it does not move to the editor. It is
+    // dropped, and the loss is shown on the composer.
+    assert.equal(__test.backlogSnapshot().frames, 0)
+    const mark = document.querySelector('.voice-held-mark')
+    assert.match(mark.textContent, /0\.5s of speech lost/)
+    assert.equal(mark.style.left, `${Math.max(12, 410 - (mark.offsetWidth || 0) - 6)}px`)
+    // The late final for the composer's utterance does not land in the editor.
+    __test.deepgramMessage({ type: 'transcript', epoch, text: 'words for the composer today', is_final: true, speech_final: true })
+    assert.equal(doc, '')
+    // Speech spoken into the editor does.
+    __test.deepgramMessage({ type: 'transcript', epoch: epoch + 1, text: 'editor words', is_final: true, speech_final: true })
+    assert.equal(doc, 'editor words')
   } finally {
     __test.setRecording(false)
   }
 })
 
-test('a recognizer error is recovered: the client asks for a restart and the held speech flushes on epoch_ready', async () => {
+test('switching composers does not carry speech from one message to another', async () => {
+  const { voice, __test, textarea } = await setup()
+  try {
+    __test.setRelaySocket(relay())
+    const epoch = __test.state().speechEpoch
+    __test.deepgramMessage({ type: 'transcript', epoch, text: 'for agent A', is_final: false })
+    __test.queueBacklogFrame(pcm(1))
+    const other = document.createElement('textarea')
+    document.body.appendChild(other)
+    voice.setVoiceTarget(other, { getSendTargets: () => ['fleet:other'], getAgentNames: () => ({ 'fleet:other': 'other' }) })
+    assert.equal(__test.backlogSnapshot().frames, 0)
+    __test.deepgramMessage({ type: 'transcript', epoch, text: 'for agent A, finished', is_final: true, speech_final: true })
+    assert.equal(other.value, '')
+    assert.equal(textarea.value, 'for agent A')
+  } finally {
+    __test.setRecording(false)
+  }
+})
+
+test('after a recognizer error the client holds his speech, asks nothing, and flushes it on epoch_ready', async () => {
   const { __test } = await setup()
   try {
     const ws = relay()
     __test.setRelaySocket(ws)
     const epoch = __test.state().speechEpoch
+    __test.deepgramMessage({ type: 'epoch_error', epoch, reason: 'connect-failed' })
     __test.deepgramMessage({ type: 'status', status: 'error', epoch })
-    await until(() => ws.sent.some(m => m.type === 'start'))
-    const start = ws.sent.find(m => m.type === 'start')
-    assert.ok(start, 'recovery sends start')
-    assert.equal(start.epoch, epoch)
-
-    // While it recovers, his speech is held, not sent into a dead recognizer.
+    // While the bridge redials (its job), his speech is held, not sent into a dead recognizer.
     __test.sendAudioChunk(pcm(0.5))
     assert.equal(__test.backlogSnapshot().frames, 1)
     assert.equal(ws.sent.filter(m => m.audioBytes).length, 0)
+    await wait(50)
+    assert.equal(ws.sent.filter(m => m.type === 'start').length, 0, 'the client does not retry for the bridge')
 
     __test.deepgramMessage({ type: 'epoch_ready', epoch })
     assert.equal(__test.backlogSnapshot().frames, 0)
     assert.equal(ws.sent.filter(m => m.audioBytes).length, 1)
-  } finally {
-    __test.setRecording(false)
-  }
-})
-
-test('a connect failure (epoch_error) is retried with backoff instead of waiting forever', async () => {
-  const { __test } = await setup()
-  try {
-    const ws = relay()
-    __test.setRelaySocket(ws)
-    const epoch = __test.state().speechEpoch
-    const starts = () => ws.sent.filter(m => m.type === 'start').length
-    __test.deepgramMessage({ type: 'epoch_error', epoch, reason: 'connect-failed' })
-    assert.ok(await until(() => starts() === 1))
-    // A second failure waits (1 s) before asking again.
-    const secondFailureAt = Date.now()
-    __test.deepgramMessage({ type: 'epoch_error', epoch, reason: 'connect-failed' })
-    assert.ok(await until(() => starts() === 2))
-    assert.ok(Date.now() - secondFailureAt >= 950, 'the retry backed off')
   } finally {
     __test.setRecording(false)
   }
