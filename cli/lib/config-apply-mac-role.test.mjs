@@ -1121,9 +1121,31 @@ test('the voice route probe proves which bridge answers, and refuses anything el
   // Nothing listening.
   await assert.rejects(voiceBridgeInstance('ws://127.0.0.1:1/voice'), /could not be reached/)
 
+  // A bridge behind a certificate a browser would not accept: refused as the direct
+  // URL, naming the certificate; accepted only as the role's own loopback bridge URL.
+  const { execFileSync } = await import('node:child_process')
+  const { createServer: createHttpsServer } = await import('node:https')
+  const certs = mkdtempSync(join(tmpdir(), 'voice-probe-cert-'))
+  t.after(() => rmSync(certs, { recursive: true, force: true }))
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
+    '-keyout', join(certs, 'key.pem'), '-out', join(certs, 'cert.pem')], { stdio: 'ignore' })
+  const tlsHttp = createHttpsServer({ key: readFileSync(join(certs, 'key.pem')), cert: readFileSync(join(certs, 'cert.pem')) })
+  const tlsBridge = new WebSocketServer({ server: tlsHttp })
+  tlsBridge.on('connection', socket => socket.send(JSON.stringify({ type: 'hello', implementation: 'sdk', instance: 'bridge-tls', protocol: 2 })))
+  t.after(() => tlsBridge.close())
+  const tlsPort = await listen(tlsHttp)
+  await assert.rejects(voiceBridgeInstance(`wss://127.0.0.1:${tlsPort}/voice`), /presents a TLS certificate that does not verify .*a browser would refuse this route/)
+  assert.equal(await voiceBridgeInstance(`wss://127.0.0.1:${tlsPort}/voice`, { loopbackBridge: true }), 'bridge-tls')
+  await assert.rejects(voiceRouteReachesBridge(`wss://127.0.0.1:${tlsPort}/voice`, `wss://127.0.0.1:${tlsPort}/voice`),
+    /presents a TLS certificate that does not verify/)
+
   // The direct URL must reach the SAME bridge as the role's own bridge URL.
   const instances = { 'ws://127.0.0.1:8180': 'bridge-a', 'wss://tlda.example.test/voice': 'bridge-a', 'wss://other.example.test/voice': 'bridge-b' }
-  const probe = async url => instances[url]
+  const probe = async (url, options = {}) => {
+    assert.equal(!!options.loopbackBridge, url === 'ws://127.0.0.1:8180', 'only the bridge URL is probed as the loopback bridge')
+    return instances[url]
+  }
   assert.equal(await voiceRouteReachesBridge('wss://tlda.example.test/voice', 'ws://127.0.0.1:8180', probe), 'bridge-a')
   await assert.rejects(voiceRouteReachesBridge('wss://other.example.test/voice', 'ws://127.0.0.1:8180', probe), /reaches a voice bridge, but not this role's: it answered as instance bridge-b/)
 })

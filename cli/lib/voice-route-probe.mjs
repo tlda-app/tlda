@@ -4,7 +4,16 @@ import { WebSocket } from 'ws'
 // sends on every connection. Anything that is not a bridge -- the app's HTML
 // fallback, a 502, another service that happens to upgrade -- fails here with
 // what it actually answered.
-export function voiceBridgeInstance(url, { timeoutMs = 8000 } = {}) {
+//
+// TLS is verified the way his browser verifies it, so a URL that passes here is one
+// the browser can use. The single exception is `loopbackBridge`: the server's own
+// route to the bridge on this machine (deepgramBridgeUrl, ws://127.0.0.1:8180 on
+// testing). If that is wss on a loopback host its certificate is a local one the
+// browser never sees, so it is not verified; on any other host it is.
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+const CERTIFICATE_ERROR = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|HOSTNAME|ALTNAME|TLS/i
+
+export function voiceBridgeInstance(url, { timeoutMs = 8000, loopbackBridge = false } = {}) {
   return new Promise((resolveInstance, rejectInstance) => {
     let socket = null
     let settled = false
@@ -18,7 +27,8 @@ export function voiceBridgeInstance(url, { timeoutMs = 8000 } = {}) {
     }
     const timer = setTimeout(() => settle(new Error(`${url} upgraded but sent no voice bridge hello within ${timeoutMs / 1000} s: either it is not the Deepgram bridge, or the bridge there predates the hello and must be redeployed first`)), timeoutMs)
     try {
-      socket = new WebSocket(url, { rejectUnauthorized: false })
+      const relaxed = loopbackBridge && LOOPBACK_HOSTS.has(new URL(url).hostname)
+      socket = new WebSocket(url, relaxed ? { rejectUnauthorized: false } : {})
     } catch (error) {
       settle(new Error(`${url} could not be opened (${error.message})`))
       return
@@ -33,7 +43,13 @@ export function voiceBridgeInstance(url, { timeoutMs = 8000 } = {}) {
     socket.on('unexpected-response', (_request, response) => {
       settle(new Error(`${url} does not reach the voice bridge: an upgrade got HTTP ${response.statusCode} (${response.headers?.['content-type'] || 'no content type'})`))
     })
-    socket.on('error', error => settle(new Error(`${url} could not be reached (${error.message})`)))
+    socket.on('error', error => {
+      if (CERTIFICATE_ERROR.test(String(error.code || '')) || CERTIFICATE_ERROR.test(String(error.message || ''))) {
+        settle(new Error(`${url} presents a TLS certificate that does not verify (${error.code || error.message}): a browser would refuse this route`))
+      } else {
+        settle(new Error(`${url} could not be reached (${error.message})`))
+      }
+    })
   })
 }
 
@@ -42,7 +58,7 @@ export function voiceBridgeInstance(url, { timeoutMs = 8000 } = {}) {
 // itself uses (loopback on the role). A wss://<any host>/voice that reaches some
 // other machine's bridge, or the app, is refused with what it reached.
 export async function voiceRouteReachesBridge(directUrl, bridgeUrl, probe = voiceBridgeInstance) {
-  const local = await probe(bridgeUrl)
+  const local = await probe(bridgeUrl, { loopbackBridge: true })
   const direct = await probe(directUrl)
   if (direct !== local) {
     throw new Error(`${directUrl} reaches a voice bridge, but not this role's: it answered as instance ${direct}, while ${bridgeUrl} answers as ${local}`)
