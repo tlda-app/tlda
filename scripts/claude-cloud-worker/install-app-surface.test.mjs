@@ -14,7 +14,7 @@ const script = path.join(path.dirname(new URL(import.meta.url).pathname), 'insta
 const TOKEN = 'x'.repeat(40)
 
 // The guidance machine's home, with the bundle where the generator writes it.
-async function guidanceHome({ rootClaude = true, skills = ['builder'] } = {}) {
+async function guidanceHome({ rootClaude = true, skills = ['builder'], extra = null } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'app-surface-src-'))
   const src = path.join(home, 'surface')
   for (const name of skills) {
@@ -24,9 +24,12 @@ async function guidanceHome({ rootClaude = true, skills = ['builder'] } = {}) {
   // A CLAUDE.md one level down must never stand in for the root one.
   fs.writeFileSync(path.join(src, 'skills', skills[0], 'CLAUDE.md'), 'nested, not the surface\n')
   if (rootClaude) fs.writeFileSync(path.join(src, 'CLAUDE.md'), '# App lane guidance\nmarker-7f3a\n')
+  if (extra) fs.writeFileSync(path.join(src, 'skills', skills[0], extra), 'not guidance text')
   const out = path.join(home, '.tlda', 'configs-team', 'app')
   fs.mkdirSync(out, { recursive: true })
-  await run('tar', ['-czf', path.join(out, 'claude-surface.tar.gz'), '-C', src, ...fs.readdirSync(src)])
+  // Files only, no directory entries, as the generator writes it.
+  const files = (await run('find', ['.', '-type', 'f'], { cwd: src })).stdout.split('\n').filter(Boolean).map(f => f.slice(2))
+  await run('tar', ['-czf', path.join(out, 'claude-surface.tar.gz'), '-C', src, ...files])
   return home
 }
 
@@ -145,4 +148,28 @@ test('a failure partway through the swap puts every item back and says so', asyn
   assert.match(out, /not installed; placing skills\/checker failed: mv: injected failure.*Everything was put back/)
   assert.deepEqual(snapshot(home), before)
   assert.deepEqual(fs.readdirSync(path.join(home, '.claude')).filter(name => name.startsWith('.app-surface')), [], 'no staging left behind')
+})
+
+test('a skill the last install placed and the new bundle drops is removed; skills it never placed stay', async t => {
+  let source = await guidanceHome({ skills: ['builder', 'checker'] })
+  const { server, port } = await serve(async () => ({ ...(await readAppSurface({ home: source })), source: 's' }))
+  t.after(() => server.close())
+  const home = previousSurface()
+  fs.mkdirSync(path.join(home, '.claude', 'skills', 'mine'), { recursive: true })
+  assert.match(await install({ port, home }), /installed .* 2 skills \(builder checker\) from/)
+  source = await guidanceHome({ skills: ['builder'] })
+  const out = await install({ port, home })
+  assert.match(out, /installed ~\/\.claude\/CLAUDE\.md and 1 skills \(builder\); removed retired skills \(checker\) from/)
+  assert.deepEqual(fs.readdirSync(path.join(home, '.claude', 'skills')).sort(), ['builder', 'mine'])
+  assert.equal(fs.readFileSync(path.join(home, '.claude', '.app-surface-skills'), 'utf8'), 'builder\n')
+})
+
+test('a bundle holding anything but .md files is refused', async t => {
+  const source = await guidanceHome({ extra: 'run.sh' })
+  const { server, port } = await serve(async () => ({ ...(await readAppSurface({ home: source })), source: 's' }))
+  t.after(() => server.close())
+  const home = previousSurface()
+  const before = snapshot(home)
+  assert.match(await install({ port, home }), /holds entries that are not \.md: skills\/builder\/run\.sh .*unchanged/)
+  assert.deepEqual(snapshot(home), before)
 })

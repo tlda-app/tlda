@@ -28,6 +28,13 @@ if [ -z "$want" ] || [ "$want" != "$got" ]; then
   echo "tlda app surface: not installed; the bundle's sha256 is $got but the server named ${want:-none}. The previous ~/.claude/CLAUDE.md and skills are unchanged."
   exit 0
 fi
+# The bundle carries guidance text only: CLAUDE.md and the .md files of its
+# skills (its generator writes nothing else). Anything else is refused.
+others=$(tar -tzf "$work/bundle.tar.gz" 2>/dev/null | grep -v '/$' | grep -v '\.md$' | head -5 | tr '\n' ' ')
+if [ -n "$others" ]; then
+  echo "tlda app surface: not installed; the bundle (sha256 $got) holds entries that are not .md: $others. The previous ~/.claude/CLAUDE.md and skills are unchanged."
+  exit 0
+fi
 mkdir -p "$work/x" && tar -xzf "$work/bundle.tar.gz" -C "$work/x" 2>"$work/tar.err" || {
   echo "tlda app surface: not installed; the bundle (sha256 $got) did not unpack: $(head -c 300 "$work/tar.err")"
   exit 0
@@ -48,6 +55,15 @@ trap 'rm -rf "$work" "$stage" "$old"' EXIT
 mkdir -p "$claude/skills" "$stage/skills" "$old/skills" || { echo "tlda app surface: not installed; could not create staging under $claude. Nothing was changed."; exit 0; }
 items=("CLAUDE.md")
 for dir in "$root"/skills/*/; do [ -d "$dir" ] && items+=("skills/$(basename "$dir")"); done
+# The skills the previous install placed; any the bundle no longer has are
+# retired from guidance and removed. Skills it never placed are not touched.
+record="$claude/.app-surface-skills"
+retired=()
+if [ -f "$record" ]; then
+  while IFS= read -r name; do
+    [ -n "$name" ] && [ ! -d "$root/skills/$name" ] && [ -e "$claude/skills/$name" ] && retired+=("skills/$name")
+  done < "$record"
+fi
 for item in "${items[@]}"; do
   cp -R "$root/$item" "$stage/$item" 2>>"$work/install.err" || { echo "tlda app surface: not installed; staging $item failed: $(head -c 300 "$work/install.err"). Nothing was changed."; exit 0; }
 done
@@ -69,8 +85,14 @@ for item in "${items[@]}"; do
   mv "$stage/$item" "$claude/$item" 2>>"$work/install.err" || { rollback; echo "tlda app surface: not installed; placing $item failed: $(head -c 300 "$work/install.err"). Everything was put back."; exit 0; }
   placed+=("$item")
 done
+for item in "${retired[@]}"; do
+  mv "$claude/$item" "$old/$item" 2>>"$work/install.err" || { rollback; echo "tlda app surface: not installed; removing the retired $item failed: $(head -c 300 "$work/install.err"). Everything was put back."; exit 0; }
+  moved+=("$item")
+done
 skills=("${items[@]:1}"); skills=("${skills[@]#skills/}")
-echo "tlda app surface: installed ~/.claude/CLAUDE.md and ${#skills[@]} skills (${skills[*]}) from $source, sha256 $got, generated $generated"
+gone=("${retired[@]#skills/}")
+{ printf '%s\n' "${skills[@]}" > "$record.$$" && mv "$record.$$" "$record"; } 2>>"$work/install.err" || { rm -f "$record.$$"; rollback; echo "tlda app surface: not installed; recording the installed skills in $record failed. Everything was put back."; exit 0; }
+echo "tlda app surface: installed ~/.claude/CLAUDE.md and ${#skills[@]} skills (${skills[*]})${gone[*]:+; removed retired skills (${gone[*]})} from $source, sha256 $got, generated $generated"
 echo
 echo "<app-lane-guidance source=\"$source\" sha256=\"$got\">"
 cat "$claude/CLAUDE.md"
