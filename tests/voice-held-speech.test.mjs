@@ -75,6 +75,15 @@ function relay() {
 }
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+// Timers stretch on a loaded machine; wait for the condition, not for a guess at it.
+async function until(predicate, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    if (Date.now() > deadline) return false
+    await wait(20)
+  }
+  return true
+}
 
 async function setup() {
   installBrowserGlobals()
@@ -198,7 +207,7 @@ test('a recognizer error is recovered: the client asks for a restart and the hel
     __test.setRelaySocket(ws)
     const epoch = __test.state().speechEpoch
     __test.deepgramMessage({ type: 'status', status: 'error', epoch })
-    await wait(5)
+    await until(() => ws.sent.some(m => m.type === 'start'))
     const start = ws.sent.find(m => m.type === 'start')
     assert.ok(start, 'recovery sends start')
     assert.equal(start.epoch, epoch)
@@ -222,15 +231,14 @@ test('a connect failure (epoch_error) is retried with backoff instead of waiting
     const ws = relay()
     __test.setRelaySocket(ws)
     const epoch = __test.state().speechEpoch
+    const starts = () => ws.sent.filter(m => m.type === 'start').length
     __test.deepgramMessage({ type: 'epoch_error', epoch, reason: 'connect-failed' })
-    await wait(5)
-    assert.equal(ws.sent.filter(m => m.type === 'start').length, 1)
-    // A second failure waits before asking again.
+    assert.ok(await until(() => starts() === 1))
+    // A second failure waits (1 s) before asking again.
+    const secondFailureAt = Date.now()
     __test.deepgramMessage({ type: 'epoch_error', epoch, reason: 'connect-failed' })
-    await wait(5)
-    assert.equal(ws.sent.filter(m => m.type === 'start').length, 1)
-    await wait(1100)
-    assert.equal(ws.sent.filter(m => m.type === 'start').length, 2)
+    assert.ok(await until(() => starts() === 2))
+    assert.ok(Date.now() - secondFailureAt >= 950, 'the retry backed off')
   } finally {
     __test.setRecording(false)
   }
@@ -250,16 +258,14 @@ test('held speech shows in the field as a growing mark, and loss shows as loss',
     assert.match(mark.textContent, /^·{2} holding 1\.0s$/)
     // It grows with the time held.
     __test.sendAudioChunk(pcm(1))
-    await wait(300)
-    assert.match(mark.textContent, /^·{4} holding 2\.0s$/)
+    assert.ok(await until(() => /^·{4} holding 2\.0s$/.test(mark.textContent)), mark.textContent)
     assert.equal(textarea.value, '', 'the mark is never text in the field')
 
     // Socket drains: the held audio is sent and the mark goes.
     ws.bufferedAmount = 0
     __test.sendAudioChunk(pcm(0.1))
     assert.equal(__test.backlogSnapshot().frames, 0)
-    await wait(300)
-    assert.equal(mark.style.display, 'none')
+    assert.ok(await until(() => mark.style.display === 'none'))
 
     // The bridge reports it lost queued audio: that shows, with how much.
     __test.deepgramMessage({ type: 'epoch_loss', epoch: __test.state().speechEpoch, queuedBytes: 3 * PCM_BYTES_PER_SECOND, reason: 'connect-failed' })
@@ -277,10 +283,10 @@ test('a relay drop keeps the words on screen: the next transcript appends instea
     const epoch = __test.state().speechEpoch
     __test.deepgramMessage({ type: 'transcript', epoch, text: 'The quick brown fox.', is_final: true, speech_final: true })
     __test.deepgramMessage({ type: 'transcript', epoch, text: 'Then it runs into the forest', is_final: false })
-    await wait(400) // let the trickle show every word
-    assert.equal(textarea.value, 'The quick brown fox. Then it runs into the forest')
-    // The recognizer that would finalize the interim is gone with the socket.
+    // The recognizer that would finalize the interim is gone with the socket. Losing it
+    // shows every interim word at once (no waiting on the trickle) and keeps them.
     __test.relayLost()
+    assert.equal(textarea.value, 'The quick brown fox. Then it runs into the forest')
     // After the reconnect, held audio transcribes as a fresh utterance.
     __test.deepgramMessage({ type: 'transcript', epoch, text: 'and finds a small house.', is_final: true, speech_final: true })
     assert.equal(textarea.value, 'The quick brown fox. Then it runs into the forest and finds a small house.')
