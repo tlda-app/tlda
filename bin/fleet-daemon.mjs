@@ -785,20 +785,15 @@ const sourceSync = createGitSyncManager({
     sendMsg({ type: 'daemon-warning', project, warning: 'source-startup-warning',
       message: reason, sourceDir, observedAt })
   },
-  // And the all-clear, without which the badge above could only ever be raised.
-  //
-  // `daemon-sync-ok` is the server's existing clear — it drops the sentinel's
-  // sync error and forgets the warning's dedup entry — and it had NO producer
-  // anywhere in the tree before this. Raising a mark with nothing to lower it
-  // is how an indicator becomes wallpaper, so the two ship together or not at
-  // all. The manager sends this only when that project had been refused.
   // The server's record is the authority for a project's documents, so a
   // root the daemon adds (the in-app adopt click) is written there first.
   declareDocumentRoots: async ({ project, documentRoots }) => {
     const record = await daemonApi('POST', '/api/projects', { name: project, relink: true, documentRoots })
     return record?.documentRoots || null
   },
-  onSyncRecovered: ({ project }) => {
+  // A notice with no state: this checkout's sync state may have changed, so
+  // the server's readers ask again. The server computes the state itself.
+  onSyncChanged: ({ project }) => {
     sendMsg({ type: 'daemon-sync-ok', project })
   },
   onRemotePublishFailed: ({ project, revision, error }) => {

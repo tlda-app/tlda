@@ -28,7 +28,7 @@ import { broadcastSignal, putShape, updateShape, emitGlobalEvent, getOrCreateRoo
 import { parse as parseYaml } from 'yaml'
 import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject, STALE_LATEX_LOG_ERROR_PREFIX } from './project-store.mjs'
 import { listArtifactCacheMisses } from './build-artifacts.mjs'
-import { DOC_VERSION_SENTINEL_ID, writeSentinel } from './sentinel.mjs'
+import { writeSentinel } from './sentinel.mjs'
 import { atomicWrite } from '../../shared/atomic-write.mjs'
 import { finalizeBuildVersion } from './build-runner.mjs'
 import { currentVersion, ensureShadowRepo } from './shadow-repo.mjs'
@@ -547,20 +547,12 @@ export function keptPublicationTransactions(name) {
 }
 
 // A rollback or recovery that could not finish keeps its transaction, which
-// may hold the only copy of the previous output, and says so where the
-// project's owner sees it: the sentinel's sync-error badge, as a critical
-// daemon warning raises it.
+// may hold the only copy of the previous output. The kept directory is the
+// record: sync health reports it while it is on disk
+// (`keptPublicationTransactions`), and its readers are told to ask again.
 async function raiseUnrestoredPublication(name, transaction, error) {
-  const message = `publication transaction ${transaction} could not be restored (${error?.message || error}); it is kept on disk and may hold the previous output`
-  console.error(`[publish:${name}] CRITICAL ${message}`)
-  try {
-    await updateShape(`doc-${name}`, DOC_VERSION_SENTINEL_ID, cur => ({ ...cur, props: { ...cur.props, syncErrorJson: JSON.stringify([{ message }]) } }))
-  } catch (sentinelError) {
-    // Reported, not rethrown: this runs while a restore failure is being
-    // reported, the CRITICAL line above already names it, and a badge that
-    // cannot be written must not replace that failure with its own.
-    console.error(`[publish:${name}] the sync-error badge could not be raised: ${sentinelError.message}`)
-  }
+  console.error(`[publish:${name}] CRITICAL publication transaction ${transaction} could not be restored (${error?.message || error}); it is kept on disk and may hold the previous output`)
+  emitGlobalEvent('sync-changed', { name })
 }
 
 // After the publication succeeded: trees unserved for a day leave the live

@@ -108,7 +108,7 @@ export function describeRecoveryProbeFailure({ project, sourceDir, error, observ
     + `(recovery probe failed at ${when}): ${detail}`
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, declareDocumentRoots = null, resolveProposalActor = null, preserveAcceptedBuildTree = false, automaticEdits = true, recoveryOperation = 'unknown', syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncChanged = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, declareDocumentRoots = null, resolveProposalActor = null, preserveAcceptedBuildTree = false, automaticEdits = true, recoveryOperation = 'unknown', syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
   const recordSourceTiming = createSourceTimingLog(log)
 
@@ -313,7 +313,6 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         status: 'broken-binding',
         reason: describeRecoveryProbeFailure({ project, sourceDir, error, observedAt }),
       })
-      runtime.recoveryProbeRefused = true
       const current = recoveryProbeFailures.get(project)
       if (current && current.signature === signature) current.reported = true
     } catch (reportError) {
@@ -323,19 +322,14 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     }
   }
 
-  // Clear a recorded probe failure after the probe succeeds. Only when the
-  // visible refusal is ours: a settle refusal recorded later (a wrong head, a
-  // branch the daemon does not manage) is that settle's to clear, and a probe
-  // that merely reads the tree must not lower it.
+  // A probe that reads the checkout again after a recorded failure: readers
+  // ask again. A probe that never failed says nothing; it runs every sweep.
   async function clearRecoveryProbeFailure(runtime) {
-    recoveryProbeFailures.delete(runtime.item.project)
-    if (!runtime.recoveryProbeRefused) return
+    if (!recoveryProbeFailures.delete(runtime.item.project)) return
     try {
-      await runtime.clearSyncRefusal()
-      runtime.recoveryProbeRefused = false
+      await runtime.noticeSyncChanged()
     } catch (clearError) {
-      // Best effort like the report above: the probe already succeeded, the
-      // flag stays set so the next success retries the all-clear, and a
+      // Best effort like the report above: the probe already succeeded, and a
       // broken report channel must not wedge the sweep.
       log.warn(`${runtime.item.project}: the recovery could not be reported: ${clearError?.message || clearError}`)
     }
@@ -598,7 +592,10 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           const result = await sync.workBranchStatus()
           if (!runtimeIsActive(runtime) || branchRefusalPending !== pending) return
           if (result.ok) {
-            if (reportedRefusal?.startsWith('not-on-work-branch\n')) await clearSyncRefusal()
+            // Back on its work branch: what the server says can change with
+            // no save reaching it, so its readers are told to ask again.
+            reportedRefusal = null
+            await noticeSyncChanged()
             if (branchRefusalPending === pending) cancelBranchRefusal()
             return
           }
@@ -652,7 +649,6 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       reportedRefusalAt = now
       // A settle refusal overwrites whatever was visible, including a recovery
       // probe's: the visible refusal is no longer the probe's to clear.
-      runtime.recoveryProbeRefused = false
       await onSyncRefused({
         project: item.project,
         sourceDir: item.sourceDir,
@@ -663,30 +659,12 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         reason: describeSyncRefusal({ project: item.project, sourceDir: item.sourceDir, result }),
       })
     }
-    /**
-     * The other half of the refusal, and the reason it can be shown at all.
-     *
-     * A refusal that is only ever raised is an alarm nobody can turn off, so
-     * whatever surface shows it fills up with rows that stopped being true and
-     * gets muted -- the same end as the silence this replaces, reached the
-     * other way. The all-clear is therefore part of the report, not a separate
-     * feature: a settle that succeeded says so, once, to whoever was told.
-     *
-     * Only when something WAS refused. `reportedRefusal` is the record of that,
-     * and `clearSyncRefusal` nulls it straight after this runs, so a project
-     * that has been fine all along stays silent in both directions.
-     */
-    async function reportSyncRecovered() {
-      if (reportedRefusal === null) return
-      await onSyncRecovered({ project: item.project, sourceDir: item.sourceDir })
-    }
-    // The all-clear with its bookkeeping in one place: the refusal is nulled
-    // only once the recovery has been reported, so a failed report retries
-    // instead of going silent.
-    async function clearSyncRefusal() {
-      await reportSyncRecovered()
-      reportedRefusal = null
-      runtime.recoveryProbeRefused = false
+    // Tells the server this checkout's sync state may have changed, so its
+    // readers ask again (`daemon-sync-ok`, which carries no state; the server
+    // computes the state). Sent where a refusal can stop being true without a
+    // save reaching the server; an admitted save is announced by the server.
+    async function noticeSyncChanged() {
+      await onSyncChanged({ project: item.project, sourceDir: item.sourceDir })
     }
     async function refreshWatchedMembers() {
       const next = new Set((await sync.watchedMembers()).map(file => path.join(item.sourceDir, file)))
@@ -763,7 +741,10 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         if (result?.ok) {
           cancelBranchRefusal()
           if (result.revision) await publishProjections(item.project, result.revision, { explicitOperation: 'edit' })
-          await clearSyncRefusal()
+          reportedRefusal = null
+          // Nothing pushed, so no admission announces it: a refused checkout
+          // that came right without new content (a resolved conflict) ends here.
+          if (result.status === 'equal-tree') await noticeSyncChanged()
           await reportDroppedDocuments(result.dropped || [])
         }
         await refreshWatchedMembers()
@@ -869,10 +850,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       )
       runtime.remoteTimer.unref?.()
     }
-    // The refusal reporters ride on the runtime so the recovery sweep can use
-    // the same path a refused settle does. `recoveryProbeRefused` says the
-    // visible refusal is the probe's, so only the probe clears it.
-    runtime = { item, sync, cluster, watcher, indexWatcher, remoteBridge, remoteTimer: null, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, clearSyncRefusal, cancelBranchRefusal, recoveryProbeRefused: false, startRemotePolling, recoverStartup }
+    // The refusal reporter and the sync notice ride on the runtime so the
+    // recovery sweep can use the same paths a settle does.
+    runtime = { item, sync, cluster, watcher, indexWatcher, remoteBridge, remoteTimer: null, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, noticeSyncChanged, cancelBranchRefusal, startRemotePolling, recoverStartup }
     runtimes.set(item.project, runtime)
     // Explicit room transactions can use the local runtime without publishing
     // its retained tree first. Ordinary startup runs this only after every

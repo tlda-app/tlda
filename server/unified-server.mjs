@@ -11833,26 +11833,6 @@ fs.watchFile(QUALIFICATIONS_FILE, { interval: 5000 }, () => {
 // server) for tmux operations.
 
 
-// Set (or clear, with syncError=null) the mirror/shadow sync-failure state on a
-// doc's version sentinel. Convergent Yjs state, so the SyncErrorPill shows it on
-// every connected viewer and it survives reconnect until a successful sync clears
-// it. Merges into the sentinel so build state (commitHash, errorsJson) is kept.
-async function setSentinelSyncError(projectName, syncError) {
-  const docName = `doc-${projectName}`
-  const json = syncError ? JSON.stringify(syncError) : ''
-  try {
-    await updateShape(docName, 'shape:doc-version--sentinel', (cur) => ({
-      ...cur,
-      props: { ...cur.props, syncErrorJson: json },
-    }))
-  } catch (e) {
-    // No sentinel yet = the doc has never built; there's nothing to annotate and
-    // no viewer reading it. Skip quietly; any other failure is worth logging.
-    if (!/not found/i.test(e?.message || '')) {
-      console.warn(`[sync-error] ${projectName}: failed to update sentinel: ${e.message}`)
-    }
-  }
-}
 
 // Daemon message types seen with no handler, so the warning fires once each
 // rather than per message.
@@ -12678,11 +12658,9 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     const { project, message, severity } = msg
     const baseText = project ? `⚠️ daemon sync error on **${project}**: ${message}` : `⚠️ daemon warning: ${message}`
 
-    // Critical, project-scoped warnings (mirror/shadow sync failure, divergence)
-    // also raise the per-doc visual indicator via the version sentinel — the
-    // enlarged sibling of the build-error badge.
+    // A refused save is not stored as a mark: readers compute whether saves
+    // reached the project (lib/source-sync-state.mjs) and are told to ask again.
     if (project && (severity || 'warning') === 'critical') {
-      setSentinelSyncError(project, [{ message }])
       // A refused save builds nothing, so no build card would ever say so.
       // This one says why, where build results already appear.
       if (String(msg.warning || '').startsWith('sync-refused:')) {
@@ -12696,11 +12674,10 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
   }
 
   if (type === 'daemon-sync-ok') {
-    // The daemon reports a clean shadow sync — clear the per-doc sync-failure
-    // indicator. (No chat: success is not news; it just lowers the alarm.)
+    // A notice with no state: this checkout's sync state may have changed.
+    // Readers compute it, so they are told to ask again.
     const { project } = msg
     if (project) {
-      setSentinelSyncError(project, null)
       _daemonWarnDedup.delete(project)
       emitGlobalEvent('sync-changed', { name: project })
     }

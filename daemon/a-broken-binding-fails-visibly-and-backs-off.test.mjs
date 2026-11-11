@@ -81,7 +81,7 @@ function watchedManager(t, options = {}) {
     recoverySweepMs: 250,
     fetchViewing: async () => ({ local: { doc: t.project, updatedAt: Date.now() } }),
     onSyncRefused: async event => { refusals.push(event) },
-    onSyncRecovered: async event => { recovered.push(event) },
+    onSyncChanged: async event => { recovered.push(event) },
     createProjectSync: syncOptions => {
       const sync = createGitProjectSync(syncOptions)
       const inner = sync.dirtyTrackedMembers

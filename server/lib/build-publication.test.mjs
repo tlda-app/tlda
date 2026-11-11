@@ -995,7 +995,7 @@ test('a damaged marker still returns every held tree on rollback', async t => {
 })
 
 test('a rollback that fails keeps the transaction with the previous output, and recovery restores it', async t => {
-  const { recoverBuildPublications, setPublicationRollbackFaultForTest } = await import('./build-dispatch.mjs')
+  const { keptPublicationTransactions, recoverBuildPublications, setPublicationRollbackFaultForTest } = await import('./build-dispatch.mjs')
   const { project, held, publish, transactions, restored, clear } = await failingAfterMove(t, 'failed-rollback')
   setPublicationRollbackFaultForTest(() => { throw new Error('injected rollback failure') })
   const errors = []
@@ -1010,8 +1010,8 @@ test('a rollback that fails keeps the transaction with the previous output, and 
   const [kept] = transactions()
   assert.ok(kept, 'the transaction is kept')
   assert.match(errors.join('\n'), /CRITICAL publication transaction .* could not be restored \(injected rollback failure\)/)
-  const badge = JSON.parse((await getRecord('doc-deck', DOC_VERSION_SENTINEL_ID)).props.syncErrorJson)
-  assert.match(badge[0].message, /could not be restored \(injected rollback failure\); it is kept on disk/, 'the sync-error badge is raised')
+  // The kept directory is what sync health reports, read from disk.
+  assert.deepEqual(keptPublicationTransactions('deck'), [kept], 'sync health reports the kept transaction')
   // The previous output is on disk, its held trees moved into the new one.
   assert.equal(readFileSync(join(project, kept, 'old-output', 'artifact.txt'), 'utf8'), 'one artifact')
   for (const id of held) assert.ok(existsSync(join(project, 'output', '_assets', id, 'tippy.css')), `${id} is on disk`)
@@ -1019,6 +1019,7 @@ test('a rollback that fails keeps the transaction with the previous output, and 
   await recoverBuildPublications()
   restored('after recovery')
   assert.deepEqual(transactions(), [])
+  assert.deepEqual(keptPublicationTransactions('deck'), [], 'and stops reporting it once recovery restores it')
 })
 
 test('a recovery that fails keeps the transaction and says so', async t => {
