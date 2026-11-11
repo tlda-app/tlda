@@ -877,6 +877,16 @@ export class FleetStore {
       END;
     `);
 
+    // Existing stores need an attended build with
+    // bin/build-session-history-index.mjs <db> --amend-target. Building this
+    // over retained event history here holds startup for minutes. Empty stores
+    // can establish it immediately and maintain it as amendments arrive.
+    if (!this.db.prepare('SELECT 1 FROM events LIMIT 1').get()) {
+      this.db.exec(`CREATE INDEX IF NOT EXISTS idx_events_amend_target
+        ON events(json_extract(metadata, '$.amends'), id DESC)
+        WHERE type = 'amend'`);
+    }
+
     // ---- Migrations (idempotent) ----
     const agentCols = this.db.prepare("PRAGMA table_info(agents)").all();
     if (agentCols.some(c => c.name === 'tmux_session')) {
@@ -7030,6 +7040,8 @@ export class FleetStore {
 
   getLatestAmendForEvent(eventId) {
     const numId = Number(eventId) || 0;
+    // idx_events_amend_target seeks this original id, already newest-first;
+    // it avoids reading the metadata of unrelated later amendments.
     const row = this.db.prepare(`
       SELECT ${this._EVT}
       FROM events

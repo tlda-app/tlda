@@ -1,5 +1,9 @@
 #!/usr/bin/env node
-// One-shot builder for idx_session_entries_ts, run OUT OF BAND.
+// One-shot index builder, run OUT OF BAND. Default: idx_session_entries_ts.
+// Explicit attended migration for amendment lookup:
+//   node bin/build-session-history-index.mjs <db> --amend-target
+// The server's automatic invocation never supplies this flag. On a populated
+// store, schedule it when writes can pause; do not put it on the boot path.
 //
 // Why this is a separate process and not a line in FleetStore's boot-path index
 // block. `session_entries` is 816,736 rows in a 10.6 GB fleet.db, and the global
@@ -14,9 +18,9 @@
 //     remove, just relocated.
 //
 // So: own process, own connection. In WAL a writer blocks no reader, so the
-// server keeps serving reads throughout. It does hold the write lock, which is
-// why FleetStore's connection now opens with a busy timeout longer than this
-// build (see fleet-store.mjs).
+// independent readers can continue. It does hold the write lock: a waiting
+// write on the single store worker also delays reads queued behind that write.
+// The busy timeout does not make that interval interruption-free.
 //
 // Crash safety is SQLite's, not ours. CREATE INDEX is a single transaction: a
 // restart mid-build rolls it back and leaves no index and no partial state. The
@@ -27,11 +31,19 @@ import path from 'node:path'
 import os from 'node:os'
 import Database from 'better-sqlite3'
 
-const INDEX = 'idx_session_entries_ts'
-const dbPath = process.argv[2] || process.env.TLDA_FLEET_DB
+const args = process.argv.slice(2)
+if (args.filter(arg => arg === '--amend-target').length > 1
+  || args.some(arg => arg.startsWith('--') && arg !== '--amend-target')
+  || args.filter(arg => arg !== '--amend-target').length > 1) {
+  throw new Error('Usage: build-session-history-index.mjs [database-path] [--amend-target]')
+}
+const amendTarget = args.includes('--amend-target')
+const INDEX = amendTarget ? 'idx_events_amend_target' : 'idx_session_entries_ts'
+const TABLE = amendTarget ? 'events' : 'session_entries'
+const dbPath = args.find(arg => arg !== '--amend-target') || process.env.TLDA_FLEET_DB
   || path.join(os.homedir(), '.config', 'tlda', 'fleet.db')
 
-const log = (...a) => console.log('[session-history-index]', ...a)
+const log = (...a) => console.log(amendTarget ? '[amend-target-index]' : '[session-history-index]', ...a)
 
 // Every exit here sets process.exitCode and returns rather than calling
 // process.exit(), so the close below actually runs and checkpoints the WAL.
@@ -47,16 +59,19 @@ function build(db) {
   }
 
   const table = db.prepare(
-    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_entries'"
-  ).get()
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?"
+  ).get(TABLE)
   if (!table) {
-    log('no session_entries table in this database; nothing to do')
-    return 0
+    log(`no ${TABLE} table in ${dbPath}; ${INDEX} was not created`)
+    return amendTarget ? 1 : 0
   }
 
-  log(`building ${INDEX} on ${dbPath} — the fleet keeps serving reads; writes wait`)
+  log(`building ${INDEX} on ${dbPath} — writes and store calls behind them wait`)
   const started = Date.now()
-  db.exec(`CREATE INDEX IF NOT EXISTS ${INDEX} ON session_entries(timestamp DESC)`)
+  db.exec(amendTarget
+    ? `CREATE INDEX IF NOT EXISTS ${INDEX} ON events(json_extract(metadata, '$.amends'), id DESC)
+       WHERE type = 'amend'`
+    : `CREATE INDEX IF NOT EXISTS ${INDEX} ON session_entries(timestamp DESC)`)
   log(`built in ${((Date.now() - started) / 1000).toFixed(2)}s`)
   return 0
 }
