@@ -151,13 +151,6 @@ const ALLOWED = {
       + 'This is a one-shot identity probe of the voice PCM/transcript bridge, not a fleet connection; there is nothing '
       + 'durable to send and no reconnection wanted.',
   },
-  'tests/deepgram-bridge-redial.test.mjs': {
-    count: 1,
-    category: 'tooling',
-    reason: 'Connects to the real loopback Deepgram SDK bridge, kills its upstream and checks that the bridge redials itself '
-      + 'and keeps serving start, PCM and transcript messages, against a mocked SDK. '
-      + 'This is the voice PCM/transcript protocol, not the fleet envelope/acknowledgment protocol; the raw client is the wire under test.',
-  },
   'tests/deepgram-bridge-epochs.test.mjs': {
     count: 1,
     category: 'tooling',
