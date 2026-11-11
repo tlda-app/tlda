@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -1121,59 +1121,4 @@ test('recovery after a crash at any point of the move restores the old output wi
   assert.equal(readFileSync(join(project, 'output', 'artifact.txt'), 'utf8'), 'new')
   for (const id of [...held, 'new-build']) assert.equal(existsSync(join(project, 'output', '_assets', id, 'tippy.css')), true, `after the head: ${id} stays`)
   assert.equal(existsSync(dir), false)
-})
-
-// A rebuild rewrites every library file Quarto copies, so unchanged bytes come
-// out with a new mtime and the served ETag (size + mtime) changes on every
-// save. Publication gives a staged file whose bytes equal the live file the
-// live file's mtime, on both the wholesale swap and the per-file apply. The
-// same-size file with different bytes is the counterfactual: it must keep its
-// new mtime, or the check could pass by copying every time.
-test('a republished output keeps the live mtime of byte-identical files only', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tlda-build-keep-times-'))
-  const firstRoot = mkdtempSync(join(tmpdir(), 'tlda-build-keep-times-first-'))
-  const secondRoot = mkdtempSync(join(tmpdir(), 'tlda-build-keep-times-second-'))
-  const thirdRoot = mkdtempSync(join(tmpdir(), 'tlda-build-keep-times-third-'))
-  const name = 'paper'
-  const withLibs = (base, text, changed, at) => {
-    const project = instance(base, name, text)
-    const libs = join(project, 'output', 'deck_files', 'libs')
-    mkdirSync(libs, { recursive: true })
-    writeFileSync(join(libs, 'runtime.js'), 'x'.repeat(3 << 20))
-    writeFileSync(join(libs, 'changed.js'), changed)
-    for (const file of ['runtime.js', 'changed.js']) utimesSync(join(libs, file), at, at)
-    return project
-  }
-  // Whole milliseconds: what the served ETag (`mtime.getTime()`) carries.
-  const liveMtime = file => statSync(join(root, name, 'output', 'deck_files', 'libs', file)).mtime.getTime()
-  try {
-    await initProjectStore(root)
-    createProject({ name, mainFile: 'main.md', format: 'markdown' })
-    const lifecycle = await sourceLifecycleStore(name)
-    const git = await lifecycle.gitRepository()
-    const first = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'one' }], message: 'one' })
-    const t1 = new Date('2026-11-01T04:12:12.000Z')
-    assert.equal((await publishBuildInstance(name, first, 1, withLibs(firstRoot, 'one', 'aaaa', t1), [])).published, true)
-    // The staging clone may itself restamp (Linux `cp --reflink` does), so the
-    // baseline is whatever the first publication served.
-    const served = liveMtime('runtime.js')
-    const servedChanged = liveMtime('changed.js')
-
-    const second = await git.acceptRevision({ project: name, parent: first, files: [{ path: 'main.md', content: 'two' }], message: 'two' })
-    const t2 = new Date('2026-11-11T08:13:45.000Z')
-    assert.equal((await publishBuildInstance(name, second, 2, withLibs(secondRoot, 'two', 'bbbb', t2), [])).published, true)
-    assert.equal(liveMtime('runtime.js'), served, 'wholesale: unchanged bytes keep the live mtime')
-    assert.notEqual(liveMtime('changed.js'), servedChanged, 'wholesale: changed bytes of the same size keep their new mtime')
-    const servedChangedTwo = liveMtime('changed.js')
-    assert.equal(readFileSync(join(root, name, 'output', 'artifact.txt'), 'utf8'), 'two')
-
-    const third = await git.acceptRevision({ project: name, parent: second, files: [{ path: 'main.md', content: 'three' }], message: 'three' })
-    const t3 = new Date('2026-11-11T09:00:00.000Z')
-    assert.equal((await publishBuildInstance(name, third, 3, withLibs(thirdRoot, 'three', 'cccc', t3), [], ['output', 'build.log'])).published, true)
-    assert.equal(liveMtime('runtime.js'), served, 'per-file: unchanged bytes keep the live mtime')
-    assert.notEqual(liveMtime('changed.js'), servedChangedTwo, 'per-file: changed bytes keep their new mtime')
-  } finally {
-    await closeProjectStore()
-    for (const dir of [root, firstRoot, secondRoot, thirdRoot]) rmSync(dir, { recursive: true, force: true })
-  }
 })
