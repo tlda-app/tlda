@@ -19,8 +19,19 @@ case "$0" in
 esac
 CHECKOUT="$ROLE/checkout"
 DATA="$ROLE/data"
-KEEP_BROKER="${1:-}"
-case "$KEEP_BROKER" in ''|--keep-broker) ;; *) echo "role-start: unsupported argument" >&2; exit 1 ;; esac
+# --keep-broker and --keep-voice leave a running broker or voice bridge in
+# place: role-deploy.mjs passes them when the candidate's fingerprint for that
+# service (role-service-fingerprint.mjs) equals the running one's, so an
+# ordinary app deploy no longer cuts off dictation or the broker.
+KEEP_BROKER=""
+KEEP_VOICE=""
+for start_arg in "$@"; do
+  case "$start_arg" in
+    --keep-broker) KEEP_BROKER=--keep-broker ;;
+    --keep-voice) KEEP_VOICE=--keep-voice ;;
+    *) echo "role-start: unsupported argument $start_arg" >&2; exit 1 ;;
+  esac
+done
 
 if [ ! -f "$ROLE/config/imac.env" ]; then
   echo "role-start: $ROLE/config/imac.env is missing" >&2
@@ -248,6 +259,29 @@ launch() {
   echo "role-start: $name launched ($child)"
 }
 
+# Record what a long-lived service runs, so the next deploy can tell whether it
+# may keep running (role-service-fingerprint.mjs). A failure costs only the
+# next deploy's chance to keep it: an absent fingerprint never matches.
+record_fingerprint() {
+  node "$CHECKOUT/scripts/imac-role/role-service-fingerprint.mjs" "$CHECKOUT" "$1" --role "$ROLE" >"$ROLE/run/$1.fingerprint.tmp" 2>>"$ROLE/log/$1.log" \
+    && mv "$ROLE/run/$1.fingerprint.tmp" "$ROLE/run/$1.fingerprint" \
+    || { rm -f "$ROLE/run/$1.fingerprint.tmp" "$ROLE/run/$1.fingerprint"; echo "role-start: could not record $1's fingerprint; the next deploy restarts it" >&2; }
+}
+
+# A kept service must still be running, with both its pidfiles live and its
+# ports bound; anything less fails the start rather than leaving it absent.
+retain_service() {
+  rs_name="$1"; shift
+  for suffix in pid child.pid; do
+    pidfile="$ROLE/run/$rs_name.$suffix"
+    if [ ! -f "$pidfile" ] || ! kill -0 "$(head -n 1 "$pidfile")" 2>/dev/null; then
+      echo "role-start: FATAL: cannot retain $rs_name: $pidfile is missing or names no running process" >&2; return 1
+    fi
+  done
+  [ "$#" -eq 0 ] || wait_for_ports_bound 10 "$@" || { echo "role-start: FATAL: retained $rs_name is not listening on $*" >&2; return 1; }
+  echo "role-start: $rs_name kept running (unchanged since it was launched)"
+}
+
 # The message broker the testing server notifies agents and hears daemons
 # through (docs/messaging-broker.md). Both listeners are loopback; clients
 # reach it through testing's /nats route on the existing origin. Its config is
@@ -282,13 +316,7 @@ elif [ -f "$BROKER_TEMPLATE" ]; then
   start_broker() {
   broker_name="$1"; broker_port="$2"; broker_ws_port="$3"
   if [ "$KEEP_BROKER" = --keep-broker ]; then
-    for suffix in pid child.pid; do
-      pidfile="$ROLE/run/$broker_name.$suffix"
-      if [ ! -f "$pidfile" ] || ! kill -0 "$(head -n 1 "$pidfile")" 2>/dev/null; then
-        echo "role-start: FATAL: cannot retain missing $pidfile" >&2; return 1
-      fi
-    done
-    wait_for_ports_bound 10 "$broker_port" "$broker_ws_port" || return 1
+    retain_service "$broker_name" "$broker_port" "$broker_ws_port" || return 1
     return 0
   fi
   mkdir -p "$DATA/$broker_name"
@@ -311,6 +339,7 @@ elif [ -f "$BROKER_TEMPLATE" ]; then
   launch "$broker_name" "nats-server (loopback :$broker_port, websocket :$broker_ws_port)" \
     "exec '$NATS_SERVER' -c '$BROKER_CONF'" \
     "$broker_port"
+  [ "$broker_name" = broker ] && record_fingerprint broker
   # The testing server waits for the broker on its own, but starting it onto a
   # listening broker keeps its log free of a first-connect failure.
   if ! wait_for_ports_bound 10 "$broker_port" "$broker_ws_port"; then
@@ -409,10 +438,18 @@ fi
 # and says plainly that voice is off.
 VOICE_STATE=""
 if owns_listener voice; then
-  if [ -s "$ROLE/config/deepgram.key" ]; then
+  if [ -s "$ROLE/config/deepgram.key" ] && [ "$KEEP_VOICE" = --keep-voice ]; then
+    retain_service voice 8180 || exit 1
+    VOICE_STATE="voice bridge kept running"
+  elif [ -s "$ROLE/config/deepgram.key" ]; then
+    # Its working directory is the role, not the checkout: a deploy renames the
+    # checkout away and deletes it once accepted, and a bridge kept running
+    # across that must not stand in a deleted directory (role-stop.sh tells
+    # this role's processes by their working directory).
     launch voice "deepgram-sdk-bridge.mjs (loopback :8180)" \
-      "cd '$CHECKOUT' && DEEPGRAM_API_KEY=\$(cat '$ROLE/config/deepgram.key') exec node bin/deepgram-runtime/deepgram-sdk-bridge.mjs --port 8180 --host 127.0.0.1" \
+      "cd '$ROLE' && DEEPGRAM_API_KEY=\$(cat '$ROLE/config/deepgram.key') exec node '$CHECKOUT/bin/deepgram-runtime/deepgram-sdk-bridge.mjs' --port 8180 --host 127.0.0.1" \
       8180
+    record_fingerprint voice
     VOICE_STATE="voice bridge running"
   else
     echo "role-start: VOICE IS OFF — $ROLE/config/deepgram.key is missing or empty, so the Deepgram bridge was not started" >&2

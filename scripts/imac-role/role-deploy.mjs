@@ -472,7 +472,7 @@ async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty =
   for (const name of plan.listeners) {
     const pid = pidFromFile(join(role, 'run', `${name}.child.pid`))
     if (!identity(pid)) throw new Error(`${name} listener pid ${pid} is absent`)
-    if (requireNewProcesses && attempt.oldPids[name] === pid) throw new Error(`${name} kept its old listener pid ${pid}`)
+    if (requireNewProcesses && !(attempt.kept || []).includes(name) && attempt.oldPids[name] === pid) throw new Error(`${name} kept its old listener pid ${pid}`)
     const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim()
     const expected = { testing: 'unified-server.mjs', preview: classroom ? 'classroom-server.mjs' : 'unified-server.mjs', static: 'serve-static-dir.mjs', executor: 'bin/build-executor.mjs', voice: 'bin/deepgram-runtime/deepgram-sdk-bridge.mjs' }[name]
     if (!command.includes(expected)) throw new Error(`${name} pid ${pid} runs ${command}, wanted ${expected}`)
@@ -526,6 +526,53 @@ function losingBroker(from, to) {
   return brokersAt(from).some(broker => !kept.has(broker.name))
 }
 function brokerPidFile(name = 'broker') { return join(role, 'run', `${name}.child.pid`) }
+// The long-lived services an ordinary deploy leaves running: each one this
+// root runs, whose processes are alive, and whose fingerprint for the
+// candidate (role-service-fingerprint.mjs) equals the one recorded when the
+// running process was launched. Every ordinary deploy used to restart voice
+// and the broker, cutting off Skip's dictation (2026-11-11: 31 of 34 voice
+// close/open pairs fell on deploy intervals). A service that cannot be judged
+// is restarted, as before.
+function servicePidsAlive(name) {
+  return ['pid', 'child.pid'].every(suffix => {
+    try { return Boolean(identity(pidFromFile(join(role, 'run', `${name}.${suffix}`)))) }
+    catch { return false }
+  })
+}
+function keptServices(candidate) {
+  const kept = []
+  const mine = declaredListeners()
+  const services = [
+    ...(mine.includes('voice') ? ['voice'] : []),
+    ...(brokersAt(checkout).some(broker => broker.name === 'broker') && !losingBroker(checkout, candidate) ? ['broker'] : []),
+  ]
+  for (const name of services) {
+    const recordedPath = join(role, 'run', `${name}.fingerprint`)
+    if (!existsSync(recordedPath) || !servicePidsAlive(name)) continue
+    if (name === 'broker' && brokersAt(checkout).some(broker => broker.name !== 'broker' && !servicePidsAlive(broker.name))) continue
+    let wanted
+    try {
+      wanted = execFileSync(process.execPath, [join(candidate, 'scripts/imac-role/role-service-fingerprint.mjs'), candidate, name, '--role', role], { encoding: 'utf8', env: gitEnv }).trim()
+    } catch (error) {
+      emit(`${name}: candidate fingerprint unavailable (${String(error.message).split('\n')[0]}); restarting it`)
+      continue
+    }
+    if (readFileSync(recordedPath, 'utf8').trim() === wanted) kept.push(name)
+    else emit(`${name}: changed since it was launched; restarting it`)
+  }
+  return kept
+}
+// The installed role-stop.sh at cutover is the one being replaced, so it is
+// asked to keep only what it knows how to keep.
+function stopKeepArgs(kept) {
+  const installed = readFileSync(join(role, 'bin/role-stop.sh'), 'utf8')
+  const args = []
+  if (kept.includes('broker')) args.push('--keep-broker')
+  if (kept.includes('voice') && installed.includes('--keep-voice')) args.push('--keep-voice')
+  if (args.length > 1 && !installed.includes('for stop_arg in')) return args.slice(0, 1)
+  return args
+}
+
 // A role pidfile's pid is its first line; a second line, when present, is the
 // process's start time (role-start.sh), which role-stop.sh checks.
 function pidFromFile(path) { return Number(readFileSync(path, 'utf8').split('\n')[0]) }
@@ -534,7 +581,7 @@ async function verifyBroker(requireNewProcesses, broker = { name: 'broker', port
   const { name, port: brokerPort, server, healthUrl } = broker
   const pid = pidFromFile(brokerPidFile(name))
   if (!identity(pid)) throw new Error(`${name} listener pid ${pid} is absent`)
-  if (requireNewProcesses && attempt.oldPids[name] === pid) throw new Error(`${name} kept its old listener pid ${pid}`)
+  if (requireNewProcesses && !(attempt.kept || []).includes('broker') && attempt.oldPids[name] === pid) throw new Error(`${name} kept its old listener pid ${pid}`)
   const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim()
   if (!command.includes('nats-server') || !command.includes(join(role, 'data', name, 'nats-server.conf'))) throw new Error(`${name} pid ${pid} does not run nats-server with its own role configuration`)
   const info = await new Promise((accept, reject) => {
@@ -772,14 +819,19 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
         throw error
       }
     }
-    await run('stop role and release ports', 'sh', [join(role, 'bin/role-stop.sh')])
+    const kept = keptServices(attempt.candidate)
+    const stopArgs = stopKeepArgs(kept)
+    attempt.kept = kept.filter(name => stopArgs.includes(`--keep-${name}`))
+    save()
+    if (attempt.kept.length) emit(`keeping running, unchanged: ${attempt.kept.join(', ')}`)
+    await run('stop role and release ports', 'sh', [join(role, 'bin/role-stop.sh'), ...stopArgs])
     renameSync(checkout, attempt.previous)
     renameSync(attempt.candidate, checkout)
     attempt.swapped = true; save()
     stage = 'install role scripts'
     emit(`step: ${stage}`)
     installRoleScripts()
-    await run('start candidate role', 'sh', [join(role, 'bin/role-start.sh')])
+    await run('start candidate role', 'sh', [join(role, 'bin/role-start.sh'), ...attempt.kept.map(name => `--keep-${name}`)])
     await verify(sha, cfg, true)
     const running = scriptDigests(join(role, 'bin'))
     for (const name of scriptNames()) if (running[name] !== attempt.scripts.wanted[name]) throw new Error(`role script ${name} changed while the candidate started: ${running[name]}, installed ${attempt.scripts.wanted[name]}`)

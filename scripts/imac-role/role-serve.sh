@@ -11,6 +11,13 @@ set -u
 TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
 "$TS" serve --bg --https=443 "http://127.0.0.1:5176" || exit 1
 "$TS" serve --bg --https=443 --set-path=/voice "http://127.0.0.1:8180" || exit 1
+# The browser's origin is the svc:tlda service name, which was configured by
+# hand and had no /voice: dictation then went through the app server's relay,
+# and every app restart closed it (voice-owner, 2026-11-11: an upgrade to
+# tlda.<tailnet>/voice got the app's HTML). Publish the service here too, so
+# the bridge is reachable without the app (deepgramDirectUrl).
+"$TS" serve --service=svc:tlda --bg --https=443 "http://127.0.0.1:5176" || exit 1
+"$TS" serve --service=svc:tlda --bg --https=443 --set-path=/voice "http://127.0.0.1:8180" || exit 1
 "$TS" serve --bg --https=8443 "http://127.0.0.1:5179" || exit 1
 "$TS" serve --bg --https=10000 "http://127.0.0.1:5180" || exit 1
 echo "--- serve status ---"

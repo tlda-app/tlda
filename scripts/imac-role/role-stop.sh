@@ -45,13 +45,29 @@ if [ -n "$ROLE_LISTENERS" ]; then
 fi
 # --keep-broker stops every writer and leaves the message broker running, so a
 # rollback can check it holds nothing undelivered (role-broker-drain.sh) with
-# nothing left to add to it. A plain stop follows.
+# nothing left to add to it, and so an ordinary deploy whose broker is
+# unchanged does not restart it. --keep-voice leaves the voice bridge running
+# for the same reason: a deploy restarting it cut dictation off mid-speech.
+# role-deploy.mjs passes each only when the service's fingerprint is unchanged.
 KEEP_BROKER=""
-ROLE_PORTS="$ROLE_APP_PORTS $ROLE_BROKER_PORTS"
-if [ "${1:-}" = "--keep-broker" ]; then
-  KEEP_BROKER=1
-  ROLE_PORTS="$ROLE_APP_PORTS"
-fi
+KEEP_VOICE=""
+for stop_arg in "$@"; do
+  case "$stop_arg" in
+    --keep-broker) KEEP_BROKER=1 ;;
+    --keep-voice) KEEP_VOICE=1 ;;
+    *) echo "role-stop: FATAL: unsupported argument $stop_arg" >&2; exit 1 ;;
+  esac
+done
+VOICE_PORTS=$(ports_for_listeners voice)
+ROLE_PORTS=""
+for stop_port in $ROLE_APP_PORTS; do
+  if [ -n "$KEEP_VOICE" ]; then
+    case " $VOICE_PORTS " in *" $stop_port "*) continue ;; esac
+  fi
+  ROLE_PORTS="$ROLE_PORTS $stop_port"
+done
+[ -n "$KEEP_BROKER" ] || ROLE_PORTS="$ROLE_PORTS $ROLE_BROKER_PORTS"
+ROLE_PORTS=${ROLE_PORTS# }
 CHECKOUT_REAL=$(cd "$ROLE/checkout" 2>/dev/null && pwd -P || echo "$ROLE/checkout")
 REFUSED=""
 # Pids a pidfile names but that were refused below: never signalled by any
@@ -117,6 +133,7 @@ for pidfile in $LOOP_PIDFILES -- $CHILD_PIDFILES; do
   fi
   [ -e "$pidfile" ] || continue
   case "$KEEP_BROKER:$pidfile" in 1:*/run/broker.pid|1:*/run/broker.child.pid|1:*/run/preview-broker.pid|1:*/run/preview-broker.child.pid) continue ;; esac
+  case "$KEEP_VOICE:$pidfile" in 1:*/run/voice.pid|1:*/run/voice.child.pid) continue ;; esac
   pid=$(head -n 1 "$pidfile" | head -c 32 | tr -d ' ')
   stored=$(sed -n 2p "$pidfile" | tr -s ' ' | sed 's/^ //; s/ $//')
   case "$pid" in
@@ -191,4 +208,4 @@ if [ -n "$REFUSED" ]; then
   echo "role-stop: released${WAIT_PORTS:+ ports$WAIT_PORTS}; left running, as refused above:${REFUSED_PIDS:- (no process; a pidfile held no pid)}" >&2
   exit 1
 fi
-echo "role-stop: stopped${KEEP_BROKER:+ (broker kept running)}; ports released ($ROLE_PORTS)"
+echo "role-stop: stopped${KEEP_BROKER:+ (broker kept running)}${KEEP_VOICE:+ (voice kept running)}; ports released ($ROLE_PORTS)"

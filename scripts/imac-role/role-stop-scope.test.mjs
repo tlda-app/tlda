@@ -283,3 +283,41 @@ test('role-ports.sh refuses, naming lsof and the PATH it searched, when lsof is 
   const seeing = source(dirname(spawnSync('/bin/sh', ['-c', 'command -v lsof'], { encoding: 'utf8' }).stdout.trim()) + ':/usr/bin:/bin')
   assert.match(seeing.stdout, /sourced rc=0/, seeing.stderr)
 })
+
+// --keep-voice leaves the voice bridge running (its loop, its child and its
+// port), so an ordinary app deploy no longer cuts off dictation; everything
+// else of the role still stops. Without the flag the bridge stops as before.
+test('--keep-voice leaves the voice bridge running and stops the rest', NEED_LSOF, async t => {
+  const [app, voicePort, broker] = [await freePort(), await freePort(), await freePort()]
+  const r = role(t, { appPorts: [app, voicePort], brokerPorts: [broker] })
+  fs.appendFileSync(join(r.root, 'bin/role-ports.sh'), `\nports_for_listeners() { case "$1" in voice) echo ${voicePort} ;; esac; }\n`)
+  const voice = listener(t, { cwd: r.root, port: voicePort, label: 'deepgram-sdk-bridge.mjs' })
+  const orphan = listener(t, { cwd: join(r.checkout, 'server'), port: app, label: 'role-orphan' })
+  await bound(voicePort)
+  await bound(app)
+  // The real role has a loop process and its child, each in its own pidfile.
+  const loop = sleeper(t, r.root)
+  await new Promise(resolve => setTimeout(resolve, 200))
+  fs.writeFileSync(join(r.root, 'run/voice.pid'), `${loop}\n${marker(loop)}\n`)
+  fs.writeFileSync(join(r.root, 'run/voice.child.pid'), `${voice}\n${marker(voice)}\n`)
+
+  const kept = stop(r, ['--keep-voice'])
+  assert.equal(kept.status, 0, kept.stdout + kept.stderr)
+  assert.match(kept.stdout, /voice kept running/)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(alive(voice), true, 'the bridge is still running')
+  assert.equal(alive(loop), true, 'and so is its loop')
+  assert.equal(alive(orphan), false, 'the rest of the role stopped')
+
+  const stopped = stop(r)
+  assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(alive(voice), false, 'a plain stop stops the bridge')
+})
+
+test('an unknown argument refuses rather than stopping everything', async t => {
+  const r = role(t, { appPorts: [await freePort()], brokerPorts: [await freePort()] })
+  const result = stop(r, ['--keep-everything'])
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /unsupported argument --keep-everything/)
+})
