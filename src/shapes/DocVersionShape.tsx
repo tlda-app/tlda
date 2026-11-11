@@ -29,6 +29,9 @@ export class DocVersionShapeUtil extends BaseBoxShapeUtil<any> {
     // convergent state — the build-error/warning badges read these directly.
     warningsJson: T.optional(T.string),
     errorsJson: T.optional(T.string),
+    // Retired: nothing reads or writes it now that sync state is computed when
+    // asked. Still accepted, with no migration, so rooms that carry it and tabs
+    // on older code keep validating.
     syncErrorJson: T.optional(T.string),
   }
   static override migrations: TLPropsMigrations = {
@@ -40,7 +43,7 @@ export class DocVersionShapeUtil extends BaseBoxShapeUtil<any> {
   }
 
   getDefaultProps() {
-    return { w: 1, h: 1, commitHash: 'unknown', timestamp: 0, buildReadyAt: 0, sourceRevision: '', acceptSeq: 0, warningsJson: '', errorsJson: '', syncErrorJson: '' }
+    return { w: 1, h: 1, commitHash: 'unknown', timestamp: 0, buildReadyAt: 0, sourceRevision: '', acceptSeq: 0, warningsJson: '', errorsJson: '' }
   }
 
   override canEdit = () => false

@@ -338,6 +338,7 @@ export const customShapeSchemas = {
       acceptSeq: T.optional(T.number),
       warningsJson: T.optional(T.string),
       errorsJson: T.optional(T.string),
+      // Retired, still accepted: see src/shapes/DocVersionShape.tsx.
       syncErrorJson: T.optional(T.string),
     },
     migrations: createMigrationSequence({

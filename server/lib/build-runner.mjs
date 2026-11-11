@@ -120,7 +120,6 @@ const _directReporter = {
           buildReadyAt: Date.now(),
           warningsJson: '',
           errorsJson: '',
-          syncErrorJson: '',
           ...(propsPatch || {}),
         },
       })

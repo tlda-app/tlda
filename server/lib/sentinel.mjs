@@ -2,7 +2,7 @@ import { upsertShape } from './sync-rooms.mjs'
 
 export const DOC_VERSION_SENTINEL_ID = 'shape:doc-version--sentinel'
 
-const PRESERVED_PROPS = ['sourceRevision', 'acceptSeq', 'errorsJson', 'warningsJson', 'syncErrorJson']
+const PRESERVED_PROPS = ['sourceRevision', 'acceptSeq', 'errorsJson', 'warningsJson']
 
 function hasOwn(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj || {}, key)
@@ -31,7 +31,6 @@ function defaultSentinelShape(patch) {
       acceptSeq: Number.isInteger(patch.acceptSeq) ? patch.acceptSeq : 0,
       errorsJson: '',
       warningsJson: '',
-      syncErrorJson: '',
     },
   }
 }

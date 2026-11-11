@@ -42,3 +42,16 @@ test('client and sync-room schemas apply the same doc-version migration', () => 
     assert.match(source, /sourceRevision: T\.optional\(T\.string\)/)
   }
 })
+
+test('the retired sync mark stays an accepted optional prop, with no migration that would stop older tabs', () => {
+  // A down-less migration puts every tab on older code behind the "running
+  // older code" screen, and a rollback cannot serve rooms it migrated. So the
+  // prop nothing reads or writes stays accepted, and the sequence keeps its one step.
+  const client = readFileSync(new URL('../src/shapes/DocVersionShape.tsx', import.meta.url), 'utf8')
+  const shared = readFileSync(new URL('../shared/document-shape-schemas.mjs', import.meta.url), 'utf8')
+  for (const source of [client, shared]) {
+    assert.match(source, /syncErrorJson: T\.optional\(T\.string\)/)
+    assert.doesNotMatch(source, /doc-version\/2/)
+  }
+  assert.doesNotMatch(client, /syncErrorJson: ''/, 'and nothing starts it empty')
+})

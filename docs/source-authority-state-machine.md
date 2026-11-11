@@ -717,7 +717,7 @@ After a successful apply, the daemon advances to the accepted `sourceRevision`.
 | --- | --- | --- |
 | `bin/source-lifecycle-authority-test.mjs` | yes | **red** — fails at import, no `classifyThreeWay` export from `server/lib/source-lifecycle.mjs` |
 | `bin/a-commit-per-accepted-push-test.mjs` | yes | **red** — `TypeError: lifecycle.readAuthority is not a function` |
-| `bin/mirror-failure-visible-test.mjs` | yes | **red** — and its assertion is the finding: *"mirrorAcceptedRevision is gone from server/routes/projects.mjs — the accept no longer mirrors"* |
+| `bin/mirror-failure-visible-test.mjs` | **no** | deleted with the stored sync mark it guarded; it had been red since `mirrorAcceptedRevision` was removed (`f6d0f9089`) |
 | `bin/source-change-correlation-test.mjs` | **no** | absent |
 | `bin/source-conflict-delivery-test.mjs` | **no** | deleted in `672ba4d90` |
 | `bin/source-server-update-apply-test.mjs` | **no** | absent |
@@ -727,10 +727,11 @@ After a successful apply, the daemon advances to the accepted `sourceRevision`.
 | `bin/an-edit-that-reached-nowhere-test.mjs` | **no** | absent |
 | `server/lib/push-base-means-content.test.mjs` | **no** | absent |
 
-**`bin/mirror-failure-visible-test.mjs` is the one to fix first**, and it costs
-nothing to see why: it is red, on `main`, and the string it prints names the
-missing caller. It was already watching for this exact regression and its alarm
-has been going off into an empty room.
+`bin/mirror-failure-visible-test.mjs` was red on `main` for the reason its own
+message named: the caller it watched was gone. It guarded a stored sync mark
+that no longer exists. Whether a checkout's saves reached its project is now
+computed when asked (`server/lib/source-sync-state.mjs`), so the test went with
+the mark.
 
 What each was for, kept because the behaviour still has to be checked by
 something:
@@ -776,9 +777,9 @@ above:
   dirty-checkout rows above, the refused push readable at
   `refs/tlda/refused/HEAD`, and the forward-only rule for
   `refs/tlda/mirrored`.
-- `bin/mirror-failure-visible-test.mjs`: a failed mirror still reaches
-  `SyncErrorPill`, and does **not** throw — a push must not be rejected because
-  a laptop is asleep.
+- `bin/mirror-failure-visible-test.mjs` (deleted): a failed mirror still
+  reached `SyncErrorPill`, and did **not** throw — a push must not be rejected
+  because a laptop is asleep.
 
 `a-commit-per-accepted-push` crosses the bundle format and the daemon receiver
 applying it to a real repository. It does not cross the WebSocket, which is
