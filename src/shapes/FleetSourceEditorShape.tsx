@@ -692,7 +692,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   }
 
   const activateVoiceEditor = (view: EditorView | null, label = 'editor') => {
-    if (!view || view.state.readOnly) return
+    if (!getPref('source-editor-voice-target') || !view || view.state.readOnly) return
     voiceSessionRef.current = { view }
     // Vim search owns an input inside this view. Keep that input focused while
     // updating the voice target instead of closing it by refocusing content.
@@ -707,7 +707,14 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 
   useEffect(() => {
     const onUpdate = voiceUpdateRef.current
+    const unsubscribe = subscribePref(() => {
+      if (!getPref('source-editor-voice-target')) {
+        voiceSessionRef.current = null
+        if (onUpdate) clearVoiceAccumulator(onUpdate)
+      }
+    })
     return () => {
+      unsubscribe()
       if (onUpdate) clearVoiceAccumulator(onUpdate)
     }
   }, [])

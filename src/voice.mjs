@@ -611,6 +611,45 @@ let _sinkPrevSpan = null
 // When set, fillTextarea() calls onUpdate instead of writing to a DOM element.
 // { onUpdate(text), onSend(text)|null, onStop()|null, label } | null
 let _accumulator = null
+let _documentRecording = null
+
+// A transcript is an explicit destination, independent of keyboard focus.
+// Reuse the recognizer and its append-only committed span. Only final words
+// enter the shared source room; stopping also keeps the last visible interim.
+export function setRecordingDocumentTarget({ append, label }) {
+  if (_documentRecording) throw new Error('A transcript is already recording')
+  let text = ''
+  let written = 0
+  const commit = end => {
+    if (end <= written) return
+    append(text.slice(written, end))
+    written = end
+  }
+  const sink = {
+    label,
+    getCursor: () => {
+      if (text && !/\s$/.test(text)) {
+        text += '\n\n'
+        commit(text.length)
+      }
+      return text.length
+    },
+    applyEdit(from, to, insert) {
+      text = text.slice(0, from) + insert + text.slice(to)
+      commit((_span?.anchor || 0) + (_span?.committed.length || 0))
+    },
+    onStop() { commit(text.length) },
+  }
+  setVoiceAccumulator(sink)
+  _documentRecording = sink
+  return () => {
+    if (_documentRecording !== sink) return
+    showPendingTrickleWords()
+    commit(text.length)
+    _documentRecording = null
+    clearVoiceAccumulator(sink.applyEdit)
+  }
+}
 
 const DOUBLE_TAP_MS = 350
 
@@ -1712,6 +1751,7 @@ function terminalMark() {
 }
 
 export function setVoiceTarget(textarea, targetHandle) {
+  if (_documentRecording) return
   _voiceDumping = false
   // A textarea target and an accumulator are alternatives, never both: fillTextarea
   // and targetLabel both consult the accumulator FIRST, so leaving one set here
@@ -1802,6 +1842,7 @@ export function clearVoiceTarget(textarea) {
 // sink.onStop()     recording stopped (optional).
 // sink.label        shown in the HUD, e.g. 'note'.
 export function setVoiceAccumulator(sink) {
+  if (_documentRecording && sink.applyEdit !== _documentRecording.applyEdit) return
   const { applyEdit, label } = sink
   // If the same sink is already registered, no-op — avoids interrupting an
   // active recording session when focus re-fires (e.g. clicking within CodeMirror).
@@ -1862,6 +1903,7 @@ export function clearVoiceAccumulator(applyEdit) {
 // Mirrors enterEdit() — interrupts the current speech session so the next
 // session will snapshot the new cursor position on first result.
 export function notifyAccumulatorCursorMoved() {
+  if (_documentRecording) return
   if (!_accumulator) return
   enterEdit()
 }
@@ -1999,6 +2041,7 @@ function clearCurrentSinkInterim() {
 }
 
 export function clearLastInterim() {
+  if (_documentRecording) return
   if (!_voiceDumping) {
     _sinkPrevTextarea = _activeTextarea
     _sinkPrevAccumulator = _accumulator
@@ -2010,6 +2053,7 @@ export function clearLastInterim() {
 }
 
 export function enterVoiceSink() {
+  if (_documentRecording) return
   if (_voiceDumping) {
     clearCurrentSinkInterim()
     return
@@ -2968,6 +3012,7 @@ function submitTextareaViaMagicWord(cleanText, submittedText) {
 }
 
 function handleSendMagicWord(leftTrimmed) {
+  if (_documentRecording) return false
   const closeText = splitSendAndCloseMagicWord(leftTrimmed)
   if (closeText !== null && _activeTextarea && _activeTargetHandle?.submitAlternate) {
     replaceTextareaValue(closeText)
@@ -4042,6 +4087,7 @@ function stopDeepgramMic() {
 // next message. Resets text buffers and handles recognition restart.
 // One function, called from all send paths — no parallel implementations.
 function afterSend(submittedTextOverride) {
+  if (_documentRecording) return
   const submittedText = submittedTextOverride ?? currentSubmittedVoiceText()
   advanceSpeechEpoch('send')
   closeVoiceSpanBoundary('message-send', submittedText)
@@ -4085,6 +4131,7 @@ export function completeMessageSend(submittedText) {
 // the composer so a carried result can contribute only genuinely new words on
 // the blank line instead of repainting the preceding line.
 export function completeVoiceLineBreak(composerText) {
+  if (_documentRecording) return
   if (_backend !== 'deepgram' || _state !== 'speech') return
   closeVoiceSpanBoundary('line-break', composerText)
   resetDeepgramTextState({ ignoreUntilUtteranceEnd: true, submittedText: composerText })
@@ -4330,6 +4377,10 @@ function stopRecording() {
 // The mic stream is stateless — only text state needs clearing on switch.
 // Full teardown (getUserMedia round-trip) is reserved for double-tap.
 async function hardResetVoice({ keepDeepgramMic = false } = {}) {
+  if (_documentRecording) {
+    showPendingTrickleWords()
+    _documentRecording.onStop()
+  }
   advanceSpeechEpoch('hard reset')
   if (_recognition) {
     try {
@@ -4352,7 +4403,7 @@ async function hardResetVoice({ keepDeepgramMic = false } = {}) {
   resetDeepgramTextState({ ignoreUntilUtteranceEnd: _backend === 'deepgram' && keepDeepgramMic })
   _recording = false
   _state = 'edit'
-  _accumulator = null
+  _accumulator = _documentRecording
   _left = _interim = _right = ''
   _span = null
   _editStopped = false
@@ -4781,6 +4832,7 @@ export async function setBackend(be) {
 }
 /** @param {string | null | undefined} submittedText */
 export function resetTranscript(submittedText = undefined) {
+  if (_documentRecording) return
   _state = 'edit'
   advanceSpeechEpoch('reset transcript')
   _left = _interim = _right = ''

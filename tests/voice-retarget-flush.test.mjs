@@ -146,3 +146,40 @@ test('switching from one chat to another puts every pending interim word in the 
     __test.setRecording(false)
   }
 })
+
+test('recording to a document keeps speech through focus changes and chat sends, including the word send', async () => {
+  installBrowserGlobals()
+  globalThis.WebSocket = InertSocket
+  const voice = await import('../src/voice.mjs')
+  const { __test } = voice
+  let release
+  let transcript = ''
+  try {
+    __test.resetForVoiceTest()
+    __test.forceDeepgram()
+    release = voice.setRecordingDocumentTarget({ label: 'transcript.md', append: words => { transcript += words } })
+    __test.setRecording(true)
+    const epoch = __test.state().speechEpoch
+    const textarea = document.createElement('textarea')
+    document.body.appendChild(textarea)
+    voice.setVoiceTarget(textarea, chatHandle)
+    voice.setVoiceAccumulator(noteSink().accumulator)
+    voice.notifyAccumulatorCursorMoved()
+    voice.completeMessageSend('a typed chat message')
+    voice.resetTranscript()
+    voice.clearLastInterim()
+    assert.equal(__test.state().speechEpoch, epoch)
+    __test.deepgramMessage({ type: 'transcript', epoch, text: 'Keep these words and send', is_final: true })
+    assert.match(transcript, /Keep these words and send/)
+    assert.equal(textarea.value, '')
+    __test.deepgramMessage({ type: 'transcript', epoch, text: 'last unfinished words', is_final: false })
+    release()
+    release = null
+    assert.match(transcript, /last unfinished words/)
+    voice.setVoiceTarget(textarea, chatHandle)
+    assert.notEqual(__test.state().speechEpoch, epoch)
+  } finally {
+    release?.()
+    __test.setRecording(false)
+  }
+})

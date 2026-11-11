@@ -92,6 +92,7 @@ import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
 import { agentDisplayLabel, agentExactName, createFleetShape, isFleetShapeForOwnerKey, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { usePillDrag, type FleetPillDropData } from './FleetAgentsShape'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
+import { TranscriptControls } from './TranscriptControls'
 import { ChatComposer, type VoiceTargetHandle } from './ChatComposer'
 import { ComposerField } from './ComposerField'
 import { PersistentCornerButtonSlider } from '../CornerButtonSlider'
@@ -8057,6 +8058,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         }}
       >
         <FleetPanelButtonGroup editor={editor} shape={shape}>
+          <TranscriptControls editor={editor} shape={shape} project={doc?.projectName} recipients={sendTargets} />
           {shape.type === MINI_CHAT_TYPE && (
             <button
               className="fleet-home-btn"

@@ -991,6 +991,7 @@ export interface FleetSearchFilters {
   eventTypes?: string[]
   eventOnly?: boolean
   historyOnly?: boolean
+  excludeToolActivity?: boolean
   currentProject?: string
   throwOnError?: boolean
 }
@@ -1017,8 +1018,13 @@ export async function searchFleet(query: string, limit = 50, filters: FleetSearc
     if (filters.eventTypes?.length) payload.eventTypes = filters.eventTypes
     if (filters.eventOnly) payload.eventOnly = true
     if (filters.historyOnly) payload.historyOnly = true
+    if (filters.excludeToolActivity) payload.excludeToolActivity = true
     if (filters.currentProject) payload.currentProject = filters.currentProject
     const data = await _fleetEphemeral('fleet-search', payload)
+    if (filters.throwOnError) {
+      if (!Array.isArray(data?.results)) throw new Error('Search did not return a complete result page')
+      if (data.unresolvedNames?.length) throw new Error(`Unknown conversation names: ${data.unresolvedNames.join(', ')}`)
+    }
     return data?.results || []
   } catch (e) {
     console.warn('[fleet] search failed:', (e as Error).message)

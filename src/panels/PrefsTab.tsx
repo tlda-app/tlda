@@ -50,7 +50,7 @@ const PREFS_SEARCH_TEXT: Record<PrefsSectionId, string> = {
   reading: 'reading document toc button click hover region table of contents controls compact icons stingy doc viewer ribbon provenance note color voice notes',
   input: 'input touch target pointer thumb highlighter edge zone response curve editor vim',
   panels: 'panels fleet layout height rail column preferred minimum margin aspect snap strength nudge tool output fold bash write markdown diff thread card messages',
-  voice: 'voice backend toggle shortcut right shift f18 meter submit phrases ignored deepgram idle cutoff preroll endpointing',
+  voice: 'voice backend toggle shortcut right shift f18 meter submit phrases ignored deepgram idle cutoff preroll endpointing browser editor dictation destination',
   radio: 'radio agent subtitles card dwell',
   bots: 'bots self check countdown',
 }
@@ -262,6 +262,7 @@ function readAll() {
     voiceToggleKey: getPref('voice-toggle-key'),
     voiceHudMeter: getPref('voice-hud-meter'),
     voiceSubmitWords: getPref('voice-submit-words'),
+    sourceEditorVoiceTarget: getPref('source-editor-voice-target'),
     voicePcmBacklogMb: getPref('voice-pcm-backlog-mb'),
     penToolWheel: getPref('pen-tool-wheel'),
     radioSubtitlesEnabled: getPref('radio-subtitles-enabled'),
@@ -621,6 +622,11 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
             <option value="background">Background</option>
             <option value="edge">Edge</option>
           </select>
+        </PrefSubsection>
+
+        <PrefSubsection title="Dictation destination">
+          <label><input type="checkbox" checked={prefs.sourceEditorVoiceTarget}
+            onChange={e => setPref('source-editor-voice-target', e.target.checked)} /> Browser editor accepts dictation</label>
         </PrefSubsection>
 
         <PrefSubsection title="Submit phrases">

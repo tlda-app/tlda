@@ -46,6 +46,7 @@ const DEFAULTS = {
   'voice-toggle-key': 'ShiftRight' as string,
   'voice-hud-meter': 'background' as string,
   'voice-submit-words': 'send, send it, sent' as string,
+  'source-editor-voice-target': false as boolean,
   'voice-pcm-backlog-mb': 64 as number,
   // Holding the pen still for a second opens a circle of tools (eraser,
   // highlighter, Browse, pen). Default on; off removes the circle entirely.
