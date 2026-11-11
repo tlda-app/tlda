@@ -16,6 +16,7 @@
  */
 
 import { Router } from 'express'
+import { overlaySvgProblem } from '../../shared/overlay-svg.mjs'
 import { execFile } from 'child_process'
 import { createHash, randomUUID } from 'crypto'
 import { access, mkdir, readFile, readdir, rm, unlink, writeFile } from 'fs/promises'
@@ -3166,6 +3167,24 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
     return res.status(500).json({ ok: false, reason: 'viewer-capture-error', step, error: `viewer deck capture could not ${step}: ${err?.message || String(err)}` })
   }
 
+  // The overlay goes into a person's browser, so it must be the canvas-mark
+  // SVG the overlay builder emits and nothing else (shared/overlay-svg.mjs).
+  let overlay = null
+  if (req.body?.overlay != null) {
+    const raw = req.body.overlay
+    const slides = Array.isArray(raw?.slides) ? raw.slides : null
+    if (!slides) return res.status(400).json({ ok: false, reason: 'overlay-invalid', error: 'overlay.slides must be an array' })
+    const defsProblem = overlaySvgProblem(String(raw.defs || ''))
+    if (defsProblem) return res.status(400).json({ ok: false, reason: 'overlay-invalid', error: `overlay defs refused: ${defsProblem}` })
+    const clean = []
+    for (const [i, o] of slides.entries()) {
+      const problem = overlaySvgProblem(String(o?.svg || ''))
+      if (problem) return res.status(400).json({ ok: false, reason: 'overlay-invalid', error: `overlay slide ${i} refused: ${problem}` })
+      clean.push({ id: typeof o.id === 'string' ? o.id : null, h: Number.isInteger(o.h) ? o.h : null, v: Number.isInteger(o.v) ? o.v : null, svg: String(o.svg) })
+    }
+    overlay = { defs: String(raw.defs || ''), slides: clean }
+  }
+
   const requestId = `vdc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   const timeoutMs = Number.isFinite(Number(req.body?.timeoutMs)) && Number(req.body?.timeoutMs) > 0
     ? Math.min(Number(req.body.timeoutMs), 300000)
@@ -3195,7 +3214,7 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
         // A recorded build to capture instead of the current one, and the
         // canvas marks to lay over the slides (view's version, annotations).
         version: typeof req.body?.version === 'string' && /^[0-9a-f]{7,40}$/i.test(req.body.version) ? req.body.version.slice(0, 7).toLowerCase() : null,
-        overlay: req.body?.overlay && Array.isArray(req.body.overlay.slides) ? { defs: String(req.body.overlay.defs || ''), slides: req.body.overlay.slides } : null,
+        overlay,
       },
     })
 

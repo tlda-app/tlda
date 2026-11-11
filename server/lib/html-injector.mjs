@@ -19,6 +19,7 @@
 // with no maths reads as a page whose maths works.
 // Transport and envelope copy src/crashBeacon.ts; keep them in step.
 import { privatePageCaptureScript } from './private-page-capture.mjs'
+import { OVERLAY_SVG_ATTRIBUTES, OVERLAY_SVG_ELEMENTS } from '../../shared/overlay-svg.mjs'
 import { EMBEDDED_PAGE_CHROME_CSS } from '../../shared/html-snapshot-resources.mjs'
 import { deferLiveRUntilRun } from './live-r-on-demand.mjs'
 import { foldHiddenOnlySlides } from './slides-parser.mjs'
@@ -1445,6 +1446,26 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
   // through them), the figures it lies on, and its box. The headless runner
   // does the same from outside (cli/lib/deck-capture.mjs); here it runs in
   // the deck, since a viewer's window cannot reach into the clone.
+  var TLDA_OVERLAY_ELEMENTS = ${JSON.stringify(OVERLAY_SVG_ELEMENTS)};
+  var TLDA_OVERLAY_ATTRIBUTES = ${JSON.stringify(OVERLAY_SVG_ATTRIBUTES)};
+  function tldaOverlayValueUnsafe(value) {
+    var v = String(value).toLowerCase();
+    if (v.indexOf('javascript:') >= 0 || v.indexOf('data:') >= 0) return true;
+    return v.split('url(#tlda-overlay-arrow)').join('').indexOf('url(') >= 0;
+  }
+  function tldaCleanOverlay(root) {
+    var all = Array.prototype.slice.call(root.getElementsByTagName('*'));
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (!el.parentNode) continue;
+      if (TLDA_OVERLAY_ELEMENTS.indexOf(el.localName) < 0) { el.parentNode.removeChild(el); continue; }
+      var attrs = Array.prototype.slice.call(el.attributes);
+      for (var j = 0; j < attrs.length; j++) {
+        if (TLDA_OVERLAY_ATTRIBUTES.indexOf(attrs[j].name) < 0 || tldaOverlayValueUnsafe(attrs[j].value)) el.removeAttribute(attrs[j].name);
+      }
+    }
+  }
+
   function tldaLayOverlay(overlay) {
     var laid = 0;
     var slides = overlay && overlay.slides ? overlay.slides : [];
@@ -1453,11 +1474,19 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       var section = o.id ? document.getElementById(o.id) : null;
       if (!section && window.Reveal && window.Reveal.getSlide) section = window.Reveal.getSlide(o.h, o.v);
       if (!section || section.querySelector(':scope > svg.tlda-annotation-overlay')) continue;
+      // Parsed as XML and rebuilt from the allowlist the server also checks
+      // (shared/overlay-svg.mjs), never assigned as markup: an overlay is
+      // data from an agent's request, and markup could carry script.
+      var parsed = new DOMParser().parseFromString('<svg xmlns="http://www.w3.org/2000/svg">' + String(overlay.defs || '') + String(o.svg || '') + '</svg>', 'image/svg+xml');
+      if (parsed.getElementsByTagName('parsererror').length) continue;
+      tldaCleanOverlay(parsed.documentElement);
       var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('class', 'tlda-annotation-overlay');
       svg.setAttribute('aria-hidden', 'true');
       svg.setAttribute('style', 'position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:2147483647');
-      svg.innerHTML = (overlay.defs || '') + o.svg;
+      Array.prototype.slice.call(parsed.documentElement.childNodes).forEach(function(child) {
+        svg.appendChild(document.importNode(child, true));
+      });
       section.appendChild(svg);
       laid++;
     }
@@ -1528,7 +1557,11 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
 
   window.addEventListener('message', function(event) {
     if (!event.data || event.data.type !== 'tlda-lay-overlay') return;
-    var target = event.source || window.parent;
+    // Only the capture walk that owns this clone may lay marks into it: the
+    // parent window, in a capture clone. Any other sender is ignored.
+    if (event.source !== window.parent || window.parent === window) return;
+    if (typeof captureHold === 'undefined' || !captureHold) return;
+    var target = window.parent;
     var laid = 0;
     var error = null;
     try { laid = tldaLayOverlay(event.data.overlay); } catch (e) { error = e && e.message ? e.message : String(e); }
