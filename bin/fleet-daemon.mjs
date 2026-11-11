@@ -55,6 +55,7 @@
 import { retiredRefusal } from '../daemon/retired-refusal.mjs'
 import { recordWakeClaudeCenter, resolveWakeClaudeCenter } from '../daemon/wake-center.mjs'
 import { createRestart } from '../daemon/restart-core.mjs'
+import { readAppSurface } from '../daemon/app-surface.mjs'
 import { WebSocket } from 'ws'
 import { describeDropped, reportableDropped } from '../shared/dropped-documents.mjs'
 import { createDaemonBrokerTransport } from '../daemon/broker-transport.mjs'
@@ -2543,6 +2544,7 @@ machineRpc.register({
   ...agentLauncher.handlers,
   'mint': rpcMint,
   'wake': params => rpcWake(params, { cause: `server request${params?.fleet_operation?.sender ? ` from ${params.fleet_operation.sender}` : ''}` }),
+  'app-surface': () => readAppSurface(),
   ...localArtifacts.handlers,
   'mirror-shadow-ref': shadowMirror.mirrorShadowRef,
   'project-git-remote': ({ project, operation, ...params }) => sourceSync.remoteOperation(project, operation, params),

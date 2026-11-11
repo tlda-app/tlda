@@ -4432,7 +4432,21 @@ const watchCloudLaunch = createCloudLaunchWatch({
   retire: (agentId, reason) => markAgentDeadAndRetire(agentId, reason),
   notify: (to, text, metadata) => fleetStore.chat('fleet:tlda', to, text, metadata),
 })
-if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { ready: hostedEventsReady, observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
+// A cloud session's bearer names its binding; the binding's account context
+// names the cloud machine; the machine names the daemon holding the surface.
+async function cloudAppSurface(binding) {
+  const entry = Object.entries(serverRuntimeConfig.cloudMachines || {})
+    .find(([, machine]) => machine.accountContext === binding.claudeCloud.accountContext)
+  if (!entry) return { ok: false, status: 404, error: `no cloud machine in server.yaml has account context ${binding.claudeCloud.accountContext}` }
+  const [machineName, machine] = entry
+  if (!machine.appSurfaceDaemon) return { ok: false, status: 404, error: `cloud machine ${machineName} names no appSurfaceDaemon in server.yaml` }
+  const daemon = daemonConnections.get(machine.appSurfaceDaemon)
+  if (!daemon || daemon.readyState !== 1) return { ok: false, status: 503, error: `no fleet-daemon connected for ${machine.appSurfaceDaemon} (cloud machine ${machineName}'s appSurfaceDaemon)` }
+  const result = await sendDaemonDurable(machine.appSurfaceDaemon, 'app-surface', {})
+  if (!result?.ok) return { ok: false, status: 502, error: `${machine.appSurfaceDaemon}: ${result?.error || 'no app surface'}` }
+  return { ...result, source: `${machine.appSurfaceDaemon}:${result.path}` }
+}
+if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { ready: hostedEventsReady, observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')), appSurface: cloudAppSurface }))
 
 app.use(createGitHttpHandler({
   resolveIdentity,

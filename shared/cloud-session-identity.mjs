@@ -19,9 +19,14 @@ export function validateCloudMachinesConfig(config, label = 'server.yaml') {
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`${label}: cloudMachines must be a map of machine name to { provider, accountContext }`)
   for (const [machine, entry] of Object.entries(config)) {
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(machine)) throw new Error(`${label}: cloudMachines key ${JSON.stringify(machine)} must be a daemon machine name (lowercase letters, digits, -)`)
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).some(key => !['provider', 'accountContext', 'launch'].includes(key))) throw new Error(`${label}: cloudMachines.${machine} supports only provider, accountContext and launch`)
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).some(key => !['provider', 'accountContext', 'launch', 'appSurfaceDaemon'].includes(key))) throw new Error(`${label}: cloudMachines.${machine} supports only provider, accountContext, launch and appSurfaceDaemon`)
     if (entry.provider !== 'claude') throw new Error(`${label}: cloudMachines.${machine}.provider must be "claude"; no other provider can queue a turn into an existing session`)
     if (typeof entry.accountContext !== 'string' || !entry.accountContext.startsWith('/')) throw new Error(`${label}: cloudMachines.${machine}.accountContext must be the absolute path of a Claude Code config directory logged in as that account`)
+    // Optional: the daemon (`machine:env`) whose app-lane guidance surface this
+    // machine's sessions install at start (GET /mcp/hosted/app-surface).
+    if (entry.appSurfaceDaemon !== undefined && (typeof entry.appSurfaceDaemon !== 'string' || !/^[a-z0-9][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/.test(entry.appSurfaceDaemon))) {
+      throw new Error(`${label}: cloudMachines.${machine}.appSurfaceDaemon must be a daemon key, machine:env (e.g. mini:testing); got ${JSON.stringify(entry.appSurfaceDaemon)}`)
+    }
     // Optional: the routine a launch fires to start a new session, and the
     // server environment variable holding its per-routine fire token.
     if (entry.launch !== undefined) {

@@ -196,3 +196,12 @@ test('a refusal names the documented cause its message gives, and never the mess
   assert.equal(providerCause({}), null)
   assert.equal(providerCause({ error: { type: 'x' } }), null)
 })
+
+test('a cloud machine may name the daemon that holds its app surface, as machine:env only', async () => {
+  const { validateCloudMachinesConfig } = await import('../../shared/cloud-session-identity.mjs')
+  const entry = { provider: 'claude', accountContext: '/cloud' }
+  assert.equal(validateCloudMachinesConfig({ c: { ...entry, appSurfaceDaemon: 'mini:testing' } }).c.appSurfaceDaemon, 'mini:testing')
+  for (const bad of ['mini', '', 'Mini:testing', 7]) {
+    assert.throws(() => validateCloudMachinesConfig({ c: { ...entry, appSurfaceDaemon: bad } }), /appSurfaceDaemon must be a daemon key/)
+  }
+})

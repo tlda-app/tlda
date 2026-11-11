@@ -36,3 +36,6 @@ fi
 ADDRESS=$(tailscale ip -4 2>/dev/null | head -1)
 HEALTH=$(curl -sS -m 15 --noproxy '' --proxy "http://$PROXY" "$TLDA_FLEET_SERVER/api/health" 2>&1)
 echo "tlda tailnet: up as $NODE_NAME ($ADDRESS) via $PROXY; $TLDA_FLEET_SERVER/api/health at $(date -u +%H:%M:%SZ): $HEALTH"
+
+# The app lane's guidance surface: see install-app-surface.sh.
+PROXY="$PROXY" bash "$(dirname "$0")/install-app-surface.sh"

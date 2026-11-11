@@ -44,9 +44,38 @@ export function requestMetaTracer(traces, newTraceId) {
 // MCP 2026-07-28 HTTP endpoint has no initialize handshake or protocol session.
 // `ready` settles once the service has restored what it already registered
 // (owner-label bindings); no request is resolved before it does.
-export function createHostedEventsRouter(service, { observe, ready = null } = {}) {
+export function createHostedEventsRouter(service, { observe, ready = null, appSurface } = {}) {
   const router = express.Router()
   const noteDenial = observation => { try { observe?.(observation) } catch { /* observation never fails a request */ } }
+  // The app lane's generated Claude surface (CLAUDE.md + skills/ as a .tar.gz),
+  // for a Claude cloud session to install at start. Only a bearer bound to a
+  // Claude cloud session may fetch it; which daemon holds it is the cloud
+  // machine's `appSurfaceDaemon` (server.yaml cloudMachines).
+  router.get('/mcp/hosted/app-surface', async (req, res) => {
+    res.set('Cache-Control', 'no-store')
+    if (req.headers.origin) return res.status(403).json({ error: 'Browser origins are not authorized' })
+    await ready
+    const owner = service ? await service.authenticateOwner(req.headers.authorization) : null
+    if (!owner) {
+      noteDenial({ rejection: 'owner-authentication-failed', route: 'app-surface' })
+      return res.status(401).set('WWW-Authenticate', 'Bearer').json({ error: 'Unauthorized hosted recipient' })
+    }
+    const binding = owner.find(value => value.claudeCloud)
+    if (!binding) return res.status(403).json({ error: 'The app surface is served only to a bearer bound to a Claude cloud session' })
+    if (!appSurface) return res.status(503).json({ error: 'This server serves no app surface' })
+    try {
+      const surface = await appSurface(binding)
+      if (!surface?.ok) return res.status(surface?.status || 502).json({ error: surface?.error || 'app surface unavailable' })
+      const bytes = Buffer.from(surface.base64, 'base64')
+      res.set('Content-Type', 'application/gzip')
+      res.set('X-Tlda-Sha256', surface.sha256)
+      res.set('X-Tlda-Generated-At', surface.generatedAt)
+      res.set('X-Tlda-Source', surface.source)
+      return res.send(bytes)
+    } catch (error) {
+      return res.status(502).json({ error: `app surface unavailable: ${error.message}` })
+    }
+  })
   const parse = express.json({ limit: '256kb', strict: false, inflate: false })
   router.all('/mcp/hosted', async (req, res) => {
     res.set('Cache-Control', 'no-store')

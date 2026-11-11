@@ -146,6 +146,9 @@ cloudMachines:
   claude-cloud-example:
     provider: claude
     accountContext: /path/to/claude-config-for-that-account
+    # Optional: the daemon (machine:env) holding the app surface its sessions
+    # install at start; see install-app-surface.sh below.
+    appSurfaceDaemon: example-box:testing
 ```
 
 The cloud environment sets `TLDA_FLEET_SERVER` (the server's tailnet origin) and
@@ -405,6 +408,18 @@ connection. These pieces give a session the tlda tools over the tailnet:
   into the session. It does nothing unless `CLAUDE_CODE_REMOTE`, `TS_AUTHKEY`
   and `TLDA_FLEET_SERVER` are all set. In-memory state makes every start a
   new node, so the key must be reusable and should be ephemeral.
+- `scripts/claude-cloud-worker/install-app-surface.sh`, run by the hook once the
+  tailnet is up. It fetches the app lane's generated Claude surface (a
+  `.tar.gz` of `CLAUDE.md` and `skills/`) from `GET /mcp/hosted/app-surface`
+  with the session's `TLDA_HOSTED_TOKEN`, checks it against the `X-Tlda-Sha256`
+  the server sends, and installs it as `~/.claude/CLAUDE.md` and
+  `~/.claude/skills/<name>/`, leaving other skills alone. It prints one status
+  line naming the source and sha256, then the CLAUDE.md text. A failed fetch
+  says why and changes nothing. It runs on every start, never in the cached
+  setup, because the surface is regenerated many times a day. The server
+  answers only a bearer bound to a Claude cloud session. It asks the daemon
+  named by that session's cloud machine (`appSurfaceDaemon` below), which reads
+  `~/.tlda/configs-team/app/claude-surface.tar.gz` on its own machine.
 - `scripts/claude-cloud-worker/setup.sh`, run from the environment's setup
   script. It installs the hook into user settings and registers the bridge at
   user scope, pointed at the tailnet proxy rather than the sandbox's egress
