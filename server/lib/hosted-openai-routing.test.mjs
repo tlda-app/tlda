@@ -731,3 +731,41 @@ test('through the worker store, a label is created only for an account that has 
   }
   assert.equal(await labels(), 1)
 })
+
+test('thread-only callers (finite CLI, stdio bridge, Claude cloud) are untouched by the account rule', async t => {
+  // These clients send X-Tlda-Hosted-Thread and neither openai/session nor
+  // openai/subject. The account rule only governs enrollment, which needs a
+  // conversation and no thread, so none of them can be refused as missing-account.
+  const f = await setup(t, (c, env) => {
+    enableLabels(c)
+    env.CLAUDE_TOKEN = randomBytes(32).toString('hex')
+    c.bindings.push(...['one', 'two'].map(name => ({ recipientId: `fleet:claude-${name}`, hostedThreadId: `session_${name}`,
+      tokenEnv: 'CLAUDE_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/example' } })))
+  })
+  const threadOnly = (thread, credential) => f.call('hosted_binding', {}, { thread, subject: null, ...(credential ? { credential } : {}) })
+  const label = await legacyLabel(f, 'existing-label-conversation')
+
+  // (1) A thread naming a configured member, or an existing label: served as today.
+  for (const [thread, recipient] of [['task-pm', 'fleet:pm'], ['task-parent', 'fleet:parent'], [label.hosted_thread_id, label.recipient_id]]) {
+    const result = await threadOnly(thread)
+    assert.equal(result.status, 200, thread)
+    assert.equal(result.body.result.structuredContent.recipient_id, recipient)
+  }
+  // (2) A thread naming nothing: refused as unknown-thread, as today, and no agent.
+  const before = f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n
+  const unknown = await threadOnly('session_not_bound_here')
+  assert.equal(unknown.status, 403)
+  assert.deepEqual(unknown.body, { error: 'Forbidden hosted recipient' })
+  assert.equal(f.observations.at(-1).rejection, 'unknown-thread')
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, before)
+  // (3) Claude cloud bindings: each session's own thread is served; another is refused as today.
+  for (const name of ['one', 'two']) {
+    const result = await threadOnly(`session_${name}`, f.environment.CLAUDE_TOKEN)
+    assert.equal(result.status, 200)
+    assert.equal(result.body.result.structuredContent.recipient_id, `fleet:claude-${name}`)
+  }
+  assert.equal((await threadOnly('session_other', f.environment.CLAUDE_TOKEN)).status, 403)
+  assert.equal(f.observations.at(-1).rejection, 'unknown-thread')
+
+  assert.equal(f.observations.some(value => value.rejection === 'missing-account'), false, 'no thread-only call is refused as missing-account')
+})
