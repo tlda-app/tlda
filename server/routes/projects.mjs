@@ -17,6 +17,7 @@
 
 import { Router } from 'express'
 import { overlaySvgProblem } from '../../shared/overlay-svg.mjs'
+import { firstAnsweringViewer, VIEWER_PING_WAIT_MS } from '../lib/viewer-capture-target.mjs'
 import { execFile } from 'child_process'
 import { createHash, randomUUID } from 'crypto'
 import { access, mkdir, readFile, readdir, rm, unlink, writeFile } from 'fs/promises'
@@ -3035,6 +3036,7 @@ router.post('/:name/viewer-deck-capture-result', requireRead, async (req, res) =
   const pending = pendingViewerDeckCaptures.get(requestId)
   if (!pending) return res.status(404).json({ error: `unknown or expired viewer deck capture requestId ${requestId}` })
   clearTimeout(pending.timer)
+  pending.detach?.()
   pendingViewerDeckCaptures.delete(requestId)
   pending.resolve(req.body)
   res.json({ ok: true })
@@ -3051,7 +3053,7 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
   const explicitHuman = typeof req.body?.human === 'string' && req.body.human.trim() ? req.body.human.trim() : null
   const agentId = typeof req.body?.agentId === 'string' && req.body.agentId.trim() ? req.body.agentId.trim() : null
   let targetHumanId = null
-  let targetConnections = []
+  let targetSocket = null
 
   // Each failure answers with the step that failed and what the server knew,
   // never Express's HTML error page: a thrown lookup here used to reach the
@@ -3063,9 +3065,8 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
       if (!human) {
         return res.status(404).json({ ok: false, reason: 'human-not-found', error: `viewer human "${explicitHuman}" not found` })
       }
-      targetHumanId = human.id
-      targetConnections = humanPresence.connectionsFor(targetHumanId)
-      if (!targetConnections.length) {
+      const connections = humanPresence.connectionsFor(human.id)
+      if (!connections.length) {
         return res.status(409).json({
           ok: false,
           reason: 'human-not-here',
@@ -3074,26 +3075,36 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
           error: `viewer "${human.friendly_name || human.id}" has no active browser connection`,
         })
       }
+      const answering = await firstAnsweringViewer([human.id], humanPresence.connectionsFor)
+      if (!answering.ws) {
+        return res.status(409).json({
+          ok: false,
+          reason: 'human-not-answering',
+          humanId: human.id,
+          friendlyName: human.friendly_name,
+          error: `viewer "${human.friendly_name || human.id}" has ${connections.length} open browser connection(s), and none answered a ping within ${VIEWER_PING_WAIT_MS / 1000} s (a sleeping machine keeps its socket open until the heartbeat closes it)`,
+        })
+      }
+      targetHumanId = answering.humanId
+      targetSocket = answering.ws
     } else {
       const hereIds = humanPresence.hereIds()
       if (!hereIds.length) {
         return res.status(409).json({ ok: false, reason: 'no-human-here', error: 'no human viewer has an active browser connection' })
       }
-      targetHumanId = await fleetStore.resolveMostRecentSpokenHuman(agentId, hereIds)
-      targetConnections = targetHumanId ? humanPresence.connectionsFor(targetHumanId) : []
-      if (!targetConnections.length) {
-        for (const candidateId of hereIds) {
-          const candidateConns = humanPresence.connectionsFor(candidateId)
-          if (candidateConns.length) {
-            targetHumanId = candidateId
-            targetConnections = candidateConns
-            break
-          }
-        }
+      // The human this agent most recently spoke to first, then the others.
+      const preferred = await fleetStore.resolveMostRecentSpokenHuman(agentId, hereIds)
+      const order = preferred ? [preferred, ...hereIds.filter(id => id !== preferred)] : hereIds
+      const answering = await firstAnsweringViewer(order, humanPresence.connectionsFor)
+      if (!answering.ws) {
+        return res.status(409).json({
+          ok: false,
+          reason: 'no-human-answering',
+          error: `no human viewer answered a ping within ${VIEWER_PING_WAIT_MS / 1000} s (open but silent: ${[...new Set(answering.silent)].join(', ') || 'none'}; a sleeping machine keeps its socket open until the heartbeat closes it)`,
+        })
       }
-      if (!targetConnections.length) {
-        return res.status(409).json({ ok: false, reason: 'no-human-here', error: 'no human viewer has an active browser connection' })
-      }
+      targetHumanId = answering.humanId
+      targetSocket = answering.ws
     }
   } catch (err) {
     return res.status(500).json({ ok: false, reason: 'viewer-capture-error', step, error: `viewer deck capture could not ${step}: ${err?.message || String(err)}` })
@@ -3126,12 +3137,21 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
     const outcomePromise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pendingViewerDeckCaptures.delete(requestId)
+        targetSocket.off?.('close', onViewerClose)
         reject(new Error(`viewer deck capture timed out after ${Math.round(timeoutMs / 1000)}s waiting for browser response`))
       }, timeoutMs)
-      pendingViewerDeckCaptures.set(requestId, { resolve, reject, timer })
+      // The viewer leaving ends the wait: nothing will answer on a closed socket.
+      const onViewerClose = () => {
+        if (!pendingViewerDeckCaptures.has(requestId)) return
+        clearTimeout(timer)
+        pendingViewerDeckCaptures.delete(requestId)
+        reject(new Error('the viewer\'s browser connection closed before it answered the capture'))
+      }
+      targetSocket.once('close', onViewerClose)
+      pendingViewerDeckCaptures.set(requestId, { resolve, reject, timer, detach: () => targetSocket.off?.('close', onViewerClose) })
     })
 
-    sendFleetPush(targetConnections[0], {
+    sendFleetPush(targetSocket, {
       event: 'viewer-deck-capture-request',
       data: {
         requestId,

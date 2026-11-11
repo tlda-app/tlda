@@ -70,6 +70,9 @@ export const HEADLESS_CAPTURE_SLOTS = 2;
  */
 export const VERSION_DECK_WAIT_MS = 600_000;
 
+/** How long the server waits for a viewer's browser to capture the slides. */
+const VIEWER_CAPTURE_WAIT_MS = 90_000;
+
 /** A version whose deck took longer than this to arrive was rebuilt for the call. */
 const VERSION_REBUILT_AFTER_MS = 5_000;
 
@@ -765,8 +768,12 @@ function viewUploadCache(recordPath, artifactId) {
                 dsf: identity.capture.dsf,
                 version: resolved.version || null,
                 overlay: overlay || null,
-                timeoutMs: 90000,
+                timeoutMs: VIEWER_CAPTURE_WAIT_MS,
               }),
+              // The server holds this request while the viewer's browser
+              // walks the slides; the ordinary 10 s limit gave up on every
+              // capture longer than that and redid it headless.
+              timeoutMs: VIEWER_CAPTURE_WAIT_MS + 15_000,
             });
             if (viewerResp?.ok && Array.isArray(viewerResp.states) && viewerResp.states.length > 0) {
               const sourceFileLabel = identity.sourceFile || '(raw html deck: no qmd source)';
