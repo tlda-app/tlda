@@ -66,20 +66,6 @@ function transcriptWordTokens(text) {
   return tokens.filter(token => token.norm)
 }
 
-export function reclaimVoiceInterim(left, pendingInterim) {
-  const value = String(left || '')
-  const pending = normalizeTranscriptText(pendingInterim).split(' ').filter(Boolean)
-  if (!pending.length) return { left: value, staleLen: 0 }
-  const tokens = transcriptWordTokens(value)
-  if (tokens.length < pending.length) return { left: value, staleLen: 0 }
-  const start = tokens.length - pending.length
-  for (let i = 0; i < pending.length; i++) {
-    if (tokens[start + i].norm !== pending[i]) return { left: value, staleLen: 0 }
-  }
-  const cutAt = tokens[start].start
-  return { left: value.slice(0, cutAt), staleLen: value.length - cutAt }
-}
-
 export function trimSubmittedPrefixFromDeepgramText(text, submittedNorm) {
   const submitted = normalizeTranscriptText(submittedNorm)
   if (!submitted) return { text, droppedWords: 0 }
@@ -150,6 +136,7 @@ export class PcmBacklog {
     this.maxBytes = maxBytes
     this.bytes = 0
     this.dropped = 0
+    this.droppedBytes = 0
     this.flushed = 0
     this.clears = 0
     this.clearedFrames = 0
@@ -160,6 +147,7 @@ export class PcmBacklog {
     if (!chunk) return null
     this.bytes = Math.max(0, this.bytes - chunk.buffer.byteLength)
     this.dropped++
+    this.droppedBytes += chunk.buffer.byteLength
     return chunk
   }
   _prune() {
@@ -180,6 +168,7 @@ export class PcmBacklog {
     // Anything from another epoch is stale and can never be replayed.
     const stale = this.chunks.filter(chunk => chunk.epoch !== epoch)
     this.dropped += stale.length
+    for (const chunk of stale) this.droppedBytes += chunk.buffer.byteLength
     this.chunks = []
     this.bytes = 0
     for (let i = 0; i < pending.length; i++) {
@@ -191,6 +180,16 @@ export class PcmBacklog {
       this.flushed++
     }
     return true
+  }
+  // Held audio is speech he has already spoken and not yet seen as text. A message
+  // boundary (send, retarget, editor focus) does not make it someone else's speech,
+  // so it moves to the new epoch and is transcribed there instead of being thrown
+  // away. Only an explicit discard (his own edit, which accepts the transcript as is,
+  // or a hard reset) calls clear(). Returns what was carried, for the log.
+  restamp(epoch) {
+    if (!Number.isInteger(epoch)) return { frames: 0, bytes: 0 }
+    for (const chunk of this.chunks) chunk.epoch = epoch
+    return { frames: this.chunks.length, bytes: this.bytes }
   }
   // Returns what was discarded, so the caller can say how much speech its
   // boundary threw away and why. Counted here so the totals cannot depend on
@@ -211,6 +210,7 @@ export class PcmBacklog {
       bytes: this.bytes,
       oldestAgeMs: this.chunks.length ? Math.max(0, now - this.chunks[0].queuedAt) : null,
       droppedFrames: this.dropped,
+      droppedBytes: this.droppedBytes,
       flushedFrames: this.flushed,
       clears: this.clears,
       clearedFrames: this.clearedFrames,

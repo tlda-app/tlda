@@ -13,7 +13,7 @@
 import { appendToken } from './authToken.ts'
 import { log } from './logger.ts'
 import { getPref, normalizeRadioSubtitleDwellSec, parseCsvPref, subscribePref, whenPrefsLoaded } from './preferences.ts'
-import { DEFAULT_PCM_BACKLOG_MAX_BYTES, PCM_BYTES_PER_SECOND, PcmBacklog, deliverVoiceComposition, isPriorFinalSuffixEcho, normalizeTranscriptText as normalizeDeepgramText, partitionAtCursor, pcmInputLevel, reclaimVoiceInterim, trimSubmittedPrefixFromDeepgramText, voiceIndicatorState } from './voice-indicator.mjs'
+import { DEFAULT_PCM_BACKLOG_MAX_BYTES, PCM_BYTES_PER_SECOND, PcmBacklog, deliverVoiceComposition, isPriorFinalSuffixEcho, normalizeTranscriptText as normalizeDeepgramText, partitionAtCursor, pcmInputLevel, trimSubmittedPrefixFromDeepgramText, voiceIndicatorState } from './voice-indicator.mjs'
 import { agentKeytermNames } from './voice-keyterms.mjs'
 import { getFleetAgents, getFleetEvents } from './fleet/fleet-data.ts'
 import { getHumanId } from './fleet/fleet-data.mjs'
@@ -446,12 +446,18 @@ const CHROME_MIN_MISSINGNESS_MARKER_MS = 100
 // current value; onresult discards callbacks from an older generation.
 // Prevents stale in-flight results from writing to the textarea after a send.
 let _speechEpoch = 0
-function advanceSpeechEpoch(reason) {
-  // Captured PCM belongs to exactly one transcript/message epoch. Any boundary
-  // (send, target switch, reset, restart) invalidates the old audio eagerly.
-  // Cleared before the bump so the log names the epoch the speech belonged to.
-  clearDeepgramAudioBacklog(reason)
+function advanceSpeechEpoch(reason, { discardHeld = false } = {}) {
+  // Audio held in the backlog is speech he has already spoken and not yet seen.
+  // This used to be cleared at EVERY boundary — send, retarget, editor focus, reset —
+  // so whenever the relay was slow (gate shut, socket backed up) and he pressed Enter
+  // or moved to another field, the held seconds were deleted: "the same voice
+  // buffering shit not getting sent" (2026-11-10 23:21 EST). Held speech now moves
+  // forward to the new epoch and is transcribed into whatever he is dictating into
+  // next. Only an explicit discard throws it away: his own edit (typing or a tap in
+  // the field, which he defined as accepting the transcript as is) or a hard reset.
+  if (discardHeld) clearDeepgramAudioBacklog(reason)
   _speechEpoch++
+  carryHeldSpeechForward(reason)
   // The bridge gates audio on `_deepgramReadyEpoch === _speechEpoch`, so an
   // advance the bridge is never told about closes that gate permanently: every
   // frame goes to the backlog and no transcript comes back. This used to be
@@ -475,6 +481,112 @@ function clearDeepgramAudioBacklog(reason) {
     reason: reason || 'unspecified',
     frames,
     bytes,
+    seconds: Math.round(bytes / PCM_BYTES_PER_SECOND * 100) / 100,
+    epoch: _speechEpoch,
+  })
+  // His own edit (typing, or a tap in the field) is acceptance of the transcript as
+  // is; every other discard is speech he said and will not see, so it is shown where
+  // he was dictating.
+  if (!String(reason).startsWith('edit:')) noteSpeechLost(bytes, reason)
+}
+
+// --- Held speech, shown in the target ---
+//
+// Skip, 2026-11-10 23:23 EST: "maybe chat should enter some spacers or something to
+// indicate it knows SOMETHING is there with space proportional to time ... some
+// indication it's preserved and going to be realized and if it fails that it was a
+// fuckup ... not like super heavy but something i can see when i am looking there"
+// and "i can already see like i am speaking and current status what i can't see is
+// like anything like accumulating into a target".
+//
+// So while speech is held (captured, not yet sent to the recognizer) the field he is
+// dictating into carries a quiet mark at its bottom-right corner whose dots grow with
+// the seconds held. It goes away when the held audio is sent and its words arrive.
+// If held speech is ever discarded, the mark says so, with how much, for a few
+// seconds. It is an overlay, never text in the field, so it cannot be sent.
+const HELD_MARK_MIN_SECONDS = 0.5
+const HELD_MARK_LOSS_MS = 8000
+let _heldMark = null
+let _heldMarkTimer = null
+let _heldLoss = null
+let _heldSeenDroppedBytes = 0
+
+function heldMarkTarget() {
+  if (_voiceDumping) return null
+  const el = _accumulator ? _accumulator.element : _activeTextarea
+  return el?.isConnected ? el : null
+}
+
+function formatHeldSeconds(seconds) {
+  return seconds < 10 ? `${seconds.toFixed(1)}s` : `${Math.round(seconds)}s`
+}
+
+function noteSpeechLost(bytes, why) {
+  const seconds = Math.max(0, Number(bytes) || 0) / PCM_BYTES_PER_SECOND
+  if (seconds <= 0) return
+  vlog('speech lost (shown in target)', { why: String(why || 'unspecified'), seconds: Math.round(seconds * 100) / 100 })
+  _heldLoss = { seconds: (_heldLoss?.seconds || 0) + seconds, until: Date.now() + HELD_MARK_LOSS_MS }
+  renderHeldSpeech()
+}
+
+function renderHeldSpeech() {
+  clearTimeout(_heldMarkTimer)
+  _heldMarkTimer = null
+  if (typeof document === 'undefined') return
+  const now = Date.now()
+  const snap = _deepgramAudioBacklog.snapshot(now)
+  // The backlog's own cap drops its OLDEST frames when it overflows; that is loss too.
+  if (snap.droppedBytes > _heldSeenDroppedBytes) {
+    const dropped = snap.droppedBytes - _heldSeenDroppedBytes
+    _heldSeenDroppedBytes = snap.droppedBytes
+    noteSpeechLost(dropped, 'held speech over the backlog cap')
+    return
+  }
+  if (_heldLoss && now > _heldLoss.until) _heldLoss = null
+  const heldSeconds = _recording && _backend === 'deepgram' ? snap.bytes / PCM_BYTES_PER_SECOND : 0
+  const showHeld = heldSeconds >= HELD_MARK_MIN_SECONDS
+  const target = heldMarkTarget()
+  const rect = target?.getBoundingClientRect?.()
+  if ((!showHeld && !_heldLoss) || !rect || rect.width === 0) {
+    if (_heldMark) _heldMark.style.display = 'none'
+    if (showHeld || _heldLoss) _heldMarkTimer = setTimeout(renderHeldSpeech, 250)
+    return
+  }
+  if (!_heldMark) {
+    _heldMark = document.createElement('div')
+    _heldMark.className = 'voice-held-mark'
+    _heldMark.setAttribute('aria-live', 'polite')
+    Object.assign(_heldMark.style, {
+      position: 'fixed', zIndex: '100000', pointerEvents: 'none',
+      font: '11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace',
+      padding: '1px 4px', borderRadius: '3px', whiteSpace: 'nowrap',
+      background: 'rgba(0, 0, 0, 0.35)',
+    })
+    document.body.appendChild(_heldMark)
+  }
+  if (_heldLoss) {
+    _heldMark.textContent = `${formatHeldSeconds(_heldLoss.seconds)} of speech lost`
+    _heldMark.style.color = '#c87070'
+  } else {
+    // Proportional to time held: one dot per half second, so the mark visibly grows
+    // while he talks into a held stream.
+    const dots = '·'.repeat(Math.min(24, Math.ceil(heldSeconds * 2)))
+    _heldMark.textContent = `${dots} holding ${formatHeldSeconds(heldSeconds)}`
+    _heldMark.style.color = DOT_AMBER
+  }
+  _heldMark.style.display = 'block'
+  const markWidth = _heldMark.offsetWidth || 0
+  _heldMark.style.left = `${Math.max(rect.left + 2, rect.right - markWidth - 6)}px`
+  _heldMark.style.top = `${Math.max(rect.top + 2, rect.bottom - (_heldMark.offsetHeight || 14) - 4)}px`
+  _heldMarkTimer = setTimeout(renderHeldSpeech, 250)
+}
+
+function carryHeldSpeechForward(reason) {
+  const { frames, bytes } = _deepgramAudioBacklog.restamp(_speechEpoch)
+  if (!frames) return
+  vlog('carried held speech forward', {
+    reason: reason || 'unspecified',
+    frames,
     seconds: Math.round(bytes / PCM_BYTES_PER_SECOND * 100) / 100,
     epoch: _speechEpoch,
   })
@@ -1222,6 +1334,7 @@ function sendDeepgramAudioChunk(data, capturedAt = performance.now()) {
       !_deepgramRelayConnected || !deepgramRecognizerAcceptsAudio() || _deepgramReadyEpoch !== _speechEpoch ||
       deepgramWsBackpressured()) {
     _deepgramAudioBacklog.push(_speechEpoch, data)
+    if (!_heldMarkTimer) renderHeldSpeech()
     return true
   }
   // Earlier audio is still queued: this frame goes behind it, never ahead of it.
@@ -1650,8 +1763,11 @@ function vtail(s, n = 48) {
   return str.length > n ? '…' + str.slice(-n) : str
 }
 
-let _pendingVoiceInterim = ''
 let _lastUserEditAt = 0
+// Whether the last boundary was his own edit (a keystroke or a tap in the field). Only
+// then are results for earlier speech his to drop; see the edit-state branch in
+// onDeepgramMessage.
+let _lastBoundaryWasUserEdit = false
 const DEEPGRAM_EDIT_SUPPRESS_MS = 450
 
 function enterEdit(trigger = 'unknown') {
@@ -1660,6 +1776,7 @@ function enterEdit(trigger = 'unknown') {
   if (_state === 'edit') {
     if (_backend === 'deepgram' && _recording && isUserEdit) {
       _lastUserEditAt = Date.now()
+      _lastBoundaryWasUserEdit = true
     }
     return
   }
@@ -1702,9 +1819,13 @@ function enterEdit(trigger = 'unknown') {
     setTextareaGlow(GLOW_AMBER)
   }
   if (_backend === 'deepgram') {
+    // Skip's rule: typing (2026-11-07 00:22) or a tap in the composer (2026-11-09
+    // 05:08) "indicates acceptance of the transcript as is", so speech still in
+    // flight — held audio included — is retired here, deliberately.
     if (isUserEdit) _lastUserEditAt = Date.now()
+    _lastBoundaryWasUserEdit = true
     _state = 'edit'
-    advanceSpeechEpoch(`edit: ${origin}`)
+    advanceSpeechEpoch(`edit: ${origin}`, { discardHeld: true })
     resetDeepgramTextState({ preserveSubmittedCarry: true })
     setTextareaGlow(GLOW_AMBER)
     _left = _interim = _right = ''
@@ -1712,7 +1833,7 @@ function enterEdit(trigger = 'unknown') {
     return
   }
   _state = 'edit'
-  advanceSpeechEpoch(`edit: ${origin}`)
+  advanceSpeechEpoch(`edit: ${origin}`, { discardHeld: true })
   _left = _interim = _right = ''
   _span = null
   if (_recording && _recognition) {
@@ -1777,6 +1898,7 @@ export function setVoiceTarget(textarea, targetHandle) {
       _inputListeners = null
     }
     _state = 'edit'
+    _lastBoundaryWasUserEdit = false
     advanceSpeechEpoch('retarget')
     _left = _interim = _right = ''
     _span = null
@@ -1848,10 +1970,15 @@ export function setVoiceAccumulator(sink) {
   // active recording session when focus re-fires (e.g. clicking within CodeMirror).
   if (_accumulator && _accumulator.applyEdit === applyEdit) return
   showPendingTrickleWords()
+  // Deepgram keeps one live stream across targets: an editor taking the voice is the
+  // same retarget as a composer taking it (setVoiceTarget). It used to stop and
+  // restart recording here, which advanced the epoch twice, so the final for words
+  // spoken just before the focus change matched neither epoch and was dropped.
+  const restartRecorder = _backend !== 'deepgram'
   const wasRecording = _recording
   _voiceDumping = false
   // Sync teardown — no getUserMedia cycle needed (accumulator switch is cheap)
-  if (_recognition) {
+  if (restartRecorder && _recognition) {
     try {
       _recognition.onresult = null
       _recognition.onend = null
@@ -1861,7 +1988,7 @@ export function setVoiceAccumulator(sink) {
     } catch {}
     _recognition = null
   }
-  _recording = false
+  if (restartRecorder) _recording = false
   // Clear textarea target if one is set
   if (_inputListeners && _activeTextarea) {
     _activeTextarea.removeEventListener('input', _inputListeners.input)
@@ -1871,17 +1998,21 @@ export function setVoiceAccumulator(sink) {
   }
   _activeTextarea = null
   _state = 'edit'
+  _lastBoundaryWasUserEdit = false
   advanceSpeechEpoch('accumulator')
   _left = _interim = _right = ''
   _span = null
+  if (!restartRecorder) resetDeepgramTextState({ ignoreUntilUtteranceEnd: true })
   _accumulator = {
     applyEdit,
     getCursor: sink.getCursor || null,
     onSend: sink.onSend || null,
     onStop: sink.onStop || null,
     label: label || 'note',
+    element: sink.element || null,
   }
-  if (wasRecording) startRecording()
+  if (restartRecorder && wasRecording) startRecording()
+  else if (_recording) showRecordingHud()
   emitVoiceTargetChange()
 }
 
@@ -2779,8 +2910,13 @@ let _pendingVoiceSend = null
 // Whether a dictated tail is on screen that Deepgram has not committed yet. Exactly the
 // condition that makes a send provisional; when it is false the send is already final and
 // waiting would cost him latency for nothing.
+//
+// Held audio is the other half of that condition. When the relay is slow, what he said
+// last is still in the backlog — not even an interim yet — and sending at once went out
+// without it. Wait for it the same way; the backstop still sends.
 function voiceTailAwaitingFinal() {
-  return _backend === 'deepgram' && _state === 'speech' && !!_interim
+  if (_backend !== 'deepgram') return false
+  return (_state === 'speech' && !!_interim) || _deepgramAudioBacklog.length > 0
 }
 
 function resolvePendingVoiceSend(reason) {
@@ -2817,7 +2953,7 @@ export function submitWhenVoiceFinal(submit) {
       console.warn('voice: finalize request for pending send failed', err)
     }
   }
-  vlog('send pending on final', { interimLen: (_interim || '').length, waitMs, finalizeRequested })
+  vlog('send pending on final', { interimLen: (_interim || '').length, heldFrames: _deepgramAudioBacklog.length, waitMs, finalizeRequested })
   _pendingVoiceSend = {
     submit,
     armedAt: Date.now(),
@@ -2939,7 +3075,6 @@ export function stripCommittedEchoPrefix(text, committedNorm) {
 function resetDeepgramTextState({ ignoreUntilUtteranceEnd = false, submittedText = null, preserveLastFinal = false, preserveUtteranceGuard = false, preserveSubmittedCarry = false } = {}) {
   _deepgramInterim = ''
   _dgHasSeenInterim = false
-  _pendingVoiceInterim = ''
   if (!preserveUtteranceGuard) {
     _dgIgnoreUntilUtteranceEnd = ignoreUntilUtteranceEnd
     _dgIgnoredSubmittedText = ignoreUntilUtteranceEnd ? normalizeDeepgramText(submittedText) : null
@@ -3119,6 +3254,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     if (msg.type === 'epoch_ready') {
       if (relay !== _deepgramWs || msg.epoch !== _speechEpoch) return
       _deepgramRecoveringEpoch = null
+      clearRecognizerRecovery()
       _deepgramReadyEpoch = msg.epoch
       _deepgramPcmPaused = false
       _deepgramRecognizerStatus = 'connected'
@@ -3132,6 +3268,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     if (msg.type === 'epoch_loss' || msg.type === 'epoch_error') {
       if (relay !== _deepgramWs) return
       if (msg.type === 'epoch_loss' && msg.epoch !== _speechEpoch) {
+        noteSpeechLost(msg.queuedBytes, msg.reason || 'epoch loss')
         showDontSpeak('speech lost before send')
         return
       }
@@ -3140,14 +3277,9 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
       _deepgramRecoveringEpoch = msg.epoch
       _deepgramRecognizerStatus = 'error'
       _deepgramRecognizerRelay = relay
+      if (msg.type === 'epoch_loss') noteSpeechLost(msg.queuedBytes, msg.reason || 'epoch loss')
       showDontSpeak(msg.type === 'epoch_loss' ? 'speech lost; recognizer recovering' : 'recognizer unavailable; recovering')
-      if (msg.type === 'epoch_loss') {
-        try {
-          relay.send(JSON.stringify({ ...JSON.parse(dgStartMsg()), epoch: msg.epoch }))
-        } catch (err) {
-          console.warn('voice: same-epoch recovery start failed', err)
-        }
-      }
+      requestRecognizerRecovery(relay, msg.epoch, `${msg.type}${msg.reason ? `: ${msg.reason}` : ''}`)
       return
     }
 
@@ -3255,9 +3387,15 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
       _deepgramRecognizerStatus = msg.status
       _deepgramRecognizerRelay = relay
       if (msg.status === 'connected') {
+        clearRecognizerRecovery()
         hideDontSpeak()
       } else {
         showDontSpeak(msg.status === 'idle' ? 'paused; speak to resume' : 'recognizer unavailable; recovering')
+        // The bridge does not redial on its own after an upstream error — it waits
+        // for audio or a `start` — and the client stops sending audio on `error`, so
+        // nothing ever moved: his speech went into the backlog and the HUD said
+        // "recovering" forever ("it just buffers fucking indefinitely", 2026-10-27).
+        if (msg.status === 'error') requestRecognizerRecovery(relay, msg.epoch, 'recognizer error')
       }
       _voiceHealthLabel = deepgramHealthLabel()
       showRecordingHud()
@@ -3396,8 +3534,12 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     })
 
     if (_state !== 'speech') {
+      // His edit accepts the transcript as is, so results for speech from before it —
+      // the Finalize's answer, or anything inside the edit window — are his to drop.
+      // Nothing else is: a from_finalize after a SEND is the tail he spoke just before
+      // pressing Enter, and this branch used to drop that too.
       const sinceUserEdit = _lastUserEditAt ? Date.now() - _lastUserEditAt : Infinity
-      if (msg.from_finalize || sinceUserEdit < DEEPGRAM_EDIT_SUPPRESS_MS) {
+      if (_lastBoundaryWasUserEdit && (msg.from_finalize || sinceUserEdit < DEEPGRAM_EDIT_SUPPRESS_MS)) {
         vlog('DROPPED transcript (user editing)', {
           final: !!msg.is_final,
           fromFinalize: !!msg.from_finalize,
@@ -3405,21 +3547,19 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
           text: msg.text.slice(0, 40),
         })
         if (!msg.is_final) {
-          advanceSpeechEpoch('interim while editing')
+          advanceSpeechEpoch('edit: interim while editing', { discardHeld: true })
           resetDeepgramTextState({ preserveSubmittedCarry: true })
         }
         return
       }
       _state = 'speech'
+      _lastBoundaryWasUserEdit = false
       const ta = _activeTextarea
       const partition = partitionAtCursor(ta?.value, ta?.selectionStart, ta?.selectionEnd)
-      const reclaimed = reclaimVoiceInterim(partition.left, _pendingVoiceInterim)
-      _pendingVoiceInterim = ''
-      _left = reclaimed.left
+      _left = partition.left
       _interim = partition.interim
       _right = partition.right
       beginVoiceSpan()
-      _span.interimLen = reclaimed.staleLen
       resetDeepgramTextState({ preserveSubmittedCarry: true })
       // THE SUSPECTED DOUBLING ENGINE. _left is re-seeded from what is already on
       // screen — which includes the interim words just displayed — and a final carrying
@@ -3436,7 +3576,6 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
         stateWas: _asmStateBefore,
         absorbedTail: vtail(_left),
         rightLen: (_right || '').length,
-        reclaimedInterim: reclaimed.staleLen,
         incoming: vtail(msg.text, 60),
         final: !!msg.is_final,
       })
@@ -3684,6 +3823,33 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
   } catch (err) {
     console.warn('voice: deepgram message error', err)
   }
+}
+
+// Ask the bridge to reconnect its recognizer for the epoch we are on, keeping every
+// held frame: `start` with our epoch makes the bridge retire the failed attempt and
+// dial again, and its `open` answers with epoch_ready, which flushes the backlog.
+// First attempt at once, then backing off to 8 s so a recognizer that keeps failing
+// is retried without being hammered. Cleared by epoch_ready / status connected.
+let _recognizerRecovery = null
+function requestRecognizerRecovery(relay, epoch, why) {
+  if (_recognizerRecovery?.timer) return
+  const attempt = (_recognizerRecovery?.attempts ?? 0) + 1
+  const delayMs = attempt === 1 ? 0 : Math.min(8000, 1000 * 2 ** (attempt - 2))
+  const timer = setTimeout(() => {
+    if (_recognizerRecovery) _recognizerRecovery.timer = null
+    if (relay !== _deepgramWs || relay.readyState !== WebSocket.OPEN || !_recording || epoch !== _speechEpoch) return
+    vlog('recognizer recovery: asking the bridge to reconnect', { why, epoch, attempt, delayMs, heldFrames: _deepgramAudioBacklog.length })
+    try {
+      relay.send(JSON.stringify({ ...JSON.parse(dgStartMsg()), epoch }))
+    } catch (err) {
+      console.warn('voice: recognizer recovery start failed', err)
+    }
+  }, delayMs)
+  _recognizerRecovery = { attempts: attempt, timer }
+}
+function clearRecognizerRecovery() {
+  if (_recognizerRecovery?.timer) clearTimeout(_recognizerRecovery.timer)
+  _recognizerRecovery = null
 }
 
 function deepgramRelayAuthorityIsCurrent(generation) {
@@ -4089,6 +4255,7 @@ function stopDeepgramMic() {
 function afterSend(submittedTextOverride) {
   if (_documentRecording) return
   const submittedText = submittedTextOverride ?? currentSubmittedVoiceText()
+  _lastBoundaryWasUserEdit = false
   advanceSpeechEpoch('send')
   closeVoiceSpanBoundary('message-send', submittedText)
   if (_backend === 'whisper-stream') {
@@ -4381,7 +4548,7 @@ async function hardResetVoice({ keepDeepgramMic = false } = {}) {
     showPendingTrickleWords()
     _documentRecording.onStop()
   }
-  advanceSpeechEpoch('hard reset')
+  advanceSpeechEpoch('hard reset', { discardHeld: true })
   if (_recognition) {
     try {
       _recognition.onresult = null
@@ -4755,12 +4922,20 @@ export const __test = {
     _voiceDumping = false
     _speechEpoch = 0
     _lastUserEditAt = 0
+    _lastBoundaryWasUserEdit = false
+    clearRecognizerRecovery()
+    if (_pendingVoiceSend) clearTimeout(_pendingVoiceSend.timer)
+    _pendingVoiceSend = null
+    _heldLoss = null
+    clearTimeout(_heldMarkTimer)
+    _heldMarkTimer = null
     _deepgramWs = null
     _deepgramRelayConnected = false
     _deepgramRecognizerRelay = null
     _deepgramRecognizerStatus = null
     _deepgramReadyEpoch = null
     _deepgramAudioBacklog.clear()
+    _heldSeenDroppedBytes = _deepgramAudioBacklog.droppedBytes
     resetDeepgramTextState()
     _voiceBoundaryTelemetry.messageSends = 0
     _voiceBoundaryTelemetry.lineBreaks = 0
