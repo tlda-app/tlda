@@ -406,30 +406,23 @@ router.post('/history/shadow/index', requireRead, async (req, res) => {
 })
 
 // GET /health — check sync health for all docs that have a snapshot
-// Sync health is asked of each project's checkouts now (`projectSyncHealth`),
-// a few projects at a time; a red row is a refusal that holds, never a daemon
-// that cannot be reached.
+// GET /health — whether each project's room loads. Whether its saves reached
+// it is asked per project (`/:name/sync/health`) by a reader that has it on
+// screen: asking every checkout's daemon on every index load cost about 300
+// git processes on the Mini.
 router.get('/health', requireRead, async (req, res) => {
   const health = {}
   const dir = getProjectsDir()
-  const projects = []
   for (const project of await listProjects()) {
-    if (await pathExists(join(dir, project.name, 'sync-snapshot.json'))) projects.push(project.name)
-  }
-  const syncHealth = req.app?.locals?.projectSyncHealth
-  let next = 0
-  await Promise.all(Array.from({ length: Math.min(8, projects.length) }, async () => {
-    while (next < projects.length) {
-      const name = projects[next++]
-      try {
-        const room = await getOrCreateRoom(syncRoomName(name))
-        const shapes = room.getCurrentSnapshot().documents?.filter(d => d.state?.typeName === 'shape').length || 0
-        health[name] = { shapes, ...(syncHealth ? await syncHealth(name) : { ok: true }) }
-      } catch (e) {
-        health[name] = { ok: false, error: e.message }
-      }
+    if (!await pathExists(join(dir, project.name, 'sync-snapshot.json'))) continue
+    try {
+      const room = await getOrCreateRoom(syncRoomName(project.name))
+      const shapes = room.getCurrentSnapshot().documents?.filter(d => d.state?.typeName === 'shape').length || 0
+      health[project.name] = { ok: true, shapes }
+    } catch (e) {
+      health[project.name] = { ok: false, error: e.message }
     }
-  }))
+  }
   res.json(health)
 })
 
