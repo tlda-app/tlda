@@ -148,7 +148,7 @@ A place in a document is the page's route plus a fragment
 - a line in an included file: `#L12@shared/code.qmd`;
 - a slide, by the id Pandoc derives from its title: `/docs/<project>/<deck>.html#their-peers`;
 - that slide at a fragment step: `#their-peers:frame-3`. Frame 1 is the slide
-  before any fragment, the same numbering `deck_read` and `view` print.
+  before any fragment, the same numbering `view` prints.
 
 Pin any of them to a build with `/docs/<project>/history/shadow-<hash>/quarto/<file>.html#…`.
 In chat they render as ordinary, copyable links. Resting the pointer on a slide

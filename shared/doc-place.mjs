@@ -8,7 +8,7 @@
  *   /docs/<project>/<deck>.html#their-peers:frame-3  that slide at frame 3
  *
  * A slide's id is the one Pandoc derives from its title. `:frame-<n>` is the
- * ref `deck_read` and `view` print, frame 1 being the slide before any of its
+ * ref `view` prints, frame 1 being the slide before any of its
  * fragments. A past build's route
  * (`/docs/<project>/history/shadow-<hash>/quarto/<file>.html`) takes the same
  * fragments.
