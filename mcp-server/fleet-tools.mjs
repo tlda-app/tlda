@@ -4076,7 +4076,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
           extra += `\n\nNote: the inline \`.suggest\` section rendered cleanly, but its chips were NOT re-posted (amend edits the message text, not its already-posted chips).`;
         }
         if (sharedFileUploadError) {
-          extra += `\n\n⚠ **The file's copy did not reach the server, so its reference in the message has no link** (${sharedFileUploadError}). The text is live. To give it its link, send the same amend again: \`chat({ amend_id: ${args.amend_id}, file: ${JSON.stringify(args.file || '')}, selector: ${JSON.stringify(args.selector || '')} })\`.`;
+          extra += `\n\n⚠ **No address came back for the file's copy, so its reference in the message has no link** (${sharedFileUploadError}). The text is live. To give it its link, send the same amend again: \`chat({ amend_id: ${args.amend_id}, file: ${JSON.stringify(args.file || '')}, selector: ${JSON.stringify(args.selector || '')} })\`.`;
         }
         return { content: [{ type: 'text', text: `Amended message ${data.event_id} in place.${extra}` }] };
       } catch (e) {
@@ -4322,8 +4322,8 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       // Say only what the receipt shows: an id means the server stored the
       // message; a queued send has no id yet, so there is nothing to amend.
       warning += messageId != null
-        ? `\n\n⚠ **The file's copy did not reach the server, so its reference in the message has no link** (${sharedFileUploadError}). The server stored the message as id ${messageId}. To give the reference its link, amend it with the same file: \`chat({ amend_id: ${messageId}, file: ${JSON.stringify(args.file || '')}, selector: ${JSON.stringify(args.selector || '')} })\`.`
-        : `\n\n⚠ **The file's copy did not reach the server, so its reference in the message has no link** (${sharedFileUploadError}). The message itself is queued here without a server id; once it has one, amend it with the same file and selector to give the reference its link.`;
+        ? `\n\n⚠ **No address came back for the file's copy, so its reference in the message has no link** (${sharedFileUploadError}). The server stored the message as id ${messageId}. To give the reference its link, amend it with the same file: \`chat({ amend_id: ${messageId}, file: ${JSON.stringify(args.file || '')}, selector: ${JSON.stringify(args.selector || '')} })\`.`
+        : `\n\n⚠ **No address came back for the file's copy, so its reference in the message has no link** (${sharedFileUploadError}). The message itself is queued here without a server id; once it has one, amend it with the same file and selector to give the reference its link.`;
     }
 
     // Render-VALIDITY: prominent — Skip sees broken output unless the agent

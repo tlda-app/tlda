@@ -6,13 +6,13 @@ const now = Date.parse('2026-11-11T05:40:00Z')
 const nsw = {
   name: 'nsw-precision-nov05', title: 'nsw-precision-nov05', mainFile: 'decks/nsw-precision-nov05.qmd',
   documentRoots: [{ path: 'decks/nsw-precision-nov05.qmd' }, { path: 'homework/homework-nsw-power.qmd' }],
-  lastBuild: '2026-11-11T05:31:46Z', lastBuildSuccess: '2026-11-11T03:52:05Z',
+  lastBuild: '2026-11-11T05:31:46Z', lastBuildSuccess: '2026-11-11T03:52:05Z', buildStatus: 'error',
 }
 const candy = {
   name: 'candy-oct27', title: 'Candy — working draft', documentRoots: [{ path: 'decks/candy-oct27.qmd' }],
-  lastBuild: '2026-11-11T05:22:52Z', lastBuildSuccess: '2026-11-11T05:22:52Z',
+  lastBuild: '2026-11-11T05:22:52Z', lastBuildSuccess: '2026-11-11T05:22:52Z', buildStatus: 'success',
 }
-const old = { name: 'old-paper', lastBuild: '2026-11-01T00:00:00Z', lastBuildSuccess: '2026-11-01T00:00:00Z' }
+const old = { name: 'old-paper', lastBuild: '2026-11-01T00:00:00Z', lastBuildSuccess: '2026-11-01T00:00:00Z', buildStatus: 'success' }
 
 test('this project lists each document, and a homework failure names the homework', () => {
   const model = buildListModel({
@@ -39,7 +39,7 @@ test('other projects come after, built in the last day, newest first, never this
   assert.deepEqual(model.others.map(row => [row.name, row.state, row.documents]), [['candy-oct27', 'built', ['candy-oct27']]])
 })
 
-test('a project whose last build is newer than its last success reads as failed', () => {
+test('a project whose latest build recorded an error reads as failed', () => {
   const model = buildListModel({ projectName: 'candy-oct27', projects: [candy, nsw], now })
   assert.equal(model.others[0].state, 'failed')
 })
@@ -69,6 +69,23 @@ test('a failed build whose errors have not arrived reads as failed, never as bui
   const model = buildListModel({ projectName: 'nsw-precision-nov05', projects: [nsw], now })
   assert.deepEqual(model.thisProject.documents.map(row => row.state), ['unknown', 'unknown'])
   assert.equal(projectFailureLabel(model, now), 'Last: failed · nsw-precision-nov05 · 8m')
-  const rootless = buildListModel({ projectName: 'rootless', projects: [{ name: 'rootless', lastBuild: nsw.lastBuild, lastBuildSuccess: nsw.lastBuildSuccess }], now })
+  const rootless = buildListModel({ projectName: 'rootless', projects: [{ name: 'rootless', lastBuild: nsw.lastBuild, lastBuildSuccess: nsw.lastBuildSuccess, buildStatus: 'error' }], now })
   assert.equal(projectFailureLabel(rootless, now), 'Last: failed · rootless · 8m')
+})
+
+test('a running build is building, not failed, though it started after the last success', async () => {
+  const { projectFailureLabel } = await import('./build-list-model.mjs')
+  const running = { ...nsw, buildStatus: 'building' }
+  const model = buildListModel({ projectName: running.name, projects: [running, { ...candy, buildStatus: 'building', lastBuildSuccess: '2026-11-10T00:00:00Z' }], now })
+  assert.deepEqual(model.thisProject.documents.map(row => row.state), ['building', 'building'])
+  assert.equal(projectFailureLabel(model, now), null)
+  assert.equal(model.others[0].state, 'building')
+})
+
+test('a partial build is a failure; an unknown outcome is not', async () => {
+  const { projectFailureLabel } = await import('./build-list-model.mjs')
+  const partial = buildListModel({ projectName: nsw.name, projects: [{ ...nsw, buildStatus: 'partial' }], now })
+  assert.equal(projectFailureLabel(partial, now), 'Last: failed · nsw-precision-nov05 · 8m')
+  const unknown = buildListModel({ projectName: nsw.name, projects: [{ ...nsw, buildStatus: 'unknown' }], now })
+  assert.equal(projectFailureLabel(unknown, now), null)
 })

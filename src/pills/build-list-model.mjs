@@ -20,12 +20,18 @@ function time(value) {
   return Number.isFinite(at) ? at : null
 }
 
-// A build failed when its last build is newer than its last successful one.
+// A project's state is its latest revision's recorded build outcome, the
+// `buildStatus` /api/projects serves. Not a comparison of `lastBuild` with
+// `lastBuildSuccess`: `lastBuild` is set when a build STARTS, so a running
+// build would read as failed. `partial` left some documents unbuilt, which is
+// a failure to report.
 function projectState(project) {
-  const last = time(project?.lastBuild)
-  const success = time(project?.lastBuildSuccess)
-  if (last == null) return { state: 'unknown', at: null }
-  return { state: success != null && success >= last ? 'built' : 'failed', at: last }
+  const status = project?.buildStatus
+  const state = status === 'error' || status === 'partial' ? 'failed'
+    : status === 'building' ? 'building'
+      : status === 'success' || status === 'not_required' ? 'built'
+        : 'unknown'
+  return { state, at: time(project?.lastBuild) }
 }
 
 // Which declared root an error belongs to: its own path, or the root whose
@@ -46,7 +52,7 @@ function rootForError(error, roots, mainFile) {
  * @typedef {{ file?: string, line?: number | null, message: string }} ListedError
  * @typedef {{ name: string, title?: string, mainFile?: string, archived?: boolean | null,
  *   documentRoots?: Array<string | { path: string }>, lastBuild?: string | null,
- *   lastBuildSuccess?: string | null }} ListedProject
+ *   buildStatus?: string | null }} ListedProject
  * @param {{ projectName: string, projects?: ListedProject[], errors?: ListedError[],
  *   building?: boolean, now?: number }} input
  */
@@ -69,7 +75,7 @@ export function buildListModel({ projectName, projects = [], errors = [], buildi
       key: root,
       label: documentLabel(root),
       path: root,
-      state: building ? 'building' : rootErrors.length ? 'failed' : state === 'built' ? 'built' : 'unknown',
+      state: building || state === 'building' ? 'building' : rootErrors.length ? 'failed' : state === 'built' ? 'built' : 'unknown',
       errors: rootErrors,
       at,
     }
@@ -93,8 +99,8 @@ export function buildListModel({ projectName, projects = [], errors = [], buildi
   }
 }
 
-// The pill's line when no build signal is live and this project's last build
-// failed, as the server records it: Skip asked to be alerted to his own
+// The pill's line when no build signal is live and this project's latest
+// build failed, by the outcome the server records: Skip asked to be alerted to his own
 // project's failed builds (chat#10328178). A project whose last build
 // succeeded, or that never built, shows no pill.
 /** @param {ReturnType<typeof buildListModel>} model @param {number} [now] */
