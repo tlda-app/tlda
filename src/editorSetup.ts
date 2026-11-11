@@ -357,8 +357,7 @@ function pageFetchOrder(pages: SvgDocument['pages'], viewTop: number, viewBottom
 /**
  * Fetch SVG pages with viewport-priority loading.
  * Pages visible on initial load are fetched first for fast first-paint,
- * Deferred pages are fetched only when they enter the viewport. Fetching the
- * whole project is the explicit Airplane-mode action in the table of contents.
+ * Deferred pages are fetched only when they enter the viewport.
  */
 export async function fetchSvgPagesAsync(
   editor: Editor,

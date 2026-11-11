@@ -1,8 +1,4 @@
 import { createContext, useContext } from 'react'
-import type { OfflineProgress } from './airplaneMode'
-
-export type AirplaneState = 'off' | 'loading' | 'ready' | 'error'
-
 export interface BookMember {
   key: string       // project name (manifest key)
   name: string      // display name (from manifest)
@@ -30,10 +26,6 @@ export interface BookContextValue {
   members: BookMember[]
   activeIndex: number
   switchTo: (index: number, variant?: 'slides') => void
-  airplaneState: AirplaneState
-  airplaneProgress: OfflineProgress
-  airplaneError: string
-  toggleAirplaneMode: () => void
   // The collection preserves the viewer's member binding information.
   collection?: DerivedCollectionMember[]
   // The accepted manifest revision the collection was read from.

@@ -23,8 +23,6 @@ import { ClassroomIdentityBadge } from './classroom/ClassroomIdentityBadge'
 import { isClassroomSurface } from './classroom/classroomSurface'
 import type { SvgDocument } from './loaders/types'
 import type { Editor } from 'tldraw'
-import { cacheProjectsForOffline } from './airplaneMode'
-import type { AirplaneState } from './BookContext'
 import {
   consumePendingMemberCamera,
   recordPlaceDeparture,
@@ -115,9 +113,6 @@ export function BookViewer({ bookName, members, onEditorMount, collection, manif
   // Why a member failed to load. Without it a refused member renders as a book
   // with nothing in it, which is indistinguishable from a member that is empty.
   const [loadError, setLoadError] = useState('')
-  const [airplaneState, setAirplaneState] = useState<AirplaneState>('off')
-  const [airplaneProgress, setAirplaneProgress] = useState({ complete: 0, total: 0 })
-  const [airplaneError, setAirplaneError] = useState('')
   // Pending cross-member anchor navigation: set before switchTo, consumed after load
   const pendingAnchor = useRef<string | null>(null)
   // Pending fleet carry: snapshotted from the outgoing editor before switchTo,
@@ -237,27 +232,6 @@ export function BookViewer({ bookName, members, onEditorMount, collection, manif
     }
   }, [])
 
-  const toggleAirplaneMode = useCallback(() => {
-    if (airplaneState === 'loading') return
-    if (airplaneState === 'ready') {
-      setAirplaneState('off')
-      return
-    }
-    setAirplaneState('loading')
-    setAirplaneError('')
-    void cacheProjectsForOffline(members.map(member => ({
-      projectName: member.key,
-      basePath: member.basePath,
-      format: member.renderedFormat || member.format,
-      pages: member.pages,
-    })), setAirplaneProgress)
-      .then(() => setAirplaneState('ready'))
-      .catch(error => {
-        setAirplaneError(error instanceof Error ? error.message : String(error))
-        setAirplaneState('error')
-      })
-  }, [airplaneState, members])
-
   // Cross-member navigation: intercept tlda-navigate when targetFile is a different member
   useEffect(() => {
     function handleMessage(e: MessageEvent) {
@@ -348,13 +322,9 @@ export function BookViewer({ bookName, members, onEditorMount, collection, manif
     members,
     activeIndex,
     switchTo,
-    airplaneState,
-    airplaneProgress,
-    airplaneError,
-    toggleAirplaneMode,
     collection,
     manifestRev,
-  }), [bookName, members, activeIndex, switchTo, airplaneState, airplaneProgress, airplaneError, toggleAirplaneMode, collection, manifestRev])
+  }), [bookName, members, activeIndex, switchTo, collection, manifestRev])
 
   // The book's editor, kept so the overlay above it can follow its camera and
   // its tool selection. Passed on to the original caller unchanged.
