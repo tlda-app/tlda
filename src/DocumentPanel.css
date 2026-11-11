@@ -198,11 +198,15 @@ html[data-theme="dark"] .agent-indicator[data-agent="todd"].agent-stale {
 
 .doc-panel {
   --panel-full-width: 250px;
+  /* Below the two top-right control rows (10px + 44px, then 58px + 44px: the
+     menu button and the deck toolbar), so the open panel and the deck toolbar
+     are usable at once. */
+  --doc-panel-top: calc(104px + env(safe-area-inset-top) + var(--tlda-vv-top, 0px));
   position: fixed;
-  top: 0;
+  top: var(--doc-panel-top);
   right: 0;
   width: var(--panel-full-width);
-  max-height: 85vh;
+  max-height: min(85vh, calc(100vh - var(--doc-panel-top) - 8px));
   z-index: var(--tlda-z-top-control);
   background: transparent;
   display: flex;
@@ -943,12 +947,6 @@ html[data-theme="dark"] .toc-deck-light--red { color: #ef4444; }
   color: #0f766e;
 }
 
-.toc-bipartite-chip--disused {
-  border-color: rgba(180, 83, 9, 0.32);
-  background: rgba(245, 158, 11, 0.11);
-  color: #b45309;
-}
-
 .toc-bipartite-chip--note,
 .toc-bipartite-chip--more,
 .toc-bipartite-chip--self {
@@ -1084,12 +1082,6 @@ html[data-theme="dark"] .toc-bipartite-chip--section {
   border-color: rgba(45, 212, 191, 0.35);
   background: rgba(20, 184, 166, 0.16);
   color: #5eead4;
-}
-
-html[data-theme="dark"] .toc-bipartite-chip--disused {
-  border-color: rgba(251, 191, 36, 0.35);
-  background: rgba(245, 158, 11, 0.16);
-  color: #fcd34d;
 }
 
 html[data-theme="dark"] .toc-bipartite-chip--note,
@@ -2046,10 +2038,9 @@ html[data-theme="dark"] .doc-panel-open .notes-table-section td {
 /* iPad / touch-device overrides */
 @media (pointer: coarse) {
   .doc-panel {
-    top: env(safe-area-inset-top);
     right: env(safe-area-inset-right);
     width: 300px;
-    max-height: calc(85vh - env(safe-area-inset-top));
+    max-height: min(calc(85vh - env(safe-area-inset-top)), calc(100vh - var(--doc-panel-top) - 8px));
     font-size: 14px;
     color: rgba(0, 0, 0, 0.25);
   }
@@ -2593,13 +2584,12 @@ body.phone-mode .doc-panel {
 body.phone-mode .doc-panel.doc-panel-open {
   display: flex;
   position: fixed;
-  top: 0;
+  top: var(--doc-panel-top);
   right: 0;
   width: min(300px, 80vw);
-  max-height: 100dvh;
-  height: 100dvh;
+  max-height: calc(100dvh - var(--doc-panel-top));
+  height: calc(100dvh - var(--doc-panel-top));
   z-index: var(--tlda-z-top-control);
-  padding-top: calc(54px + env(safe-area-inset-top));
   pointer-events: all;
   background: rgba(255, 255, 255, 0.75);
   backdrop-filter: blur(12px);

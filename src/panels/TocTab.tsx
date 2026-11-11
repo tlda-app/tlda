@@ -37,6 +37,7 @@ import {
 import { voiceControlStrings } from './tocVoiceState'
 import { FLEET_TOOL_DIMS, placeFleetShapeAtScreenPoint } from '../shapes/fleet-utils'
 import { getPref, setPref, subscribePref } from '../preferences'
+import { deckWritingShapeId } from '../loaders/deckWriting'
 import { navigateToPage, navigateToAnchor, parseHeadings, renderTocTitle, stripTex, type TocLevel, type TocEntry } from './helpers'
 import { computeRealLevelFolded } from './tocFoldPolicy'
 import { hasSourceMapping } from '../../shared/document-formats.mjs'
@@ -87,7 +88,10 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   const tocProjectName = doc?.projectName
   const ctx = useContext(PanelContext)
   const [headings, setHeadings] = useState<TocEntry[]>([])
-  const [htmlToc, setHtmlToc] = useState<HtmlTocEntry[] | null>(null)
+  // `canvasPage` is the row's document among the canvas's pages, where that
+  // numbering differs from the build's (a deck project's canvas does not lay
+  // out a solutions page).
+  const [htmlToc, setHtmlToc] = useState<Array<HtmlTocEntry & { canvasPage?: number }> | null>(null)
   const [outlineVersion, setOutlineVersion] = useState(0)
   const [collapsed, setCollapsed] = useState<Set<number> | null>(null)
   const [reloadCount, setReloadCount] = useState(0)
@@ -265,9 +269,19 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
           if (!cancelled && toc) {
             const pages = await loadPageInfo(doc.projectName)
             const enriched = pages ? enrichTocWithPageInfo(toc, pages) : toc
+            // A row's `page` numbers the build's pages; the canvas numbers only
+            // the documents it lays out. Each row is placed on the canvas by
+            // its file, and a document the canvas does not lay out has no rows.
+            const onCanvas = pages
+              ? enriched.flatMap(row => {
+                  const file = pages[(row.page ?? 1) - 1]?.file
+                  const index = doc.pages.findIndex(page => page.file === file)
+                  return index < 0 ? [] : [{ ...row, canvasPage: index + 1 }]
+                })
+              : enriched
             if (!cancelled) {
-              setHtmlToc(enriched)
-              setCollapsed(computeRealLevelFolded(enriched))
+              setHtmlToc(onCanvas)
+              setCollapsed(computeRealLevelFolded(onCanvas))
             }
           }
           return
@@ -431,21 +445,23 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   const useHtml = headings.length === 0 && tocItems !== null
 
   // Unified render for both TeX and HTML TOC entries
-  type TocItem = { level: TocLevel; title: string; nav: () => void; center: () => void; targetFile?: string; page?: number; line?: number; source?: string; unbuilt?: boolean; anchor?: string; variant?: 'slides'; chapterRoot?: string; deckOf?: string }
+  type TocItem = { level: TocLevel; title: string; nav: () => void; center: () => void; targetFile?: string; page?: number; canvasPage?: number; line?: number; source?: string; unbuilt?: boolean; anchor?: string; variant?: 'slides'; chapterRoot?: string; deckOf?: string }
   let items: TocItem[] = useHtml
     ? tocItems!.map((h, index) => {
-        const isPrimaryDeckRow = doc?.format === 'slides' && (h.page ?? 1) === 1
+        const canvasPage = h.canvasPage ?? h.page
+        const isPrimaryDeckRow = doc?.format === 'slides' && (canvasPage ?? 1) === 1
         return {
           level: h.level,
           title: h.title,
           nav: () => isPrimaryDeckRow
             ? activateDeckSlide(index, h.anchor)
-            : handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
+            : handleHtmlNav(canvasPage, h.anchor, h.targetFile, h.variant),
           center: () => isPrimaryDeckRow
             ? activateDeckSlide(index, h.anchor)
-            : handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
+            : handleHtmlNav(canvasPage, h.anchor, h.targetFile, h.variant),
           targetFile: h.targetFile,
           page: h.page,
+          canvasPage,
           line: h.line,
           // Carried so a row with no page can still find its mark. A declared
           // document whose render failed has no page to be keyed by, and that is
@@ -471,10 +487,36 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     items = items.filter(item => stripTex(item.title).toLowerCase().includes(normalizedQuery))
   }
 
+  // In a project holding a deck and other documents, the outline is the one
+  // for the document in view: the canvas page whose shape spans the
+  // viewport's centre (for the deck, its strip or its Writing arrangement).
+  // Between documents the canvas leaves wide gaps; there the last document
+  // holds, so the outline does not change while panning across one. Every
+  // other document shows as its title row.
+  const documentsOnCanvas = useHtml && doc?.format === 'slides' && (doc?.pages.length ?? 0) > 1
+  const pageUnderCentre = useValue('toc-page-in-view', () => {
+    if (!doc || !documentsOnCanvas) return 0
+    const centre = editor.getViewportPageBounds().center
+    for (let i = 0; i < doc.pages.length; i++) {
+      const shapeId = doc.pages[i].shapeId as TLShapeId | undefined
+      if (!shapeId) continue
+      const ids = i === 0 ? [shapeId, deckWritingShapeId(String(shapeId))] : [shapeId]
+      for (const id of ids) {
+        const bounds = editor.getShape(id) ? editor.getShapePageBounds(id) : undefined
+        if (bounds && centre.x >= bounds.minX && centre.x <= bounds.maxX) return i + 1
+      }
+    }
+    return 0
+  }, [editor, doc, documentsOnCanvas])
+  const [pageInView, setPageInView] = useState(1)
+  useEffect(() => { if (pageUnderCentre) setPageInView(pageUnderCentre) }, [pageUnderCentre])
+  const isOtherDocument = (i: number) => !!documentsOnCanvas && !normalizedQuery && (items[i]?.canvasPage ?? 1) !== pageInView
+  const isDocumentTitleRow = (i: number) => i === 0 || items[i - 1]?.canvasPage !== items[i]?.canvasPage
+
   // Bipartite correspondence graph across documents in the project:
   // `inline-doc` cards connect a source section to the slide(s)/section(s) where
   // it is used (visible from either side of the bipartite graph), and `math-note`
-  // annotations on a source section record disused rationale or review notes.
+  // annotations anchored to a section are shown as its notes.
   const canvasAnnotations = useValue('toc-bipartite-annotations', () => {
     const shapes = editor.getCurrentPageShapes()
     const cards: Array<{
@@ -627,7 +669,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       const h = items[rowIdx]
       if (!h) return undefined
       if (typeof h.line === 'number' && h.line > 0) return h.line
-      if ((h.page ?? 1) === 1 && slides.length > 0 && h.anchor) {
+      if ((h.canvasPage ?? 1) === 1 && slides.length > 0 && h.anchor) {
         const s = slides.find(sl => sl.id === h.anchor)
         if (typeof s?.sourceLine === 'number') return s.sourceLine
       }
@@ -637,7 +679,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     const findRowForPageAndLine = (pageNum: number, line?: number): number | null => {
       const pageRows: number[] = []
       for (let i = 0; i < items.length; i++) {
-        if ((items[i].page ?? 1) === pageNum && items[i].level !== 'part' && items[i].level !== 'divider') {
+        if ((items[i].canvasPage ?? 1) === pageNum && items[i].level !== 'part' && items[i].level !== 'divider') {
           pageRows.push(i)
         }
       }
@@ -743,7 +785,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       let entry = map.get(rIdx)
       if (!entry) {
         const h = items[rIdx]
-        const pNum = h?.page ?? 1
+        const pNum = h?.canvasPage ?? 1
         entry = {
           neighbors: [],
           notes: [],
@@ -844,11 +886,10 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     setHoveredBipartite({ rowIdx, top, left, flipLeft })
   }, [bipartiteByRow, clearHoverCloseTimer])
 
-  function renderBipartiteBadges(i: number, h: TocItem) {
+  function renderBipartiteBadges(i: number) {
     const data = bipartiteByRow.get(i)
-    const isSourcePage = doc?.format === 'slides' && (h.page ?? 1) > 1
     if (!data || (data.neighbors.length === 0 && data.notes.length === 0)) return null
-    const isDisused = data.neighbors.length === 0 && data.notes.length > 0
+    const notesOnly = data.neighbors.length === 0 && data.notes.length > 0
     return (
       <span
         className="toc-bipartite-badges"
@@ -871,17 +912,17 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
             +{data.neighbors.length - 2}
           </span>
         )}
-        {isDisused && (
+        {notesOnly && (
           <button
             type="button"
-            className={`toc-bipartite-chip ${isSourcePage ? 'toc-bipartite-chip--disused' : 'toc-bipartite-chip--note'}`}
+            className="toc-bipartite-chip toc-bipartite-chip--note"
             onClick={(e) => { e.stopPropagation(); data.notes[0]?.nav() }}
             title={data.notes[0]?.text}
           >
-            {isSourcePage ? 'disused' : `${data.notes.length} note${data.notes.length > 1 ? 's' : ''}`}
+            {`${data.notes.length} note${data.notes.length > 1 ? 's' : ''}`}
           </button>
         )}
-        {!isDisused && data.notes.length > 0 && (
+        {!notesOnly && data.notes.length > 0 && (
           <button
             type="button"
             className="toc-bipartite-chip toc-bipartite-chip--note"
@@ -986,7 +1027,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     const isCollapsed = !normalizedQuery && (collapsed?.has(i) ?? false)
     const next = items[i + 1]
     const childLevels = Array.isArray(nextLevel) ? nextLevel : [nextLevel]
-    const hasChildren = next && childLevels.includes(next.level)
+    const hasChildren = next && childLevels.includes(next.level) && !isOtherDocument(i)
     // A book row keys on its member; a course row keys on the page file its
     // 1-based `page` names. `homeworkKeyForTocRow` holds that distinction and
     // the offset, because reading it 0-based resolves a homework row to the
@@ -1021,7 +1062,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
         )}
         {renderCenterButton(h)}
         <span className="toc-title" onClick={h.unbuilt ? undefined : h.nav} dangerouslySetInnerHTML={{ __html: h.title }} />
-        {renderBipartiteBadges(i, h)}
+        {renderBipartiteBadges(i)}
         {renderRowTiming(h)}
         {addition}
         {deckNav && (
@@ -1050,6 +1091,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       )}
       {/* TOC */}
       {items.map((h, i) => {
+        if (isOtherDocument(i) && !isDocumentTitleRow(i)) return null
         if (h.level === 'divider') {
           return (
             <div key={i} className="toc-item toc-divider" onClick={h.nav}>
@@ -1093,7 +1135,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
             <span className="toc-fold-spacer" />
             {renderCenterButton(h)}
             <span className="toc-title" onClick={h.nav} dangerouslySetInnerHTML={{ __html: h.title }} />
-            {renderBipartiteBadges(i, h)}
+            {renderBipartiteBadges(i)}
             {renderRowTiming(h)}
           </div>
         )
@@ -1110,7 +1152,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
             <span className="toc-bipartite-fan-meta">
               {activeBipartite.neighbors.length > 0
                 ? `${activeBipartite.neighbors.length} connected node${activeBipartite.neighbors.length > 1 ? 's' : ''}`
-                : 'Disused / source note'}
+                : `${activeBipartite.notes.length} note${activeBipartite.notes.length > 1 ? 's' : ''}`}
             </span>
           </div>
           <div className="toc-bipartite-fan-scroll">
@@ -1165,7 +1207,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
             {activeBipartite.notes.map(note => (
               <div key={note.id} className="toc-bipartite-note-card" onClick={note.nav}>
                 <div className="toc-bipartite-note-meta">
-                  <span>{activeBipartite.neighbors.length === 0 ? 'Disused rationale / note' : 'Note'}</span>
+                  <span>Note</span>
                   {note.line ? <span>L{note.line}</span> : null}
                   {note.author ? <span>{note.author}</span> : null}
                 </div>
