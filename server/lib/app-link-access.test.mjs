@@ -151,3 +151,22 @@ test('published destination rendering puts exactly one files marker on the real 
   const twice = renderPublishedShell(once, config)
   assert.equal((twice.match(/name="tlda-app-reader"/g) || []).length, 1)
 })
+
+test('the App link opens the app at the place the reader is on the page', async () => {
+  const dom = new JSDOM(`<a href="../../app.html?location=${encodeURIComponent(file)}&course=course">App</a>`, {
+    url: `https://pages.example.test/class/${file}#/sampling`, runScripts: 'outside-only',
+  })
+  dom.window.fetch = async () => new Response('{}', { status: 404 })
+  try {
+    await dom.window.eval(`(${installAppLinkAccess.toString()})(document.querySelector('a'),"files",${readClassroomTokenFrom.toString()})`)
+    const anchor = dom.window.document.querySelector('a')
+    // Reveal moves the page's address as slides change; the link takes it when used.
+    dom.window.location.hash = '#/our-estimator'
+    anchor.addEventListener('click', event => event.preventDefault())
+    anchor.click()
+    const opened = new URL(anchor.href)
+    assert.equal(opened.hash, '#/our-estimator')
+    assert.equal(opened.searchParams.get('location'), file)
+    assert.equal(opened.searchParams.get('course'), 'course')
+  } finally { dom.window.close() }
+})

@@ -24,6 +24,21 @@ import { deckPositionKey, fragmentKeyForSlide, nextSlideAction, prevSlideAction,
  * Mounted for every Classroom page. A page that is not a deck never reports an
  * extent, so this renders nothing for it.
  */
+/**
+ * The slide a page address names: reveal's own forms (`/slide-id`, `/h`,
+ * `/h/v`), as a posted deck's App link carries them, or a bare slide id.
+ */
+function slideAtAnchor(anchor: string | undefined, rects: DeckSlideRect[], ids: string[]): number {
+  if (!anchor) return -1
+  const path = anchor.replace(/^\//, '')
+  const byId = ids.indexOf(decodeURIComponent(path))
+  if (byId >= 0) return byId
+  const address = path.match(/^(\d+)(?:\/(\d+))?$/)
+  if (!address) return -1
+  const h = Number(address[1]), v = Number(address[2] || 0)
+  return rects.findIndex(rect => rect.indexh === h && rect.indexv === v)
+}
+
 export function ClassroomDeckNavigator({ editor, shapeId, anchor, documentKey }: {
   editor: Editor; shapeId: TLShapeId; anchor?: string; documentKey: string
 }) {
@@ -62,7 +77,7 @@ export function ClassroomDeckNavigator({ editor, shapeId, anchor, documentKey }:
         postDeckNavActive(shapeId, true)
         if (!placed.current) {
           placed.current = true
-          const byAnchor = anchor ? ids.indexOf(anchor) : -1
+          const byAnchor = slideAtAnchor(anchor, layout.rects, ids)
           let stored: string | null = null
           try { stored = sessionStorage.getItem(positionKey) } catch { /* private window: start at the top */ }
           const start = byAnchor >= 0 ? byAnchor : resolveInitialSlide(null, stored, layout.rects.length)
@@ -100,6 +115,9 @@ export function ClassroomDeckNavigator({ editor, shapeId, anchor, documentKey }:
       frameWindow()?.postMessage({ type: 'tlda-fragment-goto', indexh: leaving.indexh, indexv: leaving.indexv, current: 0 }, '*')
     setCurrent(index)
     try { sessionStorage.setItem(positionKey, String(index)) } catch { /* resume is a convenience */ }
+    // Reveal's own address form, so the Static link and a copied URL open this slide.
+    const at = deck.ids[index] ? `#/${deck.ids[index]}` : `#/${deck.rects[index].indexh}${deck.rects[index].indexv ? `/${deck.rects[index].indexv}` : ''}`
+    history.replaceState(history.state, '', at)
     show(index, deck.rects, deck, true)
   }
   const advance = () => {

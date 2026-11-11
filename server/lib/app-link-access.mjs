@@ -25,6 +25,13 @@ export function installAppLinkAccess(anchor, mode, readToken) {
   if (course) destination.searchParams.set('course', course)
   anchor.href = destination.href
   if (destination.origin !== location.origin || !['http:', 'https:'].includes(destination.protocol)) return
+  // The app opens where the reader is: the page's own address (a deck's
+  // #/slide, a chapter's #heading) rides on the link at the moment it is used.
+  anchor.addEventListener('click', () => {
+    const here = new URL(anchor.href)
+    here.hash = location.hash
+    anchor.href = here.href
+  })
   let active = null
   let generation = 0
 
