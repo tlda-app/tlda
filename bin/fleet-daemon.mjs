@@ -774,10 +774,10 @@ const sourceSync = createGitSyncManager({
   // chat line about it went to the owner identity nobody was logged in as:
   // "the problem is fucking a complete lack of fucking information".
   // `conflict-held` still tells its own story through the conflict pill.
-  onSyncRefused: ({ project, status, reason, head, revision, workBranch }) => {
+  onSyncRefused: ({ project, status, reason, head, revision, workBranch, actor }) => {
     log.warn(`${project}: ${reason}`)
     sendMsg({
-      type: 'daemon-warning', project, warning: `sync-refused:${status}`, message: reason, head, revision, workBranch,
+      type: 'daemon-warning', project, warning: `sync-refused:${status}`, message: reason, head, revision, workBranch, actor,
       ...(syncRefusalIsCritical(status) ? { severity: 'critical' } : {}),
     })
   },

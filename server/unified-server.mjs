@@ -34,6 +34,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
 import { appLaneAgentIdsFromStore, buildCardRecipients, createUnattributedNotice, workingAgentIdsFromStore } from './lib/build-card-recipients.mjs'
+import { createSyncWarningNotices } from './lib/sync-warning-notices.mjs'
 import { createFigureProseMemory, figureProseChangesInShadow } from './lib/figure-prose-lint.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
 import { fleetSearchLimit } from '../shared/fleet-search-limits.mjs'
@@ -2215,47 +2216,8 @@ const _lastDaemonActivityAt = new Map()  // agentId → timestamp (ms)
 let _lastDaemonPipeTouchAtMs = null
 const _viewingContext = new Map()   // agentId → { doc, page, sourceLine, ... , updatedAt }
 let _lastReaperStatus = null       // latest reaper snapshot from daemon
-const _daemonWarnDedup = new Map() // project + warning → { eventIds, count, lastSeen, baseText }
-const DAEMON_WARN_DEDUP_MS = 5 * 60 * 1000
-
-async function publishSyncWarningEvent({ project, baseText, metadataType, severity, keySuffix = '' }) {
-  const now = Date.now()
-  const metadata = { type: metadataType, docName: project, severity }
-  // A daemon's sync error is the system's, not a person's: the agents working
-  // on the project hear it, and with none working the app lane does. Never an
-  // owner address (Skip, 2026-11-10, chat#10294406-10294410: "Why is anything
-  // getting sent to an owner address?"); wildfire-plos's wrong-branch warning
-  // reached him every half hour for a project nobody had touched.
-  const working = project && fleetStore ? await workingAgentIdsFromStore(fleetStore, project) : []
-  const recipients = working.length ? working : await appLaneAgentIdsFromStore(fleetStore)
-  if (!recipients.length) {
-    console.warn(`[sync-warning] nobody working on ${project || 'this project'} and nobody on call: ${baseText}`)
-    return
-  }
-
-  // One dedup slot per (project, warning), so the ×N counter counts repeats of
-  // the warning however its recipients change.
-  const key = `${project || ''}${keySuffix}`
-  const existing = _daemonWarnDedup.get(key)
-  if (existing && (now - existing.lastSeen) < DAEMON_WARN_DEDUP_MS) {
-    existing.count++
-    existing.lastSeen = now
-    const updatedText = `${existing.baseText} (×${existing.count})`
-    for (const eventId of existing.eventIds) {
-      await fleetStore?.updateEventText(eventId, updatedText)
-      broadcastEvent('event-update', { id: eventId, text: updatedText })
-    }
-    return
-  }
-  const eventIds = []
-  for (const name of recipients) {
-    const to = name.startsWith('fleet:') ? name : (await fleetStore?.findAgent(name))?.id
-    if (!to) continue
-    const event = await fleetStore?.share?.({ type: 'chat', from: 'fleet:tlda', to, text: baseText, metadata })
-    if (event) eventIds.push(event.id)
-  }
-  if (eventIds.length) _daemonWarnDedup.set(key, { eventIds, count: 1, lastSeen: now, baseText })
-}
+const syncWarningNotices = createSyncWarningNotices({ fleetStore, broadcastEvent: (...args) => broadcastEvent(...args) })
+const publishSyncWarningEvent = syncWarningNotices.publish
 
 async function publishAdmissionOutcome({ project, ref, revision, error, stage = null }) {
   // Identity is the revision when one exists, else the explicit known stage —
@@ -2265,8 +2227,8 @@ async function publishAdmissionOutcome({ project, ref, revision, error, stage = 
     // The outcome succeeded: clear only this slot's own refusal alarms,
     // leaving every other slot's standing.
     const prefix = `${project || ''}|admission|${slot}|`
-    for (const key of _daemonWarnDedup.keys()) {
-      if (key.startsWith(prefix)) _daemonWarnDedup.delete(key)
+    for (const key of syncWarningNotices.slots.keys()) {
+      if (key.startsWith(prefix)) syncWarningNotices.slots.delete(key)
     }
     return
   }
@@ -12733,7 +12695,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
   }
 
   if (type === 'daemon-warning') {
-    const { project, message, severity } = msg
+    const { project, message, severity, actor } = msg
     const baseText = project ? `⚠️ daemon sync error on **${project}**: ${message}` : `⚠️ daemon warning: ${message}`
 
     // A refused save is not stored as a mark: readers compute whether saves
@@ -12747,7 +12709,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       }
     }
 
-    await publishSyncWarningEvent({ project, baseText, metadataType: 'daemon_warning', severity: severity || 'warning' })
+    await publishSyncWarningEvent({ project, baseText, metadataType: 'daemon_warning', severity: severity || 'warning', actor: actor || null })
     return
   }
 
@@ -12756,7 +12718,9 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     // Readers compute it, so they are told to ask again.
     const { project } = msg
     if (project) {
-      _daemonWarnDedup.delete(project)
+      for (const key of syncWarningNotices.slots.keys()) {
+        if (key === project || key.startsWith(`${project}|actor:`)) syncWarningNotices.slots.delete(key)
+      }
       emitGlobalEvent('sync-changed', { name: project })
     }
     return

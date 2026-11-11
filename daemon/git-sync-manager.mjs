@@ -13,6 +13,7 @@ import { createSourceTimingLog } from '../shared/source-timing-log.mjs'
 import { createStagedIndexWatcher } from './staged-index-watcher.mjs'
 import { credentialFreeGitUrl, gitHttpInvocation, sourceOperationGitOptions } from '../shared/git-http-credentials.mjs'
 import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
+import { parseActorTrailers } from '../shared/revision-actor-trailers.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
@@ -573,7 +574,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // already uses in bin/fleet-daemon.mjs for the same reason.
     let reportedDropped = null
     let reportedRefusal = null
-    let reportedRefusalAt = 0
+    const refusalsTold = new Map() // signature → when it was last told
     let branchRefusalTimer = null
     let branchRefusalPending = null
     function cancelBranchRefusal() {
@@ -596,6 +597,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
             // Back on its work branch: what the server says can change with
             // no save reaching it, so its readers are told to ask again.
             reportedRefusal = null
+            refusalsTold.clear()
             await noticeSyncChanged()
             if (branchRefusalPending === pending) cancelBranchRefusal()
             return
@@ -633,7 +635,12 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       // A newer refusal owns the condition now; an older branch probe must
       // neither overwrite it nor clear it when that branch later recovers.
       if (result.status !== 'not-on-work-branch') cancelBranchRefusal()
-      const signature = `${result.status || 'unknown'}\n${result.head || ''}\n${result.reason || ''}`
+      // Whose save was refused is on the refused commit itself, as its
+      // Tlda-Actor trailer. It is part of the signature so each saver hears
+      // its own refusal: on 2026-11-10 prec-scribe's 22 refused settles were
+      // deduplicated behind one notice that reached an owner address.
+      const actor = await refusedActor(result.revision)
+      const signature = `${result.status || 'unknown'}\n${result.head || ''}\n${result.reason || ''}\n${actor || ''}`
       // Deduplicated, but not forever. The same refusal, unchanged for half
       // an hour, is a person still losing every save; one message at the
       // start of that is what a 2026-10-20 night of refused deck saves got,
@@ -645,9 +652,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       // deploying the room report: the first refusal (at room load) was told,
       // the person's own save a minute later hit the same refusal, was
       // deduplicated, and the editor stayed at "Syncing...".
-      if (signature === reportedRefusal && now - reportedRefusalAt < syncRefusalReminderMs) return
+      if (now - (refusalsTold.get(signature) ?? -Infinity) < syncRefusalReminderMs) return
       reportedRefusal = signature
-      reportedRefusalAt = now
+      refusalsTold.set(signature, now)
       // A settle refusal overwrites whatever was visible, including a recovery
       // probe's: the visible refusal is no longer the probe's to clear.
       await onSyncRefused({
@@ -658,7 +665,15 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         revision: result.revision || null,
         workBranch: result.workBranch || null,
         reason: describeSyncRefusal({ project: item.project, sourceDir: item.sourceDir, result }),
+        actor,
       })
+    }
+    async function refusedActor(revision) {
+      if (!revision) return null
+      try {
+        const { stdout } = await execFile('git', ['log', '-1', '--format=%B', revision], { cwd: item.sourceDir, encoding: 'utf8', timeout: 10000 })
+        return parseActorTrailers(stdout).actor
+      } catch { return null }
     }
     // Tells the server this checkout's sync state may have changed, so its
     // readers ask again (`daemon-sync-ok`, which carries no state; the server
@@ -743,6 +758,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           cancelBranchRefusal()
           if (result.revision) await publishProjections(item.project, result.revision, { explicitOperation: 'edit' })
           reportedRefusal = null
+          refusalsTold.clear()
           // Nothing pushed, so no admission announces it: a refused checkout
           // that came right without new content (a resolved conflict) ends here.
           if (result.status === 'equal-tree') await noticeSyncChanged()
