@@ -81,37 +81,46 @@ export function rsyncDaemonModuleConfig({ module, path, secretsFile }) {
 }
 
 export function createHandoff({ job, send, cloneImpl = cloneTree, rsyncParent, onCache }) {
+  const publications = new Map()
+
+  function forwardPublication(message, channel, instanceProject, envelope) {
+    // Partial/source-only publications do not contain a complete reusable
+    // render. Only the full publication can replace the compiler cache.
+    if (message.m === 'publishBuildInstance' && !Array.isArray(message.a?.[5])) {
+      publications.set(message.id, { instanceProject, channel })
+    }
+    send(envelope)
+  }
+
+  function fromServer(message, channel) {
+    const publication = message.t === 'rpc-result' ? publications.get(message.id) : null
+    if (publication) {
+      publications.delete(message.id)
+      if (message.ok === true && message.result?.published === true) {
+        // The server has verified publication. Cache before releasing the
+        // worker, which removes its instance when it receives this reply.
+        // Superseded, refused and failed publications leave the old cache alone.
+        try { onCache?.(publication.instanceProject) } catch (error) {
+          // Publication already succeeded. A failed cache cannot undo it;
+          // cacheFromInstance invalidates its marker before replacing bytes.
+          console.error(`[build-executor] ${job.name}: could not cache the published tree: ${error.message}`)
+        }
+      }
+    }
+    const replyChannel = publication?.channel || channel
+    replyChannel?.send?.(message)
+  }
+
   // Async because the clone is: the executor's loop relays heartbeats and
   // RPCs while a staging runs, and a synchronous tree copy there is the same
   // stall the server's sync guard refuses. Messages without an instance pass
   // through before the first await, so the common path neither waits nor
   // reorders.
-  return async function handleWorkerMessage(message, channel) {
+  async function fromWorker(message, channel) {
     const indices = EXECUTOR_PATH_ARGUMENTS[message.m]
     if (message.t === 'rpc' && indices) {
       const instanceProject = (message.a || [])[indices[0]]
       if (instanceProject && existsSync(instanceProject) && statSync(instanceProject).isDirectory()) {
-        if (message.m === 'publishBuildInstance') {
-          // Per-unit publishes (partial replacedItems, the queue's
-          // `['output', 'build.log']`) skip the cache write: the cache primes
-          // future builds from finished trees, and a mid-queue tree would be
-          // superseded by the final publish minutes later. Copying a gigabyte
-          // tree per unit buys nothing; the final full publish caches as it
-          // always has. The args shape is the RPC's own:
-          // [name, sourceRevision, acceptSeq, instanceProject, reports,
-          // replacedItems].
-          const replacedItems = (message.a || [])[5]
-          if (!Array.isArray(replacedItems)) {
-            try { onCache?.(instanceProject) } catch (error) {
-              // Swallowed deliberately, and the build is why: this is a CACHE
-              // write standing between a finished render and the publish RPC
-              // that carries it home. (Moved here verbatim from
-              // bin/build-executor.mjs; the marker-written-last argument there
-              // is why a failure here cannot leave a wrong cache behind.)
-              console.error(`[build-executor] ${job.name}: could not cache the produced tree: ${error.message}`)
-            }
-          }
-        }
         if (job.stagePath) {
           try {
             const started = Date.now()
@@ -127,7 +136,7 @@ export function createHandoff({ job, send, cloneImpl = cloneTree, rsyncParent, o
             channel.send({ t: 'rpc-result', id: message.id, ok: false, error: `executor could not stage the build instance: ${error.message}` })
             return { workerChannel: channel }
           }
-          send({ ...message, staged: true })
+          forwardPublication(message, channel, instanceProject, { ...message, staged: true })
           return { workerChannel: channel }
         }
         let name
@@ -140,11 +149,12 @@ export function createHandoff({ job, send, cloneImpl = cloneTree, rsyncParent, o
           channel.send({ t: 'rpc-result', id: message.id, ok: false, error: error.message })
           return { workerChannel: channel }
         }
-        send({ ...message, instance: { name } })
+        forwardPublication(message, channel, instanceProject, { ...message, instance: { name } })
         return { workerChannel: channel }
       }
     }
     send(message)
     return { workerChannel: channel }
   }
+  return { fromWorker, fromServer }
 }

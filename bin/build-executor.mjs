@@ -320,12 +320,9 @@ function reconcileCache(projectWorkspace, publishedHead) {
 /**
  * Take the tree this build produced into the workspace cache.
  *
- * Done while the publish RPC is in flight rather than after it, because the
- * worker removes its instance as soon as the RPC settles. Caching a tree whose
- * publication then fails is harmless: the published head will not be this
- * revision, so `reconcileCache` discards it on the next build. That is the
- * whole reason the cache is keyed on the published head rather than on what
- * this executor believes it did.
+ * Done after the server confirms publication, before its reply releases the
+ * worker to remove its instance. A superseded build never enters this path:
+ * it must not displace the cache that belongs to the published revision.
  */
 function cacheFromInstance(projectWorkspace, instanceProject, revision) {
   // Invalidate before replacing any bytes. A failed copy (for example ENOSPC)
@@ -490,12 +487,13 @@ function handleJob(socket, frame) {
     // How this build's instance crosses to the server — cloned into the
     // server-named staging when co-located, pulled over rsync otherwise.
     // One function, tested, rather than inline branches that can drift.
-    const handleWorkerMessage = createHandoff({
+    const handoff = createHandoff({
       job,
       send,
       rsyncParent: RSYNC_PARENT,
       onCache: instanceProject => cacheFromInstance(projectWorkspace, instanceProject, job.sourceRevision),
     })
+    socket.handoff = handoff
     // Small interactive builds may start at the utility rung instead of
     // background — full render speed with background etiquette (measured
     // 2026-10-07: utility 3.0–3.6s vs background 10.5–15.3s, same render).
@@ -524,7 +522,7 @@ function handleJob(socket, frame) {
           // the bug-shaped remainder, which must still not leave the worker
           // to its own deadline.
           socket.workerChannel = channel
-          handleWorkerMessage(message, channel).catch(error => {
+          handoff.fromWorker(message, channel).catch(error => {
             // Answered on this message's own worker channel, like the
             // handoff's known failures: the server drops executor-sent
             // rpc-results, so the socket is a black hole with a 240s
@@ -596,9 +594,9 @@ wss.on('connection', socket => {
       if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ t: 'priority-result', id: frame.id, outcome }))
       return
     }
-    // Everything else is the server answering the worker, and it goes straight
-    // through: this end is a wire, not a participant in the protocol.
-    socket.workerChannel?.send?.(frame)
+    // Publication replies update the reusable cache only after the server
+    // confirms success and before the worker can remove the produced instance.
+    socket.handoff?.fromServer(frame, socket.workerChannel)
   })
   socket.on('close', () => {
     // A server that went away leaves a render running for nothing. Killing the

@@ -20,7 +20,7 @@ test('a co-located job clones the instance into the server-named staging', async
   try {
     const sent = []
     const stagePath = join(root, 'staging')
-    const handle = createHandoff({
+    const { fromWorker: handle } = createHandoff({
       job: { name: 'course', stagePath },
       send: payload => sent.push(payload),
       rsyncParent: join(root, 'module'),
@@ -48,7 +48,7 @@ test('a failed clone answers the RPC as a failure, never as staged', async () =>
     const originalError = console.error
     console.error = message => errors.push(String(message))
     try {
-      const handle = createHandoff({
+      const { fromWorker: handle } = createHandoff({
         job: { name: 'course', stagePath: join(root, 'staging') },
         send: payload => sent.push(payload),
         rsyncParent: join(root, 'module'),
@@ -82,7 +82,7 @@ test('a network job answers the instance rsync address', async () => {
     mkdirSync(join(instance, 'output'), { recursive: true })
     writeFileSync(join(instance, 'output', 'page.html'), '<p>rendered</p>')
     const sent = []
-    const handle = createHandoff({
+    const { fromWorker: handle } = createHandoff({
       job: { name: 'course' },
       send: payload => sent.push(payload),
       rsyncParent: module,
@@ -105,7 +105,7 @@ test('an instance outside the rsync module fails the RPC, never the address', as
     const originalError = console.error
     console.error = message => errors.push(String(message))
     try {
-      const handle = createHandoff({
+      const { fromWorker: handle } = createHandoff({
         job: { name: 'course' },
         send: payload => sent.push(payload),
         rsyncParent: join(root, 'module'),
@@ -136,28 +136,34 @@ test('rsync addresses are module-relative and escape-free', () => {
   assert.throws(() => rsyncInstanceName(null, '/mod/a'), /serves no rsync module/)
 })
 
-test('a cache failure does not fail the handoff', async () => {
+test('a cache failure does not change the successful publication reply', async () => {
   const { root, instance } = instanceTree()
   try {
     const sent = []
+    const replies = []
     const errors = []
     const originalError = console.error
     console.error = message => errors.push(String(message))
     try {
-      const handle = createHandoff({
+      const { fromWorker: handle, fromServer } = createHandoff({
         job: { name: 'course', stagePath: join(root, 'staging') },
         send: payload => sent.push(payload),
         rsyncParent: join(root, 'module'),
         onCache: () => { throw new Error('cache disk gone') },
       })
-      await handle({ t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'rev', 1, instance, []] }, 'channel')
+      const channel = { send: reply => replies.push(reply) }
+      await handle({ t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'rev', 1, instance, []] }, channel)
+      assert.deepEqual(errors, [], 'no cache write before the publication decision')
+      const reply = { t: 'rpc-result', id: 7, ok: true, result: { published: true } }
+      fromServer(reply, channel)
+      assert.deepEqual(replies, [reply])
     } finally {
       console.error = originalError
     }
     assert.equal(sent.length, 1)
     assert.equal(sent[0].staged, true)
     assert.equal(errors.length, 1)
-    assert.match(errors[0], /could not cache the produced tree/)
+    assert.match(errors[0], /could not cache the published tree/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -165,7 +171,7 @@ test('a cache failure does not fail the handoff', async () => {
 
 test('messages without an instance pass through untouched', async () => {
   const sent = []
-  const handle = createHandoff({
+  const { fromWorker: handle } = createHandoff({
     job: { name: 'course', stagePath: '/nonexistent' },
     send: payload => sent.push(payload),
     rsyncParent: '/nonexistent-module',
@@ -178,9 +184,75 @@ test('messages without an instance pass through untouched', async () => {
   assert.deepEqual(sent[1], nullInstance)
 })
 
+test('a superseded build after a winner leaves the published cache bytes in place', async () => {
+  const { root, instance } = instanceTree()
+  try {
+    const cache = join(root, 'cache.html')
+    writeFileSync(cache, 'previous published page')
+    const rejected = join(root, 'rejected', 'project')
+    mkdirSync(join(rejected, 'output'), { recursive: true })
+    writeFileSync(join(rejected, 'output', 'page.html'), 'superseded page')
+    const sent = []
+    const replies = []
+    const onCache = source => writeFileSync(cache, readFileSync(join(source, 'output', 'page.html')))
+    const makeHandoff = stage => createHandoff({
+      job: { name: 'course', stagePath: join(root, stage) },
+      send: envelope => sent.push(envelope), onCache,
+    })
+    const winner = makeHandoff('winner-stage')
+    const loser = makeHandoff('loser-stage')
+    const winnerChannel = { send: reply => {
+      // Positive control: success must cache, and must do so before the worker
+      // receives the acknowledgment that lets it remove its private instance.
+      assert.equal(readFileSync(cache, 'utf8'), '<p>rendered</p>')
+      rmSync(instance, { recursive: true, force: true })
+      replies.push(reply)
+    } }
+    const loserChannel = { send: reply => replies.push(reply) }
+    await winner.fromWorker({ t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'new', 2, instance, []] }, winnerChannel)
+    await loser.fromWorker({ t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'old', 1, rejected, []] }, loserChannel)
+    assert.equal(readFileSync(cache, 'utf8'), 'previous published page')
+    assert.equal(sent.length, 2)
+    winner.fromServer({ t: 'rpc-result', id: 7, ok: true, result: { published: true } })
+    loser.fromServer({ t: 'rpc-result', id: 7, ok: true, result: { published: false, superseded: true } })
+    assert.equal(readFileSync(cache, 'utf8'), '<p>rendered</p>')
+    assert.equal(replies.length, 2)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('failed, refused and partial publication replies never write the cache', async () => {
+  const { root, instance } = instanceTree()
+  try {
+    let writes = 0
+    const replies = []
+    const channel = { send: reply => replies.push(reply) }
+    const handoff = createHandoff({
+      job: { name: 'course', stagePath: join(root, 'staging') },
+      send: () => {}, onCache: () => { writes += 1 },
+    })
+    const outcomes = [
+      { ok: false, error: 'publication failed' },
+      { ok: true, result: { published: false, refused: true } },
+      { ok: true, result: { published: true }, partial: true },
+    ]
+    for (const [id, outcome] of outcomes.entries()) {
+      await handoff.fromWorker({ t: 'rpc', id, m: 'publishBuildInstance',
+        a: ['course', 'revision', 1, instance, [], outcome.partial ? ['source'] : null] }, channel)
+      const { partial, ...result } = outcome
+      handoff.fromServer({ t: 'rpc-result', id, ...result }, channel)
+    }
+    assert.equal(writes, 0)
+    assert.equal(replies.length, outcomes.length)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('a failure done envelope keeps its diagnostics acknowledgment across the handoff', async () => {
   const sent = []
-  const handle = createHandoff({
+  const { fromWorker: handle } = createHandoff({
     job: { name: 'course', stagePath: '/nonexistent' },
     send: payload => sent.push(payload),
     rsyncParent: '/nonexistent-module',
