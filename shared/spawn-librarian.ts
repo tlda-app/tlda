@@ -129,6 +129,7 @@ export function raiseSpawnBounceItem(
 interface PendingWaiter {
   resolve: (result: SpawnResult) => void
   timer: ReturnType<typeof setTimeout>
+  pastDeadline: boolean
 }
 
 interface DeliveryWait {
@@ -146,8 +147,8 @@ export interface SpawnLibrarianOptions {
   onLateLogin?: (agent: AgentRecord) => void
 }
 
-// TTL for the timed-out-id set: if an agent logs in this long after the deadline
-// it's far enough past the spawn context that no notification is useful.
+// How long past the login deadline a launch is still waited for, and how long
+// a login after that is still reported as late.
 const LATE_LOGIN_TTL_MS = 5 * 60_000
 
 export class SpawnLibrarian {
@@ -176,7 +177,13 @@ export class SpawnLibrarian {
     this.onLateLogin = opts.onLateLogin
   }
 
-  awaitLogin(input: { id: string; name: string; spec?: SpawnSpec }): Promise<SpawnResult> {
+  // Resolves when the agent logs in, or with a real failure (`failPending`).
+  // The login deadline is not a failure (Skip, 7/22: "A timeout is not a
+  // failure"): when it passes, `onDeadline` runs and the wait goes on, so a
+  // launch that is slow under load (Muse at load 33 took 92 s to reach
+  // login, 2026-11-11) still completes its mint. Only a launch that has not
+  // logged in LATE_LOGIN_TTL_MS after the deadline resolves login-timeout.
+  awaitLogin(input: { id: string; name: string; spec?: SpawnSpec; onDeadline?: () => void }): Promise<SpawnResult> {
     const startedAt = this.now()
     const pending: PendingSpawn = {
       id: input.id,
@@ -187,13 +194,20 @@ export class SpawnLibrarian {
     }
     this.pendingSpawns.upsert(pending)
     return new Promise((resolve) => {
-      const timer = this.setTimer(() => {
+      const giveUp = () => {
         this.waiters.delete(input.id)
-        this.pendingSpawns.remove(input.id)
         this.timedOutIds.set(input.id, this.now())
         resolve({ ok: false, reason: 'login-timeout' })
+      }
+      const timer = this.setTimer(() => {
+        const waiter = this.waiters.get(input.id)
+        if (!waiter) return
+        this.pendingSpawns.remove(input.id)
+        waiter.pastDeadline = true
+        waiter.timer = this.setTimer(giveUp, LATE_LOGIN_TTL_MS)
+        input.onDeadline?.()
       }, this.loginDeadlineMs)
-      this.waiters.set(input.id, { resolve, timer })
+      this.waiters.set(input.id, { resolve, timer, pastDeadline: false })
     })
   }
 
@@ -203,6 +217,7 @@ export class SpawnLibrarian {
       this.clearTimer(waiter.timer)
       this.waiters.delete(agent.id)
       this.pendingSpawns.remove(agent.id)
+      if (waiter.pastDeadline) this.onLateLogin?.(agent)
       waiter.resolve({ ok: true, agent })
       return
     }

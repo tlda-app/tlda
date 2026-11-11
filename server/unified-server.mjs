@@ -3136,7 +3136,14 @@ async function performSpawnRelay(caller, msg) {
     },
   })
   const readiness = pendingAgentId
-    ? spawnLibrarian.awaitLogin({ id: pendingAgentId, name: spawnName, spec: requestedSpec })
+    ? spawnLibrarian.awaitLogin({
+      id: pendingAgentId,
+      name: spawnName,
+      spec: requestedSpec,
+      // Past the deadline the owner hears that it has not answered yet; the
+      // mint keeps waiting and completes if it logs in.
+      onDeadline: () => deliverSpawnNoAnswer(mailbox, { reason: 'login-timeout', label: spawnName, agentId: pendingAgentId }),
+    })
     : null
   // What the agent will actually run as, not what the caller asked for.
   //
@@ -3411,10 +3418,7 @@ async function performSpawnRelay(caller, msg) {
         ready = await readiness
         if (!ready.ok) {
           const settled = mailboxLibrarian.fail(mailbox.id, ready.reason, ready)
-          if (settled) {
-            deliverSpawnMailboxCompletion(settled, 'failed', { ...ready, error: ready.reason })
-            deliverSpawnNoAnswer(settled, { ...ready, label: spawnName, agentId: pendingAgentId || targetAgentId || null })
-          }
+          if (settled) deliverSpawnMailboxCompletion(settled, 'failed', { ...ready, error: ready.reason })
           return
         }
       }
