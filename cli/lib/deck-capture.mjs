@@ -50,10 +50,10 @@
  * are deleted so uncaptured states cannot masquerade as captured.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { readSlideMarks as readMarksInSection } from '../../shared/slide-marks.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = join(HERE, '..', '..')
@@ -161,158 +161,15 @@ export async function laySlideOverlays(page, { deckPaths, overlays, defs }) {
   }, { deckPaths, overlays, defs })
 }
 
-/**
- * What each laid-over mark on a slide touches, read in the deck frame where
- * the slide is laid out: its gesture, the words under it (for a horizontal
- * line, whether it underlines or strikes through them), and its box in the
- * slide's authored px.
- */
+/** The marks laid over a slide, read in the deck frame (shared/slide-marks.mjs). */
 export async function readSlideMarks(page, { deckPaths, slideId }) {
   const frame = page.frames().find(f => isDeckDocument(f.url(), deckPaths))
   if (!frame) return []
-  return frame.evaluate((slideId) => {
-    const section = (slideId && document.getElementById(slideId)) || window.Reveal?.getCurrentSlide?.()
-    if (!section) return []
-    const marks = [...section.querySelectorAll(':scope > svg.tlda-annotation-overlay g.tlda-mark')]
-    if (!marks.length) return []
-    const words = []
-    const walker = document.createTreeWalker(section, NodeFilter.SHOW_TEXT, {
-      // KaTeX and MathJax keep a hidden MathML copy of each formula; read the
-      // visible one only, or every symbol is read twice.
-      acceptNode: n => (!n.nodeValue.trim() || n.parentElement?.closest('svg.tlda-annotation-overlay, script, style, .katex-mathml, mjx-assistive-mml, .MJX_Assistive_MathML'))
-        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
-    })
-    const range = document.createRange()
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      const re = /\S+/g
-      let m
-      while ((m = re.exec(n.nodeValue))) {
-        range.setStart(n, m.index)
-        range.setEnd(n, m.index + m[0].length)
-        const r = range.getBoundingClientRect()
-        if (r.width && r.height) words.push({ text: m[0], left: r.left, right: r.right, top: r.top, bottom: r.bottom })
-      }
-    }
-    const sr = section.getBoundingClientRect()
-    const scale = section.offsetWidth ? sr.width / section.offsetWidth : 1
-    const figures = [...section.querySelectorAll('img, svg, canvas, video, iframe')]
-      .filter(el => !el.closest('svg.tlda-annotation-overlay') && !(el.tagName.toLowerCase() === 'svg' && el.parentElement?.closest('svg')))
-      .map(el => ({ el, r: el.getBoundingClientRect() }))
-      .filter(f => f.r.width > 40 * scale && f.r.height > 40 * scale)
-    return marks.map(g => {
-      const box = g.getBoundingClientRect()
-      const base = { id: g.dataset.mark, kind: g.dataset.kind, color: g.dataset.color, ...(g.dataset.written ? { written: g.dataset.written } : {}) }
-      if (!box.width && !box.height) return { ...base, gesture: g.dataset.gesture, empty: true, words: '' }
-      let gesture = g.dataset.gesture
-      let hit
-      if (gesture === 'horizontal line') {
-        const y = (box.top + box.bottom) / 2
-        const over = words.filter(w => w.right > box.left && w.left < box.right)
-        const through = over.filter(w => y > w.top + (w.bottom - w.top) * 0.3 && y < w.bottom - (w.bottom - w.top) * 0.2)
-        const under = over.filter(w => y >= w.bottom - (w.bottom - w.top) * 0.2 && y < w.bottom + 30 * scale)
-        if (through.length && through.length >= under.length) { hit = through; gesture = 'strikes through' }
-        else if (under.length) { hit = under; gesture = 'underlines' }
-        else hit = []
-      } else {
-        const pad = 6 * scale
-        hit = words.filter(w => w.right > box.left - pad && w.left < box.right + pad && w.bottom > box.top - pad && w.top < box.bottom + pad)
-      }
-      const onFigures = figures
-        .map((f, i) => ({ i, f }))
-        .filter(({ f }) => f.r.right > box.left && f.r.left < box.right && f.r.bottom > box.top && f.r.top < box.bottom)
-        .map(({ i, f }) => `figure ${i + 1} of ${figures.length}${f.el.getAttribute('alt') ? ` (${f.el.getAttribute('alt').slice(0, 60)})` : ''}`)
-      return {
-        ...base,
-        gesture,
-        words: hit.map(w => w.text).join(' ').slice(0, 160),
-        ...(onFigures.length ? { figures: onFigures } : {}),
-        box: {
-          x: Math.round((box.left - sr.left) / scale), y: Math.round((box.top - sr.top) / scale),
-          w: Math.round(box.width / scale), h: Math.round(box.height / scale),
-        },
-      }
-    })
-  }, slideId)
-}
-
-/**
- * How many capture browsers may run on this box at once. Every agent's
- * reader spawns this runner, so the limit lives here, box-wide. Measured on
- * the Mini, 2026-11-10 22:29: four runners at once put the load average at
- * 43 on 10 cores, and their clones missed the walk's 10 s fragment answers
- * (slide 19 of nsw-identification-nov03, "timed out waiting for
- * tlda-fragment-state"). Two run; the rest wait in arrival order.
- */
-export const CAPTURE_SLOTS = Math.max(1, Number(process.env.TLDA_CAPTURE_SLOTS) || 2)
-
-/**
- * Inside the capture artifacts root, which every agent's fence lets it write
- * (agent-launch/fence.mjs grants <config>/deck-capture-artifacts/**). The
- * first home, ~/.config/tlda/deck-capture-slots, was outside it, so a fenced
- * agent's view failed with EPERM on mkdir (2026-11-10, nsw-calc-argon and
- * nsw-geometry-astra). Resolved the way the fence and the reader resolve the
- * config directory, so all three name the same place.
- */
-export function captureSlotDir(env = process.env) {
-  const configDir = resolve(process.cwd(), env.TLDA_CONFIG_DIR || join(homedir(), '.config', 'tlda'))
-  return join(configDir, 'deck-capture-artifacts', 'slots')
-}
-
-function pidAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (e) {
-    return e.code === 'EPERM'
-  }
-}
-
-/**
- * Wait for a box-wide capture slot. A ticket in the queue directory holds
- * this run's place (arrival time, pid); the first `slots` live tickets may
- * take a slot lock. `onQueue(position)` hears each change of place, 1 being
- * next. Resolves to { release, waitedMs }.
- */
-export async function waitForCaptureSlot({ dir = captureSlotDir(), slots = CAPTURE_SLOTS, onQueue = () => {}, pollMs = 1000 } = {}) {
-  const { default: lockfile } = await import('proper-lockfile')
-  const queue = join(dir, 'queue')
-  mkdirSync(queue, { recursive: true })
-  const startedAt = Date.now()
-  const ticket = `${String(startedAt).padStart(15, '0')}-${process.pid}`
-  writeFileSync(join(queue, ticket), '')
-  let lastPosition = null
-  try {
-    for (;;) {
-      const live = readdirSync(queue).sort().filter(name => {
-        if (pidAlive(Number(name.split('-')[1]))) return true
-        rmSync(join(queue, name), { force: true })
-        return false
-      })
-      const rank = live.indexOf(ticket)
-      if (rank >= 0 && rank < slots) {
-        for (let i = 0; i < slots; i++) {
-          const slot = join(dir, `slot-${i}`)
-          if (!existsSync(slot)) writeFileSync(slot, '')
-          try {
-            const release = await lockfile.lock(slot, { stale: 30000, update: 10000, realpath: false })
-            rmSync(join(queue, ticket), { force: true })
-            return { release, waitedMs: Date.now() - startedAt }
-          } catch {
-            // Held by a running capture; try the next slot.
-          }
-        }
-      }
-      const position = Math.max(1, rank - slots + 2)
-      if (position !== lastPosition) {
-        lastPosition = position
-        onQueue(position)
-      }
-      await new Promise(resolve => setTimeout(resolve, pollMs))
-    }
-  } catch (e) {
-    rmSync(join(queue, ticket), { force: true })
-    throw e
-  }
+  const id = JSON.stringify(slideId || '')
+  return frame.evaluate(`(() => {
+    const section = (${id} && document.getElementById(${id})) || window.Reveal?.getCurrentSlide?.()
+    return section ? (${readMarksInSection.toString()})(section) : []
+  })()`)
 }
 
 function arg(name, def = null) {
@@ -425,13 +282,6 @@ async function main() {
     return { slideIndex, indexh: slide.indexh, indexv: slide.indexv, id: slide.id }
   })
 
-  // One of the box's capture slots, before any browser starts. The queue
-  // position goes to stderr, where the reader passes it to the caller.
-  const slot = await waitForCaptureSlot({
-    onQueue: position => process.stderr.write(`[deck-capture] queued: position ${position} for one of ${CAPTURE_SLOTS} capture slots on this box\n`),
-  })
-  if (slot.waitedMs > 1000) process.stderr.write(`[deck-capture] slot taken after ${Math.round(slot.waitedMs / 1000)} s in the queue\n`)
-
   // Lazy browser: nothing above this line touches playwright.
   const { chromium } = await import('playwright')
   const VIEWPORT = { w: viewportW, h: viewportH }
@@ -441,11 +291,6 @@ async function main() {
       await browser.close()
     } catch {
       // Best-effort teardown on the way out; the exit code carries the outcome.
-    }
-    try {
-      await slot.release()
-    } catch {
-      // A lock already gone (stale-reclaimed) frees nothing more.
     }
     process.exit(code)
   }

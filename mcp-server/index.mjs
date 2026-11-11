@@ -18,7 +18,6 @@ import {
   initFleet,
   noteClientListedTools,
   noteClientRequest,
-  noteToActiveAgent,
   operationMailboxStartedResult,
   setAgentPreambleDoc,
   startOperationMailbox,
@@ -69,7 +68,6 @@ import { uploadBufferToServer, uploadFileToServer } from '../shared/chat-file-pr
 import { sha256Buffer } from '../shared/inbox-reference-materialization.mjs'
 import { startViewPreparation } from './lib/view-result.mjs'
 import { createDocumentReader } from './lib/document-reader.mjs'
-import { findDeckStripPage } from './lib/deck-annotation-overlay.mjs'
 import { SOURCE_TOOL, VIEW_TOOL } from './lib/document-tools.mjs'
 import { withOutputOption, withToolOutput } from './lib/tool-output.mjs'
 import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
@@ -2032,7 +2030,7 @@ const listTools = () => ({
   tools: [
     {
       name: 'screenshot',
-      description: 'Capture an image of part of the document viewer: the current document viewport, an annotation region (via screenshotRef from a chat message attachment), requested shapes, or explicit canvas bounds. This does not capture the user\'s screen or browser UI. A shapeId or shapeIds naming marks on a deck returns their slides with the marks drawn on them, as `view` with `annotations` does.',
+      description: 'Capture an image of part of the document viewer: the current document viewport, an annotation region (via screenshotRef from a chat message attachment), requested shapes, or explicit canvas bounds. This does not capture the user\'s screen or browser UI. It cannot draw a slide deck\'s slides; on a deck it refuses and names the `view` call that draws them with their marks.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -2548,7 +2546,7 @@ const TOOLS_NEEDING_BUILD = new Set([
 
 const documentReader = createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   configDir: CONFIG_DIR, environment: getActiveEnvName, projectRoot: INVOKED_PROJECT_ROOT,
-  correlateMetadataRequests: true, noteToCaller: noteToActiveAgent });
+  correlateMetadataRequests: true });
 const { resolveDeckForRead } = documentReader;
 
 server.setRequestHandler(CallToolRequestSchema, (request) => {
@@ -2596,50 +2594,6 @@ const handleToolWithOutput = withToolOutput(async (request) => {
     const projectName = args?.project;
     if (!projectName) {
       return { content: [{ type: 'text', text: 'Missing project parameter' }], isError: true };
-    }
-
-    // A mark on a deck is captured with its slide. The canvas screenshot below
-    // cannot draw a deck's slides (they are an iframe, which the canvas export
-    // leaves blank), and a shapeId does not frame it, so on 2026-11-10 every
-    // screenshot of Skip's class-time pen strokes came back solid white. The
-    // view capture draws the slide and the marks on it.
-    const requestedMarks = [args?.shapeId, ...(Array.isArray(args?.shapeIds) ? args.shapeIds : [])].filter(Boolean);
-    if (requestedMarks.length) {
-      let deckView = null;
-      try {
-        const records = await fetchShapes(projectName);
-        const resolved = await resolveDeckForRead(projectName).catch(() => null);
-        const page = resolved && findDeckStripPage(records, resolved.deckFile);
-        if (page) {
-          const stride = resolved.width * 1.5;
-          const indexById = new Map(resolved.slides.filter(sl => sl.id).map(sl => [sl.id, sl.index]));
-          const slideNumbers = new Set();
-          for (const id of requestedMarks) {
-            const mark = records.find(r => r.id === (String(id).startsWith('shape:') ? id : `shape:${id}`));
-            if (!mark) continue;
-            const stamp = mark.meta?.deckSlide;
-            const index = stamp?.id && indexById.has(stamp.id) ? indexById.get(stamp.id)
-              : Number.isInteger(stamp?.n) ? stamp.n - 1
-              : Math.floor((mark.x - page.x) / stride);
-            if (resolved.slides.some(sl => sl.index === index)) slideNumbers.add(index + 1);
-          }
-          if (slideNumbers.size) deckView = { project: projectName, range: [...slideNumbers].sort((a, b) => a - b).join(','), annotations: true };
-        }
-      } catch (e) {
-        process.stderr.write(`[mcp] screenshot deck-mark lookup failed, using the viewer capture: ${e.message}\n`);
-      }
-      if (deckView) {
-        const callerAgentId = activeAgentId() || process.env.FLEET_ID || null;
-        return startViewPreparation({ args: deckView, scope: { threadId, env: getActiveEnvName() },
-          start: () => startOperationMailbox('document-view', { label: projectName, project: projectName }, { timeoutMs: 15 * 60_000 }),
-          receipt: mailbox => operationMailboxStartedResult(mailbox, {
-            extra: `The requested marks are on a deck, so this is a view of their slides with the marks drawn on them: ${JSON.stringify(deckView)}. Completion includes the images; no repeat call is needed.`,
-          }),
-          prepare: () => documentReader.runView({ ...deckView, agentId: callerAgentId }),
-          upload: (bytes, filename) => uploadBufferToServer(bytes, filename, getFleetServerUrl()),
-          deliver: deliverOperationMailboxCompletion,
-        });
-      }
     }
 
     // The canvas export cannot draw a deck's slides: they are an iframe, which

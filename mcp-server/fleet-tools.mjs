@@ -1476,12 +1476,6 @@ function postMessage(to, from, text, metadata) {
   });
 }
 
-/** A note from a running operation to the agent that started it, in its own chat. */
-export function noteToActiveAgent(text) {
-  const me = activeAgentId();
-  if (me) postMessage(me, me, text, {});
-}
-
 export function startOperationMailbox(kind, meta = {}, options = {}) {
   return createOperationMailbox(activeAgentId(), kind, meta, options);
 }

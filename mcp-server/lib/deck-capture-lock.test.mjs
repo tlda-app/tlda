@@ -47,3 +47,42 @@ test('a capture of the same deck build that gives up says who holds the lock', a
   release()
   await holding
 })
+
+// Nov 10, 10:29 PM: four headless runners at once put the Mini's load at 43
+// on 10 cores and their clones missed the walk's fragment answers.
+test('the headless runner slots let two captures run and make a third wait', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'capture-lock-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let running = 0
+  let most = 0
+  const run = () => withDeckCaptureLock(dir, async () => {
+    running++
+    most = Math.max(most, running)
+    await sleep(600)
+    running--
+  }, { key: 'runner', slots: 2 })
+  await Promise.all([run(), run(), run()])
+  assert.equal(most, 2)
+})
+
+test('a runner that waits out every slot names each holder', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'capture-lock-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  const holders = [1, 2].map(n => withDeckCaptureLock(dir, () => held, {
+    key: 'runner', slots: 2, owner: { agent: `fleet:holder-${n}`, project: 'nsw-precision-nov05', slides: String(n) },
+  }))
+  await sleep(300)
+  await assert.rejects(
+    withDeckCaptureLock(dir, async () => {}, { key: 'runner', slots: 2, waitMs: 1500 }),
+    err => {
+      assert.match(err.message, /All 2 headless capture slots on this box were still held after waiting \d+ s/)
+      assert.match(err.message, /fleet:holder-1 \(pid \d+\) capturing nsw-precision-nov05 slides 1/)
+      assert.match(err.message, /fleet:holder-2 \(pid \d+\) capturing nsw-precision-nov05 slides 2/)
+      return true
+    },
+  )
+  release()
+  await Promise.all(holders)
+})

@@ -78,12 +78,9 @@ test('each captured frame lists its marks: what, on which words or figure, where
   assert.equal(marksText(undefined), '')
 })
 
-test('a capture drawn in a person\'s browser is never reused as a runner capture', async () => {
+test('a capture drawn in a person\'s browser serves a runner call for the same bytes', async () => {
   const { findReusableCapture } = await import('./deck-capture.mjs')
-  const base = { project: 'p', deckFile: 'd', sourceFile: 's', deckBytes: 'b', bridgeSha: 'br', walkVersion: 13, runnerSha: 'r', sourceRevision: 'x', buildId: 'y', capture: { viewportW: 1400, viewportH: 6200, dsf: 1 } }
-  const legacyViewer = { identity: base, manifest: { assetBytes: { scope: 'viewer-window-clone' }, states: [] } }
-  assert.equal(findReusableCapture({ captures: { a: legacyViewer } }, base), null)
-  assert.equal(identitySatisfies({ ...base, renderer: 'viewer' }, base), false)
-  const runner = { identity: base, manifest: { assetBytes: { scope: 'page' }, states: [] } }
-  assert.equal(findReusableCapture({ captures: { a: legacyViewer, b: runner } }, base), runner)
+  const base = { project: 'p', deckFile: 'd', sourceFile: 's', deckBytes: 'b', bridgeSha: 'br', walkVersion: 14, runnerSha: 'r', sourceRevision: 'x', buildId: 'y', capture: { viewportW: 1400, viewportH: 6200, dsf: 1 } }
+  const viewer = { identity: base, manifest: { assetBytes: { scope: 'viewer-window-clone' }, states: [] } }
+  assert.equal(findReusableCapture({ captures: { a: viewer } }, base), viewer)
 })

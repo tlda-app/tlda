@@ -34,7 +34,7 @@ test('the deck bridge lays marks only for its parent in a capture clone, and nev
   const listener = script.slice(script.indexOf("event.data.type !== 'tlda-lay-overlay'"))
   assert.match(listener.slice(0, 600), /event\.source !== window\.parent/)
   assert.match(listener.slice(0, 600), /captureHold/)
-  const lay = script.slice(script.indexOf('function tldaLayOverlay('), script.indexOf('function tldaReadSlideMarks('))
+  const lay = script.slice(script.indexOf('function tldaLayOverlay('), script.indexOf('var tldaReadSlideMarks ='))
   assert.doesNotMatch(lay, /innerHTML/)
   assert.match(lay, /DOMParser/)
   assert.match(script, /TLDA_OVERLAY_ELEMENTS = \["defs"/)

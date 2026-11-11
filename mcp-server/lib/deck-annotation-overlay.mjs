@@ -2,7 +2,7 @@
 //
 // A deck sits on the canvas as one page shape holding the presentation strip:
 // slides side by side, each `width` authored px wide, a stride of
-// width * (1 + DECK_GAP) apart (src/loaders/deckLayout.ts, horizontal mode).
+// deckColumnStride(width) apart (shared/deck-strip.mjs, horizontal mode).
 // A mark is a canvas shape over that strip. Subtracting its slide's origin
 // gives the mark in the slide's authored px, which is the coordinate space of
 // the slide's <section> in the captured deck, so the capture can draw it there.
@@ -14,8 +14,7 @@
 // with no stamp is placed by where it sits on the strip.
 
 import { b64Vecs } from '@tldraw/tlschema'
-
-const DECK_GAP = 0.5
+import { deckColumnStride } from '../../shared/deck-strip.mjs'
 
 // tldraw's default light theme (editor ThemeManager/defaultThemes).
 const SOLID = {
@@ -184,7 +183,7 @@ function svgForShape(shape, ox, oy) {
  *   keyed by the captured build's 0-based slide index
  */
 export function deckAnnotationOverlays(records, { page, width, types, slides }) {
-  const stride = width * (1 + DECK_GAP)
+  const stride = deckColumnStride(width)
   // The page shape is the strip scaled to the canvas; its width is the strip's.
   const stripSlides = Math.round((page.props.w / (page.props.scale ?? 1) - width) / stride) + 1
   const scale = page.props.w / ((stripSlides - 1) * stride + width)

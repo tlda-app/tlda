@@ -26,6 +26,7 @@
  */
 
 import type { SvgDocument } from './types'
+import { DEFAULT_DECK_GAP, deckColumnStride } from '../../shared/deck-strip.mjs'
 
 export type DeckLayoutMode = 'horizontal' | 'vertical'
 
@@ -80,7 +81,7 @@ export interface DeckLayout {
   slideHeight?: number
 }
 
-export const DEFAULT_DECK_GAP = 0.5
+export { DEFAULT_DECK_GAP }
 
 /** The writing view changes placement only; ordinary deck URLs keep preview geometry. */
 export function deckArrangementOptions(url: string): Pick<DeckLayoutOptions, 'mode' | 'gap'> {
@@ -112,7 +113,7 @@ export const DECK_FRAME_OUTSET = 12
  */
 export function deckLayout(slides: DeckSlide[], options: DeckLayoutOptions): DeckLayout {
   const { width, height, mode = 'horizontal', gap = DEFAULT_DECK_GAP } = options
-  const colStride = width * (1 + gap)
+  const colStride = deckColumnStride(width, gap)
   // A slide's box is as tall as its content. tlda is an infinite canvas:
   // "content exceeds the slide box" must not be a failure state, so an
   // overflowing slide grows its own rect instead of being cropped by it

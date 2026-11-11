@@ -55,13 +55,25 @@ const fencedLockError = error => error?.code === 'EPERM' || error?.code === 'EAC
 const inProcessDeckCaptureChains = new Map();
 
 /**
+ * How many headless capture browsers may run on this box at once, across
+ * every agent's reader. Four at once put the Mini's load average at 43 on 10
+ * cores (2026-11-10) and their clones missed the walk's fragment answers.
+ */
+export const HEADLESS_CAPTURE_SLOTS = 2;
+
+/**
  * One capture at a time per deck build (`key`), across every agent on this
  * box. Captures of different decks run side by side; a second capture of the
  * same build waits for the first and then finds its result reusable. The
  * holder is written beside the lock, so a capture that gives up says who held
  * it, for which deck, and since when.
+ *
+ * With `slots`, the lock is any one of that many keys (`key-0` …): at most
+ * `slots` holders at once, the rest waiting. The headless runner takes one
+ * this way, which caps the browsers on the box.
  */
-export async function withDeckCaptureLock(lockDir, fn, { key = 'all', owner = null, waitMs = DECK_CAPTURE_LOCK_WAIT_MS } = {}) {
+export async function withDeckCaptureLock(lockDir, fn, { key = 'all', owner = null, waitMs = DECK_CAPTURE_LOCK_WAIT_MS, slots = 0 } = {}) {
+  if (slots > 0) return withAnyCaptureSlot(lockDir, fn, { key, owner, waitMs, slots });
   const prev = inProcessDeckCaptureChains.get(key) || Promise.resolve();
   let releaseInProcess;
   const mine = new Promise((resolve) => { releaseInProcess = resolve; });
@@ -113,6 +125,58 @@ export async function withDeckCaptureLock(lockDir, fn, { key = 'all', owner = nu
   }
 }
 
+async function withAnyCaptureSlot(lockDir, fn, { key, owner, waitMs, slots }) {
+  if (!lockDir) return fn();
+  const waitStarted = Date.now();
+  let held = null;
+  try {
+    fs.mkdirSync(lockDir, { recursive: true });
+    while (!held) {
+      for (let i = 0; i < slots && !held; i++) {
+        const slotKey = `${key}-${i}`;
+        try {
+          const release = await lockfile.lock(path.join(lockDir, `.capture-${slotKey}`), {
+            lockfilePath: path.join(lockDir, `.capture-${slotKey}.lock`),
+            stale: 180_000,
+            realpath: false,
+            retries: 0,
+          });
+          held = { release, ownerPath: path.join(lockDir, `.capture-${slotKey}.owner.json`) };
+        } catch (lockErr) {
+          if (lockErr?.code !== 'ELOCKED') throw lockErr;
+        }
+      }
+      if (held) break;
+      if (Date.now() - waitStarted > waitMs) {
+        const holders = [];
+        for (let i = 0; i < slots; i++) {
+          try {
+            const h = JSON.parse(fs.readFileSync(path.join(lockDir, `.capture-${key}-${i}.owner.json`), 'utf8'));
+            holders.push(`${h.agent || 'an unnamed agent'} (pid ${h.pid}) capturing ${h.project} slides ${h.slides} since ${h.startedAt}`);
+          } catch { holders.push('a holder that did not record itself'); }
+        }
+        const err = new Error(`All ${slots} headless capture slots on this box were still held after waiting ${Math.round((Date.now() - waitStarted) / 1000)} s: ${holders.join('; ')}.`);
+        err.code = 'ELOCKED';
+        throw err;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  } catch (lockErr) {
+    // Seatbelt-fenced sessions without lockDir write access run uncapped.
+    if (lockErr?.code === 'ELOCKED' || !fencedLockError(lockErr)) throw lockErr;
+    return fn();
+  }
+  if (owner) {
+    try { fs.writeFileSync(held.ownerPath, JSON.stringify({ ...owner, pid: process.pid, startedAt: new Date().toISOString() })); } catch { /* the holder record is a courtesy for waiters; the slot itself is held */ }
+  }
+  try {
+    return await fn();
+  } finally {
+    try { fs.rmSync(held.ownerPath, { force: true }); } catch { /* a stale holder file is overwritten by the next holder */ }
+    await held.release();
+  }
+}
+
 /**
  * The capture index is one file every agent's reader rewrites. Captures of
  * different decks now finish concurrently, so each read-modify-write of it
@@ -140,14 +204,7 @@ export async function withCaptureRecordLock(recordPath, fn) {
 
 export function createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   configDir: CONFIG_DIR, environment, projectRoot: PROJECT_ROOT,
-  pinRenderedRevision = false, correlateMetadataRequests = false, noteToCaller = () => {} }) {
-  // The runner waits for one of the box's capture slots and says where it
-  // stands in line on stderr; the caller hears each change, not silence.
-  const relayQueue = (project) => (chunk) => {
-    for (const m of String(chunk).matchAll(/\[deck-capture\] (queued: position \d+ for one of \d+ capture slots on this box)/g)) {
-      try { noteToCaller(`Capture of ${project} is waiting: ${m[1]}. It starts when a slot frees; nothing to do.`); } catch { /* a note that cannot be sent leaves the capture running */ }
-    }
-  };
+  pinRenderedRevision = false, correlateMetadataRequests = false }) {
   const getActiveEnvName = () => typeof environment === 'function' ? environment() : environment;
 async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, pinRevision = pinRenderedRevision, version } = {}) {
   let info = suppliedInfo;
@@ -515,11 +572,10 @@ function viewUploadCache(recordPath, artifactId) {
     // Ready path: one manifest covering every requested (slide, frame),
     // served pinned to the artifact walked — never merged with live
     // overview metadata. Any gap falls through to preparation.
-    // Either renderer's capture of the same bytes serves a plain call; a call
-    // naming a human, or wanting marks or a version, takes only its own.
-    const anyRenderer = !(typeof args?.human === 'string' && args.human.trim());
-    const findReusable = record => findReusableCapture(record, identity)
-      || (anyRenderer ? findReusableCapture(record, { ...identity, renderer: 'viewer' }) : null);
+    // The runner and a viewer draw a slide the same since walk 14 (the
+    // viewer's rasterizer carries the document's stylesheets and ground), so
+    // either one's capture of the same bytes serves any call.
+    const findReusable = record => findReusableCapture(record, identity);
     const reusable = findReusable(loadPointerRecord(recordPath));
     if (reusable) {
       try {
@@ -652,16 +708,16 @@ function viewUploadCache(recordPath, artifactId) {
             '--out', tmpDir,
           ];
           try {
-            await new Promise((resolveRun, rejectRun) => {
+            await withDeckCaptureLock(artifactsRoot, () => new Promise((resolveRun, rejectRun) => {
               const child = spawn(process.execPath, runnerArgs, { timeout: 600000 });
               let stderr = '';
-              child.stderr.on('data', (d) => { stderr += d.toString(); relayQueue(project)(d); });
+              child.stderr.on('data', (d) => { stderr += d.toString(); });
               child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
               child.on('close', (code) => {
                 if (code === 0) resolveRun();
                 else rejectRun(new Error(captureFailureMessage(code, stderr)));
               });
-            });
+            }), { key: 'runner', slots: HEADLESS_CAPTURE_SLOTS, owner: { agent: process.env.FLEET_ID || null, project, slides: selectionSpec } });
             result = JSON.parse(fs.readFileSync(path.join(tmpDir, 'result.json'), 'utf8'));
           } catch (runnerErr) {
             localRunnerError = runnerErr;
@@ -728,9 +784,7 @@ function viewUploadCache(recordPath, artifactId) {
               if (!viewerResp?.ok) throw new Error(viewerResp?.error || viewerResp?.reason || 'the viewer answered without a capture');
               result = {
                 ok: true,
-                // Drawn by the person's browser, not the runner: its own
-                // identity, so neither is ever served as the other.
-                identity: { ...identity, renderer: 'viewer' },
+                identity,
                 assetBytes: {
                   digest: identity.deckBytes,
                   responses: 1,
@@ -1023,7 +1077,7 @@ function viewUploadCache(recordPath, artifactId) {
         await new Promise((resolveRun, rejectRun) => {
           const child = spawn(process.execPath, runnerArgs, { timeout: 600000 });
           let stderr = '';
-          child.stderr.on('data', (d) => { stderr += d.toString(); relayQueue(project)(d); });
+          child.stderr.on('data', (d) => { stderr += d.toString(); });
           child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
           child.on('close', (code) => {
             if (code === 0) resolveRun();
