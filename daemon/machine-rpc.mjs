@@ -103,6 +103,20 @@ export function createMachineRpc({
     }
   }
 
+  // The transport refuses a record the broker could never accept, such as a
+  // reply carrying a source file over the broker's one-message limit (its
+  // error code is 'broker-record-too-large', daemon/broker-transport.mjs).
+  // The caller is answered with that refusal in place of the reply, so it
+  // fails at once instead of waiting out its deadline.
+  function sendReply(identity, reply) {
+    try {
+      return sendMsg(reply)
+    } catch (e) {
+      if (e?.code !== 'broker-record-too-large') throw e
+      return sendMsg(replyFor(identity, { error: e.message, reason: 'reply-too-large' }))
+    }
+  }
+
   function register(entries) {
     for (const [op, handler] of Object.entries(entries || {})) {
       if (typeof handler !== 'function') throw new Error(`RPC handler for ${op} must be a function`)
@@ -122,25 +136,25 @@ export function createMachineRpc({
     const existing = executions.get(id)
     if (existing) {
       if (existing.op !== op || existing.fingerprint !== identity.fingerprint) {
-        sendMsg(replyFor(identity, { error: 'rpc request id reused with different operation or payload' }))
+        sendReply(identity, replyFor(identity, { error: 'rpc request id reused with different operation or payload' }))
         return
       }
-      sendMsg(existing.reply || await existing.promise)
+      sendReply(identity, existing.reply || await existing.promise)
       return
     }
     const persisted = readPersistedExecution?.get(id)
     let recoveringPersisted = false
     if (persisted) {
       if (persisted.operation !== op || persisted.fingerprint !== identity.fingerprint) {
-        sendMsg(replyFor(identity, { error: 'rpc request id reused with different operation or payload' }))
+        sendReply(identity, replyFor(identity, { error: 'rpc request id reused with different operation or payload' }))
         return
       }
       if (persisted.status === 'terminal' && persisted.reply) {
-        sendMsg(JSON.parse(persisted.reply))
+        sendReply(identity, JSON.parse(persisted.reply))
         return
       }
       if (!canReplayIndeterminateRpc(msg)) {
-        sendMsg(replyFor(identity, {
+        sendReply(identity, replyFor(identity, {
           error: 'previous daemon RPC execution outcome is indeterminate after process restart; operation was not replayed',
           reason: 'indeterminate-after-restart',
         }))
@@ -149,14 +163,14 @@ export function createMachineRpc({
       recoveringPersisted = true
     }
     if (!makeExecutionCapacity()) {
-      sendMsg(replyFor(identity, { error: 'daemon rpc execution capacity reached; request was not executed' }))
+      sendReply(identity, replyFor(identity, { error: 'daemon rpc execution capacity reached; request was not executed' }))
       return
     }
     const handler = handlers.get(op)
     if (!handler) {
       const reply = replyFor(identity, { error: `unknown op: ${op}` })
       executions.set(id, { ...identity, promise: Promise.resolve(reply), reply, settledAt: now() })
-      sendMsg(reply)
+      sendReply(identity, reply)
       return
     }
     const entry = { ...identity, promise: null, reply: null, settledAt: null }
@@ -175,7 +189,7 @@ export function createMachineRpc({
         return reply
       })
     executions.set(id, entry)
-    sendMsg(await entry.promise)
+    sendReply(identity, await entry.promise)
   }
 
   function handleReply(msg) {

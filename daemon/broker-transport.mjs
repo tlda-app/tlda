@@ -45,6 +45,20 @@ export const ACK_FLOOR_BYTES_PER_SECOND = 20 * 1024
 // stream's last (nats-server JSStreamWrongLastMsgIDErr).
 const WRONG_LAST_MSG_ID = 10070
 
+// The most one message may carry: nats-server's default max_payload, used
+// until the connected broker announces its own. The client refuses a larger
+// publish before sending it, and that refusal is not a timeout, so a buffered
+// record over the limit would sit at the head of the buffer, retried forever,
+// with every record behind it. The headers each publish carries (its
+// duplicate-check id and the expected last id) count toward the limit too;
+// HEADER_ALLOWANCE_BYTES covers them.
+export const DEFAULT_BROKER_MAX_PAYLOAD = 1024 * 1024
+const HEADER_ALLOWANCE_BYTES = 1024
+
+// Thrown by send() for a durable record the broker could never accept. The
+// record is not buffered; the caller learns at once that it did not go.
+export const RECORD_TOO_LARGE = 'broker-record-too-large'
+
 // The stream a subject is stored in: up.* in UP, status.* in STATUS.
 function streamOf(subject) {
   return subject.slice(0, subject.indexOf('.'))
@@ -342,11 +356,22 @@ export function createDaemonBrokerTransport({
   }
 
   return {
-    /** True when the message was buffered (durable) or published (live). */
+    /**
+     * True when the message was buffered (durable) or published (live). A
+     * durable record over the broker's limit is refused with an error whose
+     * code is RECORD_TOO_LARGE, and nothing is buffered.
+     */
     send(message) {
       const { durable, state, subject } = subjectFor(message)
       const payload = JSON.stringify(message)
       if (durable) {
+        const bytes = Buffer.byteLength(payload)
+        const limit = (nc?.info?.max_payload || DEFAULT_BROKER_MAX_PAYLOAD) - HEADER_ALLOWANCE_BYTES
+        if (bytes > limit) {
+          const error = new Error(`${message?.type || 'record'} of ${bytes} bytes on ${subject} exceeds the broker's ${limit}-byte limit for one record; not sent`)
+          error.code = RECORD_TOO_LARGE
+          throw error
+        }
         buffer.add(subject, message.operation_id || null, payload, { state })
         void flush()
         return true
