@@ -31,24 +31,29 @@ function idle() {
 // a duplicate first, then a publish expecting a last message id other than the
 // stream's last is refused (10070), then `refuse` may refuse it (a full stream).
 // `interpose` stores another publisher's record after the given one.
-function slowBroker({ refuse = () => false, interpose = () => false, failWith = () => null, hold = () => null } = {}) {
+function slowBroker({ refuse = () => false, interpose = () => false, failWith = () => null, hold = () => null, flush = async () => {} } = {}) {
   const published = []
   const stored = []
   const subscription = idle()
   const status = idle()
+  // Payload bytes published and not yet answered, and the most at any moment.
+  const inFlight = { bytes: 0, max: 0 }
   const nc = {
     subscribe: () => subscription,
     status: () => status,
     publish() {},
-    flush: async () => {},
+    flush,
     close: async () => { subscription.stop(); status.stop() },
   }
   const js = {
     publish(subject, payload, options) {
-      const record = { subject, n: JSON.parse(payload).n, msgID: options?.msgID }
+      const record = { subject, n: JSON.parse(payload).n, msgID: options?.msgID, timeout: options?.timeout }
       published.push(record)
+      const size = Buffer.byteLength(payload)
+      inFlight.bytes += size
+      inFlight.max = Math.max(inFlight.max, inFlight.bytes)
       const held = hold(record)
-      return (held ? held : sleep(ROUND_TRIP_MS)).then(() => {
+      return (held ? held : sleep(ROUND_TRIP_MS)).finally(() => { inFlight.bytes -= size }).then(() => {
         const stream = subject.split('.')[0]
         const inStream = stored.filter(r => r.subject.split('.')[0] === stream)
         if (inStream.some(r => r.msgID === record.msgID)) return { duplicate: true }
@@ -63,7 +68,7 @@ function slowBroker({ refuse = () => false, interpose = () => false, failWith = 
       })
     },
   }
-  return { published, stored, loadClient: async () => ({ wsconnect: async () => nc, jetstream: () => js, TimeoutError }) }
+  return { published, stored, inFlight, loadClient: async () => ({ wsconnect: async () => nc, jetstream: () => js, TimeoutError }) }
 }
 
 function transport(t, broker) {
@@ -371,4 +376,97 @@ test('a reply goes ahead of records queued before it, and the rest keep their or
   const deadline = Date.now() + 5000
   while (broker.stored.length < 6 && Date.now() < deadline) await sleep(50)
   assert.deepEqual(broker.stored.map(record => record.n), ['reply', 1, 2, 3, 4, 5])
+})
+
+// A record of about `kb` kilobytes on the UP stream.
+function bulky(n, kb) {
+  return { type: 'jsonl-index', n, entries: [{ text: 'x'.repeat(kb * 1024) }] }
+}
+
+test('a window carries at most its byte bound, so one window fits the ack timeout on a slow link', async t => {
+  // 2026-11-11: the Mini's uplink to the broker measured 45 KB/s, and a window
+  // of 32 search-index records of up to 144 KB each timed out on every attempt
+  // for hours. Count alone does not bound the time a window takes.
+  const broker = slowBroker()
+  const daemon = transport(t, broker)
+  for (let n = 0; n < 10; n++) daemon.send(bulky(n, 50))
+  await daemon.start()
+  const started = Date.now()
+  while (daemon.bufferDepth() > 0 && Date.now() - started < 10_000) await sleep(5)
+  assert.equal(daemon.bufferDepth(), 0)
+  assert.deepEqual(broker.stored.map(r => r.n), [...Array(10).keys()], 'stored in buffer order, once each')
+  assert.ok(broker.inFlight.max <= 128 * 1024, `at most 128 KB in flight; saw ${(broker.inFlight.max / 1024).toFixed(1)} KB`)
+  assert.ok(broker.published.every(r => r.timeout === 10_000), 'every publish states the ack timeout')
+})
+
+test('a record larger than the byte bound is published alone and is not held forever', async t => {
+  const broker = slowBroker()
+  const daemon = transport(t, broker)
+  daemon.send(bulky(0, 1))
+  daemon.send(bulky(1, 200))
+  daemon.send(bulky(2, 1))
+  await daemon.start()
+  const started = Date.now()
+  while (daemon.bufferDepth() > 0 && Date.now() - started < 10_000) await sleep(5)
+  assert.equal(daemon.bufferDepth(), 0)
+  assert.deepEqual(broker.stored.map(r => r.n), [0, 1, 2])
+  assert.ok(broker.inFlight.max < 202 * 1024, `the large record went alone; saw ${(broker.inFlight.max / 1024).toFixed(1)} KB in flight`)
+  // Time for its size at 20 KB/s, beyond the ordinary 10 s.
+  assert.equal(broker.published.find(r => r.n === 1).timeout, Math.ceil(Buffer.byteLength(JSON.stringify(bulky(1, 200))) / (20 * 1024) * 1000))
+  assert.ok(broker.published.filter(r => r.n !== 1).every(r => r.timeout === 10_000), 'ordinary windows keep the 10 s timeout')
+})
+
+test('after an ack times out nothing is republished until the connection has delivered what it holds', async t => {
+  // 2026-11-11: each timed-out window was published again 250 ms later, and
+  // every record arriving meanwhile started another copy, all into the socket
+  // behind the unsent first copy. The heartbeat shares that socket, so the
+  // server stopped hearing it and dropped the daemon.
+  let drained
+  let flushes = 0
+  let timedOut = false
+  const broker = slowBroker({
+    failWith: record => {
+      if (record.n !== 0 || timedOut) return null
+      timedOut = true
+      return new TimeoutError()
+    },
+    flush: () => { flushes += 1; return new Promise(resolve => { drained = resolve }) },
+  })
+  const daemon = transport(t, broker)
+  for (let n = 0; n < 3; n++) daemon.send({ type: 'activity-event', n })
+  await daemon.start()
+  const started = Date.now()
+  while (!timedOut && Date.now() - started < 5_000) await sleep(5)
+  await sleep(100)
+  const before = broker.published.length
+  for (let n = 3; n < 8; n++) {
+    daemon.send({ type: 'activity-event', n })
+    await sleep(60)
+  }
+  assert.equal(flushes, 1, 'the connection was asked to drain once')
+  assert.equal(broker.published.length, before, 'nothing was published while it drained, even as records arrived')
+  drained()
+  while (daemon.bufferDepth() > 0 && Date.now() - started < 10_000) await sleep(5)
+  assert.equal(daemon.bufferDepth(), 0, 'the retry after the drain delivers everything')
+  assert.deepEqual(broker.stored.map(r => r.n), [...Array(8).keys()], 'stored in buffer order, once each')
+})
+
+test('the failure line says what the window held and how long it waited', async t => {
+  const broker = slowBroker({ failWith: () => new Error('refused for the test') })
+  const warnings = []
+  const dir = mkdtempSync(join(tmpdir(), 'broker-window-line-'))
+  const daemon = createDaemonBrokerTransport({
+    serverUrl: 'https://tlda.example.org', token: null, daemonKey: 'mini:testing',
+    bufferFile: join(dir, 'buffer.sqlite'), onFrame: () => {}, loadClient: broker.loadClient,
+    heartbeatIntervalMs: 60_000,
+    log: { info() {}, error() {}, warn: line => { if (line.includes('publish failed')) warnings.push(line) } },
+  })
+  t.after(async () => { await daemon.close(); rmSync(dir, { recursive: true, force: true }) })
+  daemon.send(bulky(0, 2))
+  daemon.send(bulky(1, 40))
+  daemon.send(bulky(2, 3))
+  await daemon.start()
+  const started = Date.now()
+  while (!warnings.length && Date.now() - started < 5_000) await sleep(5)
+  assert.match(warnings[0], /3 record\(s\) held; window 3 record\(s\), 45\.\d KB, largest 40\.\d KB on up\.mini:testing\.other \(jsonl-index\); \d+\.\ds elapsed of a 10\.0s ack timeout; retrying in 1000ms: refused for the test/)
 })

@@ -12,6 +12,7 @@ import { pathToFileURL } from 'url'
 import chokidar from 'chokidar'
 import Database from 'better-sqlite3'
 import { parser as jsonlParser } from 'stream-json/jsonl/parser.js'
+import { SEARCH_INDEX_RECORD_BYTES } from '../shared/search-index-record.mjs'
 import { extractCodexStatusFacts, parseCodexRecord } from '../agent-runtime/codex-activity.mjs'
 import { createClaudeStatusState, extractClaudeStatusFacts } from '../agent-runtime/claude-status.mjs'
 import { createTranscriptStatusState, applyTranscriptStatusFacts } from '../agent-runtime/transcript-status.mjs'
@@ -282,7 +283,6 @@ function searchTextFromEvent(event) {
 }
 
 const MAX_SEARCH_ENTRY_CHARS = 16_000
-const MAX_SEARCH_BATCH_BYTES = 256_000
 
 export function searchEntriesFromEvent(agentId, sessionId, event) {
   if (event?.type !== 'user' && event?.type !== 'assistant') return []
@@ -773,7 +773,7 @@ export async function runSearchBackfillJob(job) {
     const searchEntries = searchEntriesFromHarnessRecord(job.agentId, job.sessionId, job.harnessKind, parsed)
     for (const entry of searchEntries) {
       const entryBytes = Buffer.byteLength(entry.text || '', 'utf8') + 256
-      if (entries.length > 0 && (entries.length >= 100 || batchBytes + entryBytes > MAX_SEARCH_BATCH_BYTES)) {
+      if (entries.length > 0 && (entries.length >= 100 || batchBytes + entryBytes > SEARCH_INDEX_RECORD_BYTES)) {
         const batch = entries.splice(0)
         batchBytes = 0
         sentEntries += batch.length

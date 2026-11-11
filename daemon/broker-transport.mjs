@@ -25,9 +25,21 @@ export const BUFFER_BACKPRESSURE_RESUME_AT = 1000
 // observed on 2026-10-26 (Mini daemon, iMac broker), 100 records ahead is 15s,
 // past the 10s a tool call allows.
 export const PUBLISH_WINDOW = 32
-// How soon a window whose acknowledgement timed out is published again. A slow
-// round trip is not a refusal, so this does not back off (see flush).
-export const ACK_TIMEOUT_RETRY_MS = 250
+// The bytes a window may carry, so that one window is acknowledged inside the
+// ack timeout over the slowest link a daemon has. On 2026-11-11 the Mini's
+// uplink to the iMac's broker measured 45 KB/s (5 MB in 111 s), and a window
+// of 32 search-index records of up to 144 KB each, about 4.6 MB, timed out on
+// every attempt for hours. 128 KB is about 3 s at that rate, under a third of
+// the timeout. A single row larger than this is published as a window of one.
+export const PUBLISH_WINDOW_BYTES = 128 * 1024
+// How long a window's acknowledgements may take, stated here rather than left
+// to the client's default of 5 s.
+export const ACK_TIMEOUT_MS = 10_000
+// The slowest rate a window's timeout allows for. A window within the byte
+// bound gets ACK_TIMEOUT_MS; a single row larger than the bound gets time for
+// its size at this rate, so it is sent and stored rather than held forever or
+// dropped. 20 KB/s is under half the slowest uplink measured.
+export const ACK_FLOOR_BYTES_PER_SECOND = 20 * 1024
 
 // JetStream's refusal of a publish whose expected last message id is not the
 // stream's last (nats-server JSStreamWrongLastMsgIDErr).
@@ -124,6 +136,8 @@ export function createDaemonBrokerTransport({
   // boot, and its goodbye must not take this daemon off the address.
   installPath = null,
   publishWindow = PUBLISH_WINDOW,
+  publishWindowBytes = PUBLISH_WINDOW_BYTES,
+  ackTimeoutMs = ACK_TIMEOUT_MS,
   // While publishes keep failing, the warning is repeated this often with how
   // long and how much is held. Said only once, a stall that lasts hours (the
   // broker's store broken on a full disk, 2026-11-09) left one line at its
@@ -146,6 +160,9 @@ export function createDaemonBrokerTransport({
   let lastPublishError = null
   let failingSinceMs = null
   let lastWarnedAtMs = 0
+  // Set while the connection drains what a timed-out window already wrote to
+  // it; nothing is published until it settles (see flush).
+  let draining = null
   // The client's own timeout class, kept from the loaded module: a timeout is
   // told apart from a refusal by type, never by the wording of its message.
   let timeoutError = null
@@ -169,6 +186,11 @@ export function createDaemonBrokerTransport({
   // still arrives while the broker refuses to store. It says so: on 2026-11-10
   // the store refused every record for 1 h 47 min while heartbeats kept the
   // server reading the broker as up.
+  //
+  // It shares the connection with the window, so it waits behind at most one
+  // window's bytes: about 3 s at the slowest uplink measured, against the
+  // server's 45 s heartbeat timeout. That holds because a timed-out window is
+  // not republished until the connection has drained (see flush).
   function heartbeatFrame() {
     return {
       type: 'daemon-heartbeat',
@@ -184,9 +206,10 @@ export function createDaemonBrokerTransport({
   // Publish the buffer in order; stop at the first failure and leave the rest
   // for the next attempt (reconnect, or the next record).
   //
-  // Up to `publishWindow` publishes are in flight at once, on the one
-  // connection, so the broker receives them in buffer order. A window holds
-  // consecutive rows bound for one stream. Every row after the first is stored
+  // Up to `publishWindow` publishes, and at most `publishWindowBytes` of
+  // payload, are in flight at once, on the one connection, so the broker
+  // receives them in buffer order. A window holds consecutive rows bound for
+  // one stream, and always at least one row. Every row after the first is stored
   // only if the stream's last stored record is the row before it, so a row the
   // broker refuses (UP full, say, with space freed a moment later) takes every
   // later row in the window down with it, and nothing is stored ahead of an
@@ -199,13 +222,25 @@ export function createDaemonBrokerTransport({
   // A record another publisher (another machine's daemon) stores between two
   // rows fails the condition too. That costs a window, not order: a new
   // window starts at the refused row at once.
+  //
+  // A window whose acknowledgement timed out is not published again until the
+  // connection has delivered what it already wrote. Republished at once, it
+  // went into the socket behind its own unsent bytes, and every record that
+  // arrived meanwhile started another copy; on 2026-11-11 the heartbeat, which
+  // shares the connection, then waited behind all of it and the server dropped
+  // the daemon. The connection's flush is answered only after everything
+  // written before it has reached the broker, and is refused if the connection
+  // drops, so the wait cannot outlast the connection.
   function flush() {
+    if (draining) return draining
     if (flushing || !connected) return flushing
     // Started on the next tick, so `flushing` is set before the body can finish
     // and clear it: run synchronously, an empty buffer cleared it first and the
     // assignment then left a settled promise behind that stopped every later
     // flush.
     flushing = Promise.resolve().then(async () => {
+      // What the window being published holds, for the failure line.
+      let window = null
       try {
         for (;;) {
           // Before choosing what to send: drop the state records a newer one
@@ -217,10 +252,22 @@ export function createDaemonBrokerTransport({
           const head = buffer.head(publishWindow)
           if (!head.length || !connected) return
           const stream = streamOf(head[0].subject)
-          const end = head.findIndex(row => streamOf(row.subject) !== stream)
-          const rows = end === -1 ? head : head.slice(0, end)
+          const rows = []
+          let bytes = 0
+          let largest = null
+          for (const row of head) {
+            if (streamOf(row.subject) !== stream) break
+            const size = Buffer.byteLength(row.payload)
+            if (rows.length > 0 && bytes + size > publishWindowBytes) break
+            rows.push(row)
+            bytes += size
+            if (!largest || size > largest.size) largest = { size, row }
+          }
+          const timeoutMs = Math.max(ackTimeoutMs, Math.ceil(bytes / ACK_FLOOR_BYTES_PER_SECOND * 1000))
+          window = { count: rows.length, bytes, largest, timeoutMs, startedAtMs: Date.now() }
           const acks = rows.map((row, i) => js.publish(row.subject, row.payload, {
             msgID: dedupeId(row),
+            timeout: timeoutMs,
             ...(i > 0 ? { expect: { lastMsgID: dedupeId(rows[i - 1]) } } : {}),
           }))
           // Settled either way, so a rejection after the first failure is not
@@ -254,27 +301,44 @@ export function createDaemonBrokerTransport({
         // each row carries its own duplicate-check id, so a row the broker
         // already stored is answered as a duplicate.
         const slowAck = timeoutError ? error instanceof timeoutError : false
-        const delayMs = slowAck ? ACK_TIMEOUT_RETRY_MS : retryDelayMs
         // Said when the reason changes, and again every `stalledReminderMs`
         // while it lasts -- not once per attempt, and not once for good.
         const nowMs = Date.now()
         failingSinceMs ??= nowMs
         if (message !== lastPublishError || nowMs - lastWarnedAtMs >= stalledReminderMs) {
           const forSeconds = Math.round((nowMs - failingSinceMs) / 1000)
-          log.warn?.(`[broker] publish failed${forSeconds ? ` for ${forSeconds}s` : ''}, ${buffer.depth()} record(s) held; retrying from ${delayMs}ms: ${message}`)
+          const retry = slowAck ? 'retrying once the connection has delivered what it holds' : `retrying in ${retryDelayMs}ms`
+          log.warn?.(`[broker] publish failed${forSeconds ? ` for ${forSeconds}s` : ''}, ${buffer.depth()} record(s) held; ${describeWindow(window, nowMs)}; ${retry}: ${message}`)
           lastWarnedAtMs = nowMs
         }
         lastPublishError = message
-        if (!retryTimer && !closed) {
-          retryTimer = setTimeout(() => { retryTimer = null; void flush() }, delayMs)
+        if (closed) return
+        if (slowAck) {
+          // Refused when the connection drops, which the reconnect handles.
+          draining = nc.flush().catch(() => {}).finally(() => { draining = null; if (!closed) void flush() })
+        } else if (!retryTimer) {
+          retryTimer = setTimeout(() => { retryTimer = null; void flush() }, retryDelayMs)
           retryTimer.unref?.()
-          if (!slowAck) retryDelayMs = Math.min(retryDelayMs * 2, 30_000)
+          retryDelayMs = Math.min(retryDelayMs * 2, 30_000)
         }
       } finally {
         flushing = null
       }
     })
     return flushing
+  }
+
+  // The window a failure happened in: what the daemon chose to send and how
+  // long it waited, so the line itself says whether the window was too big
+  // for the link.
+  function describeWindow(window, nowMs) {
+    if (!window) return 'no window published'
+    const { count, bytes, largest, timeoutMs, startedAtMs } = window
+    const kb = n => `${(n / 1024).toFixed(1)} KB`
+    // Every payload is this transport's own JSON.stringify of a message.
+    const type = JSON.parse(largest.row.payload).type
+    const elapsed = ((nowMs - startedAtMs) / 1000).toFixed(1)
+    return `window ${count} record(s), ${kb(bytes)}, largest ${kb(largest.size)} on ${largest.row.subject}${type ? ` (${type})` : ''}; ${elapsed}s elapsed of a ${(timeoutMs / 1000).toFixed(1)}s ack timeout`
   }
 
   return {

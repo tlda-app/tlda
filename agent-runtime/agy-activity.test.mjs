@@ -404,3 +404,22 @@ test("an MCP call carries the call's own arguments, not agy's wrapper", () => {
     { ServerName: 'tlda', ToolName: 'thread', Arguments: JSON.stringify({ task_id: 'fleet:abcd-123456' }) }), () => false)
   assert.deepEqual(stringArgs.input, { task_id: 'fleet:abcd-123456' })
 })
+
+test('a long conversation is indexed in records under the search record bound, all of it, in order', t => {
+  // 2026-11-11: first sight after a daemon restart sent agy conversations in
+  // records of 200 entries whatever their size, up to 144 KB each, which the
+  // Mini's 45 KB/s uplink could not acknowledge in a window.
+  const sessionId = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const rows = Array.from({ length: 30 }, (_, i) => [i, 15, assistantStep(1793309900 + i, `${i} ${'x'.repeat(10_000)}`)])
+  const { home } = indexHome(t, sessionId, rows)
+  const agent = { id: 'fleet:agy-1', cwd: '/x', session_id: sessionId, tmux_session: 's', metadata: { kind: 'agy' } }
+  const records = []
+  agyActivityTick([agent], { home, lastSeen: new Map(), log: { warn() {} }, isNoise: () => false,
+    indexEntries: entries => { records.push(entries); return true }, bufferActivity: () => {} })
+  assert.ok(records.length > 1, `split into ${records.length} record(s)`)
+  for (const entries of records) {
+    const bytes = Buffer.byteLength(JSON.stringify({ type: 'jsonl-index', entries }))
+    assert.ok(bytes <= 64 * 1024, `record of ${entries.length} entries is ${bytes} bytes`)
+  }
+  assert.deepEqual(records.flat().map(e => Number(e.text.split(' ')[0])), [...Array(30).keys()])
+})

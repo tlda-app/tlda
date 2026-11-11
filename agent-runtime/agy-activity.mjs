@@ -20,6 +20,7 @@ import path from 'path'
 import Database from 'better-sqlite3'
 import { humanToolName, toolBaseName } from '../shared/activity-tool-classification.mjs'
 import { isObservableDaemonProcessBinding } from './daemon-process-binding.mjs'
+import { SEARCH_INDEX_RECORD_BYTES } from '../shared/search-index-record.mjs'
 
 export const AGY_STEP_USER = 14
 export const AGY_STEP_ASSISTANT = 15
@@ -473,12 +474,23 @@ export function agyActivityTick(agents, deps) {
     sigMap = new Map()
     agyFileSigByLastSeen.set(lastSeen, sigMap)
   }
+  // In records of at most INDEX_CHUNK entries and SEARCH_INDEX_RECORD_BYTES of
+  // JSON; an entry larger than that goes alone.
   const submit = (entries) => {
     if (!indexEntries) return true
-    for (let i = 0; i < entries.length; i += INDEX_CHUNK) {
-      if (indexEntries(entries.slice(i, i + INDEX_CHUNK)) === false) return false
+    let chunk = []
+    let bytes = 0
+    for (const entry of entries) {
+      const size = Buffer.byteLength(JSON.stringify(entry)) + 1
+      if (chunk.length && (chunk.length >= INDEX_CHUNK || bytes + size > SEARCH_INDEX_RECORD_BYTES)) {
+        if (indexEntries(chunk) === false) return false
+        chunk = []
+        bytes = 0
+      }
+      chunk.push(entry)
+      bytes += size
     }
-    return true
+    return chunk.length ? indexEntries(chunk) !== false : true
   }
   for (const agent of agents || []) {
     const kind = agent?.metadata?.kind
