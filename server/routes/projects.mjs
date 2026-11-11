@@ -559,7 +559,10 @@ router.post('/', requireOperatorWrite, async (req, res) => {
         const current = await readProject(name)
         if (!current) throw new Error(`Project ${name} disappeared while relinking`)
         const relinkedFormat = format || formatForDocumentPath(mainFile) || undefined
-        const nextRoots = normalizeDocumentRoots(documentRoots, { mainFile, existing: current.documentRoots })
+        const nextRoots = normalizeDocumentRoots(documentRoots, {
+          mainFile: Array.isArray(documentRoots) ? null : mainFile,
+          existing: current.documentRoots,
+        })
         const kept = new Set(nextRoots.map(root => root.path))
         const removedRoots = (current.documentRoots || [])
           .map(root => typeof root === 'string' ? root : root?.path)

@@ -95,7 +95,7 @@ import { fleetDaemonEnvironmentNames } from '../shared/daemon-config-schema.mjs'
 import { projectWorldsPath, readProjectWorlds, writeProjectWorld } from '../shared/project-worlds.mjs'
 import { exactTmuxTarget, exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
 import { createGitRemotes } from '../shared/git-remotes.mjs'
-import { documentRootsToDeclare, formatForDocumentPath } from '../shared/document-roots.mjs'
+import { documentRootsToDeclare, formatForDocumentPath, normalizeDocumentRoots } from '../shared/document-roots.mjs'
 import { mergeAbort, mergeContinue, mergeReplay, mergeStatus } from '../server/lib/merge-replay.mjs'
 import { resolveMainDaemonScript } from '../shared/daemon-identity.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
@@ -1793,46 +1793,10 @@ async function cmdCreate() {
   console.log(dim(`  Main file: ${mainFile}`))
 
   // Create or update project on server
-  let updatedExistingProject = false
-  try {
-    const project = await createProjectApi({ name, title, mainFile, format: format || undefined, documentRoots: effectiveDocumentRoots,
-      ...(explicitFormat != null ? { relink: true, expectedDocumentRoots } : {}) })
-    updatedExistingProject = Boolean(project.relinked)
-    console.log(green(project.relinked ? relinkedMessage(name, project) : `Created project "${name}".`))
-  } catch (e) {
-    if (e.message.includes('already exists')) {
-      // A project's documents are the ones on its tlda branch. A relink that
-      // carries an EXPLICIT root list is asking to re-declare them, and nothing
-      // reads a stored declaration any more — silently accepting it would leave
-      // the caller believing it did something. Compared against the COMPUTED
-      // branch roots, not the stored record: the branch is what opens.
-      if (rootArgs.length && !sourceOwner) {
-        // The lookup failing must STOP and say so: treating it as an empty root
-        // set would turn a live project into a refusal, blaming the caller for
-        // a read that never happened.
-        let computed
-        try {
-          computed = await api('GET', `/api/projects/${encodeURIComponent(name)}/document-roots`)
-        } catch (error) {
-          console.error(red(`Could not read the branch document roots for "${name}": ${error.message}`))
-          process.exit(1)
-        }
-        const current = new Set((computed?.documentRoots || []).map(root => (typeof root === 'string' ? root : root?.path)).filter(Boolean))
-        const requested = new Set(documentRoots)
-        const sameSet = current.size === requested.size && [...requested].every(path => current.has(path))
-        if (!sameSet) {
-          console.error(red(`"${name}" already exists — its documents are the ones on its tlda branch now.`))
-          console.error('  Add a document with `tlda project add <file>`; a relink root list is not read.')
-          process.exit(1)
-        }
-      }
-      updatedExistingProject = true
-      console.log(`Project "${name}" exists, pushing files.`)
-    } else {
-      throw e
-    }
-  }
-  const linked = await activateLocalSource([mainFile], { forceRebuild: updatedExistingProject })
+  const project = await createProjectApi({ name, title, mainFile, format: format || undefined,
+    documentRoots: effectiveDocumentRoots, relink: true, expectedDocumentRoots })
+  console.log(green(project.relinked ? relinkedMessage(name, project) : `Created project "${name}".`))
+  const linked = await activateLocalSource([mainFile], { forceRebuild: Boolean(project.relinked) })
   printSubmittedRevision(linked.submission)
 
   const server = getServer()
@@ -1991,6 +1955,15 @@ async function cmdProjectAdd() {
       process.exit(1)
     }
 
+    // Validate before staging or taking a file from another branch. A known
+    // root can have an explicit format that its extension cannot express.
+    try {
+      normalizeDocumentRoots([path], { existing: project.documentRoots })
+    } catch (error) {
+      console.error(red(error.message))
+      process.exit(1)
+    }
+
     // A file that is only on another branch. `git checkout <branch> -- <path>`
     // writes it into the working tree AND stages it, which is both of the first
     // two steps at once. It refuses on its own if the branch has no such path.
@@ -2021,12 +1994,6 @@ async function cmdProjectAdd() {
       process.exit(1)
     }
 
-    const format = formatForDocumentPath(path)
-    if (!format) {
-      console.error(red(`${path} is not a document, so it cannot be a document root.`))
-      console.error(dim('  Figures, .bib, .sty and other assets travel automatically as part of a document\'s closure.'))
-      process.exit(1)
-    }
     addedRoots.push(path)
 
     if (!isTracked(path)) {
@@ -5047,6 +5014,7 @@ async function cmdMoveProject() {
       title: project.title || project.name,
       mainFile: project.mainFile,
       format: project.format,
+      documentRoots: project.documentRoots,
       sourceDir,
     })
   } catch (e) {

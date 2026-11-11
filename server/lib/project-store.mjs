@@ -27,9 +27,10 @@ import { formatForDocumentPath } from '../../shared/document-roots.mjs'
 import { documentAxes } from '../../shared/document-formats.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { scanTexDependencyClosure } from '../../shared/tex-deps.mjs'
-import { documentRootsIn, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
+import { documentRootsIn, documentRootsToDeclare, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { coalesceInflight } from '../../shared/inflight-coalesce.mjs'
 import { readSourceScanText } from './source-scan-text.mjs'
+import { isDeepStrictEqual } from 'node:util'
 import { BOOK_NAMES, QUARTO_NAMES } from '../../shared/quarto-project-config.mjs'
 import { parse as parseYaml } from 'yaml'
 import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
@@ -208,7 +209,10 @@ export function createProject({ name, title, mainFile, format = null, documentRo
     throw new Error(`Project "${name}" already exists`)
   }
 
-  const declaredRoots = normalizeDocumentRoots(documentRoots, { mainFile, mainFormat: format })
+  const declaredRoots = normalizeDocumentRoots(documentRoots, {
+    mainFile: Array.isArray(documentRoots) && documentRoots.length === 0 ? null : mainFile,
+    mainFormat: format,
+  })
   mkdirSync(join(dir, 'source'), { recursive: true })
   mkdirSync(join(dir, 'output'), { recursive: true })
 
@@ -245,17 +249,22 @@ export async function updateProject(name, updates, condition = null) {
 // declaration. Neither caller may replace it with a list read before the click.
 export async function addProjectDocumentRoot(name, path) {
   const normalized = typeof path === 'string' ? path.replace(/\\/g, '/').replace(/^\.\//, '') : ''
-  const format = formatForDocumentPath(normalized)
-  if (!format || normalized.startsWith('/') || normalized.split('/').includes('..')) {
+  if (!normalized || normalized.startsWith('/') || normalized.split('/').some(part => !part || part === '.' || part === '..')) {
     throw Object.assign(new Error(`${name}: invalid project document path ${JSON.stringify(path)}`), { status: 400 })
   }
   return serializeProjectStoreOperation(name, async () => {
     const project = await readProject(name)
     if (!project) throw Object.assign(new Error(`Project ${name} not found`), { status: 404 })
-    const roots = normalizeDocumentRoots(project.documentRoots, project)
-    if (roots.some(root => root.path === normalized)) return project
+    const roots = documentRootsToDeclare({ existing: project.documentRoots, projectExists: true })
+    let documentRoots
+    try {
+      documentRoots = normalizeDocumentRoots([...roots, normalized])
+    } catch (error) {
+      throw Object.assign(error, { status: 400 })
+    }
+    if (isDeepStrictEqual(documentRoots, project.documentRoots)) return project
     return updateProject(name, {
-      documentRoots: normalizeDocumentRoots([...roots, normalized]),
+      documentRoots,
     }, { expected: { documentRoots: project.documentRoots, mainFile: project.mainFile, format: project.format } })
   })
 }

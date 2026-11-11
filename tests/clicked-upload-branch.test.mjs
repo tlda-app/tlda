@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 
@@ -536,6 +536,7 @@ for (const [label, options, expected] of [
   ['typed-primary', { mainFile: 'authored.md', format: 'qmd', documentRoots: [{ path: 'authored.md', format: 'markdown' }, 'notes.md'] }, [{ path: 'authored.md', format: 'markdown' }, { path: 'notes.md', format: 'markdown' }]],
   ['explicit-slides', { mainFile: 'deck.html', format: 'slides', documentRoots: ['deck.html', 'notes.md'] }, [{ path: 'deck.html', format: 'slides' }, { path: 'notes.md', format: 'markdown' }]],
   ['inferred', { mainFile: 'authored.md', documentRoots: ['authored.md', 'deck.qmd'] }, [{ path: 'authored.md', format: 'markdown' }, { path: 'deck.qmd', format: 'qmd' }]],
+  ['copied-typed-payload', { mainFile: 'authored.md', format: 'qmd', documentRoots: [{ path: 'authored.md', format: 'markdown' }, { path: 'README', format: 'html' }, { path: 'note.custom', format: 'qmd' }] }, [{ path: 'authored.md', format: 'markdown' }, { path: 'README', format: 'html' }, { path: 'note.custom', format: 'qmd' }]],
 ]) {
   test(`server create format table: ${label}`, async t => {
     const { app } = stubApp()
@@ -579,6 +580,93 @@ test('replacement project format is metadata, while explicit per-root formats ov
     assert.match(refused.error, /cannot be inferred|unsupported explicit format/)
     assert.deepEqual((await readProject(name)).documentRoots, overridden)
   }
+})
+
+test('add retains typed unknown roots and refuses new unknown or non-contained paths', async t => {
+  const { readProject } = await import('../server/lib/project-store.mjs')
+  const name = 'typed-root-add'
+  const existing = [
+    { path: 'main.tex', format: 'svg' },
+    { path: 'README', format: 'markdown' },
+    { path: 'note.custom', format: 'qmd' },
+  ]
+  createProject({ name, mainFile: 'main.tex', documentRoots: existing })
+  const { app } = stubApp()
+  const server = await new Promise(resolve => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s))
+  })
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const add = async (path, status) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects/${name}/document-roots`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }),
+    })
+    const body = await response.json()
+    assert.equal(response.status, status, JSON.stringify(body))
+    return body
+  }
+  for (const path of ['README', 'note.custom', './README']) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.deepEqual((await add(path, 200)).documentRoots, existing)
+    }
+  }
+  for (const path of ['UNTYPED', 'new.custom']) {
+    assert.match((await add(path, 400)).error, /cannot be inferred/)
+    assert.deepEqual((await readProject(name)).documentRoots, existing)
+  }
+  for (const path of ['/README', '../README', 'dir/../README', 'dir//README', 'dir/./README']) {
+    assert.match((await add(path, 400)).error, /invalid project document path/)
+    assert.deepEqual((await readProject(name)).documentRoots, existing)
+  }
+  const expected = [...existing, { path: 'new.md', format: 'markdown' }]
+  assert.deepEqual((await add('new.md', 200)).documentRoots, expected)
+  assert.deepEqual((await readProject(name)).documentRoots, expected)
+})
+
+test('empty declarations survive create, replacement and a no-argument relink payload', async t => {
+  const { app } = stubApp()
+  const server = await new Promise(resolve => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s))
+  })
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const name = 'empty-root-preservation'
+  const post = async (body, status) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, mainFile: 'main.tex', format: 'svg', ...body }),
+    })
+    const result = await response.json()
+    assert.equal(response.status, status, JSON.stringify(result))
+    return result
+  }
+  assert.deepEqual((await post({ documentRoots: [] }, 201)).documentRoots, [])
+  assert.deepEqual((await post({ relink: true, documentRoots: [], expectedDocumentRoots: [] }, 200)).documentRoots, [])
+  const roots = [{ path: 'main.tex', format: 'svg' }]
+  assert.deepEqual((await post({ relink: true, documentRoots: roots, expectedDocumentRoots: [] }, 200)).documentRoots, roots)
+  assert.deepEqual((await post({ relink: true, documentRoots: [], expectedDocumentRoots: roots }, 200)).documentRoots, [])
+})
+
+test('add treats an invalid legacy format as prior state, not a new explicit choice', async t => {
+  const { readProject } = await import('../server/lib/project-store.mjs')
+  const name = 'legacy-root-add'
+  createProject({ name, mainFile: 'main.md', format: 'markdown' })
+  // A legacy record predates write-time validation. Seed that on-disk state,
+  // then exercise the real additive endpoint and physical metadata writer.
+  const file = join(projectsDir, name, 'project.json')
+  const legacy = JSON.parse(readFileSync(file, 'utf8'))
+  legacy.documentRoots = [{ path: 'main.md', format: 'invalid-old-format' }]
+  writeFileSync(file, JSON.stringify(legacy))
+  const { app } = stubApp()
+  const server = await new Promise(resolve => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s))
+  })
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects/${name}/document-roots`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: 'main.md' }),
+  })
+  const body = await response.json()
+  assert.equal(response.status, 200, JSON.stringify(body))
+  assert.deepEqual(body.documentRoots, [{ path: 'main.md', format: 'markdown' }])
+  assert.deepEqual((await readProject(name)).documentRoots, body.documentRoots)
 })
 
 test.after(async () => {

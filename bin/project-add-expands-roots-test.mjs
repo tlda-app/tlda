@@ -249,7 +249,8 @@ try {
   writeFileSync(join(authorRepo, 'figure.png'), 'not really a png')
   const notADocument = await runCli(['project', 'add', 'figure.png', '--project', projectName])
   ok('a non-document is refused', notADocument.status !== 0, notADocument.stdout)
-  ok('it says why', /is not a document/.test(notADocument.stderr), notADocument.stderr)
+  ok('it says why', /cannot be inferred/.test(notADocument.stderr), notADocument.stderr)
+  ok('the refused file was not staged', !tracked().includes('figure.png'))
 
   const missing = await runCli(['project', 'add', 'nowhere.tex', '--project', projectName])
   ok('a file that is not here is refused', missing.status !== 0)
@@ -264,21 +265,43 @@ try {
   ok('a path outside the working copy is refused', outside.status !== 0)
   ok('it says why', /outside/.test(outside.stderr), outside.stderr)
 
-  console.log('\nan explicit root change on the existing project is refused')
-  const redeclare = await runCli(['project', 'link', projectName, '--root', 'appendix.tex'])
-  ok('the relink is refused', redeclare.status !== 0,
-    `exit ${redeclare.status}\n${redeclare.stdout}\n${redeclare.stderr}`)
-  ok('it says the documents are the ones on the branch',
-    /its documents are the ones on its tlda branch/.test(redeclare.stderr), redeclare.stderr)
-  ok('it names the way to add a document', /tlda project add/.test(redeclare.stderr), redeclare.stderr)
-  ok('and it wrote nothing to the record', documentRootPatches === 0,
-    `${documentRootPatches} patch(es) reached the record`)
-
   ok('no refusal wrote to the record', documentRootPatches === patchesBeforeRefusals,
     `${documentRootPatches} patches, expected ${patchesBeforeRefusals}`)
   ok('and none of them unlinked anything',
     !daemonOps.some(op => op.op === 'project-source-unlink'),
     JSON.stringify(daemonOps.map(o => o.op)))
+
+  console.log('\na generic relink without --format replaces roots against its current base')
+  const genericBefore = await fetch(`${serverUrl}/api/projects/${projectName}`).then(r => r.json())
+  const genericRequestsBefore = relinkRequests.length
+  const redeclare = await runCli(['project', 'link', projectName, 'appendix.tex', 'notes.md'])
+  ok('the generic replacement succeeds', redeclare.status === 0, `${redeclare.stdout}\n${redeclare.stderr}`)
+  ok('the CLI submitted the replacement', relinkRequests.length === genericRequestsBefore + 1)
+  ok('the replacement carries the base it read', JSON.stringify(relinkRequests.at(-1)?.expectedDocumentRoots) === JSON.stringify(genericBefore.documentRoots), JSON.stringify(relinkRequests.at(-1)))
+  ok('the old root is removed and the sibling format retained', (await roots()).join(', ') === 'appendix.tex:svg, notes.md:markdown', (await roots()).join(', '))
+  ok('the generic replacement requests a rebuild', daemonOps.at(-1)?.params.forceRebuild === true)
+
+  console.log('\nadding an already typed root does not require a recognized extension')
+  const typedBase = await fetch(`${serverUrl}/api/projects/${projectName}`).then(r => r.json())
+  const typedRoots = [...typedBase.documentRoots, { path: 'README', format: 'markdown' }, { path: 'note.custom', format: 'qmd' }]
+  const typedSetup = await fetch(`${serverUrl}/api/projects`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: projectName, relink: true, documentRoots: typedRoots, expectedDocumentRoots: typedBase.documentRoots }),
+  })
+  ok('the typed-root setup is accepted', typedSetup.ok, await typedSetup.text())
+  for (const path of ['README', 'note.custom']) {
+    writeFileSync(join(authorRepo, path), '# Typed document\n')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const added = await runCli(['project', 'add', path, '--project', projectName])
+      ok(`typed ${path} add ${attempt + 1} succeeds`, added.status === 0, `${added.stdout}\n${added.stderr}`)
+      ok(`typed ${path} keeps the whole declaration`, JSON.stringify(await roots()) === JSON.stringify(typedRoots.map(root => `${root.path}:${root.format}`)), (await roots()).join(', '))
+    }
+    ok(`typed ${path} was staged and submitted`, tracked().includes(path) && daemonOps.at(-1)?.params.documentRoots.includes(path))
+  }
+  writeFileSync(join(authorRepo, 'UNTYPED'), '# Unknown new document\n')
+  const unknown = await runCli(['project', 'add', 'UNTYPED', '--project', projectName])
+  ok('a new no-extension root still refuses', unknown.status !== 0 && /cannot be inferred/.test(unknown.stderr), unknown.stderr)
+  ok('the new unknown root was not staged', !tracked().includes('UNTYPED'))
 
   console.log('\nan explicit Quarto relink carries its current base before removing roots')
   writeFileSync(join(authorRepo, 'deck.qmd'), '# Deck\n')
@@ -338,6 +361,18 @@ try {
   ok('explicit format also reaches the generic relink branch', svg.status === 0, `${svg.stdout}\n${svg.stderr}`)
   ok('the generic relink preserves the sibling type', (await roots()).join(', ') === 'main.tex:svg, new.markdown:markdown', (await roots()).join(', '))
   ok('the generic format relink still requests the existing-project rebuild', daemonOps.at(-1)?.params.forceRebuild === true)
+
+  console.log('\na no-argument generic relink preserves an explicitly empty declaration')
+  const beforeEmpty = await fetch(`${serverUrl}/api/projects/${projectName}`).then(r => r.json())
+  const emptySetup = await fetch(`${serverUrl}/api/projects`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: projectName, relink: true, mainFile: 'main.tex', documentRoots: [], expectedDocumentRoots: beforeEmpty.documentRoots }),
+  })
+  ok('the empty declaration is accepted', emptySetup.ok, await emptySetup.text())
+  const emptyRelink = await runCli(['project', 'link', projectName])
+  ok('the no-argument generic relink succeeds', emptyRelink.status === 0, `${emptyRelink.stdout}\n${emptyRelink.stderr}`)
+  ok('it leaves the stored declaration empty', (await roots()).length === 0, (await roots()).join(', '))
+  ok('its request and base are both empty', JSON.stringify(relinkRequests.at(-1)?.documentRoots) === '[]' && JSON.stringify(relinkRequests.at(-1)?.expectedDocumentRoots) === '[]', JSON.stringify(relinkRequests.at(-1)))
 } finally {
   await new Promise(res => server.close(res))
   await new Promise(res => daemon.close(res))

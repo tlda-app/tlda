@@ -9,7 +9,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile as execFileCb } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -84,4 +84,22 @@ test('checking out a remote branch submits it as an edit', async () => {
 
   assert.equal(submitted.length, 1)
   assert.equal(submitted[0].explicitOperation, 'edit')
+})
+
+test('standalone adoption infers invalid prior formats on addition and re-click', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-adopt-format-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const checkout = await checkoutWithCommit(root)
+  writeFileSync(join(checkout, 'notes.md'), '# Notes\n')
+  const { manager } = recordingManager(root)
+  t.after(() => manager.closeAll())
+  for (const path of ['notes.md', 'paper.md']) {
+    manager.bindSource('paper', checkout, { documentRoots: [{ path: 'paper.md', format: 'invalid-old-format' }] })
+    await manager.remoteOperation('paper', 'adopt-document', { path: join(checkout, path) })
+    const binding = JSON.parse(readFileSync(join(root, 'bindings.json'), 'utf8')).paper
+    assert.deepEqual(binding.documentRoots, [
+      { path: 'paper.md', format: 'markdown' },
+      ...(path === 'notes.md' ? [{ path, format: 'markdown' }] : []),
+    ])
+  }
 })
