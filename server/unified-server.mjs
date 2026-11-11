@@ -76,7 +76,7 @@ import { createClientLogHandler } from './lib/client-log-sink.mjs'
 import { createRuntimeErrorCardFanin } from './lib/runtime-error-card-fanin.mjs'
 import { createClientProfileWindowHandler } from './lib/client-profile-window-sink.mjs'
 import { createClientEvidenceStore } from './lib/client-evidence-store.mjs'
-import { archiveServedSourceMaps } from './lib/source-map-archive.mjs'
+import { archiveServedSourceMaps, createSourceMapArchiveGate } from './lib/source-map-archive.mjs'
 import { profileIdentity } from '../shared/client-profile-metadata.mjs'
 import { createRotatingAppender } from '../shared/rotating-log.mjs'
 import { BARE_METADATA, resolveAssetAsync } from '../shared/doc-assets.mjs'
@@ -7149,8 +7149,9 @@ const appTitle = (() => {
 })()
 const escapeHtmlText = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 if (existsSync(distDir)) {
-  // Capture before exposing the built assets. Keep all archived maps: stale
-  // tabs and legacy profiles can still refer to builds no longer served here.
+  // Capture before exposing built assets, unless the bounded wait expires.
+  // Keep all archived maps: stale tabs and legacy profiles can still refer to
+  // builds no longer served here.
   // Register the request gate synchronously; do not suspend module evaluation
   // while broker callbacks and other startup work can already run.
   const sourceMapsReady = (async () => {
@@ -7163,10 +7164,12 @@ if (existsSync(distDir)) {
     }
     recordServerPerfEvent('source-map-archive', sourceMapArchive)
   })()
-  app.use(async (req, res, next) => {
-    await sourceMapsReady
-    next()
-  })
+  app.use(createSourceMapArchiveGate(sourceMapsReady, {
+    onTimeout: detail => {
+      console.warn(`[source-map-archive] serving built assets before the archive finished after ${detail.elapsedMs} ms (wait limit ${detail.maxWaitMs} ms)`)
+      recordServerPerfEvent('source-map-archive-timeout', detail)
+    },
+  }))
   app.use((req, res, next) => {
     try {
       const wantsTouchDiag = req.query?.fleetGestures != null || req.query?.touchDiag != null

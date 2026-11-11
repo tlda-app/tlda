@@ -13,8 +13,11 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import http from 'node:http'
+import { createSourceMapArchiveGate } from './lib/source-map-archive.mjs'
 
 const ts = createRequire(import.meta.url)('typescript')
+const express = createRequire(import.meta.url)('express')
 const file = join(dirname(fileURLToPath(import.meta.url)), 'unified-server.mjs')
 
 function moduleLevelAwaits(sf) {
@@ -79,3 +82,40 @@ test('source-map capture does not suspend module evaluation while assets are reg
   const awaits = moduleLevelAwaits(sf).filter(line => line >= firstLine && line <= lastLine)
   assert.deepEqual(awaits, [], `source-map capture suspends module evaluation at line(s) ${awaits.join(', ')}`)
 })
+
+for (const [label, archiveReady, expectedWarnings] of [
+  ['never settles', new Promise(() => {}), 1],
+  ['already finished', Promise.resolve(), 0],
+]) {
+  test(`assets are served when source-map capture ${label}`, async t => {
+    const gate = callNamed('createSourceMapArchiveGate')
+    assert.equal(gate.parent.expression.getText(sf), 'app.use', 'the server must mount the bounded gate')
+    assert.equal(gate.arguments[0].getText(sf), 'sourceMapsReady')
+
+    const warnings = []
+    const app = express()
+    app.get('/api/health', (req, res) => res.json({ ok: true }))
+    app.use(createSourceMapArchiveGate(archiveReady, { maxWaitMs: 20, onTimeout: detail => warnings.push(detail) }))
+    // Serve a shipped client asset through Express, without a synthetic page.
+    const publicDir = fileURLToPath(new URL('../public/', import.meta.url))
+    app.use(express.static(publicDir, { index: false }))
+    const server = http.createServer(app)
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections() }))
+    const base = `http://127.0.0.1:${server.address().port}`
+    assert.equal((await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(1000) })).status, 200)
+    const expected = readFileSync(join(publicDir, 'deepgram-capture-worklet.js'), 'utf8')
+    const getAsset = async () => {
+      const response = await fetch(`${base}/deepgram-capture-worklet.js`, { signal: AbortSignal.timeout(1000) })
+      assert.equal(response.status, 200)
+      assert.equal(await response.text(), expected)
+    }
+    await Promise.all([getAsset(), getAsset()])
+    await getAsset()
+    assert.equal(warnings.length, expectedWarnings, 'one timeout report across concurrent and later requests')
+    if (expectedWarnings) {
+      assert.ok(warnings[0].elapsedMs >= 20)
+      assert.equal(warnings[0].maxWaitMs, 20)
+    }
+  })
+}

@@ -94,7 +94,10 @@ Acceptance on the next naturally loaded real session:
 
 Before serving built assets, the server archives their source maps under
 `CONFIG_DIR/source-maps/<build-sha>`, with bundle and map SHA-256 hashes in a
-manifest. All archived maps are kept: a stale tab may still upload a profile
+manifest. Asset requests wait at most three seconds from archive startup;
+after that they proceed, with one warning and a timestamped server event giving
+the elapsed archive time if it has not finished. All archived maps are kept:
+a stale tab may still upload a profile
 against an older build. A rebuild at the same source revision does not establish
 byte identity with a previously served bundle. Archive failures are recorded in
 server events and the live-perf diagnostics response.

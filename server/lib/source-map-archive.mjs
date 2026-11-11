@@ -28,6 +28,30 @@ async function sha256File(path) {
   return createHash('sha256').update(await readFile(path)).digest('hex')
 }
 
+// Evidence collection must not keep the app unavailable if the filesystem
+// stops responding. Share one startup deadline across all asset requests.
+export function createSourceMapArchiveGate(archiveReady, { maxWaitMs = 3000, onTimeout }) {
+  const startedAt = performance.now()
+  let complete = false
+  let reported = false
+  let timer
+  const ready = Promise.race([
+    archiveReady.then(() => { complete = true; return true }),
+    new Promise(resolve => {
+      timer = setTimeout(() => resolve(false), maxWaitMs)
+      timer.unref?.()
+    }),
+  ]).finally(() => clearTimeout(timer))
+  return async (req, res, next) => {
+    const archived = await ready
+    if (!archived && !complete && !reported) {
+      reported = true
+      onTimeout({ elapsedMs: Math.round(performance.now() - startedAt), maxWaitMs })
+    }
+    next()
+  }
+}
+
 /**
  * Copy the served build's maps into the archive. Idempotent per sha: the files
  * already archived are kept, and `lastServedAt` is refreshed.
