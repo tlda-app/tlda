@@ -934,7 +934,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       if (!isMyFleetShape(shape) || !isTwoMarginLayoutShape(shape)) return []
       const bounds = editor.getShapePageBounds(shape.id)
       if (!bounds) return []
-      return [{ shape, id: shape.id, sourceEditor: shape.type === 'fleet-source-editor',
+      return [{ shape, id: shape.id, sourceEditor: String(shape.type) === 'fleet-source-editor',
         x: (bounds.x + hud.x) * hud.z, y: (bounds.y + hud.y) * hud.z,
         w: bounds.w * hud.z, h: bounds.h * hud.z,
       }]
