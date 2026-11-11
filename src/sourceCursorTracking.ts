@@ -88,16 +88,16 @@ export function shouldReuseTrackedSourceAnchor(
 
 export const SOURCE_CAMERA_SETTLE_MS = 120
 
-export type ReaderPositionParts = {
+export type ReaderPositionParts<TFragments = string> = {
   camera: string
-  fragments: string
+  fragments: TFragments
 }
 
 // Coalesces 60fps camera pan store mutations before running iframe DOM
 // queries (deckFragmentsKey + htmlSourceAnchorForViewport), and skips
 // non-camera store updates (pointer moves, shape edits) once initial reader
 // position is established.
-export function createSourceCameraTrackScheduler({
+export function createSourceCameraTrackScheduler<TFragments = string>({
   getCameraKey,
   isAppCameraMove,
   getSeenParts,
@@ -109,8 +109,8 @@ export function createSourceCameraTrackScheduler({
 }: {
   getCameraKey: () => string
   isAppCameraMove: () => boolean
-  getSeenParts: () => ReaderPositionParts | null
-  noteAppCameraMove: (cameraKey: string, fragmentsKey: string) => void
+  getSeenParts: () => ReaderPositionParts<TFragments> | null
+  noteAppCameraMove: (cameraKey: string, fragmentsKey: TFragments) => void
   runTrack: () => void
   settleMs?: number
   setTimer?: (fn: () => void, ms: number) => any

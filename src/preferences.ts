@@ -158,6 +158,9 @@ const DEFAULTS = {
   // Elastic by default (Skip, chat#10359219: "You can make elastic the default for everyone").
   // A stored choice of follow or off still wins: the default fills only an unset preference.
   'source-editor-motion': 'elastic' as 'follow' | 'elastic' | 'off',
+  // Hovering a line inside a fragment steps the deck to that fragment while
+  // the viewer is open, and back when it closes.
+  'source-hover-fragment-step': true as boolean,
   // What sends the editor's text to the app for a build: a typing pause (and
   // leaving the editor), leaving the editor only, or Cmd-S / the status click.
   'source-save-trigger': 'pause' as 'pause' | 'leave' | 'manual',

@@ -5069,7 +5069,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         const frame = Number(chip.dataset.frame || 0)
         const found = slideForId(chip.dataset.docUrl, chip.dataset.slide)
         if (found) {
-          showSlide({ ...found, step: frame > 0 ? frame - 1 : found.step }, chip.getBoundingClientRect(), `${shape.id}:slide-link`)
+          void showSlide({ ...found, step: frame > 0 ? frame - 1 : found.step }, chip.getBoundingClientRect(), `${shape.id}:slide-link`)
           chip.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
           return
         }

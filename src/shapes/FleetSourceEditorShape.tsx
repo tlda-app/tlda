@@ -95,7 +95,7 @@ function slideHover(currentFile: () => string) {
     const near = { left: content.left, top, right: content.right, bottom: top + block.height, width: content.width, height: block.height }
     const show = (found: FoundSlide | null) => {
       if (!found) return false
-      showSlide(found, near, 'source-editor')
+      void showSlide(found, near, 'source-editor')
       shownLine = line.number
       return true
     }
@@ -165,7 +165,7 @@ import {
 import { createSourceCameraTrackScheduler, editorWheelLineDelta, htmlShapeForSourceFile, shouldReuseTrackedSourceAnchor, shouldScrollEditorForAnchor } from '../sourceCursorTracking'
 import { getVimMode, subscribeVimMode } from '../vimMode'
 import { registerBrowserSourceEditor, type SourceJump } from '../sourceEditorJump'
-import { hideSlide, hideSlideUnlessIntoViewer, showSlide, slideForId, slideForSourceLine, type FoundSlide } from '../sourceSlideHover'
+import { deckFragmentsAreHovers, deckFragmentsKey, hideSlide, hideSlideUnlessIntoViewer, showSlide, slideForId, slideForSourceLine, type FoundSlide } from '../sourceSlideHover'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { cameraIsAppMade, cameraKeyOf } from '../appCameraMoves'
 import { clearVoiceAccumulator, notifyAccumulatorCursorMoved, setVoiceAccumulator } from '../voice.mjs'
@@ -199,11 +199,15 @@ const MOTION_NEXT: Record<Motion, Motion> = { follow: 'elastic', elastic: 'off',
 
 // The editor's settings view, shown in place of the editor from its button
 // panel, as the DocView shows its sources.
-const SETTINGS: Array<{ pref: 'source-editor-motion' | 'source-save-trigger' | 'source-click-target'; title: string; options: Array<{ value: string; label: string; hint: string }> }> = [
+const SETTINGS: Array<{ pref: 'source-editor-motion' | 'source-hover-fragment-step' | 'source-save-trigger' | 'source-click-target'; title: string; options: Array<{ value: string | boolean; label: string; hint: string }> }> = [
   { pref: 'source-editor-motion', title: 'Motion', options: [
     { value: 'follow', label: 'Follow', hint: 'The editor follows the document as you scroll it, and the document follows the editor. Never while you type, never on a rebuild.' },
     { value: 'elastic', label: 'Elastic', hint: 'Nothing moves on its own. When the editor and the document are apart, the editor offers to bring them together.' },
     { value: 'off', label: 'Off', hint: 'Nothing moves on its own.' },
+  ] },
+  { pref: 'source-hover-fragment-step', title: 'Hovering a fragment line', options: [
+    { value: true, label: 'Steps the deck to it', hint: 'The deck shows that fragment while the viewer is open, and goes back when it closes, unless you have moved the deck meanwhile.' },
+    { value: false, label: 'Shows the slide only', hint: 'The deck stays as it is.' },
   ] },
   { pref: 'source-save-trigger', title: 'Send for a build', options: [
     { value: 'pause', label: 'After a typing pause', hint: 'Also when you leave the editor.' },
@@ -582,22 +586,26 @@ function fileBelongsToAnchorDocument(file: string, anchor: { shapeId?: string; s
   return !!doc && htmlDocumentHasSourceFile(doc, file)
 }
 
-// Every deck frame's shown fragments.
-function deckFragmentsKey(mainEditor: any): string {
-  return JSON.stringify((mainEditor.getCurrentPageShapes?.() || [])
+// Each deck frame's shown fragments, by shape.
+function deckFragmentsByShape(mainEditor: any): Map<string, string> {
+  return new Map((mainEditor.getCurrentPageShapes?.() || [])
     .filter((shape: any) => shape.type === 'html-page')
-    .map((shape: any) => [shape.id,
-      Array.from(htmlIframeElements.get(shape.id)?.contentDocument?.querySelectorAll('.fragment.visible') || [])
-        .map(el => `${el.closest('section')?.id}:${el.getAttribute('data-fragment-index')}`)]))
+    .map((shape: any) => [String(shape.id), deckFragmentsKey(String(shape.id))]))
 }
 
 // Where the reader has put themselves: the camera and the fragments they have
 // stepped to. Only a change here moves the editor. A rebuild is not on it: it
 // swaps every frame's URL and re-measures the slides, and when it counted as
 // navigation, each save scrolled the line being typed out of the editor.
-function readerPositionKey(mainEditor: any, fragmentsKey = deckFragmentsKey(mainEditor)): string {
+function readerPositionKey(mainEditor: any): string {
   const camera = mainEditor.getCamera?.()
-  return JSON.stringify([camera?.x, camera?.y, camera?.z, fragmentsKey])
+  return JSON.stringify([camera?.x, camera?.y, camera?.z,
+    ...(mainEditor.getCurrentPageShapes?.() || [])
+      .filter((shape: any) => shape.type === 'html-page')
+      .map((shape: any) => [shape.id,
+        Array.from(htmlIframeElements.get(shape.id)?.contentDocument?.querySelectorAll('.fragment.visible') || [])
+          .map(el => `${el.closest('section')?.id}:${el.getAttribute('data-fragment-index')}`)]),
+  ])
 }
 
 function centerDocumentOnSourceLine(mainEditor: any, lookup: LookupData | null, file: string, line: number) {
@@ -736,9 +744,10 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const saveTrigger = useSyncExternalStore(subscribePref, () => getPref('source-save-trigger'))
   const saveTriggerRef = useRef(saveTrigger)
   saveTriggerRef.current = saveTrigger
+  // The settings view's other choices, so its radios redraw when they change.
+  useSyncExternalStore(subscribePref, () => `${getPref('source-click-target')}|${getPref('source-hover-fragment-step')}`)
   const lastReaderKeyRef = useRef<string | null>(null)
-  // The camera and fragments behind lastReaderKeyRef, to tell whose change it was.
-  const lastReaderPartsRef = useRef<{ camera: string; fragments: string } | null>(null)
+  const lastReaderPartsRef = useRef<{ camera: string; fragments: Map<string, string> } | null>(null)
   // Elastic mode: where the deck is, and which lines the editor shows.
   const [deckAnchor, setDeckAnchor] = useState<{ file: string; line: number | null } | null>(null)
   const [editorLines, setEditorLines] = useState<{ first: number; last: number; cursor: number } | null>(null)
@@ -1219,27 +1228,25 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       (typeof window !== 'undefined' && (window as Window & { __tldraw_editor__?: typeof editor }).__tldraw_editor__) || editor
     const track = () => {
       if (cancelled || motionRef.current === 'off') return
-      const mainEditor = currentMainEditor()
-      const camera = mainEditor.getCamera?.()
-      const cameraKey = camera ? cameraKeyOf(camera) : ''
-      const fragments = deckFragmentsKey(mainEditor)
-      const readerKey = readerPositionKey(mainEditor, fragments)
+      const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
+      const readerKey = readerPositionKey(mainEditor)
       // Nothing changed, or only a rebuild, a re-measure, an edit arriving.
       if (readerKey === lastReaderKeyRef.current) return
-      // Whose change it was: a camera the app set (a deck holding its slide
-      // still while it re-lays out) is the app's; any other camera change is
-      // the reader's. Every fragment change still counts as the reader's,
-      // including a slide hover stepping the live deck to a fragment: telling
-      // the hover's step apart comes with the hover's return.
-      const parts = { camera: cameraKey, fragments }
+      // What changed, and whose it was: a camera the app set (a deck holding
+      // its slide still) or fragments a slide hover stepped are the app's;
+      // anything else is the reader's, even in the same tick.
+      const camera = mainEditor.getCamera?.()
+      const parts = { camera: camera ? cameraKeyOf(camera) : '', fragments: deckFragmentsByShape(mainEditor) }
       const seen = lastReaderPartsRef.current
-      const noteSeen = () => { lastReaderKeyRef.current = readerKey; lastReaderPartsRef.current = parts }
-      const readerMoved = !seen || parts.fragments !== seen.fragments
+      const readerMoved = !seen
         || (parts.camera !== seen.camera && !(camera && cameraIsAppMade(mainEditor, camera)))
+        || [...parts.fragments].some(([id, key]) => seen.fragments.get(id) !== key && !deckFragmentsAreHovers(id))
       if (!readerMoved) {
-        noteSeen()
+        lastReaderKeyRef.current = readerKey
+        lastReaderPartsRef.current = parts
         return
       }
+      const noteSeen = () => { lastReaderKeyRef.current = readerKey; lastReaderPartsRef.current = parts }
       if (motionRef.current === 'elastic') {
         // Nothing moves; just note where the deck is, for the offer to rejoin.
         const at = htmlSourceAnchorForViewport(mainEditor) || sourceAnchorForViewport(mainEditor, lookup)
@@ -1280,9 +1287,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         return !!(camera && cameraIsAppMade(mainEditor, camera))
       },
       getSeenParts: () => (lastReaderKeyRef.current !== null ? lastReaderPartsRef.current : null),
-      noteAppCameraMove: (cameraKey, fragmentsKey) => {
-        lastReaderPartsRef.current = { camera: cameraKey, fragments: fragmentsKey }
-        lastReaderKeyRef.current = readerPositionKey(currentMainEditor(), fragmentsKey)
+      noteAppCameraMove: (cameraKey, fragments) => {
+        lastReaderPartsRef.current = { camera: cameraKey, fragments }
+        lastReaderKeyRef.current = readerPositionKey(currentMainEditor())
       },
       runTrack: track,
     })
@@ -2453,7 +2460,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             <fieldset key={group.pref}>
               <legend>{group.title}</legend>
               {group.options.map(option => (
-                <label key={option.value} title={option.hint}>
+                <label key={String(option.value)} title={option.hint}>
                   <input
                     type="radio"
                     name={`${shape.id}-${group.pref}`}

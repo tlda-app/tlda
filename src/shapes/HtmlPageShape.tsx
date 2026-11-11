@@ -1631,7 +1631,8 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         // place once, on its start-up report (src/deckFramePlace.ts).
         const cause = !('cause' in e.data) ? undefined : typeof e.data.cause === 'string' ? e.data.cause : null
         const back = noteDeckFragmentReport(shape.id, (e.source as Window | null) ?? null, { indexh, indexv, current: Number(e.data.current) || 0 }, ownsPageLayout, cause)
-        if (back) iframeRef.current?.contentWindow?.postMessage({ type: 'tlda-fragment-goto', ...back }, '*')
+        // Tagged as the app's own, so a slide hover does not take it for the reader stepping.
+        if (back) iframeRef.current?.contentWindow?.postMessage({ type: 'tlda-fragment-goto', ...back, requestId: `fragment-restore:${shape.id}` }, '*')
         return
       }
       if (e.data?.type === 'tlda-figures' && e.data.shapeId === shape.id) {

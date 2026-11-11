@@ -3621,7 +3621,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       }
       if (deckMode && holdDeckAddress(ev.currentSlide)) return;
       if (deckMode) {
-        reportFragmentState();
+        reportRevealEvent();
         reportSlideHeight();
       }
     });
@@ -4081,15 +4081,36 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       });
     }
 
+    // The request id of the parent's command being carried out, while it runs.
+    // Reveal fires its fragment and slide events synchronously inside the call
+    // that causes them, so a report sent from an event during a command names
+    // that command as its cause, and any other event (the reader's own keys or
+    // clicks) names none. A parent that tags its commands can then tell its own
+    // changes from the reader's by what caused them. The report's requestId
+    // stays what it was, the answer to a command: a walk waiting for its answer
+    // must not take a report sent part way through the command for it.
+    var commandRequestId = null;
+    function underCommand(requestId, run) {
+      var outer = commandRequestId;
+      commandRequestId = typeof requestId === 'string' ? requestId : null;
+      try { run(); } finally { commandRequestId = outer; }
+    }
+    function reportRevealEvent() {
+      reportFragmentState(null, commandRequestId);
+    }
+
     // Report on every fragment change
-    Reveal.on('fragmentshown', reportFragmentState);
-    Reveal.on('fragmenthidden', reportFragmentState);
+    Reveal.on('fragmentshown', reportRevealEvent);
+    Reveal.on('fragmenthidden', reportRevealEvent);
     Reveal.on('fragmentshown', reportSlideHeight);
     Reveal.on('fragmenthidden', reportSlideHeight);
 
     // Listen for messages from parent (edge tap zones, dark mode)
     window.addEventListener('message', function(e) {
       if (!e.data || !e.data.type) return;
+      underCommand(e.data.requestId, function() { handleParentMessage(e); });
+    });
+    function handleParentMessage(e) {
       // Step the fragment directly rather than through next()/prev(). In the
       // deck strip nothing scrolls, so reveal's scroll view treats next() as a
       // navigation it cannot perform and the fragment never advances -- which
@@ -4243,7 +4264,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         tldaWheelOwner = e.data.owner === 'clip' ? 'clip' : 'page';
         tldaWheelViewportId = tldaWheelOwner === 'clip' ? (e.data.viewportId || '') : '';
       }
-    });
+    }
 
     // Pointer presses stay native; report them so parent chrome can dismiss.
     document.addEventListener('pointerdown', function() {

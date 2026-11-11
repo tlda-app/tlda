@@ -9,6 +9,7 @@ import { htmlIframeElements } from './htmlIframeRegistry'
 import { htmlDocumentHasSourceFile, htmlMarkedElementNear, htmlSlideCanvasBox, type HtmlSlideBox } from './htmlSourceAnchors'
 import { isDeckWritingShape } from './loaders/deckWriting'
 import { normalizeSourceFile } from './sourceLocation'
+import { cameraIsAppMade, cameraKeyOf } from './appCameraMoves'
 import { dispatchManagedAnnotationViewerHide, dispatchManagedAnnotationViewerRequest } from './wm/annotation-viewer-surface'
 
 type DeckShape = { id: string; type?: string; props?: { source?: string; url?: string; h?: number } }
@@ -71,17 +72,215 @@ export function slideForId(docPath: string, slideId: string): FoundSlide | null 
 
 type ClientRect = { left: number; top: number; right: number; bottom: number; width: number; height: number }
 
+// A hover that stepped the deck to a fragment, and what to put back when the
+// hover ends: the slide the deck was on and its fragment count there. Every
+// command the hover sends is tagged, and the deck's bridge reports every
+// change under the tag of the command that caused it, including the fragment
+// events Reveal fires while carrying it out. Any other report is a change the
+// hover did not make: the reader's, and then their navigation stands.
+//
+// A build while the hover is open replaces the deck's frame. The new frame
+// loading, and the app replaying its fragments into it, are not the reader:
+// until the new frame's load report arrives, nothing it reports cancels the
+// return, and the place the deck was before the hover is kept by its slide
+// address, to go back to on close if that slide is still in the deck.
+type SteppedDeck = {
+  shapeId: string
+  before: { indexh: number; indexv: number; current: number } | null
+  // The frame whose reports are the reader's once it has loaded.
+  frame: unknown
+  cancelled: boolean
+  detach: () => void
+}
+let stepped: SteppedDeck | null = null
+let returnWatch: number | null = null
+let requestSeq = 0
+const HOVER_REQUEST = 'slide-hover:'
+// Causes the bridge and the deck shape give to changes no reader made: a frame
+// loading (server/lib/html-injector.mjs) and the app replaying the fragments a
+// reloaded frame had (src/shapes/HtmlPageShape.tsx).
+const FRAME_LOAD = 'tlda-frame-load'
+const FRAGMENT_RESTORE = 'fragment-restore:'
+
+// Per deck frame, the state the hover's own commands last put it in, as the
+// bridge reported it (slide and fragment count), and whether anything else
+// has reported since the hover's latest command. A report from someone else
+// voids the state: a hover reply still in flight then describes a deck the
+// reader has also moved, and is not the hover's. Only replies to the latest
+// command count; an earlier one's delayed reply may predate it.
+type HoverState = { since: number; state: string | null; foreignSince: boolean }
+const hoverStates = new Map<string, HoverState>()
+
+type RevealLike = {
+  getCurrentSlide?: () => Element | null
+  getIndices?: (slide?: Element) => { h: number; v?: number }
+}
+
+function deckReveal(shapeId: string) {
+  return (deckFrame(shapeId)?.contentWindow as (Window & { Reveal?: RevealLike }) | null)?.Reveal || null
+}
+
+function deckFrame(shapeId: string) {
+  return htmlIframeElements.get(shapeId) || null
+}
+
+/** The frame's shown fragments, as the editor's following reads them. */
+export function deckFragmentsKey(shapeId: string): string {
+  return Array.from(deckFrame(shapeId)?.contentDocument?.querySelectorAll('.fragment.visible') || [])
+    .map(el => `${el.closest('section')?.id}:${el.getAttribute('data-fragment-index')}`)
+    .join('|')
+}
+
+const stateKey = (at: { indexh: number; indexv: number; current: number }) => `${at.indexh}.${at.indexv}:${at.current}`
+
+/**
+ * Whether the frame's slide and fragments are the state a slide hover put it
+ * in, with nothing else having changed them since.
+ */
+export function deckFragmentsAreHovers(shapeId: string): boolean {
+  const known = hoverStates.get(shapeId)
+  const now = deckState(shapeId)
+  return !!known?.state && !known.foreignSince && !!now && known.state === stateKey(now)
+}
+
+/**
+ * The deck's current slide, by its own address, and how many of its fragment
+ * steps are showing: read as the bridge reports them. The strip's position
+ * (argumentless getIndices) is not the slide's address: in the strip it is the
+ * page index, which differs from h/v wherever a deck has vertical slides.
+ */
+function deckState(shapeId: string): { indexh: number; indexv: number; current: number } | null {
+  const reveal = deckReveal(shapeId)
+  const slide = reveal?.getCurrentSlide?.()
+  const indices = slide ? reveal?.getIndices?.(slide) : null
+  if (!slide || !indices) return null
+  const shown = new Set<string>()
+  slide.querySelectorAll('.fragment').forEach((el, i) => {
+    if (el.classList.contains('visible')) shown.add(el.getAttribute('data-fragment-index') ?? `auto-${i}`)
+  })
+  return { indexh: indices.h, indexv: indices.v || 0, current: shown.size }
+}
+
+/** Whether the deck has a slide at this address. */
+function deckHasSlide(shapeId: string, at: { indexh: number; indexv: number }): boolean {
+  const reveal = deckReveal(shapeId)
+  const doc = deckFrame(shapeId)?.contentDocument
+  if (!reveal?.getIndices || !doc) return false
+  return Array.from(doc.querySelectorAll('section')).some(section => {
+    const indices = reveal.getIndices!(section)
+    return indices?.h === at.indexh && (indices.v || 0) === at.indexv
+  })
+}
+
+function goTo(shapeId: string, at: { indexh: number; indexv: number; current: number }) {
+  const frame = deckFrame(shapeId)?.contentWindow
+  const slide = ++requestSeq
+  const fragment = ++requestSeq
+  const known = hoverStates.get(shapeId)
+  hoverStates.set(shapeId, { since: slide, state: known?.foreignSince ? null : known?.state ?? null, foreignSince: false })
+  frame?.postMessage({ type: 'tlda-slide-goto', indexh: at.indexh, indexv: at.indexv, requestId: `${HOVER_REQUEST}${slide}` }, '*')
+  frame?.postMessage({ type: 'tlda-fragment-goto', indexh: at.indexh, indexv: at.indexv, current: at.current, requestId: `${HOVER_REQUEST}${fragment}` }, '*')
+}
+
+// The deck reports each change naming the command that caused it
+// (server/lib/html-injector.mjs, underCommand). The hover's own reports record the state they carry; any other
+// report from the frame is a change the hover did not make.
+function onDeckReport(event: MessageEvent) {
+  const data = event.data
+  if (data?.type !== 'tlda-fragment-state' || typeof data.shapeId !== 'string') return
+  if (event.source !== deckFrame(data.shapeId)?.contentWindow) return
+  const known = hoverStates.get(data.shapeId)
+  // `cause` names the command whose carrying out sent the report, including
+  // Reveal's own events while it ran; `requestId` only the command answered.
+  const cause = typeof data.cause === 'string' ? data.cause : typeof data.requestId === 'string' ? data.requestId : null
+  const open = stepped && stepped.shapeId === data.shapeId ? stepped : null
+  // A frame loading, or the app replaying its fragments: no reader did this.
+  if (cause === FRAME_LOAD || cause?.startsWith(FRAGMENT_RESTORE)) {
+    if (open && cause === FRAME_LOAD) open.frame = event.source
+    return
+  }
+  // A rebuilt frame before its load report: its reports are its loading.
+  if (open && event.source !== open.frame && !cause?.startsWith(HOVER_REQUEST)) return
+  if (cause?.startsWith(HOVER_REQUEST)) {
+    const seq = Number(cause.slice(HOVER_REQUEST.length))
+    if (known && !known.foreignSince && seq >= known.since && typeof data.indexh === 'number' && typeof data.current === 'number') {
+      known.state = stateKey({ indexh: data.indexh, indexv: data.indexv || 0, current: data.current })
+    }
+    return
+  }
+  if (known) { known.foreignSince = true; known.state = null }
+  if (open) open.cancelled = true
+}
+let listening = false
+function listenForDeckReports() {
+  if (listening || typeof window === 'undefined') return
+  listening = true
+  window.addEventListener('message', onDeckReport)
+}
+
+type ListeningEditor = {
+  getCamera: () => { x: number; y: number; z: number }
+  store: { listen: (fn: () => void, filter: { scope: 'session'; source: 'all' }) => () => void }
+}
+
+// A camera move during the hover that the app did not make is the reader's.
+function watchReaderCamera(onReaderMove: () => void): () => void {
+  const editor = (window as Window & { __tldraw_editor__?: ListeningEditor }).__tldraw_editor__
+  if (!editor) return () => {}
+  let last = cameraKeyOf(editor.getCamera())
+  return editor.store.listen(() => {
+    const camera = editor.getCamera()
+    const key = cameraKeyOf(camera)
+    if (key === last) return
+    last = key
+    if (!cameraIsAppMade(editor, camera)) onReaderMove()
+  }, { scope: 'session', source: 'all' })
+}
+
+/** Put the deck back where the hover found it, unless the reader moved it meanwhile. */
+function returnStep() {
+  if (returnWatch !== null) window.clearInterval(returnWatch)
+  returnWatch = null
+  const done = stepped
+  stepped = null
+  if (!done) return
+  done.detach()
+  if (done.cancelled || !done.before) return
+  // A build meanwhile may have removed the slide; then there is nowhere to go back to.
+  if (!deckHasSlide(done.shapeId, done.before)) return
+  goTo(done.shapeId, done.before)
+}
+
+async function hoverSteps(): Promise<boolean> {
+  const { getPref } = await import('./preferences')
+  return getPref('source-hover-fragment-step') !== false
+}
+
 /**
  * Show the slide in the annotation viewer, beside `near` (the hovered text).
- * At a fragment step, the deck frame is stepped there first, so the live view
- * shows that step.
+ * At a fragment step, and with stepping on (Editor settings), the deck frame
+ * is stepped there first so the live view shows that step, and stepped back
+ * when the viewer closes.
  */
-export function showSlide(found: FoundSlide, near: ClientRect, source: string) {
-  const { box, step } = found
+export async function showSlide(found: FoundSlide, near: ClientRect, source: string) {
+  const { box } = found
+  // The viewer opens for a known reader on this device. Without one nothing
+  // opens, and so nothing is stepped that nothing would put back.
+  const owner = isDeviceReady() ? { userId: getHumanId() || '', deviceId: getDeviceId() || '' } : null
+  if (!owner?.userId || !owner.deviceId) return
+  const step = found.step !== null && await hoverSteps() ? found.step : null
   if (step !== null) {
-    const frame = htmlIframeElements.get(box.shapeId)?.contentWindow
-    frame?.postMessage({ type: 'tlda-slide-goto', indexh: box.indexh, indexv: box.indexv }, '*')
-    frame?.postMessage({ type: 'tlda-fragment-goto', indexh: box.indexh, indexv: box.indexv, current: step }, '*')
+    stepDeckToFragment(box, step)
+    // The viewer can close itself (the pointer leaving it), which tells
+    // nobody; the return follows the viewer, not the event that hid it.
+    if (returnWatch === null) {
+      let seen = false
+      returnWatch = window.setInterval(() => {
+        const open = !!document.querySelector('.annotation-viewer')
+        if (open) seen = true
+        else if (seen) returnStep()
+      }, 250)
+    }
   }
   const label = box.title || box.id || `slide ${box.indexh + 1}`
   dispatchManagedAnnotationViewerRequest({
@@ -93,14 +292,33 @@ export function showSlide(found: FoundSlide, near: ClientRect, source: string) {
     // The box is the slide's own; without this the viewer shows a fixed
     // 800-wide strip from x 0, which suits a PDF page and misses a deck.
     useFullBounds: true,
-    owner: isDeviceReady() ? { userId: getHumanId(), deviceId: getDeviceId() } : { userId: '', deviceId: '' },
+    owner,
     source,
     viewport: { w: window.innerWidth, h: window.innerHeight },
   })
 }
 
+/**
+ * Step the deck to a hovered fragment, remembering where it was so the hover's
+ * end can put it back. A second fragment line while the first is still open
+ * keeps the state from before the first: that is what the reader had.
+ */
+export function stepDeckToFragment(box: { shapeId: string; indexh: number; indexv: number }, step: number) {
+  listenForDeckReports()
+  if (!stepped || stepped.shapeId !== box.shapeId) {
+    if (stepped) returnStep()
+    const opened: SteppedDeck = {
+      shapeId: box.shapeId, before: deckState(box.shapeId), frame: deckFrame(box.shapeId)?.contentWindow ?? null, cancelled: false, detach: () => {},
+    }
+    opened.detach = watchReaderCamera(() => { opened.cancelled = true })
+    stepped = opened
+  }
+  goTo(box.shapeId, { indexh: box.indexh, indexv: box.indexv, current: step })
+}
+
 export function hideSlide() {
   dispatchManagedAnnotationViewerHide()
+  returnStep()
 }
 
 /**

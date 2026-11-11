@@ -296,10 +296,11 @@ CodeMirror's own features, and none adds a panel.
 - **Slide hovers.** Resting the pointer on a slide's title, on a line inside a
   fragment, or on a slide link opens that slide in the annotation viewer, the
   live view chat's reference hovers use. Inside a fragment it shows that step
-  by stepping the live deck there, and for now leaves the deck at that step
-  when the viewer closes; following and the elastic offer count that step as
-  the reader's. Putting the deck back, and telling the hover's step from the
-  reader's, come next.
+  by stepping the live deck there, and puts the deck back on the slide and
+  step it was on when the viewer closes, unless the reader moved it
+  meanwhile; a build while the viewer is open does not count as the reader.
+  Following and the elastic offer do not count the hover's step as the
+  reader's. An option in the settings view turns the stepping off.
 - **Holding the deck still.** When a deck strip re-lays out (a rebuilt
   frame's figures arriving), the camera moves by exactly the change in the
   slide at the centre of the view, so on screen nothing does. It is this
@@ -324,7 +325,8 @@ the editor's settings view. Sending for a build starts on **after a typing
 pause**, as now.
 Cmd-click starts on **this editor when it is on screen**: with a browser editor
 beside the deck, Cmd-click lands there, and with none it opens the local editor
-as before.
+as before. Hovering a fragment line **steps the deck** to that fragment while
+the viewer is open, and back when it closes.
 
 ## Limits of these measurements
 

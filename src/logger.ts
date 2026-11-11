@@ -135,6 +135,7 @@ function trimQueue() {
 function scheduleFlush(delayMs: number) {
   if (_flushTimer) return
   _flushTimer = setTimeout(flush, delayMs)
+  ;(_flushTimer as { unref?: () => void } | null)?.unref?.()
 }
 
 function enqueue(entry: LogEntry) {
