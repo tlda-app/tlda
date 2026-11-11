@@ -145,6 +145,11 @@ export function convertChatEvent(e) {
   if (e.metadata?.context?.bullets) {
     msg._bullets = e.metadata.context.bullets
   }
+  // Who asked for a kill (server, since 35f6c2fcb). The kill card reads it;
+  // without this entry the card never saw it and named no one.
+  if (typeof e.metadata?.requested_by === 'string') {
+    msg.metadata = { ...(msg.metadata || {}), requested_by: e.metadata.requested_by }
+  }
   if (e.metadata?.preambleRef) {
     msg.metadata = { ...(msg.metadata || {}), preambleRef: e.metadata.preambleRef }
   }
