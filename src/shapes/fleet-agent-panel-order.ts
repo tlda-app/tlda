@@ -34,8 +34,7 @@ export function agentPanelPriority(agent: any, context: {
   documentAuthor?: string
   conversation: ReadonlySet<string>
   knownProjects: readonly string[]
-}): number {
-  const project = fleetAgentProject(agent, context.knownProjects)
+}, project = fleetAgentProject(agent, context.knownProjects)): number {
   const meta = agent?.metadata || {}
   const documentMatch = !!context.document && [project, meta.document, meta.file, meta.doc].includes(context.document)
   return (context.conversation.has(agent.id) ? 4 : 0)
@@ -52,10 +51,11 @@ export function agentPanelGroups(agents: any[], options: {
   knownProjects: readonly string[]
   priority: ReadonlyMap<string, number>
   overrides: Record<string, boolean>
+  projects?: ReadonlyMap<string, string>
 }): AgentPanelGroup[] {
   const groups = new Map<string, AgentPanelGroup>()
   for (const agent of agents) {
-    const project = fleetAgentProject(agent, options.knownProjects)
+    const project = options.projects?.get(agent.id) ?? fleetAgentProject(agent, options.knownProjects)
     const key = options.foldProjects ? `project:${project}`
       : options.sort === 'priority' ? ((options.priority.get(agent.id) || 0) > 0 ? 'priority' : 'other') : 'all'
     let group = groups.get(key)

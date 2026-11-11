@@ -25,6 +25,7 @@ import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
 import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, useFleetEvents, receiveFilterEvents, resolveFleetAgentLabelIds, fleetEphemeral, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
 import { subscribeChat } from '../fleet/chat-subscription.mjs'
+import { useFleetChatAgents } from '../fleet-data-adapter'
 import { fleetParticipantResolver } from '../fleet/participant-resolver'
 import { agentPanelGroups, agentPanelPriority, agentPanelPriorityOrder, agentPanelActivityOrder, fleetAgentProject, type AgentPanelSort } from './fleet-agent-panel-order'
 import { currentSpatialDocument, spatialWorldDocuments } from '../spatialDocumentWorld'
@@ -195,6 +196,7 @@ function canSubmitSpawn(input: string, projects: string[], currentDoc: string): 
 type SortKey = AgentPanelSort
 const currentConversationShape = atom<{ editor: Editor; id: TLShapeId } | null>('agents current conversation', null)
 const panelGroupOverrides = atom<Record<string, Record<string, boolean>>>('agents expanded groups', {})
+const EMPTY_GROUP_OVERRIDES: Record<string, boolean> = {}
 
 // --- Optimistic spawn card ---
 // Appears immediately when the user submits a spawn; disappears when the real
@@ -522,6 +524,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const docCtx = useContext(ProjectContext)
   const currentDoc = docCtx?.projectName || ''
   const agents = useFleetAgents(frameId)
+  const chatAgents = useFleetChatAgents(frameId)
   const agentTotals = useFleetAgentTotals(frameId)
   const tasks = useFleetTasks(frameId)
   const { startDrag } = usePillDrag()
@@ -602,7 +605,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const setSortKey = (sort: SortKey) => setPref('fleet-agents-view', { ...view, sort })
   const [settingsOpen, setSettingsOpen] = useState(false)
   const settingsId = useId()
-  const groupOverrides = useValue('agents expanded groups', () => panelGroupOverrides.get()[shape.id] || {}, [shape.id])
+  const groupOverrides = useValue('agents expanded groups', () => panelGroupOverrides.get()[shape.id] || EMPTY_GROUP_OVERRIDES, [shape.id])
   const [sortAsc, setSortAsc] = useState(false)
 
   // Show-dead toggle (tail-11): hiding the dead is a panel option, default
@@ -672,7 +675,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       .filter(([role]) => role === 'to' || role === 'from')
       .flatMap(([, value]) => resolveFleetAgentLabelIds(value))
       .filter(id => id !== userId),
-  ), [conversationFilter, agents, userId])
+  ), [conversationFilter, chatAgents, userId])
   const viewedDocument = useValue('agents-viewed-document', () => {
     const node = currentSpatialDocument(editor, spatialWorldDocuments(editor, currentDoc))
     return JSON.stringify({ document: node?.documentRef.path || currentDoc, documentAuthor: node?.documentRef.authorId })
@@ -699,16 +702,17 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     return subscribeChat(contactFilter, 200, (rows, meta) => receiveFilterEvents(contactBuffer, rows, meta),
       { humanId: userId, humanName: userName, correlationKey: contactBuffer })
   }, [contactFilter, contactBuffer, userId, userName])
+  const resolveContact = useMemo(() => fleetParticipantResolver(chatAgents, userId, userName || ''),
+    [chatAgents, userId, userName])
   const contacts = useMemo(() => {
-    const resolve = fleetParticipantResolver(agents, userId, userName || '')
     const result = new Map(contactHistory.map(row => [row.agentId, Date.parse(row.timestamp) || 0]))
     for (const event of contactEvents) {
       if (event.type !== 'chat') continue
-      const id = resolve(event.from || event.from_id || event.agent)
+      const id = resolveContact(event.from || event.from_id || event.agent)
       if (id && id !== userId) result.set(id, Math.max(result.get(id) || 0, Date.parse(event.ts || event.timestamp) || 0))
     }
     return result
-  }, [contactEvents, contactHistory, agents, userId, userName])
+  }, [contactEvents, contactHistory, resolveContact, userId])
   useEffect(() => { if (sortKey === 'contact') ensureFleetAgentsHeld([...contacts.keys()]) }, [contacts, sortKey])
   // Grouping and non-activity sorts must include agents beyond the activity page.
   useEffect(() => {
@@ -725,9 +729,14 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const projectList = useMemo(() => projectChoices.map(project => project.name), [projectChoices])
   const projectContextNames = useMemo(() => allProjectChoices.map(project => project.name), [allProjectChoices])
   const defaultMintProject = projectList.includes(currentDoc) ? currentDoc : ''
-  const priority = useMemo(() => new Map(listedAgents.map(agent => [agent.id, agentPanelPriority(agent, {
-    project: currentDoc, ...JSON.parse(viewedDocument), conversation, knownProjects: projectContextNames,
-  })])), [listedAgents, currentDoc, viewedDocument, conversation, projectContextNames])
+  const orderKeys = useMemo(() => ({
+    projects: new Map(listedAgents.map(agent => [agent.id, fleetAgentProject(agent, projectContextNames)])),
+    names: new Map(listedAgents.map(agent => [agent.id, agentDisplayLabel(agent)])),
+  }), [listedAgents, projectContextNames])
+  const priority = useMemo(() => {
+    const context = { project: currentDoc, ...JSON.parse(viewedDocument), conversation, knownProjects: projectContextNames }
+    return new Map(listedAgents.map(agent => [agent.id, agentPanelPriority(agent, context, orderKeys.projects.get(agent.id))]))
+  }, [listedAgents, currentDoc, viewedDocument, conversation, projectContextNames, orderKeys])
   const projectParents = useMemo(() => Object.fromEntries(projectChoices.map(project => [project.name, project.pickerParent])), [projectChoices])
   const bookCollections = useFleetBookCollections()
   const parsedSpawn = useMemo(() => parseMintInput(spawnDoc), [spawnDoc])
@@ -867,19 +876,19 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     // Drop state for agents that have left the list so the map doesn't grow.
     for (const id of bandStateRef.current.keys()) if (!liveIds.has(id)) bandStateRef.current.delete(id)
     const dir = sortAsc ? 1 : -1
+    const name = (agent: any) => orderKeys.names.get(agent.id) || ''
     list.sort((a, b) => {
-      if (sortKey === 'priority') return agentPanelPriorityOrder(a, b, priority, contacts,
-        agent => agentDisplayLabel(agent, listedAgents))
-      if (sortKey === 'project') return fleetAgentProject(a, projectContextNames).localeCompare(fleetAgentProject(b, projectContextNames))
-        || agentDisplayLabel(a, listedAgents).localeCompare(agentDisplayLabel(b, listedAgents))
+      if (sortKey === 'priority') return agentPanelPriorityOrder(a, b, priority, contacts, name)
+      if (sortKey === 'project') return (orderKeys.projects.get(a.id) || '').localeCompare(orderKeys.projects.get(b.id) || '')
+        || name(a).localeCompare(name(b))
       if (sortKey === 'contact') return (contacts.get(b.id) || 0) - (contacts.get(a.id) || 0)
-        || agentDisplayLabel(a, listedAgents).localeCompare(agentDisplayLabel(b, listedAgents))
-      if (sortKey === 'name') return dir * agentDisplayLabel(a, listedAgents).localeCompare(agentDisplayLabel(b, listedAgents))
+        || name(a).localeCompare(name(b))
+      if (sortKey === 'name') return dir * name(a).localeCompare(name(b))
       if (sortKey === 'status') {
         const order: Record<string, number> = { awake: 0, hibernating: 1 }
         const ca = order[fleetAgentCategory(a)] ?? 2
         const cb = order[fleetAgentCategory(b)] ?? 2
-        return dir * (ca - cb) || agentDisplayLabel(a, listedAgents).localeCompare(agentDisplayLabel(b, listedAgents))
+        return dir * (ca - cb) || name(a).localeCompare(name(b))
       }
       // "Active": stable sort keyed on the displayed time bucket. Different
       // buckets order by recency (the coarse continuum); within the SAME bucket,
@@ -917,7 +926,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       families.push(family)
     }
     return families.flat()
-  }, [listedAgents, directoryContext, sortKey, sortAsc, priority, contacts, projectContextNames])
+  }, [directoryContext, sortKey, sortAsc, priority, contacts, orderKeys])
 
   // Playback has its own fixed roster; live panels use server-provided totals
   // that remain stable as virtualized pages materialize.
@@ -979,12 +988,13 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       ...agentPanelGroups(childFolding.visibleAgents.filter(agent => !unfoldedAgentIds.has(agent.id)), {
         sort: sortKey, foldProjects: view.foldProjects, project: currentDoc,
         knownProjects: projectContextNames, priority, overrides: groupOverrides,
+        projects: orderKeys.projects,
       }).flatMap((group): AgentListItem[] => [
         ...(group.title ? [{ type: 'group' as const, key: group.key, title: group.title, count: group.agents.length, folded: group.folded }] : []),
         ...(group.folded ? [] : group.agents.map(agent => ({ type: 'agent' as const, agent }))),
       ]),
     ]
-  }, [optimisticAgents, agents, childFolding.visibleAgents, sortKey, view.foldProjects, currentDoc, projectContextNames, priority, groupOverrides])
+  }, [optimisticAgents, agents, childFolding.visibleAgents, sortKey, view.foldProjects, currentDoc, projectContextNames, priority, groupOverrides, orderKeys])
   // Names use the panel's monospace font. Reserve the same full-name column in
   // the header and every virtualized row, including names outside the viewport.
   const nameColumns = useMemo(() => rowItems.reduce((longest, item) => {

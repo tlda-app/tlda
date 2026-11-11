@@ -6955,17 +6955,25 @@ export class FleetStore {
     return true;
   }
 
-  // One timestamp per correspondent, including contacts outside any loaded
-  // chat window. Addressing is historical; current subscriptions are irrelevant.
+  // Recent contacts outside the loaded chat page. Bound the index walk BEFORE
+  // joining/grouping: a limit on the grouped result still scans all history and
+  // blocks every other request on the store worker. Addressing remains historical.
   getLatestContactsTo(recipientId) {
     return this.db.prepare(`
+      WITH recent AS MATERIALIZED (
+        SELECT event_id, timestamp
+        FROM recipients INDEXED BY idx_recipients_agent_ts
+        WHERE agent_id = ? AND timestamp >= ?
+        ORDER BY timestamp DESC
+        LIMIT 10000
+      )
       SELECT e.from_id AS agentId, MAX(e.timestamp) AS timestamp
-      FROM recipients r INDEXED BY idx_recipients_agent_ts
+      FROM recent r
       CROSS JOIN events e ON e.id = r.event_id
-      WHERE r.agent_id = ? AND e.type = 'chat' AND e.from_id != ?
+      WHERE e.type = 'chat' AND e.from_id != ?
       GROUP BY e.from_id
       ORDER BY timestamp DESC
-    `).all(recipientId, recipientId);
+    `).all(recipientId, new Date(Date.now() - 30 * 86400000).toISOString(), recipientId);
   }
 
   // Most recent chat message authored by `fromId` — the default amend target.

@@ -40,3 +40,13 @@ test('the shown name prefers the pretty name', () => {
   assert.equal(agentDisplayLabel(base), 'Writer')
   assert.equal(agentDisplayLabel({ ...base, pretty_name: undefined }), 'writer')
 })
+
+test('unchanged fleet rows are serialized once across roster updates and subscribers', () => {
+  let reads = 0
+  const agent = { ...base, get labels() { reads++; return ['team'] } }
+  const first = chatAgentSignature([agent])
+  assert.equal(reads, 1)
+  assert.equal(chatAgentSignature([agent]), first)
+  assert.equal(reads, 1, 'a new roster array does not serialize the same row again')
+  assert.notEqual(chatAgentSignature([{ ...agent, labels: ['changed'] }]), first)
+})

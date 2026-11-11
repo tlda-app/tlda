@@ -155,8 +155,12 @@ export function useFleetAgents(frameId?: string): any[] {
       if (cancelled) return
       ensureInit().then(() => {
         if (cancelled || isPlaybackMode) return
-        setAgents([...getAgents()])
-        const refresh = () => { if (!cancelled) setAgents([...getAgents()]) }
+        const publish = () => setAgents(current => {
+          const next = getAgents()
+          return sameEntries(current, next) ? current : [...next]
+        })
+        publish()
+        const refresh = () => { if (!cancelled) publish() }
         const [debounced, cancelDebounce] = debounce16(refresh)
         const [gated, cleanupGate] = visibilityGate(debounced, refresh)
         const rawUnsub = subscribe('agents', null, gated)
