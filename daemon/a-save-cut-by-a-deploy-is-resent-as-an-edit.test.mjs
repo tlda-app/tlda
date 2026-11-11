@@ -73,3 +73,40 @@ test('a proposal refused with 502 during a restart is re-sent with edit and acce
   assert.equal(pushes[1].operation, 'edit', 'as the edit it was, not as an unknown operation')
   assert.equal(recovered.ok, true)
 })
+
+test('a settle that reuses a stranded explicit proposal sends it as the operation it records, not as an edit', async t => {
+  // A settle sends what it finds as an edit, but when the checkout is
+  // unchanged since a refused rebuild, the settle reuses that rebuild's
+  // revision. Sending it as an edit would carry an explicit operation past the
+  // teaching guard (docs/live-deploy.md: never relabel an old explicit
+  // operation as an edit).
+  const root = mkdtempSync(join(tmpdir(), 'tlda-recorded-op-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const checkout = join(root, 'checkout')
+  const git = args => execFile('git', args, { cwd: checkout, encoding: 'utf8' })
+  await execFile('git', ['init', '-b', 'main', checkout])
+  await git(['config', 'user.name', 'author'])
+  await git(['config', 'user.email', 'author@example.test'])
+  writeFileSync(join(checkout, 'paper.md'), '# Paper\n')
+  await git(['add', '-A'])
+  await git(['commit', '-m', 'base'])
+  let refuse = true
+  const pushes = []
+  const runGit = async (args, options = {}) => {
+    if (args.includes('push')) {
+      pushes.push(sourceOperationOf(options))
+      if (refuse) throw Object.assign(new Error('fatal: teaching window'), { code: 128, stderr: 'teaching window' })
+      return { stdout: `To ${REMOTE}\n*\tHEAD:refs/tlda/proposals/x\t[new reference]\nDone\n`, stderr: '' }
+    }
+    if (args.includes('fetch') || args.includes('ls-remote')) return { stdout: '', stderr: '' }
+    return execFile('git', args, { cwd: checkout, encoding: 'utf8', timeout: 30000, ...options })
+  }
+  const sync = createGitProjectSync({ sourceDir: checkout, project: 'paper', daemonId: 'daemon', bindingId: 'paper', remote: REMOTE, documentRoots: ['paper.md'], runGit, log: { info() {}, warn() {} } })
+  await sync.standOnWorkBranch()
+  writeFileSync(join(checkout, 'paper.md'), '# Paper\n\nRebuilt.\n')
+  await sync.editClusterSettled({ explicitOperation: 'rebuild' }).catch(() => null)
+  refuse = false
+  await sync.editClusterSettled({ explicitOperation: 'edit' })
+  assert.equal(pushes[0], 'rebuild')
+  assert.equal(pushes.at(-1), 'rebuild', `pushes were ${JSON.stringify(pushes)}`)
+})

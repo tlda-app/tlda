@@ -1675,7 +1675,11 @@ export function createGitProjectSync({
     }
     // A push that reports success has to report what it left out in the same
     // breath, so `dropped` rides every settle result a caller can reach.
-    const submitted = await pushRevision(committed.revision, { members: committed.members, buildTree: committed.buildTree, explicitOperation })
+    // A revision reused unchanged keeps the operation it records: a settle of
+    // an unchanged checkout can land on a refused rebuild or relink, and
+    // sending that as an edit would carry it past the teaching guard.
+    const recorded = recordedSourceOperation((await git(['log', '-1', '--format=%B', committed.revision])).stdout)
+    const submitted = await pushRevision(committed.revision, { members: committed.members, buildTree: committed.buildTree, explicitOperation: recorded || explicitOperation })
     // The revision that was PUSHED. Normally the settled one; on the WrongHead
     // path it is the re-settle of the merged tree, and that is also what the
     // next settle of this unchanged checkout yields (filteredProjectCommit
