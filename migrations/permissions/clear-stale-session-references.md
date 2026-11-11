@@ -46,13 +46,16 @@ input or the image.
     process declares the bot's own `FLEET_ID`.
   - It requires the bot's pid file to name one of those processes and its
     heartbeat to be under five minutes old.
-  - It requires that no other session's name begins with the bot's.
+  - It refuses another session whose name begins with the bot's session name
+    followed by a hyphen.
 - `apply <input> <image>`:
   - It takes a write transaction on both stores and repeats `check`.
   - It writes the image before writing either store. The image holds every
     stale row's complete before- and after-row in both stores, and the bots'
     complete rows.
-  - It edits each row only where it still equals its before-row.
+  - It captures complete before-rows while both write locks are held, writes
+    only the stated fields, and requires every complete after-row and bot row
+    to match before either commit.
   - It requires every stale row to equal its after-row and the bots to be
     unchanged.
   - It then commits the ledger and then the mint store.
@@ -71,8 +74,11 @@ input or the image.
     pid running the expected process, and the daemon to have logged its ready
     line for that pid since the image was taken.
 
-A failure between the two commits is printed as `PARTIAL`, naming which store
-committed. Any other failure rolls both stores back.
+A caught failure of the second commit is printed as PARTIAL. Before the first
+commit, the controller attempts to roll back every open transaction and reports
+rollback failures. An interrupted process may leave a mixed state without
+printing PARTIAL; inspect both stores against this attempt's valid image before
+recovery.
 
 ## Procedure
 
@@ -108,6 +114,10 @@ sqlite3 <backup-dir>/fleet-daemon.db "pragma integrity_check"
 sqlite3 <backup-dir>/daemon-mints.sqlite "pragma integrity_check"
 ```
 
+Both backup commands must succeed. Each backup must pass integrity_check and
+the same expected-record check as the live input, using an otherwise identical
+input with only its two database paths changed to the backups.
+
 **4. Apply, then check the result.**
 
 ```bash
@@ -130,6 +140,12 @@ jobs stopped and names which store committed.
 ```bash
 node migrations/permissions/clear-stale-session-references.mjs restore <input> <image>
 ```
+
+The stop signal is a nonzero exit or an interrupted apply/pre-start
+after-check. While both jobs remain stopped, use only this attempt's validated
+image for restore. If no image was produced before any commit, there is nothing
+to restore. Once either job resumes, never restore these references; a failed
+post-start check goes to app-ops for diagnosis.
 
 **5. Start the jobs again.**
 
@@ -155,4 +171,6 @@ observations. The two-minute duration is an estimate, not a measurement.
 - **The daemon's work stops:** no wakes, no liveness updates, no terminal
   capture or input, and no source settling from the machine's checkouts to the
   server.
-- **Timing:** run it only while no one has an app connection to the server.
+- **Timing:** App-lead establishes that Skip has no browser/app connection to
+  testing and announces the operation to him. Healthy bot and agent connections
+  are not a reason to wait.
