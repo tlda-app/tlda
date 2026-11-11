@@ -118,12 +118,13 @@ export function createHostedEventsRouter(service, { observe, ready = null, appSu
       // recipient or selector, not of the credential. A 401 here tells an MCP
       // client its credential is bad and sends it to re-authenticate -- which
       // a static-bearer connection cannot do -- so this is 403.
-      // A request without its ChatGPT account is the one refusal the caller
-      // can act on, and the answer is shown on the ChatGPT side: say what was
-      // missing and what to do. Every other refusal stays generic.
+      // A request without its ChatGPT account is the one refusal the person
+      // can act on, and the answer is shown to him on the ChatGPT side: plain
+      // words, and what he can do from where he is. The field name goes to the
+      // log (the denial observation), not to him.
       if (!selected && rejection === 'missing-account') return res.status(403).json({ jsonrpc: '2.0', id, error: { code: -32001,
-        message: 'This request carries no ChatGPT account (_meta["openai/subject"]). tlda gives a ChatGPT account one agent and creates none for a request without one. Make the request from a ChatGPT client that sends openai/subject, or from a conversation already linked to tlda.',
-        data: { rejection: 'missing-account', missing: '_meta["openai/subject"]' } } })
+        message: "This ChatGPT session didn't tell tlda which ChatGPT account it belongs to, so tlda can't tell which of your agents it is, and it won't make a new one. To keep working, use a conversation that is already linked to tlda, or start a new one in the ChatGPT app where the tlda connector is turned on.",
+        data: { rejection: 'missing-account' } } })
       if (!selected) return res.status(403).json({ error: 'Forbidden hosted recipient' })
       const { binding, discoveryBindings, fingerprint } = selected
       if (observe && binding) {

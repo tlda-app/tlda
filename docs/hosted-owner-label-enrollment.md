@@ -55,8 +55,11 @@ open at the same time share that one inbox. A label is created only for an
 account that has none. A call without `openai/subject` creates no agent: it
 reaches a label its conversation already has (a configured member, or one
 enrolled before accounts were recorded), and is otherwise refused with HTTP 403
-and a JSON-RPC error (`data.rejection: "missing-account"`) whose message names
-the missing field and what to do. Discovery and `tools/list` without it work as
+and a JSON-RPC error (`data.rejection: "missing-account"`). Its message, shown
+to the person on the ChatGPT side, says in plain words that the session did not
+identify its account and what they can do (use a conversation already linked to
+tlda, or start one where the connector is on); the missing field is named only
+in the logged denial (`missing`). Discovery and `tools/list` without it work as
 before and create nothing. `hosted_binding` reports
 `account_fingerprint` when the label has an account.
 

@@ -113,14 +113,14 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     // The ChatGPT account. Like the conversation, it is caller-supplied and
     // unverified; it decides which label the bearer's caller reaches, nothing more.
     const account = openaiConversationFingerprint(params._meta?.['openai/subject'])
-    const deny = rejection => {
+    const deny = (rejection, detail = {}) => {
       // Called only after authenticating the owner. Never include raw selectors
       // or credentials; diagnostics must not change the authorization decision.
       // The configured recipients the bearer matched name its group without a
       // credential or a machine path; enrolled labels are left out so the list
       // stays bounded. Whether the thread had the owner-label shape is a fact
       // about its prefix, never the selector itself.
-      try { onDenied({ rejection, ...(holders[0].openaiCloud ? { owner: holders[0].openaiCloud.owner } : {}),
+      try { onDenied({ rejection, ...detail, ...(holders[0].openaiCloud ? { owner: holders[0].openaiCloud.owner } : {}),
         holder_recipients: holders.filter(value => !value.ownerControlledLabel).map(value => value.recipientId),
         ...(thread ? { thread_owner_label: thread.startsWith('owner-label-') } : {}),
         ...(fingerprint ? { conversation_fingerprint: fingerprint } : {}) }) } catch { /* observation only */ }
@@ -160,7 +160,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       const enrolls = hasSession && fingerprint && !conversation && labelTemplate
         && holders.some(value => value.recipientId === labelTemplate.recipientId)
         && !thread && !['server/discover', 'tools/list', 'events/subscribe', 'events/unsubscribe'].includes(method)
-      if (enrolls && !account) return deny('missing-account')
+      if (enrolls && !account) return deny('missing-account', { missing: '_meta["openai/subject"]' })
       if (enrolls && await allowed(bindings.get(labelTemplate.recipientId))) {
         const owner = labelTemplate.openaiCloud.owner
         const labelDigest = ownerLabelDigest(config.namespace, owner, fingerprint)

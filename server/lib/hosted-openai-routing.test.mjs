@@ -544,7 +544,9 @@ test('two conversations of one ChatGPT account reach one owner label', async t =
     const refused = await f.call('hosted_binding', {}, { conversation, subject: null })
     assert.equal(refused.status, 403)
     assert.equal(refused.body.error.data.rejection, 'missing-account')
-    assert.match(refused.body.error.message, /openai\/subject/)
+    assert.match(refused.body.error.message, /didn't tell tlda which ChatGPT account/)
+    assert.doesNotMatch(refused.body.error.message, /openai|_meta|subject/, 'the field name goes to the log, not to him')
+    assert.equal(f.observations.at(-1).missing, '_meta["openai/subject"]')
   }
   assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 2)
 
@@ -713,7 +715,8 @@ test('through the worker store, a label is created only for an account that has 
   assert.equal(refused.status, 403)
   assert.equal(refused.body.id, 7)
   assert.equal(refused.body.error.data.rejection, 'missing-account')
-  assert.match(refused.body.error.message, /no ChatGPT account.*openai\/subject.*creates none/s)
+  assert.match(refused.body.error.message, /didn't tell tlda which ChatGPT account.*won't make a new one.*conversation that is already linked to tlda/s)
+  assert.doesNotMatch(refused.body.error.message, /openai|_meta|subject/)
   assert.equal(await labels(), 0)
   // Discovery without an account still works and still creates nothing.
   assert.equal((await rpc('tools/list', {}, { 'openai/session': 'no-account-conversation' })).status, 200)
