@@ -17,7 +17,7 @@
 
 import { Router } from 'express'
 import { overlaySvgProblem } from '../../shared/overlay-svg.mjs'
-import { firstAnsweringViewer, VIEWER_PING_WAIT_MS } from '../lib/viewer-capture-target.mjs'
+import { describeSilent, firstAnsweringViewer, mostRecentConnection, VIEWER_PING_WAIT_MS } from '../lib/viewer-capture-target.mjs'
 import { execFile } from 'child_process'
 import { createHash, randomUUID } from 'crypto'
 import { access, mkdir, readFile, readdir, rm, unlink, writeFile } from 'fs/promises'
@@ -3043,31 +3043,49 @@ router.post('/:name/viewer-deck-capture-result', requireRead, async (req, res) =
 })
 
 router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
+  const explicitHuman = typeof req.body?.human === 'string' && req.body.human.trim() ? req.body.human.trim() : null
+  const agentId = typeof req.body?.agentId === 'string' && req.body.agentId.trim() ? req.body.agentId.trim() : null
+  const startedAt = Date.now()
+  const elapsed = () => `${Math.round((Date.now() - startedAt) / 1000)} s`
+  let requestId = null
+  let targetHumanId = null
+  let targetName = null
+  let targetSocket = null
+  const viewer = () => `${targetName || targetHumanId}'s browser (session ${targetSocket?._wsSessionId || 'unknown'})`
+
+  // Every request ends here, so the server log carries one line for each:
+  // who it went to and how it ended, refusals included. The HTTP client keeps
+  // only `error`, so that string carries everything the caller needs.
+  const logLine = what => console.log(`[viewer-deck-capture] ${requestId || 'not-sent'} ${req.params.name} human=${targetHumanId || explicitHuman || '-'} session=${targetSocket?._wsSessionId || '-'} agent=${agentId || '-'} ${what}`)
+  const end = (status, body) => {
+    logLine(body.ok ? `ok, ${body.states.length} state(s) after ${elapsed()}` : `${body.reason} after ${elapsed()}: ${body.error}`)
+    res.status(status).json(body)
+  }
+
   const humanPresence = req.app?.locals?.humanPresence
   const fleetStore = req.app?.locals?.fleetStore
   const sendFleetPush = req.app?.locals?.sendFleetPush
   if (!humanPresence || !fleetStore || !sendFleetPush) {
-    return res.status(503).json({ ok: false, reason: 'viewer-capture-unavailable', error: 'viewer deck capture dependencies unavailable on server' })
+    return end(503, { ok: false, reason: 'viewer-capture-unavailable', error: 'viewer deck capture dependencies unavailable on server' })
   }
-
-  const explicitHuman = typeof req.body?.human === 'string' && req.body.human.trim() ? req.body.human.trim() : null
-  const agentId = typeof req.body?.agentId === 'string' && req.body.agentId.trim() ? req.body.agentId.trim() : null
-  let targetHumanId = null
-  let targetSocket = null
 
   // Each failure answers with the step that failed and what the server knew,
   // never Express's HTML error page: a thrown lookup here used to reach the
   // agent as "<!DOCTYPE html>…Internal Server Error".
   const step = 'resolve the viewer'
+  let sentUnanswered = ''
   try {
+    const nameOf = async id => (await fleetStore.resolveHumanByToken(id).catch(() => null))?.friendly_name || id
     if (explicitHuman) {
       const human = await fleetStore.resolveHumanByToken(explicitHuman)
       if (!human) {
-        return res.status(404).json({ ok: false, reason: 'human-not-found', error: `viewer human "${explicitHuman}" not found` })
+        return end(404, { ok: false, reason: 'human-not-found', error: `viewer human "${explicitHuman}" not found` })
       }
+      targetHumanId = human.id
+      targetName = human.friendly_name || null
       const connections = humanPresence.connectionsFor(human.id)
       if (!connections.length) {
-        return res.status(409).json({
+        return end(409, {
           ok: false,
           reason: 'human-not-here',
           humanId: human.id,
@@ -3076,38 +3094,36 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
         })
       }
       const answering = await firstAnsweringViewer([human.id], humanPresence.connectionsFor)
-      if (!answering.ws) {
-        return res.status(409).json({
-          ok: false,
-          reason: 'human-not-answering',
-          humanId: human.id,
-          friendlyName: human.friendly_name,
-          error: `viewer "${human.friendly_name || human.id}" has ${connections.length} open browser connection(s), and none answered a ping within ${VIEWER_PING_WAIT_MS / 1000} s (a sleeping machine keeps its socket open until the heartbeat closes it)`,
-        })
-      }
-      targetHumanId = answering.humanId
-      targetSocket = answering.ws
+      // A named viewer is never refused on the ping alone: an event-loop stall
+      // on this server longer than the ping wait makes a live socket look
+      // silent. Its newest connection gets the request and the capture wait
+      // decides.
+      targetSocket = answering.ws || mostRecentConnection(connections)
+      if (!answering.ws) sentUnanswered = ` No connection answered a ${VIEWER_PING_WAIT_MS / 1000} s ping (${describeSilent(answering.silent, () => targetName || human.id)}), so it went to the newest one.`
     } else {
       const hereIds = humanPresence.hereIds()
-      if (!hereIds.length) {
-        return res.status(409).json({ ok: false, reason: 'no-human-here', error: 'no human viewer has an active browser connection' })
-      }
       // The human this agent most recently spoke to first, then the others.
-      const preferred = await fleetStore.resolveMostRecentSpokenHuman(agentId, hereIds)
+      const preferred = hereIds.length ? await fleetStore.resolveMostRecentSpokenHuman(agentId, hereIds) : null
       const order = preferred ? [preferred, ...hereIds.filter(id => id !== preferred)] : hereIds
       const answering = await firstAnsweringViewer(order, humanPresence.connectionsFor)
+      if (!answering.candidates) {
+        return end(409, { ok: false, reason: 'no-human-here', error: 'no human viewer has an active browser connection' })
+      }
       if (!answering.ws) {
-        return res.status(409).json({
+        const names = new Map()
+        for (const id of new Set(answering.silent.map(s => s.humanId))) names.set(id, await nameOf(id))
+        return end(409, {
           ok: false,
           reason: 'no-human-answering',
-          error: `no human viewer answered a ping within ${VIEWER_PING_WAIT_MS / 1000} s (open but silent: ${[...new Set(answering.silent)].join(', ') || 'none'}; a sleeping machine keeps its socket open until the heartbeat closes it)`,
+          error: `no human viewer's browser answered a ${VIEWER_PING_WAIT_MS / 1000} s ping: ${describeSilent(answering.silent, id => names.get(id))}`,
         })
       }
       targetHumanId = answering.humanId
+      targetName = await nameOf(answering.humanId)
       targetSocket = answering.ws
     }
   } catch (err) {
-    return res.status(500).json({ ok: false, reason: 'viewer-capture-error', step, error: `viewer deck capture could not ${step}: ${err?.message || String(err)}` })
+    return end(500, { ok: false, reason: 'viewer-capture-error', step, error: `viewer deck capture could not ${step}: ${err?.message || String(err)}` })
   }
 
   // The overlay goes into a person's browser, so it must be the canvas-mark
@@ -3116,54 +3132,60 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
   if (req.body?.overlay != null) {
     const raw = req.body.overlay
     const slides = Array.isArray(raw?.slides) ? raw.slides : null
-    if (!slides) return res.status(400).json({ ok: false, reason: 'overlay-invalid', error: 'overlay.slides must be an array' })
+    if (!slides) return end(400, { ok: false, reason: 'overlay-invalid', error: 'overlay.slides must be an array' })
     const defsProblem = overlaySvgProblem(String(raw.defs || ''))
-    if (defsProblem) return res.status(400).json({ ok: false, reason: 'overlay-invalid', error: `overlay defs refused: ${defsProblem}` })
+    if (defsProblem) return end(400, { ok: false, reason: 'overlay-invalid', error: `overlay defs refused: ${defsProblem}` })
     const clean = []
     for (const [i, o] of slides.entries()) {
       const problem = overlaySvgProblem(String(o?.svg || ''))
-      if (problem) return res.status(400).json({ ok: false, reason: 'overlay-invalid', error: `overlay slide ${i} refused: ${problem}` })
+      if (problem) return end(400, { ok: false, reason: 'overlay-invalid', error: `overlay slide ${i} refused: ${problem}` })
       clean.push({ id: typeof o.id === 'string' ? o.id : null, h: Number.isInteger(o.h) ? o.h : null, v: Number.isInteger(o.v) ? o.v : null, svg: String(o.svg) })
     }
     overlay = { defs: String(raw.defs || ''), slides: clean }
   }
 
-  const requestId = `vdc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  requestId = `vdc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   const timeoutMs = Number.isFinite(Number(req.body?.timeoutMs)) && Number(req.body?.timeoutMs) > 0
     ? Math.min(Number(req.body.timeoutMs), 300000)
     : 180000
 
-  // One line when the request goes out and one when it ends, so the server
-  // log says which browser was asked and what came of it.
-  const startedAt = Date.now()
-  const logLine = `[viewer-deck-capture] ${requestId} ${req.params.name} human=${targetHumanId} agent=${agentId || '-'}`
-  const logEnd = how => console.log(`${logLine} ${how} after ${Math.round((Date.now() - startedAt) / 1000)}s`)
+  let sentAt = null
+  const sinceSent = () => `${Math.round((Date.now() - (sentAt ?? startedAt)) / 1000)} s`
+  let release = () => {}
+  const outcomePromise = new Promise((resolve, reject) => {
+    const failWith = (status, reason, error) => Object.assign(new Error(error), { status, reason })
+    const timer = setTimeout(() => {
+      release()
+      // The browser reports its stage only when it fails, so a silent one
+      // leaves the stage unknown here.
+      reject(failWith(504, 'viewer-capture-timeout', `${viewer()} sent no result within ${Math.round(timeoutMs / 1000)} s of the request and reported no failure, so the stage it reached is not known.${sentUnanswered}`))
+    }, timeoutMs)
+    // The viewer leaving ends the wait: nothing will answer on a closed socket.
+    const onViewerClose = () => {
+      if (!pendingViewerDeckCaptures.has(requestId)) return
+      release()
+      reject(failWith(502, 'viewer-socket-closed', `${viewer()} closed its connection ${sinceSent()} after the request was sent, before it answered.${sentUnanswered}`))
+    }
+    release = () => {
+      clearTimeout(timer)
+      targetSocket.off?.('close', onViewerClose)
+      pendingViewerDeckCaptures.delete(requestId)
+    }
+    targetSocket.once('close', onViewerClose)
+    pendingViewerDeckCaptures.set(requestId, { resolve, reject, timer, detach: () => targetSocket.off?.('close', onViewerClose) })
+  })
 
+  const slides = Array.isArray(req.body?.slides) ? req.body.slides : []
+  let pushed = false
+  let pushError = null
   try {
-    const outcomePromise = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pendingViewerDeckCaptures.delete(requestId)
-        targetSocket.off?.('close', onViewerClose)
-        reject(new Error(`viewer deck capture timed out after ${Math.round(timeoutMs / 1000)}s waiting for browser response`))
-      }, timeoutMs)
-      // The viewer leaving ends the wait: nothing will answer on a closed socket.
-      const onViewerClose = () => {
-        if (!pendingViewerDeckCaptures.has(requestId)) return
-        clearTimeout(timer)
-        pendingViewerDeckCaptures.delete(requestId)
-        reject(new Error('the viewer\'s browser connection closed before it answered the capture'))
-      }
-      targetSocket.once('close', onViewerClose)
-      pendingViewerDeckCaptures.set(requestId, { resolve, reject, timer, detach: () => targetSocket.off?.('close', onViewerClose) })
-    })
-
-    sendFleetPush(targetSocket, {
+    pushed = sendFleetPush(targetSocket, {
       event: 'viewer-deck-capture-request',
       data: {
         requestId,
         project: req.params.name,
         deckFile: req.body?.deckFile || null,
-        slides: Array.isArray(req.body?.slides) ? req.body.slides : [],
+        slides,
         frames: Array.isArray(req.body?.frames) ? req.body.frames : null,
         slideMap: Array.isArray(req.body?.slideMap) ? req.body.slideMap : [],
         viewportW: Number(req.body?.viewportW) || 1400,
@@ -3175,23 +3197,34 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
         overlay,
       },
     })
-    console.log(`${logLine} sent (${Array.isArray(req.body?.slides) ? req.body.slides.length : 0} slide(s), wait ${Math.round(timeoutMs / 1000)}s)`)
+  } catch (err) {
+    pushError = err?.message || String(err)
+  }
+  if (!pushed) {
+    release()
+    return end(502, {
+      ok: false,
+      reason: 'viewer-push-failed',
+      humanId: targetHumanId,
+      error: `the server could not send the capture request to ${viewer()}: ${pushError || 'the socket was not open, or the push was refused for it'}`,
+    })
+  }
+  sentAt = Date.now()
+  logLine(`sent (${slides.length} slide(s), wait ${Math.round(timeoutMs / 1000)} s)${sentUnanswered}`)
 
+  try {
     const outcome = await outcomePromise
     if (!outcome?.ok) {
-      logEnd(`failed: ${outcome?.error || 'no reason given'}`)
-      return res.status(502).json({ ok: false, reason: 'viewer-capture-failed', humanId: targetHumanId, error: outcome?.error || 'viewer deck capture reported failure' })
+      return end(502, { ok: false, reason: 'viewer-capture-failed', humanId: targetHumanId, error: `${viewer()} reported the capture failed ${sinceSent()} after the request: ${outcome?.error || 'no reason given'}` })
     }
-    logEnd(`ok, ${(outcome.states || []).length} state(s)`)
-    res.json({
+    end(200, {
       ok: true,
       humanId: targetHumanId,
       states: outcome.states || [],
       walkSummary: outcome.walkSummary || null,
     })
   } catch (err) {
-    logEnd(`ended: ${err?.message || String(err)}`)
-    res.status(504).json({ ok: false, reason: 'viewer-capture-timeout', humanId: targetHumanId, error: err?.message || String(err) })
+    end(err?.status || 504, { ok: false, reason: err?.reason || 'viewer-capture-timeout', humanId: targetHumanId, error: err?.message || String(err) })
   }
 })
 

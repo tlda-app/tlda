@@ -51,7 +51,7 @@ export async function tldaFetch(path, options = {}) {
     res = await fetch(url, fetchOpts)
   } catch (e) {
     const env = environmentName ? ` for environment "${environmentName}"` : ''
-    if (e.name === 'TimeoutError') throw new Error(`Request timed out${env} at ${server}: ${method} ${path}`)
+    if (e.name === 'TimeoutError') throw new Error(`Request timed out after ${timeoutMs / 1000} s${env} at ${server}: ${method} ${path}`)
     throw new Error(`Server not reachable${env} at ${server} (${e.cause?.code || e.message})`)
   }
 

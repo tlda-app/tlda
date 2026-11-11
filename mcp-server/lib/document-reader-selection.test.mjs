@@ -178,3 +178,31 @@ test('a deck at a version waits for the server to rebuild it, and says it was re
   }).resolveDeckForRead(project);
   assert.equal(current.rebuiltMs, null);
 });
+
+// 2026-11-11, crisis-coordinator-astra: a viewer capture of conditioning-nov12
+// failed at 10 s with "Request timed out" because the POST that waits for the
+// viewer's browser was given the ordinary request limit.
+test('a viewer capture waits on the server longer than the server waits on the browser', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'reader-viewer-capture-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let post = null;
+  const reader = createDocumentReader({
+    configDir: dir, projectRoot: fileURLToPath(new URL('../..', import.meta.url)), environment: 'fixture', serverUrl: 'http://fixture.invalid',
+    serverFetch: async (url, options = {}) => {
+      if (url === metadataUrl) return { ...projectInfo({ pageInfo: [{ file: pageFile, variant: 'slides', source: { file: sourceFile }, build: { sourceRevision: 'fixture-revision', buildId: 'fixture-build' } }] }), sourceRevision: 'fixture-revision' };
+      if (url === `/docs/${project}/${pageFile}`) return '<html><body><div class="reveal"><div class="slides"><section class="slide"><h1>Deck</h1></section></div></div><script>/* tlda-fragment-state setCurrentScrollPage fixture */</script></body></html>';
+      if (url === `/api/projects/${project}/viewer-deck-capture`) {
+        post = { timeoutMs: options.timeoutMs, body: JSON.parse(options.body) };
+        throw new Error('stopped at the viewer capture request');
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    },
+  });
+  await assert.rejects(reader.runView({ project, range: '1', human: 'skip' }), /stopped at the viewer capture request/);
+  assert.ok(post.body.timeoutMs > 10_000, `server wait ${post.body.timeoutMs}`);
+  assert.ok(post.timeoutMs > post.body.timeoutMs, `HTTP limit ${post.timeoutMs} ms against a server wait of ${post.body.timeoutMs} ms`);
+});

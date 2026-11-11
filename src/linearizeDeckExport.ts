@@ -996,8 +996,27 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
   const deckSrc = req.version
     ? `/docs/${encodeURIComponent(req.project)}/history/shadow-${encodeURIComponent(req.version)}/quarto/${deckPath}`
     : `/docs/${encodeURIComponent(req.project)}/${deckPath}`
+  // A tab in the background runs no animation frames, and the walk waits on
+  // them (the clone's resize, and the bridge's measure before it answers), so
+  // there it stalls until the tab comes forward. Fail at once instead, saying
+  // so, and the agent's call ends with the reason rather than a timeout.
+  const controller = new AbortController()
+  let stageReached = 'before the first stage'
+  let removeHiddenListener = () => {}
+  const hidden = new Promise<never>((_, reject) => {
+    const onVisibility = () => {
+      if (document.visibilityState !== 'hidden') return
+      controller.abort()
+      reject(new Error(`the viewer's tab went to the background during ${stageReached}; a background tab runs no animation frames, so the capture cannot draw there`))
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    removeHiddenListener = () => document.removeEventListener('visibilitychange', onVisibility)
+  })
   try {
-    const linear = await collectDeckLinear(deckSrc, {
+    if (document.visibilityState === 'hidden') {
+      throw new Error('the viewer\'s tab was in the background when the request arrived; a background tab runs no animation frames, so the capture cannot draw there')
+    }
+    const linear = await Promise.race([hidden, collectDeckLinear(deckSrc, {
       captureSlidePngs: {
         viewportW: req.viewportW || 1400,
         viewportH: req.viewportH || 1085,
@@ -1007,7 +1026,9 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
       captureFrames: req.frames || undefined,
       captureSlideMap: req.slideMap,
       captureOverlay: req.overlay || null,
-    })
+      signal: controller.signal,
+      onStage: progress => { stageReached = `stage ${progress.stage} at slide ${progress.slide} frame ${progress.frame}` },
+    })])
     const states = linear.frames.map(f => ({
       slideIndex: f.slideIndex,
       indexh: f.indexh,
@@ -1062,6 +1083,7 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
       }),
     }).catch(() => {})
   } finally {
+    removeHiddenListener()
     activeViewerCaptures.delete(req.requestId)
   }
 }
