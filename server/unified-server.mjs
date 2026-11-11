@@ -34,6 +34,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
 import { buildCardRecipients, createUnattributedNotice, workingAgentIdsFromStore, APP_LANE_AGENT } from './lib/build-card-recipients.mjs'
+import { createFigureProseMemory, figureProseChangesInShadow } from './lib/figure-prose-lint.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
 import { agentRowToSend, changedDaemonCapabilities, createOutageRowLedger, createRoutedDaemonKeys, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
@@ -3883,6 +3884,7 @@ async function reportDaemonEventFailure(msg, operation, error) {
 
 // Unattributed build cards reach the app lane once per project per window.
 const noteUnattributedBuildCard = createUnattributedNotice()
+const noteFigureProse = createFigureProseMemory()
 
 // Tell browsers to refresh their project list when project state changes.
 onGlobalEvent(async (event) => {
@@ -3928,12 +3930,31 @@ onGlobalEvent(async (event) => {
       : katexError
       ? `⚠️ Math failed to render — ${docName}: ${katexError}`
       : `Build ${hash} — ${docName}`
+    // A browser names its editor by the person's id, or by a device id when
+    // nobody is signed in; either way no agent caused the save.
+    const saver = editedBy ? await fleetStore.findAgent(editedBy) : null
+    const editorIsHuman = !!editedBy && (!saver || !!saver.human)
+    // An agent that changed a figure and the prose beside it is asked what the
+    // prose change does, on its own card only (figure-prose-lint.mjs).
+    let figureFindings = []
+    if (editedBy && !editorIsHuman && hash && !buildFailed) {
+      try {
+        const { shadowRepoDir } = await import('./lib/shadow-repo.mjs')
+        const changes = await figureProseChangesInShadow({ shadowDir: shadowRepoDir(docName), hash })
+        figureFindings = noteFigureProse({ project: docName, agent: saver?.id || editedBy, changes })
+      } catch (figureErr) {
+        // Fail soft by design: the finding is optional enrichment of the card,
+        // so a lookup failure costs the finding and the card is still sent.
+        console.error(`[build:${docName}@${hash}] figure-and-prose lint failed: ${figureErr?.message || figureErr}`)
+      }
+    }
+    const cardText = figureFindings.length ? `${text}\n\n${figureFindings.map(finding => finding.text).join('\n\n')}` : text
     const metadata = {
       type: 'build_result',
       name: docName,
       hash: hash || null,
       summary: summary || null,
-      lintFindings,
+      lintFindings: [...lintFindings, ...figureFindings],
       mirrorFailed: mirrorFailed || null,
       buildFailed: buildFailed || null,
       katexError: katexError || null,
@@ -3949,10 +3970,6 @@ onGlobalEvent(async (event) => {
     // the agents working on the project get it, and the app lane hears only
     // that the saver could not be identified. Never an owner address: see
     // build-card-recipients.mjs.
-    // A browser names its editor by the person's id, or by a device id when
-    // nobody is signed in; either way no agent caused the save.
-    const saver = editedBy ? await fleetStore.findAgent(editedBy) : null
-    const editorIsHuman = !!editedBy && (!saver || !!saver.human)
     const workingAgents = editedBy && !editorIsHuman ? [] : await workingAgentIdsFromStore(fleetStore, docName)
     const subs = buildCardRecipients({
       subscribers: await tldaFeedback.subscribers(docName),
@@ -3970,7 +3987,7 @@ onGlobalEvent(async (event) => {
     }
 
     for (const agentId of subs) {
-      await fleetStore.chat('fleet:tlda', agentId, text, metadata)
+      await fleetStore.chat('fleet:tlda', agentId, cardText, metadata)
     }
   }
   if (event?.type === 'scratch-build-failed' && fleetStore && event.agentId) {
