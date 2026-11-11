@@ -28,7 +28,7 @@ function harness() {
     _deepgramAudioBacklog: backlog,
     clearDeepgramAudioBacklog() { backlog.clear() },
     WebSocket: Socket, URL, deepgramBridgeUrl: () => 'wss://example.invalid',
-    showRecordingHud() {}, vlog() {}, showDontSpeak() {}, recordingTranscriptError() {},
+    showRecordingHud() {}, vlog() {}, showDontSpeak() {}, recordingTranscriptError() {}, keepInterimOnRelayLoss() {},
     stopDeepgramMic() {}, deepgramHealthLabel: () => 'mic live', dgStartMsg: () => '{"type":"start"}',
     onDeepgramMessage() {},
     setTimeout(fn, ms) { const id = ++nextTimer; timers.set(id, { fn, ms }); return id },

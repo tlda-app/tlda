@@ -3052,6 +3052,23 @@ function showPendingTrickleWords() {
   fillTextarea(_left + (_interim ? ' ' + _interim : '') + _right)
 }
 
+// The recognizer that would have finalized the words on screen died with this socket,
+// so no final for them is coming. Left as the replaceable interim tail, the first
+// transcript after the reconnect overwrote them: measured on testing 2026-11-11, a
+// relay drop mid-sentence erased "Then it runs into the forest and finds a small" from
+// the composer. Keep them as he saw them; an unrevised interim beats no words.
+function keepInterimOnRelayLoss() {
+  if (_backend !== 'deepgram' || _state !== 'speech') return
+  showPendingTrickleWords()
+  if (!_interim) return
+  const kept = _interim
+  _left += deepgramInterimSeparator(_left, _interim) + _interim
+  _interim = ''
+  resetDeepgramTextState({ preserveLastFinal: true, preserveUtteranceGuard: true, preserveSubmittedCarry: true })
+  fillTextarea(_left + _right)
+  vlog('kept the on-screen interim as text after the relay dropped', { kept: vtail(kept, 60) })
+}
+
 // Drop the leading words of an interim that merely restate what the previous
 // final already committed. Deepgram ends a segment on a pause and then, when the
 // sentence continues, re-sends the finalized words with the continuation glued
@@ -3952,6 +3969,7 @@ function connectDeepgramBridge(generation) {
       if (_deepgramWs !== relay) return
       _deepgramRelayConnected = false
       _deepgramWs = null
+      keepInterimOnRelayLoss()
       recordingTranscriptError('The voice connection interrupted transcription; the recording is still available.')
       // WHICH KIND OF CLOSE. Every close logged `{recording}` and nothing else,
       // so a refused connection, an upstream drop after a working session and a
@@ -4892,6 +4910,7 @@ export const __test = {
     _timedAudioSupported = false
   },
   sendAudioChunk(buffer) { return sendDeepgramAudioChunk(buffer) },
+  relayLost() { keepInterimOnRelayLoss() },
   statusLabel() { return voiceStatusLabel() },
   queueBacklogFrame(buffer) { _deepgramAudioBacklog.push(_speechEpoch, buffer) },
   backlogSnapshot() { return _deepgramAudioBacklog.snapshot() },

@@ -269,3 +269,22 @@ test('held speech shows in the field as a growing mark, and loss shows as loss',
     __test.setRecording(false)
   }
 })
+
+test('a relay drop keeps the words on screen: the next transcript appends instead of replacing them', async () => {
+  const { __test, textarea } = await setup()
+  try {
+    __test.setRelaySocket(relay())
+    const epoch = __test.state().speechEpoch
+    __test.deepgramMessage({ type: 'transcript', epoch, text: 'The quick brown fox.', is_final: true, speech_final: true })
+    __test.deepgramMessage({ type: 'transcript', epoch, text: 'Then it runs into the forest', is_final: false })
+    await wait(400) // let the trickle show every word
+    assert.equal(textarea.value, 'The quick brown fox. Then it runs into the forest')
+    // The recognizer that would finalize the interim is gone with the socket.
+    __test.relayLost()
+    // After the reconnect, held audio transcribes as a fresh utterance.
+    __test.deepgramMessage({ type: 'transcript', epoch, text: 'and finds a small house.', is_final: true, speech_final: true })
+    assert.equal(textarea.value, 'The quick brown fox. Then it runs into the forest and finds a small house.')
+  } finally {
+    __test.setRecording(false)
+  }
+})
