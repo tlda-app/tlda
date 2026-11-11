@@ -825,7 +825,7 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
           editor.setCurrentTool('draw')
           solidHold(t, pointer)
           const x = 100 + direction * R() * (hard ? 1.5 : 1)
-          const step = `${hard ? 'slide' : 'fragment'}-${direction < 0 ? 'prev' : 'next'}`
+          const step = `${hard ? 'slide-' : ''}${direction < 0 ? 'prev' : 'next'}`
           win('pointermove', x, 100)
           assert.equal(penToolWheelView.get()?.step, active ? step : null)
           win('pointerup', x, 100)

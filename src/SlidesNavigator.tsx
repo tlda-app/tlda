@@ -792,19 +792,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     stepFragment(box.shapeId, direction, box)
   }, [currentSlide, controlBoxes])
 
-  useEffect(() => {
-    const step = (event: Event) => {
-      const detail = (event as CustomEvent<{ shapeId: string; step: DeckStep }>).detail
-      if (detail?.shapeId !== document.pages[0]?.shapeId) return
-      if (detail.step === 'slide-next') handleNextSlideOnly()
-      else if (detail.step === 'slide-prev') handlePrevSlideOnly()
-      else if (detail.step === 'fragment-next') handleFragmentStep('next')
-      else if (detail.step === 'fragment-prev') handleFragmentStep('prev')
-    }
-    window.addEventListener(DECK_STEP_EVENT, step)
-    return () => window.removeEventListener(DECK_STEP_EVENT, step)
-  }, [document, handleNextSlideOnly, handlePrevSlideOnly, handleFragmentStep])
-
   // Advance and keyboard forward step fragments before changing slides.
   const handleNext = useCallback(() => {
     const box = controlBoxes()[currentSlide]
@@ -838,6 +825,20 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       goToSlide(currentSlide - 1)
     }
   }, [currentSlide, controlBoxes, goToSlide])
+
+  // The pen wheel's steps: next/prev advance like Advance and Back; slide steps jump.
+  useEffect(() => {
+    const step = (event: Event) => {
+      const detail = (event as CustomEvent<{ shapeId: string; step: DeckStep }>).detail
+      if (detail?.shapeId !== document.pages[0]?.shapeId) return
+      if (detail.step === 'slide-next') handleNextSlideOnly()
+      else if (detail.step === 'slide-prev') handlePrevSlideOnly()
+      else if (detail.step === 'next') handleNext()
+      else if (detail.step === 'prev') handlePrev()
+    }
+    window.addEventListener(DECK_STEP_EVENT, step)
+    return () => window.removeEventListener(DECK_STEP_EVENT, step)
+  }, [document, handleNextSlideOnly, handlePrevSlideOnly, handleNext, handlePrev])
 
   // Keyboard navigation
   useEffect(() => {

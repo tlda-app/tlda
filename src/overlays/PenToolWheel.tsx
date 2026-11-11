@@ -70,7 +70,7 @@ function GhostClicker() {
   if (!clicker) return null
   const previous = clicker.step.endsWith('prev'), slide = clicker.step.startsWith('slide')
   return <button ref={button} className="pen-wheel-clicker"
-    aria-label={`${previous ? 'Previous' : 'Next'} ${slide ? 'slide' : 'fragment'}`}
+    aria-label={`${previous ? 'Previous' : 'Next'}${slide ? ' slide' : ''}`}
     onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
     onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation}
     onClick={event => { stopEventPropagation(event); requestDeckStep(clicker.shapeId, clicker.step) }}

@@ -15,7 +15,9 @@ import type { Editor } from 'tldraw'
 
 const navActiveDecks = new Set<string>()
 
-export type DeckStep = 'fragment-next' | 'fragment-prev' | 'slide-next' | 'slide-prev'
+/** `next`/`prev` advance like Advance and Back (fragments, then slides);
+ * `slide-next`/`slide-prev` jump the whole slide. */
+export type DeckStep = 'next' | 'prev' | 'slide-next' | 'slide-prev'
 export const DECK_STEP_EVENT = 'tlda-deck-step'
 export function requestDeckStep(shapeId: string, step: DeckStep): void {
   window.dispatchEvent(new CustomEvent(DECK_STEP_EVENT, { detail: { shapeId, step } }))

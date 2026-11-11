@@ -271,7 +271,7 @@ test('equal-content document prop keeps deck position and camera', async (t) => 
   await act(async () => root.unmount())
 })
 
-for (const forwardInput of ['Advance', 'ArrowRight', 'PageDown']) {
+for (const forwardInput of ['Advance', 'ArrowRight', 'PageDown', 'pen wheel']) {
 test(`${forwardInput} steps fragments then slides in reading order, preserving explicit jumps`, async (t) => {
   const { JSDOM } = await import('jsdom')
   const dom = new JSDOM('<!doctype html><div id="root"></div>', {
@@ -301,6 +301,7 @@ test(`${forwardInput} steps fragments then slides in reading order, preserving e
   const { act, createElement } = React
   const { createRoot } = await import('react-dom/client')
   const { SlidesNavigator } = await import('../src/SlidesNavigator.tsx')
+  const { DECK_STEP_EVENT } = await import('../src/deckNavHandshake.ts')
   const doc = resetTestDeck()
   doc.name += forwardInput
   doc.pages[0].shapeId += forwardInput
@@ -346,6 +347,10 @@ test(`${forwardInput} steps fragments then slides in reading order, preserving e
   }
   const forward = async () => {
     if (forwardInput === 'Advance') return click('Advance')
+    // The pen wheel's step at the circle, and its ghost clicker, advance exactly as Advance does.
+    if (forwardInput === 'pen wheel') return act(async () => {
+      window.dispatchEvent(new dom.window.CustomEvent(DECK_STEP_EVENT, { detail: { shapeId: doc.pages[0].shapeId, step: 'next' } }))
+    })
     await act(async () => {
       iframe.contentDocument!.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
         key: forwardInput, bubbles: true, cancelable: true,

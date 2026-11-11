@@ -89,7 +89,8 @@ export function wheelStepAt(center: Point, point: Point, radius: number): DeckSt
   const dx = point.x - center.x, dy = point.y - center.y
   const r = distance(center, point)
   if (r < radius * (1 - penToolWheel.targetRadiusRatio) || Math.abs(dy) > Math.abs(dx) / Math.sqrt(3)) return null
-  return `${r >= radius * penToolWheel.slideStepRatio ? 'slide' : 'fragment'}-${dx < 0 ? 'prev' : 'next'}`
+  const direction = dx < 0 ? 'prev' : 'next'
+  return r >= radius * penToolWheel.slideStepRatio ? `slide-${direction}` : direction
 }
 
 /** `colors` is the second step: the pen or highlighter was reached without
