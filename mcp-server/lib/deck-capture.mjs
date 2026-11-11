@@ -380,6 +380,24 @@ export function renderedFrameText(blocks) {
   }).join('\n\n')
 }
 
+/** The marks drawn over a captured state, one line each: what, where, on which words. */
+export function marksText(marks) {
+  if (!Array.isArray(marks) || !marks.length) return ''
+  const lines = marks.map(m => {
+    const what = `${m.color} ${m.kind}`
+    if (m.empty) return `- ${what}: a tap with no stroke length`
+    const did = m.written ? `writes ${JSON.stringify(m.written)}` : m.gesture
+    const on = [
+      ...(m.words ? [JSON.stringify(m.words)] : []),
+      ...(Array.isArray(m.figures) && m.figures.length ? [`on ${m.figures.join(', ')}`] : []),
+    ].join(' ')
+    const under = on ? ` ${on}` : m.written ? '' : ' (no text or figure under it)'
+    const at = m.box ? ` at ${m.box.x},${m.box.y} (${m.box.w}×${m.box.h} px)` : ''
+    return `- ${what} ${did}${under}${at}`
+  })
+  return `\n\nMarks drawn on this slide (canvas annotations, in slide px):\n${lines.join('\n')}`
+}
+
 export function assembleDeckReadBlocks({ states, manifest, pngBytesFor }) {
   const content = []
   const ordered = [...states].sort((a, b) => a.slideIndex - b.slideIndex || a.frame - b.frame)
@@ -406,7 +424,7 @@ export function assembleDeckReadBlocks({ states, manifest, pngBytesFor }) {
     ].join('\n')
     const body = st.text ? `\n\n${st.text}` : '\n\n(no measured text on this state)'
     const figures = st.figureCount ? `\n\n(${st.figureCount} figure PNG(s) embedded in the linear export for this state)` : ''
-    content.push({ type: 'text', text: `${header}${body}${figures}` })
+    content.push({ type: 'text', text: `${header}${body}${figures}${marksText(st.marks)}` })
     content.push({ type: 'image', data: bytes.toString('base64'), mimeType: 'image/png' })
   }
   return { content }

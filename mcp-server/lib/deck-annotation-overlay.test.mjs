@@ -54,3 +54,26 @@ test('a capture with marks drawn is not reused for one without, or the reverse',
   assert.equal(identitySatisfies(base, { ...base, overlaySha: 'o' }), false)
   assert.equal(identitySatisfies({ ...base, overlaySha: 'o' }, { ...base, overlaySha: 'o' }), true)
 })
+
+test('a mark is described by what its stroke does', async () => {
+  const { markGesture } = await import('./deck-annotation-overlay.mjs')
+  const stroke = points => ({ type: 'draw', props: { segments: [{ type: 'free', path: b64Vecs.encodePoints(points.map(([x, y]) => ({ x, y, z: 0.5 }))) }] } })
+  const ring = Array.from({ length: 40 }, (_, i) => [100 + 80 * Math.cos(i / 6.2), 100 + 40 * Math.sin(i / 6.2)])
+  assert.equal(markGesture(stroke(ring)), 'encircles')
+  assert.equal(markGesture(stroke([[0, 0], [100, 3], [200, 1]])), 'horizontal line')
+  assert.equal(markGesture(stroke([[0, 0], [60, 60]])), 'diagonal line')
+  assert.equal(markGesture(stroke([[0, 0], [3, 2]])), 'dot')
+})
+
+test('each captured frame lists its marks: what, on which words or figure, where', async () => {
+  const { marksText } = await import('./deck-capture.mjs')
+  const text = marksText([
+    { kind: 'pen', color: 'light-green', gesture: 'underlines', words: 'average effect', box: { x: 10, y: 20, w: 100, h: 8 } },
+    { kind: 'pen', color: 'red', gesture: 'encircles', words: '', figures: ['figure 2 of 3'], box: { x: 1, y: 2, w: 3, h: 4 } },
+    { kind: 'highlight', color: 'violet', gesture: 'highlights', empty: true, words: '' },
+  ])
+  assert.match(text, /light-green pen underlines "average effect" at 10,20 \(100×8 px\)/)
+  assert.match(text, /red pen encircles on figure 2 of 3 at 1,2/)
+  assert.match(text, /violet highlight: a tap with no stroke length/)
+  assert.equal(marksText(undefined), '')
+})

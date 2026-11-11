@@ -160,6 +160,80 @@ export async function laySlideOverlays(page, { deckPaths, overlays, defs }) {
   }, { deckPaths, overlays, defs })
 }
 
+/**
+ * What each laid-over mark on a slide touches, read in the deck frame where
+ * the slide is laid out: its gesture, the words under it (for a horizontal
+ * line, whether it underlines or strikes through them), and its box in the
+ * slide's authored px.
+ */
+export async function readSlideMarks(page, { deckPaths, slideId }) {
+  const frame = page.frames().find(f => isDeckDocument(f.url(), deckPaths))
+  if (!frame) return []
+  return frame.evaluate((slideId) => {
+    const section = (slideId && document.getElementById(slideId)) || window.Reveal?.getCurrentSlide?.()
+    if (!section) return []
+    const marks = [...section.querySelectorAll(':scope > svg.tlda-annotation-overlay g.tlda-mark')]
+    if (!marks.length) return []
+    const words = []
+    const walker = document.createTreeWalker(section, NodeFilter.SHOW_TEXT, {
+      // KaTeX and MathJax keep a hidden MathML copy of each formula; read the
+      // visible one only, or every symbol is read twice.
+      acceptNode: n => (!n.nodeValue.trim() || n.parentElement?.closest('svg.tlda-annotation-overlay, script, style, .katex-mathml, mjx-assistive-mml, .MJX_Assistive_MathML'))
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    })
+    const range = document.createRange()
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const re = /\S+/g
+      let m
+      while ((m = re.exec(n.nodeValue))) {
+        range.setStart(n, m.index)
+        range.setEnd(n, m.index + m[0].length)
+        const r = range.getBoundingClientRect()
+        if (r.width && r.height) words.push({ text: m[0], left: r.left, right: r.right, top: r.top, bottom: r.bottom })
+      }
+    }
+    const sr = section.getBoundingClientRect()
+    const scale = section.offsetWidth ? sr.width / section.offsetWidth : 1
+    const figures = [...section.querySelectorAll('img, svg, canvas, video, iframe')]
+      .filter(el => !el.closest('svg.tlda-annotation-overlay') && !(el.tagName.toLowerCase() === 'svg' && el.parentElement?.closest('svg')))
+      .map(el => ({ el, r: el.getBoundingClientRect() }))
+      .filter(f => f.r.width > 40 * scale && f.r.height > 40 * scale)
+    return marks.map(g => {
+      const box = g.getBoundingClientRect()
+      const base = { id: g.dataset.mark, kind: g.dataset.kind, color: g.dataset.color, ...(g.dataset.written ? { written: g.dataset.written } : {}) }
+      if (!box.width && !box.height) return { ...base, gesture: g.dataset.gesture, empty: true, words: '' }
+      let gesture = g.dataset.gesture
+      let hit
+      if (gesture === 'horizontal line') {
+        const y = (box.top + box.bottom) / 2
+        const over = words.filter(w => w.right > box.left && w.left < box.right)
+        const through = over.filter(w => y > w.top + (w.bottom - w.top) * 0.3 && y < w.bottom - (w.bottom - w.top) * 0.2)
+        const under = over.filter(w => y >= w.bottom - (w.bottom - w.top) * 0.2 && y < w.bottom + 30 * scale)
+        if (through.length && through.length >= under.length) { hit = through; gesture = 'strikes through' }
+        else if (under.length) { hit = under; gesture = 'underlines' }
+        else hit = []
+      } else {
+        const pad = 6 * scale
+        hit = words.filter(w => w.right > box.left - pad && w.left < box.right + pad && w.bottom > box.top - pad && w.top < box.bottom + pad)
+      }
+      const onFigures = figures
+        .map((f, i) => ({ i, f }))
+        .filter(({ f }) => f.r.right > box.left && f.r.left < box.right && f.r.bottom > box.top && f.r.top < box.bottom)
+        .map(({ i, f }) => `figure ${i + 1} of ${figures.length}${f.el.getAttribute('alt') ? ` (${f.el.getAttribute('alt').slice(0, 60)})` : ''}`)
+      return {
+        ...base,
+        gesture,
+        words: hit.map(w => w.text).join(' ').slice(0, 160),
+        ...(onFigures.length ? { figures: onFigures } : {}),
+        box: {
+          x: Math.round((box.left - sr.left) / scale), y: Math.round((box.top - sr.top) / scale),
+          w: Math.round(box.width / scale), h: Math.round(box.height / scale),
+        },
+      }
+    })
+  }, slideId)
+}
+
 function arg(name, def = null) {
   const i = process.argv.indexOf(`--${name}`)
   if (i < 0) return def
@@ -494,6 +568,7 @@ async function main() {
             return `${el.tagName || '?'}${el.id ? `#${el.id}` : ''} ${cls}`.trim().slice(0, 120)
           }, { x: clip.x + clip.width / 2, y: clip.y + clip.height / 2, ground })
           if (topmost !== 'clone') throw new Error(`${where}: clip center is covered by ${topmost}; refusing an occluded capture`)
+          const marks = overlayPath ? await readSlideMarks(page, { deckPaths, slideId: entry.slideId }) : null
           const pngName = `slide-${entry.slideIndex}-frame-${entry.frame}.png`
           await page.screenshot({ path: join(outDir, pngName), clip })
           const meta = metaByIndex.get(entry.slideIndex)
@@ -519,6 +594,7 @@ async function main() {
               scaleX: origin.scaleX, scaleY: origin.scaleY,
             },
             ground,
+            ...(marks ? { marks } : {}),
           })
         } else {
           sampled.add(entry.key)

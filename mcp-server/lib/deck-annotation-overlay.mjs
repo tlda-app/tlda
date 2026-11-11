@@ -84,6 +84,45 @@ function segmentPoints(seg) {
   return b64Vecs.decodePoints(seg.path)
 }
 
+/**
+ * What a mark does, from its geometry: the words a reader would use for it.
+ * Whether a horizontal line underlines or strikes through is decided in the
+ * capture, where the text it sits on is laid out.
+ */
+export function markGesture(shape) {
+  const p = shape.props || {}
+  if (shape.type === 'highlight') return 'highlights'
+  if (shape.type === 'geo') return p.geo === 'ellipse' || p.geo === 'oval' ? 'encircles' : 'boxes'
+  if (shape.type === 'arrow') return 'arrow'
+  if (shape.type === 'line') return 'line'
+  if (shape.type === 'text' || shape.type === 'math-note') return 'writes'
+  const pts = (p.segments || []).flatMap(segmentPoints)
+  if (pts.length < 2) return 'dot'
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, length = 0
+  for (let i = 0; i < pts.length; i++) {
+    const pt = pts[i]
+    minX = Math.min(minX, pt.x); minY = Math.min(minY, pt.y); maxX = Math.max(maxX, pt.x); maxY = Math.max(maxY, pt.y)
+    if (i) length += Math.hypot(pt.x - pts[i - 1].x, pt.y - pts[i - 1].y)
+  }
+  const extent = Math.max(maxX - minX, maxY - minY)
+  if (extent < 15) return 'dot'
+  const first = pts[0]
+  const last = pts[pts.length - 1]
+  const chord = Math.hypot(last.x - first.x, last.y - first.y)
+  if (chord / extent < 0.3 && length > 1.6 * extent) return 'encircles'
+  let deviation = 0
+  for (const pt of pts) {
+    deviation = Math.max(deviation, Math.abs((last.x - first.x) * (first.y - pt.y) - (first.x - pt.x) * (last.y - first.y)) / Math.max(chord, 1))
+  }
+  if (deviation / Math.max(chord, 1) < 0.15) {
+    const angle = Math.abs((Math.atan2(last.y - first.y, last.x - first.x) * 180) / Math.PI) % 180
+    if (angle < 20 || angle > 160) return 'horizontal line'
+    if (angle > 70 && angle < 110) return 'vertical line'
+    return 'diagonal line'
+  }
+  return 'freehand'
+}
+
 function svgForShape(shape, ox, oy) {
   const p = shape.props || {}
   const color = p.color || 'black'
@@ -167,9 +206,12 @@ export function deckAnnotationOverlays(records, { page, width, types, slides }) 
     if (!svg) continue
     if (scale !== 1) svg = `<g transform="scale(${1 / scale})">${svg}</g>`
     const entry = out.get(capturedIndex) || { svg: '', count: 0, kinds: {} }
-    entry.svg += svg
-    entry.count += 1
     const kind = Object.keys(ANNOTATION_KINDS).find(k => ANNOTATION_KINDS[k].includes(shape.type))
+    const color = shape.props?.color || 'black'
+    const written = (shape.type === 'text' || shape.type === 'math-note') ? String(shape.props?.text || '').trim().slice(0, 120) : ''
+    // The capture reads these back to say what each mark touches.
+    entry.svg += `<g class="tlda-mark" data-mark="${esc(shape.id)}" data-kind="${kind}" data-gesture="${markGesture(shape)}" data-color="${esc(color)}"${written ? ` data-written="${esc(written)}"` : ''}>${svg}</g>`
+    entry.count += 1
     entry.kinds[kind] = (entry.kinds[kind] || 0) + 1
     out.set(capturedIndex, entry)
   }
