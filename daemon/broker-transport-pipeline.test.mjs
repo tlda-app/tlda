@@ -90,8 +90,9 @@ test('a backlog drains at the round trip, not one round trip per record, and in 
   assert.equal(daemon.bufferDepth(), 0)
   // One at a time this is 41 × 50ms ≈ 2s; in flight together it is a few round trips.
   assert.ok(elapsed < 41 * ROUND_TRIP_MS / 4, `drained 41 records in ${elapsed}ms`)
-  assert.deepEqual(broker.stored.map(r => r.n), [...Array(41).keys()], 'stored in buffer order')
-  assert.equal(broker.stored.at(-1).subject, 'up.mini:testing.control')
+  // The reply goes first; the activity records keep their buffer order.
+  assert.deepEqual(broker.stored.map(r => r.n), [40, ...Array(40).keys()], 'reply first, the rest in buffer order')
+  assert.equal(broker.stored[0].subject, 'up.mini:testing.control')
 })
 
 test('a refused publish stores nothing after it: the later rows wait and are stored after it, in order', async t => {
@@ -352,4 +353,22 @@ test('while the broker refuses to store, the heartbeat says since when, why, and
   const recovered = frames.filter(frame => frame.type === 'daemon-heartbeat').at(-1)
   assert.equal(recovered.publish_failing_since, undefined)
   assert.equal(recovered.publish_error, undefined)
+})
+
+test('a reply goes ahead of records queued before it, and the rest keep their order', async t => {
+  // 2026-11-11 after a deploy, Todd's hibernate orders were carried out within
+  // 12 s but their replies waited 36-43 s behind the restart's backlog in this
+  // one ordered buffer, so Todd reported each as an unknown outcome. The server
+  // handles replies in their own class; behind activity they gain nothing.
+  let failing = true
+  const broker = slowBroker({ failWith: () => failing ? new Error('jetstream is not enabled') : null })
+  const daemon = transport(t, broker)
+  await daemon.start()
+  for (let n = 1; n <= 5; n++) daemon.send({ type: 'activity-event', n })
+  daemon.send({ type: 'rpc-reply', id: 'order-1', n: 'reply' })
+  await sleep(300)
+  failing = false
+  const deadline = Date.now() + 5000
+  while (broker.stored.length < 6 && Date.now() < deadline) await sleep(50)
+  assert.deepEqual(broker.stored.map(record => record.n), ['reply', 1, 2, 3, 4, 5])
 })

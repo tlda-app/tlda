@@ -68,7 +68,13 @@ export class BrokerBuffer {
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_broker_buffer_state_subject ON broker_buffer(state, subject)')
     this._insert = this.db.prepare('INSERT INTO broker_buffer (subject, msg_id, payload, created_at, state) VALUES (?, ?, ?, ?, ?)')
-    this._head = this.db.prepare('SELECT id, subject, msg_id, payload, created_at FROM broker_buffer ORDER BY id LIMIT ?')
+    // Replies first, then everything else in the order it was written. A reply
+    // is what a caller is waiting on, and the server handles replies in their
+    // own class, so holding one behind activity gains nothing: on 2026-11-11 a
+    // deploy's backlog held hibernate replies for 36-43 s, and Todd reported
+    // orders that had been carried out as unknown.
+    this._head = this.db.prepare(`SELECT id, subject, msg_id, payload, created_at FROM broker_buffer
+      ORDER BY subject LIKE 'up.%.control' DESC, id LIMIT ?`)
     this._delete = this.db.prepare('DELETE FROM broker_buffer WHERE id = ?')
     this._count = this.db.prepare('SELECT COUNT(*) AS c FROM broker_buffer')
     // Every state record a newer one on its own subject has replaced. Both
