@@ -3524,7 +3524,7 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
 .document-link-destination {
   overflow-wrap: anywhere;
 }
-.ref-chip-place[data-link-state="unavailable"],
+a[data-doc-url][data-link-state="unavailable"],
 .chip-hover-popover .reference-preview-unavailable {
   color: var(--red, #e55);
 }
@@ -4747,6 +4747,48 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   background: var(--surface, #161625);
   color: var(--text-bright, #c0c0d4);
   opacity: 1;
+}
+.fleet-source-editor-status button {
+  pointer-events: all;
+  border: 0;
+  background: transparent;
+  color: var(--text-bright, #c0c0d4);
+  font: inherit;
+  padding: 0 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fleet-source-editor-status button:hover {
+  text-decoration: underline;
+}
+.fleet-source-editor-status-elastic {
+  background: var(--surface, #161625);
+  opacity: 1;
+}
+.fleet-source-editor-settings {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  overflow: auto;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  background: var(--surface, #161625);
+  color: var(--text, #a8a8c0);
+  font: calc(var(--fleet-base-font, 11px) * 0.909091)/1.4 "SF Mono", Menlo, Monaco, "Courier New", monospace;
+  pointer-events: all;
+}
+.fleet-source-editor-settings fieldset {
+  border: 0;
+  margin: 0 0 10px;
+  padding: 0;
+}
+.fleet-source-editor-settings legend {
+  padding: 0 0 2px;
+  color: var(--text-bright, #c0c0d4);
+}
+.fleet-source-editor-settings label {
+  display: block;
+  cursor: pointer;
 }
 .fleet-source-editor-conflict {
   position: absolute;

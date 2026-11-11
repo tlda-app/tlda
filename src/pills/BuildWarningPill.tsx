@@ -7,7 +7,7 @@ import { useState, useEffect, useRef, useContext, useMemo } from 'react'
 import { useEditor } from 'tldraw'
 import type { TLShapeId } from 'tldraw'
 import { ProjectContext } from '../PanelContext'
-import { openInEditor } from '../texsync'
+import { openSource } from '../sourceEditorJump'
 import type { BuildWarning } from '../useYjsSync'
 import './BuildWarningPill.css'
 
@@ -105,7 +105,7 @@ export function BuildWarningPill({ warnings, children }: BuildWarningPillProps) 
               <div
                 key={i}
                 className={'build-warning-item' + (hasLine ? ' clickable' : '')}
-                onClick={hasLine && doc ? () => openInEditor(doc.projectName, w.file || '', w.line!) : undefined}
+                onClick={hasLine && doc ? () => openSource(doc.projectName, w.file || '', w.line!) : undefined}
               >
                 {cleanMessage(w.message)}
               </div>

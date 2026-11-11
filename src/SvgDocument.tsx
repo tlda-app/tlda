@@ -113,7 +113,7 @@ import { initRole, getRole, toggleRole, subscribeRole } from './viewerRole'
 import { AnnotationViewer } from './overlays/AnnotationViewer'
 import { initSnapshots } from './snapshotStore'
 import { PDF_HEIGHT } from './layoutConstants'
-import { openInEditor } from './texsync'
+import { openSource } from './sourceEditorJump'
 import { updateReferenceDocviews } from './docviewReference'
 import { setupSvgEditor, syncDocumentShapes, anchorIdToLabel, type ReloadResult } from './editorSetup'
 import * as sourceMap from './sourceMap'
@@ -1574,7 +1574,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
               const match = sourceMap.pageToSource(page, pdfY)
               if (!match) return
 
-              openInEditor(document.name, match.file, match.line)
+              openSource(document.name, match.file, match.line)
             })
           }
 

@@ -140,9 +140,23 @@ it in a project you are working in, and remove a probe with `delete`.
 
 ## Links to places
 
-In chat, link a place with `[text](/docs/<project>/<file>.html#L<line>)`. The reader
-drags the link onto the canvas, or clicks it, to open a card of that place. Pin it
-to a build with `/docs/<project>/history/shadow-<hash>/quarto/<file>.html#L<line>`.
+A place in a document is the page's route plus a fragment
+(`shared/doc-place.mjs`):
+
+- a line: `/docs/<project>/<file>.html#L<line>`;
+- a range of lines: `#L12-L40`;
+- a line in an included file: `#L12@shared/code.qmd`;
+- a slide, by the id Pandoc derives from its title: `/docs/<project>/<deck>.html#their-peers`;
+- that slide at a fragment step: `#their-peers:frame-3`. Frame 1 is the slide
+  before any fragment, the same numbering `deck_read` and `view` print.
+
+Pin any of them to a build with `/docs/<project>/history/shadow-<hash>/quarto/<file>.html#…`.
+In chat they render as ordinary, copyable links. Resting the pointer on a slide
+link opens that slide, live, in the annotation viewer when its deck is on the
+canvas. Each slide's corner menu on the deck has **Copy link**. In the browser
+source editor, resting on a slide link or a slide title shows the slide the same
+way, and typing after `/docs/` or `.html#` offers the decks and slides on the
+canvas.
 
 ## Marking, yanking, peeling and tags in the browser
 
@@ -167,12 +181,11 @@ button left and release over a layout; click it to open the panels.
   line. The panel search finds it by its words as a place marked `tag`, with a
   card. The MCP `search()` tool returned only the session message that created it,
   not the document place, so find tags from the search panel.
-- **Place chips and place search.** A `/docs/<project>/<file>.html#L<line>` link
-  in chat renders as a chip such as `<file>:<line> · <project>`; clicking it
-  puts a card of that place beside the chat. In the search panel, a document hit
+- **Place links and place search.** A `/docs/<project>/<file>.html#L<line>` link
+  in chat renders as an ordinary link (see "Links to places"). In the search panel, a document hit
   whose tooltip reads "Tap: card beside this panel" makes the same card on tap.
   A hit marked "Open document" has no rendered page and makes no card. Dragging a
-  chip, and dragging a search hit, onto the canvas were not exercised.
+  search hit onto the canvas was not exercised.
 
 ## The daily conversation dump
 

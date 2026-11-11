@@ -148,7 +148,18 @@ const DEFAULTS = {
   // mode; this is the third boundary, for when you stop without doing either.
   // Seconds of no typing before the editor commits on its own.
   'source-write-idle-sec': 4 as number,
-  'source-editor-follow': true as boolean,
+  // How the source editor and the rendered document move together.
+  // follow = each follows the other's scrolling (never while you type, never
+  // on a rebuild); elastic = nothing moves on its own, and the editor offers to
+  // bring the two back together when they drift apart; off = nothing moves.
+  'source-editor-motion': 'follow' as 'follow' | 'elastic' | 'off',
+  // What sends the editor's text to the app for a build: a typing pause (and
+  // leaving the editor), leaving the editor only, or Cmd-S / the status click.
+  'source-save-trigger': 'pause' as 'pause' | 'leave' | 'manual',
+  // Where Cmd-click on a rendered passage opens its source. browser-visible
+  // uses the browser editor when one is on screen and the local editor
+  // otherwise; Cmd-Shift-click always picks the other one.
+  'source-click-target': 'browser-visible' as 'browser-visible' | 'browser' | 'local',
   // Preferences panel disclosure state. Kept server-backed so touch-only
   // devices don't need localStorage access to recover usable panel space.
   'prefs-open-sections': ['account', 'appearance', 'voice', 'radio'] as string[],

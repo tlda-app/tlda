@@ -258,7 +258,8 @@ test('document hover distinguishes a real page from a missing page without chang
       requests.push({ url, options })
       return { ok: status === 200, status }
     })
-    ui.chip.className = 'ref-chip ref-chip-doc ref-chip-place'
+    ui.chip.className = 'chat-link'
+    ui.chip.setAttribute('href', '/docs/course/chapters/lesson.html#L42')
     delete ui.chip.dataset.token
     ui.chip.dataset.docUrl = '/docs/course/chapters/lesson.html'
     ui.chip.dataset.line = '42'
@@ -296,6 +297,7 @@ test('ordinary navigation hover shows its destination without fetching, rewritin
     let requests = 0
     const ui = mountHover(() => { requests++; throw Error('Unexpected navigation preflight') })
     ui.chip.className = 'chat-link'
+    ui.chip.setAttribute('href', '/docs/course/chapters/lesson.html#L42')
     delete ui.chip.dataset.token
     ui.chip.setAttribute('href', href)
     ui.chip.title = 'Keep the authored caption'

@@ -23,7 +23,7 @@ import { ReconnectManager } from '@tldraw/sync-core'
 import { yCollab } from 'y-codemirror.next'
 import { vim, getCM, Vim, CodeMirror as CM5 } from '@replit/codemirror-vim'
 import { latex } from 'codemirror-lang-latex'
-import { markdown } from '@codemirror/lang-markdown'
+import { foldRChunks, quartoEditing } from './source-editor-quarto'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 
@@ -48,8 +48,94 @@ const sourceHighlightStyle = HighlightStyle.define([
 function sourceLanguageFor(file: string | null | undefined) {
   const name = String(file || '')
   if (/\.(tex|sty|cls|bib|ltx)$/i.test(name)) return [latex(), syntaxHighlighting(sourceHighlightStyle)]
-  if (/\.(qmd|md|markdown|rmd)$/i.test(name)) return [markdown(), syntaxHighlighting(sourceHighlightStyle)]
+  if (/\.(qmd|md|markdown|rmd)$/i.test(name)) return [quartoEditing(), syntaxHighlighting(sourceHighlightStyle)]
   return []
+}
+
+// Put the cursor on a source place and bring it into view.
+function placeCursor(view: EditorView, target: SourceJump) {
+  const line = view.state.doc.line(Math.max(1, Math.min(Math.floor(target.line), view.state.doc.lines)))
+  const column = target.column && target.column > 0 ? Math.min(target.column - 1, line.length) : 0
+  view.dispatch({
+    selection: { anchor: line.from + column },
+    effects: EditorView.scrollIntoView(line.from + column, { y: 'center' }),
+  })
+  view.focus()
+}
+
+const SLIDE_HOVER_SETTLE_MS = 800
+const HEADING_LINE_RE = /^#{1,6}\s/
+const SLIDE_LINK_IN_TEXT_RE = /\/docs\/[^\s)"'\]]+?\.html#[^\s)"'\]]+/g
+
+/**
+ * Rest the pointer on a slide's title, on a line inside a fragment, or on a
+ * slide link, and the annotation viewer shows that slide, live, as chat's
+ * reference hovers do. A title shows the step the cursor is at when the cursor
+ * is inside one of that slide's fragments.
+ */
+function slideHover(currentFile: () => string) {
+  let timer: number | null = null
+  let shownLine: number | null = null
+  const hide = () => {
+    if (timer !== null) window.clearTimeout(timer)
+    timer = null
+    if (shownLine !== null) hideSlide()
+    shownLine = null
+  }
+  const settle = (view: EditorView, x: number, y: number) => {
+    const pos = view.posAtCoords({ x, y })
+    if (pos === null) return
+    const line = view.state.doc.lineAt(pos)
+    if (line.number === shownLine) return
+    const rect = view.coordsAtPos(pos)
+    const near = rect
+      ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.right - rect.left, height: rect.bottom - rect.top }
+      : { left: x, top: y, right: x, bottom: y, width: 0, height: 0 }
+    const show = (found: FoundSlide | null) => {
+      if (!found) return false
+      showSlide(found, near, 'source-editor')
+      shownLine = line.number
+      return true
+    }
+    for (const link of line.text.matchAll(SLIDE_LINK_IN_TEXT_RE)) {
+      const from = line.from + (link.index || 0)
+      if (pos < from || pos > from + link[0].length) continue
+      const parsed = parseDocPlace(link[0])
+      if (parsed?.place?.kind !== 'slide') continue
+      const found = slideForId(parsed.url, parsed.place.slideId)
+      if (found && show({ ...found, step: parsed.place.frame ? parsed.place.frame - 1 : null })) return
+    }
+    const found = slideForSourceLine(currentFile(), line.number)
+    if (!found) return
+    if (HEADING_LINE_RE.test(line.text)) {
+      const cursor = slideForSourceLine(currentFile(), view.state.doc.lineAt(view.state.selection.main.head).number)
+      const sameSlide = cursor && cursor.box.shapeId === found.box.shapeId
+        && cursor.box.indexh === found.box.indexh && cursor.box.indexv === found.box.indexv
+      show(sameSlide && cursor.step !== null ? { ...found, step: cursor.step } : found)
+      return
+    }
+    if (found.step !== null) show(found)
+  }
+  return EditorView.domEventHandlers({
+    mousemove(event, view) {
+      if (timer !== null) window.clearTimeout(timer)
+      const { clientX, clientY } = event
+      const pos = view.posAtCoords({ x: clientX, y: clientY })
+      if (shownLine !== null && (pos === null || view.state.doc.lineAt(pos).number !== shownLine)) {
+        hideSlide()
+        shownLine = null
+      }
+      timer = window.setTimeout(() => { timer = null; settle(view, clientX, clientY) }, SLIDE_HOVER_SETTLE_MS)
+      return false
+    },
+    mouseleave() { hide(); return false },
+    keydown() { hide(); return false },
+  })
+}
+
+// R chunks start folded in Quarto and R Markdown sources.
+function foldChunksOnOpen(view: EditorView, file: string | null | undefined) {
+  if (/\.(qmd|rmd)$/i.test(String(file || ''))) foldRChunks(view)
 }
 import { ProjectContext } from '../PanelContext'
 import { STORE_HTTP } from '../activeConfig'
@@ -70,6 +156,9 @@ import {
 } from '../synctexAnchor'
 import { editorWheelLineDelta, htmlShapeForSourceFile, shouldReuseTrackedSourceAnchor, shouldScrollEditorForAnchor } from '../sourceCursorTracking'
 import { getVimMode, subscribeVimMode } from '../vimMode'
+import { registerBrowserSourceEditor, type SourceJump } from '../sourceEditorJump'
+import { hideSlide, showSlide, slideForId, slideForSourceLine, type FoundSlide } from '../sourceSlideHover'
+import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { clearVoiceAccumulator, notifyAccumulatorCursorMoved, setVoiceAccumulator } from '../voice.mjs'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
 import { isTwoMarginLayoutShape } from './fleet-layout-plan'
@@ -86,12 +175,38 @@ function idleWriteMs(): number {
   if (!Number.isFinite(sec)) return 4000
   return Math.min(MAX_IDLE_WRITE_SEC, Math.max(MIN_IDLE_WRITE_SEC, sec)) * 1000
 }
+// An armed write with no timer: the save trigger is 'leave' or 'manual'.
+const HELD_WRITE = -1
 const SOURCE_CONTEXT_BEFORE = 28
 const SOURCE_CONTEXT_AFTER = 44
 const SOURCE_TRACK_INTERVAL_MS = 250
 const SOURCE_TRACK_LINE_THRESHOLD = 2
 const SOURCE_SPLIT_LINE_WINDOW = 90
 const STORE_API = STORE_HTTP.replace(/\/$/, '')
+
+type Motion = 'follow' | 'elastic' | 'off'
+const MOTION_LABELS: Record<Motion, string> = { follow: 'follow', elastic: 'elastic', off: 'off' }
+const MOTION_NEXT: Record<Motion, Motion> = { follow: 'elastic', elastic: 'off', off: 'follow' }
+
+// The editor's settings view, shown in place of the editor from its button
+// panel, as the DocView shows its sources.
+const SETTINGS: Array<{ pref: 'source-editor-motion' | 'source-save-trigger' | 'source-click-target'; title: string; options: Array<{ value: string; label: string; hint: string }> }> = [
+  { pref: 'source-editor-motion', title: 'Motion', options: [
+    { value: 'follow', label: 'Follow', hint: 'The editor follows the document as you scroll it, and the document follows the editor. Never while you type, never on a rebuild.' },
+    { value: 'elastic', label: 'Elastic', hint: 'Nothing moves on its own. When the editor and the document are apart, the editor offers to bring them together.' },
+    { value: 'off', label: 'Off', hint: 'Nothing moves on its own.' },
+  ] },
+  { pref: 'source-save-trigger', title: 'Send for a build', options: [
+    { value: 'pause', label: 'After a typing pause', hint: 'Also when you leave the editor.' },
+    { value: 'leave', label: 'When I leave the editor', hint: 'Clicking out, or leaving Vim insert mode. Cmd-S sends at any time.' },
+    { value: 'manual', label: 'Only when I say', hint: 'Cmd-S, or click the status line.' },
+  ] },
+  { pref: 'source-click-target', title: 'Cmd-click on the document opens', options: [
+    { value: 'browser-visible', label: 'This editor when it is on screen', hint: 'Otherwise the local editor. Cmd-Shift-click picks the other one.' },
+    { value: 'browser', label: 'This editor', hint: 'Cmd-Shift-click opens the local editor.' },
+    { value: 'local', label: 'The local editor', hint: 'Through texsync, e.g. Zed. Cmd-Shift-click opens this editor.' },
+  ] },
+]
 
 const sourceEditorHistoryKeymap = Prec.highest(keymap.of([
   { key: 'Mod-z', run: undo, preventDefault: true },
@@ -445,14 +560,28 @@ function htmlSourceAnchorForViewport(mainEditor: any): (HtmlSourceLineAnchor & {
   return anchor ? { ...anchor, source: 'html-page' as const } : null
 }
 
-// Source scrolling owns its position until the reader actually navigates.
-// Include the rendered build and fragments: either can change without a pan.
+// Whether `file` is part of the document the anchor came from: the page's own
+// source or a file its render includes. TeX anchors carry no page shape; their
+// included files are followed as before.
+function fileBelongsToAnchorDocument(file: string, anchor: { shapeId?: string; source?: string }) {
+  if (anchor.source !== 'html-page' || !anchor.shapeId) return true
+  const mainEditor = sourceCursorEditor(null) as any
+  const page = mainEditor?.getShape?.(anchor.shapeId)
+  if (normalizeFile(page?.props?.source || '') === normalizeFile(file)) return true
+  const doc = htmlIframeElements.get(anchor.shapeId)?.contentDocument
+  return !!doc && htmlDocumentHasSourceFile(doc, file)
+}
+
+// Where the reader has put themselves: the camera and the fragments they have
+// stepped to. Only a change here moves the editor. A rebuild is not on it: it
+// swaps every frame's URL and re-measures the slides, and when it counted as
+// navigation, each save scrolled the line being typed out of the editor.
 function readerPositionKey(mainEditor: any): string {
   const camera = mainEditor.getCamera?.()
   return JSON.stringify([camera?.x, camera?.y, camera?.z,
     ...(mainEditor.getCurrentPageShapes?.() || [])
       .filter((shape: any) => shape.type === 'html-page')
-      .map((shape: any) => [shape.id, shape.props.url,
+      .map((shape: any) => [shape.id,
         Array.from(htmlIframeElements.get(shape.id)?.contentDocument?.querySelectorAll('.fragment.visible') || [])
           .map(el => `${el.closest('section')?.id}:${el.getAttribute('data-fragment-index')}`)]),
   ])
@@ -587,7 +716,20 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const doc = useContext(ProjectContext)
   const styleVars = useFleetStyleVars()
   const useVim = useSyncExternalStore(subscribeVimMode, getVimMode)
-  const followSource = useSyncExternalStore(subscribePref, () => getPref('source-editor-follow'))
+  const motion = useSyncExternalStore(subscribePref, () => getPref('source-editor-motion'))
+  const followSource = motion === 'follow'
+  const motionRef = useRef(motion)
+  motionRef.current = motion
+  const saveTrigger = useSyncExternalStore(subscribePref, () => getPref('source-save-trigger'))
+  const saveTriggerRef = useRef(saveTrigger)
+  saveTriggerRef.current = saveTrigger
+  const lastReaderKeyRef = useRef<string | null>(null)
+  // Elastic mode: where the deck is, and which lines the editor shows.
+  const [deckAnchor, setDeckAnchor] = useState<{ file: string; line: number | null } | null>(null)
+  const [editorLines, setEditorLines] = useState<{ first: number; last: number; cursor: number } | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  // A Cmd-click that names another file waits here for that file to load.
+  const pendingJumpRef = useRef<SourceJump | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const cmHostRef = useRef<HTMLDivElement>(null)
   const cmViewRef = useRef<EditorView | null>(null)
@@ -602,6 +744,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const saveSeqRef = useRef(0)
   const secondarySaveSeqRef = useRef(0)
   const [file, setFile] = useState(() => normalizeFile(shape.props.file))
+  const fileRef = useRef(file)
+  fileRef.current = file
   const [documentVersions, setDocumentVersions] = useState<DocumentVersion[]>([])
   const [activeDocumentVersion, setActiveDocumentVersion] = useState<DocumentVersion | null>(null)
   const [versionPickerBusy, setVersionPickerBusy] = useState(false)
@@ -908,6 +1052,33 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     return () => clearCursorLaser()
   }, [])
 
+  useEffect(() => registerBrowserSourceEditor({
+    projectName: () => doc?.projectName || null,
+    onScreen: () => {
+      const el = containerRef.current
+      if (!el || !el.getClientRects().length) return false
+      const rect = el.getBoundingClientRect()
+      return rect.right > 0 && rect.bottom > 0 && rect.left < window.innerWidth && rect.top < window.innerHeight
+        && getComputedStyle(el).visibility !== 'hidden'
+    },
+    jump: (target) => {
+      const targetFile = normalizeFile(target.file)
+      const view = cmViewRef.current
+      if (view && targetFile === normalizeFile(file)) {
+        placeCursor(view, target)
+        return
+      }
+      pendingJumpRef.current = { ...target, file: targetFile }
+      setFile(targetFile)
+    },
+  }), [doc?.projectName, file])
+
+  useEffect(() => {
+    lastReaderKeyRef.current = null
+    if (motion === 'elastic' && cmViewRef.current) noteEditorLines(cmViewRef.current)
+    if (motion !== 'elastic') setDeckAnchor(null)
+  }, [motion])
+
   useEffect(() => {
     sourceDrivenPositionRef.current = null
     sourceScrollUntilRef.current = 0
@@ -989,13 +1160,30 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       lookupRef.current = data
     })
     const track = () => {
-      if (cancelled || statusRef.current === 'dirty' || statusRef.current === 'syncing'
-        || Date.now() < sourceScrollUntilRef.current) return
+      if (cancelled || motionRef.current === 'off') return
       const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
-      if (sourceDrivenPositionRef.current === readerPositionKey(mainEditor)) return
+      const readerKey = readerPositionKey(mainEditor)
+      // Nothing the reader did: a rebuild, a re-measure, an edit arriving.
+      if (readerKey === lastReaderKeyRef.current) return
+      if (motionRef.current === 'elastic') {
+        // Nothing moves; just note where the deck is, for the offer to rejoin.
+        const at = htmlSourceAnchorForViewport(mainEditor) || sourceAnchorForViewport(mainEditor, lookup)
+        lastReaderKeyRef.current = readerKey
+        setDeckAnchor(at?.anchored ? { file: normalizeFile(at.file), line: at.line } : null)
+        return
+      }
+      // While the person types, their place in the editor is theirs. Whatever
+      // the deck did meanwhile is absorbed, not replayed when they stop.
+      if (cmViewRef.current?.hasFocus || statusRef.current === 'dirty' || statusRef.current === 'syncing'
+        || Date.now() < sourceScrollUntilRef.current) {
+        lastReaderKeyRef.current = readerKey
+        return
+      }
+      if (sourceDrivenPositionRef.current === readerKey) return
       sourceDrivenPositionRef.current = null
       const next = sourceAnchorForViewport(mainEditor, lookup) || htmlSourceAnchorForViewport(mainEditor)
       if (!next) return
+      lastReaderKeyRef.current = readerKey
       setSourceSplit(next.source === 'synctex' && next.anchored ? sourceSplitForAnchor(lookup, next) : null)
       setTrackedAnchor(prev => {
         const nextLine = next.anchored ? next.line : null
@@ -1227,14 +1415,18 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const queueWrite = () => {
     saveSeqRef.current += 1
     if (writeTimerRef.current) window.clearTimeout(writeTimerRef.current)
+    const pause = saveTriggerRef.current === 'pause'
     if (sourceRoomSocketRef.current?.readyState === WebSocket.OPEN) {
       setStatus('dirty')
-      setStatusText('Sync pending...')
+      setStatusText(pause ? 'Sync pending...' : 'Not sent for a build yet')
     } else showSourceRoomDisconnected()
-    writeTimerRef.current = window.setTimeout(() => {
-      writeTimerRef.current = null
-      flushSourceRoom()
-    }, idleWriteMs())
+    // Without the pause trigger the write waits, armed, for a boundary.
+    writeTimerRef.current = pause
+      ? window.setTimeout(() => {
+          writeTimerRef.current = null
+          flushSourceRoom()
+        }, idleWriteMs())
+      : HELD_WRITE
   }
   queueWriteRef.current = queueWrite
 
@@ -1339,6 +1531,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             }),
           })
           cmViewRef.current = view
+          foldChunksOnOpen(view, file)
           setVimModeState('')
           setStatus('ready')
           setStatusText(`${documentVersionLabel(activeDocumentVersion)} · view only`)
@@ -1527,6 +1720,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           doc: editorText,
           extensions: [
             sourceEditorHistoryKeymap,
+            Prec.highest(keymap.of([{ key: 'Mod-s', run: () => { flushWriteRef.current?.(); return true }, preventDefault: true }])),
             incomingEditabilityRef.current.of([]),
             ...(useVim ? [vim(), vimEscapeBeforeCompletion(leaveVimModeWithEscape)] : []),
             lineNumbers(),
@@ -1534,6 +1728,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             remoteEditsStayOutOfHistory(() => sourceRoomRemoteUpdateRef.current),
             ...sourceLanguageFor(file),
             yCollab(ytext, null),
+            slideHover(() => fileRef.current),
             ...(mergeDocs
               ? [unifiedMergeView({
                   original: mergeDocs.originalText,
@@ -1547,6 +1742,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             EditorView.lineWrapping,
             sourceEditorTheme,
 	            EditorView.updateListener.of((update) => {
+	              if ((update.viewportChanged || update.selectionSet || update.docChanged) && motionRef.current === 'elastic') {
+	                noteEditorLines(update.view)
+	              }
 	              if (update.selectionSet) {
 	                updateCursorLaserFromView(update.view)
 	                if (!voiceApplyingRef.current && voiceSessionRef.current?.view === update.view) {
@@ -1584,6 +1782,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           ],
         })
         const view = new EditorView({ state: startState, parent: cmHostRef.current })
+        foldChunksOnOpen(view, file)
         const handleNativeKeydown = (event: KeyboardEvent) => {
           const key = String(event.key || '').toLowerCase()
           const mod = event.metaKey || event.ctrlKey
@@ -1600,7 +1799,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         const handleWriteOnBlur = (event: FocusEvent) => {
           const next = event.relatedTarget as Node | null
           if (next && view.dom.contains(next)) return
-          flushWriteRef.current?.()
+          if (saveTriggerRef.current !== 'manual') flushWriteRef.current?.()
         }
         view.dom.addEventListener('focusout', handleWriteOnBlur)
 	        cmKeydownCleanupRef.current = () => {
@@ -1620,12 +1819,14 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           CM5.on(cm, 'vim-mode-change', (e: any) => {
             const nextMode = e.mode || 'normal'
             // Write boundary: leaving insert mode commits.
-            if (vimModeRef.current === 'insert' && nextMode !== 'insert') flushWriteRef.current?.()
+            if (vimModeRef.current === 'insert' && nextMode !== 'insert' && saveTriggerRef.current !== 'manual') flushWriteRef.current?.()
             setVimModeState(nextMode)
           })
           Vim.defineEx('write', 'w', () => {
             const current = cmViewRef.current?.state.doc.toString()
-            if (current !== undefined) queueWriteRef.current?.(current)
+            if (current === undefined) return
+            queueWriteRef.current?.(current)
+            flushWriteRef.current?.()
           })
         }
         if (initialBlocked || conflictFilesRef.current.includes(normalizeFile(file)) || hasConflictMarkers(editorText)) {
@@ -1635,6 +1836,12 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           setStatus('ready')
           setStatusText(trackedAnchorStatusText(sourceWindow))
         }
+	        const pendingJump = pendingJumpRef.current
+	        if (pendingJump && normalizeFile(pendingJump.file) === normalizeFile(file)) {
+	          pendingJumpRef.current = null
+	          placeCursor(view, pendingJump)
+	          return
+	        }
 	        // Same gate as the follow effect: a Quarto (html-page) anchor scrolls
 	        // the editor on load too. This was the one place still LaTeX-only, so
 	        // opening a .qmd left the editor at the top instead of at the reader's
@@ -1686,6 +1893,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 	    const view = cmViewRef.current
     if (!view || !fullSourceRef.current || statusRef.current === 'dirty' || statusRef.current === 'syncing' || statusRef.current === 'error'
         || Date.now() < sourceScrollUntilRef.current || sourceDrivenPositionRef.current !== null) return
+    if (motionRef.current !== 'follow' || normalizeFile(trackedAnchor.file) !== normalizeFile(file)) return
     const sourceWindow = sourceWindowForText(fullSourceRef.current, trackedAnchor.line || shape.props.line || 1)
     sourceWindowRef.current = sourceWindow
     setStatusText(trackedAnchorStatusText(sourceWindow))
@@ -1710,10 +1918,36 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 
   useEffect(() => {
     const nextFile = normalizeFile(trackedAnchor.file)
-    if (nextFile && nextFile !== file && statusRef.current !== 'dirty' && statusRef.current !== 'syncing' && statusRef.current !== 'error') {
+    // Follow into another file only between the files of the document being
+    // read (a root and its includes). A file opened for its own sake, such as
+    // a transcript beside the deck, stays open.
+    if (nextFile && nextFile !== file && motionRef.current === 'follow' && fileBelongsToAnchorDocument(file, trackedAnchor)
+      && statusRef.current !== 'dirty' && statusRef.current !== 'syncing' && statusRef.current !== 'error') {
       setFile(nextFile)
     }
   }, [file, trackedAnchor.file])
+
+  const noteEditorLines = (view: EditorView) => {
+    const ranges = view.visibleRanges
+    if (!ranges.length) return
+    const first = view.state.doc.lineAt(ranges[0].from).number
+    const last = view.state.doc.lineAt(ranges[ranges.length - 1].to).number
+    const cursor = view.state.doc.lineAt(view.state.selection.main.head).number
+    setEditorLines(prev => prev && prev.first === first && prev.last === last && prev.cursor === cursor ? prev : { first, last, cursor })
+  }
+  const scrollEditorToLine = (lineNumber: number) => {
+    const view = cmViewRef.current
+    if (!view) return
+    const line = view.state.doc.line(Math.max(1, Math.min(lineNumber, view.state.doc.lines)))
+    view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'center' }) })
+  }
+  const showLineInDocument = (lineNumber: number) => {
+    const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
+    const originatingShapeId = htmlSourceAnchorForViewport(mainEditor)?.shapeId || trackedAnchorRef.current.shapeId
+    if (!centerDocumentOnHtmlSourceLine(mainEditor, file, lineNumber, 1, originatingShapeId, { current: null })) {
+      centerDocumentOnSourceLine(mainEditor, lookupRef.current, file, lineNumber)
+    }
+  }
 
   const handlePointerDown = (e: any) => {
     stopEventPropagation(e)
@@ -1752,7 +1986,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     if (sourceScrollRafRef.current !== null) cancelAnimationFrame(sourceScrollRafRef.current)
     sourceScrollRafRef.current = requestAnimationFrame(() => {
       sourceScrollRafRef.current = null
-      if (!getPref('source-editor-follow')) return
+      if (getPref('source-editor-motion') !== 'follow') return
       const view = cmViewRef.current
       if (!view || statusRef.current === 'dirty' || statusRef.current === 'syncing') return
       const rect = view.scrollDOM.getBoundingClientRect()
@@ -1846,6 +2080,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           ],
         })
         const view = new EditorView({ state: startState, parent: secondaryCmHostRef.current })
+        foldChunksOnOpen(view, activeSecondaryFile)
         const handleNativeKeydown = (event: KeyboardEvent) => {
           const key = String(event.key || '').toLowerCase()
           const mod = event.metaKey || event.ctrlKey
@@ -2036,7 +2271,13 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       setVersionPickerBusy(false)
     }
   }
-  const showStatusBar = status === 'loading' || status === 'dirty' || status === 'syncing' || status === 'error'
+  // Elastic: the deck's place is off the editor's screen. Offer to rejoin,
+  // in either direction.
+  const apart = motion === 'elastic' && !!deckAnchor?.line && !!editorLines
+    && deckAnchor.file === normalizeFile(file)
+    && (deckAnchor.line < editorLines.first || deckAnchor.line > editorLines.last)
+  const writeHeld = status === 'dirty' && saveTrigger !== 'pause' && !currentFileConflicted
+  const showStatusBar = status === 'loading' || status === 'dirty' || status === 'syncing' || status === 'error' || apart
   const reserveStatusBar = useVim || showStatusBar
   const showVersionPicker = documentVersions.length > 0
 
@@ -2055,17 +2296,46 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       <FleetPanelButtonGroup editor={editor} shape={shape}>
         <button
           type="button"
-          className={`fleet-layout-btn${followSource ? ' active' : ''}`}
-          aria-label="Follow editor scrolling"
-          aria-pressed={followSource}
+          className={`fleet-layout-btn${motion === 'off' ? '' : ' active'}`}
+          aria-label={`Motion: ${MOTION_LABELS[motion]}`}
           onPointerDown={stopEventPropagation}
           onClick={() => {
             followedSlideRef.current = null
-            setPref('source-editor-follow', !followSource)
+            lastReaderKeyRef.current = null
+            setPref('source-editor-motion', MOTION_NEXT[motion])
           }}
-          title="Follow editor scrolling"
-        >↳</button>
+          title={`Motion: ${MOTION_LABELS[motion]} — click for ${MOTION_LABELS[MOTION_NEXT[motion]]}`}
+        >{motion === 'elastic' ? '⇅' : '↳'}</button>
+        <button
+          type="button"
+          className={`fleet-layout-btn${settingsOpen ? ' active' : ''}`}
+          aria-label="Editor settings"
+          aria-pressed={settingsOpen}
+          onPointerDown={stopEventPropagation}
+          onClick={() => setSettingsOpen(open => !open)}
+          title={settingsOpen ? 'Back to the editor' : 'Editor settings'}
+        >{settingsOpen ? '▢' : '⊛'}</button>
       </FleetPanelButtonGroup>
+      {settingsOpen && (
+        <div className="fleet-source-editor-settings" onPointerDown={stopEventPropagation}>
+          {SETTINGS.map(group => (
+            <fieldset key={group.pref}>
+              <legend>{group.title}</legend>
+              {group.options.map(option => (
+                <label key={option.value} title={option.hint}>
+                  <input
+                    type="radio"
+                    name={`${shape.id}-${group.pref}`}
+                    checked={getPref(group.pref) === option.value}
+                    onChange={() => { lastReaderKeyRef.current = null; setPref(group.pref, option.value as never) }}
+                  />
+                  {option.label}
+                </label>
+              ))}
+            </fieldset>
+          ))}
+        </div>
+      )}
       {showVersionPicker && (
         <label
           className="fleet-source-editor-version-picker"
@@ -2108,8 +2378,20 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         </div>
       )}
       {showStatusBar && (
-        <div className={`fleet-source-editor-status fleet-source-editor-status-${status}`}>
-          <span role={status === 'error' ? 'alert' : 'status'}>{statusText}</span>
+        <div className={`fleet-source-editor-status fleet-source-editor-status-${apart && status !== 'error' && status !== 'dirty' ? 'elastic' : status}`}>
+          {writeHeld
+            ? <button type="button" onPointerDown={stopEventPropagation} onClick={() => flushWriteRef.current?.()} title="Send for a build (Cmd-S)">{statusText} · send</button>
+            : <span role={status === 'error' ? 'alert' : 'status'}>{status === 'ready' || status === 'synced' ? '' : statusText}</span>}
+          {apart && deckAnchor?.line && editorLines && (
+            <span>
+              <button type="button" onPointerDown={stopEventPropagation} onClick={() => scrollEditorToLine(deckAnchor.line!)} title="Scroll the editor to where the document is">
+                {deckAnchor.line < editorLines.first ? '↑' : '↓'} document at L{deckAnchor.line}
+              </button>
+              <button type="button" onPointerDown={stopEventPropagation} onClick={() => showLineInDocument(editorLines.cursor)} title="Move the document to the editor's cursor line">
+                show L{editorLines.cursor} in document
+              </button>
+            </span>
+          )}
         </div>
       )}
       <div className="fleet-source-editor-body">

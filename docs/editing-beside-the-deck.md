@@ -264,12 +264,55 @@ No new panels. The only visible additions are:
 - the other person's cursor, coloured;
 - a margin bar beside one rendered block.
 
-## The one open question
+## What is being built
 
-Cmd-click on the rendered deck opens a desktop editor today. With a browser
-editor open beside the deck, should Cmd-click go to the browser editor, with the
-desktop editor moved to Cmd-Shift-click? I recommend yes: the browser editor is
-the one both people can see.
+After reading this proposal, the following were asked for. Each is built from
+CodeMirror's own features, and none adds a panel.
+
+- **Quarto editing.** Markdown highlighting with R and YAML inside chunks, and
+  marks for `:::`, `{.class}` and `#|`. Folding comes from the fold gutter and
+  keys: headings fold their section, fenced code and `:::` divs fold, and list
+  items fold their sub-bullets, so the source collapses to the deck's outline.
+  R chunks open folded. Bracket matching is on.
+- **Motion, entirely optional.** The ↳ button in the editor's button panel cycles
+  between three modes, and the editor's settings view (⊛) has the same choice:
+  - **follow:** today's coupling, except that following never moves the editor
+    while you type and never moves it on a rebuild (option 2's editor half);
+  - **elastic:** nothing moves on its own. When the document's place is off the
+    editor's screen, the status line offers "↑ document at L1223" (scroll the
+    editor there) and "show L449 in document" (move the document there);
+  - **off:** nothing moves.
+
+  Following no longer switches the editor to another file on its own unless that
+  file belongs to the document being read, so a transcript opened beside a deck
+  stays open.
+- **Cmd-click target** (option 4, generalised). In the settings view: this
+  editor when it is on screen (otherwise the local editor), always this editor,
+  or always the local editor (Zed, through texsync). Cmd-Shift-click picks the
+  other one. Every existing Cmd-click route uses it: rendered pages, LaTeX
+  pages, highlighter source cards and build warnings.
+- **When to send for a build.** In the settings view: after a typing pause (as
+  now), when leaving the editor, or only on Cmd-S or a click on the status line.
+- **Slide hovers.** Resting the pointer on a slide's title, on a line inside a
+  fragment, or on a slide link opens that slide in the annotation viewer, the
+  live view chat's reference hovers use. Inside a fragment it shows that step.
+- **One link form.** The existing place link takes a line, a range (`#L12-L40`),
+  or a slide by its id with an optional frame (`#their-peers:frame-3`). It stays
+  an ordinary, copyable link in chat; hovering a slide link shows the slide.
+  Each slide's corner menu on the deck has **Copy link**. In the editor,
+  completion appears only after `/docs/` or `.html#`, never for ordinary words.
+
+Not built yet from this proposal's options: keeping the deck still on screen
+when slide heights are re-measured (option 2's camera half), presence (option
+6), the held-conflict diff (option 8) and the margin marks (option 7).
+
+## Defaults
+
+Motion starts on **follow**, the behaviour people already have, with the two
+fixes above. Sending for a build starts on **after a typing pause**, as now.
+Cmd-click starts on **this editor when it is on screen**: with a browser editor
+beside the deck, Cmd-click lands there, and with none it opens the local editor
+as before.
 
 ## Limits of these measurements
 

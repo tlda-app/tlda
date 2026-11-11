@@ -160,22 +160,6 @@ export function createDocCardBeside(editor: Editor, beside: DOMRect, at: DOMRect
   return createDocCard(editor, clientPointToPage(editor, { x: beside.right + 16, y: at.top }), card)
 }
 
-/**
- * Clicking a place chip in chat: the card goes on the canvas just right of the
- * chat, level with the chip. Dragging the chip puts it where it is dropped.
- */
-export function openDocPlaceChip(target: HTMLElement): boolean {
-  const chip = target.closest('.ref-chip-place') as HTMLElement | null
-  if (!chip) return false
-  const editor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__
-  const ref = `${chip.dataset.docUrl || ''}${chip.dataset.line ? `#L${chip.dataset.line}` : ''}`
-  const card = editor ? docPlaceCard(ref, chip.textContent?.replace('📄', '').trim() || 'document') : null
-  if (!editor || !card) return true
-  const row = (chip.closest('.chat-line') as HTMLElement | null)?.getBoundingClientRect() ?? chip.getBoundingClientRect()
-  createDocCardBeside(editor, row, chip.getBoundingClientRect(), card)
-  return true
-}
-
 function InlineDocComponent({ shape }: { shape: any }) {
   if (shape.props.collapsed) return <CardDot shape={shape} />
   if (isRenderedPageUrl(shape.props.url)) return <DocCard shape={shape} />

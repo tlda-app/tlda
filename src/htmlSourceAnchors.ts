@@ -422,3 +422,50 @@ export function nearestMarkedLine(page: any, bounds: any, line: number, file?: s
   }
   return null
 }
+
+export type HtmlSlideBox = {
+  shapeId: string
+  x: number; y: number; w: number; h: number
+  indexh: number; indexv: number
+  id: string
+  title: string
+}
+
+/**
+ * A deck slide on the canvas: its box and its address. `pick` chooses the
+ * slide's page from the frame's document. Null while the page cannot answer.
+ */
+export function htmlSlideCanvasBox(
+  shape: { id: string; props?: { h?: number; source?: string; url?: string } },
+  bounds: any,
+  pick: (doc: Document, pageFile: string) => Element | null,
+): HtmlSlideBox | null {
+  const context = htmlAnchorContext(shape, bounds)
+  if (!context || !context.ok) return null
+  const page = pick(context.doc, context.file)?.closest<HTMLElement>('.scroll-page')
+  const section = page?.querySelector<HTMLElement>('section[data-index-h]') || page?.querySelector<HTMLElement>('section')
+  if (!page || !section || !isRendered(page)) return null
+  const rect = page.getBoundingClientRect()
+  const sx = context.pageW / (context.iframeW || context.pageW || 1)
+  const sy = context.pageH / (context.iframeH || context.pageH || 1)
+  return {
+    shapeId: context.shapeId,
+    x: context.pageX + rect.left * sx,
+    y: context.pageY + rect.top * sy,
+    w: rect.width * sx,
+    h: rect.height * sy,
+    indexh: Number(section.getAttribute('data-index-h') || 0),
+    indexv: Number(section.getAttribute('data-index-v') || 0),
+    id: section.id || '',
+    title: (section.querySelector('h1,h2')?.textContent || '').trim(),
+  }
+}
+
+/** The marked block for a source line, or the nearest marked block below it in the same page. */
+export function htmlMarkedElementNear(doc: Document, pageFile: string, file: string, line: number, reach = 20): HTMLElement | null {
+  for (let d = 0; d <= reach; d++) {
+    const el = htmlSourceLineElement(doc, pageFile, file, line + d)
+    if (el) return el
+  }
+  return null
+}

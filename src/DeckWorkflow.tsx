@@ -50,6 +50,10 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
     return () => window.document.removeEventListener('pointerdown', dismiss, true)
   }, [])
   const page = document.pages[0]
+  // The deck's page route, which a slide link names: `/docs/<project>/<file>.html`.
+  const pageRoute = useMemo(() => {
+    try { return page?.src ? new URL(page.src, window.location.href).pathname : '' } catch { return '' }
+  }, [page?.src])
   const slides = useMemo(() => document.slideInfo?.[0]?.slides || [], [document.slideInfo])
   const [sourceReload, setSourceReload] = useState(0)
   useEffect(() => onBuildProgressSignal(() => setSourceReload(value => value + 1)), [])
@@ -179,6 +183,9 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
             <option value="2">2 · title + figure</option><option value="3">3 · main bullets</option><option value="4">4 · show all</option>
           </select></label>
           {disabledReasons.map(reason => <span key={reason} role="status">{reason}</span>)}
+          {id && pageRoute && <button type="button" className="bookLayersOption"
+            title="Copy this slide's link: paste it in chat or a document, or rest on it in the source editor"
+            onClick={() => { void navigator.clipboard?.writeText(`${pageRoute}#${id}`) }}>Copy link</button>}
         </div>
       </details>
     })}

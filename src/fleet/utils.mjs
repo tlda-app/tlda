@@ -10,6 +10,7 @@ import { isTldaUrl, myTldaUrl } from './tldaUrl.mjs'
 import { pretty_name_plain_text } from '../../shared/pretty_name.mjs'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
 import { rewriteBareLocalPaths } from '../../shared/chat-local-link-safety.mjs'
+import { parseDocPlace } from '../../shared/doc-place.mjs'
 // Utility functions. Agent lookups read from fleet-data directly.
 
 const _tldaToken = null // was from state.mjs (removed)
@@ -455,13 +456,11 @@ export function renderMarkdown(html, extraMacros) {
   return docPlaceChips(result)
 }
 
-// A place in a document, written as the page's own route plus a line:
-// `/docs/<project>/<file>.html#L420`, or a past build's
-// `/docs/<project>/history/shadow-<hash>/quarto/<file>.html#L420`. No new
-// syntax (Skip, 2026-10-11: "we have URL type syntax ... it would just be
-// slash blah, slash blah"). It renders as a chip; dragging or clicking it
-// puts a card of that place on the canvas.
-const DOC_PLACE_RE = /^(?:https?:\/\/[^/\s"]+)?(\/docs\/([^/"#?\s]+)\/(?:history\/shadow-([0-9a-f]{7,40})\/quarto\/)?([^"#?\s]+?\.html))(?:#L(\d+))?$/i
+// A place in a document, written as the page's own route plus a line, a line
+// range or a slide: see shared/doc-place.mjs. No new syntax (Skip, 2026-10-11:
+// "we have URL type syntax ... it would just be slash blah, slash blah"). It
+// stays an ordinary, copyable link (Skip, 2026-11-05: a chip "is unusable to
+// me"); the data attributes let hovering a slide link show the slide.
 // The app presentation route names a whole current document. It is navigation,
 // not a place to attach as a canvas card.
 const DOC_APP_ROUTE_RE = /^(?:https?:\/\/[^/\s"#]+)?\/docs\/[^/"#?\s]+\/app\/[^"#?\s]+\.html(?:\?[^#"\s]*)?(?:#[^"\s]*)?$/i
@@ -486,12 +485,17 @@ function docAppNavigationLink(href) {
 function docPlaceChip(href, label) {
   if (isDocAppRoute(href)) return null
   if (/^https?:\/\//i.test(href) && !isTldaUrl(href)) return null
-  const m = String(href).match(DOC_PLACE_RE)
-  if (!m) return null
-  const [, url, , , , line] = m
-  const fullHref = `${url}${line ? `#L${line}` : ''}`
+  const parsed = parseDocPlace(href)
+  if (!parsed) return null
+  const { url, fragment, place } = parsed
+  const fullHref = `${url}${fragment ? `#${fragment}` : ''}`
   const text = label || href
-  return `<a href="${fullHref}" target="_blank" class="chat-link" data-doc-url="${url}"${line ? ` data-line="${line}"` : ''}>${text}</a>`
+  const attrs = place?.kind === 'line'
+    ? ` data-line="${place.line}"${place.endLine ? ` data-end-line="${place.endLine}"` : ''}${place.file ? ` data-source-file="${esc(place.file)}"` : ''}`
+    : place?.kind === 'slide'
+      ? ` data-slide="${esc(place.slideId)}"${place.frame ? ` data-frame="${place.frame}"` : ''}`
+      : ''
+  return `<a href="${fullHref}" target="_blank" class="chat-link" data-doc-url="${url}"${attrs}>${text}</a>`
 }
 
 function docPlaceChips(html) {

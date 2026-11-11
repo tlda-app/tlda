@@ -19,7 +19,7 @@ import { STORE_HTTP } from './activeConfig'
 function serverBase(): string {
   return STORE_HTTP
 }
-import { openInEditor } from './texsync'
+import { openSource } from './sourceEditorJump'
 import { chatInsertBus, chipContentStore, dropPillOnTarget } from './shapes/FleetPillShape'
 import { deleteFleetPill } from './shapes/fleet-pill-forensics'
 import { markFleetPillActive, markFleetPillInactive, transientFleetPillProps } from './shapes/fleet-pill-transient'
@@ -801,7 +801,7 @@ function showSourceContextCard(
     editBtn.addEventListener('pointerleave', () => { editBtn.style.opacity = '0.5' })
     editBtn.addEventListener('click', (e) => {
       e.stopPropagation()
-      openInEditor(projectName, file, first.line)
+      openSource(projectName, file, first.line)
     })
     header.appendChild(editBtn)
   }

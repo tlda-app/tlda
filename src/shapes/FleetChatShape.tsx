@@ -124,6 +124,7 @@ import {
   dispatchManagedAnnotationViewerHide,
   dispatchManagedAnnotationViewerRequest,
 } from '../wm/annotation-viewer-surface'
+import { hideSlide, showSlide, slideForId } from '../sourceSlideHover'
 import { createLightboxSurfaceRequest } from '../wm/lightbox-surface'
 import {
   dismissManagedSurface,
@@ -135,7 +136,6 @@ import { fleetInteractionFrame, fleetPointerEventPagePoint } from '../wm/fleet-i
 import { useFleetInteractionFrame } from '../wm/useFleetInteractionFrame'
 import { cancelWMDrop, finishWMDrop, registerWMDropTarget, updateWMDrop, type WMDropPayload } from '../wm/drop-targets'
 import { openChatMarkdownColumn, openMarkdownChipFromTarget as openMarkdownChipFromTargetElement } from './fleet-chat-markdown-open'
-import { openDocPlaceChip } from './InlineDocShape'
 import { MINI_CHAT_TYPE } from './miniChatType'
 import { consumeBulletContexts, subscribeBulletContext, getBulletContexts } from '../stores/bulletContextStore'
 import { clearComposerDraft, peekClearedComposerDraft, stashClearedComposerDraft, takeClearedComposerDraft, dropClearedComposerDraft } from '../stores/composerDraftStore'
@@ -4770,7 +4770,6 @@ function FleetChatInner({ shape }: { shape: any }) {
     const chipTarget = (e.target as HTMLElement).closest('.ref-chip-annotation')
     if (chipTarget) { handleRefChipClick(e); return }
 
-    if (openDocPlaceChip(e.target as HTMLElement)) { e.stopPropagation(); return }
     if (openMarkdownChipFromTarget(e.target as HTMLElement, () => e.stopPropagation())) return
 
     // Copy button on code blocks
@@ -4848,7 +4847,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     const logEl = chatLogEl
     if (!logEl) return
     let chipHoverSeq = 0
-    const referenceHoverSelector = '.ref-chip[data-token], .apply-ref[data-token], .ref-chip-place[data-doc-url]'
+    const referenceHoverSelector = '.ref-chip[data-token], .apply-ref[data-token]'
     function findHoverTarget(target: HTMLElement) {
       // A reference owns its label, even when that label contains a link.
       return target.closest(referenceHoverSelector)
@@ -4955,8 +4954,20 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (hoverSeq !== chipHoverSeq) return
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
       if (!chip.matches(':hover')) return
-      if (chip.classList.contains('ref-chip-place')) {
-        const href = (chip.dataset.docUrl || '') + (chip.dataset.line ? `#L${chip.dataset.line}` : '')
+      // A place link (shared/doc-place.mjs). Its behaviour follows its data,
+      // not its look: a slide shows itself, live, when its deck is on the
+      // canvas; anything else says whether the document is there.
+      if (chip.dataset.slide && chip.dataset.docUrl) {
+        const frame = Number(chip.dataset.frame || 0)
+        const found = slideForId(chip.dataset.docUrl, chip.dataset.slide)
+        if (found) {
+          showSlide({ ...found, step: frame > 0 ? frame - 1 : found.step }, chip.getBoundingClientRect(), `${shape.id}:slide-link`)
+          chip.addEventListener('mouseleave', hideSlide, { once: true })
+          return
+        }
+      }
+      if (chip.dataset.docUrl) {
+        const href = chip.getAttribute('href') || chip.dataset.docUrl
         const result = await loadDocumentLinkPreview(href, window.location.href)
         if (hoverSeq !== chipHoverSeq || !chip.isConnected || !chip.matches(':hover')) return
         chip.dataset.linkState = result.state
@@ -7520,21 +7531,6 @@ function FleetChatInner({ shape }: { shape: any }) {
         }
       }
 
-      // A place in a document (`/docs/...html#L420`) → drag as a card of it.
-      if (!drag) {
-        const placeChip = target.closest('.ref-chip-place') as HTMLElement | null
-        if (placeChip) {
-          const label = placeChip.textContent?.replace('📄', '').trim() || 'document'
-          drag = {
-            pillId: null, pillType: 'doc' as any,
-            value: `tlda:${placeChip.dataset.docUrl || ''}${placeChip.dataset.line ? `#L${placeChip.dataset.line}` : ''}`,
-            displayName: label, color: '#9370db', content: label,
-            startX: e.clientX, startY: e.clientY,
-            started: false, captureEl: logEl, pointerId: e.pointerId,
-          }
-        }
-      }
-
       // File ref-chip → drag as note (creates collapsed math-note on canvas drop)
       if (!drag) {
         const fileChip = target.closest('.ref-chip:not(.ref-chip-annotation)') as HTMLElement
@@ -7890,7 +7886,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         // browser still emits one.
         if (downTargetEl) {
           suppressNativeChipClickUntilRef.current = Date.now() + 700
-          if (!openDocPlaceChip(downTargetEl)) openMarkdownChipFromTarget(downTargetEl, () => {})
+          openMarkdownChipFromTarget(downTargetEl, () => {})
         }
         downTargetEl = null
         return
