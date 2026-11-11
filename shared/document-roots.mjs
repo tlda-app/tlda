@@ -4,8 +4,12 @@ import { scanTexDeps } from './tex-deps.mjs'
 
 const DOCUMENT_FORMATS = new Set(['svg', 'png', 'html', 'diff', 'slides', 'markdown', 'qmd', 'pdf'])
 
-export function normalizeDocumentRoots(documentRoots, { mainFile = null, format = 'svg', existing = [] } = {}) {
+export function normalizeDocumentRoots(documentRoots, { mainFile = null, mainFormat = null, existing = [] } = {}) {
   const roots = Array.isArray(documentRoots) ? documentRoots : []
+  const primary = typeof mainFile === 'string' ? mainFile.replace(/\\/g, '/').replace(/^\.?\//, '') : null
+  if (mainFormat != null && !DOCUMENT_FORMATS.has(mainFormat)) {
+    throw new Error(`Document root ${JSON.stringify(mainFile)} has unsupported explicit format ${JSON.stringify(mainFormat)}`)
+  }
   const previousFormats = new Map((Array.isArray(existing) ? existing : [])
     .filter(root => root && typeof root.path === 'string' && DOCUMENT_FORMATS.has(root.format))
     .map(root => [root.path.replace(/\\/g, '/').replace(/^\.?\//, ''), root.format]))
@@ -16,18 +20,20 @@ export function normalizeDocumentRoots(documentRoots, { mainFile = null, format 
     if (typeof path !== 'string' || !path.trim()) continue
     const normalizedPath = path.replace(/\\/g, '/').replace(/^\.?\//, '')
     if (!normalizedPath || seen.has(normalizedPath)) continue
-    // A format belongs to its root. Path-only replacements retain a prior
-    // declaration; new paths derive from their own extension. The project
-    // format is only a fallback for a path whose type cannot be inferred.
-    const candidateFormat = typeof value === 'object' ? value.format : null
-    const rootFormat = DOCUMENT_FORMATS.has(candidateFormat) ? candidateFormat
-      : previousFormats.get(normalizedPath) || formatForDocumentPath(normalizedPath)
-        || (DOCUMENT_FORMATS.has(format) ? format : 'svg')
+    // Explicit per-root choice, explicit primary choice, existing declaration,
+    // then the file's own type. Project metadata is never a format choice.
+    const candidateFormat = (typeof value === 'object' ? value.format : null)
+      ?? (normalizedPath === primary ? mainFormat : null)
+    if (candidateFormat != null && !DOCUMENT_FORMATS.has(candidateFormat)) {
+      throw new Error(`Document root ${JSON.stringify(normalizedPath)} has unsupported explicit format ${JSON.stringify(candidateFormat)}`)
+    }
+    const rootFormat = candidateFormat ?? previousFormats.get(normalizedPath) ?? formatForDocumentPath(normalizedPath)
+    if (!rootFormat) throw new Error(`Document root ${JSON.stringify(normalizedPath)} has no declared format and its file type cannot be inferred`)
     result.push({ path: normalizedPath, format: rootFormat })
     seen.add(normalizedPath)
   }
   if (result.length === 0 && typeof mainFile === 'string' && mainFile.trim()) {
-    return normalizeDocumentRoots([mainFile], { format, existing })
+    return normalizeDocumentRoots([{ path: mainFile, format: mainFormat }], { existing })
   }
   return result
 }
@@ -255,9 +261,12 @@ export async function documentRootsIn(files, read, { roots = files } = {}) {
  * for it writes a declaration on its behalf during what is supposed to be a
  * repair.
  */
-export function documentRootsToDeclare({ supplied = [], existing = [], mainFile = null, projectExists = false } = {}) {
+export function documentRootsToDeclare({ supplied = [], existing = [], mainFile = null, mainFormat = null, projectExists = false } = {}) {
   const suppliedRoots = Array.isArray(supplied) ? supplied.filter(Boolean) : []
-  if (suppliedRoots.length) return suppliedRoots
-  if (projectExists) return Array.isArray(existing) ? existing : []
-  return mainFile ? normalizeDocumentRoots([mainFile], { mainFile, format: 'svg' }) : []
+  // Stored formats are prior declarations, not newly stated overrides. Passing
+  // their paths lets an explicit CLI primary choice override just that root.
+  const roots = suppliedRoots.length ? suppliedRoots
+    : projectExists ? (Array.isArray(existing) ? existing : []).map(root => typeof root === 'string' ? root : root?.path)
+      : mainFile ? [mainFile] : []
+  return normalizeDocumentRoots(roots, { mainFile: roots.length ? mainFile : null, mainFormat, existing })
 }

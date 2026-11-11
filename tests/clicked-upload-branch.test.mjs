@@ -530,6 +530,57 @@ test('path-only server relink retains a mixed declaration and infers new roots b
   assert.deepEqual(created.documentRoots, existing.slice(0, 2))
 })
 
+for (const [label, options, expected] of [
+  ['omitted-roots', { mainFile: 'authored.md', format: 'qmd' }, [{ path: 'authored.md', format: 'qmd' }]],
+  ['path-only-roots', { mainFile: 'authored.md', format: 'qmd', documentRoots: ['notes.md', 'authored.md'] }, [{ path: 'notes.md', format: 'markdown' }, { path: 'authored.md', format: 'qmd' }]],
+  ['typed-primary', { mainFile: 'authored.md', format: 'qmd', documentRoots: [{ path: 'authored.md', format: 'markdown' }, 'notes.md'] }, [{ path: 'authored.md', format: 'markdown' }, { path: 'notes.md', format: 'markdown' }]],
+  ['explicit-slides', { mainFile: 'deck.html', format: 'slides', documentRoots: ['deck.html', 'notes.md'] }, [{ path: 'deck.html', format: 'slides' }, { path: 'notes.md', format: 'markdown' }]],
+  ['inferred', { mainFile: 'authored.md', documentRoots: ['authored.md', 'deck.qmd'] }, [{ path: 'authored.md', format: 'markdown' }, { path: 'deck.qmd', format: 'qmd' }]],
+]) {
+  test(`server create format table: ${label}`, async t => {
+    const { app } = stubApp()
+    const server = await new Promise(resolve => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s))
+    })
+    t.after(() => { server.closeAllConnections(); server.close() })
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: `format-${label}`, ...options }),
+    })
+    const body = await response.json()
+    assert.equal(response.status, 201, JSON.stringify(body))
+    assert.deepEqual(body.documentRoots, expected)
+  })
+}
+
+test('replacement project format is metadata, while explicit per-root formats override', async t => {
+  const { readProject } = await import('../server/lib/project-store.mjs')
+  const name = 'replacement-format-scope'
+  const existing = [{ path: 'authored.md', format: 'markdown' }, { path: 'notes.md', format: 'markdown' }]
+  createProject({ name, mainFile: 'authored.md', format: 'markdown', documentRoots: existing })
+  const { app } = stubApp()
+  const server = await new Promise(resolve => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s))
+  })
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const post = async (documentRoots, expectedDocumentRoots, status = 200) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, relink: true, mainFile: 'authored.md', format: 'qmd', documentRoots, expectedDocumentRoots }),
+    })
+    const body = await response.json()
+    assert.equal(response.status, status, JSON.stringify(body))
+    return body
+  }
+  assert.deepEqual((await post(['authored.md', 'notes.md'], existing)).documentRoots, existing)
+  const overridden = [{ path: 'authored.md', format: 'qmd' }, existing[1]]
+  assert.deepEqual((await post(overridden, existing)).documentRoots, overridden)
+  for (const bad of ['unknown.extension', { path: 'authored.md', format: 'invalid' }]) {
+    const refused = await post([bad, 'notes.md'], overridden, 409)
+    assert.match(refused.error, /cannot be inferred|unsupported explicit format/)
+    assert.deepEqual((await readProject(name)).documentRoots, overridden)
+  }
+})
+
 test.after(async () => {
   await closeProjectStore()
   rmSync(root, { recursive: true, force: true })

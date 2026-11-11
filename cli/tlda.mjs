@@ -95,7 +95,7 @@ import { fleetDaemonEnvironmentNames } from '../shared/daemon-config-schema.mjs'
 import { projectWorldsPath, readProjectWorlds, writeProjectWorld } from '../shared/project-worlds.mjs'
 import { exactTmuxTarget, exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
 import { createGitRemotes } from '../shared/git-remotes.mjs'
-import { documentRootsToDeclare, formatForDocumentPath, normalizeDocumentRoots } from '../shared/document-roots.mjs'
+import { documentRootsToDeclare, formatForDocumentPath } from '../shared/document-roots.mjs'
 import { mergeAbort, mergeContinue, mergeReplay, mergeStatus } from '../server/lib/merge-replay.mjs'
 import { resolveMainDaemonScript } from '../shared/daemon-identity.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
@@ -1419,7 +1419,8 @@ async function cmdCreate() {
   const relinkBase = (existingProject?.project || existingProject) || null
   const expectedDocumentRoots = relinkBase?.documentRoots
   const existingRecord = rootArgs.length === 0 ? relinkBase : null
-  let format = getFlag('format') || existingRecord?.format || null
+  const explicitFormat = getFlag('format') ?? null
+  let format = explicitFormat || existingRecord?.format || null
   let dir = resolve('.')
   let repoRoot
   try {
@@ -1451,7 +1452,7 @@ async function cmdCreate() {
     console.log('Ordinary synchronization still requires the project work branch; off-branch notices remain enabled.')
     return
   }
-  let mainArg = getFlag('main') || documentRoots[0] || existingRecord?.mainFile || null
+  let mainArg = getFlag('main') || existingRecord?.mainFile || documentRoots[0] || null
   const title = getFlag('title') || name
   const version = getFlag('version')
   const acceptContainedServerHistory = hasFlag('accept-contained-server-history')
@@ -1549,12 +1550,10 @@ async function cmdCreate() {
     if (format) console.log(dim(`  Inferred format: ${format} (from --main ${mainArg})`))
   }
   const projectDocumentRoots = documentRootsToDeclare({
-    supplied: rootArgs.length ? normalizeDocumentRoots(
-      documentRoots,
-      { mainFile: mainArg, format: format || 'svg', existing: relinkBase?.documentRoots },
-    ) : [],
-    existing: existingRecord?.documentRoots,
+    supplied: rootArgs.length ? documentRoots : [],
+    existing: relinkBase?.documentRoots,
     mainFile: mainArg,
+    mainFormat: explicitFormat,
     projectExists: Boolean(existingRecord),
   })
 
@@ -1796,8 +1795,10 @@ async function cmdCreate() {
   // Create or update project on server
   let updatedExistingProject = false
   try {
-    await createProjectApi({ name, title, mainFile, documentRoots: effectiveDocumentRoots })
-    console.log(green(`Created project "${name}".`))
+    const project = await createProjectApi({ name, title, mainFile, format: format || undefined, documentRoots: effectiveDocumentRoots,
+      ...(explicitFormat != null ? { relink: true, expectedDocumentRoots } : {}) })
+    updatedExistingProject = Boolean(project.relinked)
+    console.log(green(project.relinked ? relinkedMessage(name, project) : `Created project "${name}".`))
   } catch (e) {
     if (e.message.includes('already exists')) {
       // A project's documents are the ones on its tlda branch. A relink that

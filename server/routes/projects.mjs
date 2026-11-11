@@ -559,7 +559,7 @@ router.post('/', requireOperatorWrite, async (req, res) => {
         const current = await readProject(name)
         if (!current) throw new Error(`Project ${name} disappeared while relinking`)
         const relinkedFormat = format || formatForDocumentPath(mainFile) || undefined
-        const nextRoots = normalizeDocumentRoots(documentRoots, { mainFile, format: relinkedFormat, existing: current.documentRoots })
+        const nextRoots = normalizeDocumentRoots(documentRoots, { mainFile, existing: current.documentRoots })
         const kept = new Set(nextRoots.map(root => root.path))
         const removedRoots = (current.documentRoots || [])
           .map(root => typeof root === 'string' ? root : root?.path)
@@ -603,7 +603,7 @@ router.post('/', requireOperatorWrite, async (req, res) => {
         return res.status(403).json({ error: 'Project creation requires an identified human caller or approval_id naming Skip\'s explicit request (a chat message from fleet:skip). For short-lived drafts, reports, and discussion notes, use chat or a Markdown (.md) file in an existing project (AGENTS.md §4). With explicit approval, run tlda project link <project> <file> --approval-id <Skip-message-id>.' })
       }
     }
-    const created = createProject({ name, title, mainFile, format, documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format }) })
+    const created = createProject({ name, title, mainFile, format, documentRoots })
     const project = devbotProbe ? await updateProject(created.name, { archived: true }) : created
     await (await sourceLifecycleStore(project.name)).gitRepository()
     emitGlobalEvent('project-changed', { name: project.name })

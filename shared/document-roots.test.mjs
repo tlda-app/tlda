@@ -18,6 +18,36 @@ import test from 'node:test'
 
 import { documentRootsIn, formatForDocumentPath, normalizeDocumentRoots } from './document-roots.mjs'
 
+for (const [file, inferred] of [
+  ['note.md', 'markdown'], ['note.markdown', 'markdown'], ['deck.qmd', 'qmd'],
+  ['page.html', 'html'], ['page.htm', 'html'], ['paper.tex', 'svg'], ['paper.pdf', 'pdf'], ['document.unknown', null], ['README', null],
+]) {
+  for (const exists of [false, true]) {
+    for (const stated of [false, true]) {
+      test(`format table: ${file}, ${exists ? 'existing' : 'new'}, ${stated ? 'explicit' : 'unstated'}`, () => {
+        const existing = exists ? [{ path: file, format: 'slides' }] : []
+        const roots = stated ? [{ path: file, format: 'qmd' }] : [file]
+        if (!stated && !exists && !inferred) {
+          assert.throws(() => normalizeDocumentRoots(roots, { existing }), /cannot be inferred/)
+        } else {
+          assert.deepEqual(normalizeDocumentRoots(roots, { existing }), [{ path: file, format: stated ? 'qmd' : exists ? 'slides' : inferred }])
+        }
+      })
+    }
+  }
+}
+
+test('invalid stated formats refuse; absent or invalid old formats infer from the file', () => {
+  assert.throws(() => normalizeDocumentRoots([{ path: 'note.md', format: 'invalid' }]), /note\.md.*unsupported explicit format/)
+  assert.throws(() => normalizeDocumentRoots(['note.md'], { mainFile: 'note.md', mainFormat: 'invalid' }), /note\.md.*unsupported explicit format/)
+  for (const format of [undefined, null, 'invalid']) {
+    assert.deepEqual(normalizeDocumentRoots(['note.md'], { existing: [{ path: 'note.md', format }] }), [{ path: 'note.md', format: 'markdown' }])
+  }
+  for (const format of ['svg', 'png', 'html', 'diff', 'slides', 'markdown', 'qmd', 'pdf']) {
+    assert.deepEqual(normalizeDocumentRoots([{ path: 'document.unknown', format }]), [{ path: 'document.unknown', format }])
+  }
+})
+
 test('path-only replacement retains existing formats and infers each new root independently', () => {
   const existing = [
     { path: 'deck.qmd', format: 'qmd' },

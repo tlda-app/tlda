@@ -316,6 +316,28 @@ try {
     { path: 'new.markdown', format: 'markdown' },
   ]), JSON.stringify(relinkRequests.at(-1)))
   ok('the stored mixed replacement keeps both note formats', (await roots()).join(', ') === 'deck.qmd:qmd, notes.md:markdown, new.markdown:markdown', (await roots()).join(', '))
+
+  console.log('\nexplicit primary format survives without stamping sibling notes')
+  writeFileSync(join(authorRepo, 'authored.md'), '# Authored\n')
+  const override = await runCli(['project', 'link', projectName, 'notes.md', 'authored.md', '--main', 'authored.md', '--format', 'qmd'])
+  ok('explicit Markdown-as-Quarto relink succeeds', override.status === 0, `${override.stdout}\n${override.stderr}`)
+  ok('the chosen second root is Quarto and its sibling stays Markdown', (await roots()).join(', ') === 'notes.md:markdown, authored.md:qmd', (await roots()).join(', '))
+  const noArgsOverride = await runCli(['project', 'link', projectName, '--format', 'markdown'])
+  ok('no-argument explicit format succeeds', noArgsOverride.status === 0, `${noArgsOverride.stdout}\n${noArgsOverride.stderr}`)
+  ok('the no-argument relink targets the stored primary, not the first root', relinkRequests.at(-1)?.mainFile === 'authored.md', JSON.stringify(relinkRequests.at(-1)))
+  ok('the stored primary gets the new explicit format', (await roots()).join(', ') === 'notes.md:markdown, authored.md:markdown', (await roots()).join(', '))
+  const mainOverride = await runCli(['project', 'link', projectName, '--main', 'notes.md', '--format', 'qmd'])
+  ok('no-argument --main override succeeds', mainOverride.status === 0, `${mainOverride.stdout}\n${mainOverride.stderr}`)
+  ok('only the overridden primary changes', (await roots()).join(', ') === 'notes.md:qmd, authored.md:markdown', (await roots()).join(', '))
+
+  writeFileSync(join(authorRepo, 'deck.html'), '<!doctype html><html><head><title>Deck</title></head><body><h1>Deck</h1></body></html>')
+  const slides = await runCli(['project', 'link', projectName, 'deck.html', 'new.markdown', '--format', 'slides'])
+  ok('explicit HTML-as-slides relink succeeds', slides.status === 0, `${slides.stdout}\n${slides.stderr}`)
+  ok('only the HTML primary becomes slides', (await roots()).join(', ') === 'deck.html:slides, new.markdown:markdown', (await roots()).join(', '))
+  const svg = await runCli(['project', 'link', projectName, 'main.tex', 'new.markdown', '--format', 'svg'])
+  ok('explicit format also reaches the generic relink branch', svg.status === 0, `${svg.stdout}\n${svg.stderr}`)
+  ok('the generic relink preserves the sibling type', (await roots()).join(', ') === 'main.tex:svg, new.markdown:markdown', (await roots()).join(', '))
+  ok('the generic format relink still requests the existing-project rebuild', daemonOps.at(-1)?.params.forceRebuild === true)
 } finally {
   await new Promise(res => server.close(res))
   await new Promise(res => daemon.close(res))

@@ -10,13 +10,13 @@ import { createSourceLifecycleStore } from './source-lifecycle.mjs'
 import { closeProjectStore, createProject, initProjectStore, serializeProjectStoreOperation } from './project-store.mjs'
 import { exportProjectPromotion, importProjectPromotion, importProjectPromotionStream, promotionArtifactHash, writeProjectPromotionStream } from './project-promotion.mjs'
 
-async function fixture(format = 'html') {
+async function fixture(format = 'html', documentRoots = null) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-promotion-'))
   const source = join(root, 'source', 'course')
   const destination = join(root, 'destination')
   mkdirSync(join(source, 'output'), { recursive: true })
   mkdirSync(destination, { recursive: true })
-  writeFileSync(join(source, 'project.json'), JSON.stringify({ name: 'course', title: 'Course', format, pages: 1, sourceDir: '/private/machine', room: 'no' }))
+  writeFileSync(join(source, 'project.json'), JSON.stringify({ name: 'course', title: 'Course', format, ...(documentRoots ? { documentRoots } : {}), pages: 1, sourceDir: '/private/machine', room: 'no' }))
   writeFileSync(join(source, 'output', 'index.html'), '<h1>Course</h1>')
   writeFileSync(join(source, 'build.log'), 'built')
   const lifecycle = createSourceLifecycleStore({ root: join(source, '.source-lifecycle'), project: 'course' })
@@ -69,6 +69,21 @@ test('stream promotion activates exact output without aggregate JSON', async () 
     assert.equal(result.promoted, true)
     assert.equal(readFileSync(join(f.destination, 'course', 'output', 'index.html'), 'utf8'), '<h1>Course</h1>')
   } finally { rmSync(f.root, { recursive: true, force: true }) }
+})
+
+test('promotion preserves mixed root formats without reinterpreting their extensions', async () => {
+  const documentRoots = [
+    { path: 'index.qmd', format: 'qmd' }, { path: 'notes.md', format: 'markdown' },
+    { path: 'authored.md', format: 'qmd' }, { path: 'deck.html', format: 'slides' },
+  ]
+  for (const streaming of [false, true]) {
+    const f = await fixture('qmd', documentRoots)
+    try {
+      if (streaming) await importStream(f, await promotionStream(f))
+      else await importProjectPromotion({ artifact: f.artifact, sourceEnvironment: 'preview', name: 'course', revision: f.revision, projectsRoot: f.destination, serialize: f.serialize })
+      assert.deepEqual(JSON.parse(readFileSync(join(f.destination, 'course', 'project.json'), 'utf8')).documentRoots, documentRoots)
+    } finally { rmSync(f.root, { recursive: true, force: true }) }
+  }
 })
 
 /**

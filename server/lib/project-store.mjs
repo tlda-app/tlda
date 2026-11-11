@@ -208,6 +208,7 @@ export function createProject({ name, title, mainFile, format = null, documentRo
     throw new Error(`Project "${name}" already exists`)
   }
 
+  const declaredRoots = normalizeDocumentRoots(documentRoots, { mainFile, mainFormat: format })
   mkdirSync(join(dir, 'source'), { recursive: true })
   mkdirSync(join(dir, 'output'), { recursive: true })
 
@@ -217,7 +218,7 @@ export function createProject({ name, title, mainFile, format = null, documentRo
     title: title || name,
     ...(mainFile && { mainFile }),
     format,
-    documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format }),
+    documentRoots: declaredRoots,
     pages: 0,
     createdAt: new Date().toISOString(),
     lastBuild: null,

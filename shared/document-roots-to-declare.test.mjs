@@ -57,3 +57,25 @@ test('supplied roots always win', () => {
     'naming roots explicitly overrides both the existing declaration and the main file',
   )
 })
+
+for (const mainFile of ['authored.md', 'deck.html']) {
+  const mainFormat = mainFile.endsWith('.md') ? 'qmd' : 'slides'
+  test(`explicit primary format on a new ${mainFile} leaves siblings inferred`, () => {
+    assert.deepEqual(documentRootsToDeclare({ supplied: [mainFile, 'notes.md'], mainFile, mainFormat }), [
+      { path: mainFile, format: mainFormat }, { path: 'notes.md', format: 'markdown' },
+    ])
+  })
+  test(`no-argument explicit format targets stored primary ${mainFile}, not first root`, () => {
+    const existing = [{ path: 'notes.md', format: 'markdown' }, { path: mainFile, format: 'html' }]
+    assert.deepEqual(documentRootsToDeclare({ existing, mainFile, mainFormat, projectExists: true }), [
+      existing[0], { path: mainFile, format: mainFormat },
+    ])
+  })
+}
+
+test('explicit --main override changes only the named root on a no-argument relink', () => {
+  const existing = [{ path: 'old.md', format: 'qmd' }, { path: 'other.md', format: 'markdown' }, { path: 'notes.md', format: 'markdown' }]
+  assert.deepEqual(documentRootsToDeclare({ existing, mainFile: 'other.md', mainFormat: 'qmd', projectExists: true }), [
+    existing[0], { path: 'other.md', format: 'qmd' }, existing[2],
+  ])
+})
