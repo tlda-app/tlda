@@ -83,6 +83,15 @@ test('actual setup installs user hooks once and preserves unrelated settings', t
   const local = adds.filter(([, args]) => args.startsWith('mcp add tlda --scope local'))
   assert.equal(local.length, 2)
   for (const [cwd] of local) assert.equal(cwd, repo, 'local scope is written for the repository')
+  // The installed SessionStart hook runs the repository's own copy, which is
+  // cloned fresh each session, not a copy frozen into the environment cache.
+  const hookFile = join(home, '.claude/hooks/tlda-tailnet.sh')
+  const stub = readFileSync(hookFile, 'utf8')
+  assert.match(stub, new RegExp(`HOOK_SOURCE="${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/scripts/claude-cloud-worker/tailnet-hook\\.sh"`))
+  assert.match(stub, /exec bash "\$HOOK_SOURCE"/)
+  const ran = spawnSync(hookFile, [], { env: { PATH: process.env.PATH }, encoding: 'utf8' })
+  assert.equal(ran.status, 0, 'outside a cloud session the repository hook exits quietly')
+  assert.equal(ran.stdout, '')
   const installed = JSON.parse(readFileSync(settings, 'utf8'))
   assert.deepEqual(installed.keep, original.keep)
   assert.deepEqual(installed.hooks.Stop[0], original.hooks.Stop[0])

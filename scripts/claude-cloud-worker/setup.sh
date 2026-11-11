@@ -20,8 +20,18 @@ PROXY=http://localhost:1055
 # root postinstall's patches, and better-sqlite3's native addon.
 (cd "$REPO" && npm ci --ignore-scripts --no-audit --no-fund && npx patch-package --error-on-fail && npm rebuild better-sqlite3)
 
+# The installed hook runs the repository's copy, which is cloned fresh for
+# every session: this script's output is cached with the environment and
+# rebuilt only when the environment's setup script changes or after about seven
+# days, so a copy of the hook installed here would keep running an old version.
 mkdir -p "$(dirname "$HOOK")"
-install -m 0755 "$REPO/scripts/claude-cloud-worker/tailnet-hook.sh" "$HOOK"
+cat > "$HOOK" <<HOOK_EOF
+#!/bin/bash
+HOOK_SOURCE="$REPO/scripts/claude-cloud-worker/tailnet-hook.sh"
+[ -f "\$HOOK_SOURCE" ] || exit 0
+exec bash "\$HOOK_SOURCE"
+HOOK_EOF
+chmod 0755 "$HOOK"
 
 # Merge the SessionStart hook without disturbing other user settings.
 node --input-type=module - "$SETTINGS" "$HOOK" "$REPO/scripts/claude-cloud-worker/turn-hook.mjs" "$(command -v node)" <<'EOF'
