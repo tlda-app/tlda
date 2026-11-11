@@ -992,21 +992,13 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     }
   }
 
-  const slideCorners = useValue(`deck-depth-corners-${document.name}`, () => {
-    const boxes = writingInView ? controlBoxes() : previewBoxes()
-    return boxes.map((box, index) => {
-      const point = editor.pageToScreen({ x: box.x + box.width, y: box.y })
-      return { index, x: point.x, y: point.y }
-    })
-  }, [editor, document, controlBoxes, previewBoxes, writingInView, deckLoads])
-
   const nav = (
     <div
-      style={deckNavContainerStyle}
+      style={{ ...deckNavContainerStyle, zIndex: 'var(--tlda-z-managed-surface, 9000)' as unknown as number }}
       className={`slides-navigator${writingInView ? ' slides-navigator--writing' : ''}`}
     >
-      <DeckRConsole key={deckIdentity} editor={editor} box={controlBoxes()[currentSlide]} />
-      <DeckWorkflowControls document={document} slideCorners={slideCorners} deckLoads={deckLoads} arrangementControl={!embedded && document.deckLayout?.rects.length ? (
+      <DeckRConsole key={deckIdentity} editor={editor} boxes={controlBoxes()} />
+      <DeckWorkflowControls document={document} currentSlide={currentSlide} deckLoads={deckLoads} arrangementControl={!embedded && document.deckLayout?.rects.length ? (
         <button
           className="bookLayersBadge slides-arrangement-button"
           onPointerDown={stopEventPropagation}

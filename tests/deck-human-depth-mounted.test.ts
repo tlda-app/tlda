@@ -66,19 +66,17 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   t.after(async () => { await act(async () => root.unmount()); globalThis.fetch = originalFetch; globalThis.setInterval = originalSetInterval; dom.window.close() })
   const doc = { name: 'deck', pages: [{ source: { file: 'deck.qmd' }, shapeId: 'shape:deck' }], slideInfo: [{ slides: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }], build: { sourceRevision: revision } }] } as any
   await act(async () => root.render(createElement(DeckWorkflowControls, {
-    document: doc, slideCorners: [{ index: 0, x: 800, y: 100 }, { index: 1, x: 800, y: 600 }], deckLoads: 0,
+    document: doc, currentSlide: 0, deckLoads: 0,
     arrangementControl: createElement('button', { 'aria-label': 'Return to deck preview' }, 'Preview'),
   })))
   const selects = () => [...document.querySelectorAll<HTMLSelectElement>('.deck-workflow-controls select')]
   const menus = () => [...document.querySelectorAll<HTMLDetailsElement>('.deck-workflow-controls details')]
-  const cornerLabels = () => [...document.querySelectorAll('.deck-slide-depth > summary')].map(node => node.textContent)
   const statuses = () => [...document.querySelectorAll('[role="status"]')].map(node => node.textContent).join(' ')
-  assert.equal(selects().length, 3, 'one deck selector and a selector for each slide')
+  assert.equal(selects().length, 2, 'deck and current-slide selectors share one toolbar menu')
   assert.ok(menus().every(menu => !menu.open), 'options begin collapsed')
-  assert.deepEqual(cornerLabels(), ['4⌄', '4⌄'], 'default effective depth remains show-all')
-  let corner = document.querySelector<HTMLElement>('.deck-slide-depth')!
-  assert.equal(corner.style.left, '796px')
-  assert.equal(corner.style.top, '104px')
+  assert.equal(document.querySelector('.deck-slide-depth'), null, 'no stray per-slide badges')
+  assert.equal(selects()[0].value, '4')
+  assert.equal(selects()[1].value, 'inherit')
   assert.ok(document.querySelector('.deck-options-toolbar > button[aria-label="Return to deck preview"]'), 'arrangement control remains outside the collapsed menu')
   const pending = statuses()
   await act(async () => { resolvePrefs(); resolveSource() })
@@ -113,7 +111,7 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
     return new Response(retained ? deckSource : currentSource, { headers: { 'X-TLDA-Source-Revision': retained ? revision : head } })
   }
   let reload = 1
-  const reloadDeck = () => root.render(createElement(DeckWorkflowControls, { document: generatedDoc, slideCorners: [], deckLoads: reload++ }))
+  const reloadDeck = () => root.render(createElement(DeckWorkflowControls, { document: generatedDoc, currentSlide: 0, deckLoads: reload++ }))
   for (const depth of [2, 3, 4] as const) {
     await act(async () => {
       harness.choices = JSON.parse(JSON.stringify({ deck: { global: baseline(depth) } }))
@@ -135,15 +133,15 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   await act(async () => {
     harness.choices = {}
     harness.emit('prefs', {})
-    root.render(createElement(DeckWorkflowControls, { document: doc, slideCorners: [{ index: 0, x: 800, y: 100 }, { index: 1, x: 800, y: 600 }], deckLoads: reload++ }))
+    root.render(createElement(DeckWorkflowControls, { document: doc, currentSlide: 1, deckLoads: reload++ }))
   })
-  corner = document.querySelector<HTMLElement>('.deck-slide-depth')!
   await act(async () => {
     const selected = { depth: 2, revision, order: ['b', 'a', 'removed'], source: { a: '## A\n', b: '## B\n', removed: '## Removed\n' } }
     harness.choices = { deck: { global: selected, slides: { b: { ...selected, depth: 3 } } } }
     harness.emit('prefs', {})
   })
-  assert.deepEqual(cornerLabels(), ['2⌄', '3⌄'], 'each corner shows its own inherited or overridden depth')
+  assert.equal(selects()[0].value, '2')
+  assert.equal(selects()[1].value, '3', 'toolbar shows the current slide override')
   assert.ok(menus().every(menu => !menu.open))
   const marker = document.querySelector('[aria-label="Slide notices available"]')!
   assert.ok(marker && !marker.closest('.bookLayersPopup'), 'notice marker remains outside the collapsed popup')
@@ -156,11 +154,12 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   let escapedKeys = 0
   const onKey = () => { escapedKeys++ }
   window.addEventListener('keydown', onKey)
-  await act(async () => corner.querySelector('summary')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: ' ', bubbles: true })))
+  await act(async () => deckMenu.querySelector('summary')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: ' ', bubbles: true })))
   window.removeEventListener('keydown', onKey)
   assert.equal(escapedKeys, 0, 'menu keyboard input does not advance the deck')
   await act(async () => { harness.choices = {}; harness.emit('prefs', {}) })
-  assert.deepEqual(cornerLabels(), ['4⌄', '4⌄'])
+  assert.equal(selects()[0].value, '4')
+  assert.equal(selects()[1].value, 'inherit')
   await act(async () => {
     harness.agents = []
     harness.emit('agents', { agents: [] })

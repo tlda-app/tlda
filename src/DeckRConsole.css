@@ -1,20 +1,21 @@
 .deck-r-toggle {
-  position: fixed;
-  left: max(128px, calc(env(safe-area-inset-left) + 112px));
-  bottom: max(6px, env(safe-area-inset-bottom));
+  position: absolute;
+  transform-origin: top left;
   width: 44px;
   height: 44px;
   border: none;
   background: transparent;
   color: var(--tl-color-text);
-  font: italic 16px Georgia, serif;
-  opacity: .35;
+  display: grid;
+  place-items: center;
+  opacity: .14;
   cursor: pointer;
   pointer-events: auto;
 }
-.deck-r-toggle:hover, .deck-r-toggle[aria-expanded=true] { opacity: .8; }
+.deck-r-toggle:hover, .deck-r-toggle:focus-visible { opacity: .6; }
 .deck-r-console {
-  position: fixed;
+  position: absolute;
+  transform-origin: top left;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;

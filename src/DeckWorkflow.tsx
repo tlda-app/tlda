@@ -36,8 +36,8 @@ function useDeckSource(project: string, file: string, reload: unknown, revision?
   return state
 }
 
-export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrangementControl }: {
-  document: SvgDocument; slideCorners: Array<{ index: number; x: number; y: number }>; deckLoads: number; arrangementControl?: React.ReactNode
+export function DeckWorkflowControls({ document, currentSlide, deckLoads, arrangementControl }: {
+  document: SvgDocument; currentSlide: number; deckLoads: number; arrangementControl?: React.ReactNode
 }) {
   const controlsRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -146,6 +146,7 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
     ...(dependencyNotice ? [dependencyNotice] : []),
   ]
   const status = [...notices, ...disabledReasons, ...(source.error ? [`${source.error}; depth comparison unavailable.`] : [])]
+  const id = slides[currentSlide]?.id || ''
   return <div ref={controlsRef} className="deck-workflow-controls" onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation} onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation} onKeyDown={stopEventPropagation}>
     <div className="deck-options-toolbar">
       {arrangementControl}
@@ -159,19 +160,7 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
             onChange={event => { if (event.nativeEvent.isTrusted) save({ ...choice, global: selection(Number(event.target.value) as Depth) }) }}>
             <option value="2">2 · title + figure</option><option value="3">3 · main bullets</option><option value="4">4 · show all</option>
           </select></label>
-          {status.map((text, index) => <span key={index} role="status">{text}</span>)}
-        </div>
-      </details>
-    </div>
-    {slideCorners.map(corner => {
-      const id = slides[corner.index]?.id || ''
-      return <details key={corner.index} className="bookLayersControl deck-slide-depth" data-slide-index={corner.index}
-        style={{ left: corner.x - 4, top: corner.y + 4 }}>
-        <summary className="bookLayersBadge" aria-label={`Slide ${corner.index + 1} depth options`} title={`Slide ${corner.index + 1} depth`}>
-          <span>{effectiveDepth(choice, id)}</span><span aria-hidden="true">⌄</span>
-        </summary>
-        <div className="bookLayersPopup deck-slide-depth-popup">
-          <label className="bookLayersOption">Slide depth <select aria-label={`Slide ${corner.index + 1} display depth`} value={choice.slides?.[id]?.depth || 'inherit'} disabled={disabled || !id}
+          <label className="bookLayersOption">Slide {currentSlide + 1} depth <select aria-label={`Slide ${currentSlide + 1} display depth`} value={choice.slides?.[id]?.depth || 'inherit'} disabled={disabled || !id}
             onChange={event => {
               if (!event.nativeEvent.isTrusted) return
               const next = { ...choice.slides }
@@ -182,13 +171,13 @@ export function DeckWorkflowControls({ document, slideCorners, deckLoads, arrang
             <option value="inherit">Inherit deck ({effectiveDepth({ global: choice.global }, id)})</option>
             <option value="2">2 · title + figure</option><option value="3">3 · main bullets</option><option value="4">4 · show all</option>
           </select></label>
-          {disabledReasons.map(reason => <span key={reason} role="status">{reason}</span>)}
+          {status.map((text, index) => <span key={index} role="status">{text}</span>)}
           {id && pageRoute && <button type="button" className="bookLayersOption"
             title="Copy this slide's link: paste it in chat or a document, or rest on it in the source editor"
             onClick={() => { void navigator.clipboard?.writeText(`${pageRoute}#${id}`) }}>Copy link</button>}
         </div>
       </details>
-    })}
+    </div>
   </div>
 }
 

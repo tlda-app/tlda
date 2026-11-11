@@ -41,11 +41,6 @@
 .deck-workflow-controls select { font: inherit; max-width: 150px; }
 .deck-workflow-controls [role=status] { display: block; padding: 4px 10px; }
 .deck-notice-marker { opacity: 1; font-size: 14px; }
-.deck-slide-depth {
-  position: fixed;
-  transform: translateX(-100%);
-}
-.deck-slide-depth > .bookLayersBadge { gap: 3px; }
 @media (pointer: coarse) {
   .deck-workflow-controls .bookLayersBadge { min-height: 44px; }
 }
