@@ -19,7 +19,7 @@ function instance(root, name, { output = true } = {}) {
   return project
 }
 
-async function run({ notificationFails = false, output = true }) {
+async function run({ notificationFails = false, output = true, refreshPreview } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-dispatch-status-'))
   const instanceRoot = mkdtempSync(join(tmpdir(), 'tlda-dispatch-instance-'))
   const name = 'paper'
@@ -43,6 +43,7 @@ async function run({ notificationFails = false, output = true }) {
     }
     const queue = createDispatcherWithOptions(transport, {
       notifyHeadChanged: notificationFails ? async () => { throw new Error('git fetch failed') } : undefined,
+      refreshPreview,
     })
     await queue.admitBuild(name, { revision, daemonId: 'mini:testing', branch: 'main' })
 
@@ -96,6 +97,32 @@ test('a genuine publication failure still fails the dispatcher job and build sta
   assert.equal(result.queueState, 'failed')
   assert.equal(result.status.status, 'error')
   assert.equal(result.status.build.state, 'build_failed')
+})
+
+test('a published job completes while its Preview refresh is still blocked', { timeout: 30000 }, async () => {
+  const previous = process.env.TLDA_PREVIEW_INTEGRATION
+  process.env.TLDA_PREVIEW_INTEGRATION = '1'
+  let release
+  const blocked = new Promise(resolve => { release = resolve })
+  let started
+  const began = new Promise(resolve => { started = resolve })
+  let finished = false
+  try {
+    const result = await run({ refreshPreview: async () => {
+      started()
+      await blocked
+      finished = true
+    } })
+    await began
+    assert.equal(result.publishReply.ok, true)
+    assert.equal(result.queueState, 'complete')
+    assert.equal(result.status.build.state, 'built')
+    assert.equal(finished, false, 'Preview must still be blocked when the build completes')
+  } finally {
+    release()
+    if (previous === undefined) delete process.env.TLDA_PREVIEW_INTEGRATION
+    else process.env.TLDA_PREVIEW_INTEGRATION = previous
+  }
 })
 
 // A build that rendered fine but publishes second is STALE, not failed: the

@@ -1403,8 +1403,44 @@ function logPriorityChanges(changes) {
   }
 }
 
+// Publication has already installed the HTML before this work is scheduled.
+// Refresh reads the current published inputs when it runs; replacing a pending
+// entry therefore skips intermediate revisions without pinning stale bytes.
+// The integration's own lock still serializes this with its other triggers.
+export function createPreviewRefreshScheduler(refresh, logError = console.error) {
+  const pending = new Map()
+  let running = false
+  return (name, revision) => {
+    pending.set(name, revision)
+    if (running) return
+    running = true
+    setImmediate(async () => {
+      try {
+        while (pending.size) {
+          const [project, sourceRevision] = pending.entries().next().value
+          pending.delete(project)
+          try {
+            await refresh(project, sourceRevision)
+          } catch (error) {
+            logError(`[preview-integration] ${project}@${sourceRevision}: refresh failed, build stands: ${error?.message || error}`)
+          }
+        }
+      } finally {
+        running = false
+      }
+    })
+  }
+}
+
 export function createDispatcherWithOptions(transport, options = {}) {
   const sinks = { ...SINKS, ...(options.sinks || {}) }
+  const schedulePreviewRefresh = createPreviewRefreshScheduler(options.refreshPreview || (async name => {
+    const outcome = await refreshPreviewFromIntegration(name, {
+      distDir: fileURLToPath(new URL('../../dist', import.meta.url)),
+      ...(options.previewIntegration || {}),
+    })
+    if (!outcome?.triggered) console.log(`[preview-integration] ${name}: ${outcome?.reason || 'no refresh'}`)
+  }))
   // What the queue display names as the build's executor: forked workers are
   // local, remote ones carry the executor's short host. The revision is the
   // server's own — the transport refuses a remote build whose executor
@@ -1629,20 +1665,7 @@ export function createDispatcherWithOptions(transport, options = {}) {
         // reason the old trigger was: a failed refresh must not turn a build that
         // published into one that failed.
         if (process.env.TLDA_PREVIEW_INTEGRATION === '1') {
-          try {
-            const outcome = await refreshPreviewFromIntegration(name, {
-              distDir: fileURLToPath(new URL('../../dist', import.meta.url)),
-              ...(options.previewIntegration || {}),
-            })
-            if (!outcome?.triggered) console.log(`[preview-integration] ${name}: ${outcome?.reason || 'no refresh'}`)
-          } catch (error) {
-            // Swallowed deliberately, for the reason refreshPreviewCopy states at
-            // the top of this file: this runs AFTER the build has published, so a
-            // failed preview refresh must not turn a build that succeeded into one
-            // that failed. The previous copy keeps serving and the error is named.
-            // Rethrowing here would fail published builds on a preview problem.
-            console.error(`[preview-integration] ${name}: refresh failed, build stands: ${error?.message || error}`)
-          }
+          schedulePreviewRefresh(name, job.sourceRevision)
         } else {
           await refreshPreviewCopy(name)
         }
