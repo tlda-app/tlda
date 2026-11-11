@@ -565,7 +565,8 @@ function htmlSourceAnchorForViewport(mainEditor: any): (HtmlSourceLineAnchor & {
 // included files are followed as before.
 function fileBelongsToAnchorDocument(file: string, anchor: { shapeId?: string; source?: string }) {
   if (anchor.source !== 'html-page' || !anchor.shapeId) return true
-  const mainEditor = sourceCursorEditor(null) as any
+  const mainEditor = typeof window === 'undefined' ? undefined
+    : (window as Window & { __tldraw_editor__?: { getShape?: (id: string) => { props?: { source?: string } } | undefined } }).__tldraw_editor__
   const page = mainEditor?.getShape?.(anchor.shapeId)
   if (normalizeFile(page?.props?.source || '') === normalizeFile(file)) return true
   const doc = htmlIframeElements.get(anchor.shapeId)?.contentDocument
@@ -1942,7 +1943,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'center' }) })
   }
   const showLineInDocument = (lineNumber: number) => {
-    const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
+    const mainEditor = typeof window === 'undefined' ? undefined
+      : (window as Window & { __tldraw_editor__?: HtmlCenteringEditor }).__tldraw_editor__
+    if (!mainEditor) return
     const originatingShapeId = htmlSourceAnchorForViewport(mainEditor)?.shapeId || trackedAnchorRef.current.shapeId
     if (!centerDocumentOnHtmlSourceLine(mainEditor, file, lineNumber, 1, originatingShapeId, { current: null })) {
       centerDocumentOnSourceLine(mainEditor, lookupRef.current, file, lineNumber)
