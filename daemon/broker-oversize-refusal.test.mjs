@@ -14,6 +14,7 @@ import { TimeoutError } from '@nats-io/nats-core'
 
 import { createDaemonBrokerTransport, RECORD_TOO_LARGE } from './broker-transport.mjs'
 import { createMachineRpc } from './machine-rpc.mjs'
+import { sendActivityEvents } from '../agent-runtime/activity-send.mjs'
 
 const quiet = { info() {}, warn() {}, error() {} }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -73,7 +74,7 @@ test('a record over the broker\'s announced limit is refused at send, and the re
   daemon.send({ type: 'activity-event', n: 0 })
   assert.throws(() => daemon.send({ type: 'activity-event', n: 1, text: 'x'.repeat(10 * 1024) }), error => {
     assert.equal(error.code, RECORD_TOO_LARGE)
-    assert.match(error.message, /^activity-event of \d+ bytes on up\.mini:testing\.other exceeds the broker's 7168-byte limit for one record; not sent$/)
+    assert.match(error.message, /^activity-event of \d+ bytes on up\.mini:testing\.other exceeds the 7168 bytes the broker's limit leaves for one record; not sent$/)
     return true
   })
   daemon.send({ type: 'activity-event', n: 2 })
@@ -101,6 +102,25 @@ test('a reply too large for the broker reaches its caller as an error, not as si
   assert.equal(replies.length, 1)
   assert.equal(replies[0].id, 'read-1')
   assert.equal(replies[0].reason, 'reply-too-large')
-  assert.match(replies[0].error, /^rpc-reply of \d+ bytes on up\.mini:testing\.control exceeds the broker's 7168-byte limit/)
+  assert.match(replies[0].error, /^rpc-reply of \d+ bytes on up\.mini:testing\.control exceeds the 7168 bytes the broker's limit leaves/)
   assert.equal(replies[0].result, undefined)
+})
+
+test('an activity card whose tool input is too large goes without the input, and the cards after it go', async t => {
+  // A Write of a large file carries the whole file as the card's input.
+  // Thrown on, the refusal stopped the transcript tail delivering it, and the
+  // tail re-read the same record at every restart.
+  const b = broker(8 * 1024)
+  const daemon = transport(t, b)
+  await daemon.start()
+  const sent = sendActivityEvents('fleet:a', [
+    { tool: 'Write', arg: 'big.qmd', input: { file_path: 'big.qmd', content: 'x'.repeat(10 * 1024) }, ts: 1 },
+    { tool: 'Read', arg: 'small.qmd', input: { file_path: 'small.qmd' }, ts: 2 },
+  ], message => daemon.send(message))
+  assert.equal(sent, true)
+  await drained(daemon)
+  assert.deepEqual(b.stored.map(r => [r.tool, r.arg, r.input]), [
+    ['Write', 'big.qmd', null],
+    ['Read', 'small.qmd', { file_path: 'small.qmd' }],
+  ])
 })

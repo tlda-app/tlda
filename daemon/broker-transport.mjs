@@ -368,8 +368,9 @@ export function createDaemonBrokerTransport({
         const bytes = Buffer.byteLength(payload)
         const limit = (nc?.info?.max_payload || DEFAULT_BROKER_MAX_PAYLOAD) - HEADER_ALLOWANCE_BYTES
         if (bytes > limit) {
-          const error = new Error(`${message?.type || 'record'} of ${bytes} bytes on ${subject} exceeds the broker's ${limit}-byte limit for one record; not sent`)
+          const error = new Error(`${message?.type || 'record'} of ${bytes} bytes on ${subject} exceeds the ${limit} bytes the broker's limit leaves for one record; not sent`)
           error.code = RECORD_TOO_LARGE
+          log.warn?.(`[broker] refused: ${error.message}`)
           throw error
         }
         buffer.add(subject, message.operation_id || null, payload, { state })

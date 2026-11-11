@@ -34,9 +34,21 @@ export function activityEventMessage(agentId, evt) {
   }
 }
 
+// A card whose tool input is too large for the broker (a Write of a large
+// file, say) goes without the input rather than not at all. The transport
+// refuses the record with this code and logs the refusal; thrown on from here
+// it would stop the transcript tail behind it and replay at every restart.
 export function sendActivityEvents(agentId, evts, sendMsg) {
   for (const evt of evts) {
-    if (!sendMsg(activityEventMessage(agentId, evt))) return false
+    const message = activityEventMessage(agentId, evt)
+    let sent
+    try {
+      sent = sendMsg(message)
+    } catch (e) {
+      if (e?.code !== 'broker-record-too-large') throw e
+      sent = sendMsg({ ...message, input: null, prettyResult: undefined })
+    }
+    if (!sent) return false
   }
   return true
 }
