@@ -150,3 +150,31 @@ test('successful metadata correlation is returned in result metadata, not view t
   assert.match(result.content[0].text, /cannot fetch built deck/)
   assert.doesNotMatch(result.content[0].text, /Metadata request ID/)
 })
+
+// 2026-11-11, app-qc-reviewer: the first view of evicted version 30de139 failed
+// with "The operation was aborted due to timeout" while the server rebuilt it.
+test('a deck at a version waits for the server to rebuild it, and says it was rebuilt', async () => {
+  const { VERSION_DECK_WAIT_MS } = await import('./document-reader.mjs');
+  const versionUrl = `/docs/${project}/history/shadow-30de139/quarto/${pageFile}`;
+  const calls = [];
+  const reader = createDocumentReader({
+    serverFetch: async (url, options = {}) => {
+      calls.push({ url, timeoutMs: options.timeoutMs });
+      if (url === metadataUrl) return projectInfo();
+      await new Promise(resolve => setTimeout(resolve, 5_200));
+      return '<html><body><div class="reveal"><div class="slides"><section class="slide"><h1>Deck</h1></section></div></div></body></html>';
+    },
+  });
+  const resolved = await reader.resolveDeckForRead(project, { version: '30de139' });
+  assert.deepEqual(calls.map(c => c.url), [metadataUrl, versionUrl]);
+  assert.equal(calls[1].timeoutMs, VERSION_DECK_WAIT_MS);
+  assert.ok(resolved.rebuiltMs >= 5_000, `rebuiltMs ${resolved.rebuiltMs}`);
+  const current = await createDocumentReader({
+    serverFetch: async (url, options = {}) => {
+      if (url === metadataUrl) return projectInfo();
+      assert.equal(options.timeoutMs, undefined);
+      return '<html><body><div class="reveal"><div class="slides"><section class="slide"><h1>Deck</h1></section></div></div></body></html>';
+    },
+  }).resolveDeckForRead(project);
+  assert.equal(current.rebuiltMs, null);
+});

@@ -92,6 +92,7 @@ async function serverFetch(urlPath, options = {}) {
     body: options.body,
     headers: options.headers,
     raw: options.raw,
+    timeoutMs: options.timeoutMs,
     server: TLDA_SYNC_SERVER,
   });
 }

@@ -62,6 +62,18 @@ const inProcessDeckCaptureChains = new Map();
 export const HEADLESS_CAPTURE_SLOTS = 2;
 
 /**
+ * How long a deck at a version may take to arrive. Old builds are evicted, and
+ * the server rebuilds one when it is asked for (Skip, 2026-10-24: "cache is
+ * cache it is fine to have to rebuild to display old versions"); that takes
+ * seconds to minutes, so the ordinary 10 s request limit failed every first
+ * view of an evicted version while its rebuild ran (2026-11-11, 30de139).
+ */
+export const VERSION_DECK_WAIT_MS = 600_000;
+
+/** A version whose deck took longer than this to arrive was rebuilt for the call. */
+const VERSION_REBUILT_AFTER_MS = 5_000;
+
+/**
  * One capture at a time per deck build (`key`), across every agent on this
  * box. Captures of different decks run side by side; a second capture of the
  * same build waits for the first and then finds its result reusable. The
@@ -285,13 +297,16 @@ async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, p
     ? `/docs/${encodeURIComponent(projectName)}/history/shadow-${version7}/quarto/${entry.file.split('/').map(encodeURIComponent).join('/')}`
     : deckDocPath(projectName, entry.file);
   let deckHtml;
+  const fetchStarted = Date.now();
   try {
-    deckHtml = await serverFetch(deckPath);
+    deckHtml = await serverFetch(deckPath, version7 ? { timeoutMs: VERSION_DECK_WAIT_MS } : {});
   } catch (e) {
+    const waited = Math.round((Date.now() - fetchStarted) / 1000);
     throw new Error(version7
-      ? `deck: cannot fetch "${entry.file}" at version ${version7} (${e.message}). The recorded builds are listed by project_version.`
+      ? `deck: cannot fetch "${entry.file}" at version ${version7} after waiting ${waited} s for the server to serve or rebuild it (${e.message}). The recorded builds are listed by project_version.`
       : `deck: cannot fetch built deck "${entry.file}" (${e.message}).`);
   }
+  const fetchMs = Date.now() - fetchStarted;
   if (typeof deckHtml !== 'string' || !deckHtml.includes('<section')) {
     throw new Error(`deck: built file "${entry.file}" is not deck HTML.`);
   }
@@ -309,6 +324,7 @@ async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, p
     slides,
     width,
     version: version7,
+    rebuiltMs: version7 && fetchMs > VERSION_REBUILT_AFTER_MS ? fetchMs : null,
   };
 }
 
@@ -563,7 +579,10 @@ function viewUploadCache(recordPath, artifactId) {
     }
     let captureNote = null;
     const withAnnotationNote = r => {
-      const notes = [annotationNote, captureNote].filter(Boolean);
+      const rebuildNote = resolved.rebuiltMs
+        ? `Version ${resolved.version} had no stored build, so the server rebuilt it for this call (${Math.round(resolved.rebuiltMs / 1000)} s).`
+        : null;
+      const notes = [rebuildNote, annotationNote, captureNote].filter(Boolean);
       return (notes.length && Array.isArray(r?.content) && !r.isError)
         ? { ...r, content: [{ type: 'text', text: notes.join('\n') }, ...r.content] }
         : r;
