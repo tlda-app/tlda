@@ -243,6 +243,14 @@ oversized selectors have no fingerprint. Raw selectors, bearer credentials and
 other request metadata are never retained in these denial observations. Observer
 failure cannot authorize a request or prevent its refusal. The accepted-request
 metadata trace remains separate, with its existing keyed, truncated digest.
+The trace store is in memory and holds minutes; the server log keeps the same
+outcomes past a restart. Each accepted request logs `[hosted-events] request
+accepted:` with its recipient, method, tool, metadata key names, keyed session
+digest and `openai/request_id` (printable ASCII, at most 200 characters), the id
+a client reports for a failed call. Each denial logs `request denied:` with its
+observation. An unexpected failure logs `request failed:` with the error's name
+and message on one line of at most 300 characters; the caller still receives the
+generic internal error.
 
 These private denial fingerprints support diagnosis and a reviewed explicit
 configuration proposal, not automatic enrollment or proof of provider-signed

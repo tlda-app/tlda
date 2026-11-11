@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import express from 'express'
 import { createHostedEvents, HOSTED_EVENT_NAME, MCP_VERSION } from './hosted-events.mjs'
-import { createHostedEventsRouter, requestMetaTracer } from '../routes/hosted-events.mjs'
+import { createHostedEventsRouter, requestMetaObservation, requestMetaTracer } from '../routes/hosted-events.mjs'
 import { createControlPlaneTraceStore, createTraceId } from './observability/control-plane-trace.mjs'
 import { callbackUrl, isPublicAddress, postWebhook, webhookHeaders } from './hosted-event-webhook.mjs'
 import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
@@ -888,4 +888,35 @@ test('choosing a destination stores it and retires its predecessor in one transa
   assert.deepEqual(writes, ['https://callback.example/second'], 'one store call does both halves')
   assert.deepEqual(f.store.listHostedEventSubscriptions(recipient, f.binding.key).map(row => row.url),
     ['https://callback.example/second'])
+})
+
+test('the role log keeps every hosted request outcome, which outlives the in-memory trace store', async t => {
+  const lines = []
+  for (const level of ['log', 'warn', 'error']) t.mock.method(console, level, (...args) => lines.push([level, args.join(' ')]))
+  const binding = { recipientId: recipient, key: 'binding-key' }
+  // Accepted requests carry the request id a client reports, bounded and printable only.
+  const accepted = requestMetaObservation(binding, 'tools/call', 'documents', { 'openai/session': 'raw-session', 'openai/request_id': 'req_abc/123', 'openai/subject': 'raw-subject' })
+  assert.equal(accepted.request_id, 'req_abc/123')
+  for (const bad of [42, '', 'x'.repeat(201), 'has space', 'line\nbreak']) {
+    assert.equal(Object.hasOwn(requestMetaObservation(binding, 'tools/call', 'documents', { 'openai/request_id': bad }), 'request_id'), false, JSON.stringify(bad))
+  }
+  const trace = requestMetaTracer(createControlPlaneTraceStore({ maxEvents: 5, maxTraces: 3 }), () => createTraceId('hosted-request-meta'))
+  trace(accepted)
+  trace({ rejection: 'unknown-thread', holder_recipients: [recipient] })
+  assert.deepEqual(lines.map(([level]) => level), ['log', 'warn'])
+  assert.equal(lines[0][1], `[hosted-events] request accepted: ${JSON.stringify(accepted)}`)
+  assert.match(lines[1][1], /^\[hosted-events\] request denied: \{"rejection":"unknown-thread"/)
+  for (const raw of ['raw-session', 'raw-subject']) assert.equal(lines.some(([, text]) => text.includes(raw)), false)
+
+  // An unexpected failure logs its name and message on one bounded line.
+  lines.length = 0
+  const service = { authenticateOwner: async () => [binding], resolveRequest: async () => ({ binding, discoveryBindings: [binding] }),
+    toolResult: async () => { throw new TypeError('Cannot read properties of undefined (reading \'projects\')\n    at stack frame') } }
+  const app = express(); app.use(createHostedEventsRouter(service))
+  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve)); t.after(() => server.close())
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/mcp/hosted`, { method: 'POST', headers: { authorization: 'Bearer x', 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': 'tools/call', 'mcp-name': 'documents' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'documents', arguments: {}, _meta: { 'io.modelcontextprotocol/protocolVersion': MCP_VERSION, 'io.modelcontextprotocol/clientInfo': { name: 'local-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} } } }) })
+  assert.equal(response.status, 500)
+  assert.equal((await response.json()).error.message, 'Hosted event request failed', 'the caller still gets the generic answer')
+  assert.deepEqual(lines, [['error', "[hosted-events] request failed: TypeError: Cannot read properties of undefined (reading 'projects') at stack frame"]])
 })

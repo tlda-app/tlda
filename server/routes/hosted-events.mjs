@@ -14,12 +14,16 @@ function headerValue(value) {
 // platform sends its documented per-conversation id (`openai/session`). Key
 // names only, bounded; the session value is reduced to a digest keyed by the
 // binding, so equal digests mean the same conversation without exposing it.
+// `openai/request_id` is kept as sent, bounded: it identifies one request, not
+// a person or conversation, and it is what matches a failure a client reports
+// to this server's line for it.
 export function requestMetaObservation(binding, method, name, meta) {
-  const session = meta['openai/session']
+  const session = meta['openai/session'], requestId = meta['openai/request_id']
   return {
     recipient: binding.recipientId, method, ...(method === 'tools/call' ? { tool: name } : {}),
     meta_keys: Object.keys(meta).slice(0, 32).map(key => key.slice(0, 100)).sort(),
     session: typeof session === 'string' && session ? createHash('sha256').update(binding.key + '\0' + session).digest('hex').slice(0, 16) : null,
+    ...(typeof requestId === 'string' && /^[\x21-\x7e]{1,200}$/.test(requestId) ? { request_id: requestId } : {}),
   }
 }
 
@@ -28,7 +32,10 @@ export function requestMetaObservation(binding, method, name, meta) {
 // would keep every event of that trace for as long as the trace survives.
 export function requestMetaTracer(traces, newTraceId) {
   return observation => {
+    // The trace store is in memory and bounded to minutes; the role log is not.
+    // Both outcomes go to the log so a restart cannot erase whether a call came.
     if (observation.rejection) console.warn(`[hosted-events] request denied: ${JSON.stringify(observation)}`)
+    else console.log(`[hosted-events] request accepted: ${JSON.stringify(observation)}`)
     traces.append({ trace_id: newTraceId(), component: 'server', operation: observation.rejection ? 'hosted.request-denied' : 'hosted.request-meta', status: observation.rejection ? 'rejected' : observation.session ? 'session-present' : 'session-absent', detail: observation })
   }
 }
@@ -101,7 +108,9 @@ export function createHostedEventsRouter(service, { observe } = {}) {
       return res.json({ jsonrpc: '2.0', id, result: { resultType: 'complete', ...result } })
     } catch (error) {
       const known = error instanceof HostedRpcError
-      if (!known) console.error('[hosted-events] request failed')
+      // The name and message only, bounded to one line: no stack, no request
+      // data. Callback failures are already known errors carrying the origin alone.
+      if (!known) console.error(`[hosted-events] request failed: ${String(error?.name || 'Error')}: ${String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 300)}`)
       // Only the origin is safe to log: it is what the operator must approve.
       // The callback path, query, and signing secret never enter diagnostics.
       else if (typeof error.data?.callback_origin === 'string') console.error(`[hosted-events] callback origin not authorized: ${error.data.callback_origin}`)
