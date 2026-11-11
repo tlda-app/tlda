@@ -1072,3 +1072,38 @@ test('the apply runs role scripts without any launch token from its own environm
   assert.doesNotMatch(seen, /TLDA_LAUNCH_TOKEN/)
   assert.equal(readFileSync(seenArgs, 'utf8'), '--keep-broker')
 })
+
+// 2026-11-11: dictation through the app server's relay was cut by every app
+// restart. Setting the direct URL is allowed to the role's own /voice route only.
+test('role voice apply can set the direct endpoint to its own /voice route and nothing else', () => {
+  const current = { ...structuredClone(before), deepgramBridgeUrl: 'ws://127.0.0.1:8180' }
+  delete current.deepgramDirectUrl
+  const proposed = { ...structuredClone(current), deepgramDirectUrl: 'wss://tlda.example.test/voice' }
+  assert.deepEqual(validateMacRoleConfigChange(current, proposed), { added: [], voiceDirectSet: true })
+  for (const mutate of [
+    config => { config.deepgramDirectUrl = 'wss://tlda.example.test/elsewhere' },
+    config => { config.deepgramDirectUrl = 'ws://tlda.example.test/voice' },
+    config => { config.deepgramBridgeUrl = 'ws://127.0.0.1:9999' },
+    config => { config.tokenGating = false },
+  ]) {
+    const unsafe = structuredClone(proposed)
+    mutate(unsafe)
+    assert.throws(() => validateMacRoleConfigChange(current, unsafe))
+  }
+})
+
+test('the voice route probe accepts the bridge and refuses the app', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { voiceRouteReachesBridge } = await import('./config-apply-mac-role.mjs')
+  const answering = answer => () => {
+    const req = new EventEmitter()
+    req.end = () => setImmediate(() => answer(req))
+    req.destroy = () => {}
+    return req
+  }
+  const response = (status, type) => req => { const res = new EventEmitter(); res.statusCode = status; res.headers = type ? { 'content-type': type } : {}; res.resume = () => {}; req.emit('response', res) }
+  assert.equal(await voiceRouteReachesBridge('wss://tlda.example.test/voice', answering(req => req.emit('upgrade', {}, { destroy() {} }))), 101)
+  assert.equal(await voiceRouteReachesBridge('wss://tlda.example.test/voice', answering(response(426))), 426)
+  await assert.rejects(voiceRouteReachesBridge('wss://tlda.example.test/voice', answering(response(200, 'text/html'))), /does not reach the voice bridge: an upgrade got HTTP 200 \(text\/html\)/)
+  await assert.rejects(voiceRouteReachesBridge('wss://tlda.example.test/voice', answering(response(502))), /HTTP 502/)
+})

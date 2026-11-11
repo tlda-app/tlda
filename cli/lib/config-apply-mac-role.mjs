@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, openSync, closeSync, realpathSync, mkdirSync, chmodSync, lstatSync } from 'node:fs'
+import { request as httpsRequest } from 'node:https'
 import { join, dirname, basename, resolve, isAbsolute } from 'node:path'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -230,9 +231,18 @@ export function validateMacRoleConfigChange(before, after) {
     validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
     const { deepgramDirectUrl: previousDirect, ...oldRest } = before
     const { deepgramDirectUrl: _nextDirect, ...newRest } = after
+    // Setting it back is allowed to one place only: this role's own bridge
+    // behind its own origin's /voice route. The Oct 27 clear (chat#9889639)
+    // put dictation on the app server's relay, which "an app-server restart
+    // cuts"; the bridge on the role's own hostname needs no ACL change.
+    const nextDirect = after.deepgramDirectUrl
+    if (!previousDirect && typeof nextDirect === 'string' && /^wss:\/\/[a-z0-9.-]+\/voice$/i.test(nextDirect)
+      && before.deepgramBridgeUrl && isDeepStrictEqual(oldRest, newRest)) {
+      return { added: [], voiceDirectSet: true }
+    }
     if (!previousDirect || Object.hasOwn(after, 'deepgramDirectUrl') || !before.deepgramBridgeUrl
       || !isDeepStrictEqual(oldRest, newRest)) {
-      throw new Error('Voice route apply may only remove the browser direct URL, preserving the existing bridge and every unrelated setting')
+      throw new Error('Voice route apply may only remove the browser direct URL, or set it to this role\'s own wss://<host>/voice route, preserving the existing bridge and every unrelated setting')
     }
     return { added: [], voiceDirectCleared: true }
   }
@@ -457,6 +467,29 @@ export async function transitionMacRoleConfig({ install, stop, start, verify, re
 // A role script runs without any launch token the apply was given: the
 // launcher hands the testing server its token from the secrets file, and
 // nothing else in the role may inherit it from here.
+// Whether a voice URL reaches the Deepgram bridge rather than the app: a
+// WebSocket upgrade there gets the bridge's 101 or 426, where the app's
+// fallback answers 200 with its HTML (voice-owner, 2026-11-11).
+export function voiceRouteReachesBridge(url, request = httpsRequest) {
+  const target = new URL(url.replace(/^wss:/, 'https:'))
+  return new Promise((resolveProbe, rejectProbe) => {
+    const req = request(target, {
+      method: 'GET',
+      headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==' },
+      timeout: 8000,
+    })
+    req.on('upgrade', (res, socket) => { socket.destroy(); resolveProbe(101) })
+    req.on('response', res => {
+      res.resume()
+      if (res.statusCode === 426) resolveProbe(426)
+      else rejectProbe(new Error(`${url} does not reach the voice bridge: an upgrade got HTTP ${res.statusCode} (${res.headers['content-type'] || 'no content type'}); its serve route is missing, so nothing was changed`))
+    })
+    req.on('timeout', () => { req.destroy(); rejectProbe(new Error(`${url} did not answer an upgrade within 8 s; nothing was changed`)) })
+    req.on('error', error => rejectProbe(new Error(`${url} could not be reached (${error.message}); nothing was changed`)))
+    req.end()
+  })
+}
+
 export function runScript(role, name, environment = process.env, args = []) {
   const env = Object.fromEntries(Object.entries(environment).filter(([key]) => !key.startsWith('TLDA_LAUNCH_TOKEN')))
   return new Promise((accept, reject) => {
@@ -577,7 +610,7 @@ export async function verifyRole(role, sha, configs, environment, priorPids = nu
 }
 
 export async function applyMacRoleConfig({ role, envName = 'testing', file, dryRun, applyLog, environment = process.env, teaching = {}, authorizeAccount, readGit = null,
-  publicationBaseline, expectedPublicationBaseline, operations = { requireTeachingOperation, verifyRole, runScript } }) {
+  publicationBaseline, expectedPublicationBaseline, operations = { requireTeachingOperation, verifyRole, runScript, voiceRouteReachesBridge } }) {
   const target = macRoleConfigTarget(role, envName)
   if (!dryRun) await operations.requireTeachingOperation('config-apply', teaching)
   const checkout = assertMacRoleCheckout(role)
@@ -593,7 +626,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   const { source, installed } = target
   const before = readFileSync(source, 'utf8'), after = file ? readFileSync(file, 'utf8') : before
   const oldConfig = YAML.parse(before), newConfig = YAML.parse(after)
-  const { added, removed = [], addedMachines = [], launchChanged = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false, voiceDirectCleared = false, serverEntryChanged = false, publicationManifestChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
+  const { added, removed = [], addedMachines = [], launchChanged = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false, voiceDirectCleared = false, voiceDirectSet = false, serverEntryChanged = false, publicationManifestChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
   if (serverEntryChanged && target.name !== 'preview') throw new Error('Server entry apply is limited to the existing preview role; testing keeps its unified entry')
   if (publicationManifestChanged && target.name !== 'preview') throw new Error('Publication manifest apply is limited to the existing preview role')
   const checkPublicationAssociation = () => {
@@ -645,7 +678,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   if (!isDeepStrictEqual(liveConfig.hostedEvents, oldConfig.hostedEvents)) throw new Error('Declared and installed hosted bindings differ before apply')
   if (!isDeepStrictEqual(liveConfig.cloudMachines, oldConfig.cloudMachines)) throw new Error('Declared and installed cloud machines differ before apply')
   if (!isDeepStrictEqual(liveConfig.diskHealth, oldConfig.diskHealth)) throw new Error('Declared and installed disk health settings differ before apply')
-  if (voiceDirectCleared && (liveConfig.deepgramBridgeUrl !== oldConfig.deepgramBridgeUrl || liveConfig.deepgramDirectUrl !== oldConfig.deepgramDirectUrl)) {
+  if ((voiceDirectCleared || voiceDirectSet) && (liveConfig.deepgramBridgeUrl !== oldConfig.deepgramBridgeUrl || liveConfig.deepgramDirectUrl !== oldConfig.deepgramDirectUrl)) {
     throw new Error('Declared and installed voice route settings differ before apply')
   }
   const brokerDrift = brokerSettingsDrift(oldConfig.broker, liveConfig.broker)
@@ -668,6 +701,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   if (brokerChanged) console.log(`  Change broker settings only (${newConfig.broker ? 'set' : 'removed'}). Restart and verify the declared broker and server using the existing password in config/secrets/${newConfig.broker?.passwordEnv || 'TLDA_BROKER_PASSWORD'}; no password is changed.`)
   if (ownerLabelEnrollmentChanged) console.log('  Change owner-controlled label policy only. Labels are unverified: the same bearer can select other labels or use a fresh label after revocation while capacity remains.')
   if (voiceDirectCleared) console.log('  Remove the browser direct voice URL only; retain the configured bridge and use the authenticated same-origin relay. An app restart interrupts that relay.')
+  if (voiceDirectSet) console.log(`  Set the browser direct voice URL to ${newConfig.deepgramDirectUrl} only: the role's own bridge behind its own /voice route, so an app restart no longer interrupts dictation. The configured bridge is retained.`)
   if (serverEntryChanged) console.log(`  Select ${newConfig.serverEntry || 'unified'} for the existing preview server only; retain its existing database, files, rooms and origin.`)
   if (publicationManifestChanged) console.log(`  Set the existing Preview Classroom publication manifest input to ${newConfig.classroomPublicationManifest || '(absent)'}; no publication or association record is changed.`)
   if (baseline) console.log(`  Reviewed publication baseline: ${baseline.path}; verified SHA-256 ${baseline.sha256}. The hash pins reviewed bytes, not provenance or permission to reassign history.`)
@@ -698,6 +732,13 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
     if (existsSync(join(role, 'run/deploy.json'))) throw new Error('A role deployment started before config apply acquired its lock')
     const previous = await operations.verifyRole(role, sha, beforeConfigs, environment)
     if (!rows.length) return
+    // The direct URL is set only once its route answers from the bridge: the
+    // serve entry is published first (role-serve.sh, idempotent and additive)
+    // and probed, so a route that still reaches the app changes nothing else.
+    if (voiceDirectSet) {
+      operations.runScript(role, 'role-serve.sh', environment)
+      await operations.voiceRouteReachesBridge(newConfig.deepgramDirectUrl)
+    }
     // Prior secret files are held in memory for rollback, never in the apply
     // log, because they are credentials.
     const retained = join(applyLog.directory, `${applyLog.id}-role-prior.json`)
