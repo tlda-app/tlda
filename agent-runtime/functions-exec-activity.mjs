@@ -164,10 +164,16 @@ export function extractFunctionsExecCalls(source) {
     const close = findClosingParen(source, open)
     if (close < 0) return []
     const argSource = firstArgument(source.slice(open + 1, close))
-    const boundString = staticStrings.get(argSource)
+    // A string argument has one shape, whether it names a bound string or is
+    // written inline: `tools.apply_patch("*** Begin Patch ...")` came out as
+    // `{ _raw, value }` and its edit carried no file, so the save it made was
+    // credited to nobody (perf-builds-owner, 2026-11-11).
+    const parsed = staticStrings.has(argSource) ? null : parseStaticLiteral(argSource)
+    const stringArg = staticStrings.has(argSource) ? staticStrings.get(argSource)
+      : typeof parsed?.value === 'string' ? parsed.value : undefined
     calls.push({
       name: nameMatch[0],
-      input: boundString === undefined ? parseStaticLiteral(argSource) : { _resolvedString: boundString },
+      input: stringArg === undefined ? parsed : { _resolvedString: stringArg },
       sourceStart: i,
     })
     i = close + 1
