@@ -206,7 +206,7 @@ const SETTINGS: Array<{ pref: 'source-editor-motion' | 'source-hover-fragment-st
     { value: 'off', label: 'Off', hint: 'Nothing moves on its own.' },
   ] },
   { pref: 'source-hover-fragment-step', title: 'Hovering a fragment line', options: [
-    { value: true, label: 'Steps the deck to it', hint: 'The deck shows that fragment while the viewer is open, and goes back when it closes, unless you have moved the deck meanwhile.' },
+    { value: true, label: 'Steps the deck to it', hint: 'The deck shows that fragment while the viewer is open, and goes back when it closes if it is still at that fragment.' },
     { value: false, label: 'Shows the slide only', hint: 'The deck stays as it is.' },
   ] },
   { pref: 'source-save-trigger', title: 'Send for a build', options: [

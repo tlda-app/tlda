@@ -159,7 +159,7 @@ const DEFAULTS = {
   // A stored choice of follow or off still wins: the default fills only an unset preference.
   'source-editor-motion': 'elastic' as 'follow' | 'elastic' | 'off',
   // Hovering a line inside a fragment steps the deck to that fragment while
-  // the viewer is open, and back when it closes.
+  // the viewer is open, and back when it closes if it is still at that step.
   'source-hover-fragment-step': true as boolean,
   // What sends the editor's text to the app for a build: a typing pause (and
   // leaving the editor), leaving the editor only, or Cmd-S / the status click.
