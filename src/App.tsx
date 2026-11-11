@@ -1036,8 +1036,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const [archived, setArchived] = useState<ArchivedProject[]>([])
   const [restoredKeys, setRestoredKeys] = useState<Set<string>>(new Set())
   const [restoredProjects, setRestoredProjects] = useState<Record<string, DocConfig>>({})
-  const [docHealth, setDocHealth] = useState<Record<string, { ok: boolean; error?: string }>>({})
-  const [syncHealth, setSyncHealth] = useState<Record<string, { ok: boolean; error?: string; sync?: string; reason?: string }>>({})
+  const [docHealth, setDocHealth] = useState<Record<string, { ok: boolean; error?: string; sync?: string; reason?: string }>>({})
   const [historyIndex, setHistoryIndex] = useState<ProjectHistoryIndex | null>(null)
   const [changelogs, setChangelogs] = useState<Record<string, ProjectChangelog>>({})
   const [historyError, setHistoryError] = useState<string | null>(null)
@@ -1096,33 +1095,24 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     }
   }, [])
 
-  // Whether saves reached a project is computed when asked, at the cost of a
-  // daemon round trip per project, so the index asks only about projects
-  // whose `sync-changed` event has fired since it loaded, and asks those again
-  // when the event stream reopens (events sent while it was down were missed).
-  // Room health is cheap and is read for every project.
+  // Sync health is computed when asked, so the index asks again when it can
+  // have changed: for one project on its `sync-changed` event, and for all of
+  // them each time the event stream reopens, since events sent while it was
+  // down were missed. Fetched once and kept, a red row outlived its cause.
   useEffect(() => {
-    const asked = new Set<string>()
-    const readRooms = () => fetch(`${ASSET_BASE}/api/projects/health`)
+    const readAll = () => fetch(`${ASSET_BASE}/api/projects/health`)
       .then(r => r.ok ? r.json() : {})
       .then(setDocHealth)
       .catch(e => console.warn('[app] projects/health fetch failed:', e.message))
-    const readSync = (name: string) => fetch(`${ASSET_BASE}/api/projects/${encodeURIComponent(name)}/sync/health`)
+    const readOne = (name: string) => fetch(`${ASSET_BASE}/api/projects/${encodeURIComponent(name)}/sync/health`)
       .then(r => (r.ok ? r.json() : null))
-      .then(health => { if (health) setSyncHealth(previous => ({ ...previous, [name]: health })) })
+      .then(health => { if (health) setDocHealth(previous => ({ ...previous, [name]: health })) })
       .catch(e => console.warn(`[app] ${name} sync health fetch failed:`, e.message))
     let opened = false
-    void readRooms()
+    void readAll()
     return listenToProjectEvents({
-      onOpen: () => {
-        if (opened) { void readRooms(); for (const name of asked) void readSync(name) }
-        opened = true
-      },
-      onEvent: event => {
-        if (event.type !== 'sync-changed' || typeof event.name !== 'string') return
-        asked.add(event.name)
-        void readSync(event.name)
-      },
+      onOpen: () => { if (opened) void readAll(); opened = true },
+      onEvent: event => { if (event.type === 'sync-changed' && typeof event.name === 'string') void readOne(event.name) },
     })
   }, [])
 
@@ -1721,7 +1711,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     // A collection-derivation failure surfaces on its owner row unless the
     // server already reports the project broken — it is never hidden behind
     // a healthy sync state, and server breakage keeps its own message.
-    const serverHealth = syncHealth[key]?.ok === false ? syncHealth[key] : docHealth[key]
+    const serverHealth = docHealth[key]
     const health = (serverHealth && !serverHealth.ok)
       ? serverHealth
       : (bookErrorByOwner[key] !== undefined
@@ -1748,7 +1738,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
           style={depth ? { paddingLeft: 10 + depth * 18 } : undefined}
           // Whether saves reached the project could not be asked just now:
           // said quietly, never as a red row.
-          title={syncHealth[key]?.sync === 'unknown' ? `Sync state unknown: ${syncHealth[key].reason}` : undefined}
+          title={health?.sync === 'unknown' ? `Sync state unknown: ${health.reason}` : undefined}
         >
           {isBroken && <span className="picker-health-dot" title={health.error || 'Sync error'} />}
           <a href={`?project=${key}`} onClick={e => e.preventDefault()}>{pickerTitle(key, displayName || config.name || key)}</a>
@@ -1829,7 +1819,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     // The container carries the errors the suppressed owner row used to: a
     // collection that could not be derived, or an owner the server reports
     // broken. Server breakage keeps its own message, as on project rows.
-    const serverHealth = syncHealth[owner]?.ok === false ? syncHealth[owner] : docHealth[owner]
+    const serverHealth = docHealth[owner]
     const health = (serverHealth && !serverHealth.ok)
       ? serverHealth
       : (bookErrorByOwner[owner] !== undefined

@@ -53,3 +53,33 @@ export async function projectSyncHealth(project, { bindings = [], connected, ask
   }
   return unknown.length ? { ok: true, sync: 'unknown', reason: unknown.join('; ') } : { ok: true, sync: 'published' }
 }
+
+// The same answer for every bound project at once, for the index page: each
+// connected daemon is asked once for all its bindings, not once per project.
+// A daemon that does not know the request, or fails, makes its projects
+// unknown, as a failed single read does.
+export async function projectsSyncHealth(projects, { bindingsFor, connected, askDaemonAll, reached, keptPublications = () => [] }) {
+  const daemons = new Set()
+  for (const project of projects) {
+    for (const binding of bindingsFor(project)) if (connected(binding.daemonKey)) daemons.add(binding.daemonKey)
+  }
+  const answers = new Map()
+  await Promise.all([...daemons].map(async daemonKey => {
+    try { answers.set(daemonKey, await askDaemonAll(daemonKey)) } catch (error) { answers.set(daemonKey, error) }
+  }))
+  const health = {}
+  for (const project of projects) {
+    health[project] = await projectSyncHealth(project, {
+      bindings: bindingsFor(project),
+      connected,
+      askDaemon: async daemonKey => {
+        const answer = answers.get(daemonKey)
+        if (answer instanceof Error) throw answer
+        return answer?.[project] || { state: 'unknown', reason: `${daemonKey} has no running sync for ${project}` }
+      },
+      reached: revision => reached(project, revision),
+      keptPublications: () => keptPublications(project),
+    })
+  }
+  return health
+}

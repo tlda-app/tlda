@@ -147,7 +147,7 @@ import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-eve
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
 import { reanimateNotificationText } from './lib/reanimate-notification.mjs'
-import { projectSyncHealth as computeProjectSyncHealth } from './lib/source-sync-state.mjs'
+import { projectSyncHealth as computeProjectSyncHealth, projectsSyncHealth as computeProjectsSyncHealth } from './lib/source-sync-state.mjs'
 import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, emitGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot, assertTypedRoomRecord } from './lib/sync-rooms.mjs'
 import { emitShapeChangedDebounced } from './lib/webhooks.mjs'
 import { classroomRoomAccess } from '../shared/classroom-rooms.mjs'
@@ -6970,17 +6970,25 @@ app.locals.sourceRoomDaemon = sourceRoomDaemon
 app.locals.sendProjectSourceDaemon = sendProjectSourceDaemon
 // Whether a project's checkouts hold saves that have not reached it, computed
 // when asked (lib/source-sync-state.mjs); nothing stores the answer.
+async function proposalReached(name, revision) {
+  const lifecycle = await sourceLifecycleStore(name)
+  if (lifecycle.listRevisionLifecycles(name).some(row => row.sourceRevision === revision)) return true
+  const git = await lifecycle.gitRepository()
+  return git.isAncestor(revision, await git.head(name))
+}
 app.locals.projectSyncHealth = name => computeProjectSyncHealth(name, {
   bindings: sourceBindingsForProject(name),
   connected: daemonKey => daemonConnections.has(daemonKey),
   askDaemon: (daemonKey, project) => sendDaemonEphemeral(daemonKey, 'project-git-remote', { project, operation: 'sync-state' }, { timeoutMs: 10000 }),
-  reached: async revision => {
-    const lifecycle = await sourceLifecycleStore(name)
-    if (lifecycle.listRevisionLifecycles(name).some(row => row.sourceRevision === revision)) return true
-    const git = await lifecycle.gitRepository()
-    return git.isAncestor(revision, await git.head(name))
-  },
+  reached: revision => proposalReached(name, revision),
   keptPublications: () => keptPublicationTransactions(name),
+})
+app.locals.projectsSyncHealth = names => computeProjectsSyncHealth(names, {
+  bindingsFor: sourceBindingsForProject,
+  connected: daemonKey => daemonConnections.has(daemonKey),
+  askDaemonAll: daemonKey => sendDaemonEphemeral(daemonKey, 'source-sync-states', {}, { timeoutMs: 30000 }),
+  reached: proposalReached,
+  keptPublications: keptPublicationTransactions,
 })
 app.locals.mintableProjectNames = async userId => {
   const caller = userId && await fleetStore.getAgent(userId)

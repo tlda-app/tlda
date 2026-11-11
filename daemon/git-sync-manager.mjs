@@ -1424,18 +1424,37 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     return result
   }
 
+  async function syncStateOf(project) {
+    const runtime = runtimes.get(project)
+    if (!runtime) return { state: 'unknown', reason: `${project} has no running sync on this daemon` }
+    if (runtime.settleInFlight) return { state: 'saving' }
+    return { state: 'read', ...(await runtime.sync.syncState()) }
+  }
+
+  // Every binding's sync state in one answer, so the index page asks each
+  // daemon once instead of once per project. Four bindings at a time.
+  async function syncStates() {
+    const projects = [...runtimes.keys()]
+    const states = {}
+    let next = 0
+    await Promise.all(Array.from({ length: Math.min(4, projects.length) }, async () => {
+      while (next < projects.length) {
+        const project = projects[next++]
+        try { states[project] = await syncStateOf(project) } catch (error) {
+          states[project] = { state: 'unknown', reason: `${project} could not be read: ${error?.message || error}` }
+        }
+      }
+    }))
+    return states
+  }
+
   async function remoteOperation(project, operation, params = {}) {
     const item = record(project)
     if (!item) throw new Error(`project ${project} is not bound on this daemon`)
     // Whether this checkout holds content its project lacks, for the server's
     // health readers. Answered from git now; nothing records it. A settle in
     // flight is the tree changing under the reader, so it is reported as such.
-    if (operation === 'sync-state') {
-      const runtime = runtimes.get(project)
-      if (!runtime) return { state: 'unknown', reason: `${project} has no running sync on this daemon` }
-      if (runtime.settleInFlight) return { state: 'saving' }
-      return { state: 'read', ...(await runtime.sync.syncState()) }
-    }
+    if (operation === 'sync-state') return syncStateOf(project)
     const remotes = createGitRemotes({
       sourceDir: item.sourceDir,
       run: (file, args, options) => {
@@ -1584,6 +1603,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     pollRemote: (project, ...args) => withProjectOperation(project, () => pollRemote(project, ...args)),
     standOnWorkBranch: (project, ...args) => withProjectOperation(project, () => standOnWorkBranch(project, ...args)),
     remoteOperation: (project, ...args) => withProjectOperation(project, () => remoteOperation(project, ...args)),
+    syncStates,
     submit: (project, ...args) => withProjectOperation(project, () => submit(project, ...args)),
     submitRoomFiles: (project, ...args) => withProjectOperation(project, () => submitRoomFiles(project, ...args)),
     publishRevision: (project, ...args) => withProjectOperation(project, () => publishRevision(project, ...args)),

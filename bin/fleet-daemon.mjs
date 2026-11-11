@@ -2543,6 +2543,7 @@ machineRpc.register({
   ...localArtifacts.handlers,
   'mirror-shadow-ref': shadowMirror.mirrorShadowRef,
   'project-git-remote': ({ project, operation, ...params }) => sourceSync.remoteOperation(project, operation, params),
+  'source-sync-states': () => sourceSync.syncStates(),
   'project-source-directory': ({ project }) => {
     const sourceDir = sourceSync.getSourceDir(project)
     if (!sourceDir) throw new Error(`${project}: no linked checkout on this machine`)

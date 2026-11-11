@@ -406,22 +406,35 @@ router.post('/history/shadow/index', requireRead, async (req, res) => {
 })
 
 // GET /health — check sync health for all docs that have a snapshot
-// GET /health — whether each project's room loads. Whether its saves reached
-// it is asked per project (`/:name/sync/health`) by a reader that has it on
-// screen: asking every checkout's daemon on every index load cost about 300
-// git processes on the Mini.
+// GET /health — whether each project's room loads, a few rooms at a time, and
+// whether its saves reached it. The second is asked of each connected daemon
+// once for all its bindings (`projectsSyncHealth`), not once per project; a
+// red row is a refusal that holds, never a daemon that cannot be reached.
 router.get('/health', requireRead, async (req, res) => {
   const health = {}
   const dir = getProjectsDir()
+  const projects = []
   for (const project of await listProjects()) {
-    if (!await pathExists(join(dir, project.name, 'sync-snapshot.json'))) continue
-    try {
-      const room = await getOrCreateRoom(syncRoomName(project.name))
-      const shapes = room.getCurrentSnapshot().documents?.filter(d => d.state?.typeName === 'shape').length || 0
-      health[project.name] = { ok: true, shapes }
-    } catch (e) {
-      health[project.name] = { ok: false, error: e.message }
+    if (await pathExists(join(dir, project.name, 'sync-snapshot.json'))) projects.push(project.name)
+  }
+  const syncing = Promise.resolve(req.app?.locals?.projectsSyncHealth?.(projects) ?? {})
+    .catch(error => { console.warn(`[projects/health] sync state could not be read: ${error?.message || error}`); return {} })
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(8, projects.length) }, async () => {
+    while (next < projects.length) {
+      const name = projects[next++]
+      try {
+        const room = await getOrCreateRoom(syncRoomName(name))
+        const shapes = room.getCurrentSnapshot().documents?.filter(d => d.state?.typeName === 'shape').length || 0
+        health[name] = { ok: true, shapes }
+      } catch (e) {
+        health[name] = { ok: false, error: e.message }
+      }
     }
+  }))
+  const sync = await syncing
+  for (const name of projects) {
+    if (health[name].ok && sync[name]) health[name] = { shapes: health[name].shapes, ...sync[name] }
   }
   res.json(health)
 })

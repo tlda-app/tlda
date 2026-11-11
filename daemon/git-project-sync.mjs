@@ -1606,8 +1606,12 @@ export function createGitProjectSync({
       status: 'not-on-work-branch',
       head,
       workBranch: workBranchRef,
-      reason: `${project} is not syncing because this checkout is on ${head || 'a detached HEAD'} rather than its work branch tlda/${projectPart}. Run \`git checkout tlda/${projectPart}\` to sync.`,
+      reason: notOnWorkBranchReason(head),
     }
+  }
+
+  function notOnWorkBranchReason(head) {
+    return `${project} is not syncing because this checkout is on ${head || 'a detached HEAD'} rather than its work branch tlda/${projectPart}. Run \`git checkout tlda/${projectPart}\` to sync.`
   }
 
   async function settle({ explicitOperation = 'unknown' } = {}) {
@@ -2559,31 +2563,38 @@ export function createGitProjectSync({
   // there is no record of "settled" to go stale. A room overlays the accepted
   // build tree instead, so its HEAD never matches and it always settles.
   async function settledAtLastProposal() {
-    const local = await rev(localRef)
-    const inputs = local && parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', local])).stdout)
-    if (!inputs || await currentBranchRef() !== workBranchRef) return false
-    const [head, built] = await Promise.all([
-      git(['rev-parse', 'HEAD^{tree}']),
-      git(['rev-parse', `${inputs}^{tree}`]),
-    ])
-    if (head.stdout.trim() !== built.stdout.trim()) return false
-    // No index refresh: a reader asks this on every page load, and must not
-    // take the index lock from the person's own git command or a settle.
-    if ((await git(['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=no'])).stdout) return false
-    const captured = diskSourceMembers().captureFiles
-    if (!captured.length) return true
-    return !(await git(['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...captured])).stdout
+    const state = await syncState()
+    return state.onWorkBranch && !state.unproposed
   }
 
   // What a reader needs to say whether this checkout holds content its project
   // lacks, read from git now: the branch it stands on, whether it holds
   // anything no proposal carries, and its last proposal, which the server
-  // checks against its own accepted head.
+  // checks against its own accepted head. The index page asks this of every
+  // binding on a machine at once, so it stops at the first reason and spends
+  // as few git processes as it can: one status answers both the branch and
+  // the tracked edits (measured on the Mini, 2026-11-11, at about 170 ms a
+  // process under load). No index refresh: a reader must not take the index
+  // lock from the person's own git command or a settle.
   async function syncState() {
-    const branch = await workBranchStatus()
-    const lastProposal = await rev(localRef)
-    if (!branch.ok) return { onWorkBranch: false, head: branch.head, workBranch: branch.workBranch, reason: branch.reason, lastProposal }
-    return { onWorkBranch: true, unproposed: !(await settledAtLastProposal()), lastProposal }
+    const status = (await git(['--no-optional-locks', 'status', '--porcelain=v2', '--branch', '-z', '--untracked-files=no'])).stdout.split('\0').filter(Boolean)
+    const branch = status.find(line => line.startsWith('# branch.head '))?.slice('# branch.head '.length)
+    const head = branch && branch !== '(detached)' ? `refs/heads/${branch}` : null
+    // A checkout that has never proposed has no ref, which for-each-ref
+    // answers with nothing rather than an error.
+    const proposal = (await git(['for-each-ref', '--format=%(objectname)%00%(contents)', localRef])).stdout
+    const lastProposal = proposal.slice(0, proposal.indexOf('\0')) || null
+    const message = proposal.slice(proposal.indexOf('\0') + 1)
+    if (head !== workBranchRef) return { onWorkBranch: false, head, workBranch: workBranchRef, reason: notOnWorkBranchReason(head), lastProposal }
+    const unproposed = { onWorkBranch: true, unproposed: true, lastProposal }
+    if (status.some(line => !line.startsWith('# '))) return unproposed
+    const inputs = lastProposal && parseBuildTreeTrailer(message)
+    if (!inputs) return unproposed
+    const [headTree, builtTree] = (await git(['rev-parse', 'HEAD^{tree}', `${inputs}^{tree}`])).stdout.trim().split('\n')
+    if (headTree !== builtTree) return unproposed
+    const captured = diskSourceMembers().captureFiles
+    if (captured.length && (await git(['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...captured])).stdout) return unproposed
+    return { onWorkBranch: true, unproposed: false, lastProposal }
   }
 
   /**
