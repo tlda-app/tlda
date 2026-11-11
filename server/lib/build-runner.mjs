@@ -79,6 +79,7 @@ import { bibliographyRunReason } from './build-bibliography-decision.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { latexDocumentRootPaths } from '../../shared/document-roots.mjs'
 import { isCacheFailure } from '../../shared/cache-failure.mjs'
+import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
 // Everything in the build that reaches the live server — client broadcasts
@@ -2235,7 +2236,7 @@ export async function finalizeBuildVersion({
     const buildFiles = readBuildFilesForEvent(name, projDir)
     let editedBy = null
     try {
-      editedBy = await resolveEditedBy(name)
+      editedBy = await resolveEditedBy(name, sourceRevision)
     } catch (editedByErr) {
       // Fail soft by design: attribution is optional card metadata, so a
       // lookup failure leaves null while emission below still runs.
@@ -2783,7 +2784,7 @@ export async function reportBuildFailure(name, message, sourceRevision = null, a
   await signalBuildStatus(name, message, [], options)
   signalBuildProgress(name, 'failed', message)
   if (options.alreadyReported) return
-  await emitBuildFailureCard(name, message, options)
+  await emitBuildFailureCard(name, message, options, sourceRevision)
   await maybeNotifyCacheFailure(name, message, sourceRevision)
 }
 
@@ -2826,7 +2827,7 @@ async function maybeNotifyCacheFailure(name, message, sourceRevision) {
   }
 }
 
-async function emitBuildFailureCard(name, message, options = {}) {
+async function emitBuildFailureCard(name, message, options = {}, sourceRevision = null) {
   let errors = []
   let warnings = []
   try {
@@ -2847,7 +2848,7 @@ async function emitBuildFailureCard(name, message, options = {}) {
     warnings: warnings.slice(0, 5),
     buildFiles,
     lastBuildSuccess: (await readProject(name))?.lastBuildSuccess || null,
-    editedBy: await resolveEditedBy(name),
+    editedBy: await resolveEditedBy(name, sourceRevision),
   })
 }
 
@@ -2855,7 +2856,26 @@ async function emitBuildFailureCard(name, message, options = {}) {
 // stamps lastEditedBy/lastEditedByAt on the project when it pushes a change.
 // Return that agent if the edit is recent enough to plausibly be the trigger.
 const EDIT_ATTRIBUTION_WINDOW_MS = 10 * 60 * 1000
-async function resolveEditedBy(name) {
+// The saver of the revision a build built, from its commit's actor trailer.
+// The trailer is written when the revision is committed, before any build; the
+// project's lastEditedBy is written by the admission message, which arrives
+// late often enough (median 44 s, measured 2026-10-20/21) that a quick failing
+// build's card went out with no saver. 2026-11-11 00:35Z: a LaTeX failure on
+// card-wrap-owner-card-check went to app-pm although its commit named the saver.
+async function revisionActor(name, sourceRevision) {
+  if (!sourceRevision) return null
+  try {
+    const git = await (await sourceLifecycleStore(name)).gitRepository()
+    const meta = await git.readCommitMeta(sourceRevision)
+    return parseActorTrailers(meta?.message)?.actor || null
+  } catch {
+    return null
+  }
+}
+
+async function resolveEditedBy(name, sourceRevision = null) {
+  const actor = await revisionActor(name, sourceRevision)
+  if (actor) return actor
   try {
     const proj = await readProject(name)
     if (proj?.lastEditedBy && proj.lastEditedByAt &&
