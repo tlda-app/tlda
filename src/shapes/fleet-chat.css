@@ -331,6 +331,15 @@ body.phone-mode .fleet-chat-shape:has(.fleet-filter-mode) .fleet-btn-group .flee
   align-items: center;
   margin-bottom: 8px;
 }
+.fleet-chat-shape .fleet-chat-to-file {
+  position: relative;
+  z-index: 15;
+  padding: 8px 12px;
+  background: var(--bg, #0f0f1a);
+  display: grid;
+  gap: 4px;
+}
+.fleet-chat-shape .fleet-chat-to-file input { min-width: 0; font: inherit; }
 /* --- Filter AND group boxes (ported from dashboard .filter-and-group) --- */
 .fleet-chat-shape .fleet-filter-group-container,
 .fleet-inbox-shape .fleet-filter-group-container {
@@ -4723,7 +4732,7 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   position: relative;
   overflow: hidden;
   border-radius: 0;
-  background: var(--surface, Canvas);
+  background: transparent;
   border: 0;
   color: var(--text, #a8a8c0);
   box-shadow: none;

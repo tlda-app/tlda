@@ -1,0 +1,53 @@
+import { useState } from 'react'
+import { DATABASE_HTTP } from '../activeConfig'
+import { searchFleet, sendMessage } from '../fleet-data-adapter'
+import { chatTranscriptMarkdown, readChatRange } from '../fleet/chat-transcript.mjs'
+
+const localTime = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
+
+// Dump a chat range to a markdown file and share it in this chat as an
+// ordinary file chip. Clicking the chip adds it to the open project and opens
+// it, the same as any markdown file an agent shares.
+export function ChatToFile({ recipients, project }: { recipients: string[]; project?: string }) {
+  const [filter, setFilter] = useState(() => recipients.length ? `me <> (${recipients.join(' | ')})` : 'from:me')
+  const [since, setSince] = useState(() => localTime(new Date(Date.now() - 3600000)))
+  const [until, setUntil] = useState(() => localTime(new Date()))
+  const [file, setFile] = useState('chat.md')
+  const [status, setStatus] = useState('')
+  const save = async () => {
+    try {
+      if (!/^[^.][^\\]*\.md$/i.test(file)) throw new Error('Use a Markdown filename, such as chat.md')
+      setStatus('Reading the chat range…')
+      const events = []
+      for (const row of await readChatRange(searchFleet, { filter, since, until, project })) {
+        // Search locates a row; the canonical event supplies all of its text.
+        const response = await fetch(`${DATABASE_HTTP}/api/events/${row.type}/${row.id}`)
+        const payload = await response.json()
+        if (!response.ok || !payload.event) throw new Error(`Could not read message ${row.id}`)
+        events.push({ ...row, ...payload.event, fromName: row.fromName, toNames: row.toNames })
+      }
+      if (!events.length) throw new Error('No chat messages in this range')
+      const form = new FormData()
+      form.append('file', new File([chatTranscriptMarkdown(events)], file, { type: 'text/markdown' }), file)
+      const upload = await fetch(`${DATABASE_HTTP}/api/upload`, { method: 'POST', body: form })
+      const stored = await upload.json()
+      if (!upload.ok) throw new Error(stored.error || `Upload failed: ${upload.status}`)
+      const sent = await sendMessage(recipients.join('|'), '{{att:0}}', {
+        inlineAttachments: [{ type: 'file', id: 0, name: file, path: file, url: stored.url }],
+      })
+      if (!sent.ok) throw new Error('The file was saved but the chat message was not sent')
+      setStatus(`Shared ${file} (${events.length} messages)`)
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error))
+    }
+  }
+  return <details className="fleet-chat-to-file" onKeyDown={e => e.stopPropagation()}>
+    <summary>Save chat to file</summary>
+    <input aria-label="Conversation" value={filter} onChange={e => setFilter(e.target.value)} />
+    <input aria-label="From" type="datetime-local" step="1" value={since} onChange={e => setSince(e.target.value)} />
+    <input aria-label="Until" type="datetime-local" step="1" value={until} onChange={e => setUntil(e.target.value)} />
+    <input aria-label="Filename" value={file} onChange={e => setFile(e.target.value)} />
+    <button type="button" disabled={!recipients.length} onClick={save}>Save and share</button>
+    {status && <span role="status">{status}</span>}
+  </details>
+}

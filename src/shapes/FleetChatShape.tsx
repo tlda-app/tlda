@@ -92,7 +92,7 @@ import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
 import { agentDisplayLabel, agentExactName, createFleetShape, isFleetShapeForOwnerKey, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { usePillDrag, type FleetPillDropData } from './FleetAgentsShape'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
-import { TranscriptControls } from './TranscriptControls'
+import { ChatToFile } from './ChatToFile'
 import { ChatComposer, type VoiceTargetHandle } from './ChatComposer'
 import { ComposerField } from './ComposerField'
 import { PersistentCornerButtonSlider } from '../CornerButtonSlider'
@@ -3696,8 +3696,6 @@ function FleetChatInner({ shape }: { shape: any }) {
   const penActive = useValue('pen-active', () => editor.getCurrentToolId() === 'draw', [editor])
   const highlighterActive = useValue('highlighter-active', () => editor.getCurrentToolId() === 'highlight', [editor])
   const [filterOpen, setFilterOpen] = useState(false)
-  const [transcriptOpen, setTranscriptOpen] = useState(false)
-  const [transcriptBody, setTranscriptBody] = useState<HTMLDivElement | null>(null)
   const [filterOpenByPill, setFilterOpenByPill] = useState(false)
   const { startDrag: startUnreadRailDrag } = usePillDrag()
   const showUnreadAgentRail = useValue('show-unread-agent-rail', () => {
@@ -8064,8 +8062,6 @@ function FleetChatInner({ shape }: { shape: any }) {
         }}
       >
         <FleetPanelButtonGroup editor={editor} shape={shape}>
-          <TranscriptControls editor={editor} shape={shape} project={doc?.projectName} recipients={sendTargets}
-            open={transcriptOpen} setOpen={open => { setTranscriptOpen(open); if (open) setFilterOpen(false) }} body={transcriptBody} />
           {shape.type === MINI_CHAT_TYPE && (
             <button
               className="fleet-home-btn"
@@ -8081,7 +8077,6 @@ function FleetChatInner({ shape }: { shape: any }) {
             onPointerUp={(e) => {
               stopEventPropagation(e)
               setFilterOpen(prev => !prev)
-              setTranscriptOpen(false)
             }}
             title="Edit traffic filter"
           >
@@ -8093,19 +8088,19 @@ function FleetChatInner({ shape }: { shape: any }) {
         </FleetPanelButtonGroup>
 
         <div
-          ref={setTranscriptBody}
-          className={filterOpen || transcriptOpen ? 'fleet-chat-body fleet-chat-body-filtering' : 'fleet-chat-body'}
+          className={filterOpen ? 'fleet-chat-body fleet-chat-body-filtering' : 'fleet-chat-body'}
           style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' }}
         >
           {/* Filter editing covers the durable reader without replacing it. */}
           {filterOpen && (
-            <div className="fleet-filter-mode-overlay">
+            <div className="fleet-filter-mode-overlay" style={{ flexDirection: 'column' }}>
               <FleetChatFilterMode
                 filter={filter}
                 shapeId={shape.id}
                 editor={editor}
                 externalPillOver={pillOver}
               />
+              <ChatToFile recipients={sendTargets} project={doc?.projectName} />
             </div>
           )}
 
@@ -8192,7 +8187,7 @@ function FleetChatInner({ shape }: { shape: any }) {
             padding: 4,
             flexShrink: 0,
             position: 'relative',
-            visibility: filterOpen || transcriptOpen ? 'hidden' : 'visible',
+            visibility: filterOpen ? 'hidden' : 'visible',
           }}
         >
           {/* Terminal hover pane — floats below the input area when the terminal icon is hovered or pinned */}
