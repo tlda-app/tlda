@@ -1,5 +1,5 @@
 #!/bin/sh
-# role-start.sh — boot the iMac role (broker + testing + preview + static + receiver + executor + preview-integration + voice).
+# role-start.sh — boot the iMac role (broker + testing + preview + static + receiver + executor + preview-integration + voice + hosted MCP tunnel).
 # checkout is the config authority: committed imac-*.yaml are installed over the
 # migrated data dir at every boot, the way fly-entrypoint-live.sh does it.
 # Supervision is one restart loop per process (nohup + pidfiles); there is no
@@ -419,4 +419,24 @@ if owns_listener voice; then
     VOICE_STATE="voice off (no Deepgram key in this root)"
   fi
 fi
-echo "role-start: this root's loops ($ROLE_LISTENERS) are running, $BROKER_STATE${VOICE_STATE:+, $VOICE_STATE}; publish with role-serve.sh, check with role-status.sh"
+# The tunnel that carries the testing server's hosted MCP to OpenAI (the
+# ChatGPT agent's tlda connection). It was started by hand, outside these
+# loops, so the 2026-11-10 07:23 crash and reboot left it down and nothing
+# brought it back. Its config, holding no secret, defaults to the client's
+# usual path; its key, CONTROL_PLANE_API_KEY, comes from imac.env like the
+# role's other deployment values. A root without the config or the client
+# boots without it and says so. Holds no port.
+TUNNEL_STATE=""
+if owns_listener testing; then
+  TUNNEL_CONFIG="${IMAC_HOSTED_TUNNEL_CONFIG:-$HOME/.config/tunnel-client/tlda-hosted.yaml}"
+  if [ ! -f "$TUNNEL_CONFIG" ]; then
+    TUNNEL_STATE="hosted MCP tunnel off (no $TUNNEL_CONFIG)"
+  elif ! TUNNEL_CLIENT=$(command -v tunnel-client); then
+    TUNNEL_STATE="hosted MCP tunnel off (tunnel-client is not on PATH)"
+  else
+    launch tunnel "tunnel-client (hosted MCP)" "exec '$TUNNEL_CLIENT' run --config '$TUNNEL_CONFIG'" 0
+    TUNNEL_STATE="hosted MCP tunnel running"
+  fi
+  case "$TUNNEL_STATE" in *off*) echo "role-start: ${TUNNEL_STATE}" >&2 ;; esac
+fi
+echo "role-start: this root's loops ($ROLE_LISTENERS) are running, $BROKER_STATE${VOICE_STATE:+, $VOICE_STATE}${TUNNEL_STATE:+, $TUNNEL_STATE}; publish with role-serve.sh, check with role-status.sh"

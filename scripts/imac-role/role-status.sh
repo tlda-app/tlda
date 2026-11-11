@@ -12,8 +12,9 @@ try { console.log(loadServerConfig().broker ? '1' : '0') }
 catch { console.error('role-status: preview server configuration could not be read'); process.exit(1) }
 NODE
 ) || exit 1
-NAMES="broker testing preview static executor voice"
-if [ "$PREVIEW_BROKER" = 1 ]; then NAMES="$NAMES preview-broker"; fi
+# The loops are the ones role-start.sh launched: each wrote run/<name>.pid. A
+# hand-kept list here fell behind it (preview-integration was never shown).
+NAMES=$(for pidfile in "$ROLE"/run/*.pid; do case "$pidfile" in (*.child.pid) ;; (*) [ -e "$pidfile" ] && basename "$pidfile" .pid ;; esac; done)
 for name in $NAMES; do
   if [ -f "$ROLE/run/$name.pid" ] && kill -0 "$(head -n 1 "$ROLE/run/$name.pid")" 2>/dev/null; then
     loop="loop live"

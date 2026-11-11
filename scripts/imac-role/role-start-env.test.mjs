@@ -370,3 +370,38 @@ test('the coordinator and the launcher judge the private configuration the same 
     assert.equal(booted.status === 0, accepted, `launcher: ${name}: ${booted.stderr}`)
   }
 })
+
+// The hosted MCP tunnel is a supervised loop of the root that owns testing,
+// so a reboot brings it back. Its stub records its arguments and whether the
+// key from imac.env reached it, never the key itself.
+function tunnelStub(h) {
+  const probe = join(h.home, 'tunnel.log')
+  fs.writeFileSync(join(h.role, 'venv/bin/tunnel-client'), `#!/bin/sh\necho "args=$* key=\${CONTROL_PLANE_API_KEY:+set}" >> '${probe}'\nexec sleep 30\n`, { mode: 0o755 })
+  return probe
+}
+
+test('the hosted MCP tunnel runs as a supervised loop with its pidfile and its key', async t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\nCONTROL_PLANE_API_KEY=k-test\n')
+  const probe = tunnelStub(h)
+  const config = join(h.home, '.config/tunnel-client/tlda-hosted.yaml')
+  fs.mkdirSync(dirname(config), { recursive: true })
+  fs.writeFileSync(config, 'tunnel: test\n')
+  const result = run(h)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /hosted MCP tunnel running/)
+  const deadline = Date.now() + 10000
+  while (!fs.existsSync(probe) && Date.now() < deadline) await new Promise(done => setTimeout(done, 50))
+  assert.equal(fs.readFileSync(probe, 'utf8').trim(), `args=run --config ${config} key=set`)
+  assert.ok(fs.existsSync(join(h.role, 'run/tunnel.pid')), 'the loop has a pidfile, so role-stop and role-status see it')
+})
+
+test('without its config the tunnel is reported off and the role still boots', async t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\n')
+  const probe = tunnelStub(h)
+  const result = run(h)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /hosted MCP tunnel off \(no .*tlda-hosted\.yaml\)/)
+  await seen(h, PROCESSES)
+  assert.equal(fs.existsSync(probe), false)
+  assert.equal(fs.existsSync(join(h.role, 'run/tunnel.pid')), false)
+})
