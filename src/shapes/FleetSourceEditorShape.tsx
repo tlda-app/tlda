@@ -24,7 +24,7 @@ import { yCollab } from 'y-codemirror.next'
 import { vim, getCM, Vim, CodeMirror as CM5 } from '@replit/codemirror-vim'
 import { latex } from 'codemirror-lang-latex'
 import { foldRChunks, quartoEditing } from './source-editor-quarto'
-import { foldAppScroll, foldToDepth, unfoldToFull } from './source-editor-fold'
+import { foldStillness, foldToDepth, unfoldToFull } from './source-editor-fold'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 
@@ -1577,6 +1577,17 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     return true
   }
 
+  // A fold is the app changing the layout, not the reader scrolling: close
+  // the wheel window and drop any queued follow, so nothing the fold scrolls
+  // is followed. The reader's next wheel opens the window again.
+  const cancelFollowForFold = () => {
+    sourceScrollUntilRef.current = 0
+    if (sourceScrollRafRef.current !== null) {
+      cancelAnimationFrame(sourceScrollRafRef.current)
+      sourceScrollRafRef.current = null
+    }
+  }
+
   useEffect(() => {
     if (!doc?.projectName || !cmHostRef.current || !file) return
     let cancelled = false
@@ -1622,6 +1633,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
                 EditorView.editable.of(false),
                 EditorView.lineWrapping,
                 sourceEditorTheme,
+                foldStillness(cancelFollowForFold),
               ],
             }),
           })
@@ -1857,18 +1869,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
               : []),
             EditorView.lineWrapping,
             sourceEditorTheme,
+            foldStillness(cancelFollowForFold),
 	            EditorView.updateListener.of((update) => {
-	              for (const tr of update.transactions) if (tr.annotation(foldAppScroll)) {
-	                // A fold is the app changing the layout, not the reader
-	                // scrolling: close the wheel window and drop any queued
-	                // follow, so nothing the fold scrolls is followed. The
-	                // reader's next wheel opens the window again.
-	                sourceScrollUntilRef.current = 0
-	                if (sourceScrollRafRef.current !== null) {
-	                  cancelAnimationFrame(sourceScrollRafRef.current)
-	                  sourceScrollRafRef.current = null
-	                }
-	              }
 	              if ((update.viewportChanged || update.selectionSet || update.docChanged) && motionRef.current === 'elastic') {
 	                noteEditorLines(update.view)
 	              }

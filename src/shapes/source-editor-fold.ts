@@ -1,7 +1,6 @@
-import type { EditorState, StateEffect } from '@codemirror/state'
-import { Annotation } from '@codemirror/state'
+import type { EditorState, Extension, StateEffect } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
-import { ensureSyntaxTree, foldEffect, foldable, foldedRanges, syntaxTree, syntaxTreeAvailable, unfoldEffect } from '@codemirror/language'
+import { ensureSyntaxTree, foldEffect, foldable, foldedRanges, syntaxTree, unfoldEffect } from '@codemirror/language'
 import { rChunkRanges } from './source-editor-chunks'
 
 /**
@@ -19,8 +18,9 @@ const HEADING = /^(?:ATX|Setext)Heading(\d)$/
  *
  * Traversal and folding service read one tree: this state's parse, advanced
  * and installed first, so a heading the traversal sees is one the service
- * can fold. `complete` tells whether that tree spans the document; without a
- * full tree the caller must not replace the fold set from these ranges.
+ * can fold. `complete` tells whether that Markdown tree spans the document;
+ * nested languages still loading do not matter to it, but without a full
+ * tree the caller must not replace the fold set from these ranges.
  */
 export function depthFoldRanges(state: EditorState, depth: FoldDepth): {
   ranges: Array<{ from: number; to: number }>
@@ -28,8 +28,8 @@ export function depthFoldRanges(state: EditorState, depth: FoldDepth): {
 } {
   ensureSyntaxTree(state, state.doc.length, 1000)
   const parsed = state.update({}).state
-  const complete = syntaxTreeAvailable(parsed, parsed.doc.length)
   const tree = syntaxTree(parsed)
+  const complete = tree.length >= parsed.doc.length
   const starts = new Set<number>()
   tree.iterate({
     enter: node => {
@@ -70,12 +70,18 @@ function beforeDivFence(state: EditorState, range: { from: number; to: number })
 }
 
 /**
- * A fold command's transaction. The Follow scroll handler closes the reader's
- * wheel window on it: the fold is the app changing the layout, not the
- * reader scrolling, so nothing it scrolls is followed. The reader's next
- * wheel opens the window again.
+ * Stillness for every fold: gutter chevrons, placeholders, CodeMirror's own
+ * fold shortcuts, R chunks on open, and the depth commands all dispatch
+ * CodeMirror fold effects. One observer on those effects keeps the Follow
+ * wheel window honest no matter which control folded.
  */
-export const foldAppScroll = Annotation.define<boolean>()
+export function foldStillness(onFold: () => void): Extension {
+  return EditorView.updateListener.of(update => {
+    for (const tr of update.transactions) {
+      if (tr.effects.some(e => e.is(foldEffect) || e.is(unfoldEffect))) { onFold(); break }
+    }
+  })
+}
 
 // Keep the cursor line where it is on screen through a fold change; when it
 // was off screen, centre it. Measured on the caret's own visual row: the
@@ -99,7 +105,7 @@ function replaceFolds(view: EditorView, ranges: Array<{ from: number; to: number
   const head = view.state.selection.main.head
   // A fold holding the cursor stays open, so the line being edited stays shown.
   for (const range of ranges) if (!(head > range.from && head <= range.to)) effects.push(foldEffect.of(range))
-  view.dispatch({ effects: [...effects, keepCursorLine(view)], annotations: foldAppScroll.of(true) })
+  view.dispatch({ effects: [...effects, keepCursorLine(view)] })
 }
 
 /**

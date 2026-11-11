@@ -7,13 +7,17 @@ import test from 'node:test'
 const filler = Array.from({ length: 120 }, (_, i) => `filler line ${i} with enough words to take space`).join('\n')
 const doc = `# Early section\n\n${filler}\n\n# Late section beyond init\n\nlate body\n`
 
-async function mounted(t: import('node:test').TestContext, language: 'markdown' | 'none') {
+const quartoDoc = ['# Deck', '', '```{r}', 'plot(1)', '```', '', '## Slide', '', 'text'].join('\n')
+
+async function mounted(t: import('node:test').TestContext, language: 'markdown' | 'none' | 'quarto', extra: unknown[] = [], useDoc = doc) {
   const { JSDOM } = await import('jsdom')
-  const dom = new JSDOM('<!doctype html><div id="host"></div>', { pretendToBeVisual: true })
+  const dom = new JSDOM('<!doctype html><div id="host"></div>', { url: 'https://example.com/', pretendToBeVisual: true })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, MutationObserver: dom.window.MutationObserver,
-    Window: dom.window.Window,
+    Window: dom.window.Window, localStorage: dom.window.localStorage, sessionStorage: dom.window.sessionStorage,
+    location: dom.window.location,
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window) })
+  dom.window.__TLDA_CONFIG__ = { name: 'test', database: { http: '', ws: '' }, store: { http: '', ws: '' }, licenseKey: '', pages: 'files', basePath: '/' }
   // jsdom ranges have no layout; the fold's cursor scroll only needs them not
   // to crash. Coordinates are irrelevant here — these tests assert ranges.
   if (!dom.window.Range.prototype.getClientRects) dom.window.Range.prototype.getClientRects = function () { return [new dom.window.DOMRect(0, 0, 0, 0)] }
@@ -22,12 +26,15 @@ async function mounted(t: import('node:test').TestContext, language: 'markdown' 
   const { markdown, markdownLanguage } = await import('@codemirror/lang-markdown')
   const cmLanguage = await import('@codemirror/language')
   const { depthFoldRanges, foldToDepth } = await import('../src/shapes/source-editor-fold')
+  const { quartoEditing } = language === 'quarto' ? await import('../src/shapes/source-editor-quarto') : { quartoEditing: null as never }
   const folded: Array<{ from: number; to: number }> = []
   const view = new EditorView({
     parent: document.getElementById('host')!,
-    state: EditorState.create({ doc, extensions: [
+    state: EditorState.create({ doc: useDoc, extensions: [
       ...(language === 'markdown' ? [markdown({ base: markdownLanguage })] : []),
+      ...(language === 'quarto' ? [quartoEditing()] : []),
       cmLanguage.foldGutter(),
+      ...(extra as never[]),
       EditorView.updateListener.of(update => {
         for (const tr of update.transactions) for (const e of tr.effects) if (e.is(cmLanguage.foldEffect)) folded.push(e.value)
       })] }),
@@ -71,4 +78,40 @@ test('the same setup folds once the parse completes', async t => {
   assert.equal(foldToDepth(view, 1), true)
   const lateLine = view.state.doc.lineAt(doc.indexOf('# Late section')).number
   assert.ok(foldedNow().some(r => view.state.doc.lineAt(r.from).number === lateLine), 'the refusal above is incompleteness-caused, not a broken command')
+})
+
+async function keyTest(t: import('node:test').TestContext, language: 'markdown' | 'none') {
+  const { keymap } = await import('@codemirror/view')
+  const { foldDepthKeymap } = await import('../src/shapes/source-editor-fold')
+  // The keymap is CodeMirror's standard key facility; installing it on an
+  // unparsed view is what puts a refused key through the real key event.
+  const m = await mounted(t, language, [keymap.of(foldDepthKeymap)])
+  const before = { folds: m.foldedNow(), text: m.view.state.doc.toString() }
+  const prevented = !m.view.contentDOM.dispatchEvent(new (m.view.dom.ownerDocument.defaultView as typeof window).KeyboardEvent('keydown',
+    { key: '1', code: 'Digit1', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }))
+  return { ...m, before, prevented }
+}
+
+test('a refused depth key leaves folds and text untouched', async t => {
+  const m = await keyTest(t, 'none')
+  assert.equal(m.prevented, true, 'the refused keystroke is still handled')
+  assert.deepEqual(m.foldedNow(), m.before.folds, 'no fold changes')
+  assert.equal(m.view.state.doc.toString(), m.before.text, 'nothing types')
+})
+
+test('the same key folds once the parse completes', async t => {
+  const m = await keyTest(t, 'markdown')
+  assert.equal(m.prevented, true, 'the keystroke is handled either way')
+  const lateLine = m.view.state.doc.lineAt(doc.indexOf('# Late section')).number
+  assert.ok(m.foldedNow().some(r => m.view.state.doc.lineAt(r.from).number === lateLine), 'the key folds when parsed')
+})
+
+test('a depth fold works while nested languages are still loading', async t => {
+  // The real Quarto configuration loads R support asynchronously; nothing
+  // async has resolved here, so the nested regions are deterministically
+  // pending while the Markdown tree already spans the document.
+  const m = await mounted(t, 'quarto', [], quartoDoc)
+  assert.equal(m.language.syntaxTreeAvailable(m.view.state, quartoDoc.length), false, 'nested regions are still pending')
+  assert.equal(m.foldToDepth(m.view, 1), true, 'the Markdown tree spans the document, so the command proceeds')
+  assert.ok(m.foldedNow().length > 0, 'the section folds')
 })
