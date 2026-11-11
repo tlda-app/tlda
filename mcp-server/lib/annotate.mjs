@@ -70,6 +70,28 @@ async function getShapes(projectName, server, typeFilter) {
  * former index.mjs addAnnotation exactly. `server` overrides the shape POST
  * target; `fleetId`/`fleetName` stamp authorship (default from env).
  */
+/**
+ * The rendered page for a file named by its source or output path. Agents
+ * pass absolute checkout paths too, so a path ending in a page's
+ * project-relative source matches it.
+ */
+export function findRenderedPage(pages, file) {
+  const wanted = String(file).replace(/^\.\//, '')
+  return pages.find(p => p?.source?.file === wanted || p?.file === wanted)
+    || pages.find(p => typeof p?.source?.file === 'string' && wanted.endsWith(`/${p.source.file}`))
+    || null
+}
+
+export function notRenderedError(project, file, pages) {
+  const base = String(file).split('/').pop().replace(/\.[^.]+$/, '')
+  const near = [...new Set(pages
+    .map(p => p?.source?.file)
+    .filter(f => typeof f === 'string' && f.split('/').pop().startsWith(base.split('-')[0])))].slice(0, 8)
+  return `"${file}" is not a rendered page of "${project}" (${pages.length} pages rendered)`
+    + (near.length ? `; rendered sources with a similar name: ${near.join(', ')}` : '')
+    + '. Its source is still readable with ref or read_project.'
+}
+
 export async function stageNote(doc, line, text, {
   color = 'orange', size, width, height, side = 'right', file, choices, page: pageNum,
   server, fleetId = process.env.FLEET_ID, fleetName = process.env.FLEET_NAME, markdownSelectorSource,
@@ -206,7 +228,8 @@ export async function stageCard(doc, line, {
   if (!linePos) {
     const docPages = await readJson(doc, 'page-info.json');
     const pages = Array.isArray(docPages) ? docPages : [];
-    const docPage = (file ? pages.find(p => p?.source?.file === file || p?.file === file) : null) || pages[0];
+    const docPage = file ? findRenderedPage(pages, file) : pages[0];
+    if (file && !docPage) return { ok: false, error: notRenderedError(doc, file, pages) };
     const all = docPage?.file ? await getShapes(doc, server) : [];
     const matching = docPage?.file
       ? all.filter(s => s?.typeName === 'shape' && s.type === 'html-page'
@@ -222,9 +245,12 @@ export async function stageCard(doc, line, {
 
   const pages = await readJson(targetFromProject, 'page-info.json');
   const pageList = Array.isArray(pages) ? pages : [];
-  const page = (fromFile
-    ? pageList.find(p => p?.source?.file === fromFile || p?.file === fromFile)
-    : null) || pageList[0];
+  // A named file that is not rendered is an error, never the first page:
+  // a card for Lecture6.qmd once landed on "About This Book" with no word.
+  const page = fromFile ? findRenderedPage(pageList, fromFile) : pageList[0];
+  if (fromFile && !page) {
+    return { ok: false, error: notRenderedError(targetFromProject, fromFile, pageList) };
+  }
   if (!page?.file) {
     return { ok: false, error: `"${targetFromProject}" has no rendered HTML page (page-info.json lists ${pageList.length} page(s)). Cards show rendered Quarto/Markdown/HTML pages.` };
   }
