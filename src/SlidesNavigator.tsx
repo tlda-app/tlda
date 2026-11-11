@@ -20,7 +20,7 @@ import { spatialDeckStripInView } from './shapes/document-pages'
 import { getFleetLayoutDocumentBounds } from './shapes/fleet-layout-context'
 import { isTwoMarginLayoutShape } from './shapes/fleet-layout-plan'
 import { isMyFleetShape } from './shapes/fleet-ownership'
-import { turnFleetPanel } from './shapes/fleet-layout-wrap'
+import { turnFleetPanels } from './shapes/fleet-layout-wrap'
 import { dispatchFleetHudReset } from './wm/editor-host-bridge'
 import { FLEET_HUD_VIEWPORT_ID } from './wm/fleet-hud-layer'
 import { suppressFleetHudCameraTracking } from './wm/fleet-hud-state'
@@ -929,19 +929,24 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       w: target.width * camera.z, h: target.height * camera.z,
     }
     const hud = from.hud
-    const moves = editor.getCurrentPageShapes().flatMap(shape => {
+    const panels = editor.getCurrentPageShapes().flatMap(shape => {
       if (!isMyFleetShape(shape) || !isTwoMarginLayoutShape(shape)) return []
       const bounds = editor.getShapePageBounds(shape.id)
       if (!bounds) return []
-      const point = turnFleetPanel({
+      return [{ shape, id: shape.id,
         x: (bounds.x + hud.x) * hud.z, y: (bounds.y + hud.y) * hud.z,
         w: bounds.w * hud.z, h: bounds.h * hud.z,
-      }, source, next, from.vertical ? 'y' : 'x')
+      }]
+    })
+    const turned = new Map(turnFleetPanels(panels, source, next, from.vertical ? 'y' : 'x')
+      .map(panel => [panel.id, panel]))
+    const moves = panels.map(({ shape }) => {
+      const point = turned.get(shape.id)!
       const offset = shape.meta.fleetLayoutOffset as { x: number; y: number } | undefined
-      return [{ id: shape.id, type: shape.type,
+      return { id: shape.id, type: shape.type,
         x: target.x + (offset?.x ?? 0) + point.x - next.x,
         y: target.y + (offset?.y ?? 0) + point.y - next.y,
-      }]
+      }
     })
     editor.run(() => editor.updateShapes(moves), { history: 'ignore' })
     dispatchFleetHudReset()

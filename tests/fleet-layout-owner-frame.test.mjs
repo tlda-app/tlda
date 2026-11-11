@@ -175,3 +175,44 @@ test('Preview/Writing wrap preserves deliberate offsets at both document edges a
   epsilon(anchor.panOffset, originalAnchor.panOffset)
   epsilon(anchor.cameraY, originalAnchor.cameraY)
 })
+
+test('Both margins keeps stacked panels together when the deck changes direction', () => {
+  const module = { exports: {} }
+  const code = ts.transpileModule(readFileSync(new URL('../src/shapes/fleet-layout-wrap.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText
+  runInNewContext(code, { module, exports: module.exports, require: () => ({ isMyFleetShape: () => true }) })
+  const { turnFleetPanel, turnFleetPanels } = module.exports
+  // Browser-measured rectangles from the six-panel layout that scattered.
+  const horizontal = { x: 561, y: 138, w: 1290, h: 1046 }
+  const vertical = { x: 799, y: 8, w: 813, h: 659 }
+  const panels = [
+    { id: 'inbox', x: 100, y: -809, w: 476, h: 893 },
+    { id: 'agents', x: 586, y: -809, w: 476, h: 339 },
+    { id: 'search', x: 586, y: -460, w: 476, h: 544 },
+    { id: 'chat', x: 1072, y: -809, w: 951, h: 670 },
+    { id: 'docview', x: 1072, y: -129, w: 951, h: 213 },
+    { id: 'source', x: 586, y: 1238, w: 1427, h: 893 },
+  ]
+  const turned = turnFleetPanels(panels, horizontal, vertical, 'x')
+    .map(point => ({ ...panels.find(panel => panel.id === point.id), ...point }))
+  const near = turned.filter(panel => panel.id !== 'source')
+  for (const panel of near) {
+    const original = panels.find(candidate => candidate.id === panel.id)
+    assert.equal(panel.x - near[0].x, original.x - panels[0].x)
+    assert.equal(panel.y - near[0].y, original.y - panels[0].y)
+  }
+  assert.equal(vertical.x - Math.max(...near.map(panel => panel.x + panel.w)), 54)
+  const far = turned.find(panel => panel.id === 'source')
+  assert.equal(far.x - vertical.x - vertical.w, 54)
+  const back = turnFleetPanels(turned, vertical, horizontal, 'y')
+  for (const original of panels) {
+    const restored = back.find(panel => panel.id === original.id)
+    assert.equal(restored.x, original.x)
+    assert.equal(restored.y, original.y)
+  }
+  // The former per-panel turn broke this shared column before any HUD reset.
+  const oldAgents = turnFleetPanel(panels[1], horizontal, vertical, 'x')
+  const oldSearch = turnFleetPanel(panels[2], horizontal, vertical, 'x')
+  assert.notEqual(oldAgents.x, oldSearch.x)
+})

@@ -42,6 +42,36 @@ export function turnFleetPanel(
   return vertical ? { x: along, y: across } : { x: across, y: along }
 }
 
+/** Move each margin as a group, preserving the arrangement inside it.
+ * Turning individual panels separates stacked rows according to their widths
+ * and heights. The margin's bounding rectangle is what changes sides; the
+ * panels retain their offsets within that rectangle. */
+export function turnFleetPanels(
+  panels: readonly (WrapDocumentBounds & { id: string })[],
+  source: WrapDocumentBounds,
+  target: WrapDocumentBounds,
+  sourceAxis: Axis,
+): Array<{ id: string; x: number; y: number }> {
+  const vertical = sourceAxis === 'y'
+  const before = (panel: WrapDocumentBounds) => vertical
+    ? panel.x + panel.w / 2 < source.x + source.w / 2
+    : panel.y + panel.h / 2 < source.y + source.h / 2
+  return [true, false].flatMap(near => {
+    const group = panels.filter(panel => before(panel) === near)
+    if (!group.length) return []
+    const x = Math.min(...group.map(panel => panel.x))
+    const y = Math.min(...group.map(panel => panel.y))
+    const bounds = { x, y,
+      w: Math.max(...group.map(panel => panel.x + panel.w)) - x,
+      h: Math.max(...group.map(panel => panel.y + panel.h)) - y,
+    }
+    const turned = turnFleetPanel(bounds, source, target, sourceAxis)
+    return group.map(panel => ({ id: panel.id,
+      x: panel.x + turned.x - x, y: panel.y + turned.y - y,
+    }))
+  })
+}
+
 /**
  * Plan the layout's move from one document to another.
  *

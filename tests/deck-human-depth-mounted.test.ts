@@ -8,8 +8,6 @@ registerHooks({ load(url, context, next) {
   const module = (source: string) => ({ format: 'module' as const, shortCircuit: true, source })
   if (url.endsWith('.css')) return module('')
   if (url.includes('/tldraw/dist') || url.includes('/tldraw/src/index')) return module('export const HTMLContainer=()=>null, useEditor=()=>null, useValue=()=>null, stopEventPropagation=event=>event.stopPropagation()')
-  if (url.endsWith('/src/activeConfig.ts')) return module("export const ACTIVE_CONFIG={name:'testing'}, PAGES_FROM='store', STORE_HTTP='https://tlda.test'")
-  if (url.endsWith('/src/authToken.ts')) return module('export const appendToken=url=>url')
   if (/\/src\/useYjsSync\.tsx?$/.test(url)) return module('export const onBuildProgressSignal=()=>()=>{}')
   if (url.endsWith('/src/preferences.ts')) return module(`
     export const getPref=()=>globalThis.depthHarness.choices, setPref=()=>{globalThis.depthHarness.writes++}, subscribePref=fn=>globalThis.depthHarness.subscribe('prefs',fn),
@@ -21,8 +19,8 @@ registerHooks({ load(url, context, next) {
       getAgents=()=>h.agents, getAgent=id=>h.agents.find(a=>a.id===id), getAgentTotals=()=>({}),
       getTasks=()=>[], getItems=()=>[], getHumanId=()=>h.identity.id, getHumanName=()=>h.identity.name,
       isIdentityResolved=()=>h.identity.identityResolved, needsIdentity=()=>h.identity.needsIdentity,
-      ensureFleetAgentsHeld=ids=>h.lookups.push(ids), getLastEventId=()=>0;
-    ${['loadNextAgentsPage','hydrateFleetAgentsForFilter','login','registerHuman','sendMessage','receiveFilterEvents','matchesFilter','resolveFilter','respawnAgent','killSession','hibernateSession','spawnAgent','isConnected','injectOptimisticEvent','updateOptimisticEvent','removeOptimisticEvent','reconcileOptimistic','fleetEphemeral','fleetDurable','dismissItem'].map(name => `export const ${name}=()=>{};`).join('\n')}
+      ensureFleetAgentsHeld=ids=>h.lookups.push(ids), holdFleetAgentsForFilter=()=>()=>{}, getLastEventId=()=>0;
+    ${['loadNextAgentsPage','login','registerHuman','sendMessage','receiveFilterEvents','matchesFilter','resolveFilter','respawnAgent','killSession','hibernateSession','spawnAgent','isConnected','injectOptimisticEvent','updateOptimisticEvent','removeOptimisticEvent','reconcileOptimistic','fleetEphemeral','fleetDurable','dismissItem'].map(name => `export const ${name}=()=>{};`).join('\n')}
   `)
   return next(url, context)
 } })
@@ -30,6 +28,11 @@ registerHooks({ load(url, context, next) {
 test('late own human row enables mounted depth controls; loading and nonhuman states explain their refusal', async t => {
   const { JSDOM } = await import('jsdom')
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://tlda.test/', pretendToBeVisual: true })
+  Object.assign(dom.window, { __TLDA_CONFIG__: {
+    name: 'testing', database: { http: 'https://tlda.test', ws: 'wss://tlda.test' },
+    store: { http: 'https://tlda.test', ws: 'wss://tlda.test' },
+    licenseKey: '', pages: 'store', basePath: '/',
+  } })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: dom.window.localStorage })
   const originalSetInterval = globalThis.setInterval
@@ -52,6 +55,13 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   }
   Object.assign(globalThis, { depthHarness: harness })
   const originalFetch = globalThis.fetch
+  let unmount = async () => {}
+  t.after(async () => {
+    await unmount()
+    dom.window.close()
+    globalThis.fetch = originalFetch
+    globalThis.setInterval = originalSetInterval
+  })
   const revision = '1'.repeat(40)
   globalThis.fetch = async () => {
     await sourceReady
@@ -63,7 +73,7 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   const { createRoot } = await import('react-dom/client')
   const { DeckWorkflowControls } = await import('../src/DeckWorkflow')
   const root = createRoot(document.getElementById('root')!)
-  t.after(async () => { await act(async () => root.unmount()); globalThis.fetch = originalFetch; globalThis.setInterval = originalSetInterval; dom.window.close() })
+  unmount = async () => { await act(async () => root.unmount()) }
   const doc = { name: 'deck', pages: [{ source: { file: 'deck.qmd' }, shapeId: 'shape:deck' }], slideInfo: [{ slides: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }], build: { sourceRevision: revision } }] } as any
   await act(async () => root.render(createElement(DeckWorkflowControls, {
     document: doc, currentSlide: 0, deckLoads: 0,
