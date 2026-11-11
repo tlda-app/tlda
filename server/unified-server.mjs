@@ -68,6 +68,7 @@ import { CONFIG_DIR, DEFAULT_PORT, getActiveEnvName, getFleetServerUrl, getRwTok
 import { createLagProfiler } from './lib/lag-profiler.mjs'
 import { createDataDiskHealth } from './lib/data-disk-health.mjs'
 import { createContinuousProfiler } from './lib/continuous-profiler.mjs'
+import { startMemorySampler } from './lib/memory-sampler.mjs'
 import { createFleetFrameStallTracker, resolveStallMs } from './lib/fleet-frame-stalls.mjs'
 import { createClientLogHandler } from './lib/client-log-sink.mjs'
 import { createRuntimeErrorCardFanin } from './lib/runtime-error-card-fanin.mjs'
@@ -495,6 +496,7 @@ const sourceProposalAdmissionHandler = createSourceProposalAdmissionHandler({
   slowThresholdMs: HOT_OP_WARN_MS,
 })
 const eventLoopDelay = monitorEventLoopDelay({ resolution: 20 })
+const stopMemorySampler = startMemorySampler()
 eventLoopDelay.enable()
 let lastEventLoopLag = { maxMs: 0, meanMs: 0, at: Date.now() }
 let lastHeartbeatLagAt = 0
@@ -12764,6 +12766,7 @@ async function generateManifest() {
 
 let shuttingDown = false
 function shutdown() {
+  stopMemorySampler()
   dataDiskHealth.stop()
   if (shuttingDown) return // prevent double-shutdown
   shuttingDown = true
