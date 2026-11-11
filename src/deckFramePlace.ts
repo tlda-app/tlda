@@ -92,14 +92,26 @@ export function noteDeckFrameLoaded(shapeId: string, frame: Window | null, src: 
 }
 
 /**
- * A frame of this shape reported its place, under `cause` (the bridge's).
- * Returns the place to send a remounted frame to, once, when the report is
- * its start-up report; any other report first cancels the send. Only the
- * shape's own frame's reports are its place.
+ * A frame of this shape reported its place, under `cause` (the bridge's;
+ * undefined when the report has no cause at all). Returns the place to send
+ * a remounted frame to, once; null otherwise. Only the shape's own frame's
+ * reports are its place.
+ *
+ * A bridge that names causes sends the restore on its start-up report, and
+ * any other report first cancels it. A bridge from before causes (no `cause`
+ * key) keeps the earlier trigger: the first report on the remembered slide.
+ * A published page carries the bridge it was published with and cannot be
+ * rebuilt, so both stand for good.
  */
-export function noteDeckFragmentReport(shapeId: string, frame: Window | null, report: FrameAddress, owns: boolean, cause: string | null = null): FrameAddress | null {
+export function noteDeckFragmentReport(shapeId: string, frame: Window | null, report: FrameAddress, owns: boolean, cause?: string | null): FrameAddress | null {
   const once = frame ? sendOnce.get(frame) : undefined
-  if (frame && once) sendOnce.delete(frame)
   if (owns) remembered.set(shapeId, { ...report })
-  return once && owns && cause === FRAME_LOAD ? once : null
+  if (!frame || !once) return null
+  if (cause === undefined) {
+    if (report.indexh !== once.indexh || report.indexv !== once.indexv) return null
+    sendOnce.delete(frame)
+    return owns && report.current < once.current ? once : null
+  }
+  sendOnce.delete(frame)
+  return owns && cause === FRAME_LOAD ? once : null
 }

@@ -34,7 +34,8 @@ let frameSeq = 0
 // also reply 50 ms later, the start-up report (cause tlda-frame-load) goes
 // out shortly after loading while the frame already listens for the reader,
 // and reports can be held back to model one in flight.
-function fakeFrame(html = DECK, latencyMs = 0) {
+// `oldBridge`: a bridge from before causes (a published page), whose reports have no cause key.
+function fakeFrame(html = DECK, latencyMs = 0, oldBridge = false) {
   const id = ++frameSeq
   const doc = new JSDOM(`<body>${html}</body>`).window.document
   const sections = () => Array.from(doc.querySelectorAll('section'))
@@ -50,7 +51,8 @@ function fakeFrame(html = DECK, latencyMs = 0) {
   }
   const report = (cause: string | null = null) => {
     const at = address(state.current)
-    const data = { type: 'tlda-fragment-state', shapeId: SHAPE, indexh: at.h, indexv: at.v, current: shown(), cause }
+    const data: Record<string, unknown> = { type: 'tlda-fragment-state', shapeId: SHAPE, indexh: at.h, indexv: at.v, current: shown() }
+    if (!oldBridge) data.cause = cause
     const deliver = () => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source: contentWindow as unknown as Window }))
     if (state.hold) state.held.push(deliver)
     else setTimeout(deliver, 0)
@@ -104,7 +106,8 @@ function shapeCopy(owns: boolean, addressWaitMs = 2000) {
     const d = e.data
     if (d?.type !== 'tlda-fragment-state' || d.shapeId !== SHAPE) return
     if (!copy.visible || e.source !== copy.visible.contentWindow) return
-    const back = place.noteDeckFragmentReport(SHAPE, e.source as unknown as Window, { indexh: Number(d.indexh) || 0, indexv: Number(d.indexv) || 0, current: Number(d.current) || 0 }, owns, typeof d.cause === 'string' ? d.cause : null)
+    const cause = !('cause' in d) ? undefined : typeof d.cause === 'string' ? d.cause : null
+    const back = place.noteDeckFragmentReport(SHAPE, e.source as unknown as Window, { indexh: Number(d.indexh) || 0, indexv: Number(d.indexv) || 0, current: Number(d.current) || 0 }, owns, cause)
     if (back) {
       copy.shapeGotos.push({ to: copy.live!.id, current: back.current })
       copy.visible.contentWindow?.postMessage({ type: 'tlda-fragment-goto', ...back }, '*')
@@ -127,8 +130,8 @@ function shapeCopy(owns: boolean, addressWaitMs = 2000) {
   }
   mount()
   // Start loading the next build; returns the frame and the function that lets it load.
-  const start = (html = DECK, latencyMs = 0) => {
-    const fake = fakeFrame(html, latencyMs)
+  const start = (html = DECK, latencyMs = 0, oldBridge = false) => {
+    const fake = fakeFrame(html, latencyMs, oldBridge)
     copy.committing = fake
     const done = copy.controller.setUrl(`https://tlda.invalid/docs/p/deck.html?_tldaDeck=1&_tldaReload=${++urlSeq}`)
     const iframe = host.lastElementChild as HTMLIFrameElement
@@ -136,7 +139,7 @@ function shapeCopy(owns: boolean, addressWaitMs = 2000) {
     Object.defineProperty(iframe, 'contentDocument', { value: fake.doc })
     return { fake, finish: async () => { iframe.dispatchEvent(new dom.window.Event('load')); fake.loaded(); await done } }
   }
-  const load = async (html = DECK, latencyMs = 0) => { const { fake, finish } = start(html, latencyMs); await finish(); return fake }
+  const load = async (html = DECK, latencyMs = 0, oldBridge = false) => { const { fake, finish } = start(html, latencyMs, oldBridge); await finish(); return fake }
   // The shape torn down off screen and mounted again: a fresh controller.
   const remount = () => { copy.visible = null; mount() }
   const close = () => { copy.controller.dispose(); dom.window.removeEventListener('message', listener) }
@@ -236,6 +239,20 @@ test('the reader stepping a remounted frame before its start-up report: nothing 
   await settle(400)
   assert.deepEqual(canvas.shapeGotos, [], 'the remembered 2 is not sent over the reader')
   assert.deepEqual(fresh.at(), { h: 1, current: 1 })
+  canvas.close()
+})
+
+test('a remounted frame with a bridge from before causes (a published page) is sent the remembered place once, when it reports the remembered slide', async () => {
+  const canvas = await canvasAt(2)
+  canvas.remount()
+  const fresh = await canvas.load(DECK, 0, true)
+  // Its untagged start-up report, on the first slide, is not the trigger.
+  await settle(200)
+  assert.deepEqual(canvas.shapeGotos, [])
+  fresh.goToSlide(1)
+  await settle(300)
+  assert.deepEqual(fresh.at(), { h: 1, current: 2 }, 'back at the remembered step, as on main')
+  assert.equal(canvas.shapeGotos.length, 1, 'once')
   canvas.close()
 })
 

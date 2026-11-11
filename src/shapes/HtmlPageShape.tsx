@@ -1629,7 +1629,8 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         const indexv = Number(e.data.indexv) || 0
         // A remounted frame of the shape's own is sent back to the reader's
         // place once, on its start-up report (src/deckFramePlace.ts).
-        const back = noteDeckFragmentReport(shape.id, (e.source as Window | null) ?? null, { indexh, indexv, current: Number(e.data.current) || 0 }, ownsPageLayout, typeof e.data.cause === 'string' ? e.data.cause : null)
+        const cause = !('cause' in e.data) ? undefined : typeof e.data.cause === 'string' ? e.data.cause : null
+        const back = noteDeckFragmentReport(shape.id, (e.source as Window | null) ?? null, { indexh, indexv, current: Number(e.data.current) || 0 }, ownsPageLayout, cause)
         if (back) iframeRef.current?.contentWindow?.postMessage({ type: 'tlda-fragment-goto', ...back }, '*')
         return
       }
