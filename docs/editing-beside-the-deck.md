@@ -296,11 +296,17 @@ CodeMirror's own features, and none adds a panel.
 - **Slide hovers.** Resting the pointer on a slide's title, on a line inside a
   fragment, or on a slide link opens that slide in the annotation viewer, the
   live view chat's reference hovers use. Inside a fragment it shows that step
-  by stepping the live deck there, and puts the deck back on the slide and
-  step it was on when the viewer closes, unless the reader moved it
-  meanwhile. When a build starts while the viewer is open, the deck is put
-  back at once and the viewer stays; the rebuilt deck comes up where the
-  reader was.
+  by stepping the live deck there. When the viewer closes, the deck goes back
+  to the slide and step it was on before, but only if it is still exactly at
+  the hover's slide and step: a reader who moved it elsewhere keeps their
+  place, and a reader who moved away and came back to exactly that step sees
+  it go back. When a build starts while the viewer is open, the same return is
+  sent at once and the viewer stays. The rebuilt deck comes up where the deck
+  is once the page has answered that return; if no answer comes within 2
+  seconds and the deck still shows the hover's step, it comes up at the place
+  before the hover. A deck whose page does not state that it can carry out the
+  return (a published page with an older bridge) is never stepped: the viewer
+  opens and the deck stays where it is.
   Following and the elastic offer do not count the hover's step as the
   reader's. An option in the settings view turns the stepping off.
 - **Holding the deck still.** When a deck strip re-lays out (a rebuilt
@@ -328,7 +334,7 @@ pause**, as now.
 Cmd-click starts on **this editor when it is on screen**: with a browser editor
 beside the deck, Cmd-click lands there, and with none it opens the local editor
 as before. Hovering a fragment line **steps the deck** to that fragment while
-the viewer is open, and back when it closes.
+the viewer is open, and back when it closes if it is still at that step.
 
 ## Limits of these measurements
 
