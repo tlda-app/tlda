@@ -3399,6 +3399,23 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // slide measured under this request's name. The delayed report
     // rechecks freshness and target again, because a superseding address
     // can land between stepping and reporting.
+    // The clone is not on the slide it was sent to even after one re-address.
+    // Say so, naming both slides, instead of leaving the walk to time out
+    // with no cause: the walk's "timed out waiting for tlda-fragment-state"
+    // was this case or plain load, and nothing told them apart.
+    function reportMisaddressed(gotoData, gotoTarget, landed) {
+      var want = Reveal.getIndices(gotoTarget) || {};
+      var got = landed ? (Reveal.getIndices(landed) || {}) : null;
+      window.parent.postMessage({
+        type: 'tlda-fragment-state',
+        requestId: typeof gotoData.requestId === 'string' ? gotoData.requestId : null,
+        shapeId: shapeId,
+        error: 'the clone is on ' + (got ? 'slide h' + got.h + 'v' + (got.v || 0) + (landed.id ? ' (' + landed.id + ')' : '') : 'no slide')
+          + ', not the addressed slide h' + want.h + 'v' + (want.v || 0) + (gotoTarget.id ? ' (' + gotoTarget.id + ')' : '')
+          + ', after one re-address',
+      }, '*');
+    }
+
     function applyCaptureFragmentGoto(gotoData, gotoCount, gotoTarget, gotoSeq, retried) {
       if (gotoSeq !== captureGotoSeq) return;
       var current = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
@@ -3406,6 +3423,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         if (!retried) {
           addressFragmentTarget(gotoData);
           setTimeout(function() { applyCaptureFragmentGoto(gotoData, gotoCount, gotoTarget, gotoSeq, true); }, 50);
+        } else {
+          reportMisaddressed(gotoData, gotoTarget, current);
         }
         return;
       }
@@ -3417,6 +3436,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           if (!retried) {
             addressFragmentTarget(gotoData);
             setTimeout(function() { applyCaptureFragmentGoto(gotoData, gotoCount, gotoTarget, gotoSeq, true); }, 50);
+          } else {
+            reportMisaddressed(gotoData, gotoTarget, now);
           }
           return;
         }

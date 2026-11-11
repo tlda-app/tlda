@@ -427,11 +427,12 @@ export const CLONE_CAPTURE_GOTO_TIMEOUT_MS = CLONE_IMAGE_WAIT_BOUND_MS + 10_000
 
 async function navigateClone(driver: CloneDriver, slide: ExtentSlide, type: string, extra: Record<string, unknown> = {}, timeoutMs = CLONE_NAVIGATION_TIMEOUT_MS): Promise<{ current: number; total: number; slideBox: LinearFrame['slideBox'] }> {
   const requestId = `linearize-nav-${++driver.requestId}`
-  const answer = driver.nextMessage<{ requestId?: string; indexh?: number; indexv?: number; current?: number; total?: number; slideBox?: unknown }>(
+  const answer = driver.nextMessage<{ requestId?: string; indexh?: number; indexv?: number; current?: number; total?: number; slideBox?: unknown; error?: string }>(
     'tlda-fragment-state', timeoutMs, data => data.requestId === requestId,
   )
   postClone(driver, { type, indexh: slide.indexh, indexv: slide.indexv, ...extra, requestId })
   const data = await answer
+  if (typeof data.error === 'string') fail(`navigation: ${data.error}`)
   if (data.indexh !== slide.indexh || data.indexv !== slide.indexv) fail(`navigation addressed ${data.indexh}/${data.indexv}, expected ${slide.indexh}/${slide.indexv}`)
   return { current: Number(data.current) || 0, total: Number(data.total) || 0, slideBox: readSlideBox(data) }
 }

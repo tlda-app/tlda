@@ -2679,6 +2679,19 @@ const handleToolWithOutput = withToolOutput(async (request) => {
       }
     }
 
+    // The canvas export cannot draw a deck's slides: they are an iframe, which
+    // it leaves blank. A capture that would include the deck page therefore
+    // came back a white image reported as complete (2026-11-10, twice on
+    // nsw-precision-nov05). It fails here with the call that does draw them.
+    const capturesPages = !Array.isArray(args?.shapeTypes) || !args.shapeTypes.length
+      || args.shapeTypes.some(t => t === 'html-page' || t === 'svg-page');
+    if (capturesPages) {
+      const deck = await resolveDeckForRead(projectName).catch(() => null);
+      if (deck) {
+        return { content: [{ type: 'text', text: `screenshot: "${projectName}" is a slide deck (${deck.deckFile}, ${deck.slides.length} slides), and the canvas screenshot cannot draw slides; its capture would be blank. The slides, with the marks drawn on them, come from view({ project: "${projectName}", range: "<slides>", annotations: true }). A screenshot of other shapes on this canvas works with shapeTypes, e.g. ["fleet-chat"].` }], isError: true };
+      }
+    }
+
     // Resolve target → signal payload.
     let bounds = null;
     let mode = args?.target || null; // 'viewport' | null
