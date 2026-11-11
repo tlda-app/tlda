@@ -95,19 +95,13 @@ test('log batches and perf samples use the configured file-shell log sink', asyn
   }
   const crash = load('crashBeacon.ts', {}, globals)
   const logger = load('logger.ts', { './crashBeacon.ts': crash }, globals)
-  // The logger posts asynchronously and refuses to flush while a post is in
-  // flight, so each flush is allowed to finish before the next step.
-  const settle = () => new Promise(resolve => setImmediate(resolve))
   logger.log.warn('routing-test', 'check')
   await timers.shift()()
-  await settle()
   assert.equal(calls.pop(), database + '/api/log')
-  const perf = load('livePerfUpload.ts', { './logger': logger,
+  const perf = load('livePerfUpload.ts', { './crashBeacon': crash,
     './perfTelemetry.ts': { stringifyPerfTelemetry: JSON.stringify },
   }, globals)
   perf.postLivePerf({ kind: 'routing-test' })
-  await timers.shift()()
-  await settle()
   assert.equal(calls.pop(), database + '/api/log')
 })
 

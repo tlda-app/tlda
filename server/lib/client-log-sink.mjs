@@ -2,19 +2,7 @@ import { createRotatingAppender } from '../../shared/rotating-log.mjs'
 
 const MAX_ACKNOWLEDGED_BATCHES = 10_000
 
-/**
- * `evidenceStore` (createClientEvidenceStore) and `resolveAudience` are optional.
- * With them, every live-perf entry is ALSO appended to its audience's pool, so a
- * person's samples are retained under the human budget independently of
- * client.log's rotation. The pool write happens first; client.log second; the
- * delivery is acknowledged only after both. A failed pool write answers 507 (disk
- * floor) or 500 before client.log is touched, so the client's retry of the same
- * delivery cannot duplicate lines in client.log.
- * `resolveAudience({ entry, req })` -> 'human' | 'agent' | null; null goes to
- * `unknownAudience` ('agent' by default, so it can never evict human records).
- */
-export function createClientLogHandler({ clientLogFile, recordLivePerfEntry = () => {}, recordKatexError = () => {}, recordRuntimeError = () => {}, append = null, evidenceStore = null, resolveAudience = null, unknownAudience = 'agent', log = console }) {
-  let unresolved = 0
+export function createClientLogHandler({ clientLogFile, recordLivePerfEntry = () => {}, recordKatexError = () => {}, recordRuntimeError = () => {}, append = null }) {
   const acknowledgedBatches = new Set()
   // Nothing rotated this file and it reached 955 MB on his disk. Rotation, not
   // truncation: this log is the instrument several of 2026-08-18's findings were
@@ -35,7 +23,6 @@ export function createClientLogHandler({ clientLogFile, recordLivePerfEntry = ()
     }
 
     const lines = []
-    const live = new Map() // `${audience} ${loadedSha|''}` -> lines
     for (const entry of entries) {
       if (!entry || typeof entry !== 'object') continue
       const obj = {
@@ -46,39 +33,10 @@ export function createClientLogHandler({ clientLogFile, recordLivePerfEntry = ()
         ...(entry.data !== undefined ? { data: entry.data } : {}),
         ...(entry.session ? { session: entry.session } : {}),
       }
-      if (obj.ns === 'live-perf' || obj.ns === 'socket-transition') {
-        if (obj.ns === 'live-perf') recordLivePerfEntry(obj)
-        if (evidenceStore) {
-          let audience = null
-          try {
-            audience = resolveAudience ? await resolveAudience({ entry: obj, req }) : null
-          } catch (error) {
-            log.log?.(`[client-log] audience resolver failed: ${error.message}`)
-          }
-          if (audience !== 'human' && audience !== 'agent') { unresolved += 1; audience = unknownAudience }
-          const sha = obj.data?.appShell?.loadedSha || obj.data?.loadedSha || ''
-          const key = `${audience} ${sha}`
-          if (!live.has(key)) live.set(key, [])
-          live.get(key).push(JSON.stringify(obj))
-        }
-      }
+      if (obj.ns === 'live-perf') recordLivePerfEntry(obj)
       if (obj.ns === 'katex-error') recordKatexError(obj)
       if (obj.ns === 'doc-fault' || obj.ns === 'doc-capability') recordRuntimeError(obj)
       lines.push(JSON.stringify(obj))
-    }
-
-    if (evidenceStore) {
-      const at = new Date()
-      for (const [key, group] of live) {
-        const [audience, loadedSha] = key.split(' ')
-        try {
-          await evidenceStore.appendLive({ audience, at, loadedSha: loadedSha || null, text: group.join('\n') + '\n' })
-        } catch (error) {
-          log.log?.(`[client-log] ${audience} live-perf retention failed: ${error.message}`)
-          return res.status(String(error?.code).startsWith('CLIENT_EVIDENCE_DISK') ? 507 : 500)
-            .json({ ok: false, error: `live-perf retention failed: ${error.message}`, audience, unresolved })
-        }
-      }
     }
 
     try {
@@ -89,7 +47,7 @@ export function createClientLogHandler({ clientLogFile, recordLivePerfEntry = ()
           acknowledgedBatches.delete(acknowledgedBatches.values().next().value)
         }
       }
-      res.json({ ok: true, n: lines.length, ...(evidenceStore ? { unresolved } : {}) })
+      res.json({ ok: true, n: lines.length })
     } catch (error) {
       console.log(`[client-log] append failed: ${error.message}`)
       res.status(500).json({ ok: false, error: 'client log append failed' })

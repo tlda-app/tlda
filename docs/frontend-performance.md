@@ -1,6 +1,6 @@
 # Profiling the running user's session
 
-For the same-tab join and exact-build symbol retention,
+For the review-branch same-tab join and exact-build symbol-retention proposal,
 see [Profile provenance](performance-profile-provenance.md). The historical
 collection limitations below describe recordings without that metadata.
 
@@ -21,7 +21,7 @@ assuming a workstation's default config directory is the server's directory.
 
 | Signal | Existing source and exact limits |
 | --- | --- |
-| CPU stacks | `src/main.tsx` calls `installSelfProfiler()` without a flag. `src/selfProfiler.ts` requests 10 ms sampling, rolls every 10 seconds, retains 60 windows in the tab, and uploads human-session windows to `POST /api/client-profile-window`. The sink writes `CONFIG_DIR/client-evidence/human` under a shared 30 GiB human-evidence budget; agent evidence has a separate 256 MiB pool. Earlier windows remain in `CONFIG_DIR/client-profiles`. Actual sample interval and availability must be checked, not assumed. |
+| CPU stacks | `src/main.tsx` calls `installSelfProfiler()` without a flag. `src/selfProfiler.ts` requests 10 ms sampling, rolls every 10 seconds, retains 60 windows in the tab, and uploads human-session windows to `POST /api/client-profile-window`. `server/lib/client-profile-window-sink.mjs` writes `CONFIG_DIR/client-profiles/profile-<UTC-stamp>-<tab>.cpuprofile`, under a default 256 MiB budget. Read those files locally; there is no GET profile-download route here. Actual sample interval and availability must be checked, not assumed. |
 | Memory, task timestamps, visibility, counts | `src/livePerfProbe.ts` uploads the existing ten-second sample through `/api/log`. `GET /api/diagnostics/live-perf?since=<ISO-UTC>&limit=250` returns the latest bounded ring; `doc` is an optional local filter. The ring is shared across clients and event types; 250 entries do not imply 250 periodic samples. Older entries are in the serving process's `~/.config/tlda/client.log` and rotated files. |
 | Activity updates and rendering | Periodic `data.fleet.activityDelivery.byStage` has cumulative `browserConverted`, `browserRendered`, and `browserErrors` totals. Difference adjacent totals within the same session to obtain rates. Rendered activity IDs are deduplicated: this measures newly rendered activity, **not React commit frequency**. `data.dom.visibleActivityLatency.summary` supplies latency distributions. |
 | Natural pan gestures | `usePanPerfLog` writes a `live-perf` row with `data.kind=pan`, `data.tabId` and `data.viewer` to `client.log`: frames, median/p95/max delta, over33/over50, node/page counts and zoom. It requires at least 12 frames and ends after 200 ms camera quiet. Rows before this change are `ns=pan-perf`, `msg=pan` and carry only a logger session. They are also incomplete: on 2026-10-24, 12 of 13 slow pans that posted a `pan-profile` have no matching row, a gap whose cause is still being established. No gesture should be induced. |
@@ -31,10 +31,10 @@ assuming a workstation's default config directory is the server's directory.
 
 Select the actual user's viewer locally using `data.viewer`, then distinguish
 their tabs by `data.sessionId`, timestamps and the operator's verified target.
-Export aliases such as `human-tab-A`, not identity or project names. Current
-profile metadata carries the tab, session and viewer keys. Earlier recordings
-may carry only a tab token. Do not guess that the busiest profile belongs to
-the user. Match its timestamps/sample counts to
+Export aliases such as `air-tab-A`, not identity or project names. A profile
+filename has a tab token but **does not carry viewer or live-perf session ID**;
+the sink discards upload `href` and window summary metadata. Do not guess that
+the busiest profile belongs to the Air. Match its timestamps/sample counts to
 the known tab's retained-window metadata where that read is already supported.
 If the join is ambiguous, report the ambiguity and withhold attribution.
 
@@ -79,8 +79,8 @@ Filter and sanitize on the operator side **before** sharing. Do not send raw
 logs, full diagnostic responses, HARs, DOM snapshots, source text, screenshots,
 raw heap dumps, storage, cookies, headers or tokens. The existing URL sanitizer
 does not remove document names embedded in paths, arbitrary titles or tool text.
-The continuous profiler upload removes URL credentials, queries and fragments;
-its stored files are not inherently safe to export.
+The continuous profiler upload uses plain JSON and its converter preserves raw
+resource URLs; its stored files are not inherently safe to export.
 
 The packet contains:
 

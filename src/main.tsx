@@ -22,10 +22,7 @@ import { setStickyTranscriber } from './sticky/stickySession'
 import { captureRecordingTranscript } from './recording/recordingTranscript'
 import { subscribeRecordingTranscript } from './voice.mjs'
 import { getPref } from './preferences'
-import { setSocketTransitionContext } from './socketTransitions.mjs'
-import { readPerfContext } from './livePerfViewer'
 
-setSocketTransitionContext(readPerfContext)
 setRecordingLogger(log)
 setStickyTranscriber(start => captureRecordingTranscript(start, subscribeRecordingTranscript, getPref('voice-finalize-wait-ms')))
 

@@ -98,13 +98,6 @@ const FLUSH_DELAY_MS = 250
 const MAX_QUEUE = 200
 const MAX_RETRY_DELAY_MS = 15_000
 let _retryDelayMs = FLUSH_DELAY_MS
-const perfDelivery = { queued: 0, acknowledged: 0, dropped: 0, failedAttempts: 0, lastError: null as string | null }
-const isPerfEntry = (entry: LogEntry) => entry.ns === 'live-perf' || entry.ns === 'socket-transition'
-const perfCount = (entries: LogEntry[]) => entries.filter(isPerfEntry).length
-
-export function perfLogDeliverySnapshot() {
-  return { ...perfDelivery, pending: perfCount(_queue) + perfCount(_inFlight?.entries || []) }
-}
 
 // Stable per-tab session id so the log shows which window said what.
 const _session = (() => {
@@ -129,7 +122,7 @@ setCrashSessionId(_session)
 // Drop oldest if the queue grows unbounded (e.g. server unreachable for a long
 // time). This cap is the backpressure and applies to retried lines too.
 function trimQueue() {
-  if (_queue.length > MAX_QUEUE) perfDelivery.dropped += perfCount(_queue.splice(0, _queue.length - MAX_QUEUE))
+  if (_queue.length > MAX_QUEUE) _queue.splice(0, _queue.length - MAX_QUEUE)
 }
 
 function scheduleFlush(delayMs: number) {
@@ -140,7 +133,6 @@ function scheduleFlush(delayMs: number) {
 function enqueue(entry: LogEntry) {
   if (typeof window === 'undefined') return
   _queue.push(entry)
-  if (isPerfEntry(entry)) perfDelivery.queued += 1
   trimQueue()
   scheduleFlush(FLUSH_DELAY_MS)
 }
@@ -179,25 +171,18 @@ async function post(batch: InFlightBatch) {
       keepalive: new TextEncoder().encode(body).length <= KEEPALIVE_BODY_BYTES,
     })
     if (!response.ok) {
-      perfDelivery.failedAttempts += perfCount(batch.entries) ? 1 : 0
-      perfDelivery.lastError = `client log HTTP ${response.status}`
       if (!isPermanentRejection(response.status)) return retry()
       // The server refused this batch as such; sending it again will not
       // change the answer, and while it is retried nothing newer is sent.
       _inFlightRejections += 1
       if (_inFlightRejections < MAX_PERMANENT_REJECTIONS) return retry()
       console.warn(`[logger] dropped ${batch.entries.length} log entries: /api/log answered ${response.status} ${MAX_PERMANENT_REJECTIONS} times`)
-      perfDelivery.dropped += perfCount(batch.entries)
-    } else {
-      perfDelivery.acknowledged += perfCount(batch.entries)
     }
     if (_inFlight?.deliveryId === batch.deliveryId) _inFlight = null
     _inFlightRejections = 0
     _retryDelayMs = FLUSH_DELAY_MS
     if (_queue.length) scheduleFlush(FLUSH_DELAY_MS)
-  } catch (error) {
-    perfDelivery.failedAttempts += perfCount(batch.entries) ? 1 : 0
-    perfDelivery.lastError = error instanceof Error ? error.message : String(error)
+  } catch {
     retry()
   } finally {
     _sending = false
