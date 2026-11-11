@@ -1271,10 +1271,18 @@ async function uploadEntriesAsChatLinks(entries: { file: File, path: string }[],
 }
 
 function insertIntoTextarea(ta: HTMLTextAreaElement, text: string) {
-  const pos = ta.selectionStart || ta.value.length
+  const pos = ta.selectionStart ?? ta.value.length
   ta.value = ta.value.slice(0, pos) + text + ta.value.slice(pos)
   ta.setSelectionRange(pos + text.length, pos + text.length)
   ta.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+function insertAttachmentIntoTextarea(ta: HTMLTextAreaElement, text: string) {
+  const pos = ta.selectionStart ?? ta.value.length
+  const before = ta.value.slice(0, pos)
+  const after = ta.value.slice(pos)
+  insertIntoTextarea(ta, (before && !before.endsWith('\n') ? '\n' : '') + text + (after && !after.startsWith('\n') ? '\n' : ''))
+  ta.focus()
 }
 
 function shareTargetTokenFromLocation(): string | null {
@@ -1298,7 +1306,7 @@ function dataTransferHasFiles(dataTransfer: DataTransfer | null | undefined): bo
   return (dataTransfer.files?.length || 0) > 0
 }
 
-function composerDropText(dataTransfer: DataTransfer): string {
+function composerDropContent(dataTransfer: DataTransfer): { text: string; imageUrl?: string } {
   const text = dataTransfer.getData('text/plain')
   const uri = dataTransfer.getData('text/uri-list').split(/\r?\n/).find(line => line && !line.startsWith('#')) || ''
   const html = dataTransfer.getData('text/html')
@@ -1307,17 +1315,27 @@ function composerDropText(dataTransfer: DataTransfer): string {
     if (image) {
       try {
         const url = new URL(image.getAttribute('src')!, uri || undefined)
-        if (text && text.trim() !== uri && text.trim() !== url.href) return text
-        if (url.protocol === 'https:' || url.protocol === 'http:' || url.href.startsWith('data:image/')) {
+        if (text && text.trim() !== uri && text.trim() !== url.href) return { text }
+        if (url.href.startsWith('data:image/')) return { text: '', imageUrl: url.href }
+        if (url.protocol === 'https:' || url.protocol === 'http:') {
           const alt = (image.getAttribute('alt') || 'Image').replace(/([\\\[\]])/g, '\\$1')
-          return `![${alt}](<${url.href.replace(/>/g, '%3E')}>)`
+          return { text: `![${alt}](<${url.href.replace(/>/g, '%3E')}>)`, imageUrl: url.href }
         }
       } catch {
         // A non-URL image source can still carry ordinary dragged text.
       }
     }
   }
-  return text || uri
+  const fallback = text || uri
+  return fallback.startsWith('data:image/') ? { text: '', imageUrl: fallback } : { text: fallback }
+}
+
+async function dataImageEntries(url: string): Promise<{ entries: { file: File; path: string }[]; isFlat: boolean }> {
+  const response = await fetch(url)
+  const blob = await response.blob()
+  const extension = ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg' } as Record<string, string>)[blob.type] || 'img'
+  const file = new File([blob], `dropped-image.${extension}`, { type: blob.type })
+  return { entries: [{ file, path: file.name }], isFlat: true }
 }
 
 async function dataTransferEntries(dataTransfer: DataTransfer | null | undefined): Promise<{ entries: { file: File, path: string }[], isFlat: boolean }> {
@@ -4872,6 +4890,10 @@ function FleetChatInner({ shape }: { shape: any }) {
   const [dragLozenges, setDragLozenges] = useState<Array<'image' | 'file'> | null>(null)
   const [composerUploads, setComposerUploads] = useState<Array<{ id: number; label: string; error?: string }>>([])
   const composerUploadId = useRef(0)
+  const clearComposerUploadFailures = useCallback(() => {
+    setComposerUploads(current => current.filter(upload => !upload.error))
+  }, [])
+  useEffect(clearComposerUploadFailures, [filterKey, clearComposerUploadFailures])
   const uploadComposerEntries = useCallback(async (
     source: Promise<{ entries: { file: File; path: string }[]; isFlat: boolean }>,
     label: string,
@@ -4883,13 +4905,17 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (!entries.length) throw new Error('No readable files were provided')
       const links = await uploadEntriesAsChatLinks(entries, isFlat)
       const ta = inputRef.current as HTMLTextAreaElement | null
-      if (links.length && ta) insertIntoTextarea(ta, links.join('\n'))
+      if (links.length && ta) insertAttachmentIntoTextarea(ta, links.join('\n'))
       setComposerUploads(current => current.filter(upload => upload.id !== id))
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
-      setComposerUploads(current => current.map(upload => upload.id === id ? { ...upload, error: reason } : upload))
+      if (JSON.stringify(filterRef.current) !== filterKey) {
+        setComposerUploads(current => current.filter(upload => upload.id !== id))
+        return
+      }
+      setComposerUploads(current => current.filter(upload => !upload.error).map(upload => upload.id === id ? { ...upload, error: reason } : upload))
     }
-  }, [])
+  }, [filterKey])
   const [shapeDropActive, setShapeDropActive] = useState(false)
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -6667,6 +6693,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     // The send gate lives below, after dispatch: the live path stays exactly as
     // it was, and only labels with no live match take the async branch.
     const dispatch = () => {
+      clearComposerUploadFailures()
       expireClearedComposerDraft()
       const tempId = `opt-${Date.now()}-${Math.random().toString(36).slice(2)}`
       injectOptimisticEvent({
@@ -6826,7 +6853,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     setDragLozenges(null)
     const ta = e.currentTarget
     // Drag data is readable only while the browser is dispatching the event.
-    const text = composerDropText(e.dataTransfer)
+    const { text, imageUrl } = composerDropContent(e.dataTransfer)
 
     // External file drops — upload to fleet server, insert markdown link
     if (dataTransferHasFiles(e.dataTransfer)) {
@@ -6835,8 +6862,16 @@ function FleetChatInner({ shape }: { shape: any }) {
       return
     }
 
+    if (imageUrl?.startsWith('data:image/')) {
+      await uploadComposerEntries(dataImageEntries(imageUrl), 'image')
+      return
+    }
+
     // Text/attachment drops (from other chat elements)
-    if (text) insertIntoTextarea(ta, text)
+    if (text) {
+      if (imageUrl) insertAttachmentIntoTextarea(ta, text)
+      else insertIntoTextarea(ta, text)
+    }
   }
 
   const composerPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -8538,7 +8573,13 @@ function FleetChatInner({ shape }: { shape: any }) {
               {upload.error && <button
                 className="fleet-composer-upload-dismiss"
                 aria-label={`Dismiss upload failure for ${upload.label}`}
-                onClick={() => setComposerUploads(current => current.filter(item => item.id !== upload.id))}
+                onPointerUp={(e) => {
+                  stopEventPropagation(e)
+                  setComposerUploads(current => current.filter(item => item.id !== upload.id))
+                }}
+                onClick={(e) => {
+                  if (e.detail === 0) setComposerUploads(current => current.filter(item => item.id !== upload.id))
+                }}
               >Dismiss</button>}
             </div>
           ))}

@@ -104,6 +104,7 @@ export function ComposerField({
 }) {
   const localRef = useRef<HTMLTextAreaElement>(null)
   const inputRef = externalRef ?? localRef
+  const draggingWithinField = useRef(false)
   useEffect(() => {
     const textarea = inputRef.current
     return () => { if (textarea) clearVoiceTarget(textarea) }
@@ -417,7 +418,18 @@ export function ComposerField({
       }}
       onBlur={clearVoiceOnBlur ? (e) => { clearVoiceTarget(e.currentTarget); e.currentTarget.style.boxShadow = '' } : undefined}
       // Claim the drop before the canvas's native bubble listener redirects it.
-      onDropCapture={onDrop}
+      onDragStartCapture={onDrop ? () => { draggingWithinField.current = true } : undefined}
+      onDragEndCapture={onDrop ? () => { draggingWithinField.current = false } : undefined}
+      onDropCapture={onDrop ? (e) => {
+        if (draggingWithinField.current) {
+          // Keep an internal selection drag from inserting a second copy.
+          e.preventDefault()
+          e.stopPropagation()
+          draggingWithinField.current = false
+          return
+        }
+        onDrop(e)
+      } : undefined}
       onDragOver={onDragOver}
       onPaste={onPaste}
       style={style}
