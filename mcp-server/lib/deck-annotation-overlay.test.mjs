@@ -1,0 +1,56 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { b64Vecs } from '@tldraw/tlschema'
+import { annotationShapeTypes, deckAnnotationOverlays, findDeckStripPage } from './deck-annotation-overlay.mjs'
+import { identitySatisfies } from './deck-capture.mjs'
+
+const W = 1290
+const STRIDE = W * 1.5
+const page = {
+  typeName: 'shape', type: 'html-page', id: 'shape:deck', parentId: 'page:page', x: 0, y: 0,
+  props: { w: 3 * STRIDE + W, h: 1151, url: 'https://example.test/docs/p/decks/d.html?_tldaDeck=1&view=scroll' },
+}
+const writing = { ...page, id: 'shape:writing', props: { ...page.props, url: `${page.props.url}&_tldaWriting=1` } }
+const pen = (id, x, y, deckSlide) => ({
+  typeName: 'shape', type: 'draw', id, parentId: 'page:page', x, y, opacity: 1,
+  meta: deckSlide ? { deckSlide } : {},
+  props: { color: 'red', size: 's', scale: 1, segments: [{ type: 'free', path: b64Vecs.encodePoints([{ x: 0, y: 0, z: 0.5 }, { x: 10, y: 5, z: 0.5 }]) }] },
+})
+const slides = [0, 1, 2, 3].map(index => ({ index, id: `s${index}` }))
+
+test('the strip is the deck page that is not the writing view', () => {
+  assert.equal(findDeckStripPage([writing, page], 'decks/d.html'), page)
+})
+
+test('a mark lands on its slide at its offset from the slide origin', () => {
+  const m = deckAnnotationOverlays([page, pen('shape:a', 2 * STRIDE + 100, 40, { n: 3, id: 's2' })], { page, width: W, types: annotationShapeTypes(true), slides })
+  assert.deepEqual([...m.keys()], [2])
+  assert.match(m.get(2).svg, /translate\(100 40\)/)
+  assert.deepEqual(m.get(2).kinds, { pen: 1 })
+})
+
+test('a mark follows its slide id into a build where that slide moved', () => {
+  const moved = [{ index: 0, id: 's0' }, { index: 1, id: 'new' }, { index: 2, id: 's1' }, { index: 3, id: 's2' }]
+  const m = deckAnnotationOverlays([page, pen('shape:a', STRIDE + 7, 9, { n: 2, id: 's1' })], { page, width: W, types: annotationShapeTypes(true), slides: moved })
+  assert.deepEqual([...m.keys()], [2])
+  assert.match(m.get(2).svg, /translate\(7 9\)/)
+})
+
+test('an unstamped mark is placed by where it sits on the strip', () => {
+  const m = deckAnnotationOverlays([page, pen('shape:a', STRIDE + 50, 0, null)], { page, width: W, types: annotationShapeTypes(true), slides })
+  assert.deepEqual([...m.keys()], [1])
+})
+
+test('only the requested kinds are drawn, and an unknown kind is refused by name', () => {
+  const m = deckAnnotationOverlays([page, pen('shape:a', 5, 5, { n: 1, id: 's0' })], { page, width: W, types: annotationShapeTypes(['highlight']), slides })
+  assert.equal(m.size, 0)
+  assert.throws(() => annotationShapeTypes(['pens']), /unknown annotation kind "pens"/)
+})
+
+test('a capture with marks drawn is not reused for one without, or the reverse', () => {
+  const base = { project: 'p', deckFile: 'd', sourceFile: 's', deckBytes: 'b', bridgeSha: 'br', walkVersion: 13, runnerSha: 'r', sourceRevision: 'x', buildId: 'y', capture: { viewportW: 700, viewportH: 6200, dsf: 1 } }
+  assert.equal(identitySatisfies(base, { ...base }), true)
+  assert.equal(identitySatisfies({ ...base, overlaySha: 'o' }, base), false)
+  assert.equal(identitySatisfies(base, { ...base, overlaySha: 'o' }), false)
+  assert.equal(identitySatisfies({ ...base, overlaySha: 'o' }, { ...base, overlaySha: 'o' }), true)
+})

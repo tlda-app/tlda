@@ -21,7 +21,7 @@ export const SOURCE_TOOL = {
     };
 export const VIEW_TOOL = {
       name: 'view',
-      description: 'Agent-focused view of one tlda document. Returns a preparation receipt promptly; the completion in chat carries the exact captured images, text, artifact identity and document revision/build. No repeat call is needed. Decks: select exactly one of range/title/slideId; optional fragments, resolution, file. Chapters: select exactly one of lines or heading; optional file and state. Chapter state selects existing tab, figure button, callout or explanation-hover controls inside that section; available labels, callout ids, hover indexes and observed state accompany the completed view. Omit state for the initial view.',
+      description: 'Agent-focused view of one tlda document. Returns a preparation receipt promptly; the completion in chat carries the exact captured images, text, artifact identity and document revision/build. No repeat call is needed. Decks: select exactly one of range/title/slideId; optional fragments, resolution, file, version (a recorded build) and annotations (draw the canvas marks over the slides). Chapters: select exactly one of lines or heading; optional file and state. Chapter state selects existing tab, figure button, callout or explanation-hover controls inside that section; available labels, callout ids, hover indexes and observed state accompany the completed view. Omit state for the initial view.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -32,6 +32,14 @@ export const VIEW_TOOL = {
           slideId: { type: 'string', description: 'Decks: exact nonempty slide section id (must match uniquely).' },
           fragments: { type: 'string', description: 'Decks: 1-based frame selection within each slide, e.g. "1-2"; omit for all states.' },
           resolution: { type: 'string', description: 'Decks: capture resolution, "full" (default) or "half".' },
+          version: { type: 'string', description: 'Decks: a recorded build to capture instead of the current one, by the hash project_version lists (7+ hex), e.g. the build taught from in class. Its figures are still served live.' },
+          annotations: {
+            description: 'Decks: draw the marks people made on the deck over the captured slides, where they were drawn. true for every kind, or a list of kinds: "pen", "highlight", "arrow", "geo", "text", "line", "note". The completion lists the marks drawn per slide. Not with `human`.',
+            anyOf: [
+              { type: 'boolean' },
+              { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string', enum: ['pen', 'highlight', 'arrow', 'geo', 'text', 'line', 'note'] } },
+            ],
+          },
           overview: { type: 'boolean', description: 'Decks: return the lightweight slide index (numbers, titles, ids, fragment counts/refs, source lines, prepared capture refs) synchronously without launching a browser.' },
           // Chapter selection
           lines: { type: 'string', description: 'Chapters: source-line window, "120" or "120-186"; selects the overlapping rendered source blocks. Unmapped lines refuse explicitly.' },

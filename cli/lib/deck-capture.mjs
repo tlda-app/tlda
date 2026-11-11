@@ -28,7 +28,7 @@
  *     --bridge-sha <hex> --walk-version <n>
  *     --source-revision <rev> --build-id <id>
  *     --slides <1-3,5> [--fragments <1-2>] --out <dir> [--timeout-ms N]
- *     [--viewport-w N] [--viewport-h N] [--dsf N]
+ *     [--viewport-w N] [--viewport-h N] [--dsf N] [--overlay <path>]
  *
  * --deck-html is the deck document exactly as the caller resolved it, and
  * --deck-sha its hash. Without --deck-html (a reader from before the pin) the
@@ -40,7 +40,10 @@
  * on the byte hash. --fragments narrows capture to 1-based frame
  * numbers within each requested slide; omitted captures every walked state
  * of the requested slides. A requested state the walk never reports fails
- * the run instead of shipping short.
+ * the run instead of shipping short. --overlay is a JSON file of marks drawn
+ * on the deck's canvas, as SVG per slide; each is laid over its slide's
+ * <section> in the deck frame, so the captured states show them. It changes
+ * nothing about the deck bytes, which stay pinned.
  *
  * Exit 0 with out/result.json on success; exit 1 with out/result.json
  * { ok:false, error } on any failure. Never partial: a failed run's PNGs
@@ -128,6 +131,35 @@ export async function servePinnedDeck(page, { deckPaths, html }) {
   }))
 }
 
+/**
+ * Lay the marks drawn on the deck's canvas over their slides, in every frame
+ * that loads the deck document. Each overlay is SVG in the slide's authored
+ * px, appended to the slide's <section> (found by id, else by its reveal
+ * address once Reveal is ready), so it moves and is captured with the slide.
+ */
+export async function laySlideOverlays(page, { deckPaths, overlays, defs }) {
+  await page.addInitScript(({ deckPaths, overlays, defs }) => {
+    // The capture's clone iframe starts as about:blank, and its first
+    // navigation to the deck keeps that window, so this script runs before the
+    // deck is there: wait for the deck document rather than checking once.
+    const apply = () => {
+      if (!deckPaths.some(p => location.pathname.endsWith(p))) return
+      for (const o of overlays) {
+        let section = o.id ? document.getElementById(o.id) : null
+        if (!section && window.Reveal?.isReady?.() && window.Reveal.getSlide) section = window.Reveal.getSlide(o.h, o.v)
+        if (!section || section.querySelector(':scope > svg.tlda-annotation-overlay')) continue
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+        svg.setAttribute('class', 'tlda-annotation-overlay')
+        svg.setAttribute('aria-hidden', 'true')
+        svg.setAttribute('style', 'position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:2147483647')
+        svg.innerHTML = defs + o.svg
+        section.appendChild(svg)
+      }
+    }
+    setInterval(apply, 100)
+  }, { deckPaths, overlays, defs })
+}
+
 function arg(name, def = null) {
   const i = process.argv.indexOf(`--${name}`)
   if (i < 0) return def
@@ -168,6 +200,7 @@ async function main() {
   const viewportW = Number(arg('viewport-w', '1400'))
   const viewportH = Number(arg('viewport-h', '6200'))
   const dsf = Number(arg('dsf', '1'))
+  const overlayPath = arg('overlay')
   for (const [k, v] of Object.entries({ server, project, deckFile, deckSha, bridgeSha, slides: slidesSpec, out: outDir })) {
     if (!v) fail(outDir, `missing --${k.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`)
   }
@@ -279,6 +312,15 @@ async function main() {
     // spelling pins (both name the same output-relative file).
     const deckPaths = [`/docs/${project}/${deckFile}`, deckDocPath(project, deckFile)]
     if (deckHtmlPath) await servePinnedDeck(page, { deckPaths, html: deckHtml })
+    if (overlayPath) {
+      let overlay
+      try {
+        overlay = JSON.parse(readFileSync(overlayPath, 'utf8'))
+      } catch (e) {
+        throw new Error(`cannot read the annotation overlay at ${overlayPath}: ${e.message}`)
+      }
+      await laySlideOverlays(page, { deckPaths, overlays: overlay.slides || [], defs: overlay.defs || '' })
+    }
     const deckHtmlBodies = []
     const deckBodyJobs = new Set()
     const assetHashes = []

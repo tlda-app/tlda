@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import lockfile from 'proper-lockfile';
 import { parseRevealSlides } from '../../server/lib/slides-parser.mjs';
 import { readerCompanionPage, READER_COMPANION_FILE } from '../../server/lib/reader-companion.mjs';
+import { annotationShapeTypes, deckAnnotationOverlays, findDeckStripPage, OVERLAY_DEFS } from './deck-annotation-overlay.mjs';
 import {
   artifactIdFor,
   assembleDeckReadBlocks,
@@ -142,7 +143,7 @@ export function createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   startOperationMailbox, operationMailboxStartedResult, deliverOperationMailboxCompletion,
   pinRenderedRevision = false, correlateMetadataRequests = false }) {
   const getActiveEnvName = () => typeof environment === 'function' ? environment() : environment;
-async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, pinRevision = pinRenderedRevision } = {}) {
+async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, pinRevision = pinRenderedRevision, version } = {}) {
   let info = suppliedInfo;
   try {
     if (!info) info = await serverFetch(`/api/projects/${projectName}?include=page-info`);
@@ -210,27 +211,41 @@ async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, p
   if (!entry?.file) {
     throw new Error(`deck: project "${projectName}" has no slides deck page (format: ${info?.format || 'unknown'}).`);
   }
+  // A version is a recorded build (the hashes `project_version` and
+  // `history` list). Its deck is the history render of this same page, which
+  // the server makes on demand and keeps.
+  if (version !== undefined && !/^[0-9a-f]{7,40}$/i.test(String(version))) {
+    throw new Error(`deck: version must be a recorded build hash, 7 to 40 hex characters; got ${JSON.stringify(version)}.`);
+  }
+  const version7 = version !== undefined ? String(version).slice(0, 7).toLowerCase() : null;
+  const deckPath = version7
+    ? `/docs/${encodeURIComponent(projectName)}/history/shadow-${version7}/quarto/${entry.file.split('/').map(encodeURIComponent).join('/')}`
+    : deckDocPath(projectName, entry.file);
   let deckHtml;
   try {
-    deckHtml = await serverFetch(deckDocPath(projectName, entry.file));
+    deckHtml = await serverFetch(deckPath);
   } catch (e) {
-    throw new Error(`deck: cannot fetch built deck "${entry.file}" (${e.message}).`);
+    throw new Error(version7
+      ? `deck: cannot fetch "${entry.file}" at version ${version7} (${e.message}). The recorded builds are listed by project_version.`
+      : `deck: cannot fetch built deck "${entry.file}" (${e.message}).`);
   }
   if (typeof deckHtml !== 'string' || !deckHtml.includes('<section')) {
     throw new Error(`deck: built file "${entry.file}" is not deck HTML.`);
   }
-  const { slides } = parseRevealSlides(deckHtml);
+  const { slides, width } = parseRevealSlides(deckHtml);
   if (!slides.length) {
     throw new Error(`deck: "${entry.file}" contains no reveal slides.`);
   }
   return {
     deckFile: entry.file,
     sourceFile: entry?.source?.file || null,
-    sourceRevision: (pinRevision ? entry?.build?.sourceRevision : info?.sourceRevision) || 'unknown',
-    buildId: entry?.build?.buildId || 'unknown',
+    sourceRevision: version7 ? `version ${version7}` : ((pinRevision ? entry?.build?.sourceRevision : info?.sourceRevision) || 'unknown'),
+    buildId: version7 ? `shadow-${version7}` : (entry?.build?.buildId || 'unknown'),
     pageEntry: entry,
     deckHtml,
     slides,
+    width,
+    version: version7,
   };
 }
 
@@ -396,7 +411,7 @@ function viewUploadCache(recordPath, artifactId) {
   async function runDeckRead(project, args, { forView = false, info } = {}) {
     let resolved;
     try {
-      resolved = await resolveDeckForRead(project, { deckFile: args?.deckFile, info });
+      resolved = await resolveDeckForRead(project, { deckFile: args?.deckFile, info, version: args?.version });
     } catch (e) {
       return { content: [{ type: 'text', text: e.message }], isError: true };
     }
@@ -455,7 +470,49 @@ function viewUploadCache(recordPath, artifactId) {
     if (unsupported) {
       return { content: [{ type: 'text', text: `view: cannot capture deck "${resolved.deckFile}" in project "${project}": ${unsupported}` }], isError: true };
     }
-    const inFlightKey = forView ? null : JSON.stringify([project, resolved.deckFile, identity.deckBytes, wantedSlides, selection.frames || null, resolution]);
+    // Marks drawn on the deck, laid over the captured slides. They are part of
+    // what the pixels show, so they are part of the artifact's identity.
+    if (resolved.version && typeof args?.human === 'string' && args.human.trim()) {
+      return { content: [{ type: 'text', text: 'view: a person\'s browser shows the current build; leave out `human` to capture a version.' }], isError: true };
+    }
+    let overlay = null;
+    let annotationNote = null;
+    if (args?.annotations !== undefined && args.annotations !== false) {
+      if (typeof args?.human === 'string' && args.human.trim()) {
+        return { content: [{ type: 'text', text: 'view: annotations are drawn by the agent capture; leave out `human` to get them.' }], isError: true };
+      }
+      let types;
+      let records;
+      try {
+        types = annotationShapeTypes(args.annotations);
+        records = await serverFetch(`/api/projects/${encodeURIComponent(project)}/shapes`);
+      } catch (e) {
+        return { content: [{ type: 'text', text: `view: ${e.message.startsWith('annotations') || e.message.startsWith('unknown annotation') ? e.message : `cannot read the canvas marks of "${project}" (${e.message})`}` }], isError: true };
+      }
+      const page = findDeckStripPage(Array.isArray(records) ? records : [], resolved.deckFile);
+      const wantedIndexes = new Set(selection.slides.map(s => s.index));
+      const bySlide = page
+        ? deckAnnotationOverlays(records, { page, width: resolved.width, types, slides: resolved.slides })
+        : new Map();
+      const slidesWithMarks = [...bySlide].filter(([index]) => wantedIndexes.has(index)).sort((a, b) => a[0] - b[0]);
+      overlay = {
+        defs: OVERLAY_DEFS,
+        slides: slidesWithMarks.map(([index, entry]) => {
+          const slide = resolved.slides.find(s => s.index === index);
+          return { index, id: slide?.id || null, h: slide?.indexh, v: slide?.indexv, svg: entry.svg };
+        }),
+      };
+      identity.overlaySha = sha256Hex(JSON.stringify(overlay));
+      annotationNote = !page
+        ? `Annotations: none drawn; "${project}" has no presentation strip for ${resolved.deckFile} on its canvas.`
+        : slidesWithMarks.length
+          ? `Annotations drawn over the slides (marks on the canvas now, placed on their slides at this build): ${slidesWithMarks.map(([index, entry]) => `slide ${index + 1}: ${Object.entries(entry.kinds).map(([kind, n]) => `${n} ${kind}`).join(', ')}`).join('; ')}. Stroke widths are approximate.`
+          : 'Annotations: none on the selected slides.';
+    }
+    const withAnnotationNote = r => (annotationNote && Array.isArray(r?.content) && !r.isError)
+      ? { ...r, content: [{ type: 'text', text: annotationNote }, ...r.content] }
+      : r;
+    const inFlightKey = forView ? null : JSON.stringify([project, resolved.deckFile, identity.deckBytes, wantedSlides, selection.frames || null, resolution, identity.overlaySha || null]);
     const recordPath = pointerRecordPath(CONFIG_DIR, getActiveEnvName());
     // Ready path: one manifest covering every requested (slide, frame),
     // served pinned to the artifact walked — never merged with live
@@ -492,8 +549,8 @@ function viewUploadCache(recordPath, artifactId) {
           pngBytesFor: (st) => bytesByKey.get(`${st.slideIndex}:${st.frame}`),
         });
         process.stderr.write(`[mcp] deck_read ready: ${project} slides ${wantedSlides.join(',')} (${states.length} states) in ${Date.now() - t0}ms\n`);
-        return { content, uploadCache: viewUploadCache(recordPath, reusable.artifactId),
-          provenance: { artifactId: reusable.artifactId, identity: reusable.identity, selection, capturedAt: reusable.capturedAt } };
+        return withAnnotationNote({ content, uploadCache: viewUploadCache(recordPath, reusable.artifactId),
+          provenance: { artifactId: reusable.artifactId, identity: reusable.identity, selection, capturedAt: reusable.capturedAt } });
       } catch (e) {
         process.stderr.write(`[mcp] deck_read reusable artifact unusable, preparing: ${e.message}\n`);
       }
@@ -566,7 +623,7 @@ function viewUploadCache(recordPath, artifactId) {
                   bytesByKey.set(`${st.slideIndex}:${st.frame}`, readDeckPngBytes(lockedReusable, st));
                 }
                 if (forView) {
-                  return {
+                  return withAnnotationNote({
                     ...assembleDeckReadBlocks({
                       states: cachedStates,
                       manifest: { artifactId: lockedReusable.artifactId, capturedAt: lockedReusable.capturedAt, identity: lockedReusable.identity },
@@ -574,7 +631,7 @@ function viewUploadCache(recordPath, artifactId) {
                     }),
                     uploadCache: viewUploadCache(recordPath, lockedReusable.artifactId),
                     provenance: { artifactId: lockedReusable.artifactId, identity: lockedReusable.identity, selection, capturedAt: lockedReusable.capturedAt },
-                  };
+                  });
                 }
                 const cachedBytes = cachedStates.reduce((n, st) => n + (st.pngBytes || 0), 0);
                 const kb = Math.round(cachedBytes / 1024);
@@ -608,12 +665,15 @@ function viewUploadCache(recordPath, artifactId) {
         if (!explicitHuman) {
           const deckHtmlPath = path.join(tmpDir, 'resolved-deck.html');
           fs.writeFileSync(deckHtmlPath, resolved.deckHtml);
+          const overlayPath = overlay ? path.join(tmpDir, 'annotation-overlay.json') : null;
+          if (overlayPath) fs.writeFileSync(overlayPath, JSON.stringify(overlay));
           const runnerArgs = [
             path.join(PROJECT_ROOT, 'cli', 'lib', 'deck-capture.mjs'),
             '--server', TLDA_SERVER,
             '--project', project,
             '--deck-file', identity.deckFile,
             '--deck-html', deckHtmlPath,
+            ...(overlayPath ? ['--overlay', overlayPath] : []),
             ...(identity.sourceFile ? ['--source-file', identity.sourceFile] : []),
             '--deck-sha', identity.deckBytes,
             '--bridge-sha', identity.bridgeSha,
@@ -644,6 +704,9 @@ function viewUploadCache(recordPath, artifactId) {
           }
         }
 
+        // The person's-browser path draws no annotations and serves the live
+        // build: a capture that asked for either fails with the runner's reason.
+        if (!result && localRunnerError && (overlay || resolved.version)) throw localRunnerError;
         if (!result && (explicitHuman || localRunnerError)) {
           try {
             const viewerResp = await serverFetch(`/api/projects/${encodeURIComponent(project)}/viewer-deck-capture`, {
@@ -723,6 +786,7 @@ function viewUploadCache(recordPath, artifactId) {
           throw localRunnerError;
         }
         if (!result?.ok) throw new Error(result?.error || 'capture reported failure');
+        if (identity.overlaySha) result.identity.overlaySha = identity.overlaySha;
         const artifactId = artifactIdFor(result.identity);
         const capturedAt = new Date().toISOString();
         // Box-local retention: move PNGs into the capped artifact dir.
@@ -769,11 +833,11 @@ function viewUploadCache(recordPath, artifactId) {
         const newBytes = result.states.reduce((n, st) => n + (st.pngBytes || 0), 0);
         if (forView) {
           const entry = record.captures[artifactId];
-          return { ...assembleDeckReadBlocks({ states: result.states,
+          return withAnnotationNote({ ...assembleDeckReadBlocks({ states: result.states,
             manifest: { artifactId, capturedAt, identity: result.identity },
             pngBytesFor: st => readDeckPngBytes(entry, st) }),
             uploadCache: viewUploadCache(recordPath, artifactId),
-            provenance: { artifactId, identity: result.identity, selection, capturedAt } };
+            provenance: { artifactId, identity: result.identity, selection, capturedAt } });
         }
         const coldSec = Math.round((Date.now() - startedAt) / 1000);
         const kb = Math.round(newBytes / 1024);

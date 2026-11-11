@@ -229,6 +229,8 @@ export function identitySatisfies(manifestIdentity, currentIdentity) {
     if (a === undefined || b === undefined || a === 'unknown' || b === 'unknown') return false
     if (a !== b) return false
   }
+  // Marks laid over the slides are in the pixels; none and some differ.
+  if ((manifestIdentity.overlaySha ?? null) !== (currentIdentity.overlaySha ?? null)) return false
   const mc = manifestIdentity.capture
   const cc = currentIdentity.capture
   if (!mc || !cc) return false
