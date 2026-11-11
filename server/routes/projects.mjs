@@ -57,6 +57,7 @@ import { frozenClassroomArchiveTemplate } from '../lib/classroom-handout.mjs'
 import { changedTextRegions } from '../lib/changed-text-regions.mjs'
 import { compareCourseSurfaces, pageBuildCurrency, resolvePublishedBase } from '../lib/course-surface-marks.mjs'
 import { projectRevisionStatus } from '../lib/source-lifecycle.mjs'
+import { buildAsQueued } from '../lib/project-revision-status.mjs'
 import { emitSourceEditEvent } from '../lib/source-edit-event.mjs'
 import { outlineForRegion, regionFromSpan, structuralLeaves } from '../lib/outline/outline.mjs'
 import { buildModel, assertRoundTrip } from '../lib/outline/model.mjs'
@@ -774,7 +775,7 @@ async function addClickedAttachment(req, name, body) {
 // submitted revision stop the wait loudly, exactly as the sibling legs read
 // them; the deadline is a visible failure, never a quiet return, because a
 // response is a promise that the document opens.
-async function waitForServedDocument(name, projectPath, outputFile, revision) {
+export async function waitForServedDocument(name, projectPath, outputFile, revision) {
   const lifecycle = await sourceLifecycleStore(name)
   const git = await lifecycle.gitRepository()
   const srcDir = getSourceDir(name)
@@ -793,8 +794,11 @@ async function waitForServedDocument(name, projectPath, outputFile, revision) {
         if (column && column.sourceRoot === srcDir && column.sourceFile === projectPath) return
       }
     }
-    const outcome = revision && lifecycle.listRevisionLifecycles(name).find(item => item.sourceRevision === revision)?.build
-    if (outcome && ['build_failed', 'partial', 'cancelled', 'superseded'].includes(outcome.state)) {
+    // Read through the queue: a replaced, cancelled or unresolvable build keeps
+    // the `pending` its admission stored, and only the queue says it ended.
+    const row = revision && lifecycle.listRevisionLifecycles(name).find(item => item.sourceRevision === revision)
+    const outcome = row && buildAsQueued(row)
+    if (outcome && ['build_failed', 'partial', 'cancelled', 'superseded', 'unresolved'].includes(outcome.state)) {
       throw new Error(`${name}: adding ${projectPath} ended ${outcome.state}: ${JSON.stringify(outcome.result)}`)
     }
     await new Promise(resolve => setTimeout(resolve, 500))
