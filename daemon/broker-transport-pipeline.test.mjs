@@ -318,3 +318,38 @@ test('a publish that keeps failing is said again while it lasts, with how long a
   assert.match(warnings.at(-1), /publish failed for \d+s, \d+ record\(s\) held/)
   assert.equal(daemon.inspect().usable, false)
 })
+
+test('while the broker refuses to store, the heartbeat says since when, why, and how much is held', async t => {
+  // 2026-11-10 06:24-08:11 UTC: the broker's store for daemon records broke
+  // ("lmb missing") and refused every publish for 1 h 47 min. Heartbeats are
+  // plain publishes outside that store and kept arriving, so the server -- and
+  // its /api/health -- read the broker as up the whole time.
+  let failing = true
+  const broker = slowBroker({ failWith: () => failing ? new Error('lmb missing') : null })
+  const frames = []
+  const loadClient = async () => {
+    const client = await broker.loadClient()
+    const nc = await client.wsconnect()
+    nc.publish = (subject, payload) => frames.push(JSON.parse(payload))
+    return { ...client, wsconnect: async () => nc }
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'broker-refusal-'))
+  const daemon = createDaemonBrokerTransport({
+    serverUrl: 'https://tlda.example.org', token: null, daemonKey: 'mini:testing',
+    bufferFile: join(dir, 'buffer.sqlite'), onFrame: () => {}, loadClient, log: quiet,
+    heartbeatIntervalMs: 30,
+  })
+  t.after(async () => { await daemon.close(); rmSync(dir, { recursive: true, force: true }) })
+  await daemon.start()
+  daemon.send({ type: 'activity-event', n: 1 })
+  await sleep(200)
+  const refusing = frames.filter(frame => frame.type === 'daemon-heartbeat').at(-1)
+  assert.equal(refusing.publish_error, 'lmb missing')
+  assert.ok(Date.parse(refusing.publish_failing_since) <= Date.now())
+  assert.equal(refusing.held, 1)
+  failing = false
+  await sleep(1500)
+  const recovered = frames.filter(frame => frame.type === 'daemon-heartbeat').at(-1)
+  assert.equal(recovered.publish_failing_since, undefined)
+  assert.equal(recovered.publish_error, undefined)
+})

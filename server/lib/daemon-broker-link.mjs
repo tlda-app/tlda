@@ -91,7 +91,15 @@ export function createDaemonConnection(daemonKey, publishDown, { now = Date.now,
     _wsSessionId: `broker-${daemonKey}`,
     _lastSeenMs: 0,
     readyState: 3,
+    // What this daemon's latest heartbeat says the broker does with its
+    // records: null while they are stored, else since when and why not.
+    _brokerRefusal: null,
     _heardFrom(bootId) { if (bootId != null) bootsHeard.set(String(bootId), now()) },
+    _heardHeartbeat(msg) {
+      this._brokerRefusal = typeof msg?.publish_failing_since === 'string'
+        ? { since: msg.publish_failing_since, error: msg.publish_error ?? null, held: msg.held ?? null }
+        : null
+    },
     /** Whether the daemon with this boot was heard within the heartbeat timeout. */
     heardBoot(bootId) {
       const at = bootsHeard.get(String(bootId))
@@ -105,6 +113,19 @@ export function createDaemonConnection(daemonKey, publishDown, { now = Date.now,
     // Socket-shaped no-ops, for code that registers listeners on a connection.
     on() {}, off() {}, once() {},
   }
+}
+
+// The broker as /api/health reports it: off (not configured), connecting, up,
+// or refusing -- connected, but a connected daemon's heartbeat says its records
+// are not being stored. Connected alone is not up: on 2026-11-10 the broker
+// refused every daemon record for 1 h 47 min while health read "up".
+export function brokerHealthState({ configured, connected, linked, connections }) {
+  if (!configured) return { broker: 'off' }
+  if (!connected || !linked) return { broker: 'connecting' }
+  const brokerRefusals = [...(connections?.values?.() || [])]
+    .filter(connection => connection.readyState === 1 && connection._brokerRefusal)
+    .map(connection => ({ daemon: connection._daemonKey, ...connection._brokerRefusal }))
+  return brokerRefusals.length ? { broker: 'refusing', brokerRefusals } : { broker: 'up' }
 }
 
 /**
@@ -168,7 +189,10 @@ export async function startDaemonBrokerLink({ nc, js, jsm, handle, onGone, onHea
       }
       connection._heardFrom(msg?.boot_id)
       touch(connection, msg?.type)
-      if (msg?.type === 'daemon-heartbeat') continue
+      if (msg?.type === 'daemon-heartbeat') {
+        connection._heardHeartbeat(msg)
+        continue
+      }
       const chain = (liveChains.get(connection._daemonKey) || Promise.resolve())
         .then(() => handle(connection, msg))
         .catch(error => log.error?.(`[daemon-link] ${connection._daemonKey} ${msg?.type}: ${error?.message || error}`))

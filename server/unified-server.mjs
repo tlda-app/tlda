@@ -129,7 +129,7 @@ import { mayUseFleetSocket, sendFleetPush } from './lib/fleet-socket-access.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
 import { createFleetBroker, proxyBrokerUpgrade } from './lib/fleet-broker.mjs'
 import { createHeldNotifications, heldNotificationTerms, HELD_NOTIFICATION_RETRY_MS } from './lib/held-notifications.mjs'
-import { startDaemonBrokerLink } from './lib/daemon-broker-link.mjs'
+import { brokerHealthState, startDaemonBrokerLink } from './lib/daemon-broker-link.mjs'
 import { createCliQueue, createRoutineFire } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
 import { cloudLoginRouteForAgent } from './lib/cloud-login-route.mjs'
@@ -6887,9 +6887,15 @@ function clearEphemeralState(agentId) {
 }
 const fleetRouter = createFleetRouter({
   diskHealth: dataDiskHealth.snapshot,
-  // `up` once the broker accepted this server and the daemon link started;
-  // the client reconnects on its own after that.
-  brokerHealth: () => !serverRuntimeConfig.broker ? 'off' : (fleetBroker?.connected() && daemonBrokerLink ? 'up' : 'connecting'),
+  // `up` once the broker accepted this server and the daemon link started, and
+  // no connected daemon says its records are refused; the client reconnects on
+  // its own after that.
+  brokerHealth: () => brokerHealthState({
+    configured: !!serverRuntimeConfig.broker,
+    connected: !!fleetBroker?.connected(),
+    linked: !!daemonBrokerLink,
+    connections: daemonBrokerLink?.connections,
+  }),
   fleetStore, broadcastEvent, broadcastState, clearEphemeralState, markAgentDeadAndRetire,
   suppressEchoFor: () => {},
   sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget,

@@ -201,6 +201,11 @@ function mintFleetId() {
 
 export { collectFilterNameTokens, filterMentionsDead, filteredFleetRosterPage } from '../lib/fleet-roster-page.mjs'
 
+// brokerHealth answers with a state name or with { broker, brokerRefusals }.
+function brokerHealthFields(health) {
+  return health && typeof health === 'object' ? health : { broker: health }
+}
+
 export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null, brokerHealth = () => null, projectAgentForClient = agent => agent }) {
   const router = Router()
 
@@ -1406,8 +1411,10 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
       fleet: 'embedded',
       disk: diskHealth(),
       store: fleetStore ? 'up' : 'down',
-      // The message broker: off (not configured), connecting, or up.
-      broker: brokerHealth(),
+      // The message broker: off (not configured), connecting, up, or refusing
+      // (connected, but not storing a daemon's records: brokerRefusals says
+      // whose, since when and why).
+      ...brokerHealthFields(brokerHealth()),
       // Live spawn targets for `delegate help` and failure messages: the
       // connected daemon keys, e.g. ["air:testing", "mini:testing"].
       machines: [...(daemonConnections?.keys?.() || [])].sort(),

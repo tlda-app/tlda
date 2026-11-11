@@ -159,6 +159,22 @@ export function createDaemonBrokerTransport({
     return row.msg_id || `${daemonKey}:${row.created_at}:${row.id}`
   }
 
+  // The heartbeat is a plain publish, outside the store a record goes to, so it
+  // still arrives while the broker refuses to store. It says so: on 2026-11-10
+  // the store refused every record for 1 h 47 min while heartbeats kept the
+  // server reading the broker as up.
+  function heartbeatFrame() {
+    return {
+      type: 'daemon-heartbeat',
+      ...(bootId != null ? { boot_id: bootId } : {}),
+      ...(failingSinceMs !== null ? {
+        publish_failing_since: new Date(failingSinceMs).toISOString(),
+        publish_error: lastPublishError,
+        held: buffer.depth(),
+      } : {}),
+    }
+  }
+
   // Publish the buffer in order; stop at the first failure and leave the rest
   // for the next attempt (reconnect, or the next record).
   //
@@ -337,7 +353,7 @@ export function createDaemonBrokerTransport({
       })()
       connected = true
       heartbeat = setInterval(() => {
-        if (connected) nc.publish(liveSubject(daemonKey), JSON.stringify({ type: 'daemon-heartbeat', ...(bootId != null ? { boot_id: bootId } : {}) }))
+        if (connected) nc.publish(liveSubject(daemonKey), JSON.stringify(heartbeatFrame()))
       }, heartbeatIntervalMs)
       heartbeat.unref?.()
       onConnected({ reconnect: false })

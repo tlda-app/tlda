@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto'
 import { connect } from '@nats-io/transport-node'
 import { jetstream, jetstreamManager } from '@nats-io/jetstream'
 
-import { createDaemonConnection, startDaemonBrokerLink } from './daemon-broker-link.mjs'
+import { brokerHealthState, createDaemonConnection, startDaemonBrokerLink } from './daemon-broker-link.mjs'
 import { createDaemonBrokerTransport } from '../../daemon/broker-transport.mjs'
 import { daemonRoute } from '../../daemon/delivery-policy.mjs'
 import { downSubject, upSubject } from '../../shared/fleet-daemon-subjects.mjs'
@@ -145,6 +145,31 @@ test('a connection knows which boots it has heard, and for how long', () => {
   assert.equal(connection.heardBoot(2000), false)
   time += 1
   assert.equal(connection.heardBoot(1000), false)
+})
+
+test('a broker that refuses a connected daemon\'s records is not up, and says whose, since when and why', () => {
+  // 2026-11-10 06:24-08:11 UTC the broker refused every daemon record ("lmb
+  // missing") while /api/health read "up", because health asked only whether
+  // the server was connected. The daemon's heartbeat now says it is refused.
+  const connection = createDaemonConnection('mini:testing', () => {})
+  connection.readyState = 1
+  const connections = new Map([['mini:testing', connection]])
+  const health = () => brokerHealthState({ configured: true, connected: true, linked: true, connections })
+  connection._heardHeartbeat({ type: 'daemon-heartbeat' })
+  assert.deepEqual(health(), { broker: 'up' })
+  connection._heardHeartbeat({ type: 'daemon-heartbeat', publish_failing_since: '2026-11-10T06:24:06.359Z', publish_error: 'lmb missing', held: 18 })
+  assert.deepEqual(health(), {
+    broker: 'refusing',
+    brokerRefusals: [{ daemon: 'mini:testing', since: '2026-11-10T06:24:06.359Z', error: 'lmb missing', held: 18 }],
+  })
+  // A daemon that is gone says nothing about the broker now.
+  connection.readyState = 3
+  assert.deepEqual(health(), { broker: 'up' })
+  connection.readyState = 1
+  connection._heardHeartbeat({ type: 'daemon-heartbeat' })
+  assert.deepEqual(health(), { broker: 'up' })
+  assert.deepEqual(brokerHealthState({ configured: false, connections }), { broker: 'off' })
+  assert.deepEqual(brokerHealthState({ configured: true, connected: false, linked: true, connections }), { broker: 'connecting' })
 })
 
 // UP keeps a record until the server has handled it, and no longer: capacity
