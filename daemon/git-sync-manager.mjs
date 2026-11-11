@@ -591,7 +591,6 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // silence one layer up. This is the shape reportInvalidProjectSourceOwners
     // already uses in bin/fleet-daemon.mjs for the same reason.
     let reportedDropped = null
-    let reportedRefusal = null
     const refusalsTold = createRefusalWindow(syncRefusalReminderMs)
     let branchRefusalTimer = null
     let branchRefusalPending = null
@@ -614,7 +613,6 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           if (result.ok) {
             // Back on its work branch: what the server says can change with
             // no save reaching it, so its readers are told to ask again.
-            reportedRefusal = null
             refusalsTold.clear()
             await noticeSyncChanged()
             if (branchRefusalPending === pending) cancelBranchRefusal()
@@ -671,7 +669,6 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       // the person's own save a minute later hit the same refusal, was
       // deduplicated, and the editor stayed at "Syncing...".
       if (!refusalsTold.shouldTell(signature, now)) return
-      reportedRefusal = signature
       // A settle refusal overwrites whatever was visible, including a recovery
       // probe's: the visible refusal is no longer the probe's to clear.
       await onSyncRefused({
@@ -774,7 +771,6 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         if (result?.ok) {
           cancelBranchRefusal()
           if (result.revision) await publishProjections(item.project, result.revision, { explicitOperation: 'edit' })
-          reportedRefusal = null
           refusalsTold.clear()
           // Nothing pushed, so no admission announces it: a refused checkout
           // that came right without new content (a resolved conflict) ends here.
