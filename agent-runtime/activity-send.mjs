@@ -20,6 +20,9 @@ export function activityEventMessage(agentId, evt) {
     daemon_sent_at_ms: daemonSentAtMs,
     ...(evt.usage ? { usage: evt.usage } : {}),
     ...(evt.prettyResult ? { prettyResult: evt.prettyResult } : {}),
+    // What the call did, per shared/activity-result.mjs: error, outcome line,
+    // edit diffs, read range. Small, and drawn on every card.
+    ...(evt.result ? { result: evt.result } : {}),
     ...(evt.origTool ? { origTool: evt.origTool } : {}),
     ...(evt.status ? { status: evt.status } : {}),
     ...(evt.duration ? { duration: evt.duration } : {}),

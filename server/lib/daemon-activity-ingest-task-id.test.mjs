@@ -18,3 +18,9 @@ test('other tools carry no result task id', () => {
   const event = normalizeDaemonActivityEvent({ tool: 'Bash', arg: 'ls', input: { command: 'ls' }, prettyResult: 'fleet:7340-mw9o6fq2', status: 'completed' })
   assert.equal(event.metadata.resultTaskId, undefined)
 })
+
+test("a call's result digest crosses to the card", () => {
+  const event = normalizeDaemonActivityEvent({ tool: 'Bash', arg: 'false', input: { command: 'false' }, status: 'error', correlationId: 'c1',
+    result: { error: 'exit 1', edits: [{ file: '/x/deck.qmd', diff: '-a\n+b' }] } })
+  assert.deepEqual(event.metadata.result, { error: 'exit 1', edits: [{ file: '/x/deck.qmd', diff: '-a\n+b' }] })
+})

@@ -106,6 +106,7 @@ export function convertChatEvent(e) {
     msg._toolDetail = e.metadata?.input ? toolContentDetail(tool === '_text' ? null : tool, e.metadata.input) : null
     msg._prettyResult = e.metadata?.prettyResult || null
     msg._resultTaskId = e.metadata?.resultTaskId || null
+    msg._toolResult = e.metadata?.result || null
     // A tool call is recorded twice -- once when it starts, once when its result
     // lands -- with identical name and arguments. Without the status the display
     // cannot tell one call from two, and every count it shows is doubled.

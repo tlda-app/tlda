@@ -28,6 +28,7 @@ export function foldToolCompletions(messages) {
       if (m._toolDuration != null) host._toolDuration = m._toolDuration
     }
     if (m._prettyResult && !host._prettyResult) host._prettyResult = m._prettyResult
+    if (m._toolResult) host._toolResult = m._toolResult
     if (m._inlineAttachments && !host._inlineAttachments) host._inlineAttachments = m._inlineAttachments
     host._foldedRecords = [...(host._foldedRecords || []), m._dbId ?? m._tempId ?? m.timestamp]
   }

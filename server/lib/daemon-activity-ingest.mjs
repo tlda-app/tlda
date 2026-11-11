@@ -36,6 +36,7 @@ export function normalizeDaemonActivityEvent(msg, { serverReceivedAtMs = Date.no
     ts,
     usage,
     prettyResult,
+    result,
     origTool,
     status,
     duration,
@@ -76,6 +77,7 @@ export function normalizeDaemonActivityEvent(msg, { serverReceivedAtMs = Date.no
       // The one fact a delegation's card needs from its result: the task it
       // created, whose stored brief the card reads. A delegation by file names
       // no task in its arguments. The result text itself does not cross.
+      result,
       resultTaskId: /delegate$/.test(String(tool || '')) ? delegationResultTaskId(prettyResult) : null,
       origTool,
       status,

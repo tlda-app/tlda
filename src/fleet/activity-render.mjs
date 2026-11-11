@@ -18,6 +18,7 @@
 // }
 
 import katex from 'katex'
+import { diffLineCounts } from '../../shared/activity-result.mjs'
 import { agentNameHtml, resolveInlineAttachments } from './chat-render.mjs'
 import { normalizePrettyResult } from '../../shared/activity-pretty-result.mjs'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
@@ -554,6 +555,38 @@ export function taskCallActLine(toolName, input, resultTaskId = '') {
     if (input.agent) return `${input.task_id && input.message ? 'handed task to' : 'delegated to'} ${input.agent}${desc}${task}`
   }
   return ''
+}
+
+// What a call did, from its result digest (shared/activity-result.mjs), as the
+// row's one line: the files an edit changed, or the lines a read returned.
+export function resultActLine(result) {
+  if (!result || typeof result !== 'object') return ''
+  if (Array.isArray(result.edits) && result.edits.length) {
+    let added = 0, removed = 0
+    for (const e of result.edits) { const c = diffLineCounts(e.diff); added += c.added; removed += c.removed }
+    const names = result.edits.map(e => String(e.file).split('/').pop())
+    return `edited ${names.join(', ')} (+${added} −${removed})`
+  }
+  if (result.read?.file) {
+    const r = result.read
+    const name = String(r.file).split('/').pop()
+    const range = r.start != null && r.end != null ? ` lines ${r.start}–${r.end}` : ''
+    return `read ${name}${range}${r.total != null ? ` of ${r.total}` : ''}`
+  }
+  return ''
+}
+
+// The digest drawn under the row: why it failed, what it produced, and the
+// diff of every file it changed.
+function renderResultDigest(result, ctx, failed) {
+  if (!result || typeof result !== 'object') return failed ? '<div class="tool-detail tool-error">✗ failed</div>' : ''
+  let html = ''
+  if (failed) html += `<div class="tool-detail tool-error">✗ ${esc(result.error || 'failed')}</div>`
+  else if (result.line) html += `<div class="tool-detail">${esc(result.line)}</div>`
+  for (const edit of Array.isArray(result.edits) ? result.edits : []) {
+    if (edit?.diff) html += renderUnifiedEditDiff({ file_path: edit.file, diff: edit.diff }, ctx)
+  }
+  return html
 }
 
 export function toolCallArgs(input, fallbackArg = '') {
@@ -1171,6 +1204,7 @@ export function dedupTools(toolItems) {
         if (t._toolDuration != null) sameCall._toolDuration = t._toolDuration
       }
       mergePrettyResultOntoHost(sameCall, t)
+      if (t._toolResult) sameCall._toolResult = t._toolResult
       continue
     }
     if (prev && prev._key === key) {
@@ -1363,6 +1397,13 @@ export function renderActivityGroup(group, ctx) {
       // arguments" and the summary or brief is drawn below.
       const taskAct = taskCallActLine(t._toolName, t._toolInput, t._resultTaskId)
       if (taskAct) arg = esc(taskAct)
+      // A call whose result says what it did leads with that, even over a
+      // code card: "edited deck.qmd (+3 −21)" rather than the python that did it.
+      const resultAct = taskAct ? '' : resultActLine(t._toolResult)
+      if (resultAct) arg = esc(resultAct)
+      const failed = Boolean(t._toolResult?.error) || t._toolStatus === 'error'
+      const resultHtml = renderResultDigest(t._toolResult, ctx, failed)
+      const showActArg = Boolean(resultAct) && !showArg
       const fullArgsHtml = showArg && !t._mergedArgs && !isSkill && toolCallArgsClipped(t._toolInput, t._toolArg)
         ? renderFullCallArgs(t._toolInput, t._toolArg)
         : ''
@@ -1379,15 +1420,16 @@ export function renderActivityGroup(group, ctx) {
         : (t._prettyResult && !isPropose && !regionTransferInput)
           ? renderPrettyResult(t._toolName, t._prettyResult, ctx, t._toolInput, t.timestamp, t._toolArg, t._inlineAttachments)
           : ''
-      return `<div class="tool-line${hasDiff}"${cmdAttr}${t._toolCallId ? ` data-tool-id="${esc(String(t._toolCallId))}"` : ''} data-line="${num}" data-tool-name="${esc(t._toolName || '')}" data-tool-arg="${esc(t._toolArg || '')}">`
+      return `<div class="tool-line${hasDiff}${failed ? ' tool-failed' : ''}"${cmdAttr}${t._toolCallId ? ` data-tool-id="${esc(String(t._toolCallId))}"` : ''} data-line="${num}" data-tool-name="${esc(t._toolName || '')}" data-tool-arg="${esc(t._toolArg || '')}">`
         + `<span class="drag-handle" title="Drag tool call"></span>`
         + `<span class="tool-linenum">${num}</span>`
         + `${countHtml}`
         + `<span class="tool-name">${esc(displayName)}</span>`
-        + (showArg ? `<span class="tool-sep">:</span> <span class="tool-arg">${arg}</span>` : '')
+        + ((showArg || showActArg) ? `<span class="tool-sep">:</span> <span class="tool-arg">${arg}</span>` : '')
         + detail
         + copyBtn
         + `</div>`
+        + resultHtml
         + taskBodyHtml
         + fullArgsHtml
         + diffHtml

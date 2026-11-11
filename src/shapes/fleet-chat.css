@@ -5676,3 +5676,4 @@ html[data-theme="dark"] .message-body .chat-mark-yank-atom {
   box-shadow: 0 0 0 1px rgba(230, 230, 230, 0.3);
 }
 html[data-theme="dark"] .message-body .chat-mark-cut-atom { background: rgba(230, 230, 230, 0.12); box-shadow: 0 0 0 1px rgba(230, 230, 230, 0.3); }
+.fleet-chat-shape .tool-error { color: var(--red, #d9342b); opacity: 1; }
