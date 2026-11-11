@@ -18,7 +18,7 @@ import {
 // Everything else here stays sync: `renameSync` is a metadata operation on one
 // filesystem and costs nothing, and turning it async would put yields inside
 // the swap, which is the one part that must not be interleaved.
-import { mkdtemp, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, open, readdir, rm, utimes } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
@@ -428,6 +428,72 @@ function supersededSince(output, now) {
     if (built !== null && Number.isFinite(at) && at >= built && at <= now) trusted[entry] = at
   }
   return trusted
+}
+
+async function sameFileBytes(a, b, size) {
+  const [left, right] = await Promise.all([open(a, 'r'), open(b, 'r')])
+  try {
+    const chunk = 1 << 20
+    const x = Buffer.allocUnsafe(chunk)
+    const y = Buffer.allocUnsafe(chunk)
+    for (let at = 0; at < size; at += chunk) {
+      const want = Math.min(chunk, size - at)
+      const [r1, r2] = await Promise.all([left.read(x, 0, want, at), right.read(y, 0, want, at)])
+      if (r1.bytesRead !== want || r2.bytesRead !== want) return false
+      if (!x.subarray(0, want).equals(y.subarray(0, want))) return false
+    }
+    return true
+  } finally {
+    await Promise.all([left.close(), right.close()])
+  }
+}
+
+// A rebuild rewrites every file Quarto copies (a deck's `*_files/libs/**`),
+// so byte-identical files come out with a new mtime, and the served weak ETag
+// (size + mtime) changes on every save: the reader downloads ~22 MB of
+// unchanged libraries again instead of getting a 304. A staged file whose bytes
+// equal the live file at the same path takes the live file's times. Only staged
+// files are written. The pair (size, mtime) then still names exactly those
+// bytes, whatever publishes land between this and the swap.
+async function keepUnchangedOutputTimes(name, stagedOutput, liveOutput) {
+  const started = performance.now()
+  let kept = 0
+  let compared = 0
+  let comparedBytes = 0
+  const walk = async (rel) => {
+    let entries
+    try {
+      entries = await readdir(join(stagedOutput, rel), { withFileTypes: true })
+    } catch (error) {
+      console.warn(`[build:${name}] unchanged-output times: cannot list staged ${join(stagedOutput, rel)}: ${error.message}`)
+      return
+    }
+    for (const entry of entries) {
+      const path = rel ? join(rel, entry.name) : entry.name
+      if (entry.isDirectory()) {
+        await walk(path)
+        continue
+      }
+      if (!entry.isFile()) continue
+      const staged = join(stagedOutput, path)
+      const live = join(liveOutput, path)
+      try {
+        const liveStat = await lstat(live).catch(error => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+        if (!liveStat?.isFile()) continue
+        const stagedStat = await lstat(staged)
+        if (stagedStat.size !== liveStat.size || stagedStat.mtimeMs === liveStat.mtimeMs) continue
+        compared += 1
+        comparedBytes += stagedStat.size
+        if (!await sameFileBytes(staged, live, stagedStat.size)) continue
+        await utimes(staged, liveStat.atimeMs / 1000, liveStat.mtimeMs / 1000)
+        kept += 1
+      } catch (error) {
+        console.warn(`[build:${name}] unchanged-output times: ${path} keeps its new mtime, comparison failed: ${error.message}`)
+      }
+    }
+  }
+  if (existsSync(stagedOutput) && existsSync(liveOutput)) await walk('')
+  console.log(`[build:${name}] unchanged-output times: kept ${kept} of ${compared} same-size files (${comparedBytes} bytes compared) in ${Math.round(performance.now() - started)} ms`)
 }
 
 // Which live trees go with the new output and which are dropped, and the
@@ -847,7 +913,8 @@ function applyIncrementalItem({ liveProject, instanceProject, transaction, item,
       renameSync(from, to)
     } catch (error) {
       if (error?.code !== 'EXDEV') throw error
-      cpSync(from, to)
+      // Keep the staged times: keepUnchangedOutputTimes may have set them.
+      cpSync(from, to, { preserveTimestamps: true })
     }
     count += 1
   }
@@ -1109,6 +1176,11 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     }
     if (methods.length && methods.every(method => method === 'clone')) {
       console.log(`[build:${name}] publish staged ${methods.length} items by clone`)
+    }
+    if (staging.includes('output')) {
+      await keepUnchangedOutputTimes(name,
+        scopedApply.has('output') ? join(instanceProject, 'output') : join(transaction, `new-${transactionSlot('output')}`),
+        join(liveProject, 'output'))
     }
     writeFileSync(join(transaction, 'publication.json'), JSON.stringify({
       version: 1, project: name, expectedHead, sourceRevision,
