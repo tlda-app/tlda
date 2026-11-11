@@ -27,8 +27,8 @@ From top to bottom, the Document tab lists:
 Every row also has an underline, a green ⊙ bullet and a build-age figure
 ("11s", "1s"). Every heading level is expanded, and the panel is 250 px wide.
 On a 5K screen that is under a tenth of the width, so long titles wrap onto
-two lines. The open panel also covers the deck toolbar's Depth control. Below
-the list sit ←, → and **Link cameras**.
+two lines. The open panel also covers the top-right ☰ button. Below the list
+sit ←, → and **Link cameras**.
 
 ## 2. Where each part comes from
 
@@ -119,10 +119,8 @@ realize the thing I actually fucking asked for in a useful way"
    Nothing in the graph code reads or writes a lock.
 6. **The look.** It is a 250 px column on a 5K display, with every row
    underlined, every row carrying a bullet and a timing figure, and every
-   level expanded. Long titles wrap. The open panel covers the deck
-   toolbar's Depth control. The result reads as a dense link dump rather than
-   an outline. (An earlier draft said the panel covers the ☰ button. That was
-   wrong: ☰ is rendered only while the panel is closed.)
+   level expanded. Long titles wrap. The panel covers the ☰ button. The
+   result reads as a dense link dump rather than an outline.
 
 ## 5. Two separate things the tab should show
 
@@ -180,8 +178,8 @@ the real app at 2560 px or wider.
    This is gated on decision C.
 6. **The look.** No shared style changes outside the tab. Within the tab:
    drop the underline on rows, show the timing figure only on hover or only
-   when a build is behind. An open panel that covers the deck toolbar is
-   still open; see the report.
+   when a build is behind, and stop the open panel covering ☰. The panel
+   width is already a preference; decision D covers its default.
 
 ## 7. Decisions only the owner can make
 

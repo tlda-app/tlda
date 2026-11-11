@@ -267,13 +267,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
             const enriched = pages ? enrichTocWithPageInfo(toc, pages) : toc
             if (!cancelled) {
               setHtmlToc(enriched)
-              // The deck is read in full; every other document in the project
-              // (a homework, its solutions) starts as its one title row.
-              const folded = computeRealLevelFolded(enriched)
-              enriched.forEach((row, index) => {
-                if ((row.page ?? 1) !== 1 && (row.level === 'chapter' || row.level === 'part')) folded.add(index)
-              })
-              setCollapsed(folded)
+              setCollapsed(computeRealLevelFolded(enriched))
             }
           }
           return
@@ -942,13 +936,9 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       const room = el.getBoundingClientRect().top - content.getBoundingClientRect().top
       el.classList.toggle('toc-pill-below', room < 56)
     }
-    // A row with nothing standing between what he wrote and the page carries
-    // no bullet: a mark on every row is a column to filter, not a signal.
-    const marked = !!h.unbuilt || !!state?.caution || (!!state && state.light !== 'green' && state.light !== 'published')
     return (
       <>
-        {!marked && <span className="toc-row-center" style={{ visibility: 'hidden' }} aria-hidden="true" />}
-        {marked && <button
+        <button
           className={`toc-row-center${state ? ` toc-row-center--${state.light}` : ''}${state?.caution ? ' toc-row-center--caution' : ''}`}
           type="button"
           disabled={h.unbuilt || undefined}
@@ -966,7 +956,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
           {/* Skip, 2026-09-19: "perhaps the bullet shape could be replaced with a
               caution shape in the bad cases." The bullet everywhere else. */}
           <span aria-hidden="true">{state?.caution ? '\u26a0' : '\u2299'}</span>
-        </button>}
+        </button>
         {/* The second axis, and the app's own error glyph rather than a new
             one — Skip: "like we use for errors". It appears beside the target
             instead of replacing it, because a row can be published AND broken,
@@ -988,8 +978,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     const entry = entryForRow(h)
     const row = entry ? markForRow(entry.marks, h) : undefined
     const state = rowState(row, entry?.build ?? NO_BUILD)
-    // Only a span worth acting on: how far behind a render is.
-    if (!state?.timing || !state.caution) return null
+    if (!state?.timing) return null
     return <span className={`toc-row-timing${state.caution ? ' toc-row-timing--caution' : ''}`}>{state.timing}</span>
   }
 
