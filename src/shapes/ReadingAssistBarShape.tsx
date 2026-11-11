@@ -24,7 +24,8 @@ import {
   useEditor,
   stopEventPropagation,
 } from 'tldraw'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback } from 'react'
+import { useOutsidePointerDown } from '../outside-pointerdown'
 
 // Color hex values matching tldraw's highlight colors
 const COLOR_HEX: Record<string, string> = {
@@ -110,16 +111,7 @@ export class ReadingAssistBarShapeUtil extends BaseBoxShapeUtil<any> {
     }, [editor, shape.id, shape.props.highlightId])
 
     // Close popover on outside click
-    useEffect(() => {
-      if (!popoverOpen) return
-      const dismiss = (e: PointerEvent) => {
-        const target = e.target as HTMLElement
-        if (target?.closest?.('[data-reading-assist-popover]')) return
-        setPopoverOpen(false)
-      }
-      document.addEventListener('pointerdown', dismiss, true)
-      return () => document.removeEventListener('pointerdown', dismiss, true)
-    }, [popoverOpen])
+    useOutsidePointerDown(popoverOpen, target => !!(target as Element | null)?.closest?.('[data-reading-assist-popover]'), () => setPopoverOpen(false))
 
     return (
       <HTMLContainer

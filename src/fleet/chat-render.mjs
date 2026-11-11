@@ -928,7 +928,8 @@ export function renderChatLine(m, ctx) {
     const _fileName = esc(String(_src.file).split('/').pop() || _src.file)
     const _section = _src.section ? esc(String(_src.section)) : ''
     const _sectionHtml = _section ? `<span class="src-chip-section">§${_section}</span>` : ''
-    const _title = `from ${esc(String(_src.file))}${_section ? ' §' + _section : ''}`
+    // No uploaded copy means no address: say so rather than offer a dead link.
+    const _title = `from ${esc(String(_src.file))}${_section ? ' §' + _section : ''}${_src.url ? '' : ' (no copy of this file reached the server, so it has no link)'}`
     const _sectionAttr = _section ? ` data-section="${_section}"` : ''
     // `source.file` is an absolute path on the SENDING agent's machine, which the
     // reader's browser cannot fetch. `source.url` is the copy the sender uploaded

@@ -113,40 +113,33 @@ export function shortRoot(root) {
   return base.replace(/\.qmd$/i, '') || String(root || '')
 }
 
-// The wire carries the precise executor identity (a full hostname); the
-// one-line pill shows the short form. Panel detail keeps the full label.
-export function shortExecutorLabel(label) {
-  return String(label || '').replace(/\.internal$/, '').replace(/^tlda-/, '')
-}
-
-function executorWord(executor) {
-  return shortExecutorLabel(executor?.label) || null
-}
-
 function executorFull(executor) {
   return executor?.label || null
 }
 
 // The stable one-line primary label. Active build: revision, reason, queued
-// count, executor. Recent terminal: the result.
-export function queueSummaryLabel({ current, last, recentTerminal }) {
+// count, and what is being built. Recent terminal: the result and what it was
+// for. `subject` names the project or the documents the result concerns; the
+// executor's host told a person nothing ("Last: done · 127.0.0.1", app-pm
+// 2026-11-11) and stays in the panel's detail lines.
+/** @param {{ current?: any, last?: any, recentTerminal?: boolean, subject?: string | null }} input */
+export function queueSummaryLabel({ current, last, recentTerminal, subject = null }) {
   if (current?.revision) {
     const parts = [`building ${shortRevision(current.revision) || current.revision}`]
     if (current.reason) parts.push(reasonWord(current.reason))
     if (current.pendingCount > 0) parts.push(`+${current.pendingCount} queued`)
-    const executor = executorWord(current.executor)
-    if (executor) parts.push(executor)
+    if (subject) parts.push(subject)
     return parts.join(' · ')
   }
   if (recentTerminal && last) {
-    return terminalText(last)
+    return terminalText(last, subject)
   }
   return null
 }
 
-function terminalText(last) {
-  const executor = executorWord(last.executor)
-  const suffix = executor ? ` · ${executor}` : ''
+/** @param {any} last @param {string | null} [subject] */
+function terminalText(last, subject = null) {
+  const suffix = subject ? ` · ${subject}` : ''
   switch (last.disposition) {
     case 'built': return `done${suffix}`
     case 'partial': return `done with failures${suffix}`
@@ -158,9 +151,10 @@ function terminalText(last) {
 
 // The persistent idle line: the Last result section in one line, so the
 // result — and the click that opens the full panel — survives the fade.
-export function queueLastCompact({ last }) {
+/** @param {{ last?: any, subject?: string | null }} input */
+export function queueLastCompact({ last, subject = null }) {
   if (!last) return null
-  return `Last: ${terminalText(last)}`
+  return `Last: ${terminalText(last, subject)}`
 }
 
 // The three detail sections for the expanded panel, as plain data.

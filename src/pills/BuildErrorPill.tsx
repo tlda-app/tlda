@@ -16,6 +16,7 @@ import { ProjectContext } from '../PanelContext'
 import { showBuildErrorInReferenceDocviews } from '../docviewReference'
 import type { BuildError } from '../useYjsSync'
 import { distinctErrors, splitErrorMessage } from './build-error-message.mjs'
+import { useOutsidePointerDown, within } from '../outside-pointerdown'
 import './BuildErrorPill.css'
 
 export function BuildErrorPill() {
@@ -44,25 +45,20 @@ export function BuildErrorPill() {
     if (!listVisible) return
     const previousFocus = document.activeElement as HTMLElement | null
     listRef.current?.focus({ preventScroll: true })
-    function handleClick(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setShowList(false)
-      }
-    }
     function handleKey(e: KeyboardEvent) {
       if (e.key !== 'Escape') return
       e.preventDefault()
       e.stopPropagation()
       setShowList(false)
     }
-    document.addEventListener('pointerdown', handleClick, true)
     document.addEventListener('keydown', handleKey, true)
     return () => {
-      document.removeEventListener('pointerdown', handleClick, true)
       document.removeEventListener('keydown', handleKey, true)
       if (previousFocus?.isConnected) previousFocus.focus?.({ preventScroll: true })
     }
   }, [listVisible])
+
+  useOutsidePointerDown(listVisible, within(containerRef), () => setShowList(false))
 
   if (errors.length === 0) return null
   const shown = distinctErrors(errors)

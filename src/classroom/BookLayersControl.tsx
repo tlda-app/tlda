@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useRef } from 'react'
+import { useOutsidePointerDown, within } from '../outside-pointerdown'
 import type { BookLayerState, BookLayerId } from './bookLayers'
 import './BookLayersControl.css'
 
@@ -75,14 +76,7 @@ export function BookLayersControl({
   const target = state.layers.find(l => l.id === state.target)
   const moving = selectionCount > 0
 
-  useEffect(() => {
-    if (!open) return
-    function onPointerDown(event: PointerEvent) {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) setOpen(false)
-    }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    return () => document.removeEventListener('pointerdown', onPointerDown, true)
-  }, [open])
+  useOutsidePointerDown(open, within(containerRef), () => setOpen(false))
 
   return (
     <div className="bookLayersControl" ref={containerRef}>

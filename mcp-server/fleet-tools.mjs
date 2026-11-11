@@ -467,14 +467,22 @@ async function postChatAuthoredSuggestions(suggestions, recipients, { messageId 
 //
 // Never throws: the body is already baked into the message, so a failed upload
 // costs the click-to-open affordance, not the content. The caller warns.
+// One retry: a reference sent without its copy has no address, so the reader
+// can neither open it nor right-click it (app-qc-reviewer, 2026-11-11: two
+// such references among the last day's file-sourced messages).
 async function withUploadedSourceFile(source, fleetServerUrl) {
   if (!source?.file) return { source, error: null };
-  try {
-    const { url } = await uploadFileToServer(source.file, fleetServerUrl);
-    return { source: { ...source, url }, error: null };
-  } catch (e) {
-    return { source, error: e.message };
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const { url } = await uploadFileToServer(source.file, fleetServerUrl);
+      return { source: { ...source, url }, error: null };
+    } catch (e) {
+      lastError = e;
+      if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 500));
+    }
   }
+  return { source, error: lastError?.message || String(lastError) };
 }
 
 async function bundleSharedMarkdownImages(body, sourceFile, fleetServerUrl) {

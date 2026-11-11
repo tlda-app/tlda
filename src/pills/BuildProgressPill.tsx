@@ -7,6 +7,7 @@ import { showBuildErrorInReferenceDocviews } from '../docviewReference'
 import type { BuildError } from '../useYjsSync'
 import { splitErrorMessage } from './build-error-message.mjs'
 import { agoLabel, buildListModel } from './build-list-model.mjs'
+import { useOutsidePointerDown, within } from '../outside-pointerdown'
 import type { ListedProject } from './build-list-model.mjs'
 import { onBuildProgressSignal, onBuildQueueSignal } from '../useYjsSync'
 import { getSignalReplayMs } from '../../shared/signals.ts'
@@ -47,6 +48,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   const [rawLine, setRawLine] = useState<string | null>(null)
   const [showQueue, setShowQueue] = useState(false)
   const queuePanelRef = useRef<HTMLDivElement>(null)
+  const pillTextRef = useRef<HTMLSpanElement>(null)
   const [projects, setProjects] = useState<ListedProject[]>([])
   const [errors, setErrors] = useState<BuildError[]>([])
   const [folded, setFolded] = useState<Record<string, boolean>>({})
@@ -64,9 +66,9 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
     return editor.store.listen(() => setErrors(read()), { scope: 'all' })
   }, [editor])
 
-  // Every project's last build, read when the list opens.
+  // Every project's last build, read on mount (the pill names this project's
+  // failed documents) and again each time the list opens.
   useEffect(() => {
-    if (!showQueue) return
     let live = true
     fetch(`${STORE_HTTP}/api/projects`)
       .then(response => (response.ok ? response.json() : null))
@@ -175,16 +177,8 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
     })
   }, [workshopEffects, document.name])
 
-  useEffect(() => {
-    if (!showQueue) return
-    function handleClick(e: MouseEvent) {
-      if (queuePanelRef.current && !queuePanelRef.current.contains(e.target as Node)) {
-        setShowQueue(false)
-      }
-    }
-    window.document.addEventListener('pointerdown', handleClick, true)
-    return () => window.document.removeEventListener('pointerdown', handleClick, true)
-  }, [showQueue])
+  // The pill text toggles the list itself, so a press on it is not outside.
+  useOutsidePointerDown(showQueue, within(queuePanelRef, pillTextRef), () => setShowQueue(false))
 
   let activityLabel = ''
   if (sourceActivity?.editors?.length) {
@@ -195,11 +189,15 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   }
 
   const hasQueue = queue.current != null || queue.last != null
+  const list = buildListModel({ projectName: document.name, projects, errors, building: queue.current != null })
+  // What the result is for: the documents that failed, else the project.
+  const failedDocuments = list.thisProject.documents.filter(row => row.state === 'failed').map(row => row.label)
+  const subject = failedDocuments.length ? failedDocuments.join(', ') : list.thisProject.label
   const queueSummary = hasQueue
-    ? queueSummaryLabel({ current: queue.current, last: queue.last, recentTerminal })
+    ? queueSummaryLabel({ current: queue.current, last: queue.last, recentTerminal, subject })
     : null
   const legacy = buildProgressLabel({ visible, phase, detail, activityLabel })
-  const lastCompact = hasQueue ? queueLastCompact({ last: queue.last }) : null
+  const lastCompact = hasQueue ? queueLastCompact({ last: queue.last, subject }) : null
   // Active queue state wins over everything; a fresh terminal wins over
   // presence; live legacy state (churn, editing) wins over a stale result;
   // the stale result still shows rather than nothing, keeping the Last
@@ -208,7 +206,6 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   if (!label) return null
 
   const sections = queueDetailSections({ current: queue.current, last: queue.last })
-  const list = buildListModel({ projectName: document.name, projects, errors, building: queue.current != null })
   const group = (key: string, title: string, count: number) => (
     <button className="fleet-agents-group" aria-expanded={!folded[key]}
       onClick={() => setFolded(state => ({ ...state, [key]: !state[key] }))}>
@@ -219,6 +216,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   return (
     <>
       <span
+        ref={pillTextRef}
         className="build-progress-text clickable"
         onPointerDown={e => e.stopPropagation()}
         onClick={() => setShowQueue(shown => !shown)}
