@@ -21,7 +21,7 @@ ownerLabelEnrollment:
 The template must already be an explicit OpenAI binding for the approved owner.
 No token value is accepted here: each label inherits that binding's owner,
 `tokenEnv` reference, document/fleet read permissions and chat destination scope
-exactly. `maxMembers` defaults to 50 and accepts integers from 1 through 50.
+exactly. `maxMembers` defaults to 50 and accepts integers from 1 through 10000.
 The owner is not chosen by request content. Other owners cannot enroll through
 this policy. Missing/invalid bearer, malformed selector, conflicting explicit
 thread, inactive template or exhausted cap fails closed.

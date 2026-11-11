@@ -696,12 +696,12 @@ test('owner label policy apply admits only schema-valid enable, disable, cap and
   const withPolicy = value => ({ ...structuredClone(old), hostedEvents: { ...structuredClone(old.hostedEvents), ownerLabelEnrollment: value } })
   for (const [before, after] of [
     [old, enabled], [enabled, withPolicy({ ...policy, enabled: false })],
-    [enabled, withPolicy({ ...policy, maxMembers: 1 })], [enabled, old],
+    [enabled, withPolicy({ ...policy, maxMembers: 1 })], [enabled, withPolicy({ ...policy, maxMembers: 10000 })], [enabled, old],
     [old, withPolicy({ enabled: false, templateRecipientId: 'fleet:pm' })],
   ]) assert.deepEqual(validateMacRoleConfigChange(before, after), { added: [], ownerLabelEnrollmentChanged: true })
   assert.deepEqual(validateMacRoleConfigChange(enabled, structuredClone(enabled)), { added: [] })
   for (const invalid of [null, { ...policy, enabled: 'true' }, { ...policy, maxMembers: 0 },
-    { ...policy, maxMembers: 51 }, { ...policy, templateRecipientId: 'fleet:absent' },
+    { ...policy, maxMembers: 10001 }, { ...policy, templateRecipientId: 'fleet:absent' },
     { ...policy, tokenEnv: 'NEW_TOKEN' }, { ...policy, fleetRead: true }]) {
     assert.throws(() => validateMacRoleConfigChange(old, withPolicy(invalid)))
   }
