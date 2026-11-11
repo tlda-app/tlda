@@ -577,7 +577,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     const deckRects = doc.deckLayout?.rects ?? []
 
     // Resolve which 1-based page number an anchor or file belongs to
-    const resolvePageByAnchor = (shapeId?: string, file?: string, x?: number): number | null => {
+    const resolvePageByAnchor = (shapeId?: string, file?: string): number | null => {
       if (shapeId) {
         if (shapeId.endsWith('-deck-writing')) return 1
         const idx = doc.pages.findIndex(p => String(p.shapeId) === shapeId)
@@ -587,19 +587,6 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       if (nf) {
         const idx = doc.pages.findIndex(p => normPath(p.source?.file) === nf || normPath(p.file) === nf || normPath(p.file).endsWith(nf))
         if (idx >= 0) return idx + 1
-      }
-      if (typeof x === 'number' && doc.pages.length > 0) {
-        let bestIdx = 0
-        let bestDist = Number.POSITIVE_INFINITY
-        doc.pages.forEach((p, idx) => {
-          const cx = p.bounds.x + p.bounds.width / 2
-          const d = Math.abs(x - cx)
-          if (d < bestDist) {
-            bestDist = d
-            bestIdx = idx
-          }
-        })
-        return bestIdx + 1
       }
       return null
     }
@@ -647,7 +634,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       return undefined
     }
 
-    const findRowForPageAndLine = (pageNum: number, line?: number, fallbackY?: number): number | null => {
+    const findRowForPageAndLine = (pageNum: number, line?: number): number | null => {
       const pageRows: number[] = []
       for (let i = 0; i < items.length; i++) {
         if ((items[i].page ?? 1) === pageNum && items[i].level !== 'part' && items[i].level !== 'divider') {
@@ -667,26 +654,16 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
         }
         if (bestRow !== null) return bestRow
       }
-      const page = doc.pages[pageNum - 1]
-      if (typeof fallbackY === 'number' && page?.shapeId) {
-        const localY = fallbackY - page.bounds.y
-        let bestRow: number | null = null
-        let bestY = -Infinity
-        for (const idx of pageRows) {
-          const anchor = items[idx].anchor
-          const hy = anchor ? getHtmlHeadingY(String(page.shapeId), anchor) : null
-          if (hy != null && hy <= localY + 140 && hy >= bestY) {
-            bestY = hy
-            bestRow = idx
-          }
-        }
-        if (bestRow !== null) return bestRow
+      // A recorded line above the first heading belongs to the document itself.
+      // Without a recorded line there is no row: an edge is read from its
+      // anchor, never guessed from where the shape sits on the canvas.
+      if (typeof line === 'number' && line > 0) {
+        return pageRows.find(idx => items[idx].level === 'chapter') ?? null
       }
-      // Prefer first section row or chapter row on that page
-      return pageRows.find(idx => items[idx].level !== 'chapter') ?? pageRows[0]
+      return null
     }
 
-    const buildNodePreview = (pageNum: number, line?: number, rowIdx?: number | null, fallbackY?: number): BipartiteNodePreview | null => {
+    const buildNodePreview = (pageNum: number, line?: number, rowIdx?: number | null): BipartiteNodePreview | null => {
       const page = doc.pages[pageNum - 1]
       if (!page) return null
       const isDeckPage = doc.format === 'slides' && pageNum === 1 && slides.length > 0
@@ -712,7 +689,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
         }
       }
 
-      const resolvedRow = rowIdx ?? findRowForPageAndLine(pageNum, line, fallbackY)
+      const resolvedRow = rowIdx ?? findRowForPageAndLine(pageNum, line)
       const rowItem = resolvedRow != null ? items[resolvedRow] : undefined
       const pageShapeId = page.shapeId as TLShapeId | undefined
       const shape = pageShapeId ? editor.getShape(pageShapeId) as { id: string; props?: { h?: number; w?: number; source?: string } } | undefined : undefined
@@ -725,9 +702,6 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       if (targetCanvasY == null && rowItem?.anchor) {
         const hy = getHtmlHeadingY(String(page.shapeId), rowItem.anchor)
         if (hy != null) targetCanvasY = page.bounds.y + hy
-      }
-      if (targetCanvasY == null && typeof fallbackY === 'number') {
-        targetCanvasY = fallbackY + 100
       }
       const clipY = targetCanvasY != null
         ? Math.max(page.bounds.y, targetCanvasY - 50)
@@ -788,8 +762,8 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     }
 
     for (const card of canvasAnnotations.cards) {
-      const pageA = resolvePageByAnchor(card.anchorShapeId, card.anchorFile, card.x)
-      const rowA = pageA != null ? findRowForPageAndLine(pageA, card.anchorLine, card.y) : null
+      const pageA = resolvePageByAnchor(card.anchorShapeId, card.anchorFile)
+      const rowA = pageA != null ? findRowForPageAndLine(pageA, card.anchorLine) : null
       const pageB = resolvePageByTarget(card.targetFile, card.url)
       const rowB = pageB != null ? findRowForPageAndLine(pageB, card.targetLine) : null
 
@@ -811,15 +785,15 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       }
 
       if (pageB != null && rowB != null && pageA != null && (pageA !== pageB || rowA !== rowB)) {
-        const previewA = buildNodePreview(pageA, card.anchorLine, rowA, card.y)
+        const previewA = buildNodePreview(pageA, card.anchorLine, rowA)
         if (previewA) addNeighbor(rowB, previewA)
       }
     }
 
     for (const note of canvasAnnotations.notes) {
-      const pageA = resolvePageByAnchor(note.anchorShapeId, note.anchorFile, note.x)
+      const pageA = resolvePageByAnchor(note.anchorShapeId, note.anchorFile)
       if (pageA == null) continue
-      const rowA = findRowForPageAndLine(pageA, note.anchorLine, note.y)
+      const rowA = findRowForPageAndLine(pageA, note.anchorLine)
       if (rowA == null) continue
       const rowData = ensureRow(rowA)
       rowData.notes.push({
@@ -872,8 +846,22 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
 
   function renderBipartiteBadges(i: number, h: TocItem) {
     const data = bipartiteByRow.get(i)
-    if (!data || (data.neighbors.length === 0 && data.notes.length === 0)) return null
     const isSourcePage = doc?.format === 'slides' && (h.page ?? 1) > 1
+    if (!data || (data.neighbors.length === 0 && data.notes.length === 0)) {
+      // A source section with no card to a slide and no note saying why it
+      // was left out: nobody has accounted for it.
+      if (!isSourcePage || h.level === 'part' || h.level === 'divider' || h.level === 'chapter') return null
+      return (
+        <span className="toc-bipartite-badges">
+          <span
+            className="toc-bipartite-chip toc-bipartite-chip--unaccounted"
+            title="No card to a slide and no note saying why it is unused"
+          >
+            unaccounted
+          </span>
+        </span>
+      )
+    }
     const isDisused = data.neighbors.length === 0 && data.notes.length > 0
     return (
       <span
