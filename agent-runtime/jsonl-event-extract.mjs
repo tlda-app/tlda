@@ -206,6 +206,10 @@ export function createActivityExtractor({ now = () => Date.now() } = {}) {
           if (block.duration) evt.duration = block.duration
           if (block.correlationId) evt.correlationId = block.correlationId
           if (Object.keys(input).length > 0) evt.input = input
+          // What the call did, per shared/activity-result.mjs, joined by its
+          // harness's parser. Only muse sets this today; other harnesses pass
+          // through unchanged.
+          if (block.result) evt.result = block.result
           if (block.id && evt.status !== 'completed' && evt.status !== 'error') {
             pendingTools.set(block.id, {
               tool: humanName, arg, input, ts: ev.timestamp,
