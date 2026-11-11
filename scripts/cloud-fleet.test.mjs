@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { checkRuntime, createCloudFleetClient, validateServer } from './cloud-fleet.mjs'
+import { IMAGE_DELIVERY_MAX_BYTES } from '../shared/image-attachments.mjs'
 
 const recipient = 'fleet:cloud-test', thread = 'existing-cloud-test'
 const token = 'test-only-credential-'.repeat(3)
@@ -71,4 +72,33 @@ test('mismatched response ID and HTML are not accepted as successful work', asyn
   await assert.rejects(client(async () => json({ jsonrpc: '2.0', id: 'wrong', result: { resultType: 'complete', structuredContent: binding } })).call('inbox'), /matching successful result/)
   await assert.rejects(client(async () => new Response('<html>', { headers: { 'content-type': 'text/html' } })).call('inbox'), /Expected JSON/)
   await assert.rejects(client(async (_url, options) => json({ jsonrpc: '2.0', id: JSON.parse(options.body).id, result: { resultType: 'complete', structuredContent: { ok: false, error: 'not accepted' } } })).call('inbox'), /matching successful result/)
+})
+
+test('inbox preserves delivered image blocks and notices alongside the fetch receipt', async () => {
+  // A valid image response can exceed the old 1 MiB JSON limit. Bytes are opaque
+  // to this transport; image validation belongs to the hosted adapter.
+  const content = [
+    { type: 'image', mimeType: 'image/png', data: Buffer.alloc(1024 * 1024).toString('base64') },
+    { type: 'text', text: 'View images withheld: document access is no longer authorized.' },
+  ]
+  const c = client(async (_url, options) => {
+    const b = JSON.parse(options.body)
+    return json({ jsonrpc: '2.0', id: b.id, result: { resultType: 'complete',
+      structuredContent: b.params.name === 'hosted_binding' ? binding : { ...binding, messages: [], fetched_receipt: 'receipt' },
+      ...(b.params.name === 'inbox' ? { content } : {}),
+    } })
+  })
+  const result = await c.call('inbox')
+  assert.equal(result.fetched_receipt, 'receipt')
+  assert.deepEqual(result.content, content)
+})
+
+test('inbox response remains bounded even with image delivery enabled', async () => {
+  const c = client(async (_url, options) => {
+    const b = JSON.parse(options.body)
+    return json({ jsonrpc: '2.0', id: b.id, result: { resultType: 'complete', structuredContent: binding,
+      ...(b.params.name === 'inbox' ? { content: [{ type: 'image', mimeType: 'image/png', data: Buffer.alloc(IMAGE_DELIVERY_MAX_BYTES + 2 * 1024 * 1024).toString('base64') }] } : {}),
+    } })
+  })
+  await assert.rejects(c.call('inbox'), /Hosted response exceeds/)
 })

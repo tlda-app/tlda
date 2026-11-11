@@ -4,11 +4,14 @@
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
+import { IMAGE_DELIVERY_MAX_BYTES } from '../shared/image-attachments.mjs'
 
 const VERSION = '2026-07-28'
 const META = 'io.modelcontextprotocol/'
 // reply remains callable only for the bounded migration of existing automation.
 const TOOLS = new Set(['hosted_binding', 'inbox', 'ack_inbox', 'chat', 'roster', 'reply'])
+// Match the hosted bridge's image budget, including base64 and text overhead.
+const MAX_INBOX_RESPONSE_BYTES = Math.ceil(IMAGE_DELIVERY_MAX_BYTES * 4 / 3) + 2 * 1024 * 1024
 
 export function validateServer(value) {
   const url = new URL(value)
@@ -24,12 +27,12 @@ export function checkRuntime(environment = process.env, execArgs = process.execA
   if (proxySet && environment.NODE_USE_ENV_PROXY !== '1' && ![...execArgs, ...options].includes('--use-env-proxy')) throw new Error('Configured proxy requires Node --use-env-proxy; no direct retry will be attempted')
 }
 
-async function boundedJSON(response) {
+async function boundedJSON(response, maxBytes = 1024 * 1024) {
   if (!/^application\/json(?:;|$)/i.test(response.headers.get('content-type') || '')) throw new Error(`Expected JSON from the hosted adapter; received HTTP ${response.status} with a different content type`)
   const chunks = []; let size = 0
   for await (const chunk of response.body) {
     size += chunk.length
-    if (size > 1024 * 1024) throw new Error('Hosted response exceeds 1 MiB')
+    if (size > maxBytes) throw new Error(`Hosted response exceeds ${maxBytes} bytes`)
     chunks.push(Buffer.from(chunk))
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
@@ -56,9 +59,9 @@ export function createCloudFleetClient({ server, recipient, thread, token, fetch
     const body = { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args, _meta: { [META + 'protocolVersion']: VERSION, [META + 'clientInfo']: { name: 'tlda-cloud-fleet', version: '1.0.0' }, [META + 'clientCapabilities']: {} } } }
     const response = await request('/mcp/hosted', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + token, 'MCP-Protocol-Version': VERSION, 'MCP-Method': 'tools/call', 'MCP-Name': name, ...(thread ? { 'X-Tlda-Hosted-Thread': thread } : {}) }, body: JSON.stringify(body) })
     if (!response.ok) throw new Error(`Hosted ${name} returned HTTP ${response.status}; no automatic retry was made`)
-    const value = await boundedJSON(response)
+    const value = await boundedJSON(response, name === 'inbox' ? MAX_INBOX_RESPONSE_BYTES : undefined)
     if (value.jsonrpc !== '2.0' || value.id !== id || value.error || value.result?.isError || value.result?.resultType !== 'complete' || !value.result?.structuredContent || value.result.structuredContent.ok === false) throw new Error(`Hosted ${name} did not return a matching successful result`)
-    return value.result.structuredContent
+    return { ...value.result.structuredContent, ...(Array.isArray(value.result.content) ? { content: value.result.content } : {}) }
   }
   async function binding() {
     if (typeof recipient !== 'string' || !/^fleet:[\w-]+$/.test(recipient) || typeof thread !== 'string' || !thread.trim()) throw new Error('Verified TLDA_HOSTED_RECIPIENT and TLDA_HOSTED_THREAD_ID are required')

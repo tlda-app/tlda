@@ -257,6 +257,12 @@ node --use-env-proxy scripts/cloud-fleet.mjs roster --server "$TLDA_FLEET_SERVER
 
 Construct `ack.json` from the returned `fetched_receipt` and only the fetched
 `event_ids` actually received. Fetch again after restart or the 15-minute expiry.
+The CLI retains MCP `content` blocks alongside these structured fields, including
+inline base64 images and delivery notices. Consumers must inspect those blocks
+to see a completed view; an attachment URL or preparation receipt alone is not
+image delivery. Inbox responses allow the hosted image budget plus base64/text
+overhead, while other responses retain the smaller text limit. The CLI does not
+render images or start a subsequent turn.
 Direct `chat` requires an explicitly approved `fleetChat` scope on the existing
 binding; `roster` additionally requires existing `fleetRead` permission. Before
 activation, the existing `reply` command continues to work unchanged. Do not

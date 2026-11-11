@@ -127,7 +127,9 @@ test('real chat dispatch preserves immediate, hold, urgent, batch, observer, and
     const cliBinding = JSON.parse(execFileSync(process.execPath, [join(repo, 'scripts/cloud-fleet.mjs'), 'binding', '--server', base], {
       env: { ...env, TLDA_HOSTED_RECIPIENT: 'fleet:hosted-immediate', TLDA_HOSTED_THREAD_ID: 'existing-test-thread-immediate', TLDA_HOSTED_TOKEN: env.HOSTED_TEST_0 }, encoding: 'utf8', timeout: 10000,
     }))
-    assert.deepEqual(cliBinding, { recipient_id: 'fleet:hosted-immediate', hosted_thread_id: 'existing-test-thread-immediate' })
+    const { content: bindingContent, ...bindingFields } = cliBinding
+    assert.deepEqual(bindingFields, { recipient_id: 'fleet:hosted-immediate', hosted_thread_id: 'existing-test-thread-immediate' })
+    assert.deepEqual(bindingContent, [{ type: 'text', text: JSON.stringify(bindingFields) }])
     const check = await worker.check()
     assert.equal(check.hosted_endpoint.exposed, true)
     const task = await rpc('chat', { from: 'fleet:test-sender', to: 'fleet:hosted-immediate', message: 'Compute 6 times 7 and return the answer.', _tempId: 'cloud-work-input' })
