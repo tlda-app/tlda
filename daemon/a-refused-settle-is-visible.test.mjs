@@ -339,3 +339,38 @@ test('a refusal is raised on an edit, and going back to the work branch is notic
 
   await manager.closeAll()
 })
+
+test('a settle cut off by the daemon stopping is not reported as a refused save; any other thrown settle is', async () => {
+  // nsw-precision-nov05, 2026-11-11: a deploy closed the git executor while an
+  // edit was settling, the daemon reported "your save was not published", and
+  // the mark outlived the restart for 6½ hours although the edit, left in the
+  // tree, published at the next start.
+  for (const [failure, reported] of [[{ code: 'ERR_DAEMON_GIT_EXECUTOR_UNAVAILABLE', reason: 'closed' }, false], [{ code: 'ERR_DAEMON_GIT_EXECUTOR_UNAVAILABLE', reason: 'exited' }, true], [{}, true]]) {
+    const { root, dir, remote, project } = await checkoutOn('tlda/paper', 'paper')
+    const refused = []
+    let failNext = false
+    const manager = managerOver(root, remote, e => { refused.push(e) }, async () => {}, {
+      createProjectSync: options => {
+        const sync = createGitProjectSync(options)
+        return { ...sync, editClusterSettled: async args => {
+          if (failNext) throw Object.assign(new Error(`Daemon Git executor ${failure.reason || 'boom'}`), failure)
+          return sync.editClusterSettled(args)
+        } }
+      },
+    })
+    try {
+      await startDaemon(manager, project, dir)
+      writeFileSync(join(dir, 'main.md'), '# paper\n\nfirst\n')
+      await new Promise(resolve => setTimeout(resolve, 1500))
+      failNext = true
+      writeFileSync(join(dir, 'main.md'), '# paper\n\nsaved as the daemon stopped\n')
+      if (reported) {
+        const seen = await until(() => refused, r => r.length > 0, `a ${failure.reason || 'plain'} failure to be reported`)
+        assert.match(seen[0].reason, /your save was not published/)
+      } else {
+        await new Promise(resolve => setTimeout(resolve, 1500))
+        assert.deepEqual(refused, [], 'a shutdown is not a refused save')
+      }
+    } finally { await manager.closeAll() }
+  }
+})

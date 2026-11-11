@@ -81,6 +81,7 @@ export function createDaemonGitExecutor({
     const error = new Error(`Daemon Git executor ${observed.reason}, observed ${observed.observedAt} (thread ${observed.threadId ?? 'not started'})`
       + `${observed.detail ? `: ${observed.detail}` : ''}. ${effect} No automatic replay or fallback was performed; further executor calls are refused.`)
     error.code = 'ERR_DAEMON_GIT_EXECUTOR_UNAVAILABLE'
+    error.reason = observed.reason
     error.outcomeUnknown = dispatched
     error.observedAt = observed.observedAt
     error.workerThreadId = observed.threadId

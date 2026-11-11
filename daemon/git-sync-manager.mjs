@@ -815,7 +815,12 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         // editor never said so. Same dedup and same channel as a returned
         // refusal, so it is said once, where a person is, and cleared the same
         // way when a settle succeeds.
-        if (fromEdit) {
+        // The daemon is stopping: the edit stays in the tree, and the next
+        // process's startup settle sends it. Reported as a refused save, it
+        // outlived the restart on the index page (2026-11-11, 6½ hours).
+        if (error?.code === 'ERR_DAEMON_GIT_EXECUTOR_UNAVAILABLE' && error.reason === 'closed') {
+          log.info?.(`${item.project}: settle stopped by shutdown; the next start settles this edit`)
+        } else if (fromEdit) {
           try {
             await reportSyncRefusal({ status: 'failed', reason: `${item.project}: your save was not published: ${error.message}` })
           } catch (reportError) {

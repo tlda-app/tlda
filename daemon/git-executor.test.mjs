@@ -157,6 +157,7 @@ test('close rejects active work once, refuses future work and does not claim can
     assert.equal(result.status, 'rejected')
     assert.equal(result.reason.outcomeUnknown, true)
     assert.match(result.reason.message, /closed.*SIGTERM/)
+    assert.equal(result.reason.reason, 'closed', 'callers can tell a shutdown from a failure without reading prose')
   }
   const later = await errorFrom(executor.execFile('git', ['status']))
   assert.equal(later.outcomeUnknown, false)
