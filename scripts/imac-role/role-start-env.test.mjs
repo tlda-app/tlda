@@ -405,3 +405,36 @@ test('without its config the tunnel is reported off and the role still boots', a
   assert.equal(fs.existsSync(probe), false)
   assert.equal(fs.existsSync(join(h.role, 'run/tunnel.pid')), false)
 })
+
+test('an ordinary deploy keeps an unchanged voice bridge and refuses a changed process identity', async t => {
+  const h = scratchRole(t, 'IMAC_QUARTO_R=$R\n')
+  fs.writeFileSync(join(h.role, 'config/deepgram.key'), 'test-key\n', { mode: 0o600 })
+  fs.mkdirSync(join(h.role, 'run'))
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)', '--', 'deepgram-sdk-bridge.mjs'], { stdio: 'ignore' })
+  t.after(() => child.kill('SIGKILL'))
+  const marker = spawnSync('ps', ['-o', 'lstart=', '-p', String(child.pid)], { encoding: 'utf8' }).stdout.trim()
+  const records = []
+  for (const suffix of ['pid', 'child.pid']) {
+    const file = join(h.role, 'run', `voice.${suffix}`)
+    const bytes = `${child.pid}\n${marker}\n`
+    fs.writeFileSync(file, bytes)
+    records.push([file, bytes])
+  }
+  const result = run(h, {}, ['--keep-voice'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /voice kept running/)
+  await seen(h, PROCESSES)
+  for (const [file, bytes] of records) assert.equal(fs.readFileSync(file, 'utf8'), bytes)
+  assert.doesNotMatch(fs.readFileSync(h.probe, 'utf8'), /deepgram-sdk-bridge\.mjs --port/, 'the kept bridge was not replaced')
+  for (const file of fs.readdirSync(join(h.role, 'run'))) {
+    if (/^voice\./.test(file)) continue
+    try { process.kill(Number(fs.readFileSync(join(h.role, 'run', file), 'utf8').split('\n')[0]), 'SIGKILL') }
+    catch (error) { if (error.code !== 'ESRCH') throw error }
+    fs.rmSync(join(h.role, 'run', file))
+  }
+  const [file, bytes] = records[1]
+  fs.writeFileSync(file, bytes.replace(/\n.*\n$/, '\nwrong start time\n'))
+  const rejected = run(h, {}, ['--keep-voice'])
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /start identity changed/)
+})

@@ -221,6 +221,16 @@ for pidfile in "$ROLE"/run/*.pid; do
         if [ -z "$stored" ] || [ "$stored" != "$live" ]; then echo "role-start: FATAL: $pidfile start identity changed" >&2; exit 1; fi
         continue ;;
     esac
+    # A kept voice bridge is held the same way: its own pidfiles, still the
+    # process they were written for. retain_service below checks it listens.
+    case "$KEEP_VOICE:$pidfile" in
+      --keep-voice:*/run/voice.pid|--keep-voice:*/run/voice.child.pid)
+        pid=$(head -n 1 "$pidfile")
+        stored=$(sed -n 2p "$pidfile" | tr -s ' ' | sed 's/^ //; s/ $//')
+        live=$(ps -o lstart= -p "$pid" | tr -s ' ' | sed 's/^ //; s/ $//')
+        if [ -z "$stored" ] || [ "$stored" != "$live" ]; then echo "role-start: FATAL: $pidfile start identity changed" >&2; exit 1; fi
+        continue ;;
+    esac
     echo "role-start: $pidfile is live; run role-stop.sh first" >&2
     exit 1
   fi
@@ -236,6 +246,8 @@ done
 START_APP_PORTS=$(ports_for_listeners $ROLE_LISTENERS)
 START_BROKER_PORTS=$(broker_ports_for_listeners $ROLE_LISTENERS)
 [ "$KEEP_BROKER" = --keep-broker ] && START_BROKER_PORTS=""
+# A kept voice bridge still holds its port; only the listeners being started need theirs free.
+[ "$KEEP_VOICE" = --keep-voice ] && START_APP_PORTS=$(ports_for_listeners $(printf '%s\n' $ROLE_LISTENERS | grep -vx voice))
 # shellcheck disable=SC2086
 require_ports_free $START_BROKER_PORTS $START_APP_PORTS || exit 1
 
