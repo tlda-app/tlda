@@ -153,14 +153,14 @@ test('disk floor: measured on the created root; unknown space and a low floor bo
   } finally { rmSync(base, { recursive: true, force: true }) }
 })
 
-test('unresolved audience goes to the human pool and is counted', async () => {
+test('unresolved audience goes to the agent pool and is counted', async () => {
   const base = mkdtempSync(join(tmpdir(), 'evidence-'))
   try {
     const store = createClientEvidenceStore({ baseDir: base, minFreeBytes: 0, fs: fsWith(), log: silent })
     const res = fakeRes()
     await createClientProfileWindowHandler({ baseDir: base, evidenceStore: store, resolveAudience: async () => { throw new Error('join failed') }, log: silent })({ body: windowBody('oldclient', 1) }, res)
     assert.equal(res.statusCode, 200)
-    assert.equal(res.body.audience, 'human')
+    assert.equal(res.body.audience, 'agent')
     assert.equal(res.body.unresolved, 1)
     assert.equal(store.references().unattributed, 1, 'a window naming no build is reported as unattributed')
   } finally { rmSync(base, { recursive: true, force: true }) }
@@ -198,9 +198,9 @@ test('log sink: live-perf split by audience and build, unresolved returned; a fa
     await handler({ body: batch }, ok)
     assert.equal(ok.statusCode, 200)
     assert.equal(ok.body.unresolved, 1)
-    assert.deepEqual(readdirSync(pool(base, 'human')).map(f => f.replace(/^.{13}/, '')).sort(), [`-live-${SHA.slice(0, 9)}.jsonl`, '-live-nosha.jsonl'].sort())
+    assert.deepEqual(readdirSync(pool(base, 'human')).map(f => f.replace(/^.{13}/, '')), [`-live-${SHA.slice(0, 9)}.jsonl`])
     assert.deepEqual(readdirSync(pool(base, 'agent')).map(f => f.replace(/^.{13}/, '')), ['-live-nosha.jsonl'])
-    assert.equal(readFileSync(join(pool(base, 'agent'), readdirSync(pool(base, 'agent'))[0]), 'utf8').trim().split('\n').length, 1)
+    assert.equal(readFileSync(join(pool(base, 'agent'), readdirSync(pool(base, 'agent'))[0]), 'utf8').trim().split('\n').length, 2)
     assert.equal(appended.length, 1)
 
     const full = createClientEvidenceStore({ baseDir: base, minFreeBytes: 10, fs: fsWith({ statfs: async () => ({ bavail: 0, bsize: 1 }) }), log: silent })
@@ -215,32 +215,6 @@ test('log sink: live-perf split by audience and build, unresolved returned; a fa
     const retry = fakeRes()
     await handler2({ body: { ...batch, deliveryId: 'd2' } }, retry)
     assert.notEqual(retry.body?.duplicate, true, 'the failed delivery was not acknowledged')
-  } finally { rmSync(base, { recursive: true, force: true }) }
-})
-
-test('records sent before identity loads survive confirmed-agent churn', async () => {
-  const base = mkdtempSync(join(tmpdir(), 'evidence-'))
-  try {
-    const store = createClientEvidenceStore({ baseDir: base, budgets: { human: 1e9, agent: 3000 }, minFreeBytes: 0, recentWriteMs: 0, fs: fsWith(), log: silent })
-    const windows = createClientProfileWindowHandler({ baseDir: base, evidenceStore: store,
-      resolveAudience: async ({ body }) => body.tab.startsWith('agent') ? 'agent' : null, log: silent })
-    const early = fakeRes()
-    await windows({ body: windowBody('before-identity', 0) }, early)
-    assert.equal(early.statusCode, 200)
-    const logs = createClientLogHandler({ clientLogFile: join(base, 'client.log'), append: async () => {},
-      evidenceStore: store, resolveAudience: async () => null, log: silent })
-    const logged = fakeRes()
-    await logs({ body: { ns: 'live-perf', data: { tabId: 'before-identity', viewer: { id: null } } } }, logged)
-    assert.equal(logged.statusCode, 200)
-    // Churn the real agent pool enough to evict its own oldest windows.
-    for (let m = 10; m < 40; m++) await windows({ body: windowBody(`agent${m}`, m, 20) }, fakeRes())
-    await store.settle()
-    assert.ok(store.snapshot().pools.agent.dropped > 0, 'control: agent eviction actually ran')
-    const humanFiles = readdirSync(pool(base, 'human'))
-    assert.ok(humanFiles.some(f => f.endsWith('-before-identity.cpuprofile')), 'the unidentified CPU window survives')
-    const liveFile = humanFiles.find(f => f.includes('-live-'))
-    assert.ok(liveFile, 'the unidentified live sample is in the human pool')
-    assert.match(readFileSync(join(pool(base, 'human'), liveFile), 'utf8'), /before-identity/)
   } finally { rmSync(base, { recursive: true, force: true }) }
 })
 

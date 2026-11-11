@@ -11,9 +11,9 @@ const MAX_ACKNOWLEDGED_BATCHES = 10_000
  * floor) or 500 before client.log is touched, so the client's retry of the same
  * delivery cannot duplicate lines in client.log.
  * `resolveAudience({ entry, req })` -> 'human' | 'agent' | null; null goes to
- * `unknownAudience` ('human' by default, preserving records sent before identity loads).
+ * `unknownAudience` ('agent' by default, so it can never evict human records).
  */
-export function createClientLogHandler({ clientLogFile, recordLivePerfEntry = () => {}, recordKatexError = () => {}, recordRuntimeError = () => {}, append = null, evidenceStore = null, resolveAudience = null, unknownAudience = 'human', log = console }) {
+export function createClientLogHandler({ clientLogFile, recordLivePerfEntry = () => {}, recordKatexError = () => {}, recordRuntimeError = () => {}, append = null, evidenceStore = null, resolveAudience = null, unknownAudience = 'agent', log = console }) {
   let unresolved = 0
   const acknowledgedBatches = new Set()
   // Nothing rotated this file and it reached 955 MB on his disk. Rotation, not
