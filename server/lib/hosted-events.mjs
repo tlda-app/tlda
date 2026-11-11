@@ -153,6 +153,12 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
           || (account && holders.find(value => value.ownerControlledLabel && value.accountHash === account))
           || holders.find(value => value.ownerControlledLabel && value.openaiCloud.sessionHash === fingerprint && (!account || value.accountHash === account))
           || null
+        // A dead or revoked label never keeps its account: the store moves the
+        // account to a fresh label instead of leaving the caller locked out.
+        if (conversation?.ownerControlledLabel && account && conversation.accountHash === account && !await allowed(conversation)) {
+          conversation.accountHash = null
+          conversation = null
+        }
       }
       // The bearer authorizes the owner, NOT the asserted selector. Enrollment
       // creates an explicitly unverified owner-controlled label with no extra scope.
@@ -164,6 +170,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
         const recipientId = `fleet:chatgpt-${labelDigest.slice(0, 24)}`
         const enrolled = await fleetStore.resolveHostedOwnerLabel({ namespace: config.namespace,
           owner: labelTemplate.openaiCloud.owner, selectorHash: fingerprint, accountHash: account, recipientId,
+          recipientFor: selector => `fleet:chatgpt-${digest(JSON.stringify([config.namespace, labelTemplate.openaiCloud.owner, selector])).slice(0, 24)}`,
           template: labelTemplate, maxMembers: enrollment.maxMembers ?? 50 })
         if (enrolled) {
           const hostedThreadId = `owner-label-${labelDigest}`

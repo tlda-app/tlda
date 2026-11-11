@@ -571,3 +571,43 @@ test('an account moves to an older label: dry run, apply, then restart', async t
   assert.equal((await f.store.getAgent(current.recipient_id)).dead, false)
   assert.equal(f.store.hostedOwnerLabelActive(current.recipient_id), true)
 })
+
+test('a dead or revoked label never locks its account out', async t => {
+  const f = await setup(t, c => { enableLabels(c); c.ownerLabelEnrollment.maxMembers = 10 })
+  const bind = async (conversation, subject) => {
+    const result = await f.call('hosted_binding', {}, { conversation, subject })
+    assert.equal(result.status, 200, JSON.stringify(result.body))
+    return result.body.result.structuredContent
+  }
+  const dot = await bind('dot-conversation', 'skip-account')
+  await f.store.upsertAgent({ id: dot.recipient_id, dead: true })
+
+  // From the dead label's own conversation, whose selector death tombstoned:
+  // a fresh label holds the account, and the dead one stays exactly as it was.
+  const fresh = await bind('dot-conversation', 'skip-account')
+  assert.notEqual(fresh.recipient_id, dot.recipient_id)
+  assert.equal(fresh.account_fingerprint, hash('skip-account'))
+  assert.equal((await f.store.getAgent(dot.recipient_id)).dead, true)
+  assert.equal(f.store.hostedOwnerLabelActive(dot.recipient_id), false)
+  // Every other conversation of the account reaches the fresh label.
+  assert.equal((await bind('another-conversation', 'skip-account')).recipient_id, fresh.recipient_id)
+
+  // Killing that one too, from a new conversation: another fresh label.
+  await f.store.upsertAgent({ id: fresh.recipient_id, dead: true })
+  const third = await bind('third-conversation', 'skip-account')
+  assert.notEqual(third.recipient_id, fresh.recipient_id)
+  assert.equal((await bind('dot-conversation', 'skip-account')).recipient_id, third.recipient_id)
+
+  // Counterfactual: without an account, a dead conversation stays refused.
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'dot-conversation' })).status, 403)
+
+  // A restarted server rebuilds the fresh labels from the store and reaches the live one.
+  const restarted = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment, post: f.post })
+  await restarted.rehydrate()
+  for (const id of [fresh.recipient_id, dot.recipient_id]) assert.equal(restarted.configured(id), false, id)
+  assert.equal(restarted.configured(third.recipient_id), true)
+  const selected = await restarted.resolveRequest(await restarted.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN), null, 'tools/call',
+    { _meta: { 'openai/session': 'dot-conversation', 'openai/subject': 'skip-account' } })
+  assert.equal(selected.binding.recipientId, third.recipient_id)
+  assert.equal(selected.binding.hostedThreadId, third.hosted_thread_id)
+})

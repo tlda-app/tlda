@@ -3379,7 +3379,12 @@ export class FleetStore {
   // conversation of one account reaches one recipient. A conversation's own
   // row without an account takes this one; a row already holding another
   // account refuses. Without an account, the conversation selects as before.
-  resolveHostedOwnerLabel({ namespace, owner, selectorHash, accountHash = null, recipientId, template, maxMembers }) {
+  // An account whose label is dead or revoked is never locked out: the dead
+  // label stays as it is, and the account moves to a fresh label. When the
+  // call comes from the dead label's own (tombstoned) conversation, the fresh
+  // label's selector is derived from that conversation and the dead recipient,
+  // through recipientFor, so its recipient id stays reproducible on restart.
+  resolveHostedOwnerLabel({ namespace, owner, selectorHash, accountHash = null, recipientId, recipientFor = null, template, maxMembers }) {
     return this.db.transaction(() => {
       const usable = row => {
         const agent = this.getAgent(row.recipient_id);
@@ -3387,10 +3392,16 @@ export class FleetStore {
       };
       if (accountHash) {
         const account = this.db.prepare('SELECT * FROM hosted_owner_labels WHERE namespace = ? AND owner = ? AND account_hash = ?').get(namespace, owner, accountHash);
-        if (account) return usable(account) ? account.recipient_id : null;
+        if (account && usable(account)) return account.recipient_id;
+        if (account) this.db.prepare('UPDATE hosted_owner_labels SET account_hash = NULL WHERE recipient_id = ?').run(account.recipient_id);
       }
-      const prior = this.db.prepare('SELECT * FROM hosted_owner_labels WHERE namespace = ? AND owner = ? AND selector_hash = ?').get(namespace, owner, selectorHash);
+      let prior = this.db.prepare('SELECT * FROM hosted_owner_labels WHERE namespace = ? AND owner = ? AND selector_hash = ?').get(namespace, owner, selectorHash);
       const templateJson = JSON.stringify(template);
+      while (prior && !usable(prior) && accountHash && recipientFor) {
+        selectorHash = crypto.createHash('sha256').update(JSON.stringify([selectorHash, prior.recipient_id])).digest('hex');
+        recipientId = recipientFor(selectorHash);
+        prior = this.db.prepare('SELECT * FROM hosted_owner_labels WHERE namespace = ? AND owner = ? AND selector_hash = ?').get(namespace, owner, selectorHash);
+      }
       if (prior) {
         if (!usable(prior)) return null;
         if (accountHash && prior.account_hash && prior.account_hash !== accountHash) return null;

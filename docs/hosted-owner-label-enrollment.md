@@ -54,8 +54,11 @@ selects by conversation as before. `hosted_binding` reports
 A label enrolled before accounts were recorded adopts the account of its own
 conversation's next call that carries one. A conversation already tied to one
 account cannot be claimed by another (`owner-label-conflict`). One account holds
-at most one label; while that label is revoked or dead, the account is refused
-rather than given a fresh label.
+at most one label. An account is never locked out by its label's death or
+revocation: the dead label stays as it is, and the account's next call enrolls a
+fresh label and moves the account to it, including from the dead label's own,
+tombstoned, conversation. Without an account, a tombstoned conversation stays
+refused.
 
 To move an account to another live label of the same owner and template, after
 its current label has recorded it:
