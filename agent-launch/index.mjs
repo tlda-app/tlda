@@ -1,5 +1,5 @@
 import { SpawnLibrarian } from '../shared/spawn-librarian.ts'
-import { activeEnvName, newLocalAgentId, repoRoot, resolveDnsAlias, resolveSpawnCwd, sanitizeSessionName } from './identity.mjs'
+import { activeEnvName, mintSessionName, newLocalAgentId, repoRoot, resolveDnsAlias, resolveSpawnCwd, sanitizeSessionName } from './identity.mjs'
 import { botLaunchFromDeclaration } from '../shared/bot-declaration.mjs'
 import { readDaemonConfigForCwd, withDaemonModelAliases } from './permission-ledger.mjs'
 import { createLocalAgentLedger } from './local-agent-ledger.mjs'
@@ -477,7 +477,7 @@ export async function launchMintProcess(params) {
   applyNormalizedOptions(params, modelSpec)
   const modelResolved = resolveLaunchModel(adapter, params.model, config, { modelSpec, requestedKind })
   const model = modelResolved.model
-  const requestedTmuxSession = params.tmuxSession || params.tmux_session || `fleet-${sanitizeSessionName(name)}`
+  const requestedTmuxSession = params.tmuxSession || params.tmux_session || mintSessionName(name, params.mintId)
   const tmuxSession = params.exactTmuxSession
     ? requestedTmuxSession
     : await (params._deps?.uniqueSessionName || uniqueSessionName)(requestedTmuxSession, { tmuxSocket: params.tmuxSocket })
@@ -1085,7 +1085,7 @@ async function spawnRespawn(params) {
   if (!adapter) throw new SpawnError('launch-failed', `unknown spawn harness: ${requestedKind}`, { kind: requestedKind })
   const modelResolved = resolveLaunchModel(adapter, rawModel, config, { modelSpec, requestedKind })
   const model = modelResolved.model
-  const tmuxSession = localProcess.tmuxName || `fleet-${sanitizeSessionName(friendlyName)}`
+  const tmuxSession = localProcess.tmuxName || mintSessionName(friendlyName, facts.mintId)
   const agent = {
     id: fleetId,
     friendly_name: friendlyName,

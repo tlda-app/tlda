@@ -138,7 +138,7 @@ import { createAgentLauncher } from '../agent-launch/agent-launch.mjs'
 import { evictNoticeFor } from '../daemon/evict-notice.mjs'
 import { launchMintProcess } from '../agent-launch/index.mjs'
 import { listRuntimeSessionNames, listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateOwnedTmuxPane, terminateTmuxSession } from '../agent-launch/tmux.mjs'
-import { repoRoot, sanitizeSessionName } from '../agent-launch/identity.mjs'
+import { mintSessionName, repoRoot } from '../agent-launch/identity.mjs'
 import { resolvePartialMintRuntime } from '../daemon/partial-mint-runtime-recovery.mjs'
 import { resolvePartialMintPermissionAuthority } from '../daemon/partial-mint-permission-authority.mjs'
 import { markAgentDead, wsMintShell } from '../agent-launch/register.mjs'
@@ -1636,7 +1636,18 @@ async function bindMintSeatAndPublishRoute(facts, processFact, createdSource) {
 async function mintProcessAlive(facts) {
   const tmuxSession = facts?.processState?.tmux_session
   if (!tmuxSession) return false
+  // A session the ledger binds to other identities and not to this one holds
+  // their process, not this mint's. A wake that read it as alive answered
+  // "already awake" for an agent with no process.
+  if (sessionBoundOnlyToOthers(tmuxSession, facts.fleetId)) return false
   return (await sessionRuntimeState(tmuxSession, { tmuxSocket: TMUX_SOCKET })).runtime
+}
+
+function sessionBoundOnlyToOthers(tmuxSession, fleetId) {
+  if (!fleetId) return false
+  const owners = permissionLedger.listProcessBindingSummaries()
+    .filter(row => row.tmuxSession === tmuxSession && row.daemonKey === `${MACHINE_ID}:${ACTIVE_ENV}`)
+  return owners.length > 0 && !owners.some(row => row.id === fleetId)
 }
 
 // The same probe, but reporting whether it managed to look. `mintProcessAlive`
@@ -1778,7 +1789,7 @@ function partialMintCandidateSessions(facts) {
     for (const row of permissionLedger.listProcessBindings()) {
       if (row.friendlyName === facts.friendlyName) add(row.tmuxSession, 'ledger-friendly-name', row)
     }
-    add(`fleet-${sanitizeSessionName(facts.friendlyName)}`, 'launch-recipe-session')
+    add(mintSessionName(facts.friendlyName, facts.mintId), 'launch-recipe-session')
   }
   return candidates
 }

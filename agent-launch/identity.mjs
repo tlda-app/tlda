@@ -20,6 +20,17 @@ export function sanitizeSessionName(name) {
   return safe || 'agent'
 }
 
+// A minted agent's tmux session. The mint id makes it unique by construction:
+// a session named only for the friendly name was shared by every identity that
+// ever held that name, so one process read as all of them alive, a kill of one
+// ended another, and a wake collided with whoever held the name now. Wake
+// derives the same name from the same mint, so it resumes where it launched.
+export function mintSessionName(name, mintId) {
+  const base = `fleet-${sanitizeSessionName(name)}`
+  const suffix = String(mintId || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 8)
+  return suffix ? `${base}-${suffix}` : base
+}
+
 export function newFleetId() {
   return `fleet:${randomUUID().replace(/-/g, '').slice(0, 8)}`
 }
