@@ -1,8 +1,9 @@
 #!/bin/bash
 # Turns a Claude cloud environment into a tlda worker environment. Run it from
 # the environment's setup script, which is cached, so this runs once per cache
-# build rather than per session. Writes user-scope Claude Code configuration
-# only; nothing in it holds a secret. See docs/claude-cloud-workers.md.
+# build rather than per session. Writes user-scope Claude Code configuration,
+# and the tlda MCP server at local scope for this repository; nothing in it
+# holds a secret. See docs/claude-cloud-workers.md.
 #
 #   bash scripts/claude-cloud-worker/setup.sh
 set -euo pipefail
@@ -44,12 +45,22 @@ EOF
 # and joins the fleet as an ordinary agent under the session's own id.
 # Only its proxy is fixed here: it talks to the tailnet
 # server alone, through tailscaled, not through the sandbox's egress proxy.
-claude mcp remove tlda --scope user >/dev/null 2>&1 || true
-claude mcp add tlda --scope user \
-  -e NODE_USE_ENV_PROXY=1 \
-  -e HTTPS_PROXY="$PROXY" -e https_proxy="$PROXY" \
-  -e HTTP_PROXY="$PROXY" -e http_proxy="$PROXY" \
-  -e NO_PROXY=localhost,127.0.0.1 -e no_proxy=localhost,127.0.0.1 \
+TLDA_MCP=(
+  -e NODE_USE_ENV_PROXY=1
+  -e HTTPS_PROXY="$PROXY" -e https_proxy="$PROXY"
+  -e HTTP_PROXY="$PROXY" -e http_proxy="$PROXY"
+  -e NO_PROXY=localhost,127.0.0.1 -e no_proxy=localhost,127.0.0.1
   -- "$(command -v node)" "$REPO/scripts/claude-cloud-worker/join.mjs"
+)
+claude mcp remove tlda --scope user >/dev/null 2>&1 || true
+claude mcp add tlda --scope user "${TLDA_MCP[@]}"
+# The repository's .mcp.json declares its own `tlda` server for local work,
+# `tlda mcp` from the installed CLI. In a session whose project is this
+# repository, that project entry shadows the user-scope one, and the cloud has
+# no `tlda` CLI: from 2026-10-26, when .mcp.json became a real file, the server
+# failed with "Executable not found in $PATH" and launched sessions never
+# joined (seen 2026-11-11). Local scope outranks project scope, so the worker's
+# server is also registered there for the repository.
+(cd "$REPO" && { claude mcp remove tlda --scope local >/dev/null 2>&1 || true; } && claude mcp add tlda --scope local "${TLDA_MCP[@]}")
 
 echo "tlda cloud worker: SessionStart hook at $HOOK; MCP server 'tlda' runs $REPO/scripts/claude-cloud-worker/join.mjs"

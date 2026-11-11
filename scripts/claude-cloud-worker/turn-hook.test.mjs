@@ -61,7 +61,8 @@ test('actual setup installs user hooks once and preserves unrelated settings', t
   mkdirSync(join(home, '.claude')); mkdirSync(join(home, 'bin'))
   const original = { keep: { value: true }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'existing-hook' }] }] } }
   const settings = join(home, '.claude/settings.json'); writeFileSync(settings, JSON.stringify(original))
-  writeFileSync(join(home, 'bin/claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  // The stand-in claude records each call and the directory it ran in.
+  writeFileSync(join(home, 'bin/claude'), `#!/bin/sh\nprintf '%s\\t%s\\n' "$PWD" "$*" >> "${join(home, 'claude-calls.log')}"\nexit 0\n`, { mode: 0o755 })
   // setup.sh installs dependencies in the checkout it lives in, which is right
   // in a cloud container and destructive here: `npm ci` empties node_modules,
   // and a worktree's node_modules is often a link to the canonical checkout's.
@@ -71,6 +72,17 @@ test('actual setup installs user hooks once and preserves unrelated settings', t
     const run = spawnSync('bash', ['scripts/claude-cloud-worker/setup.sh'], { env: { ...process.env, HOME: home, PATH: join(home, 'bin') + ':' + process.env.PATH }, encoding: 'utf8' })
     assert.equal(run.status, 0, run.stderr)
   }
+  // The tlda MCP server is registered at user scope and, inside the
+  // repository, at local scope, which outranks the repository's own .mcp.json.
+  const repo = resolve('.')
+  const adds = readFileSync(join(home, 'claude-calls.log'), 'utf8').trim().split('\n')
+    .map(line => line.split('\t')).filter(([, args]) => args.startsWith('mcp add tlda'))
+  assert.equal(adds.length, 4, 'two runs, two registrations each')
+  for (const [cwd, args] of adds) assert.match(args, /join\.mjs$/)
+  assert.ok(adds.some(([, args]) => args.startsWith('mcp add tlda --scope user')))
+  const local = adds.filter(([, args]) => args.startsWith('mcp add tlda --scope local'))
+  assert.equal(local.length, 2)
+  for (const [cwd] of local) assert.equal(cwd, repo, 'local scope is written for the repository')
   const installed = JSON.parse(readFileSync(settings, 'utf8'))
   assert.deepEqual(installed.keep, original.keep)
   assert.deepEqual(installed.hooks.Stop[0], original.hooks.Stop[0])
