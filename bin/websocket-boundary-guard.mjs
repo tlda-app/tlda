@@ -468,19 +468,43 @@ function stripCommentsAndStrings(src) {
   // comment containing "new WebSocket", and matching it would put a phantom
   // site in the baseline. Replaces removed spans with spaces so line numbers
   // survive.
+  //
+  // A regex literal is its own state: `replace(/["']/g, '')` read as code opens
+  // a string at the quote, and everything after it -- sockets included --
+  // vanished. A `/` starts a regex where an operand is expected, which is after
+  // an operator, an opening bracket or a keyword, never after an operand.
   let out = ''
   let i = 0
   const n = src.length
   let state = 'code'
   let quote = ''
+  let inClass = false
+  const regexMayStart = () => {
+    let k = out.length - 1
+    while (k >= 0 && /\s/.test(out[k])) k--
+    if (k < 0) return true
+    if ('(,=:[!&|?{};+-*%<>~^'.includes(out[k])) return true
+    return /\b(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/.test(out.slice(Math.max(0, k - 11), k + 1))
+  }
   while (i < n) {
     const c = src[i]
     const next = src[i + 1]
     if (state === 'code') {
       if (c === '/' && next === '/') { state = 'line'; out += '  '; i += 2; continue }
       if (c === '/' && next === '*') { state = 'block'; out += '  '; i += 2; continue }
+      if (c === '/' && regexMayStart()) { state = 'regex'; inClass = false; out += ' '; i++; continue }
       if (c === '"' || c === "'" || c === '`') { state = 'string'; quote = c; out += ' '; i++; continue }
       out += c; i++; continue
+    }
+    if (state === 'regex') {
+      // A regex literal cannot span a line; a newline means the `/` was
+      // division after all, so resume reading code there.
+      if (c === '\n') { state = 'code'; out += c; i++; continue }
+      if (c === '\\') { out += '  '; i += 2; continue }
+      if (c === '[') inClass = true
+      else if (c === ']') inClass = false
+      else if (c === '/' && !inClass) { state = 'code'; out += 'r'; i++; continue }
+      out += ' '; i++; continue
     }
     if (state === 'line') {
       if (c === '\n') { state = 'code'; out += c; i++; continue }
