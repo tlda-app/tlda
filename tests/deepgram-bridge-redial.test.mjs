@@ -44,7 +44,11 @@ async function bridge(mode) {
   await writeFile(hook, `import { registerHooks } from 'node:module';
     registerHooks({resolve(s,c,next){return s==='@deepgram/sdk'
       ? {url:${JSON.stringify('data:text/javascript,' + encodeURIComponent(mockSdk(mode)))},shortCircuit:true} : next(s,c)}});`)
-  const child = spawn(process.execPath, ['--import', hook, 'bin/deepgram-runtime/deepgram-sdk-bridge.mjs', '--host', '127.0.0.1', '--port', String(port), '--key', 'synthetic-test-key'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  // HOME points at the temp dir so the bridge serves plain ws, not the machine's TLS
+  // (~/.config/tlda/localhost+2.pem exists on the Mini, and a ws:// client never
+  // completes a handshake against a TLS listener).
+  const child = spawn(process.execPath, ['--import', hook, 'bin/deepgram-runtime/deepgram-sdk-bridge.mjs', '--host', '127.0.0.1', '--port', String(port), '--key', 'synthetic-test-key'],
+    { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: dir } })
   let log = ''
   child.stdout.on('data', b => { log += b })
   child.stderr.on('data', b => { log += b })
