@@ -22,6 +22,9 @@ The template must already be an explicit OpenAI binding for the approved owner.
 No token value is accepted here: each label inherits that binding's owner,
 `tokenEnv` reference, document/fleet read permissions and chat destination scope
 exactly. `maxMembers` defaults to 50 and accepts integers from 1 through 10000.
+The cap is a backstop against runaway enrollment, not a working limit: one
+person's ChatGPT should hold one label, and a deployment that approaches its
+cap is enrolling labels it should not.
 The owner is not chosen by request content. Other owners cannot enroll through
 this policy. Missing/invalid bearer, malformed selector, conflicting explicit
 thread, inactive template or exhausted cap fails closed.
