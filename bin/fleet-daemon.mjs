@@ -56,7 +56,7 @@ import { retiredRefusal } from '../daemon/retired-refusal.mjs'
 import { recordWakeClaudeCenter, resolveWakeClaudeCenter } from '../daemon/wake-center.mjs'
 import { createRestart } from '../daemon/restart-core.mjs'
 import { WebSocket } from 'ws'
-import { describeDropped } from '../shared/dropped-documents.mjs'
+import { describeDropped, reportableDropped } from '../shared/dropped-documents.mjs'
 import { createDaemonBrokerTransport } from '../daemon/broker-transport.mjs'
 import { createTransportProgress } from '../daemon/transport-progress.mjs'
 import { redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
@@ -731,9 +731,12 @@ const sourceSync = createGitSyncManager({
   // not raise the per-document sync-error sentinel — nothing is broken, a file
   // is simply not in the project.
   onDocumentsDropped: ({ project, dropped }) => {
-    const message = describeDropped(dropped)
-    log.warn(`${project}: ${message}`)
-    sendMsg({ type: 'daemon-warning', project, warning: 'document-not-in-revision', message, dropped })
+    log.warn(`${project}: ${describeDropped(dropped)}`)
+    // Only an author's edit left out is news; a file no root reaches is
+    // outside the project by design and stays in this log.
+    const reportable = reportableDropped(dropped)
+    if (!reportable.length) return
+    sendMsg({ type: 'daemon-warning', project, warning: 'document-not-in-revision', message: describeDropped(reportable), dropped: reportable })
   },
   // A REFUSED settle, said where a person is. Same path and the same reasoning
   // as the callback above: the watcher has no command output to report into,
