@@ -9,12 +9,13 @@
  * R chunks start folded: in a deck, more than half the source can be chunk
  * code that never appears on a slide.
  */
-import { EditorState, type Extension } from '@codemirror/state'
+import { type Extension } from '@codemirror/state'
 import { Decoration, EditorView, MatchDecorator, ViewPlugin, keymap, type DecorationSet, type ViewUpdate } from '@codemirror/view'
-import { LanguageDescription, LanguageSupport, StreamLanguage, bracketMatching, ensureSyntaxTree, foldEffect, foldGutter, foldKeymap, foldService } from '@codemirror/language'
+import { LanguageDescription, LanguageSupport, StreamLanguage, bracketMatching, foldEffect, foldGutter, foldKeymap, foldService } from '@codemirror/language'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
 import { deckPageRoutes, deckSlides } from '../sourceSlideHover'
+import { rChunkRanges } from './source-editor-chunks'
 
 // legacy-modes types its parsers against @codemirror/streamparser; the parser
 // objects are the ones StreamLanguage takes.
@@ -117,23 +118,6 @@ export function quartoEditing(): Extension {
     bracketMatching(),
     quartoTheme,
   ]
-}
-
-/** The R chunks' bodies, from the line after the opening fence to the closing fence. */
-export function rChunkRanges(state: EditorState): Array<{ from: number; to: number }> {
-  const tree = ensureSyntaxTree(state, state.doc.length, 200)
-  const ranges: Array<{ from: number; to: number }> = []
-  if (!tree) return ranges
-  tree.iterate({
-    enter(node) {
-      if (node.name !== 'FencedCode') return
-      const first = state.doc.lineAt(node.from)
-      if (!/^\s*(`{3,}|~{3,})\s*\{?r[\s,}]/i.test(first.text + ' ')) return false
-      if (node.to > first.to) ranges.push({ from: first.to, to: node.to })
-      return false
-    },
-  })
-  return ranges
 }
 
 /** Fold every R chunk. Run once when a file opens. */
