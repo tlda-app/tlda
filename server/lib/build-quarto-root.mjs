@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 import { streamChildOutput, childFailureDetail } from './child-output.mjs'
 import { DECK_PROFILE, SUPPLEMENTAL_PROFILE, qmdDeckRenderRoots, qmdSupplementalRenderRoots } from '../../shared/qmd-deck-roots.mjs'
 import { prepareWalkthroughRender, finishDeckWorkflowOutput } from './deck-workflow-output.mjs'
+import { prepareRenvEnvironment } from './build-renv.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -130,6 +131,7 @@ export async function compileQuartoRoot({
     throw new Error(`[quarto] ${root}: withholdSolutions must be boolean when supplied`)
   }
   const quarto = await quartoBinary()
+  const env = await prepareRenvEnvironment({ projectDir, name, log })
   // NO --log-level debug HERE, and the reason is worth keeping. It was added on
   // 2026-10-06 to make a silent theme-compile failure say why, and it did the
   // opposite: Quarto's debug narration -- version banner, binary searches,
@@ -151,7 +153,7 @@ export async function compileQuartoRoot({
   log(`[quarto] ${args.join(' ')}`)
   const startedAt = Date.now()
   const walkthrough = prepareWalkthroughRender(projectDir, root)
-  const running = execFileAsync(quarto, args, { cwd: projectDir, maxBuffer: 32 * 1024 * 1024 })
+  const running = execFileAsync(quarto, args, { cwd: projectDir, env, maxBuffer: 32 * 1024 * 1024 })
   // Streamed, not buffered: a render runs for minutes and a build that narrates
   // to a buffer nobody reads is indistinguishable from a stalled one.
   const detach = streamChildOutput(running.child, name)

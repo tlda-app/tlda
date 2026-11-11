@@ -1,0 +1,75 @@
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, statSync } from 'node:fs'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import lockfile from 'proper-lockfile'
+import { childFailureDetail, streamChildOutput } from './child-output.mjs'
+
+const execFileAsync = promisify(execFile)
+const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+
+// Build instances are disposable; a renv library keyed by their source path
+// is always cold. Keep the library beside the executor's other private caches.
+// A changed lockfile gets a separate library, so concurrent revisions never
+// restore over the packages a running render is using.
+export async function prepareRenvEnvironment({
+  projectDir, name, log = console.log, env = process.env,
+  cacheRoot = join(env.TLDA_BUILD_EXECUTOR_ROOT || join(homedir(), '.cache', 'tlda-build-executor'), 'renv-libraries'),
+  run = execFileAsync,
+}) {
+  let bytes
+  try { bytes = await readFile(join(projectDir, 'renv.lock')) } catch (error) {
+    if (error.code === 'ENOENT') return env
+    throw error
+  }
+  const manifest = JSON.parse(bytes)
+  const configured = env.QUARTO_R
+  const rscript = configured
+    ? (existsSync(configured) && statSync(configured).isFile() ? configured : join(configured, 'Rscript'))
+    : 'Rscript'
+  const probe = await run(rscript, ['--vanilla', '-e',
+    'cat(as.character(getRversion()), R.version$platform, R.home("bin"), sep="\\n")'], { env })
+  const [version, platform, bin] = probe.stdout.trim().split(/\r?\n/)
+  if (!version || !platform || !bin) throw new Error(`[renv] ${name}: ${rscript} returned an incomplete R identity`)
+  const required = manifest.R?.Version
+  if (required) {
+    const actualParts = version.split('.').map(Number)
+    const requiredParts = required.split('.').map(Number)
+    if (actualParts[0] !== requiredParts[0] || actualParts[1] !== requiredParts[1]
+      || (actualParts[2] || 0) < (requiredParts[2] || 0)) {
+      throw new Error(`[renv] ${name}: renv.lock records R ${required}, but ${rscript} is R ${version} (${platform}); packages were not restored with this incompatible runtime`)
+    }
+  }
+  const key = digest(bytes)
+  const library = join(cacheRoot, digest(name), key, digest(`${version}\n${platform}`))
+  const ready = join(library, '.tlda-restored')
+  const renderEnv = { ...env, QUARTO_R: bin, RENV_PATHS_LIBRARY: library }
+  await mkdir(library, { recursive: true })
+  const release = await lockfile.lock(library, { stale: 120000, update: 15000,
+    retries: { retries: 1800, minTimeout: 1000, maxTimeout: 2000 } })
+  try {
+    if (!existsSync(ready)) {
+      log(`[renv] ${name}: restoring lockfile ${key.slice(0, 12)} with R ${version}`)
+      const running = run(join(bin, 'Rscript'), ['--vanilla', '-e',
+        'if (file.exists("renv/activate.R")) source("renv/activate.R") else renv::load(project=getwd()); renv::restore(prompt=FALSE)'],
+      { cwd: projectDir, env: renderEnv, maxBuffer: 32 * 1024 * 1024 })
+      const detach = streamChildOutput(running.child, name)
+      try {
+        await running
+      } catch (error) {
+        throw new Error(`[renv] ${name}: restoring lockfile ${key.slice(0, 12)} with R ${version} ${childFailureDetail(error)}`, { cause: error })
+      } finally {
+        detach()
+      }
+      await writeFile(ready, `${key}\n`)
+    } else {
+      log(`[renv] ${name}: reusing lockfile ${key.slice(0, 12)} with R ${version}`)
+    }
+  } finally {
+    await release()
+  }
+  return renderEnv
+}
