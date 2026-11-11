@@ -77,12 +77,26 @@ function markdownApiFileLink(href) {
   return { url: raw, path: filePath }
 }
 
+// A reference with a URL is a real link: right-click gives the browser's link
+// menu (open in a new tab, copy the address, download) and the address is
+// real. Skip, 2026-11-11 (chat#10332347): "i want them as links with fking
+// working right click behavior"; 2026-10-23 (chat#9749564): references
+// "chipified and then ... not usable". Left-click is unchanged: the chat's
+// click handler keeps the open it always did and cancels the navigation.
+// Not draggable: the chat's own pointer drag carries a reference.
+function referenceTag(url) {
+  return url
+    ? { open: `<a href="${esc(url)}" draggable="false"`, close: '</a>' }
+    : { open: '<span', close: '</span>' }
+}
+
 function chipifyMarkdownApiFileLinks(html) {
   return String(html).replace(/<a\b([^>]*)\bhref="([^"]+)"([^>]*)>([\s\S]*?)<\/a>/gi, (match, before, href, after, labelHtml) => {
     const file = markdownApiFileLink(href)
     if (!file) return match
     const label = stripTags(labelHtml) || file.path.split('/').pop() || file.path
-    return `<span class="ref-chip ref-chip-doc" data-path="${esc(file.path)}" data-url="${esc(file.url)}"><span class="ref-chip-doc-icon">📄</span>${esc(label)}</span>`
+    const tag = referenceTag(file.url)
+    return `${tag.open} class="ref-chip ref-chip-doc" data-path="${esc(file.path)}" data-url="${esc(file.url)}"><span class="ref-chip-doc-icon">📄</span>${esc(label)}${tag.close}`
   })
 }
 
@@ -198,7 +212,7 @@ function attachmentTokenHtml(message, inlineAttachments, idx) {
     const pathAttr = ` data-path="${esc(projectRef?.path || att.path || '')}"`
     const titleAttr = projectRef ? ` title="Project version ${esc(projectRef.version)} for this message"` : ''
     return {
-      html: `<span class="ref-chip ref-chip-doc"${pathAttr}${urlAttr}${projectAttrs}${titleAttr}><span class="ref-chip-doc-icon">${icon}</span>${name}${projectVersionChipHtml(projectRef)}</span>`,
+      html: `${referenceTag(url).open} class="ref-chip ref-chip-doc"${pathAttr}${urlAttr}${projectAttrs}${titleAttr}><span class="ref-chip-doc-icon">${icon}</span>${name}${projectVersionChipHtml(projectRef)}${referenceTag(url).close}`,
       pending: false,
     }
   }
@@ -789,7 +803,8 @@ export function renderChatLine(m, ctx) {
       const icon = ext === 'pdf' ? '📕' : ext === 'md' ? '📄' : '📎'
       const pathAttr = a.path ? ` data-path="${esc(a.path)}"` : ''
       const titleAttr = label ? ` data-title="${esc(label)}"` : ''
-      return `<span class="ref-chip ref-chip-doc"${pathAttr} data-url="${esc(fileUrl)}"${titleAttr}><span class="ref-chip-doc-icon">${icon}</span>${esc(label)}</span>`
+      const tag = referenceTag(fileUrl)
+      return `${tag.open} class="ref-chip ref-chip-doc"${pathAttr} data-url="${esc(fileUrl)}"${titleAttr}><span class="ref-chip-doc-icon">${icon}</span>${esc(label)}${tag.close}`
     }
     const agentId = (a.source || '').split(':')[1] || ''
     const agentName = agentId ? agentLabel(agentId) : ''
@@ -920,7 +935,8 @@ export function renderChatLine(m, ctx) {
     // at send time; it is what actually opens. Path stays as the provenance label
     // and as the fallback for a message sent before uploads existed.
     const _urlAttr = _src.url ? ` data-url="${esc(String(_src.url))}"` : ''
-    sourceChipHtml = ` <span class="ref-chip ref-chip-doc src-chip" data-path="${esc(String(_src.file))}"${_urlAttr}${_sectionAttr} title="${_title}"><span class="ref-chip-doc-icon">📄</span>${_fileName}${_sectionHtml}</span>`
+    const _tag = referenceTag(_src.url ? String(_src.url) : '')
+    sourceChipHtml = ` ${_tag.open} class="ref-chip ref-chip-doc src-chip" data-path="${esc(String(_src.file))}"${_urlAttr}${_sectionAttr} title="${_title}"><span class="ref-chip-doc-icon">📄</span>${_fileName}${_sectionHtml}${_tag.close}`
   }
   // Amend version stepper (V{n} ◀▶) — present only on a message that's been
   // amended (folded by FleetChatShape, which sets m._amendStepper).

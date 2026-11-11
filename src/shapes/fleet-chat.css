@@ -3481,6 +3481,9 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
 .fleet-chat-shape .ref-chip {
   position: relative;
 }
+/* A reference with a URL is an <a>; it keeps the reference's own colour. */
+.fleet-chat-shape a.ref-chip { text-decoration: none; }
+.fleet-chat-shape a.ref-chip-doc { color: var(--text-bright, #c0c0d4); }
 .fleet-chat-shape .ref-chip:hover {
   background: rgba(147, 112, 219, 0.25);
   border-color: rgba(147, 112, 219, 0.4);

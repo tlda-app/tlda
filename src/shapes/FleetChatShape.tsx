@@ -7171,6 +7171,14 @@ function FleetChatInner({ shape }: { shape: any }) {
       handleDocLinkClick(e as any)
     }
     const onClick = (e: Event) => {
+      // A reference is a real link now (chat-render.mjs referenceTag), so a
+      // plain left-click must not also navigate: it keeps the open it always
+      // did. A modified click (new tab, download) is the browser's.
+      const mouse = e as MouseEvent
+      if ((e.target as Element | null)?.closest?.('a.ref-chip')) {
+        if (mouse.metaKey || mouse.ctrlKey || mouse.shiftKey || mouse.altKey || mouse.button !== 0) return
+        e.preventDefault()
+      }
       if (Date.now() < suppressNativeChipClickUntilRef.current) return
       if (e.timeStamp - lastTouchHandled < 700) return
       handleDocLinkClick(e as any)
