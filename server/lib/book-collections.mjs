@@ -26,7 +26,7 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { listProjects, outputDir, readProject, readQuartoConfigAtRevision, sourceLifecycleStore, indexedProjectLifecycleStatuses, getProjectsDir } from './project-store.mjs'
+import { listProjects, outputDir, liveProjectDir, readProject, readQuartoConfigAtRevision, sourceLifecycleStore, getProjectsDir } from './project-store.mjs'
 import { coalesceInflight } from '../../shared/inflight-coalesce.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { CONFIG_DIR, loadServerConfig } from '../../shared/config.mjs'
@@ -370,11 +370,16 @@ let collectionCache = null
 async function collectionInputs(primary) {
   const records = new Map((await listProjects()).map(project => [project.name, project]))
   const boundProjects = boundProjectSet()
-  const statuses = indexedProjectLifecycleStatuses()
   const ordered = [...records].sort(([a], [b]) => a.localeCompare(b))
   const key = JSON.stringify([
     getProjectsDir(), primary, ordered,
-    ordered.map(([name]) => [name, statuses.get(name)?.sourceRevision || null]),
+    // A project's accepted revision moves only by a write to its journal.
+    ordered.map(([name]) => {
+      try {
+        const s = statSync(join(liveProjectDir(name), '.source-lifecycle', 'operations.json'))
+        return [name, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs]
+      } catch { return [name, null] }
+    }),
     boundProjects ? [...boundProjects].sort() : null,
     ordered.map(([name]) => {
       try {

@@ -497,18 +497,6 @@ test('activation does not touch checkout, bindings, classroom, rooms, or submiss
   } finally { rmSync(f.root, { recursive: true, force: true }) }
 })
 
-test('post-activation index failure preserves the activated project', async () => {
-  const f = await fixture()
-  try {
-    await assert.rejects(importProjectPromotion({
-      artifact: f.artifact, sourceEnvironment: 'preview', name: 'course', revision: f.revision,
-      projectsRoot: f.destination, serialize: f.serialize,
-      onActivated: () => { throw new Error('index failed') },
-    }), /index failed/)
-    assert.equal(JSON.parse(readFileSync(join(f.destination, 'course', 'project.json'), 'utf8')).name, 'course')
-  } finally { rmSync(f.root, { recursive: true, force: true }) }
-})
-
 test('a crash before the single directory activation leaves no partial destination', async () => {
   const f = await fixture()
   try {

@@ -67,9 +67,9 @@ test('a build cancelled through killBuild leaves a disposition, not a pending re
   const lifecycle = await sourceLifecycleStore('paper')
   const r2 = lifecycle.listRevisionLifecycles('paper').find(entry => entry.sourceRevision === 'r2')
   assert.ok(r2, 'the revision has a lifecycle row')
-  assert.notEqual(r2.build.state, 'pending', 'a cancelled build must not be left claiming pending')
-  assert.equal(r2.build.state, 'cancelled')
-  assert.equal(projectRevisionStatus([r2]).status, 'cancelled', 'and it does not read building')
+  // The status reads the settled queue row; the journal is not rewritten.
+  assert.equal(r2.build.state, 'pending')
+  assert.equal(projectRevisionStatus([r2]).status, 'cancelled', 'a cancelled build does not read building')
 })
 
 test('a single revision cancelled through killRevision leaves a disposition', async t => {
@@ -85,12 +85,11 @@ test('a single revision cancelled through killRevision leaves a disposition', as
 
   const lifecycle = await sourceLifecycleStore('paper')
   const r2 = lifecycle.listRevisionLifecycles('paper').find(entry => entry.sourceRevision === 'r2')
-  assert.notEqual(r2.build.state, 'pending')
-  assert.equal(r2.build.state, 'cancelled')
-  // The reason is the point: a record saying only that it stopped leaves the
+  const status = projectRevisionStatus([r2])
+  assert.equal(status.status, 'cancelled')
+  // The reason is the point: a status saying only that it stopped leaves the
   // next reader where the four hours in `recordNotPublished`'s comment started.
-  assert.match(JSON.stringify(r2.build.result), /the author withdrew it/)
-  assert.equal(projectRevisionStatus([r2]).status, 'cancelled')
+  assert.match(JSON.stringify(status.build.result), /the author withdrew it/)
 })
 
 // The failed path already worked; asserted here so the restructure that closes

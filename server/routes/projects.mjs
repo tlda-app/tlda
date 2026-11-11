@@ -41,8 +41,6 @@ import {
   replaceSourceFilesAsync,
   sourceLifecycleStore,
   checkpointProjectPartWritebackOffloop,
-  indexedProjectLifecycleStatuses,
-  indexPromotedProject,
   liveProjectDir,
   serializeProjectStoreOperation,
 } from '../lib/project-store.mjs'
@@ -218,12 +216,14 @@ async function taskDocFleetSource(localFleetStore, { boundedTasksLimit = null } 
 router.use('/:name/history', requireRead, requireClassroomDocumentAccess, historyRoutes)
 
 // List all projects
+// Each status is read from its project's journal and the build queue when the
+// list is asked for (about 50 ms across 225 journals, measured on the iMac
+// 2026-11-11). The table that held a copy was wrong for every project on
+// testing: 77 rows for 225 projects, 76 of them `unknown`.
 export async function listProjectsWithLifecycleStatus() {
-  const lifecycleStatuses = indexedProjectLifecycleStatuses()
-  return (await listProjects()).map(project => {
-    const durableStatus = lifecycleStatuses.get(project.name) || {
-      status: 'unknown', phase: null, sourceRevision: null, acceptSeq: null,
-    }
+  return Promise.all((await listProjects()).map(async project => {
+    const durableStatus = projectRevisionStatus((await sourceLifecycleStore(project.name, { existingProject: project }))
+      .listRevisionLifecycles(project.name))
     return {
       ...project,
       buildStatus: durableStatus.status,
@@ -231,7 +231,7 @@ export async function listProjectsWithLifecycleStatus() {
       sourceRevision: durableStatus.sourceRevision,
       acceptSeq: durableStatus.acceptSeq,
     }
-  })
+  }))
 }
 
 /**
@@ -612,10 +612,6 @@ router.post('/:name/promote', requireOperatorWrite, async (req, res) => {
       revision,
       projectsRoot: getProjectsDir(),
       serialize: serializeProjectStoreOperation,
-      onActivated: async () => {
-        const lifecycle = await sourceLifecycleStore(req.params.name)
-        indexPromotedProject(req.params.name, lifecycle)
-      },
     })
     // The record of what was published, when, and from where — which nothing
     // wrote before, so nobody could ask when a project was last published.

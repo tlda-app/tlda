@@ -307,16 +307,16 @@ test('drain refuses a pending job that stopped being a descendant without starti
   await h.finishAll()
 })
 
-test('an admission-time refusal is reported as a disposition, not just a row', async () => {
+test('an admission-time refusal is its killed row: nothing starts and nothing else is recorded', async () => {
+  // The status reads the refusal from this row (projectRevisionStatus); a
+  // second record of it existed only to keep the revision from reading building.
   const h = harness({ slots: 1, draws: [0.1], heads: { paper: 'head' }, ancestors: { 'head>stale': false } })
   const row = await h.submit('stale', 'a')
   await h.flush()
   assert.equal(row.state, 'killed')
   assert.equal(row.terminal_reason, 'needs-rebase')
   assert.equal(h.started.length, 0)
-  const disposition = h.dispositions.find(x => x.revision === 'stale')
-  assert.equal(disposition.state, 'killed')
-  assert.equal(disposition.result.reason, 'needs-rebase')
+  assert.equal(h.dispositions.find(x => x.revision === 'stale'), undefined)
   await h.finishAll()
 })
 

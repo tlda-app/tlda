@@ -29,6 +29,10 @@ const { default: projectsRouter } = await import('../routes/projects.mjs')
 const { BuildQueueStore } = await import('./build-queue-store.mjs')
 const { closeProjectStore, createProject, initProjectStore, getProjectsDir, sourceLifecycleStore } = await import('./project-store.mjs')
 const { projectRevisionStatus } = await import('./source-lifecycle.mjs')
+// What a reconcile writes is the journal row; the status reads it through the
+// build queue, so it is not the instrument for "nothing was written".
+const storedBuildState = async (name, revision) => (await sourceLifecycleStore(name)).listRevisionLifecycles(name)
+  .find(row => row.sourceRevision === revision)?.build?.state
 
 const exec = promisify(execFile)
 
@@ -109,8 +113,7 @@ test('the real CLI plans, refuses an unrecorded apply, then restores and reports
   assert.match(dry.stdout, /1 of the inferred restorations IS a project's latest revision/)
   assert.match(dry.stdout, /paper r1 → built/)
   assert.match(dry.stdout, /Nothing was written\. Re-run with --apply/)
-  assert.equal((await (await fetch(`${url}/api/projects/paper/build/status`)).json()).status, 'building',
-    'the dry run left the stranded state exactly as it was')
+  assert.equal(await storedBuildState('paper', 'r1'), 'pending', 'the dry run left the stranded row exactly as it was')
 
   // 2. --apply without --evidence-dir is refused by the CLI, before any request.
   await assert.rejects(() => run(['--apply']), error => {
@@ -118,8 +121,7 @@ test('the real CLI plans, refuses an unrecorded apply, then restores and reports
     assert.equal(error.code, 1)
     return true
   })
-  assert.equal((await (await fetch(`${url}/api/projects/paper/build/status`)).json()).status, 'building',
-    'and the refusal wrote nothing')
+  assert.equal(await storedBuildState('paper', 'r1'), 'pending', 'and the refusal wrote nothing')
 
   // 3. The real run.
   const applied = await run(['--apply', '--evidence-dir', evidenceDir])

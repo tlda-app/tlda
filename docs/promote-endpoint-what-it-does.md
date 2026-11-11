@@ -148,5 +148,4 @@ not. Never exercised by any test or any run:
 - `requirePromotionExport` against a live request
 - `getServerUrl(<peer env>)` resolution on a deployed box
 - `validatePromotionSourceOrigin` against a real origin
-- `indexPromotedProject` via `onActivated`
 - HTTP transport, the content-type check, and the 300s timeout

@@ -477,7 +477,6 @@ export function createBuildQueue({
         store.removeTerminalRevision(project, revision)
         admittedRow = null
       }
-      let fastRefusal = null
       if (!admittedRow) {
         const fractionalPriority = random()
         if (!(fractionalPriority >= 0 && fractionalPriority < 1)) throw new Error('build queue random source must return a value in [0, 1)')
@@ -488,7 +487,6 @@ export function createBuildQueue({
           state: valid ? 'pending' : 'killed',
           reason: valid ? null : 'needs-rebase',
         }).row
-        if (!valid) fastRefusal = { reason: 'needs-rebase', stage: 'at-admission', head }
       }
       // BEFORE the thin and the drain below, which is the whole point of its
       // position: `drain()` can start a worker, and a worker that starts before
@@ -496,10 +494,6 @@ export function createBuildQueue({
       // whose declaration arrives microseconds later. Inside the serialized
       // transition, the snapshot is there before anything can read it.
       await recordAdmission(jobFromRow(admittedRow), { liveRoots })
-      // A refusal is a disposition too: without this the revision keeps the
-      // `pending` build phase the admission just wrote and reads `building`
-      // forever, for a build that was never going to run.
-      if (fastRefusal) await recordDisposition(jobFromRow(admittedRow), 'killed', fastRefusal)
       if (!['complete', 'failed', 'killed'].includes(admittedRow.state)) {
         await thinPending(project)
         await drain()

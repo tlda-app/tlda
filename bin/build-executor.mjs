@@ -27,11 +27,10 @@
  *
  * AN EXECUTOR HOLDS TWO PIECES OF DURABLE STATE, NOT ONE, and the second is
  * easy to miss because nothing here creates it deliberately. The worker is
- * started with `projectsDir: ROOT`, so `initProjectStore(ROOT)` constructs a
- * `ProjectLifecycleStatusIndex` — a sqlite database — at ROOT level, one level
- * ABOVE the per-project cache this comment names. Its authority is the server;
- * this copy is incidental to the build path rather than something the executor
- * needs.
+ * started with `projectsDir: ROOT`, so `initProjectStore(ROOT)` opens the
+ * project-files sqlite database beside ROOT, one level ABOVE the per-project
+ * cache this comment names. Its authority is the server; this copy is
+ * incidental to the build path rather than something the executor needs.
  *
  * **So the cold-start test deletes ROOT, not `<root>/<project>`.** Deleting only
  * the named cache would leave that index in place and prove a cold start that

@@ -44,7 +44,6 @@ export function resolveScopeHeads(scopeHeadsFromJob, lifecycles, sourceRevision,
 }
 
 export { projectRevisionStatus } from './project-revision-status.mjs'
-import { projectRevisionStatus } from './project-revision-status.mjs'
 
 function initBare(gitDir) {
   return new Promise((resolve, reject) => {
@@ -81,7 +80,7 @@ function stableValue(value) {
   return value
 }
 
-export function createSourceLifecycleStore({ root, project = 'project', onStatusChange = null }) {
+export function createSourceLifecycleStore({ root, project = 'project' }) {
   const gitDir = join(root, 'git')
   const operationsPath = join(root, 'operations.json')
   let gitPromise = null
@@ -100,10 +99,6 @@ export function createSourceLifecycleStore({ root, project = 'project', onStatus
     if (!existsSync(operationsPath)) return { version: 1, revisionLifecycle: {} }
     const value = JSON.parse(readFileSync(operationsPath, 'utf8'))
     return { ...value, version: 1, revisionLifecycle: value.revisionLifecycle || {} }
-  }
-
-  function notifyStatus(value, name) {
-    onStatusChange?.(name, projectRevisionStatus(Object.values(value.revisionLifecycle || {})))
   }
 
   return {
@@ -209,7 +204,6 @@ export function createSourceLifecycleStore({ root, project = 'project', onStatus
         updatedAt: new Date().toISOString(),
       }
       atomicJson(operationsPath, value)
-      notifyStatus(value, name)
       return value.revisionLifecycle[sourceRevision]
     },
     recordRevisionAdmission(name, sourceRevision, acceptSeq, actor = null) {
@@ -233,7 +227,6 @@ export function createSourceLifecycleStore({ root, project = 'project', onStatus
           updatedAt,
         }
         atomicJson(operationsPath, value)
-        notifyStatus(value, name)
         return value.revisionLifecycle[sourceRevision]
       }
       if (existing) {
@@ -247,7 +240,6 @@ export function createSourceLifecycleStore({ root, project = 'project', onStatus
             updatedAt,
           }
           atomicJson(operationsPath, value)
-          notifyStatus(value, name)
           return value.revisionLifecycle[sourceRevision]
         }
         return existing
@@ -264,7 +256,6 @@ export function createSourceLifecycleStore({ root, project = 'project', onStatus
         updatedAt,
       }
       atomicJson(operationsPath, value)
-      notifyStatus(value, name)
       return value.revisionLifecycle[sourceRevision]
     },
     recordRevisionPhase(name, sourceRevision, phase, state, result = null) {
@@ -291,7 +282,6 @@ export function createSourceLifecycleStore({ root, project = 'project', onStatus
         updatedAt,
       }
       atomicJson(operationsPath, value)
-      notifyStatus(value, name)
       return value.revisionLifecycle[sourceRevision]
     },
   }

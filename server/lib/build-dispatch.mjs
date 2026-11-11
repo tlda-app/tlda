@@ -181,6 +181,7 @@ async function refreshPreviewCopy(name) {
   }
 }
 import { projectRevisionStatus, resolveScopeHeads } from './source-lifecycle.mjs'
+import { setBuildSubmissionReader } from './project-revision-status.mjs'
 import { planLifecycleReconciliation, summarizeReconciliation } from './lifecycle-reconciliation.mjs'
 import { reportBuildFailure } from './build-runner.mjs'
 import { emitBuildComplete } from './webhooks.mjs'
@@ -1676,6 +1677,8 @@ export function createDispatcherWithOptions(transport, options = {}) {
       return sink(...(message.a || []))
     },
   }, options)
+  // Every status this server reports reads a pending build through this queue.
+  setBuildSubmissionReader(id => queue.store.submission(id))
   return queue
 }
 
@@ -2025,136 +2028,14 @@ async function recordAdmission(job, { liveRoots = null } = {}) {
  * is what erased sibling failures. Legacy and scope rows keep the
  * whole-project record exactly as before.
  */
-/**
- * Write a terminal build phase for a revision that has none.
- *
- * The guard is the whole point: a worker's own `recordBuildResult` is the
- * authority on what a build did, and it distinguishes outcomes this cannot --
- * `not_required` from `built`, a real `build_failed` from the kill that
- * followed it. So a revision that already holds a settled phase keeps it, and
- * only one still sitting at the `pending` or `leased` its admission wrote is
- * written to. That makes this safe to call on any terminal disposition without
- * having to know whether the worker got its message out.
- *
- * Best-effort by the same reasoning as every other record on this path: it runs
- * from the queue's settle path, where throwing would abandon the rest of the
- * disposition and take `drain()` with it. A failure is reported beside the
- * thing it was describing rather than in place of it.
- */
-async function recordUnsettledBuildPhase(job, phase, result, what) {
-  if (!job.sourceRevision) return false
-  try {
-    const lifecycle = await sourceLifecycleStore(job.name)
-    const held = lifecycle.listRevisionLifecycles(job.name)
-      .find(row => row.sourceRevision === job.sourceRevision)
-    if (held && !['pending', 'leased'].includes(held.build?.state)) return false
-    // The admission first, because `recordRevisionPhase` refuses a revision it
-    // has never seen. Normally a no-op; it covers only the ordering gap.
-    lifecycle.recordRevisionAdmission(job.name, job.sourceRevision, job.acceptSeq)
-    lifecycle.recordRevisionPhase(job.name, job.sourceRevision, 'build', phase, result)
-    return true
-  } catch (e) {
-    console.error(`[build] could not record ${what} for ${job.name} at ${String(job.sourceRevision).slice(0, 12)}: ${e?.message || e}`)
-    return false
-  }
-}
-
 async function recordDisposition(job, state, result = null) {
-  // A stale refusal is RECORDED but never announced. `superseded` and
-  // `needs-rebase` both mean a newer revision replaced this build, so there is
-  // no failure to report — but without a terminal build phase the revision keeps
-  // the `pending` the admission wrote and reads `building` forever. The phase
-  // below is the record; buildStatus, sentinel and log are deliberately
-  // untouched (see the killed-guard test: a replaced build is not a broken one).
-  // `superseded` is the state because it is the word `projectRevisionStatus`
-  // reads; the queue's own reason rides in the result beside it.
-  if (state === 'killed' && ['superseded', 'needs-rebase'].includes(result?.reason)) {
-    if (job.sourceRevision) {
-      try {
-        const lifecycle = await sourceLifecycleStore(job.name)
-        lifecycle.recordRevisionAdmission(job.name, job.sourceRevision, job.acceptSeq)
-        lifecycle.recordRevisionPhase(job.name, job.sourceRevision, 'build', 'superseded', {
-          ok: false,
-          reason: result.reason === 'needs-rebase'
-            ? 'the project head is not an ancestor of this revision, so this build is behind what the project holds'
-            : 'a newer revision replaced this build while it was queued',
-          ...(result.stage ? { stage: result.stage } : {}),
-          ...(result.head ? { head: result.head } : {}),
-        })
-      } catch (e) {
-        // Best-effort bookkeeping: a failed phase write must not fail the
-        // disposition itself, which has already settled the queue row.
-        console.error(`[build] could not record stale refusal for ${job.name}: ${e?.message || e}`)
-      }
-    }
-    return
-  }
-  // EVERY OTHER KILL, whatever its reason. `superseded` and `needs-rebase`
-  // above are the two that mean "replaced"; `cancelled` is what `killBuild`
-  // writes for every pending row of a project and what `killRevision`
-  // defaults to, and any reason a future caller passes lands here too. All of
-  // them used to fall past this point and write nothing, so the revision kept
-  // the `pending` its admission wrote and read `building` for a build that
-  // will never run again — the exact consequence the comment above names.
-  //
-  // NOT AN ENUMERATION, deliberately. `9a5b58d07`, `5a39e699c` and
-  // `015da6de5` each closed one terminal path by adding the case that had just
-  // bitten someone, and each left the next one open. The condition here is the
-  // state, not the reason, so a reason nobody has written yet is covered the
-  // day it is.
-  //
-  // ONLY IF NOTHING ELSE RECORDED. A cancel can land on a running build whose
-  // worker already wrote its own outcome — a real `build_failed` must not be
-  // overwritten with `cancelled`, which would hide the failure behind the
-  // kill that followed it. So this fills silence and never replaces a record.
-  // `cancelled` is the state because it is a word `projectRevisionStatus`
-  // reads; the queue's own reason rides in the result beside it, because a
-  // record saying only that it stopped leaves the next reader nowhere.
-  if (state === 'killed') {
-    await recordUnsettledBuildPhase(job, 'cancelled', {
-      ok: false,
-      reason: result?.reason || result?.error || 'this build was stopped without a recorded reason',
-      ...(result?.stage ? { stage: result.stage } : {}),
-    }, 'cancellation')
-    return
-  }
-  // A completed build normally needs nothing further: the worker records its
-  // own result over `recordBuildResult`, and that record is the one that
-  // counts — it distinguishes `built` from `not_required`, which this cannot.
-  // One row is one full project build, and it advanced the head itself inside
-  // `publishBuildInstance`.
-  //
-  // The revision aggregator this replaces existed only to stitch per-document
-  // rows into a revision-level verdict, and it gated the head on EVERY
-  // document row completing — so one broken document held the project's base.
-  // There are no per-document rows.
-  //
-  // WHAT IS NEW is the case where that RPC never arrived: a worker killed
-  // between its render and its message leaves a `complete` row beside a
-  // `pending` revision, which reads `building` forever. `recordBuildResult`
-  // having landed is the normal case and is left strictly alone; only silence
-  // is filled, and the result says the phase was reconstructed from the
-  // settled row rather than reported by the build, because `built` is the best
-  // available reading of `complete` and not a measurement of what rendered.
-  if (state === 'complete') {
-    await recordUnsettledBuildPhase(job, 'built', {
-      ok: true,
-      reconstructedFrom: 'a settled complete queue row whose worker recorded no result',
-    }, 'silent completion')
-    return
-  }
-  if (state !== 'failed') {
-    // Unreachable from `settle`, which normalizes to these three. Recorded and
-    // said out loud rather than returned from silently: a fourth terminal
-    // state arriving here with no phase written is how this defect worked, and
-    // a `return` would reproduce it exactly.
-    console.error(`[build] ${job.name}: unrecognized terminal state ${JSON.stringify(state)}; recording it as cancelled rather than leaving the revision pending`)
-    await recordUnsettledBuildPhase(job, 'cancelled', {
-      ok: false,
-      reason: `the build queue settled this revision as ${JSON.stringify(state)}, a state this server does not recognize`,
-    }, 'unrecognized terminal state')
-    return
-  }
+  // A settled build that is not a failure records nothing here. Whether a
+  // revision is still building, and how a replaced, cancelled or silently
+  // completed build ended, is read from its queue row when the status is
+  // computed (projectRevisionStatus). Four records written here existed only to
+  // keep such a row from reading `building` forever, each added after a
+  // different terminal path had left one stuck.
+  if (state !== 'failed') return
   const reason = result?.error || result?.reason || 'build worker exited without recording a reason'
   const diagnostic = reasonWithStack(reason, result?.errorStack)
   // The admission is written first because `recordRevisionPhase` refuses a

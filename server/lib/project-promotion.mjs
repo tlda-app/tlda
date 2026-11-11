@@ -266,7 +266,7 @@ export async function exportProjectPromotion({ name, revision, sourceEnvironment
   })
 }
 
-export async function importProjectPromotion({ artifact, sourceEnvironment, name, revision, projectsRoot, serialize, onActivated = null, beforeActivation = null }) {
+export async function importProjectPromotion({ artifact, sourceEnvironment, name, revision, projectsRoot, serialize, beforeActivation = null }) {
   validatePromotionName(name)
   if (artifact?.version !== 1 || artifact.sourceEnvironment !== sourceEnvironment || artifact.name !== name || artifact.revision !== revision) throw new Error('trusted promotion identity mismatch')
   for (const key of Object.keys(artifact)) if (!ARTIFACT_KEYS.has(key)) throw new Error(`unexpected promotion artifact member: ${key}`)
@@ -281,7 +281,6 @@ export async function importProjectPromotion({ artifact, sourceEnvironment, name
     const destination = join(projectsRoot, name)
     if (existsSync(destination)) {
       if (await existingPromotionMatches(destination, artifact)) {
-        await onActivated?.()
         return { promoted: false, alreadyPromoted: true, revision }
       }
       throw new Error(`Project "${name}" already exists`)
@@ -322,7 +321,6 @@ export async function importProjectPromotion({ artifact, sourceEnvironment, name
       if (existsSync(destination)) throw new Error(`Project "${name}" already exists`)
       await rename(pending, destination)
       activated = true
-      await onActivated?.()
       return { promoted: true, alreadyPromoted: false, revision, tree }
     } catch (error) {
       await rm(pending, { recursive: true, force: true })
@@ -524,7 +522,7 @@ async function carryForwardUnstagedItems(destination, pending) {
   }
 }
 
-export async function importProjectPromotionStream({ stream, sourceEnvironment, name, revision, projectsRoot, serialize, onActivated = null, beforeActivation = null }) {
+export async function importProjectPromotionStream({ stream, sourceEnvironment, name, revision, projectsRoot, serialize, beforeActivation = null }) {
   validatePromotionName(name)
   if (!/^[0-9a-f]{40}$/i.test(revision || '')) throw new Error('exact source revision is required')
   return serialize(name, async () => {
@@ -600,7 +598,6 @@ export async function importProjectPromotionStream({ stream, sourceEnvironment, 
       if (republishing) {
         if (await promotedRevisionMatches({ destination, name, revision, header })) {
           await rm(pending, { recursive: true, force: true })
-          await onActivated?.()
           return { promoted: false, alreadyPromoted: true, revision, tree }
         }
         await carryForwardUnstagedItems(destination, pending)
@@ -637,7 +634,6 @@ export async function importProjectPromotionStream({ stream, sourceEnvironment, 
         activated = true
         await rm(aside, { recursive: true, force: true })
       }
-      await onActivated?.()
       return { promoted: true, alreadyPromoted: false, revision, tree }
     } catch (error) {
       if (!activated) await rm(pending, { recursive: true, force: true })
