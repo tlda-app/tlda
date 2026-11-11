@@ -4508,14 +4508,24 @@ const SLIDES_HEAD_SCRIPT = `
  */
 // Published pages are also opened directly. Gate every injected executable
 // before it changes that native page; ordinary server callers keep their path.
+// The gate publicationScript puts on every script it attaches to a publication.
+const PUBLICATION_GATE = 'if (new URLSearchParams(window.location.search).has("_tldaShape")) {'
+
 function publicationScript(script, publication) {
   if (!publication) return script
-  return script.replace('<script>', '<script>\nif (new URLSearchParams(window.location.search).has("_tldaShape")) {')
+  return script.replace('<script>', `<script>\n${PUBLICATION_GATE}`)
     .replace(/<\/script>\s*$/, '}\n</script>')
 }
 
-/** A normal publication already carries these scripts; do not attach them twice. */
+/**
+ * A normal publication already carries these scripts; do not attach them
+ * twice. A page published under an earlier version of the bridge carries that
+ * version's text, so it is recognised by how the bridge was attached (the
+ * publication block markers, or the publication gate), not by the current
+ * text: its own bridge stays the only one. Two would each step the deck.
+ */
 export function hasDocumentBridge(html) {
+  if (html.includes('<!--tlda-publication-body-->') || html.includes(PUBLICATION_GATE)) return true
   return [BRIDGE_SCRIPT, SLIDES_BRIDGE_SCRIPT].some(script =>
     html.includes(script) || html.includes(publicationScript(script, true)))
 }
