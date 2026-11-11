@@ -1,4 +1,5 @@
 import type { EditorState, StateEffect } from '@codemirror/state'
+import { Annotation } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { ensureSyntaxTree, foldEffect, foldable, foldedRanges, syntaxTree, unfoldEffect } from '@codemirror/language'
 import { rChunkRanges } from './source-editor-chunks'
@@ -57,12 +58,28 @@ function beforeDivFence(state: EditorState, range: { from: number; to: number })
   return range
 }
 
+/**
+ * A fold command's own scroll, marked where the fold is made. The fold moves
+ * the editor's scroll to keep the cursor line still; that scroll is the app
+ * changing the layout, not the reader scrolling, so the Follow scroll handler
+ * ignores exactly it. Like the camera marks in appCameraMoves this names one
+ * change rather than a time window: the handler consumes the mark on the
+ * first scroll it sees after the fold, and every later scroll is the
+ * reader's again.
+ */
+export const foldAppScroll = Annotation.define<boolean>()
+
 // Keep the cursor line where it is on screen through a fold change; when it
-// was off screen, centre it.
+// was off screen, centre it. Measured on the caret's own visual row: the
+// restore scrolls that same row, and on a wrapped line the block's top is
+// rows above it.
 function keepCursorLine(view: EditorView) {
   const head = view.state.selection.main.head
   const scroller = view.scrollDOM.getBoundingClientRect()
-  const offset = view.lineBlockAt(head).top + view.documentTop - scroller.top
+  const caret = view.coordsAtPos(head)
+  const offset = caret
+    ? caret.top - scroller.top
+    : view.lineBlockAt(head).top + view.documentTop - scroller.top
   return offset >= 0 && offset < scroller.height
     ? EditorView.scrollIntoView(head, { y: 'start', yMargin: offset })
     : EditorView.scrollIntoView(head, { y: 'center' })
@@ -74,7 +91,7 @@ function replaceFolds(view: EditorView, ranges: Array<{ from: number; to: number
   const head = view.state.selection.main.head
   // A fold holding the cursor stays open, so the line being edited stays shown.
   for (const range of ranges) if (!(head > range.from && head <= range.to)) effects.push(foldEffect.of(range))
-  view.dispatch({ effects: [...effects, keepCursorLine(view)] })
+  view.dispatch({ effects: [...effects, keepCursorLine(view)], annotations: foldAppScroll.of(true) })
 }
 
 /** Fold the whole source to a depth, replacing the folds it had. */

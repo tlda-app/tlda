@@ -24,7 +24,7 @@ import { yCollab } from 'y-codemirror.next'
 import { vim, getCM, Vim, CodeMirror as CM5 } from '@replit/codemirror-vim'
 import { latex } from 'codemirror-lang-latex'
 import { foldRChunks, quartoEditing } from './source-editor-quarto'
-import { foldToDepth, unfoldToFull } from './source-editor-fold'
+import { foldAppScroll, foldToDepth, unfoldToFull } from './source-editor-fold'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 
@@ -779,6 +779,11 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const sourceScrollUntilRef = useRef(0)
   const followedSlideRef = useRef<string | null>(null)
   const sourceScrollRafRef = useRef<number | null>(null)
+  // Fold commands observed, and the scroll events seen since. A fold's own
+  // scroll is the app's, not the reader's: the scroll handler consumes one
+  // mark per scroll event, never a window of them.
+  const foldCountRef = useRef(0)
+  const foldScrollSeenRef = useRef(0)
   const sourceDrivenPositionRef = useRef<string | null>(null)
   const [vimMode, setVimModeState] = useState('normal')
   const [status, setStatus] = useState<'loading' | 'ready' | 'dirty' | 'syncing' | 'synced' | 'error'>('loading')
@@ -1858,6 +1863,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             EditorView.lineWrapping,
             sourceEditorTheme,
 	            EditorView.updateListener.of((update) => {
+	              for (const tr of update.transactions) if (tr.annotation(foldAppScroll)) { foldCountRef.current++; break }
 	              if ((update.viewportChanged || update.selectionSet || update.docChanged) && motionRef.current === 'elastic') {
 	                noteEditorLines(update.view)
 	              }
@@ -2100,11 +2106,24 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const handleSourceScroll = (e: any) => {
     if (!followSource) return
     const view = cmViewRef.current
-    if (!view || e.target !== view.scrollDOM || Date.now() >= sourceScrollUntilRef.current) return
+    if (!view || e.target !== view.scrollDOM) return
+    // A fold command's own scroll is the app keeping the cursor line still,
+    // not the reader scrolling: ignore exactly it. Consumed even outside the
+    // wheel window, so the mark cannot linger into later scrolling.
+    if (foldCountRef.current !== foldScrollSeenRef.current) {
+      foldScrollSeenRef.current = foldCountRef.current
+      return
+    }
+    if (Date.now() >= sourceScrollUntilRef.current) return
     if (sourceScrollRafRef.current !== null) cancelAnimationFrame(sourceScrollRafRef.current)
+    const queuedFoldCount = foldCountRef.current
     sourceScrollRafRef.current = requestAnimationFrame(() => {
       sourceScrollRafRef.current = null
       if (getPref('source-editor-motion') !== 'follow') return
+      // A fold replaced the layout this scroll was read from; the centre line
+      // it would follow is gone. The fold's own scroll is ignored above, and
+      // a later user scroll follows normally.
+      if (foldCountRef.current !== queuedFoldCount) return
       const view = cmViewRef.current
       if (!view || statusRef.current === 'dirty' || statusRef.current === 'syncing') return
       const rect = view.scrollDOM.getBoundingClientRect()
