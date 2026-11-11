@@ -241,6 +241,52 @@ test('an unknown project is a 404', async () => {
   }
 })
 
+test('filed chat ranges open beside compiled documents', { concurrency: 2 }, async t => {
+  await Promise.all([
+    ['qmd', 'main.qmd', '# Existing deck\n'],
+    ['svg', 'main.tex', '\\documentclass{article}\\begin{document}Existing paper\\end{document}\n'],
+  ].map(([format, mainFile, source]) => t.test(`filed chat range in ${format}`, async t => {
+    const { readProject } = await import('../server/lib/project-store.mjs')
+    const { liveMarkdownColumnForPage } = await import('../server/lib/historical-markdown.mjs')
+    const name = `filed-range-${format}`
+    const originalRoots = [{ path: mainFile, format }]
+    createProject({ name, mainFile, format, documentRoots: originalRoots })
+    writeFileSync(join(projectsDir, name, 'source', mainFile), source)
+    const { app, calls } = stubApp()
+    const content = '# Chat range\n\nThe selected conversation belongs in this project.\n'
+    const upload = writeUpload(`${name}-chat.md`, content)
+    const server = await new Promise(resolve => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s))
+    })
+    t.after(() => { server.closeAllConnections(); server.close() })
+    const click = async () => {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects/${name}/parts`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourcePath: 'chat.md', sourceUrl: upload.url }),
+      })
+      const body = await response.json()
+      assert.equal(response.status, 200, JSON.stringify(body))
+      return body
+    }
+    const filed = await click()
+    assert.equal(filed.live, true)
+    assert.equal(filed.kind, 'project-document')
+    const project = await readProject(name)
+    assert.deepEqual(project.documentRoots, [...originalRoots, { path: filed.projectPath, format: 'markdown' }])
+    const column = await liveMarkdownColumnForPage(name, project, filed.outputFile)
+    assert.equal(column?.sourceFile, filed.projectPath, 'the reader resolves the filed project file')
+    assert.equal(column?.sourceRoot, join(projectsDir, name, 'source'))
+    const git = await (await sourceLifecycleStore(name)).gitRepository()
+    const bytes = await git.readRevisionFiles(await git.head(name), [filed.projectPath])
+    assert.equal(bytes.get(filed.projectPath).toString(), content)
+    const reopened = await click()
+    assert.equal(reopened.projectPath, filed.projectPath)
+    assert.equal(reopened.branchAdd.added, false)
+    assert.deepEqual((await readProject(name)).documentRoots, project.documentRoots)
+    assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 1)
+  })))
+})
+
 test.after(async () => {
   await closeProjectStore()
   rmSync(root, { recursive: true, force: true })

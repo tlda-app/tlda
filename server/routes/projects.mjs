@@ -854,6 +854,19 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
     const local = await submitClickedProjectFile(req, name, req.body?.sourcePath)
     const attachment = local ? null : await addClickedAttachment(req, name, req.body)
     const projectPath = local?.path || attachment.projectPath
+    if (attachment) {
+      // The filed upload is a project document. Declare it through the same
+      // metadata writer before the reader looks within the declared closure.
+      await serializeProjectStoreOperation(name, async () => {
+        const project = await readProject(name)
+        if (!project) throw new Error(`Project ${name} disappeared while filing ${projectPath}`)
+        const roots = normalizeDocumentRoots(project.documentRoots, project)
+        if (roots.some(root => root.path === projectPath)) return
+        await updateProject(name, {
+          documentRoots: [...roots, { path: projectPath, format: 'markdown' }],
+        }, { expected: { documentRoots: project.documentRoots, mainFile: project.mainFile, format: project.format } })
+      })
+    }
     const outputFile = markdownColumnFileForSource(projectPath)
     await waitForServedDocument(name, projectPath, outputFile, local?.revision || attachment?.revision)
     emitGlobalEvent('project-changed', { name })
