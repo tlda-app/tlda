@@ -289,14 +289,42 @@ function claudeIdleFooter(footer) {
     && (footer.length === 1 || CLAUDE_CREDITS_HINT_RE.test(footer[1]))
 }
 
+// Codex's mode/context footer under the composer.
+function codexIdleFooter(footer) {
+  return footer.length > 0 && footer.length <= 2 && footer.every(line =>
+    /^GPT-[\w.:-]+\s+(?:low|medium|high|xhigh|max|ultra)\s+·/.test(line)
+    || /^\d+% context left(?:\s+·\s+\? for shortcuts)?$/.test(line)
+    || line === '? for shortcuts')
+}
+
+// A turn ended by interruption -- an Esc, or a hibernation killing the process
+// mid-turn and a wake resuming it -- writes no task_complete, so the transcript
+// can never close it. Codex says so on screen, directly above the composer:
+// `■ Conversation interrupted - use /feedback if something went wrong`
+// (measured on deck-ui-owner, 2026-11-11). With an empty composer under it,
+// that agent is waiting for input. Before this, such an agent read `unknown`
+// indefinitely, and nothing read it as idle.
+const CODEX_INTERRUPTED_RE = /^■ Conversation interrupted\b/
+function codexInterruptedAtEmptyComposer(pane) {
+  // Ghost spans are stripped from the composer alone: Codex draws its live
+  // status line dim too, and stripping it everywhere would delete a `Working`
+  // line sitting between the interruption and the composer.
+  const lines = String(pane).split('\n')
+    .map(line => (line.replace(ANSI_RE, '').trimStart().startsWith('›') ? stripGhostSpans(line) : line.replace(ANSI_RE, '')).trim())
+    .filter(line => line && !/^─+$/.test(line))
+  const at = lines.findLastIndex(line => line.startsWith('›'))
+  return at >= 1 && lines[at] === '›' && CODEX_INTERRUPTED_RE.test(lines[at - 1]) && codexIdleFooter(lines.slice(at + 1))
+}
+
 export function paneReadyForInput(harnessKind, pane = '') {
   const lines = String(pane).replace(ANSI_RE, '').split('\n').map(line => line.trim())
     .filter(line => line && !/^─+$/.test(line))
   if (dialogAwaitingKeypress(pane)) return false
   if (harnessKind === 'goose') return lines.length === 1 && /^🪿\s+Enter to send$/.test(lines[0])
   // Codex keeps its composer/context footer visible mid-turn. Its explicit
-  // task_complete can close a turn, but this pane alone cannot confirm idle.
-  if (harnessKind === 'codex') return false
+  // task_complete can close a turn, and otherwise this pane alone confirms
+  // idle only for an interrupted turn, which nothing else can close.
+  if (harnessKind === 'codex') return codexInterruptedAtEmptyComposer(pane)
   if (harnessKind === 'claude') return lines[0] === '❯' && claudeIdleFooter(lines.slice(1))
   if (lines.length !== 2) return false
   if (harnessKind === 'muse') {
@@ -334,10 +362,7 @@ export function paneAllowsCompletedTurn(harnessKind, pane = '') {
   if (harnessKind === 'agy') return footer.length === 1 && AGY_IDLE_FOOTER_RE.test(footer[0])
   if (harnessKind === 'muse') return footer.length === 1
     && /^muse-[\w.-]+\s+·\s+(?:low|medium|high|xhigh|max|ultra)\s+·\s+.+\s+·\s+(?:YOLO|Auto|Ask)$/i.test(footer[0])
-  return footer.length > 0 && footer.length <= 2 && footer.every(line =>
-    /^GPT-[\w.:-]+\s+(?:low|medium|high|xhigh|max|ultra)\s+·/.test(line)
-    || /^\d+% context left(?:\s+·\s+\? for shortcuts)?$/.test(line)
-    || line === '? for shortcuts')
+  return codexIdleFooter(footer)
 }
 
 // agy keeps submitted prompts in scrollback as `> text` lines, so "the last

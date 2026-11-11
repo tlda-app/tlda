@@ -791,3 +791,42 @@ test('a working Codex pane refuses a recorded completion', async () => {
   h.advance(25 * 60_000)
   assert.equal((await h.inspect()).held, true)
 })
+
+// deck-ui-owner, 2026-11-11: hibernated mid-turn, woken, and resumed to this.
+// The interrupted line is verbatim from its pane; the composer and footer are
+// a real idle Codex's, captured with escapes, path and task replaced. The
+// interrupted turn has no task_complete, so before this nothing could read the
+// agent as idle and it sat at `unknown`.
+const CODEX_INTERRUPTED_PANE = [
+  '    \x1b[2m+149 lines (⌃t to view transcript)\x1b[0m',
+  '',
+  '■ Conversation interrupted - use /feedback if something went wrong',
+  '',
+  '',
+  '\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m',
+  '',
+  '  \x1b[38;2;246;226;183mGPT-6-Astra high\x1b[39m · \x1b[38;2;171;223;167m/example/work\x1b[39m · \x1b[38;2;242;205;205mTask\x1b[39m                                      ⚠ \x1b[38;2;196;167;103m3 warnings\x1b[39m · \x1b[1mf2\x1b[0m to view',
+].join('\n')
+
+test('an interrupted Codex at an empty composer is idle', async () => {
+  const h = harness()
+  h.pane(CODEX_INTERRUPTED_PANE)
+  assert.equal((await h.inspect()).reason, 'local-idle-threshold')
+  h.advance(25 * 60_000)
+  const verdict = await h.inspect()
+  assert.equal(verdict.held, false, verdict.reason)
+  assert.equal(verdict.reason, 'local-idle-confirmed')
+})
+
+test('an interrupted Codex with input typed, or working again, is not idle', async () => {
+  for (const [state, pane] of [
+    ['typed input', CODEX_INTERRUPTED_PANE.replace('\x1b[2mAsk Codex to do anything\x1b[0m', 'a question not yet sent')],
+    ['working', CODEX_INTERRUPTED_PANE.replace('\n\n\n\x1b[1m›', '\n\n\x1b[2m• Working (2s • \x1b[0;1mesc\x1b[0;2m to interrupt)\x1b[0m\n\x1b[1m›')],
+  ]) {
+    const h = harness()
+    h.pane(pane)
+    await h.inspect()
+    h.advance(25 * 60_000)
+    assert.equal((await h.inspect()).held, true, state)
+  }
+})
