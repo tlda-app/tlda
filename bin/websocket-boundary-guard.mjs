@@ -529,19 +529,22 @@ function addNamed(names, part) {
   if (m[1] === 'WebSocket' || m[1] === 'default') names.add(local)
 }
 
-function socketBindings(src) {
+function socketBindings(src, raw) {
   // Local names bound to the `ws` module, plus the browser global, plus one
   // level of plain aliasing. Anything deeper is in "what it cannot see" above.
+  //
+  // The module specifier is a string, and `src` has its strings blanked, so the
+  // imports are read from `raw`; the aliasing below reads `src`.
   const names = new Set(['WebSocket'])
-  for (const m of src.matchAll(/import\s+(\w+)\s*(?:,\s*\{([^}]*)\})?\s*from\s*['"]ws['"]/g)) {
+  for (const m of raw.matchAll(/import\s+(\w+)\s*(?:,\s*\{([^}]*)\})?\s*from\s*['"]ws['"]/g)) {
     names.add(m[1])
     for (const part of (m[2] ?? '').split(',')) addNamed(names, part)
   }
-  for (const m of src.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"]ws['"]/g)) {
+  for (const m of raw.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"]ws['"]/g)) {
     for (const part of m[1].split(',')) addNamed(names, part)
   }
-  for (const m of src.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['"]ws['"]\s*\)/g)) names.add(m[1])
-  for (const m of src.matchAll(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*['"]ws['"]\s*\)/g)) {
+  for (const m of raw.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['"]ws['"]\s*\)/g)) names.add(m[1])
+  for (const m of raw.matchAll(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*['"]ws['"]\s*\)/g)) {
     for (const part of m[1].split(',')) addNamed(names, part)
   }
   // Follow aliasing to a fixpoint, in any binding position: `const X = WebSocket`,
@@ -642,7 +645,7 @@ for (const rel of trackedSourceFiles()) {
     throw e
   }
   const src = stripCommentsAndStrings(raw)
-  const names = socketBindings(src)
+  const names = socketBindings(src, raw)
 
   const lineOf = (index) => src.slice(0, index).split('\n').length
 

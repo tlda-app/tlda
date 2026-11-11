@@ -47,3 +47,9 @@ test('a socket written inside a regex literal is not counted', () => {
   const r = runGuardOn('const re = /new WebSocket\\(/\n')
   assert.equal(r.status, 0, r.stdout + r.stderr)
 })
+
+test('a socket built from a renamed ws import is found', () => {
+  const r = runGuardOn("import WS from 'ws'\nconst s = new WS(url)\n")
+  assert.equal(r.status, 1, r.stdout + r.stderr)
+  assert.match(r.stderr, /src\/probe\.mjs: 1 WebSocket construction site\(s\) at line\(s\) 2/)
+})
