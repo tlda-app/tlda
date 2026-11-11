@@ -74,6 +74,9 @@ import { createFleetFrameStallTracker, resolveStallMs } from './lib/fleet-frame-
 import { createClientLogHandler } from './lib/client-log-sink.mjs'
 import { createRuntimeErrorCardFanin } from './lib/runtime-error-card-fanin.mjs'
 import { createClientProfileWindowHandler } from './lib/client-profile-window-sink.mjs'
+import { createClientEvidenceStore } from './lib/client-evidence-store.mjs'
+import { archiveServedSourceMaps } from './lib/source-map-archive.mjs'
+import { profileIdentity } from '../shared/client-profile-metadata.mjs'
 import { createRotatingAppender } from '../shared/rotating-log.mjs'
 import { BARE_METADATA, resolveAssetAsync } from '../shared/doc-assets.mjs'
 import { viewFormat, hasSourceMapping } from '../shared/document-formats.mjs'
@@ -208,6 +211,7 @@ import { trimTerminalSeedBlankRows } from '../shared/terminal-seed.mjs'
 import { partialSkillReadSummaries, recordPartialSkillReads, skillReadRanges } from '../shared/partial-skill-reads.mjs'
 import { daemonAddress } from '../shared/agent-move-target.mjs'
 import { readBuildInfo } from './lib/build-info.mjs'
+import { createServerPerfHistory } from './lib/server-perf-history.mjs'
 import { proxyDeepgramVoice } from './lib/deepgram-voice-proxy.mjs'
 import { resolveTimerParticipants, timerDeliveryFailureResult, timerTerminalInputFailureResult } from './lib/timer-routing.mjs'
 import { ServerTimerScheduler } from './lib/timer-scheduler.mjs'
@@ -278,6 +282,26 @@ const serverActivityDeliveryCounters = createActivityDeliveryCounters({ origin: 
 const daemonActivityDeliverySnapshots = new Map()
 const SERVER_PERF_MAX_EVENTS = Number(process.env.TLDA_SERVER_PERF_MAX_EVENTS || 500)
 const serverPerfEvents = []
+const LIVE_PERF_MAX_SAMPLES = 250
+const livePerfSamples = []
+const livePerfByDoc = new Map()
+const serverPerfHistory = createServerPerfHistory({ dir: join(CONFIG_DIR, 'profiles') })
+const profileBuild = readBuildInfo(join(__dirname, 'build-info.json'))
+
+function profileContext() {
+  const tabs = new Map()
+  for (const sample of livePerfSamples) {
+    const data = sample.data
+    if (!data?.tabId || Date.now() - Date.parse(sample.ts) > 300_000) continue
+    tabs.set(data.tabId, { tabId: data.tabId, sessionId: data.sessionId || null,
+      viewer: data.viewer || null, observedAt: sample.ts,
+      loadedSha: data.appShell?.loadedSha || data.loadedSha || null,
+      visibility: data.page?.visibilityState || null, focused: data.page?.focused ?? null })
+  }
+  return { serverBuild: profileBuild.ok ? profileBuild.buildInfo.gitSha : null,
+    // These are observed sessions, not a claim that one caused the server stall.
+    browserSessions: [...tabs.values()] }
+}
 
 function wsSummary() {
   const byKind = {}
@@ -307,6 +331,7 @@ function recordServerPerfEvent(type, detail = {}) {
     ws: wsSummary(),
   }
   serverPerfEvents.push(event)
+  void serverPerfHistory.record(event)
   if (serverPerfEvents.length > SERVER_PERF_MAX_EVENTS) {
     serverPerfEvents.splice(0, serverPerfEvents.length - SERVER_PERF_MAX_EVENTS)
   }
@@ -531,13 +556,14 @@ setInterval(() => {
 // windows included, so a question about any recent interval can be answered
 // afterwards by speedscope or profview. The lag profiler below is supplemental
 // to this — it keeps a slice around a stall and nothing else.
-const continuousProfiler = createContinuousProfiler({ dir: join(CONFIG_DIR, 'profiles') })
+const continuousProfiler = createContinuousProfiler({ dir: join(CONFIG_DIR, 'profiles'), context: profileContext,
+  maxFiles: Infinity, retentionMs: 14 * 24 * 60 * 60 * 1000, compress: true })
 continuousProfiler.start().catch(e => {
   console.error('[profiler] FAILED TO START — no profile will be recorded:', e)
   recordServerPerfEvent('profiler-start-failed', { error: e?.message || String(e) })
 })
 
-const lagProfiler = createLagProfiler({ dir: join(CONFIG_DIR, 'lag-profiles') })
+const lagProfiler = createLagProfiler({ dir: join(CONFIG_DIR, 'lag-profiles'), context: profileContext })
 lagProfiler.start().catch(e => {
   // A diagnostic failing to start must not take the server down with it, but it
   // must not go quiet either — a sampler everyone believes is running and isn't
@@ -4848,16 +4874,30 @@ app.get('/api/auth/me', async (req, res) => {
 // gets forwarded here automatically. See project guidance on client logging.
 const CLIENT_LOG_FILE = join(homedir(), '.config', 'tlda', 'client.log')
 const CLIENT_PROFILE_FILE = join(homedir(), '.config', 'tlda', 'client-profile.jsonl')
+const clientEvidence = createClientEvidenceStore({ baseDir: CONFIG_DIR })
+clientEvidence.start()
+let sourceMapArchive = { pending: true }
+
+// Older CPU windows carry a tab but no viewer. Join only an observed sample of
+// that tab; never infer a person from the token shared by automated browsers.
+async function resolvePerfAudience({ entry, metadata, body }) {
+  const data = entry?.data || metadata || body || {}
+  if (data.automated === true) return 'agent'
+  const tab = data.tabId || body?.tab
+  const observed = !data.viewer?.id && tab
+    ? livePerfSamples.findLast(sample => sample.data?.tabId === tab)?.data : null
+  if (observed?.automated === true) return 'agent'
+  const id = data.viewer?.id || observed?.viewer?.id
+  if (typeof id !== 'string' || !/^fleet:[A-Za-z0-9_-]{1,128}$/.test(id)) return null
+  const viewer = await fleetStore.getAgent(id)
+  return viewer ? (viewer.human ? 'human' : 'agent') : null
+}
 // Append-only and unbounded until now, on the same volume the deploy builds on.
 // Rotation, not truncation, for the same reason `client.log` gets it: the
 // generations are the evidence somebody will need.
 const appendClientProfileLine = createRotatingAppender(CLIENT_PROFILE_FILE, {
   onRotate: (file, size) => console.log(`[client-profile] rotated at ${size} bytes: ${file} -> ${file}.1`),
 })
-const LIVE_PERF_MAX_SAMPLES = 250
-const livePerfSamples = []
-const livePerfByDoc = new Map()
-
 function recordLivePerfEntry(entry) {
   const data = entry?.data && typeof entry.data === 'object' ? entry.data : {}
   const docName = data.document?.name || data.doc || null
@@ -5004,6 +5044,8 @@ async function emitRuntimeErrorCard(docName, error, page, kind) {
 
 app.post('/api/log', createClientLogHandler({
   clientLogFile: CLIENT_LOG_FILE,
+  evidenceStore: clientEvidence,
+  resolveAudience: resolvePerfAudience,
   recordLivePerfEntry,
   recordKatexError,
   recordRuntimeError,
@@ -5060,6 +5102,7 @@ app.get('/api/diagnostics/live-perf', requireRead, async (req, res) => {
       events: serverEvents,
       profiler: continuousProfiler.snapshot(),
       lagProfiler: lagProfiler.snapshot(),
+      history: serverPerfHistory.snapshot(),
       // The store runs on one worker thread that handles one call at a time, so
       // a store call's latency is mostly the queue in front of it. Everything
       // else in this block measures the MAIN thread, which stays healthy while
@@ -5068,6 +5111,8 @@ app.get('/api/diagnostics/live-perf', requireRead, async (req, res) => {
       fleetStoreQueue: fleetStore?.queueStats?.() || null,
     },
     activityDelivery: activityDeliverySnapshot(),
+    clientEvidence: clientEvidence.snapshot(),
+    sourceMaps: sourceMapArchive,
   })
 })
 
@@ -5122,15 +5167,28 @@ app.post('/api/client-profile', async (req, res) => {
   const lines = []
   for (const e of entries) {
     if (!e || typeof e !== 'object') continue
-    lines.push(JSON.stringify({
+    const record = {
       ts: e.ts || new Date().toISOString(),
       kind: e.kind || 'client-profile',
+      ...profileIdentity(e),
+      ...(typeof e.tabId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(e.tabId) ? { tabId: e.tabId } : {}),
+      loadedSha: typeof e.loadedSha === 'string' && /^[a-f\d]{40}$/.test(e.loadedSha) ? e.loadedSha : null,
       ...(e.doc ? { doc: e.doc } : {}),
       ...(e.href ? { href: e.href } : {}),
       ...(e.summary !== undefined ? { summary: e.summary } : {}),
       ...(e.readableStacks !== undefined ? { readableStacks: e.readableStacks } : {}),
       ...(e.trace !== undefined ? { trace: e.trace } : {}),
-    }))
+    }
+    const line = JSON.stringify(record)
+    try {
+      const audience = await resolvePerfAudience({ body: record })
+      await clientEvidence.appendTriggeredProfile({ audience: audience || 'agent', at: new Date(),
+        loadedSha: record.loadedSha, text: line + '\n' })
+    } catch (error) {
+      return res.status(String(error?.code).startsWith('CLIENT_EVIDENCE_DISK') ? 507 : 500)
+        .json({ ok: false, error: `triggered profile retention failed: ${error.message}` })
+    }
+    lines.push(line)
   }
   if (lines.length) {
     try {
@@ -5153,6 +5211,8 @@ app.post('/api/client-profile-window', createClientProfileWindowHandler({
   // CONFIG_DIR, not homedir(), so a sandboxed environment keeps its windows to
   // itself — the same directory the server's own `profiles/` are written to.
   baseDir: CONFIG_DIR,
+  evidenceStore: clientEvidence,
+  resolveAudience: resolvePerfAudience,
 }))
 
 // ---------- Fleet user prefs ----------
@@ -7155,6 +7215,16 @@ const appTitle = (() => {
 })()
 const escapeHtmlText = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 if (existsSync(distDir)) {
+  // Capture before exposing the built assets. Keep all archived maps: stale
+  // tabs and legacy profiles can still refer to builds no longer served here.
+  try {
+    sourceMapArchive = await archiveServedSourceMaps({ distDir,
+      archiveDir: join(CONFIG_DIR, 'source-maps'), buildSha: profileBuild.buildInfo?.gitSha,
+      dirty: profileBuild.buildInfo?.dirty })
+  } catch (error) {
+    sourceMapArchive = { error: error.message, observedAt: new Date().toISOString() }
+  }
+  recordServerPerfEvent('source-map-archive', sourceMapArchive)
   app.use((req, res, next) => {
     try {
       const wantsTouchDiag = req.query?.fleetGestures != null || req.query?.touchDiag != null
@@ -12778,6 +12848,7 @@ function shutdown() {
   dataDiskHealth.stop()
   if (shuttingDown) return // prevent double-shutdown
   shuttingDown = true
+  recordServerPerfEvent('server-stopping', { pid: process.pid })
   console.log('\nShutting down...')
 
   // 1. Kill all active build child processes (latexmk, dvisvgm, etc.)
@@ -12788,7 +12859,14 @@ function shutdown() {
   closeAllRooms()
 
   // 4. Close HTTP server, wait for in-flight requests (up to 5s)
-  server.close(() => {
+  server.close(async () => {
+    try {
+      await continuousProfiler.cut()
+      await continuousProfiler.stop()
+    } catch (error) {
+      recordServerPerfEvent('profiler-stop-failed', { error: error.message })
+    }
+    await serverPerfHistory.flush()
     console.log('Server closed cleanly.')
     process.exit(0)
   })
@@ -12871,6 +12949,7 @@ await traceStartupPhase('recover-build-publications', () => recoverBuildPublicat
 
 markStartupPhase('listen', 'start')
 server.listen(PORT, HOST, () => {
+  recordServerPerfEvent('server-started', { pid: process.pid, build: profileBuild.ok ? profileBuild.buildInfo.gitSha : null })
   dataDiskHealth.start()
   markStartupPhase('listen', 'callback')
   // The routes need to ask the app what it serves — the mount touches the

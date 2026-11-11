@@ -1,14 +1,15 @@
 // Always-on sampling profiler for a Node process.
 //
 // Samples continuously in rolling windows and writes every window to disk as a
-// `.cpuprofile` file. Nothing is filtered, ranked or summarized: V8's
+// optionally gzip-compressed `.cpuprofile` file. Nothing is filtered, ranked or summarized: V8's
 // `Profiler.stop()` already returns the `.cpuprofile` shape, so the profile is
 // written through unchanged and speedscope, profview and Chrome DevTools open it
-// directly.
+// after decompression.
 //
-// Every window is kept, oldest deleted first, bounded by file count. A window is
+// The server keeps every window for fourteen days; other callers may bound the
+// file count. Oldest windows are deleted first. A window is
 // not required to be interesting to survive — the question this answers is
-// "where did the time go over the last N minutes", which needs the quiet windows
+// "where did the time go during a working session", which needs the quiet windows
 // too.
 //
 // V8's CPU profiler samples on its own thread, not the JS thread, so frames from
@@ -24,13 +25,15 @@
 // stall and discards the rest. That one is supplemental; this one is the profile.
 
 import { Session } from 'node:inspector'
-import { mkdirSync, existsSync, readdirSync, rmSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { gzip } from 'node:zlib'
+import { promisify } from 'node:util'
 import { createProfileWindowRotator } from './profile-window-rotator.mjs'
 
 const FILE_PREFIX = 'profile-'
 const FILE_SUFFIX = '.cpuprofile'
+const compressProfile = promisify(gzip)
 
 /**
  * @param {object} options
@@ -46,6 +49,9 @@ export function createContinuousProfiler({
   windowMs = Number(process.env.TLDA_PROFILER_WINDOW_MS || 10_000),
   samplingIntervalUs = Number(process.env.TLDA_PROFILER_INTERVAL_US || 1000),
   maxFiles = Number(process.env.TLDA_PROFILER_MAX_FILES || 60),
+  retentionMs = Infinity,
+  compress = false,
+  context = () => null,
   log = console,
   now = () => Date.now(),
 } = {}) {
@@ -54,7 +60,8 @@ export function createContinuousProfiler({
   const session = new Session()
   let running = false
   let windowTimer = null
-  let cutting = false
+  let cutting = null
+  let files = []
   const stats = { windows: 0, written: 0, failures: 0, lastWriteAt: null, lastError: null }
 
   const post = (method, params) => new Promise((resolve, reject) => {
@@ -65,18 +72,12 @@ export function createContinuousProfiler({
 
   // Oldest first, so trimming is a slice off the front. The timestamp in the
   // name sorts lexicographically because it is ISO with `:` and `.` replaced.
-  function retainedFiles() {
-    if (!existsSync(dir)) return []
-    return readdirSync(dir)
-      .filter(f => f.startsWith(FILE_PREFIX) && f.endsWith(FILE_SUFFIX))
-      .sort()
-  }
-
-  function trim() {
-    const files = retainedFiles()
-    if (files.length <= maxFiles) return
-    for (const f of files.slice(0, files.length - maxFiles)) {
-      try { rmSync(join(dir, f)) } catch { /* a file already gone is the desired state */ }
+  async function trim() {
+    const cutoff = Number.isFinite(retentionMs)
+      ? `${FILE_PREFIX}${new Date(now() - retentionMs).toISOString().replace(/[:.]/g, '-')}` : ''
+    while (files.length > 1 && (files.length > maxFiles || files[0] < cutoff)) {
+      await rm(join(dir, files[0]), { force: true })
+      files.shift()
     }
   }
 
@@ -88,13 +89,17 @@ export function createContinuousProfiler({
     stats.windows += 1
 
     const at = new Date(now()).toISOString().replace(/[:.]/g, '-')
-    const file = join(dir, `${FILE_PREFIX}${at}${FILE_SUFFIX}`)
+    const name = `${FILE_PREFIX}${at}${FILE_SUFFIX}${compress ? '.gz' : ''}`
+    const file = join(dir, name)
     try {
       // Written through unchanged: this object IS the `.cpuprofile` format.
-      await writeFile(file, JSON.stringify(profile))
+      const provenance = context()
+      const serialized = JSON.stringify(provenance ? { ...profile, tlda: provenance } : profile)
+      await writeFile(file, compress ? await compressProfile(serialized) : serialized)
+      if (files.at(-1) !== name) files.push(name)
       stats.written += 1
       stats.lastWriteAt = at
-      trim()
+      await trim()
     } catch (e) {
       // A failed write must be visible in the snapshot. A profiler believed to
       // be recording and silently not is worse than one that is off.
@@ -104,23 +109,22 @@ export function createContinuousProfiler({
     }
   }
 
-  async function rollWindow() {
-    if (cutting || !running) return
-    cutting = true
-    try {
-      await cutWindow()
-    } catch (e) {
+  function rollWindow() {
+    if (cutting) return cutting
+    if (!running) return Promise.resolve()
+    cutting = cutWindow().catch(e => {
       stats.failures += 1
       stats.lastError = e?.message || String(e)
       log.warn?.(`[profiler] window roll failed: ${stats.lastError}`)
-    } finally {
-      cutting = false
-    }
+    }).finally(() => { cutting = null })
+    return cutting
   }
 
   async function start() {
     if (running) throw new Error('continuous profiler already running')
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    await mkdir(dir, { recursive: true })
+    files = (await readdir(dir)).filter(f => f.startsWith(FILE_PREFIX)
+      && (f.endsWith(FILE_SUFFIX) || f.endsWith(`${FILE_SUFFIX}.gz`))).sort()
     session.connect()
     await post('Profiler.enable')
     await post('Profiler.setSamplingInterval', { interval: samplingIntervalUs })
@@ -130,13 +134,14 @@ export function createContinuousProfiler({
     windowTimer = setInterval(() => { void rollWindow() }, windowMs)
     windowTimer.unref?.()
 
-    log.warn?.(`[profiler] sampling every ${samplingIntervalUs}us, writing ${windowMs}ms windows to ${dir}, keeping ${maxFiles}`)
+    log.warn?.(`[profiler] sampling every ${samplingIntervalUs}us, writing ${windowMs}ms windows to ${dir}, retaining ${retentionMs}ms, gzip=${compress}`)
   }
 
   async function stop() {
     if (!running) throw new Error('continuous profiler is not running')
     running = false
     clearInterval(windowTimer)
+    await cutting
     await rotator.close()
     await post('Profiler.disable')
     session.disconnect()
@@ -149,6 +154,6 @@ export function createContinuousProfiler({
     // interval. This is how "give me the profile for what just happened" is
     // answered without stopping the profiler.
     cut: rollWindow,
-    snapshot: () => ({ ...stats, running, retainedFiles: retainedFiles().length, dir }),
+    snapshot: () => ({ ...stats, running, retainedFiles: files.length, retentionMs, compress, dir }),
   }
 }

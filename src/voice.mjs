@@ -12,6 +12,13 @@
 
 import { appendToken } from './authToken.ts'
 import { log } from './logger.ts'
+import { createSocketTransitionTracker } from './socketTransitions.mjs'
+
+// Observation only: one record per open/close of the Deepgram bridge socket.
+// Paths that retire a socket with onclose nulled record their close here too.
+const _bridgeTransitions = createSocketTransitionTracker('voice-bridge')
+// The whisper bridge is a separate socket and a separate kind.
+const _whisperTransitions = createSocketTransitionTracker('voice-whisper')
 import { getPref, normalizeRadioSubtitleDwellSec, parseCsvPref, subscribePref, whenPrefsLoaded } from './preferences.ts'
 import { DEFAULT_PCM_BACKLOG_MAX_BYTES, PCM_BYTES_PER_SECOND, PcmBacklog, deliverVoiceComposition, isPriorFinalSuffixEcho, normalizeTranscriptText as normalizeDeepgramText, partitionAtCursor, pcmInputLevel, trimSubmittedPrefixFromDeepgramText, voiceIndicatorState } from './voice-indicator.mjs'
 import { agentKeytermNames } from './voice-keyterms.mjs'
@@ -2648,11 +2655,13 @@ function connectWhisperBridge() {
   try {
     _whisperWs = new WebSocket(WHISPER_BRIDGE_URL)
     _whisperWs.onopen = () => {
+      _whisperTransitions.opened()
       _whisperConnected = true
       console.log('voice: connected to whisper bridge')
     }
     _whisperWs.onmessage = onWhisperMessage
-    _whisperWs.onclose = () => {
+    _whisperWs.onclose = (event) => {
+      _whisperTransitions.closed({ code: event?.code, reason: event?.reason, wasClean: event?.wasClean })
       _whisperConnected = false
       _whisperWs = null
       // Don't auto-reconnect — Safari shows mic permission dialogs for
@@ -2680,6 +2689,7 @@ function whisperLog(text) {
 function disconnectWhisperBridge() {
   if (_whisperWs) {
     _whisperWs.onclose = null // prevent reconnect
+    _whisperTransitions.closed({ intentional: true, cause: 'whisper-stopped', codeAvailable: false })
     _whisperWs.close()
     _whisperWs = null
     _whisperConnected = false
@@ -3752,6 +3762,7 @@ function connectDeepgramBridge(generation) {
   if (_deepgramWs) {
     clearDeepgramConnectDeadline(_deepgramWs)
     _deepgramWs.onclose = null
+    _bridgeTransitions.closed({ intentional: true, cause: 'replaced-stale-socket', codeAvailable: false, readyState: _deepgramWs.readyState })
     try { _deepgramWs.close() } catch {}
     _deepgramWs = null
   }
@@ -3774,6 +3785,7 @@ function connectDeepgramBridge(generation) {
       _deepgramWs = null
       _deepgramRelayConnected = false
       relay.onclose = null
+      _bridgeTransitions.closed({ cause: 'handshake-timeout', codeAvailable: false })
       try { relay.close() } catch {}
       vlog('bridge WS handshake timed out', { timeoutMs: DEEPGRAM_CONNECT_TIMEOUT_MS, ageMs: Date.now() - attemptStartedAt })
       showDontSpeak('holding speech; not sending')
@@ -3788,11 +3800,15 @@ function connectDeepgramBridge(generation) {
       clearDeepgramConnectDeadline(relay)
       openedAt = Date.now()
       if (_deepgramWs !== relay || !deepgramRelayAuthorityIsCurrent(generation)) {
-        if (_deepgramWs === relay) _deepgramWs = null
+        if (_deepgramWs === relay) {
+          _bridgeTransitions.closed({ intentional: true, cause: 'superseded-on-open', codeAvailable: false })
+          _deepgramWs = null
+        }
         relay.onclose = null
         relay.close()
         return
       }
+      _bridgeTransitions.opened({ handshakeMs: openedAt - attemptStartedAt })
       _deepgramRelayConnected = true
       _voiceHealthLabel = deepgramHealthLabel()
       showRecordingHud()
@@ -3805,6 +3821,7 @@ function connectDeepgramBridge(generation) {
     relay.onclose = (event) => {
       clearDeepgramConnectDeadline(relay)
       if (_deepgramWs !== relay) return
+      _bridgeTransitions.closed({ code: event?.code, reason: event?.reason, wasClean: event?.wasClean, everOpened: openedAt !== null })
       _deepgramRelayConnected = false
       _deepgramWs = null
       keepInterimOnRelayLoss()
@@ -3856,6 +3873,7 @@ function disconnectDeepgramBridge() {
       try { _deepgramWs.send(JSON.stringify({ type: 'stop' })) } catch {}
     }
     _deepgramWs.onclose = null
+    _bridgeTransitions.closed({ intentional: true, cause: 'voice-stopped', codeAvailable: false })
     _deepgramWs.close()
     _deepgramWs = null
   }

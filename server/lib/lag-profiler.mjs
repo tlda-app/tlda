@@ -100,7 +100,7 @@ function summarizeProfile(profile, fromUs, toUs) {
   return { sampledMs: +(sampledUs / 1000).toFixed(1), ranked, stack }
 }
 
-export function createLagProfiler({ dir, log = console, now = () => Date.now() } = {}) {
+export function createLagProfiler({ dir, log = console, now = () => Date.now(), context = () => null } = {}) {
   if (!dir) throw new Error('lag profiler requires a dump directory')
 
   const session = new Session()
@@ -174,6 +174,7 @@ export function createLagProfiler({ dir, log = console, now = () => Date.now() }
         stallStart: new Date(stallStartMs).toISOString(),
         stallEnd: at,
         samplingIntervalUs: SAMPLING_INTERVAL_US,
+        context: context(),
         sections,
       }
       const file = join(dir, `lag-${at.replace(/[:.]/g, '-')}.json`)

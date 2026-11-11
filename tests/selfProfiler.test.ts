@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { toCpuprofile, type ProfilerTrace } from '../src/selfProfiler'
+// The converter lives in shared/; import it there. Importing src/selfProfiler
+// only for its re-export pulled in browser startup modules this test never uses.
+import { toCpuprofile } from '../shared/self-profile-to-cpuprofile.mjs'
+// Type-only: erased at runtime, so selfProfiler.ts is not loaded.
+import type { ProfilerTrace } from '../src/selfProfiler'
 
 // One hand-computable trace, so every expectation below is a number worked out
 // on paper rather than whatever the implementation happened to return.

@@ -1,27 +1,28 @@
 # Joining existing performance recordings
 
-The always-on sampler is unchanged: ten-second requested windows, 3,000 samples
-per browser buffer, 60 retained browser windows, and the existing server byte
-budget (256 MiB by default). New recordings add a fixed-size `tlda` object to
-the existing `.cpuprofile`, not a sidecar or a second telemetry store. Its bytes
-count toward the same limit and it is deleted with its profile. No deployment,
-retention setting or device permission is changed by this patch.
+The sampler requests ten-second windows and 3,000 samples per browser buffer,
+with 60 retained browser windows. The server retains human CPU windows,
+triggered profiles and live samples together under a 30 GiB budget. Agent and
+automated-browser evidence has a separate 256 MiB budget. Trimming removes the
+oldest files within each audience; agent traffic cannot evict human evidence.
+Metadata is co-retained in each profile. Sampling rates are unchanged.
 
 ## Join and interpretation
 
 `src/perfTabId.ts` generates one random identifier per page-runtime module
 instance. It is never stored in localStorage, cookies or disk on the client,
 and is not a device fingerprint. Both live-perf `data.tabId` and profile
-`tlda.tabId` carry it. Multiple live-probe lifetimes can have different
-`sessionId` values within one tab; join their timestamps/window boundaries as
-well as their tab ID. The existing viewer identity remains on live metrics,
-not duplicated into the CPU profile. Neither that identity nor the random tab
-ID proves which physical device was used.
+`tlda.tabId` carry it. A page-runtime session ID and the current fleet viewer
+are shared by live samples, CPU windows and triggered profiles. Join timestamp
+boundaries as well as these keys. Older recordings may have a different session
+ID for each live-probe lifetime. Neither the viewer nor the random tab ID proves
+which physical device was used.
 
 The metadata schema is explicitly allowlisted at the upload producer and again
 at the disk sink (`shared/client-profile-metadata.mjs`):
 
-- Schema version and ephemeral tab ID; loaded application SHA and dirty flag.
+- Schema version, ephemeral tab and session IDs, fleet viewer ID/name and
+  automation flag; loaded application SHA and dirty flag.
 - Performance time origin and monotonic start/end milliseconds.
 - The sampling interval the browser reported (`sampleIntervalMs`), the
   interval it delivered (`measuredCadenceMs`, the median gap between samples,
@@ -40,12 +41,10 @@ the change counters too. Event delivery, background throttling and sample-buffer
 limits still constrain coverage; these are observations, not a guarantee that
 every intervening event was captured.
 
-No URLs, document titles, content, user/device names, arbitrary strings or
-credential fields are accepted in `tlda`. The unused top-level page `href` is
-removed from the profile upload. **The existing trace itself still contains
-source locations and function names**: this patch does not make raw profiles
-safe to export. Continue local sanitization before sharing traces. New metadata
-does not authorize new sensitive exports.
+No URLs, document titles, content or credential fields are accepted in `tlda`.
+The viewer name is bounded and explicitly allowlisted. The trace still carries
+source locations and function names; URL credential/query removal does not make
+raw profiles safe to export. Continue local sanitization before sharing traces.
 
 Old clients still write readable profiles, without invented `tlda` metadata.
 Malformed metadata or a mismatch between its tab ID and the filename tab field
@@ -60,12 +59,13 @@ dirty build cannot be reproduced from its SHA alone.
 
 ## Overhead and acceptance
 
-This adds three event listeners with scalar counters and one small metadata
-object per existing roll. It adds no timer, DOM scan, extra profiler, request,
-trace conversion in the hot path, or retention generation. The existing
-`overhead()` accounting includes metadata construction; it still does not
-measure all browser instrumentation or network cost. The sampler continues
-automatically during ordinary app use; there is no manual capture prerequisite.
+The existing `overhead()` accounting includes metadata construction; it does
+not measure all browser instrumentation or network cost. Live samples use the
+logger's acknowledged retry queue. CPU windows retry from the existing retained
+window buffer; no additional trace buffer is allocated. Live samples include
+acknowledgment, failure, pending and drop counts. Pending uploads can still be
+lost when a tab closes, and buffer eviction bounds recovery during a long
+outage. The sampler runs during ordinary use without manual capture.
 
 The parent/local operator owns installation after capacity and deployment
 checks. Install receiver support before or with the producer through the
@@ -88,32 +88,26 @@ Acceptance on the next naturally loaded real session:
    availability alongside any attribution. This verifies reliable collection;
    it does not itself diagnose or fix foreground sluggishness.
 
-## Exact-build symbols: bounded proposal, not implemented
+## Exact-build symbols and server history
 
-Vite currently emits source maps (`vite.config.ts`, `sourcemap: true`) and embeds
-`__TLDA_APP_BUILD_INFO__` from the build stamp. The role deployment builds a
-candidate and retains the previous checkout only through verification; its
-successful post-receive removes that previous checkout. Reader-client refresh
-preserves hashed assets in retained trees but explicitly rejects added `.map`
-files. These paths do not guarantee symbols survive for the lifetime of saved
-profiles.
+Before serving built assets, the server archives their source maps under
+`CONFIG_DIR/source-maps/<build-sha>`, with bundle and map SHA-256 hashes in a
+manifest. All archived maps are kept: a stale tab may still upload a profile
+against an older build. A rebuild at the same source revision does not establish
+byte identity with a previously served bundle. Archive failures are recorded in
+server events and the live-perf diagnostics response.
 
-Proposed separate capacity decision: retain compressed **symbol maps only**,
-without `sourcesContent`, and a small manifest with loaded SHA/dirty state,
-bundle basename plus SHA-256, and map SHA-256. Preserve `sources`, `names` and
-`mappings`; normalize repository-relative paths and reject private/absolute
-paths. Do not copy JS bundles, reader content or entire checkouts. Hash the
-actual emitted bundle while it exists; a later rebuild of the same SHA is not
-proof of byte identity.
+The server keeps every continuous CPU window for fourteen days, gzip-compressed,
+at the existing sampling interval. Decompress a window before opening it in a
+profile reader. Its metadata records the server build and recently observed
+browser sessions; those observations do not identify who caused a server stall.
+Timestamped server events are appended under `CONFIG_DIR/profiles` and survive
+restart. Daemon profiler retention keeps its existing policy.
 
-For scale only, the existing cloud build's 57 maps measured 40,130,816 bytes;
-removing `sourcesContent` and gzip-compressing each yielded 4,101,736 bytes.
-That is not an estimate of every deployed build. A proposed hard cap is 16 MiB
-total and at most two builds, oldest first, subject to the operator's capacity
-review. A build too large to fit must be reported as symbols unavailable rather
-than expanding the limit. Keep symbols in private operator artifact storage,
-outside public assets. Record eviction/absence explicitly: a bounded symbol
-archive cannot promise to symbolize every older retained profile.
-
-No archive, cleanup job, dependency, configuration knob or retention expansion
-is installed by this change. That policy requires a separate reviewed change.
+Client evidence is under `CONFIG_DIR/client-evidence/{human,agent}`. Filenames
+identify time, record kind and loaded build; an unknown build is `nosha`.
+The diagnostics response reports pool sizes, scan completeness, write failures,
+disk-floor refusals, server history writes and source-map capture. Older client
+profile files are left intact. New evidence writes refuse when the latest disk
+measurement is below 40 GiB free; that measurement is cached for thirty seconds.
+A refusal is an explicit failed upload, never an acknowledgment.

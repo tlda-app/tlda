@@ -12,9 +12,8 @@ import { getFleetRuntimeSummary } from './fleet/fleet-data.mjs'
 import { getVoiceRuntimeSummary } from './voice.mjs'
 import { getAppShellFreshnessSummary } from './appShellFreshness'
 import { postLivePerf } from './livePerfUpload'
-import { readLivePerfViewer } from './livePerfViewer'
+import { readPerfContext } from './livePerfViewer'
 import { longTaskFrameRole } from './longTaskFrameRole'
-import { perfTabId } from './perfTabId'
 
 type LivePerfProbeHandle = {
   recordEvent: (type: string, detail?: Record<string, unknown>) => void
@@ -292,7 +291,6 @@ export function installLivePerfProbe(
 ): LivePerfProbeHandle | null {
   if (!livePerfEnabled()) return null
 
-  const sessionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   const startedAt = Date.now()
   let stopped = false
   let longTaskWindowStart = performance.now()
@@ -301,9 +299,7 @@ export function installLivePerfProbe(
   const events: LivePerfEvent[] = []
 
   const baseContext = () => ({
-    tabId: perfTabId,
-    sessionId,
-    viewer: readLivePerfViewer(),
+    ...readPerfContext(),
     uptimeMs: Date.now() - startedAt,
     href: window.location.href,
     userAgent: navigator.userAgent,
@@ -323,6 +319,8 @@ export function installLivePerfProbe(
       online: navigator.onLine,
     },
     appShell: safeCollect(getAppShellFreshnessSummary),
+    profiler: safeCollect(() => ({ state: window.__tldaProfiler?.state(),
+      upload: window.__tldaProfiler?.uploads(), overhead: window.__tldaProfiler?.overhead() })),
   })
 
   const pushEvent = (event: LivePerfEvent) => {
@@ -445,6 +443,7 @@ export function installLivePerfProbe(
   window.addEventListener('pagehide', onPageHide)
   let longTaskObserver: PerformanceObserver | null = null
   try {
+    if (!PerformanceObserver.supportedEntryTypes?.includes('longtask')) throw new Error('longtask entries unavailable')
     longTaskObserver = new PerformanceObserver(list => {
       if (stopped) return
       for (const entry of list.getEntries()) {

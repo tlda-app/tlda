@@ -12,6 +12,7 @@ export function clientProfileMetadata(value) {
   return {
     version: 1,
     tabId: value.tabId,
+    ...profileIdentity(value),
     loadedSha: typeof value.loadedSha === 'string' && /^[a-f\d]{40}$/.test(value.loadedSha) ? value.loadedSha : null,
     buildDirty: boolean(value.buildDirty),
     timeOriginMs: number(value.timeOriginMs),
@@ -28,4 +29,17 @@ export function clientProfileMetadata(value) {
     endFocused: boolean(value.endFocused),
     focusChanges: integer(value.focusChanges),
   }
+}
+
+/** Only the join keys; never arbitrary uploaded metadata or URLs. */
+export function profileIdentity(value) {
+  const result = {}
+  if (typeof value?.sessionId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value.sessionId)) result.sessionId = value.sessionId
+  if (value?.viewer && typeof value.viewer === 'object' && typeof value.viewer.id === 'string'
+      && /^fleet:[A-Za-z0-9_-]{1,128}$/.test(value.viewer.id)) {
+    result.viewer = { id: value.viewer.id,
+      name: typeof value.viewer.name === 'string' ? value.viewer.name.slice(0, 160) : null }
+  }
+  if (typeof value?.automated === 'boolean') result.automated = value.automated
+  return result
 }

@@ -1,9 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createContinuousProfiler } from './continuous-profiler.mjs'
+import { gunzipSync } from 'node:zlib'
+import { createContinuousProfiler as createProfiler } from './continuous-profiler.mjs'
+
+// The writing server's policy. The daemon continues using its existing defaults.
+const createContinuousProfiler = options => createProfiler({ maxFiles: Infinity,
+  retentionMs: 14 * 24 * 60 * 60 * 1000, compress: true, ...options })
 
 const wait = ms => new Promise(r => setTimeout(r, ms))
 
@@ -17,7 +22,7 @@ function theControlFunctionUnderTest(ms) {
 }
 
 function profileFiles(dir) {
-  return readdirSync(dir).filter(f => f.endsWith('.cpuprofile')).sort()
+  return readdirSync(dir).filter(f => f.endsWith('.cpuprofile.gz')).sort()
 }
 
 test('a window is written as a .cpuprofile naming the function that burned the CPU', async () => {
@@ -32,7 +37,7 @@ test('a window is written as a .cpuprofile naming the function that burned the C
     assert.ok(files.length >= 1, `expected at least one profile, got ${files.length}`)
 
     const found = files.some(f => {
-      const profile = JSON.parse(readFileSync(join(dir, f), 'utf8'))
+      const profile = JSON.parse(gunzipSync(readFileSync(join(dir, f))))
       return profile.nodes.some(n => n.callFrame.functionName === 'theControlFunctionUnderTest')
     })
     assert.equal(found, true, 'no written profile named the burning function')
@@ -50,7 +55,7 @@ test('what is written is the .cpuprofile shape, unchanged', async () => {
     theControlFunctionUnderTest(200)
     await profiler.cut()
     const [first] = profileFiles(dir)
-    const profile = JSON.parse(readFileSync(join(dir, first), 'utf8'))
+    const profile = JSON.parse(gunzipSync(readFileSync(join(dir, first))))
     // The four keys every .cpuprofile reader requires.
     for (const key of ['nodes', 'startTime', 'endTime', 'samples', 'timeDeltas']) {
       assert.ok(key in profile, `missing ${key}`)
@@ -110,6 +115,31 @@ test('the snapshot reports running state and write failures rather than staying 
     assert.equal(snap.lastError, null)
     assert.ok(snap.written >= 1)
     assert.equal(snap.dir, dir)
+  } finally {
+    await profiler.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('restart retains yesterday and expires only windows older than fourteen days', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'contprof-age-'))
+  const at = Date.parse('2026-11-11T12:00:00Z')
+  const old = 'profile-2026-10-27T12-00-00-000Z.cpuprofile'
+  const yesterday = 'profile-2026-11-10T12-00-00-000Z.cpuprofile'
+  writeFileSync(join(dir, old), '{}')
+  writeFileSync(join(dir, yesterday), '{}')
+  const profiler = createContinuousProfiler({ dir, now: () => at,
+    windowMs: 60_000, context: () => ({ browserSessions: [{ tabId: 'control-tab', sessionId: 'control-session' }] }),
+    log: { warn() {} } })
+  await profiler.start()
+  try {
+    await profiler.cut()
+    const files = readdirSync(dir)
+    assert.ok(!files.includes(old), 'expired window survived')
+    assert.ok(files.includes(yesterday), 'a restart deleted retained history')
+    const profile = JSON.parse(gunzipSync(readFileSync(join(dir, profileFiles(dir)[0]))))
+    assert.equal(profile.tlda.browserSessions[0].sessionId, 'control-session')
+    assert.equal(profiler.snapshot().retentionMs, 14 * 24 * 60 * 60 * 1000)
   } finally {
     await profiler.stop()
     rmSync(dir, { recursive: true, force: true })
