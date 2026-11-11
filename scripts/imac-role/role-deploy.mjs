@@ -34,14 +34,24 @@ function git(path, args, env = gitEnv) {
 }
 // Worktrees registered to the live checkout. A deploy replaces the checkout
 // with a fresh clone and deletes the old one, so any worktree attached to it
-// loses its registration (its .git pointer stops resolving) at cutover. The
-// deploy refuses instead, naming them, so nobody's work is dropped silently.
+// loses its registration (its .git pointer stops resolving) at cutover. An
+// entry whose directory is already gone is pruned, since it holds nothing;
+// each one still present is returned with its branch and lock state, and the
+// deploy refuses on those, so nobody's work is dropped silently.
 function attachedWorktrees(checkout) {
+  git(checkout, ['worktree', 'prune'])
   const self = realpathSync(checkout)
-  return git(checkout, ['worktree', 'list', '--porcelain']).split('\n')
-    .filter(line => line.startsWith('worktree '))
-    .map(line => line.slice('worktree '.length))
-    .filter(path => (existsSync(path) ? realpathSync(path) : path) !== self)
+  return git(checkout, ['worktree', 'list', '--porcelain']).split('\n\n')
+    .map(block => Object.fromEntries(block.split('\n').filter(Boolean).map(line => {
+      const space = line.indexOf(' ')
+      return space < 0 ? [line, ''] : [line.slice(0, space), line.slice(space + 1)]
+    })))
+    .filter(entry => entry.worktree && (existsSync(entry.worktree) ? realpathSync(entry.worktree) : entry.worktree) !== self)
+    .map(entry => ({
+      path: entry.worktree,
+      branch: entry.branch ? entry.branch.replace(/^refs\/heads\//, '') : ('detached' in entry ? 'detached HEAD' : 'no branch'),
+      locked: 'locked' in entry ? (entry.locked || 'locked, no reason given') : null,
+    }))
 }
 function identity(pid) {
   if (!Number.isInteger(pid) || pid <= 1) throw new Error(`invalid process identity probe: ${pid}`)
@@ -749,7 +759,7 @@ async function pre() {
     else if (declaredListeners().every(name => !(name in attempt.oldPids))) emit('preflight: this root has never started (no listener pidfiles); no serving state to verify before its first deploy')
     else await verifyOnce(attempt.before.sha, cfg, false, attempt.before.dirty)
     const attached = attachedWorktrees(checkout)
-    if (attached.length) throw new Error(`${checkout} has worktrees registered to it (${attached.join(', ')}); a deploy replaces this checkout and would orphan them. Their owners remove them (git -C ${checkout} worktree remove <path>), then deploy again`)
+    if (attached.length) throw new Error(`${checkout} has ${attached.length} worktree(s) registered to it, which this deploy would orphan by replacing the checkout: ${attached.map(w => `${w.path} (branch ${w.branch}${w.locked ? `, locked: ${w.locked}` : ', not locked'})`).join('; ')}`)
     await run('clone candidate', 'git', ['clone', '--local', '--no-checkout', checkout, attempt.candidate])
     stage = 'copy quarantined objects'
     emit(`step: ${stage}`)

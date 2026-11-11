@@ -396,7 +396,7 @@ test('interrupted held preparation recovers the retained stopped attempt without
   assert.equal(fs.readFileSync(join(h.role, h.config.heldSourceRecovery.retainAt), 'utf8'), original)
 })
 
-test('a deploy names the worktrees registered to the checkout it would replace', t => {
+test('a dead worktree entry is pruned; a live one is named with its branch and lock state', t => {
   const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'tlda-attached-worktrees-')))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const checkout = join(dir, 'checkout')
@@ -409,8 +409,24 @@ test('a deploy names the worktrees registered to the checkout it would replace',
   git(checkout, 'commit', '-m', 'seed')
   const context = vm.createContext({ ...fs, join, execFileSync, gitEnv: { ...process.env } })
   vm.runInContext(functions, context)
-  assert.deepEqual([...context.attachedWorktrees(checkout)], [], 'a checkout with no worktrees has none to name')
+  assert.deepEqual(JSON.parse(JSON.stringify(context.attachedWorktrees(checkout))), [], 'a checkout with no worktrees has none to name')
+  const dead = join(dir, 'dead')
+  git(checkout, 'worktree', 'add', '-b', 'dead', dead)
+  fs.rmSync(dead, { recursive: true, force: true })
+  assert.deepEqual(JSON.parse(JSON.stringify(context.attachedWorktrees(checkout))), [], 'an entry whose directory is gone does not block a deploy')
   const review = join(dir, 'review')
   git(checkout, 'worktree', 'add', '-b', 'review', review)
-  assert.deepEqual([...context.attachedWorktrees(checkout)], [review], 'the reviewer\'s worktree is named')
+  git(checkout, 'worktree', 'lock', '--reason', 'reviewing', review)
+  assert.deepEqual(JSON.parse(JSON.stringify(context.attachedWorktrees(checkout))), [{ path: review, branch: 'review', locked: 'reviewing' }])
+})
+
+test('a deploy refuses before the clone while a live worktree is registered to the checkout', async t => {
+  const h = fixture(t, false), c = controls(h)
+  t.after(() => c.close())
+  const review = join(h.role, 'review')
+  git(h.checkout, 'worktree', 'add', '-b', 'review', review)
+  await assert.rejects(c.context.pre(), new RegExp(`worktree\\(s\\) registered to it.*${review.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(branch review, not locked\\)`))
+  assert.equal(c.events.includes('clone candidate'), false, 'the deploy refused before cloning the candidate')
+  assert.equal(c.events.includes('stop role'), false, 'nothing was stopped')
+  assert.equal(fs.existsSync(review), true, 'the worktree is untouched')
 })
