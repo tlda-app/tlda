@@ -19,6 +19,7 @@ import { projectRevisionStatus as revisionStatusOf, resolveScopeHeads } from '..
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
+import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
 import { installBuildInstanceCleanup } from '../server/lib/build-instance-cleanup.mjs'
 import { reclaimAfterBuild } from '../server/lib/reclaim-after-build.mjs'
 const instanceCleanup = installBuildInstanceCleanup()
@@ -210,7 +211,7 @@ export async function renderRelevance(msg, lifecycle) {
     // no journal row at all, which the server always writes at admission, so a
     // missing self row proves absence rather than youth. Transitional: once no
     // sender omits the field, the local read below is dead and goes (stage 3).
-    const { publishedHead, scopeHead, scopeBuildSucceeded, blind } = resolveScopeHeads(
+    const { publishedHead, scopeHead, successfulBuildHead, blind } = resolveScopeHeads(
       msg.scopeHeads ?? null,
       lifecycle.listRevisionLifecycles(msg.name),
       msg.sourceRevision,
@@ -268,13 +269,21 @@ export async function renderRelevance(msg, lifecycle) {
     // the verdicts it already returns must not suppress a render.
     const outsideTree = decision.build === false && decision.reason === 'outside-tree'
     const ordinaryRoots = declaredRootOf(project)
-    // The revision tree is the document's source closure. A different full
-    // build tree (for example an agent-guidance edit) does not make identical,
-    // successfully built source need rendering again. Compare against built
-    // scope, not the previous admission: failed/superseded edits still need work.
-    // Old servers omit the success verdict, so they conservatively keep rendering.
+    // Item-local config, extensions and shared inputs may occur only in the
+    // named build tree. Equal source closures alone cannot suppress a render.
+    // Compare the actual build inputs to the last successful render, not a
+    // later source-only publication. Missing historical trailers or old wire
+    // fields provide no equality proof and keep rendering.
     const roots = Array.isArray(msg.liveRoots) ? msg.liveRoots : ordinaryRoots
-    const unchangedBuiltSource = !forceRebuild && scopeBuildSucceeded && scopeHead
+    let sameBuildTree = false
+    if (!forceRebuild && successfulBuildHead && msg.buildTree && scopeChangedFiles.length === 0) {
+      const previous = parseBuildTreeTrailer((await git.readCommitMeta(successfulBuildHead)).message)
+      if (previous) {
+        const diff = await git.diffRevisions(previous, msg.buildTree)
+        sameBuildTree = diff.changed.length === 0 && diff.deleted.length === 0
+      }
+    }
+    const unchangedBuiltSource = sameBuildTree
       && scopeChangedFiles.length === 0
       && existsSync(join(projectDir(msg.name), 'output'))
       && (project?.format !== 'qmd' || roots.every(root => !!retainedArtifact(msg.name, root, msg.branch || 'main')))

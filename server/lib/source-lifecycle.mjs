@@ -30,7 +30,7 @@ export function resolveScopeHeads(scopeHeadsFromJob, lifecycles, sourceRevision,
     return {
       publishedHead: scopeHeadsFromJob.publishedHead ?? null,
       scopeHead: scopeHeadsFromJob.scopeHead ?? null,
-      scopeBuildSucceeded: scopeHeadsFromJob.scopeBuildSucceeded === true,
+      successfulBuildHead: scopeHeadsFromJob.successfulBuildHead ?? null,
       blind: false,
     }
   }
@@ -45,9 +45,10 @@ export function resolveScopeHeads(scopeHeadsFromJob, lifecycles, sourceRevision,
   // partial/failed render into proof that identical source needs no work.
   // Derive this from existing dispositions; never store another status.
   const rendered = prior.filter(row => ['built', 'partial', 'build_failed'].includes(row.build?.state)).at(-1)
-  const scopeBuildSucceeded = rendered?.build.state === 'built' && rendered.build.result?.ok !== false
+  const successfulBuildHead = rendered?.build.state === 'built' && rendered.build.result?.ok !== false
+    ? rendered.sourceRevision : null
   const blind = !scopeHead && !rows.some(row => row.sourceRevision === sourceRevision)
-  return { publishedHead, scopeHead, scopeBuildSucceeded, blind }
+  return { publishedHead, scopeHead, successfulBuildHead, blind }
 }
 
 export { projectRevisionStatus } from './project-revision-status.mjs'
