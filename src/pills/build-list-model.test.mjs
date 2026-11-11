@@ -20,7 +20,7 @@ test('this project lists each document, and a homework failure names the homewor
     errors: [{ file: 'homework/homework-nsw-power.qmd', message: 'generator not in the build tree' }],
   })
   assert.deepEqual(model.thisProject.documents.map(row => [row.label, row.state]), [
-    ['nsw-precision-nov05', 'built'],
+    ['nsw-precision-nov05', 'unknown'],
     ['homework-nsw-power', 'failed'],
   ])
   assert.equal(model.thisProject.documents[1].errors[0].message, 'generator not in the build tree')
@@ -55,11 +55,20 @@ test('ages read like the Agents panel', () => {
   assert.equal(agoLabel(now - 3 * 3600_000, now), '3h')
 })
 
-test("with no live build signal the pill still says this project's last build", async () => {
-  const { projectLastLabel } = await import('./build-list-model.mjs')
+test("with no live build signal the pill shows only this project's failed last build", async () => {
+  const { projectFailureLabel } = await import('./build-list-model.mjs')
   const failed = buildListModel({ projectName: 'nsw-precision-nov05', projects: [nsw], now, errors: [{ file: 'homework/homework-nsw-power.qmd', message: 'x' }] })
-  assert.equal(projectLastLabel(failed, now), 'Last: failed · homework-nsw-power · 8m')
+  assert.equal(projectFailureLabel(failed, now), 'Last: failed · homework-nsw-power · 8m')
   const built = buildListModel({ projectName: 'candy-oct27', projects: [candy], now })
-  assert.equal(projectLastLabel(built, now), 'Last: built · Candy — working draft · 17m')
-  assert.equal(projectLastLabel(buildListModel({ projectName: 'never-built', projects: [], now }), now), null)
+  assert.equal(projectFailureLabel(built, now), null)
+  assert.equal(projectFailureLabel(buildListModel({ projectName: 'never-built', projects: [], now }), now), null)
+})
+
+test('a failed build whose errors have not arrived reads as failed, never as built', async () => {
+  const { projectFailureLabel } = await import('./build-list-model.mjs')
+  const model = buildListModel({ projectName: 'nsw-precision-nov05', projects: [nsw], now })
+  assert.deepEqual(model.thisProject.documents.map(row => row.state), ['unknown', 'unknown'])
+  assert.equal(projectFailureLabel(model, now), 'Last: failed · nsw-precision-nov05 · 8m')
+  const rootless = buildListModel({ projectName: 'rootless', projects: [{ name: 'rootless', lastBuild: nsw.lastBuild, lastBuildSuccess: nsw.lastBuildSuccess }], now })
+  assert.equal(projectFailureLabel(rootless, now), 'Last: failed · rootless · 8m')
 })

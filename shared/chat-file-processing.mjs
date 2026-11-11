@@ -108,8 +108,13 @@ export async function uploadBufferToServer(buf, fileName, serverBaseUrl, timeout
     throw new Error(`POST ${target} at ${new Date().toISOString()} failed: ${why || String(error)}`, { cause: error })
   }
   if (!res.ok) throw new Error(`POST ${target} at ${new Date().toISOString()} answered HTTP ${res.status}`)
-  const data = await res.json()
-  if (!data.url) throw new Error('upload returned no url')
+  let data
+  try {
+    data = await res.json()
+  } catch (error) {
+    throw new Error(`POST ${target} at ${new Date().toISOString()} answered HTTP ${res.status} with a body that is not JSON: ${error?.message || String(error)}`, { cause: error })
+  }
+  if (!data?.url) throw new Error(`POST ${target} at ${new Date().toISOString()} answered HTTP ${res.status} without a url`)
   const url = new URL(data.url, serverBaseUrl).toString()
   return { url, fileName, mimeType: guessMimeType(fileName) }
 }

@@ -3564,7 +3564,29 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   white-space: normal;
   cursor: pointer;
 }
-.fleet-chat-shape a.ref-chip .ref-chip-doc-icon { margin-right: 2px; font-size: 0.85em; }
+/* A reference with no address (a chat message, a file only on the sender's
+   machine, an annotation) cannot be a link, and is not drawn as a chip either:
+   it reads as plain text. The broken colour and the annotation's dot remain. */
+.fleet-chat-shape span.ref-chip,
+.fleet-chat-shape span.ref-chip:hover,
+.fleet-chat-shape span.ref-chip.ref-chip-doc,
+.fleet-chat-shape span.ref-chip.ref-chip-doc:hover,
+.fleet-chat-shape span.ref-chip.ref-chip-annotation:hover {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  max-width: none;
+  white-space: normal;
+}
+.fleet-chat-shape span.ref-chip.ref-chip-broken { color: rgba(220, 130, 80, 0.85); }
+.fleet-chat-shape .ref-chip .ref-chip-doc-icon { margin-right: 2px; font-size: 0.85em; }
+.fleet-chat-shape span.ref-chip .ref-chip-dot { display: inline-block; vertical-align: middle; margin-right: 3px; }
 .fleet-chat-shape .ref-chip:hover {
   background: rgba(147, 112, 219, 0.25);
   border-color: rgba(147, 112, 219, 0.4);

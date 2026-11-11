@@ -4319,8 +4319,11 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     // The shared file's content was delivered (it is the message body), but the
     // upload that makes its chip openable failed, so clicking it will do nothing.
     if (sharedFileUploadError) {
-      const amendCall = messageId != null ? `chat({ amend_id: ${messageId}, file: ${JSON.stringify(args.file || '')}, selector: ${JSON.stringify(args.selector || '')} })` : 'chat({ amend_id: <this message id>, file, selector })';
-      warning += `\n\n⚠ **The file's copy did not reach the server, so its reference in the message has no link** (${sharedFileUploadError}). The message was delivered. To give the reference its link, amend with the same file: \`${amendCall}\`.`;
+      // Say only what the receipt shows: an id means the server stored the
+      // message; a queued send has no id yet, so there is nothing to amend.
+      warning += messageId != null
+        ? `\n\n⚠ **The file's copy did not reach the server, so its reference in the message has no link** (${sharedFileUploadError}). The server stored the message as id ${messageId}. To give the reference its link, amend it with the same file: \`chat({ amend_id: ${messageId}, file: ${JSON.stringify(args.file || '')}, selector: ${JSON.stringify(args.selector || '')} })\`.`
+        : `\n\n⚠ **The file's copy did not reach the server, so its reference in the message has no link** (${sharedFileUploadError}). The message itself is queued here without a server id; once it has one, amend it with the same file and selector to give the reference its link.`;
     }
 
     // Render-VALIDITY: prominent — Skip sees broken output unless the agent

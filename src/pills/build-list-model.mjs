@@ -59,14 +59,17 @@ export function buildListModel({ projectName, projects = [], errors = [], buildi
     const root = rootForError(error, roots, project.mainFile)
     if (root) errorsByRoot.get(root).push(error)
   }
-  const { at } = projectState(project)
+  const { state, at } = projectState(project)
+  // A document is built only when the project's last build succeeded. In a
+  // failed build, a document with no error of its own is not known to have
+  // built: the errors may not have arrived, or may not name a file.
   const documents = roots.map(root => {
     const rootErrors = errorsByRoot.get(root) || []
     return {
       key: root,
       label: documentLabel(root),
       path: root,
-      state: building ? 'building' : rootErrors.length ? 'failed' : at == null ? 'unknown' : 'built',
+      state: building ? 'building' : rootErrors.length ? 'failed' : state === 'built' ? 'built' : 'unknown',
       errors: rootErrors,
       at,
     }
@@ -85,24 +88,21 @@ export function buildListModel({ projectName, projects = [], errors = [], buildi
       at: built,
     }))
   return {
-    thisProject: { name: projectName, label: project.title || projectName, documents },
+    thisProject: { name: projectName, label: project.title || projectName, state, at, documents },
     others,
   }
 }
 
-// The pill's line when no build signal is live: this project's own last
-// build, as the server records it. A fresh load of a project that had not
-// built in the last few minutes showed no pill at all, so there was nothing
-// to click (trust review of 3aa7db645). A project that never built has none.
+// The pill's line when no build signal is live and this project's last build
+// failed, as the server records it: Skip asked to be alerted to his own
+// project's failed builds (chat#10328178). A project whose last build
+// succeeded, or that never built, shows no pill.
 /** @param {ReturnType<typeof buildListModel>} model @param {number} [now] */
-export function projectLastLabel(model, now = Date.now()) {
-  const documents = model?.thisProject?.documents || []
-  const at = documents.find(row => row.at != null)?.at
-  if (at == null) return null
-  const failed = documents.filter(row => row.state === 'failed').map(row => row.label)
-  return failed.length
-    ? `Last: failed · ${failed.join(', ')} · ${agoLabel(at, now)}`
-    : `Last: built · ${model.thisProject.label} · ${agoLabel(at, now)}`
+export function projectFailureLabel(model, now = Date.now()) {
+  const project = model?.thisProject
+  if (project?.state !== 'failed') return null
+  const failed = project.documents.filter(row => row.state === 'failed').map(row => row.label)
+  return `Last: failed · ${failed.length ? failed.join(', ') : project.label} · ${agoLabel(project.at, now)}`
 }
 
 /** @param {number | null} at @param {number} [now] */
