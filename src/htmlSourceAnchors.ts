@@ -87,14 +87,6 @@ function isRendered(el: HTMLElement): boolean {
   return el.getClientRects().length > 0
 }
 
-function boundsValue(bounds: any, key: 'x' | 'y' | 'w' | 'h') {
-  if (!bounds) return 0
-  if (key === 'x') return Number(bounds.x ?? bounds.minX ?? 0)
-  if (key === 'y') return Number(bounds.y ?? bounds.minY ?? 0)
-  if (key === 'w') return Number(bounds.w ?? bounds.width ?? 0)
-  return Number(bounds.h ?? bounds.height ?? 0)
-}
-
 /**
  * Whether the document in the frame is the one this shape shows.
  *
@@ -175,7 +167,6 @@ function iframeCanvasPlacement(iframe: HTMLIFrameElement): { x: number; y: numbe
 
 function htmlAnchorContext(
   shape: { id: string; props?: { h?: number; source?: string; url?: string } },
-  bounds: any,
 ) {
   const file = normalizeSourceFile(shape?.props?.source || '')
   if (!file) return null
@@ -205,13 +196,15 @@ function htmlAnchorContext(
   // Where the frame itself sits on the canvas. A deck's frame is larger than
   // its shape (it keeps a margin past the strip so slides never clip), so the
   // shape's bounds are not the frame's: scaling by them shrank a 1290-wide
-  // slide to 315 and put it 270 units high. Measure the frame where it is
-  // laid out; fall back to the shape's bounds when it is not on screen.
+  // slide to 315 and put it 270 units high. The frame is measured where it is
+  // laid out. A frame that cannot be measured cannot answer yet, like one that
+  // has not loaded; guessing from the shape gave a plausible, misplaced answer.
   const placed = iframeCanvasPlacement(iframe)
-  const pageY = placed ? placed.y : boundsValue(bounds, 'y')
-  const pageX = placed ? placed.x : boundsValue(bounds, 'x')
-  const pageW = placed ? placed.w : boundsValue(bounds, 'w')
-  const pageH = placed ? placed.h : boundsValue(bounds, 'h') || Number(shape?.props?.h || 0)
+  if (!placed) return {
+    ok: false as const,
+    anchor: unanchoredHtmlAnchor('missing-iframe', file, shapeId),
+  }
+  const { x: pageX, y: pageY, w: pageW, h: pageH } = placed
   const iframeH = iframe.clientHeight || pageH
   const scrollY = iframe.contentWindow?.scrollY || doc.documentElement?.scrollTop || doc.body?.scrollTop || 0
   const iframeW = iframe.clientWidth || pageW
@@ -221,10 +214,10 @@ function htmlAnchorContext(
 
 export function htmlSourceLineAnchorAtCanvasY(
   shape: { id: string; props?: { h?: number; source?: string } },
-  bounds: any,
+  _bounds: unknown, // unused: the frame is measured where it is laid out
   canvasY: number,
 ): HtmlSourceLineAnchor | null {
-  const context = htmlAnchorContext(shape, bounds)
+  const context = htmlAnchorContext(shape)
   if (!context) return null
   if (!context.ok) return context.anchor
 
@@ -262,7 +255,7 @@ export function htmlSourceLineAnchorAtCanvasPoint(
   followCurrentFragment = true,
 ): HtmlSourceLineAnchor | null {
   if (!shape.props?.url?.includes('_tldaDeck=1')) return htmlSourceLineAnchorAtCanvasY(shape, bounds, point.y)
-  const context = htmlAnchorContext(shape, bounds)
+  const context = htmlAnchorContext(shape)
   if (!context) return null
   if (!context.ok) return context.anchor
   const x = (point.x - context.pageX) * context.iframeW / context.pageW - context.scrollX
@@ -308,11 +301,11 @@ export function htmlSourceLineAnchorAtCanvasPoint(
  */
 export function htmlSourceLineRangeInCanvasY(
   shape: { id: string; props?: { h?: number; source?: string; url?: string } },
-  bounds: any,
+  _bounds: unknown, // unused: the frame is measured where it is laid out
   minY: number,
   maxY: number,
 ): { file: string; startLine: number; lastBlockLine: number } | null {
-  const context = htmlAnchorContext(shape, bounds)
+  const context = htmlAnchorContext(shape)
   if (!context || !context.ok) return null
   const toDocY = (canvasY: number) => {
     const localY = Math.max(0, Math.min(canvasY - context.pageY, context.pageH))
@@ -346,7 +339,7 @@ export function htmlSourceLineRangeInCanvasY(
 
 export function htmlSourceLineCanvasPosition(
   shape: { id: string; props?: { h?: number; source?: string } },
-  bounds: any,
+  _bounds: unknown, // unused: the frame is measured where it is laid out
   line: number,
   file?: string,
 ): (Extract<HtmlSourceLineAnchor, { anchored: true }> & {
@@ -354,7 +347,7 @@ export function htmlSourceLineCanvasPosition(
   slideLeft?: number; slideRight?: number
   slide?: { indexh: number; indexv: number; canvasTop: number; fragmentCount?: number }
 }) | Exclude<HtmlSourceLineAnchor, { anchored: true }> | null {
-  const context = htmlAnchorContext(shape, bounds)
+  const context = htmlAnchorContext(shape)
   if (!context) return null
   // `null` means "cannot answer right now", and the caller must treat it that
   // way: `remapAnnotations` skips a null without writing, where an unanchored
@@ -458,10 +451,10 @@ export type HtmlSlideBox = {
  */
 export function htmlSlideCanvasBox(
   shape: { id: string; props?: { h?: number; source?: string; url?: string } },
-  bounds: any,
+  _bounds: unknown, // unused: the frame is measured where it is laid out
   pick: (doc: Document, pageFile: string) => Element | null,
 ): HtmlSlideBox | null {
-  const context = htmlAnchorContext(shape, bounds)
+  const context = htmlAnchorContext(shape)
   if (!context || !context.ok) return null
   const page = pick(context.doc, context.file)?.closest<HTMLElement>('.scroll-page')
   const section = page?.querySelector<HTMLElement>('section[data-index-h]') || page?.querySelector<HTMLElement>('section')

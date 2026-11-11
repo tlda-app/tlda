@@ -5,6 +5,11 @@ import { htmlIframeElements } from '../src/htmlIframeRegistry'
 import { htmlSourceLineAnchorAtCanvasPoint, htmlSourceLineCanvasPosition } from '../src/htmlSourceAnchors'
 import { htmlShapeForSourceFile, shouldReuseTrackedSourceAnchor } from '../src/sourceCursorTracking'
 
+// The frame is measured where it is laid out: an identity camera, with each
+// fake frame placed exactly over its shape.
+;(globalThis as unknown as { window?: object }).window ??= {}
+;(globalThis as unknown as { window: { __tldraw_editor__?: unknown } }).window.__tldraw_editor__ = { screenToPage: (point: { x: number; y: number }) => point }
+
 test('deck anchors use the selected horizontal slide, source spans, and visible fragments', () => {
   const dom = new JSDOM(`<div class="scroll-page"><section id="first" data-index-h="0">
     <h2 data-source-line="10">First</h2></section></div>
@@ -25,7 +30,7 @@ test('deck anchors use the selected horizontal slide, source spans, and visible 
   const shape = { id: 'shape:deck-geometry-test', props: { source: 'slides.qmd', url: '/slides.html?_tldaDeck=1' } }
   const bounds = { x: 20, y: 30, w: 2500, h: 1000 }
   htmlIframeElements.set(shape.id, {
-    contentDocument: doc, clientWidth: 2500, clientHeight: 1000,
+    contentDocument: doc, clientWidth: 2500, clientHeight: 1000, getBoundingClientRect: () => ({ left: bounds.x, top: bounds.y, right: bounds.x + bounds.w, bottom: bounds.y + bounds.h, width: bounds.w, height: bounds.h }),
     contentWindow: { location: { href: shape.props.url }, scrollX: 0, scrollY: 0 },
   } as unknown as HTMLIFrameElement)
   try {
@@ -64,7 +69,7 @@ test('writing source spans use the originating view and accumulated overflowing 
     Object.defineProperty(p, 'getClientRects', { value: () => [{}] })
   }
   htmlIframeElements.set(shape.id, {
-    contentDocument: dom.window.document, clientWidth: 1000, clientHeight: 6300,
+    contentDocument: dom.window.document, clientWidth: 1000, clientHeight: 6300, getBoundingClientRect: () => ({ left: bounds.x, top: bounds.y, right: bounds.x + bounds.w, bottom: bounds.y + bounds.h, width: bounds.w, height: bounds.h }),
     contentWindow: { location: { href: shape.props.url }, scrollX: 0, scrollY: 0 },
   } as unknown as HTMLIFrameElement)
   try {

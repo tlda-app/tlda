@@ -45,7 +45,8 @@ test('deck reload waits for strip geometry, preserves ink offsets, and follows r
       Object.defineProperty(marker, 'getBoundingClientRect', { value: () => ({ left: left + 40, top: marker.dataset.sourceLine === '100' ? sourceTop : marker.tagName === 'P' ? 400 : i === 2 ? 10 : 0 }) })
     }
   }
-  const frame = { contentDocument: render.window.document, clientWidth: 5000, clientHeight: 1000,
+  ;(globalThis as unknown as { window: { __tldraw_editor__?: unknown } }).window.__tldraw_editor__ = { screenToPage: (point: { x: number; y: number }) => point }
+  const frame = { contentDocument: render.window.document, clientWidth: 5000, clientHeight: 1000, getBoundingClientRect: () => ({ left: bounds.x, top: bounds.y, right: bounds.x + bounds.w, bottom: bounds.y + bounds.h, width: bounds.w, height: bounds.h }),
     contentWindow: { location: { href: page.props.url }, scrollX: 0, scrollY: 0 } } as unknown as HTMLIFrameElement
   htmlIframeElements.set(page.id, frame)
   t.after(() => { htmlIframeElements.delete(page.id); disposeHtmlIframeLoadWaiters(page.id) })

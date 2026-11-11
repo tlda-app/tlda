@@ -720,7 +720,13 @@ function SpatialLodHtmlPage({ shape }: { shape: any }) {
       if (!viewportId) return deckArrangementLevel(editor, shape, spatialLodLevelForZoom(editor.getZoomLevel()))
       const viewport = getOptionalVisibilityViewport(editor, viewportId)
       if (!viewport) return 'map' as const
-      return spatialLodLevelForZoom(viewport.camera.z)
+      // A clip viewport (annotation viewer, DocView, card, capture) is a
+      // reading surface: it draws the page itself, never the mid-zoom sketch.
+      // The sketch keeps the same live page underneath, so it saved nothing
+      // here, and every reading surface that did not opt out showed grey bars
+      // (the DocView and table of contents in c3cdf1137, then slide hovers).
+      // Far out, the map placeholder still stands in for the page.
+      return spatialLodLevelForZoom(viewport.camera.z) === 'map' ? 'map' as const : 'full' as const
     },
     [editor, shape.id, viewportId, fullDetail],
   )

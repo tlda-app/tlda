@@ -21,6 +21,10 @@ function equal(actual: unknown, expected: unknown, label: string) {
 
 const SHAPE = { id: 'shape:page-0', props: { h: 1000, source: 'chapter.qmd', url: '/docs/p/chapter.html' } }
 const BOUNDS = { x: 0, y: 0, w: 800, h: 1000 }
+// The frame is measured where it is laid out: an identity camera, with each
+// fake frame placed exactly over its shape.
+;(globalThis as unknown as { window?: object }).window ??= {}
+;(globalThis as unknown as { window: { __tldraw_editor__?: unknown } }).window.__tldraw_editor__ = { screenToPage: (point: { x: number; y: number }) => point }
 
 function element(opts: { rendered: boolean; offsetTop?: number; top?: number; file?: string }) {
   return {
@@ -36,6 +40,7 @@ function registerIframe(doc: unknown | null, href = '/docs/p/chapter.html') {
   htmlIframeElements.set(SHAPE.id, {
     contentDocument: doc,
     clientHeight: 1000,
+    getBoundingClientRect: () => ({ left: BOUNDS.x, top: BOUNDS.y, right: BOUNDS.x + BOUNDS.w, bottom: BOUNDS.y + BOUNDS.h, width: BOUNDS.w, height: BOUNDS.h }),
     src: href,
     contentWindow: { scrollY: 0, location: { href } },
   } as unknown as HTMLIFrameElement)
@@ -143,6 +148,7 @@ equal(
   htmlIframeElements.set(md.id, {
     contentDocument: docWith(element({ rendered: true, offsetTop: 400 })),
     clientHeight: 1000,
+    getBoundingClientRect: () => ({ left: BOUNDS.x, top: BOUNDS.y, right: BOUNDS.x + BOUNDS.w, bottom: BOUNDS.y + BOUNDS.h, width: BOUNDS.w, height: BOUNDS.h }),
     src: '/docs/p/index.html',
     contentWindow: { scrollY: 0, location: { href: '/docs/p/index.html' } },
   } as unknown as HTMLIFrameElement)
@@ -158,6 +164,7 @@ equal(
   htmlIframeElements.set(deck.id, {
     contentDocument: docWith(element({ rendered: true, offsetTop: 400 })),
     clientHeight: 1000,
+    getBoundingClientRect: () => ({ left: BOUNDS.x, top: BOUNDS.y, right: BOUNDS.x + BOUNDS.w, bottom: BOUNDS.y + BOUNDS.h, width: BOUNDS.w, height: BOUNDS.h }),
     src: '/docs/p/slides-slide-0.html',
     contentWindow: { scrollY: 0, location: { href: '/docs/p/slides-slide-0.html' } },
   } as unknown as HTMLIFrameElement)
