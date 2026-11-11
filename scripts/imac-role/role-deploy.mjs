@@ -32,6 +32,17 @@ function readJson(path) { return JSON.parse(readFileSync(path, 'utf8')) }
 function git(path, args, env = gitEnv) {
   return execFileSync('git', ['-C', path, ...args], { env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).trimEnd()
 }
+// Worktrees registered to the live checkout. A deploy replaces the checkout
+// with a fresh clone and deletes the old one, so any worktree attached to it
+// loses its registration (its .git pointer stops resolving) at cutover. The
+// deploy refuses instead, naming them, so nobody's work is dropped silently.
+function attachedWorktrees(checkout) {
+  const self = realpathSync(checkout)
+  return git(checkout, ['worktree', 'list', '--porcelain']).split('\n')
+    .filter(line => line.startsWith('worktree '))
+    .map(line => line.slice('worktree '.length))
+    .filter(path => (existsSync(path) ? realpathSync(path) : path) !== self)
+}
 function identity(pid) {
   if (!Number.isInteger(pid) || pid <= 1) throw new Error(`invalid process identity probe: ${pid}`)
   const exists = () => {
@@ -737,6 +748,8 @@ async function pre() {
     // must refuse as before.
     else if (declaredListeners().every(name => !(name in attempt.oldPids))) emit('preflight: this root has never started (no listener pidfiles); no serving state to verify before its first deploy')
     else await verifyOnce(attempt.before.sha, cfg, false, attempt.before.dirty)
+    const attached = attachedWorktrees(checkout)
+    if (attached.length) throw new Error(`${checkout} has worktrees registered to it (${attached.join(', ')}); a deploy replaces this checkout and would orphan them. Their owners remove them (git -C ${checkout} worktree remove <path>), then deploy again`)
     await run('clone candidate', 'git', ['clone', '--local', '--no-checkout', checkout, attempt.candidate])
     stage = 'copy quarantined objects'
     emit(`step: ${stage}`)
