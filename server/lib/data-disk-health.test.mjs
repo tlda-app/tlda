@@ -63,7 +63,7 @@ test('crossings deduplicate independently and rearm only above each threshold', 
   assert.equal(f.sent.length, 2)
   for (const free of [6e9, 4e9, 11e9, 4e9]) { f.free(free); await f.monitor.check() }
   assert.deepEqual(f.sent.map(p => p.metadata.thresholdBytes), [10e9, 5e9, 5e9, 10e9, 5e9])
-  assert.ok(f.sent.every(p => p.from === 'fleet:tlda' && p.to === 'app-owner-night | chief-mini-opus'))
+  assert.ok(f.sent.every(p => p.from === 'fleet:tlda' && p.to === 'app-pm'))
 })
 
 test('first startup below both thresholds alerts immediately; restarts preserve that episode', async () => {
@@ -118,8 +118,8 @@ test('unconfirmed sends latch before dispatch and never flood on repeated checks
   assert.equal(f.sent.length, 4)
 })
 
-test('default is measurement only; invalid metrics and configuration fail safely', async () => {
-  assert.deepEqual(diskHealthConfig(), { intervalMs: 60_000, alertsEnabled: false })
+test('alerts are on unless switched off; invalid metrics and configuration fail safely', async () => {
+  assert.deepEqual(diskHealthConfig(), { intervalMs: 60_000, alertsEnabled: true })
   for (const intervalMs of [0, 29_999, 3_600_001, NaN, null, '60000']) assert.throws(() => diskHealthConfig({ intervalMs }))
   assert.throws(() => diskHealthConfig({ alertsEnabled: 'true' }))
   assert.throws(() => validateServerConfigTopLevel({ diskHealth: { intervalMs: 1 } }))
