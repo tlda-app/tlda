@@ -355,7 +355,8 @@ export function createJsonlIngesterMessageHandler({
     }
     if (msg.type === 'flush') {
       const firstCompletedSnapshot = !pw.statusSnapshot && msg.completedTurnNow === true
-      pw.statusSnapshot = { offset: msg.offset, completed: msg.completedTurnNow === true }
+      pw.statusSnapshot = { offset: msg.offset, completed: msg.completedTurnNow === true,
+        completedAtMs: msg.completedTurnNow === true && Number.isFinite(msg.completedAtMs) ? msg.completedAtMs : null }
       if (!pw.lastDeliveryOk) {
         log.warn(`not advancing cursor for ${path.basename(pw.jsonlPath)}; activity delivery failed`)
         return
@@ -1997,9 +1998,10 @@ export function createJsonlIngestor({
     // live records. Its snapshot is usable only at the exact acknowledged
     // EOF checked above; a newer byte invalidates it before any idle decision.
     const snapshot = pw.statusSnapshot
-    return { held: false, binding: `${pw.watchId}\0${pw.sessionId}`,
-      completedTurnNow: snapshot?.offset === (cursors[pw.sessionId]?.offset ?? pw.lastSavedOffset)
-        && snapshot?.completed === true }
+    const completedTurnNow = snapshot?.offset === (cursors[pw.sessionId]?.offset ?? pw.lastSavedOffset)
+      && snapshot?.completed === true
+    return { held: false, binding: `${pw.watchId}\0${pw.sessionId}`, completedTurnNow,
+      completedAtMs: completedTurnNow ? snapshot.completedAtMs : null }
   }
 
   function teardown() {

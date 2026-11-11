@@ -99,6 +99,8 @@ export function createEvidenceAdmission({ liveness, activity, log, now = () => D
     const meta = {
       source, atMs, tool: tool ?? null,
       ...(source === EVIDENCE_SOURCE.PANE_SCRAPE && typeof envelope.ready === 'boolean' ? { ready: envelope.ready } : {}),
+      ...(source === EVIDENCE_SOURCE.PANE_SCRAPE && envelope.ready === true && Number.isFinite(envelope.idleSinceMs)
+        && envelope.idleSinceMs <= atMs ? { idleSinceMs: envelope.idleSinceMs } : {}),
       ...(source === EVIDENCE_SOURCE.TRANSCRIPT && typeof envelope.turnId === 'string' ? { turnId: envelope.turnId } : {}),
       ...(source === EVIDENCE_SOURCE.TRANSCRIPT ? {
         completed: envelope.completed === true,

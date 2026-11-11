@@ -560,6 +560,7 @@ export function agyActivityTick(agents, deps) {
 export function agyIdleEvidence(agent, { lastSeen, home = os.homedir(), transcriptPathAllowed = () => true } = {}) {
   const hold = reason => ({ held: true, reason })
   let completedTurnNow = false
+  let completedAtMs = null
   if (!agent || agent.metadata?.kind !== 'agy') return hold('agy-binding-unavailable')
   if (!isObservableDaemonProcessBinding(agent)) return hold('agy-binding-unavailable')
   const convId = agyConversationIdForAgent(agent, home, transcriptPathAllowed)
@@ -583,10 +584,13 @@ export function agyIdleEvidence(agent, { lastSeen, home = os.homedir(), transcri
     // what is true of the store now -- and the caller still requires a pane
     // that does not contradict it.
     completedTurnNow = agyStepCompletesTurn(newest)
+    // When that turn ended, from the step itself: a restart cannot move it.
+    const endedAtMs = completedTurnNow ? Date.parse(agyStepTimestamp(newest.step_payload)) : NaN
+    if (Number.isFinite(endedAtMs)) completedAtMs = endedAtMs
   } catch {
     return hold('agy-conversation-unreadable')
   } finally {
     try { db?.close() } catch { /* already closed */ }
   }
-  return { held: false, binding: agyTranscriptBinding(convId), completedTurnNow }
+  return { held: false, binding: agyTranscriptBinding(convId), completedTurnNow, completedAtMs }
 }

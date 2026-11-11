@@ -39,6 +39,15 @@ test('unfinished tools and queued input veto a matching terminal', () => {
   assert.equal(stateFor([open, codex('event_msg', { type: 'user_message' }), close]).completed, false)
 })
 
+test('a completed turn records when it ended, and later work clears it', () => {
+  const state = stateFor([open, { ...close, timestamp: '2026-11-02T08:05:00Z' }, codex('event_msg', { type: 'token_count' })])
+  assert.equal(state.completed, true)
+  assert.equal(state.completedAtMs, Date.parse('2026-11-02T08:05:00Z'))
+  applyTranscriptStatusFacts(state, extractCodexStatusFacts(codex('event_msg', { type: 'user_message' })))
+  assert.equal(state.completed, false)
+  assert.equal(state.completedAtMs, null)
+})
+
 test('cold prefix and live tail use one extractor state without replaying activity', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'transcript-status-'))
   const jsonlPath = path.join(dir, 'session.jsonl')

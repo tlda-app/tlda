@@ -160,6 +160,8 @@ export function createAgentRuntimeStatusStore({
       activity_at_ms: atMs,
       activity_at: new Date(atMs).toISOString(),
       activity_generation: nextGeneration,
+      // When the daemon says idle began; only an idle reading carries one.
+      idle_since_ms: nextActivity === 'idle' && Number.isFinite(detail.idleSinceMs) ? detail.idleSinceMs : null,
     }, {
       notify: previous?.activity !== nextActivity || previous?.activity_tool !== nextTool,
     })

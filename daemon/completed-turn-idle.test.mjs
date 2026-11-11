@@ -328,7 +328,7 @@ function agyHarness({ seed = [] } = {}) {
   for (const step of seed) insert.run(step.idx, step.step_type, step.status, step.payload)
   tick()
   return {
-    status, lastSeen,
+    status, lastSeen, agents,
     write: steps => { for (const s of steps) insert.run(s.idx, s.step_type, s.status, s.payload) },
     tick, advance: ms => { time += ms }, pane: text => { pane = text },
     now: () => time, home,
@@ -420,7 +420,16 @@ test('agy completion needs its own conversation binding', async () => {
     h.tick()
     h.advance(25 * 60_000)
     assert.equal((await h.inspect()).held, false)
+    // Forgotten idle facts (what a daemon restart leaves) are restored from
+    // the store's completed turn, measured from when that turn ended: Skip,
+    // 2026-11-10, "Todd is supposed to do fucking hibernation", and starting
+    // the clock at the first reading after every restart meant none happened.
+    h.status.invalidateIdle()
+    const restored = await h.inspect()
+    assert.equal(restored.held, false, JSON.stringify(restored))
+    assert.ok(restored.idleSeconds >= 24 * 60, JSON.stringify(restored))
     // The agent is rebound to a conversation this completion did not come from.
+    h.agents[0].session_id = 'conv-b'
     h.status.invalidateIdle()
     assert.equal((await h.inspect()).held, true)
   } finally { h.cleanup() }

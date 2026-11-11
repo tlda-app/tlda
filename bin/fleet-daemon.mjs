@@ -2869,6 +2869,7 @@ async function handleServerMessage(msg) {
     sendActivityDeliveryMetrics('daemon-welcome')
     await reconcileJsonlProcessBindings('daemon-welcome')
     agentLiveness.declareAll()
+    agentStatus.declareActivity()
     await agentLiveness.checkAll()
     // The status machine's own first sweep, beside liveness's. A welcome
     // arrives on every reconnect as well as at boot, and arming here stamps

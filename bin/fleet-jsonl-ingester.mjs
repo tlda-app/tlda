@@ -840,7 +840,7 @@ function maybeSendFlush(w) {
   const offset = w.pendingFlushOffset
   w.pendingFlushOffset = null
   send({ type: 'flush', watchId: w.watchId, sessionId: w.sessionId, jsonlPath: w.jsonlPath, offset,
-    completedTurnNow: w.transcriptStatusState.completed })
+    completedTurnNow: w.transcriptStatusState.completed, completedAtMs: w.transcriptStatusState.completedAtMs })
 }
 
 function watcherIdle(w) {

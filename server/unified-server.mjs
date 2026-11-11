@@ -117,6 +117,7 @@ import { listProposalRefs, parseDaemonProposalRef } from './lib/git-proposals.mj
 import { createSourceProposalAdmissionConnectionDispatcher, createSourceProposalAdmissionHandler } from './lib/source-proposal-admission.mjs'
 import { admitDaemonHeartbeat } from './lib/daemon-heartbeat-admission.mjs'
 import { annotateIdleFreshness } from './lib/trusted-idle-freshness.mjs'
+import { trustedIdleMs } from './lib/trusted-idle.mjs'
 import projectRoutes from './routes/projects.mjs'
 import { createInFlightRequestTracker } from './lib/in-flight-request-tracker.mjs'
 import { attachProjectInfoObservation } from './lib/http-project-info-observation.mjs'
@@ -2274,17 +2275,15 @@ async function getTrustedIdleSeconds() {
     const runtime = runtimeStatusStore.project(agent)
     if (runtime.status !== 'awake') continue
     if (runtime.activity === 'thinking' || runtime.activity === 'compacting') continue
-    const aliveSince = Number(runtimeStatusStore.evidenceFor(agentId)?.alive_since_ms)
+    const evidence = runtimeStatusStore.evidenceFor(agentId)
+    const aliveSince = Number(evidence?.alive_since_ms)
     if (!Number.isFinite(aliveSince)) continue
-    // Idle baseline = last daemon-reported activity, or — if none has been
-    // transcribed this server-run (e.g. the agent was already idle before
-    // the last restart) — the start of its current alive run. aliveSince
-    // comes from the daemon's verdict stream and is not bumped by passive
-    // reads, so it is a true floor for "has done nothing".
-    // Without this, every deploy would leave pre-existing idle agents
-    // permanently un-hibernatable (no lastActive → skipped forever).
-    const lastActive = _lastDaemonActivityAt.get(agentId) || aliveSince
-    const idleMs = Math.min(now - lastActive, now - aliveSince)
+    const idleMs = trustedIdleMs({
+      nowMs: now,
+      aliveSinceMs: aliveSince,
+      lastActivityAtMs: _lastDaemonActivityAt.get(agentId) ?? null,
+      idleSinceMs: runtime.activity === 'idle' ? evidence?.idle_since_ms ?? null : null,
+    })
     result[agentId] = Math.floor(idleMs / 1000)
   }
   return result
@@ -12018,9 +12017,11 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     const activity = msg.activity || msg.state
     if (!agentId || !['thinking', 'compacting', 'idle', 'unknown'].includes(activity)) return
     const activityAtMs = Date.parse(msg.ts) || Date.now()
+    const idleSinceMs = activity === 'idle' ? Date.parse(msg.idle_since) : NaN
     runtimeStatusStore.updateActivity(agentId, activity, {
       tool: msg.tool || null,
       atMs: activityAtMs,
+      ...(Number.isFinite(idleSinceMs) && idleSinceMs <= activityAtMs ? { idleSinceMs } : {}),
     })
     broadcastEvent('agent-status', { agent: agentId, activity, tool: msg.tool || null, ts: msg.ts || new Date(activityAtMs).toISOString() })
     if (activity === 'thinking' || activity === 'compacting') {

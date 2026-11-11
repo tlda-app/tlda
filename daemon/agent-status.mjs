@@ -164,11 +164,33 @@ export function createAgentStatus({
     if (decision.pending) pendingActivity.set(agentId, decision.pending)
     else pendingActivity.delete(agentId)
     if (decision.emit !== null) {
-      const tool = LIVE.has(decision.emit) ? latestTool.get(agentId) || null : null
       log?.info?.(`agent activity transition: agent=${agentId} activity=${decision.emit}`)
-      sendMsg({ type: 'agent-status', agent_id: agentId, activity: decision.emit, tool, ts: new Date(now()).toISOString() })
+      sendActivity(agentId, decision.emit)
     }
     return decision.prev
+  }
+
+  // An idle reading names when idle began, so a server that restarted since
+  // measures idle from then and not from when it first heard.
+  function sendActivity(agentId, activity) {
+    const tool = LIVE.has(activity) ? latestTool.get(agentId) || null : null
+    const facts = local.get(agentId)
+    const idleSince = activity === STATUS.IDLE && facts?.confirmedIdle && Number.isFinite(facts.idleSince)
+      ? new Date(Math.max(facts.idleSince, facts.lastWorkAt ?? 0)).toISOString() : null
+    sendMsg({ type: 'agent-status', agent_id: agentId, activity, tool, ts: new Date(now()).toISOString(),
+      ...(idleSince ? { idle_since: idleSince } : {}) })
+  }
+
+  // Re-declare every current activity reading. Runs on (re)connect beside the
+  // liveness declaration: edges are sent only on change, so a server that
+  // restarted would otherwise know no agent's activity until it next changed.
+  function declareActivity() {
+    let declared = 0
+    for (const [agentId, activity] of prevActivity) {
+      sendActivity(agentId, activity)
+      declared += 1
+    }
+    return declared
   }
 
   // Consume one activity reading admitted as evidence. Pane classifications
@@ -237,7 +259,7 @@ export function createAgentStatus({
         facts.activity = activity
       } else if (activity === STATUS.IDLE && (meta.ready === true || meta.source === 'transcript' || meta.source === 'hook')) {
         facts.confirmedIdle = true
-        facts.idleSince ??= Math.max(atMs, facts.lastWorkAt ?? 0)
+        facts.idleSince ??= Math.max(Number.isFinite(meta.idleSinceMs) ? meta.idleSinceMs : atMs, facts.lastWorkAt ?? 0)
         facts.activity = STATUS.IDLE
       } else {
         facts.completed = null
@@ -308,6 +330,11 @@ export function createAgentStatus({
     if (completedQuiet && endsCompleted) presentTenseReady.add(agent.id)
     else presentTenseReady.delete(agent.id)
     const ready = paneReadyForInput(harnessForAgent(agent).kind, pane) || !!completedQuiet
+    // The store says when its completed turn ended. Idle began then, not at
+    // this scan: after a restart the scan is the first look, and starting the
+    // clock there reset every agent's idle time on every deploy.
+    const idleSinceMs = completedQuiet && endsCompleted && Number.isFinite(proof.completedAtMs)
+      && proof.completedAtMs <= atMs ? proof.completedAtMs : undefined
     const admitted = getAdmit()({
       agentId: agent.id,
       source: 'pane-scrape',
@@ -315,6 +342,7 @@ export function createAgentStatus({
       // A previous idle observation cannot classify a new unknown frame.
       activity: classified.activity === STATUS.IDLE && !ready ? STATUS.UNKNOWN : classified.activity,
       ready,
+      ...(idleSinceMs !== undefined ? { idleSinceMs } : {}),
     })
     return admitted?.activity === true
   }
@@ -450,5 +478,5 @@ export function createAgentStatus({
     return { held: false, reason: 'local-idle-confirmed', observedAtMs: now(), idleSeconds, thresholdSeconds }
   }
 
-  return { armAgent, armAllObservable, armBySession, isArmed, noteToolActivity, consumeActivity, closeTurn, scanStatus, start, inspectIdle, invalidateIdle }
+  return { armAgent, armAllObservable, armBySession, isArmed, noteToolActivity, consumeActivity, closeTurn, scanStatus, start, inspectIdle, invalidateIdle, declareActivity }
 }
