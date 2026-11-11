@@ -6,7 +6,7 @@
 //    - src/shapes/HtmlPageShape.tsx must keep the + 4000 transparent bleed on
 //      deck iframe containers so overflowing slides never clip at the slide rect.
 // 2. CLI-only Book Item Lifecycle (Skip, 2026-11-05):
-//    - src/App.tsx and src/ProjectNameControls.tsx must not expose Complete / Edit
+//    - src/App.tsx must not expose Complete / Edit
 //      book-item lifecycle buttons in the browser UI (managed via `tlda book`).
 
 import fs from 'node:fs'
@@ -40,7 +40,7 @@ export function checkSlideUnclippingAndBookUi(root = ROOT) {
     errors.push('src/shapes/HtmlPageShape.tsx: deck iframe wrapper must preserve + 4000 bleed on width and height')
   }
 
-  for (const rel of ['src/App.tsx', 'src/ProjectNameControls.tsx']) {
+  for (const rel of ['src/App.tsx']) {
     const src = fs.readFileSync(path.join(root, rel), 'utf8')
     if (src.includes('Complete book item') || src.includes('completeBook: true')) {
       errors.push(`${rel}: book item lifecycle (Complete / Edit) belongs in the CLI (tlda book), not browser UI buttons`)

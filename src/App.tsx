@@ -9,7 +9,6 @@ import { isClassroomSurface } from './classroom/classroomSurface'
 import { WorkshopEffectsContext } from './workshopEffects'
 import { buildFailureReason, emptyDocumentNotice } from './documentBuildNotice'
 import ClearCacheButton from './ClearCacheButton'
-import { ProjectNameControls } from './ProjectNameControls'
 import { log } from './logger'
 import { SHAPE_RENDER_ERROR_EVENT, dispatchBuildFailureReport, errorFromShapeRenderEvent, isBuildFailureReport } from './shape-error-surface'
 import { BookViewer } from './BookViewer'
@@ -1675,16 +1674,6 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     })
   }
 
-  const titleChanged = (key: string, title: string) => {
-    const config = baseEntriesByKey[key]
-    if (config) setRestoredProjects(previous => ({ ...previous, [key]: { ...config, name: title } }))
-    setArchived(previous => previous.map(project => project.name === key ? { ...project, title } : project))
-    setBookCollections(previous => previous.map(collection => ({ ...collection,
-      ...(collection.owner === key ? { title } : {}),
-      members: collection.members.map(member => member.name === key ? { ...member, title } : member),
-    })))
-  }
-
   const duplicateTitles = duplicateProjectTitles([
     ...projectChoices,
     ...archived,
@@ -1732,10 +1721,6 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
         <div className="project-index-name" style={depth ? { paddingLeft: 10 + depth * 18 } : undefined}>
           {isBroken && <span className="picker-health-dot" title={health.error || 'Sync error'} />}
           <a href={`?project=${key}`} onClick={e => e.preventDefault()}>{pickerTitle(key, displayName || config.name || key)}</a>
-          <div className="project-name-controls" onPointerDown={event => event.stopPropagation()}>
-            <ProjectNameControls project={key} title={displayName || config.name || key} apiBase={ASSET_BASE}
-              onTitleChanged={title => titleChanged(key, title)} />
-          </div>
           <span className="picker-date">{relativeTime(meta[key]?.lastBuild || config.lastBuild)}{displayName && displayName !== key ? ` · ${key}` : ''}</span>
           {isBroken && <span className="picker-error-hint">{health.error?.substring(0, 60)}</span>}
         </div>
@@ -1835,10 +1820,6 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
           >{expanded ? '▾' : '▸'}</span>
           {isBroken && <span className="picker-health-dot" title={health.error || 'Sync error'} />}
           <a href={`?project=${owner}`} onClick={e => e.preventDefault()}>{pickerTitle(owner, displayTitle)}</a>
-          <div className="project-name-controls" onPointerDown={event => event.stopPropagation()}>
-            <ProjectNameControls project={owner} title={displayTitle} apiBase={ASSET_BASE}
-              onTitleChanged={title => titleChanged(owner, title)} />
-          </div>
           <span className="picker-date">{collection.members.length} chapters · {owner}</span>
           {!collection.title && (
             <span className="picker-date">No book title declared</span>
@@ -1981,10 +1962,6 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
                   >
                     <div className="project-index-name">
                       <span className="picker-archived-name">{pickerTitle(p.name, p.title || p.name)}</span>
-                      <div className="project-name-controls" onPointerDown={event => event.stopPropagation()}>
-                        <ProjectNameControls project={p.name} title={p.title || p.name} apiBase={ASSET_BASE}
-                          onTitleChanged={title => titleChanged(p.name, title)} />
-                      </div>
                       <span className="picker-date">{completed ? 'Completed book item' : 'Archived'}</span>
                       {bookItemErrors[p.name] && <span className="picker-error-hint" role="alert">{bookItemErrors[p.name]}</span>}
                     </div>
