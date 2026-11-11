@@ -18,6 +18,7 @@ import {
   initFleet,
   noteClientListedTools,
   noteClientRequest,
+  noteToActiveAgent,
   operationMailboxStartedResult,
   setAgentPreambleDoc,
   startOperationMailbox,
@@ -2584,7 +2585,7 @@ const TOOLS_NEEDING_BUILD = new Set([
 const documentReader = createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   configDir: CONFIG_DIR, environment: getActiveEnvName, projectRoot: INVOKED_PROJECT_ROOT,
   startOperationMailbox, operationMailboxStartedResult, deliverOperationMailboxCompletion,
-  correlateMetadataRequests: true });
+  correlateMetadataRequests: true, noteToCaller: noteToActiveAgent });
 const { resolveDeckForRead, runDeckRead } = documentReader;
 
 server.setRequestHandler(CallToolRequestSchema, (request) => {

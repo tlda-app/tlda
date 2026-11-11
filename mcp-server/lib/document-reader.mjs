@@ -141,7 +141,14 @@ export async function withCaptureRecordLock(recordPath, fn) {
 export function createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   configDir: CONFIG_DIR, environment, projectRoot: PROJECT_ROOT,
   startOperationMailbox, operationMailboxStartedResult, deliverOperationMailboxCompletion,
-  pinRenderedRevision = false, correlateMetadataRequests = false }) {
+  pinRenderedRevision = false, correlateMetadataRequests = false, noteToCaller = () => {} }) {
+  // The runner waits for one of the box's capture slots and says where it
+  // stands in line on stderr; the caller hears each change, not silence.
+  const relayQueue = (project) => (chunk) => {
+    for (const m of String(chunk).matchAll(/\[deck-capture\] (queued: position \d+ for one of \d+ capture slots on this box)/g)) {
+      try { noteToCaller(`Capture of ${project} is waiting: ${m[1]}. It starts when a slot frees; nothing to do.`); } catch { /* a note that cannot be sent leaves the capture running */ }
+    }
+  };
   const getActiveEnvName = () => typeof environment === 'function' ? environment() : environment;
 async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, pinRevision = pinRenderedRevision, version } = {}) {
   let info = suppliedInfo;
@@ -691,7 +698,7 @@ function viewUploadCache(recordPath, artifactId) {
             await new Promise((resolveRun, rejectRun) => {
               const child = spawn(process.execPath, runnerArgs, { timeout: 600000 });
               let stderr = '';
-              child.stderr.on('data', (d) => { stderr += d.toString(); });
+              child.stderr.on('data', (d) => { stderr += d.toString(); relayQueue(project)(d); });
               child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
               child.on('close', (code) => {
                 if (code === 0) resolveRun();
@@ -1070,7 +1077,7 @@ function viewUploadCache(recordPath, artifactId) {
         await new Promise((resolveRun, rejectRun) => {
           const child = spawn(process.execPath, runnerArgs, { timeout: 600000 });
           let stderr = '';
-          child.stderr.on('data', (d) => { stderr += d.toString(); });
+          child.stderr.on('data', (d) => { stderr += d.toString(); relayQueue(project)(d); });
           child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
           child.on('close', (code) => {
             if (code === 0) resolveRun();

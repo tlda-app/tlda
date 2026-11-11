@@ -50,8 +50,9 @@
  * are deleted so uncaptured states cannot masquerade as captured.
  */
 
-import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -234,6 +235,77 @@ export async function readSlideMarks(page, { deckPaths, slideId }) {
   }, slideId)
 }
 
+/**
+ * How many capture browsers may run on this box at once. Every agent's
+ * reader spawns this runner, so the limit lives here, box-wide. Measured on
+ * the Mini, 2026-11-10 22:29: four runners at once put the load average at
+ * 43 on 10 cores, and their clones missed the walk's 10 s fragment answers
+ * (slide 19 of nsw-identification-nov03, "timed out waiting for
+ * tlda-fragment-state"). Two run; the rest wait in arrival order.
+ */
+export const CAPTURE_SLOTS = Math.max(1, Number(process.env.TLDA_CAPTURE_SLOTS) || 2)
+
+export function captureSlotDir() {
+  return join(homedir(), '.config', 'tlda', 'deck-capture-slots')
+}
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return e.code === 'EPERM'
+  }
+}
+
+/**
+ * Wait for a box-wide capture slot. A ticket in the queue directory holds
+ * this run's place (arrival time, pid); the first `slots` live tickets may
+ * take a slot lock. `onQueue(position)` hears each change of place, 1 being
+ * next. Resolves to { release, waitedMs }.
+ */
+export async function waitForCaptureSlot({ dir = captureSlotDir(), slots = CAPTURE_SLOTS, onQueue = () => {}, pollMs = 1000 } = {}) {
+  const { default: lockfile } = await import('proper-lockfile')
+  const queue = join(dir, 'queue')
+  mkdirSync(queue, { recursive: true })
+  const startedAt = Date.now()
+  const ticket = `${String(startedAt).padStart(15, '0')}-${process.pid}`
+  writeFileSync(join(queue, ticket), '')
+  let lastPosition = null
+  try {
+    for (;;) {
+      const live = readdirSync(queue).sort().filter(name => {
+        if (pidAlive(Number(name.split('-')[1]))) return true
+        rmSync(join(queue, name), { force: true })
+        return false
+      })
+      const rank = live.indexOf(ticket)
+      if (rank >= 0 && rank < slots) {
+        for (let i = 0; i < slots; i++) {
+          const slot = join(dir, `slot-${i}`)
+          if (!existsSync(slot)) writeFileSync(slot, '')
+          try {
+            const release = await lockfile.lock(slot, { stale: 30000, update: 10000, realpath: false })
+            rmSync(join(queue, ticket), { force: true })
+            return { release, waitedMs: Date.now() - startedAt }
+          } catch {
+            // Held by a running capture; try the next slot.
+          }
+        }
+      }
+      const position = Math.max(1, rank - slots + 2)
+      if (position !== lastPosition) {
+        lastPosition = position
+        onQueue(position)
+      }
+      await new Promise(resolve => setTimeout(resolve, pollMs))
+    }
+  } catch (e) {
+    rmSync(join(queue, ticket), { force: true })
+    throw e
+  }
+}
+
 function arg(name, def = null) {
   const i = process.argv.indexOf(`--${name}`)
   if (i < 0) return def
@@ -344,6 +416,13 @@ async function main() {
     return { slideIndex, indexh: slide.indexh, indexv: slide.indexv, id: slide.id }
   })
 
+  // One of the box's capture slots, before any browser starts. The queue
+  // position goes to stderr, where the reader passes it to the caller.
+  const slot = await waitForCaptureSlot({
+    onQueue: position => process.stderr.write(`[deck-capture] queued: position ${position} for one of ${CAPTURE_SLOTS} capture slots on this box\n`),
+  })
+  if (slot.waitedMs > 1000) process.stderr.write(`[deck-capture] slot taken after ${Math.round(slot.waitedMs / 1000)} s in the queue\n`)
+
   // Lazy browser: nothing above this line touches playwright.
   const { chromium } = await import('playwright')
   const VIEWPORT = { w: viewportW, h: viewportH }
@@ -353,6 +432,11 @@ async function main() {
       await browser.close()
     } catch {
       // Best-effort teardown on the way out; the exit code carries the outcome.
+    }
+    try {
+      await slot.release()
+    } catch {
+      // A lock already gone (stale-reclaimed) frees nothing more.
     }
     process.exit(code)
   }
