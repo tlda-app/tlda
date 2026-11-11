@@ -2319,7 +2319,7 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
 .fleet-agents-shape .fleet-agents-row-main {
   display: flex;
   align-items: center;
-  height: 24px;
+  min-height: 24px;
   padding: 0 8px;
   cursor: default;
 }
@@ -2548,6 +2548,13 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   text-overflow: clip;
 }
 
+.fleet-agents-shape .fleet-agents-col-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
+}
+
 .fleet-agents-shape .fleet-agents-col-task {
   flex: 1;
   min-width: 0;
@@ -2689,7 +2696,7 @@ body.phone-mode .fleet-agents-shape .fleet-agents-row-main {
    mouse-driven Mini is untouched and still reads 24px from the base rule. */
 @media (any-pointer: coarse) {
   .fleet-agents-shape .fleet-agents-row-main {
-    height: var(--fleet-touch-target, 24px);
+    min-height: var(--fleet-touch-target, 24px);
   }
   .fleet-agents-shape .fleet-agents-detail-hibernate {
     min-width: var(--fleet-touch-target, 24px);

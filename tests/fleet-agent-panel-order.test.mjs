@@ -1,12 +1,29 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { agentPanelGroups, agentPanelPriority, fleetAgentProject } from '../src/shapes/fleet-agent-panel-order.ts'
+import { agentPanelGroups, agentPanelPriority, agentPanelPriorityOrder, agentPanelActivityOrder, fleetAgentProject } from '../src/shapes/fleet-agent-panel-order.ts'
 
 const context = { project: 'course', document: 'chapter', conversation: new Set(['builder']), knownProjects: ['course', 'chapter', 'app'] }
 const chapter = { id: 'writer', metadata: { project: 'chapter' } }
 const course = { id: 'teacher', metadata: { project: 'course' } }
 const builder = { id: 'builder', metadata: { project: 'app' } }
 const unrelated = { id: 'other', metadata: { project: 'app' }, last_active: '2099-01-01', unread: 99 }
+
+test('priority ties follow contact, stable activity order, then full name', () => {
+  const row = (id, name, ts, band = 'now', entered = ts) => ({ id, name, _ts: ts, _band: band, _bandEnteredAt: entered })
+  const agents = [row('a', 'Alpha', 100), row('z', 'Zulu', 10), row('b', 'Beta', 200), row('c', 'Charlie', 200)]
+  const priority = new Map(agents.map(a => [a.id, 1]))
+  const contacts = new Map([['z', 20], ['a', 10]])
+  const sorted = () => [...agents].sort((a, b) => agentPanelPriorityOrder(a, b, priority, contacts, a => a.name)).map(a => a.id)
+  assert.deepEqual(sorted(), ['z', 'a', 'b', 'c'], 'contact wins over activity and alphabetical order')
+  contacts.clear()
+  assert.deepEqual(sorted(), ['b', 'c', 'a', 'z'], 'activity wins without contact; names settle exact ties')
+  priority.set('z', 4)
+  assert.deepEqual(sorted(), ['z', 'b', 'c', 'a'], 'context priority still wins over activity')
+  const enteredLater = row('later', 'Later', 100, 'now', 300)
+  assert.ok(agentPanelActivityOrder(enteredLater, agents[2]) < 0, 'same-bucket entry order is preserved')
+  assert.ok(agentPanelActivityOrder(row('older', 'Older', 10, '1m', 500), agents[2]) > 0,
+    'different activity buckets use recency, not entry time')
+})
 
 test('priority uses the viewed document, current project and current conversation only', () => {
   assert.deepEqual([chapter, course, builder, unrelated].map(a => agentPanelPriority(a, context)), [2, 1, 4, 0])

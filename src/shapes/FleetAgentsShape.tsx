@@ -26,7 +26,7 @@ import { Virtuoso } from 'react-virtuoso'
 import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, useFleetEvents, receiveFilterEvents, resolveFleetAgentLabelIds, fleetEphemeral, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
 import { subscribeChat } from '../fleet/chat-subscription.mjs'
 import { fleetParticipantResolver } from '../fleet/participant-resolver'
-import { agentPanelGroups, agentPanelPriority, fleetAgentProject, type AgentPanelSort } from './fleet-agent-panel-order'
+import { agentPanelGroups, agentPanelPriority, agentPanelPriorityOrder, agentPanelActivityOrder, fleetAgentProject, type AgentPanelSort } from './fleet-agent-panel-order'
 import { currentSpatialDocument, spatialWorldDocuments } from '../spatialDocumentWorld'
 import { bookPickerRows } from '../../shared/project-picker.mjs'
 import { dropPillOnTarget } from './FleetPillShape'
@@ -677,8 +677,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     const node = currentSpatialDocument(editor, spatialWorldDocuments(editor, currentDoc))
     return JSON.stringify({ document: node?.documentRef.path || currentDoc, documentAuthor: node?.documentRef.authorId })
   }, [editor, currentDoc])
+  const usesContactOrder = sortKey === 'contact' || sortKey === 'priority'
   const contactFilter = useMemo<[string, string][][] | null>(() =>
-    sortKey === 'contact' && userId ? [[['to', userId], ['type', 'chat']]] : null, [sortKey, userId])
+    usesContactOrder && userId ? [[['to', userId], ['type', 'chat']]] : null, [usesContactOrder, userId])
   const contactBuffer = contactFilter ? `chat:agent-contacts:${shape.id}` : null
   const contactEvents = useFleetEvents(contactFilter, frameId, contactBuffer)
   const [contactHistory, setContactHistory] = useState<Array<{ agentId: string; timestamp: string }>>([])
@@ -867,8 +868,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     for (const id of bandStateRef.current.keys()) if (!liveIds.has(id)) bandStateRef.current.delete(id)
     const dir = sortAsc ? 1 : -1
     list.sort((a, b) => {
-      if (sortKey === 'priority') return (priority.get(b.id) || 0) - (priority.get(a.id) || 0)
-        || agentDisplayLabel(a, listedAgents).localeCompare(agentDisplayLabel(b, listedAgents))
+      if (sortKey === 'priority') return agentPanelPriorityOrder(a, b, priority, contacts,
+        agent => agentDisplayLabel(agent, listedAgents))
       if (sortKey === 'project') return fleetAgentProject(a, projectContextNames).localeCompare(fleetAgentProject(b, projectContextNames))
         || agentDisplayLabel(a, listedAgents).localeCompare(agentDisplayLabel(b, listedAgents))
       if (sortKey === 'contact') return (contacts.get(b.id) || 0) - (contacts.get(a.id) || 0)
@@ -884,8 +885,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       // buckets order by recency (the coarse continuum); within the SAME bucket,
       // keep order stable by entry time, so a freshly-jumped agent lands on top
       // and nothing else reshuffles while the display is identical.
-      if (a._band !== b._band) return dir * (a._ts - b._ts)
-      return dir * (a._bandEnteredAt - b._bandEnteredAt) || dir * (a._ts - b._ts) || a.id.localeCompare(b.id)
+      return agentPanelActivityOrder(a, b, dir) || a.id.localeCompare(b.id)
     })
     const byId = new Map(list.map(agent => [agent.id, agent]))
     const childrenByParent = new Map<string, any[]>()
@@ -1052,7 +1052,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
             onChange={e => setPref('fleet-agents-view', { ...view, foldProjects: e.target.checked })} />
             <span className="docview-source-label">Fold by project</span>
           </label>
-          {sortKey === 'contact' && contactError && <span role="status">Contact order unavailable: {contactError}</span>}
+          {usesContactOrder && contactError && <span role="status">Contact order unavailable: {contactError}</span>}
         </div>}
 
         {/* Keep the roster mounted so switching views preserves its scroll position. */}

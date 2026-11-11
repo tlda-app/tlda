@@ -1,5 +1,22 @@
 export type AgentPanelSort = 'priority' | 'project' | 'contact' | 'active' | 'name' | 'status'
 
+type ActivityOrderAgent = { id: string; _band: string; _ts: number; _bandEnteredAt: number }
+
+/** Keep equal displayed activity buckets stable until an agent enters a new one. */
+export function agentPanelActivityOrder(a: ActivityOrderAgent, b: ActivityOrderAgent, direction = -1): number {
+  if (a._band !== b._band) return direction * (a._ts - b._ts)
+  return direction * (a._bandEnteredAt - b._bandEnteredAt) || direction * (a._ts - b._ts)
+}
+
+export function agentPanelPriorityOrder<T extends ActivityOrderAgent>(a: T, b: T,
+  priority: ReadonlyMap<string, number>, contacts: ReadonlyMap<string, number>, name: (agent: T) => string,
+): number {
+  return (priority.get(b.id) || 0) - (priority.get(a.id) || 0)
+    || (contacts.get(b.id) || 0) - (contacts.get(a.id) || 0)
+    || agentPanelActivityOrder(a, b)
+    || name(a).localeCompare(name(b)) || a.id.localeCompare(b.id)
+}
+
 /** The same project identity the directory's folder chip displays. */
 export function fleetAgentProject(agent: any, knownProjects: readonly string[] = []): string {
   const meta = agent?.metadata || {}
