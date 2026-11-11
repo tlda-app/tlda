@@ -11,7 +11,12 @@ contributes:
       embed-resources: false
       fig-format: svg
       auto-stretch: false
-      html-math-method: katex
+      # Quarto's katex method with no url links katex@latest, which is not a
+      # version: the page's math changes whenever KaTeX publishes. 0.16.47 is
+      # the KaTeX tlda installs and tests its base macros against.
+      html-math-method:
+        method: katex
+        url: https://cdn.jsdelivr.net/npm/katex@0.16.47/dist/
       include-in-header:
         text: |
           <script>
