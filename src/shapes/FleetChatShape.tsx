@@ -8627,6 +8627,15 @@ export const FleetChatComponent = memo(function FleetChatComponent({ shape }: { 
 
 const INTERRUPT_TIER_LABEL = ['', '⏸ soft interrupt', '⏹ interrupt', '💀 kill'] as const
 
+// How far the kill pull must go, in CSS px. Skip, 5:37 PM: "same
+// gesture---pull up---but make the magnitude fucking huge. to reduce
+// misclick". Past the chat's top edge alone was a short pull on a short chat;
+// the kill now also needs this much pull in all and this much clearance above
+// the edge, so neither a scroll-sized swipe nor an overshoot of the second
+// detent reaches it.
+const KILL_PULL_MIN = 480
+const KILL_PAST_TOP_MIN = 80
+
 function SendHint({
   filter: _filter,
   sendTargets,
@@ -8680,8 +8689,9 @@ function SendHint({
     const d = dragRef.current
     if (!d) return
     stopEventPropagation(e)
-    const lines = Math.max(0, Math.min(2, Math.floor((d.startY - e.clientY) / d.step)))
-    const pastTop = d.chatTop !== null && e.clientY < d.chatTop
+    const pulled = d.startY - e.clientY
+    const lines = Math.max(0, Math.min(2, Math.floor(pulled / d.step)))
+    const pastTop = d.chatTop !== null && e.clientY < d.chatTop - KILL_PAST_TOP_MIN && pulled >= KILL_PULL_MIN
     const tier = pastTop ? 3 : lines
     if (tier !== d.tier) { d.tier = tier; setDragTier(tier) }
   }, [])
