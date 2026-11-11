@@ -3192,6 +3192,10 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
         viewportW: Number(req.body?.viewportW) || 1400,
         viewportH: Number(req.body?.viewportH) || 6200,
         dsf: Number(req.body?.dsf) || 1,
+        // A recorded build to capture instead of the current one, and the
+        // canvas marks to lay over the slides (view's version, annotations).
+        version: typeof req.body?.version === 'string' && /^[0-9a-f]{7,40}$/i.test(req.body.version) ? req.body.version.slice(0, 7).toLowerCase() : null,
+        overlay: req.body?.overlay && Array.isArray(req.body.overlay.slides) ? { defs: String(req.body.overlay.defs || ''), slides: req.body.overlay.slides } : null,
       },
     })
 

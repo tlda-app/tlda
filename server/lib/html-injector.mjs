@@ -1414,11 +1414,14 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
               ctx.drawImage(img, 0, 0, outW, outH);
               var dataUrl = outCanvas.toDataURL('image/png');
               var comma = dataUrl.indexOf(',');
+              var marks = [];
+              try { marks = tldaReadSlideMarks(slide); } catch (markErr) { marks = [{ kind: 'marks', color: 'all', gesture: 'could not be read (' + (markErr && markErr.message ? markErr.message : String(markErr)) + ')', words: '', written: '' }]; }
               resolve({
                 pngBase64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl,
                 box: { x: 0, y: 0, w: w, h: h },
                 clip: { x: 0, y: 0, width: outW, height: outH },
                 ground: ground,
+                marks: marks,
               });
             } catch (err) {
               reject(err);
@@ -1432,6 +1435,105 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       });
     });
   }
+
+  // ---- canvas marks over the slides (view's annotations) --------------------
+  //
+  // The walk sends the marks drawn on the deck's canvas as SVG per slide, in
+  // the slide's authored px; each is laid into its slide's section so it is
+  // drawn with the slide. At raster time the marks on the drawn slide are read
+  // back: the words each one touches (a horizontal line underlines or strikes
+  // through them), the figures it lies on, and its box. The headless runner
+  // does the same from outside (cli/lib/deck-capture.mjs); here it runs in
+  // the deck, since a viewer's window cannot reach into the clone.
+  function tldaLayOverlay(overlay) {
+    var laid = 0;
+    var slides = overlay && overlay.slides ? overlay.slides : [];
+    for (var i = 0; i < slides.length; i++) {
+      var o = slides[i];
+      var section = o.id ? document.getElementById(o.id) : null;
+      if (!section && window.Reveal && window.Reveal.getSlide) section = window.Reveal.getSlide(o.h, o.v);
+      if (!section || section.querySelector(':scope > svg.tlda-annotation-overlay')) continue;
+      var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('class', 'tlda-annotation-overlay');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.setAttribute('style', 'position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:2147483647');
+      svg.innerHTML = (overlay.defs || '') + o.svg;
+      section.appendChild(svg);
+      laid++;
+    }
+    return laid;
+  }
+
+  function tldaReadSlideMarks(section) {
+    var marks = Array.prototype.slice.call(section.querySelectorAll(':scope > svg.tlda-annotation-overlay g.tlda-mark'));
+    if (!marks.length) return [];
+    var words = [];
+    var walker = document.createTreeWalker(section, NodeFilter.SHOW_TEXT, {
+      acceptNode: function(n) {
+        return (!n.nodeValue.trim() || (n.parentElement && n.parentElement.closest('svg.tlda-annotation-overlay, script, style, .katex-mathml, mjx-assistive-mml, .MJX_Assistive_MathML')))
+          ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    var range = document.createRange();
+    for (var n = walker.nextNode(); n; n = walker.nextNode()) {
+      var re = /\\S+/g;
+      var m;
+      while ((m = re.exec(n.nodeValue))) {
+        range.setStart(n, m.index);
+        range.setEnd(n, m.index + m[0].length);
+        var r = range.getBoundingClientRect();
+        if (r.width && r.height) words.push({ text: m[0], left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+      }
+    }
+    var sr = section.getBoundingClientRect();
+    var scale = section.offsetWidth ? sr.width / section.offsetWidth : 1;
+    var figures = Array.prototype.slice.call(section.querySelectorAll('img, svg, canvas, video, iframe')).filter(function(el) {
+      return !el.closest('svg.tlda-annotation-overlay') && !(el.tagName.toLowerCase() === 'svg' && el.parentElement && el.parentElement.closest('svg'));
+    }).map(function(el) { return { el: el, r: el.getBoundingClientRect() }; }).filter(function(f) {
+      return f.r.width > 40 * scale && f.r.height > 40 * scale;
+    });
+    return marks.map(function(g) {
+      var box = g.getBoundingClientRect();
+      var base = { id: g.dataset.mark, kind: g.dataset.kind, color: g.dataset.color };
+      if (g.dataset.written) base.written = g.dataset.written;
+      if (!box.width && !box.height) { base.gesture = g.dataset.gesture; base.empty = true; base.words = ''; return base; }
+      var gesture = g.dataset.gesture;
+      var hit;
+      if (gesture === 'horizontal line') {
+        var y = (box.top + box.bottom) / 2;
+        var over = words.filter(function(w) { return w.right > box.left && w.left < box.right; });
+        var through = over.filter(function(w) { return y > w.top + (w.bottom - w.top) * 0.3 && y < w.bottom - (w.bottom - w.top) * 0.2; });
+        var under = over.filter(function(w) { return y >= w.bottom - (w.bottom - w.top) * 0.2 && y < w.bottom + 30 * scale; });
+        if (through.length && through.length >= under.length) { hit = through; gesture = 'strikes through'; }
+        else if (under.length) { hit = under; gesture = 'underlines'; }
+        else hit = [];
+      } else {
+        var pad = 6 * scale;
+        hit = words.filter(function(w) { return w.right > box.left - pad && w.left < box.right + pad && w.bottom > box.top - pad && w.top < box.bottom + pad; });
+      }
+      var onFigures = [];
+      figures.forEach(function(f, i) {
+        if (f.r.right > box.left && f.r.left < box.right && f.r.bottom > box.top && f.r.top < box.bottom) {
+          var alt = f.el.getAttribute('alt');
+          onFigures.push('figure ' + (i + 1) + ' of ' + figures.length + (alt ? ' (' + alt.slice(0, 60) + ')' : ''));
+        }
+      });
+      base.gesture = gesture;
+      base.words = hit.map(function(w) { return w.text; }).join(' ').slice(0, 160);
+      if (onFigures.length) base.figures = onFigures;
+      base.box = { x: Math.round((box.left - sr.left) / scale), y: Math.round((box.top - sr.top) / scale), w: Math.round(box.width / scale), h: Math.round(box.height / scale) };
+      return base;
+    });
+  }
+
+  window.addEventListener('message', function(event) {
+    if (!event.data || event.data.type !== 'tlda-lay-overlay') return;
+    var target = event.source || window.parent;
+    var laid = 0;
+    var error = null;
+    try { laid = tldaLayOverlay(event.data.overlay); } catch (e) { error = e && e.message ? e.message : String(e); }
+    target.postMessage({ type: 'tlda-overlay-laid', requestId: event.data.requestId || null, laid: laid, error: error }, '*');
+  });
 
   window.addEventListener('message', function(event) {
     if (event.data?.type !== 'tlda-raster-slide') return;
@@ -1447,6 +1549,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         box: res.box,
         clip: res.clip,
         ground: res.ground,
+        marks: res.marks || [],
       }, '*');
     }, function(e) {
       target.postMessage({

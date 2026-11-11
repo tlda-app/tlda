@@ -142,6 +142,8 @@ export interface LinearFrame {
   pngBase64?: string | null
   clip?: { x: number; y: number; width: number; height: number } | null
   ground?: string | null
+  /** The canvas marks laid over this slide, as the bridge read them back. */
+  marks?: unknown[] | null
 }
 
 /** Per-frame capture metadata stashed for a headless invoker (hold mode). */
@@ -480,6 +482,7 @@ async function rasterSlideInClone(driver: CloneDriver, opts: { viewportW?: numbe
   pngBase64: string
   clip: { x: number; y: number; width: number; height: number }
   ground: string
+  marks: unknown[]
 }> {
   const requestId = `linearize-raster-${++driver.requestId}`
   const answer = driver.nextMessage<{
@@ -489,6 +492,7 @@ async function rasterSlideInClone(driver: CloneDriver, opts: { viewportW?: numbe
     pngBase64?: string
     clip?: { x: number; y: number; width: number; height: number }
     ground?: string
+    marks?: unknown[]
   }>('tlda-slide-png', 30_000, data => data.requestId === requestId)
   driver.window.postMessage({ type: 'tlda-raster-slide', requestId, ...opts, ground: viewerGround() }, '*')
   const data = await answer
@@ -497,6 +501,7 @@ async function rasterSlideInClone(driver: CloneDriver, opts: { viewportW?: numbe
     pngBase64: data.pngBase64,
     clip: data.clip || { x: 0, y: 0, width: 1290, height: 1000 },
     ground: data.ground || '#ffffff',
+    marks: Array.isArray(data.marks) ? data.marks : [],
   }
 }
 
@@ -531,7 +536,7 @@ async function waitForRelease(key: number): Promise<void> {
 
 export async function collectDeckLinear(
   deckSrc: string,
-  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: { viewportW?: number; viewportH?: number; dsf?: number }; captureSlides?: number[]; captureFrames?: number[]; captureSlideMap?: LinearizeCaptureSlideAddress[] } = {},
+  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: { viewportW?: number; viewportH?: number; dsf?: number }; captureSlides?: number[]; captureFrames?: number[]; captureSlideMap?: LinearizeCaptureSlideAddress[]; captureOverlay?: CaptureOverlay | null } = {},
 ): Promise<LinearDeck> {
   const shapeId = `linearize-${Date.now().toString(36)}`
   const hold = opts.captureHold === true
@@ -576,6 +581,7 @@ export async function collectDeckLinear(
     }), 300_000, 'deck extent (Reveal ready) from the linearize clone'))
     const slides = Array.isArray(extent.slides) ? extent.slides : []
     if (slides.length === 0) fail('clone reported no slides')
+    if (opts.captureOverlay) await stage('overlay', () => layCloneOverlay(driver, opts.captureOverlay as CaptureOverlay))
     const wantedSlides = captureMode && opts.captureSlides ? new Set(opts.captureSlides) : null
     const wantedFrames = captureMode && opts.captureFrames ? new Set(opts.captureFrames) : null
     const captureSlideByRuntimeIndex = new Map<number, LinearizeCaptureSlideAddress>()
@@ -696,7 +702,7 @@ export async function collectDeckLinear(
             overflowPx: measured.overflowPx,
             overflowXPx: measured.overflowXPx,
             slideBox,
-            ...(rastered ? { pngBase64: rastered.pngBase64, clip: rastered.clip, ground: rastered.ground } : {}),
+            ...(rastered ? { pngBase64: rastered.pngBase64, clip: rastered.clip, ground: rastered.ground, ...(opts.captureOverlay ? { marks: rastered.marks } : {}) } : {}),
           })
           if (hold) {
             const entry: LinearizeCaptureFrame = {
@@ -946,6 +952,23 @@ export async function runQueryTriggeredLinearize(deckSrc: string, deckName: stri
   }
 }
 
+/** Canvas marks as SVG per slide, in slide px (mcp-server/lib/deck-annotation-overlay.mjs). */
+export interface CaptureOverlay {
+  defs: string
+  slides: Array<{ id: string | null; h?: number; v?: number; svg: string }>
+}
+
+/** Lay the marks into the clone's slides; the bridge answers once they are in. */
+async function layCloneOverlay(driver: CloneDriver, overlay: CaptureOverlay): Promise<void> {
+  const requestId = `linearize-overlay-${++driver.requestId}`
+  const answer = driver.nextMessage<{ requestId?: string | null; laid?: number; error?: string | null }>(
+    'tlda-overlay-laid', 10_000, data => data.requestId === requestId,
+  )
+  postClone(driver, { type: 'tlda-lay-overlay', requestId, overlay })
+  const data = await answer
+  if (data.error) fail(`laying the canvas marks into the slides failed: ${data.error}`)
+}
+
 export interface ViewerDeckCaptureRequest {
   requestId: string
   project: string
@@ -956,6 +979,9 @@ export interface ViewerDeckCaptureRequest {
   viewportW?: number
   viewportH?: number
   dsf?: number
+  /** A recorded build (7-hex) to capture instead of the current one. */
+  version?: string | null
+  overlay?: CaptureOverlay | null
 }
 
 const activeViewerCaptures = new Set<string>()
@@ -965,7 +991,11 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
   if (activeViewerCaptures.has(req.requestId)) return
   activeViewerCaptures.add(req.requestId)
   const postUrl = `/api/projects/${encodeURIComponent(req.project)}/viewer-deck-capture-result`
-  const deckSrc = `/docs/${encodeURIComponent(req.project)}/${req.deckFile.split('/').map(encodeURIComponent).join('/')}`
+  const deckPath = req.deckFile.split('/').map(encodeURIComponent).join('/')
+  // A version is that build's history render of the same page.
+  const deckSrc = req.version
+    ? `/docs/${encodeURIComponent(req.project)}/history/shadow-${encodeURIComponent(req.version)}/quarto/${deckPath}`
+    : `/docs/${encodeURIComponent(req.project)}/${deckPath}`
   try {
     const linear = await collectDeckLinear(deckSrc, {
       captureSlidePngs: {
@@ -976,6 +1006,7 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
       captureSlides: req.slides,
       captureFrames: req.frames || undefined,
       captureSlideMap: req.slideMap,
+      captureOverlay: req.overlay || null,
     })
     const states = linear.frames.map(f => ({
       slideIndex: f.slideIndex,
@@ -987,6 +1018,7 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
       pngBase64: f.pngBase64 || null,
       clip: f.clip || null,
       ground: f.ground || '#ffffff',
+      ...(req.overlay ? { marks: f.marks || [] } : {}),
       slideBox: f.slideBox,
       cloneW: 1290,
       cloneH: Math.max(1000, Math.ceil((f.slideBox?.y || 0) + (f.slideBox?.h || 1000))),

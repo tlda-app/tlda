@@ -34,7 +34,7 @@ export const VIEW_TOOL = {
           resolution: { type: 'string', description: 'Decks: capture resolution, "full" (default) or "half".' },
           version: { type: 'string', description: 'Decks: a recorded build to capture instead of the current one, by the hash project_version lists (7+ hex), e.g. the build taught from in class. Its figures are still served live.' },
           annotations: {
-            description: 'Decks: draw the marks people made on the deck over the captured slides, where they were drawn. true for every kind, or a list of kinds: "pen", "highlight", "arrow", "geo", "text", "line", "note". The completion lists the marks drawn per slide. Not with `human`.',
+            description: 'Decks: draw the marks people made on the deck over the captured slides, where they were drawn. true for every kind, or a list of kinds: "pen", "highlight", "arrow", "geo", "text", "line", "note". The completion lists the marks drawn per slide.',
             anyOf: [
               { type: 'boolean' },
               { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string', enum: ['pen', 'highlight', 'arrow', 'geo', 'text', 'line', 'note'] } },
@@ -57,7 +57,7 @@ export const VIEW_TOOL = {
           // Shared
           file: { type: 'string', description: 'The page to view when the project holds more than one (decks: the deck file; chapters: the HTML page file).' },
           deckFile: { type: 'string', description: 'Decks: deck file, when the project holds more than one eligible deck.' },
-          human: { type: 'string', description: 'Decks are captured in a small hidden frame in a person\'s open viewer. Name that person here (friendly name or fleet ID, e.g. "skip"); the capture then fails if they have no active browser connection. Omitted, it is the connected person this agent most recently spoke to, and when no viewer can take the capture it is drawn by the headless capture instead, which the completion says. Captures with annotations or a version always use the headless capture.' },
+          human: { type: 'string', description: 'Decks are captured in a small hidden frame in a person\'s open viewer. Name that person here (friendly name or fleet ID, e.g. "skip"); the capture then fails if they have no active browser connection. Omitted, it is the connected person this agent most recently spoke to, and when no viewer can take the capture it is drawn by the headless capture instead, which the completion says.' },
         },
         required: ['project'],
       },

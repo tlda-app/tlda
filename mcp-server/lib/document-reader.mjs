@@ -473,15 +473,9 @@ function viewUploadCache(recordPath, artifactId) {
     }
     // Marks drawn on the deck, laid over the captured slides. They are part of
     // what the pixels show, so they are part of the artifact's identity.
-    if (resolved.version && typeof args?.human === 'string' && args.human.trim()) {
-      return { content: [{ type: 'text', text: 'view: a person\'s browser shows the current build; leave out `human` to capture a version.' }], isError: true };
-    }
     let overlay = null;
     let annotationNote = null;
     if (args?.annotations !== undefined && args.annotations !== false) {
-      if (typeof args?.human === 'string' && args.human.trim()) {
-        return { content: [{ type: 'text', text: 'view: annotations are drawn by the agent capture; leave out `human` to get them.' }], isError: true };
-      }
       let types;
       let records;
       try {
@@ -523,7 +517,7 @@ function viewUploadCache(recordPath, artifactId) {
     // overview metadata. Any gap falls through to preparation.
     // Either renderer's capture of the same bytes serves a plain call; a call
     // naming a human, or wanting marks or a version, takes only its own.
-    const anyRenderer = !(typeof args?.human === 'string' && args.human.trim()) && args?.annotations === undefined && args?.version === undefined;
+    const anyRenderer = !(typeof args?.human === 'string' && args.human.trim());
     const findReusable = record => findReusableCapture(record, identity)
       || (anyRenderer ? findReusableCapture(record, { ...identity, renderer: 'viewer' }) : null);
     const reusable = findReusable(loadPointerRecord(recordPath));
@@ -694,6 +688,8 @@ function viewUploadCache(recordPath, artifactId) {
                 viewportW: identity.capture.viewportW,
                 viewportH: identity.capture.viewportH,
                 dsf: identity.capture.dsf,
+                version: resolved.version || null,
+                overlay: overlay || null,
                 timeoutMs: 90000,
               }),
             });
@@ -726,6 +722,7 @@ function viewUploadCache(recordPath, artifactId) {
                   text,
                   blockCount: blocks.length,
                   figureCount: st.sample?.figureCount || 0,
+                  ...(overlay ? { marks: Array.isArray(st.marks) ? st.marks : [] } : {}),
                 });
               }
               if (!viewerResp?.ok) throw new Error(viewerResp?.error || viewerResp?.reason || 'the viewer answered without a capture');
@@ -754,14 +751,11 @@ function viewUploadCache(recordPath, artifactId) {
           if (!result) throw new Error('the viewer returned no captured states');
         };
 
-        // A viewer first. The viewer path cannot yet draw canvas marks or a
-        // past version, so those go to the runner. A named human is a
-        // requirement: if that viewer fails, the capture fails. Otherwise a
-        // viewer that cannot be used falls back to the runner, and the
-        // completion says so.
-        if (overlay || resolved.version) {
-          await runRunner();
-        } else if (explicitHuman) {
+        // A viewer first; it draws canvas marks and past versions too. A named
+        // human is a requirement: if that viewer fails, the capture fails.
+        // Otherwise a viewer that cannot be used falls back to the runner, and
+        // the completion says so.
+        if (explicitHuman) {
           await runViewer();
         } else {
           try {
