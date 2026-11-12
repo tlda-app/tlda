@@ -468,3 +468,46 @@ test('rendered text rejoins a browser wrap and keeps the author\'s breaks, sayin
   assert.equal(text, 'Power\n\nA bullet long enough to wrap onto a second line\n\nDoes it?\nNo.\n\na\nb')
   assert.doesNotMatch(text, /↪|\[/, 'no mark or note about line breaks')
 })
+
+test('rendered text keeps standalone display-math blocks with empty wrap lines and mixed prose+display-math blocks', () => {
+  const text = renderedFrameText([
+    { tag: 'p', text: 'Picture to come.', lines: ['Picture to come.'], reflowLines: [] },
+    { tag: 'p', text: 'shuffle randomization ~ coin flip randomization = ordinary sampling with replacement', lines: [], reflowLines: [] },
+    { tag: 'p', text: 'The displayed estimate is E[Y] = mu', lines: ['The displayed estimate is'], reflowLines: [] },
+  ])
+  assert.equal(
+    text,
+    'Picture to come.\n\nshuffle randomization ~ coin flip randomization = ordinary sampling with replacement\n\nThe displayed estimate is E[Y] = mu',
+  )
+})
+
+test('read receipts surface the walk version when present on the state or manifest identity', () => {
+  const manifest = {
+    artifactId: 'abc123def4567890',
+    capturedAt: '2026-10-08T00:00:00.000Z',
+    identity: { sourceRevision: 'rev123', buildId: 'build456', walkVersion: 16 },
+  }
+  const states = [
+    {
+      slideIndex: 3,
+      indexh: 2,
+      indexv: 0,
+      slideId: 'check',
+      frame: 1,
+      totalFrames: 1,
+      walkVersion: 16,
+      title: 'Check',
+      sourceFile: 'deck.qmd',
+      sourceLine: 30,
+      sourceLineIsHeading: true,
+      png: 's3f1.png',
+      pngBytes: 8,
+      text: 'Check',
+      blockCount: 1,
+      figureCount: 1,
+    },
+  ]
+  const { content } = assembleDeckReadBlocks({ states, manifest, pngBytesFor: () => Buffer.alloc(8) })
+  assert.match(content[0].text, /revision rev123 · build build456 · walk 16 · figures served live, not pinned/)
+  assert.match(content[0].text, /1 figure PNG\(s\) embedded in the linear export for this state/)
+})

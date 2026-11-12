@@ -855,7 +855,21 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       }
       var visibleListItem = pictureLayoutRequest && block.tagName === 'LI'
         && !!String(block.textContent || '').trim() && isVisibleLayoutElement(block);
-      if (lines.length || closedCallout || visibleListItem) {
+      var visibleDisplayMath = false;
+      if (pictureLayoutRequest && !lines.length && isVisibleLayoutElement(block)) {
+        var displayMathNodes = (block.matches && block.matches(displayMathSelector) ? [block] : [])
+          .concat(block.querySelectorAll ? Array.from(block.querySelectorAll(displayMathSelector)) : []);
+        visibleDisplayMath = displayMathNodes.some(function(mathNode) {
+          if (!isVisibleLayoutElement(mathNode)) return false;
+          if (block.tagName === 'LI') {
+            var mathListItem = mathNode.closest ? mathNode.closest('li') : null;
+            if (mathListItem && mathListItem !== block) return false;
+            if (listItemHasOwnParagraph && mathNode.closest && mathNode.closest('p')) return false;
+          }
+          return !!visibleDomText(mathNode);
+        });
+      }
+      if (lines.length || closedCallout || visibleListItem || visibleDisplayMath) {
         // A widened request (the chapter view passes a candidate selector;
         // the deck walk never does) gets two additions on the block shape:
         //   - tables join cells with " | " and rows with " / ", because a
@@ -1129,14 +1143,28 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     var slide = addressed
       || doc.querySelector('.reveal .slides section.present')
       || doc.querySelector('.reveal .slides section');
-    var found = slide ? slide.querySelectorAll('svg, canvas') : [];
+    var renderedMathSelector = '.katex-display, .katex, .math.display, .MathJax, .MathJax_Display, mjx-container, math';
+    function isVisibleFigureElement(element) {
+      for (var current = element; current; current = current.parentElement) {
+        var currentStyle = typeof getComputedStyle === 'function' ? getComputedStyle(current) : null;
+        if (!currentStyle) break;
+        var opacity = parseFloat(currentStyle.opacity);
+        if (currentStyle.display === 'none' || currentStyle.visibility === 'hidden' || currentStyle.visibility === 'collapse' || currentStyle.contentVisibility === 'hidden' || opacity === 0) return false;
+        if (current === doc.documentElement) break;
+      }
+      return true;
+    }
+    var found = slide ? slide.querySelectorAll('img, svg, canvas') : [];
     var nodes = Array.prototype.slice.call(found);
     var figures = [];
     var chain = Promise.resolve();
     nodes.forEach(function(node) {
       chain = chain.then(function() {
+        if (!isVisibleFigureElement(node)) return null;
         var tag = (node.tagName || '').toLowerCase();
         if (tag === 'svg') {
+          if (node.parentElement && node.parentElement.closest && node.parentElement.closest('svg')) return null;
+          if (node.closest && node.closest(renderedMathSelector)) return null;
           var rect = node.getBoundingClientRect();
           var width = Math.max(1, Math.round(rect.width));
           var height = Math.max(1, Math.round(rect.height));
@@ -1147,6 +1175,26 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
             figures.push({ kind: 'svg', png: null, width: width, height: height,
               note: 'SVG did not raster: ' + (e && e.message ? e.message : String(e)) });
           });
+        }
+        if (tag === 'img') {
+          var imgRect = node.getBoundingClientRect();
+          var imgW = Math.max(1, Math.round(imgRect.width));
+          var imgH = Math.max(1, Math.round(imgRect.height));
+          if (imgRect.width < 2 || imgRect.height < 2) return null;
+          try {
+            var imgCanvas = doc.createElement('canvas');
+            imgCanvas.width = imgW;
+            imgCanvas.height = imgH;
+            var imgCtx = imgCanvas.getContext('2d');
+            if (!imgCtx) throw new Error('no 2d context');
+            imgCtx.drawImage(node, 0, 0, imgW, imgH);
+            figures.push({ kind: 'img', png: imgCanvas.toDataURL('image/png'), width: imgW, height: imgH, note: null });
+          } catch (e) {
+            var imgSrc = node.currentSrc || (node.getAttribute && (node.getAttribute('src') || node.getAttribute('data-src'))) || null;
+            figures.push({ kind: 'img', png: imgSrc, width: imgW, height: imgH,
+              note: imgSrc ? null : 'image unreadable: ' + (e && e.message ? e.message : String(e)) });
+          }
+          return null;
         }
         if (tag === 'canvas') {
           if (node.width < 2 || node.height < 2) return null;
@@ -1302,8 +1350,36 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       || document.querySelector('.reveal .slides section.present')
       || document.querySelector('.reveal .slides section');
     if (!slide) return Promise.reject(new Error('No active slide section to rasterize'));
-    var w = Math.max(1, Math.ceil(slide.offsetWidth || 1290));
+    var authoredW = Math.max(1, Math.ceil(slide.offsetWidth || 1290));
+    var w = Math.max(authoredW, Math.ceil(slide.scrollWidth || 0));
     var h = Math.max(1, Math.ceil(Math.max(slide.offsetHeight, slide.scrollHeight) || 1000));
+    var sRect = typeof slide.getBoundingClientRect === 'function' ? slide.getBoundingClientRect() : null;
+    if (sRect && sRect.width > 0 && sRect.height > 0 && typeof slide.querySelectorAll === 'function') {
+      var scaleX = authoredW / sRect.width;
+      var scaleY = (slide.offsetHeight || sRect.height) / sRect.height;
+      var contentNodes = slide.querySelectorAll('p, li, dd, dt, blockquote, figcaption, caption, h1, h2, h3, h4, h5, h6, pre, table, .math.display, mjx-container[display="true"], .katex-display, .callout, img, svg, canvas, video, figure, .cell-output-display');
+      for (var ci = 0; ci < contentNodes.length; ci++) {
+        var cn = contentNodes[ci];
+        if (!cn || typeof cn.getBoundingClientRect !== 'function') continue;
+        if (cn.closest && cn.closest('mjx-assistive-mml, .MJX_Assistive_MathML, .katex-mathml, .fragment:not(.visible)')) continue;
+        var cnVisible = true;
+        if (typeof getComputedStyle === 'function') {
+          for (var cur = cn; cur && cur !== slide; cur = cur.parentElement) {
+            var cs = getComputedStyle(cur);
+            if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || cs.contentVisibility === 'hidden' || parseFloat(cs.opacity) === 0)) {
+              cnVisible = false;
+              break;
+            }
+          }
+        }
+        if (!cnVisible) continue;
+        var cr = cn.getBoundingClientRect();
+        if (cr && cr.width > 0 && cr.height > 0) {
+          w = Math.max(w, Math.ceil((cr.right - sRect.left) * scaleX));
+          h = Math.max(h, Math.ceil((cr.bottom - sRect.top) * scaleY));
+        }
+      }
+    }
     // The ground: the viewer canvas's own colour when the walk found an
     // opaque one, else the deck theme's background (--r-background-color),
     // which is what the canvas takes on from the deck. The deck document
@@ -1356,8 +1432,9 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         }
       }
       return Promise.all(imageJobs).then(function() {
-        // Place the slide at the origin, at its layout size, whatever Reveal's
-        // own positioning rules say.
+        // Place the slide at the origin, at its authored layout width so prose
+        // never reflows, while the outer root/SVG expands to w x h so wide
+        // display math or tall content is never clipped.
         ['position', 'left', 'top', 'right', 'bottom', 'inset', 'margin', 'transform', 'width', 'height', 'display', 'opacity', 'visibility'].forEach(function(p) { clone.style.removeProperty(p); });
         clone.style.setProperty('position', 'relative', 'important');
         clone.style.setProperty('inset', 'auto', 'important');
@@ -1365,8 +1442,9 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         clone.style.setProperty('top', '0', 'important');
         clone.style.setProperty('margin', '0', 'important');
         clone.style.setProperty('transform', 'none', 'important');
-        clone.style.setProperty('width', w + 'px', 'important');
+        clone.style.setProperty('width', authoredW + 'px', 'important');
         clone.style.setProperty('min-height', h + 'px', 'important');
+        clone.style.setProperty('overflow', 'visible', 'important');
         clone.style.setProperty('display', 'block', 'important');
         clone.style.setProperty('opacity', '1', 'important');
         clone.style.setProperty('visibility', 'visible', 'important');
@@ -1377,7 +1455,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           var box = document.createElement('div');
           if (el.className && typeof el.className === 'string') box.className = el.className;
           if (el.id) box.id = el.id;
-          box.setAttribute('style', 'position:relative !important;inset:auto !important;left:0 !important;top:0 !important;margin:0 !important;padding:0 !important;transform:none !important;width:' + w + 'px !important;height:auto !important;min-height:0 !important;overflow:visible !important;display:block !important;background:transparent !important;zoom:1 !important;');
+          box.setAttribute('style', 'position:relative !important;inset:auto !important;left:0 !important;top:0 !important;margin:0 !important;padding:0 !important;transform:none !important;width:' + authoredW + 'px !important;height:auto !important;min-height:0 !important;overflow:visible !important;display:block !important;background:transparent !important;zoom:1 !important;');
           box.appendChild(node);
           node = box;
         }
@@ -2909,6 +2987,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // below re-posts only when a height actually moves, so late arrivals
   // (figures, fonts) correct the layout once each instead of chattering.
   var lastPostedHeights = null;
+  var lastPostedWidths = null;
 
   function deckContentHeights(pages) {
     // Measure the SLIDE SECTION, never the page: the page carries layout
@@ -2937,10 +3016,44 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     });
   }
 
+  function deckContentWidths(pages) {
+    return pages.map(function(page) {
+      var sections = page.querySelectorAll('section');
+      var widest = 0;
+      for (var i = 0; i < sections.length; i++) {
+        var sec = sections[i];
+        widest = Math.max(widest, sec.scrollWidth || 0, sec.offsetWidth || 0);
+        var secRect = typeof sec.getBoundingClientRect === 'function' ? sec.getBoundingClientRect() : null;
+        if (secRect && secRect.width > 0 && typeof sec.querySelectorAll === 'function') {
+          var scale = (sec.offsetWidth || secRect.width) / secRect.width;
+          var nodes = sec.querySelectorAll('.math.display, mjx-container[display="true"], .katex-display, pre, table, img, svg, canvas, video, figure, .cell-output-display');
+          for (var j = 0; j < nodes.length; j++) {
+            var n = nodes[j];
+            if (!n || typeof n.getBoundingClientRect !== 'function') continue;
+            if (n.closest && n.closest('mjx-assistive-mml, .MJX_Assistive_MathML, .katex-mathml')) continue;
+            var r = n.getBoundingClientRect();
+            if (r && r.width > 0 && r.height > 0 && r.right > secRect.left) {
+              widest = Math.max(widest, (r.right - secRect.left) * scale);
+            }
+          }
+        }
+      }
+      return Math.round(widest);
+    });
+  }
+
   function heightsMoved(heights) {
     if (!lastPostedHeights || lastPostedHeights.length !== heights.length) return true;
     for (var i = 0; i < heights.length; i++) {
       if (Math.abs(heights[i] - lastPostedHeights[i]) > 5) return true;
+    }
+    return false;
+  }
+
+  function widthsMoved(widths) {
+    if (!lastPostedWidths || lastPostedWidths.length !== widths.length) return true;
+    for (var i = 0; i < widths.length; i++) {
+      if (Math.abs(widths[i] - lastPostedWidths[i]) > 5) return true;
     }
     return false;
   }
@@ -2952,10 +3065,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // what brings us back, the same wait the layout needs.
     if (!pages.length) return false;
     var heights = deckContentHeights(pages);
+    var widths = deckContentWidths(pages);
     var slides = pages.map(function(page, i) {
       var el = deckSectionOf(page) || page;
       var at = Reveal.getIndices(el) || {};
-      var entry = { index: i, indexh: at.h || 0, indexv: at.v || 0, id: el.id || '', contentHeight: heights[i] };
+      var entry = { index: i, indexh: at.h || 0, indexv: at.v || 0, id: el.id || '', contentHeight: heights[i], contentWidth: widths[i] };
       var heading = el.querySelector('h1[data-source-line],h2[data-source-line]');
       if (heading && !heading.hasAttribute('data-source-file')) entry.sourceLine = Number(heading.getAttribute('data-source-line'));
       if (params.get('_tldaWriting') === '1' && walkthroughHeights[i]) entry.walkthroughHeight = walkthroughHeights[i];
@@ -2974,6 +3088,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       scale: Reveal.getScale ? Reveal.getScale() : 1,
     }, '*');
     lastPostedHeights = heights;
+    lastPostedWidths = widths;
     observeDeckHeights();
   }
 
@@ -3003,7 +3118,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       deckHeightTimer = null;
       var pages = deckPageElements();
       if (!pages.length) return;
-      if (heightsMoved(deckContentHeights(pages))) reportDeckExtent();
+      if (heightsMoved(deckContentHeights(pages)) || widthsMoved(deckContentWidths(pages))) reportDeckExtent();
     }, 250);
   }
   function observeDeckHeights() {
@@ -3515,7 +3630,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // outer document while Reveal sees scrollTop=0 and reselects slide one.
     if (captureHold) styleRules.push(
       'html { height: 100%; overflow: hidden !important; }',
-      'body.reveal-viewport.reveal-scroll { height: 100%; overflow-y: auto !important; overflow-x: visible !important; }',
+      'body.reveal-viewport.reveal-scroll { height: 100%; overflow-y: auto !important; overflow-x: visible !important; --slide-scale: 1 !important; }',
       '.reveal-viewport.reveal-scroll .slides { overflow: visible !important; }',
       '.reveal-scroll .scroll-page, .reveal-scroll .scroll-page-sticky, .reveal-scroll .scroll-page-content { overflow: visible !important; max-height: none !important; contain: none !important; }',
       '.reveal .slides section, .reveal .slides section.scrollable { overflow: visible !important; max-height: none !important; contain: none !important; }'
@@ -3704,8 +3819,13 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       try {
         var rect = slide.getBoundingClientRect();
         if (rect) {
-          // Reveal pins the section to the authored slide height even when
-          // its content is taller. The reader must capture that overflow too.
+          // Reveal pins the section to the authored slide box even when
+          // its content is taller or wider (e.g. display math). The reader
+          // must capture that overflow too, while keeping the section's
+          // layout width at the authored size so prose never reflows.
+          var captureWidth = captureHold && slide.offsetWidth > 0
+            ? Math.max(rect.width, slide.scrollWidth * rect.width / slide.offsetWidth)
+            : rect.width;
           var captureHeight = captureHold && slide.offsetHeight > 0
             ? Math.max(rect.height, slide.scrollHeight * rect.height / slide.offsetHeight)
             : rect.height;
@@ -3727,13 +3847,17 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
               }
               if (!cnVisible) continue;
               var cr = cn.getBoundingClientRect();
-              if (cr && cr.width > 0 && cr.height > 0 && cr.bottom - rect.top > captureHeight) {
-                captureHeight = cr.bottom - rect.top;
+              if (cr && cr.width > 0 && cr.height > 0) {
+                if (cr.right - rect.left > captureWidth) captureWidth = cr.right - rect.left;
+                if (cr.bottom - rect.top > captureHeight) captureHeight = cr.bottom - rect.top;
               }
             }
           }
-          slideBox = { x: rect.left, y: rect.top, w: rect.width, h: captureHeight };
+          slideBox = { x: rect.left, y: rect.top, w: captureWidth, h: captureHeight };
           if (captureHold) {
+            slideBox.authoredWidth = rect.width;
+            slideBox.offsetWidth = slide.offsetWidth;
+            slideBox.scrollWidth = slide.scrollWidth;
             slideBox.authoredHeight = rect.height;
             slideBox.offsetHeight = slide.offsetHeight;
             slideBox.scrollHeight = slide.scrollHeight;

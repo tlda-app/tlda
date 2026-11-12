@@ -48,6 +48,14 @@ export interface DeckSlide {
    * geometry, and only overflowing slides grow.
    */
   measuredHeight?: number
+  /**
+   * Measured content width in authored px, posted by the bridge when content
+   * (such as wide display math) extends past the authored slide width. Slide
+   * rects and column stride stay at the authored width so prose never reflows
+   * and the camera never zooms out; only stripWidth widens to prevent the
+   * transparent iframe container from clipping the right edge.
+   */
+  measuredWidth?: number
 }
 
 export interface DeckLayoutOptions {
@@ -126,6 +134,13 @@ export function deckLayout(slides: DeckSlide[], options: DeckLayoutOptions): Dec
       ? slide.measuredHeight
       : height,
   )
+  const widths = slides.map(slide =>
+    slide.measuredWidth !== undefined &&
+    Number.isFinite(slide.measuredWidth) &&
+    slide.measuredWidth > width
+      ? slide.measuredWidth
+      : width,
+  )
 
   // ONE LINE, in reading order. Not a grid.
   //
@@ -163,7 +178,7 @@ export function deckLayout(slides: DeckSlide[], options: DeckLayoutOptions): Dec
   // The extent is the slides' own, not a count: a deck whose columns are uneven
   // has no rectangular grid, and asking max() of what is actually there avoids
   // inventing empty space under the short columns.
-  const right = rects.reduce((max, r) => Math.max(max, r.x + r.width), width)
+  const right = rects.reduce((max, r, i) => Math.max(max, r.x + Math.max(r.width, widths[i])), width)
   const bottom = rects.reduce((max, r) => Math.max(max, r.y + r.height), height)
 
   return { rects, stripWidth: right, stripHeight: bottom, slideHeight: height }
@@ -181,6 +196,7 @@ export interface DeckExtentSlide {
   sourceLine?: number
   walkthroughHeight?: number
   contentHeight?: number
+  contentWidth?: number
 }
 
 /**
@@ -193,6 +209,7 @@ export function withMeasuredHeights(slides: DeckExtentSlide[]): DeckSlide[] {
   return slides.map(slide => ({
     ...slide,
     ...(typeof slide.contentHeight === 'number' ? { measuredHeight: slide.contentHeight } : {}),
+    ...(typeof slide.contentWidth === 'number' ? { measuredWidth: slide.contentWidth } : {}),
   }))
 }
 

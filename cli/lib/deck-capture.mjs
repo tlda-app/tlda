@@ -409,6 +409,7 @@ async function main() {
     // Reduce painted pixels, keeping the walk's authored layout and viewport.
     // Narrowing only the page leaves the 1290px clone outside a half capture.
     const captureScale = Math.min(1, VIEWPORT.w / 1400)
+    const pageViewport = { w: VIEWPORT.w, h: VIEWPORT.h }
     reportStage('clone-style')
     await page.addStyleTag({ content: `iframe[src*="linearize-"]{opacity:1 !important;z-index:2147483647 !important;border:0 !important;padding:0 !important;margin:0 !important;transform-origin:0 0 !important;transform:scale(${captureScale}) !important}` })
 
@@ -436,7 +437,10 @@ async function main() {
         if (captured && entry.sample) {
           captured.text = renderedFrameText(entry.sample.blocks)
           captured.blockCount = entry.sample.blocks.length
-          captured.figureCount = entry.sample.figureCount
+          captured.figureCount = Math.max(
+            entry.sample.figureCount || 0,
+            Array.isArray(entry.sample.pictures) ? entry.sample.pictures.length : 0,
+          )
           sampled.add(entry.key)
         }
         if (seen.has(entry.key)) continue
@@ -502,9 +506,19 @@ async function main() {
           if (origin.error) throw new Error(`${where}: ${origin.error}; refusing an unplaced capture`)
           const ground = pickOpaqueGround(origin.groundCandidates)
           if (!ground) throw new Error(`${where}: no opaque ground behind the clone; refusing a transparent capture`)
+          // When a wide display-math slide grows the clone iframe past the
+          // default 1400px (or 700px half) page viewport, widen the outer
+          // browser viewport to contain the scaled clone without rescaling.
+          const neededW = Math.max(pageViewport.w, Math.ceil(origin.x + origin.contentW * origin.scaleX))
+          const neededH = Math.max(pageViewport.h, Math.ceil(origin.y + origin.contentH * origin.scaleY))
+          if (neededW > pageViewport.w || neededH > pageViewport.h) {
+            pageViewport.w = neededW
+            pageViewport.h = neededH
+            await page.setViewportSize({ width: pageViewport.w, height: pageViewport.h })
+          }
           // Round outward so fractional rect edges never shave a pixel, then
           // require the translated clip inside the page viewport.
-          const clip = slideCaptureClip(box, origin, VIEWPORT, where)
+          const clip = slideCaptureClip(box, origin, pageViewport, where)
           // Overlay check: the clip center must hit the clone iframe, not
           // app chrome above it. The clone carries pointer-events:none by
           // construction (elementFromPoint would skip it), so lift that for
@@ -568,7 +582,7 @@ async function main() {
       }
       const outcome = snapshot.outcome
       if (outcome && outcome.state === 'done') {
-        walkSummary = { slideCount: outcome.slideCount, frameCount: outcome.frameCount, finishedAt: outcome.finishedAt }
+        walkSummary = { walkVersion, slideCount: outcome.slideCount, frameCount: outcome.frameCount, finishedAt: outcome.finishedAt }
         // Merge measured text from the walk's structured frames (same run,
         // same order — keyed by slide+frame, never mixed across runs).
         const textByKey = new Map()
@@ -576,9 +590,13 @@ async function main() {
         for (const st of states) {
           const f = textByKey.get(`${st.slideIndex}:${st.frame}`)
           if (!f) throw new Error(`captured slide ${st.slideIndex} frame ${st.frame} has no settled rendered text`)
+          st.walkVersion = walkVersion
           st.text = renderedFrameText(f.blocks)
           st.blockCount = f.blocks.length
-          st.figureCount = f.figures.length
+          st.figureCount = Math.max(
+            Array.isArray(f.figures) ? f.figures.length : 0,
+            Array.isArray(f.pictures) ? f.pictures.length : 0,
+          )
         }
         break
       }

@@ -217,3 +217,134 @@ test('a viewer capture waits on the server longer than the server waits on the b
   assert.ok(post.body.timeoutMs > 10_000, `server wait ${post.body.timeoutMs}`);
   assert.ok(post.timeoutMs > post.body.timeoutMs, `HTTP limit ${post.timeoutMs} ms against a server wait of ${post.body.timeoutMs} ms`);
 });
+
+test('viewer capture records walkVersion, counts rendered pictures in figureCount, and rejects stale implicit viewer walk versions', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { readWalkVersion } = await import('./deck-capture.mjs');
+  const projectRoot = fileURLToPath(new URL('../..', import.meta.url));
+  const currentWalk = readWalkVersion(projectRoot);
+  const dir = mkdtempSync(join(tmpdir(), 'reader-viewer-walk-version-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const validPngBase64 = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64');
+  let servedWalkVersion = currentWalk;
+  const makeReader = () => createDocumentReader({
+    configDir: dir,
+    projectRoot,
+    environment: 'fixture',
+    serverUrl: 'http://fixture.invalid',
+    serverFetch: async (url) => {
+      if (url === metadataUrl) {
+        return {
+          ...projectInfo({
+            pageInfo: [{
+              file: pageFile,
+              variant: 'slides',
+              source: { file: sourceFile },
+              build: { sourceRevision: 'fixture-revision', buildId: 'fixture-build' },
+            }],
+          }),
+          sourceRevision: 'fixture-revision',
+        };
+      }
+      if (url === `/docs/${project}/${pageFile}`) {
+        return '<html><body><div class="reveal"><div class="slides"><section class="slide"><h1>Deck</h1></section></div></div><script>/* tlda-fragment-state setCurrentScrollPage fixture */</script></body></html>';
+      }
+      if (url === `/api/projects/${project}/viewer-deck-capture`) {
+        return {
+          ok: true,
+          walkVersion: servedWalkVersion,
+          walkSummary: { walkVersion: servedWalkVersion, slideCount: 1, frameCount: 1 },
+          states: [{
+            walkVersion: servedWalkVersion,
+            slideIndex: 1,
+            indexh: 0,
+            indexv: 0,
+            slideId: 'slide-1',
+            frame: 1,
+            totalFrames: 1,
+            fragmentResetElapsedMs: 12,
+            pngBase64: validPngBase64,
+            slideBox: { x: 0, y: 0, w: 1290, h: 1000 },
+            clip: { x: 0, y: 0, width: 645, height: 500 },
+            ground: '#ffffff',
+            sample: {
+              blocks: [{ tag: 'p', id: null, text: '$$x = 1$$', lines: [], reflowLines: [] }],
+              figureCount: 0,
+              pictures: [{ tag: 'img', id: 'r-plot', kind: 'picture', pictureIndex: 1 }],
+            },
+          }],
+        };
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    },
+  });
+
+  const okResult = await makeReader().runView({ project, range: '1', human: 'skip' });
+  assert.equal(okResult.isError, undefined);
+  assert.match(okResult.content[0].text, new RegExp(`walk ${currentWalk}`));
+  assert.match(okResult.content[0].text, /1 figure PNG\(s\) embedded in the linear export for this state/);
+  assert.match(okResult.content[0].text, /\$\$x = 1\$\$/);
+
+  // Stale viewer tab with a different walk version on an explicit human call stamps the actual walkVersion
+  // so it is never cached as currentWalk; on an implicit viewer call, runViewer rejects the stale walkVersion.
+  const staleDir = mkdtempSync(join(tmpdir(), 'reader-viewer-stale-walk-test-'));
+  t.after(() => rmSync(staleDir, { recursive: true, force: true }));
+  servedWalkVersion = currentWalk - 1;
+  const staleExplicitReader = createDocumentReader({
+    configDir: staleDir,
+    projectRoot,
+    environment: 'fixture',
+    serverUrl: 'http://fixture.invalid',
+    serverFetch: async (url) => {
+      if (url === metadataUrl) {
+        return {
+          ...projectInfo({
+            pageInfo: [{
+              file: pageFile,
+              variant: 'slides',
+              source: { file: sourceFile },
+              build: { sourceRevision: 'fixture-revision-2', buildId: 'fixture-build-2' },
+            }],
+          }),
+          sourceRevision: 'fixture-revision-2',
+        };
+      }
+      if (url === `/docs/${project}/${pageFile}`) {
+        return '<html><body><div class="reveal"><div class="slides"><section class="slide"><h1>Deck</h1></section></div></div><script>/* tlda-fragment-state setCurrentScrollPage fixture */</script></body></html>';
+      }
+      if (url === `/api/projects/${project}/viewer-deck-capture`) {
+        return {
+          ok: true,
+          walkVersion: servedWalkVersion,
+          walkSummary: { walkVersion: servedWalkVersion, slideCount: 1, frameCount: 1 },
+          states: [{
+            walkVersion: servedWalkVersion,
+            slideIndex: 1,
+            indexh: 0,
+            indexv: 0,
+            slideId: 'slide-1',
+            frame: 1,
+            totalFrames: 1,
+            pngBase64: validPngBase64,
+            slideBox: { x: 0, y: 0, w: 1290, h: 1000 },
+            clip: { x: 0, y: 0, width: 645, height: 500 },
+            ground: '#ffffff',
+            sample: {
+              blocks: [{ tag: 'p', id: null, text: 'Deck', lines: ['Deck'], reflowLines: [] }],
+              figureCount: 0,
+              pictures: [],
+            },
+          }],
+        };
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    },
+  });
+  const staleExplicitResult = await staleExplicitReader.runView({ project, range: '1', human: 'skip' });
+  assert.equal(staleExplicitResult.isError, undefined);
+  assert.match(staleExplicitResult.content[0].text, new RegExp(`walk ${currentWalk - 1}`));
+});

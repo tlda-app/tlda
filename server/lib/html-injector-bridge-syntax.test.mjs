@@ -7,6 +7,8 @@ import vm from 'node:vm'
 import { JSDOM } from 'jsdom'
 import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
 import { EMBEDDED_PAGE_CHROME_CSS } from '../../shared/html-snapshot-resources.mjs'
+import { OVERLAY_SVG_ATTRIBUTES, OVERLAY_SVG_ELEMENTS } from '../../shared/overlay-svg.mjs'
+import { readSlideMarks } from '../../shared/slide-marks.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const INJECTOR = join(here, 'html-injector.mjs')
@@ -56,7 +58,11 @@ function renderedLineMeasurementBridge() {
   const contentStart = start + marker.length
   const end = src.indexOf('\n`', contentStart)
   assert.notEqual(end, -1, 'RENDERED_LINE_MEASUREMENT_BRIDGE is unterminated')
-  return new vm.Script('`' + src.slice(contentStart, end) + '`').runInNewContext({})
+  return new vm.Script('`' + src.slice(contentStart, end) + '`').runInNewContext({
+    OVERLAY_SVG_ELEMENTS,
+    OVERLAY_SVG_ATTRIBUTES,
+    readSlideMarks,
+  })
 }
 
 function fakeElement(tagName, classNames, rect) {
@@ -167,7 +173,7 @@ test('the slides bridge still carries its deck-mode coordinate frame', () => {
   // Deck mode is what keeps the whole Reveal instance alive instead of locking
   // the iframe to one slide. These are the wire's two ends on this side; the
   // parent half is src/loaders/deckLayout.ts and the shape that posts to it.
-  for (const literal of ['tlda-deck-extent', 'tlda-deck-layout', 'applyDeckLayout', 'reportDeckExtent']) {
+  for (const literal of ['tlda-deck-extent', 'tlda-deck-layout', 'applyDeckLayout', 'reportDeckExtent', 'captureWidth', 'deckContentWidths', 'widthsMoved']) {
     assert.ok(bridge.text.includes(literal), `bridge lost ${literal}`)
   }
 })

@@ -782,6 +782,12 @@ function viewUploadCache(recordPath, artifactId) {
               timeoutMs: VIEWER_CAPTURE_WAIT_MS + 15_000,
             });
             if (viewerResp?.ok && Array.isArray(viewerResp.states) && viewerResp.states.length > 0) {
+              const viewerWalkVersion = Number.isInteger(viewerResp.walkVersion)
+                ? viewerResp.walkVersion
+                : (Number.isInteger(viewerResp.walkSummary?.walkVersion) ? viewerResp.walkSummary.walkVersion : null);
+              if (!explicitHuman && viewerWalkVersion !== identity.walkVersion) {
+                throw new Error(`viewer reported walk version ${viewerWalkVersion ?? 'unknown'}, expected ${identity.walkVersion}`);
+              }
               const sourceFileLabel = identity.sourceFile || '(raw html deck: no qmd source)';
               const renderedStates = [];
               for (const st of viewerResp.states) {
@@ -792,7 +798,9 @@ function viewUploadCache(recordPath, artifactId) {
                 if (!meta) throw new Error(`walked slide ${st.slideIndex} is absent from served deck HTML`);
                 const blocks = Array.isArray(st.sample?.blocks) ? st.sample.blocks : [];
                 const text = renderedFrameText(blocks);
+                const stateWalkVersion = Number.isInteger(st.walkVersion) ? st.walkVersion : viewerWalkVersion;
                 renderedStates.push({
+                  ...(stateWalkVersion != null ? { walkVersion: stateWalkVersion } : {}),
                   slideIndex: st.slideIndex,
                   indexh: st.indexh,
                   indexv: st.indexv,
@@ -810,24 +818,32 @@ function viewUploadCache(recordPath, artifactId) {
                   ground: st.ground || '#ffffff',
                   text,
                   blockCount: blocks.length,
-                  figureCount: st.sample?.figureCount || 0,
+                  figureCount: Math.max(
+                    st.sample?.figureCount || 0,
+                    Array.isArray(st.sample?.pictures) ? st.sample.pictures.length : 0,
+                  ),
                   ...(overlay ? { marks: Array.isArray(st.marks) ? st.marks : [] } : {}),
                 });
               }
               if (!viewerResp?.ok) throw new Error(viewerResp?.error || viewerResp?.reason || 'the viewer answered without a capture');
               result = {
                 ok: true,
-                identity,
+                identity: viewerWalkVersion === identity.walkVersion
+                  ? identity
+                  : { ...identity, walkVersion: viewerWalkVersion },
                 assetBytes: {
                   digest: identity.deckBytes,
                   responses: 1,
                   bytes: Buffer.byteLength(resolved.deckHtml, 'utf8'),
                   scope: 'viewer-window-clone',
                 },
-                walkSummary: viewerResp.walkSummary || {
-                  slideCount: new Set(renderedStates.map(s => s.slideIndex)).size,
-                  frameCount: renderedStates.length,
-                  finishedAt: new Date().toISOString(),
+                walkSummary: {
+                  ...(viewerResp.walkSummary || {
+                    slideCount: new Set(renderedStates.map(s => s.slideIndex)).size,
+                    frameCount: renderedStates.length,
+                    finishedAt: new Date().toISOString(),
+                  }),
+                  ...(viewerWalkVersion != null ? { walkVersion: viewerWalkVersion } : {}),
                 },
                 states: renderedStates,
               };

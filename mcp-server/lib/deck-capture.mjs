@@ -376,7 +376,13 @@ export function renderedFrameText(blocks) {
   return blocks.map(block => {
     if (!Array.isArray(block.lines) || !block.lines.length) return String(block.text || '')
     const reflow = new Set(block.reflowLines || [])
-    return block.lines.map((line, index) => index === 0 ? line : `${reflow.has(index) ? ' ' : '\n'}${line}`).join('')
+    const joined = block.lines.map((line, index) => index === 0 ? line : `${reflow.has(index) ? ' ' : '\n'}${line}`).join('')
+    const fullText = String(block.text || '').trim()
+    if (fullText && joined.replace(/\s+/g, ' ').trim() !== fullText) {
+      const hasAuthoredBreak = block.lines.length > 1 && Array.isArray(block.reflowLines) && block.reflowLines.length < block.lines.length - 1
+      if (!hasAuthoredBreak) return fullText
+    }
+    return joined
   }).join('\n\n')
 }
 
@@ -423,7 +429,7 @@ export function assembleDeckReadBlocks({ states, manifest, pngBytesFor }) {
       ...(Number.isFinite(st.fragmentResetElapsedMs) && st.fragmentResetElapsedMs >= 0
         ? [`slide fragment reset: matching reply after ${st.fragmentResetElapsedMs} ms`]
         : []),
-      ...(manifest.identity ? [`revision ${manifest.identity.sourceRevision} · build ${manifest.identity.buildId} · figures served live, not pinned`] : []),
+      ...(manifest.identity ? [`revision ${manifest.identity.sourceRevision} · build ${manifest.identity.buildId}${Number.isInteger(st.walkVersion ?? manifest.identity.walkVersion) ? ` · walk ${st.walkVersion ?? manifest.identity.walkVersion}` : ''} · figures served live, not pinned`] : []),
     ].join('\n')
     const body = st.text ? `\n\n${st.text}` : '\n\n(no measured text on this state)'
     const figures = st.figureCount ? `\n\n(${st.figureCount} figure PNG(s) embedded in the linear export for this state)` : ''

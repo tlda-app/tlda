@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { collectDeckLinear } from '../src/linearizeDeckExport'
+import { collectDeckLinear, runViewerDeckCaptureRequest, WALK_VERSION } from '../src/linearizeDeckExport'
 
 async function run(
   options: Parameters<typeof collectDeckLinear>[1],
@@ -44,7 +44,17 @@ async function run(
     addEventListener: (_: string, fn: (e: unknown) => void) => listeners.add(fn),
     removeEventListener: (_: string, fn: (e: unknown) => void) => listeners.delete(fn) }
   const fakeFrame = { style: {} as { height?: string }, setAttribute() {}, contentWindow: clone, remove() {} }
-  Object.assign(globalThis, { window: parent, document: { createElement: () => fakeFrame, body: { appendChild() {} } } })
+  Object.assign(globalThis, {
+    window: parent,
+    document: {
+      visibilityState: 'visible',
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector: () => null,
+      createElement: () => fakeFrame,
+      body: { appendChild() {} },
+    },
+  })
   const release = setInterval(() => { parent.__tldaLinearizeRelease = parent.__tldaLinearizeFrames.at(-1)?.key || 0 }, releaseEveryMs)
   try {
     const job = collectDeckLinear('https://example.test/deck.html', options)
@@ -210,4 +220,205 @@ test('late picture growth is captured whole without changing the selected fragme
   }
   assert.ok(captures[0].slideBox.y + captures[0].slideBox.h <= captures[0].cloneH, 'the content bottom fits the resized clone')
   assert.equal(calls.filter(c => c.type === 'tlda-fragment-next').length, 1)
+})
+
+test('runViewerDeckCaptureRequest posts walkVersion and counts rendered pictures in sample.figureCount', async () => {
+  const priorWindow = globalThis.window
+  const priorDocument = globalThis.document
+  const priorRaf = globalThis.requestAnimationFrame
+  const priorFetch = globalThis.fetch
+  globalThis.requestAnimationFrame = callback => { queueMicrotask(() => callback(0)); return 1 }
+  const listeners = new Set<(e: unknown) => void>()
+  let postedBody: Record<string, unknown> | null = null
+  const emit = (data: unknown) => queueMicrotask(() => {
+    for (const fn of [...listeners]) fn({ source: clone, data })
+  })
+  const clone = {
+    postMessage(msg: { type: string; indexh?: number; indexv?: number; current?: number; requestId?: string }) {
+      if (msg.type === 'tlda-measure-rendered-lines') {
+        emit({
+          type: 'tlda-rendered-lines',
+          requestId: msg.requestId,
+          measurement: {
+            blocks: [{ tag: 'p', id: null, text: 'display math block', lines: [], reflowLines: [] }],
+            pictures: [{
+              tag: 'img',
+              id: 'r-plot-svg',
+              alt: null,
+              kind: 'picture',
+              figureIndex: null,
+              pictureIndex: 1,
+              elementIdentity: 1,
+              layoutRect: { x: 20, y: 40, left: 20, right: 620, top: 40, bottom: 240, width: 600, height: 200 },
+            }],
+          },
+        })
+      } else if (msg.type === 'tlda-raster-slide') {
+        emit({
+          type: 'tlda-slide-png',
+          requestId: msg.requestId,
+          ok: true,
+          pngBase64: 'iVBORw0KGgo=',
+          clip: { x: 0, y: 0, width: 645, height: 500 },
+          ground: '#ffffff',
+        })
+      } else {
+        emit({
+          type: 'tlda-fragment-state',
+          requestId: msg.requestId,
+          indexh: msg.indexh ?? 0,
+          indexv: msg.indexv ?? 0,
+          current: msg.current ?? 0,
+          total: 0,
+          slideBox: { x: 0, y: 0, w: 1290, h: 1000 },
+        })
+      }
+    },
+  }
+  const parent = {
+    location: { href: 'https://example.test/', search: '' },
+    addEventListener: (_: string, fn: (e: unknown) => void) => listeners.add(fn),
+    removeEventListener: (_: string, fn: (e: unknown) => void) => listeners.delete(fn),
+  }
+  const fakeFrame = { style: {} as { height?: string }, setAttribute() {}, contentWindow: clone, remove() {} }
+  globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+    postedBody = init?.body ? JSON.parse(init.body) : null
+    return { ok: true, status: 200 } as Response
+  }) as typeof fetch
+  Object.assign(globalThis, {
+    window: parent,
+    document: {
+      visibilityState: 'visible',
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector: () => null,
+      createElement: () => fakeFrame,
+      body: { appendChild() {} },
+    },
+  })
+  try {
+    const job = runViewerDeckCaptureRequest({
+      requestId: 'req-walk-test',
+      project: 'conditioning-nov12',
+      deckFile: 'decks/conditioning-nov12.html',
+      slides: [1],
+      frames: [1],
+      slideMap: [{ slideIndex: 1, indexh: 0, indexv: 0, id: 's1' }],
+      viewportW: 700,
+      viewportH: 6200,
+      dsf: 1,
+    })
+    emit({ type: 'tlda-deck-extent', slides: [{ index: 0, indexh: 0, indexv: 0, id: 's1', contentHeight: 1000 }] })
+    await job
+    assert.ok(postedBody)
+    assert.equal(postedBody.walkVersion, WALK_VERSION)
+    assert.equal((postedBody.walkSummary as { walkVersion?: number })?.walkVersion, WALK_VERSION)
+    const states = postedBody.states as Array<{ walkVersion?: number; sample?: { figureCount?: number } }>
+    assert.equal(states.length, 1)
+    assert.equal(states[0].walkVersion, WALK_VERSION)
+    assert.equal(states[0].sample?.figureCount, 1)
+  } finally {
+    Object.assign(globalThis, { window: priorWindow, document: priorDocument, requestAnimationFrame: priorRaf, fetch: priorFetch })
+  }
+})
+
+test('wide display-math slide Box grows cloneW and re-addresses without clipping', async () => {
+  const priorWindow = globalThis.window
+  const priorDocument = globalThis.document
+  const priorRaf = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { cb(0); return 0 }) as typeof requestAnimationFrame
+  const listeners = new Set<(e: unknown) => void>()
+  let gotoCalls = 0
+  const emit = (data: Record<string, unknown>) => {
+    for (const fn of [...listeners]) fn({ source: clone, data })
+  }
+  const clone = {
+    postMessage(msg: Record<string, unknown>) {
+      if (msg.type === 'tlda-measure-rendered-lines') {
+        emit({
+          type: 'tlda-rendered-lines',
+          requestId: msg.requestId,
+          measurement: {
+            blocks: [{ tag: 'p', id: null, text: 'E[X | Y] = wide display math', lines: [] }],
+            visibleTextRects: [],
+            pictures: [],
+            visibleTextFragments: [],
+            figureFragmentText: [],
+            boldText: [],
+            overflowPx: 0,
+            overflowXPx: 330,
+          },
+        })
+      } else if (msg.type === 'tlda-fragment-goto') {
+        gotoCalls += 1
+        // First fragment-goto reports 1620px wide math at x=0 inside 1290px clone;
+        // after capture-resize widens cloneW to 2014px, re-address reports x=362.
+        const x = gotoCalls === 1 ? 0 : 362
+        emit({
+          type: 'tlda-fragment-state',
+          requestId: msg.requestId,
+          indexh: msg.indexh ?? 0,
+          indexv: msg.indexv ?? 0,
+          current: msg.current ?? 0,
+          total: 0,
+          slideBox: {
+            x,
+            y: 0,
+            w: 1620,
+            h: 1000,
+            authoredWidth: 1290,
+            offsetWidth: 1290,
+            scrollWidth: 1620,
+            authoredHeight: 1000,
+            offsetHeight: 1000,
+            scrollHeight: 1000,
+          },
+        })
+      } else {
+        emit({
+          type: 'tlda-fragment-state',
+          requestId: msg.requestId,
+          indexh: msg.indexh ?? 0,
+          indexv: msg.indexv ?? 0,
+          current: 0,
+          total: 0,
+          slideBox: { x: 0, y: 0, w: 1620, h: 1000 },
+        })
+      }
+    },
+  }
+  const parent = {
+    location: { href: 'https://example.test/', search: '' },
+    addEventListener: (_: string, fn: (e: unknown) => void) => listeners.add(fn),
+    removeEventListener: (_: string, fn: (e: unknown) => void) => listeners.delete(fn),
+    __tldaLinearizeFrames: [] as Array<{ key: number; cloneW: number; slideBox: { x: number; w: number; authoredWidth?: number; scrollWidth?: number } | null }>,
+    __tldaLinearizeRelease: 1,
+  }
+  const fakeFrame = { style: {} as { width?: string; height?: string }, setAttribute() {}, contentWindow: clone, remove() {} }
+  Object.assign(globalThis, {
+    window: parent,
+    document: { createElement: () => fakeFrame, body: { appendChild() {} } },
+  })
+  try {
+    const stages: string[] = []
+    const run = collectDeckLinear('/docs/p/deck.html', {
+      captureHold: true,
+      captureSlides: [1],
+      onStage: s => { if (s.state === 'done') stages.push(s.stage) },
+    })
+    emit({ type: 'tlda-deck-extent', slides: [{ index: 0, indexh: 0, indexv: 0, id: 'the-picture', contentHeight: 1000, contentWidth: 1620 }] })
+    const result = await run
+    assert.ok(stages.includes('capture-resize'), 'expected capture-resize when slideBox.w > cloneW')
+    assert.ok(stages.includes('capture-readdress'), 'expected capture-readdress after widening cloneW')
+    assert.equal(fakeFrame.style.width, '2014px')
+    assert.equal(parent.__tldaLinearizeFrames.length, 1)
+    assert.equal(parent.__tldaLinearizeFrames[0].cloneW, 2014)
+    assert.equal(parent.__tldaLinearizeFrames[0].slideBox?.w, 1620)
+    assert.equal(parent.__tldaLinearizeFrames[0].slideBox?.authoredWidth, 1290)
+    assert.equal(parent.__tldaLinearizeFrames[0].slideBox?.scrollWidth, 1620)
+    assert.ok((parent.__tldaLinearizeFrames[0].slideBox!.x + parent.__tldaLinearizeFrames[0].slideBox!.w) <= parent.__tldaLinearizeFrames[0].cloneW)
+    assert.equal(result.frames[0].slideBox?.w, 1620)
+  } finally {
+    Object.assign(globalThis, { window: priorWindow, document: priorDocument, requestAnimationFrame: priorRaf })
+  }
 })

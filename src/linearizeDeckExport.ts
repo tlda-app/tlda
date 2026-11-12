@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 16
+export const WALK_VERSION = 17
 
 export interface LinearLayoutRect {
   left: number
@@ -101,7 +101,7 @@ export interface LinearBoldText {
 }
 
 export interface LinearFigure {
-  kind: 'svg' | 'canvas'
+  kind: 'svg' | 'canvas' | 'img'
   png: string | null
   width: number
   height: number
@@ -134,9 +134,12 @@ export interface LinearFrame {
    * and must refuse when it is not fully inside the viewport. */
   slideBox: {
     x: number; y: number; w: number; h: number
-    /** Section rect height in clone CSS px, before capture overflow expansion. */
+    /** Section rect dimensions in clone CSS px, before capture overflow expansion. */
+    authoredWidth?: number
     authoredHeight?: number
     /** Unscaled section dimensions used by the bridge's expansion calculation. */
+    offsetWidth?: number
+    scrollWidth?: number
     offsetHeight?: number
     scrollHeight?: number
   } | null
@@ -208,6 +211,7 @@ interface ExtentSlide {
   indexv: number
   id: string
   contentHeight?: number
+  contentWidth?: number
 }
 
 function escapeHtml(value: string): string {
@@ -408,12 +412,12 @@ async function measureFrame(driver: CloneDriver): Promise<{
 }
 
 function readSlideBox(data: { slideBox?: unknown }): LinearFrame['slideBox'] {
-  const box = data.slideBox as Partial<Record<'x' | 'y' | 'w' | 'h' | 'authoredHeight' | 'offsetHeight' | 'scrollHeight', unknown>> | null | undefined
+  const box = data.slideBox as Partial<Record<'x' | 'y' | 'w' | 'h' | 'authoredWidth' | 'authoredHeight' | 'offsetWidth' | 'scrollWidth' | 'offsetHeight' | 'scrollHeight', unknown>> | null | undefined
   if (!box || typeof box !== 'object') return null
   const nums = [box.x, box.y, box.w, box.h].map(Number)
   if (nums.some(n => !Number.isFinite(n))) return null
   const result: NonNullable<LinearFrame['slideBox']> = { x: nums[0], y: nums[1], w: nums[2], h: nums[3] }
-  for (const key of ['authoredHeight', 'offsetHeight', 'scrollHeight'] as const) {
+  for (const key of ['authoredWidth', 'authoredHeight', 'offsetWidth', 'scrollWidth', 'offsetHeight', 'scrollHeight'] as const) {
     if (typeof box[key] === 'number' && Number.isFinite(box[key])) result[key] = box[key]
   }
   return result
@@ -625,11 +629,12 @@ export async function collectDeckLinear(
     if (wantedSlides && !opts.captureSlideMap && [...wantedSlides].some(n => !Number.isInteger(n) || n < 1 || n > slides.length)) fail('requested slide is absent from clone extent')
     if (wantedFrames && [...wantedFrames].some(n => !Number.isInteger(n) || n < 1)) fail('invalid requested capture frame')
     // Hold mode only: size the clone to the tallest slide so every captured
-    // state fits the viewport whole. Widths never change here (the bridge
-    // reflows on width), only the height grows, and only before any
-    // measurement. The 6000px ceiling bounds the raster; a taller slide
-    // fails the invoker's containment assert honestly instead of clipping.
-    const cloneW = 1290
+    // state fits the viewport whole. Widths start at authored 1290px so
+    // normal slides never shift, and grow on demand when a slide's content
+    // (such as wide display math) extends past the right edge. The 4000x6000
+    // ceiling bounds the raster; a larger slide fails the invoker's
+    // containment assert honestly instead of clipping.
+    let cloneW = 1290
     let cloneH = 1000
     if (captureMode) {
       const tallest = Math.max(1000, ...slides.map(s => Number(s.contentHeight) || 0))
@@ -668,12 +673,19 @@ export async function collectDeckLinear(
         opts.onProgress?.({ slide: s + 1, totalSlides: slides.length, frame: f + 1, totalFrames })
         const selected = !wantedFrames || wantedFrames.has(f + 1)
         if (selected) {
-          if (captureMode && slideBox && slideBox.y + slideBox.h > cloneH) {
-            // Late-loaded pictures can outgrow the initial extent. Reveal
-            // centers the fixed section, so add room above and below its
-            // overflow, then re-address the same fragment after native resize.
-            cloneH = Math.min(6000, Math.ceil(cloneH + 2 * (slideBox.y + slideBox.h - cloneH)) + 64)
-            frame.style.height = `${cloneH}px`
+          if (captureMode && slideBox && (slideBox.x + slideBox.w > cloneW || slideBox.y + slideBox.h > cloneH)) {
+            // Late-loaded pictures or wide display math can outgrow the initial
+            // extent. Reveal centers the fixed section, so add room on both
+            // sides of its overflow, then re-address the same fragment after
+            // native resize.
+            if (slideBox.x + slideBox.w > cloneW) {
+              cloneW = Math.min(4000, Math.ceil(cloneW + 2 * (slideBox.x + slideBox.w - cloneW)) + 64)
+              frame.style.width = `${cloneW}px`
+            }
+            if (slideBox.y + slideBox.h > cloneH) {
+              cloneH = Math.min(6000, Math.ceil(cloneH + 2 * (slideBox.y + slideBox.h - cloneH)) + 64)
+              frame.style.height = `${cloneH}px`
+            }
             await stage('capture-resize', () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
             slideBox = (await stage('capture-readdress', () => navigateClone(driver, slide, 'tlda-fragment-goto', { current: f }, navigationTimeoutMs))).slideBox
           }
@@ -743,7 +755,7 @@ export async function collectDeckLinear(
             entry.sample = {
               blocks: remeasured.blocks,
               warnings: remeasured.warnings,
-              figureCount: figures.length,
+              figureCount: Math.max(figures.length, remeasured.pictures.length),
               pictures: remeasured.pictures,
               visibleTextFragments: remeasured.visibleTextFragments,
               figureFragmentText: remeasured.figureFragmentText,
@@ -1033,6 +1045,7 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
       onStage: progress => { stageReached = `stage ${progress.stage} at slide ${progress.slide} frame ${progress.frame}` },
     })])
     const states = linear.frames.map(f => ({
+      walkVersion: WALK_VERSION,
       slideIndex: f.slideIndex,
       indexh: f.indexh,
       indexv: f.indexv,
@@ -1045,12 +1058,12 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
       ground: f.ground || '#ffffff',
       ...(req.overlay ? { marks: f.marks || [] } : {}),
       slideBox: f.slideBox,
-      cloneW: 1290,
+      cloneW: Math.max(1290, Math.ceil((f.slideBox?.x || 0) + (f.slideBox?.w || 1290))),
       cloneH: Math.max(1000, Math.ceil((f.slideBox?.y || 0) + (f.slideBox?.h || 1000))),
       sample: {
         blocks: f.blocks,
         warnings: f.warnings,
-        figureCount: 0,
+        figureCount: Math.max(f.figures.length, f.pictures.length),
         pictures: f.pictures,
         visibleTextFragments: f.visibleTextFragments,
         figureFragmentText: f.figureFragmentText,
@@ -1066,8 +1079,10 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
       body: JSON.stringify({
         requestId: req.requestId,
         ok: true,
+        walkVersion: WALK_VERSION,
         states,
         walkSummary: {
+          walkVersion: WALK_VERSION,
           title: linear.title,
           slideCount: new Set(linear.frames.map(f => f.slideIndex)).size,
           frameCount: linear.frames.length,
@@ -1083,6 +1098,7 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
       body: JSON.stringify({
         requestId: req.requestId,
         ok: false,
+        walkVersion: WALK_VERSION,
         error,
       }),
     }).catch(() => {})

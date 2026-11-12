@@ -323,9 +323,10 @@ test('delivery wrap lines exclude nested list items and display-math baselines',
   })
 
   assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks.map(block => [block.tag, block.lines]))), [
-    ['li', []], ['p', ['Parent point']], ['li', []], ['p', ['Nested point']],
+    ['li', []], ['p', ['Parent point']], ['li', []], ['p', ['Nested point']], ['p', []],
     ['p', ['A genuinely wrapped sentence', 'continues on the next line']],
   ])
+  assert.equal(measured.blocks[4].text, 'numerator denominator')
 })
 
 test('delivery wrap measurement keeps inline math wraps and ignores display math baselines', () => {
@@ -1164,4 +1165,141 @@ test('content-visibility hidden removes a break the same way display none does',
   })
 
   assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks[0].reflowLines)), [1])
+})
+
+test('standalone KaTeX display-math paragraphs stay in deck blocks with empty wrap lines', () => {
+  const leadText = layoutText('Picture to come.', null, [layoutRect(10, 22, 140)])
+  const eqPartOne = layoutText('shuffle randomization ~ coin flip randomization', null, [layoutRect(40, 56, 360)])
+  const eqPartTwo = layoutText('= ordinary sampling with replacement', null, [layoutRect(58, 74, 320)])
+  const assistiveEq = layoutText('duplicate katex mathml annotation', null, [layoutRect(40, 74, 360)])
+  const tailText = layoutText('Stratified proportional random assignment follows.', null, [layoutRect(100, 112, 380)])
+
+  const leadOwner = layoutElement('span')
+  const katexHtmlOwner = layoutElement('span', { classes: ['katex-html'], attributes: { 'aria-hidden': 'true' } })
+  const katexMathmlOwner = layoutElement('math')
+  const katexMathmlHost = layoutElement('span', {
+    classes: ['katex-mathml'],
+    children: [katexMathmlOwner],
+  })
+  const katexInner = layoutElement('span', {
+    classes: ['katex'],
+    rect: layoutRect(40, 74, 680),
+    children: [katexMathmlHost, katexHtmlOwner],
+  })
+  const katexDisplay = layoutElement('span', {
+    classes: ['katex-display'],
+    rect: layoutRect(40, 74, 680),
+    children: [katexInner],
+  })
+  const mathDisplay = layoutElement('span', {
+    classes: ['math', 'display'],
+    rect: layoutRect(40, 74, 680),
+    children: [katexDisplay],
+  })
+  const tailOwner = layoutElement('span')
+
+  const leadParagraph = layoutElement('p', { children: [leadOwner] })
+  leadParagraph.textContent = 'Picture to come.'
+  leadParagraph.textNodes = [leadText]
+
+  const equationParagraph = layoutElement('p', { children: [mathDisplay] })
+  equationParagraph.textContent = 'shuffle randomization ~ coin flip randomization = ordinary sampling with replacement'
+  equationParagraph.textNodes = [eqPartOne, eqPartTwo, assistiveEq]
+  mathDisplay.textNodes = [eqPartOne, eqPartTwo, assistiveEq]
+  katexDisplay.textNodes = [eqPartOne, eqPartTwo, assistiveEq]
+
+  const tailParagraph = layoutElement('p', { children: [tailOwner] })
+  tailParagraph.textContent = 'Stratified proportional random assignment follows.'
+  tailParagraph.textNodes = [tailText]
+
+  leadText.parentElement = leadOwner
+  eqPartOne.parentElement = katexHtmlOwner
+  eqPartTwo.parentElement = katexHtmlOwner
+  assistiveEq.parentElement = katexMathmlOwner
+  tailText.parentElement = tailOwner
+
+  const root = layoutElement('section', {
+    rect: { left: 0, right: 1000, top: 0, bottom: 500, width: 1000, height: 500 },
+    children: [leadParagraph, equationParagraph, tailParagraph],
+  })
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const measured = measureLayout(injectedFunction(html, 'tldaMeasureRenderedLines'), {
+    root,
+    blocks: [leadParagraph, equationParagraph, tailParagraph],
+    mathNodes: [mathDisplay, katexDisplay, katexInner, katexMathmlOwner],
+    textNodes: [leadText, eqPartOne, eqPartTwo, assistiveEq, tailText],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks)), [
+    {
+      tag: 'p',
+      id: null,
+      text: 'Picture to come.',
+      lines: ['Picture to come.'],
+      reflowLines: [],
+    },
+    {
+      tag: 'p',
+      id: null,
+      text: 'shuffle randomization ~ coin flip randomization = ordinary sampling with replacement',
+      lines: [],
+      reflowLines: [],
+    },
+    {
+      tag: 'p',
+      id: null,
+      text: 'Stratified proportional random assignment follows.',
+      lines: ['Stratified proportional random assignment follows.'],
+      reflowLines: [],
+    },
+  ])
+})
+
+test('tldaSerializeFigures includes visible slide img figures and skips math and hidden SVGs', async () => {
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const source = injectedFunction(html, 'tldaSerializeFigures')
+  const rPlotImg = layoutElement('img', {
+    rect: { left: 20, right: 620, top: 40, bottom: 240, width: 600, height: 200 },
+    attributes: { src: 'conditioning-nov12_files/figure-revealjs/unnamed-chunk-9-1.svg' },
+  })
+  const hiddenImg = layoutElement('img', {
+    style: { opacity: '0' },
+    rect: { left: 20, right: 620, top: 40, bottom: 240, width: 600, height: 200 },
+    attributes: { src: 'hidden.svg' },
+  })
+  const mathSvg = layoutElement('svg', {
+    rect: { left: 20, right: 120, top: 260, bottom: 290, width: 100, height: 30 },
+  })
+  const mathContainer = layoutElement('mjx-container', {
+    children: [mathSvg],
+  })
+  const slide = layoutElement('section', {
+    children: [rPlotImg, hiddenImg, mathContainer],
+  })
+  slide.querySelectorAll = selector => selector === 'img, svg, canvas' ? [rPlotImg, hiddenImg, mathSvg] : []
+  const figures = await vm.runInNewContext(`(${source})()`, {
+    Reveal: { getCurrentSlide: () => slide },
+    getComputedStyle: element => element.style,
+    document: {
+      documentElement: slide,
+      querySelector: () => slide,
+      createElement: () => ({
+        getContext: () => ({
+          drawImage: () => {},
+        }),
+        toDataURL: () => 'data:image/png;base64,iVBORw0KGgo=',
+      }),
+    },
+    Promise,
+    Math,
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(figures)), [
+    {
+      kind: 'img',
+      png: 'data:image/png;base64,iVBORw0KGgo=',
+      width: 600,
+      height: 200,
+      note: null,
+    },
+  ])
 })

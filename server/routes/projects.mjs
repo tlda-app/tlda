@@ -3223,11 +3223,17 @@ router.post('/:name/viewer-deck-capture', requireRead, async (req, res) => {
     if (!outcome?.ok) {
       return end(502, { ok: false, reason: 'viewer-capture-failed', humanId: targetHumanId, error: `${viewer()} reported the capture failed ${sinceSent()} after the request: ${outcome?.error || 'no reason given'}` })
     }
+    const resolvedWalkVersion = Number.isInteger(outcome.walkVersion)
+      ? outcome.walkVersion
+      : (Number.isInteger(outcome.walkSummary?.walkVersion) ? outcome.walkSummary.walkVersion : null)
     end(200, {
       ok: true,
       humanId: targetHumanId,
+      ...(resolvedWalkVersion != null ? { walkVersion: resolvedWalkVersion } : {}),
       states: outcome.states || [],
-      walkSummary: outcome.walkSummary || null,
+      walkSummary: outcome.walkSummary
+        ? { ...outcome.walkSummary, ...(resolvedWalkVersion != null ? { walkVersion: resolvedWalkVersion } : {}) }
+        : (resolvedWalkVersion != null ? { walkVersion: resolvedWalkVersion } : null),
     })
   } catch (err) {
     end(err?.status || 504, { ok: false, reason: err?.reason || 'viewer-capture-timeout', humanId: targetHumanId, error: err?.message || String(err) })
