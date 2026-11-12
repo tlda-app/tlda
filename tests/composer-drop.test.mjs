@@ -111,6 +111,80 @@ test('Chrome image drags without text/plain attach the image, while ordinary tex
   } finally { dom.window.close() }
 })
 
+test('image drops on composer controls attach before canvas handling without claiming unrelated drops', async () => {
+  let effect
+  const findEffect = node => {
+    if (ts.isCallExpression(node) && node.expression.getText(parsed) === 'useEffect'
+      && node.arguments[0]?.getText(parsed).includes("el.addEventListener('drop', onDrop, true)")) effect = node.arguments[0]
+    ts.forEachChild(node, findEffect)
+  }
+  findEffect(parsed)
+  assert.ok(effect)
+  const js = ts.transpileModule(`const install = ${effect.getText(parsed)}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const dom = new JSDOM('<div id="canvas"><div id="chat"><div id="input"><button>Image</button><textarea></textarea></div></div></div>')
+  const doc = dom.window.document
+  const ta = doc.querySelector('textarea')
+  const area = doc.getElementById('input')
+  area.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 100 })
+  const uploads = []
+  const install = vm.runInNewContext(`${js}; install`, {
+    window: dom.window,
+    shapeContainerRef: { current: doc.getElementById('chat') }, inputAreaRef: { current: area }, inputRef: { current: ta },
+    dragClearTimerRef: { current: null }, setDragLozenges() {},
+    dataTransferHasFiles: loadCallback('dataTransferHasFiles'),
+    composerDropContent: loadCallback('composerDropContent', { DOMParser: dom.window.DOMParser }),
+    dataImageEntries: loadCallback('dataImageEntries', { fetch, File }),
+    dataTransferEntries: loadCallback('dataTransferEntries'),
+    uploadComposerEntries(source, label) { uploads.push({ source, label }); return source },
+    insertAttachmentIntoTextarea: loadCallback('insertAttachmentIntoTextarea', {
+      insertIntoTextarea: loadCallback('insertIntoTextarea', { Event: dom.window.Event }),
+    }),
+  })
+  const cleanup = install()
+  let canvasDrops = 0
+  doc.getElementById('canvas').addEventListener('drop', () => canvasDrops++)
+  const dispatch = (type, payload, inside = true, files = []) => {
+    const event = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: inside ? 10 : 200, clientY: 10 })
+    Object.defineProperty(event, 'dataTransfer', { value: {
+      types: files.length ? ['Files'] : Object.keys(payload), files, items: [],
+      getData: format => { assert.equal(type, 'drop', 'dragover must not read protected payload text'); return payload[format] || '' },
+    } })
+    doc.querySelector('button').dispatchEvent(event)
+    return event
+  }
+  try {
+    const image = { 'text/html': '<img src="https://example.test/image.png">', 'text/uri-list': 'https://example.test/image.png' }
+    assert.equal(dispatch('dragover', image).defaultPrevented, true)
+    ta.value = 'see this'
+    ta.setSelectionRange(8, 8)
+    assert.equal(dispatch('drop', image).defaultPrevented, true)
+    assert.equal(ta.value, 'see this\n![Image](<https://example.test/image.png>)')
+    assert.equal(doc.activeElement, ta)
+    assert.equal(canvasDrops, 0)
+
+    const dataUrl = 'data:image/png;base64,aW1hZ2U='
+    assert.equal(dispatch('drop', { 'text/uri-list': dataUrl }).defaultPrevented, true)
+    const dataImage = await uploads[0].source
+    assert.equal(dataImage.entries[0].file.type, 'image/png')
+    assert.equal(await dataImage.entries[0].file.text(), 'image')
+    assert.equal(ta.value.includes('base64'), false)
+
+    assert.equal(dispatch('drop', { 'text/uri-list': 'https://example.test/page' }).defaultPrevented, false)
+    assert.equal(dispatch('dragover', image, false).defaultPrevented, false)
+    assert.equal(dispatch('drop', image, false).defaultPrevented, false)
+    assert.equal(canvasDrops, 2, 'ordinary URLs and images outside the composer keep their canvas path')
+
+    const file = new File(['png'], 'file.png', { type: 'image/png' })
+    assert.equal(dispatch('drop', {}, true, [file]).defaultPrevented, true)
+    assert.equal((await uploads[1].source).entries[0].file, file)
+    assert.equal(dispatch('drop', {}, false, [file]).defaultPrevented, true)
+    assert.equal(uploads.length, 2, 'a file outside the composer remains swallowed without uploading')
+    assert.equal(canvasDrops, 2)
+  } finally { cleanup(); dom.window.close() }
+})
+
 test('file drops snapshot virtual files and later items before directory traversal yields', async () => {
   let readable = true, releaseDirectory
   const first = { name: 'thumbnail.png', type: 'image/png' }

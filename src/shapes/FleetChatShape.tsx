@@ -5206,8 +5206,8 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
   }, [chatLogEl, doc, refResolver, w, shape.id])
 
-  // Native capture-phase drop handler — intercepts OS file drops (from Finder etc.)
-  // on the chat shape before tldraw can create a canvas image shape. A file only
+  // Native capture handles files and image drops on controls over the textarea,
+  // before tldraw can create a canvas image or bookmark. A file only
   // ATTACHES when dropped over the input field; over the rest of the shape it's
   // swallowed (does nothing). While dragging over the field, ghost lozenges
   // preview the incoming attachment(s). Files upload to the fleet server and are
@@ -5230,7 +5230,18 @@ function FleetChatInner({ shape }: { shape: any }) {
 
     function onDragOver(e: DragEvent) {
       const dataTransfer = e.dataTransfer
-      if (!dataTransferHasFiles(dataTransfer) || !dataTransfer) return
+      if (!dataTransfer) return
+      if (!dataTransferHasFiles(dataTransfer)) {
+        // Payload text is protected until drop. These formats may carry an
+        // image; inspect the actual payload before claiming the drop below.
+        const types = [...dataTransfer.types]
+        if (overInput(e) && types.some(type => type === 'text/html' || type === 'text/uri-list')) {
+          e.preventDefault()
+          e.stopPropagation()
+          dataTransfer.dropEffect = 'copy'
+        }
+        return
+      }
       e.preventDefault()
       e.stopPropagation()
       if (overInput(e)) {
@@ -5250,16 +5261,26 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
 
     async function onDrop(e: DragEvent) {
-      if (!dataTransferHasFiles(e.dataTransfer)) return
+      const dataTransfer = e.dataTransfer
+      if (!dataTransfer) return
+      const hasFiles = dataTransferHasFiles(dataTransfer)
+      const wasOverInput = overInput(e)
+      const image = !hasFiles && wasOverInput ? composerDropContent(dataTransfer) : null
+      if (!hasFiles && !image?.imageUrl) return
       e.preventDefault()
       e.stopPropagation()
-      const wasOverInput = overInput(e)
       clearDrag()
       // Only the input field accepts the drop; elsewhere on the shape, swallow it.
       if (!wasOverInput) return
 
-      const label = [...(e.dataTransfer?.files || [])].map(file => file.name).join(', ') || 'files'
-      await uploadComposerEntries(dataTransferEntries(e.dataTransfer), label)
+      if (hasFiles) {
+        const label = [...dataTransfer.files].map(file => file.name).join(', ') || 'files'
+        await uploadComposerEntries(dataTransferEntries(dataTransfer), label)
+      } else if (image?.imageUrl?.startsWith('data:image/')) {
+        await uploadComposerEntries(dataImageEntries(image.imageUrl), 'image')
+      } else if (image?.imageUrl && inputRef.current) {
+        insertAttachmentIntoTextarea(inputRef.current as HTMLTextAreaElement, image.text)
+      }
     }
 
     el.addEventListener('dragover', onDragOver, true)
