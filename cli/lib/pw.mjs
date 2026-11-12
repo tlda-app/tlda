@@ -484,7 +484,8 @@ function reapOrphanedSessionClis() {
 // process is least likely to act on. A budget that expires without the child
 // actually dying re-creates the orphan with extra steps.
 function runPlaywrightCli(args, { budgetName, ...opts } = {}) {
-  const isOpen = args[0] === 'open'
+  const verb = args.find(a => !a.startsWith('-')) || '(none)'
+  const isOpen = verb === 'open'
   // A caller may pass its own `timeout` for a best-effort call (reap's close).
   // `budgetName` travels with it so the failure message names the knob that
   // actually applied rather than the default one it overrode.
@@ -502,11 +503,10 @@ function runPlaywrightCli(args, { budgetName, ...opts } = {}) {
   // FAIL LOUDLY. A verb that gives up silently is the same disease as the wedge
   // itself: the caller learns nothing and reports healthy. Say what timed out,
   // for how long, and which knob moves it.
-  const verb = args.find(a => !a.startsWith('-')) || args[0] || '(none)'
   const swept = reapOrphanedSessionClis()
   console.error(
-    `pw: "${verb}" on session "${SESSION}" exceeded ${timeout < 1000 ? `${timeout}ms` : `${Math.round(timeout / 1000)}s`} and was killed — ` +
-    `the pooled browser daemon is not answering. Try \`tlda-dev pw reap\` to restart it` +
+    `pw: the "${verb}" command client for session "${SESSION}" exceeded ${timeout < 1000 ? `${timeout}ms` : `${Math.round(timeout / 1000)}s`} and was killed at ${new Date().toISOString()} — ` +
+    `the browser-side result is unconfirmed; the browser and its tabs were left intact and the action may still be running` +
     `${swept ? `; swept ${swept} orphaned ${SESSION} CLI process(es)` : ''}. ` +
     `(budget: ${budget})`
   )
@@ -1247,8 +1247,8 @@ function reclaimTabs(tabs, { maxIdleMs = PW_STALE_TAB_MS, aggressive = false } =
 // about:blank while they were awake and using it. The claim and the record are
 // the same event, so they are written in the same place.
 function claimCurrentWindow() {
-  const out = pw(['eval', `() => { document.title = 'pwtab=${myTabKey()}'; window.name = '${tabStamp(myTabKey(), myTabNonce())}'; return 'PWCLAIM_OK'; }`]).stdout || ''
-  if (!out.includes('PWCLAIM_OK')) return false
+  const result = pw(['eval', `() => { document.title = 'pwtab=${myTabKey()}'; window.name = '${tabStamp(myTabKey(), myTabNonce())}'; return 'PWCLAIM_OK'; }`])
+  if (result.status !== 0 || !/^### Result[ \t]*\r?\n"PWCLAIM_OK"(?=\r?\n|$)/m.test(result.stdout || '')) return false
   touchMine()
   return true
 }
@@ -1404,7 +1404,7 @@ function selectMyTab() {
         // is the common path once the fleet has warmed up: agents recycle windows
         // freed by agents that finished or were reaped.
         pw(['tab-select', String(free.index)], { stdio: 'ignore' })
-        claimCurrentWindow()
+        if (!claimCurrentWindow()) return null
       } else {
         // Pool exhausted — open a fresh TAB. `tab-new` can't be popup-blocked the
         // way window.open was; it becomes the current tab, so stamp my marker into
@@ -1412,7 +1412,7 @@ function selectMyTab() {
         // loop below re-selects by marker if tab-new's focus lagged.
         assertCanCreateBrowserLoad({ tabCount: tabs.length, action: `create another tab in session "${SESSION}"` })
         pw(['tab-new'], { stdio: 'ignore' })
-        claimCurrentWindow()
+        if (!claimCurrentWindow()) return null
       }
       mine = findMyTab(listTabs())
     }
@@ -1430,9 +1430,8 @@ function selectMyTab() {
     pw(['tab-select', String(cur.index)], { stdio: 'ignore' })
     spawnSync('sleep', ['0.15'])
   }
-  // Couldn't confirm — return index anyway, but the caller's verb may misfire.
-  const last = findMyTab(listTabs())
-  return last ? last.index : null
+  // An unconfirmed selection cannot authorize a verb on the current tab.
+  return null
 }
 
 // ---- verb rewriting ----
@@ -1445,8 +1444,16 @@ function selectMyTab() {
 // selectMyTab probe verifies on the next verb.
 function restampAfterGoto() {
   const landed = listTabs().find(t => t.current)
-  if (landed) touchMine({ lastIndex: landed.index })
-  pw(['eval', `() => { window.name = '${tabStamp(myTabKey(), myTabNonce())}'; return 'PWNAME_OK'; }`], { stdio: 'ignore' })
+  if (!landed) {
+    console.error(`pw: navigation completed on session "${SESSION}", but its current tab could not be read; tab ownership was not confirmed`)
+    return 1
+  }
+  touchMine({ lastIndex: landed.index })
+  const result = pw(['eval', `() => { window.name = '${tabStamp(myTabKey(), myTabNonce())}'; return 'PWNAME_OK'; }`])
+  if (result.status === 0 && /^### Result[ \t]*\r?\n"PWNAME_OK"(?=\r?\n|$)/m.test(result.stdout || '')) return 0
+  if (result.stderr) process.stderr.write(result.stderr)
+  console.error(`pw: navigation completed on session "${SESSION}" tab #${landed.index}, but the tab-identity acknowledgement did not arrive at ${new Date().toISOString()}; its browser-side outcome is unconfirmed${result.stdout?.trim() ? `: ${result.stdout.trim()}` : ''}`)
+  return result.status || 1
 }
 
 // Keep my tab markable: inject pwtab=<key> (and pw=1) into http(s) goto URLs so
@@ -1894,7 +1901,7 @@ export async function cmdPw(args, repoRoot) {
     // `open === null` means the probe timed out. Saying "down" there would be
     // asserting a fact nobody established — the reader's next move differs
     // completely, so the display has to distinguish it.
-    console.log(`browser: ${open === null ? 'UNKNOWN — daemon not answering; try `tlda-dev pw reap`' : open ? 'up' : 'down'} (session "${SESSION}")`)
+    console.log(`browser: ${open === null ? 'UNKNOWN — session listing did not return' : open ? 'up' : 'down'} (session "${SESSION}")`)
     if (open) {
       const tabs = listTabs()
       const mine = findMyTab(tabs)
@@ -2077,14 +2084,14 @@ export async function cmdPw(args, repoRoot) {
     } else if (verb === 'setup') {
       try {
         code = forward('goto', rewriteGoto([pwSetupUrl(rest)]))
-        if (code === 0) restampAfterGoto()
+        if (code === 0) code = restampAfterGoto()
       } catch (error) {
         console.error(error.message)
         code = 2
       }
     } else if (verb === 'goto') {
       code = forward('goto', rewriteGoto(rest))
-      if (code === 0) restampAfterGoto()
+      if (code === 0) code = restampAfterGoto()
     } else if (verb === 'screenshot') {
       waitForRender()
       const rewritten = rewriteScreenshot(rest)
