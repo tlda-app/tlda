@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
+  SOURCE_CAMERA_SETTLE_MS,
+  createSourceCameraTrackScheduler,
   editorWheelLineDelta,
   htmlShapeForSourceFile,
   shouldScrollEditorForAnchor,
@@ -90,4 +92,82 @@ test('the source editor shape follows html-page anchors, not just synctex', () =
     /htmlSourceLineCanvasPosition/,
     'the wheel handler must be able to center the canvas from an html source line',
   )
+})
+
+test('source camera track scheduler skips non-camera store churn and coalesces 60fps camera pans', () => {
+  let cameraKey = '0:0:1'
+  let appMove = false
+  let seen = null
+  let trackCount = 0
+  const timers = new Map()
+  let nextTimerId = 1
+
+  const scheduler = createSourceCameraTrackScheduler({
+    getCameraKey: () => cameraKey,
+    isAppCameraMove: () => appMove,
+    getSeenParts: () => seen,
+    noteAppCameraMove: (nextCam, fragments) => {
+      seen = { camera: nextCam, fragments }
+    },
+    runTrack: () => {
+      trackCount++
+      seen = { camera: cameraKey, fragments: '[]' }
+    },
+    setTimer: (fn, ms) => {
+      const id = nextTimerId++
+      timers.set(id, { fn, ms })
+      return id
+    },
+    clearTimer: (id) => {
+      timers.delete(id)
+    },
+  })
+
+  // Initial store notification when seen is null runs track immediately.
+  scheduler.onStoreChange()
+  assert.equal(trackCount, 1)
+  assert.deepEqual(seen, { camera: '0:0:1', fragments: '[]' })
+
+  // Non-camera store mutations (e.g. pointermove on canvas) do zero track work.
+  scheduler.onStoreChange()
+  scheduler.onStoreChange()
+  assert.equal(trackCount, 1)
+  assert.equal(timers.size, 0)
+
+  // App-made camera moves update seen.camera in place without running track().
+  cameraKey = '0:-100:1'
+  appMove = true
+  scheduler.onStoreChange()
+  assert.equal(trackCount, 1)
+  assert.equal(seen.camera, '0:-100:1')
+  appMove = false
+
+  // 60fps user camera pan frames coalesce into a single 120ms trailing timer.
+  for (let frame = 1; frame <= 10; frame++) {
+    cameraKey = `0:${-100 - frame * 10}:1`
+    scheduler.onStoreChange()
+    // Interval ticks during active pan defer to the settle timer.
+    scheduler.onInterval()
+  }
+  assert.equal(trackCount, 1, 'no synchronous track() calls during active camera pan')
+  assert.equal(timers.size, 1, 'only one trailing settle timer is armed')
+  const [armedId, armed] = [...timers.entries()][0]
+  assert.equal(armed.ms, SOURCE_CAMERA_SETTLE_MS)
+
+  // Once the camera settles, the timer fires track() once at the final position.
+  timers.delete(armedId)
+  armed.fn()
+  assert.equal(trackCount, 2)
+  assert.equal(seen.camera, '0:-200:1')
+
+  // After settling, interval ticks run track() normally for fragment changes.
+  scheduler.onInterval()
+  assert.equal(trackCount, 3)
+
+  // dispose() cancels any pending settle timer.
+  cameraKey = '0:-300:1'
+  scheduler.onStoreChange()
+  assert.equal(timers.size, 1)
+  scheduler.dispose()
+  assert.equal(timers.size, 0)
 })

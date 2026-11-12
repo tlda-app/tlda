@@ -70,7 +70,7 @@ import { fetchBookCollections, type BookCollection } from './pageSource'
 import { noteSnapshot, forgetSnapshot } from './fleet/chat-freeze-probe.mjs'
 import { getLastEventId } from './fleet/fleet-data.mjs'
 import { loadPrefs } from './preferences'
-import { chatAgentSignature } from './fleet/chat-agent-signature'
+import { createChatAgentsSnapshotStore } from './fleet/chat-agent-signature'
 import { fleetIdentityStateFromEvent } from './fleet/identity-event'
 
 // Load prefs whenever the user's fleet identity is established
@@ -280,9 +280,47 @@ export function useFleetAgentsSelection(select: (agents: readonly any[]) => any[
   return selected
 }
 
+const _liveChatAgentsStore = createChatAgentsSnapshotStore<any>()
+const _liveChatAgentsSubs = new Set<(agents: any[]) => void>()
+let _liveChatAgentsUnsub: (() => void) | null = null
+
+function syncLiveChatAgentsSnapshot(): any[] {
+  return _liveChatAgentsStore.update(getAgents() || []).snapshot
+}
+
+function publishLiveChatAgents(): void {
+  const { changed, snapshot } = _liveChatAgentsStore.update(getAgents() || [])
+  if (changed) {
+    for (const sub of _liveChatAgentsSubs) sub(snapshot)
+  }
+}
+
+function subscribeLiveChatAgents(listener: (agents: any[]) => void): () => void {
+  _liveChatAgentsSubs.add(listener)
+  if (_liveChatAgentsSubs.size === 1 && !_liveChatAgentsUnsub) {
+    const refresh = () => { if (_liveChatAgentsSubs.size > 0) publishLiveChatAgents() }
+    const [debounced, cancelDebounce] = debounce16(refresh)
+    const [gated, cleanupGate] = visibilityGate(debounced, refresh)
+    const rawUnsub = subscribe('agents', null, gated)
+    _liveChatAgentsUnsub = () => {
+      rawUnsub()
+      cleanupGate()
+      cancelDebounce()
+      _liveChatAgentsUnsub = null
+    }
+  }
+  return () => {
+    _liveChatAgentsSubs.delete(listener)
+    if (_liveChatAgentsSubs.size === 0 && _liveChatAgentsUnsub) {
+      _liveChatAgentsUnsub()
+    }
+  }
+}
+
 export function useFleetChatAgents(frameId?: string): any[] {
-  const [agents, setAgents] = useState<any[]>([])
-  const signatureRef = useRef('')
+  const isShapeFrame = !!(frameId && frameId.startsWith('shape:'))
+  const [agents, setAgents] = useState<any[]>(() => isShapeFrame ? [] : syncLiveChatAgentsSnapshot())
+  const playbackStoreRef = useRef<ReturnType<typeof createChatAgentsSnapshotStore<any>> | null>(null)
 
   useEffect(() => {
     let liveUnsub: (() => void) | null = null
@@ -290,23 +328,22 @@ export function useFleetChatAgents(frameId?: string): any[] {
     let cancelled = false
     let isPlaybackMode = false
 
-    const publish = (nextAgents: any[]) => {
-      const nextSignature = chatAgentSignature(nextAgents)
-      if (signatureRef.current === nextSignature) return
-      signatureRef.current = nextSignature
-      setAgents(nextAgents)
+    const publishPlayback = (nextAgents: any[]) => {
+      if (!playbackStoreRef.current) {
+        playbackStoreRef.current = createChatAgentsSnapshotStore<any>()
+      }
+      const { changed, snapshot } = playbackStoreRef.current.update(nextAgents)
+      if (changed) setAgents(snapshot)
     }
 
     function setupLive() {
       if (cancelled) return
+      liveUnsub = subscribeLiveChatAgents(setAgents)
+      setAgents(syncLiveChatAgentsSnapshot())
       ensureInit().then(() => {
         if (cancelled || isPlaybackMode) return
-        publish([...getAgents()])
-        const refresh = () => { if (!cancelled) publish([...getAgents()]) }
-        const [debounced, cancelDebounce] = debounce16(refresh)
-        const [gated, cleanupGate] = visibilityGate(debounced, refresh)
-        const rawUnsub = subscribe('agents', null, gated)
-        liveUnsub = () => { rawUnsub(); cleanupGate(); cancelDebounce() }
+        publishLiveChatAgents()
+        setAgents(_liveChatAgentsStore.getSnapshot())
       })
     }
 
@@ -314,7 +351,7 @@ export function useFleetChatAgents(frameId?: string): any[] {
       const pb = getPlaybackData(frameId)
       if (pb) {
         isPlaybackMode = true
-        publish(getPlaybackAgents(pb))
+        publishPlayback(getPlaybackAgents(pb))
       } else {
         setupLive()
       }
@@ -325,7 +362,7 @@ export function useFleetChatAgents(frameId?: string): any[] {
           isPlaybackMode = true
           liveUnsub?.()
           liveUnsub = null
-          publish(getPlaybackAgents(pb))
+          publishPlayback(getPlaybackAgents(pb))
         }
       })
     } else {

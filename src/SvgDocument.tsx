@@ -627,14 +627,20 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
     const editor = editorRef.current
     if (!editor) return
     reportDocviewViewing(editor, document)
+    let settleTimer: number | null = null
     const stopListening = editor.store.listen(() => {
-      reportDocviewViewing(editorRef.current, document)
+      if (settleTimer !== null) window.clearTimeout(settleTimer)
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null
+        reportDocviewViewing(editorRef.current, document)
+      }, 500)
     }, { scope: 'session', source: 'all' })
     const heartbeat = window.setInterval(() => {
       reportDocviewViewing(editorRef.current, document)
     }, 6000)
     return () => {
       stopListening()
+      if (settleTimer !== null) window.clearTimeout(settleTimer)
       window.clearInterval(heartbeat)
     }
   }, [document, editorMounted])

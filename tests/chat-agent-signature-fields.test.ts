@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { chatAgentSignature } from '../src/fleet/chat-agent-signature'
+import { chatAgentSignature, createChatAgentsSnapshotStore, sameChatAgentSignatures } from '../src/fleet/chat-agent-signature'
 import { agentDisplayLabel } from '../src/shapes/agent-display-label'
 import { searchAutocompleteSuggestions } from '../src/fleet/search-autocomplete'
 import { fleetParticipantResolver } from '../src/fleet/participant-resolver'
@@ -49,4 +49,42 @@ test('unchanged fleet rows are serialized once across roster updates and subscri
   assert.equal(chatAgentSignature([agent]), first)
   assert.equal(reads, 1, 'a new roster array does not serialize the same row again')
   assert.notEqual(chatAgentSignature([{ ...agent, labels: ['changed'] }]), first)
+})
+
+test('createChatAgentsSnapshotStore preserves snapshot identity across non-chat deltas without serializing untouched rows', () => {
+  const store = createChatAgentsSnapshotStore()
+  let untouchedReads = 0
+  const untouched = {
+    ...base,
+    id: 'fleet:untouched',
+    get labels() {
+      untouchedReads++
+      return ['team']
+    },
+  }
+  const activeV1 = { ...base, id: 'fleet:active', last_active: '2026-11-12T08:00:00Z' }
+  const first = store.update([untouched, activeV1])
+  assert.equal(first.changed, true)
+  assert.equal(untouchedReads, 0, 'initial store load does not need to serialize rows until a row reference changes')
+
+  // Heartbeat replaces activeV1 with activeV2 (only last_active changed).
+  const activeV2 = { ...activeV1, last_active: '2026-11-12T08:00:05Z' }
+  const second = store.update([untouched, activeV2])
+  assert.equal(second.changed, false, 'non-chat field change does not publish a new snapshot')
+  assert.equal(second.snapshot, first.snapshot, 'subscribers keep the exact same array reference')
+  assert.equal(untouchedReads, 0, 'pointer-equal untouched row is never serialized')
+
+  // A subsequent tick with activeV2 still in place is now pointer-equal in lastChecked.
+  const third = store.update([untouched, activeV2])
+  assert.equal(third.changed, false)
+  assert.equal(third.snapshot, first.snapshot)
+  assert.equal(untouchedReads, 0)
+
+  // Changing a chat-visible field publishes a new snapshot.
+  const activeV3 = { ...activeV2, pretty_name: 'Active Renamed' }
+  const fourth = store.update([untouched, activeV3])
+  assert.equal(fourth.changed, true)
+  assert.notEqual(fourth.snapshot, first.snapshot)
+  assert.equal(fourth.snapshot[1], activeV3)
+  assert.equal(sameChatAgentSignatures(first.snapshot, fourth.snapshot), false)
 })

@@ -71,6 +71,7 @@ export function getFleetHttpBase() { return FLEET }
 
 // --- Stores ---
 let _agents = []
+let _agentsById = new Map()
 let _agentTotals = { awake: 0, hibernating: 0, total: 0 }
 let _tasks = []
 let _items = []
@@ -226,7 +227,7 @@ export function loadNextAgentsPage() {
 // partners and the participants of loaded chat rows. Looked up through the same
 // route as filter IDs, batched, so their names resolve.
 export const ensureFleetAgentsHeld = createHeldAgentLookup({
-  isHeld: id => _agents.some(a => a.id === id),
+  isHeld: id => _agentsById.has(id),
   fetchAgents: async ids => {
     const r = await fetch(`${FLEET}/api/agents/lookup?ids=${encodeURIComponent(ids.join(','))}`)
     if (!r.ok) throw new Error(`agents-lookup http-${r.status}`)
@@ -733,7 +734,7 @@ export function getAgent(id) {
   if (!id) return undefined
   // The friendly name is an opaque atom — look up by exact id or friendly_name.
   // No suffix games: dawn is "base", day is "base:day", dusk is "base:dusk".
-  return _agents.find(a => a.id === id || a.friendly_name === id)
+  return _agentsById.get(id) || _agents.find(a => a.id === id || a.friendly_name === id)
 }
 
 // --- Write API (all go through server) ---
@@ -1483,9 +1484,8 @@ export function connect() {
       }
       if (eventType === 'agents-delta') {
         _lastAgentsDeltaAt = Date.now()
-        const held = new Set(_agents.map(a => a.id))
         ensureFleetAgentsHeld.noteDelta((data.changed || []).map(a => a?.id), data.removed)
-        applyAgentDelta(agentDeltaRowsToHold(data.changed, id => held.has(id)), data.removed || [], data.agentTotals)
+        applyAgentDelta(agentDeltaRowsToHold(data.changed, id => _agentsById.has(id)), data.removed || [], data.agentTotals)
         applyTaskDelta(data.task_delta)
         applyFleetEphemeral(data)
         return
@@ -1625,10 +1625,11 @@ function updateAgents(agents) {
   const held = filterHeldAgentIds()
   const kept = held.size ? _agents.filter(agent => held.has(agent.id) && !incoming.has(agent.id)) : []
   if (kept.length) agents = [...agents, ...kept]
-  _agents = agents
-  replaceFleetAgents(agents)
+  _agentsById = new Map(agents.map(a => [a.id, a]))
+  _agents = [..._agentsById.values()]
+  replaceFleetAgents(_agents)
   ensureFleetAgentsHeld.reset()
-  notify('agents', { type: 'agents', agents })
+  notify('agents', { type: 'agents', agents: _agents })
 }
 
 // Merge an incremental agent delta into the current list, then notify with the
@@ -1644,10 +1645,9 @@ function applyAgentDelta(changed, removed, totals = null) {
   }
   upsertFleetAgents(changed || [])
   removeFleetAgents(removed || [])
-  const byId = new Map(_agents.map(a => [a.id, a]))
-  for (const a of (changed || [])) byId.set(a.id, a)
-  for (const id of (removed || [])) byId.delete(id)
-  _agents = [...byId.values()]
+  for (const a of (changed || [])) _agentsById.set(a.id, a)
+  for (const id of (removed || [])) _agentsById.delete(id)
+  _agents = [..._agentsById.values()]
   notify('agents', { type: 'agents', agents: _agents })
 }
 

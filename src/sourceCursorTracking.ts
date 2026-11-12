@@ -85,3 +85,73 @@ export function shouldReuseTrackedSourceAnchor(
     Math.abs(prev.line - next.line) < lineThreshold
   )
 }
+
+export const SOURCE_CAMERA_SETTLE_MS = 120
+
+export type ReaderPositionParts = {
+  camera: string
+  fragments: string
+}
+
+// Coalesces 60fps camera pan store mutations before running iframe DOM
+// queries (deckFragmentsKey + htmlSourceAnchorForViewport), and skips
+// non-camera store updates (pointer moves, shape edits) once initial reader
+// position is established.
+export function createSourceCameraTrackScheduler({
+  getCameraKey,
+  isAppCameraMove,
+  getSeenParts,
+  noteAppCameraMove,
+  runTrack,
+  settleMs = SOURCE_CAMERA_SETTLE_MS,
+  setTimer = (fn: () => void, ms: number) => setTimeout(fn, ms),
+  clearTimer = (id: any) => clearTimeout(id),
+}: {
+  getCameraKey: () => string
+  isAppCameraMove: () => boolean
+  getSeenParts: () => ReaderPositionParts | null
+  noteAppCameraMove: (cameraKey: string, fragmentsKey: string) => void
+  runTrack: () => void
+  settleMs?: number
+  setTimer?: (fn: () => void, ms: number) => any
+  clearTimer?: (id: any) => void
+}) {
+  let settleTimer: any = null
+
+  const cancelSettle = () => {
+    if (settleTimer !== null) {
+      clearTimer(settleTimer)
+      settleTimer = null
+    }
+  }
+
+  return {
+    onStoreChange() {
+      const seen = getSeenParts()
+      if (!seen) {
+        cancelSettle()
+        runTrack()
+        return
+      }
+      const nextCameraKey = getCameraKey()
+      if (nextCameraKey === seen.camera) return
+      if (isAppCameraMove()) {
+        cancelSettle()
+        noteAppCameraMove(nextCameraKey, seen.fragments)
+        return
+      }
+      cancelSettle()
+      settleTimer = setTimer(() => {
+        settleTimer = null
+        runTrack()
+      }, settleMs)
+    },
+    onInterval() {
+      if (settleTimer !== null) return
+      runTrack()
+    },
+    dispose() {
+      cancelSettle()
+    },
+  }
+}

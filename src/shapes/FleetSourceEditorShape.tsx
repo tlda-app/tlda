@@ -161,7 +161,7 @@ import {
   parseLookupLineKey,
   sourceLineToEditorCanvas,
 } from '../synctexAnchor'
-import { editorWheelLineDelta, htmlShapeForSourceFile, shouldReuseTrackedSourceAnchor, shouldScrollEditorForAnchor } from '../sourceCursorTracking'
+import { createSourceCameraTrackScheduler, editorWheelLineDelta, htmlShapeForSourceFile, shouldReuseTrackedSourceAnchor, shouldScrollEditorForAnchor } from '../sourceCursorTracking'
 import { getVimMode, subscribeVimMode } from '../vimMode'
 import { registerBrowserSourceEditor, type SourceJump } from '../sourceEditorJump'
 import { hideSlide, hideSlideUnlessIntoViewer, showSlide, slideForId, slideForSourceLine, type FoundSlide } from '../sourceSlideHover'
@@ -594,9 +594,9 @@ function deckFragmentsKey(mainEditor: any): string {
 // stepped to. Only a change here moves the editor. A rebuild is not on it: it
 // swaps every frame's URL and re-measures the slides, and when it counted as
 // navigation, each save scrolled the line being typed out of the editor.
-function readerPositionKey(mainEditor: any): string {
+function readerPositionKey(mainEditor: any, fragmentsKey = deckFragmentsKey(mainEditor)): string {
   const camera = mainEditor.getCamera?.()
-  return JSON.stringify([camera?.x, camera?.y, camera?.z, deckFragmentsKey(mainEditor)])
+  return JSON.stringify([camera?.x, camera?.y, camera?.z, fragmentsKey])
 }
 
 function centerDocumentOnSourceLine(mainEditor: any, lookup: LookupData | null, file: string, line: number) {
@@ -1214,10 +1214,15 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       lookup = data
       lookupRef.current = data
     })
+    const currentMainEditor = () =>
+      (typeof window !== 'undefined' && (window as Window & { __tldraw_editor__?: typeof editor }).__tldraw_editor__) || editor
     const track = () => {
       if (cancelled || motionRef.current === 'off') return
-      const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
-      const readerKey = readerPositionKey(mainEditor)
+      const mainEditor = currentMainEditor()
+      const camera = mainEditor.getCamera?.()
+      const cameraKey = camera ? cameraKeyOf(camera) : ''
+      const fragments = deckFragmentsKey(mainEditor)
+      const readerKey = readerPositionKey(mainEditor, fragments)
       // Nothing changed, or only a rebuild, a re-measure, an edit arriving.
       if (readerKey === lastReaderKeyRef.current) return
       // Whose change it was: a camera the app set (a deck holding its slide
@@ -1225,8 +1230,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       // the reader's. Every fragment change still counts as the reader's,
       // including a slide hover stepping the live deck to a fragment: telling
       // the hover's step apart comes with the hover's return.
-      const camera = mainEditor.getCamera?.()
-      const parts = { camera: camera ? cameraKeyOf(camera) : '', fragments: deckFragmentsKey(mainEditor) }
+      const parts = { camera: cameraKey, fragments }
       const seen = lastReaderPartsRef.current
       const noteSeen = () => { lastReaderKeyRef.current = readerKey; lastReaderPartsRef.current = parts }
       const readerMoved = !seen || parts.fragments !== seen.fragments
@@ -1264,11 +1268,29 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         return { ...resolved, page: next.page }
       })
     }
-    const interval = window.setInterval(track, SOURCE_TRACK_INTERVAL_MS)
-    const unsubscribe = (((typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor)?.store?.listen?.(track, { source: 'all', scope: 'all' })) || undefined
+    const scheduler = createSourceCameraTrackScheduler({
+      getCameraKey: () => {
+        const camera = currentMainEditor()?.getCamera?.()
+        return camera ? cameraKeyOf(camera) : ''
+      },
+      isAppCameraMove: () => {
+        const mainEditor = currentMainEditor()
+        const camera = mainEditor?.getCamera?.()
+        return !!(camera && cameraIsAppMade(mainEditor, camera))
+      },
+      getSeenParts: () => (lastReaderKeyRef.current !== null ? lastReaderPartsRef.current : null),
+      noteAppCameraMove: (cameraKey, fragmentsKey) => {
+        lastReaderPartsRef.current = { camera: cameraKey, fragments: fragmentsKey }
+        lastReaderKeyRef.current = readerPositionKey(currentMainEditor(), fragmentsKey)
+      },
+      runTrack: track,
+    })
+    const interval = window.setInterval(() => scheduler.onInterval(), SOURCE_TRACK_INTERVAL_MS)
+    const unsubscribe = currentMainEditor()?.store?.listen?.(() => scheduler.onStoreChange(), { source: 'all', scope: 'all' }) || undefined
     const raf = window.requestAnimationFrame(track)
     return () => {
       cancelled = true
+      scheduler.dispose()
       window.clearInterval(interval)
       window.cancelAnimationFrame(raf)
       if (typeof unsubscribe === 'function') unsubscribe()
