@@ -41,8 +41,9 @@ import { shouldRenderLockedFleetViewportShape } from './fleet-viewport-predicate
 import { SuggestionTip } from '../shapes/FleetChatShape'
 import { shouldSuppressFleetGuide } from '../classroom/classroomSurface'
 import { log } from '../logger'
+import { cameraIsAppMade } from '../appCameraMoves'
 import { computeFleetBoundsFromShapes, createFleetBoundsTracker, type FleetBoundsResult } from './fleet-bounds'
-import { computeFleetHudDefaultAnchor, fleetHudNearMarginFarEdge, fleetHudAnchorForPersistence, translateFleetHudAnchorForDocumentWrap, type FleetHudDefaultAnchor } from './fleet-hud-anchor'
+import { computeFleetHudDefaultAnchor, fleetHudNearMarginFarEdge, fleetHudAnchorForPersistence, rebaseFleetHudAnchorOnZoom, translateFleetHudAnchorForDocumentWrap, type FleetHudDefaultAnchor } from './fleet-hud-anchor'
 
 function twoMarginHud(editor: Editor): boolean {
   return editor.getCurrentPageShapes().some(shape => isMyFleetShape(shape) && isTwoMarginLayoutShape(shape))
@@ -1071,6 +1072,7 @@ export function FleetHUD({
     if (!anchor) return false
     applyHudAnchor(anchor, { syncViewport: false })
     userPannedRef.current = false
+    hudAnchorPositionedRef.current = false
     return true
   }, [applyHudAnchor, cameraReady, defaultAnchorForBounds, docShapesReady])
 
@@ -1368,11 +1370,18 @@ export function FleetHUD({
     // viewed document, so a chapter<->deck pan swaps which axis counts as a
     // deliberate reposition mid-gesture. Capturing it here would classify (and
     // persist) pans against the axis just left.
+    // On a horizontal deck (flowAxis === 'x'), across-flow (y) main-camera pans
+    // are peeking into the top margin or scrolling a tall slide (and WMCore's
+    // 'pan' policy already moves both the slide and the HUD together without
+    // changing the HUD's gap to the slide). Only dragging/resizing a HUD panel
+    // (handlePointerUp) repositions the HUD relative to a horizontal deck,
+    // whereas on vertical paper (flowAxis === 'y'), panning x adjusts the
+    // side-margin position.
     const isDeliberateReposition = (
       cam: { x: number; y: number },
       last: { x: number; y: number },
       flowAxis: Axis,
-    ) => cam[crossAxis(flowAxis)] !== last[crossAxis(flowAxis)]
+    ) => flowAxis === 'y' && cam[crossAxis(flowAxis)] !== last[crossAxis(flowAxis)]
     const initialCamera = mainEditor.getCamera()
     let lastCam: { x: number; y: number; z: number } = {
       x: initialCamera.x,
@@ -1416,14 +1425,23 @@ export function FleetHUD({
         // Wait for camera restore, then treat later same-zoom camera changes as deliberate pan.
       } else if (hudAnchorRef.current !== null) {
         const t0 = probe.isEnabled('hud') ? performance.now() : 0
+        const flowAxis = fleetHudLayoutAxis(mainEditor)
         if (cam.z !== lastCam.z) {
           const currentAnchor = readHudCameraAnchor()
           if (currentAnchor) {
-            hudAnchorRef.current = currentAnchor
+            const docBounds = getDocumentPageBounds(mainEditor)
+            const marginAxis = crossAxis(flowAxis)
+            const docNear = docBounds ? (marginAxis === 'x' ? docBounds.minLeft : docBounds.minTop) : null
+            hudAnchorRef.current = rebaseFleetHudAnchorOnZoom({
+              flowAxis,
+              currentAnchor,
+              cam,
+              lastCam,
+              docNear: docNear !== null && Number.isFinite(docNear) ? docNear : null,
+            })
             hudBaseCameraRef.current = cam
           }
         }
-        const flowAxis = fleetHudLayoutAxis(mainEditor)
         // Pre-grab deck tracking: the held anchor is a derived default, not
         // his position, so re-derive its across-flow component from the live
         // strip-top projection on every camera update. Base is rebased with
@@ -1477,7 +1495,7 @@ export function FleetHUD({
           })
         }
         const hudCameraAnchor = readHudCameraAnchor()
-        if (hudCameraAnchor && cam.z === lastCam.z && !suppressCameraTracking && isDeliberateReposition(cam, lastCam, flowAxis)) {
+        if (hudCameraAnchor && cam.z === lastCam.z && !suppressCameraTracking && !cameraIsAppMade(mainEditor, cam) && isDeliberateReposition(cam, lastCam, flowAxis)) {
           userPannedRef.current = true
           ignoreSavedAnchorRef.current = false
           const persistedAnchor = fleetHudAnchorForPersistence({
@@ -1973,6 +1991,7 @@ export function FleetHUD({
         applyHudAnchor(anchor, { syncViewport: false })
         ignoreSavedAnchorRef.current = true
         userPannedRef.current = false
+        hudAnchorPositionedRef.current = false
       }
     }
   }

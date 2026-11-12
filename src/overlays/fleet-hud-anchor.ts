@@ -175,3 +175,37 @@ export function computeFleetHudDefaultAnchor({
     cameraY: flowAxis === 'y' ? alongFlow : acrossFlow,
   }
 }
+
+/**
+ * When `cam.z !== lastCam.z` resets `hudBaseCameraRef.current = cam`, zeroing
+ * `(mainCamera - baseCamera)` in `WMCore` would otherwise discard any simultaneous
+ * across-flow camera pan (`cam[marginAxis] - lastCam[marginAxis]`) and freeze the
+ * HUD at `lastCam`'s screen position (e.g. stranding all panels on top of the slide
+ * when a reload snaps a user-panned camera `y = 2133.61, z = 0.9869` back to
+ * `y = 12, z = 1`). Translate the across-flow anchor coordinate by the screen-space
+ * motion of the document's near edge so `panelEdgeScreen - docNearScreen` is
+ * preserved across the zoom change.
+ */
+export function rebaseFleetHudAnchorOnZoom({
+  flowAxis,
+  currentAnchor,
+  cam,
+  lastCam,
+  docNear,
+}: {
+  flowAxis: Axis
+  currentAnchor: FleetHudDefaultAnchor
+  cam: { x: number; y: number; z: number }
+  lastCam: { x: number; y: number; z: number }
+  docNear: number | null
+}): FleetHudDefaultAnchor {
+  if (cam.z === lastCam.z) return currentAnchor
+  const marginAxis = crossAxis(flowAxis)
+  const deltaAcross =
+    docNear !== null && Number.isFinite(docNear)
+      ? (docNear + cam[marginAxis]) * cam.z - (docNear + lastCam[marginAxis]) * lastCam.z
+      : (cam[marginAxis] - lastCam[marginAxis]) * cam.z
+  return flowAxis === 'x'
+    ? { panOffset: currentAnchor.panOffset, cameraY: currentAnchor.cameraY + deltaAcross }
+    : { panOffset: currentAnchor.panOffset + deltaAcross, cameraY: currentAnchor.cameraY }
+}

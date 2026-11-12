@@ -432,10 +432,18 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         return
       }
       const extentSlides = Array.isArray(e.data.slides) ? e.data.slides : []
+      const hasMeasuredHeights = extentSlides.some(
+        (s: { contentHeight?: unknown }) => typeof s?.contentHeight === 'number' && s.contentHeight > 0,
+      )
+      const unmeasuredReloadExtent =
+        reportedRectsRef.current !== null &&
+        reportedRectsRef.current.length === extentSlides.length &&
+        !hasMeasuredHeights
       const freshLayout = (
         extentSlides.length > 0 &&
         typeof e.data.width === 'number' && e.data.width > 0 &&
-        typeof e.data.height === 'number' && e.data.height > 0
+        typeof e.data.height === 'number' && e.data.height > 0 &&
+        !unmeasuredReloadExtent
       )
         ? deckLayout(withMeasuredHeights(extentSlides), {
             width: e.data.width,
@@ -505,10 +513,14 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         const landing = landingResolvedRef.current
         // Against the reported total, not the closure's: this handler is the
         // thing that learns the real count, so reading it from the extent in
-        // hand is the only reading that cannot be stale.
-        const staleLanding = !!landing && (landing.total !== reportedTotal || !landing.rects)
+        // hand is the only reading that cannot be stale. Only re-resolve the
+        // initial ?slide / stored landing before the first real deck layout
+        // arrives (!landing.rects); once landed, a later rebuild changing
+        // reportedTotal must keep the presenter on their current slide rather
+        // than jumping back to an old ?slide query parameter.
+        const initialLandingPending = !!landing && !landing.rects
         let aimIndex = inRangeSlide
-        if (staleLanding) {
+        if (initialLandingPending) {
           const positionKey = deckPositionKey(document.name)
           aimIndex = resolveInitialSlide(
             new URLSearchParams(window.location.search).get('slide'),
@@ -518,12 +530,17 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           landingResolvedRef.current = { total: reportedTotal, rects: true }
           setCurrentSlide(aimIndex)
           storeSlide(positionKey, aimIndex)
+        } else if (landing && landing.total !== reportedTotal) {
+          landingResolvedRef.current = { total: reportedTotal, rects: true }
         }
         const heights = layout.rects.map(r => r.height)
         const prev = lastFitHeightsRef.current
-        const moved = staleLanding ||
-          !prev || prev.length !== heights.length ||
-          heights.some((h, i) => Math.abs(h - prev[i]) > 5)
+        const moved = initialLandingPending ||
+          inRangeSlide !== currentSlide ||
+          (hasMeasuredHeights && (
+            !prev || prev.length !== heights.length ||
+            heights.some((h, i) => Math.abs(h - prev[i]) > 5)
+          ))
         if (moved) {
           const target = lastNavTargetRef.current
           const cam = editor.getCamera()
@@ -647,7 +664,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       setDeckNavActive(deckShapeId, true)
       postDeckNavActive(deckShapeId, true)
     }
-    const navKey = `${document.name} ${document.pages[0]?.shapeId ?? ''} ${parsedSlideCount}`
+    const navKey = `${document.name} ${document.pages[0]?.shapeId ?? ''}`
     // ?linearize=1 runs the client-side export once per deck identity: the
     // clone walks its own copy, so this fires without waiting on the live
     // deck's load state. No visuals — the file downloads and the outcome
