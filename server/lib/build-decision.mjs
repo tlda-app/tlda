@@ -99,6 +99,12 @@ export function shouldBuildOnPush(project, name, { changedFiles = [], anyChanged
       // missed one silently serves a stale render and reports success.
       const { files: relevantList } = JSON.parse(readFileSync(relevantPath, 'utf8'))
       const relevantSet = new Set(relevantList || [])
+      // A newly declared TeX root cannot appear in the previous compiler run.
+      const roots = project.documentRoots || [project.mainFile]
+      for (const root of roots) {
+        const file = typeof root === 'string' ? root : root?.path
+        if (file && /\.tex$/i.test(file)) relevantSet.add(file)
+      }
 
       const anyRelevant = changedFiles.some(f =>
         relevantSet.has(f) || (relevantList || []).some(r => typeof r === 'string' && r.endsWith(`/${f}`)))

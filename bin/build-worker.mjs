@@ -197,7 +197,7 @@ export function selectLiveRootsToCompile(liveRoots, changedFiles) {
   return row.liveRoots.filter(root => changed.has(normalize(root)))
 }
 
-async function renderRelevance(msg, lifecycle) {
+export async function renderRelevance(msg, lifecycle) {
   try {
     const project = await readProject(msg.name)
     const git = await lifecycle.gitRepository()
@@ -249,8 +249,10 @@ async function renderRelevance(msg, lifecycle) {
       console.log(`[build-worker] ${msg.name}: scope carries ${scopeChangedFiles.length} file(s) from ${scopeHead.slice(0, 12)} (last built), order stays ${changedFiles.length} own change(s)`)
     }
     const decision = shouldBuildOnPush(project, msg.name, {
-      changedFiles,
-      anyChanged: changedFiles.length > 0,
+      // A superseded or failed predecessor may contain the render's changes.
+      // The own-change set still controls ordering, never render relevance.
+      changedFiles: scopeChangedFiles,
+      anyChanged: scopeChangedFiles.length > 0,
     })
     // A library-only change rendering nothing was `a22ef2c0c`, which is on
     // main and deployed. It is not here, and the advocate's reading of why is
