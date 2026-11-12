@@ -2922,7 +2922,16 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var sections = page.querySelectorAll('section');
       var tallest = 0;
       for (var i = 0; i < sections.length; i++) {
-        tallest = Math.max(tallest, sections[i].scrollHeight || 0);
+        var sec = sections[i];
+        var restoreHeight = !sec.classList.contains('stack');
+        var prevH = restoreHeight ? sec.style.getPropertyValue('height') : '';
+        var prevPri = restoreHeight ? sec.style.getPropertyPriority('height') : '';
+        if (restoreHeight) sec.style.setProperty('height', 'auto', 'important');
+        tallest = Math.max(tallest, sec.scrollHeight || 0);
+        if (restoreHeight) {
+          if (prevH) sec.style.setProperty('height', prevH, prevPri);
+          else sec.style.removeProperty('height');
+        }
       }
       return Math.round(tallest);
     });
@@ -3263,6 +3272,63 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     if (e.data && e.data.type === 'tlda-nav-active' && deckMode) setTldaNavActive(!!e.data.active);
   });
 
+  // Quarto/Reveal speaker notes (::: {.notes} -> <aside class="notes">).
+  // Hidden by default; shown below the slide's content when toggled on from
+  // the deck toolbar ({ type: 'tlda-speaker-notes', show: boolean }).
+  var SPEAKER_NOTES_CSS = [
+    'html[data-tlda-notes="hide"] .reveal aside.notes { display: none !important; }',
+    'html[data-tlda-notes="show"] .reveal .slides section aside.notes:not(:empty) {',
+    '  display: block !important;',
+    '  position: static !important;',
+    '  box-sizing: border-box !important;',
+    '  width: 100% !important;',
+    '  max-height: none !important;',
+    '  overflow: visible !important;',
+    '  margin-top: 1.25em !important;',
+    '  padding: 0.75em 0.95em !important;',
+    '  border-top: 1px solid rgba(128, 128, 128, 0.28) !important;',
+    '  border-radius: 6px !important;',
+    '  background: rgba(128, 128, 128, 0.06) !important;',
+    '  color: inherit !important;',
+    '  font-size: 0.62em !important;',
+    '  line-height: 1.45 !important;',
+    '  text-align: left !important;',
+    '}',
+    'html[data-tlda-notes="show"] .reveal .slides section aside.notes:not(:empty)::before {',
+    '  content: "Notes";',
+    '  display: block;',
+    '  margin-bottom: 0.35em;',
+    '  font-size: 0.78em;',
+    '  font-weight: 600;',
+    '  letter-spacing: 0.06em;',
+    '  text-transform: uppercase;',
+    '  opacity: 0.6;',
+    '}',
+    'html[data-tlda-notes="show"] .reveal .slides section aside.notes > :first-child { margin-top: 0 !important; }',
+    'html[data-tlda-notes="show"] .reveal .slides section aside.notes > :last-child { margin-bottom: 0 !important; }',
+  ].join('\\n');
+  function ensureSpeakerNotesStyle() {
+    if (document.getElementById('tlda-speaker-notes-style')) return;
+    var style = document.createElement('style');
+    style.id = 'tlda-speaker-notes-style';
+    style.textContent = SPEAKER_NOTES_CSS;
+    (document.head || document.documentElement).appendChild(style);
+  }
+  function setSpeakerNotesShown(show) {
+    ensureSpeakerNotesStyle();
+    var next = show ? 'show' : 'hide';
+    if (document.documentElement.getAttribute('data-tlda-notes') === next) return;
+    document.documentElement.setAttribute('data-tlda-notes', next);
+    if (typeof Reveal !== 'undefined' && Reveal.isReady && Reveal.isReady()) {
+      reportDeckExtent();
+    } else {
+      maybeRepostDeckExtent();
+    }
+  }
+  if (deckMode) {
+    setSpeakerNotesShown(false);
+  }
+
   // Mid-zoom sketch of a deck (the parent asks for it below a zoom level):
   // text drawn as gray bars, headings darker, figures kept and stilled, every
   // fragment in its final state. A slide the parent marks revealed shows in
@@ -3315,6 +3381,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     if (!e.data || !deckMode) return;
     if (e.data.type === 'tlda-gestalt') setGestalt(!!e.data.on);
     else if (e.data.type === 'tlda-gestalt-reveal') revealGestaltSlide(e.data.slide);
+    else if (e.data.type === 'tlda-speaker-notes') setSpeakerNotesShown(!!e.data.show);
   });
 
   // Registered outside init for the same reason: images whose bytes arrive

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice, depthContentNotices, depthSelections, depthSequenceNotices, type DeckDepthChoice } from '../src/deck-display-depth'
+import { injectSlidesBridge } from '../server/lib/html-injector.mjs'
 import { deckLayout } from '../src/loaders/deckLayout'
 import { slideSources, sourceAtDepth, sourceSlideOrder } from '../shared/deck-workflow.mjs'
 import { parseRevealSlides } from '../server/lib/slides-parser.mjs'
@@ -186,4 +187,68 @@ test('reviewed slide deletion/reorder notices survive source edits and a reloade
   const below = source.replace('B body', 'B body\n  - New detail')
   assert.deepEqual(depthSequenceNotices(choice, below, slides), [])
   assert.deepEqual(choice.global?.order, ['a', 'b', 'c'])
+})
+
+test('speaker notes inside <aside class="notes"> stay hidden until toggled on via postMessage, independent of layout, and preserve lists at depth 2', () => {
+  const html = injectSlidesBridge(
+    '<!doctype html><html><head><style>.reveal aside.notes{display:none}</style></head><body class="reveal-viewport"><div class="reveal"><div class="slides"><div class="scroll-page"><section class="slide" id="s"><h2>Slide</h2><ul id="body-list"><li>Body bullet</li></ul><aside class="notes"><p>Note text</p><ul id="notes-list"><li>Note bullet</li></ul></aside></section></div></div></div></body></html>',
+  )
+
+  const writerDom = new JSDOM(html, {
+    url: 'https://tlda.test/docs/demo/deck.html?_tldaDeck=1&_tldaWriting=1&_tldaShape=shape:deck-writing',
+    runScripts: 'dangerously',
+  })
+  const previewDom = new JSDOM(html, {
+    url: 'https://tlda.test/docs/demo/deck.html?_tldaDeck=1&_tldaShape=shape:deck',
+    runScripts: 'dangerously',
+  })
+
+  try {
+    const extents: Array<{ type: string; shapeId: string }> = []
+    Object.defineProperty(writerDom.window, 'parent', {
+      value: { postMessage: (msg: { type: string; shapeId: string }) => extents.push(msg) },
+    })
+    ;(writerDom.window as unknown as Record<string, unknown>).Reveal = {
+      isReady: () => true,
+      getIndices: () => ({ h: 0, v: 0 }),
+      getConfig: () => ({ width: 960, height: 700 }),
+      getScale: () => 1,
+    }
+
+    // Hidden by default in both views until the toggle enables speaker notes
+    assert.equal(writerDom.window.document.documentElement.getAttribute('data-tlda-notes'), 'hide')
+    assert.equal(previewDom.window.document.documentElement.getAttribute('data-tlda-notes'), 'hide')
+
+    const writerAside = writerDom.window.document.querySelector('aside.notes')!
+    const previewAside = previewDom.window.document.querySelector('aside.notes')!
+    assert.equal(writerDom.window.getComputedStyle(writerAside).display, 'none')
+    assert.equal(previewDom.window.getComputedStyle(previewAside).display, 'none')
+
+    // Toggling speaker notes on displays <aside class="notes"> below the slide in both views and reports deck extent
+    for (const [dom, aside] of [[writerDom, writerAside], [previewDom, previewAside]] as const) {
+      dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
+        data: { type: 'tlda-speaker-notes', show: true },
+      }))
+      assert.equal(dom.window.document.documentElement.getAttribute('data-tlda-notes'), 'show')
+      assert.equal(dom.window.getComputedStyle(aside).display, 'block')
+      assert.equal(dom.window.getComputedStyle(aside).position, 'static')
+    }
+    assert.equal(extents.filter(msg => msg.type === 'tlda-deck-extent').length, 1)
+
+    // Depth 2 hides slide body bullets but preserves lists inside speaker notes
+    applyDeckDepths(writerDom.window.document, { global: { depth: 2, source: {} } })
+    assert.equal(writerDom.window.getComputedStyle(writerDom.window.document.getElementById('body-list')!).display, 'none')
+    assert.notEqual(writerDom.window.getComputedStyle(writerDom.window.document.getElementById('notes-list')!).display, 'none')
+
+    // Toggling speaker notes off hides <aside class="notes"> again and reports deck extent
+    writerDom.window.dispatchEvent(new writerDom.window.MessageEvent('message', {
+      data: { type: 'tlda-speaker-notes', show: false },
+    }))
+    assert.equal(writerDom.window.document.documentElement.getAttribute('data-tlda-notes'), 'hide')
+    assert.equal(writerDom.window.getComputedStyle(writerAside).display, 'none')
+    assert.equal(extents.filter(msg => msg.type === 'tlda-deck-extent').length, 2)
+  } finally {
+    writerDom.window.close()
+    previewDom.window.close()
+  }
 })

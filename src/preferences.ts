@@ -37,6 +37,9 @@ const DEFAULTS = {
   // itself is two jumps. See src/readingPosition.ts.
   'reading-positions': {} as Record<string, number>,
   'deck-display-depths': {} as Record<string, import('./deck-display-depth').DeckDepthChoice>,
+  // Quarto/Reveal speaker notes (`::: {.notes}` -> `<aside class="notes">`).
+  // Pure boolean toggle controlled from the deck toolbar (`chat#10410013`, `chat#10410015`).
+  'deck-speaker-notes': false as boolean,
   // Default OFF (Skip, 2026-06-21): voice is opt-in, so a fresh/anonymous client
   // (incl. automated/Playwright tabs) never opens the paid Deepgram path on
   // defaults — that default was the source of the Deepgram cost. The user selects

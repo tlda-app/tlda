@@ -62,6 +62,7 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads, arrang
   const revision = document.slideInfo?.[0]?.build?.sourceRevision
   const rendered = useDeckSource(revision ? document.name : '', page?.source?.file || '', `${page?.src} ${deckLoads}`, revision)
   const [choice, setChoice] = useState<DeckDepthChoice>(() => getPref('deck-display-depths')[document.name] || {})
+  const [notesShown, setNotesShown] = useState<boolean>(() => getPref('deck-speaker-notes') === true)
   const [ready, setReady] = useState(false)
   const [dependencyNotice, setDependencyNotice] = useState('')
   const identity = useFleetIdentity()
@@ -70,11 +71,35 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads, arrang
     if (identity.id && ownAgent?.id !== identity.id) ensureFleetAgentsHeld([identity.id])
   }, [identity.id, ownAgent])
   useEffect(() => {
-    const read = () => setChoice(getPref('deck-display-depths')[document.name] || {})
+    const read = () => {
+      setChoice(getPref('deck-display-depths')[document.name] || {})
+      setNotesShown(getPref('deck-speaker-notes') === true)
+    }
     const unsubscribe = subscribePref(read)
     void whenPrefsLoaded().then(() => { read(); setReady(true) })
     return unsubscribe
   }, [document.name])
+  useEffect(() => {
+    const shapeId = page?.shapeId
+    if (!shapeId) return
+    const syncFrame = (id: string) => {
+      const frame = htmlIframeElements.get(id)
+      frame?.contentWindow?.postMessage({ type: 'tlda-speaker-notes', show: notesShown }, '*')
+    }
+    const syncAll = () => {
+      syncFrame(shapeId)
+      syncFrame(`${shapeId}-writing`)
+    }
+    syncAll()
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type !== 'tlda-deck-extent') return
+      if (event.data.shapeId === shapeId || event.data.shapeId === `${shapeId}-writing`) {
+        syncFrame(event.data.shapeId)
+      }
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [notesShown, page?.shapeId, deckLoads])
   const selections = depthSelections(choice)
   const baselines = JSON.stringify([...new Set(selections.map(selected => selected.revision || ''))].sort())
   useEffect(() => {
@@ -171,6 +196,15 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads, arrang
             <option value="inherit">Inherit deck ({effectiveDepth({ global: choice.global }, id)})</option>
             <option value="2">2 · title + figure</option><option value="3">3 · main bullets</option><option value="4">4 · show all</option>
           </select></label>
+          <label className="bookLayersOption">
+            <input
+              type="checkbox"
+              aria-label="Show speaker notes"
+              checked={notesShown}
+              onChange={event => setPref('deck-speaker-notes', event.target.checked)}
+            />
+            Speaker notes
+          </label>
           {status.map((text, index) => <span key={index} role="status">{text}</span>)}
           {id && pageRoute && <button type="button" className="bookLayersOption"
             title="Copy this slide's link: paste it in chat or a document, or rest on it in the source editor"

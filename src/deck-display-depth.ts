@@ -77,8 +77,8 @@ export function applyDeckDepths(doc: Document, choice: DeckDepthChoice) {
     style = doc.createElement('style')
     style.id = 'tlda-display-depth'
     style.textContent = `
-      section[data-tlda-depth="2"] :is(ul,ol):not(.figure-description):not(:where(.figure-description *,figure *)) { display:none!important }
-      section[data-tlda-depth="3"] li > :is(ul,ol):not(.figure-description):not(:where(.figure-description *,figure *)) { display:none!important }
+      section[data-tlda-depth="2"] :is(ul,ol):not(.figure-description):not(:where(.figure-description *,figure *,aside.notes *)) { display:none!important }
+      section[data-tlda-depth="3"] li > :is(ul,ol):not(.figure-description):not(:where(.figure-description *,figure *,aside.notes *)) { display:none!important }
     `
     doc.head.appendChild(style)
   }
