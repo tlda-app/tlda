@@ -404,6 +404,59 @@ try {
     assert.match(outcome.error?.message || '', /45234/)
   }
 
+  // 6b. Multi-env bot guard: live `bot:live:grammar` (sharing `fleet:grammar` and `grammar-bot.mjs`)
+  // must NOT block waking `bot:testing:grammar`, whereas live `bot:testing:grammar` MUST block it.
+  {
+    const testingSid = 'bot:testing:grammar'
+    const livePsWrappedAndBare = [
+      '  PID  PPID ARGS',
+      ' 3988     1 /opt/homebrew/opt/tmux/bin/tmux -L tlda-fleet new-session -d',
+      "20340  3988 zsh -lc FLEET_ID='fleet:grammar' FLEET_LOCAL_ID='bot:live:grammar' FLEET_MINT_ID='bot:live:grammar' TLDA_ENV='live' FLEET_DAEMON_KEY='mini:live' /opt/homebrew/bin/node /Users/skip/work/tlda-bots/grammar/grammar-bot.mjs",
+      '20349 20340 /opt/homebrew/bin/node /Users/skip/work/tlda-bots/grammar/grammar-bot.mjs',
+      '20999  3988 /opt/homebrew/bin/node /Users/skip/work/tlda-bots/grammar/grammar-bot.mjs',
+    ].join('\n')
+
+    const crossEnvOutcome = await runWakeScenario({
+      mintId: testingSid,
+      fleetId: 'fleet:grammar',
+      friendlyName: 'grammar',
+      harness: 'bot',
+      modelAlias: 'bot',
+      sessionId: testingSid,
+      botScript: '/Users/skip/work/tlda-bots/grammar/grammar-bot.mjs',
+      psText: livePsWrappedAndBare,
+      openFilesText: [
+        'p20999',
+        'n/Users/skip/.config/tlda/grammar.live.pid',
+      ].join('\n'),
+    })
+    assert.equal(crossEnvOutcome.ok, true, 'live bot:live:grammar must not block waking bot:testing:grammar')
+    assert.equal(crossEnvOutcome.spawned.length, 1)
+
+    const sameEnvBareOutcome = await runWakeScenario({
+      mintId: testingSid,
+      fleetId: 'fleet:grammar',
+      friendlyName: 'grammar',
+      harness: 'bot',
+      modelAlias: 'bot',
+      sessionId: testingSid,
+      botScript: '/Users/skip/work/tlda-bots/grammar/grammar-bot.mjs',
+      psText: [
+        '  PID  PPID ARGS',
+        ' 3988     1 /opt/homebrew/opt/tmux/bin/tmux -L tlda-fleet new-session -d',
+        ' 4134  3988 /opt/homebrew/bin/node /Users/skip/work/tlda-bots/grammar/grammar-bot.mjs',
+      ].join('\n'),
+      openFilesText: [
+        'p4134',
+        'n/Users/skip/.config/tlda/grammar.testing.pid',
+      ].join('\n'),
+    })
+    assert.equal(sameEnvBareOutcome.ok, false, 'live bare bot:testing:grammar must block waking bot:testing:grammar')
+    assert.equal(sameEnvBareOutcome.spawned.length, 0)
+    assert.equal(sameEnvBareOutcome.error?.code, 'session-already-running')
+    assert.match(sameEnvBareOutcome.error?.message || '', /4134/)
+  }
+
   // 7. Control: when only other sessions or non-harness processes (e.g. grep) exist on the box, wake launches normally.
   {
     const sid = '99999999-0000-4000-8000-111111111111'

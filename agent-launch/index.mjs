@@ -462,7 +462,11 @@ async function assertSessionNotAlreadyRunning({
   sessionId,
   mintId,
   fleetId,
+  envName = null,
+  daemonKey = null,
   botScript = null,
+  botPidFile = null,
+  botHeartbeatFile = null,
   deps = null,
 }) {
   if (!sessionId) return
@@ -472,7 +476,11 @@ async function assertSessionNotAlreadyRunning({
     sessionId,
     mintId,
     fleetId,
+    envName,
+    daemonKey,
     botScript,
+    botPidFile,
+    botHeartbeatFile,
     ...(deps?.readProcessSnapshot ? { readProcessSnapshot: deps.readProcessSnapshot } : {}),
     ...(deps?.readOpenFiles ? { readOpenFiles: deps.readOpenFiles } : {}),
   })
@@ -578,6 +586,9 @@ export async function launchMintProcess(params) {
     }
   }
   const botScript = params.botScript || params.bot_script || params.script || declaredLaunch?.botScript || null
+  const botPidFile = params.botPidFile || params.bot_pid_file || declaredLaunch?.botPidFile || null
+  const botHeartbeatFile = params.botHeartbeatFile || params.bot_heartbeat_file || declaredLaunch?.botHeartbeatFile || null
+  const daemonKey = params.machineId && params.activeEnvName ? `${params.machineId}:${params.activeEnvName}` : null
   if (resumeId) {
     await assertSessionNotAlreadyRunning({
       name,
@@ -585,7 +596,11 @@ export async function launchMintProcess(params) {
       sessionId: resumeId,
       mintId,
       fleetId,
+      envName: params.activeEnvName || activeEnvName(config) || null,
+      daemonKey,
       botScript,
+      botPidFile,
+      botHeartbeatFile,
       deps: params._deps,
     })
   }
@@ -597,7 +612,7 @@ export async function launchMintProcess(params) {
   // never an orphan.
   await recordPreSpawn({
     tmuxSession,
-    daemonKey: params.machineId && params.activeEnvName ? `${params.machineId}:${params.activeEnvName}` : null,
+    daemonKey,
   })
   const { cmd, sendKeys, cleanupCommand } = await buildCommand({
     requestedKind,
@@ -1352,7 +1367,11 @@ async function spawnRespawn(params) {
       sessionId: respawnSessionId,
       mintId: facts.mintId,
       fleetId,
+      envName: facts.envName || activeEnvName(config) || null,
+      daemonKey: localProcess.daemon_key || null,
       botScript: botLaunch?.botScript || null,
+      botPidFile: botLaunch?.botPidFile || null,
+      botHeartbeatFile: botLaunch?.botHeartbeatFile || null,
       deps,
     })
   }

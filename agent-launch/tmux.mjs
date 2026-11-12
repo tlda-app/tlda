@@ -147,11 +147,37 @@ function extractExplicitSessionIdFromArgs(lineageArgs) {
   return null
 }
 
+function extractEnvValueFromArgs(lineageArgs, names) {
+  const pattern = new RegExp(
+    `(?:^|[\\s'"])(?:mcp_servers\\.tlda\\.env\\.)?(?:${names.map(escapeRegExp).join('|')})=(?:"([^"]+)"|'([^']+)'|([^\\s'"]+))`,
+  )
+  for (const line of lineageArgs) {
+    const match = line.match(pattern)
+    const value = match ? (match[1] || match[2] || match[3] || null) : null
+    if (value) return value
+  }
+  return null
+}
+
+function inferBotEnvName({ envName = null, daemonKey = null, mintId = null, sessionId = null } = {}) {
+  if (envName) return envName
+  for (const id of [mintId, sessionId]) {
+    const match = typeof id === 'string' ? id.match(/^bot:([^:]+):/) : null
+    if (match?.[1]) return match[1]
+  }
+  if (typeof daemonKey === 'string' && daemonKey.includes(':')) {
+    return daemonKey.split(':').slice(1).join(':') || null
+  }
+  return null
+}
+
 function scanLiveSessionInPs(psText, {
   harness = null,
   sessionId = null,
   mintId = null,
   fleetId = null,
+  envName = null,
+  daemonKey = null,
   botScript = null,
   excludePid = process.pid,
 } = {}) {
@@ -161,6 +187,7 @@ function scanLiveSessionInPs(psText, {
     for (const childPid of childPids) parentByPid.set(childPid, ppid)
   }
 
+  const effectiveEnvName = inferBotEnvName({ envName, daemonKey, mintId, sessionId })
   const sessionTokenRe = sessionId
     ? new RegExp(`(?:^|[\\s'"=/])${escapeRegExp(sessionId)}(?:$|[\\s'"])`)
     : null
@@ -206,17 +233,45 @@ function scanLiveSessionInPs(psText, {
       continue
     }
 
+    const explicitMintId = extractEnvValueFromArgs(lineageArgs, ['FLEET_MINT_ID', 'FLEET_LOCAL_ID'])
+    if (explicitMintId && mintId && explicitMintId !== mintId) {
+      continue
+    }
+
+    const explicitEnvName = extractEnvValueFromArgs(lineageArgs, ['TLDA_ENV'])
+    if (explicitEnvName && effectiveEnvName && explicitEnvName !== effectiveEnvName) {
+      continue
+    }
+
+    const explicitDaemonKey = extractEnvValueFromArgs(lineageArgs, ['FLEET_DAEMON_KEY'])
+    if (explicitDaemonKey && daemonKey && explicitDaemonKey !== daemonKey) {
+      continue
+    }
+
     if (mintEnvRe && lineageArgs.some(line => mintEnvRe.test(line))) {
       return { match: { pid, args, matchedBy: 'mint-id' }, openFileCandidatePids, argsByPid }
     }
-    if (fleetEnvRe && lineageArgs.some(line => fleetEnvRe.test(line))) {
+
+    const botNeedsEnvDisambiguation = harness === 'bot' && Boolean(mintId || effectiveEnvName || daemonKey)
+    const botEnvConfirmedInArgs = !botNeedsEnvDisambiguation
+      || Boolean(
+        (mintId && explicitMintId === mintId)
+        || (effectiveEnvName && explicitEnvName === effectiveEnvName)
+        || (daemonKey && explicitDaemonKey === daemonKey),
+      )
+
+    if (fleetEnvRe && botEnvConfirmedInArgs && lineageArgs.some(line => fleetEnvRe.test(line))) {
       return { match: { pid, args, matchedBy: 'fleet-id' }, openFileCandidatePids, argsByPid }
     }
     if (gooseNameRe && lineageArgs.some(line => gooseNameRe.test(line))) {
       return { match: { pid, args, matchedBy: 'goose-session-name' }, openFileCandidatePids, argsByPid }
     }
     if (botScriptRe && lineageArgs.some(line => botScriptRe.test(line))) {
-      return { match: { pid, args, matchedBy: 'bot-script' }, openFileCandidatePids, argsByPid }
+      if (botEnvConfirmedInArgs) {
+        return { match: { pid, args, matchedBy: 'bot-script' }, openFileCandidatePids, argsByPid }
+      }
+      openFileCandidatePids.push(pid)
+      continue
     }
 
     if (sessionId && !explicitSessionId) {
@@ -250,42 +305,61 @@ export async function findLiveSessionProcess({
   sessionId = null,
   mintId = null,
   fleetId = null,
+  envName = null,
+  daemonKey = null,
   botScript = null,
+  botPidFile = null,
+  botHeartbeatFile = null,
   excludePid = process.pid,
   readProcessSnapshot: readPs = readProcessSnapshot,
   readOpenFiles: readFiles = readOpenFiles,
 } = {}) {
   if (!sessionId && !mintId && !fleetId) return null
   const psText = await readPs()
+  const effectiveEnvName = inferBotEnvName({ envName, daemonKey, mintId, sessionId })
   const { match, openFileCandidatePids, argsByPid } = scanLiveSessionInPs(psText, {
     harness,
     sessionId,
     mintId,
     fleetId,
+    envName: effectiveEnvName,
+    daemonKey,
     botScript,
     excludePid,
   })
   if (match) return match
 
   if (
-    sessionId
-    && openFileCandidatePids.length > 0
-    && (!harness || harness === 'muse' || harness === 'agy' || harness === 'codex')
+    openFileCandidatePids.length > 0
+    && (!harness || harness === 'muse' || harness === 'agy' || harness === 'codex' || harness === 'bot')
   ) {
     const lsofText = await readFiles(openFileCandidatePids)
     if (lsofText) {
-      const openFileSessionRe = new RegExp(`(?:^|[/\\\\-])${escapeRegExp(sessionId)}(?:$|[./\\\\])`)
-      let currentPid = null
-      for (const rawLine of String(lsofText).split('\n')) {
-        const line = rawLine.trim()
-        if (!line) continue
-        if (line.startsWith('p')) {
-          currentPid = line.slice(1).trim()
-        } else if (line.startsWith('n') && currentPid && openFileSessionRe.test(line.slice(1))) {
-          return {
-            pid: currentPid,
-            args: argsByPid.get(currentPid) || '',
-            matchedBy: 'open-file',
+      const matchers = []
+      if (sessionId) {
+        matchers.push(new RegExp(`(?:^|[/\\\\-])${escapeRegExp(sessionId)}(?:$|[./\\\\])`))
+      }
+      if (harness === 'bot') {
+        if (botPidFile) matchers.push(new RegExp(`${escapeRegExp(botPidFile)}$`))
+        if (botHeartbeatFile) matchers.push(new RegExp(`${escapeRegExp(botHeartbeatFile)}$`))
+        if (effectiveEnvName) {
+          matchers.push(new RegExp(`\\.${escapeRegExp(effectiveEnvName)}\\.(?:pid|heartbeat)$`))
+          matchers.push(new RegExp(`[/\\\\]${escapeRegExp(effectiveEnvName)}-(?:current|releases)[/\\\\]`))
+        }
+      }
+      if (matchers.length > 0) {
+        let currentPid = null
+        for (const rawLine of String(lsofText).split('\n')) {
+          const line = rawLine.trim()
+          if (!line) continue
+          if (line.startsWith('p')) {
+            currentPid = line.slice(1).trim()
+          } else if (line.startsWith('n') && currentPid && matchers.some(re => re.test(line.slice(1)))) {
+            return {
+              pid: currentPid,
+              args: argsByPid.get(currentPid) || '',
+              matchedBy: 'open-file',
+            }
           }
         }
       }
