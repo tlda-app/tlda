@@ -40,6 +40,10 @@ the release archive.
 
 ## Developer proposals
 
+- [Chat's display of agent activity](chat-activity-design.md) — cross-harness
+  activity record inventory (Claude, Codex, Agy, Muse), normalized `activity`
+  event contract, client presentation and folding rules, and Deliverable 2 gap
+  matrix
 - [Frontend boundaries](frontend-boundaries.md) — classroom/workspace ownership
   contract and reviewed controls extraction; real-app verification outstanding
 - [Where a book item's book-level files come from](book-item-config-source.md) —
