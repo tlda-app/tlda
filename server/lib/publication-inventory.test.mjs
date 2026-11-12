@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { inventoryPublicationHalves } from './publication-inventory.mjs'
+import { inventoryPublicationHalves, inventoryRenderedDocuments } from './publication-inventory.mjs'
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
@@ -49,4 +49,34 @@ test('a dangling link fails naming the path rather than dropping the page', () =
   const output = anOutput()
   symlinkSync('../nowhere/page.html', join(output, 'static/book/page.html'))
   assert.throws(() => inventoryPublicationHalves(output, ['static']), /book\/page\.html/)
+})
+
+// Inventory boundary check; the command is separately exercised on a real deck.
+test('rendered inventory keeps embeds and downloads without following course navigation or source', () => {
+  const output = mkdtempSync(join(tmpdir(), 'rendered-inventory-'))
+  const put = (path, bytes) => {
+    mkdirSync(join(output, path, '..'), { recursive: true })
+    writeFileSync(join(output, path), bytes)
+  }
+  try {
+    put('page-info.json', JSON.stringify([{ file: 'homework/one.html' }]))
+    put('homework/one.html', '<iframe src="widget.html"></iframe><a href="two.html">Another item</a><a href="one.qmd">Source</a><a href="download.pdf">Download</a>')
+    put('homework/two.html', '<img src="other.png">')
+    put('homework/other.png', 'other item asset')
+    put('homework/one.qmd', 'source excluded')
+    put('homework/widget.html', '<img src="plot.svg"><a href="download.zip">Download</a>')
+    put('homework/plot.svg', '<svg/>')
+    put('homework/download.pdf', 'linked PDF')
+    put('homework/download.zip', 'embedded download')
+    put('homework/handouts/one-handout.zip', 'unlinked existing companion')
+    put('homework/handouts/one-handout.pdf', 'unlinked existing companion PDF')
+    const result = inventoryRenderedDocuments(output)
+    assert.deepEqual(result.missing, [])
+    assert.deepEqual(result.files.map(file => file.path).sort(), [
+      'homework/one.html', 'homework/widget.html', 'homework/plot.svg',
+      'homework/download.pdf', 'homework/download.zip',
+      'homework/handouts/one-handout.zip', 'homework/handouts/one-handout.pdf',
+    ].sort())
+    assert.equal(result.files.find(file => file.path === 'homework/download.zip').sha256, sha256('embedded download'))
+  } finally { rmSync(output, { recursive: true, force: true }) }
 })

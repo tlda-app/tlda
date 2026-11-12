@@ -1,26 +1,41 @@
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { join } from 'node:path'
-import { collectHtmlArtifactFiles } from '../../cli/lib/html-artifact-files.mjs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { join, posix } from 'node:path'
+import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
 
 /** Inventory rendered pages and their referenced assets, excluding the copied source tree. */
 export function inventoryRenderedDocuments(output) {
   const pages = JSON.parse(readFileSync(join(output, 'page-info.json'), 'utf8'))
   const roots = [...new Set(pages.map(page => page.file).filter(file => /\.html?$/i.test(file || '')))]
-  const files = new Map()
-  const missing = new Set()
   for (const mainFile of roots) {
     if (mainFile.startsWith('/') || mainFile.split(/[\\/]/).includes('..')) {
       throw new Error(`Invalid rendered page path: ${mainFile}`)
     }
-    const artifact = collectHtmlArtifactFiles(output, { mainFile })
-    for (const file of artifact.files) {
-      const bytes = Buffer.from(file.content, file.encoding)
-      files.set(file.path, { path: file.path, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') })
-    }
-    for (const path of artifact.missing) missing.add(path)
   }
-  return { files: [...files.values()], missing: [...missing].sort() }
+  // Navigation to a neighbouring course page must not refresh that page.
+  // Embedded HTML belongs to the render and retains its own dependencies.
+  const rendered = collectHtmlArtifactPaths(output, { mainFiles: roots, renderDependenciesOnly: true })
+  const downloads = collectHtmlArtifactPaths(output, {
+    mainFiles: rendered.paths.filter(path => /\.html?$/i.test(path)), followHtmlLinks: false,
+  })
+  const isDownload = path => /\.(?:pdf|zip)$/i.test(path)
+  const paths = new Set([...rendered.paths, ...downloads.paths.filter(isDownload)])
+  const missing = new Set([...rendered.missing, ...downloads.missing.filter(isDownload)])
+  // The course's assignment publisher also places these generated companions;
+  // older assignments link them from the index rather than the assignment.
+  for (const page of roots) {
+    const match = page.match(/^(homework|exams)\/(.+)\.html?$/i)
+    if (!match || match[2].endsWith('-solutions')) continue
+    for (const extension of ['zip', 'pdf']) {
+      const path = posix.join(match[1], 'handouts', `${match[2]}-handout.${extension}`)
+      if (existsSync(join(output, path)) && statSync(join(output, path)).isFile()) paths.add(path)
+    }
+  }
+  const files = [...paths].map(path => {
+    const bytes = readFileSync(join(output, path))
+    return { path, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
+  })
+  return { files, missing: [...missing].sort() }
 }
 
 /**
