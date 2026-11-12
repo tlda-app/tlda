@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync, realpathSync } from 'node:fs'
 import { parse } from 'espree'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 
 // Exercise the actual command handlers with controlled RPC outcomes. This is
 // component evidence; a served browser remains the proof of usable interaction.
@@ -91,4 +93,37 @@ test('client timeout leaves the remote outcome unknown and open gets its own bud
     assert.match(messages.join('\n'), /browser-side result is unconfirmed/)
     assert.doesNotMatch(messages.join('\n'), /daemon is not answering|pw reap/)
   }
+})
+
+test('forwarded browser failures fail the command while successful values still pass', () => {
+  for (const verb of ['run-code', 'eval', 'goto', 'screenshot']) {
+    for (const [result, expected] of [
+      [{ status: 0, stdout: '### Error\nError: Owned tab was not selected\n' }, 1],
+      [{ status: 0, stdout: '### Result\n{"ok":true}\n' }, 0],
+      [{ status: 0, stdout: '### Result\n"returned text mentions ### Error"\n' }, 0],
+      [{ status: 124, stdout: '' }, 124],
+      [{ status: null, error: new Error('spawn failed') }, 1],
+    ]) {
+      let invoked
+      const stdout = [], stderr = []
+      const forward = implementation('forward', {
+        pw: args => { invoked = args; return result },
+        process: { stdout: { write: value => stdout.push(value) }, stderr: { write: value => stderr.push(value) } },
+      })
+      assert.equal(forward(verb, ['argument']), expected, `${verb}: ${result.stdout || result.error}`)
+      assert.deepEqual(invoked, [verb, 'argument'])
+      assert.equal(stdout.join(''), result.stdout || '')
+      if (result.error) assert.match(stderr.join(''), /spawn failed/)
+    }
+  }
+})
+
+test('the no-raise patch finds the installed CLI dependency behind a package-manager shim', () => {
+  const bin = realpathSync(new URL('../../node_modules/.bin/playwright-cli', import.meta.url))
+  const targets = implementation('playwrightPatchTargets', {
+    playwrightCliRealPath: () => bin, createRequire, dirname, join, existsSync,
+  })()
+  const entry = createRequire(import.meta.url).resolve('@playwright/cli/playwright-cli.js')
+  const expected = join(dirname(createRequire(entry).resolve('playwright-core/package.json')), 'lib', 'coreBundle.js')
+  assert.ok(targets.some(target => realpathSync(target.path) === realpathSync(expected)))
 })

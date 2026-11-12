@@ -37,6 +37,7 @@ import { readFileSync, writeFileSync, existsSync, realpathSync, rmSync, mkdirSyn
 import { homedir, platform, totalmem } from 'os'
 import { fileURLToPath } from 'url'
 import { createHash } from 'crypto'
+import { createRequire } from 'module'
 import { getServerUrl } from '../../shared/config.mjs'
 import { acquireLease, releaseLease, releaseLeases, PW_RUNTIME_DIR } from './resource-leases.mjs'
 import { materializePoolBrowserConfig, materializeWebkitBrowserConfig } from './pw-browser-config.mjs'
@@ -914,20 +915,33 @@ function sessionListing() {
 function playwrightPatchTargets() {
   const real = playwrightCliRealPath()
   if (!real) return []
-  const cliRoot = dirname(real)
+  // pnpm's .bin entry is a shell shim, not a symlink into the CLI package.
+  // Resolve from that install, then use Node's own dependency resolution so
+  // the patch reaches the same playwright-core the CLI actually imports.
+  let cliRequire
+  try {
+    const entry = dirname(real).endsWith('/.bin')
+      ? createRequire(real).resolve('@playwright/cli/playwright-cli.js')
+      : real
+    cliRequire = createRequire(entry)
+  } catch { return [] }
+  const installed = (name, path) => {
+    try { return join(dirname(cliRequire.resolve(`${name}/package.json`)), ...path) }
+    catch { return null }
+  }
   return [
     {
-      path: join(cliRoot, 'node_modules', 'playwright', 'lib', 'mcp', 'browser', 'context.js'),
+      path: installed('playwright', ['lib', 'mcp', 'browser', 'context.js']),
       regexes: [/^([ \t]*)await tab\.page\.bringToFront\(\);?[ \t]*$/m],
     },
     {
-      path: join(cliRoot, 'node_modules', 'playwright-core', 'lib', 'coreBundle.js'),
+      path: installed('playwright-core', ['lib', 'coreBundle.js']),
       regexes: [
         /([ \t]*)await tab2\.page\.bringToFront\(\);/m,
         /([ \t]*)await tab\.page\.bringToFront\(\);/m,
       ],
     },
-  ].filter(t => existsSync(t.path))
+  ].filter(t => t.path && existsSync(t.path))
 }
 
 // tab-select calls `await tab.page.bringToFront()`, which on headed Chromium
@@ -1560,28 +1574,24 @@ function waitForRender(maxMs = 8000) {
   return false
 }
 
-function forward(verb, rest) {
-  return pw([verb, ...rest], { stdio: 'inherit' }).status ?? 0
-}
-
-// `eval`, with the exit code the thrown error deserves.
+// Forward every verb with the exit code its tool result deserves.
 //
-// playwright-cli reports an evaluate that threw as an `### Error` section in its
+// playwright-cli reports a command that threw as an `### Error` section in its
 // tool result and EXITS 0 -- measured 2026-09-12 on a live tab: a function
 // returning a value printed `### Result` and exited 0, and one throwing printed
 // `### Error` with the stack and also exited 0. So every walk script in this
 // repo was writing `throw new Error('RED: ...')` as its assertion and getting a
 // pass, which makes a green run evidence of nothing.
 //
-// The status is read from the output rather than fixed upstream because the
-// evaluate lives in vendored playwright-core. `### Error` is matched at the
-// start of a line so a page's own text containing those words cannot fail a run.
-function forwardEval(rest) {
-  const result = pw(['eval', ...rest], { encoding: 'utf8' })
+// The earlier eval-only check left run-code, goto and other verbs reporting
+// success for the same failure. All forwarded verbs read the same result now.
+function forward(verb, rest) {
+  const result = pw([verb, ...rest], { encoding: 'utf8' })
   const out = result.stdout || ''
   if (out) process.stdout.write(out)
   if (result.stderr) process.stderr.write(result.stderr)
-  const status = result.status ?? 0
+  if (result.error) process.stderr.write(`pw: ${verb} client failed: ${result.error.message}\n`)
+  const status = result.status ?? 1
   if (status !== 0) return status
   return /^### Error\b/m.test(out) ? 1 : 0
 }
@@ -2080,7 +2090,7 @@ export async function cmdPw(args, repoRoot) {
       const region = (rest[0] || 'doc').toLowerCase()
       const ev = CENTER_EVALS[region]
       if (!ev) { console.error(`center: unknown region "${region}" (use: ${CENTER_REGIONS})`); code = 2 }
-      else code = forwardEval([ev])
+      else code = forward('eval', [ev])
     } else if (verb === 'setup') {
       try {
         code = forward('goto', rewriteGoto([pwSetupUrl(rest)]))
@@ -2103,8 +2113,6 @@ export async function cmdPw(args, repoRoot) {
       code = forward('snapshot', rewritten.args)
     } else if (verb === 'console') {
       code = forwardConsole(rest)
-    } else if (verb === 'eval') {
-      code = forwardEval(rest)
     } else {
       code = forward(verb, rest)
     }
