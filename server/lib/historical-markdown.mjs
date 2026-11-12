@@ -79,7 +79,7 @@ export async function liveMarkdownColumnForRoot(name, project, root, srcDir = so
 }
 
 export async function liveMarkdownColumnForPage(name, project, page, srcDir = sourceDir(name)) {
-  const columns = await listLazyMarkdownColumns(name, { project, srcDir })
+  const columns = await listLazyMarkdownColumns(name, { project, srcDir, outputFile: page })
   const listed = columns.find(column => column.file === page)
   if (listed) return listed
   if (project.format === 'markdown') {

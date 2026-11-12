@@ -801,7 +801,7 @@ export async function waitForServedDocument(name, projectPath, outputFile, revis
     if (contains) {
       const project = await readProject(name)
       if (project) {
-        const columns = await listLazyMarkdownColumns(name, { project, srcDir })
+        const columns = await listLazyMarkdownColumns(name, { project, srcDir, outputFile })
         const column = columns.find(item => item.file === outputFile)
           || (project.format === 'markdown'
             ? await markdownDocumentColumnForOutputFile(name, outputFile, { srcDir })
@@ -2166,8 +2166,15 @@ router.get('/:name/toc-marks', requireRead, async (req, res) => {
   // written when lazy serving landed — so an output-file mtime would read
   // "never rendered" for a page that renders on every view. The render's
   // timestamp is the comparison itself: what he is about to see is generated
-  // now, from the source as it stands now. Listed once, not per page.
-  const lazyFiles = new Set((await listLazyMarkdownColumns(req.params.name, { project, srcDir })).map(column => column.file))
+  // now, from the source as it stands now. Ask only about the pages being
+  // compared: enumerating all lazy roots scans the whole course tree even
+  // when every page here is already-built QMD or TeX.
+  const lazyFiles = new Set()
+  for (const outputFile of new Set(comparedRows.map(page => page.file).filter(Boolean))) {
+    for (const column of await listLazyMarkdownColumns(req.params.name, { project, srcDir, outputFile })) {
+      lazyFiles.add(column.file)
+    }
+  }
   const comparedAtMs = Date.now()
   const currency = await Promise.all(comparedRows.map(async page => {
     // A stale page-info can name a linked document the current page list no

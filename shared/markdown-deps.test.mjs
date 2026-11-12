@@ -6,6 +6,27 @@ import test from 'node:test'
 
 import { scanMarkdownDependencyClosure, scanMarkdownDependencyClosureAsync, scanMarkdownDeps, RECOGNISED_READ_FUNCTIONS } from './markdown-deps.mjs'
 
+test('inline delimiters preserve escaping, unequal runs and unmatched spans', () => {
+  const cases = [
+    ['`[hidden](hidden.md)` [shown](shown.md)', ['shown.md']],
+    ['``a `[hidden](hidden.md)` b`` [shown](shown.md)', ['shown.md']],
+    ['`unclosed [shown](shown.md)', ['shown.md']],
+    ['\\`[shown](shown.md)`', ['shown.md']],
+    ['\\\\`[hidden](hidden.md)`', []],
+    ['`[hidden](hidden.md)\\` [shown](shown.md)', ['shown.md']],
+    ['`unclosed\n[shown](shown.md)`', ['shown.md']],
+  ]
+  for (const [source, expected] of cases) {
+    assert.deepEqual(scanMarkdownDeps(source, '/project').map(dep => dep.ref), expected, source)
+  }
+})
+
+test('a long conversation line keeps only references outside inline code', () => {
+  const source = Array.from({ length: 10000 }, () => '`[example](hidden.md)`').join(' ')
+    + ' [actual](actual.md)'
+  assert.deepEqual(scanMarkdownDeps(source, '/project').map(dep => dep.ref), ['actual.md'])
+})
+
 // A NESTED INCLUDE RESOLVES FROM THE TOP-LEVEL DOCUMENT, NOT THE INCLUDING FILE.
 //
 // This test previously asserted the opposite and it was asserting a bug. Measured with

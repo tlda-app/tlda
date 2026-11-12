@@ -339,11 +339,11 @@ test('the unchanged gated socket boundary refuses unadmitted calls before lookup
   const frameEnd = source.indexOf('function hasOpenFleetSocketForAgent', frameStart)
   const dispatchStart = source.indexOf('async function dispatchFleetWsMessage(')
   const guardEnd = source.indexOf('  const operationEnvelope = ', dispatchStart)
-  const baseline = execFileSync('git', ['show', '538f93879:server/unified-server.mjs'], { cwd: new URL('..', import.meta.url), encoding: 'utf8' })
+  const baseline = execFileSync('git', ['show', '8a2abcd08:server/unified-server.mjs'], { cwd: new URL('..', import.meta.url), encoding: 'utf8' })
   assert.equal(source.slice(frameStart, frameEnd), baseline.slice(baseline.indexOf('async function handleFleetWsFrame('), baseline.indexOf('function hasOpenFleetSocketForAgent')))
   assert.equal(source.slice(dispatchStart, guardEnd), baseline.slice(baseline.indexOf('async function dispatchFleetWsMessage('), baseline.indexOf('  const operationEnvelope = ', baseline.indexOf('async function dispatchFleetWsMessage('))))
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
-  const frame = new AsyncFunction('ws', 'raw', 'mayUseFleetSocket', 'FLEET_FRAME_ACCESS_EPOCH', 'fleetFrameStalls', 'fleetOperationContext', 'handleFleetWsMessage', 'surfaceFleetWsError',
+  const frame = new AsyncFunction('ws', 'raw', 'mayUseFleetSocket', 'FLEET_FRAME_ACCESS_EPOCH', 'fleetFrameStalls', 'fleetOperationContext', 'handleFleetWsMessage', 'surfaceFleetWsError', 'daemonlessSeatPresence',
     source.slice(frameStart, frameEnd) + '\nreturn await handleFleetWsFrame(ws, raw)')
   const dispatchGuard = new AsyncFunction('ws', 'msg', 'mayUseFleetSocket', 'FLEET_FRAME_ACCESS_EPOCH', 'invoke',
     source.slice(dispatchStart, guardEnd) + '\nreturn await invoke()\n}\nreturn await dispatchFleetWsMessage(ws, msg)')
@@ -356,7 +356,8 @@ test('the unchanged gated socket boundary refuses unadmitted calls before lookup
     let response
     await frame(ws, JSON.stringify({ type: operation, ...payload }), mayUseFleetSocket, epoch, tracker, context,
       async (_, msg) => { response = await dispatchGuard(ws, msg, mayUseFleetSocket, epoch, () => f.transport.ephemeral(operation, payload)) },
-      async (_, __, error) => { throw error })
+      async (_, __, error) => { throw error },
+      { detach() {} })
     if (closed) throw new Error(closed.reason)
     return response
   } })

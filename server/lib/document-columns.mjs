@@ -1,13 +1,28 @@
-import { readFile, readdir } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import { readProject, sourceDir as getSourceDir, projectPartsRoot, projectDocumentRoots } from './project-store.mjs'
 import { readProjectPartsManifestAsync } from './project-parts-scanner.mjs'
 import { scanMarkdownDependencyClosureAsync } from '../../shared/markdown-deps.mjs'
+import { readSourceScanText } from './source-scan-text.mjs'
 
 const DEFAULT_COLUMN_WIDTH = 800
 const DEFAULT_COLUMN_HEIGHT = 1200
 const TASK_DOC_COLUMN_WIDTH = 2200
+
+async function markdownSourceForOutputFile(srcDir, outputFile) {
+  if (isAbsolute(outputFile) || outputFile.split('/').includes('..')) return null
+  let siblings
+  try {
+    siblings = await readdir(join(srcDir, dirname(outputFile)), { withFileTypes: true })
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
+    throw error
+  }
+  const sibling = siblings.find(entry => (entry.isFile() || entry.isSymbolicLink()) && /\.(md|markdown)$/i.test(entry.name)
+    && markdownColumnFileForSource(entry.name) === basename(outputFile))
+  return sibling ? join(dirname(outputFile), sibling.name).replace(/\\/g, '/') : null
+}
 
 export function markdownColumnFileForSource(path, { defaultColumn = false } = {}) {
   if (defaultColumn) return 'index.html'
@@ -70,23 +85,16 @@ export async function listLazyMarkdownColumns(name, { project = null, srcDir = g
   // every document's include graph just to establish that absence: a deck
   // request otherwise reads the whole course before serving its built HTML.
   if (outputFile !== null) {
-    if (isAbsolute(outputFile) || outputFile.split('/').includes('..')) return parts
-    let siblings
-    try {
-      siblings = await readdir(join(srcDir, dirname(outputFile)))
-    } catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return parts
-      throw error
-    }
     // Match through the same formatter as roots, including .MD/.Markdown.
-    if (!siblings.some(file => /\.(md|markdown)$/i.test(file)
-      && markdownColumnFileForSource(file) === basename(outputFile))) return parts
+    if (!await markdownSourceForOutputFile(srcDir, outputFile)) return parts
   }
-  const roots = (await Promise.all((await projectDocumentRoots(name))
-    .filter(root => root?.format === 'markdown')
-    .filter(root => outputFile === null || markdownColumnFileForSource(root.path) === outputFile)
-    .map(root => markdownProjectRootColumn(name, root.path, { srcDir }))))
-    .filter(Boolean)
+  const roots = []
+  for (const root of await projectDocumentRoots(name)) {
+    if (root?.format !== 'markdown') continue
+    if (outputFile !== null && markdownColumnFileForSource(root.path) !== outputFile) continue
+    const column = await markdownProjectRootColumn(name, root.path, { srcDir })
+    if (column) roots.push(column)
+  }
   return [...parts, ...roots]
 }
 
@@ -172,7 +180,7 @@ async function addMarkdownColumn(columns, { sourceFile, outputFile, srcDir, titl
   const absPath = join(srcDir, sourceFile)
   let source
   try {
-    source = await readFile(absPath, 'utf8')
+    source = await readSourceScanText(absPath)
   } catch (error) {
     if (error?.code === 'ENOENT') return
     throw error

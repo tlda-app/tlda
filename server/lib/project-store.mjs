@@ -28,6 +28,8 @@ import { documentAxes } from '../../shared/document-formats.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { scanTexDependencyClosure } from '../../shared/tex-deps.mjs'
 import { documentRootsIn, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
+import { coalesceInflight } from '../../shared/inflight-coalesce.mjs'
+import { readSourceScanText } from './source-scan-text.mjs'
 import { BOOK_NAMES, QUARTO_NAMES } from '../../shared/quarto-project-config.mjs'
 import { parse as parseYaml } from 'yaml'
 import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
@@ -38,6 +40,7 @@ const projectPathOverrides = new Map()
 const sourceReplacementLocks = new Map()
 const projectStoreLocks = new Map()
 const projectStoreReservations = new Set()
+const documentRootScans = new Map()
 
 export function serializeProjectStoreOperation(name, operation) {
   projectStoreReservations.add(name)
@@ -675,9 +678,11 @@ async function sourceMembershipContext(project, owned) {
  */
 export async function projectDocumentRoots(name) {
   const dir = sourceDir(name)
-  if (!await pathExists(dir)) return []
-  const files = (await walkDirAsync(dir)).map(full => relative(dir, full).replace(/\\/g, '/'))
-  return documentRootsIn(files, file => readFile(join(dir, file), 'utf8'))
+  return coalesceInflight(documentRootScans, dir, async () => {
+    if (!await pathExists(dir)) return []
+    const files = (await walkDirAsync(dir)).map(full => relative(dir, full).replace(/\\/g, '/'))
+    return documentRootsIn(files, file => readSourceScanText(join(dir, file)))
+  })
 }
 
 export async function listSourceFiles(name) {

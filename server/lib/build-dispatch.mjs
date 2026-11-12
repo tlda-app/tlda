@@ -1547,9 +1547,8 @@ export function createDispatcherWithOptions(transport, options = {}) {
   const executorInfo = options.executorInfo || { label: 'local', revision: null }
   // A structured queue event, fanned out to whoever is watching the
   // document under its OWN signal key. `signal:build-progress` stays the raw
-  // line stream exactly as it was: the TOC tab refetches on every one of
-  // those, and queue state at unit frequency must never join that
-  // subscription. Signal failures propagate so the build cannot report a
+  // line stream; queue and ToC consumers refresh on state changes here.
+  // Signal failures propagate so the build cannot report a
   // queue state it failed to publish.
   const relayBuildQueueToRoom = (project, event) => {
     const pending = queue.inspect().pending

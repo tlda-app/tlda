@@ -670,12 +670,17 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     const chat: any = current?.editor === editor && editor.getShape(current.id)
     return JSON.stringify(chat?.props?.filter || [])
   }, [editor])
-  const conversation = useMemo(() => new Set<string>(
-    (JSON.parse(conversationFilter) as string[][][]).flat()
-      .filter(([role]) => role === 'to' || role === 'from')
-      .flatMap(([, value]) => resolveFleetAgentLabelIds(value))
-      .filter(id => id !== userId),
+  const conversationKey = useMemo(() => (
+    [...new Set(
+      (JSON.parse(conversationFilter) as string[][][]).flat()
+        .filter(([role]) => role === 'to' || role === 'from')
+        .flatMap(([, value]) => resolveFleetAgentLabelIds(value))
+        .filter(id => id !== userId),
+    )].sort().join('\0')
   ), [conversationFilter, chatAgents, userId])
+  const conversation = useMemo(() => new Set<string>(
+    conversationKey ? conversationKey.split('\0') : [],
+  ), [conversationKey])
   const viewedDocument = useValue('agents-viewed-document', () => {
     const node = currentSpatialDocument(editor, spatialWorldDocuments(editor, currentDoc))
     return JSON.stringify({ document: node?.documentRef.path || currentDoc, documentAuthor: node?.documentRef.authorId })
@@ -713,29 +718,86 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     }
     return result
   }, [contactEvents, contactHistory, resolveContact, userId])
-  useEffect(() => { if (sortKey === 'contact') ensureFleetAgentsHeld([...contacts.keys()]) }, [contacts, sortKey])
-  // Grouping and non-activity sorts must include agents beyond the activity page.
   useEffect(() => {
-    if (frameId?.startsWith('shape:') || (sortKey === 'active' && !view.foldProjects)) return
-    let cancelled = false
-    const load = async () => { while (!cancelled && await loadNextAgentsPage()) { /* bounded transport pages */ } }
-    void load()
-    return () => { cancelled = true }
-  }, [sortKey, view.foldProjects, frameId, agentTotals.total])
+    if (frameId?.startsWith('shape:')) return
+    if (usesContactOrder || conversation.size > 0) {
+      ensureFleetAgentsHeld([...contacts.keys(), ...conversation])
+    }
+  }, [contacts, conversation, frameId, usesContactOrder])
   // Live project list — re-fetches on the server's `projects-updated` event so a
   // newly-created project shows up here without a manual reload.
   const allProjectChoices = useFleetProjectChoices()
   const { projects: projectChoices, loading: mintProjectsLoading, error: mintProjectsError, refresh: refreshMintProjects } = useFleetMintProjects(userId)
   const projectList = useMemo(() => projectChoices.map(project => project.name), [projectChoices])
-  const projectContextNames = useMemo(() => allProjectChoices.map(project => project.name), [allProjectChoices])
+  const projectContextKey = useMemo(() => allProjectChoices.map(project => project.name).join('\0'), [allProjectChoices])
+  const projectContextNames = useMemo(() => projectContextKey ? projectContextKey.split('\0') : [], [projectContextKey])
   const defaultMintProject = projectList.includes(currentDoc) ? currentDoc : ''
-  const orderKeys = useMemo(() => ({
-    projects: new Map(listedAgents.map(agent => [agent.id, fleetAgentProject(agent, projectContextNames)])),
-    names: new Map(listedAgents.map(agent => [agent.id, agentDisplayLabel(agent)])),
-  }), [listedAgents, projectContextNames])
+  const orderKeyCacheRef = useRef<{
+    knownProjects: readonly string[]
+    byAgent: WeakMap<object, { project: string; name: string }>
+  }>({ knownProjects: [], byAgent: new WeakMap() })
+  const orderKeys = useMemo(() => {
+    if (orderKeyCacheRef.current.knownProjects !== projectContextNames) {
+      orderKeyCacheRef.current = { knownProjects: projectContextNames, byAgent: new WeakMap() }
+    }
+    const cache = orderKeyCacheRef.current.byAgent
+    const projects = new Map<string, string>()
+    const names = new Map<string, string>()
+    for (const agent of listedAgents) {
+      let entry = cache.get(agent)
+      if (!entry) {
+        entry = {
+          project: fleetAgentProject(agent, projectContextNames),
+          name: agentDisplayLabel(agent),
+        }
+        cache.set(agent, entry)
+      }
+      projects.set(agent.id, entry.project)
+      names.set(agent.id, entry.name)
+    }
+    return { projects, names }
+  }, [listedAgents, projectContextNames])
+  const priorityCacheRef = useRef<{
+    project: string
+    viewedDocument: string
+    conversation: ReadonlySet<string>
+    knownProjects: readonly string[]
+    byAgent: WeakMap<object, number>
+  }>({
+    project: '',
+    viewedDocument: '',
+    conversation: new Set(),
+    knownProjects: [],
+    byAgent: new WeakMap(),
+  })
   const priority = useMemo(() => {
+    const prev = priorityCacheRef.current
+    if (
+      prev.project !== currentDoc ||
+      prev.viewedDocument !== viewedDocument ||
+      prev.conversation !== conversation ||
+      prev.knownProjects !== projectContextNames
+    ) {
+      priorityCacheRef.current = {
+        project: currentDoc,
+        viewedDocument,
+        conversation,
+        knownProjects: projectContextNames,
+        byAgent: new WeakMap(),
+      }
+    }
+    const cache = priorityCacheRef.current.byAgent
     const context = { project: currentDoc, ...JSON.parse(viewedDocument), conversation, knownProjects: projectContextNames }
-    return new Map(listedAgents.map(agent => [agent.id, agentPanelPriority(agent, context, orderKeys.projects.get(agent.id))]))
+    const result = new Map<string, number>()
+    for (const agent of listedAgents) {
+      let score = cache.get(agent)
+      if (score === undefined) {
+        score = agentPanelPriority(agent, context, orderKeys.projects.get(agent.id))
+        cache.set(agent, score)
+      }
+      result.set(agent.id, score)
+    }
+    return result
   }, [listedAgents, currentDoc, viewedDocument, conversation, projectContextNames, orderKeys])
   const projectParents = useMemo(() => Object.fromEntries(projectChoices.map(project => [project.name, project.pickerParent])), [projectChoices])
   const bookCollections = useFleetBookCollections()

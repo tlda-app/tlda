@@ -19,7 +19,7 @@ import { presentationPath } from '../presentationRoute'
 import { PAGES_FROM, STORE_HTTP } from '../activeConfig'
 import { documentBase, fetchDocConfig } from '../pageSource'
 import { getHtmlHeadingOutline, subscribeHtmlHeadingOutline } from '../htmlHeadingOutline'
-import { onReloadSignal, onBuildProgressSignal } from '../useYjsSync'
+import { onReloadSignal, onBuildQueueSignal } from '../useYjsSync'
 import { rowState, markForRow, NO_BUILD, type PageCurrency, type TocBuildState, type TocTimingRow } from './tocRowState'
 import { appendToken } from '../authToken'
 import { getVimMode, toggleVimMode, subscribeVimMode } from '../vimMode'
@@ -207,14 +207,15 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   // after a build, so the rows would go from current to current and never show
   // the run in between.
   const [buildTick, setBuildTick] = useState(0)
-  useEffect(() => onBuildProgressSignal(() => setBuildTick(tick => tick + 1)), [])
+  useEffect(() => onBuildQueueSignal(() => setBuildTick(tick => tick + 1)), [])
   useEffect(() => {
     // Drop marks from a previously mounted document while this one loads.
     setMarksByProject(prev => (prev.key === markProjectsKey ? prev : { key: markProjectsKey, byProject: {} }))
     const wanted = workshopEffects && tocProjectName ? [tocProjectName] : []
     let cancelled = false
+    const controller = new AbortController()
     for (const project of wanted) {
-      fetch(`${STORE_HTTP}/api/projects/${encodeURIComponent(project)}/toc-marks`)
+      fetch(`${STORE_HTTP}/api/projects/${encodeURIComponent(project)}/toc-marks`, { signal: controller.signal })
         .then(response => response.ok ? response.json() : null)
         .then((body: { marks?: Array<{ page: number | null; source: string | null; stage: TocStage; error: string | null; why: string; currency?: PageCurrency | null; sourceEditedAt?: number | null; renderedAt?: number | null; behindMs?: number | null; flipMs?: number | null }>; build?: TocBuildState } | null) => {
           if (cancelled) return
@@ -242,7 +243,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
         // "we don't know" looks like. It must never look like an answer.
         .catch(() => { if (!cancelled) setMarksByProject(prev => prev.key !== markProjectsKey ? prev : { key: prev.key, byProject: { ...prev.byProject, [project]: { marks: EMPTY_MARKS, build: NO_BUILD } } }) })
     }
-    return () => { cancelled = true }
+    return () => { cancelled = true; controller.abort() }
   }, [markProjectsKey, reloadCount, buildTick, tocProjectName, workshopEffects])
   const entryForRow = (_h: { targetFile?: string }) => tocProjectName ? marksByProject.byProject[tocProjectName] : undefined
 

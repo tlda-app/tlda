@@ -1985,7 +1985,8 @@ const nickHexMap = new Map<string, string>()
 let nickIdx = 0
 
 function makeCtx(agents: any[], tasks: any[], preambleMacros: Record<string, string>, viewerIsHuman: boolean) {
-  const agentById = (id: string) => agents.find((agent: any) => agent.id === id)
+  const agentMap = new Map<string, any>(agents.map((agent: any) => [agent.id, agent]))
+  const agentById = (id: string) => agentMap.get(id)
   const agentLabel = (id: string) => {
     if (!id) return '[unknown]'
     const a = agentById(id)
@@ -1994,7 +1995,7 @@ function makeCtx(agents: any[], tasks: any[], preambleMacros: Record<string, str
   }
   const getNickClass = (id: string) => {
     if (!id) return 'nick-agent-0'
-    const a = agents.find((a: any) => a.id === id)
+    const a = agentById(id)
     if (a?.human) return 'nick-human'
     if (id === 'keepalive') return 'nick-keepalive'
     if (!nickMap.has(id)) {
@@ -2009,7 +2010,7 @@ function makeCtx(agents: any[], tasks: any[], preambleMacros: Record<string, str
   // Exact friendly_name for routing/filtering; pretty_name is display-only.
   const agentFullName = (id: string) => {
     if (!id) return ''
-    const a = agents.find((a: any) => a.id === id)
+    const a = agentById(id)
     return a?.friendly_name || (typeof id === 'string' ? id : String(id))
   }
   const agentPrettyName = (id: string) => {
@@ -2032,7 +2033,7 @@ function makeCtx(agents: any[], tasks: any[], preambleMacros: Record<string, str
     getNickClass,
     getAgentColor,
     isHumanId: (id: string) => {
-      const a = agents.find((a: any) => a.id === id)
+      const a = agentById(id)
       return !!(a?.human)
     },
     getAgents: () => agents,
@@ -2198,10 +2199,13 @@ function threadRowsFromEvents(events: any[], agentLabel: (id: any) => string) {
 // wins for the life of the page. That is a card showing another call's thread.
 const THREAD_HTML_CACHE = new Map<string, string>()
 const THREAD_HTML_CACHE_MAX = 50
+const THREAD_HTML_CACHE_MAX_ENTRY_CHARS = 262_144
+const EMPTY_SUGGESTIONS: Suggestion[] = []
 
 function rememberThreadHtml(key: string, html: string) {
   if (!key) return
   THREAD_HTML_CACHE.delete(key)
+  if (html.length > THREAD_HTML_CACHE_MAX_ENTRY_CHARS) return
   THREAD_HTML_CACHE.set(key, html)
   while (THREAD_HTML_CACHE.size > THREAD_HTML_CACHE_MAX) {
     THREAD_HTML_CACHE.delete(THREAD_HTML_CACHE.keys().next().value as string)
@@ -2685,7 +2689,8 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const earlierHistoryWindowRef = useRef(initialHistoryWindow)
   const previousResetKeyRef = useRef(resetKey)
   const previousKeysRef = useRef<string[]>([])
-  const [geometryVersion, setGeometryVersion] = useState(0)
+  const [heightVersion, setHeightVersion] = useState(0)
+  const [scrollVersion, setScrollVersion] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(0)
   // The last height apply() was handed, kept across that effect's re-creations
   // so a real resize can be told from a re-measure. NaN until the first pass.
@@ -2702,7 +2707,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       total += heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
     }
     return { starts, total }
-  }, [geometryVersion, items, itemKeySignature])
+  }, [heightVersion, items, itemKeySignature])
+  const geometryStartsRef = useRef(geometry.starts)
+  geometryStartsRef.current = geometry.starts
 
   // Content updates recreate itemKeys even when the tail row is unchanged.
   // Depending on that array re-runs the viewport effect, forcing layout and
@@ -2872,7 +2879,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
         )
       }
     }
-    setGeometryVersion(version => version + 1)
+    setScrollVersion(version => version + 1)
   }, [clampTop, emitChatScrollDetector, engageWatcher, initialHistoryWindow, onAtBottomChange, onStartReached, reversalDetector, scrollSnapshot, setTailMode, tailTop, viewportHeight])
 
   const recenterSensor = useCallback((el: HTMLDivElement) => {
@@ -2984,11 +2991,14 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // panel by growing and clearing the composer.
       //
       // A re-measure while following holds the bottom too (anchoredFollowPin).
+      const previousTop = modelTopRef.current
       if (tailModeRef.current && !pendingDepartureRef.current) {
         modelTopRef.current = viewportResized ? nextTailTop : anchoredFollowPin(modelTopRef.current, nextTailTop, nextHeight)
       }
       else modelTopRef.current = Math.max(0, Math.min(modelTopRef.current, nextTailTop))
-      setGeometryVersion(version => version + 1)
+      if (viewportResized || Math.abs(modelTopRef.current - previousTop) > 0.5) {
+        setScrollVersion(version => version + 1)
+      }
     }
     applyViewportRef.current = apply
     let observed = scrollerObservationRef.current
@@ -3143,7 +3153,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     persistThrottleRef.current = now
     pendingPersistRef.current = null
     writeChatScrollState(browserLocalStorage(), chatScrollStoreKey(persistKey), state)
-  }, [geometryVersion, itemKeySignature, resetKey, persistKey, tailTop])
+  }, [heightVersion, scrollVersion, itemKeySignature, resetKey, persistKey, tailTop])
 
   useEffect(() => {
     if (!persistKey) return
@@ -3184,7 +3194,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       if (!Number.isFinite(nextHeight) || nextHeight <= 0) continue
       const previousHeight = heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
       if (Math.abs(nextHeight - previousHeight) <= 0.5) continue
-      const rowTop = geometry.starts.get(key) ?? 0
+      const rowTop = geometryStartsRef.current.get(key) ?? 0
       const acted = rowActedRef.current
       const pressed = !!acted && acted.key === key && Date.now() - acted.at < ROW_ACTED_WINDOW_MS
       if (pressed && nextHeight > previousHeight) actedGrowth = true
@@ -3281,10 +3291,10 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       for (const key of itemKeys) total += heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
       slice.style.transform = `translateY(${sensorTopRef.current - modelTopRef.current + Math.max(0, viewportHeight - total)}px)`
     }
-    setGeometryVersion(version => version + 1)
+    setHeightVersion(version => version + 1)
     // clampTop is deliberately no longer a dependency: this path no longer
     // clamps. It is still the right thing on scroll and on viewport resize.
-  }, [geometry.starts, tailTop, viewportHeight, setTailMode, scrollSnapshot, itemKeys])
+  }, [tailTop, viewportHeight, setTailMode, scrollSnapshot, itemKeys])
 
   // What the panel is actually SHOWING, measured off the DOM and handed to the
   // freeze probe's seam 8.
@@ -3341,15 +3351,25 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     })
   })
 
+  const visibleStart = Math.max(0, modelTopRef.current - ANCHORED_OVERSCAN_PX)
+  const visibleEnd = modelTopRef.current + viewportHeight + ANCHORED_OVERSCAN_PX
+  const visibleItems = items.filter(item => {
+    const key = String(item.key)
+    const rowTop = geometry.starts.get(key) ?? 0
+    const rowBottom = rowTop + (heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT)
+    return rowBottom >= visibleStart && rowTop <= visibleEnd
+  })
+  const visibleItemKeySignature = visibleItems.map(item => String(item.key)).join('\u0001')
+
   useLayoutEffect(() => {
     reconcileRowHeights()
-  }, [reconcileRowHeights])
+  }, [items, visibleItemKeySignature, viewportHeight, reconcileRowHeights])
 
-  // Reversal-detector sampling. geometryVersion moves on every setModelTop,
-  // viewport apply, and reconcile, so this sees the settled modelTop after
-  // every move whatever path made it — including the direct ref writes that
-  // bypass setModelTop. Declared after the commit and reconcile effects so
-  // one flush samples once, post-pin. Record-only.
+  // Reversal-detector sampling. heightVersion and scrollVersion move on every
+  // setModelTop, viewport apply, and reconcile, so this sees the settled
+  // modelTop after every move whatever path made it — including the direct ref
+  // writes that bypass setModelTop. Declared after the commit and reconcile
+  // effects so one flush samples once, post-pin. Record-only.
   useLayoutEffect(() => {
     const evt = reversalDetector.noteSample({
       top: modelTopRef.current,
@@ -3359,7 +3379,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     if (evt) emitChatScrollDetector('arrival-reversal', evt)
     // tailTop's identity churns on every re-measure; extra runs re-sample an
     // unmoved top and no-op inside noteSample, so this adds no real churn.
-  }, [geometryVersion, emitChatScrollDetector, reversalDetector, tailTop])
+  }, [heightVersion, scrollVersion, emitChatScrollDetector, reversalDetector, tailTop])
 
   // One observer over the ROWS, not over the list.
   //
@@ -3425,15 +3445,6 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     }
     if (nextSensorTop < ANCHORED_SENSOR_EDGE || nextSensorTop > ANCHORED_SENSOR_HEIGHT - ANCHORED_SENSOR_EDGE) recenterSensor(el)
   }, [clampTop, recenterSensor, setModelTop])
-
-  const visibleStart = Math.max(0, modelTopRef.current - ANCHORED_OVERSCAN_PX)
-  const visibleEnd = modelTopRef.current + viewportHeight + ANCHORED_OVERSCAN_PX
-  const visibleItems = items.filter(item => {
-    const key = String(item.key)
-    const rowTop = geometry.starts.get(key) ?? 0
-    const rowBottom = rowTop + (heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT)
-    return rowBottom >= visibleStart && rowTop <= visibleEnd
-  })
 
   // Rows render in flow at true heights; the model sums live ONLY in these
   // two spacers. A wrong estimate then shifts the rendered window uniformly
@@ -3958,6 +3969,7 @@ function FleetChatInner({ shape }: { shape: any }) {
   }, [resolveToFleetIds])
 
   const suggestionsPending = useMemo(() => {
+    if (suggestionsAll.length === 0) return EMPTY_SUGGESTIONS
     let filtered = suggestionsAll
     if (dnfFilter && dnfFilter.length > 0) {
       filtered = filtered.filter(n => {
@@ -3970,8 +3982,9 @@ function FleetChatInner({ shape }: { shape: any }) {
         })
       })
     }
+    if (filtered.length === 0) return EMPTY_SUGGESTIONS
     const seen = new Set<string>()
-    return filtered.filter(n => {
+    const deduped = filtered.filter(n => {
       // Key on target too: the same label (e.g. "hand off") can be pending for
       // multiple agents at once, and each must stay clickable against its own target.
       const key = `${groupKeyOf(n)}::${suggestionOwnerId(n)}::${n.label}`
@@ -3979,6 +3992,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       seen.add(key)
       return true
     })
+    return deduped.length === 0 ? EMPTY_SUGGESTIONS : deduped
   }, [suggestionsAll, dnfFilter, agents])
 
   const anchoredListRef = useRef<AnchoredChatListHandle | null>(null)
@@ -4047,12 +4061,23 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
     return ids
   }, [filterKey, events, statusTargetIds, hibernatingAgents, thinkingAgents, compactingAgents, contextPercent, suggestionsPending])
+  const ctxAgentsRef = useRef<any[]>([])
   const ctxAgents = useMemo(() => {
     if (!ctxRelevantAgentIds) return agents
-    return [...ctxRelevantAgentIds]
+    const next = [...ctxRelevantAgentIds]
       .map(id => agentById.get(id))
       .filter(Boolean)
+    const prev = ctxAgentsRef.current
+    if (prev.length === next.length && prev.every((agent, idx) => agent === next[idx])) {
+      return prev
+    }
+    ctxAgentsRef.current = next
+    return next
   }, [agents, agentById, ctxRelevantAgentIds])
+  const ctxAgentById = useMemo(
+    () => (ctxAgents === agents ? agentById : new Map(ctxAgents.map((agent: any) => [agent.id, agent]))),
+    [ctxAgents, agents, agentById],
+  )
   const ctxTasks = useMemo(() => {
     if (!ctxRelevantAgentIds) return tasks
     return tasks.filter((task: any) =>
@@ -4529,7 +4554,7 @@ function FleetChatInner({ shape }: { shape: any }) {
           [m.from, ...(m.recipients || []), m.agent, m.agent_id, m._agent, m._agentId]
             .filter(Boolean)
             .map((id: string) => {
-              const agent = agentById.get(id)
+              const agent = ctxAgentById.get(id)
               return agent ? [id, agentRenderSignature(agent)] : id
             }),
         )
@@ -4631,7 +4656,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
     return items
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatMessages, ctx, thinkingAgents, sendTargetsKey, unqueuedAt, viewingVersion, doc, amendsByOrig, amendView, macrosByDoc, preambleMacros, msgLineCacheLimit, activityGroupCacheLimit, contentRenderKey, agentById])
+  }, [chatMessages, ctx, thinkingAgents, sendTargetsKey, unqueuedAt, viewingVersion, doc, amendsByOrig, amendView, macrosByDoc, preambleMacros, msgLineCacheLimit, activityGroupCacheLimit, contentRenderKey, ctxAgentById])
 
   // Per-item post-processing: applies chip replacement, URL linkification, and
   // doc-link resolution to a single item's HTML. Called by ChatMessageRow only

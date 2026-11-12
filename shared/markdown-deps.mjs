@@ -104,19 +104,33 @@ function scanReadDeps(content, baseDir, seen = new Set(), sources = new Set()) {
 function withoutInlineCode(content) {
   return content.split('\n').map(line => {
     const runs = [...line.matchAll(/`+/g)]
-    let masked = line
+    if (runs.length < 2) return line
+    // Pair equal-length delimiters without searching the line's remaining
+    // runs for every opener. Conversation exports can have thousands of spans
+    // on one line.
+    const nextRun = new Map()
+    const closes = new Array(runs.length)
+    for (let i = runs.length - 1; i >= 0; i--) {
+      closes[i] = nextRun.get(runs[i][0].length)
+      nextRun.set(runs[i][0].length, i)
+    }
+    const pieces = []
+    let copiedThrough = 0
     for (let i = 0; i < runs.length; i++) {
       const open = runs[i]
       let escapeStart = open.index
       while (line[escapeStart - 1] === '\\') escapeStart--
       if ((open.index - escapeStart) % 2 !== 0) continue
-      const closeIndex = runs.findIndex((run, j) => j > i && run[0].length === open[0].length)
-      if (closeIndex < 0) continue
+      const closeIndex = closes[i]
+      if (closeIndex === undefined) continue
       const end = runs[closeIndex].index + runs[closeIndex][0].length
-      masked = masked.slice(0, open.index) + ' '.repeat(end - open.index) + masked.slice(end)
+      pieces.push(line.slice(copiedThrough, open.index), ' '.repeat(end - open.index))
+      copiedThrough = end
       i = closeIndex
     }
-    return masked
+    if (!pieces.length) return line
+    pieces.push(line.slice(copiedThrough))
+    return pieces.join('')
   }).join('\n')
 }
 

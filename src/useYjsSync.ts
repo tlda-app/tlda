@@ -205,10 +205,8 @@ const buildProgressHandle = bus.register<BuildProgressSignal>({
 export const onBuildProgressSignal = buildProgressHandle.on
 
 // Structured build-queue state. Emitted at build start and build end; the
-// queue display's only input. Deliberately a separate key
-// from signal:build-progress: the TOC tab and version stamp refetch on
-// every progress signal (~1Hz during builds), and queue updates must not
-// join that subscription.
+// queue display's input and the ToC's trigger for refreshing build state.
+// Raw build-progress lines (~1Hz during builds) do not change that state.
 export type BuildQueueSignal = {
   project: string
   revision: string

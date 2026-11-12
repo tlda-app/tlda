@@ -133,7 +133,10 @@ async function edgesFrom(file, read) {
   try {
     content = await read(file)
     if (content == null) return []
-  } catch {
+  } catch (error) {
+    // A resource bound is an incomplete graph, not an unreadable leaf. Do not
+    // silently turn files included by an oversized document into roots.
+    if (error?.code === 'SOURCE_SCAN_TOO_LARGE') throw error
     // Listed on the branch but unreadable here. It contributes no edges, which
     // leaves it a root -- the honest answer, since nothing can be shown to
     // include it.
@@ -172,25 +175,38 @@ async function edgesFrom(file, read) {
  *
  * `read(file)` returns the file's text, or null/throws if unreadable.
  *
+ * With `roots`, scan only the include closure of those entry points. Omit it
+ * for initial discovery in a checkout whose document roots are not yet known.
  * Returns `[{ path, format }]`, in the order the listing gave, so the result is
  * stable between calls rather than dependent on scan order.
  */
-export async function documentRootsIn(files, read) {
+export async function documentRootsIn(files, read, { roots = files } = {}) {
   const candidates = files.filter(file => DOCUMENT_EXTENSION_FORMATS.has(path.extname(file).toLowerCase()))
   if (candidates.length === 0) return []
 
   const included = new Set()
-  await Promise.all(files.map(async file => {
+  const available = new Set(files)
+  const reached = new Set()
+  const pending = [...roots]
+  // Read and scan one source at a time. Fan-out retains every decoded source
+  // while synchronous scanners allocate their own strings and match arrays.
+  for (let i = 0; i < pending.length; i++) {
+    const file = pending[i]
+    if (!available.has(file) || reached.has(file)) continue
+    reached.add(file)
     for (const target of await edgesFrom(file, read)) {
       // A file that includes ITSELF is not thereby a non-root. Left-recursive
       // input is a broken document, not a chapter of something else, and
       // counting it would make the document vanish from the project.
-      if (target && target !== file) included.add(target)
+      if (target && target !== file) {
+        included.add(target)
+        if (available.has(target) && !reached.has(target)) pending.push(target)
+      }
     }
-  }))
+  }
 
   return candidates
-    .filter(file => !included.has(file))
+    .filter(file => reached.has(file) && !included.has(file))
     .map(file => ({ path: file, format: DOCUMENT_EXTENSION_FORMATS.get(path.extname(file).toLowerCase()) }))
 }
 

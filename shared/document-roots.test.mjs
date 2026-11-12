@@ -18,6 +18,45 @@ import test from 'node:test'
 
 import { documentRootsIn, formatForDocumentPath } from './document-roots.mjs'
 
+test('declared entry points restrict reads to their transitive include closure', async () => {
+  const tree = {
+    'main.md': '{{< include chapter.md >}}',
+    'chapter.md': '{{< include nested.md >}}',
+    'nested.md': '# Nested',
+    'unrelated-export.md': '[backlink](main.md)',
+    'other.tex': '\\input{appendix}',
+    'appendix.tex': 'Appendix',
+  }
+  const reads = []
+  const roots = await documentRootsIn(Object.keys(tree), file => {
+    assert.notEqual(file, 'unrelated-export.md', 'unreached exports must never be read')
+    reads.push(file)
+    return tree[file]
+  }, { roots: ['main.md', 'other.tex'] })
+  assert.deepEqual(roots.map(root => root.path), ['main.md', 'other.tex'])
+  assert.deepEqual(new Set(reads), new Set(['main.md', 'chapter.md', 'nested.md', 'other.tex', 'appendix.tex']))
+})
+
+test('root discovery does not retain concurrent whole-source reads', async () => {
+  let active = 0
+  let peak = 0
+  const files = ['main.md', 'included.md', 'other.md']
+  const roots = await documentRootsIn(files, async file => {
+    active++
+    peak = Math.max(peak, active)
+    await new Promise(resolve => setImmediate(resolve))
+    active--
+    return file === 'main.md' ? '{{< include included.md >}}' : '# A document'
+  })
+  assert.equal(peak, 1)
+  assert.deepEqual(roots.map(root => root.path), ['main.md', 'other.md'])
+})
+
+test('a source scan limit fails discovery rather than inventing roots', async () => {
+  const error = Object.assign(new Error('source too large'), { code: 'SOURCE_SCAN_TOO_LARGE' })
+  await assert.rejects(documentRootsIn(['main.md', 'included.md'], () => { throw error }), error)
+})
+
 test('the graph works on a listing with no git anywhere', async () => {
   // The case that nearly shipped broken. The server's projects/<name>/source is
   // a MATERIALIZED DIRECTORY, not a git work tree -- measured on the live box,
