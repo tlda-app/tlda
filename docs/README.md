@@ -40,6 +40,9 @@ the release archive.
 
 ## Developer proposals
 
+- [Source-to-slides bipartite graph in the Table of Contents](toc-source-slides-graph.md) —
+  source material accounting (`used`, `disused`, `unused`), bidirectional ToC
+  badges and scrollable hover fan, and locked edges; awaiting a decision
 - [Chat's display of agent activity](chat-activity-design.md) — cross-harness
   activity record inventory (Claude, Codex, Agy, Muse), normalized `activity`
   event contract, client presentation and folding rules, and Deliverable 2 gap
