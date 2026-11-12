@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile as execFileCb } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -141,4 +141,26 @@ test('when tar fails, the error names tar, not the git archive it cut off', asyn
     extractSeedTree({ sourceDir: repo, seed, treeDir: join(root, 'does', 'not', 'exist') }),
     error => /tar -x/.test(error.message) && !/git archive .* exited/.test(error.message),
   )
+})
+
+test('archive extraction progresses while the daemon event loop is occupied', async t => {
+  const { root, repo } = await fixtureRepo('tlda-seed-native-pipe-')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const content = Buffer.alloc(8 * 1024 * 1024, 97)
+  writeFileSync(join(repo, 'input.bin'), content)
+  writeFileSync(join(repo, 'z-done.txt'), 'complete\n')
+  await git(repo, ['add', '.'])
+  await git(repo, ['commit', '-m', 'execution input'])
+  const seed = (await git(repo, ['rev-parse', 'HEAD'])).stdout.trim()
+  const treeDir = join(root, 'tree')
+  mkdirSync(treeDir)
+
+  const extraction = extractSeedTree({ sourceDir: repo, seed, treeDir, timeout: 10000 })
+  // The parent cannot pump a JavaScript stream while occupied. Native children
+  // must still move the bytes; the last entry proves tar passed the large one.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500)
+  const finishedWhileOccupied = existsSync(join(treeDir, 'z-done.txt'))
+  await extraction
+  assert.equal(finishedWhileOccupied, true, 'tar must not wait for the daemon to forward archive bytes')
+  assert.deepEqual(readFileSync(join(treeDir, 'input.bin')), content)
 })

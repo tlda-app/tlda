@@ -260,7 +260,11 @@ export function historySeedPushSpecs(history) {
 export function extractSeedTree({ sourceDir, seed, treeDir, timeout = 600000 }) {
   return new Promise((resolve, reject) => {
     const archive = spawn('git', ['archive', '--format=tar', seed], { cwd: sourceDir, stdio: ['ignore', 'pipe', 'pipe'] })
-    const extract = spawn('tar', ['-x', '-C', treeDir], { stdio: ['pipe', 'ignore', 'pipe'] })
+    // Give tar the native descriptor. Pumping the archive through this event
+    // loop makes extraction stop whenever unrelated daemon work occupies it.
+    const extract = spawn('tar', ['-x', '-C', treeDir], { stdio: [archive.stdout, 'ignore', 'pipe'] })
+    // Tar owns its duplicate; the parent must not keep the read end alive.
+    archive.stdout.destroy()
     let archiveErr = ''
     let extractErr = ''
     let settled = false
@@ -273,9 +277,6 @@ export function extractSeedTree({ sourceDir, seed, treeDir, timeout = 600000 }) 
     const timer = setTimeout(() => finish(new Error(`git archive | tar -x of ${seed.slice(0, 7)} timed out after ${timeout}ms`)), timeout)
     archive.stderr.on('data', chunk => { archiveErr += chunk })
     extract.stderr.on('data', chunk => { extractErr += chunk })
-    archive.stdout.pipe(extract.stdin)
-    // tar closing its input early is reported by tar's own exit code below.
-    extract.stdin.on('error', () => {})
     archive.on('error', finish)
     extract.on('error', finish)
     let archiveDone = false
