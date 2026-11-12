@@ -7,20 +7,36 @@ function within(root, path) {
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
 }
 
+function nfsMounts() {
+  if (process.platform !== 'darwin') return []
+  return execFileSync('/sbin/mount', [], { encoding: 'utf8' }).split('\n').flatMap(line => {
+    const match = line.match(/^.+:(\/.*) on (.+) \(nfs[,)]/)
+    return match ? [{ remoteRoot: match[1], mountpoint: match[2] }] : []
+  })
+}
+
+// Git records the owning machine's paths. Resolve those through an existing
+// mount, just as book path resolves the source binding; never make a new copy.
+export function localMountedPath(path) {
+  const candidates = [path, ...nfsMounts().filter(mount => within(mount.remoteRoot, path))
+    .map(mount => join(mount.mountpoint, relative(mount.remoteRoot, path)))]
+  const found = new Set()
+  for (const candidate of candidates) {
+    try { found.add(realpathSync(candidate)) }
+    catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error }
+  }
+  if (found.size !== 1) throw new Error(`Expected one existing path for ${path}; found ${[...found].join(', ') || 'none'}`)
+  return [...found][0]
+}
+
 // Read the existing binding authority, including the same file through an
 // already-mounted NFS export. The mount table supplies both sides of the path
 // mapping; there are no machine names, guessed home rewrites, or new bindings.
 export function bookSourceBindings(configDir, suffix) {
   const sources = [{ configDir, remoteRoot: null, mountpoint: null }]
-  if (process.platform === 'darwin') {
-    const mounts = execFileSync('/sbin/mount', [], { encoding: 'utf8' })
-    for (const line of mounts.split('\n')) {
-      const match = line.match(/^.+:(\/.*) on (.+) \(nfs[,)]/)
-      if (!match) continue
-      const [, remoteRoot, mountpoint] = match
-      if (within(remoteRoot, configDir)) {
-        sources.push({ configDir: join(mountpoint, relative(remoteRoot, configDir)), remoteRoot, mountpoint })
-      }
+  for (const { remoteRoot, mountpoint } of nfsMounts()) {
+    if (within(remoteRoot, configDir)) {
+      sources.push({ configDir: join(mountpoint, relative(remoteRoot, configDir)), remoteRoot, mountpoint })
     }
   }
   const rows = []

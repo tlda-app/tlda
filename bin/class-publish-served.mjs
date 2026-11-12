@@ -1,0 +1,111 @@
+// The explicit item refresh of class-publish copies the build already served.
+// Schedule readiness controls links; selecting an item here is the posting action.
+import { execFileSync } from 'node:child_process'
+import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { CONFIG_DIR, getActiveEnvName, getReadToken, getServerUrl } from '../shared/config.mjs'
+import { daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
+import { bookSourceBindings } from '../cli/lib/book-path.mjs'
+import { stagePublishedTree } from '../cli/lib/publish-class-site.mjs'
+import { refreshPublishedSiteReader } from '../server/lib/publish-copy.mjs'
+
+const [site, remote, ref, url, project, ...flags] = process.argv.slice(2)
+const git = (root, ...args) => execFileSync('git', ['-C', root, ...args], {
+  encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+}).trim()
+let staging
+try {
+  if (!site || !remote || !ref?.startsWith('refs/heads/') || !url || !project
+    || flags.length > 1 || flags.some(flag => !['--dry-run', '--stage-only'].includes(flag))) {
+    throw new Error('Invalid item refresh arguments; use class-publish')
+  }
+  const environment = getActiveEnvName() || 'default'
+  const bindings = bookSourceBindings(CONFIG_DIR, daemonStateSuffix(environment)).filter(row => row.name === project)
+  if (!bindings.length) throw new Error(`No existing book binding for ${project}`)
+  const roots = new Set(bindings.flatMap(row => row.documentRoots).map(root => typeof root === 'string' ? root : root?.path))
+  if (!roots.size || [...roots].some(root => typeof root !== 'string' || !/\.qmd$/i.test(root))) {
+    throw new Error(`${project} has no declared QMD roots`)
+  }
+  const base = getServerUrl(environment).replace(/\/$/, '')
+  const headers = { authorization: `Bearer ${getReadToken()}` }
+  const read = async path => {
+    const response = await fetch(base + path, { headers })
+    if (!response.ok) throw new Error(`${base}${path} answered HTTP ${response.status}: ${await response.text()}`)
+    return response.json()
+  }
+  const record = await read(`/api/projects/${encodeURIComponent(project)}?include=page-info`)
+  if (!roots.has(record.mainFile)) throw new Error(`${project}: served main file differs from its existing binding`)
+  const inventoryPath = `/api/projects/${encodeURIComponent(project)}/published-tree?tree=rendered`
+  const inventory = await read(inventoryPath)
+  if (!inventory.files?.length) throw new Error(`${project} has no served build to post`)
+  const pages = inventory.files.filter(file => /\.html?$/.test(file.path)).map(file => `static/book/${file.path}`)
+  if (!pages.length) throw new Error(`${project} has no served HTML page`)
+  const destination = resolve(site)
+  const before = { head: git(destination, 'rev-parse', 'HEAD'), branch: git(destination, 'symbolic-ref', 'HEAD') }
+  const verifyDestination = () => {
+    if (git(destination, 'rev-parse', 'HEAD') !== before.head || git(destination, 'symbolic-ref', 'HEAD') !== before.branch
+      || git(destination, 'status', '--porcelain') || git(destination, 'remote', 'get-url', '--push', '--all', remote) !== url) {
+      throw new Error('The selected publication checkout changed while fetching the build; nothing placed')
+    }
+    const advertised = git(destination, 'ls-remote', '--exit-code', url, ref).split('\n')
+    const [remoteHead, remoteRef] = advertised[0]?.split('\t') || []
+    const localReview = flags.includes('--stage-only') && remoteHead
+      && git(destination, 'merge-base', remoteHead, before.head) === remoteHead
+    if (advertised.length !== 1 || remoteRef !== ref || (remoteHead !== before.head && !localReview)) {
+      throw new Error('The selected publication destination moved while fetching the build; nothing placed')
+    }
+  }
+  verifyDestination()
+  const prepared = await stagePublishedTree({ serverUrl: base, project, files: inventory.files, headers, half: '' })
+  staging = prepared.staging
+  const fingerprint = files => files.map(file => `${file.path}:${file.sha256}`).sort().join('\n')
+  if (fingerprint((await read(inventoryPath)).files || []) !== fingerprint(inventory.files)) {
+    throw new Error(`${project}'s served build changed while being fetched; nothing placed`)
+  }
+  verifyDestination()
+  console.log(`Refresh ${project}: ${inventory.files.length} files from its currently served build; no rendering`)
+  for (const page of pages) console.log(`page ${page}`)
+  if (flags.includes('--dry-run')) {
+    console.log('dry run: served files fetched and verified; no source or website files changed, no commit or push')
+  } else {
+    let target = destination
+    if (flags.includes('--stage-only')) {
+      const parent = join(dirname(destination), 'worktrees')
+      await mkdir(parent, { recursive: true })
+      target = await mkdtemp(join(parent, 'class-publish-'))
+      git(destination, 'worktree', 'add', '--quiet', '--detach', target, before.head)
+      console.log(`Review checkout: ${target}`)
+    }
+    const placed = inventory.files.map(file => `static/book/${file.path}`)
+    for (const file of inventory.files) {
+      const output = join(target, 'static/book', file.path)
+      await mkdir(dirname(output), { recursive: true })
+      await cp(join(staging, file.path), output)
+    }
+    git(target, 'add', '--', ...placed)
+    const reader = await refreshPublishedSiteReader(target, { decorateFiles: pages })
+    if (reader.files.length) git(target, 'add', '--', ...reader.files)
+    const allowed = new Set([...placed, ...reader.files])
+    const changed = git(target, 'diff', '--cached', '--name-only', '-z').split('\0').filter(Boolean)
+    if (changed.some(file => !allowed.has(file)) || git(target, 'diff', '--name-only')) {
+      throw new Error('Publication checkout changed outside the selected item and reader metadata; nothing committed or pushed')
+    }
+    if (!changed.length) console.log('The served build is already posted; no changes')
+    else if (flags.includes('--stage-only')) console.log(`Staged ${changed.length} files; nothing committed or pushed`)
+    else {
+      if (git(target, 'rev-parse', 'HEAD') !== before.head || git(target, 'symbolic-ref', 'HEAD') !== before.branch
+        || git(target, 'remote', 'get-url', '--push', '--all', remote) !== url
+        || git(target, 'ls-remote', '--exit-code', url, ref) !== `${before.head}\t${ref}`) {
+        throw new Error('Publication destination changed after placement; nothing committed or pushed')
+      }
+      git(target, 'commit', '-m', `Post served ${project}`)
+      execFileSync('git', ['-C', target, '-c', 'http.postBuffer=524288000', 'push', remote, `HEAD:${ref}`], { stdio: 'inherit' })
+      console.log(`Posted ${project} via ${remote}`)
+    }
+  }
+} catch (error) {
+  console.error(`class-publish: ${error.message}`)
+  process.exitCode = 1
+} finally {
+  if (staging) await rm(staging, { recursive: true, force: true })
+}

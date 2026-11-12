@@ -1,6 +1,6 @@
 #!/bin/sh
-# class-publish <website-remote> [--refresh <configured-project> | --refresh-app-links] [--dry-run | --stage-only]
-# Reconcile the course site with the bound book's configured ready inventory.
+# class-publish <website-remote> [--refresh <book-project> | --refresh-app-links] [--dry-run | --stage-only]
+# Post a selected item's served build, or reconcile the configured course inventory.
 set -eu
 die() { printf 'class-publish: %s\n' "$*" >&2; exit 1; }
 REMOTE=; DRY=; STAGE=; REFRESH=; APP_LINKS=
@@ -10,7 +10,7 @@ while [ $# -gt 0 ]; do
     --stage-only) STAGE=--stage-only; shift ;;
     --refresh-app-links) [ -z "$APP_LINKS" ] || die 'duplicate --refresh-app-links'; APP_LINKS=--refresh-app-links; shift ;;
     --refresh)
-      [ -z "$REFRESH" ] && [ $# -gt 1 ] || die '--refresh requires one exact configured project'
+      [ -z "$REFRESH" ] && [ $# -gt 1 ] || die '--refresh requires one exact bound book project'
       REFRESH=$2; shift 2
       case $REFRESH in ''|*[!A-Za-z0-9._-]*) die '--refresh takes an exact project name, not a path' ;; esac ;;
     -h|--help) sed -n '2,3p' "$0" | sed 's/^# //'; exit 0 ;;
@@ -18,17 +18,26 @@ while [ $# -gt 0 ]; do
     *) [ -z "$REMOTE" ] || die 'use class-publish <website-remote>; individual projects and paths are not publication inputs'; REMOTE=$1; shift ;;
   esac
 done
+[ -z "$DRY" ] || [ -z "$STAGE" ] || die 'choose --dry-run or --stage-only'
 [ -z "$APP_LINKS" ] || {
-  [ -z "$REFRESH" ] || die '--refresh-app-links cannot be mixed with source --refresh'
-  [ -z "$DRY" ] || [ -z "$STAGE" ] || die 'choose --dry-run or --stage-only'
+  [ -z "$REFRESH" ] || die '--refresh-app-links cannot be mixed with item --refresh'
 }
 [ -n "$REMOTE" ] || die 'no default website remote is configured; use class-publish <website-remote> [--dry-run]'
 INDEX=$(tlda book path index) || exit 1
 INDEX=$(cd "$INDEX" && pwd -P)
+APP=$(python3 -c 'import os,sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$0")
 [ "$(basename "$(dirname "$INDEX")")" = _projects ] || die "bound index $INDEX is not inside a course's _projects directory"
 # The publisher and its helpers are course main's, read from the worktree that
 # has main checked out; the course root checkout is another branch entirely.
-COURSE=$(git -C "$INDEX" worktree list --porcelain | awk '/^worktree /{w=substr($0,10)} $0=="branch refs/heads/main"{print w; exit}')
+COURSE=$(node --input-type=module - "$APP" "$INDEX" <<'JS'
+import { pathToFileURL } from 'node:url'
+const [app, index] = process.argv.slice(2)
+const { courseMainWorktree } = await import(pathToFileURL(`${app}/shared/course-book-spec.mjs`))
+const { localMountedPath } = await import(pathToFileURL(`${app}/cli/lib/book-path.mjs`))
+const main = courseMainWorktree(index)
+if (main) console.log(localMountedPath(main))
+JS
+)
 [ -n "$COURSE" ] || die "no worktree of course main exists; create one with: git -C $INDEX worktree add <path> main"
 [ -f "$COURSE/bin/publish-item.sh" ] || die "$COURSE (course main) has no internal class publisher"
 # The course script must be the function library this wrapper sources. An
@@ -36,7 +45,6 @@ COURSE=$(git -C "$INDEX" worktree list --porcelain | awk '/^worktree /{w=substr(
 # with this wrapper's arguments instead of defining class_publish. Refuse
 # before sourcing, naming both files as found.
 grep -q '^class_publish()' "$COURSE/bin/publish-item.sh" || die "$COURSE/bin/publish-item.sh does not define class_publish(); it is not the publisher library this wrapper sources (the library version lives on the course repository's main). Nothing was run."
-APP=$(python3 -c 'import os,sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$0")
 . "$COURSE/bin/publish-item.sh"
 set -- "$COURSE" "$REMOTE" "$APP/bin/class-publish-spec.mjs" --index "$INDEX"
 [ -z "$DRY" ] || set -- "$@" "$DRY"
