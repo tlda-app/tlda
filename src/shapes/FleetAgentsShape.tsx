@@ -27,7 +27,7 @@ import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, us
 import { subscribeChat } from '../fleet/chat-subscription.mjs'
 import { useFleetChatAgents } from '../fleet-data-adapter'
 import { fleetParticipantResolver } from '../fleet/participant-resolver'
-import { agentPanelGroups, agentPanelPriority, agentPanelPriorityOrder, agentPanelActivityOrder, fleetAgentProject, type AgentPanelSort } from './fleet-agent-panel-order'
+import { agentPanelGroups, agentPanelPriority, agentPanelPriorityOrder, agentPanelActivityOrder, fleetAgentProject, shouldPageMoreAgentRows, type AgentPanelSort } from './fleet-agent-panel-order'
 import { currentSpatialDocument, spatialWorldDocuments } from '../spatialDocumentWorld'
 import { bookPickerRows } from '../../shared/project-picker.mjs'
 import { dropPillOnTarget } from './FleetPillShape'
@@ -1058,6 +1058,11 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     ]
   }, [optimisticAgents, agents, childFolding.visibleAgents, sortKey, view.foldProjects, currentDoc, projectContextNames, priority, groupOverrides, orderKeys])
 
+  const lastPagedRowCountRef = useRef(-1)
+  useEffect(() => {
+    lastPagedRowCountRef.current = -1
+  }, [sortKey, view.foldProjects, groupOverrides, currentDoc, showDead])
+
   // Clean up any permanent pill shapes that were children of this panel (legacy)
   const cleanedRef = useRef(false)
   if (!cleanedRef.current) {
@@ -1169,7 +1174,11 @@ function FleetAgentsInner({ shape }: { shape: any }) {
             components={FLEET_AGENTS_VIRTUOSO_COMPONENTS}
             style={{ flex: 1, minHeight: 0 }}
             overscan={240}
-            endReached={() => { void loadNextAgentsPage() }}
+            endReached={() => {
+              if (!shouldPageMoreAgentRows(rowItems, lastPagedRowCountRef.current)) return
+              lastPagedRowCountRef.current = rowItems.length
+              void loadNextAgentsPage()
+            }}
             itemContent={(_, item) => (
               item.type === 'group' ? (
                 <button className="fleet-agents-group" aria-expanded={!item.folded}

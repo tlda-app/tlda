@@ -74,3 +74,12 @@ export function agentPanelGroups(agents: any[], options: {
   else if (options.sort === 'priority') result.sort((a, b) => Number(b.key === 'priority') - Number(a.key === 'priority'))
   return result
 }
+
+export function shouldPageMoreAgentRows(
+  rowItems: readonly { type: string; folded?: boolean }[],
+  lastPagedRowCount: number,
+): boolean {
+  const lastItem = rowItems[rowItems.length - 1]
+  if (!lastItem || (lastItem.type === 'group' && lastItem.folded)) return false
+  return rowItems.length !== lastPagedRowCount
+}

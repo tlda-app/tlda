@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { agentPanelGroups, agentPanelPriority, agentPanelPriorityOrder, agentPanelActivityOrder, fleetAgentProject } from '../src/shapes/fleet-agent-panel-order.ts'
+import { agentPanelGroups, agentPanelPriority, agentPanelPriorityOrder, agentPanelActivityOrder, fleetAgentProject, shouldPageMoreAgentRows } from '../src/shapes/fleet-agent-panel-order.ts'
 
 const context = { project: 'course', document: 'chapter', conversation: new Set(['builder']), knownProjects: ['course', 'chapter', 'app'] }
 const chapter = { id: 'writer', metadata: { project: 'chapter' } }
@@ -51,4 +51,29 @@ test('project folding opens the current project first and preserves agents with 
   assert.equal(groups.flatMap(g => g.agents).length, agents.length)
   assert.equal(fleetAgentProject({ labels: ['project:course'] }), 'course')
   assert.equal(fleetAgentProject({ labels: ['chapter'] }, context.knownProjects), 'chapter')
+})
+
+test('endReached paging stops on a folded tail group or a page that adds zero visible rows', () => {
+  assert.equal(shouldPageMoreAgentRows([], -1), false, 'empty list does not page')
+  const foldedOtherTail = [
+    { type: 'agent', agent: builder },
+    { type: 'group', key: 'other', title: 'Other agents', count: 100, folded: true },
+  ]
+  assert.equal(shouldPageMoreAgentRows(foldedOtherTail, -1), false,
+    'folded tail group refuses pagination even when shorter than the viewport')
+
+  const unfoldedOtherPage1 = [
+    { type: 'agent', agent: builder },
+    { type: 'group', key: 'other', title: 'Other agents', count: 2, folded: false },
+    { type: 'agent', agent: chapter },
+    { type: 'agent', agent: unrelated },
+  ]
+  assert.equal(shouldPageMoreAgentRows(unfoldedOtherPage1, -1), true,
+    'unfolded tail group pages when reached for the first time')
+  assert.equal(shouldPageMoreAgentRows(unfoldedOtherPage1, unfoldedOtherPage1.length), false,
+    'a page that only grew folded groups without increasing visible rowItems stops paging')
+
+  const unfoldedOtherPage2 = [...unfoldedOtherPage1, { type: 'agent', agent: course }]
+  assert.equal(shouldPageMoreAgentRows(unfoldedOtherPage2, unfoldedOtherPage1.length), true,
+    'normal unfolded scrolling pages again once visible rowItems grows')
 })
