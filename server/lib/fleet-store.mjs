@@ -7128,91 +7128,181 @@ export class FleetStore {
     // `recipients`, so cold it should be worth more, and how much more is
     // unmeasured — a cold run needs a page cache nobody may drop on this box.
     const E = 'id, timestamp';
-    const parts = [];
-    const params = [];
+    const maxBlockIds = 500;
+    const maxBatchParams = 8000;
+    const maxBatchParts = 150;
+    const batches = [];
+    let currentBatch = { parts: [], taggedParts: [], params: [] };
+    let anyBlockSplit = false;
     // Pin the ordered agent indexes. On the live store SQLite instead chose
     // idx_events_type_id for both event branches and idx_recipients_agent for
     // recipients, sorting whole histories and blocking roster reads for minutes.
-    for (const block of usable) {
-      const ids = [...new Set(block.agentIds)];
-      const ph = ids.map(() => '?').join(',');
+    for (let blockIdx = 0; blockIdx < usable.length; blockIdx += 1) {
+      const block = usable[blockIdx];
+      const allIds = [...new Set(block.agentIds)];
+      if (!allIds.length) continue;
+      if (allIds.length > maxBlockIds) anyBlockSplit = true;
       const range = `${block.to ? ' AND timestamp < ?' : ''}${block.from ? ' AND timestamp >= ?' : ''}`;
       const rangeParams = [];
       if (block.to) rangeParams.push(block.to);
       if (block.from) rangeParams.push(block.from);
 
-      // Sender and recipient are two SOURCES, and OR-ing them across one scan
-      // cannot use either one's sort order — SQLite falls back to walking every
-      // event of the type with a correlated subquery per row, then sorting in a
-      // temp b-tree. Measured at 64ms against 23ms for the unscoped query it was
-      // meant to beat. Pull n from each source's own (id, timestamp DESC) index
-      // instead and merge, exactly as the agent branch of queryChatHistory does
-      // and for the same reason.
-      parts.push(`SELECT * FROM (
-          SELECT ${E} FROM events INDEXED BY idx_events_from
-           WHERE type IN (${typePh}) AND from_id IN (${ph})${range}
-           ORDER BY timestamp DESC LIMIT ?)`);
-      params.push(...CHAT_HISTORY_EVENT_TYPES, ...ids, ...rangeParams, limit);
+      for (let offset = 0; offset < allIds.length; offset += maxBlockIds) {
+        const ids = allIds.slice(offset, offset + maxBlockIds);
+        const ph = ids.map(() => '?').join(',');
 
-      // The recipient branch JOINS the indexed lookup instead of testing
-      // membership against it, and the difference is the whole cost of this
-      // function. As `events.id IN (SELECT ...)` the planner read off the live
-      // 20.15 GB database on 2026-09-20 was:
-      //
-      //   SEARCH events USING COVERING INDEX idx_events_type (type=? AND timestamp>? AND timestamp<?)
-      //   LIST SUBQUERY 1
-      //     SEARCH recipients USING INDEX idx_recipients_agent_ts (agent_id=? ...)
-      //   USE TEMP B-TREE FOR ORDER BY
-      //
-      // — it drove from the type index and walked EVERY event of every chat
-      // type in the window, testing each against the list, with the sort
-      // preventing the LIMIT from being pushed down. So the cost scaled with
-      // the size of the time window rather than the size of the page. The inner
-      // lookup is the cheap side: `idx_recipients_agent_ts` already yields at
-      // most `limit` ids.
-      //
-      // That is not a theoretical cost. On 2026-09-20T03:19Z it held the single
-      // store worker long enough to stall the whole fleet: 7,216 random 4 KB
-      // page reads per second across 15.1-19.6 GB of the file, six chat inserts
-      // queued behind it each reporting ~121.8 SECONDS, queue depth 268.
-      //
-      // CROSS JOIN rather than JOIN: in SQLite that is the documented way to
-      // FIX the loop order rather than suggest it, and being suggested is
-      // exactly what failed here. It changes no rows — only which side drives.
-      parts.push(`SELECT * FROM (
-          SELECT events.id, events.timestamp FROM (
+        // Sender and recipient are two SOURCES, and OR-ing them across one scan
+        // cannot use either one's sort order — SQLite falls back to walking every
+        // event of the type with a correlated subquery per row, then sorting in a
+        // temp b-tree. Measured at 64ms against 23ms for the unscoped query it was
+        // meant to beat. Pull n from each source's own (id, timestamp DESC) index
+        // instead and merge, exactly as the agent branch of queryChatHistory does
+        // and for the same reason.
+        const arm0Sql = `SELECT ${E} FROM events INDEXED BY idx_events_from
+           WHERE type IN (${typePh}) AND from_id IN (${ph})${range}
+           ORDER BY timestamp DESC LIMIT ?`;
+
+        // The recipient branch JOINS the indexed lookup instead of testing
+        // membership against it, and the difference is the whole cost of this
+        // function. As `events.id IN (SELECT ...)` the planner read off the live
+        // 20.15 GB database on 2026-09-20 was:
+        //
+        //   SEARCH events USING COVERING INDEX idx_events_type (type=? AND timestamp>? AND timestamp<?)
+        //   LIST SUBQUERY 1
+        //     SEARCH recipients USING INDEX idx_recipients_agent_ts (agent_id=? ...)
+        //   USE TEMP B-TREE FOR ORDER BY
+        //
+        // — it drove from the type index and walked EVERY event of every chat
+        // type in the window, testing each against the list, with the sort
+        // preventing the LIMIT from being pushed down. So the cost scaled with
+        // the size of the time window rather than the size of the page. The inner
+        // lookup is the cheap side: `idx_recipients_agent_ts` already yields at
+        // most `limit` ids.
+        //
+        // That is not a theoretical cost. On 2026-09-20T03:19Z it held the single
+        // store worker long enough to stall the whole fleet: 7,216 random 4 KB
+        // page reads per second across 15.1-19.6 GB of the file, six chat inserts
+        // queued behind it each reporting ~121.8 SECONDS, queue depth 268.
+        //
+        // CROSS JOIN rather than JOIN: in SQLite that is the documented way to
+        // FIX the loop order rather than suggest it, and being suggested is
+        // exactly what failed here. It changes no rows — only which side drives.
+        const arm1Sql = `SELECT events.id, events.timestamp FROM (
             SELECT event_id FROM recipients INDEXED BY idx_recipients_agent_ts
              WHERE agent_id IN (${ph})${block.to ? ' AND timestamp < ?' : ''}${block.from ? ' AND timestamp >= ?' : ''}
              ORDER BY timestamp DESC LIMIT ?
           ) r
           CROSS JOIN events ON events.id = r.event_id
            WHERE type IN (${typePh})${range}
-           ORDER BY timestamp DESC LIMIT ?)`);
-      params.push(...ids, ...rangeParams, limit, ...CHAT_HISTORY_EVENT_TYPES, ...rangeParams, limit);
+           ORDER BY timestamp DESC LIMIT ?`;
 
-      // `agent_id` is the actor on an activity-shaped row, which is neither
-      // sender nor recipient and has its own index.
-      parts.push(`SELECT * FROM (
-          SELECT ${E} FROM events INDEXED BY idx_events_agent
+        // `agent_id` is the actor on an activity-shaped row, which is neither
+        // sender nor recipient and has its own index.
+        const arm2Sql = `SELECT ${E} FROM events INDEXED BY idx_events_agent
            WHERE type IN (${typePh}) AND agent_id IN (${ph})${range}
-           ORDER BY timestamp DESC LIMIT ?)`);
-      params.push(...CHAT_HISTORY_EVENT_TYPES, ...ids, ...rangeParams, limit);
+           ORDER BY timestamp DESC LIMIT ?`;
+
+        const subParams = [
+          ...CHAT_HISTORY_EVENT_TYPES, ...ids, ...rangeParams, limit,
+          ...ids, ...rangeParams, limit, ...CHAT_HISTORY_EVENT_TYPES, ...rangeParams, limit,
+          ...CHAT_HISTORY_EVENT_TYPES, ...ids, ...rangeParams, limit,
+        ];
+
+        if (
+          currentBatch.parts.length > 0 &&
+          (currentBatch.parts.length + 3 > maxBatchParts ||
+            currentBatch.params.length + subParams.length + 1 > maxBatchParams)
+        ) {
+          batches.push(currentBatch);
+          currentBatch = { parts: [], taggedParts: [], params: [] };
+        }
+
+        currentBatch.parts.push(
+          `SELECT * FROM (\n          ${arm0Sql})`,
+          `SELECT * FROM (\n          ${arm1Sql})`,
+          `SELECT * FROM (\n          ${arm2Sql})`,
+        );
+        currentBatch.taggedParts.push(
+          `SELECT ${blockIdx} AS b, 0 AS a, id, timestamp FROM (\n          ${arm0Sql})`,
+          `SELECT ${blockIdx} AS b, 1 AS a, id, timestamp FROM (\n          ${arm1Sql})`,
+          `SELECT ${blockIdx} AS b, 2 AS a, id, timestamp FROM (\n          ${arm2Sql})`,
+        );
+        currentBatch.params.push(...subParams);
+      }
     }
+    if (currentBatch.parts.length > 0) batches.push(currentBatch);
+    if (!batches.length) return [];
+
     const outer = order === 'desc' ? 'DESC' : 'ASC';
-    params.push(limit);
-    // Same page, same order, same rows — verified against the previous form on
-    // four real labels, byte-identical id sequences on every one. The only
-    // difference is that the full row is fetched after the cut instead of before.
+    if (batches.length === 1 && !anyBlockSplit) {
+      const [batch] = batches;
+      // Same page, same order, same rows — verified against the previous form on
+      // four real labels, byte-identical id sequences on every one. The only
+      // difference is that the full row is fetched after the cut instead of before.
+      const rows = this.db.prepare(
+        `SELECT ${this._EVTE} FROM events e
+          JOIN (SELECT id FROM (SELECT * FROM (${batch.parts.join(' UNION ')})
+                 ORDER BY timestamp ${outer}, id ${outer} LIMIT ?)) pick
+            ON pick.id = e.id
+          ORDER BY e.timestamp ${outer}, e.id ${outer}`
+      ).all(...batch.params, limit);
+      // Same exit as queryChatHistory: `to_json` becomes the `recipients` array
+      // here or not at all. Returning raw rows leaves every `to:` term matching
+      // nothing, which is silent history loss rather than an error.
+      return FleetStore.hydrateEvents(rows);
+    }
+
+    const compareDesc = (a, b) => {
+      if (a.timestamp !== b.timestamp) return a.timestamp > b.timestamp ? -1 : 1;
+      return b.id - a.id;
+    };
+    const compareOuter = outer === 'DESC'
+      ? compareDesc
+      : (a, b) => -compareDesc(a, b);
+
+    const byId = new Map();
+    if (!anyBlockSplit || outer === 'DESC') {
+      for (const batch of batches) {
+        const batchRows = this.db.prepare(
+          `SELECT id, timestamp FROM (SELECT * FROM (${batch.parts.join(' UNION ')})
+            ORDER BY timestamp ${outer}, id ${outer} LIMIT ?)`
+        ).all(...batch.params, limit);
+        for (const row of batchRows) {
+          byId.set(row.id, row);
+        }
+      }
+    } else {
+      const byBlockArm = new Map();
+      for (const batch of batches) {
+        const batchRows = this.db.prepare(
+          `SELECT b, a, id, timestamp FROM (${batch.taggedParts.join(' UNION ')})`
+        ).all(...batch.params);
+        for (const row of batchRows) {
+          const key = `${row.b}:${row.a}`;
+          let armMap = byBlockArm.get(key);
+          if (!armMap) {
+            armMap = new Map();
+            byBlockArm.set(key, armMap);
+          }
+          armMap.set(row.id, { id: row.id, timestamp: row.timestamp });
+        }
+      }
+      for (const armMap of byBlockArm.values()) {
+        const topArmRows = [...armMap.values()].sort(compareDesc).slice(0, limit);
+        for (const row of topArmRows) {
+          byId.set(row.id, row);
+        }
+      }
+    }
+
+    const picked = [...byId.values()].sort(compareOuter).slice(0, limit);
+    if (!picked.length) return [];
+    const pickPh = picked.map(() => '?').join(',');
     const rows = this.db.prepare(
       `SELECT ${this._EVTE} FROM events e
-        JOIN (SELECT id FROM (SELECT * FROM (${parts.join(' UNION ')})
-               ORDER BY timestamp ${outer}, id ${outer} LIMIT ?)) pick
-          ON pick.id = e.id
+        WHERE e.id IN (${pickPh})
         ORDER BY e.timestamp ${outer}, e.id ${outer}`
-    ).all(...params);
-    // Same exit as queryChatHistory: `to_json` becomes the `recipients` array
-    // here or not at all. Returning raw rows leaves every `to:` term matching
-    // nothing, which is silent history loss rather than an error.
+    ).all(...picked.map(r => r.id));
     return FleetStore.hydrateEvents(rows);
   }
 
@@ -7222,9 +7312,9 @@ export class FleetStore {
     const ids = Array.isArray(agents) ? agents : [];
     if (ids.length > 0) {
       const exactIds = [...new Set(ids)];
-      const ph = exactIds.map(() => '?').join(',');
       const typePh = CHAT_HISTORY_EVENT_TYPES.map(() => '?').join(',');
       const E = this._EVT;
+      const maxAgentIds = 4000;
       // OR-across-two-sources can't use an index's sort order, so the naive
       // single-pass form makes SQLite materialize + temp-sort EVERY matching row
       // before the limit (125k+ for a high-volume id like fleet:skip) —
@@ -7257,35 +7347,89 @@ export class FleetStore {
       // CROSS JOIN fixes the loop order instead of suggesting it, which is the
       // whole difference: the intent recorded above was correct and was never
       // what ran.
-      const recvBranch = (withBefore) => `SELECT * FROM (
-            SELECT ${E} FROM (
-              SELECT event_id FROM recipients
-              WHERE agent_id IN (${ph})${withBefore ? ' AND timestamp < ?' : ''}
-              ORDER BY timestamp DESC LIMIT ?
-            ) r
-            CROSS JOIN events ON events.id = r.event_id
-            WHERE type IN (${typePh})
-            ORDER BY timestamp DESC LIMIT ?)`;
-      if (before) {
-        const sql = `SELECT * FROM (SELECT * FROM (
-            SELECT * FROM (SELECT ${E} FROM events WHERE timestamp < ? AND type IN (${typePh}) AND from_id IN (${ph}) ORDER BY timestamp DESC LIMIT ?)
-            UNION
-            ${recvBranch(true)}
-          ) ORDER BY timestamp DESC LIMIT ?) ORDER BY timestamp ${outer}`;
-        rows = this._query(this.db.prepare(sql),
-          before, ...CHAT_HISTORY_EVENT_TYPES, ...exactIds, limit,
-          ...exactIds, before, limit, ...CHAT_HISTORY_EVENT_TYPES, limit,
-          limit);
+      if (exactIds.length <= maxAgentIds) {
+        const ph = exactIds.map(() => '?').join(',');
+        const recvBranch = (withBefore) => `SELECT * FROM (
+              SELECT ${E} FROM (
+                SELECT event_id FROM recipients
+                WHERE agent_id IN (${ph})${withBefore ? ' AND timestamp < ?' : ''}
+                ORDER BY timestamp DESC LIMIT ?
+              ) r
+              CROSS JOIN events ON events.id = r.event_id
+              WHERE type IN (${typePh})
+              ORDER BY timestamp DESC LIMIT ?)`;
+        if (before) {
+          const sql = `SELECT * FROM (SELECT * FROM (
+              SELECT * FROM (SELECT ${E} FROM events WHERE timestamp < ? AND type IN (${typePh}) AND from_id IN (${ph}) ORDER BY timestamp DESC LIMIT ?)
+              UNION
+              ${recvBranch(true)}
+            ) ORDER BY timestamp DESC LIMIT ?) ORDER BY timestamp ${outer}`;
+          rows = this._query(this.db.prepare(sql),
+            before, ...CHAT_HISTORY_EVENT_TYPES, ...exactIds, limit,
+            ...exactIds, before, limit, ...CHAT_HISTORY_EVENT_TYPES, limit,
+            limit);
+        } else {
+          const sql = `SELECT * FROM (SELECT * FROM (
+              SELECT * FROM (SELECT ${E} FROM events WHERE type IN (${typePh}) AND from_id IN (${ph}) ORDER BY timestamp DESC LIMIT ?)
+              UNION
+              ${recvBranch(false)}
+            ) ORDER BY timestamp DESC LIMIT ?) ORDER BY timestamp ${outer}`;
+          rows = this._query(this.db.prepare(sql),
+            ...CHAT_HISTORY_EVENT_TYPES, ...exactIds, limit,
+            ...exactIds, limit, ...CHAT_HISTORY_EVENT_TYPES, limit,
+            limit);
+        }
       } else {
-        const sql = `SELECT * FROM (SELECT * FROM (
-            SELECT * FROM (SELECT ${E} FROM events WHERE type IN (${typePh}) AND from_id IN (${ph}) ORDER BY timestamp DESC LIMIT ?)
-            UNION
-            ${recvBranch(false)}
-          ) ORDER BY timestamp DESC LIMIT ?) ORDER BY timestamp ${outer}`;
-        rows = this._query(this.db.prepare(sql),
-          ...CHAT_HISTORY_EVENT_TYPES, ...exactIds, limit,
-          ...exactIds, limit, ...CHAT_HISTORY_EVENT_TYPES, limit,
-          limit);
+        const byId = new Map();
+        for (let offset = 0; offset < exactIds.length; offset += maxAgentIds) {
+          const chunkIds = exactIds.slice(offset, offset + maxAgentIds);
+          const ph = chunkIds.map(() => '?').join(',');
+          const recvBranch = (withBefore) => `SELECT * FROM (
+                SELECT events.id, events.timestamp FROM (
+                  SELECT event_id FROM recipients
+                  WHERE agent_id IN (${ph})${withBefore ? ' AND timestamp < ?' : ''}
+                  ORDER BY timestamp DESC LIMIT ?
+                ) r
+                CROSS JOIN events ON events.id = r.event_id
+                WHERE type IN (${typePh})
+                ORDER BY timestamp DESC LIMIT ?)`;
+          const chunkRows = before
+            ? this.db.prepare(`SELECT id, timestamp FROM (
+                SELECT * FROM (SELECT id, timestamp FROM events WHERE timestamp < ? AND type IN (${typePh}) AND from_id IN (${ph}) ORDER BY timestamp DESC LIMIT ?)
+                UNION
+                ${recvBranch(true)}
+              ) ORDER BY timestamp DESC, id DESC LIMIT ?`).all(
+                before, ...CHAT_HISTORY_EVENT_TYPES, ...chunkIds, limit,
+                ...chunkIds, before, limit, ...CHAT_HISTORY_EVENT_TYPES, limit,
+                limit,
+              )
+            : this.db.prepare(`SELECT id, timestamp FROM (
+                SELECT * FROM (SELECT id, timestamp FROM events WHERE type IN (${typePh}) AND from_id IN (${ph}) ORDER BY timestamp DESC LIMIT ?)
+                UNION
+                ${recvBranch(false)}
+              ) ORDER BY timestamp DESC, id DESC LIMIT ?`).all(
+                ...CHAT_HISTORY_EVENT_TYPES, ...chunkIds, limit,
+                ...chunkIds, limit, ...CHAT_HISTORY_EVENT_TYPES, limit,
+                limit,
+              );
+          for (const row of chunkRows) {
+            byId.set(row.id, row);
+          }
+        }
+        const picked = [...byId.values()]
+          .sort((a, b) => (a.timestamp !== b.timestamp ? (a.timestamp > b.timestamp ? -1 : 1) : b.id - a.id))
+          .slice(0, limit);
+        if (!picked.length) {
+          rows = [];
+        } else {
+          const pickPh = picked.map(() => '?').join(',');
+          rows = this._query(
+            this.db.prepare(
+              `SELECT ${E} FROM events WHERE id IN (${pickPh}) ORDER BY timestamp ${outer}, id ${outer}`
+            ),
+            ...picked.map(r => r.id),
+          );
+        }
       }
     } else if (before) {
       rows = this._query(outer === 'DESC' ? this._queryEventsBeforeDesc : this._queryEventsBefore,
