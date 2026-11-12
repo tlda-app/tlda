@@ -184,7 +184,9 @@ export class PcmBacklog {
     this.bytes = 0
     for (let i = 0; i < pending.length; i++) {
       if (!send(pending[i].buffer)) {
-        this.chunks.unshift(...pending.slice(i))
+        // A queue below the byte cap can still exceed the call argument limit.
+        // Restore it without spreading frames into arguments and losing audio.
+        this.chunks = pending.slice(i).concat(this.chunks)
         this.bytes = this.chunks.reduce((sum, chunk) => sum + chunk.buffer.byteLength, 0)
         return false
       }
