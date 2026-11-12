@@ -3993,7 +3993,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     setChatLogEl(el)
   }, [])
   const suppressNativeChipClickUntilRef = useRef(0)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
 
   // Reactive map of image asset ID → src URL (populated from tldraw store).
   // Image chips use tldraw asset IDs for persistence — assets survive page reload.
@@ -5279,7 +5279,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       } else if (image?.imageUrl?.startsWith('data:image/')) {
         await uploadComposerEntries(dataImageEntries(image.imageUrl), 'image')
       } else if (image?.imageUrl && inputRef.current) {
-        insertAttachmentIntoTextarea(inputRef.current as HTMLTextAreaElement, image.text)
+        insertAttachmentIntoTextarea(inputRef.current, image.text)
       }
     }
 
@@ -8565,7 +8565,7 @@ function FleetChatInner({ shape }: { shape: any }) {
               onDrop={composerDrop}
               onDragOver={composerDragOver}
               onPaste={composerPaste}
-              inputRef={inputRef as any}
+              inputRef={inputRef}
               isTouchDevice={_isTouchDevice}
               draftKey={composerDraftKey}
               voiceTargetSnapshotRef={composerVoiceTargetSnapshotRef}
@@ -8752,7 +8752,7 @@ function SendHint({
 }: {
   filter: [string, string][][]
   sendTargets: string[]
-  inputRef: React.RefObject<HTMLInputElement | null>
+  inputRef: React.RefObject<HTMLTextAreaElement | null>
   onInterruptTier: (tier: number) => void
 }) {
   // kind: '' (hidden) | 'empty' (no text, show target) | 'newline' | 'enter'
@@ -9373,7 +9373,7 @@ export function FleetChatFilterMode({
 }
 
 /** Underlay div that mirrors textarea content, highlighting explicit «ref» tokens. */
-function InputHighlightUnderlay({ inputRef }: { inputRef: React.RefObject<HTMLInputElement | null> }) {
+function InputHighlightUnderlay({ inputRef }: { inputRef: React.RefObject<HTMLTextAreaElement | null> }) {
   const [html, setHtml] = useState('')
 
   useEffect(() => {
