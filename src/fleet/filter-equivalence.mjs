@@ -180,6 +180,7 @@ function ensureSweep() {
       }
     }
   }, 1000)
+  _sweep?.unref?.()
 }
 
 function touch(subId, eventId, patch, filterKey) {

@@ -471,4 +471,5 @@ export function startFreezeCensus(getLastEventId) {
     }
     log.metric(NS, 'panel census', { lastEventId, panelCount: panels.length, panels })
   }, CENSUS_MS)
+  _censusTimer?.unref?.()
 }
