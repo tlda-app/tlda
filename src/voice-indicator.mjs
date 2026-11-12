@@ -9,11 +9,22 @@ export function pcmInputLevel(buffer) {
   return Math.min(1, Math.sqrt(sumSquares / samples.length) * 4)
 }
 
+export function pcmHasNonZeroSample(buffer) {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 2) return false
+  const samples = new Int16Array(buffer)
+  for (let i = 0; i < samples.length; i++) {
+    if (samples[i] !== 0) return true
+  }
+  return false
+}
+
 export function voiceIndicatorState(recording, healthLabel) {
   if (!recording) return 'off'
   const label = healthLabel || ''
   if (label.includes('holding speech') || label.includes('not sending')) return 'buffered'
-  if (label.includes('mic failed') || label.includes('mic unavailable') ||
+  if (label.includes('mic failed') || label.includes('mic init failed') ||
+      label.includes('mic unavailable') || label.includes('microphone unavailable') ||
+      label.includes('mic denied') || label.includes('no microphone') ||
       label.includes('mic stopped') || label === 'no mic input') return 'mic dead'
   if (label.includes('reconnecting') || label.includes('restarting') || label.includes('recovering') ||
       label.includes('connection lost') || label.includes('connecting') ||

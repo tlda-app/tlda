@@ -20,7 +20,7 @@ const _bridgeTransitions = createSocketTransitionTracker('voice-bridge')
 // The whisper bridge is a separate socket and a separate kind.
 const _whisperTransitions = createSocketTransitionTracker('voice-whisper')
 import { getPref, normalizeRadioSubtitleDwellSec, parseCsvPref, subscribePref, whenPrefsLoaded } from './preferences.ts'
-import { DEFAULT_PCM_BACKLOG_MAX_BYTES, PCM_BYTES_PER_SECOND, PcmBacklog, deliverVoiceComposition, isPriorFinalSuffixEcho, normalizeTranscriptText as normalizeDeepgramText, partitionAtCursor, pcmInputLevel, reclaimVoiceInterim, trimSubmittedPrefixFromDeepgramText, voiceIndicatorState } from './voice-indicator.mjs'
+import { DEFAULT_PCM_BACKLOG_MAX_BYTES, PCM_BYTES_PER_SECOND, PcmBacklog, deliverVoiceComposition, isPriorFinalSuffixEcho, normalizeTranscriptText as normalizeDeepgramText, partitionAtCursor, pcmHasNonZeroSample, pcmInputLevel, reclaimVoiceInterim, trimSubmittedPrefixFromDeepgramText, voiceIndicatorState } from './voice-indicator.mjs'
 import { agentKeytermNames } from './voice-keyterms.mjs'
 import { getFleetAgents, getFleetEvents } from './fleet/fleet-data.ts'
 import { getHumanId } from './fleet/fleet-data.mjs'
@@ -859,6 +859,20 @@ function micPresence(micAgo, ctxState, timeoutMs = MIC_INPUT_TIMEOUT_MS) {
   return 'live'
 }
 
+function deepgramMicTrack(stream = _deepgramStream) {
+  return stream?.getAudioTracks?.()?.[0] ?? null
+}
+
+function deepgramTrackHasLiveInput(stream = _deepgramStream) {
+  if (!stream) return true
+  const track = deepgramMicTrack(stream)
+  if (!track) return false
+  if (track.readyState !== undefined && track.readyState !== 'live') return false
+  if (track.enabled === false) return false
+  if (track.muted === true) return false
+  return true
+}
+
 // Chrome Web Speech can be legitimately silent for a long time. Treat silence
 // as live while a recognition object is active; report death only when the
 // session is no longer active and either never produced results or has been
@@ -1001,7 +1015,8 @@ function dotRecordingStart() {
 
 function showVoiceLiveness(status, liveLabel) {
   if (status === 'live') {
-    if (_voiceHealthLabel === 'no mic input' || _voiceHealthLabel === 'connection lost') {
+    if (_voiceHealthLabel === 'no mic input' || _voiceHealthLabel === 'connection lost' ||
+        _voiceHealthLabel === 'mic stopped; restarting') {
       _voiceHealthLabel = liveLabel
       showRecordingHud()
     }
@@ -1018,6 +1033,7 @@ function showVoiceLiveness(status, liveLabel) {
 
 function voiceLivenessStatus(now = Date.now()) {
   if (_backend === 'deepgram') {
+    if (_deepgramHardFailure || !deepgramTrackHasLiveInput(_deepgramStream)) return 'no-input'
     const micAgo = _lastMicFrameTime ? now - _lastMicFrameTime : null
     return micPresence(micAgo, _deepgramContext?.state)
   }
@@ -1271,7 +1287,7 @@ function showHud(text, stateColor) {
     width: VOICE_HUD_WIDTH,
     alignSelf: 'center',
   })
-  statusRow.dataset.voiceState = voiceIndicatorState(_recording, _voiceHealthLabel)
+  statusRow.dataset.voiceState = _recording ? voiceStatusLabel() : voiceIndicatorState(_recording, _voiceHealthLabel)
   statusRow.setAttribute('aria-label', `Voice ${statusRow.dataset.voiceState}`)
   const span = document.createElement('span')
   if (Array.isArray(text)) span.append(...text)
@@ -1532,6 +1548,7 @@ function voiceStatusLabel() {
   if (!_recording) return 'off'
   const cached = voiceIndicatorState(true, _voiceHealthLabel)   // transient events
   const live = voiceIndicatorState(true, liveLivenessLabel())   // live chain state, recomputed now
+  if (cached === 'mic dead' || live === 'mic dead') return 'mic dead'
   if (cached === 'reconnecting' || live === 'reconnecting') return 'reconnecting'
   if (cached === 'buffered' || live === 'buffered') return 'buffered'
   // The audio gate itself. This is the predicate the audio path already trusts to decide
@@ -1552,7 +1569,9 @@ function voiceStatusLabel() {
 function showRecordingHud() {
   const who = targetLabel() || 'nowhere'
   const mode = _mathMode ? ' [math]' : ''
-  const lead = `${voiceStatusLabel()} -> `
+  const word = voiceStatusLabel()
+  _lastStatusWord = word
+  const lead = `${word} -> `
   const mark = activeTargetKind() === 'terminal' ? terminalMark() : null
   showHud(mark ? [lead, mark, `${who}${mode}`] : `${lead}${who}${mode}`, '#c87070')
 }
@@ -1951,6 +1970,8 @@ export function getVoiceRuntimeSummary(now = Date.now()) {
       wsReadyState: _deepgramWs?.readyState ?? null,
       wsBufferedAmount: _deepgramWs?.bufferedAmount ?? null,
       hasMicStream: !!_deepgramStream,
+      trackMuted: Boolean(deepgramMicTrack()?.muted),
+      zeroPcmMs: _zeroPcmSince !== null ? Math.max(0, now - _zeroPcmSince) : 0,
       audioContextState: _deepgramContext?.state ?? null,
       upstreamPaused: _dgUpstreamPaused,
       micFrameCadenceMs: _micFrameCadenceMs,
@@ -2722,6 +2743,7 @@ let _deepgramInterim = ''        // current interim result (replaced on each int
 let _dgHasSeenInterim = false   // true after first interim in current session; guards against post-send final bleed
 let _lastAudioChunkTime = 0     // timestamp of last audio chunk sent to bridge (for heartbeat logging)
 let _lastMicFrameTime = 0       // timestamp of last RAW worklet frame (mic delivering), stamped pre-gate
+let _zeroPcmSince = null        // timestamp when consecutive all-zero PCM started (null after any non-zero sample)
 let _audioHeartbeatInterval = null  // periodic interval that logs audio-flow health
 let _dgTrickleWords = []         // words currently being trickled in
 let _dgTrickleShown = 0          // how many trickle words are visible
@@ -2884,13 +2906,15 @@ function deepgramCommonState(now = Date.now()) {
   // closed to conserve a quiet mic, we keep streaming, and the bridge reopens on
   // his first words (with pre-roll, so they aren't clipped). Reporting
   // 'recovering' here described a repair that was never happening.
-  if (status === 'idle') return 'usable'
+  if (status === 'idle') return voiceLivenessStatus(now) === 'live' ? 'usable' : 'recovering'
   if (status === 'error') return 'recovering'
   return 'starting'
 }
 
 function deepgramHealthLabel(now = Date.now()) {
   if (_deepgramHardFailure) return _deepgramHardFailure
+  if (!deepgramTrackHasLiveInput(_deepgramStream)) return 'no mic input'
+  if (_deepgramStream && voiceLivenessStatus(now) !== 'live') return 'no mic input'
   if (!_deepgramRelayConnected) {
     return 'holding speech; not sending'
   }
@@ -2898,7 +2922,9 @@ function deepgramHealthLabel(now = Date.now()) {
   if (status === 'connected') {
     return voiceLivenessStatus(now) === 'live' ? 'mic live; waiting for speech' : 'no mic input'
   }
-  if (status === 'idle') return 'paused; speak to resume'
+  if (status === 'idle') {
+    return voiceLivenessStatus(now) === 'live' ? 'paused; speak to resume' : 'no mic input'
+  }
   if (status === 'error') return 'recognizer unavailable; recovering'
   return 'holding speech; not sending'
 }
@@ -3181,7 +3207,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     // those in an entire log against ordinary is_final crossings being the common case,
     // so keying on it would fix the observed instance and miss the general one.
     const isCarriedTail = msg.type === 'transcript' && !!msg.text && !!msg.is_final &&
-      _dgIgnoreUntilUtteranceEnd && !!_dgIgnoredSubmittedText && msg.epoch === _speechEpoch - 1
+      _dgIgnoreUntilUtteranceEnd && msg.epoch === _speechEpoch - 1 && !!_dgIgnoredSubmittedText
     if (isCarriedTail) {
       vlog('carried tail accepted (previous epoch, send boundary)', {
         msgEpoch: msg.epoch, speechEpoch: _speechEpoch,
@@ -3868,7 +3894,7 @@ function micWatchdogAction(ctxState) {
 }
 
 async function startDeepgramMic() {
-  if (_deepgramStream) return
+  if (_deepgramStream || !_recording) return
 
   const micAttempt = ++_deepgramMicAttempt
   const micStartPhase = (phase, detail = {}) => vlog('mic native start phase', {
@@ -3887,8 +3913,19 @@ async function startDeepgramMic() {
       return
     }
     _deepgramStream = stream
+    const resolvedTrack = deepgramMicTrack(_deepgramStream)
+    const resolvedSettings = resolvedTrack?.getSettings?.() || null
+    if (deepgramTrackHasLiveInput(_deepgramStream)) {
+      _lastMicFrameTime = Date.now()
+    }
     micStartPhase('get-user-media-resolved', {
       audioTrackCount: _deepgramStream.getAudioTracks().length,
+      trackLabel: resolvedTrack?.label || null,
+      trackMuted: Boolean(resolvedTrack?.muted),
+      trackEnabled: Boolean(resolvedTrack?.enabled),
+      trackReadyState: resolvedTrack?.readyState || null,
+      sampleRate: resolvedSettings?.sampleRate ?? null,
+      channelCount: resolvedSettings?.channelCount ?? null,
     })
     _deepgramHardFailure = null
   } catch (err) {
@@ -3907,6 +3944,21 @@ async function startDeepgramMic() {
   // Auto-recover if the mic track ends unexpectedly
   const track = _deepgramStream.getAudioTracks()[0]
   if (track) {
+    track.onmute = () => {
+      _micAudible = false
+      _micLevel = 0
+      vlog('mic track muted', { label: track.label || null, readyState: track.readyState || null })
+      _voiceHealthLabel = deepgramHealthLabel()
+      runVoiceLivenessWatchdog()
+      if (_recording) showRecordingHud()
+    }
+    track.onunmute = () => {
+      _lastMicFrameTime = Date.now()
+      vlog('mic track unmuted', { label: track.label || null, readyState: track.readyState || null })
+      _voiceHealthLabel = deepgramHealthLabel()
+      runVoiceLivenessWatchdog()
+      if (_recording) showRecordingHud()
+    }
     track.onended = () => {
       vlog('mic track ended — OS killed mic', { recording: _recording, backend: _backend })
       showDontSpeak('mic stopped; restarting')
@@ -3938,7 +3990,7 @@ async function startDeepgramMic() {
   // interruptions than ScriptProcessor (the source of the constant mic restarts).
   try {
     micStartPhase('audio-worklet-module-load')
-    await _deepgramContext.audioWorklet.addModule(`${import.meta.env.BASE_URL}deepgram-capture-worklet.js`)
+    await _deepgramContext.audioWorklet.addModule(`${import.meta.env?.BASE_URL ?? '/'}deepgram-capture-worklet.js`)
     micStartPhase('audio-worklet-module-loaded')
   } catch (err) {
     micStartPhase('audio-worklet-module-rejected', { error: err?.name || 'UnknownError' })
@@ -3967,6 +4019,11 @@ async function startDeepgramMic() {
     _micFrameCadenceMs = _lastMicFrameTime ? now - _lastMicFrameTime : null
     _lastMicFrameTime = now   // raw mic delivery — stamped BEFORE the route/idle gate so a paused-but-live mic still reads as live
     const pcm = e.data?.pcm ?? e.data
+    if (pcmHasNonZeroSample(pcm)) {
+      _zeroPcmSince = null
+    } else if (_zeroPcmSince === null) {
+      _zeroPcmSince = now
+    }
     const capturedAt = Number.isFinite(e.data?.endTime) && _deepgramContext
       ? performance.now() - Math.max(0, _deepgramContext.currentTime - e.data.endTime) * 1000
       : performance.now()
@@ -3976,14 +4033,22 @@ async function startDeepgramMic() {
   micStartPhase('audio-worklet-source-connect')
   source.connect(_deepgramWorklet)
   micStartPhase('audio-worklet-source-connected')
-  _voiceHealthLabel = deepgramHealthLabel()
+  const connectNow = Date.now()
+  if (deepgramTrackHasLiveInput(_deepgramStream)) {
+    _lastMicFrameTime = connectNow
+  }
+  _zeroPcmSince = connectNow
+  _voiceHealthLabel = deepgramHealthLabel(connectNow)
   if (_recording) showRecordingHud()
 
   _lastAudioChunkTime = 0
   _audioHeartbeatInterval = setInterval(() => {
     if (!_recording) return
-    const ago = _lastAudioChunkTime ? Date.now() - _lastAudioChunkTime : null
+    const heartbeatNow = Date.now()
+    const ago = _lastAudioChunkTime ? heartbeatNow - _lastAudioChunkTime : null
     const ctxState = _deepgramContext?.state
+    const micTrack = deepgramMicTrack(_deepgramStream)
+    const zeroPcmMs = _zeroPcmSince !== null ? Math.max(0, heartbeatNow - _zeroPcmSince) : 0
     // The old payload could not tell the two silent-discard states apart, which is
     // why a night was spent guessing between them. `lastChunkMs` is stamped only on a
     // SUCCESSFUL send, so it reads healthy in exactly one of them and dead in the
@@ -3992,11 +4057,13 @@ async function startDeepgramMic() {
     //                                 (bounded — old audio is still erased here)
     //   readyEpoch === speechEpoch but no transcripts → we are sending and the far
     //                                 side is dropping (see the bridge's `recovering` state)
-    const backlog = _deepgramAudioBacklog.snapshot(Date.now())
+    const backlog = _deepgramAudioBacklog.snapshot(heartbeatNow)
     vlog('audio heartbeat', {
       lastChunkMs: ago,
       wsOpen: _deepgramRelayConnected,
       hasMic: !!_deepgramStream,
+      trackMuted: Boolean(micTrack?.muted),
+      zeroPcmMs,
       audioCtxState: ctxState,
       speechEpoch: _speechEpoch,
       readyEpoch: _deepgramReadyEpoch,
@@ -4018,8 +4085,8 @@ async function startDeepgramMic() {
       proxyDropped: _lastProxyTelemetry?.droppedFrames ?? null,
       proxyPending: _lastProxyTelemetry?.pendingFrames ?? null,
       proxyFlushed: _lastProxyTelemetry?.flushedFrames ?? null,
-      proxyAgeMs: _lastProxyTelemetry ? Date.now() - _lastProxyTelemetry.receivedAt : null,
-      lastResultMs: _lastResultTime ? Date.now() - _lastResultTime : null,
+      proxyAgeMs: _lastProxyTelemetry ? heartbeatNow - _lastProxyTelemetry.receivedAt : null,
+      lastResultMs: _lastResultTime ? heartbeatNow - _lastResultTime : null,
       routed: voiceHasRoute(),
       target: targetLabel(),
     })
@@ -4079,6 +4146,8 @@ function stopDeepgramMic() {
   _deepgramMicAttempt++
   clearInterval(_audioHeartbeatInterval)
   _audioHeartbeatInterval = null
+  _lastMicFrameTime = 0
+  _zeroPcmSince = null
   if (_deepgramWorklet) {
     try { _deepgramWorklet.port.onmessage = null; _deepgramWorklet.disconnect() } catch {}
     _deepgramWorklet = null
@@ -4089,6 +4158,9 @@ function stopDeepgramMic() {
   }
   if (_deepgramStream) {
     for (const track of _deepgramStream.getTracks()) {
+      track.onended = null
+      track.onmute = null
+      track.onunmute = null
       try { track.stop() } catch {}
     }
     _deepgramStream = null
@@ -4735,8 +4807,21 @@ export const __test = {
     _deepgramPcmPaused = false
     _dgUpstreamPaused = false
     _timedAudioSupported = false
+    if (!_lastMicFrameTime) _lastMicFrameTime = Date.now()
   },
-  sendAudioChunk(buffer) { return sendDeepgramAudioChunk(buffer) },
+  sendAudioChunk(buffer) {
+    _lastMicFrameTime = Date.now()
+    return sendDeepgramAudioChunk(buffer)
+  },
+  startDeepgramMic() { return startDeepgramMic() },
+  stopDeepgramMic() { stopDeepgramMic() },
+  setLastMicFrameTime(ts) { _lastMicFrameTime = ts },
+  setRecognizerStatus(status) { _deepgramRecognizerStatus = status },
+  setHealthLabel(label) { _voiceHealthLabel = label },
+  runLivenessWatchdog() { runVoiceLivenessWatchdog() },
+  workletMessage(data) { _deepgramWorklet?.port?.onmessage?.({ data }) },
+  healthLabel(now) { return deepgramHealthLabel(now) },
+  livenessStatus(now) { return voiceLivenessStatus(now) },
   statusLabel() { return voiceStatusLabel() },
   queueBacklogFrame(buffer) { _deepgramAudioBacklog.push(_speechEpoch, buffer) },
   backlogSnapshot() { return _deepgramAudioBacklog.snapshot() },
@@ -4760,6 +4845,8 @@ export const __test = {
     }
   },
   resetForVoiceTest() {
+    stopDeepgramMic()
+    stopVoiceLivenessWatchdog()
     _recording = false
     _backend = 'none'
     _state = 'edit'
@@ -4778,6 +4865,14 @@ export const __test = {
     _deepgramRecognizerRelay = null
     _deepgramRecognizerStatus = null
     _deepgramReadyEpoch = null
+    _deepgramHardFailure = null
+    _lastMicFrameTime = 0
+    _lastAudioChunkTime = 0
+    _zeroPcmSince = null
+    _voiceHealthLabel = ''
+    _lastStatusWord = null
+    _micAudible = false
+    _micLevel = 0
     _deepgramAudioBacklog.clear()
     resetDeepgramTextState()
     _voiceBoundaryTelemetry.messageSends = 0

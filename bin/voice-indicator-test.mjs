@@ -6,6 +6,7 @@ import {
   composeVoiceText,
   deliverVoiceComposition,
   partitionAtCursor,
+  pcmHasNonZeroSample,
   pcmInputLevel,
   voiceIndicatorState,
 } from '../src/voice-indicator.mjs'
@@ -28,11 +29,20 @@ assert.equal(voiceIndicatorState(true, 'holding speech; not sending'), 'buffered
 assert.equal(voiceIndicatorState(true, 'holding speech; not sending').length, 8)
 assert.equal(voiceIndicatorState(true, 'no mic input'), 'mic dead')
 assert.equal(voiceIndicatorState(true, 'mic failed — tap to retry'), 'mic dead')
+assert.equal(voiceIndicatorState(true, 'mic init failed — tap to retry'), 'mic dead')
+assert.equal(voiceIndicatorState(true, 'mic unavailable; tap to retry'), 'mic dead')
+assert.equal(voiceIndicatorState(true, 'mic denied — check permissions'), 'mic dead')
+assert.equal(voiceIndicatorState(true, 'no microphone found'), 'mic dead')
+assert.equal(voiceIndicatorState(true, 'microphone unavailable or busy'), 'mic dead')
+assert.equal(voiceIndicatorState(true, 'microphone unavailable'), 'mic dead')
 assert.equal(voiceIndicatorState(true, 'mic stopped; restarting'), 'mic dead')
 assert.equal(voiceIndicatorState(true, 'mic dead').length, 8)
 assert.equal(pcmInputLevel(new Int16Array(128).buffer), 0)
 assert.ok(pcmInputLevel(new Int16Array(128).fill(8192).buffer) > 0.9)
 assert.equal(pcmInputLevel(new ArrayBuffer(0)), 0)
+assert.equal(pcmHasNonZeroSample(new Int16Array(128).buffer), false)
+assert.equal(pcmHasNonZeroSample(new Int16Array([0, 0, -1, 0]).buffer), true)
+assert.equal(pcmHasNonZeroSample(new ArrayBuffer(0)), false)
 const detachedTextarea = { value: 'kept', isConnected: false }
 const detachedReceipt = deliverVoiceComposition(detachedTextarea, { left: '', interim: 'lost', right: '' }, () => { throw new Error('detached target must not be written') })
 assert.deepEqual(detachedReceipt, {
