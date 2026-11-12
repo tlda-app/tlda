@@ -467,6 +467,13 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     var isRevealSlide = root === addressed || (root === presentSlide && root.classList && (
       root.classList.contains('slide') || root.classList.contains('quarto-title-block') || root.classList.contains('footnotes')
     ));
+    if (isRevealSlide && root && typeof root.querySelectorAll === 'function') {
+      var lazyMedia = root.querySelectorAll('img[data-src], video[data-src], source[data-src], iframe[data-src]');
+      for (var lmi = 0; lmi < lazyMedia.length; lmi++) {
+        var lm = lazyMedia[lmi];
+        if (!lm.getAttribute('src') && lm.getAttribute('data-src')) lm.setAttribute('src', lm.getAttribute('data-src'));
+      }
+    }
     var blocks = [];
     // The default candidate set is the prose skeleton, and it is what every
     // deck walk gets: the walk passes no selector, so deck output is the same
@@ -1350,6 +1357,13 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       || document.querySelector('.reveal .slides section.present')
       || document.querySelector('.reveal .slides section');
     if (!slide) return Promise.reject(new Error('No active slide section to rasterize'));
+    if (typeof slide.querySelectorAll === 'function') {
+      var lazyEls = slide.querySelectorAll('img[data-src], video[data-src], source[data-src], iframe[data-src]');
+      for (var li = 0; li < lazyEls.length; li++) {
+        var le = lazyEls[li];
+        if (!le.getAttribute('src') && le.getAttribute('data-src')) le.setAttribute('src', le.getAttribute('data-src'));
+      }
+    }
     var authoredW = Math.max(1, Math.ceil(slide.offsetWidth || 1290));
     var w = Math.max(authoredW, Math.ceil(slide.scrollWidth || 0));
     var h = Math.max(1, Math.ceil(Math.max(slide.offsetHeight, slide.scrollHeight) || 1000));
@@ -1405,10 +1419,11 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           } catch (e) { /* a tainted canvas stays as drawn: blank */ }
         } else if (tag === 'IMG') {
           var data = orig.complete && orig.naturalWidth > 0 ? tldaImageDataUrl(orig) : null;
+          var imgUrl = orig.currentSrc || orig.src || (orig.getAttribute && (orig.getAttribute('src') || orig.getAttribute('data-src'))) || '';
           if (data) {
             copy.setAttribute('src', data);
             copy.removeAttribute('srcset');
-          } else if (orig.currentSrc || orig.src) {
+          } else if (imgUrl) {
             (function(c, u) {
               imageJobs.push(fetch(u).then(function(r) { return r.ok ? r.blob() : null; }).then(function(b) {
                 if (!b) return;
@@ -1420,7 +1435,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
                 c.setAttribute('alt', 'image not loaded: ' + (err && err.message ? err.message : 'fetch failed'));
                 c.setAttribute('style', (c.getAttribute('style') || '') + ';outline:2px dashed #888;');
               }));
-            })(copy, orig.currentSrc || orig.src);
+            })(copy, imgUrl);
           }
         } else if (tag === 'IFRAME' || tag === 'VIDEO' || tag === 'OBJECT' || tag === 'EMBED') {
           // An embedded document cannot be drawn into an image. Say so in
@@ -3432,12 +3447,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   function setSpeakerNotesShown(show) {
     ensureSpeakerNotesStyle();
     var next = show ? 'show' : 'hide';
-    if (document.documentElement.getAttribute('data-tlda-notes') === next) return;
+    var prev = document.documentElement.getAttribute('data-tlda-notes');
+    if (prev === next) return;
     document.documentElement.setAttribute('data-tlda-notes', next);
-    if (typeof Reveal !== 'undefined' && Reveal.isReady && Reveal.isReady()) {
-      reportDeckExtent();
-    } else {
-      maybeRepostDeckExtent();
+    if (prev !== null || deckHeightsSettled) {
+      if (typeof Reveal !== 'undefined' && Reveal.isReady && Reveal.isReady()) {
+        reportDeckExtent();
+      } else {
+        maybeRepostDeckExtent();
+      }
     }
   }
   if (deckMode) {
@@ -3770,8 +3788,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           }
           return;
         }
-        reportFragmentState(gotoData.requestId);
-        reportSlideHeight();
+        whenCurrentSlideImagesLoaded(10000, function() {
+          if (gotoSeq !== captureGotoSeq) return;
+          reportFragmentState(gotoData.requestId);
+          reportSlideHeight();
+        }, now || gotoTarget);
       }, 50);
     }
 
@@ -3938,9 +3959,36 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // wrong slide: a single-slide capture then waited on slide 1's pictures and
     // screenshotted slide 3 before its figure had loaded. A range from slide 1
     // hid it, because visiting slide 2 had already preloaded slide 3.
+    function promoteSlideLazyMedia(section) {
+      if (!section) return;
+      if (Reveal.loadSlide) Reveal.loadSlide(section);
+      if (typeof section.querySelectorAll !== 'function') return;
+      var media = section.querySelectorAll('img, video, source, iframe');
+      for (var mi = 0; mi < media.length; mi++) {
+        var el = media[mi];
+        var src = el.getAttribute('src');
+        var dataSrc = el.getAttribute('data-src');
+        if (!src && dataSrc) {
+          el.setAttribute('src', dataSrc);
+          src = dataSrc;
+        }
+        // In captureHold mode, Reveal's scroll-view visibility listener runs
+        // unloadSlide() on scroll events and reverts [data-lazy-loaded] elements
+        // back to data-src. Retain data-src and strip data-lazy-loaded so
+        // scrollSlideForCapture cannot unload figures before the screenshot.
+        if (captureHold && src) {
+          if (!dataSrc) el.setAttribute('data-src', src);
+          if (el.removeAttribute) el.removeAttribute('data-lazy-loaded');
+        }
+      }
+    }
+
     function whenCurrentSlideImagesLoaded(maxMs, done, target) {
       var section = target || (Reveal.getCurrentSlide && Reveal.getCurrentSlide());
-      var imgs = section ? Array.prototype.slice.call(section.querySelectorAll('img')) : [];
+      promoteSlideLazyMedia(section);
+      var imgs = section && typeof section.querySelectorAll === 'function'
+        ? Array.prototype.slice.call(section.querySelectorAll('img'))
+        : [];
       var pending = 0;
       var finished = false;
       var timer = null;
@@ -3951,6 +3999,16 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         done();
       }
       function one() { pending -= 1; if (pending <= 0) finish(); }
+      function settleDecoded(imgEl) {
+        if (captureHold && typeof imgEl.decode === 'function') {
+          var p = imgEl.decode();
+          if (p && typeof p.then === 'function') {
+            p.then(one, one);
+            return;
+          }
+        }
+        one();
+      }
       for (var i = 0; i < imgs.length; i++) {
         var img = imgs[i];
         if (!img.getAttribute('src') && img.getAttribute('data-src')) img.setAttribute('src', img.getAttribute('data-src'));
@@ -3958,10 +4016,18 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         // complete is terminal either way: loaded (naturalWidth > 0) or already
         // failed (naturalWidth 0). A failed image fired its error before any
         // listener could be attached, so waiting on it would run to the bound.
-        if (img.complete) continue;
+        if (img.complete) {
+          if (captureHold && img.naturalWidth > 0 && typeof img.decode === 'function') {
+            pending += 1;
+            settleDecoded(img);
+          }
+          continue;
+        }
         pending += 1;
-        img.addEventListener('load', one, { once: true });
-        img.addEventListener('error', one, { once: true });
+        (function(targetImg) {
+          targetImg.addEventListener('load', function() { settleDecoded(targetImg); }, { once: true });
+          targetImg.addEventListener('error', one, { once: true });
+        })(img);
       }
       if (pending <= 0) { finish(); return; }
       timer = setTimeout(finish, maxMs);
@@ -3975,7 +4041,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var last = Math.min(pages.length - 1, index + distance);
       for (var li = first; li <= last; li++) {
         var section = pages[li].querySelector('section');
-        if (section) Reveal.loadSlide(section);
+        if (section) promoteSlideLazyMedia(section);
       }
     }
 
@@ -4030,16 +4096,30 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         addressFragmentTarget(e.data);
         var avail = Reveal.availableFragments();
         if (avail && avail.next) {
+          var nextReqId = e.data.requestId;
           if (Reveal.nextFragment) Reveal.nextFragment(); else Reveal.next();
-          setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);
+          setTimeout(function() {
+            if (captureHold) {
+              whenCurrentSlideImagesLoaded(10000, function() { reportFragmentState(nextReqId); }, deckHeld && deckHeld.section);
+            } else {
+              reportFragmentState(nextReqId);
+            }
+          }, 50);
         }
       }
       if (e.data.type === 'tlda-fragment-prev') {
         addressFragmentTarget(e.data);
         var avail = Reveal.availableFragments();
         if (avail && avail.prev) {
+          var prevReqId = e.data.requestId;
           if (Reveal.prevFragment) Reveal.prevFragment(); else Reveal.prev();
-          setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);
+          setTimeout(function() {
+            if (captureHold) {
+              whenCurrentSlideImagesLoaded(10000, function() { reportFragmentState(prevReqId); }, deckHeld && deckHeld.section);
+            } else {
+              reportFragmentState(prevReqId);
+            }
+          }, 50);
         }
       }
       if (e.data.type === 'tlda-fragment-goto') {

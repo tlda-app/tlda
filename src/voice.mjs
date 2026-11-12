@@ -603,6 +603,8 @@ function voiceSpanEdit(span, left, interim) {
 // Active chat target
 let _activeTextarea = null
 let _activeTargetHandle = null
+let _activeTargetTargetsKey = ''
+let _activeTargetHasTargetsKey = false
 let _voiceDumping = false
 // The real field voice was routed to just before going to <nowhere>, captured so
 // the sink's second click can wipe its in-flight interim (left+right kept).
@@ -1717,8 +1719,22 @@ function terminalMark() {
   return svg
 }
 
+function targetHandleTargetsKey(targetHandle) {
+  const targets = targetHandle?.getSendTargets?.()
+  return Array.isArray(targets) ? targets.join('\u0000') : ''
+}
+
 export function setVoiceTarget(textarea, targetHandle) {
   _voiceDumping = false
+  const nextTargetsKey = targetHandleTargetsKey(targetHandle)
+  const nextHasTargetsKey = typeof targetHandle?.getSendTargets === 'function'
+  const sameTextareaTargetSwitch = Boolean(
+    textarea &&
+    textarea === _activeTextarea &&
+    _activeTargetHasTargetsKey &&
+    nextHasTargetsKey &&
+    nextTargetsKey !== _activeTargetTargetsKey
+  )
   // A textarea target and an accumulator are alternatives, never both: fillTextarea
   // and targetLabel both consult the accumulator FIRST, so leaving one set here
   // welded voice to it. setVoiceAccumulator already enforces this in the other
@@ -1729,18 +1745,26 @@ export function setVoiceTarget(textarea, targetHandle) {
   //
   // Pending interim words go into the target they were spoken into, so this runs
   // while that target, a voice note's accumulator included, still exists.
-  if (_accumulator || textarea !== _activeTextarea) showPendingTrickleWords()
+  if (_accumulator || textarea !== _activeTextarea || sameTextareaTargetSwitch) showPendingTrickleWords()
   _accumulator = null
-  if (textarea !== _activeTextarea) {
+  if (textarea !== _activeTextarea || sameTextareaTargetSwitch) {
     const wasRecording = _recording
-    vlog('setVoiceTarget: switching chat', { wasRecording, backend: _backend, wsOpen: _deepgramRelayConnected, hasMic: !!_deepgramStream })
+    vlog(sameTextareaTargetSwitch ? 'setVoiceTarget: switching recipient on active textarea' : 'setVoiceTarget: switching chat', {
+      wasRecording,
+      backend: _backend,
+      wsOpen: _deepgramRelayConnected,
+      hasMic: !!_deepgramStream,
+      ...(sameTextareaTargetSwitch ? { prevTargets: _activeTargetTargetsKey, nextTargets: nextTargetsKey } : {}),
+    })
     if (_backend === 'whisper-stream') flushWhisperBridge()
-    // Remove old listeners
-    if (_inputListeners && _activeTextarea) {
-      _activeTextarea.removeEventListener('input', _inputListeners.input)
-      _activeTextarea.removeEventListener('click', _inputListeners.click)
-      _activeTextarea.removeEventListener('keydown', _inputListeners.keydown, true)
-      _inputListeners = null
+    if (textarea !== _activeTextarea) {
+      // Remove old listeners
+      if (_inputListeners && _activeTextarea) {
+        _activeTextarea.removeEventListener('input', _inputListeners.input)
+        _activeTextarea.removeEventListener('click', _inputListeners.click)
+        _activeTextarea.removeEventListener('keydown', _inputListeners.keydown, true)
+        _inputListeners = null
+      }
     }
     _state = 'edit'
     advanceSpeechEpoch('retarget')
@@ -1756,7 +1780,7 @@ export function setVoiceTarget(textarea, targetHandle) {
       _editStopped = true
       _recognition.stop()
     }
-    if (textarea) {
+    if (textarea && textarea !== _activeTextarea) {
       const onEdit = (event) => { if (!_filling) enterEdit(event || 'unknown') }
       const onKeydown = (e) => {
         if (_filling) return
@@ -1772,6 +1796,8 @@ export function setVoiceTarget(textarea, targetHandle) {
   }
   _activeTextarea = textarea
   _activeTargetHandle = targetHandle || null
+  _activeTargetTargetsKey = nextTargetsKey
+  _activeTargetHasTargetsKey = nextHasTargetsKey
   // Prime the always-present transparent ring so the first record-start is a
   // colour-only transition, not a 0→2px geometry pop (see setTextareaGlow).
   if (textarea && !textarea.style.boxShadow) textarea.style.boxShadow = '0 0 0 2px transparent'
@@ -1783,9 +1809,18 @@ export function setVoiceTarget(textarea, targetHandle) {
 
 export function clearVoiceTarget(textarea) {
   if (_activeTextarea === textarea) {
+    showPendingTrickleWords({ allowDisconnectedTextarea: true })
+    if (_inputListeners && _activeTextarea) {
+      _activeTextarea.removeEventListener('input', _inputListeners.input)
+      _activeTextarea.removeEventListener('click', _inputListeners.click)
+      _activeTextarea.removeEventListener('keydown', _inputListeners.keydown, true)
+      _inputListeners = null
+    }
     _voiceDumping = false
     _activeTextarea = null
     _activeTargetHandle = null
+    _activeTargetTargetsKey = ''
+    _activeTargetHasTargetsKey = false
     // Keep recording; just refresh the HUD to the targetless label.
     if (_recording) showRecordingHud()
     emitVoiceTargetChange()
@@ -1835,6 +1870,9 @@ export function setVoiceAccumulator(sink) {
     _inputListeners = null
   }
   _activeTextarea = null
+  _activeTargetHandle = null
+  _activeTargetTargetsKey = ''
+  _activeTargetHasTargetsKey = false
   _state = 'edit'
   advanceSpeechEpoch('accumulator')
   _left = _interim = _right = ''
@@ -2035,6 +2073,8 @@ export function enterVoiceSink() {
   }
   _activeTextarea = null
   _activeTargetHandle = null
+  _activeTargetTargetsKey = ''
+  _activeTargetHasTargetsKey = false
   _accumulator = null
   _voiceDumping = true
   _state = 'edit'
@@ -2112,7 +2152,7 @@ function applyEditToTextarea(ta, { from, to, insert }) {
   return { beforeLength: before.length, afterLength: next.length }
 }
 
-function fillTextarea(text) {
+function fillTextarea(text, { allowDisconnectedTextarea = false } = {}) {
   maybeMarkFirstInterim(_left + _interim)
   const sinkIsAccumulator = !!_accumulator
   const ta = _activeTextarea
@@ -2167,7 +2207,7 @@ function fillTextarea(text) {
     _accumulator.applyEdit(edit.from, edit.to, edit.insert)
     return
   }
-  if (!ta.isConnected) {
+  if (!ta.isConnected && !allowDisconnectedTextarea) {
     vlog('transcript not written', { target: targetLabel(), reason: 'textarea disconnected' })
     clearVoiceTarget(ta)
     return
@@ -2187,7 +2227,7 @@ function fillTextarea(text) {
     })
   }
 
-  if (!ta.isConnected && _activeTextarea === ta) clearVoiceTarget(ta)
+  if (!ta.isConnected && !allowDisconnectedTextarea && _activeTextarea === ta) clearVoiceTarget(ta)
 }
 
 function formatMissingnessSeconds(ms) {
@@ -2872,13 +2912,13 @@ function _dgTrickleFlush() {
 // trickle. _dgTrickleFlush only cancels the timer, so at a send, a stop or a
 // retarget the words not yet trickled in were never shown and never sent: Enter on
 // a backstop submitted a truncated interim.
-function showPendingTrickleWords() {
+function showPendingTrickleWords(options = undefined) {
   if (_backend !== 'deepgram' || _state !== 'speech') return
   if (_dgTrickleShown >= _dgTrickleWords.length) return
   _dgTrickleFlush()
   _dgTrickleShown = _dgTrickleWords.length
   _interim = postProcessTranscript(_dgTrickleWords.join(' '))
-  fillTextarea(_left + (_interim ? ' ' + _interim : '') + _right)
+  fillTextarea(_left + (_interim ? ' ' + _interim : '') + _right, options)
 }
 
 // Drop the leading words of an interim that merely restate what the previous
@@ -3141,7 +3181,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     // those in an entire log against ordinary is_final crossings being the common case,
     // so keying on it would fix the observed instance and miss the general one.
     const isCarriedTail = msg.type === 'transcript' && !!msg.text && !!msg.is_final &&
-      _dgIgnoreUntilUtteranceEnd && msg.epoch === _speechEpoch - 1
+      _dgIgnoreUntilUtteranceEnd && !!_dgIgnoredSubmittedText && msg.epoch === _speechEpoch - 1
     if (isCarriedTail) {
       vlog('carried tail accepted (previous epoch, send boundary)', {
         msgEpoch: msg.epoch, speechEpoch: _speechEpoch,
@@ -4660,6 +4700,11 @@ export { sendCurrentText, stopRecording }
 // --- State queries ---
 
 export function isRecording() { return _recording }
+export function getActiveVoiceTextarea() { return _activeTextarea }
+export function isVoiceAccumulatorActive() { return Boolean(_accumulator) }
+export function hasActiveVoiceTarget() {
+  return Boolean((_activeTextarea && _activeTextarea.isConnected !== false) || _accumulator || _voiceDumping)
+}
 export function getTranscript() {
   if (_accumulator) return _left + _interim
   return _activeTextarea ? _activeTextarea.value : ''
@@ -4708,6 +4753,10 @@ export const __test = {
       right: _right,
       spanOpen: !!_span,
       submittedCarryArmed: !!_dgCarriedSubmittedText,
+      activeTextarea: _activeTextarea,
+      activeTargetTargets: activeSendTargets(),
+      targetLabel: targetLabel(),
+      hasRoute: voiceHasRoute(),
     }
   },
   resetForVoiceTest() {
@@ -4718,6 +4767,8 @@ export const __test = {
     _span = null
     _activeTextarea = null
     _activeTargetHandle = null
+    _activeTargetTargetsKey = ''
+    _activeTargetHasTargetsKey = false
     _accumulator = null
     _voiceDumping = false
     _speechEpoch = 0

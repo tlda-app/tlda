@@ -17,9 +17,9 @@
  * field at all when unpinned — decided at the call site, not here).
  */
 import { stopEventPropagation } from 'tldraw'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 // @ts-ignore — vanilla JS module
-import { setVoiceTarget, clearVoiceTarget, completeMessageSend, submitWhenVoiceFinal, isRecording, onRecordingChange } from '../voice.mjs'
+import { setVoiceTarget, clearVoiceTarget, completeMessageSend, submitWhenVoiceFinal, isRecording, onRecordingChange, getActiveVoiceTextarea, hasActiveVoiceTarget, isVoiceAccumulatorActive } from '../voice.mjs'
 import { getComposerDraft, saveComposerDraft, flushComposerDraft, clearComposerDraft } from '../stores/composerDraftStore'
 
 type DispatchedComposerSend = {
@@ -105,7 +105,7 @@ export function ComposerField({
   const localRef = useRef<HTMLTextAreaElement>(null)
   const inputRef = externalRef ?? localRef
   const draggingWithinField = useRef(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const textarea = inputRef.current
     return () => { if (textarea) clearVoiceTarget(textarea) }
   }, [inputRef])
@@ -155,16 +155,20 @@ export function ComposerField({
     ? (submittedText) => submitAlternateRef.current(submittedText)
     : undefined
   if (voiceTargetSnapshotRef) {
-    voiceTargetSnapshotRef.current = () => ({
-      sendTargets: [...voiceTargetRef.current.sendTargets],
-      agentNames: { ...voiceTargetRef.current.agentNames },
-      getSendTargets() { return this.sendTargets },
-      getAgentNames() { return this.agentNames },
-      ...(voiceKind === 'terminal' ? { getTargetKind: () => 'terminal' as const } : {}),
-      submitCurrent(submittedText) { return submitCurrentRef.current(submittedText) },
-      ...(onAlternateSend ? { submitAlternate(submittedText?: string) { return submitAlternateRef.current(submittedText) } } : {}),
-    })
+    voiceTargetSnapshotRef.current = () => voiceTargetRef.current
   }
+  const sendTargetsKey = sendTargets.join('\u0000')
+  useEffect(() => {
+    const ta = inputRef.current
+    if (!ta) return
+    if (getActiveVoiceTextarea?.() === ta) {
+      setVoiceTarget(ta, voiceTargetRef.current)
+      return
+    }
+    if (voiceKind === 'chat' && (recording || isRecording()) && !hasActiveVoiceTarget?.() && !isVoiceAccumulatorActive?.()) {
+      setVoiceTarget(ta, voiceTargetRef.current)
+    }
+  }, [voiceKind, recording, sendTargetsKey, agentNames, inputRef])
 
   /** Persist what is in the field right now. Called from every path that changes
    *  `.value`, including the ones that bypass the input event (Escape, history). */

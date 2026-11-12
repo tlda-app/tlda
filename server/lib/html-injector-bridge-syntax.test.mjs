@@ -244,3 +244,210 @@ test('a path-only standalone MathJax equation beside a figure is measured as fig
   assert.equal(intrinsic.pathCount, 1)
   assert.equal(intrinsic.measurement.figureFragmentText.length, 0)
 })
+
+test('captureHold tlda-fragment-goto re-promotes data-src images unloaded by Reveal scroll-view and awaits load/decode before tlda-fragment-state', async () => {
+  const html = injectSlidesBridge(
+    '<!doctype html><html><head></head><body class="reveal-viewport"><div class="reveal"><div class="slides"><div class="scroll-page"><section class="slide present" id="s0"><h2>Slide 0</h2></section></div><div class="scroll-page"><section class="slide" id="s1"><h2>Slide 1</h2><img id="lazy-svg" src="fig.svg" data-lazy-loaded=""></section></div></div></div></body></html>',
+  )
+  const dom = new JSDOM(html, {
+    url: 'https://tlda.test/docs/demo/deck.html?_tldaDeck=1&_tldaCapture=1&_tldaShape=shape:capture#/1',
+    runScripts: 'dangerously',
+  })
+  try {
+    const { window } = dom
+    const doc = window.document
+    const s0 = doc.getElementById('s0')
+    const s1 = doc.getElementById('s1')
+    const img = doc.getElementById('lazy-svg')
+    let currentSlide = s1
+
+    // Simulate Reveal scroll-view: when scrollSlideForCapture scrolls the viewport,
+    // Reveal's scroll listener calls unloadSlide() on any image that still carries data-lazy-loaded,
+    // moving src -> data-src and removing src.
+    const simulateRevealScrollUnload = () => {
+      for (const el of doc.querySelectorAll('img[data-lazy-loaded]')) {
+        const src = el.getAttribute('src')
+        if (src) {
+          el.setAttribute('data-src', src)
+          el.removeAttribute('src')
+        }
+      }
+    }
+
+    let loadCompleted = false
+    let decodeResolved = false
+    let resolveDecode
+    Object.defineProperty(img, 'complete', {
+      configurable: true,
+      get: () => loadCompleted,
+    })
+    Object.defineProperty(img, 'naturalWidth', {
+      configurable: true,
+      get: () => (loadCompleted ? 800 : 0),
+    })
+    img.decode = () => new Promise(resolve => {
+      resolveDecode = () => {
+        decodeResolved = true
+        resolve()
+      }
+    })
+
+    // Override scrollIntoView on the scroll-page / section to trigger Reveal's scroll-view unload
+    for (const el of [s1, s1.parentElement]) {
+      el.scrollIntoView = () => {
+        simulateRevealScrollUnload()
+      }
+    }
+
+    const posted = []
+    Object.defineProperty(window, 'parent', {
+      configurable: true,
+      value: {
+        postMessage: msg => posted.push(msg),
+      },
+    })
+
+    window.Reveal = {
+      isReady: () => true,
+      isScrollView: () => true,
+      setCurrentScrollPage: () => {},
+      configure: () => {},
+      on: () => {},
+      getCurrentSlide: () => currentSlide,
+      getSlides: () => [s0, s1],
+      getIndices: slide => (slide === s0 ? { h: 0, v: 0, f: -1 } : { h: 1, v: 0, f: -1 }),
+      getSlide: h => (h === 0 ? s0 : s1),
+      loadSlide: () => {},
+      slide: h => {
+        currentSlide = h === 0 ? s0 : s1
+        s0.classList.toggle('present', h === 0)
+        s1.classList.toggle('present', h === 1)
+      },
+      navigateFragment: () => {},
+      availableFragments: () => ({ prev: false, next: false }),
+      getConfig: () => ({ view: 'scroll', width: 1050, height: 700 }),
+      getScale: () => 1,
+    }
+
+    // Wait for init() retry (100ms) to see window.Reveal.isReady() and bind the message handler
+    await new Promise(resolve => setTimeout(resolve, 130))
+
+    // Dispatch tlda-fragment-goto for slide 1
+    window.dispatchEvent(new window.MessageEvent('message', {
+      data: {
+        type: 'tlda-fragment-goto',
+        indexh: 1,
+        indexv: 0,
+        current: 0,
+        requestId: 'req-lazy-svg-1',
+      },
+    }))
+
+    // Wait for scrollSlideForCapture (50ms) + applyCaptureFragmentGoto (50ms) -> whenCurrentSlideImagesLoaded
+    await new Promise(resolve => setTimeout(resolve, 140))
+
+    // Even though scrollIntoView unloaded [data-lazy-loaded] back to data-src,
+    // promoteSlideLazyMedia after scrollSlideForCapture must have restored src='fig.svg'
+    // and removed data-lazy-loaded so further scroll events cannot unload it again.
+    assert.equal(img.getAttribute('src'), 'fig.svg')
+    assert.equal(img.hasAttribute('data-lazy-loaded'), false)
+
+    // And tlda-fragment-state for req-lazy-svg-1 must NOT have fired yet because the image has not loaded/decoded!
+    assert.equal(
+      posted.some(m => m && m.type === 'tlda-fragment-state' && m.requestId === 'req-lazy-svg-1'),
+      false,
+      'must not report tlda-fragment-state before promoted lazy image finishes loading and decoding',
+    )
+
+    // Now fire image load; still waiting on decode()
+    loadCompleted = true
+    img.dispatchEvent(new window.Event('load'))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(decodeResolved, false)
+    assert.equal(
+      posted.some(m => m && m.type === 'tlda-fragment-state' && m.requestId === 'req-lazy-svg-1'),
+      false,
+      'must wait for img.decode() after load before reporting tlda-fragment-state',
+    )
+
+    // Resolve decode() -> tlda-fragment-state should now be posted
+    resolveDecode()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(
+      posted.some(m => m && m.type === 'tlda-fragment-state' && m.requestId === 'req-lazy-svg-1'),
+      true,
+      'must report tlda-fragment-state once promoted image loads and decodes',
+    )
+  } finally {
+    dom.window.close()
+  }
+})
+
+test('when Reveal is already ready at script evaluation, tlda-deck-extent waits for init() so tlda-slide-goto listener is bound', async () => {
+  const preReadyScript = `<script>
+    window.postedMessages = [];
+    window.parent = { postMessage: function(msg) { window.postedMessages.push(msg); } };
+    window.Reveal = {
+      isReady: function() { return true; },
+      isScrollView: function() { return true; },
+      setCurrentScrollPage: function() { window.scrollPageSetCount = (window.scrollPageSetCount || 0) + 1; },
+      configure: function() {},
+      on: function() {},
+      getCurrentSlide: function() { return document.getElementById('s0'); },
+      getSlides: function() { return [document.getElementById('s0'), document.getElementById('s1')]; },
+      getIndices: function(slide) { return slide && slide.id === 's1' ? { h: 1, v: 0, f: -1 } : { h: 0, v: 0, f: -1 }; },
+      getSlide: function(h) { return document.getElementById(h === 1 ? 's1' : 's0'); },
+      loadSlide: function() {},
+      slide: function() {},
+      navigateFragment: function() {},
+      availableFragments: function() { return { prev: false, next: false }; },
+      getConfig: function() { return { view: 'scroll', width: 1050, height: 700 }; },
+      getScale: function() { return 1; }
+    };
+  </script>`
+  const html = injectSlidesBridge(
+    `<!doctype html><html><head>${preReadyScript}</head><body class="reveal-viewport"><div class="reveal"><div class="slides"><div class="scroll-page"><section class="slide present" id="s0"><h2>Slide 0</h2></section></div><div class="scroll-page"><section class="slide" id="s1"><h2>Slide 1</h2></section></div></div></div></body></html>`,
+  )
+  const dom = new JSDOM(html, {
+    url: 'https://tlda.test/docs/demo/deck.html?_tldaDeck=1&_tldaCapture=1&_tldaShape=shape:capture',
+    runScripts: 'dangerously',
+  })
+  try {
+    const { window } = dom
+    // Immediately after synchronous script evaluation (t = 0ms), data-tlda-notes="hide" is set
+    // by setSpeakerNotesShown(false), but tlda-deck-extent must NOT have been posted yet because
+    // init() has not run (setTimeout(init, 50)) and tlda-slide-goto listener is not bound yet.
+    assert.equal(window.document.documentElement.getAttribute('data-tlda-notes'), 'hide')
+    assert.equal(
+      window.postedMessages.some(m => m && m.type === 'tlda-deck-extent'),
+      false,
+      'setSpeakerNotesShown(false) at parse time must not post tlda-deck-extent before init() binds message listeners',
+    )
+
+    // Once init() runs at t = 50ms, tlda-deck-extent is posted AND tlda-slide-goto is handled immediately.
+    await new Promise(resolve => setTimeout(resolve, 75))
+    assert.equal(
+      window.postedMessages.some(m => m && m.type === 'tlda-deck-extent'),
+      true,
+      'init() announceDeck() must post tlda-deck-extent',
+    )
+
+    window.dispatchEvent(new window.MessageEvent('message', {
+      data: {
+        type: 'tlda-slide-goto',
+        indexh: 1,
+        indexv: 0,
+        scrollIntoView: true,
+        requestId: 'linearize-nav-1',
+      },
+    }))
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(
+      window.postedMessages.some(m => m && m.type === 'tlda-fragment-state' && m.requestId === 'linearize-nav-1'),
+      true,
+      'tlda-slide-goto sent right after tlda-deck-extent must be handled by init() message listener',
+    )
+  } finally {
+    dom.window.close()
+  }
+})

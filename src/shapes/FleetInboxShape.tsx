@@ -1231,6 +1231,7 @@ function ConversationView({ thread, myName }: { thread: Thread; myName: string }
   )
   return (
     <StandaloneChatPanel
+      key={thread.partnerId}
       className="fleet-inbox-conv-panel"
       filter={filter}
       panelKey={`inbox:${thread.partnerId}`}
