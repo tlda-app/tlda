@@ -66,6 +66,15 @@ export class ObservedClientWebSocketAdapter extends ClientWebSocketAdapter {
     })
   }
 
+  sendMessage(msg) {
+    // ClientWebSocketAdapter checks connectionStatus === 'online', which stays
+    // true after the native WebSocket enters CLOSING or CLOSED until its delayed
+    // close event fires _handleDisconnect. Guard readyState so a 5s ping or
+    // outgoing push in that window never calls _ws.send() on a closing socket.
+    if (this._ws && this._ws.readyState !== (globalThis.WebSocket?.OPEN ?? 1)) return
+    return super.sendMessage(msg)
+  }
+
   close() {
     this._closingByOwner = true
     return super.close()

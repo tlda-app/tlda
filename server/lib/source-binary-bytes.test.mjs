@@ -14,8 +14,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { sourceBinaryContentType } from '../routes/projects.mjs'
-import { readSourceFileAsync, readSourceFileBytesAsync, setProjectPathOverride } from './project-store.mjs'
+import projectsRouter, { sourceBinaryContentType } from '../routes/projects.mjs'
+import { closeProjectStore, createProject, initProjectStore, readSourceFileAsync, readSourceFileBytesAsync, setProjectPathOverride, sourceLifecycleStore } from './project-store.mjs'
 
 // Bytes no UTF-8 decoder can round-trip: a PDF header, a lone 0x80
 // continuation byte, 0xFF 0xFE, and a NUL.
@@ -112,4 +112,72 @@ test('the route serves binary bytes from accepted source before disk', () => {
 
   // The revision branch keeps its existing behaviour.
   assert.match(branch, /!req\.query\.revision/)
+})
+
+test('GET /:name/source/:file?revision= serves accepted revisions from sourceLifecycleStore before asking a source daemon', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'source-revision-route-'))
+  await initProjectStore(join(dir, 'projects'))
+  t.after(async () => {
+    await closeProjectStore()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  createProject({ name: 'classroom-workflow-check', mainFile: 'decks/conditioning-nov12.qmd', format: 'slides' })
+  const lifecycle = await sourceLifecycleStore('classroom-workflow-check')
+  const gitStore = await lifecycle.gitRepository()
+  const acceptedRev = await gitStore.acceptRevision({
+    project: 'classroom-workflow-check',
+    files: [{ path: 'decks/conditioning-nov12.qmd', content: '---\ntitle: "Ordinary Sampling"\n---\n\nAccepted room revision.\n' }],
+  })
+
+  const layer = projectsRouter.stack.find(l => l.route?.path === '/:name/source/:file' && l.route?.methods?.get)
+  assert.ok(layer, 'GET /:name/source/:file route exists')
+  const handler = layer.route.stack.at(-1).handle
+
+  async function invoke(queryRevision, sendProjectSourceDaemon) {
+    const headers = {}
+    let statusCode = 200
+    let body = null
+    const req = {
+      params: { name: 'classroom-workflow-check', file: 'decks/conditioning-nov12.qmd' },
+      query: queryRevision ? { revision: queryRevision } : {},
+      app: { locals: { sendProjectSourceDaemon } },
+    }
+    const res = {
+      status(code) { statusCode = code; return this },
+      set(k, v) { headers[k] = v; return this },
+      json(payload) { body = payload; return this },
+      send(payload) { body = Buffer.isBuffer(payload) ? payload.toString('utf8') : payload; return this },
+    }
+    await handler(req, res)
+    return { statusCode, headers, body }
+  }
+
+  let daemonCalls = 0
+  const fromAccepted = await invoke(acceptedRev, async () => {
+    daemonCalls++
+    throw new Error('checkout has not mirrored acceptedRev yet')
+  })
+  assert.equal(fromAccepted.statusCode, 200)
+  assert.equal(daemonCalls, 0, 'accepted revision is served from sourceLifecycleStore without calling sendProjectSourceDaemon')
+  assert.equal(fromAccepted.headers['X-TLDA-Source-Revision'], acceptedRev)
+  assert.equal(fromAccepted.headers['Content-Type'], 'text/plain; charset=utf-8')
+  assert.equal(fromAccepted.body, '---\ntitle: "Ordinary Sampling"\n---\n\nAccepted room revision.\n')
+
+  const unmirroredCheckoutRev = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'
+  const fromDaemon = await invoke(unmirroredCheckoutRev, async (project, op, params) => {
+    daemonCalls++
+    assert.equal(project, 'classroom-workflow-check')
+    assert.equal(op, 'project-git-remote')
+    assert.deepEqual(params, {
+      operation: 'read-file',
+      revision: unmirroredCheckoutRev,
+      file: 'decks/conditioning-nov12.qmd',
+    })
+    return { revision: unmirroredCheckoutRev, content: 'Checkout-only commit content.\n' }
+  })
+  assert.equal(fromDaemon.statusCode, 200)
+  assert.equal(daemonCalls, 1, 'unknown revision falls back to sendProjectSourceDaemon')
+  assert.equal(fromDaemon.headers['X-TLDA-Source-Revision'], unmirroredCheckoutRev)
+  assert.equal(fromDaemon.body, 'Checkout-only commit content.\n')
 })

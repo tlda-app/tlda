@@ -18,8 +18,13 @@ globalThis.document ??= Object.assign(new Target(), { hidden: false, visibilityS
 const sockets = []
 class FakeWS extends Target {
   static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3
-  constructor(url) { super(); this.url = url; this.readyState = 0; sockets.push(this) }
-  send() {}
+  constructor(url) { super(); this.url = url; this.readyState = 0; this.sent = []; sockets.push(this) }
+  send(data) {
+    if (this.readyState !== FakeWS.OPEN) {
+      throw new Error('WebSocket is already in CLOSING or CLOSED state.')
+    }
+    this.sent.push(data)
+  }
   open() { this.readyState = 1; this.dispatch('open') }
   serverClose(code, reason) { this.readyState = 3; this.dispatch('close', { code, reason, wasClean: false }) }
   close(code = 1000, reason = '') { if (this.readyState === 3) return; this.readyState = 3; this.dispatch('close', { code, reason, wasClean: true }) }
@@ -98,4 +103,32 @@ test('regression: a replaced socket closing late, after its replacement opened, 
   replacement.serverClose(1001, 'going away')
   const close = rows.at(-1)
   assert.deepEqual([close.transition, close.code, close.openForMs, close.closesInOutage], ['close', 1001, 4000, 1])
+})
+
+test('regression: sendMessage does not call _ws.send while socket is CLOSING or CLOSED before onclose fires', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] })
+  const start = sockets.length
+  const connect = observedSyncConnect('https://h.example/sync/doc-z', {
+    room: 'doc-z', createTracker: (kind, o) => createSocketTransitionTracker(kind, { ...o, emit() {} }),
+  })
+  const adapter = connect({ sessionId: 'TAB', storeId: 'S3' })
+  t.after(() => { if (!adapter.isDisposed) adapter.close() })
+  for (let i = 0; i < 5 && sockets.length === start; i++) { await Promise.resolve(); t.mock.timers.tick(0) }
+  const ws = sockets[start]
+  ws.open()
+  assert.equal(adapter.connectionStatus, 'online')
+
+  adapter.sendMessage({ type: 'ping' })
+  assert.equal(ws.sent.length, 1, 'OPEN socket sends messages normally')
+
+  // Browser transitions native WebSocket to CLOSING (2) or CLOSED (3) before
+  // dispatching the close event that updates adapter.connectionStatus.
+  ws.readyState = FakeWS.CLOSING
+  assert.equal(adapter.connectionStatus, 'online')
+  assert.doesNotThrow(() => adapter.sendMessage({ type: 'ping' }))
+  assert.equal(ws.sent.length, 1, 'CLOSING socket does not call _ws.send')
+
+  ws.readyState = FakeWS.CLOSED
+  assert.doesNotThrow(() => adapter.sendMessage({ type: 'ping' }))
+  assert.equal(ws.sent.length, 1, 'CLOSED socket does not call _ws.send')
 })

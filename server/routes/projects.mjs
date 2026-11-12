@@ -1641,11 +1641,17 @@ router.get('/:name/source/:file', requireRead, async (req, res) => {
       return res.send(bytes)
     }
     if (req.query.revision) {
+      const revision = String(req.query.revision)
+      const accepted = await (await sourceLifecycleStore(req.params.name)).readRevisionFile(revision, req.params.file)
+      if (accepted !== null && accepted !== undefined) {
+        res.set('X-TLDA-Source-Revision', revision)
+        return res.set('Content-Type', 'text/plain; charset=utf-8').send(accepted)
+      }
       const send = req.app?.locals?.sendProjectSourceDaemon
       if (!send) return res.status(503).json({ error: 'project source daemon routing is not configured' })
       const result = await send(req.params.name, 'project-git-remote', {
         operation: 'read-file',
-        revision: String(req.query.revision),
+        revision,
         file: req.params.file,
       })
       res.set('X-TLDA-Source-Revision', result.revision)
