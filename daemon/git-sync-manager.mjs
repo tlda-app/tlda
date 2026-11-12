@@ -528,6 +528,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // source-owner seed. Give both the full-history budget and one pack thread.
     const fullHistory = preserveRemote || pushKind === 'prime'
     const timeout = fullHistory ? 900000 : 180000
+    const oneShotUrl = projectRemoteUrl(project, serverOverride, tokenOverride)
+    let pushStarted = false
     let outcome = 'error'
     let errorText = null
     recordSourceTiming('source-link-seed-push', { phase: 'start', project, revision, ref, pushKind, startedAt })
@@ -538,10 +540,10 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       if (tokenOverride === undefined && !preserveRemote) {
         await configureProjectRemote(project, repositoryDir, serverOverride)
       }
-      const oneShotUrl = projectRemoteUrl(project, serverOverride, tokenOverride)
       const pushArgs = fullHistory
         ? ['-c', 'pack.threads=1', 'push', oneShotUrl, `${revision}:${ref}`]
         : ['push', oneShotUrl, `${revision}:${ref}`]
+      pushStarted = true
       await execFile('git', pushArgs, sourceOperationGitOptions(oneShotUrl, 'relink', teaching, {
         cwd: repositoryDir,
         encoding: 'utf8',
@@ -553,6 +555,26 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       const detail = redactUrlCredentials(error?.message || String(error))
       errorText = `${project}: ${pushKind} history seed push failed at ${new Date().toISOString()} after ${Math.round(performance.now() - startedMono)}ms `
         + `(limit ${timeout}ms; killed ${error?.killed === true}; signal ${error?.signal ?? 'none'}; code ${error?.code ?? 'none'}). ${detail}`
+      // A killed client can leave the immutable seed on the server. Read that
+      // effect once; do not replay the push or treat a transport timeout as a
+      // server refusal. A normal Git rejection remains a rejection. Adoption
+      // still requires the server handler's separate confirmation afterward.
+      if (pushStarted && (error?.killed || error?.signal || error?.outcomeUnknown || error?.code === 'ETIMEDOUT')) {
+        try {
+          const { stdout } = await execFile('git', ['ls-remote', '--refs', '--exit-code', oneShotUrl, ref], {
+            cwd: repositoryDir, encoding: 'utf8', timeout: 15000,
+          })
+          const entries = stdout.trim().split(/\r?\n/).filter(Boolean)
+          if (entries.length !== 1 || entries[0] !== `${revision}\t${ref}`) {
+            throw new Error(`remote did not name ${revision} at ${ref}`)
+          }
+          outcome = 'confirmed-after-error'
+          recordSourceTiming('source-link-seed-confirmation', { project, revision, ref, pushKind, observedAt: new Date().toISOString(), outcome })
+          return { project, ref, revision }
+        } catch (confirmationError) {
+          errorText += ` Remote seed confirmation failed: ${redactUrlCredentials(confirmationError?.message || String(confirmationError))}`
+        }
+      }
       if (error && typeof error === 'object') error.message = errorText
       throw error
     } finally {

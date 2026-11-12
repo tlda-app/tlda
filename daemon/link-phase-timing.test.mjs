@@ -213,3 +213,62 @@ test('a killed prime reports its deadline and child outcome to the caller', asyn
     return true
   })
 })
+
+test('a killed seed push continues only after the exact remote ref is read back', async () => {
+  const ref = `refs/tlda/history-seeds/component/${prime}`
+  const { rows, log } = capture()
+  const calls = []
+  const manager = createGitSyncManager({
+    bindingsFile: '/unused-component-bindings.json', daemonId: 'component', server: 'https://example.test', log,
+    execFile: async (_file, args, options) => {
+      calls.push(args)
+      assert.doesNotMatch(args.join(' '), /one-shot-secret/)
+      if (args.includes('push')) throw Object.assign(new Error('client deadline'), { killed: true, signal: 'SIGTERM' })
+      assert.equal(args[0], 'ls-remote')
+      assert.equal(args.at(-1), ref)
+      assert.equal(options.timeout, 15000)
+      assert.ok(Object.values(options.env).some(value => String(value).startsWith('Authorization: Basic ')))
+      return { stdout: `${prime}\t${ref}\n`, stderr: '' }
+    },
+  })
+  assert.deepEqual(await manager.pushHistorySeed('component', '/unused', prime, null, 'one-shot-secret', false, 'prime'), { project: 'component', revision: prime, ref })
+  assert.equal(calls.filter(args => args.includes('push')).length, 1, 'the uncertain push is not replayed')
+  assert.equal(rows.at(-1).outcome, 'confirmed-after-error')
+  assert.match(rows.at(-1).error, /client deadline/)
+  assert.doesNotMatch(JSON.stringify(rows), /one-shot-secret|Authorization/)
+})
+
+test('absent, different, and unreadable remote seeds keep a killed push failed', async () => {
+  const ref = `refs/tlda/history-seeds/component/${prime}`
+  for (const readback of ['', `${head}\t${ref}\n`, `${prime}\trefs/other\n`, new Error('readback unavailable')]) {
+    const failure = Object.assign(new Error('client deadline'), { killed: true, signal: 'SIGTERM' })
+    let pushes = 0
+    const manager = createGitSyncManager({
+      bindingsFile: '/unused-component-bindings.json', daemonId: 'component', server: 'https://example.test', log: quiet,
+      execFile: async (_file, args) => {
+        if (args.includes('push')) { pushes++; throw failure }
+        if (readback instanceof Error) throw readback
+        return { stdout: readback, stderr: '' }
+      },
+    })
+    await assert.rejects(manager.pushHistorySeed('component', '/unused', prime, null, 'one-shot-secret', false, 'prime'), error => {
+      assert.equal(error, failure)
+      assert.match(error.message, /Remote seed confirmation failed:/)
+      return true
+    })
+    assert.equal(pushes, 1)
+  }
+})
+
+test('a definitive seed push rejection is not replaced by an older remote ref', async () => {
+  const calls = []
+  const manager = createGitSyncManager({
+    bindingsFile: '/unused-component-bindings.json', daemonId: 'component', server: 'https://example.test', log: quiet,
+    execFile: async (_file, args) => {
+      calls.push(args)
+      throw Object.assign(new Error('source operation refused'), { code: 128 })
+    },
+  })
+  await assert.rejects(manager.pushHistorySeed('component', '/unused', prime, null, 'one-shot-secret', false, 'prime'), /source operation refused/)
+  assert.equal(calls.length, 1)
+})
