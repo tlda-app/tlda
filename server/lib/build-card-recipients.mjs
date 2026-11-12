@@ -18,6 +18,7 @@
 // renamed app-ops and the name went to a different agent, so everything
 // addressed to "app-pm" reached a PM.
 export const APP_LANE_LABEL = 'on-call'
+export const APP_LANE_ADDRESS = 'on-call & !human & !bot'
 
 //
 // A person's save is not theirs to hear about either: guidance, app section,

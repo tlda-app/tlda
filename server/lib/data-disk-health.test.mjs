@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, rm, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import express from 'express'
+import { APP_LANE_ADDRESS } from './build-card-recipients.mjs'
 import { createDataDiskHealth, diskHealthConfig } from './data-disk-health.mjs'
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 import { FleetStoreClient } from './fleet-store-client.mjs'
@@ -25,7 +26,7 @@ function fixture({ enabled = true, failSend = false, nobodyOnCall = false, state
     sendChat: async payload => {
       sent.push(payload)
       if (failSend) throw new Error('unconfirmed insert')
-      if (nobodyOnCall) throw new Error('No recipients matched: "on-call"')
+      if (nobodyOnCall) throw new Error(`No recipients matched: "${APP_LANE_ADDRESS}"`)
     },
   })
   return { monitor, sent, paths, errors, statePath, free: n => { free = n }, fail: b => { fail = b } }
@@ -67,7 +68,7 @@ test('crossings deduplicate independently and rearm only above each threshold', 
   assert.equal(f.sent.length, 2)
   for (const free of [6e9, 4e9, 11e9, 4e9]) { f.free(free); await f.monitor.check() }
   assert.deepEqual(f.sent.map(p => p.metadata.thresholdBytes), [10e9, 5e9, 5e9, 10e9, 5e9])
-  assert.ok(f.sent.every(p => p.from === 'fleet:tlda' && p.to === 'on-call'), 'one message to the on-call label, not a name')
+  assert.ok(f.sent.every(p => p.from === 'fleet:tlda' && p.to === APP_LANE_ADDRESS), 'one message to the on-call label, excluding humans and bots')
 })
 
 test('with nobody on call the crossing is latched and shown, not reported as sent', async () => {

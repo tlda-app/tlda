@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
-import { buildCardRecipients, createUnattributedNotice, projectAgentIds, workingAgentIdsFromStore } from './build-card-recipients.mjs'
+import { parseFilter } from '../../shared/fleet-labels.mjs'
+import { APP_LANE_ADDRESS, buildCardRecipients, createUnattributedNotice, projectAgentIds, workingAgentIdsFromStore } from './build-card-recipients.mjs'
+import { FleetStore } from './fleet-store.mjs'
 
 const agents = [
   { id: 'fleet:writer', cwd: '/Users/skip/work/teaching/qtm285-materials/_projects/nsw-precision-nov05', runtime_status: 'awake' },
@@ -52,4 +57,38 @@ test('a person who saved does not get the card; the project agents do', () => {
   const ids = projectAgentIds(agents, 'nsw-precision-nov05')
   const recipients = buildCardRecipients({ subscribers: [], editedBy: 'fleet:skip', editorIsHuman: true, projectAgentIds: ids })
   assert.deepEqual(recipients, ['fleet:writer'])
+})
+
+test('the app lane address resolves live on-call holders through the chat filter, excluding humans, bots, and dead agents', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tlda-app-lane-'))
+  try {
+    const store = new FleetStore(join(dir, 'fleet.db'))
+    const now = '2026-11-12T00:00:00.000Z'
+    const resolve = expr => store.resolveChatRecipients(parseFilter(expr), { filter: expr })
+    assert.equal(APP_LANE_ADDRESS, 'on-call & !human & !bot')
+
+    store.upsertAgent({ id: 'fleet:gone', friendly_name: 'gone', labels: ['on-call'], registered_at: now, last_seen: now })
+    store.markDead('fleet:gone')
+    assert.deepEqual(resolve(APP_LANE_ADDRESS), [], 'a dead on-call holder is excluded')
+
+    store.upsertAgent({ id: 'fleet:skip', friendly_name: 'skip', labels: ['on-call'], human: true, registered_at: now, last_seen: now })
+    assert.deepEqual(resolve('on-call'), ['fleet:skip'])
+    assert.deepEqual(resolve(APP_LANE_ADDRESS), [], 'a human holding on-call is excluded')
+    store.upsertAgent({ id: 'fleet:skip', friendly_name: 'skip', labels: [], human: true, registered_at: now, last_seen: now })
+
+    store.upsertAgent({ id: 'fleet:todd', friendly_name: 'todd', labels: ['on-call', 'bot'], registered_at: now, last_seen: now })
+    assert.deepEqual(resolve('on-call'), ['fleet:todd'])
+    assert.deepEqual(resolve(APP_LANE_ADDRESS), [], 'a bot holding on-call is excluded')
+    store.upsertAgent({ id: 'fleet:todd', friendly_name: 'todd', labels: ['bot'], registered_at: now, last_seen: now })
+
+    store.upsertAgent({ id: 'fleet:ops', friendly_name: 'app-ops', labels: ['on-call'], registered_at: now, last_seen: now })
+    store.upsertAgent({ id: 'fleet:pm', friendly_name: 'app-pm', labels: [], registered_at: now, last_seen: now })
+    assert.deepEqual(resolve(APP_LANE_ADDRESS), ['fleet:ops'])
+
+    store.markDead('fleet:ops')
+    assert.deepEqual(resolve(APP_LANE_ADDRESS), [], 'no live AI holder: nobody, so the caller logs')
+    store.close?.()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

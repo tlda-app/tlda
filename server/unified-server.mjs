@@ -33,7 +33,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // First import: takes the broker password out of process.env before any other
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
-import { APP_LANE_LABEL, buildCardRecipients, createUnattributedNotice, workingAgentIdsFromStore } from './lib/build-card-recipients.mjs'
+import { APP_LANE_ADDRESS, APP_LANE_LABEL, buildCardRecipients, createUnattributedNotice, workingAgentIdsFromStore } from './lib/build-card-recipients.mjs'
 import { createSyncWarningNotices } from './lib/sync-warning-notices.mjs'
 import { createFigureProseMemory, figureProseChangesInShadow } from './lib/figure-prose-lint.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
@@ -2211,7 +2211,7 @@ let _lastReaperStatus = null       // latest reaper snapshot from daemon
 // /api/health shows its holders as none, resolved on each request.
 async function tellAppLane(text, metadata = {}) {
   try {
-    return await dispatchInternalChat({ from: 'fleet:tlda', to: APP_LANE_LABEL, message: text, metadata })
+    return await dispatchInternalChat({ from: 'fleet:tlda', to: APP_LANE_ADDRESS, message: text, metadata })
   } catch (error) {
     if (!/No recipients matched/.test(error?.message || '')) throw error
     console.warn(`[app-lane] nobody holds ${APP_LANE_LABEL}; not sent: ${String(text).slice(0, 300)}`)
@@ -7065,7 +7065,7 @@ function clearEphemeralState(agentId) {
 }
 const fleetRouter = createFleetRouter({
   diskHealth: dataDiskHealth.snapshot,
-  appLane: async () => ({ label: APP_LANE_LABEL, holders: await fleetStore.resolveChatRecipients(parseFilter(APP_LANE_LABEL), { filter: APP_LANE_LABEL }) }),
+  appLane: async () => ({ label: APP_LANE_LABEL, holders: await fleetStore.resolveChatRecipients(parseFilter(APP_LANE_ADDRESS), { filter: APP_LANE_ADDRESS }) }),
   // `up` once the broker accepted this server and the daemon link started, and
   // no connected daemon says its records are refused; the client reconnects on
   // its own after that.
