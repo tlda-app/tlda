@@ -552,9 +552,9 @@ router.get('/shadow/:hash7/meta', requireRead, async (req, res) => {
   // Every live-record target gets its historical count measured: sidecars
   // when present, otherwise the sidecar ensure-recipe (which backfills from
   // the existing DVI's postamble, or compiles first when no DVI exists).
-  // Sequential, cached, coalesced with the column's own ensure. A target
-  // that cannot be measured fails the whole response loudly — never a
-  // silent gap in the column.
+  // A document added later has no pages in this revision. The historical root
+  // resolver distinguishes that absence (after following renames) from an
+  // unreadable history or failed compile, which must still fail loudly.
   if (liveTargets.length > 0) {
     const targets = []
     for (const t of liveTargets) {
@@ -563,6 +563,7 @@ router.get('/shadow/:hash7/meta', requireRead, async (req, res) => {
         try {
           await ensure(historicalCtx(name, hash7, t.texBase), `${t.texBase}.meta.json`)
         } catch (e) {
+          if (e.code === 'HISTORICAL_DOCUMENT_ABSENT') continue
           return res.status(500).json({ error: `Historical build failed for target ${t.texBase}: ${e.message}` })
         }
         sidecar = await readJsonOr(join(shadowDir, `${t.texBase}.meta.json`), null)
@@ -571,6 +572,9 @@ router.get('/shadow/:hash7/meta', requireRead, async (req, res) => {
         return res.status(500).json({ error: `No measured historical page count for target ${t.texBase}` })
       }
       targets.push({ texBase: t.texBase, pages: sidecar.pages })
+    }
+    if (targets.length === 0) {
+      return res.status(404).json({ error: `None of this project's documents existed in ${name}@${hash7}` })
     }
     const total = targets.reduce((sum, t) => sum + t.pages, 0)
     return res.json({ pages: total, targets, hash7, compiledAt: Date.now() })
@@ -844,8 +848,8 @@ export function resolveCurrentSourcePath(hitFileAbsolute, srcDir, mainFile) {
  * Measured historical page count for one target: its sidecar when present,
  * otherwise the sidecar ensure-recipe (DVI-postamble backfill, or compile
  * first when no DVI exists). Throws with target context when the
- * measurement fails; returns null only when no count can be established.
- * Never substitutes another layout.
+ * measurement fails; returns zero when the root did not exist, and null
+ * only when an existing target has no measured count.
  */
 async function _historicalTargetPages(name, hash7, texBase) {
   const shadowDir = join(projectDir(name), 'history', `shadow-${hash7}`)
@@ -855,6 +859,7 @@ async function _historicalTargetPages(name, hash7, texBase) {
     try {
       await ensure(historicalCtx(name, hash7, texBase), `${texBase}.meta.json`)
     } catch (e) {
+      if (e.code === 'HISTORICAL_DOCUMENT_ABSENT') return 0
       throw new Error(`Historical build failed for target ${texBase}: ${e.message}`)
     }
     sidecar = await readJsonOr(sidecarPath, null)
@@ -993,6 +998,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
   // Sidecars are the single authority; a missing one is built on demand
   // (coalesced with the column's own ensure), never substituted.
   let historicalOffset = 0
+  let historicalTargetAbsent = false
   if (liveTargets.length > 0) {
     try {
       for (const t of liveTargets) {
@@ -1003,12 +1009,12 @@ router.post('/diff-region', requireRead, async (req, res) => {
         }
         historicalOffset += histPages
       }
-      // The requested target's own history must exist too: the
-      // deletion-side forward map needs its historical synctex.
+      // A later-added document has only additions and needs no deletion map.
       const ownHistPages = await _historicalTargetPages(name, hash7, texBase)
       if (ownHistPages == null) {
         return res.status(500).json({ error: `No measured historical page count for target ${texBase}` })
       }
+      historicalTargetAbsent = ownHistPages === 0
     } catch (e) {
       return res.status(500).json({ error: e.message })
     }
@@ -1141,7 +1147,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
 
     // 3. Read FULL historical source via git show in shadow-repo
     let historicalLines = []
-    try {
+    if (!historicalTargetAbsent) try {
       const { stdout } = await execAsync(
         `git show "${hash7}:${relHitFile}"`,
         { cwd: repoDir, timeout: 10000, maxBuffer: 10 * 1024 * 1024 },
@@ -1247,8 +1253,8 @@ router.post('/diff-region', requireRead, async (req, res) => {
         page: local,
       })
     }
-    let historicalBbl
-    try {
+    let historicalBbl = { lines: [] }
+    if (!historicalTargetAbsent) try {
       historicalBbl = await _historicalBblLines(name, hash7, texBase)
     } catch (e) {
       return res.status(500).json({ error: e.message })
@@ -1259,19 +1265,19 @@ router.post('/diff-region', requireRead, async (req, res) => {
     // to compare), so both files are re-statted here in one sync block —
     // any rewrite between the reads and this check refuses rather than
     // mixing. Stat failure is an explicit I/O error, never stale-read.
-    const historicalMap = await loadSynctex(name, texBase, { version: hash7 })
-    if (!historicalMap) {
+    const historicalMap = historicalTargetAbsent ? null : await loadSynctex(name, texBase, { version: hash7 })
+    if (!historicalTargetAbsent && !historicalMap) {
       return res.status(500).json({ error: `Historical synctex unavailable for target ${texBase} at ${hash7} after successful bibliography ensure` })
     }
     let histBblNow, histMapNow
-    try {
+    if (!historicalTargetAbsent) try {
       histBblNow = statSync(historicalBbl.path)
       histMapNow = statSync(historicalMap.synctexPath)
     } catch (e) {
       return res.status(500).json({ error: `Cannot re-stat historical bibliography pair for target ${texBase} at ${hash7}: ${e.message}` })
     }
-    if (histBblNow.ino !== historicalBbl.ino || histBblNow.mtimeMs !== historicalBbl.mtimeMs ||
-        histMapNow.ino !== historicalMap.ino || histMapNow.mtimeMs !== historicalMap.mtimeMs) {
+    if (!historicalTargetAbsent && (histBblNow.ino !== historicalBbl.ino || histBblNow.mtimeMs !== historicalBbl.mtimeMs ||
+        histMapNow.ino !== historicalMap.ino || histMapNow.mtimeMs !== historicalMap.mtimeMs)) {
       return res.status(409).json({
         error: `Diff region (target ${texBase} page ${local}): historical tree changed mid-read (bibliography vs geometry changed under the read); retry`,
         unsupported: 'stale-read',

@@ -980,10 +980,10 @@ export async function historicalMainFile(name, version, mainFile, srcDir) {
     if (existsSync(join(srcDir, former))) return former
   }
 
-  throw new Error(
+  throw Object.assign(new Error(
     `No document root in ${name}@${version}: tried ${tried.join(', ')}, and that revision holds none of them. ` +
     `Its tree carries ${readdirSync(srcDir).length} top-level entries.`,
-  )
+  ), { code: 'HISTORICAL_DOCUMENT_ABSENT' })
 }
 
 /**

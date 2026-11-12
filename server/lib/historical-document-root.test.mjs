@@ -118,10 +118,32 @@ test('a revision carrying no document at all fails naming what was looked for', 
   await assert.rejects(
     () => historicalMainFile('renamed-root-empty', fixture.beforeRename, 'main.tex', empty),
     error => {
+      assert.equal(error.code, 'HISTORICAL_DOCUMENT_ABSENT')
       assert.match(error.message, /No document root in renamed-root-empty/)
       assert.ok(error.message.includes('main.tex'), 'the message names today\'s root')
       assert.ok(error.message.includes('old-name.tex'), 'the message names the former root it also tried')
       return true
     },
+  )
+})
+
+test('a later companion is absent without hiding a renamed historical manuscript', async t => {
+  const fixture = await projectWithARenamedRoot('later-companion')
+  const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-later-companion-'))
+  t.after(async () => {
+    await closeProjectStore()
+    for (const dir of [fixture.store, fixture.work, tree]) fs.rmSync(dir, { recursive: true, force: true })
+  })
+  execFileSync('sh', ['-c', `git --git-dir "${path.join(fixture.work, '.git')}" archive ${fixture.beforeRename} | tar x -C "${tree}"`])
+  assert.equal(await historicalMainFile(fixture.name, fixture.beforeRename, 'main.tex', tree), 'old-name.tex')
+  await assert.rejects(
+    historicalMainFile(fixture.name, fixture.beforeRename, 'response.tex', tree),
+    { code: 'HISTORICAL_DOCUMENT_ABSENT' },
+  )
+  // Losing the history itself must not be mistaken for a later-added root.
+  await closeProjectStore()
+  await assert.rejects(
+    historicalMainFile(fixture.name, fixture.beforeRename, 'response.tex', tree),
+    error => error.code !== 'HISTORICAL_DOCUMENT_ABSENT' && /earlier names could not be read/.test(error.message),
   )
 })
