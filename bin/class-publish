@@ -33,8 +33,8 @@ COURSE=$(node --input-type=module - "$APP" "$INDEX" <<'JS'
 import { pathToFileURL } from 'node:url'
 const [app, index] = process.argv.slice(2)
 const { courseMainWorktree } = await import(pathToFileURL(`${app}/shared/course-book-spec.mjs`))
-const { localMountedPath } = await import(pathToFileURL(`${app}/cli/lib/book-path.mjs`))
-const main = courseMainWorktree(index)
+const { bookGit, localMountedPath } = await import(pathToFileURL(`${app}/cli/lib/book-path.mjs`))
+const main = courseMainWorktree(index, { git: bookGit })
 if (main) console.log(localMountedPath(main))
 JS
 )

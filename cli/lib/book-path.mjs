@@ -17,7 +17,7 @@ function nfsMounts() {
 
 // Git records the owning machine's paths. Resolve those through an existing
 // mount, just as book path resolves the source binding; never make a new copy.
-export function localMountedPath(path) {
+export function localMountedPath(path, { allowMissing = false } = {}) {
   const candidates = [path, ...nfsMounts().filter(mount => within(mount.remoteRoot, path))
     .map(mount => join(mount.mountpoint, relative(mount.remoteRoot, path)))]
   const found = new Set()
@@ -25,8 +25,21 @@ export function localMountedPath(path) {
     try { found.add(realpathSync(candidate)) }
     catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error }
   }
+  if (!found.size && allowMissing) return path
   if (found.size !== 1) throw new Error(`Expected one existing path for ${path}; found ${[...found].join(', ') || 'none'}`)
   return [...found][0]
+}
+
+// A mounted worktree's .git file still names its owner's absolute gitdir.
+// Map it for this invocation without rewriting either machine's metadata.
+export function bookGit(root, args) {
+  let gitDir = join(root, '.git')
+  if (statSync(gitDir).isFile()) {
+    const reference = readFileSync(gitDir, 'utf8').match(/^gitdir: (.+)\r?\n?$/)?.[1]
+    if (!reference) throw new Error(`Invalid Git worktree pointer: ${gitDir}`)
+    gitDir = localMountedPath(resolve(root, reference.trim()))
+  }
+  return execFileSync('git', ['-C', root, `--git-dir=${gitDir}`, `--work-tree=${root}`, ...args], { encoding: 'utf8' })
 }
 
 // Read the existing binding authority, including the same file through an

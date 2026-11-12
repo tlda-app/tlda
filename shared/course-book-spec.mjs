@@ -30,8 +30,10 @@ export function boundCourseSources(bindings) {
   return files
 }
 
-function courseWorktrees(anyCheckout) {
-  const listing = execFileSync('git', ['-C', anyCheckout, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' })
+const localGit = (root, args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' })
+
+function courseWorktrees(anyCheckout, git = localGit) {
+  const listing = git(anyCheckout, ['worktree', 'list', '--porcelain'])
   const branches = {}
   for (const block of listing.split('\n\n')) {
     const lines = block.split('\n')
@@ -43,8 +45,8 @@ function courseWorktrees(anyCheckout) {
 }
 
 /** The worktree that has the course's `main` checked out, or null. */
-export function courseMainWorktree(anyCheckout) {
-  return courseWorktrees(anyCheckout).main || null
+export function courseMainWorktree(anyCheckout, { git = localGit } = {}) {
+  return courseWorktrees(anyCheckout, git).main || null
 }
 
 /**
@@ -55,7 +57,7 @@ export function courseMainWorktree(anyCheckout) {
  * revision it was completed at. A project's checkout is authoritative for its
  * own sources even where it lacks one, so main never substitutes for it.
  */
-export function liveCourseSources(bindings, mainDir) {
+export function liveCourseSources(bindings, mainDir, { git = localGit, resolvePath = path => path } = {}) {
   const files = boundCourseSources(bindings)
   const paths = {}
   const owners = {}
@@ -68,12 +70,12 @@ export function liveCourseSources(bindings, mainDir) {
       }
     }
   }
-  const branches = courseWorktrees(mainDir)
-  const tracked = execFileSync('git', ['-C', mainDir, 'ls-files', '-z', '--', '*.qmd'], { encoding: 'utf8' })
+  const branches = courseWorktrees(mainDir, git)
+  const tracked = git(mainDir, ['ls-files', '-z', '--', '*.qmd'])
   for (const source of tracked.split('\0')) {
     const project = bookItemProjectName(source)
     if (!source || Object.hasOwn(files, source) || Object.hasOwn(bindings, project)) continue
-    const dir = branches[`tlda/${project}`] || mainDir
+    const dir = resolvePath(branches[`tlda/${project}`] || mainDir)
     files[source] = null
     try {
       files[source] = readFileSync(join(dir, source), 'utf8')

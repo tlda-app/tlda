@@ -1,10 +1,9 @@
 // Read the same book specification and bindings as the app, without rendering.
 // Each member comes from its live source: its bound checkout, else course main.
-import { execFileSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { CONFIG_DIR, getActiveEnvName } from '../shared/config.mjs'
 import { daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
-import { bookSourceBindings, localMountedPath } from '../cli/lib/book-path.mjs'
+import { bookGit, bookSourceBindings, localMountedPath } from '../cli/lib/book-path.mjs'
 import { courseMainWorktree, deriveCourseBookSpec, liveCourseSources } from '../shared/course-book-spec.mjs'
 
 const [directory, ...extra] = process.argv.slice(2)
@@ -22,11 +21,13 @@ for (const row of rows) {
   bindings[row.name] = row
 }
 if (!bindings.index || realpathSync(bindings.index.sourceDir) !== root) throw new Error('Index binding changed before preparation')
-const mainPath = courseMainWorktree(root)
+const mainPath = courseMainWorktree(root, { git: bookGit })
 if (!mainPath) throw new Error(`No worktree of course main exists for ${root}; create one with: git -C ${root} worktree add <path> main`)
 const main = localMountedPath(mainPath)
-const dirty = execFileSync('git', ['-C', main, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' })
+const dirty = bookGit(main, ['status', '--porcelain', '--untracked-files=no'])
 if (dirty) throw new Error(`Course main worktree ${main} has tracked changes, so its files are not main:\n${dirty}`)
-const { files, paths: sourcePaths, owners: sourceOwners } = liveCourseSources(bindings, main)
+const { files, paths: sourcePaths, owners: sourceOwners } = liveCourseSources(bindings, main, {
+  git: bookGit, resolvePath: path => localMountedPath(path, { allowMissing: true }),
+})
 const spec = await deriveCourseBookSpec(root, { sourceFiles: files })
 console.log(JSON.stringify({ ...spec, sourcePaths, sourceOwners }))
