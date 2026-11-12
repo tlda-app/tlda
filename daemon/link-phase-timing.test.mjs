@@ -73,6 +73,7 @@ test('ordinary link component distinguishes both pushes, adoption retries and re
   }) }
   const link = new Function('sourceSync', 'shadowMirror', 'seedAndConfirmHistory', 'historySeedPushSpecs', 'machineRpc', 'log', `
     const assertLinkNamesThisDaemonsServer = () => {}
+    const requireTeachingOperation = async () => {}
     const applyProjectWorldOwnership = () => {}
     let serverProjects = []
     ${functionSource('sendMsgWithReply')}
@@ -90,11 +91,12 @@ test('ordinary link component distinguishes both pushes, adoption retries and re
   assert.deepEqual(rows.filter(row => row.phase === 'end').map(row => row.outcome), ['pushed', 'pushed', 'error', 'confirmed', 'confirmed'])
   assert.deepEqual(rows.filter(row => row.requestId && row.phase === 'start').map(row => row.requestId), wire.map(message => message.id))
   assert.deepEqual(wire.map(({ id: _id, ...payload }) => payload), [
-    { type: 'adopt-shadow-history-ref', project: 'component', head, ref: rows[0].ref },
-    { type: 'adopt-shadow-history-ref', project: 'component', head, ref: rows[0].ref },
+    { type: 'adopt-shadow-history-ref', project: 'component', head, ref: rows[0].ref, teaching: {} },
+    { type: 'adopt-shadow-history-ref', project: 'component', head, ref: rows[0].ref, teaching: {} },
     { type: 'source-bindings-set', source_bindings: sourceSync.bindingRecords() },
   ])
-  assert.deepEqual(calls.filter(call => call.args).map(call => [call.args.at(-1), call.timeout]), [[`${head}:${rows[0].ref}`, 180000], [`${prime}:${rows[2].ref}`, 180000]])
+  assert.deepEqual(calls.filter(call => call.args).map(call => [call.args.at(-1), call.timeout]), [[`${head}:${rows[0].ref}`, 180000], [`${prime}:${rows[2].ref}`, 900000]])
+  assert.deepEqual(calls.find(call => call.args?.at(-1) === `${prime}:${rows[2].ref}`).args.slice(0, 3), ['-c', 'pack.threads=1', 'push'])
   assert.deepEqual(calls.slice(-2), ['cleanup', 'bind'])
   assert.ok(rows.filter(row => row.requestId).every(row => row.timeoutMs === 15000))
   assert.ok(rows.filter(row => row.kind === 'source-link-adoption').every(row => row.attempts === 4))
@@ -195,4 +197,19 @@ test('failed push timing redacts URL credentials and retains the original error'
   assert.equal(rows[1].outcome, 'error')
   assert.doesNotMatch(JSON.stringify(rows), /secret/)
   assertTiming(rows)
+})
+
+test('a killed prime reports its deadline and child outcome to the caller', async () => {
+  const failure = Object.assign(new Error('git push stopped'), { killed: true, signal: 'SIGTERM', code: null })
+  const manager = createGitSyncManager({
+    bindingsFile: '/unused-component-bindings.json', daemonId: 'component', server: 'https://example.test', log: quiet,
+    execFile: async () => { throw failure },
+  })
+  await assert.rejects(manager.pushHistorySeed('component', '/unused', prime, null, 'one-shot-secret', false, 'prime'), error => {
+    assert.equal(error, failure)
+    assert.match(error.message, /component: prime history seed push failed at .* after \d+ms/)
+    assert.match(error.message, /limit 900000ms; killed true; signal SIGTERM; code none/)
+    assert.match(error.message, /git push stopped/)
+    return true
+  })
 })

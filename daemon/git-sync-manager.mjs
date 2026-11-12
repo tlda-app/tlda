@@ -524,6 +524,10 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const ref = historySeedRef({ daemonId, revision })
     const startedAt = new Date().toISOString()
     const startedMono = performance.now()
+    // The negotiation prime carries the unfiltered repository, just like a
+    // source-owner seed. Give both the full-history budget and one pack thread.
+    const fullHistory = preserveRemote || pushKind === 'prime'
+    const timeout = fullHistory ? 900000 : 180000
     let outcome = 'error'
     let errorText = null
     recordSourceTiming('source-link-seed-push', { phase: 'start', project, revision, ref, pushKind, startedAt })
@@ -533,24 +537,23 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       // Ordinary seed pushes still reconcile the stored transport URL.
       if (tokenOverride === undefined && !preserveRemote) {
         await configureProjectRemote(project, repositoryDir, serverOverride)
-        const target = projectRemoteUrl(project, serverOverride)
-        await execFile('git', ['push', target, `${revision}:${ref}`], sourceOperationGitOptions(target, 'relink', teaching, { cwd: repositoryDir, encoding: 'utf8', timeout: 180000 }))
-        outcome = 'pushed'
-        return { project, ref, revision }
       }
       const oneShotUrl = projectRemoteUrl(project, serverOverride, tokenOverride)
-      const pushArgs = preserveRemote
+      const pushArgs = fullHistory
         ? ['-c', 'pack.threads=1', 'push', oneShotUrl, `${revision}:${ref}`]
         : ['push', oneShotUrl, `${revision}:${ref}`]
       await execFile('git', pushArgs, sourceOperationGitOptions(oneShotUrl, 'relink', teaching, {
         cwd: repositoryDir,
         encoding: 'utf8',
-        timeout: preserveRemote ? 900000 : 180000,
+        timeout,
       }))
       outcome = 'pushed'
       return { project, ref, revision }
     } catch (error) {
-      errorText = redactUrlCredentials(error?.message || String(error))
+      const detail = redactUrlCredentials(error?.message || String(error))
+      errorText = `${project}: ${pushKind} history seed push failed at ${new Date().toISOString()} after ${Math.round(performance.now() - startedMono)}ms `
+        + `(limit ${timeout}ms; killed ${error?.killed === true}; signal ${error?.signal ?? 'none'}; code ${error?.code ?? 'none'}). ${detail}`
+      if (error && typeof error === 'object') error.message = errorText
       throw error
     } finally {
       recordSourceTiming('source-link-seed-push', { phase: 'end', project, revision, ref, pushKind, startedAt, endedAt: new Date().toISOString(), durationMs: performance.now() - startedMono, outcome, error: errorText })
