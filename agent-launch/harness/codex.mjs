@@ -255,13 +255,6 @@ export function buildCmd({
   // A release notification is interactive and can stop a fresh mint before it
   // logs in, leaving a live tmux session with no attachable daemon route.
   parts.push(`-c ${sq('check_for_update_on_startup=false')}`)
-  // Codex defaults `features.apps=true`, which when authenticated via ChatGPT
-  // OAuth starts the built-in `codex_apps` MCP bridge and imports the account's
-  // hosted ChatGPT TLDA connector (`mcp__codex_apps__tlda_*`, bound by
-  // `_meta["openai/subject"]` to the account's hosted owner label) alongside
-  // the seat's native stdio `mcp_servers.tlda`. Disable `features.apps` so
-  // local fleet sessions expose only their native identity tools.
-  parts.push(`-c ${sq('features.apps=false')}`)
   // Hooks are one curl each to the server's /api/fleet/agent-hook
   // (agent-hook-command.mjs), in presence-only mode: Codex status comes from
   // other evidence, so these posts carry no activity edge and only bring back
@@ -314,6 +307,12 @@ export function buildCmd({
   const mcp = managedMcpCommand({ envName: configName })
   parts.push(`-c ${sq(`mcp_servers.tlda.command=${tomlBasicString(mcp.command)}`)}`)
   parts.push(`-c ${sq(`mcp_servers.tlda.args=${JSON.stringify(mcp.args)}`)}`)
+  // Codex defaults `features.apps=true`, which when authenticated via ChatGPT
+  // OAuth starts the built-in `codex_apps` MCP bridge and imports the account's
+  // hosted ChatGPT TLDA connector (`mcp__codex_apps__tlda_*`) alongside the
+  // seat's native stdio `mcp_servers.tlda`. Placed after `appendLaunchFlags` so
+  // no daemon-configured launch flag can re-enable `features.apps`.
+  parts.push(`-c ${sq('features.apps=false')}`)
   return parts.join(' ')
 }
 
