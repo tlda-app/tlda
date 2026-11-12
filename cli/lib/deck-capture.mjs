@@ -285,6 +285,23 @@ async function main() {
   // Lazy browser: nothing above this line touches playwright.
   const { chromium } = await import('playwright')
   const VIEWPORT = { w: viewportW, h: viewportH }
+  const states = []
+  let progress = null
+  let timings = []
+  let lastDriverObservation = ''
+  const reportStage = (stage, entry = null) => {
+    const observation = {
+      stage,
+      ...(entry ? { slide: entry.slideIndex, frame: entry.frame } : {}),
+      capturedStates: states.length,
+      walk: progress,
+    }
+    const key = JSON.stringify(observation)
+    if (key === lastDriverObservation) return
+    lastDriverObservation = key
+    process.stderr.write(`[deck-capture] progress: ${JSON.stringify({ observedAt: new Date().toISOString(), ...observation })}\n`)
+  }
+  reportStage('browser-launch')
   const browser = await chromium.launch({ headless: true })
   const release = async (code) => {
     try {
@@ -295,10 +312,8 @@ async function main() {
     process.exit(code)
   }
   const deadline = Date.now() + timeoutMs
-  const states = []
-  let progress = null
-  let timings = []
   try {
+    reportStage('page-create')
     const page = await browser.newPage({ viewport: { width: VIEWPORT.w, height: VIEWPORT.h }, deviceScaleFactor: dsf, colorScheme: CAPTURE_COLOR_SCHEME })
     // Seed the app's stored theme light before any app script runs. The app
     // forces automated browsers to a stored dark scheme at module time
@@ -368,11 +383,13 @@ async function main() {
         void job
       }
     })
+    reportStage('app-navigation')
     await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: Math.min(60000, timeoutMs) })
     // The seed runs before any app script, so the stored preference is
     // settled by domcontentloaded: read it back and fail the run when it did
     // not take. The values are not repaired here — an unseeded session would
     // ground on the app's forced dark canvas, so the capture refuses instead.
+    reportStage('theme-read')
     const storedTheme = await page.evaluate(() => ({
       family: localStorage.getItem('tlda-theme-family'),
       scheme: localStorage.getItem('tlda-color-scheme'),
@@ -392,6 +409,7 @@ async function main() {
     // Reduce painted pixels, keeping the walk's authored layout and viewport.
     // Narrowing only the page leaves the 1290px clone outside a half capture.
     const captureScale = Math.min(1, VIEWPORT.w / 1400)
+    reportStage('clone-style')
     await page.addStyleTag({ content: `iframe[src*="linearize-"]{opacity:1 !important;z-index:2147483647 !important;border:0 !important;padding:0 !important;margin:0 !important;transform-origin:0 0 !important;transform:scale(${captureScale}) !important}` })
 
     const seen = new Set()
@@ -401,6 +419,7 @@ async function main() {
     const walkedTotals = new Map()
     let walkSummary = null
     while (Date.now() < deadline) {
+      reportStage('walk-state')
       const snapshot = await page.evaluate(({ sampledKeys }) => ({
         frames: Array.isArray(window.__tldaLinearizeFrames)
           ? window.__tldaLinearizeFrames.filter(entry => !sampledKeys.includes(entry.key)) : [],
@@ -437,6 +456,7 @@ async function main() {
           // clips in PAGE-viewport coordinates, so measure the clone
           // iframe's actual content origin and translate — never assume
           // (0,0), and never trust a contained rectangle without it.
+          reportStage('clone-origin', entry)
           const origin = await page.evaluate(() => {
             const frame = [...document.querySelectorAll('iframe')].find(f => (f.getAttribute('src') || '').includes('linearize-'))
             if (!frame) return { error: 'linearize clone iframe not found' }
@@ -492,6 +512,7 @@ async function main() {
           // The probe also grounds the iframe element: the deck document is
           // transparent by bridge design, so the element's own background
           // supplies the opaque ground the live deck's canvas gives it.
+          reportStage('clone-ground', entry)
           const topmost = await page.evaluate(({ x, y, ground: groundColor }) => {
             const frame = [...document.querySelectorAll('iframe')].find(f => (f.getAttribute('src') || '').includes('linearize-'))
             if (!frame) return 'clone iframe gone'
@@ -506,9 +527,13 @@ async function main() {
             return `${el.tagName || '?'}${el.id ? `#${el.id}` : ''} ${cls}`.trim().slice(0, 120)
           }, { x: clip.x + clip.width / 2, y: clip.y + clip.height / 2, ground })
           if (topmost !== 'clone') throw new Error(`${where}: clip center is covered by ${topmost}; refusing an occluded capture`)
+          if (overlayPath) reportStage('slide-marks', entry)
           const marks = overlayPath ? await readSlideMarks(page, { deckPaths, slideId: entry.slideId }) : null
           const pngName = `slide-${entry.slideIndex}-frame-${entry.frame}.png`
-          await page.screenshot({ path: join(outDir, pngName), clip })
+          reportStage('screenshot', entry)
+          // The capture owns one deadline. Playwright's separate 30s default
+          // can abort a full-resolution frame while the capture still has time.
+          await page.screenshot({ path: join(outDir, pngName), clip, timeout: Math.max(1, deadline - Date.now()) })
           const meta = metaByIndex.get(entry.slideIndex)
           if (!meta) throw new Error(`walked slide ${entry.slideIndex} is absent from served deck HTML; refusing to ship unpinned states`)
           states.push({
@@ -537,6 +562,7 @@ async function main() {
         } else {
           sampled.add(entry.key)
         }
+        reportStage('capture-release', entry)
         await page.evaluate((key) => { window.__tldaLinearizeRelease = key }, entry.key)
       }
       const outcome = snapshot.outcome
@@ -567,6 +593,7 @@ async function main() {
     // read may still be in flight, so settle the TRACKED deck reads before
     // judging: any other deck response satisfying nonempty while the read
     // that produced the walk is pending would be a false pin.
+    reportStage('deck-bytes')
     const settleUntil = Date.now() + 15000
     while (deckBodyJobs.size > 0 && Date.now() < settleUntil) {
       await page.waitForTimeout(100)

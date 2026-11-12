@@ -731,13 +731,14 @@ function viewUploadCache(recordPath, artifactId) {
           ];
           try {
             await withDeckCaptureLock(artifactsRoot, () => new Promise((resolveRun, rejectRun) => {
+              const startedAt = Date.now();
               const child = spawn(process.execPath, runnerArgs, { timeout: 600000 });
               let stderr = '';
               child.stderr.on('data', (d) => { stderr += d.toString(); });
               child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
-              child.on('close', (code) => {
+              child.on('close', (code, signal) => {
                 if (code === 0) resolveRun();
-                else rejectRun(new Error(captureFailureMessage(code, stderr)));
+                else rejectRun(new Error(captureFailureMessage(code, stderr, { signal, elapsedMs: Date.now() - startedAt })));
               });
             }), { key: 'runner', slots: HEADLESS_CAPTURE_SLOTS, owner: { agent: process.env.FLEET_ID || null, project, slides: selectionSpec } });
             result = JSON.parse(fs.readFileSync(path.join(tmpDir, 'result.json'), 'utf8'));

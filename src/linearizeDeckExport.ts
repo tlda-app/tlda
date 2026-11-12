@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 14
+export const WALK_VERSION = 15
 
 export interface LinearLayoutRect {
   left: number
@@ -520,18 +520,18 @@ export interface LinearDeck {
  */
 /**
  * Wait until a headless invoker releases frame `key` (hold mode only), so a
- * native screenshot can land before the walk steps on. The 30s failsafe keeps
- * a dead invoker from hanging the page: the walk fails loudly instead of
- * shipping uncaptured states as captured.
+ * native screenshot can land before the walk steps on. The invoker owns this
+ * headless page and the capture deadline. A separate per-frame deadline can
+ * remove the clone while a slow screenshot is still using it.
  */
 async function waitForRelease(key: number): Promise<void> {
-  await withTimeout(new Promise<void>((resolve) => {
+  await new Promise<void>((resolve) => {
     const poll = () => {
       if ((window.__tldaLinearizeRelease ?? 0) >= key) resolve()
       else setTimeout(poll, 100)
     }
     poll()
-  }), 30_000, `capture release for frame ${key}`)
+  })
 }
 
 export async function collectDeckLinear(

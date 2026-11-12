@@ -8,6 +8,7 @@ async function run(
   staleReports = false,
   tall = false,
   runtimeSlides = [0, 1].map(i => ({ index: i, indexh: i, indexv: 0, id: `s${i}`, contentHeight: 500 })),
+  releaseEveryMs = 1,
 ) {
   const priorWindow = globalThis.window
   const priorDocument = globalThis.document
@@ -41,7 +42,7 @@ async function run(
     removeEventListener: (_: string, fn: (e: unknown) => void) => listeners.delete(fn) }
   const fakeFrame = { style: {} as { height?: string }, setAttribute() {}, contentWindow: clone, remove() {} }
   Object.assign(globalThis, { window: parent, document: { createElement: () => fakeFrame, body: { appendChild() {} } } })
-  const release = setInterval(() => { parent.__tldaLinearizeRelease = parent.__tldaLinearizeFrames.at(-1)?.key || 0 }, 1)
+  const release = setInterval(() => { parent.__tldaLinearizeRelease = parent.__tldaLinearizeFrames.at(-1)?.key || 0 }, releaseEveryMs)
   try {
     const job = collectDeckLinear('https://example.test/deck.html', options)
     emit({ type: 'tlda-deck-extent', slides: runtimeSlides })
@@ -61,6 +62,43 @@ test('selected states skip a stalled unrequested slide and all unrequested measu
   assert.deepEqual(calls.filter(c => c.type === 'tlda-measure-rendered-lines').map(c => c.frame), [1, 1, 2, 2])
   assert.equal(calls.filter(c => c.type === 'tlda-fragment-next').length, 2, 'native fragment order is preserved')
   t.diagnostic(`selected capture ${(performance.now() - before).toFixed(2)}ms; unrequested slide has no response`)
+})
+
+test('a slow capture keeps the addressed frame held until the invoker releases it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  let holding = false
+  let settled = false
+  let failure: unknown
+  const job = run({
+    captureHold: true, captureSlides: [1], captureFrames: [1],
+    onStage: stage => { if (stage.stage === 'capture-release' && stage.state === 'running') holding = true },
+  }, -1, false, false, undefined, 45_000).then(result => {
+    settled = true
+    return result
+  }, error => {
+    settled = true
+    failure = error
+    return null
+  })
+  const flush = async () => { for (let i = 0; i < 100; i++) await Promise.resolve() }
+  try {
+    await flush()
+    assert.equal(holding, true, 'the real walk reached the capture hold')
+    t.mock.timers.tick(31_000)
+    await flush()
+    assert.equal(settled, false, `capture ended before release: ${failure}`)
+    t.mock.timers.tick(14_000)
+    t.mock.timers.tick(100)
+    await flush()
+    const result = await job
+    assert.equal(failure, undefined)
+    assert.equal(result?.linear.frames.length, 1)
+    assert.equal(result?.calls.filter(call => call.type === 'tlda-fragment-next').length, 0)
+    assert.equal(result?.calls.filter(call => call.type === 'tlda-measure-rendered-lines').length, 2,
+      'the settled sidecar is still measured only after release')
+  } finally {
+    t.mock.timers.reset()
+  }
 })
 
 test('requested stalled slide stays an error (positive control)', async () => {

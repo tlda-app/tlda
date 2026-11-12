@@ -25,3 +25,21 @@ test("a capture's own failed: line wins", () => {
 test('empty stderr still says the exit code', () => {
   assert.equal(captureFailureMessage(2, ''), 'capture exited 2')
 })
+
+test('a killed capture carries the last observed driver step and process outcome', () => {
+  const stderr = [
+    '[deck-capture] progress: {"stage":"clone-origin","slide":10,"frame":3}',
+    '[deck-capture] progress: {"observedAt":"2026-11-12T00:53:44Z","stage":"screenshot","slide":10,"frame":3,"capturedStates":10}',
+    '[deck-capture] failed: page.evaluate: Target page, context or browser has been closed',
+  ].join('\n')
+  const message = captureFailureMessage(null, stderr, { signal: 'SIGTERM', elapsedMs: 600014 })
+  assert.match(message, /terminated by SIGTERM after 600014ms/)
+  assert.match(message, /Target page, context or browser has been closed/)
+  assert.match(message, /last driver observation:.*2026-11-12T00:53:44Z.*"stage":"screenshot".*"slide":10.*"frame":3.*"capturedStates":10/)
+  assert.doesNotMatch(message, /clone-origin|exited null/)
+})
+
+test('driver progress does not masquerade as the failure reason', () => {
+  assert.equal(captureFailureMessage(null, '[deck-capture] progress: {"stage":"browser-launch"}', { signal: 'SIGTERM' }),
+    'capture terminated by SIGTERM; last driver observation: {"stage":"browser-launch"}')
+})
