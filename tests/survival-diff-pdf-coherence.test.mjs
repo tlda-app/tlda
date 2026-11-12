@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import express from 'express'
 
 import historyRoutes, { _latexdiffFullFiles, normalizeLatexdiffPair, runLatexdiffFiles } from '../server/routes/history.mjs'
-import { stripHyperrefNewlabels } from '../server/lib/ensure.mjs'
+import { PDF_EXPORT_RECIPE_VERSION, buildPdfExport, currentCtx, isStale, stripHyperrefNewlabels } from '../server/lib/ensure.mjs'
+import { extractSynctex } from '../server/lib/build-runner.mjs'
 import { clearSynctexCache, loadSynctex } from '../server/lib/synctex-query.mjs'
 import { publishBuildInstance } from '../server/lib/build-dispatch.mjs'
 import {
@@ -242,7 +243,126 @@ test('loadSynctex and diff-region read coherent synctex + bbl from outputDir whe
   const text = await res.text()
   assert.equal(res.status, 200, `diff-region on .tex + .bbl region should succeed via outputDir pair: ${text}`)
 
-  // Also verify carryLiveRenderMapsIntoStagedSource during a ['source']-only publishBuildInstance
+  // Simulate an on-demand page/PDF write into outputDir after synctex was cached from outputDir:
+  // outputDir mtime advances while arXiv_v2.synctex.gz and arXiv_v2.bbl inodes/mtimes stay unchanged.
+  writeFileSync(join(outDir, 'page-1.svg'), '<svg/>')
+  const resAfterOutputWrite = await fetch(`http://127.0.0.1:${port}/api/projects/coherence-fixture/history/diff-region`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      hash7, page: 1, pdfYMin: 180, pdfYMax: 220, publish: false,
+    }),
+  })
+  const textAfterOutputWrite = await resAfterOutputWrite.text()
+  assert.equal(resAfterOutputWrite.status, 200, `outputDir fallback must not return permanent 409 stale-read after on-demand write: ${textAfterOutputWrite}`)
+
+  // Verify extractSynctex publishes and removes output/<texBase>.bbl alongside output/<texBase>.synctex.gz
+  const extractRoot = mkdtempSync(join(root, 'extract-synctex-'))
+  const exSrc = join(extractRoot, 'source')
+  const exBuild = join(extractRoot, 'build')
+  const exOut = join(extractRoot, 'output')
+  mkdirSync(exSrc, { recursive: true })
+  mkdirSync(exBuild, { recursive: true })
+  mkdirSync(exOut, { recursive: true })
+  writeFileSync(join(exSrc, 'arXiv_v2.tex'), currentTex)
+  writeFileSync(join(exBuild, 'arXiv_v2.synctex.gz'), synctexBytes)
+  writeFileSync(join(exBuild, 'arXiv_v2.bbl'), currentBbl)
+  const fakeRun = async () => {
+    writeFileSync(join(exBuild, 'lookup.json'), JSON.stringify({ meta: { version: 2 }, lines: { 3: { page: 1, x: 100, y: 100 } } }))
+  }
+  const exOkWithBbl = await extractSynctex({
+    texBase: 'arXiv_v2', mainFile: 'arXiv_v2.tex',
+    srcDir: exSrc, buildDir: exBuild, outDir: exOut,
+    addLog: () => {}, run: fakeRun,
+  })
+  assert.equal(exOkWithBbl, true)
+  assert.equal(readFileSync(join(exOut, 'arXiv_v2.bbl'), 'utf8'), currentBbl, 'extractSynctex must publish output/<texBase>.bbl')
+  assert.ok(existsSync(join(exOut, 'arXiv_v2.synctex.gz')), 'extractSynctex must publish output/<texBase>.synctex.gz')
+
+  // Now remove buildDir/<texBase>.bbl and rerun extractSynctex -> stale output/<texBase>.bbl is removed
+  rmSync(join(exBuild, 'arXiv_v2.bbl'))
+  const exOkWithoutBbl = await extractSynctex({
+    texBase: 'arXiv_v2', mainFile: 'arXiv_v2.tex',
+    srcDir: exSrc, buildDir: exBuild, outDir: exOut,
+    addLog: () => {}, run: fakeRun,
+  })
+  assert.equal(exOkWithoutBbl, true)
+  assert.equal(existsSync(join(exOut, 'arXiv_v2.bbl')), false, 'extractSynctex must remove stale output/<texBase>.bbl when target has no .bbl')
+
+  // Verify PDF_EXPORT_RECIPE_VERSION staleness rule and buildPdfExport wiring (non-hyperref vs hyperref + Latin-1 byte preservation)
+  await updateProject('coherence-fixture', {
+    targets: [
+      { texBase: 'arXiv_v2', mainFile: 'arXiv_v2.tex', pages: 1 },
+      { texBase: 'supplement', mainFile: 'supplement.tex', pages: 1 },
+      { texBase: 'response-letter', mainFile: 'reviews/response-letter.tex', pages: 1 },
+    ],
+  })
+  writeFileSync(join(srcDir, 'supplement.tex'), currentTex)
+  const cacheDir = join(projectDir('coherence-fixture'), 'build-cache')
+  mkdirSync(cacheDir, { recursive: true })
+  // Include a raw Latin-1 byte (0xe9 = é in ISO-8859-1, invalid standalone UTF-8) in companion supplement.aux
+  const latin1CompanionAux = Buffer.concat([
+    Buffer.from('\\relax\n\\providecommand\\hyper@newdestlabel[2]{}\n% Caf', 'latin1'),
+    Buffer.from([0xe9]),
+    Buffer.from('\n\\newlabel{subsec:sim-sensitivity-undersampling}{{E.3.3}{19}{Sensitivity to undersampling}{subsubsection.Alph5.3.3}{}}\n', 'latin1'),
+  ])
+  writeFileSync(join(cacheDir, 'supplement.aux'), latin1CompanionAux)
+  writeFileSync(join(cacheDir, 'arXiv_v2.aux'), '\\relax\n\\providecommand\\hyper@newdestlabel[2]{}\n\\newlabel{sec:intro}{{1}{1}{Intro}{section.1}{}}\n')
+
+  // Stub latexmk and pdflatex in bin/ to record the companion supplement.aux seen on each pass
+  const latexmkBin = join(bin, 'latexmk')
+  const pdflatexBin = join(bin, 'pdflatex')
+  writeFileSync(latexmkBin, [
+    '#!/usr/bin/env node',
+    'const fs = require("fs"), path = require("path");',
+    'const outArg = process.argv.find(a => a.startsWith("-output-directory="));',
+    'const outDir = outArg.slice("-output-directory=".length);',
+    'const texFile = process.argv[process.argv.length - 1];',
+    'const texBase = path.basename(texFile, ".tex");',
+    'const useHyperref = process.env.TEST_TARGET_HYPERREF === "1";',
+    'fs.writeFileSync(path.join(outDir, texBase + ".aux"), useHyperref ? "\\\\relax\\n\\\\providecommand\\\\hyper@newdestlabel[2]{}\\n" : "\\\\relax\\n");',
+    'fs.copyFileSync(path.join(outDir, "supplement.aux"), path.join(outDir, "supplement-after-latexmk.aux"));',
+    'fs.writeFileSync(path.join(outDir, texBase + ".pdf"), "%PDF-1.4 latexmk-pass\\n");',
+  ].join('\n'))
+  writeFileSync(pdflatexBin, [
+    '#!/usr/bin/env node',
+    'const fs = require("fs"), path = require("path");',
+    'const outArg = process.argv.find(a => a.startsWith("-output-directory="));',
+    'const outDir = outArg.slice("-output-directory=".length);',
+    'const texFile = process.argv[process.argv.length - 1];',
+    'const texBase = path.basename(texFile, ".tex");',
+    'const suppBuf = fs.readFileSync(path.join(outDir, "supplement.aux"));',
+    'fs.writeFileSync(path.join(outDir, texBase + ".pdf"), Buffer.concat([Buffer.from("%PDF-1.4 pdflatex-rerun\\n"), suppBuf]));',
+  ].join('\n'))
+  chmodSync(latexmkBin, 0o755)
+  chmodSync(pdflatexBin, 0o755)
+
+  const pdfCtx = currentCtx('coherence-fixture', 'arXiv_v2')
+  const exportedPdfPath = join(outDir, 'arXiv_v2.pdf')
+  writeFileSync(exportedPdfPath, '%PDF-1.4 pre-existing-contaminated\n')
+  assert.equal(isStale(pdfCtx, 'arXiv_v2.pdf', []), true, 'PDF without .recipe.json must be stale')
+  writeFileSync(`${exportedPdfPath}.recipe.json`, JSON.stringify({ version: PDF_EXPORT_RECIPE_VERSION - 1 }))
+  assert.equal(isStale(pdfCtx, 'arXiv_v2.pdf', []), true, 'PDF with older recipe version must be stale')
+
+  // Case A: Non-hyperref target (arXiv_v2) -> strips companion supplement.aux (preserving 0xe9 byte) and reruns pdflatex
+  process.env.TEST_TARGET_HYPERREF = '0'
+  await buildPdfExport(pdfCtx, 'arXiv_v2.pdf')
+  assert.equal(isStale(pdfCtx, 'arXiv_v2.pdf', []), false, 'Exported PDF with current PDF_EXPORT_RECIPE_VERSION must not be stale')
+  const exportedNonHyperBuf = readFileSync(exportedPdfPath)
+  const exportedNonHyperLatin1 = exportedNonHyperBuf.toString('latin1')
+  assert.match(exportedNonHyperLatin1, /^%PDF-1\.4 pdflatex-rerun\n/, 'Non-hyperref export must rerun pdflatex after stripping companion .aux')
+  assert.match(exportedNonHyperLatin1, /\\newlabel\{subsec:sim-sensitivity-undersampling\}\{\{E\.3\.3\}\{19\}\}/)
+  assert.doesNotMatch(exportedNonHyperLatin1, /Sensitivity to undersampling/)
+  assert.ok(exportedNonHyperBuf.includes(Buffer.from([0xe9])), 'Latin-1 byte 0xe9 in companion .aux must be preserved without UTF-8 replacement')
+
+  // Case B: Hyperref target -> keeps 5-tuple companion supplement.aux intact without stripping or rerunning pdflatex
+  process.env.TEST_TARGET_HYPERREF = '1'
+  await buildPdfExport(pdfCtx, 'arXiv_v2.pdf')
+  delete process.env.TEST_TARGET_HYPERREF
+  const exportedHyperLatin1 = readFileSync(exportedPdfPath, 'latin1')
+  assert.match(exportedHyperLatin1, /^%PDF-1\.4 latexmk-pass\n/, 'Hyperref export must keep companion .aux untouched without extra rerun')
+
+  // Also verify carryLiveRenderMapsIntoStagedSource during ['source']-only publishBuildInstance
   const lifecycle = await sourceLifecycleStore('coherence-fixture')
   const gitRepo = await lifecycle.gitRepository()
   // Seed live source/ with generated maps as extractSynctex does
@@ -275,4 +395,73 @@ test('loadSynctex and diff-region read coherent synctex + bbl from outputDir whe
   assert.ok(existsSync(join(srcDir, 'arXiv_v2.bbl')), 'arXiv_v2.bbl must survive source-only publish')
   assert.ok(existsSync(join(srcDir, 'reviews', 'response-letter.synctex.gz')), 'nested response-letter.synctex.gz must survive source-only publish')
   assert.equal(readFileSync(join(srcDir, 'referee-index.md'), 'utf8'), '# Updated index\n')
+
+  // Edge case: if reviews/ directory in old source becomes a plain file in the new revision
+  // (removing response-letter.tex), publishBuildInstance must not throw or carry response-letter.synctex.gz;
+  // and if supplement.bbl was git-tracked in the previous head and deleted in the new revision,
+  // carryLiveRenderMapsIntoStagedSource must not copy it back.
+  writeFileSync(join(srcDir, 'supplement.bbl'), currentBbl)
+  writeFileSync(join(work, 'supplement.tex'), currentTex)
+  writeFileSync(join(work, 'supplement.bbl'), currentBbl)
+  git(work, ['add', '.'])
+  git(work, ['commit', '-m', 'track supplement.bbl'])
+  const revTrackedBbl = git(work, ['rev-parse', 'HEAD'])
+  git(work, ['push', gitRepo.gitDir, `${revTrackedBbl}:refs/proposals/${revTrackedBbl}`])
+  const instanceTrackedBbl = join(root, 'instance-tracked-bbl')
+  mkdirSync(join(instanceTrackedBbl, 'source', 'reviews'), { recursive: true })
+  writeFileSync(join(instanceTrackedBbl, 'source', 'arXiv_v2.tex'), currentTex)
+  writeFileSync(join(instanceTrackedBbl, 'source', 'supplement.tex'), currentTex)
+  writeFileSync(join(instanceTrackedBbl, 'source', 'supplement.bbl'), currentBbl)
+  writeFileSync(join(instanceTrackedBbl, 'source', 'reviews', 'response-letter.tex'), currentTex)
+  const pubTrackedBbl = await publishBuildInstance('coherence-fixture', revTrackedBbl, 2, instanceTrackedBbl, [], ['source'], {})
+  assert.equal(pubTrackedBbl.published, true)
+
+  rmSync(join(work, 'referee-index.md'))
+  rmSync(join(work, 'supplement.bbl'))
+  writeFileSync(join(work, 'reviews'), 'now a plain file\n')
+  git(work, ['add', '-A'])
+  git(work, ['commit', '-m', 'reviews dir replaced with file and tracked supplement.bbl deleted'])
+  const rev2 = git(work, ['rev-parse', 'HEAD'])
+  git(work, ['push', gitRepo.gitDir, `${rev2}:refs/proposals/${rev2}`])
+
+  const instanceProject2 = join(root, 'instance-project-2')
+  mkdirSync(join(instanceProject2, 'source'), { recursive: true })
+  writeFileSync(join(instanceProject2, 'source', 'arXiv_v2.tex'), currentTex)
+  writeFileSync(join(instanceProject2, 'source', 'supplement.tex'), currentTex)
+  writeFileSync(join(instanceProject2, 'source', 'reviews'), 'now a plain file\n')
+
+  const pubResult2 = await publishBuildInstance('coherence-fixture', rev2, 3, instanceProject2, [], ['source'], {})
+  assert.equal(pubResult2.published, true)
+  assert.equal(readFileSync(join(srcDir, 'reviews'), 'utf8'), 'now a plain file\n')
+  assert.ok(existsSync(join(srcDir, 'arXiv_v2.synctex.gz')))
+  assert.equal(existsSync(join(srcDir, 'supplement.bbl')), false, 'git-tracked .bbl deleted in new revision must not be carried back')
+
+  // Verify a non-LaTeX deck (format: 'html') source-only publish skips the carry completely
+  await createProject({
+    name: 'deck-fixture',
+    mainFile: 'slides.qmd',
+    format: 'html',
+  })
+  const deckSrcDir = sourceDir('deck-fixture')
+  writeFileSync(join(deckSrcDir, 'slides.qmd'), '# Slides\n')
+  writeFileSync(join(deckSrcDir, 'slides.synctex.gz'), synctexBytes)
+  const deckLifecycle = await sourceLifecycleStore('deck-fixture')
+  const deckGitRepo = await deckLifecycle.gitRepository()
+  const deckWork = mkdtempSync(join(root, 'deck-work-'))
+  git(deckWork, ['init'])
+  git(deckWork, ['config', 'user.email', 'test@example.invalid'])
+  git(deckWork, ['config', 'user.name', 'test'])
+  writeFileSync(join(deckWork, 'slides.qmd'), '# Slides v2\n')
+  git(deckWork, ['add', '.'])
+  git(deckWork, ['commit', '-m', 'deck update'])
+  const deckRev = git(deckWork, ['rev-parse', 'HEAD'])
+  git(deckWork, ['push', deckGitRepo.gitDir, `${deckRev}:refs/proposals/${deckRev}`])
+
+  const deckInstance = join(root, 'deck-instance')
+  mkdirSync(join(deckInstance, 'source'), { recursive: true })
+  writeFileSync(join(deckInstance, 'source', 'slides.qmd'), '# Slides v2\n')
+  const deckPub = await publishBuildInstance('deck-fixture', deckRev, 1, deckInstance, [], ['source'], {})
+  assert.equal(deckPub.published, true)
+  assert.equal(existsSync(join(deckSrcDir, 'slides.synctex.gz')), false, 'HTML deck source-only publish must not run LaTeX map carry')
+  assert.equal(readFileSync(join(deckSrcDir, 'slides.qmd'), 'utf8'), '# Slides v2\n')
 })

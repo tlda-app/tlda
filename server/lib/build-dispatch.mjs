@@ -496,30 +496,69 @@ function moveLiveAssetsIntoStaged(transaction, oldOutput, stagedOutput, movedIn)
   renameSync(held, stagedAssets)
 }
 
+function isRegularFile(path) {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+function pathEntryExists(path) {
+  try {
+    lstatSync(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function latexTargetRenderMaps(project) {
+  if (!project || project.format !== 'svg') return []
+  const targets = Array.isArray(project.targets) && project.targets.length > 0
+    ? project.targets
+    : [{
+        texBase: basename(project.mainFile || 'main.tex', '.tex'),
+        mainFile: project.mainFile || 'main.tex',
+      }]
+  const out = []
+  for (const t of targets) {
+    const mainFile = t?.mainFile
+    const texBase = t?.texBase || (mainFile ? basename(mainFile, '.tex') : null)
+    if (!mainFile || !texBase) continue
+    const dir = dirname(mainFile)
+    const prefix = (dir && dir !== '.') ? `${dir}/` : ''
+    out.push({
+      mainFile,
+      synctexRel: `${prefix}${texBase}.synctex.gz`,
+      bblRel: `${prefix}${texBase}.bbl`,
+    })
+  }
+  return out
+}
+
 // A source-only publication (`replacedItems` has `source` without `output`)
 // keeps the live render published when changed files were outside the render's
-// input closure. The live render's generated `.synctex.gz` and `.bbl` mirrors
-// in `source/` belong to that kept render, not to git; copy them into the
-// staged source before the rename so the directory generation stays coherent
-// and `old.source` stays untouched if a rollback restores it.
-function carryLiveRenderMapsIntoStagedSource(oldSource, stagedSource) {
+// input closure. For LaTeX (`svg`) projects, each active target's generated
+// `.synctex.gz` and `.bbl` mirrors in `source/` belong to that kept render,
+// not to git; copy them into the staged source before the rename so the
+// directory generation stays coherent and `old.source` stays untouched if a
+// rollback restores it. Non-LaTeX projects (decks, books, markdown, pdf)
+// return immediately without touching the filesystem.
+function carryLiveRenderMapsIntoStagedSource(project, oldSource, stagedSource, trackedInExpectedHead = null) {
+  const maps = latexTargetRenderMaps(project)
+  if (maps.length === 0) return
   if (!existsSync(oldSource) || !existsSync(stagedSource)) return
-  const walk = (rel = '') => {
-    const fromDir = rel ? join(oldSource, rel) : oldSource
-    const toDir = rel ? join(stagedSource, rel) : stagedSource
-    if (!existsSync(toDir)) return
-    for (const entry of readdirSync(fromDir, { withFileTypes: true })) {
-      if (entry.name === '.git') continue
-      const childRel = rel ? `${rel}/${entry.name}` : entry.name
-      if (entry.isDirectory()) {
-        walk(childRel)
-      } else if (entry.isFile() && (entry.name.endsWith('.synctex.gz') || entry.name.endsWith('.bbl'))) {
-        const dest = join(stagedSource, childRel)
-        if (!existsSync(dest)) cpSync(join(oldSource, childRel), dest)
-      }
+  for (const { mainFile, synctexRel, bblRel } of maps) {
+    if (!isRegularFile(join(stagedSource, mainFile))) continue
+    for (const relPath of [synctexRel, bblRel]) {
+      if (trackedInExpectedHead?.has(relPath)) continue
+      const src = join(oldSource, relPath)
+      const dest = join(stagedSource, relPath)
+      if (!isRegularFile(src) || pathEntryExists(dest)) continue
+      cpSync(src, dest)
     }
   }
-  walk()
 }
 
 // The reverse, for a rollback or a crash before the head moved: wherever the
@@ -1204,6 +1243,15 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       if (scopedFiles) {
         console.log(`[build:${name}] publish applied ${scopedFiles} scoped file(s)`)
       }
+      const carrySourceMaps = replacedItems.includes('source')
+        && !replacedItems.includes('output')
+        && !scopedApply.has('source')
+      const carryProject = carrySourceMaps ? await readProject(name) : null
+      let trackedInExpectedHead = null
+      if (carryProject?.format === 'svg' && expectedHead) {
+        const priorRev = await lifecycle.readRevision(expectedHead)
+        if (priorRev?.manifest) trackedInExpectedHead = new Set(priorRev.manifest)
+      }
       for (const item of replacedItems) {
         // Per-file items already landed above; the swap loop only moves
         // aside and renames the slotted (wholesale) ones.
@@ -1211,8 +1259,8 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
         old[item] = moveAside(join(liveProject, item), transaction, item)
         const staged = join(transaction, `new-${transactionSlot(item)}`)
         if (item === 'output' && movedIn && existsSync(staged)) moveLiveAssetsIntoStaged(transaction, old[item], staged, movedIn)
-        if (item === 'source' && !replacedItems.includes('output') && old.source && existsSync(staged)) {
-          carryLiveRenderMapsIntoStagedSource(old.source, staged)
+        if (item === 'source' && carryProject?.format === 'svg' && old.source && existsSync(staged)) {
+          carryLiveRenderMapsIntoStagedSource(carryProject, old.source, staged, trackedInExpectedHead)
         }
         if (existsSync(staged)) {
           // A pathed item (`.quarto/xref`) needs its parent to exist in the live

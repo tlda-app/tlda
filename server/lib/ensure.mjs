@@ -43,7 +43,7 @@ import { projectDir, outputDir, sourceDir, readProject } from './project-store.m
 
 const SCRIPTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../scripts')
 const COLD_SVG_RENDER_LIMIT = Math.max(1, availableParallelism() - 1)
-const PDF_EXPORT_RECIPE_MTIME = statSync(fileURLToPath(import.meta.url)).mtimeMs
+export const PDF_EXPORT_RECIPE_VERSION = 2
 let coldSvgActive = 0
 const coldSvgWaiters = []
 
@@ -123,7 +123,7 @@ function decodeTarget(target) {
  *  3. Live version: if source.stamp is newer than build.stamp, the whole
  *     build is stale (any DVI artifact rebuilds).
  */
-function isStale(ctx, target, deps) {
+export function isStale(ctx, target, deps = []) {
   const tp = artifactPath(ctx, target)
   if (!existsSync(tp)) return true
 
@@ -156,7 +156,10 @@ function isStale(ctx, target, deps) {
   if (!ctx.version && decoded?.kind === 'pdf') {
     const sp = stampPath(ctx.name)
     if (existsSync(sp) && statSync(sp).mtimeMs > tMtime) return true
-    if (PDF_EXPORT_RECIPE_MTIME > tMtime) return true
+    try {
+      const recipe = JSON.parse(readFileSync(`${tp}.recipe.json`, 'utf8'))
+      if ((recipe?.version ?? 1) < PDF_EXPORT_RECIPE_VERSION) return true
+    } catch { return true }
   }
 
   // Historical versions: synctex.gz and lookup.json are produced atomically
@@ -754,18 +757,19 @@ function readBalancedBraceGroup(str, startIdx) {
 /**
  * Normalize 5-tuple hyperref `\newlabel{key}{{ref}{page}{title}{anchor}{unused}}`
  * entries from the DVI build's `PRETEX`-injected `.aux` cache to standard 2-tuple
- * `\newlabel{key}{{ref}{page}}` before seeding into a PDF export compile.
+ * `\newlabel{key}{{ref}{page}}` for PDF export targets that do not load `hyperref`.
  *
  * Why: the live DVI build injects `\RequirePackage{hyperref}` via `PRETEX`, so
  * every cached `.aux` file carries 5-tuple `\newlabel` definitions. In a PDF
- * export where the document does not load `hyperref` and imports a companion
- * `.aux` via `\usepackage{xr}` (`\externaldocument`), `xr.sty` reads `\newlabel`
- * lines with `\read` in the preamble (bypassing `\HyperFirstAtBeginDocument`'s
- * `\newlabelxx` fallback) and stores all 5 brace groups in `\r@<label>`.
- * Standard non-hyperref `\ref` then applies `\@firstoftwo`, leaving the extra
- * `{title}{anchor}{}` groups in the token stream to print directly in the PDF.
- * Documents that do load `hyperref` / `xr-hyper` pad 2-tuple `\newlabel` entries
- * with `\@empty\@empty\@empty`, so 2-tuple entries are valid in both modes.
+ * export where the target does not load `hyperref` and imports a companion
+ * `.aux` via `\usepackage{xr}` or `\usepackage{xr-hyper}` (`\externaldocument`),
+ * the package reads `\newlabel` lines with `\read` in the preamble (bypassing
+ * `\HyperFirstAtBeginDocument`'s `\newlabelxx` fallback) and stores all 5 brace
+ * groups in `\r@<label>`. Standard non-hyperref `\ref` then applies
+ * `\@firstoftwo`, leaving `{title}{anchor}{}` in the token stream to print
+ * directly in the PDF. Targets that DO load `hyperref` keep the 5-tuple
+ * companion `.aux` untouched so `\nameref`, `\autoref`, and external anchors
+ * survive.
  */
 export function stripHyperrefNewlabels(auxText) {
   return String(auxText).split('\n').map(line => {
@@ -794,7 +798,7 @@ export function stripHyperrefNewlabels(auxText) {
   }).join('\n')
 }
 
-async function buildPdfExport(ctx, target) {
+export async function buildPdfExport(ctx, target) {
   const { texBase } = decodeTarget(target)
 
   // Live only. A historical version would need its own checkout, and nothing
@@ -815,30 +819,69 @@ async function buildPdfExport(ctx, target) {
     const cacheDir = join(projectDir(ctx.name), 'build-cache')
     if (existsSync(cacheDir)) {
       for (const file of readdirSync(cacheDir)) {
-        if (file.endsWith('.bbl')) {
+        if (file.endsWith('.bbl') || file.endsWith('.aux')) {
           copyFileSync(join(cacheDir, file), join(buildDir, file))
-        } else if (file.endsWith('.aux')) {
-          const rawAux = readFileSync(join(cacheDir, file), 'utf8')
-          writeFileSync(join(buildDir, file), stripHyperrefNewlabels(rawAux))
         }
       }
+    }
+    const compileOpts = {
+      cwd: texDir,
+      timeout: 180000,
+      env: {
+        ...process.env,
+        FLEET_ID: '',
+        TEXINPUTS: `${buildDir}:${texDir}:${ctx.srcDir}:`,
+        BIBINPUTS: `${texDir}:${ctx.srcDir}:`,
+      },
     }
     let execErr = null
     try {
       await execAsync(
         `latexmk -pdf -f -interaction=nonstopmode -output-directory="${buildDir}" "${texBase}.tex"`,
-        {
-          cwd: texDir,
-          timeout: 180000,
-          env: {
-            ...process.env,
-            FLEET_ID: '',
-            TEXINPUTS: `${buildDir}:${texDir}:${ctx.srcDir}:`,
-            BIBINPUTS: `${texDir}:${ctx.srcDir}:`,
-          },
-        },
+        compileOpts,
       )
     } catch (e) { execErr = e }
+
+    // If the compiled target did not load hyperref (its regenerated .aux lacks
+    // \hyper@newdestlabel), strip 5-tuple PRETEX hyperref \newlabel entries in
+    // any companion .aux files using byte-preserving latin1 and rerun pdflatex
+    // once so external references do not print {title}{anchor} into the PDF.
+    // Targets that do load hyperref keep the byte-copied 5-tuple companion .aux
+    // files intact for \nameref, \autoref, and external anchors.
+    const mainAuxPath = join(buildDir, `${texBase}.aux`)
+    const mainAuxLatin1 = existsSync(mainAuxPath) ? readFileSync(mainAuxPath, 'latin1') : ''
+    const targetLoadsHyperref = mainAuxLatin1.includes('\\hyper@newdestlabel')
+    if (!targetLoadsHyperref) {
+      let strippedAny = false
+      for (const file of readdirSync(buildDir)) {
+        if (!file.endsWith('.aux')) continue
+        const auxPath = join(buildDir, file)
+        const rawLatin1 = readFileSync(auxPath, 'latin1')
+        const strippedLatin1 = stripHyperrefNewlabels(rawLatin1)
+        if (strippedLatin1 !== rawLatin1) {
+          writeFileSync(auxPath, Buffer.from(strippedLatin1, 'latin1'))
+          strippedAny = true
+        }
+      }
+      if (strippedAny) {
+        const beforePassMainAux = existsSync(mainAuxPath) ? readFileSync(mainAuxPath, 'latin1') : ''
+        try {
+          await execAsync(
+            `pdflatex -interaction=nonstopmode -output-directory="${buildDir}" "${texBase}.tex"`,
+            compileOpts,
+          )
+        } catch (e) { execErr = e }
+        const afterPassMainAux = existsSync(mainAuxPath) ? readFileSync(mainAuxPath, 'latin1') : ''
+        if (afterPassMainAux !== beforePassMainAux) {
+          try {
+            await execAsync(
+              `pdflatex -interaction=nonstopmode -output-directory="${buildDir}" "${texBase}.tex"`,
+              compileOpts,
+            )
+          } catch (e) { execErr = e }
+        }
+      }
+    }
 
     // `-f` keeps latexmk going through errors, so a nonzero exit does not mean
     // no PDF. The artifact is the answer; the log is only how we explain its
@@ -857,6 +900,7 @@ async function buildPdfExport(ctx, target) {
     const tmpDest = `${dest}.partial`
     copyFileSync(pdfPath, tmpDest)
     renameSync(tmpDest, dest)
+    writeFileSync(`${dest}.recipe.json`, JSON.stringify({ version: PDF_EXPORT_RECIPE_VERSION }))
     console.log(`[ensure] ${texBase}.pdf ready for ${ctx.name}`)
   } finally {
     // Best-effort: the PDF is already copied out by here, so a scratch dir that

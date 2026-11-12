@@ -1121,7 +1121,7 @@ async function extractMacros(ctx) {
 }
 
 /** Phase 4: Extract synctex lookup. Returns true if successful. */
-async function extractSynctex(ctx) {
+export async function extractSynctex(ctx) {
   const { texBase, mainFile, srcDir, buildDir, outDir, addLog, run } = ctx
   const synctexFile = join(buildDir, `${texBase}.synctex.gz`)
   if (!existsSync(synctexFile)) {

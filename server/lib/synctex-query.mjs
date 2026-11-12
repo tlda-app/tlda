@@ -65,7 +65,16 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
     } catch (e) {
       if (e?.code !== 'ENOENT') throw new Error(`Cannot validate cached synctex ${cached.synctexPath}: ${e.message}`)
     }
-    if (st && st.ino === cached.ino && st.mtimeMs === cached.mtimeMs) return cached
+    const mirrorNowPresent = cached.fromOutputFallback
+      && cached.mirrorCandidate
+      && statSync(cached.mirrorCandidate, { throwIfNoEntry: false })?.isFile()
+    if (!mirrorNowPresent && st && st.ino === cached.ino && st.mtimeMs === cached.mtimeMs) {
+      if (cached.fromOutputFallback) {
+        const dirSt = statSync(dirname(cached.synctexPath), { throwIfNoEntry: false })
+        if (dirSt && dirSt.ino === cached.dirIno) cached.dirMtimeMs = dirSt.mtimeMs
+      }
+      return cached
+    }
     cache.delete(key)
   }
 
@@ -104,12 +113,19 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
   }
   if (!synctexPath && !synctexFile) return null
 
+  let fromOutputFallback = false
+  let mirrorCandidate = null
   if (!synctexPath) {
-    const mirrorCandidate = join(synctexDir, synctexFile)
+    mirrorCandidate = join(synctexDir, synctexFile)
     const outputCandidate = join(outDir, synctexFile)
-    if (await pathExists(mirrorCandidate)) synctexPath = mirrorCandidate
-    else if (await pathExists(outputCandidate)) synctexPath = outputCandidate
-    else return null
+    if (await pathExists(mirrorCandidate)) {
+      synctexPath = mirrorCandidate
+    } else if (await pathExists(outputCandidate)) {
+      synctexPath = outputCandidate
+      fromOutputFallback = true
+    } else {
+      return null
+    }
   } else if (!await pathExists(synctexPath)) {
     return null
   }
@@ -285,7 +301,11 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
     }
   }
 
-  const result = { records, inputMap, unit, magnification, synctexPath, ino: parsedIno, mtimeMs: parsedMtimeMs, dirIno: parsedDirIno, dirMtimeMs: parsedDirMtimeMs }
+  const result = {
+    records, inputMap, unit, magnification, synctexPath,
+    ino: parsedIno, mtimeMs: parsedMtimeMs, dirIno: parsedDirIno, dirMtimeMs: parsedDirMtimeMs,
+    fromOutputFallback, mirrorCandidate,
+  }
   cache.set(key, result)
   return result
 }
