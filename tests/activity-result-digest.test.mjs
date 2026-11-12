@@ -27,13 +27,14 @@ test('a refused call draws as failed, with its reason', () => {
   assert.equal(doc.querySelector('.tool-error').textContent, '✗ PreToolUse:mcp__tlda__report hook error: You must clear this required skill')
 })
 
-test("a script's edit leads with the file and counts, and draws the diff", () => {
+test("a script's edit keeps its passive bash preview without overwriting the row header or duplicating a diff card", () => {
   const diff = '--- a/decks/deck.qmd\n+++ b/decks/deck.qmd\n@@ -3,2 +3,2 @@\n-old line\n+new line\n context'
   const command = "python3 - <<'PY'\nfrom pathlib import Path\np = Path('decks/deck.qmd')\np.write_text(p.read_text().replace('old', 'new'))\nPY"
   const doc = render([{ from: 'fleet:w', _toolName: 'Bash', _toolStatus: 'completed', _toolInput: { command },
     _toolResult: activityResult({ edits: [{ file: '/Users/x/decks/deck.qmd', diff }] }) }])
-  assert.equal(doc.querySelector('.tool-arg').textContent, 'edited deck.qmd (+1 −1)')
-  assert.ok(doc.body.textContent.includes('new line'), 'the diff is drawn')
+  assert.equal(doc.querySelector('.tool-arg'), null)
+  assert.ok(doc.querySelector('pre.code-bash'), 'the bash script card is drawn')
+  assert.equal(doc.querySelector('.diff-card'), null, 'no duplicate diff card under Bash')
 })
 
 test('a read says which lines it returned', () => {

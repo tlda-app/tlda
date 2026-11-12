@@ -995,15 +995,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       ]),
     ]
   }, [optimisticAgents, agents, childFolding.visibleAgents, sortKey, view.foldProjects, currentDoc, projectContextNames, priority, groupOverrides, orderKeys])
-  // Names use the panel's monospace font. Reserve the same full-name column in
-  // the header and every virtualized row, including names outside the viewport.
-  const nameColumns = useMemo(() => rowItems.reduce((longest, item) => {
-    if (item.type === 'group') return longest
-    const name = item.type === 'agent' ? agentDisplayLabel(item.agent)
-      : item.opt.assignedName || item.opt.name || '…'
-    const columns = Array.from(name).reduce((width, char) => width + (char.codePointAt(0)! > 255 ? 2 : 1), 0)
-    return Math.max(longest, columns + (item.type === 'agent' && item.agent.dead ? 8 : 0))
-  }, 16), [rowItems])
 
   // Clean up any permanent pill shapes that were children of this panel (legacy)
   const cleanedRef = useRef(false)
@@ -1081,8 +1072,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
         {/* Keep the roster mounted so switching views preserves its scroll position. */}
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0,
           visibility: settingsOpen ? 'hidden' : 'visible' }}>
-        <div className="fleet-agents-table-scroll">
-        <div className="fleet-agents-table" style={{ '--fleet-agent-name-columns': nameColumns } as CSSProperties}>
         {/* Header with sort toggle */}
         <div
           className="fleet-agents-header"
@@ -1162,8 +1151,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
           />
         )}
 
-        </div>
-        </div>
         {/* Footer */}
         <div className="fleet-agents-footer">
           <span>

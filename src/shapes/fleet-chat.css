@@ -2179,64 +2179,6 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
 
 /* --- Fleet Agents Table --- */
 
-/* Scrollable, with no visible bar: the browser's default white scrollbar
-   along the bottom of the panel was the most salient thing on Skip's screen
-   (2026-11-11). Hidden the way the chat log hides its bar. */
-.fleet-agents-table-scroll {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-}
-.fleet-agents-table-scroll::-webkit-scrollbar {
-  display: none;
-}
-.fleet-agents-table {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: calc(var(--fleet-agent-name-columns, 16) * 1ch + 417px);
-  font-size: calc(var(--fleet-base-font, 11px) * 0.818182);
-}
-.fleet-agents-shape .fleet-agents-table .fleet-agents-header,
-.fleet-agents-shape .fleet-agents-table .fleet-agents-row-main {
-  display: grid;
-  grid-template-columns: 8px 24px minmax(calc(var(--fleet-agent-name-columns, 16) * 1ch + 15px), 1fr) 76px 58px 36px minmax(80px, 1fr) 88px;
-  font-size: inherit;
-  padding: 0 8px;
-}
-.fleet-agents-shape .fleet-agents-table .fleet-agents-col-name {
-  width: auto;
-  white-space: nowrap;
-  overflow: visible;
-  text-overflow: clip;
-}
-.fleet-agents-shape .fleet-agents-table .fleet-agents-header .fleet-agents-col-name {
-  padding-left: 15px;
-}
-.fleet-agents-table .fleet-agents-header,
-.fleet-agents-table .fleet-agents-body {
-  scrollbar-gutter: stable;
-  scrollbar-width: thin;
-}
-.fleet-agents-table .fleet-agents-header {
-  overflow: hidden;
-}
-body.phone-mode .fleet-agents-table {
-  font-size: var(--fleet-base-font, 16px);
-}
-body.phone-mode .fleet-agents-shape .fleet-agents-table .fleet-agents-col-name {
-  width: auto;
-}
-body.phone-mode .fleet-agents-table .fleet-agents-header {
-  scrollbar-width: auto;
-}
-body.phone-mode .fleet-agents-table .fleet-agents-header::-webkit-scrollbar {
-  width: 8px;
-}
-
 .fleet-agents-shape .fleet-agents-header {
   display: flex;
   align-items: center;
@@ -5855,4 +5797,3 @@ html[data-theme="dark"] .message-body .chat-mark-yank-atom {
   box-shadow: 0 0 0 1px rgba(230, 230, 230, 0.3);
 }
 html[data-theme="dark"] .message-body .chat-mark-cut-atom { background: rgba(230, 230, 230, 0.12); box-shadow: 0 0 0 1px rgba(230, 230, 230, 0.3); }
-.fleet-chat-shape .tool-error { color: var(--red, #d9342b); opacity: 1; }

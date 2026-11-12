@@ -380,12 +380,13 @@ html[data-theme="dark"] .agent-indicator[data-agent="todd"].agent-stale {
   color: rgba(0, 0, 0, 0.7);
 }
 .prefs-load-error {
-  margin: 0 0 8px;
-  padding: 6px 8px;
-  border-left: 2px solid rgba(217, 52, 43, 0.55);
-  color: rgba(126, 35, 30, 0.9);
-  background: rgba(217, 52, 43, 0.06);
-  line-height: 1.35;
+  margin: 4px 0;
+  padding: 0;
+  border: 0;
+  font-size: 11px;
+  color: var(--text-dim, rgba(0, 0, 0, 0.55));
+  background: none;
+  line-height: 1.4;
 }
 .prefs-section {
   margin-bottom: 6px;
@@ -532,8 +533,8 @@ html[data-theme="dark"] .agent-indicator[data-agent="todd"].agent-stale {
   color: rgba(255, 255, 255, 0.7);
 }
 [data-theme="dark"] .prefs-load-error {
-  color: rgba(255, 190, 185, 0.92);
-  background: rgba(217, 52, 43, 0.14);
+  color: var(--text-dim, rgba(255, 255, 255, 0.55));
+  background: none;
 }
 [data-theme="dark"] .prefs-section-label {
   color: rgba(255, 255, 255, 0.4);
@@ -926,9 +927,10 @@ html[data-theme="dark"] .toc-deck-light--red { color: #ef4444; }
   font-weight: 600;
   line-height: 1.5;
   letter-spacing: 0.02em;
-  border: 1px solid rgba(37, 99, 235, 0.28);
-  background: rgba(37, 99, 235, 0.08);
-  color: #1d4ed8;
+  border: 1px solid currentColor;
+  background: none;
+  color: inherit;
+  opacity: 0.55;
   cursor: pointer;
   white-space: nowrap;
   max-width: 110px;
@@ -937,22 +939,8 @@ html[data-theme="dark"] .toc-deck-light--red { color: #ef4444; }
 }
 
 .toc-bipartite-chip:hover {
-  background: rgba(37, 99, 235, 0.16);
-  border-color: rgba(37, 99, 235, 0.45);
-}
-
-.toc-bipartite-chip--section {
-  border-color: rgba(13, 148, 136, 0.3);
-  background: rgba(13, 148, 136, 0.09);
-  color: #0f766e;
-}
-
-.toc-bipartite-chip--note,
-.toc-bipartite-chip--more,
-.toc-bipartite-chip--self {
-  border-color: rgba(100, 116, 139, 0.3);
-  background: rgba(100, 116, 139, 0.1);
-  color: #475569;
+  opacity: 0.85;
+  background: none;
 }
 
 .toc-bipartite-hover-fan {
@@ -1070,26 +1058,6 @@ html[data-theme="dark"] .toc-deck-light--red { color: #ef4444; }
   white-space: pre-wrap;
   max-height: 120px;
   overflow-y: auto;
-}
-
-html[data-theme="dark"] .toc-bipartite-chip {
-  border-color: rgba(96, 165, 250, 0.35);
-  background: rgba(59, 130, 246, 0.16);
-  color: #93c5fd;
-}
-
-html[data-theme="dark"] .toc-bipartite-chip--section {
-  border-color: rgba(45, 212, 191, 0.35);
-  background: rgba(20, 184, 166, 0.16);
-  color: #5eead4;
-}
-
-html[data-theme="dark"] .toc-bipartite-chip--note,
-html[data-theme="dark"] .toc-bipartite-chip--more,
-html[data-theme="dark"] .toc-bipartite-chip--self {
-  border-color: rgba(148, 163, 184, 0.3);
-  background: rgba(148, 163, 184, 0.14);
-  color: #cbd5e1;
 }
 
 html[data-theme="dark"] .toc-bipartite-hover-fan {

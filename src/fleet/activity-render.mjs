@@ -18,7 +18,6 @@
 // }
 
 import katex from 'katex'
-import { diffLineCounts } from '../../shared/activity-result.mjs'
 import { agentNameHtml, resolveInlineAttachments } from './chat-render.mjs'
 import { normalizePrettyResult } from '../../shared/activity-pretty-result.mjs'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
@@ -475,42 +474,10 @@ function callArgValue(value) {
   return oneLine.length > CALL_ARG_VALUE_MAX ? `${oneLine.slice(0, CALL_ARG_VALUE_MAX - 1)}…` : oneLine
 }
 
-// Whether the one-line call drops anything: a value clipped to
-// CALL_ARG_VALUE_MAX, a line break folded away, or arguments cut at
-// CALL_ARGS_MAX. Such a row gets the full arguments behind a click, so no row
-// ends in an ellipsis with no way to read the rest.
 function callArgEntries(input) {
   return input && typeof input === 'object'
     ? Object.entries(input).filter(([key]) => !key.startsWith('_semantic') && key !== '_unknownCodexToolKind' && key !== 'edit_operation')
     : []
-}
-
-export function toolCallArgsClipped(input, fallbackArg = '') {
-  const entries = callArgEntries(input)
-  if (!entries.length) {
-    const text = String(fallbackArg || '')
-    return text.length > CALL_ARG_VALUE_MAX || text.includes('\n')
-  }
-  const call = toolCallArgs(input, fallbackArg)
-  if (call.endsWith(', …')) return true
-  return entries.some(([, value]) => {
-    const text = typeof value === 'string' ? value : (JSON.stringify(value) ?? String(value))
-    return text.length > CALL_ARG_VALUE_MAX || text.includes('\n')
-  })
-}
-
-export function renderFullCallArgs(input, fallbackArg = '') {
-  const entries = callArgEntries(input)
-  const rows = entries.length
-    ? entries.map(([key, value]) => {
-      const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
-      return `<div class="tool-full-arg"><span class="tool-full-arg-key">${esc(key)}:</span><pre style="white-space:pre-wrap;word-break:break-word;margin:0">${esc(text ?? '')}</pre></div>`
-    }).join('')
-    : `<pre style="white-space:pre-wrap;word-break:break-word;margin:0">${esc(String(fallbackArg || ''))}</pre>`
-  return `<div class="code-block-wrap tool-full-args">
-    <div class="code-block-header"><span class="code-block-toggle" onclick="(function(e){var w=e.closest('.code-block-wrap'),p=w.querySelector('.fold-body');if(p.style.display==='none'){p.style.display='';e.textContent='hide arguments'}else{p.style.display='none';e.textContent='show all arguments'}})(this)">show all arguments</span></div>
-    <div class="fold-body" style="display:none">${rows}</div>
-  </div>`
 }
 
 // The task a report or delegate call is about: named in its arguments, or, for
@@ -587,15 +554,9 @@ export function fileToolActLine(toolName, input) {
 }
 
 // What a call did, from its result digest (shared/activity-result.mjs), as the
-// row's one line: the files an edit changed, or the lines a read returned.
+// row's one line: the lines a read returned.
 export function resultActLine(result) {
   if (!result || typeof result !== 'object') return ''
-  if (Array.isArray(result.edits) && result.edits.length) {
-    let added = 0, removed = 0
-    for (const e of result.edits) { const c = diffLineCounts(e.diff); added += c.added; removed += c.removed }
-    const names = result.edits.map(e => String(e.file).split('/').pop())
-    return `edited ${names.join(', ')} (+${added} −${removed})`
-  }
   if (result.read?.file) {
     const r = result.read
     const name = String(r.file).split('/').pop()
@@ -605,16 +566,12 @@ export function resultActLine(result) {
   return ''
 }
 
-// The digest drawn under the row: why it failed, what it produced, and the
-// diff of every file it changed.
+// The digest drawn under the row: why it failed and what it produced.
 function renderResultDigest(result, ctx, failed) {
   if (!result || typeof result !== 'object') return failed ? '<div class="tool-detail tool-error">✗ failed</div>' : ''
   let html = ''
   if (failed) html += `<div class="tool-detail tool-error">✗ ${esc(result.error || 'failed')}</div>`
   else if (result.line) html += `<div class="tool-detail">${esc(result.line)}</div>`
-  for (const edit of Array.isArray(result.edits) ? result.edits : []) {
-    if (edit?.diff) html += renderUnifiedEditDiff({ file_path: edit.file, diff: edit.diff }, ctx)
-  }
   return html
 }
 
@@ -1398,20 +1355,12 @@ export function renderActivityGroup(group, ctx) {
       const copyBtn = cmd ? `<span class="tool-copy" title="Copy command">⎘</span>` : ''
       const showArg = arg && !codeCardHtml
       const taskBodyHtml = renderTaskCallBody(t._toolName, t._toolInput, t._prettyResult, ctx, t._resultTaskId)
-      // A report or delegation's row says the act; the call is behind "show all
-      // arguments" and the summary or brief is drawn below.
       const taskAct = taskCallActLine(t._toolName, t._toolInput, t._resultTaskId)
       if (taskAct) arg = esc(taskAct)
-      // A call whose result says what it did leads with that, even over a
-      // code card: "edited deck.qmd (+3 −21)" rather than the python that did it.
       const resultAct = taskAct ? '' : (resultActLine(t._toolResult) || fileToolActLine(t._toolName, t._toolInput))
       if (resultAct) arg = esc(resultAct)
       const failed = Boolean(t._toolResult?.error) || t._toolStatus === 'error'
       const resultHtml = renderResultDigest(t._toolResult, ctx, failed)
-      const showActArg = Boolean(resultAct) && !showArg
-      const fullArgsHtml = showArg && !t._mergedArgs && !isSkill && toolCallArgsClipped(t._toolInput, t._toolArg)
-        ? renderFullCallArgs(t._toolInput, t._toolArg)
-        : ''
       // For a propose_edit the diff card already shows the change; its result text
       // ("**Proposal proposal-N**…") is only consumed to extract the id above, so
       // don't also render it as a raw result block under the card.
@@ -1430,13 +1379,12 @@ export function renderActivityGroup(group, ctx) {
         + `<span class="tool-linenum">${num}</span>`
         + `${countHtml}`
         + `<span class="tool-name">${esc(displayName)}</span>`
-        + ((showArg || showActArg) ? `<span class="tool-sep">:</span> <span class="tool-arg">${arg}</span>` : '')
+        + (showArg ? `<span class="tool-sep">:</span> <span class="tool-arg">${arg}</span>` : '')
         + detail
         + copyBtn
         + `</div>`
         + resultHtml
         + taskBodyHtml
-        + fullArgsHtml
         + diffHtml
         + codeCardHtml
         + prettyHtml

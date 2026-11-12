@@ -1055,8 +1055,6 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       <div
         key={i}
         className={`toc-item ${h.level}${h.unbuilt ? ' toc-item-unbuilt' : ''}`}
-        onMouseEnter={(e) => { openBipartiteHover(i, e.currentTarget) }}
-        onMouseLeave={scheduleHoverClose}
       >
         {hasChildren ? (
           <span
@@ -1135,8 +1133,6 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
           <div
             key={i}
             className="toc-item subsubsection"
-            onMouseEnter={(e) => { openBipartiteHover(i, e.currentTarget) }}
-            onMouseLeave={scheduleHoverClose}
           >
             <span className="toc-fold-spacer" />
             {renderCenterButton(h)}

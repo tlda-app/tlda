@@ -55,13 +55,11 @@ test('a delegation that failed made no card, so its row shows what it tried', ()
   assert.ok(doc.querySelector('.tool-pretty-markdown').textContent.includes('Read the thread first.'))
 })
 
-test('a clipped argument line opens to every argument in full', () => {
+test('a clipped argument line stays passive without a show-all-arguments toggle box', () => {
   const doc = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__annotations', _toolInput: { project: 'nsw-precision-nov05', note: summary }, _toolStatus: 'completed' }])
   const line = doc.querySelector('.tool-arg').textContent
   assert.ok(line.includes('…'), 'the one-line call is clipped')
-  const full = doc.querySelector('.tool-full-args')
-  assert.ok(full, 'so the row has the full arguments behind a click')
-  assert.ok(full.textContent.includes(summary))
+  assert.equal(doc.querySelector('.tool-full-args'), null)
 })
 
 test('a short call has no full-arguments control', () => {
