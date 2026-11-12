@@ -123,7 +123,11 @@ export async function readShadowChangelog(name, { limit = 200, signal } = {}) {
     }
   }
 
-  const args = ['log', '--format=COMMIT %H %at', '-U0', '--diff-filter=M']
+  // Only request patch hunks (`-U0`) when a line-to-page lookup table exists.
+  // Projects without `*-lookup.json` (e.g. Quarto/Markdown) never map diff hunks
+  // to pages (`filePages.size === 0`), and `-U0` forces Git to compute full text
+  // diffs for every modified commit only to discard every hunk line.
+  const args = ['log', '--format=COMMIT %H %at', ...(filePages.size > 0 ? ['-U0'] : []), '--diff-filter=M']
   if (Number.isFinite(limit)) args.push('-n', String(limit))
 
   const commits = []

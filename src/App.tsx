@@ -154,7 +154,14 @@ type State =
   // It sits under the sentence rather than inside it so the sentence a reader
   // acts on stays one sentence.
   | { phase: 'error'; message: string; errorType?: ErrorType; detail?: string; cacheFailure?: boolean; projectName?: string }
-  | { phase: 'picker'; manifest: Record<string, DocConfig> }
+  | {
+    phase: 'picker'
+    manifest: Record<string, DocConfig>
+    initialBookCollections?: BookCollection[]
+    initialBookCollectionErrors?: BookCollectionError[]
+    initialBookCollectionsError?: string | null
+    initialArchivedKeys?: string[]
+  }
   | { phase: 'svg'; document: SvgDoc; roomId: string }
   | { phase: 'markdown-preview'; file: string; title: string; html: string }
   | { phase: 'book'; bookName: string; members: BookMember[]; collection?: DerivedCollectionMember[]; manifestRev?: string }
@@ -308,7 +315,24 @@ function DocumentApp() {
               setState({ phase: 'loading', message: `Loading ${name}...`, roomId })
               loadDocument(name, roomId, undefined, true)
             } else {
-              setState({ phase: 'picker', manifest })
+              const [collectionsResult, archivedKeys] = await Promise.all([
+                fetchBookCollections().then(
+                  data => ({ collections: data.collections, errors: data.errors, error: null as string | null }),
+                  e => ({ collections: [] as BookCollection[], errors: [] as BookCollectionError[], error: e instanceof Error ? e.message : String(e) }),
+                ),
+                fetch(`${ASSET_BASE}/api/projects/archived`)
+                  .then(r => r.ok ? r.json() : { projects: [] })
+                  .then(data => (data.projects || []).map((p: ArchivedProject) => p.name))
+                  .catch(() => [] as string[]),
+              ])
+              setState({
+                phase: 'picker',
+                manifest,
+                initialBookCollections: collectionsResult.collections,
+                initialBookCollectionErrors: collectionsResult.errors,
+                initialBookCollectionsError: collectionsResult.error,
+                initialArchivedKeys: archivedKeys,
+              })
             }
             return
           }
@@ -624,7 +648,14 @@ function DocumentApp() {
       return (
         <div className="App">
           <IdentityPicker />
-          <DocumentPicker isDark={isDark} manifest={state.manifest} onSelect={(key, config) => {
+          <DocumentPicker
+            isDark={isDark}
+            manifest={state.manifest}
+            initialBookCollections={state.initialBookCollections}
+            initialBookCollectionErrors={state.initialBookCollectionErrors}
+            initialBookCollectionsError={state.initialBookCollectionsError}
+            initialArchivedKeys={state.initialArchivedKeys}
+            onSelect={(key, config) => {
             const newUrl = new URL(window.location.href)
             newUrl.searchParams.set('project', key)
             // replaceState, not pushState: the address bar keeps naming the
@@ -1012,9 +1043,22 @@ function ProjectAgentCell({
   )
 }
 
-function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
+function DocumentPicker({
+  isDark,
+  manifest,
+  initialBookCollections,
+  initialBookCollectionErrors,
+  initialBookCollectionsError,
+  initialArchivedKeys,
+  onSelect,
+  onOpenBook,
+}: {
   isDark: boolean
   manifest: Record<string, DocConfig>
+  initialBookCollections?: BookCollection[]
+  initialBookCollectionErrors?: BookCollectionError[]
+  initialBookCollectionsError?: string | null
+  initialArchivedKeys?: string[]
   onSelect: (key: string, config: DocConfig) => void
   onOpenBook: (collection: BookCollection) => void
 }) {
@@ -1028,7 +1072,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     .map(project => [project.name, project.pickerParent]))
   const directoryParentKeys = new Set(projectChoices.flatMap(project => project.pickerParent ? [project.pickerParent] : []))
   const [telemetryUrl, setTelemetryUrl] = useState<string | null>(null)
-  const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set())
+  const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(() => new Set(initialArchivedKeys || []))
   const [starredKeys, setStarredKeys] = useState<Set<string>>(new Set(
     Object.entries(manifest).filter(([, config]) => config.starred).map(([key]) => key)
   ))
@@ -1052,12 +1096,13 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   // A collection's container IS its owner's index entry —
   // the owner project row is suppressed wherever the container renders, so
   // the book appears exactly once, folded or unfolded.
-  const [bookCollections, setBookCollections] = useState<BookCollection[]>([])
-  const [bookCollectionErrors, setBookCollectionErrors] = useState<BookCollectionError[]>([])
-  const [bookCollectionsError, setBookCollectionsError] = useState<string | null>(null)
+  const initialPrimaries = (initialBookCollections || []).filter(c => c.primary).map(c => c.owner)
+  const [bookCollections, setBookCollections] = useState<BookCollection[]>(() => initialBookCollections || [])
+  const [bookCollectionErrors, setBookCollectionErrors] = useState<BookCollectionError[]>(() => initialBookCollectionErrors || [])
+  const [bookCollectionsError, setBookCollectionsError] = useState<string | null>(() => initialBookCollectionsError ?? null)
   const [bookItemErrors, setBookItemErrors] = useState<Record<string, string>>({})
-  const [expandedBooks, setExpandedBooks] = useState<Set<string>>(new Set())
-  const primariesOpened = useRef(false)
+  const [expandedBooks, setExpandedBooks] = useState<Set<string>>(() => new Set(initialPrimaries))
+  const primariesOpened = useRef(initialPrimaries.length > 0)
   useEffect(() => {
     let active = true
     let pending = false
@@ -1083,7 +1128,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       .finally(() => { pending = false })
     }
     const onVisibility = () => { if (document.visibilityState === 'visible') refresh() }
-    refresh()
+    if (initialBookCollections === undefined || initialBookCollectionsError != null) refresh()
     window.addEventListener('focus', refresh)
     window.addEventListener('pageshow', refresh)
     document.addEventListener('visibilitychange', onVisibility)
@@ -1134,6 +1179,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   // Without this the flag only survives the session that set it and the index
   // fills back up on reload.
   useEffect(() => {
+    if (initialArchivedKeys !== undefined) return
     fetch(`${ASSET_BASE}/api/projects/archived`)
       .then(r => r.ok ? r.json() : { projects: [] })
       .then(data => {
@@ -1419,18 +1465,13 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     const projectNames = (visibleProjectKey ? visibleProjectKey.split('\n') : [])
       .filter(name => !requested.has(name))
     if (projectNames.length === 0) return
-    // A run settles exactly once. Success keeps its names reserved (loaded);
-    // cleanup releases only names this run marked but never loaded, so a
-    // superseding run re-requests them synchronously. Late handlers after
-    // cleanup change nothing: a later run may own these names now.
-    let settled = false
+    // Track names still awaiting a batch response so a superseding run only
+    // re-requests unfinished batches while keeping completed batches loaded.
+    const pending = new Set(projectNames)
     for (const name of projectNames) requested.add(name)
     async function fetchChangelogs() {
-      const batches: string[][] = []
       for (let i = 0; i < projectNames.length; i += HISTORY_CHANGELOG_BATCH_SIZE) {
-        batches.push(projectNames.slice(i, i + HISTORY_CHANGELOG_BATCH_SIZE))
-      }
-      const parts = await Promise.all(batches.map(async batch => {
+        const batch = projectNames.slice(i, i + HISTORY_CHANGELOG_BATCH_SIZE)
         const response = await fetch(`${ASSET_BASE}/api/projects/history/shadow/changelog/batch`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1438,30 +1479,25 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
           signal: controller.signal,
         })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        return response.json()
-      }))
-      return parts.reduce((projects, data) => ({ ...projects, ...(data.projects || {}) }), {} as Record<string, ProjectChangelog>)
+        const data = await response.json()
+        if (controller.signal.aborted) return
+        for (const name of batch) pending.delete(name)
+        setHistoryError(null)
+        setChangelogs(current => ({ ...current, ...(data.projects || {}) }))
+      }
     }
     fetchChangelogs()
-      .then(data => {
-        if (settled) return
-        settled = true
-        setHistoryError(null)
-        setChangelogs(current => ({ ...current, ...data }))
-      })
       .catch(error => {
-        if (settled) return
-        if (error.name === 'AbortError') return
-        settled = true
-        for (const name of projectNames) requested.delete(name)
+        if (controller.signal.aborted || error.name === 'AbortError') return
+        for (const name of pending) requested.delete(name)
+        pending.clear()
         setHistoryError('History unavailable')
         console.warn('[app] project history batch fetch failed:', error.message)
       })
     return () => {
       controller.abort()
-      if (settled) return
-      settled = true
-      for (const name of projectNames) requested.delete(name)
+      for (const name of pending) requested.delete(name)
+      pending.clear()
     }
   }, [visibleProjectKey])
 
