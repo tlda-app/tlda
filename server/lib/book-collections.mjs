@@ -207,13 +207,10 @@ async function deriveOne(name, records, boundProjects, primary = configuredPrima
     if (primaryError) return { error: primaryError }
     return null
   }
-  // An item checkout carries the course's `_quarto.yml` as a book-level file,
-  // so every chapter would otherwise read as a book of its own, holding the
-  // manifest as it stood when that item last synced (8 such copies of
-  // qtm285-book on testing, 2026-11-11). A project whose own root is one of
-  // the manifest's items past the first is that item; only the book renders
-  // from the first.
-  if (name !== primary && rootsOf(records.get(name)).some(root => items.indexOf(root) > 0)) return null
+  // Inheriting the course config does not make an item project a book. Its
+  // document roots must include the book's index. Testing for later members
+  // misses new decks that the inherited chapter list does not name yet.
+  if (name !== primary && !rootsOf(records.get(name)).includes(items[0])) return null
   let levels = config ? bookRootLevelsFrom(config.parsed) : new Map()
   if (name === primary) {
     const live = await boundIndexManifest(name, items, records, boundProjects)

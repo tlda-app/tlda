@@ -1,4 +1,5 @@
 import { toolContentDetail } from './activity-render.mjs'
+import { isAgentDiagnosticEvent } from './fleet-chat-visibility.mjs'
 
 export function convertChatEvent(e) {
   // metadata may be a JSON string (from DB) or an object (from SSE)
@@ -166,7 +167,7 @@ export function convertChatEvent(e) {
   // by any event and had never run. Every build card fell through to the ordinary
   // text branch and rendered as the `Build <hash> — <project>` chat line instead
   // of a card. The whole payload is carried because the card reads all of it.
-  if (e.metadata?.type === 'build_result') {
+  if (e.metadata?.type === 'build_result' || isAgentDiagnosticEvent(e)) {
     msg.metadata = { ...(msg.metadata || {}), ...e.metadata }
   }
   return msg

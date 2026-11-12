@@ -24,6 +24,7 @@ import { uniqueLiveAgentForLabel } from './send-target-binding.mjs'
 import { isFullyMarked } from '../../shared/terminal-system-markers.mjs'
 import { terminalGlyphHtml } from './terminal-glyph.mjs'
 import { timeShort } from '../../shared/time-short.mjs'
+import { isChatEventVisible } from './fleet-chat-visibility.mjs'
 
 export { timeShort }
 
@@ -411,6 +412,7 @@ function recipientNicksHtml(recipients, ctx, m) {
 }
 
 export function renderChatLine(m, ctx) {
+  if (!isChatEventVisible(m, ctx.viewerIsHuman)) return ''
   const { agentLabel, getNickClass, isHumanId, getAgents, getTasks, tldaToken, renderMarkdown } = ctx
 
   const recipients = recipientIds(m)

@@ -348,10 +348,7 @@ export function FleetAgentDirectoryRow({
           {row.human ? '' : (row.model || '–')}
         </span>
         <span className="fleet-agents-col-seen">{row.ago}</span>
-        <span
-          className="fleet-agents-col-ctx"
-          style={contextPct != null ? { color: contextPct <= 15 ? '#e57373' : contextPct <= 30 ? '#ffb74d' : '#81c784' } : undefined}
-        >
+        <span className="fleet-agents-col-ctx">
           {contextPct != null ? `${contextPct}%` : ''}
         </span>
         <span className="fleet-agents-col-task" title={taskTitle}>

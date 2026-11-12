@@ -506,6 +506,9 @@ export function FleetIconPill({ mainEditor }: FleetIconPillProps) {
   /** Pointer down — stop propagation (prevents TLDraw interference) and set up drag listeners. */
   const handlePointerDown = useCallback((e: React.PointerEvent) => {
     stopControlEvent(e)
+    // A release over the layout fan need not send a click to the badge. Its
+    // suppression belongs to that gesture, never to the next pointer press.
+    justDraggedRef.current = false
 
     const start = { x: e.clientX, y: e.clientY }
     dragStartRef.current = start

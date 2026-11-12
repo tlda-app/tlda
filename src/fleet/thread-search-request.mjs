@@ -13,6 +13,7 @@
 import { threadAgentRequest } from './thread-agent-request.mjs'
 import { decodeFilterEntities, parseMessageFilter } from '../../shared/fleet-labels.mjs'
 import { buildFleetSearchFilters, parseSearchQuery } from './search-query.ts'
+import { MAX_THREAD_PAGE_SIZE } from '../../shared/fleet-search-limits.mjs'
 
 // `since`/`until` are relative to when the thread call ran, not to now: "2h"
 // meant two hours before the agent read it. Anchor the shorthand on the
@@ -113,9 +114,9 @@ export function threadSearchRequest(descriptor, agent, currentProject, anchorMs 
     if (!filterExpression) throw new Error('thread call names no agent, task, or filter')
     filters.filterExpression = filterExpression
   }
-  // Both bounds set means the call committed to a finite range, so `thread`
-  // takes the whole window in one shot instead of a page.
-  const limit = since && until ? 10_000 : (pageSize || 200)
+  // A bounded time window is still a paged thread read. Replaying it as an
+  // unbounded search exceeded the wire limit and broke cards on the index.
+  const limit = Math.min(pageSize || 200, MAX_THREAD_PAGE_SIZE)
   return { query: '', limit, filters }
 }
 

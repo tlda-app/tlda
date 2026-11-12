@@ -85,7 +85,7 @@ import { semanticSearchRequest, threadSearchRequest, threadWindow } from '../fle
 // @ts-ignore — vanilla JS module
 import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../../shared/canonical-references.mjs'
 import { loadDocumentLinkPreview, loadReferencePreview, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview } from '../fleet/reference-preview.mjs'
-import { isTerminalAvailableForAgent } from '../fleet/fleet-chat-visibility.mjs'
+import { isTerminalAvailableForAgent, visibleChatEvents } from '../fleet/fleet-chat-visibility.mjs'
 import type { Suggestion } from '../fleet-data-adapter'
 import { dropPillOnTarget, chatInsertBus, filterDropPreview, chipContentStore } from './FleetPillShape'
 import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
@@ -1710,9 +1710,8 @@ function setTickerText(span: HTMLElement, text: string) {
 
 function ContextBadge({ percent }: { percent?: number }) {
   if (percent == null) return null
-  const color = percent <= 15 ? '#e57373' : percent <= 30 ? '#ffb74d' : '#81c784'
   return (
-    <span style={{ fontSize: 'calc(var(--fleet-base-font, 11px) * 0.909091)', color, opacity: 0.8, flexShrink: 0, marginLeft: 8 }}>
+    <span style={{ fontSize: 'calc(var(--fleet-base-font, 11px) * 0.909091)', opacity: 0.8, flexShrink: 0, marginLeft: 8 }}>
       {percent}%
     </span>
   )
@@ -1985,7 +1984,7 @@ const nickMap = new Map<string, string>()
 const nickHexMap = new Map<string, string>()
 let nickIdx = 0
 
-function makeCtx(agents: any[], tasks: any[], preambleMacros: Record<string, string>) {
+function makeCtx(agents: any[], tasks: any[], preambleMacros: Record<string, string>, viewerIsHuman: boolean) {
   const agentById = (id: string) => agents.find((agent: any) => agent.id === id)
   const agentLabel = (id: string) => {
     if (!id) return '[unknown]'
@@ -2024,6 +2023,7 @@ function makeCtx(agents: any[], tasks: any[], preambleMacros: Record<string, str
     return Array.isArray(warnings) ? warnings : []
   }
   return {
+    viewerIsHuman,
     agentLabel,
     agentFullName,
     agentPrettyName,
@@ -2363,7 +2363,7 @@ function ThreadChatOperationView({
 }) {
   const semanticKey = String(descriptor?.semanticKey || '')
   const { since: windowSince, until: windowUntil, pageSize: windowPageSize } = threadWindow(descriptor)
-  const cacheKey = `${semanticKey}|${currentProject || ''}|${windowSince}|${windowUntil}|${windowPageSize}`
+  const cacheKey = `${semanticKey}|${currentProject || ''}|${windowSince}|${windowUntil}|${windowPageSize}|${renderCtx.viewerIsHuman}`
   const cached = THREAD_HTML_CACHE.get(cacheKey)
   const [html, setHtml] = useState(cached ?? '')
   const [loading, setLoading] = useState(cached == null)
@@ -2383,7 +2383,7 @@ function ThreadChatOperationView({
       if (view.task_id && !view.agent && !agentArg) throw new Error(`Task ${view.task_id} not found`)
       const request = threadSearchRequest(descriptor, agentArg ? String(agentArg) : null, currentProject)
       const fetched = await searchFleet(request.query, request.limit, request.filters)
-      const events = fetched
+      const events = visibleChatEvents(fetched, renderCtx.viewerIsHuman)
         .filter((r: any) => r.source === 'fleet')
         .sort((a: any, b: any) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')))
       const seen = new Set<string>()
@@ -3794,8 +3794,11 @@ function FleetChatInner({ shape }: { shape: any }) {
 
   // Live data from fleet-data.mjs via SSE (or playback data if inside a PlaybackFrame)
   const frameId = shape.parentId as string | undefined
+  const railIdentity = useFleetIdentity()
   const agents = useFleetChatAgents(frameId)
   const agentById = useMemo(() => new Map(agents.map((agent: any) => [agent.id, agent])), [agents])
+  const viewer = railIdentity.id ? agentById.get(railIdentity.id) : null
+  const viewerIsHuman = !viewer || !!viewer.human
   // Derive send targets: unique agents in "to" clauses only. Declared here, above
   // the render memos, because the chat line renderer needs the panel's default
   // target set to decide whether a message's recipients are worth printing.
@@ -3815,12 +3818,13 @@ function FleetChatInner({ shape }: { shape: any }) {
   // A sender or recipient the tab does not hold would show as a bare ID; fetch it.
   useEffect(() => {
     const ids: string[] = []
+    if (railIdentity.id) ids.push(railIdentity.id)
     for (const ev of liveEvents) {
       if (typeof ev.from === 'string') ids.push(ev.from)
       if (Array.isArray(ev.recipients)) ids.push(...ev.recipients)
     }
     ensureFleetAgentsHeld(ids)
-  }, [liveEvents])
+  }, [liveEvents, railIdentity.id])
   const tasks = useFleetTasks(frameId)
   const thinkingAgents = useFleetThinking(dnfFilter, frameId)
   const compactingAgents = useFleetCompacting(dnfFilter, frameId)
@@ -4054,16 +4058,17 @@ function FleetChatInner({ shape }: { shape: any }) {
     )
   }, [tasks, ctxRelevantAgentIds])
   const ctxRenderKey = useMemo(() => JSON.stringify({
+    viewerIsHuman,
     agents: ctxAgents.map(agentRenderSignature),
     tasks: ctxTasks.map(taskRenderSignature),
     macros: Object.entries(preambleMacros).sort(),
     prefTick,
-  }), [ctxAgents, ctxTasks, preambleMacros, prefTick])
+  }), [ctxAgents, ctxTasks, preambleMacros, prefTick, viewerIsHuman])
   const contentRenderKey = useMemo(() => JSON.stringify({
     macros: Object.entries(preambleMacros).sort(),
     prefTick,
   }), [preambleMacros, prefTick])
-  const ctx = useMemo(() => makeCtx(ctxAgents, ctxTasks, preambleMacros), [ctxRenderKey])
+  const ctx = useMemo(() => makeCtx(ctxAgents, ctxTasks, preambleMacros, viewerIsHuman), [ctxRenderKey])
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
   const semanticOperationPageSize = Math.max(5, Number(getPref('semantic-operation-page-size')) || 40)
@@ -4115,7 +4120,7 @@ function FleetChatInner({ shape }: { shape: any }) {
 
   const chatMessages = useMemo(() => {
     const chatSortTimer = probe.start('chat', 'chat-sort')
-    const visible = events
+    const visible = visibleChatEvents(events, viewerIsHuman)
       .filter((m: any) => {
         const t = m.type
         if (quietDmTraffic && (t === 'activity' || m._activity)) return false
@@ -4150,7 +4155,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       bufferKey: chatEventBufferKey,
     })
     return foldToolCompletions(projectViewResults(sorted))
-  }, [events, quietDmTraffic])
+  }, [events, quietDmTraffic, viewerIsHuman])
   const chatMessagesRef = useRef(chatMessages)
   chatMessagesRef.current = chatMessages
 
@@ -4168,7 +4173,6 @@ function FleetChatInner({ shape }: { shape: any }) {
   // Unread-per-sender for the rail, read from the rail's own to-me buffer. Same
   // count the browser-wide store used to answer: chat messages addressed to me
   // that I have not read, grouped by who sent them.
-  const railIdentity = useFleetIdentity()
   const railMe = railIdentity.name || railIdentity.id || ''
   const railEvents = useFleetEvents(unreadRailFilter(railMe), undefined, unreadRailBufferKey(shape.id))
   const unreadRailCounts = useMemo(() => {

@@ -3988,7 +3988,8 @@ onGlobalEvent(async (event) => {
     // build-card-recipients.mjs.
     const workingAgents = editedBy && !editorIsHuman ? [] : await workingAgentIdsFromStore(fleetStore, docName)
     const subs = buildCardRecipients({
-      subscribers: await tldaFeedback.subscribers(docName),
+      subscribers: await Promise.all((await tldaFeedback.subscribers(docName)).map(id => fleetStore.findAgent(id))),
+      diagnostic: !!(buildFailed || mirrorFailed || katexError || errors.length || cardWarnings.length || lintFindings.length || figureFindings.length),
       editedBy,
       editorIsHuman,
       projectAgentIds: workingAgents,

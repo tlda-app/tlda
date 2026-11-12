@@ -145,6 +145,13 @@ test('an item checkout carrying a stale copy of the course config is not a book'
     { path: '_quarto.yml', content: config(['index.qmd', 'chapters/a.qmd', 'chapters/old.qmd']) },
     { path: 'chapters/a.qmd', content: '---\ntitle: A\n---\n' },
   ])
+  // A newly linked deck inherits the course config before that config names
+  // the deck. It is still a document, not another copy of the whole book.
+  createProject({ name: 'new-deck', mainFile: 'decks/new.qmd', format: 'quarto' })
+  await accept('new-deck', [
+    { path: '_quarto.yml', content: config(['index.qmd', 'chapters/a.qmd']) },
+    { path: 'decks/new.qmd', content: '---\ntitle: New deck\nformat: revealjs\n---\n' },
+  ])
   const { collections, errors } = await deriveBookCollections({ primary: CARRIER })
   assert.deepEqual(errors, [])
   assert.deepEqual(collections.map(collection => collection.owner), [CARRIER])

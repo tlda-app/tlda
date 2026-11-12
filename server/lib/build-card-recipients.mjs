@@ -35,8 +35,10 @@ export async function appLaneAgentIdsFromStore(fleetStore) {
 // "An agent's build error ... is never shown or sent to him". A browser edit
 // by a person goes to the agents working on the project, like a save with no
 // saver, but it is attributed, so the app lane is not told.
-export function buildCardRecipients({ subscribers = [], editedBy = null, editorIsHuman = false, projectAgentIds = [] } = {}) {
-  const recipients = new Set(subscribers.filter(Boolean))
+export function buildCardRecipients({ subscribers = [], diagnostic = false, editedBy = null, editorIsHuman = false, projectAgentIds = [] } = {}) {
+  const recipients = new Set(subscribers
+    .filter(agent => agent?.id && !agent.dead && !(diagnostic && agent.human))
+    .map(agent => agent.id))
   if (editedBy && !editorIsHuman) recipients.add(editedBy)
   else for (const id of projectAgentIds) if (id) recipients.add(id)
   return [...recipients]

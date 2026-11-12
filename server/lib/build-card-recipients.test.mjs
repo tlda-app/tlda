@@ -9,9 +9,14 @@ const agents = [
   { id: 'fleet:skip', human: true, cwd: '/Users/skip/work/teaching/qtm285-materials/_projects/nsw-precision-nov05', runtime_status: 'awake' },
 ]
 
-test('a build card goes to the saver and the subscribers', () => {
-  assert.deepEqual(buildCardRecipients({ subscribers: ['fleet:watcher'], editedBy: 'fleet:writer', projectAgentIds: ['fleet:other'] }).sort(),
+test('a diagnostic build card goes to agent subscribers and the saver, never a human monitor', () => {
+  assert.deepEqual(buildCardRecipients({ subscribers: [{ id: 'fleet:watcher' }, { id: 'fleet:reader', human: true }], diagnostic: true, editedBy: 'fleet:writer', projectAgentIds: ['fleet:other'] }).sort(),
     ['fleet:watcher', 'fleet:writer'])
+})
+
+test('a successful build still reaches an explicit human monitor', () => {
+  assert.deepEqual(buildCardRecipients({ subscribers: [{ id: 'fleet:reader', human: true }], editedBy: 'fleet:writer' }).sort(),
+    ['fleet:reader', 'fleet:writer'])
 })
 
 test('with no saver, the card goes to the awake agents working on the project, never a human or a sleeping agent', () => {
