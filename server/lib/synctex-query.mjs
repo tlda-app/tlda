@@ -82,6 +82,7 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
   const mainFileDir = mainFileForDir ? dirname(mainFileForDir) : '.'
   const synctexDir = (mainFileDir && mainFileDir !== '.') ? join(srcDir, mainFileDir) : srcDir
 
+  const outDir = outputDir(projectName)
   let synctexFile
   let synctexPath
   if (version) {
@@ -90,17 +91,28 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
     synctexPath = await ensure(historicalCtx(projectName, version, texBase), `${texBase}.synctex.gz`)
   } else if (variant === 'word') {
     if (!texBase) return null
-    synctexPath = join(outputDir(projectName), `${texBase}-word.synctex.gz`)
+    synctexPath = join(outDir, `${texBase}-word.synctex.gz`)
   } else if (texBase) {
     synctexFile = `${texBase}.synctex.gz`
   } else {
     const files = await pathExists(synctexDir) ? await readdir(synctexDir) : []
     synctexFile = files.find(f => f.endsWith('.synctex.gz'))
+    if (!synctexFile && await pathExists(outDir)) {
+      const outFiles = await readdir(outDir)
+      synctexFile = outFiles.find(f => f.endsWith('.synctex.gz') && !f.endsWith('-word.synctex.gz'))
+    }
   }
   if (!synctexPath && !synctexFile) return null
 
-  synctexPath ||= join(synctexDir, synctexFile)
-  if (!await pathExists(synctexPath)) return null
+  if (!synctexPath) {
+    const mirrorCandidate = join(synctexDir, synctexFile)
+    const outputCandidate = join(outDir, synctexFile)
+    if (await pathExists(mirrorCandidate)) synctexPath = mirrorCandidate
+    else if (await pathExists(outputCandidate)) synctexPath = outputCandidate
+    else return null
+  } else if (!await pathExists(synctexPath)) {
+    return null
+  }
   // Open-first with sync-atomic labels: the fd pins the parsed bytes and
   // fstat describes that fd — never an earlier path lookup — so the
   // recorded identity always matches the bytes actually read. The

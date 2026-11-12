@@ -1154,8 +1154,16 @@ async function extractSynctex(ctx) {
       { cwd: PROJECT_ROOT, timeout: 600000 },
     )
     publishFile(join(buildDir, 'lookup.json'), join(outDir, `${texBase}-lookup.json`))
-    // Also publish the synctex.gz so ensure recipes find <texBase>.synctex.gz alongside the dvi.
+    // Also publish the synctex.gz and any generated .bbl so ensure recipes and
+    // live diff readers find a coherent pair in output/ alongside the dvi.
+    const outBblDest = join(outDir, `${texBase}.bbl`)
+    if (!existsSync(mirrorBblSrc)) {
+      rmSync(outBblDest, { force: true })
+    }
     publishFile(synctexFile, join(outDir, `${texBase}.synctex.gz`))
+    if (existsSync(mirrorBblSrc)) {
+      publishFile(mirrorBblSrc, outBblDest)
+    }
     addLog(`Synctex done in ${((Date.now() - synctexStart) / 1000).toFixed(1)}s`)
     return true
   } catch (e) {

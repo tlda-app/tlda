@@ -43,6 +43,7 @@ import { projectDir, outputDir, sourceDir, readProject } from './project-store.m
 
 const SCRIPTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../scripts')
 const COLD_SVG_RENDER_LIMIT = Math.max(1, availableParallelism() - 1)
+const PDF_EXPORT_RECIPE_MTIME = statSync(fileURLToPath(import.meta.url)).mtimeMs
 let coldSvgActive = 0
 const coldSvgWaiters = []
 
@@ -155,6 +156,7 @@ function isStale(ctx, target, deps) {
   if (!ctx.version && decoded?.kind === 'pdf') {
     const sp = stampPath(ctx.name)
     if (existsSync(sp) && statSync(sp).mtimeMs > tMtime) return true
+    if (PDF_EXPORT_RECIPE_MTIME > tMtime) return true
   }
 
   // Historical versions: synctex.gz and lookup.json are produced atomically
@@ -735,6 +737,63 @@ async function buildSvgPageNow(ctx, pageNum, target) {
  * uses per target, and only the finished PDF is copied into outDir. Writing
  * build junk into a linked checkout would publish it back through source sync.
  */
+function readBalancedBraceGroup(str, startIdx) {
+  if (str[startIdx] !== '{') return null
+  let depth = 0
+  for (let i = startIdx; i < str.length; i++) {
+    if (str[i] === '\\') { i++; continue }
+    if (str[i] === '{') depth++
+    else if (str[i] === '}') {
+      depth--
+      if (depth === 0) return { group: str.slice(startIdx, i + 1), end: i + 1 }
+    }
+  }
+  return null
+}
+
+/**
+ * Normalize 5-tuple hyperref `\newlabel{key}{{ref}{page}{title}{anchor}{unused}}`
+ * entries from the DVI build's `PRETEX`-injected `.aux` cache to standard 2-tuple
+ * `\newlabel{key}{{ref}{page}}` before seeding into a PDF export compile.
+ *
+ * Why: the live DVI build injects `\RequirePackage{hyperref}` via `PRETEX`, so
+ * every cached `.aux` file carries 5-tuple `\newlabel` definitions. In a PDF
+ * export where the document does not load `hyperref` and imports a companion
+ * `.aux` via `\usepackage{xr}` (`\externaldocument`), `xr.sty` reads `\newlabel`
+ * lines with `\read` in the preamble (bypassing `\HyperFirstAtBeginDocument`'s
+ * `\newlabelxx` fallback) and stores all 5 brace groups in `\r@<label>`.
+ * Standard non-hyperref `\ref` then applies `\@firstoftwo`, leaving the extra
+ * `{title}{anchor}{}` groups in the token stream to print directly in the PDF.
+ * Documents that do load `hyperref` / `xr-hyper` pad 2-tuple `\newlabel` entries
+ * with `\@empty\@empty\@empty`, so 2-tuple entries are valid in both modes.
+ */
+export function stripHyperrefNewlabels(auxText) {
+  return String(auxText).split('\n').map(line => {
+    const prefixMatch = /^(\s*\\newlabel\*?\s*)/.exec(line)
+    if (!prefixMatch) return line
+    const keyGroup = readBalancedBraceGroup(line, prefixMatch[0].length)
+    if (!keyGroup) return line
+    let pos = keyGroup.end
+    while (pos < line.length && (line[pos] === ' ' || line[pos] === '\t')) pos++
+    const valGroup = readBalancedBraceGroup(line, pos)
+    if (!valGroup) return line
+    const inner = valGroup.group.slice(1, -1)
+    const items = []
+    let p = 0
+    while (p < inner.length) {
+      while (p < inner.length && /\s/.test(inner[p])) p++
+      if (p >= inner.length) break
+      const g = readBalancedBraceGroup(inner, p)
+      if (!g) { items.length = 0; break }
+      items.push(g.group)
+      p = g.end
+    }
+    if (items.length <= 2) return line
+    const rest = line.slice(valGroup.end)
+    return `${prefixMatch[1]}${keyGroup.group}{${items[0]}${items[1]}}${rest}`
+  }).join('\n')
+}
+
 async function buildPdfExport(ctx, target) {
   const { texBase } = decodeTarget(target)
 
@@ -756,8 +815,11 @@ async function buildPdfExport(ctx, target) {
     const cacheDir = join(projectDir(ctx.name), 'build-cache')
     if (existsSync(cacheDir)) {
       for (const file of readdirSync(cacheDir)) {
-        if (/\.(aux|bbl)$/.test(file)) {
+        if (file.endsWith('.bbl')) {
           copyFileSync(join(cacheDir, file), join(buildDir, file))
+        } else if (file.endsWith('.aux')) {
+          const rawAux = readFileSync(join(cacheDir, file), 'utf8')
+          writeFileSync(join(buildDir, file), stripHyperrefNewlabels(rawAux))
         }
       }
     }

@@ -496,6 +496,32 @@ function moveLiveAssetsIntoStaged(transaction, oldOutput, stagedOutput, movedIn)
   renameSync(held, stagedAssets)
 }
 
+// A source-only publication (`replacedItems` has `source` without `output`)
+// keeps the live render published when changed files were outside the render's
+// input closure. The live render's generated `.synctex.gz` and `.bbl` mirrors
+// in `source/` belong to that kept render, not to git; copy them into the
+// staged source before the rename so the directory generation stays coherent
+// and `old.source` stays untouched if a rollback restores it.
+function carryLiveRenderMapsIntoStagedSource(oldSource, stagedSource) {
+  if (!existsSync(oldSource) || !existsSync(stagedSource)) return
+  const walk = (rel = '') => {
+    const fromDir = rel ? join(oldSource, rel) : oldSource
+    const toDir = rel ? join(stagedSource, rel) : stagedSource
+    if (!existsSync(toDir)) return
+    for (const entry of readdirSync(fromDir, { withFileTypes: true })) {
+      if (entry.name === '.git') continue
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name
+      if (entry.isDirectory()) {
+        walk(childRel)
+      } else if (entry.isFile() && (entry.name.endsWith('.synctex.gz') || entry.name.endsWith('.bbl'))) {
+        const dest = join(stagedSource, childRel)
+        if (!existsSync(dest)) cpSync(join(oldSource, childRel), dest)
+      }
+    }
+  }
+  walk()
+}
+
 // The reverse, for a rollback or a crash before the head moved: wherever the
 // moved `_assets` now is, back into the old output, without this build's
 // trees. Nothing to do when the move never happened.
@@ -1185,6 +1211,9 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
         old[item] = moveAside(join(liveProject, item), transaction, item)
         const staged = join(transaction, `new-${transactionSlot(item)}`)
         if (item === 'output' && movedIn && existsSync(staged)) moveLiveAssetsIntoStaged(transaction, old[item], staged, movedIn)
+        if (item === 'source' && !replacedItems.includes('output') && old.source && existsSync(staged)) {
+          carryLiveRenderMapsIntoStagedSource(old.source, staged)
+        }
         if (existsSync(staged)) {
           // A pathed item (`.quarto/xref`) needs its parent to exist in the live
           // project: the whole point is that `.quarto` did NOT survive.

@@ -869,17 +869,41 @@ async function _historicalTargetPages(name, hash7, texBase) {
 }
 
 /**
+ * When one side of a latexdiff comparison is empty (a later-added or removed
+ * document) and the other side is a standalone LaTeX document with a preamble
+ * (`\begin{document}` ... `\end{document}`), supply a matching empty-body
+ * document so latexdiff diffs the document body instead of failing with
+ * "Either both texts must have preamble or neither text must have the preamble."
+ * Fragment inputs without `\begin{document}` (e.g. `\input` files or `.bbl`)
+ * remain untouched.
+ */
+export function normalizeLatexdiffPair(historicalFull, currentFull) {
+  const matchEmpty = (side, other) => {
+    if (side.trim() !== '') return side
+    const m = /\\begin\s*\{\s*document\s*\}/.exec(other)
+    if (!m) return side
+    const preamble = other.slice(0, m.index) || '%\n'
+    return `${preamble}${m[0]}\n\\end{document}\n`
+  }
+  return {
+    oldText: matchEmpty(historicalFull, currentFull),
+    newText: matchEmpty(currentFull, historicalFull),
+  }
+}
+
+/**
  * latexdiff on a full old/new file pair. Shared by the .tex per-file loop
  * and the .bbl branch; errors propagate raw for the call site to format.
  */
-async function _latexdiffFullFiles(historicalFull, currentFull) {
+export async function _latexdiffFullFiles(historicalFull, currentFull) {
   const { tmpdir } = await import('os')
+  const { oldText, newText } = normalizeLatexdiffPair(historicalFull, currentFull)
   const ts = Date.now()
   const tmpOld = join(tmpdir(), `tlda-ldiff-old-${ts}.tex`)
   const tmpNew = join(tmpdir(), `tlda-ldiff-new-${ts}.tex`)
   try {
-    await writeFile(tmpOld, historicalFull)
-    await writeFile(tmpNew, currentFull)
+    await writeFile(tmpOld, oldText)
+    await writeFile(tmpNew, newText)
     const ldOut = await runLatexdiffFiles(tmpOld, tmpNew)
     return _parseDiffOutput(ldOut)
   } finally {
@@ -1197,13 +1221,15 @@ router.post('/diff-region', requireRead, async (req, res) => {
         inputs: [...ownBblInputs].sort(),
       })
     }
-    // Mirror path mirrors loadSynctex's synctexDir resolution: the .bbl
-    // sits next to the synctex the geometry came from. Missing means no
+    // Mirror path mirrors loadSynctex's resolution: the .bbl sits in the same
+    // directory as the synctex the geometry came from. Missing means no
     // build since the publish landed — an explicit rebuild-required.
     const bblMainDir = targetMain ? dirname(targetMain) : '.'
-    const currentBblPath = (bblMainDir && bblMainDir !== '.')
-      ? join(getSourceDir(name), bblMainDir, ownBblName)
-      : join(getSourceDir(name), ownBblName)
+    const currentBblPath = synctex?.synctexPath
+      ? join(dirname(synctex.synctexPath), ownBblName)
+      : (bblMainDir && bblMainDir !== '.')
+        ? join(getSourceDir(name), bblMainDir, ownBblName)
+        : join(getSourceDir(name), ownBblName)
     // Open, read, and label in one sync block: the fd pins the bytes and
     // the containing directory's identity names their source generation,
     // so no same-process swap can interleave the three. Any I/O failure
