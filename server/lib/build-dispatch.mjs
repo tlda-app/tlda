@@ -340,7 +340,7 @@ function moveAside(live, transaction, name) {
 }
 
 function restoreAside(live, held) {
-  if (!existsSync(held)) return
+  if (!held || !existsSync(held)) return
   if (existsSync(live)) rmSync(live, { recursive: true, force: true })
   renameSync(held, live)
 }
@@ -1012,8 +1012,8 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     const appliedNew = []
     try {
     // Checked BEFORE the transaction directory exists, so a refusal leaves
-    // nothing behind: `recoverBuildPublications` only cleans up transactions
-    // that got as far as writing their marker, and the marker is written below.
+    // nothing behind. Once staging starts, its transaction is tracked and
+    // cleaned up even when a copy fails before the publication marker exists.
     //
     // See OPTIONALLY_ABSENT_PUBLISHED_ITEMS for which absences are normal.
     // Anything outside it stops the publication rather than being swapped for
@@ -1071,6 +1071,10 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     }
     const transaction = join(liveProject, `.build-publish-${randomUUID()}`)
     mkdirSync(transaction, { recursive: true })
+    const old = {}
+    let keepTransaction = false
+    publicationsInFlight.add(transaction)
+    try {
     // Reflink-first, async fallback. A forked worker's instance is created
     // under `mkdtempSync(tmpdir())` while the live project is on the volume —
     // cross-filesystem, uncloneable — but a remote build's staging sits next
@@ -1121,10 +1125,6 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       version: 1, project: name, expectedHead, sourceRevision,
     }))
 
-    const old = {}
-    let keepTransaction = false
-    publicationsInFlight.add(transaction)
-    try {
       const currentHead = await git.head(name)
       // A guarded head that moved during staging refuses visibly, like
       // before-swap: the pin names the only base this revision may publish
@@ -1312,7 +1312,6 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       }
       throw error
     } finally {
-      publicationsInFlight.delete(transaction)
       // A process crash leaves this directory and its marker. Startup recovery
       // uses the Git ref to choose the only honest side before removing it.
       //
@@ -1321,7 +1320,11 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       // aside by `moveAside`. Deleting a 936 MB tree synchronously blocks the
       // loop exactly as copying one does, so fixing only the copy would have
       // left half the stall in place.
-      if (!keepTransaction) await rm(transaction, { recursive: true, force: true })
+      try {
+        if (!keepTransaction) await rm(transaction, { recursive: true, force: true })
+      } finally {
+        publicationsInFlight.delete(transaction)
+      }
     }
     } catch (error) {
       // `headMoved` is the stage, and it is the one thing a reader needs:
@@ -1350,9 +1353,19 @@ export async function recoverBuildPublications() {
     for (const entry of readdirSync(liveProject, { withFileTypes: true })) {
       if (!entry.isDirectory() || !entry.name.startsWith('.build-publish-')) continue
       const transaction = join(liveProject, entry.name)
+      if (publicationsInFlight.has(transaction)) continue
       const markerPath = join(transaction, 'publication.json')
-      if (!existsSync(markerPath)) continue
       try {
+        if (!existsSync(markerPath)) {
+          // Staging precedes the marker; nothing live moves until it exists.
+          // A crash here leaves only disposable new-* copies. An old slot or
+          // any unknown entry may hold live bytes whose marker was lost.
+          const stagedSlots = new Set(PUBLISH_REPLACED_ITEMS.map(item => `new-${transactionSlot(item)}`))
+          const unrecognized = readdirSync(transaction).filter(slot => !stagedSlots.has(slot))
+          if (unrecognized.length) throw new Error(`publication marker is absent and the directory holds ${unrecognized.join(', ')}`)
+          await rm(transaction, { recursive: true, force: true })
+          continue
+        }
         const marker = JSON.parse(readFileSync(markerPath, 'utf8'))
         const git = await (await sourceLifecycleStore(project.name)).gitRepository()
         const head = await git.head(project.name)

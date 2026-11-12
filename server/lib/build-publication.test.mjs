@@ -1022,6 +1022,76 @@ test('a rollback that fails keeps the transaction with the previous output, and 
   assert.deepEqual(keptPublicationTransactions('deck'), [], 'and stops reporting it once recovery restores it')
 })
 
+test('a staging failure removes its unpublished copies and preserves the live document', async t => {
+  const { keptPublicationTransactions } = await import('./build-dispatch.mjs')
+  const root = mkdtempSync(join(tmpdir(), 'tlda-publish-staging-failure-'))
+  const stagedRoot = mkdtempSync(join(tmpdir(), 'tlda-publish-staging-input-'))
+  t.after(async () => {
+    await closeProjectStore()
+    chmodSync(join(stagedRoot, 'deck', 'build.log'), 0o644)
+    rmSync(root, { recursive: true, force: true })
+    rmSync(stagedRoot, { recursive: true, force: true })
+  })
+  await initProjectStore(root)
+  createProject({ name: 'deck', mainFile: 'main.md', format: 'markdown' })
+  const git = await (await sourceLifecycleStore('deck')).gitRepository()
+  const head = await git.acceptRevision({ project: 'deck', files: [{ path: 'main.md', content: 'old' }], message: 'old' })
+  await git.advanceHead('deck', head, null)
+  const next = await git.acceptRevision({ project: 'deck', parent: head, files: [{ path: 'main.md', content: 'new' }], message: 'new' })
+  const live = instance(root, 'deck', 'live')
+  const staged = instance(stagedRoot, 'deck', 'unpublished')
+  chmodSync(join(staged, 'build.log'), 0)
+
+  const observedStaging = []
+  const observe = setInterval(() => {
+    if (readdirSync(live).some(entry => entry.startsWith('.build-publish-'))) {
+      observedStaging.push(keptPublicationTransactions('deck'))
+    }
+  }, 10)
+  try {
+    await assert.rejects(publishBuildInstance('deck', next, 2, staged), /EACCES|permission denied/i)
+  } finally {
+    clearInterval(observe)
+  }
+  assert.ok(observedStaging.length > 0, 'the health check observed actual staging')
+  assert.ok(observedStaging.every(kept => kept.length === 0), 'active staging and cleanup never report a failed rollback')
+  assert.equal(await git.head('deck'), head)
+  assert.equal(readFileSync(join(live, 'source', 'main.md'), 'utf8'), 'live source')
+  assert.equal(readFileSync(join(live, 'output', 'artifact.txt'), 'utf8'), 'live')
+  assert.deepEqual(keptPublicationTransactions('deck'), [], 'failed staging leaves no false rollback warning')
+})
+
+test('recovery removes interrupted staging but preserves unmarked previous output', async t => {
+  const { keptPublicationTransactions, recoverBuildPublications } = await import('./build-dispatch.mjs')
+  const root = mkdtempSync(join(tmpdir(), 'tlda-publish-staging-crash-'))
+  t.after(async () => {
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  })
+  await initProjectStore(root)
+  createProject({ name: 'deck', mainFile: 'main.md', format: 'markdown' })
+  const live = instance(root, 'deck', 'live')
+  const abandoned = join(live, '.build-publish-before-marker')
+  mkdirSync(join(abandoned, 'new-source'), { recursive: true })
+  mkdirSync(join(abandoned, 'new-output'), { recursive: true })
+  writeFileSync(join(abandoned, 'new-source', 'main.md'), 'unpublished source')
+  writeFileSync(join(abandoned, 'new-output', 'artifact.txt'), 'unpublished output')
+  writeFileSync(join(abandoned, 'new-build.log'), 'unpublished log')
+  const empty = join(live, '.build-publish-empty')
+  mkdirSync(empty)
+  const damaged = join(live, '.build-publish-lost-marker')
+  mkdirSync(join(damaged, 'old-output'), { recursive: true })
+  writeFileSync(join(damaged, 'old-output', 'artifact.txt'), 'held previous output')
+
+  await recoverBuildPublications()
+  assert.equal(existsSync(abandoned), false, 'only unpublished staging was left, so recovery removes it')
+  assert.equal(existsSync(empty), false)
+  assert.equal(readFileSync(join(live, 'source', 'main.md'), 'utf8'), 'live source')
+  assert.equal(readFileSync(join(live, 'output', 'artifact.txt'), 'utf8'), 'live')
+  assert.equal(readFileSync(join(damaged, 'old-output', 'artifact.txt'), 'utf8'), 'held previous output')
+  assert.deepEqual(keptPublicationTransactions('deck'), ['.build-publish-lost-marker'])
+})
+
 test('a recovery that fails keeps the transaction and says so', async t => {
   const { recoverBuildPublications, setPublicationRollbackFaultForTest } = await import('./build-dispatch.mjs')
   const { project, output, held, publish, transactions, clear } = await failingAfterMove(t, 'failed-recovery')
