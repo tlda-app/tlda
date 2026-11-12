@@ -170,7 +170,7 @@ export function assertStagedAppLinks(root, remote, plan) {
     expected.set(file, `${plan.before.files.get(file)?.split(':')[0] ?? 0o666 & ~process.umask()}:${hash(value)}`)
   }
   for (const file of plan.removals) expected.delete(file)
-  const staged = siteGit(root, 'diff', '--cached', '--name-only', '-z').split('\0').filter(Boolean).sort()
+  const staged = siteGit(root, 'diff', '--cached', '--no-renames', '--name-only', '-z').split('\0').filter(Boolean).sort()
   if (now.head !== plan.before.head || now.branch !== plan.before.branch || now.mergeRef !== plan.before.mergeRef || now.url !== plan.before.url
     || !sameFiles(now.files, expected) || siteGit(root, 'diff', '--name-only')
     || siteGit(root, 'ls-files', '--others', '--exclude-standard')

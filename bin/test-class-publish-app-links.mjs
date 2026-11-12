@@ -105,15 +105,15 @@ try {
   assert.equal(shellConfig.name, shellName)
   const entry = shell.match(/<script type="module"[^>]*src="([^"]+)"/)?.[1]
   assert.ok(entry?.startsWith(`${shellConfig.basePath}assets/classroom-`), entry)
-  const added = git('-C', classroomReview, 'diff', '--cached', '--name-only').split('\n').filter(Boolean)
+  const added = git('-C', classroomReview, 'diff', '--cached', '--no-renames', '--name-only').split('\n').filter(Boolean)
   assert.ok(added.includes(entry.slice(shellConfig.basePath.length)), 'the Classroom entry script is staged')
   assert.ok(added.every(file => file === 'app.html' || file.startsWith('assets/') || readFileSync(join(classroomReview, file), 'utf8').includes('<!--tlda-file-app-switch-->')), added.join(', '))
   assert.ok(!added.some(file => /\.map$/.test(file) || file === 'index.html'), 'no source maps or root index')
   pass(`Classroom frontend declared: app page and ${added.filter(file => file.startsWith('assets/')).length} assets staged from the app build`)
   // assets/ becomes exactly the current build: earlier builds' files are
   // removed and no precompressed copy is posted (Pages serves neither).
-  const deleted = git('-C', classroomReview, 'diff', '--cached', '--name-only', '--diff-filter=D').split('\n').filter(Boolean)
-  assert.ok(deleted.every(file => file.startsWith('assets/')), deleted.join(', '))
+  const deleted = git('-C', classroomReview, 'diff', '--cached', '--no-renames', '--name-only', '--diff-filter=D').split('\n').filter(Boolean)
+  assert.ok(deleted.length > 0 && deleted.every(file => file.startsWith('assets/')), deleted.join(', '))
   const listAssets = dir => execFileSync('find', [dir, '-type', 'f'], { encoding: 'utf8' }).split('\n').filter(Boolean)
     .map(file => file.slice(dir.length - 'assets'.length))
   const builtAssets = listAssets(join(dirname(bin), 'dist', 'assets')).filter(file => !/\.(?:map|gz|br)$/.test(file) && !file.endsWith('.DS_Store')).sort()
