@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 15
+export const WALK_VERSION = 16
 
 export interface LinearLayoutRect {
   left: number
@@ -115,6 +115,8 @@ export interface LinearFrame {
   slideId: string
   frame: number
   totalFrames: number
+  /** Time until this slide's matching fragment-reset reply, shared by its frames. */
+  fragmentResetElapsedMs?: number
   blocks: LinearBlock[]
   warnings: string[]
   figures: LinearFigure[]
@@ -157,6 +159,7 @@ export interface LinearizeCaptureFrame {
   slideId: string
   frame: number
   totalFrames: number
+  fragmentResetElapsedMs?: number
   slideBox: LinearFrame['slideBox']
   cloneW: number
   cloneH: number
@@ -416,18 +419,15 @@ function readSlideBox(data: { slideBox?: unknown }): LinearFrame['slideBox'] {
   return result
 }
 
-// A capture slide-goto is answered only after the addressed slide's images have
-// loaded, bounded by the bridge's own 10 s image wait (server/lib/html-injector.mjs,
-// whenCurrentSlideImagesLoaded(10000, …)). The walk must outwait that bound: with
-// both at 10 s a figure that is merely slow answers at the same instant the walk
-// gives up, and the walk reports "timed out waiting for tlda-fragment-state"
-// instead of capturing what is there. Measured 2026-10-24 on nsw-precision-nov05,
-// slides 11-12: 10,136 ms.
-export const CLONE_IMAGE_WAIT_BOUND_MS = 10_000
+// Capture replies can arrive late while the renderer is busy, including reset
+// replies after the bridge's settle timers. Keep the matching-reply requirement
+// and a finite bound, beyond both those delays and the bridge's 10 s image wait.
+// This is a capture-walk deadline; it does not delay or change live navigation.
 export const CLONE_NAVIGATION_TIMEOUT_MS = 10_000
-export const CLONE_CAPTURE_GOTO_TIMEOUT_MS = CLONE_IMAGE_WAIT_BOUND_MS + 10_000
+export const CLONE_CAPTURE_NAVIGATION_TIMEOUT_MS = 60_000
 
-async function navigateClone(driver: CloneDriver, slide: ExtentSlide, type: string, extra: Record<string, unknown> = {}, timeoutMs = CLONE_NAVIGATION_TIMEOUT_MS): Promise<{ current: number; total: number; slideBox: LinearFrame['slideBox'] }> {
+async function navigateClone(driver: CloneDriver, slide: ExtentSlide, type: string, extra: Record<string, unknown> = {}, timeoutMs = CLONE_NAVIGATION_TIMEOUT_MS): Promise<{ current: number; total: number; slideBox: LinearFrame['slideBox']; elapsedMs: number }> {
+  const started = performance.now()
   const requestId = `linearize-nav-${++driver.requestId}`
   const answer = driver.nextMessage<{ requestId?: string; indexh?: number; indexv?: number; current?: number; total?: number; slideBox?: unknown; error?: string }>(
     'tlda-fragment-state', timeoutMs, data => data.requestId === requestId,
@@ -436,7 +436,7 @@ async function navigateClone(driver: CloneDriver, slide: ExtentSlide, type: stri
   const data = await answer
   if (typeof data.error === 'string') fail(`navigation: ${data.error}`)
   if (data.indexh !== slide.indexh || data.indexv !== slide.indexv) fail(`navigation addressed ${data.indexh}/${data.indexv}, expected ${slide.indexh}/${slide.indexv}`)
-  return { current: Number(data.current) || 0, total: Number(data.total) || 0, slideBox: readSlideBox(data) }
+  return { current: Number(data.current) || 0, total: Number(data.total) || 0, slideBox: readSlideBox(data), elapsedMs: Math.round(performance.now() - started) }
 }
 
 function postClone(driver: CloneDriver, message: Record<string, unknown>): void {
@@ -541,6 +541,7 @@ export async function collectDeckLinear(
   const shapeId = `linearize-${Date.now().toString(36)}`
   const hold = opts.captureHold === true
   const captureMode = hold || !!opts.captureSlidePngs
+  const navigationTimeoutMs = captureMode ? CLONE_CAPTURE_NAVIGATION_TIMEOUT_MS : CLONE_NAVIGATION_TIMEOUT_MS
   const frame = createHiddenClone(linearizeCloneUrl(deckSrc, shapeId, captureMode))
   let slideNumber = 0
   let frameNumber = 0
@@ -655,9 +656,9 @@ export async function collectDeckLinear(
       // Settle: the goto handler reports fragment state; that arrival proves
       // the address landed before anything is measured.
       await stage('slide-goto', () => captureMode
-        ? navigateClone(driver, slide, 'tlda-slide-goto', { scrollIntoView: true }, CLONE_CAPTURE_GOTO_TIMEOUT_MS)
+        ? navigateClone(driver, slide, 'tlda-slide-goto', { scrollIntoView: true }, navigationTimeoutMs)
         : navigateClone(driver, slide, 'tlda-slide-goto'))
-      const reset = await stage('fragment-reset', () => navigateClone(driver, slide, 'tlda-fragment-goto', { current: 0 }))
+      const reset = await stage('fragment-reset', () => navigateClone(driver, slide, 'tlda-fragment-goto', { current: 0 }, navigationTimeoutMs))
       let slideBox = reset.slideBox
       const totalFrames = reset.total + 1
       if (wantedFrames && [...wantedFrames].some(n => n > totalFrames)) fail(`requested frame absent from slide ${s + 1} (${totalFrames} frames)`)
@@ -674,7 +675,7 @@ export async function collectDeckLinear(
             cloneH = Math.min(6000, Math.ceil(cloneH + 2 * (slideBox.y + slideBox.h - cloneH)) + 64)
             frame.style.height = `${cloneH}px`
             await stage('capture-resize', () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-            slideBox = (await stage('capture-readdress', () => navigateClone(driver, slide, 'tlda-fragment-goto', { current: f }))).slideBox
+            slideBox = (await stage('capture-readdress', () => navigateClone(driver, slide, 'tlda-fragment-goto', { current: f }, navigationTimeoutMs))).slideBox
           }
           // A native screenshot already includes rendered Quarto/knitr figures.
           // Export still serializes them; screenshot mode never rasterizes twice.
@@ -691,6 +692,7 @@ export async function collectDeckLinear(
             slideId: slide.id,
             frame: f + 1,
             totalFrames,
+            fragmentResetElapsedMs: reset.elapsedMs,
             blocks: measured.blocks,
             warnings: measured.warnings,
             figures,
@@ -714,6 +716,7 @@ export async function collectDeckLinear(
               slideId: slide.id,
               frame: f + 1,
               totalFrames,
+              fragmentResetElapsedMs: reset.elapsedMs,
               slideBox,
               cloneW,
               cloneH,
@@ -753,7 +756,7 @@ export async function collectDeckLinear(
         }
         if (wantedFrames && f + 1 >= Math.max(...wantedFrames)) break
         if (f < totalFrames - 1) {
-          slideBox = (await stage('fragment-next', () => navigateClone(driver, slide, 'tlda-fragment-next'))).slideBox
+          slideBox = (await stage('fragment-next', () => navigateClone(driver, slide, 'tlda-fragment-next', {}, navigationTimeoutMs))).slideBox
         }
       }
     }
@@ -1036,6 +1039,7 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
       slideId: f.slideId,
       frame: f.frame,
       totalFrames: f.totalFrames,
+      fragmentResetElapsedMs: f.fragmentResetElapsedMs,
       pngBase64: f.pngBase64 || null,
       clip: f.clip || null,
       ground: f.ground || '#ffffff',

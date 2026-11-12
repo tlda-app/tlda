@@ -799,6 +799,7 @@ function viewUploadCache(recordPath, artifactId) {
                   slideId: st.slideId,
                   frame: st.frame,
                   totalFrames: st.totalFrames,
+                  fragmentResetElapsedMs: st.fragmentResetElapsedMs,
                   title: meta.title,
                   sourceFile: sourceFileLabel,
                   sourceLine: meta.sourceLine,

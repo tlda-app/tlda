@@ -168,8 +168,8 @@ test('the scroll-view goto passes the section it addressed to the wait', () => {
 test('the walk outwaits the bridge image bound, so a slow figure is captured rather than timed out', () => {
   const walk = readFileSync(join(here, '..', '..', 'src', 'linearizeDeckExport.ts'), 'utf8')
   const bridgeBound = Number(/whenCurrentSlideImagesLoaded\((\d+), function/.exec(extractBridge())[1])
-  const bound = Number(/CLONE_IMAGE_WAIT_BOUND_MS = ([\d_]+)/.exec(walk)[1].replace(/_/g, ''))
-  assert.equal(bound, bridgeBound, 'the walk names the same bound the bridge waits')
-  assert.match(walk, /CLONE_CAPTURE_GOTO_TIMEOUT_MS = CLONE_IMAGE_WAIT_BOUND_MS \+ \d/, 'the capture goto timeout is the bound plus a margin')
-  assert.match(walk, /navigateClone\(driver, slide, 'tlda-slide-goto', \{ scrollIntoView: true \}, CLONE_CAPTURE_GOTO_TIMEOUT_MS\)/, 'the held slide-goto uses it')
+  const bound = Number(/CLONE_CAPTURE_NAVIGATION_TIMEOUT_MS = ([\d_]+)/.exec(walk)[1].replace(/_/g, ''))
+  assert.ok(bound > bridgeBound, 'the capture reply deadline exceeds the bridge image wait')
+  assert.match(walk, /navigationTimeoutMs = captureMode \? CLONE_CAPTURE_NAVIGATION_TIMEOUT_MS : CLONE_NAVIGATION_TIMEOUT_MS/)
+  assert.match(walk, /navigateClone\(driver, slide, 'tlda-slide-goto', \{ scrollIntoView: true \}, navigationTimeoutMs\)/, 'the held slide-goto uses it')
 })

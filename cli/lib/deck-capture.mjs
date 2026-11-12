@@ -544,6 +544,7 @@ async function main() {
             slideId: entry.slideId,
             frame: entry.frame,
             totalFrames: entry.totalFrames,
+            fragmentResetElapsedMs: entry.fragmentResetElapsedMs,
             title: meta.title,
             sourceFile,
             sourceLine: meta.sourceLine,

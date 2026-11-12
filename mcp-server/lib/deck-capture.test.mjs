@@ -369,6 +369,19 @@ test('read blocks interleave pinned headers with image blocks in order', () => {
   )
 })
 
+test('read receipts retain each captured slide reset time across disjoint capture merges', () => {
+  const manifest = { artifactId: 'abc123def4567890', capturedAt: '2026-10-08T00:00:00.000Z' }
+  const state = { indexh: 0, indexv: 0, slideId: 'slide', frame: 1, totalFrames: 1, title: 'Slide' }
+  const states = mergeCaptureStates([
+    { ...state, slideIndex: 1, fragmentResetElapsedMs: 12_589 },
+    { ...state, slideIndex: 2 },
+  ], [{ ...state, slideIndex: 3, fragmentResetElapsedMs: 0 }])
+  const { content } = assembleDeckReadBlocks({ states, manifest, pngBytesFor: () => Buffer.alloc(8) })
+  assert.match(content[0].text, /slide fragment reset: matching reply after 12589 ms/)
+  assert.doesNotMatch(content[2].text, /fragment reset/, 'old captures do not invent a duration')
+  assert.match(content[4].text, /slide fragment reset: matching reply after 0 ms/)
+})
+
 test('pointer record round-trips, caps, and finds reusable captures', () => {
   const dir = mkdtempSync(join(tmpdir(), 'deck-ptr-'))
   const file = pointerRecordPath(dir, 'testing')

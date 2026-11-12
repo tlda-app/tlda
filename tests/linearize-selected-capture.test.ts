@@ -9,6 +9,7 @@ async function run(
   tall = false,
   runtimeSlides = [0, 1].map(i => ({ index: i, indexh: i, indexv: 0, id: `s${i}`, contentHeight: 500 })),
   releaseEveryMs = 1,
+  navigationDelay: { type: string; ms: number } | null = null,
 ) {
   const priorWindow = globalThis.window
   const priorDocument = globalThis.document
@@ -32,9 +33,11 @@ async function run(
     else if (msg.type === 'tlda-serialize-figures') emit({ type: 'tlda-figures', requestId: msg.requestId, figures: [] })
     else {
       if (staleReports) emit({ type: 'tlda-fragment-state', indexh: 0, indexv: 0, current: 0, total: 0 })
-      emit({ type: 'tlda-fragment-state', requestId: msg.requestId, indexh: msg.indexh, indexv: msg.indexv,
+      const reply = () => emit({ type: 'tlda-fragment-state', requestId: msg.requestId, indexh: msg.indexh, indexv: msg.indexv,
         current: frame, total: 3, slideBox: { x: 0, y: tall ? (parseFloat(fakeFrame.style.height || '1000') - 1000) / 2 : 0, w: 100, h: tall ? 1400 : 100,
           ...(tall ? { authoredHeight: 980, offsetHeight: 1000, scrollHeight: 1428 + frame } : {}) } })
+      if (navigationDelay?.type === msg.type) setTimeout(reply, navigationDelay.ms)
+      else reply()
     }
   } }
   const parent = { location: { href: 'https://example.test/', search: '' }, __tldaLinearizeFrames: [] as Array<{ key: number }>, __tldaLinearizeRelease: 0,
@@ -46,7 +49,7 @@ async function run(
   try {
     const job = collectDeckLinear('https://example.test/deck.html', options)
     emit({ type: 'tlda-deck-extent', slides: runtimeSlides })
-    return { linear: await job, calls, captures: parent.__tldaLinearizeFrames as Array<{ key: number; cloneH: number; slideBox: { y: number; h: number; authoredHeight?: number; offsetHeight?: number; scrollHeight?: number } }> }
+    return { linear: await job, calls, captures: parent.__tldaLinearizeFrames as Array<{ key: number; fragmentResetElapsedMs?: number; cloneH: number; slideBox: { y: number; h: number; authoredHeight?: number; offsetHeight?: number; scrollHeight?: number } }> }
   } finally {
     clearInterval(release)
     Object.assign(globalThis, { window: priorWindow, document: priorDocument, requestAnimationFrame: priorRaf })
@@ -101,8 +104,54 @@ test('a slow capture keeps the addressed frame held until the invoker releases i
   }
 })
 
-test('requested stalled slide stays an error (positive control)', async () => {
-  await assert.rejects(run({ captureHold: true, captureSlides: [2] }), /slide-goto at slide 2.*timed out/)
+const flush = async () => { for (let i = 0; i < 100; i++) await Promise.resolve() }
+
+test('capture waits for a late matching reset and records its duration on every captured frame', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  let settled = false
+  let failure: unknown
+  const job = run({ captureHold: true, captureSlides: [1], captureFrames: [1, 2] },
+    -1, true, false, undefined, 100, { type: 'tlda-fragment-goto', ms: 45_000 })
+    .then(result => { settled = true; return result }, error => { settled = true; failure = error; return null })
+  try {
+    await flush()
+    now = 30_000
+    t.mock.timers.tick(30_000)
+    await flush()
+    assert.equal(settled, false, `a stale report or the old deadline ended the walk: ${failure}`)
+    now = 45_000
+    t.mock.timers.tick(15_000)
+    await flush()
+    for (let i = 0; i < 3; i++) { t.mock.timers.tick(100); await flush() }
+    const result = await job
+    assert.equal(failure, undefined)
+    assert.deepEqual(result?.linear.frames.map(f => f.fragmentResetElapsedMs), [45_000, 45_000])
+    assert.deepEqual(result?.captures.map(f => f.fragmentResetElapsedMs), [45_000, 45_000])
+    assert.deepEqual(result?.linear.frames.map(f => f.frame), [1, 2])
+  } finally {
+    t.mock.timers.reset()
+  }
+})
+
+test('a missing capture reply still fails at the finite bound (positive control)', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const rejected = assert.rejects(run({ captureHold: true, captureSlides: [2] }), /slide-goto at slide 2.*timed out/)
+  await flush()
+  t.mock.timers.tick(60_001)
+  await rejected
+  t.mock.timers.reset()
+})
+
+test('non-capture export keeps its existing reset deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const rejected = assert.rejects(run({}, -1, false, false, undefined, 100,
+    { type: 'tlda-fragment-goto', ms: 45_000 }), /fragment-reset at slide 1.*timed out/)
+  await flush()
+  t.mock.timers.tick(10_001)
+  await rejected
+  t.mock.timers.reset()
 })
 
 test('native capture selects and labels by Reveal address when runtime page ordinals differ', async () => {
