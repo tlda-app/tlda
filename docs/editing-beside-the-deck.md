@@ -295,18 +295,20 @@ CodeMirror's own features, and none adds a panel.
   now), when leaving the editor, or only on Cmd-S or a click on the status line.
 - **Slide hovers.** Resting the pointer on a slide's title, on a line inside a
   fragment, or on a slide link opens that slide in the annotation viewer, the
-  live view chat's reference hovers use. Inside a fragment it shows that step
-  by stepping the live deck there. When the viewer closes, the deck goes back
-  to the slide and step it was on before, but only if it is still exactly at
-  the hover's slide and step: a reader who moved it elsewhere keeps their
+  live view chat's reference hovers use. Inside a fragment, the live deck is
+  also stepped to that fragment, or to the slide's last step if it has fewer;
+  the viewer itself shows the slide's region and is given no step, so the
+  step is seen only on the deck. When the viewer closes, the deck goes back
+  to the slide and step it was on before, but only if it is still exactly
+  where the hover's step put it: a reader who moved it elsewhere keeps their
   place, and a reader who moved away and came back to exactly that step sees
   it go back. When a build starts while the viewer is open, the same return is
   sent at once and the viewer stays. The rebuilt deck comes up where the deck
   is once the page has answered that return; if no answer comes within 2
   seconds and the deck still shows the hover's step, it comes up at the place
-  before the hover. A deck whose page does not state that it can carry out the
-  return (a published page with an older bridge) is never stepped: the viewer
-  opens and the deck stays where it is.
+  before the hover. A deck whose page does not answer the hover's step (a
+  published page with an older bridge) is not stepped: the viewer opens and
+  the deck stays where it is.
   Following and the elastic offer do not count the hover's step as the
   reader's. An option in the settings view turns the stepping off.
 - **Holding the deck still.** When a deck strip re-lays out (a rebuilt
