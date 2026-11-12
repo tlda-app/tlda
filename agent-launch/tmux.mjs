@@ -114,6 +114,187 @@ function isHarnessRuntime(args) {
     || /^(?:[^\s]*[/\\])?node(?:\.exe)?(?:\s|$).*?\.mjs\b/.test(args)
 }
 
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function isTmuxProcess(args) {
+  return /^(?:[^\s]*[/\\])?tmux(?:\.exe)?(?:\s|$)/.test(args)
+}
+
+function isHarnessRuntimeForKind(args, harness) {
+  if (!harness) return isHarnessRuntime(args)
+  if (harness === 'claude') return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?claude(?:\.exe)?(?:\s|$)/.test(args)
+  if (harness === 'codex') return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?codex(?:\.exe)?(?:\s|$)/.test(args)
+  if (harness === 'muse') return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?muse(?:-bin-[\w.-]+)?(?:\.exe)?(?:\s|$)/.test(args)
+  if (harness === 'agy') return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?agy(?:\.exe)?(?:\s|$)/.test(args)
+  if (harness === 'goose') return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?goose(?:\.exe)?(?:\s|$)/.test(args)
+  if (harness === 'bot') {
+    return /^(?:[^\s]*[/\\])?node(?:\.exe)?(?:\s|$).*?\.(?:m?js|cjs)\b/.test(args)
+      && !/mcp-server[/\\](?:index|fleet-server)\.mjs/.test(args)
+  }
+  return isHarnessRuntime(args)
+}
+
+function extractExplicitSessionIdFromArgs(lineageArgs) {
+  for (const line of lineageArgs) {
+    const match = line.match(
+      /(?:^|\s)(?:--resume|--session-id|--conversation|resume)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s'"]+))/,
+    )
+    const value = match ? (match[1] || match[2] || match[3] || null) : null
+    if (value && !value.startsWith('-')) return value
+  }
+  return null
+}
+
+function scanLiveSessionInPs(psText, {
+  harness = null,
+  sessionId = null,
+  mintId = null,
+  fleetId = null,
+  botScript = null,
+  excludePid = process.pid,
+} = {}) {
+  const { children, argsByPid } = parseProcessTree(psText)
+  const parentByPid = new Map()
+  for (const [ppid, childPids] of children) {
+    for (const childPid of childPids) parentByPid.set(childPid, ppid)
+  }
+
+  const sessionTokenRe = sessionId
+    ? new RegExp(`(?:^|[\\s'"=/])${escapeRegExp(sessionId)}(?:$|[\\s'"])`)
+    : null
+  const mintEnvRe = mintId
+    ? new RegExp(`(?:^|[\\s'"])(?:mcp_servers\\.tlda\\.env\\.)?(?:FLEET_MINT_ID|FLEET_LOCAL_ID)=(?:"${escapeRegExp(mintId)}"|'${escapeRegExp(mintId)}'|${escapeRegExp(mintId)}(?:$|[\\s'"]))|tlda-muse-launch[/\\\\]${escapeRegExp(mintId)}(?:$|[\\s'"/\\\\])`)
+    : null
+  const fleetEnvRe = fleetId
+    ? new RegExp(`(?:^|[\\s'"])(?:mcp_servers\\.tlda\\.env\\.)?FLEET_ID=(?:"${escapeRegExp(fleetId)}"|'${escapeRegExp(fleetId)}'|${escapeRegExp(fleetId)}(?:$|[\\s'"]))|agent-hook\\?agent=${escapeRegExp(encodeURIComponent(fleetId))}`)
+    : null
+  const gooseShortId = (harness === 'goose' && (fleetId || mintId))
+    ? `fleet-${String(fleetId || mintId).replace(/^fleet:/, '').slice(0, 8)}`
+    : null
+  const gooseNameRe = gooseShortId
+    ? new RegExp(`(?:^|\\s)--name(?:\\s+|=)(?:"${escapeRegExp(gooseShortId)}"|'${escapeRegExp(gooseShortId)}'|${escapeRegExp(gooseShortId)}(?:$|[\\s'"]))`)
+    : null
+  const botScriptRe = (harness === 'bot' && botScript)
+    ? new RegExp(`(?:^|[\\s'"])${escapeRegExp(botScript)}(?:$|[\\s'"])`)
+    : null
+
+  const openFileCandidatePids = []
+
+  for (const [pid, args] of argsByPid) {
+    if (Number(pid) === Number(excludePid)) continue
+    if (!isHarnessRuntimeForKind(args, harness)) continue
+
+    const lineageArgs = [args]
+    const visited = new Set([pid])
+    let cur = parentByPid.get(pid)
+    while (cur && Number(cur) > 1 && !visited.has(cur) && argsByPid.has(cur)) {
+      visited.add(cur)
+      const parentArgs = argsByPid.get(cur) || ''
+      if (isTmuxProcess(parentArgs)) break
+      lineageArgs.push(parentArgs)
+      cur = parentByPid.get(cur)
+    }
+
+    if (sessionTokenRe && lineageArgs.some(line => sessionTokenRe.test(line))) {
+      return { match: { pid, args, matchedBy: 'session-id' }, openFileCandidatePids, argsByPid }
+    }
+
+    const explicitSessionId = extractExplicitSessionIdFromArgs(lineageArgs)
+    if (explicitSessionId && sessionId && explicitSessionId !== sessionId) {
+      continue
+    }
+
+    if (mintEnvRe && lineageArgs.some(line => mintEnvRe.test(line))) {
+      return { match: { pid, args, matchedBy: 'mint-id' }, openFileCandidatePids, argsByPid }
+    }
+    if (fleetEnvRe && lineageArgs.some(line => fleetEnvRe.test(line))) {
+      return { match: { pid, args, matchedBy: 'fleet-id' }, openFileCandidatePids, argsByPid }
+    }
+    if (gooseNameRe && lineageArgs.some(line => gooseNameRe.test(line))) {
+      return { match: { pid, args, matchedBy: 'goose-session-name' }, openFileCandidatePids, argsByPid }
+    }
+    if (botScriptRe && lineageArgs.some(line => botScriptRe.test(line))) {
+      return { match: { pid, args, matchedBy: 'bot-script' }, openFileCandidatePids, argsByPid }
+    }
+
+    if (sessionId && !explicitSessionId) {
+      openFileCandidatePids.push(pid)
+    }
+  }
+
+  return { match: null, openFileCandidatePids, argsByPid }
+}
+
+export function findLiveSessionProcessInPs(psText, options = {}) {
+  return scanLiveSessionInPs(psText, options).match
+}
+
+export async function readOpenFiles(pids, { exec = execFileP } = {}) {
+  if (!Array.isArray(pids) || pids.length === 0) return ''
+  try {
+    const { stdout } = await exec('lsof', ['-Fn', '-p', pids.join(',')], {
+      timeout: 5000,
+      encoding: 'utf8',
+      maxBuffer: 4 * 1024 * 1024,
+    })
+    return stdout || ''
+  } catch (error) {
+    return typeof error?.stdout === 'string' ? error.stdout : ''
+  }
+}
+
+export async function findLiveSessionProcess({
+  harness = null,
+  sessionId = null,
+  mintId = null,
+  fleetId = null,
+  botScript = null,
+  excludePid = process.pid,
+  readProcessSnapshot: readPs = readProcessSnapshot,
+  readOpenFiles: readFiles = readOpenFiles,
+} = {}) {
+  if (!sessionId && !mintId && !fleetId) return null
+  const psText = await readPs()
+  const { match, openFileCandidatePids, argsByPid } = scanLiveSessionInPs(psText, {
+    harness,
+    sessionId,
+    mintId,
+    fleetId,
+    botScript,
+    excludePid,
+  })
+  if (match) return match
+
+  if (
+    sessionId
+    && openFileCandidatePids.length > 0
+    && (!harness || harness === 'muse' || harness === 'agy' || harness === 'codex')
+  ) {
+    const lsofText = await readFiles(openFileCandidatePids)
+    if (lsofText) {
+      const openFileSessionRe = new RegExp(`(?:^|[/\\\\-])${escapeRegExp(sessionId)}(?:$|[./\\\\])`)
+      let currentPid = null
+      for (const rawLine of String(lsofText).split('\n')) {
+        const line = rawLine.trim()
+        if (!line) continue
+        if (line.startsWith('p')) {
+          currentPid = line.slice(1).trim()
+        } else if (line.startsWith('n') && currentPid && openFileSessionRe.test(line.slice(1))) {
+          return {
+            pid: currentPid,
+            args: argsByPid.get(currentPid) || '',
+            matchedBy: 'open-file',
+          }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
 export function runtimeStateFromProcessList(panePids, psText) {
   const { children, argsByPid } = parseProcessTree(psText)
   // FIRST match in traversal order, not a uniqueness requirement -- unlike the

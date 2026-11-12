@@ -9,7 +9,7 @@ import path from 'node:path'
 import { normalizeSpawnModelKwargs } from './models.mjs'
 import { getMachineId } from '../shared/config.mjs'
 import { checkFreshNameAvailable, ensureServer, findAgent, markAgentDead, resolveApi, wsMintShell, wsReserveShell } from './register.mjs'
-import { injectCodexPrompt, rendezvousAgyKickoff, sessionHasRuntime, sessionRuntimeState, spawnTmux, submitParkedKickoff, terminateTmuxSession, uniqueSessionName, privateLaunchCommand } from './tmux.mjs'
+import { findLiveSessionProcess, injectCodexPrompt, rendezvousAgyKickoff, sessionHasRuntime, sessionRuntimeState, spawnTmux, submitParkedKickoff, terminateTmuxSession, uniqueSessionName, privateLaunchCommand } from './tmux.mjs'
 import { wrapSandboxCmd } from './fence.mjs'
 import { resolveLaunchPolicy, permissionMetadata } from './permissions.mjs'
 import { resolveCodexResumeHandle } from '../agent-runtime/codex-resume-resolver.mjs'
@@ -456,6 +456,43 @@ async function spawnPreparedCommand(params, spawnFn, cleanupCommand, ...args) {
   }
 }
 
+async function assertSessionNotAlreadyRunning({
+  name,
+  harness,
+  sessionId,
+  mintId,
+  fleetId,
+  botScript = null,
+  deps = null,
+}) {
+  if (!sessionId) return
+  const findLive = deps?.findLiveSessionProcess || findLiveSessionProcess
+  const live = await findLive({
+    harness,
+    sessionId,
+    mintId,
+    fleetId,
+    botScript,
+    ...(deps?.readProcessSnapshot ? { readProcessSnapshot: deps.readProcessSnapshot } : {}),
+    ...(deps?.readOpenFiles ? { readOpenFiles: deps.readOpenFiles } : {}),
+  })
+  if (!live) return
+  const error = new SpawnError(
+    'session-already-running',
+    `cannot resume ${name}: session ${sessionId} is already running in a live ${harness} process (pid ${live.pid})`,
+    {
+      session_id: sessionId,
+      mint_id: mintId || null,
+      fleet_id: fleetId || null,
+      harness,
+      pid: live.pid,
+      matched_by: live.matchedBy,
+    },
+  )
+  error.permanent = true
+  throw error
+}
+
 // Low-level executor for the daemon mint core. It launches one fresh harness
 // process and reports only process facts. It does not create/request a Fleet
 // seat, join identities, poll server state, or write either identity ledger.
@@ -481,18 +518,8 @@ export async function launchMintProcess(params) {
   const tmuxSession = params.exactTmuxSession
     ? requestedTmuxSession
     : await (params._deps?.uniqueSessionName || uniqueSessionName)(requestedTmuxSession, { tmuxSocket: params.tmuxSocket })
-  // F2 record-at-creation: the session name is final here and nothing has
-  // spawned yet — record it in the mint row now, so a later bind failure can
-  // never lose the process record. The recorder is required, never skipped:
-  // mint-core binds it to its own store; tests stub it via _deps. A record
-  // failure throws before any session exists — a clean launch failure,
-  // never an orphan.
   const recordPreSpawn = params._deps?.recordPreSpawnSession || params.recordPreSpawnSession
   if (typeof recordPreSpawn !== 'function') throw new Error('launchMintProcess requires recordPreSpawnSession (F2 record-at-creation)')
-  await recordPreSpawn({
-    tmuxSession,
-    daemonKey: params.machineId && params.activeEnvName ? `${params.machineId}:${params.activeEnvName}` : null,
-  })
   const dnsAlias = await (params._deps?.resolveDnsAlias || resolveDnsAlias)(api)
   const launchPolicy = resolveLaunchPolicy({
     permissionGrant: params.permissionGrant,
@@ -550,6 +577,28 @@ export async function launchMintProcess(params) {
       launchConfig = { ...config, agentConfigDir: sessionBase.agentConfigDir }
     }
   }
+  const botScript = params.botScript || params.bot_script || params.script || declaredLaunch?.botScript || null
+  if (resumeId) {
+    await assertSessionNotAlreadyRunning({
+      name,
+      harness: requestedKind,
+      sessionId: resumeId,
+      mintId,
+      fleetId,
+      botScript,
+      deps: params._deps,
+    })
+  }
+  // F2 record-at-creation: the session name is final here and nothing has
+  // spawned yet — record it in the mint row now, so a later bind failure can
+  // never lose the process record. The recorder is required, never skipped:
+  // mint-core binds it to its own store; tests stub it via _deps. A record
+  // failure throws before any session exists — a clean launch failure,
+  // never an orphan.
+  await recordPreSpawn({
+    tmuxSession,
+    daemonKey: params.machineId && params.activeEnvName ? `${params.machineId}:${params.activeEnvName}` : null,
+  })
   const { cmd, sendKeys, cleanupCommand } = await buildCommand({
     requestedKind,
     adapter,
@@ -1294,6 +1343,18 @@ async function spawnRespawn(params) {
   if (requestedKind === 'claude' && handle?.jsonlPath) {
     const sessionConfigDir = agentConfigDirForSessionPath(handle.jsonlPath)
     if (sessionConfigDir && sessionConfigDir !== config?.agentConfigDir) wakeConfig = { ...config, agentConfigDir: sessionConfigDir }
+  }
+  const respawnSessionId = resumeId || agent.session_id || null
+  if (respawnSessionId) {
+    await assertSessionNotAlreadyRunning({
+      name: friendlyName,
+      harness: requestedKind,
+      sessionId: respawnSessionId,
+      mintId: facts.mintId,
+      fleetId,
+      botScript: botLaunch?.botScript || null,
+      deps,
+    })
   }
   const { cmd, sendKeys, cleanupCommand } = await buildCommand({
     requestedKind,
