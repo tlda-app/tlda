@@ -123,3 +123,47 @@ test('once the output lands the row is the result, not a wait', () => {
   assert.equal(doc.querySelectorAll('.tool-waiting-line').length, 0, 'the wait is over, so the waiting row is gone')
   assert.ok(doc.body.textContent.includes('build succeeded'))
 })
+
+test('multi-line Bash and Write calls render their passive preview visibly instead of hiding behind display:none', () => {
+  const fiveLineCmd = ['python3 - <<\'PY\'', 'import json', 'print(1)', 'print(2)', 'PY'].join('\n')
+  const fiveLineDoc = render([{
+    from: 'fleet:codex',
+    timestamp: '2026-08-25T06:00:00.000Z',
+    _toolName: 'Bash',
+    _toolArg: fiveLineCmd,
+    _toolInput: { command: fiveLineCmd },
+    _toolStatus: 'completed',
+  }])
+  const fivePre = fiveLineDoc.querySelector('pre.code-bash')
+  assert.ok(fivePre, '5-line Bash command renders pre.code-bash visibly')
+  assert.equal(fivePre.classList.contains('code-collapsed'), false, '5-line Bash command stays unfolded within default foldHeights.bash (10)')
+  assert.equal(fiveLineDoc.querySelector('[style*="display:none"]'), null, 'never hidden behind display:none')
+
+  const longLines = Array.from({ length: 32 }, (_, i) => `echo line ${i + 1}`).join('\n')
+  const longBashDoc = render([{
+    from: 'fleet:codex',
+    timestamp: '2026-08-25T06:00:00.000Z',
+    _toolName: 'Bash',
+    _toolArg: longLines,
+    _toolInput: { command: longLines },
+    _toolStatus: 'completed',
+  }])
+  const longPre = longBashDoc.querySelector('pre.code-bash')
+  assert.ok(longPre, '32-line Bash command renders pre.code-bash visibly')
+  assert.equal(longPre.classList.contains('code-collapsed'), true, '32-line Bash command uses passive .code-collapsed preview')
+  assert.match(longPre.getAttribute('style') || '', /max-height:14\.0em/)
+  assert.equal(longBashDoc.querySelector('[style*="display:none"]'), null, 'never hidden behind display:none')
+
+  const writeBody = Array.from({ length: 12 }, (_, i) => `paragraph ${i + 1}`).join('\n')
+  const writeDoc = render([{
+    from: 'fleet:codex',
+    timestamp: '2026-08-25T06:00:00.000Z',
+    _toolName: 'Write',
+    _toolInput: { file_path: '/tmp/notes.md', content: writeBody },
+    _toolStatus: 'completed',
+  }])
+  const mdCard = writeDoc.querySelector('.code-card .md-write-body')
+  assert.ok(mdCard, 'multi-line markdown Write renders .md-write-body visibly')
+  assert.ok(mdCard.textContent.includes('paragraph 12'))
+  assert.equal(writeDoc.querySelector('[style*="display:none"]'), null, 'never hidden behind display:none')
+})

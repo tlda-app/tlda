@@ -1013,29 +1013,6 @@ export function renderUnifiedEditDiff(input, ctx, opts = {}) {
   </div>`
 }
 
-// One line for a long call: what it did, with the whole text behind a click.
-function commandSummaryLine(command) {
-  const text = String(command || '')
-  const first = text.split('\n')[0].trim()
-  const heredoc = first.match(/^(?:cat|tee(?:\s+-a)?)\s*(>>?)?\s*(\S+?)\s*<<-?\s*['"]?(\w+)['"]?/)
-  if (heredoc) {
-    const [, redirect, target, tag] = heredoc
-    const rest = text.split('\n').slice(1)
-    const end = rest.findIndex(line => line.trim() === tag)
-    const bodyLines = end >= 0 ? end : rest.length
-    const verb = redirect === '>>' || /\btee\s+-a\b/.test(first) ? 'appended to' : 'wrote'
-    return `${verb} ${target}, ${bodyLines} lines`
-  }
-  return `${first} … ${text.split('\n').length} lines`
-}
-
-function collapsedCallCard(lang, summary, copySource, bodyHtml) {
-  return `<div class="code-block-wrap code-card">
-      <div class="code-block-header"><span class="code-block-lang">${esc(lang)}</span><span class="tool-detail">${esc(summary)}</span><span class="code-block-toggle" onclick="(function(e){var p=e.closest('.code-block-wrap').querySelector('.fold-body');if(p.style.display==='none'){p.style.display='';e.textContent='collapse'}else{p.style.display='none';e.textContent='show all'}})(this)">show all</span><span class="code-block-copy" title="Copy">⎘</span></div>
-      ${copySourceTemplate(copySource)}<div class="fold-body" style="display:none">${bodyHtml}</div>
-    </div>`
-}
-
 export function renderCodeCard(toolName, input, ctx) {
   if (!input) return ''
   const { langFromFilePath, highlightSyntax } = ctx
@@ -1059,13 +1036,6 @@ export function renderCodeCard(toolName, input, ctx) {
     const lines = cmd.split('\n')
     const escaped = esc(cmd)
     const highlighted = highlightSyntax(escaped, 'bash')
-    // A command of more than two lines is one line until opened. Skip,
-    // 2026-11-10 (chat#10307688): a heredoc writing a brief was dumped whole
-    // into the card, 32 lines, twice.
-    if (String(source).split('\n').length > 2) {
-      return collapsedCallCard('bash', commandSummaryLine(source), source,
-        `<pre class="code-bash"><code data-lang="bash" data-highlighted="1">${highlighted}</code></pre>`)
-    }
     const h = ctx?.foldHeights?.bash ?? 10
     const shouldFold = h > 0 && lines.length > h
     const foldClass = shouldFold ? ' code-collapsed' : ''
@@ -1083,13 +1053,6 @@ export function renderCodeCard(toolName, input, ctx) {
     const content = input.content
     const lines = content.split('\n')
     if (lines.length < 2) return ''
-    if (lines.length > 2) {
-      const filePath = input.file_path || ''
-      const body = isReaderMarkdownPath(filePath)
-        ? `<div class="pretty-msg-body md-write-body">${ctx.renderMarkdown ? ctx.renderMarkdown(esc(content)) : esc(content)}</div>`
-        : `<pre style="white-space:pre-wrap;word-break:break-word"><code>${esc(content)}</code></pre>`
-      return collapsedCallCard('write', `wrote ${filePath || 'a file'}, ${lines.length} lines`, content, body)
-    }
     const filePath = input.file_path || ''
     const isMd = isReaderMarkdownPath(filePath)
     const isTex = isReaderTexPath(filePath)
