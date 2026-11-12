@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
+import { readFileSync } from 'node:fs'
+import ts from 'typescript'
 
 // Hovering a fragment line steps the deck there and puts it back on close,
 // unless the reader moved it meanwhile. A step never crosses a build: when the
@@ -35,6 +37,7 @@ const listeners: Array<() => void> = []
 const mainEditor = {
   camera: { x: 0, y: 0, z: 1 },
   getCamera() { return this.camera },
+  getCurrentPageShapes: () => [{ id: 'deck', type: 'html-page' }],
   setCamera(camera: { x: number; y: number; z: number }) { this.camera = camera; listeners.forEach(fn => fn()) },
   store: { listen: (fn: () => void) => { listeners.push(fn); return () => { listeners.splice(listeners.indexOf(fn), 1) } } },
 }
@@ -44,7 +47,7 @@ const { htmlIframeElements } = await import('../src/htmlIframeRegistry')
 const { createHtmlFrameController } = await import('../src/htmlFrameUpdate')
 const hover = await import('../src/sourceSlideHover')
 const place = await import('../src/deckFramePlace')
-const { setCameraForApp, cameraIsAppMade } = await import('../src/appCameraMoves')
+const { setCameraForApp, cameraIsAppMade, cameraKeyOf } = await import('../src/appCameraMoves')
 
 // A deck frame that behaves like the bridge (server/lib/html-injector.mjs) on
 // the points that matter here:
@@ -59,9 +62,10 @@ const { setCameraForApp, cameraIsAppMade } = await import('../src/appCameraMoves
 // - every report is a snapshot taken when it is posted, delivered later.
 const sent: Array<Record<string, unknown>> = []
 type Fake = ReturnType<typeof fakeFrame>
-// The bridge the next frame carries: 'current' carries out the conditional
-// return and says so; 'mute' says so but never answers one; 'causes' names
-// causes but has no conditional return (a69b3b119); 'old' has neither.
+// The bridge the next frame carries: 'current' carries out the hover's step
+// (answering with the place reached) and its conditional return; 'mute'
+// carries out the step but never answers a return; 'causes' names causes but
+// knows neither command (a69b3b119); 'old' has none of these.
 type Bridge = 'current' | 'mute' | 'causes' | 'old'
 let nextBridge: Bridge = 'current'
 function fakeFrame(html: string, loadMarkerMs: number, latencyMs = 0) {
@@ -69,7 +73,7 @@ function fakeFrame(html: string, loadMarkerMs: number, latencyMs = 0) {
   const doc = new JSDOM(`<body>${html}</body>`).window.document
   const pages = () => Array.from(doc.querySelectorAll('section'))
   const address = (section: Element) => ({ h: Number(section.getAttribute('data-index-h')), v: Number(section.getAttribute('data-index-v')) })
-  const state = { current: pages()[0], command: null as string | null, hold: false, held: [] as Array<() => void> }
+  const state = { current: pages()[0], command: null as string | null, hold: false, held: [] as Array<() => void>, reached: null as null | { requestId: string; at: { indexh: number; indexv: number; current: number } } }
   const shown = () => state.current.querySelectorAll('.fragment.visible').length
   const contentWindow = {
     document: doc,
@@ -90,12 +94,16 @@ function fakeFrame(html: string, loadMarkerMs: number, latencyMs = 0) {
     const at = address(state.current)
     const data: Record<string, unknown> = { type: 'tlda-fragment-state', shapeId: 'deck', requestId, indexh: at.h, indexv: at.v, current: shown() }
     if (bridge !== 'old') data.cause = cause
-    if (bridge === 'current' || bridge === 'mute') data.hoverReturn = true
+    send(data)
+  }
+  // Every message to the page is a snapshot posted now and delivered later.
+  const send = (data: Record<string, unknown>) => {
     const deliver = () => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source: contentWindow as unknown as Window }))
     // Held: a report still in flight.
     if (state.hold) state.held.push(deliver)
     else setTimeout(deliver, 0)
   }
+  const placeNow = () => ({ indexh: address(state.current).h, indexv: address(state.current).v, current: shown() })
   const revealEvent = () => post(null, state.command)
   const stepTo = (count: number) => {
     const fragments = Array.from(state.current.querySelectorAll('.fragment'))
@@ -118,18 +126,27 @@ function fakeFrame(html: string, loadMarkerMs: number, latencyMs = 0) {
       stepTo(shown() + 1)
       setTimeout(() => post(id), 50)
     }
-    // The conditional return, decided against the live deck as it is carried out.
+    // The hover's step: to the slide and as many fragments as it has, then
+    // the place reached.
+    if (message.type === 'tlda-hover-step' && (bridge === 'current' || bridge === 'mute')) {
+      carryOut({ type: 'tlda-slide-goto', indexh: message.indexh, indexv: message.indexv })
+      carryOut({ type: 'tlda-fragment-goto', indexh: message.indexh, indexv: message.indexv, current: message.current })
+      state.reached = { requestId: String(id), at: placeNow() }
+      send({ type: 'tlda-hover-step-result', shapeId: 'deck', requestId: id, reached: placeNow() })
+    }
+    // The conditional return, decided against the live deck as it is carried
+    // out, and only for a step this document took.
     if (message.type === 'tlda-hover-return' && bridge === 'current') {
-      const expect = message.expect as { indexh: number; indexv: number; current: number }
+      const expect = state.reached?.requestId === message.step ? state.reached.at : null
       const to = message.to as { indexh: number; indexv: number; current: number }
-      const at = address(state.current)
-      const returned = at.h === expect.indexh && at.v === expect.indexv && shown() === expect.current
+      const now = placeNow()
+      const returned = !!expect && now.indexh === expect.indexh && now.indexv === expect.indexv && now.current === expect.current
+      state.reached = null
       if (returned) {
         carryOut({ type: 'tlda-slide-goto', indexh: to.indexh, indexv: to.indexv })
         carryOut({ type: 'tlda-fragment-goto', indexh: to.indexh, indexv: to.indexv, current: to.current })
       }
-      const data = { type: 'tlda-hover-return-result', shapeId: 'deck', requestId: id, returned }
-      setTimeout(() => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source: contentWindow as unknown as Window })), 0)
+      send({ type: 'tlda-hover-return-result', shapeId: 'deck', requestId: id, returned })
     }
   }
   return {
@@ -186,8 +203,8 @@ async function load(html = DECK, loadMarkerMs = 200, loadMs = 300, latencyMs = 0
   committing = fake
   const done = controller.setUrl(`https://tlda.invalid/docs/p/deck.html?_tldaDeck=1&_tldaReload=${++urlSeq}`)
   const iframe = host.lastElementChild as HTMLIFrameElement
-  Object.defineProperty(iframe, 'contentWindow', { value: fake.contentWindow })
-  Object.defineProperty(iframe, 'contentDocument', { value: fake.doc })
+  Object.defineProperty(iframe, 'contentWindow', { value: fake.contentWindow, configurable: true })
+  Object.defineProperty(iframe, 'contentDocument', { value: fake.doc, configurable: true })
   // Loading takes time; the old frame stays visible and usable meanwhile.
   await settle(loadMs)
   iframe.dispatchEvent(new dom.window.Event('load'))
@@ -203,8 +220,8 @@ function startRebuild(html = DECK) {
     committing = fake
     const done = controller.setUrl(`https://tlda.invalid/docs/p/deck.html?_tldaDeck=1&_tldaReload=${++urlSeq}`)
     const iframe = host.lastElementChild as HTMLIFrameElement
-    Object.defineProperty(iframe, 'contentWindow', { value: fake.contentWindow })
-    Object.defineProperty(iframe, 'contentDocument', { value: fake.doc })
+    Object.defineProperty(iframe, 'contentWindow', { value: fake.contentWindow, configurable: true })
+    Object.defineProperty(iframe, 'contentDocument', { value: fake.doc, configurable: true })
     finish = async () => { iframe.dispatchEvent(new dom.window.Event('load')); fake.loaded(); await done; return fake }
     resolve()
   })
@@ -406,8 +423,8 @@ function documentView() {
     viewFake = fake
     const done = view.setUrl(`https://tlda.invalid/docs/p/deck.html?_tldaDeck=1&_tldaReload=${++urlSeq}&view=1`)
     const iframe = viewHost.lastElementChild as HTMLIFrameElement
-    Object.defineProperty(iframe, 'contentWindow', { value: fake.contentWindow })
-    Object.defineProperty(iframe, 'contentDocument', { value: fake.doc })
+    Object.defineProperty(iframe, 'contentWindow', { value: fake.contentWindow, configurable: true })
+    Object.defineProperty(iframe, 'contentDocument', { value: fake.doc, configurable: true })
     return async (fail = false) => { failNext = fail; iframe.dispatchEvent(new dom.window.Event('load')); fake.loaded(); await done }
   }
   return { begin, close: () => view.dispose(), frame: () => view.getFrame(), fake: () => viewFake! }
@@ -598,13 +615,115 @@ test('(c) a return never answered, the frame still at the hover\'s step after 2 
   assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 })
 })
 
-for (const [kind, name] of [['old', 'with no cause field'], ['causes', 'with causes but no conditional return (a69b3b119)']] as const) {
-  test(`(d) a bridge ${name}: the viewer opens, and no step command is sent`, async () => {
+for (const [kind, name] of [['old', 'with no cause field'], ['causes', 'with causes but no hover step command (a69b3b119)']] as const) {
+  test(`(d) a bridge ${name}: the step is never answered, the deck does not move, and nothing is left stepped`, async () => {
     nextBridge = kind
     try { await reset() } finally { nextBridge = 'current' }
     hover.stepDeckToFragment(found.box, found.step)
     await settle()
-    assert.equal(hoverSteps(), 0)
     assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 })
+    assert.equal(hover.deckFragmentsAreHovers('deck'), false)
+    hover.hideSlide()
+    await settle()
+    assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 })
+  })
+}
+
+test('a link asking for more steps than the slide has: the deck stops at its last, the hover expects that, and the deck goes back', async () => {
+  await reset()
+  hover.stepDeckToFragment(found.box, 4)
+  await settle()
+  assert.deepEqual(live.at(), { id: 'their-peers', h: 3, v: 1, current: 2 }, 'two steps is all the slide has')
+  assert.equal(hover.deckFragmentsAreHovers('deck'), true)
+  hover.hideSlide()
+  await settle()
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 })
+})
+
+test('a link asking for more steps than the slide has, the return never answered: the replacement is at the place before the hover', async () => {
+  nextBridge = 'mute'
+  try { await reset() } finally { nextBridge = 'current' }
+  hover.stepDeckToFragment(found.box, 4)
+  await settle()
+  const finish = await startRebuild()
+  await finish()
+  await settle(600)
+  assert.deepEqual(live.at(), { id: 'before', h: 2, v: 0, current: 1 })
+})
+
+test('the frame\'s document replaced between the step and its answer, with no load: the answer is not taken, and no return is sent into the new document', async () => {
+  await reset()
+  const old = live
+  old.holdReports()
+  hover.stepDeckToFragment(found.box, found.step)
+  await settle()
+  // The step is carried out; its answer is in flight. The frame navigates.
+  const replacement = fakeFrame(DECK, 200)
+  const frame = htmlIframeElements.get('deck')!
+  Object.defineProperty(frame, 'contentWindow', { value: replacement.contentWindow, configurable: true })
+  Object.defineProperty(frame, 'contentDocument', { value: replacement.doc, configurable: true })
+  old.releaseReports()
+  await settle()
+  assert.equal(hover.deckFragmentsAreHovers('deck'), false)
+  hover.hideSlide()
+  await settle()
+  assert.equal(sent.filter(m => m.type === 'tlda-hover-return').length, 0, 'no return into a document that took no step')
+  assert.deepEqual(replacement.at(), { id: 'title', h: 1, v: 0, current: 0 })
+})
+
+// The editor's own tracking (FleetSourceEditorShape's `track`, with the two
+// helpers it reads the deck through), run against the hover above: whether
+// it takes a change of fragments for the reader moving.
+const editorSource = readFileSync(new URL('../src/shapes/FleetSourceEditorShape.tsx', import.meta.url), 'utf8')
+function excerpt(start: string, end: string) {
+  const from = editorSource.indexOf(start)
+  const to = editorSource.indexOf(end, from)
+  assert.ok(from >= 0 && to > from, `excerpt ${start}`)
+  return ts.transpileModule(editorSource.slice(from, to), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+}
+const trackSource = excerpt('function deckFragmentsByShape(', '\nfunction centerDocumentOnSourceLine(')
+  + excerpt('    const track = () => {', '    const scheduler = createSourceCameraTrackScheduler({')
+function editorTracking(motion: 'elastic' | 'follow') {
+  const offers: unknown[] = [], anchors: unknown[] = []
+  const bindings: Record<string, unknown> = {
+    window: dom.window, editor: mainEditor, cancelled: false, motionRef: { current: motion }, htmlIframeElements,
+    deckFragmentsKey: hover.deckFragmentsKey, deckFragmentsAreHovers: hover.deckFragmentsAreHovers, cameraKeyOf, cameraIsAppMade,
+    lastReaderKeyRef: { current: null }, lastReaderPartsRef: { current: null },
+    htmlSourceAnchorForViewport: () => ({ anchored: true, file: 'deck.qmd', line: 10, source: 'html-page', shapeId: 'deck', page: 1 }),
+    sourceAnchorForViewport: () => null, lookup: null, normalizeFile: (f: string) => f,
+    setDeckAnchor: (at: unknown) => offers.push(at), setTrackedAnchor: (fn: unknown) => anchors.push(fn), setSourceSplit: () => {},
+    cmViewRef: { current: { hasFocus: false } }, statusRef: { current: 'ready' }, sourceScrollUntilRef: { current: 0 }, sourceDrivenPositionRef: { current: null },
+    sourceSplitForAnchor: () => null, SOURCE_TRACK_LINE_THRESHOLD: 3, shouldReuseTrackedSourceAnchor: () => false,
+  }
+  const track = new Function(...Object.keys(bindings), `${trackSource}; return track`)(...Object.values(bindings)) as () => void
+  return { track, offers, anchors }
+}
+
+for (const motion of ['elastic', 'follow'] as const) {
+  test(`${motion}: the navigator re-asserting the hover's step with no id, then the hover closing, is not the reader moving`, async () => {
+    await reset()
+    // The reader on the hovered slide at step 1.
+    live.contentWindow.postMessage({ type: 'tlda-slide-goto', indexh: 3, indexv: 1 })
+    await settle()
+    live.readerSteps(1)
+    await settle()
+    const editor = editorTracking(motion)
+    editor.track()
+    const offers = editor.offers.length, anchors = editor.anchors.length
+    hover.stepDeckToFragment(found.box, found.step)
+    await settle()
+    editor.track()
+    // A late height change: the navigator posts its address again, untagged.
+    live.contentWindow.postMessage({ type: 'tlda-slide-goto', indexh: 3, indexv: 1 })
+    live.contentWindow.postMessage({ type: 'tlda-fragment-goto', indexh: 3, indexv: 1, current: 2 })
+    await settle()
+    editor.track()
+    hover.hideSlide()
+    await settle()
+    assert.deepEqual(live.at(), { id: 'their-peers', h: 3, v: 1, current: 1 }, 'back at the reader\'s step')
+    assert.equal(hover.deckFragmentsAreHovers('deck'), true, 'the return is the hover\'s')
+    editor.track()
+    assert.equal(editor.offers.length, offers, 'no Elastic offer update')
+    assert.equal(editor.anchors.length, anchors, 'no Follow move of the editor')
   })
 }

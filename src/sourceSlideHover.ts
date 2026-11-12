@@ -75,20 +75,23 @@ type ClientRect = { left: number; top: number; right: number; bottom: number; wi
 // A hover that stepped the deck to a fragment, and what to put back when the
 // hover ends: the slide the deck was on and its fragment count there.
 //
-// Whether to put it back is decided inside the frame, not here: the return is
-// one conditional command (tlda-hover-return, server/lib/html-injector.mjs)
-// that the bridge carries out against Reveal's live state, going back only if
-// the deck is exactly at the slide and step the hover put it at, and leaving
-// it otherwise; it answers with what it did. Reports reaching this page are
-// late and not all the reader's, so none of them cancels a return. A reader
-// who moves the canvas camera does: a pan does not change the deck's slide or
-// step, so the command could not see it. The one case decided wrongly is a
-// reader who moves the deck and ends on exactly the hover's step before the
-// return is carried out: the deck then goes back.
+// The step is one command (tlda-hover-step, server/lib/html-injector.mjs)
+// that answers with the place it actually reached: a slide with fewer
+// fragments than asked for stops at its last. That reached place is what the
+// hover then expects everywhere. A bridge without the command never answers
+// and never steps, and the hover has nothing to put back.
 //
-// Only a bridge that says it carries out the conditional return (hoverReturn
-// on its reports, for that loaded document) is stepped at all; on another
-// the viewer opens and the deck is left as it is.
+// Whether to put it back is decided inside the frame, not here: the return is
+// one conditional command (tlda-hover-return) that names the step, and the
+// bridge goes back only if its own document carried that step out and is
+// still exactly at the place it reached; it answers with what it did. A
+// document that replaced the stepped one in the same frame never carried the
+// step out, so a return reaching it does nothing. Reports reaching this page
+// are late and not all the reader's, so none of them cancels a return. A
+// reader who moves the canvas camera does: a pan does not change the deck's
+// slide or step, so the command could not see it. The one case decided
+// wrongly is a reader who moves the deck and ends on exactly the hover's step
+// before the return is carried out: the deck then goes back.
 //
 // A step never crosses a build, a new document or a change of frame. The
 // hover steps one concrete frame, the shape's registered one
@@ -102,26 +105,28 @@ type ClientRect = { left: number; top: number; right: number; bottom: number; wi
 // waits for the return's answer (deckFrameSettled, at most 2 s) before it
 // reads the frame's place, and every read it makes goes through
 // deckPlaceForSwap: while the return is unanswered, a frame read at exactly
-// the hover's step is taken to be at the place before the hover. No step is
+// the place the hover's step reached is taken to be at the place before the
+// hover. No step is
 // taken while that frame's replacement is being prepared. Every commit of a frame (deckFrameCommitted),
 // a replacement or a new document loaded in the same frame, drops whatever
 // the hover still holds for it.
 type Place = { indexh: number; indexv: number; current: number }
+// A step command sent, the document it was sent into, and the place it
+// reached once its answer has come from that document.
+type Step = { requestId: string; doc: Document; reached: Place | null }
 type SteppedDeck = {
   shapeId: string
   frame: HTMLIFrameElement | null
   before: Place | null
-  // Where the hover last put the deck.
-  target: Place | null
+  // The hover's latest step.
+  step: Step | null
   cancelled: boolean
   detach: () => void
 }
-// A return sent to a frame and not yet answered, with what it expects and
+// A return sent to a frame and not yet answered, with the step it names and
 // the place before the hover; kept until the answer, or with its frame.
-type PendingReturn = { requestId: string; expect: Place; before: Place; waiters: Array<() => void> }
+type PendingReturn = { requestId: string; step: Step; before: Place; waiters: Array<() => void> }
 const pendingReturns = new WeakMap<HTMLIFrameElement, PendingReturn>()
-// Loaded documents whose bridge carries out the conditional return.
-const returnCapable = new WeakSet<Document>()
 let stepped: SteppedDeck | null = null
 let returnWatch: number | null = null
 let requestSeq = 0
@@ -140,11 +145,13 @@ const preparingFor = (shapeId: string) => {
 
 // Per deck frame, the state the hover's own commands last put it in, as the
 // bridge reported it (slide and fragment count), and whether anything else
-// has reported since the hover's latest command. A report from someone else
+// has reported since the hover's latest command. A report of another place
 // voids the state: a hover reply still in flight then describes a deck the
-// reader has also moved, and is not the hover's. Only replies to the latest
-// command count; an earlier one's delayed reply may predate it. This is what
-// the editor's following reads; it does not decide any return.
+// reader has also moved, and is not the hover's. A report of exactly that
+// state, with no command named (a navigator re-asserting its address), is
+// not a move at all, and leaves it. Only replies to the latest command count;
+// an earlier one's delayed reply may predate it. This is what the editor's
+// following reads; it does not decide any return.
 type HoverState = { since: number; state: string | null; foreignSince: boolean }
 const hoverStates = new WeakMap<HTMLIFrameElement, HoverState>()
 
@@ -201,19 +208,24 @@ function frameState(frame: HTMLIFrameElement | null): { indexh: number; indexv: 
 
 // Every hover command is posted to the frame it is for, in order, like every
 // other command to a deck.
-function goTo(frame: HTMLIFrameElement, at: { indexh: number; indexv: number; current: number }) {
-  const slide = ++requestSeq
-  const fragment = ++requestSeq
+function goTo(frame: HTMLIFrameElement, doc: Document, at: { indexh: number; indexv: number; current: number }): Step {
+  const seq = ++requestSeq
   const known = hoverStates.get(frame)
-  hoverStates.set(frame, { since: slide, state: known?.foreignSince ? null : known?.state ?? null, foreignSince: false })
-  frame.contentWindow?.postMessage({ type: 'tlda-slide-goto', indexh: at.indexh, indexv: at.indexv, requestId: `${HOVER_REQUEST}${slide}` }, '*')
-  frame.contentWindow?.postMessage({ type: 'tlda-fragment-goto', indexh: at.indexh, indexv: at.indexv, current: at.current, requestId: `${HOVER_REQUEST}${fragment}` }, '*')
+  hoverStates.set(frame, { since: seq, state: known?.foreignSince ? null : known?.state ?? null, foreignSince: false })
+  const requestId = `${HOVER_REQUEST}${seq}`
+  frame.contentWindow?.postMessage({ type: 'tlda-hover-step', indexh: at.indexh, indexv: at.indexv, current: at.current, requestId }, '*')
+  return { requestId, doc, reached: null }
 }
 
-// Whether this frame's loaded document carries out the conditional return.
-function canReturn(frame: HTMLIFrameElement) {
-  try { return !!frame.contentDocument && returnCapable.has(frame.contentDocument) } catch { return false }
+// The frame's loaded document, when this page can see it (same origin).
+function frameDocument(frame: HTMLIFrameElement): Document | null {
+  try { return frame.contentDocument } catch { return null }
 }
+
+// An answer counts only from the frame the command went to, while it still
+// holds the document the command was sent into.
+const fromStepDocument = (event: MessageEvent, frame: HTMLIFrameElement, step: Step) =>
+  event.source === frame.contentWindow && frameDocument(frame) === step.doc
 
 const samePlace = (a: Place, b: Place) => a.indexh === b.indexh && a.indexv === b.indexv && a.current === b.current
 
@@ -233,23 +245,29 @@ function dropIfFrameMoved() {
 function onDeckReport(event: MessageEvent) {
   const data = event.data
   if (typeof data?.shapeId !== 'string') return
+  // A step's answer: the place it reached, from the document it was sent into.
+  if (data.type === 'tlda-hover-step-result') {
+    const frame = stepped?.frame
+    const step = stepped?.step
+    if (!frame || !step || data.requestId !== step.requestId || !fromStepDocument(event, frame, step)) return
+    const reached = data.reached
+    if (typeof reached?.indexh !== 'number' || typeof reached.current !== 'number') return
+    step.reached = { indexh: reached.indexh, indexv: reached.indexv || 0, current: reached.current }
+    const known = hoverStates.get(frame)
+    if (known && !known.foreignSince && Number(step.requestId.slice(HOVER_REQUEST.length)) >= known.since) known.state = stateKey(step.reached)
+    return
+  }
   // A return's answer, from the frame it was sent to.
   if (data.type === 'tlda-hover-return-result') {
     for (const frame of [deckFrame(data.shapeId), stepped?.frame ?? null]) {
       const pending = frame ? pendingReturns.get(frame) : undefined
-      if (!frame || !pending || event.source !== frame.contentWindow || data.requestId !== pending.requestId) continue
+      if (!frame || !pending || data.requestId !== pending.requestId || !fromStepDocument(event, frame, pending.step)) continue
       pendingReturns.delete(frame)
       for (const waiter of pending.waiters.splice(0)) waiter()
     }
     return
   }
   if (data.type !== 'tlda-fragment-state') return
-  // The bridge says it carries out the conditional return, for the document
-  // that sent this, whichever frame of the deck it is in: a frame that later
-  // becomes the shape's own already knows.
-  if (data.hoverReturn === true) {
-    try { const doc = (event.source as Window | null)?.document; if (doc) returnCapable.add(doc) } catch { /* not readable */ }
-  }
   const frame = deckFrame(data.shapeId)
   if (!frame || event.source !== frame.contentWindow) return
   dropIfFrameMoved()
@@ -266,6 +284,10 @@ function onDeckReport(event: MessageEvent) {
     }
     return
   }
+  // The deck reported again at exactly the hover's state, under no command:
+  // nothing moved it.
+  if (known?.state && typeof data.indexh === 'number' && typeof data.current === 'number'
+    && stateKey({ indexh: data.indexh, indexv: data.indexv || 0, current: data.current }) === known.state) return
   // Someone else's change: the following no longer reads the deck as the hover's.
   if (known) { known.foreignSince = true; known.state = null }
 }
@@ -275,9 +297,6 @@ function listenForDeckReports() {
   listening = true
   window.addEventListener('message', onDeckReport)
 }
-// From the start: whether a deck's bridge can return a step is learned from
-// its reports, which begin as soon as it loads, before any hover.
-listenForDeckReports()
 
 type ListeningEditor = {
   getCamera: () => { x: number; y: number; z: number }
@@ -307,12 +326,14 @@ function returnStep() {
   stepped = null
   if (!done) return
   done.detach()
-  if (done.cancelled || !done.before || !done.target || !done.frame) return
-  // Decided in the frame when it is carried out: back only if the deck is
-  // still exactly where the hover put it.
+  if (done.cancelled || !done.before || !done.step || !done.frame) return
+  // A different document in the frame now: the step was not taken in it.
+  if (frameDocument(done.frame) !== done.step.doc) return
+  // Decided in the frame when it is carried out, behind the step: back only
+  // if the deck is still exactly where that step put it.
   const requestId = `${HOVER_REQUEST}${++requestSeq}`
-  pendingReturns.set(done.frame, { requestId, expect: done.target, before: done.before, waiters: [] })
-  done.frame.contentWindow?.postMessage({ type: 'tlda-hover-return', requestId, expect: done.target, to: done.before }, '*')
+  pendingReturns.set(done.frame, { requestId, step: done.step, before: done.before, waiters: [] })
+  done.frame.contentWindow?.postMessage({ type: 'tlda-hover-return', requestId, step: done.step.requestId, to: done.before }, '*')
 }
 
 async function hoverSteps(): Promise<boolean> {
@@ -322,9 +343,9 @@ async function hoverSteps(): Promise<boolean> {
 
 /**
  * Show the slide in the annotation viewer, beside `near` (the hovered text).
- * At a fragment step, and with stepping on (Editor settings), the deck frame
- * is stepped there first so the live view shows that step, and stepped back
- * when the viewer closes.
+ * At a fragment step, and with stepping on (Editor settings), the visible deck
+ * frame is stepped there, and stepped back when the viewer closes. The viewer
+ * itself shows the slide's region; it is not given a fragment step.
  */
 export async function showSlide(found: FoundSlide, near: ClientRect, source: string) {
   const { box } = found
@@ -332,10 +353,10 @@ export async function showSlide(found: FoundSlide, near: ClientRect, source: str
   // opens, and so nothing is stepped that nothing would put back.
   const owner = isDeviceReady() ? { userId: getHumanId() || '', deviceId: getDeviceId() || '' } : null
   if (!owner?.userId || !owner.deviceId) return
-  // While a build is being prepared, or on a bridge that cannot return a
-  // step, the viewer shows the slide as it is.
+  // While a build is being prepared, or on a deck this page cannot read, the
+  // deck is not stepped.
   const frame = deckFrame(box.shapeId)
-  const step = found.step !== null && !!frame && canReturn(frame) && !preparingFor(box.shapeId) && await hoverSteps() ? found.step : null
+  const step = found.step !== null && !!frame && !!frameDocument(frame) && !preparingFor(box.shapeId) && await hoverSteps() ? found.step : null
   if (step !== null) {
     stepDeckToFragment(box, step)
     // The viewer can close itself (the pointer leaving it), which tells
@@ -375,15 +396,15 @@ export function stepDeckToFragment(box: { shapeId: string; indexh: number; index
   dropIfFrameMoved()
   if (preparingFor(box.shapeId)) return
   const frame = deckFrame(box.shapeId)
-  if (!frame || !canReturn(frame)) return
+  const doc = frame ? frameDocument(frame) : null
+  if (!frame || !doc) return
   if (!stepped || stepped.frame !== frame) {
     if (stepped) returnStep()
-    const opened: SteppedDeck = { shapeId: box.shapeId, frame, before: frameState(frame), target: null, cancelled: false, detach: () => {} }
+    const opened: SteppedDeck = { shapeId: box.shapeId, frame, before: frameState(frame), step: null, cancelled: false, detach: () => {} }
     opened.detach = watchReaderCamera(() => { opened.cancelled = true })
     stepped = opened
   }
-  stepped.target = { indexh: box.indexh, indexv: box.indexv, current: step }
-  goTo(frame, stepped.target)
+  stepped.step = goTo(frame, doc, { indexh: box.indexh, indexv: box.indexv, current: step })
 }
 
 /**
@@ -419,13 +440,15 @@ export function deckFrameSettled(outgoing: HTMLIFrameElement): Promise<void> {
 /**
  * The place the frame controller should take from the outgoing frame, for a
  * read of it that found `place`. While the hover's return to that frame is
- * unanswered, a frame at exactly the hover's step is where the return would
- * put back: its place is the one before the hover. Any other place is where
- * the reader left it.
+ * unanswered, a frame at exactly the place the hover's step reached (as its
+ * answer said) is where the return would put back: its place is the one
+ * before the hover. Any other place, or a step never answered, is where the
+ * reader left it.
  */
 export function deckPlaceForSwap<T extends Place>(frame: HTMLIFrameElement | null, place: T | null): T | Place | null {
   const pending = frame ? pendingReturns.get(frame) : undefined
-  if (!pending || !place || !samePlace(place, pending.expect)) return place
+  const reached = pending?.step.reached
+  if (!pending || !reached || !place || !samePlace(place, reached)) return place
   return pending.before
 }
 
