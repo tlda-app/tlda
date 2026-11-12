@@ -83,9 +83,10 @@ test('a nonmatching source selection reports eligible pages and their source roo
 
 for (const [description, error, expected] of [
   ['a metadata timeout', new Error('Request timed out at https://tlda.example.test: GET /api/projects/reader-selection-example?include=page-info'), /cannot fetch project metadata/],
+  ['an HTTP/2 transport failure', new Error('Server not reachable at https://tlda.example.test (ERR_HTTP2_STREAM_ERROR)'), /cannot fetch project metadata/],
   ['a project 404', Object.assign(new Error('Project not found'), { status: 404 }), /unknown project/],
 ]) {
-  test(`view reports ${description} accurately`, async () => {
+  for (const entryPoint of ['view', 'overview', 'source']) test(`${entryPoint} reports ${description} accurately`, async () => {
     const requests = [];
     const reader = createDocumentReader({
       serverFetch: async url => {
@@ -93,13 +94,23 @@ for (const [description, error, expected] of [
         throw error;
       },
     });
-    const result = await reader.runView({ project, range: '1' });
-
-    assert.equal(result.isError, true);
-    assert.deepEqual(requests, [metadataUrl]);
-    assert.match(result.content[0].text, expected);
-    assert.ok(result.content[0].text.includes(error.message));
-    if (error.status !== 404) assert.doesNotMatch(result.content[0].text, /unknown project/);
+    let message;
+    if (entryPoint === 'overview') {
+      await assert.rejects(reader.resolveDeckForRead(project), failure => {
+        message = failure.message;
+        return true;
+      });
+    } else {
+      const result = entryPoint === 'source'
+        ? await reader.readSource({ project })
+        : await reader.runView({ project, range: '1' });
+      assert.equal(result.isError, true);
+      message = result.content[0].text;
+    }
+    assert.deepEqual(requests, [entryPoint === 'source' ? `/api/projects/${project}` : metadataUrl]);
+    assert.match(message, expected);
+    assert.ok(message.includes(error.message));
+    if (error.status !== 404) assert.doesNotMatch(message, /unknown project/);
   });
 }
 

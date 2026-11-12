@@ -217,6 +217,11 @@ export async function withCaptureRecordLock(recordPath, fn) {
   }
 }
 
+function projectMetadataFailure(operation, project, error) {
+  const description = error.status === 404 ? 'unknown project' : 'cannot fetch project metadata for';
+  return `${operation}: ${description} "${project}" (${error.message}).`;
+}
+
 export function createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   configDir: CONFIG_DIR, environment, projectRoot: PROJECT_ROOT,
   pinRenderedRevision = false, correlateMetadataRequests = false }) {
@@ -226,7 +231,7 @@ async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, p
   try {
     if (!info) info = await serverFetch(`/api/projects/${projectName}?include=page-info`);
   } catch (e) {
-    throw new Error(`deck: unknown project "${projectName}" (${e.message}).`);
+    throw new Error(projectMetadataFailure('deck', projectName, e));
   }
   const pageInfo = Array.isArray(info?.pageInfo) ? info.pageInfo : [];
   const eligible = pageInfo.filter(p => p?.variant === 'slides' || (typeof p?.file === 'string' && p.file.endsWith('.html') && Array.isArray(p?.slides)));
@@ -365,7 +370,7 @@ function viewUploadCache(recordPath, artifactId) {
     }
     let cfg;
     try { cfg = await serverFetch(`/api/projects/${encodeURIComponent(doc)}`); }
-    catch (e) { return { content: [{ type: 'text', text: `ref: unknown project "${doc}" (${e.message}).` }], isError: true }; }
+    catch (e) { return { content: [{ type: 'text', text: projectMetadataFailure('ref', doc, e) }], isError: true }; }
     const mainFile = cfg.mainFile || cfg.main;
     const file = args.file || mainFile;
     if (!file) return { content: [{ type: 'text', text: `read_project: no file given and project "${doc}" has no mainFile.` }], isError: true };
@@ -934,9 +939,7 @@ function viewUploadCache(recordPath, artifactId) {
         ? { headers: { 'X-Tlda-Request-Id': metadataRequestId } }
         : undefined);
     } catch (e) {
-      const message = e.status === 404
-        ? `view: unknown project "${project}" (${e.message}).`
-        : `view: cannot fetch project metadata for "${project}" (${e.message}).`;
+      const message = projectMetadataFailure('view', project, e);
       const requestIdText = metadataRequestId ? ` Request ID: ${metadataRequestId}.` : '';
       return { content: [{ type: 'text', text: `${message}${requestIdText}` }], isError: true };
     }
