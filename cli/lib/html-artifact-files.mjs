@@ -7,7 +7,9 @@ const SRCSET_RE = /\bsrcset\s*=\s*(["'])(.*?)\1/gi
 const STYLE_ATTR_RE = /\bstyle\s*=\s*(["'])(.*?)\1/gi
 const STYLE_BLOCK_RE = /<style\b[^>]*>([\s\S]*?)<\/style>/gi
 const CSS_URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^'")]*))\s*\)/gi
-const CSS_IMPORT_RE = /@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^'")\s;]+))/gi
+// Minified Quarto themes use @import"fonts.css" with no intervening space.
+// url(...) imports are already collected by CSS_URL_RE.
+const CSS_IMPORT_RE = /@import\s*(?:"([^"]*)"|'([^']*)')/gi
 
 // Output needed to render a page, never its authored source or an archive.
 export function isSupportedRenderDependency(file) {
