@@ -80,6 +80,13 @@ export function notificationText(text, unread) {
 // pulling and not acknowledging (it is stuck). Null when neither.
 export function readerSymptom(info) {
   if (!info) return 'no-channel'
+  // An intentional hold may already have been redelivered. NATS refreshes
+  // delivered.last_active on the reader's +WPI progress acknowledgments.
+  // That broker lease proves activity only until ack_wait, so a crashed
+  // reader cannot hide forever behind an unacknowledged message.
+  const sinceProgressMs = Date.parse(info.ts) - Date.parse(info.delivered?.last_active)
+  const ackWaitMs = Number(info.config?.ack_wait) / 1e6
+  if ((info.num_ack_pending || 0) > 0 && sinceProgressMs >= 0 && sinceProgressMs < ackWaitMs) return null
   if ((info.num_waiting || 0) === 0) return 'no-channel'
   if ((info.num_ack_pending || 0) > 0 && (info.num_redelivered || 0) > 0) return 'channel-silent'
   return null

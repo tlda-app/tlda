@@ -61,13 +61,14 @@ export function createBrokerInbox({
   let nc = null
   let stopped = false
   const iterators = new Set()
-  // When each notice now on hold was first held, by subject and stream
-  // sequence (urgent and ordinary are separate streams), so the harness can
-  // bound the hold. Removed when the notice is settled.
-  const heldSince = new Map()
+  // Retry observations, not a second message queue. Ordinary notifications
+  // retain only the latest notice per subject on the broker. A new sequence
+  // resets its attempts but inherits an outstanding terminal write. Control
+  // notices each keep their own state.
+  const deliveryState = new Map()
   const redacted = url.replace(/token=[^&]+/, 'token=***')
 
-  async function handle(m) {
+  async function handle(m, ackWaitMs) {
     let payload = null
     try { payload = m.json() } catch { payload = null }
     if (!isNotificationFor(payload, agentId)) {
@@ -77,21 +78,40 @@ export function createBrokerInbox({
     }
     let surfaced = false
     let failure = 'the harness declined it'
-    const seq = `${m.subject}\0${m.seq}`
+    const key = m.subject.endsWith('.msg') ? m.subject : `${m.subject}\0${m.seq}`
+    let state = deliveryState.get(key)
+    if (!state || state.seq !== m.seq) {
+      state = { seq: m.seq, heldSinceMs: null, failures: 0, write: state?.write || {} }
+      deliveryState.set(key, state)
+    }
+    let renewal
     try {
-      surfaced = await surface(payload, { heldSinceMs: heldSince.get(seq) ?? null })
+      // Submission can outlast ack_wait. Keep only the delivery being
+      // handled alive; holds return it to the broker below instead.
+      m.working()
+      renewal = setInterval(() => {
+        if (stopped) { clearInterval(renewal); return }
+        try { m.working() }
+        catch (error) { log(`[broker-inbox] could not renew notification: ${error.message}`) }
+      }, Math.max(1, Math.floor(ackWaitMs / 3)))
+      renewal.unref?.()
+      surfaced = await surface(payload, state)
       if (surfaced === 'hold') {
-        if (!heldSince.has(seq)) heldSince.set(seq, Date.now())
+        state.heldSinceMs ??= Date.now()
         try { m.nak(holdRecheckMs) } catch (error) { if (!stopped) log(`[broker-inbox] could not hand back a held notification (subject ${m.subject}): ${error.message}`) }
         return
       }
     } catch (error) {
       failure = error.message
       log(`[broker-inbox] could not show a notification (subject ${m.subject}): ${error.message}; redelivery in ${redeliverAfterFailureMs}ms`)
+    } finally {
+      clearInterval(renewal)
     }
-    heldSince.delete(seq)
-    const attempts = m.info?.deliveryCount || 1
+    // Broker deliveryCount includes intentional holds. Only an actual failed
+    // showing consumes the harness's failure budget in this MCP process.
+    const attempts = surfaced ? state.failures : ++state.failures
     if (!surfaced && attempts >= maxFailedDeliveries) {
+      if (deliveryState.get(key) === state) deliveryState.delete(key)
       log(`[broker-inbox] gave up on a notification (subject ${m.subject}) after ${attempts} failed showings: ${failure}`)
       try { gaveUp({ text: payload.text, attempts, error: failure }) } catch (error) { log(`[broker-inbox] could not record an undelivered notification: ${error.message}`) }
       try { m.term() } catch (error) { if (!stopped) log(`[broker-inbox] could not terminate a notification (subject ${m.subject}): ${error.message}`) }
@@ -109,6 +129,7 @@ export function createBrokerInbox({
       }
       log(`[broker-inbox] showed a notification (subject ${m.subject}) ${attempt} times and no tool was called; not showing it again`)
     }
+    if (surfaced && deliveryState.get(key) === state) deliveryState.delete(key)
     try {
       if (surfaced) m.ack()
       else m.nak(redeliverAfterFailureMs)
@@ -123,12 +144,21 @@ export function createBrokerInbox({
     while (!stopped) {
       try {
         const consumer = await js.consumers.get(NOTIFY_STREAM[cls], durable)
-        const messages = await consumer.consume({ max_messages: 16 })
+        const ackWaitMs = Number((await consumer.info(true)).config.ack_wait) / 1e6
+        if (!Number.isFinite(ackWaitMs) || ackWaitMs <= 0) throw new Error('notification consumer has no positive ack_wait')
+        // Callback delivery keeps pulls and progress moving during a slow
+        // surface. Other terminal notices encounter the existing pane lock
+        // and return to the broker instead of expiring in a local iterator.
+        const messages = await consumer.consume({ max_messages: 16, callback: m => {
+          if (!stopped) void handle(m, ackWaitMs).catch(error => log(`[broker-inbox] handling notification failed: ${error.message}`))
+        } })
         iterators.add(messages)
         lastError = null
         try {
-          for await (const m of messages) await handle(m)
+          const error = await messages.closed()
+          if (error) throw error
         } finally {
+          messages.stop()
           iterators.delete(messages)
         }
       } catch (error) {

@@ -127,7 +127,7 @@ import {
 } from '../shared/fleet-transport.mjs';
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs';
 import { formatLoginMarker } from '../agent-runtime/daemon-jsonl-hot-path.mjs';
-import { stripGhostSpans } from '../agent-runtime/status-classifier.mjs';
+import { codexIdleFooter, dialogAwaitingKeypress, stripGhostSpans } from '../agent-runtime/status-classifier.mjs';
 import { resolveMintFacts } from '../daemon/mint-store.mjs';
 import { matchesLocalParentThread, parentTranscriptContainsToolUse, sessionMayHaveNativeChildren } from './lib/native-parent-thread.mjs';
 import { normalizeThreadFilterExpression } from './lib/thread-filter-normalize.mjs';
@@ -1987,7 +1987,7 @@ export const AGY_NOTIFY_DELIVERIES = 3;
 function agyComposerRegion(paneText) {
   const lines = String(paneText || '').split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (!/^\s*>/.test(lines[i])) continue;
+    if (!/^>/.test(lines[i])) continue;
     const region = [lines[i]];
     for (let j = i + 1; j < lines.length && !/^\s*─{10,}/.test(lines[j]); j++) region.push(lines[j]);
     return region.join('\n');
@@ -2026,13 +2026,11 @@ async function waitForAgyPane(sessionName, timeoutMs, predicate) {
 // composer is the proof the Enter landed. Failing that, the error carries
 // what the composer showed and the broker tries a bounded number of times
 // (AGY_NOTIFY_DELIVERIES).
-async function tmuxSubmitTextVerifiedAgy(sessionName, text) {
+async function tmuxSubmitTextVerifiedAgy(sessionName, text, { alreadyTyped = false } = {}) {
   const line = String(text || '').replace(/\s*\n\s*/g, ' · ').trim();
   if (!line) return false;
   const probe = agyProbe(line);
-  const buffer = `tlda-notice-${process.pid}`;
-  execFileSync('tmux', ['set-buffer', '-b', buffer, '--', line], { timeout: 5000 });
-  execFileSync('tmux', ['paste-buffer', '-p', '-d', '-b', buffer, '-t', sessionName], { timeout: 5000 });
+  if (!alreadyTyped) tmuxPasteNotice(sessionName, line);
   // Give the paste a moment to render so the Enter does not land before it.
   // The notice is confirmed only once it has been seen in the composer and
   // then left it: a pane that never showed the paste has not taken it.
@@ -2050,6 +2048,13 @@ async function tmuxSubmitTextVerifiedAgy(sessionName, text) {
   }
   const region = agyComposerRegion(last.pane);
   throw new Error(`notification not confirmed submitted in ${sessionName} after ${AGY_NOTIFY_SUBMIT_ATTEMPTS} Enters (${seen ? 'it reached the composer' : 'it never appeared in the composer'}); composer showed ${region === null ? 'no `>` line' : JSON.stringify(region.trimEnd().slice(-300))}`);
+}
+
+function tmuxPasteNotice(sessionName, line, beforePaste = () => {}) {
+  const buffer = `tlda-notice-${process.pid}`;
+  execFileSync('tmux', ['set-buffer', '-b', buffer, '--', line], { timeout: 5000 });
+  beforePaste();
+  execFileSync('tmux', ['paste-buffer', '-p', '-d', '-b', buffer, '-t', sessionName], { timeout: 5000 });
 }
 
 function submitNotificationIntoAgyPane(content) {
@@ -7441,8 +7446,7 @@ export async function deliverChannelNotice(content, meta = {}, hold = {}) {
     case 'claude':
       return notifyOverClaudeChannel(content, meta);
     case 'codex':
-      if (await waitingForTypist('codex', codexComposerEmpty, hold)) return 'hold';
-      return typeNotificationIntoPane(content, 400);
+      return deliverTerminalNotice('codex', content, hold);
     // Muse owns the wake into its level-triggered loop: the notice is
     // accepted (and acknowledged) here, and the loop submits while TLDA
     // shows unread work. See `requestMuseWake`.
@@ -7451,26 +7455,147 @@ export async function deliverChannelNotice(content, meta = {}, hold = {}) {
     case 'goose':
       return typeNotificationIntoPane(content, 0);
     case 'agy':
-      if (await waitingForTypist('agy', agyComposerEmpty, hold)) return 'hold';
-      return submitNotificationIntoAgyPane(content);
+      return deliverTerminalNotice('agy', content, hold);
     default:
       throw new Error(`Unhandled harness kind: ${kind}`);
   }
 }
 
-// A notice typed into a terminal someone is typing in lands in the middle of
-// what they are writing (Skip, 2026-11-11, chat#10379692: "i cannot type into
-// a codex terminal while attached"). So while a tmux client is attached to the
-// agent's session -- `tlda agent attach`, raw tmux, or the app's terminal view
-// -- a Codex or agy notice is held until the composer is empty, then delivered
-// as before; detached, nothing is held ("the fancy version while attached and
-// the unfancy while not"). The hold is bounded, never a buffer or an
-// indefinite wait (his objection of 2026-11-08, chat#10225009): at
-// ATTACHED_NOTICE_HOLD_MS, or when the client list or the pane cannot be read,
-// the notice is delivered as before and the log says which. The broker inbox
-// keeps the time a notice was first held and offers it again every
-// HOLD_RECHECK_MS (lib/broker-inbox.mjs).
-export const ATTACHED_NOTICE_HOLD_MS = 120_000;
+// Serialize the empty-composer check and submission with other synthetic
+// writers. Urgent and ordinary broker consumers can both reach this path.
+// A busy lock hands the notice back to the existing broker, just like typing.
+async function deliverTerminalNotice(harness, content, hold) {
+  const session = process.env.FLEET_TMUX_SESSION;
+  if (!session) return false;
+  let lock;
+  try {
+    lock = await acquirePaneInputLock(session, { timeoutMs: 0, op: `${harness}-notice` });
+  } catch (error) {
+    if (error.code === 'PANE_INPUT_LOCK_TIMEOUT') return 'hold';
+    throw error;
+  }
+  try {
+    const composerEmpty = harness === 'codex' ? codexComposerEmpty : agyComposerEmpty;
+    const line = String(content).replace(/\s*\n\s*/g, ' · ').trim();
+    const write = hold.write ||= {};
+    let attached = false;
+    if (write.text) {
+      // Attachment can change while a previously typed notice is parked.
+      try { attached = await tmuxClientCount(session) > 0; }
+      catch { return 'hold'; }
+    } else {
+      if (await waitingForTypist(harness, composerEmpty, hold, { observeAttached: value => { attached = value; } })) return 'hold';
+      if (!attached) return await (harness === 'codex' ? typeNotificationIntoPane(content, 400) : submitNotificationIntoAgyPane(content));
+      // A timeout can happen after tmux accepted input. Record the attempt
+      // before the input-writing command, so a retry never appends a copy.
+      if (harness === 'codex') {
+        write.text = line;
+        execFileSync('tmux', ['send-keys', '-t', session, '--', line], { timeout: 5000 });
+      } else tmuxPasteNotice(session, line, () => { write.text = line; });
+    }
+    let outcome;
+    if (attached) outcome = await finishAttachedNotice(harness, session, write);
+    else {
+      // An uncertain write may never have reached the composer. Detaching
+      // releases a real parked notice; it cannot turn an empty Enter into
+      // delivery of text that was never there.
+      const pane = await tmuxCapturePaneStyled(session);
+      const current = harness === 'codex' ? codexComposerText(pane) : agyComposerText(pane);
+      if (current === null) return 'hold';
+      if (current === '') outcome = write.entered ? true : 'retry';
+      else if (!noticeText(current).includes(noticeText(write.text)) && current !== write.rendered) outcome = 'retry';
+      else if (harness === 'agy') outcome = await tmuxSubmitTextVerifiedAgy(session, write.text, { alreadyTyped: true });
+      else {
+        execFileSync('tmux', ['send-keys', '-t', session, 'Enter'], { timeout: 5000 });
+        outcome = true;
+      }
+    }
+    if (outcome === true || outcome === 'retry') {
+      const sameNotice = write.text === line;
+      for (const key of Object.keys(write)) delete write[key];
+      // A newer ordinary notice may have inherited the old write. Finish
+      // that write, then offer the newer pointer normally on the next retry.
+      return outcome === true && sameNotice ? true : 'hold';
+    }
+    return outcome;
+  } finally {
+    lock.release();
+  }
+}
+
+const noticeText = text => String(text).replace(/\s+/g, '');
+
+// Attached delivery never presses Enter over human additions. A parked notice
+// remains one broker offer with write/seen observations, and is never retyped.
+// A visible notice leaving after our Enter confirms terminal submission.
+// If it leaves without that Enter, retry rather than assume it was submitted.
+export async function finishAttachedNotice(harness, session, state, {
+  capture = tmuxCapturePaneStyled,
+  sendEnter = () => execFileSync('tmux', ['send-keys', '-t', session, 'Enter'], { timeout: 5000 }),
+} = {}) {
+  const line = state.text;
+  const read = async () => {
+    const pane = await capture(session);
+    if (dialogAwaitingKeypress(pane)) return null;
+    return harness === 'codex' ? codexComposerText(pane) : agyComposerText(pane);
+  };
+  const exactNotice = text => {
+    if (text === null) return false;
+    // Only screen wrapping may elide one separating space. Spaces within a
+    // line and blank continuation lines remain meaningful input changes.
+    const pieces = text.split('\n').map((part, i) => i ? part.replace(/^ {2}/, '') : part);
+    if (pieces.some(part => part === '')) return false;
+    const pattern = pieces.map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(' ?');
+    return new RegExp(`^${pattern}$`).test(line)
+      || (harness === 'agy' && new RegExp(`^\\[Pasted text #\\d+ ${[...line].length} chars\\]$`).test(text));
+  };
+  const matches = text => text !== null && (state.rendered === undefined ? exactNotice(text) : text === state.rendered);
+  const observe = text => {
+    if (text !== null && (noticeText(text).includes(noticeText(line)) || exactNotice(text))) state.seen = true;
+    if (matches(text)) { state.seen = true; state.rendered ??= text; return true; }
+    // A human changed the input. An earlier unconfirmed Enter is no longer
+    // evidence about what subsequently leaves this composer.
+    if (text) state.entered = false;
+    return false;
+  };
+  const deadline = Date.now() + 5000;
+  let current;
+  do {
+    current = await read();
+    if (observe(current)) break;
+    if (current === '' && state.seen) return state.entered ? true : 'retry';
+    if (current === null || (current !== '' && !matches(current))) return 'hold';
+    await new Promise(resolve => setTimeout(resolve, 150));
+  } while (Date.now() < deadline);
+  if (!state.seen) {
+    // The composer remained verifiably empty through the render window.
+    // Retrying the input is safe; keeping an unseen write forever is not.
+    for (const key of Object.keys(state)) delete state[key];
+    throw new Error(`notification write in ${session} never appeared in the empty composer; retrying its input`);
+  }
+  // Re-read after the input has rendered, immediately before the one Enter.
+  // The pane lock cannot exclude the attached person's keystrokes.
+  await new Promise(resolve => setTimeout(resolve, 300));
+  current = await read();
+  if (current === '') return state.entered ? true : 'retry';
+  if (!observe(current)) return 'hold';
+  state.entered = false;
+  sendEnter();
+  state.entered = true;
+  const submittedBy = Date.now() + (harness === 'agy' ? AGY_NOTIFY_SUBMIT_TIMEOUT_MS : 5000);
+  do {
+    current = await read();
+    if (current === '') return true;
+    if (!observe(current)) return 'hold';
+    await new Promise(resolve => setTimeout(resolve, 150));
+  } while (Date.now() < submittedBy);
+  throw new Error(`notification in ${session} remained in the composer after one guarded Enter`);
+}
+
+// While a tmux client is attached, protect its draft until the composer is
+// empty or the client detaches. Each check is bounded; the existing broker
+// retains and retries the notice, not a local queue. A timeout or an unreadable
+// pane is never permission to submit someone's unfinished text.
 
 function tmuxClientCount(sessionName) {
   return new Promise((resolve, reject) => {
@@ -7484,16 +7609,38 @@ function tmuxClientCount(sessionName) {
 // Codex's composer is its last `›` line; empty, it holds only its dim
 // placeholder (agent-runtime/status-classifier.mjs). Null when no composer is
 // on the pane.
-export function codexComposerEmpty(styledPane) {
-  const lines = String(styledPane || '').split('\n').map(line => stripGhostSpans(line).trim());
+export function codexComposerText(styledPane) {
+  if (dialogAwaitingKeypress(styledPane)) return null;
+  const raw = String(styledPane || '').split('\n');
+  const lines = raw.map(stripAnsi);
+  // Wrapped/explicit continuation lines are indented; a typed continuation
+  // beginning with the prompt glyph must not replace the real prompt.
   const at = lines.findLastIndex(line => line.startsWith('›'));
-  return at === -1 ? null : lines[at] === '›';
+  if (at === -1) return null;
+  let end = lines.length;
+  while (end > at && !lines[end - 1].trim()) end--;
+  let separator = end - 1;
+  while (separator > at && lines[separator].trim()) separator--;
+  if (separator <= at || !codexIdleFooter(lines.slice(separator + 1, end).map(line => line.trim()))) return null;
+  return [stripGhostSpans(raw[at]).replace(/^› ?/, ''), ...lines.slice(at + 1, separator)]
+    .join('\n');
+}
+
+export function codexComposerEmpty(styledPane) {
+  const text = codexComposerText(styledPane);
+  return text === null ? null : text === '';
 }
 
 // agy's composer is its last `>` line and that line's wrapped continuation.
 export function agyComposerEmpty(styledPane) {
+  const text = agyComposerText(styledPane);
+  return text === null ? null : text === '';
+}
+
+function agyComposerText(styledPane) {
+  if (dialogAwaitingKeypress(styledPane)) return null;
   const region = agyComposerRegion(String(styledPane || '').split('\n').map(line => stripGhostSpans(line)).join('\n'));
-  return region === null ? null : region.replace(/^\s*>/, '').trim() === '';
+  return region === null ? null : region.replace(/^> ?/, '');
 }
 
 // True while this notice should be held for the person typing. Every way out
@@ -7504,6 +7651,7 @@ export async function waitingForTypist(harness, composerEmpty, { heldSinceMs = n
   capture = tmuxCapturePaneStyled,
   now = Date.now,
   log = line => process.stderr.write(line + '\n'),
+  observeAttached = () => {},
 } = {}) {
   if (!sessionName) return false;
   const held = heldSinceMs === null ? null : `${((now() - heldSinceMs) / 1000).toFixed(1)}s`;
@@ -7512,9 +7660,10 @@ export async function waitingForTypist(harness, composerEmpty, { heldSinceMs = n
   try {
     clients = await clientCount(sessionName);
   } catch (e) {
-    say(`client list unreadable (${e.message}); delivering now${held ? ` after ${held} held` : ''}`);
-    return false;
+    if (!held) say(`client list unreadable (${e.message}); retaining notice for retry`);
+    return true;
   }
+  observeAttached(clients > 0);
   if (clients === 0) {
     if (held) say(`detached after ${held} held; delivering now`);
     return false;
@@ -7523,22 +7672,18 @@ export async function waitingForTypist(harness, composerEmpty, { heldSinceMs = n
   try {
     empty = composerEmpty(await capture(sessionName));
   } catch (e) {
-    say(`pane unreadable (${e.message}); delivering now${held ? ` after ${held} held` : ''}`);
-    return false;
+    if (!held) say(`pane unreadable (${e.message}); retaining notice for retry`);
+    return true;
   }
   if (empty === null) {
-    say(`no composer found on the pane; delivering now${held ? ` after ${held} held` : ''}`);
-    return false;
+    if (!held) say('no editable composer found on the pane; retaining notice for retry');
+    return true;
   }
   if (empty) {
     if (held) say(`held ${held} while attached until the composer emptied; delivering now`);
     return false;
   }
-  if (heldSinceMs !== null && now() - heldSinceMs >= ATTACHED_NOTICE_HOLD_MS) {
-    say(`delivering into a non-empty composer at the bound, after ${held} held while attached`);
-    return false;
-  }
-  if (heldSinceMs === null) say(`attached and the composer is not empty; holding up to ${ATTACHED_NOTICE_HOLD_MS / 1000}s`);
+  if (heldSinceMs === null) say('attached and the composer is not empty; retaining notice until empty or detached');
   return true;
 }
 

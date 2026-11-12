@@ -290,7 +290,7 @@ function claudeIdleFooter(footer) {
 }
 
 // Codex's mode/context footer under the composer.
-function codexIdleFooter(footer) {
+export function codexIdleFooter(footer) {
   return footer.length > 0 && footer.length <= 2 && footer.every(line =>
     /^GPT-[\w.:-]+\s+(?:low|medium|high|xhigh|max|ultra)\s+·/.test(line)
     || /^\d+% context left(?:\s+·\s+\? for shortcuts)?$/.test(line)

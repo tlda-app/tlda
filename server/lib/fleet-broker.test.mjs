@@ -78,6 +78,10 @@ test('reader symptoms: nobody pulling, pulling but not acknowledging, or fine', 
   assert.equal(readerSymptom({ num_waiting: 1, num_ack_pending: 1, num_redelivered: 2 }), 'channel-silent')
   assert.equal(readerSymptom({ num_waiting: 1, num_ack_pending: 1, num_redelivered: 0 }), null)
   assert.equal(readerSymptom({ num_waiting: 1, num_ack_pending: 0, num_redelivered: 0 }), null)
+  const active = { num_waiting: 0, num_ack_pending: 1, num_redelivered: 2, config: { ack_wait: 1e9 }, delivered: { last_active: '2026-11-11T00:00:00.000Z' }, ts: '2026-11-11T00:00:00.500Z' }
+  assert.equal(readerSymptom(active), null, 'submission progress is a live channel without a waiting pull')
+  assert.equal(readerSymptom({ ...active, ts: '2026-11-11T00:00:01.000Z' }), 'no-channel', 'a stopped handler loses its lease')
+  assert.equal(readerSymptom({ ...active, num_waiting: 1, ts: '2026-11-11T00:00:01.000Z' }), 'channel-silent')
 })
 
 test('server.yaml broker key: absent is off, the limits required, no credentials in the URL', () => {
