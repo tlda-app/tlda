@@ -32,10 +32,12 @@ const MIME = { '.html': 'text/html', '.svg': 'image/svg+xml', '.js': 'text/javas
 const figure = fill => `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500" viewBox="0 0 800 500"><rect width="800" height="500" fill="${fill}"/><circle cx="400" cy="250" r="150" fill="#f96"/></svg>`
 const TALL_LINES = 40
 
-const deckLayoutSource = async () =>
+const deckLayoutSource = async () => [
+  (await readFile(new URL('../../shared/deck-strip.mjs', import.meta.url), 'utf8')).replace(/^export /gm, ''),
   stripTypeScriptTypes(await readFile(new URL('../../src/loaders/deckLayout.ts', import.meta.url), 'utf8'))
     .replace(/^import .*$/gm, '')
-    .replace(/^export /gm, '')
+    .replace(/^export /gm, ''),
+].join('\n')
 
 // The canvas's part: lay the reported extent out with the shipped deckLayout,
 // size the iframe to the strip as the shape does, and post the rects back.

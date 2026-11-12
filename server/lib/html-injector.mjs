@@ -2814,6 +2814,25 @@ ${SLIDE_FIGURE_OWN_SIZE_CSS}
 </style>
 `
 
+// Quarto's Reveal theme pins `.reveal .slide aside, .reveal .slide div.aside`
+// with `position: absolute; bottom: 20px` (and omits `bottom: auto` on
+// `.scrollable`). Under unbounded-height slides, an out-of-flow aside collides
+// with body content near or past the authored slide height and is invisible to
+// `sec.scrollHeight` before growth. Keep Quarto's typography (`font-size`,
+// `color`, `.aside-footnotes`) and restore normal block flow on every deck
+// surface (`_tldaDeck=1`, Classroom, and standalone/published). Speaker notes
+// (`aside.notes`, owned by SPEAKER_NOTES_CSS) and `.reveal > aside.controls`
+// stay untouched.
+const SLIDE_ASIDE_FLOW_CSS = [
+  '.reveal .slides section aside:not(.notes),.reveal .slides section div.aside{position:relative!important;bottom:auto!important;top:auto!important;margin-top:1em}',
+  '.reveal .slides section aside:not(.notes):empty,.reveal .slides section div.aside:empty{display:none;margin-top:0}',
+].join('\n')
+const SLIDE_ASIDE_FLOW_STYLE = `
+<style id="tlda-slide-aside-flow">
+${SLIDE_ASIDE_FLOW_CSS}
+</style>
+`
+
 const STRETCH_CLASS_TOKENS = new Set(['r-stretch', 'stretch'])
 
 /**
@@ -4605,7 +4624,7 @@ export function injectPublicationBridge(html) {
   if (hasDocumentBridge(source)) return html
   const slides = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(source)
   const head = publicationScript(FAULT_BEACON_SCRIPT, true)
-    + (slides ? SLIDES_STANDALONE_LAYOUT_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, true) : '')
+    + (slides ? SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + SLIDE_ASIDE_FLOW_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, true) : '')
   const body = publicationScript(slides ? SLIDES_BRIDGE_SCRIPT : BRIDGE_SCRIPT, true)
   const headBlock = `<!--tlda-publication-head-->${head}<!--/tlda-publication-head-->`
   const bodyBlock = `<!--tlda-publication-body-->${body}<!--/tlda-publication-body-->`
@@ -4643,7 +4662,7 @@ export function injectSlidesBridge(html, { publication = false, deferLiveR = tru
   const headCloseMatch = /(<\/head>)(\s*<body\s)/i.exec(patched)
   if (headCloseMatch) {
     const headCloseIdx = headCloseMatch.index
-    patched = patched.slice(0, headCloseIdx) + publicationScript(FAULT_BEACON_SCRIPT, publication) + SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, publication) + patched.slice(headCloseIdx)
+    patched = patched.slice(0, headCloseIdx) + publicationScript(FAULT_BEACON_SCRIPT, publication) + SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + SLIDE_ASIDE_FLOW_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, publication) + patched.slice(headCloseIdx)
   }
   const bodyCloseIdx = patched.lastIndexOf('</body>')
   if (bodyCloseIdx !== -1) {
