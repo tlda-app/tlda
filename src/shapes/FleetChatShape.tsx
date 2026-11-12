@@ -81,7 +81,7 @@ import { ACTIVITY_DELIVERY_STAGES } from '../../shared/activity-delivery-counter
 import { formatFleetAgentModel, formatFleetAgentSpawnOptions } from './FleetAgentDirectoryModel'
 import { useFleetAgents, useFleetAgentsSelection, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
 import { rankSearchResults } from '../fleet/search-query'
-import { semanticSearchRequest, threadSearchRequest, threadWindow } from '../fleet/thread-search-request.mjs'
+import { semanticSearchRequest, threadSearchRequests } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
 import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../../shared/canonical-references.mjs'
 import { loadDocumentLinkPreview, loadReferencePreview, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview } from '../fleet/reference-preview.mjs'
@@ -2362,8 +2362,8 @@ function ThreadChatOperationView({
   forgetExpansion: (moreRows: HTMLElement, index: number) => void
 }) {
   const semanticKey = String(descriptor?.semanticKey || '')
-  const { since: windowSince, until: windowUntil, pageSize: windowPageSize } = threadWindow(descriptor)
-  const cacheKey = `${semanticKey}|${currentProject || ''}|${windowSince}|${windowUntil}|${windowPageSize}|${renderCtx.viewerIsHuman}`
+  const pagesKey = JSON.stringify([descriptor?.generatedAt, descriptor?.inspected, descriptor?.view?._semanticInspectedPages])
+  const cacheKey = `${semanticKey}|${currentProject || ''}|${pagesKey}|${renderCtx.viewerIsHuman}`
   const cached = THREAD_HTML_CACHE.get(cacheKey)
   const [html, setHtml] = useState(cached ?? '')
   const [loading, setLoading] = useState(cached == null)
@@ -2381,8 +2381,11 @@ function ThreadChatOperationView({
         ? (await fleetEphemeral('task-by-id', { task_id: view.task_id }))?.task?.agent
         : null)
       if (view.task_id && !view.agent && !agentArg) throw new Error(`Task ${view.task_id} not found`)
-      const request = threadSearchRequest(descriptor, agentArg ? String(agentArg) : null, currentProject)
-      const fetched = await searchFleet(request.query, request.limit, request.filters)
+      const requests = threadSearchRequests(descriptor, agentArg ? String(agentArg) : null, currentProject)
+      const fetched = []
+      for (const request of requests) {
+        fetched.push(...await searchFleet(request.query, request.limit, request.filters))
+      }
       const events = visibleChatEvents(fetched, renderCtx.viewerIsHuman)
         .filter((r: any) => r.source === 'fleet')
         .sort((a: any, b: any) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')))

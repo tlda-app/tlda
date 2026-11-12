@@ -63,3 +63,12 @@ test('a completed or unlabelled tool result with an error is still an agent fail
   }
   assert.equal(isChatEventVisible({ type: 'activity', metadata: { status: 'completed', result: { text: 'read succeeded' } } }), true)
 })
+
+test('a failed call cannot remove another sender’s activity with the same call id', () => {
+  const activity = (from, status) => ({ type: 'activity', from, metadata: { status, correlationId: 'call-one' } })
+  const failed = [activity('fleet:first', 'started'), activity('fleet:first', 'failed')]
+  const successful = [activity('fleet:second', 'started'), activity('fleet:second', 'completed')]
+  for (const convert of [event => event, event => convertChatEvent(structuredClone(event))]) {
+    assert.deepEqual(visibleChatEvents([...failed, ...successful].map(convert)), successful.map(convert))
+  }
+})

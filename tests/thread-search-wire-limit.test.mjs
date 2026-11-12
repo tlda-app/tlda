@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { threadSearchRequest } from '../src/fleet/thread-search-request.mjs'
+import { threadSearchRequest, threadSearchRequests } from '../src/fleet/thread-search-request.mjs'
 import { fleetSearchLimit } from '../shared/fleet-search-limits.mjs'
+import { semanticOperationDescriptor } from '../src/fleet/activity-render.mjs'
 
 test('a recorded time-window thread read uses its page size and is accepted by the search receiver', () => {
   for (const page_size of [undefined, 40, 500, 10000]) {
@@ -15,4 +16,35 @@ test('a recorded time-window thread read uses its page size and is accepted by t
     assert.equal(request.filters.before, '2026-01-02T00:00:00.000Z')
     assert.equal(request.filters.filterExpression, 'me <> fleet:writer')
   }
+})
+
+test('a folded thread replays every inspected page without exceeding the receiver limit', () => {
+  const descriptor = semanticOperationDescriptor('tlda/thread', {
+    agent: 'fleet:writer', page_size: 500,
+    since: '2026-01-01T00:00:00Z', until: '2026-01-03T00:00:00Z',
+    _semanticInspectedPages: [{ page_size: 500, since: '2026-01-01T00:00:00Z', until: '2026-01-02T00:00:00Z' }],
+  }, '', '2026-01-04T00:00:00Z', 'fleet:reader')
+  const requests = threadSearchRequests(descriptor, null, 'document')
+  const rows = Array.from({ length: 800 }, (_, id) => ({
+    id, timestamp: new Date(Date.UTC(2026, 0, 1) + id * 180000).toISOString(),
+  }))
+  const fetched = requests.flatMap(request => {
+    assert.doesNotThrow(() => fleetSearchLimit(request.limit))
+    return rows.filter(row => row.timestamp >= request.filters.since && row.timestamp < request.filters.before)
+      .slice(-request.limit)
+  })
+  assert.equal(new Set(fetched.map(row => row.id)).size, 800)
+  assert.equal(requests.length, 2)
+})
+
+test('folding pages does not change semantic identity or relative time anchors', () => {
+  const input = { agent: 'fleet:writer', since: '1h', until: 'now', page_size: 40 }
+  const plain = semanticOperationDescriptor('tlda/thread', input, '', '2026-01-03T00:00:00Z', 'fleet:reader')
+  const folded = semanticOperationDescriptor('tlda/thread', {
+    ...input, _semanticInspectedPages: [{ ...input, generatedAt: '2026-01-02T00:00:00Z' }],
+  }, '', plain.generatedAt, plain.caller)
+  assert.equal(plain.semanticKey, folded.semanticKey)
+  assert.deepEqual(threadSearchRequests(folded, null, 'document').map(request => request.filters.before), [
+    '2026-01-03T00:00:00.000Z', '2026-01-02T00:00:00.000Z',
+  ])
 })

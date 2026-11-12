@@ -140,7 +140,9 @@ export function semanticOperationDescriptor(toolName, input, arg, ts, caller = '
     arg: argText,
     query,
     filterExpression,
-    view,
+    view: Array.isArray(rawInput._semanticInspectedPages)
+      ? { ...view, _semanticInspectedPages: rawInput._semanticInspectedPages }
+      : view,
     inspected,
     semanticKey: stableSemanticJson(semanticIdentity),
     generatedAt: ts || null,
@@ -154,7 +156,7 @@ function semanticOperationKey(item) {
 function mergeSemanticInspected(host, item) {
   const pages = host._semanticInspectedPages || []
   const desc = semanticOperationDescriptor(item._toolName, item._toolInput, item._toolArg, item.timestamp, item.from)
-  if (desc) pages.push(desc.inspected)
+  if (desc) pages.push({ ...desc.inspected, generatedAt: desc.generatedAt })
   host._semanticInspectedPages = pages
   host._toolInput = { ...(host._toolInput || {}), _semanticInspectedPages: pages }
   host._semanticMergedCount = (host._semanticMergedCount || 1) + 1

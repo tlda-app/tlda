@@ -42,11 +42,12 @@ export function threadWindow(descriptor) {
   let until = null
   let pageSize = 0
   for (const page of [descriptor?.inspected || {}, ...merged]) {
-    const pageSince = threadWindowTimestamp(page?.since ?? page?.after, descriptor?.generatedAt)
-    const pageUntil = threadWindowTimestamp(page?.until ?? page?.before, descriptor?.generatedAt)
+    const generatedAt = page?.generatedAt || descriptor?.generatedAt
+    const pageSince = threadWindowTimestamp(page?.since ?? page?.after, generatedAt)
+    const pageUntil = threadWindowTimestamp(page?.until ?? page?.before, generatedAt)
     if (pageSince && (!since || pageSince < since)) since = pageSince
     if (pageUntil && (!until || pageUntil > until)) until = pageUntil
-    const size = Number(page?.page_size ?? page?.pageSize)
+    const size = Number(page?.page_size ?? page?.pageSize ?? page?.limit)
     if (Number.isFinite(size) && size > pageSize) pageSize = size
   }
   return { since, until, pageSize }
@@ -118,6 +119,24 @@ export function threadSearchRequest(descriptor, agent, currentProject, anchorMs 
   // unbounded search exceeded the wire limit and broke cards on the index.
   const limit = Math.min(pageSize || 200, MAX_THREAD_PAGE_SIZE)
   return { query: '', limit, filters }
+}
+
+// A folded card still represents every recorded read. Replay each page using
+// its own bounds; capping their combined range to one page drops older reads.
+export function threadSearchRequests(descriptor, agent, currentProject) {
+  const { _semanticInspectedPages: merged = [], ...view } = descriptor?.view || {}
+  const requests = [descriptor?.inspected || {}, ...merged].map(page => {
+    const generatedAt = page.generatedAt || descriptor?.generatedAt
+    return threadSearchRequest({ ...descriptor, view, inspected: page, generatedAt }, agent, currentProject,
+      generatedAt ? Date.parse(generatedAt) : undefined)
+  })
+  const seen = new Set()
+  return requests.filter(request => {
+    const key = JSON.stringify(request)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 // `anchorMs` is handed to the query parser so a recorded query's relative time

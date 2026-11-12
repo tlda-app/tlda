@@ -32,11 +32,14 @@ export function isChatEventVisible(event, viewerIsHuman = true) {
 
 export function visibleChatEvents(events, viewerIsHuman = true) {
   if (!viewerIsHuman) return events
-  const callId = event => event?._toolCallId || eventMetadata(event)?.correlationId
-  const failedCalls = new Set(events.filter(isAgentDiagnosticEvent).map(callId).filter(Boolean))
+  const callKey = event => {
+    const id = event?._toolCallId || eventMetadata(event)?.correlationId
+    return id ? JSON.stringify([event?.from_id || event?.from || '', id]) : null
+  }
+  const failedCalls = new Set(events.filter(isAgentDiagnosticEvent).map(callKey).filter(Boolean))
   // A failed completion must take its start row with it, otherwise the human
   // sees a tool that appears to run forever after its failure was removed.
-  return events.filter(event => isChatEventVisible(event) && !failedCalls.has(callId(event)))
+  return events.filter(event => isChatEventVisible(event) && !failedCalls.has(callKey(event)))
 }
 
 // Terminal routing is agent-id -> current durable seat. tmux_session is no
