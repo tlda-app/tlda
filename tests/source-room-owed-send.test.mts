@@ -151,10 +151,12 @@ function fixture() {
       Y, ReconnectManager, WebSocket: RoomSocket, requestAnimationFrame: (fn: () => void) => setTimeout(fn, 0),
       window: { setTimeout, clearTimeout },
       setStatus: (value: string) => statuses.push(value), setStatusText: (value: string) => statuses.push(value),
+      setSourceConnectionNotice: (value: string) => statuses.push(value),
       setHeldConflictFile: () => {}, setServerConflictFiles: () => {}, normalizeFile: (f: string) => f,
       loadedSourceRevisionRef: { current: null }, savedTextRef: { current: '' },
       sourceRoomApplyingRemoteRef: { current: false }, sourceRoomRemoteUpdateRef: { current: false },
       sourceRoomDisconnectReasonRef: { current: '' },
+      sourceRoomReconnectRef: { current: '' },
       sourceRoomSocketRef: editor.sourceRoomSocketRef, flushOwedRef: editor.flushOwedRef,
       saveSeqRef: { current: 0 }, writeTimerRef: { current: null }, fullSourceRef: { current: '' },
       saveTriggerRef: { current: 'manual' }, idleWriteMs: () => 10000, HELD_WRITE: -1,
@@ -191,12 +193,12 @@ test('a send owed while disconnected goes to its own room when it reconnects, on
     a.ytext.insert(0, 'offline ')
     f.statuses.length = 0
     a.flushSourceRoom()
-    assert.equal(f.statuses[0], 'error', 'not connected: the editor says so and the send is owed')
+    assert.match(f.statuses[0], /Not connected.*new edits remain/, 'not connected: the editor says so and the send is owed')
     assert.deepEqual(f.published, [])
     await settle(4500)
     assert.deepEqual(f.published.map(p => p.text), ['offline A1\nA2\nA3\n'], 'the owed send went to A, with the offline typing, once')
     assert.ok(f.statuses.includes('syncing'), `the replayed send put the editor in syncing; it said ${JSON.stringify(f.statuses)}`)
-    assert.ok(f.statuses.indexOf('syncing') > f.statuses.lastIndexOf('error'), 'syncing came after the disconnected status')
+    assert.ok(f.statuses.indexOf('syncing') > f.statuses.findLastIndex(status => status.startsWith('Not connected')), 'syncing came after the disconnected notice')
     a.close()
   } finally { f.cleanup() }
 })

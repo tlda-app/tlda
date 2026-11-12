@@ -782,6 +782,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const [vimMode, setVimModeState] = useState('normal')
   const [status, setStatus] = useState<'loading' | 'ready' | 'dirty' | 'syncing' | 'synced' | 'error'>('loading')
   const [statusText, setStatusText] = useState('Loading source...')
+  const [sourceConnectionNotice, setSourceConnectionNotice] = useState('')
   const sourceErrorConditionId = useMemo(() => `source-editor:${shape.id}`, [shape.id])
   // Conflicts have a source. `serverConflictFiles` is what the project reports
   // (today: Overleaf's); `heldConflictFile` is the one this editor is holding
@@ -827,6 +828,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   // owed to that room (flushOwed), sent when it reconnects, and gone with it.
   const sourceRoomSocketRef = useRef<{ send: (data: string) => boolean; close: () => void; readonly readyState: number; flushOwed: boolean } | null>(null)
   const sourceRoomDisconnectReasonRef = useRef('Source room is not connected')
+  // Where reconnecting is now: 'Attempting now.' or the next attempt's time.
+  const sourceRoomReconnectRef = useRef('')
   const sourceRoomApplyingRemoteRef = useRef(false)
   // True only while a collaborator's update is being applied to the Y.Doc, which
   // dispatches it into the editor synchronously.
@@ -891,18 +894,19 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   useEffect(() => { vimModeRef.current = vimMode }, [vimMode])
   useEffect(() => { conflictFilesRef.current = conflictFiles }, [conflictFiles])
   useEffect(() => {
-    if (status !== 'error') {
+    if (status !== 'error' && !sourceConnectionNotice) {
       clearChromeCondition(sourceErrorConditionId)
       return
     }
+    // Transport loss must not replace a rejected save or clear it on reconnect.
     setChromeCondition({
       id: sourceErrorConditionId,
       topic: 'input',
-      severity: 'error',
-      text: statusText || 'Source editor failed',
+      severity: status === 'error' ? 'error' : 'warning',
+      text: status === 'error' ? statusText || 'Source editor failed' : sourceConnectionNotice,
     })
     return () => clearChromeCondition(sourceErrorConditionId)
-  }, [sourceErrorConditionId, status, statusText])
+  }, [sourceErrorConditionId, status, statusText, sourceConnectionNotice])
   useEffect(() => {
     sourceFilesRef.current = null
     sourceFilesPromiseRef.current = null
@@ -1467,8 +1471,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   // Writes are checkpoints, not a stream. Typing arms the idle boundary; the
   // click-out and leave-insert-mode boundaries flush it immediately.
   const showSourceRoomDisconnected = () => {
-    setStatus('error')
-    setStatusText(`Not connected — new edits remain in this editor until it reconnects. ${sourceRoomDisconnectReasonRef.current}`)
+    setSourceConnectionNotice(`Not connected — new edits remain in this editor until it reconnects. ${sourceRoomDisconnectReasonRef.current}. ${sourceRoomReconnectRef.current}`.trim())
   }
   const flushSourceRoom = () => {
     const room = sourceRoomSocketRef.current
@@ -1485,10 +1488,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     saveSeqRef.current += 1
     if (writeTimerRef.current) window.clearTimeout(writeTimerRef.current)
     const pause = saveTriggerRef.current === 'pause'
-    if (sourceRoomSocketRef.current?.readyState === WebSocket.OPEN) {
-      setStatus('dirty')
-      setStatusText(pause ? 'Sync pending...' : 'Not sent for a build yet')
-    } else showSourceRoomDisconnected()
+    setStatus('dirty')
+    setStatusText(pause ? 'Sync pending...' : 'Not sent for a build yet')
+    if (sourceRoomSocketRef.current?.readyState !== WebSocket.OPEN) showSourceRoomDisconnected()
     // Without the pause trigger the write waits, armed, for a boundary.
     writeTimerRef.current = pause
       ? window.setTimeout(() => {
@@ -1565,6 +1567,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       writeTimerRef.current = null
       setStatus('loading')
       setStatusText(`Loading ${file}...`)
+      setSourceConnectionNotice('')
       try {
         const sourcePath = await resolveSourceFilePath(file)
         if (cancelled || !cmHostRef.current) return
@@ -1670,7 +1673,14 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         }, 10000)
         const disconnected = (reason: string) => {
           synced = false
-          sourceRoomDisconnectReasonRef.current = `${reason} at ${new Date().toLocaleTimeString()}. Reconnecting.`
+          sourceRoomDisconnectReasonRef.current = `${reason} at ${new Date().toLocaleTimeString()}`
+        }
+        // After reconnect.disconnected(): say when it tries next, from its own schedule.
+        const reconnectScheduled = (wasOpen: boolean) => {
+          const manager = reconnect as unknown as { state: string; lastAttemptStart: number | null; intendedDelay: number }
+          const at = manager.state !== 'delay' ? null
+            : (wasOpen || manager.lastAttemptStart === null ? Date.now() : manager.lastAttemptStart) + manager.intendedDelay
+          sourceRoomReconnectRef.current = at === null || at <= Date.now() ? 'Attempting now.' : `Next attempt at ${new Date(at).toLocaleTimeString()}.`
           if (!cancelled) showSourceRoomDisconnected()
         }
         // Reuse the browser's existing reconnect policy. The room protocol is
@@ -1692,26 +1702,35 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             rejectInitial(new Error('Source room closed'))
           },
           _closeSocket() {
+            const wasOpen = this._ws?.readyState === WebSocket.OPEN
             this._ws?.close()
             this._ws = null
             disconnected('Source connection interrupted')
             reconnect.disconnected()
+            reconnectScheduled(wasOpen)
           },
           _setNewSocket(ws: WebSocket) {
             this._ws = ws
             synced = false
             let roomError: string | null = null
-            ws.addEventListener('open', () => reconnect.connected())
+            let opened = false
+            if (initialized && !cancelled) {
+              sourceRoomReconnectRef.current = 'Attempting now.'
+              showSourceRoomDisconnected()
+            }
+            ws.addEventListener('open', () => { opened = true; reconnect.connected() })
             ws.addEventListener('close', event => {
               if (cancelled || this._ws !== ws) return
               disconnected(`${roomError ? `${roomError}. ` : ''}Source socket closed (${event.code})${event.reason ? `: ${event.reason}` : ''}`)
               reconnect.disconnected()
+              reconnectScheduled(opened)
             })
             ws.addEventListener('error', () => {
               if (cancelled || this._ws !== ws) return
               disconnected('Source connection failed')
               ws.close()
               reconnect.disconnected()
+              reconnectScheduled(opened)
             })
             ws.addEventListener('message', event => {
               if (cancelled || this._ws !== ws) return
@@ -1738,6 +1757,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
                 sourceRoomApplyingRemoteRef.current = false
               }
               synced = true
+              setSourceConnectionNotice('')
               if (!initialized) {
                 initialized = true
                 if (message.blocked) {
@@ -1965,7 +1985,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 	  useEffect(() => {
 	    const view = cmViewRef.current
     if (!view || !fullSourceRef.current || statusRef.current === 'dirty' || statusRef.current === 'syncing' || statusRef.current === 'error'
-        || Date.now() < sourceScrollUntilRef.current || sourceDrivenPositionRef.current !== null) return
+        || sourceConnectionNotice || Date.now() < sourceScrollUntilRef.current || sourceDrivenPositionRef.current !== null) return
     if (motionRef.current !== 'follow' || normalizeFile(trackedAnchor.file) !== normalizeFile(file)) return
     const sourceWindow = sourceWindowForText(fullSourceRef.current, trackedAnchor.line || shape.props.line || 1)
     sourceWindowRef.current = sourceWindow
@@ -1995,7 +2015,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     // read (a root and its includes). A file opened for its own sake, such as
     // a transcript beside the deck, stays open.
     if (nextFile && nextFile !== file && motionRef.current === 'follow' && fileBelongsToAnchorDocument(file, trackedAnchor)
-      && statusRef.current !== 'dirty' && statusRef.current !== 'syncing' && statusRef.current !== 'error') {
+      && statusRef.current !== 'dirty' && statusRef.current !== 'syncing' && statusRef.current !== 'error' && !sourceConnectionNotice) {
       setFile(nextFile)
     }
   }, [file, trackedAnchor.file])
@@ -2351,8 +2371,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const apart = motion === 'elastic' && !!deckAnchor?.line && !!editorLines
     && deckAnchor.file === normalizeFile(file)
     && (deckAnchor.line < editorLines.first || deckAnchor.line > editorLines.last)
-  const writeHeld = status === 'dirty' && saveTrigger !== 'pause' && !currentFileConflicted
-  const showStatusBar = status === 'loading' || status === 'dirty' || status === 'syncing' || status === 'error' || apart
+  const writeHeld = status === 'dirty' && saveTrigger !== 'pause' && !currentFileConflicted && !sourceConnectionNotice
+  const showStatusBar = status === 'loading' || status === 'dirty' || status === 'syncing' || status === 'error' || !!sourceConnectionNotice || apart
   const reserveStatusBar = useVim || showStatusBar
   const showVersionPicker = documentVersions.length > 0
 
@@ -2453,10 +2473,10 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         </div>
       )}
       {showStatusBar && (
-        <div className={`fleet-source-editor-status fleet-source-editor-status-${apart && status !== 'error' && status !== 'dirty' ? 'elastic' : status}`}>
+        <div className={`fleet-source-editor-status fleet-source-editor-status-${sourceConnectionNotice && status !== 'error' ? 'dirty' : apart && status !== 'error' && status !== 'dirty' ? 'elastic' : status}`}>
           {writeHeld
             ? <button type="button" onPointerDown={stopEventPropagation} onClick={() => flushWriteRef.current?.()} title="Send for a build (Cmd-S)">{statusText} · send</button>
-            : <span role={status === 'error' ? 'alert' : 'status'}>{status === 'ready' || status === 'synced' ? '' : statusText}</span>}
+            : <span role={status === 'error' ? 'alert' : 'status'}>{status === 'error' ? statusText : sourceConnectionNotice || (status === 'ready' || status === 'synced' ? '' : statusText)}</span>}
           {apart && deckAnchor?.line && editorLines && (
             <span>
               <button type="button" onPointerDown={stopEventPropagation} onClick={() => scrollEditorToLine(deckAnchor.line!)} title="Scroll the editor to where the document is">
