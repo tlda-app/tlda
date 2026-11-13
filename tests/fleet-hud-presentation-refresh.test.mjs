@@ -291,4 +291,16 @@ test('Bug 3: horizontal deck y-pans do not count as deliberate HUD reposition, w
     false,
     'updateFromCamera must not re-derive HUD anchor from mutated fleetBounds/docBounds on camera updates',
   )
+
+  // Verify panelMovedByUser marks userPannedRef.current = true and horizontal decks
+  // never heal an off-screen top-margin HUD onto the slide when fleetBounds updates.
+  const pointerUpStart = hudSource.indexOf('const handlePointerUp =')
+  const pointerUpEnd = hudSource.indexOf('window.addEventListener(\'pointerup\', handlePointerUp', pointerUpStart)
+  assert.ok(pointerUpStart >= 0 && pointerUpEnd > pointerUpStart)
+  assert.match(hudSource.slice(pointerUpStart, pointerUpEnd), /hudAnchorPositionedRef\.current = true[\s\S]*userPannedRef\.current = true/)
+  assert.match(hudSource, /!pinnedLost && hudAnchorPositionedRef\.current && boundsFlowAxis !== 'x'/)
+  assert.match(hudSource, /!renderPinnedLost && hudAnchorPositionedRef\.current && renderFlowAxis !== 'x'/)
+
+  const ruleSource = readFileSync(new URL('../src/overlays/fleet-hud-anchor-rule.ts', import.meta.url), 'utf8')
+  assert.doesNotMatch(ruleSource, /shouldTrackDeckTops/)
 })

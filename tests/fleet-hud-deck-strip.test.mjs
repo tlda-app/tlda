@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import { isDocumentPageShape, spatialDeckStripInView } from '../src/shapes/document-pages.ts'
 import { documentFlowAxis } from '../src/shapes/document-flow-axis.ts'
-import { ANCHOR_RULES, resolveAnchorAfterFlowFlip, shouldTrackDeckTops } from '../src/overlays/fleet-hud-anchor-rule.ts'
+import { ANCHOR_RULES, resolveAnchorAfterFlowFlip } from '../src/overlays/fleet-hud-anchor-rule.ts'
 
 // Fixtures are the live qtm285-book RV page records (2026-09-28), trimmed to
 // the fields the picker reads: id, type, x/y, props.url, meta. Coordinates,
@@ -190,16 +190,6 @@ test('a flip re-derives the default when the stored anchor belongs to the old ax
     defaultAnchor: { panOffset: 99, cameraY: 99 },
   })
   assert.deepEqual(resolved, { anchor: { panOffset: 99, cameraY: 99 }, adopted: false })
-})
-
-test('pre-grab deck defaults track the tops; everything else dead-reckons', () => {
-  // The only combination that re-derives per camera update: a derived
-  // default on a deck. Papers keep working dead-reckoning, and anything he
-  // positioned (saved, adopted, panned) is never re-derived.
-  assert.equal(shouldTrackDeckTops(false, 'x'), true)
-  assert.equal(shouldTrackDeckTops(true, 'x'), false)
-  assert.equal(shouldTrackDeckTops(false, 'y'), false)
-  assert.equal(shouldTrackDeckTops(true, 'y'), false)
 })
 
 test('a flip with no stored anchor and no default resolves nothing', () => {

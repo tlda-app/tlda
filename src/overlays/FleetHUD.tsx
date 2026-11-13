@@ -1215,6 +1215,7 @@ export function FleetHUD({
           const anchor = fleetHudAnchorForPersistence({ flowAxis, baseAnchor, effectiveAnchor })
           saveAnchorOffsets(mainEditor, anchor.panOffset, anchor.cameraY, flowAxis)
           hudAnchorPositionedRef.current = true
+          userPannedRef.current = true
         }
         panelMovedByUser = false
         const bounds = resetFleetBoundsTracker()
@@ -1292,14 +1293,14 @@ export function FleetHUD({
     // flow axis. Across the flow the HUD rides the document, so being off screen
     // there just means the document is scrolled away — that is the layout being
     // right, not lost, and re-deriving would throw away a position the user set.
-    const pinnedLost = !hudStillReachable(latestBounds, hudCameraAnchor, fleetHudLayoutAxis(mainEditor))
+    const boundsFlowAxis = fleetHudLayoutAxis(mainEditor)
+    const pinnedLost = !hudStillReachable(latestBounds, hudCameraAnchor, boundsFlowAxis)
     let lost = pinnedLost
     // A POSITIONED anchor that leaves every panel outside the viewport while
-    // a fresh default would show one is the stuck state, not a scrolled
-    // document: the pinned check above cannot see it on a deck, where the
-    // loss is on the ride axis. Unpositioned defaults keep the pinned-only
-    // verdict — their off-screen-while-presenting state is correct.
-    if (!pinnedLost && hudAnchorPositionedRef.current) {
+    // a fresh default would show one is the stuck state on a vertical document,
+    // not a horizontal deck where the HUD sits in the top margin above slides
+    // and intentionally leaves the screen during presentation view.
+    if (!pinnedLost && hudAnchorPositionedRef.current && boundsFlowAxis !== 'x') {
       const healViewport = { w: window.innerWidth, h: window.innerHeight }
       const healPanels = ownedPanelBounds(mainEditor)
       if (healPanels.length > 0 && !hudAnyPanelOnScreen(hudCameraAnchor, healPanels, healViewport)) {
@@ -1954,11 +1955,9 @@ export function FleetHUD({
   if (renderHudCameraAnchor !== null) {
     const renderPinnedLost = !hudStillReachable(activeFleetBounds, renderHudCameraAnchor, renderFlowAxis)
     let renderLost = renderPinnedLost
-    // Same positioned-anchor check as the bounds effect above: a stored
-    // position that leaves every panel outside the viewport while the fresh
-    // default would show one is the stuck restore, and this render-body pass
-    // is what catches it on the arrival frame itself.
-    if (!renderPinnedLost && hudAnchorPositionedRef.current) {
+    // Same positioned-anchor check as the bounds effect above (vertical flow
+    // only; on a horizontal deck the HUD sits in the top margin above slides).
+    if (!renderPinnedLost && hudAnchorPositionedRef.current && renderFlowAxis !== 'x') {
       const renderViewport = { w: window.innerWidth, h: window.innerHeight }
       const renderPanels = ownedPanelBounds(mainEditor)
       if (renderPanels.length > 0 && !hudAnyPanelOnScreen(renderHudCameraAnchor, renderPanels, renderViewport)) {

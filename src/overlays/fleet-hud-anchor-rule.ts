@@ -84,21 +84,6 @@ export function resolveAnchorAfterFlowFlip({
  * has no flow axis to pass. An anchor with no axis predates the tag and is
  * treated as `y`, which is what every document was.
  */
-/**
- * Whether the held anchor should track the deck tops instead of dead-reckoning.
- *
- * Dead-reckoning (anchor plus camera deltas) holds under pure pans but drifts
- * under zoom: the overlay zoom is locked while the document scales, and slide
- * advance refits z every step. So a derived deck default re-derives its
- * across-flow component from the live strip-top projection on every camera
- * update — until his first deliberate strip pan saves, which positions it and
- * stops the tracking. Papers keep dead-reckoning: theirs works. Adopted
- * anchors count as positioned: re-deriving those would discard his tuning.
- */
-export function shouldTrackDeckTops(positioned: boolean, flowAxis: Axis): boolean {
-  return !positioned && flowAxis === 'x'
-}
-
 export function readStoredAnchor(meta: unknown, flowAxis: Axis | null): StoredAnchor | null {
   const record = meta as { panOffset?: number; cameraY?: number; rule?: string; axis?: Axis } | null
   if (!record || record.panOffset === undefined) return null
