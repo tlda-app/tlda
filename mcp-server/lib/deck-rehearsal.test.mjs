@@ -69,11 +69,11 @@ function fakeReader() {
 // strings; a daemon-bound project answers `source-room/files` 202 queued with no
 // revision and the commit lands a few polls later; `/parts` refuses a path the
 // accepted head does not hold.
-function fakeServer({ raceOnce = false, beforeRace = null, partsGate = null, queued = null } = {}) {
+function fakeServer({ raceOnce = false, raceCount = raceOnce ? 1 : 0, submitError = null, beforeRace = null, partsGate = null, queued = null } = {}) {
   const trees = new Map([[null, new Map()]]);
   let head = null;
   let counter = 0;
-  let raced = !raceOnce;
+  let racesLeft = raceCount;
   const calls = [];
   let pending = null; // a queued submission: { files, pollsLeft }
   let onQueuedHook = null; // runs once when the next submission is queued
@@ -113,8 +113,9 @@ function fakeServer({ raceOnce = false, beforeRace = null, partsGate = null, que
         : { ok: true, status: 200, text: async () => content };
     }
     if (url.endsWith('/source-room/files')) {
-      if (!raced) {
-        raced = true;
+      if (submitError) throw submitError;
+      if (racesLeft > 0) {
+        racesLeft -= 1;
         // Someone else committed meanwhile.
         commit(beforeRace ? beforeRace(trees.get(head)) : []);
         throw Object.assign(new Error('stale base'), { status: 409 });
@@ -147,7 +148,8 @@ function fakeServer({ raceOnce = false, beforeRace = null, partsGate = null, que
   };
   return {
     fetch, files, calls, head: () => head,
-    rearm: () => { raced = false; },
+    rearm: () => { racesLeft = 1; },
+    setSubmitError: next => { submitError = next; },
     queueNext: next => { queued = next; },
     onQueued: hook => { onQueuedHook = hook; },
   };
@@ -512,6 +514,35 @@ test('a queued write that never lands times out with what was observed', async (
   const done = await tools.rehearse({ action: 'step', rehearsalId, say: 'Welcome.' });
   assert.equal(done.isError, true, textOf(done));
   assert.match(textOf(done), /rehearsals\/\S+\.md was submitted to deck-project but had not reached the accepted source after \d+ ms \(last accepted revision/);
+});
+
+test('a 503 on source-room/files fails finish without calling /parts or recording unwritten contentSha, and retries cleanly after recovery', async () => {
+  const err503 = Object.assign(new Error('HTTP 503: daemon offline'), { status: 503 });
+  const { tools, server, configDir } = setup({ submitError: err503 });
+  const rehearsalId = idOf(await tools.rehearse({ action: 'start', project: 'deck-project', range: '1' }));
+  const failed = await tools.rehearse({ action: 'step', rehearsalId, say: 'Welcome.' });
+  assert.equal(failed.isError, true, textOf(failed));
+  assert.match(textOf(failed), /submitting rehearsals\/\S+\.md to deck-project failed: HTTP 503: daemon offline/);
+  assert.equal(server.calls.filter(c => c.url.endsWith('/parts')).length, 0, 'must not call /parts when submission failed');
+  const saved = JSON.parse(readFileSync(path.join(configDir, 'deck-rehearsals', 'unit', `${rehearsalId}.json`), 'utf8'));
+  assert.equal(saved.document, undefined, 'unwritten contentSha must not be recorded on failure');
+
+  // After the 503 clears, retrying finish succeeds cleanly without a false clobber refusal.
+  server.setSubmitError(null);
+  const retried = await tools.rehearse({ action: 'finish', rehearsalId });
+  assert.ok(!retried.isError, textOf(retried));
+  assert.match(server.files.get(`rehearsals/${rehearsalId}.md`), /# Rehearsal: Deck Title/);
+  assert.equal(server.calls.filter(c => c.url.endsWith('/parts')).length, 1);
+});
+
+test('three consecutive 409 conflicts on source-room/files fail finish and do not call /parts', async () => {
+  const { tools, server } = setup({ raceCount: 3 });
+  const rehearsalId = idOf(await tools.rehearse({ action: 'start', project: 'deck-project', range: '1' }));
+  const failed = await tools.rehearse({ action: 'step', rehearsalId, say: 'Welcome.' });
+  assert.equal(failed.isError, true, textOf(failed));
+  assert.match(textOf(failed), /submitting rehearsals\/\S+\.md to deck-project failed: stale base/);
+  assert.equal(server.calls.filter(c => c.url.endsWith('/source-room/files')).length, 3);
+  assert.equal(server.calls.filter(c => c.url.endsWith('/parts')).length, 0, 'must not call /parts after exhausting 409 retries');
 });
 
 test('fileToProject false writes the document on this box and leaves the project alone', async () => {

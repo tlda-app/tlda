@@ -568,7 +568,7 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
         }
         await new Promise(res => setTimeout(res, acceptPollIntervalMs));
       }
-      throw new Error(`${projectFile} was submitted to ${r.project} but had not reached the accepted source after ${Date.now() - started} ms (last accepted revision ${lastHead || 'none'})`);
+      throw new Error(`${projectFile} was submitted to ${r.project} but had not reached the accepted source after ${Date.now() - started} ms (last accepted revision ${lastHead || 'none'}; possibly rejected as stale)`);
     };
     // Each attempt reads the accepted head and the file's text at exactly that
     // head, runs the no-clobber checks on that text, and submits against that
@@ -605,6 +605,7 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
       }
       revision = submitted.revision || await awaitAccepted(current);
     }
+    if (!revision) throw new Error(`submitting ${projectFile} to ${r.project} failed: ${lastError?.message || 'no attempt was accepted'}`);
     let declared = r.document?.declared === true;
     let declareError = null;
     if (!declared) {
