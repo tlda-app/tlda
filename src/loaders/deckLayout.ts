@@ -30,11 +30,19 @@ import { DEFAULT_DECK_GAP, deckColumnStride } from '../../shared/deck-strip.mjs'
 
 export type DeckLayoutMode = 'horizontal' | 'vertical'
 
+export interface DeckFragmentStep {
+  step: number
+  title: string | null
+}
+
 export interface DeckSlide {
   index: number
   indexh: number
   indexv: number
   title?: string
+  isSection?: boolean
+  fragments?: DeckFragmentStep[]
+  fragmentSteps?: number
   id?: string
   sourceLine?: number
   /** Generated title slides use document metadata rather than a source heading. */
@@ -79,6 +87,9 @@ export interface DeckSlideRect {
   y: number
   width: number
   height: number
+  title?: string
+  isSection?: boolean
+  fragments?: DeckFragmentStep[]
 }
 
 export interface DeckLayout {
@@ -172,6 +183,9 @@ export function deckLayout(slides: DeckSlide[], options: DeckLayoutOptions): Dec
       y: down,
       width,
       height: slideHeight,
+      ...(slide.title !== undefined ? { title: slide.title } : {}),
+      ...(slide.isSection !== undefined ? { isSection: slide.isSection } : {}),
+      ...(slide.fragments !== undefined ? { fragments: slide.fragments } : {}),
     }
   })
 
@@ -193,6 +207,9 @@ export interface DeckExtentSlide {
   indexh: number
   indexv: number
   id?: string
+  title?: string
+  isSection?: boolean
+  fragments?: DeckFragmentStep[]
   sourceLine?: number
   walkthroughHeight?: number
   contentHeight?: number

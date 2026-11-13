@@ -4,6 +4,7 @@ import { DeckNavControls } from '../DeckNavControls'
 import { deckNavContainerStyle } from '../deckNavStyle'
 import { postDeckNavActive, setDeckNavActive, slideIframe } from '../deckNavHandshake'
 import { DECK_FRAME_OUTSET, deckLayout, slideCamera, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
+import { buildDeckOutlineSlides, postFragmentGoto, postFragmentStep, postSlideGoto, readStoredSlide, storeSlide, useDeckKeys } from '../deckProtocol'
 import { deckPositionKey, fragmentKeyForSlide, nextSlideAction, prevSlideAction, resolveInitialSlide, type FragmentCounts } from '../slidesFragmentState'
 
 /**
@@ -57,8 +58,8 @@ export function ClassroomDeckNavigator({ editor, shapeId, anchor, documentKey }:
     const box = { x: page.x + rect.x, y: page.y + rect.y, width: rect.width, height: rect.height }
     // The same camera rule testing's navigator uses (slideCamera), so the two surfaces cannot drift.
     editor.setCamera(slideCamera(editor.getViewportScreenBounds(), box, authored.height, DECK_FRAME_OUTSET), animate ? { animation: { duration: 350 } } : undefined)
-    frameWindow()?.postMessage({ type: 'tlda-slide-goto', indexh: rect.indexh, indexv: rect.indexv }, '*')
-  }, [editor, shapeId, frameWindow])
+    postSlideGoto(shapeId, rect)
+  }, [editor, shapeId])
 
   useEffect(() => {
     const receive = (event: MessageEvent) => {
@@ -78,9 +79,7 @@ export function ClassroomDeckNavigator({ editor, shapeId, anchor, documentKey }:
         if (!placed.current) {
           placed.current = true
           const byAnchor = slideAtAnchor(anchor, layout.rects, ids)
-          let stored: string | null = null
-          try { stored = sessionStorage.getItem(positionKey) } catch { /* private window: start at the top */ }
-          const start = byAnchor >= 0 ? byAnchor : resolveInitialSlide(null, stored, layout.rects.length)
+          const start = byAnchor >= 0 ? byAnchor : resolveInitialSlide(null, readStoredSlide(positionKey), layout.rects.length)
           setCurrent(start)
           show(start, layout.rects, authored, false)
         } else setCurrent(index => Math.min(index, layout.rects.length - 1))
@@ -105,20 +104,46 @@ export function ClassroomDeckNavigator({ editor, shapeId, anchor, documentKey }:
   }
   const step = (index: number, direction: 'next' | 'prev') => {
     const rect = deck?.rects[index]
-    if (rect) frameWindow()?.postMessage({ type: direction === 'next' ? 'tlda-fragment-next' : 'tlda-fragment-prev', indexh: rect.indexh, indexv: rect.indexv }, '*')
+    if (rect) postFragmentStep(shapeId, direction, rect)
   }
   const goTo = (index: number) => {
     if (!deck || index < 0 || index >= deck.rects.length || index === current) return
     // The slide being left starts from its first fragment next time, as on testing.
     const leaving = deck.rects[current]
     if (leaving && (fragments.get(keyAt(current))?.current || 0) > 0)
-      frameWindow()?.postMessage({ type: 'tlda-fragment-goto', indexh: leaving.indexh, indexv: leaving.indexv, current: 0 }, '*')
+      postFragmentGoto(shapeId, leaving, 0)
     setCurrent(index)
-    try { sessionStorage.setItem(positionKey, String(index)) } catch { /* resume is a convenience */ }
+    storeSlide(positionKey, index)
     // Reveal's own address form, so the Static link and a copied URL open this slide.
     const at = deck.ids[index] ? `#/${deck.ids[index]}` : `#/${deck.rects[index].indexh}${deck.rects[index].indexv ? `/${deck.rects[index].indexv}` : ''}`
     history.replaceState(history.state, '', at)
     show(index, deck.rects, deck, true)
+  }
+  const selectSlide = (index: number) => {
+    if (!deck || index < 0 || index >= deck.rects.length) return
+    if (index === current) {
+      const rect = deck.rects[current]
+      const key = keyAt(current)
+      const fs = fragments.get(key)
+      if (rect && fs && fs.current > 0) {
+        postFragmentGoto(shapeId, rect, 0)
+        setFragments(previous => new Map(previous).set(key, { ...fs, current: 0 }))
+      }
+      return
+    }
+    goTo(index)
+  }
+  const selectFragment = (index: number, fragmentStep: number) => {
+    if (!deck || index < 0 || index >= deck.rects.length) return
+    const rect = deck.rects[index]
+    if (!rect) return
+    if (index !== current) goTo(index)
+    const key = keyAt(index)
+    const prevCounts = fragments.get(key)
+    const total = Math.max(prevCounts?.total ?? 0, rect.fragments?.length ?? 0, fragmentStep)
+    const clamped = Math.max(0, Math.min(fragmentStep, total))
+    postFragmentGoto(shapeId, rect, clamped)
+    setFragments(previous => new Map(previous).set(key, { current: clamped, total }))
   }
   const advance = () => {
     if (!deck) return
@@ -132,31 +157,33 @@ export function ClassroomDeckNavigator({ editor, shapeId, anchor, documentKey }:
     if (action === 'step-fragment') step(current, 'prev')
     else if (action === 'retreat-slide') goTo(current - 1)
   }
-  const keys = useRef({ advance, retreat })
-  useEffect(() => { keys.current = { advance, retreat } })
-
-  // Keyboard and presenter clicker. Also on the deck's own document: a tap on
-  // the slide focuses the frame, and the deck runs with Reveal's keyboard off
-  // once this navigator claims it. Same-origin on every Classroom site (the
-  // app page sits beside the posted pages); a cross-origin frame has no
-  // document to listen on and the window listener still serves.
-  useEffect(() => {
-    if (!deck) return
-    const handler = (event: KeyboardEvent) => {
-      if ((event.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return
-      if (event.key === 'ArrowRight' || event.key === ' ' || event.key === 'PageDown') { event.preventDefault(); keys.current.advance() }
-      else if (event.key === 'ArrowLeft' || event.key === 'PageUp') { event.preventDefault(); keys.current.retreat() }
-    }
-    let frameDocument: Document | null = null
-    try { frameDocument = slideIframe(shapeId)?.contentDocument ?? null } catch { frameDocument = null }
-    window.addEventListener('keydown', handler)
-    frameDocument?.addEventListener('keydown', handler)
-    return () => { window.removeEventListener('keydown', handler); frameDocument?.removeEventListener('keydown', handler) }
-  }, [deck, shapeId])
+  // Keyboard and presenter clicker, on this window and inside the deck's own
+  // document (useDeckKeys): a tap on the slide focuses the frame, and the deck
+  // runs with Reveal's keyboard off once this navigator claims it. `deck` is
+  // replaced on every extent, which is once per frame load.
+  useDeckKeys({ advance, retreat }, () => deck ? shapeId : null, deck)
 
   if (!deck) return null
+  const outlineSlides = buildDeckOutlineSlides(
+    deck.rects.length,
+    deck.rects,
+    index => fragments.get(keyAt(index))?.total ?? 0,
+  )
+  const currentRect = deck.rects[current]
+  const currentFragment = fragments.get(keyAt(current))
+    ?? (currentRect?.fragments?.length ? { current: 0, total: currentRect.fragments.length } : null)
   return <div className="slides-navigator" style={deckNavContainerStyle}>
-    <DeckNavControls currentSlide={current} totalSlides={deck.rects.length} fragment={fragments.get(keyAt(current)) ?? null}
-      onPrevSlide={() => goTo(current - 1)} onNextSlide={() => goTo(current + 1)} onAdvance={advance} onPrevFragment={() => step(current, 'prev')} />
+    <DeckNavControls
+      currentSlide={current}
+      totalSlides={deck.rects.length}
+      fragment={currentFragment}
+      slides={outlineSlides}
+      onPrevSlide={() => goTo(current - 1)}
+      onNextSlide={() => goTo(current + 1)}
+      onAdvance={advance}
+      onPrevFragment={() => step(current, 'prev')}
+      onSelectSlide={selectSlide}
+      onSelectFragment={selectFragment}
+    />
   </div>
 }

@@ -1,0 +1,298 @@
+/**
+ * Explicit-only `.step-cue` inline affordance and slide/fragment outline
+ * extraction for Reveal decks (`tlda-deck-extent`).
+ *
+ * Product rules (Skip, 2026-11-12):
+ * 1. Explicit-only `.step-cue`:
+ *    - Empty `[]{.step-cue}` renders a subtle muted `›`.
+ *    - Explicit `[Simulation]{.step-cue}` renders `› Simulation`.
+ *    - Zero layout width (`display: inline-block; width: 0; overflow: visible;
+ *      white-space: nowrap; vertical-align: baseline;`) with an overflowing
+ *      inner `.step-cue-label` (`padding-left: 0.35em; white-space: nowrap;
+ *      pointer-events: auto;`) so adding a `.step-cue` at the end of a line
+ *      contributes 0px to line-box width and never causes text wrapping.
+ *    - Clicking/tapping `.step-cue` stops propagation and calls `Reveal.next()`.
+ *    - Associated fragment hiding: locates the next `.fragment` in document
+ *      order on the same `<section>` slide. When that `.fragment` has `.visible`
+ *      (checked on `ready`, `slidechanged`, `fragmentshown`, `fragmenthidden`),
+ *      sets `data-cue-satisfied="true"` (`opacity: 0; pointer-events: none;`),
+ *      and restores it if the presenter steps back (`fragmenthidden`). If no
+ *      `.fragment` follows on the same slide, the cue stays subtly visible as
+ *      a next-slide cue.
+ *    - Hidden in `@media print` and `.print-pdf`.
+ *
+ * 2. Slide & fragment outline metadata (`extractDeckSlideOutline`):
+ *    - `title`: clean heading text from `h1, h2` (stripping `.step-cue`,
+ *      `.katex-mathml`, `.MJX_Assistive_MathML`, `mjx-assistive-mml` and
+ *      collapsing whitespace; `""` when titleless).
+ *    - `isSection`: `true` when `index > 0` and the slide is a `#` section
+ *      divider (`el.classList.contains('title-slide')` or has `h1` without `h2`).
+ *    - `fragments`: ordered unique fragment steps (`1..total`), grouping
+ *      `.fragment` elements on that slide in the exact same order/grouping as
+ *      `getVisibleFragmentCount()` (`data-fragment-index` vs `auto-i`), with
+ *      `{ step: number, title: string | null }` where `title` comes from
+ *      `data-fragment-title` or `fragment-title` on any `.fragment` in that step.
+ */
+
+export const STEP_CUE_CSS = [
+  '.reveal .step-cue, .step-cue {',
+  '  display: inline-block;',
+  '  width: 0;',
+  '  max-width: 0;',
+  '  overflow: visible;',
+  '  white-space: nowrap;',
+  '  vertical-align: baseline;',
+  '  position: relative;',
+  '  pointer-events: auto;',
+  '  user-select: none;',
+  '  -webkit-user-select: none;',
+  '  transition: opacity 0.18s ease;',
+  '}',
+  '.reveal .step-cue > .step-cue-label, .step-cue > .step-cue-label {',
+  '  display: inline-block;',
+  '  padding-left: 0.35em;',
+  '  white-space: nowrap;',
+  '  font-size: 0.72em;',
+  '  font-weight: 400;',
+  '  line-height: 1;',
+  '  letter-spacing: 0.01em;',
+  '  color: currentColor;',
+  '  opacity: 0.34;',
+  '  cursor: pointer;',
+  '  pointer-events: auto;',
+  '  transition: opacity 0.15s ease;',
+  '}',
+  '.reveal .step-cue > .step-cue-label:hover, .step-cue > .step-cue-label:hover {',
+  '  opacity: 0.65;',
+  '}',
+  '.reveal .step-cue[data-cue-satisfied="true"], .step-cue[data-cue-satisfied="true"],',
+  '.reveal .step-cue[data-cue-satisfied="true"] > .step-cue-label, .step-cue[data-cue-satisfied="true"] > .step-cue-label {',
+  '  opacity: 0 !important;',
+  '  pointer-events: none !important;',
+  '  cursor: default !important;',
+  '}',
+  '@media print {',
+  '  .reveal .step-cue, .step-cue { display: none !important; }',
+  '}',
+  '.print-pdf .step-cue, .reveal.print-pdf .step-cue, html.print-pdf .step-cue, body.print-pdf .step-cue {',
+  '  display: none !important;',
+  '}',
+].join('\n')
+
+export const SLIDE_STEP_CUE_STYLE = `
+<style id="tlda-deck-step-cue-css">
+${STEP_CUE_CSS}
+</style>
+`
+
+export function extractDeckSlideOutline(el, index) {
+  var idx = typeof index === 'number' ? index : 0
+  if (!el || typeof el.querySelector !== 'function') {
+    return { title: '', isSection: false, fragments: [] }
+  }
+
+  var heading = el.querySelector('h1, h2')
+  var title = ''
+  if (heading) {
+    if (typeof heading.cloneNode === 'function') {
+      var clone = heading.cloneNode(true)
+      if (clone && typeof clone.querySelectorAll === 'function') {
+        var stripped = clone.querySelectorAll('.step-cue, .katex-mathml, .MJX_Assistive_MathML, mjx-assistive-mml')
+        for (var si = 0; si < stripped.length; si++) {
+          if (stripped[si] && typeof stripped[si].remove === 'function') stripped[si].remove()
+          else if (stripped[si] && stripped[si].parentNode) stripped[si].parentNode.removeChild(stripped[si])
+        }
+      }
+      title = String(clone.textContent || '').replace(/\s+/g, ' ').trim()
+    } else {
+      title = String(heading.textContent || '').replace(/\s+/g, ' ').trim()
+    }
+  }
+
+  var hasTitleSlideClass = !!(el.classList && typeof el.classList.contains === 'function' && el.classList.contains('title-slide'))
+  var hasH1WithoutH2 = !!(el.querySelector('h1') && !el.querySelector('h2'))
+  var isSection = idx > 0 && (hasTitleSlideClass || hasH1WithoutH2)
+
+  var fragNodes = typeof el.querySelectorAll === 'function' ? el.querySelectorAll('.fragment') : []
+  var groupOrder = []
+  var groupByKey = Object.create(null)
+  for (var i = 0; i < fragNodes.length; i++) {
+    var frag = fragNodes[i]
+    if (!frag || typeof frag.getAttribute !== 'function') continue
+    var rawIdx = frag.getAttribute('data-fragment-index')
+    var key = rawIdx !== null && rawIdx !== undefined ? 'idx:' + rawIdx : 'auto-' + i
+    var group = groupByKey[key]
+    if (!group) {
+      group = { key: key, title: null }
+      groupByKey[key] = group
+      groupOrder.push(group)
+    }
+    if (group.title === null) {
+      var rawTitle = frag.getAttribute('data-fragment-title')
+      if (rawTitle === null || rawTitle === undefined || String(rawTitle).trim() === '') {
+        rawTitle = frag.getAttribute('fragment-title')
+      }
+      if (rawTitle !== null && rawTitle !== undefined) {
+        var cleaned = String(rawTitle).replace(/\s+/g, ' ').trim()
+        if (cleaned) group.title = cleaned
+      }
+    }
+  }
+
+  var fragments = []
+  for (var g = 0; g < groupOrder.length; g++) {
+    fragments.push({ step: g + 1, title: groupOrder[g].title })
+  }
+
+  return { title: title, isSection: isSection, fragments: fragments }
+}
+
+export function enrichDeckExtentSlide(entry, el, index) {
+  if (!entry || typeof entry !== 'object') return entry
+  var outline = extractDeckSlideOutline(el, index)
+  entry.title = outline.title
+  entry.isSection = outline.isSection
+  entry.fragments = outline.fragments
+  return entry
+}
+
+export function findAssociatedFragment(cue) {
+  if (!cue) return null
+  var slide = typeof cue.closest === 'function' ? cue.closest('section') : null
+  if (!slide) {
+    var cur = cue.parentElement || cue.parentNode
+    while (cur) {
+      if (cur.nodeName && String(cur.nodeName).toLowerCase() === 'section') {
+        slide = cur
+        break
+      }
+      cur = cur.parentElement || cur.parentNode
+    }
+  }
+  if (!slide || typeof slide.querySelectorAll !== 'function') return null
+
+  var nodes = slide.querySelectorAll('.step-cue, .fragment')
+  var seenCue = false
+  for (var i = 0; i < nodes.length; i++) {
+    var node = nodes[i]
+    if (node === cue) {
+      seenCue = true
+      continue
+    }
+    if (!seenCue) continue
+    var isFrag = !!(node.classList && typeof node.classList.contains === 'function' && node.classList.contains('fragment'))
+    if (!isFrag) continue
+    if (typeof cue.contains === 'function' && cue.contains(node)) continue
+    if (typeof node.contains === 'function' && node.contains(cue)) continue
+    return node
+  }
+
+  if (typeof cue.compareDocumentPosition === 'function') {
+    var frags = slide.querySelectorAll('.fragment')
+    for (var f = 0; f < frags.length; f++) {
+      var candidate = frags[f]
+      if (candidate === cue) continue
+      if (typeof cue.contains === 'function' && cue.contains(candidate)) continue
+      if (typeof candidate.contains === 'function' && candidate.contains(cue)) continue
+      if (cue.compareDocumentPosition(candidate) & 4) return candidate
+    }
+  }
+  return null
+}
+
+export function syncStepCues(root) {
+  var scope = root || (typeof document !== 'undefined' ? document : null)
+  if (!scope || typeof scope.querySelectorAll !== 'function') return
+  var cues = scope.querySelectorAll('.step-cue')
+  for (var i = 0; i < cues.length; i++) {
+    var cue = cues[i]
+    var assoc = findAssociatedFragment(cue)
+    var satisfied = !!(assoc && assoc.classList && typeof assoc.classList.contains === 'function' && assoc.classList.contains('visible'))
+    if (satisfied) {
+      cue.setAttribute('data-cue-satisfied', 'true')
+    } else if (typeof cue.removeAttribute === 'function') {
+      cue.removeAttribute('data-cue-satisfied')
+    }
+  }
+}
+
+export function initStepCues(root, reveal) {
+  var scope = root || (typeof document !== 'undefined' ? document : null)
+  if (!scope || typeof scope.querySelectorAll !== 'function') return
+  var doc = scope.ownerDocument || (scope.createElement ? scope : (typeof document !== 'undefined' ? document : null))
+  var cues = scope.querySelectorAll('.step-cue')
+  for (var i = 0; i < cues.length; i++) {
+    ;(function (cue) {
+      if (cue.getAttribute('data-step-cue-ready') !== '1') {
+        var raw = String(cue.textContent || '').replace(/\s+/g, ' ').trim()
+        if (raw.charAt(0) === '›') raw = raw.slice(1).trim()
+        cue.setAttribute('data-step-cue-ready', '1')
+        cue.setAttribute('data-step-cue-explicit', raw)
+        var labelText = raw ? '› ' + raw : '›'
+        if (doc && typeof doc.createElement === 'function') {
+          cue.textContent = ''
+          var label = doc.createElement('span')
+          label.className = 'step-cue-label'
+          label.textContent = labelText
+          cue.appendChild(label)
+        } else {
+          cue.textContent = labelText
+        }
+      }
+      if (cue.getAttribute('data-step-cue-bound') !== '1') {
+        cue.setAttribute('data-step-cue-bound', '1')
+        var stopOnly = function (ev) {
+          if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation()
+        }
+        if (typeof cue.addEventListener === 'function') {
+          cue.addEventListener('pointerdown', stopOnly)
+          cue.addEventListener('touchstart', stopOnly, { passive: true })
+          cue.addEventListener('click', function (ev) {
+            if (cue.getAttribute('data-cue-satisfied') === 'true') return
+            if (ev && typeof ev.preventDefault === 'function') ev.preventDefault()
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation()
+            var rev = reveal || (typeof window !== 'undefined' && window.Reveal) || (typeof Reveal !== 'undefined' ? Reveal : null)
+            if (rev && typeof rev.next === 'function') rev.next()
+          })
+        }
+      }
+    })(cues[i])
+  }
+  syncStepCues(scope)
+}
+
+export function installDeckStepCues(doc, reveal) {
+  var targetDoc = doc || (typeof document !== 'undefined' ? document : null)
+  if (!targetDoc) return
+  if (typeof targetDoc.getElementById === 'function' && !targetDoc.getElementById('tlda-step-cue-style')) {
+    if (typeof targetDoc.createElement === 'function') {
+      var style = targetDoc.createElement('style')
+      style.id = 'tlda-step-cue-style'
+      style.textContent = STEP_CUE_CSS
+      var head = targetDoc.head || targetDoc.documentElement || targetDoc.body
+      if (head && typeof head.appendChild === 'function') head.appendChild(style)
+    }
+  }
+  var rev = reveal || (typeof window !== 'undefined' && window.Reveal) || (typeof Reveal !== 'undefined' ? Reveal : null)
+  initStepCues(targetDoc, rev)
+  if (rev && typeof rev.on === 'function' && !rev.__tldaStepCuesBound) {
+    rev.__tldaStepCuesBound = true
+    var sync = function () {
+      initStepCues(targetDoc, rev)
+    }
+    rev.on('ready', sync)
+    rev.on('slidechanged', sync)
+    rev.on('fragmentshown', sync)
+    rev.on('fragmenthidden', sync)
+  }
+}
+
+export const DECK_STEP_CUE_RUNTIME_JS = [
+  'var STEP_CUE_CSS = ' + JSON.stringify(STEP_CUE_CSS) + ';',
+  extractDeckSlideOutline.toString(),
+  enrichDeckExtentSlide.toString(),
+  findAssociatedFragment.toString(),
+  syncStepCues.toString(),
+  initStepCues.toString(),
+  installDeckStepCues.toString(),
+].join('\n')

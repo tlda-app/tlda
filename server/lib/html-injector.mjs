@@ -25,6 +25,7 @@ import { readSlideMarks } from '../../shared/slide-marks.mjs'
 import { deferLiveRUntilRun } from './live-r-on-demand.mjs'
 import { foldHiddenOnlySlides } from './slides-parser.mjs'
 import { lastBodyCloseIndex } from './html-body.mjs'
+import { DECK_STEP_CUE_RUNTIME_JS, SLIDE_STEP_CUE_STYLE } from './deck-step-cue.mjs'
 
 const FAULT_BEACON_SCRIPT = `
 <script>
@@ -3100,6 +3101,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     return false;
   }
 
+  /*__DECK_STEP_CUE_RUNTIME__*/
+
   function reportDeckExtent() {
     if (window.parent === window) return;
     var pages = deckPageElements();
@@ -3115,6 +3118,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var heading = el.querySelector('h1[data-source-line],h2[data-source-line]');
       if (heading && !heading.hasAttribute('data-source-file')) entry.sourceLine = Number(heading.getAttribute('data-source-line'));
       if (params.get('_tldaWriting') === '1' && walkthroughHeights[i]) entry.walkthroughHeight = walkthroughHeights[i];
+      enrichDeckExtentSlide(entry, el, i);
       return entry;
     });
     // The authored slide size travels with the extent so the parent can compute
@@ -3594,6 +3598,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 
     bindXrefHovers();
     bindSplitXrefNavigation();
+    installDeckStepCues(document, Reveal);
 
     // Legacy per-slide iframes lock to one slide. Deck-mode iframes keep the
     // whole Reveal instance alive and are driven by parent messages.
@@ -4489,13 +4494,20 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function() { setTimeout(init, 50); });
+    document.addEventListener('DOMContentLoaded', function() {
+      installDeckStepCues(document, typeof Reveal !== 'undefined' ? Reveal : null);
+      setTimeout(init, 50);
+    });
   } else {
-    setTimeout(init, 50);
+    setTimeout(function() {
+      installDeckStepCues(document, typeof Reveal !== 'undefined' ? Reveal : null);
+      init();
+    }, 50);
   }
 })();
 </script>
 `
+.replace('/*__DECK_STEP_CUE_RUNTIME__*/', () => DECK_STEP_CUE_RUNTIME_JS)
 
 /** Ties the standalone layout rules to the head script that drops them. */
 const STANDALONE_DECK_LAYOUT_STYLE_ID = 'tlda-standalone-deck-layout'
@@ -4632,7 +4644,7 @@ export function injectPublicationBridge(html) {
   if (hasDocumentBridge(source)) return html
   const slides = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(source)
   const head = publicationScript(FAULT_BEACON_SCRIPT, true)
-    + (slides ? SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + SLIDE_ASIDE_FLOW_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, true) : '')
+    + (slides ? SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + SLIDE_ASIDE_FLOW_STYLE + SLIDE_STEP_CUE_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, true) : '')
   const body = publicationScript(slides ? SLIDES_BRIDGE_SCRIPT : BRIDGE_SCRIPT, true)
   const headBlock = `<!--tlda-publication-head-->${head}<!--/tlda-publication-head-->`
   const bodyBlock = `<!--tlda-publication-body-->${body}<!--/tlda-publication-body-->`
@@ -4670,7 +4682,7 @@ export function injectSlidesBridge(html, { publication = false, deferLiveR = tru
   const headCloseMatch = /(<\/head>)(\s*<body\s)/i.exec(patched)
   if (headCloseMatch) {
     const headCloseIdx = headCloseMatch.index
-    patched = patched.slice(0, headCloseIdx) + publicationScript(FAULT_BEACON_SCRIPT, publication) + SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + SLIDE_ASIDE_FLOW_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, publication) + patched.slice(headCloseIdx)
+    patched = patched.slice(0, headCloseIdx) + publicationScript(FAULT_BEACON_SCRIPT, publication) + SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + SLIDE_ASIDE_FLOW_STYLE + SLIDE_STEP_CUE_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, publication) + patched.slice(headCloseIdx)
   }
   const bodyCloseIdx = patched.lastIndexOf('</body>')
   if (bodyCloseIdx !== -1) {

@@ -40,7 +40,7 @@ function scenario(writingInView = false) {
     setCurrentSlide: i => { current = i }, storeSlide() {}, deckPositionKey() {}, setFragmentInfo() {}, resetSlideFragmentsToStart() {},
     documentForFit, fitZoomForBox, slideCamera, DECK_FRAME_OUTSET: 12, fragmentState: new Map(), fragmentKeyForBox: () => 'k',
     getDeckSyncShapeId: () => null, getRole: () => 'viewer', broadcastSlideIndex() {},
-    slideIframe: () => ({ contentWindow: { postMessage() {} } }), keepDeckPresentation() {},
+    slideIframe: () => ({ contentWindow: { postMessage() {} } }), postSlideGoto() {}, postFragmentGoto() {}, keepDeckPresentation() {},
     spatialDeckStripInView: () => writingInView ? { shape: { id: 'deck-writing' } } : null,
     twoMarginViewBeforeSwitch: () => { calls.push({ capture: true }); return before },
     suppressFleetHudCameraTracking: () => calls.push({ suppress: true }),

@@ -1,11 +1,13 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { stopEventPropagation } from 'tldraw'
+import { buildDeckOutlineSlides, type DeckOutlineSlideInput } from './deckProtocol'
 
 /**
  * The deck clicker: previous slide, slide counter, previous fragment, advance
- * (fragments first) and next slide. One component for every surface a deck is
- * presented on -- testing's navigator and the Classroom front end -- so the
- * presenter finds the same controls in the same places on both.
+ * (fragments first), next slide, and the scrollable outline wheel under the
+ * forward cluster. One component for every surface a deck is presented on --
+ * testing's navigator and the Classroom front end -- so the presenter finds
+ * the same controls in the same places on both.
  *
  * Presentational only. The caller owns the deck state and what each press does.
  * The variables carry fallbacks because the Classroom entry does not load the
@@ -47,15 +49,25 @@ const edgeButton: CSSProperties = {
   paddingRight: 'max(12px, calc(env(safe-area-inset-right) + 12px))',
 }
 
-// Buttons stop pointer/touch propagation (the chrome convention --
-// RecognizeButton, DocumentPanel buttons): tldraw does not ignore button
-// targets, so without this an arrow tap under the pen tool would start a
-// pen mark. The container itself is pointer-events none.
+// Buttons and the outline wheel stop pointer/touch/wheel propagation (the
+// chrome convention -- RecognizeButton, DocumentPanel buttons): tldraw does not
+// ignore button targets, so without this an arrow tap or wheel scroll under the
+// pen tool would start a pen mark or pan the canvas.
 const swallow = {
   onPointerDown: stopEventPropagation,
   onPointerUp: stopEventPropagation,
   onTouchStart: stopEventPropagation,
   onTouchEnd: stopEventPropagation,
+}
+
+const swallowWheel = {
+  onPointerDown: stopEventPropagation,
+  onPointerMove: stopEventPropagation,
+  onPointerUp: stopEventPropagation,
+  onTouchStart: stopEventPropagation,
+  onTouchMove: stopEventPropagation,
+  onTouchEnd: stopEventPropagation,
+  onWheel: stopEventPropagation,
 }
 
 /** The clicker's glyphs, shared by the deck clicker, the pen wheel's holes and
@@ -89,18 +101,53 @@ function clickerState(currentSlide: number, totalSlides: number, fragment: { cur
   }
 }
 
-export function DeckNavControls({ currentSlide, totalSlides, fragment, onPrevSlide, onNextSlide, onAdvance, onPrevFragment, counterNote }: {
+export function DeckNavControls({
+  currentSlide,
+  totalSlides,
+  fragment,
+  slides,
+  onPrevSlide,
+  onNextSlide,
+  onAdvance,
+  onPrevFragment,
+  onSelectSlide,
+  onSelectFragment,
+  counterNote,
+}: {
   currentSlide: number
   totalSlides: number
   fragment: { current: number; total: number } | null
+  slides?: ReadonlyArray<DeckOutlineSlideInput | undefined>
   onPrevSlide: () => void
   onNextSlide: () => void
   onAdvance: () => void
   onPrevFragment: () => void
+  onSelectSlide?: (slideIndex: number) => void
+  onSelectFragment?: (slideIndex: number, step: number) => void
   /** Shown beside the slide counter, e.g. a slide-list disagreement. */
   counterNote?: ReactNode
 }) {
   const { hasPrevFragment, hasFragments, isFirst, isLastSlide, advanceDisabled } = clickerState(currentSlide, totalSlides, fragment)
+  const outlineSlides = buildDeckOutlineSlides(
+    totalSlides,
+    slides ?? [],
+    index => (index === currentSlide ? (fragment?.total ?? 0) : 0),
+  )
+  const wheelRef = useRef<HTMLDivElement>(null)
+  const activeFragmentStep = fragment?.current ?? 0
+
+  useLayoutEffect(() => {
+    const wheel = wheelRef.current
+    if (!wheel) return
+    const activeRow = wheel.querySelector<HTMLElement>('[data-active="true"]')
+    if (!activeRow) return
+    const nextTop = Math.max(0, activeRow.offsetTop - (wheel.clientHeight - activeRow.offsetHeight) / 2)
+    wheel.scrollTop = nextTop
+    if (typeof wheel.scrollTo === 'function') {
+      try { wheel.scrollTo({ top: nextTop, behavior: 'smooth' }) } catch { /* headless DOM */ }
+    }
+  }, [currentSlide, activeFragmentStep, totalSlides])
+
   return <>
     <button
       className="slides-nav-button slides-nav-button--prev"
@@ -116,12 +163,10 @@ export function DeckNavControls({ currentSlide, totalSlides, fragment, onPrevSli
       {currentSlide + 1} / {totalSlides}
       {counterNote}
     </span>
-    {/* The forward cluster reads as one control, Skip's "< 3/4 > >|": the
-        fragment count sits between its two arrows, and >| is close beside >.
-        > keeps a full finger target; >| is rare, so it is narrow on the >
-        side and its hit zone runs out to the screen edge instead. Slots are
-        reserved, so > does not move between slides with and without
-        fragments. */}
+    {/* The forward cluster keeps <, >, and >| in stable slots so > does not
+        move between slides with and without fragments. Beneath it sits the
+        scrollable outline wheel with a thumb (›) on the active slide or
+        fragment step. */}
     <div className="slides-nav-cluster">
       <button
         className="slides-nav-button slides-nav-button--prev-fragment"
@@ -133,9 +178,6 @@ export function DeckNavControls({ currentSlide, totalSlides, fragment, onPrevSli
       >
         <ChevronGlyph previous size={20} />
       </button>
-      <span className="slides-fragment-counter" style={{ visibility: hasFragments ? 'visible' : 'hidden' }}>
-        {fragment && hasFragments ? `${fragment.current} / ${fragment.total}` : '0 / 0'}
-      </span>
       <button
         className="slides-nav-button slides-nav-button--next"
         style={{ ...(advanceDisabled ? disabledBtnStyle : btnStyle), ...inCluster }}
@@ -156,6 +198,76 @@ export function DeckNavControls({ currentSlide, totalSlides, fragment, onPrevSli
       >
         <SlideJumpGlyph />
       </button>
+      {outlineSlides.length > 0 && (
+        <div
+          ref={wheelRef}
+          className="slides-outline-wheel"
+          data-testid="slides-outline-wheel"
+          role="navigation"
+          aria-label="Slide outline"
+          {...swallowWheel}
+        >
+          {outlineSlides.map(slide => {
+            const isCurrent = slide.index === currentSlide
+            const clampedStep = isCurrent
+              ? Math.max(0, Math.min(activeFragmentStep, slide.fragments.length))
+              : -1
+            const slideActive = isCurrent && clampedStep === 0
+            return (
+              <div key={slide.index} className="slides-outline-group" data-slide-group={slide.index}>
+                {slide.isSection && slide.index > 0 && (
+                  <div
+                    className="slides-outline-section-bar"
+                    role="separator"
+                    data-section-slide={slide.index}
+                  />
+                )}
+                <button
+                  type="button"
+                  className={`slides-outline-row slides-outline-row--slide${slideActive ? ' is-active' : ''}${isCurrent ? ' is-current-slide' : ''}${slide.isSection ? ' is-section' : ''}`}
+                  data-outline-kind="slide"
+                  data-slide-index={slide.index}
+                  data-depth="0"
+                  data-active={slideActive ? 'true' : 'false'}
+                  data-section={slide.isSection ? 'true' : undefined}
+                  aria-current={slideActive ? 'step' : isCurrent ? 'location' : undefined}
+                  onClick={() => onSelectSlide?.(slide.index)}
+                  {...swallow}
+                >
+                  <span className="slides-outline-thumb" aria-hidden="true">{slideActive ? '›' : ''}</span>
+                  <span className="slides-outline-label">{slide.title}</span>
+                </button>
+                {slide.fragments.map(frag => {
+                  const fragActive = isCurrent && clampedStep === frag.step
+                  const fragPast = isCurrent && clampedStep > frag.step
+                  const fragLabel = frag.title || `step ${frag.step}`
+                  return (
+                    <button
+                      type="button"
+                      key={frag.step}
+                      className={`slides-outline-row slides-outline-row--fragment${fragActive ? ' is-active' : ''}${fragPast ? ' is-past' : ''}`}
+                      data-outline-kind="fragment"
+                      data-slide-index={slide.index}
+                      data-fragment-step={frag.step}
+                      data-depth="1"
+                      data-active={fragActive ? 'true' : 'false'}
+                      aria-current={fragActive ? 'step' : undefined}
+                      onClick={() => {
+                        if (onSelectFragment) onSelectFragment(slide.index, frag.step)
+                        else onSelectSlide?.(slide.index)
+                      }}
+                      {...swallow}
+                    >
+                      <span className="slides-outline-thumb" aria-hidden="true">{fragActive ? '›' : ''}</span>
+                      <span className="slides-outline-label">{fragLabel}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )
+          })}
+        </div>
+      )}
     </div>
     <style>{DECK_NAV_CSS}</style>
   </>
@@ -205,9 +317,6 @@ export function GhostDeckClicker({ x, y, anchor, currentSlide, totalSlides, frag
       onClick={onPrevFragment} {...swallow} disabled={!hasPrevFragment} aria-label="Previous fragment">
       <ChevronGlyph previous size={20} />
     </button>
-    <span className="slides-fragment-counter" style={{ visibility: hasFragments ? 'visible' : 'hidden' }}>
-      {fragment && hasFragments ? `${fragment.current} / ${fragment.total}` : '0 / 0'}
-    </span>
     <button className="slides-nav-button slides-nav-button--next" data-ghost-anchor="advance"
       style={advanceDisabled ? ghostDisabled : ghostButton} onClick={onAdvance} {...swallow} disabled={advanceDisabled} aria-label="Advance">
       <ChevronGlyph />
@@ -221,11 +330,11 @@ export function GhostDeckClicker({ x, y, anchor, currentSlide, totalSlides, frag
 }
 
 const DECK_NAV_CSS = `
-  .slides-navigator button:active {
+  .slides-navigator .slides-nav-button:active {
     background: transparent !important;
     opacity: 0.7 !important;
   }
-  .slides-navigator button:hover {
+  .slides-navigator .slides-nav-button:hover {
     opacity: 0.6 !important;
   }
   /* Skip: "just text plz--no background. and place lower so it's under
@@ -256,13 +365,98 @@ const DECK_NAV_CSS = `
     align-items: center;
     pointer-events: none;
   }
-  .slides-fragment-counter {
-    white-space: nowrap;
-    font-size: 10px;
-    font-variant-numeric: tabular-nums;
-    color: var(--tl-color-text);
-    opacity: 0.14;
+  .slides-outline-wheel {
+    position: absolute;
+    top: 100%;
+    right: max(12px, calc(env(safe-area-inset-right) + 12px));
+    margin-top: 2px;
+    width: max-content;
+    max-width: 168px;
+    max-height: 108px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    pointer-events: auto;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 36px 0;
+    box-sizing: border-box;
+    mask-image: linear-gradient(to bottom, transparent, black 20%, black 80%, transparent);
+    -webkit-mask-image: linear-gradient(to bottom, transparent, black 20%, black 80%, transparent);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .slides-outline-wheel::-webkit-scrollbar {
+    display: none;
+  }
+  .slides-outline-group {
+    display: flex;
+    flex-direction: column;
+  }
+  .slides-outline-section-bar {
+    height: 1px;
+    margin: 4px 0 4px 10px;
+    background: currentColor;
+    opacity: 0.16;
     pointer-events: none;
+  }
+  .slides-outline-row {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    margin: 0;
+    padding: 1px 2px;
+    border: none;
+    background: transparent !important;
+    box-shadow: none;
+    color: var(--tl-color-text);
+    font-family: inherit;
+    font-size: 10.5px;
+    line-height: 15px;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+    opacity: 0.14;
+    transition: opacity 0.14s ease;
+    pointer-events: auto;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .slides-outline-row.is-active {
+    opacity: 0.28;
+    font-weight: 500;
+  }
+  .slides-outline-wheel:hover .slides-outline-row {
+    opacity: 0.26;
+  }
+  .slides-outline-wheel:hover .slides-outline-row.is-active {
+    opacity: 0.52;
+  }
+  .slides-outline-row:hover {
+    opacity: 0.72 !important;
+  }
+  .slides-outline-row:active {
+    opacity: 0.85 !important;
+  }
+  .slides-outline-thumb {
+    display: inline-block;
+    width: 10px;
+    flex: 0 0 10px;
+    text-align: center;
+    font-size: 11px;
+    line-height: 1;
+  }
+  .slides-outline-label {
+    display: inline-block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 148px;
+  }
+  .slides-outline-row--fragment .slides-outline-label {
+    padding-left: 10px;
+    font-size: 10px;
+    max-width: 138px;
   }
   .tl-theme__dark .slides-navigator {
     color: #e0e0e0 !important;

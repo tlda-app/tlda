@@ -1,0 +1,376 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { JSDOM } from 'jsdom'
+import {
+  DECK_STEP_CUE_RUNTIME_JS,
+  STEP_CUE_CSS,
+  enrichDeckExtentSlide,
+  extractDeckSlideOutline,
+  findAssociatedFragment,
+  initStepCues,
+  installDeckStepCues,
+  syncStepCues,
+} from './deck-step-cue.mjs'
+import { injectPublicationBridge, injectSlidesBridge } from './html-injector.mjs'
+
+function makeRevealStub() {
+  const listeners = new Map()
+  let nextCalls = 0
+  return {
+    get nextCalls() {
+      return nextCalls
+    },
+    next() {
+      nextCalls++
+    },
+    on(event, fn) {
+      if (!listeners.has(event)) listeners.set(event, [])
+      listeners.get(event).push(fn)
+    },
+    emit(event, payload = {}) {
+      for (const fn of listeners.get(event) || []) fn(payload)
+    },
+  }
+}
+
+test('explicit-only .step-cue renders subtle › when empty and › Label when explicit, never auto-filling from fragment or slide title', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body>
+    <div class="reveal"><div class="slides">
+      <section>
+        <h2>Estimator Properties</h2>
+        <p>First bullet<span class="step-cue"></span></p>
+        <div class="fragment" data-fragment-title="Simulation">First fragment content</div>
+        <p>Second bullet<span class="step-cue">Simulation</span></p>
+        <div class="fragment" data-fragment-title="Proof">Second fragment content</div>
+      </section>
+      <section>
+        <h2>Next Slide Title</h2>
+      </section>
+    </div></div>
+  </body></html>`)
+  const { document } = dom.window
+  const reveal = makeRevealStub()
+  installDeckStepCues(document, reveal)
+
+  const cues = document.querySelectorAll('.step-cue')
+  assert.equal(cues.length, 2)
+
+  // Empty []{.step-cue} stays bare '›' even though the next fragment has data-fragment-title="Simulation"
+  assert.equal(cues[0].textContent, '›')
+  assert.equal(cues[0].getAttribute('data-step-cue-explicit'), '')
+  const label0 = cues[0].querySelector('.step-cue-label')
+  assert.ok(label0, 'inner overflowing .step-cue-label span created')
+  assert.equal(label0.textContent, '›')
+
+  // Explicit [Simulation]{.step-cue} renders '› Simulation'
+  assert.equal(cues[1].textContent, '› Simulation')
+  assert.equal(cues[1].getAttribute('data-step-cue-explicit'), 'Simulation')
+  const label1 = cues[1].querySelector('.step-cue-label')
+  assert.ok(label1)
+  assert.equal(label1.textContent, '› Simulation')
+
+  // Re-running initStepCues is idempotent and does not double '›'
+  initStepCues(document, reveal)
+  assert.equal(cues[0].textContent, '›')
+  assert.equal(cues[1].textContent, '› Simulation')
+})
+
+test('zero-layout-width CSS anchors .step-cue at width: 0 with overflowing nowrap label and print hiding', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body>
+    <div class="reveal"><div class="slides">
+      <section>
+        <p>Line ending with cue<span class="step-cue">Simulation</span></p>
+        <div class="fragment">Frag</div>
+      </section>
+    </div></div>
+  </body></html>`)
+  const { document, getComputedStyle } = dom.window
+  installDeckStepCues(document, makeRevealStub())
+
+  const styleEl = document.getElementById('tlda-step-cue-style')
+  assert.ok(styleEl, 'injects #tlda-step-cue-style')
+  assert.equal(styleEl.textContent, STEP_CUE_CSS)
+
+  const cue = document.querySelector('.step-cue')
+  const label = cue.querySelector('.step-cue-label')
+  const cueStyle = getComputedStyle(cue)
+  const labelStyle = getComputedStyle(label)
+
+  assert.equal(cueStyle.display, 'inline-block')
+  assert.ok(cueStyle.width === '0px' || cueStyle.width === '0')
+  assert.ok(cueStyle.maxWidth === '0px' || cueStyle.maxWidth === '0')
+  assert.equal(cueStyle.overflow, 'visible')
+  assert.equal(cueStyle.whiteSpace, 'nowrap')
+  assert.equal(cueStyle.verticalAlign, 'baseline')
+
+  assert.equal(labelStyle.display, 'inline-block')
+  assert.equal(labelStyle.paddingLeft, '0.35em')
+  assert.equal(labelStyle.whiteSpace, 'nowrap')
+  assert.equal(labelStyle.pointerEvents, 'auto')
+
+  assert.match(STEP_CUE_CSS, /@media print[\s\S]*display:\s*none\s*!important/)
+  assert.match(STEP_CUE_CSS, /\.print-pdf\s+\.step-cue[\s\S]*display:\s*none\s*!important/)
+})
+
+test('clicking .step-cue or its inner label calls Reveal.next() and stops propagation; satisfied cues ignore clicks', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body>
+    <div class="reveal"><div class="slides">
+      <section id="slide-1">
+        <p id="parent-p">Text<span class="step-cue">Simulation</span></p>
+        <div class="fragment" id="frag-1">Hidden step</div>
+        <p>End of slide<span class="step-cue" id="slide-end-cue"></span></p>
+      </section>
+    </div></div>
+  </body></html>`)
+  const { document, MouseEvent } = dom.window
+  const reveal = makeRevealStub()
+  installDeckStepCues(document, reveal)
+
+  let parentClicks = 0
+  document.getElementById('parent-p').addEventListener('click', () => {
+    parentClicks++
+  })
+
+  const cue = document.querySelector('.step-cue')
+  const label = cue.querySelector('.step-cue-label')
+  const frag1 = document.getElementById('frag-1')
+  const endCue = document.getElementById('slide-end-cue')
+
+  assert.equal(findAssociatedFragment(cue), frag1)
+  assert.equal(findAssociatedFragment(endCue), null, 'cue with no following fragment on slide has null associated fragment')
+
+  // Click inner overflowing label -> calls Reveal.next() and stops propagation to #parent-p
+  label.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  assert.equal(reveal.nextCalls, 1)
+  assert.equal(parentClicks, 0, 'click propagation stopped at .step-cue')
+
+  // Simulate fragment becoming visible -> cue becomes satisfied
+  frag1.classList.add('visible')
+  reveal.emit('fragmentshown')
+  assert.equal(cue.getAttribute('data-cue-satisfied'), 'true')
+  assert.equal(endCue.getAttribute('data-cue-satisfied'), null, 'next-slide cue without following fragment stays visible')
+
+  const satisfiedStyle = dom.window.getComputedStyle(cue)
+  assert.equal(satisfiedStyle.opacity, '0')
+  assert.equal(satisfiedStyle.pointerEvents, 'none')
+
+  // Clicking a satisfied cue does not advance Reveal
+  label.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  assert.equal(reveal.nextCalls, 1)
+
+  // Stepping back (fragmenthidden) restores the cue
+  frag1.classList.remove('visible')
+  reveal.emit('fragmenthidden')
+  assert.equal(cue.getAttribute('data-cue-satisfied'), null)
+  label.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  assert.equal(reveal.nextCalls, 2)
+})
+
+test('a .step-cue nested inside a .fragment pairs with the NEXT .fragment in document order, not its own container', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body>
+    <section>
+      <div class="fragment" id="f1">Step 1 <span class="step-cue" id="cue-in-f1">Step 2</span></div>
+      <div class="fragment" id="f2">Step 2 body</div>
+    </section>
+  </body></html>`)
+  const { document } = dom.window
+  const reveal = makeRevealStub()
+  installDeckStepCues(document, reveal)
+
+  const cue = document.getElementById('cue-in-f1')
+  const f1 = document.getElementById('f1')
+  const f2 = document.getElementById('f2')
+
+  assert.equal(findAssociatedFragment(cue), f2)
+  f1.classList.add('visible')
+  syncStepCues(document)
+  assert.equal(cue.getAttribute('data-cue-satisfied'), null, 'still visible when f1 is shown and f2 is not yet shown')
+
+  f2.classList.add('visible')
+  syncStepCues(document)
+  assert.equal(cue.getAttribute('data-cue-satisfied'), 'true', 'satisfied once f2 is shown')
+})
+
+test('extractDeckSlideOutline extracts clean title, section-divider flag, and grouped fragment steps', () => {
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <section id="title-slide" class="quarto-title-block center">
+      <h1>Course Title <span class="step-cue">Skip</span></h1>
+    </section>
+    <section id="sec-intro" class="title-slide slide level1 center">
+      <h1>1. Identification <span class="katex"><span class="katex-mathml">X_i</span><span class="katex-html">X_i</span></span></h1>
+    </section>
+    <section id="slide-sim" class="slide level2">
+      <h2>Monte Carlo   Study <span class="step-cue">Simulation</span> <mjx-assistive-mml>hidden math</mjx-assistive-mml></h2>
+      <div class="fragment" data-fragment-index="0" data-fragment-title="Setup">Part A</div>
+      <div class="fragment" data-fragment-index="0">Part B same step</div>
+      <div class="fragment" fragment-title="Simulation">Unindexed step 2</div>
+      <div class="fragment">Unindexed untitled step 3</div>
+    </section>
+    <section id="slide-titleless" class="slide level2">
+      <p>No heading on this slide</p>
+    </section>
+  </body></html>`)
+  const { document } = dom.window
+  const sections = document.querySelectorAll('section')
+
+  // Slide 0: deck title slide (index 0 -> isSection MUST be false even with h1)
+  const s0 = extractDeckSlideOutline(sections[0], 0)
+  assert.deepEqual(s0, {
+    title: 'Course Title',
+    isSection: false,
+    fragments: [],
+  })
+
+  // Slide 1: # section divider (index > 0, .title-slide and h1 without h2 -> isSection: true, strips .katex-mathml)
+  const s1 = extractDeckSlideOutline(sections[1], 1)
+  assert.deepEqual(s1, {
+    title: '1. Identification X_i',
+    isSection: true,
+    fragments: [],
+  })
+
+  // Slide 2: regular h2 slide with grouped fragments
+  const entry2 = enrichDeckExtentSlide({ index: 2, indexh: 1, indexv: 1 }, sections[2], 2)
+  assert.equal(entry2.title, 'Monte Carlo Study')
+  assert.equal(entry2.isSection, false)
+  assert.deepEqual(entry2.fragments, [
+    { step: 1, title: 'Setup' },
+    { step: 2, title: 'Simulation' },
+    { step: 3, title: null },
+  ])
+
+  // Slide 3: titleless slide
+  const s3 = extractDeckSlideOutline(sections[3], 3)
+  assert.deepEqual(s3, {
+    title: '',
+    isSection: false,
+    fragments: [],
+  })
+})
+
+test('DECK_STEP_CUE_RUNTIME_JS executes cleanly in a browser VM context', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body>
+    <section><h2>VM Slide<span class="step-cue">Next</span></h2><div class="fragment" data-fragment-title="Plot">P</div></section>
+  </body></html>`)
+  const reveal = makeRevealStub()
+  const context = {
+    window: dom.window,
+    document: dom.window.document,
+    Reveal: reveal,
+  }
+  runInNewContext(DECK_STEP_CUE_RUNTIME_JS, context)
+  context.installDeckStepCues(dom.window.document, reveal)
+
+  const slide = dom.window.document.querySelector('section')
+  const outline = JSON.parse(JSON.stringify(context.extractDeckSlideOutline(slide, 0)))
+  assert.equal(outline.title, 'VM Slide')
+  assert.deepEqual(outline.fragments, [{ step: 1, title: 'Plot' }])
+
+  const cue = dom.window.document.querySelector('.step-cue')
+  assert.equal(cue.textContent, '› Next')
+  dom.window.close()
+})
+
+test('injectSlidesBridge and injectPublicationBridge wire step-cue head CSS, installDeckStepCues, and enrichDeckExtentSlide end-to-end', async () => {
+  const sampleHtml = `<!doctype html><html><head><title>Deck</title></head><body class="reveal-viewport">
+    <div class="reveal"><div class="slides">
+      <div class="scroll-page"><section class="slide present" id="title-slide"><h1>Deck Title</h1></section></div>
+      <div class="scroll-page"><section class="slide title-slide" id="sec-1"><h1>1. Section</h1></section></div>
+      <div class="scroll-page"><section class="slide" id="slide-2">
+        <h2>Slide Title<span class="step-cue"></span></h2>
+        <p>Lead-in line<span class="step-cue">Simulation</span></p>
+        <div class="fragment" data-fragment-title="Simulation">Simulated results</div>
+      </section></div>
+    </div></div>
+  </body></html>`
+
+  const bridged = injectSlidesBridge(sampleHtml)
+  const pubBridged = injectPublicationBridge(sampleHtml)
+  assert.match(bridged, /<style id="tlda-deck-step-cue-css">/)
+  assert.match(pubBridged, /<style id="tlda-deck-step-cue-css">/)
+  assert.match(bridged, /enrichDeckExtentSlide\(entry, el, i\)/)
+  assert.match(bridged, /installDeckStepCues\(document, Reveal\)/)
+
+  const dom = new JSDOM(bridged, {
+    url: 'https://tlda.test/docs/demo/deck.html?_tldaDeck=1&_tldaShape=shape:deck-e2e',
+    runScripts: 'dangerously',
+  })
+  try {
+    const { window } = dom
+    const { document } = window
+    const posted = []
+    Object.defineProperty(window, 'parent', {
+      configurable: true,
+      value: { postMessage: msg => posted.push(msg) },
+    })
+
+    const s0 = document.getElementById('title-slide')
+    const s1 = document.getElementById('sec-1')
+    const s2 = document.getElementById('slide-2')
+    const revealListeners = new Map()
+    let nextCount = 0
+    window.Reveal = {
+      isReady: () => true,
+      isScrollView: () => true,
+      setCurrentScrollPage: () => {},
+      configure: () => {},
+      on(ev, fn) {
+        if (!revealListeners.has(ev)) revealListeners.set(ev, [])
+        revealListeners.get(ev).push(fn)
+      },
+      next() {
+        nextCount++
+      },
+      getCurrentSlide: () => s2,
+      getSlides: () => [s0, s1, s2],
+      getIndices: slide => {
+        if (slide === s0) return { h: 0, v: 0, f: -1 }
+        if (slide === s1) return { h: 1, v: 0, f: -1 }
+        return { h: 1, v: 1, f: -1 }
+      },
+      getSlide: (h, v) => (h === 0 ? s0 : v === 1 ? s2 : s1),
+      loadSlide: () => {},
+      slide: () => {},
+      navigateFragment: () => {},
+      availableFragments: () => ({ prev: false, next: true }),
+      getConfig: () => ({ view: 'scroll', width: 960, height: 700 }),
+      getScale: () => 1,
+    }
+
+    await new Promise(resolve => setTimeout(resolve, 80))
+
+    // Verify .step-cue spans were decorated by installDeckStepCues
+    const cues = document.querySelectorAll('.step-cue')
+    assert.equal(cues.length, 2)
+    assert.equal(cues[0].textContent, '›')
+    assert.equal(cues[1].textContent, '› Simulation')
+
+    // Verify clicking cue calls Reveal.next()
+    cues[1].dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }))
+    assert.equal(nextCount, 1)
+
+    // Verify fragmentshown satisfies the associated cues
+    const frag = s2.querySelector('.fragment')
+    frag.classList.add('visible')
+    for (const fn of revealListeners.get('fragmentshown') || []) fn({ fragment: frag })
+    assert.equal(cues[0].getAttribute('data-cue-satisfied'), 'true')
+    assert.equal(cues[1].getAttribute('data-cue-satisfied'), 'true')
+
+    // Verify tlda-deck-extent includes enriched outline metadata
+    const extent = posted.find(m => m && m.type === 'tlda-deck-extent')
+    assert.ok(extent, 'tlda-deck-extent was posted by injected SLIDES_BRIDGE_SCRIPT')
+    const slides = JSON.parse(JSON.stringify(extent.slides))
+    assert.equal(slides.length, 3)
+    assert.deepEqual(
+      slides.map(s => ({ title: s.title, isSection: s.isSection, fragments: s.fragments })),
+      [
+        { title: 'Deck Title', isSection: false, fragments: [] },
+        { title: '1. Section', isSection: true, fragments: [] },
+        { title: 'Slide Title', isSection: false, fragments: [{ step: 1, title: 'Simulation' }] },
+      ],
+    )
+  } finally {
+    dom.window.close()
+  }
+})
