@@ -1,0 +1,120 @@
+## Placeholder 0
+
+- Placeholder.
+
+## Placeholder 1
+
+- Placeholder.
+
+## Placeholder 2
+
+- Placeholder.
+
+## Placeholder 3
+
+- Placeholder.
+
+## Placeholder 4
+
+- Placeholder.
+
+## Step 1a. Individual-Level Prediction
+
+:::: {.free-zoom}
+::: {.panel-tabset }
+
+###
+```{r}
+social.pressure.plot
+```
+
+###
+```{r}
+social.pressure.plot
+```
+
+:::
+::::
+
+- Let's start small. Let's try to predict turnout for one person at a time.
+- We get out our list of voters aged 25-35 and look at the first two.
+
+
+ Name | Age | Voted 2002 | Voted 2006 | if sent letter
+------|-----|------------|------------|------------------------
+ Rush Hoogendyk | 27  | `r triangle` Yes | No  | ?
+ Mitt DeVos     | 31  | `r circle`   No   | No  | ?
+
+
+```{r}
+mitt.votes = pop$voted[pop$treatment==' Neighbors' & pop$age==31 & pop$p2002=='no'] == 'Yes'
+rush.votes = pop$voted[pop$treatment==' Neighbors' & pop$age==27 & pop$p2002=='yes'] == 'Yes'
+al.votes = pop$voted[pop$treatment==' Neighbors' & pop$age==34 & pop$p2002=='yes'] == 'Yes'
+
+dpop = pop[j.plot,]
+dmitt.votes = dpop$voted[dpop$treatment==' Neighbors' & dpop$age==31 & dpop$p2002=='no'] == 'Yes'
+drush.votes = dpop$voted[dpop$treatment==' Neighbors' & dpop$age==27 & dpop$p2002=='yes'] == 'Yes'
+```
+
+::: {.panel-tabset}
+### A Question
+
+- How do you think Rush and Mitt would have voted if they'd gotten the [neighbors letter]{.groupb}? Use the plot.
+- *Hint*. What information do you have to help you guess?
+
+### An Answer Or Two
+
+- My guess is that neither would have voted. Letter or no, very few people did.
+- To be more precise, let's take a look the [people who got the letter]{.groupb} features matching Rush and Mitt.
+  - Rush-types are [`r triangle`s]{.groupb} in the x=27 column.
+   `r sum(rush.votes)`/`r length(rush.votes)` voted. `r percent(mean(rush.votes))`.
+  - Mitt-types are [`r circle`s]{.groupb} in the x=31 column.
+    `r sum(mitt.votes)`/`r length(mitt.votes)` voted. `r percent(mean(mitt.votes))`.
+- Looking at rates within-group, which seems better, doesn't change our conclusion: They probably didn't.
+- Note the percentages above are based all data from the experiment, not just the dots shown. Using only those ...
+  - `r sum(drush.votes)`/`r length(drush.votes)` (`r percent(mean(drush.votes))`) *displayed* Rush-types voted.
+  - `r sum(dmitt.votes)`/`r length(dmitt.votes)` (`r percent(mean(dmitt.votes))`), *displayed* Mitt-types voted.
+:::
+
+
+## Placeholder 6
+
+- Placeholder.
+
+## Placeholder 7
+
+- Placeholder.
+
+## Step 3. Causality
+
+
+```{r}
+annotated.social.pressure.plot
+```
+
+- Now let's come back to the issue we put aside.
+- We've been talking as if we'd mailed the letter to every voter in Michigan.
+- And we were using a [random sample]{.groupb} of them to make our predictions.
+- That's not what happened. GGL didn't even mail the letter to every voter selected for their experiment.
+- What they did was ...
+
+  1. They randomly selected 180,000 households to include in their experiment.
+  2. They randomly assigned each of these households one of five letters.
+
+- Does the sample of [`r circle`]{.groupb}s we got *look like* one we'd get if we'd mailed the letter to everyone?
+- Is it similar enough that we can get away with *pretending that it is*? Let's talk about it.
+- On Friday, we're going to start using some math to think about sampling. We'll get some answers then.
+
+# The Syllabus
+
+[qtm285-1.github.io](https://qtm285-1.github.io)
+
+# Letters
+
+##
+
+![](figs/gerber-green-larimer-civic-duty.png){#fig-civic-duty-letter}
+
+##
+
+![](figs/gerber-green-larimer-public-record.png){#fig-public-record-letter}

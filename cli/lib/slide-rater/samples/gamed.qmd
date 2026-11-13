@@ -1,0 +1,15 @@
+---
+title: "Sampling and inference (linter-gamed, synthetic)"
+format: revealjs
+---
+
+## Sampling and inference
+
+- The sample mean varies from sample to sample because each new sample draws <br> different units from the population and so the mean moves around a bit every time you take another sample from the same population.
+- A short bullet, to show the rest of the slide is fine.
+
+---
+
+## Randomization
+
+- Randomization breaks the link <br> between treatment and background in a way that looks tidy on the slide but hides the fact that the sentence was too long to fit on one line.

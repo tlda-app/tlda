@@ -1,0 +1,243 @@
+#!/usr/bin/env node
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { checkSlideGeometry } from '../cli/lib/slide-geometry-check.mjs'
+import { DEFAULT_GRAMMAR_PATH, retrainGrammar, scoreQmdDeck } from '../cli/lib/slide-pcfg.mjs'
+
+const __filename = fileURLToPath(import.meta.url)
+
+function printUsage(stream = process.stdout) {
+  stream.write(
+    [
+      'Usage: node bin/tlda-slide-check.mjs <deck.qmd | deck.html | url> [options]',
+      '',
+      'Options:',
+      '  --html <built.html|url>   Rendered Reveal HTML file or URL to measure alongside a .qmd deck',
+      '  --qmd <deck.qmd>          Source .qmd file to score alongside a rendered .html target',
+      '  --slide <N|N-M|N,M>       Check only specific 1-based slide index(es)',
+      '  --annotations <json>      Pre-measured block annotations/measurements JSON for PCFG scoring',
+      '  --measurements <json>     Alias for --annotations <json>',
+      '  --grammar <json>          Path to PCFG grammar.json (default: cli/lib/slide-rater/grammar.json)',
+      '  --retrain                 Retrain grammar.json on the target .qmd deck',
+      '  --json                    Emit machine-readable JSON report',
+      '  -h, --help                Show this help text',
+      '',
+    ].join('\n'),
+  )
+}
+
+export function parseSlideCheckArgs(argv) {
+  const opts = {
+    target: null,
+    html: null,
+    qmd: null,
+    slide: null,
+    annotations: null,
+    grammar: DEFAULT_GRAMMAR_PATH,
+    retrain: false,
+    json: false,
+    help: false,
+  }
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '-h' || arg === '--help') {
+      opts.help = true
+    } else if (arg === '--json') {
+      opts.json = true
+    } else if (arg === '--retrain') {
+      opts.retrain = true
+    } else if (arg === '--html') {
+      opts.html = argv[++i] ?? null
+    } else if (arg.startsWith('--html=')) {
+      opts.html = arg.slice('--html='.length)
+    } else if (arg === '--qmd') {
+      opts.qmd = argv[++i] ?? null
+    } else if (arg.startsWith('--qmd=')) {
+      opts.qmd = arg.slice('--qmd='.length)
+    } else if (arg === '--slide' || arg === '--slides') {
+      opts.slide = argv[++i] ?? null
+    } else if (arg.startsWith('--slide=')) {
+      opts.slide = arg.slice('--slide='.length)
+    } else if (arg === '--annotations' || arg === '--measurements') {
+      opts.annotations = argv[++i] ?? null
+    } else if (arg.startsWith('--annotations=')) {
+      opts.annotations = arg.slice('--annotations='.length)
+    } else if (arg.startsWith('--measurements=')) {
+      opts.annotations = arg.slice('--measurements='.length)
+    } else if (arg === '--grammar') {
+      opts.grammar = argv[++i] ?? DEFAULT_GRAMMAR_PATH
+    } else if (arg.startsWith('--grammar=')) {
+      opts.grammar = arg.slice('--grammar='.length)
+    } else if (!arg.startsWith('-') && !opts.target) {
+      opts.target = arg
+    } else {
+      throw new Error(`Unknown or unexpected argument: ${arg}`)
+    }
+  }
+  return opts
+}
+
+function isUrl(target) {
+  return /^https?:\/\//i.test(String(target || ''))
+}
+
+function isQmdTarget(target) {
+  return !isUrl(target) && /\.qmd$/i.test(String(target || ''))
+}
+
+export async function runSlideCheck(rawOptions = {}) {
+  const opts = {
+    grammar: DEFAULT_GRAMMAR_PATH,
+    retrain: false,
+    json: false,
+    ...rawOptions,
+  }
+
+  if (!opts.target && !opts.qmd && !opts.html) {
+    throw new Error('runSlideCheck requires a target (<deck.qmd | deck.html | url>)')
+  }
+
+  const qmdTarget = opts.qmd || (isQmdTarget(opts.target) ? opts.target : null)
+  const htmlTarget = opts.html || (!isQmdTarget(opts.target) ? opts.target : null)
+
+  let retrainResult = null
+  if (opts.retrain) {
+    if (!qmdTarget) {
+      throw new Error('--retrain requires a .qmd deck target')
+    }
+    retrainResult = retrainGrammar({
+      qmdPath: qmdTarget,
+      measurementsPath: typeof opts.annotations === 'string' ? opts.annotations : null,
+      outPath: opts.grammar || DEFAULT_GRAMMAR_PATH,
+    })
+  }
+
+  let geometryResult = null
+  if (htmlTarget) {
+    geometryResult = await checkSlideGeometry(htmlTarget, {
+      slides: opts.slide,
+    })
+  }
+
+  let pcfgResult = null
+  if (qmdTarget) {
+    const measurements = opts.annotations || (geometryResult ? geometryResult.raterMeasurements : null)
+    pcfgResult = scoreQmdDeck(qmdTarget, {
+      measurements,
+      grammarPath: opts.grammar || DEFAULT_GRAMMAR_PATH,
+      slides: opts.slide,
+    })
+  }
+
+  // Merge issues across PCFG/source and rendered geometry, avoiding duplicate
+  // wrap/crossref entries when both run on the same slide.
+  const combinedIssues = []
+  if (geometryResult) {
+    for (const issue of geometryResult.issues) {
+      combinedIssues.push({
+        source: 'geometry',
+        ...issue,
+      })
+    }
+  }
+  if (pcfgResult) {
+    const geometryRuleKeys = new Set(
+      (geometryResult?.issues || []).map(i => `${i.slideIndex}::${i.rule}`),
+    )
+    for (const issue of pcfgResult.issues) {
+      if (
+        geometryResult &&
+        ['title-wrap', 'body-wrap', 'broken-crossref'].includes(issue.rule) &&
+        geometryRuleKeys.has(`${issue.slideIndex}::${issue.rule}`)
+      ) {
+        continue
+      }
+      combinedIssues.push({
+        source: 'pcfg',
+        ...issue,
+      })
+    }
+  }
+
+  combinedIssues.sort((a, b) => (a.slideIndex || 0) - (b.slideIndex || 0))
+  const forbiddenCount = combinedIssues.filter(i => i.severity === 'forbidden').length
+  const discouragedCount = combinedIssues.filter(i => i.severity === 'discouraged').length
+
+  return {
+    ok: forbiddenCount === 0,
+    observedAt: new Date().toISOString(),
+    target: opts.target || qmdTarget || htmlTarget,
+    qmdTarget: qmdTarget ? path.resolve(qmdTarget) : null,
+    htmlTarget: htmlTarget ? (isUrl(htmlTarget) ? htmlTarget : path.resolve(htmlTarget)) : null,
+    summary: {
+      totalIssues: combinedIssues.length,
+      forbiddenCount,
+      discouragedCount,
+      meanLogProbPerBullet: pcfgResult?.meanLogProbPerBullet ?? null,
+    },
+    retrain: retrainResult,
+    pcfg: pcfgResult,
+    geometry: geometryResult,
+    issues: combinedIssues,
+  }
+}
+
+export function formatSlideCheckReport(result) {
+  const lines = [
+    `tlda-slide-check: ${result.ok ? 'PASS' : 'FAIL'} (${result.summary.forbiddenCount} forbidden, ${result.summary.discouragedCount} discouraged${result.summary.meanLogProbPerBullet != null ? `, mean logprob/bullet: ${result.summary.meanLogProbPerBullet}` : ''})`,
+    `Observed at: ${result.observedAt}`,
+  ]
+  if (result.qmdTarget) {
+    lines.push(`Source (.qmd): ${result.qmdTarget} (${result.pcfg?.checkedSlides.length ?? 0}/${result.pcfg?.totalSlides ?? 0} slides checked)`)
+  }
+  if (result.htmlTarget) {
+    lines.push(`Rendered (.html): ${result.htmlTarget} (${result.geometry?.checkedSlides.length ?? 0}/${result.geometry?.totalSlides ?? 0} slides measured)`)
+  }
+  if (result.retrain) {
+    lines.push(`Retrained grammar: ${result.retrain.grammar_out} (${result.retrain.n_slides} slides, ${result.retrain.n_bullets} bullets)`)
+  }
+  if (result.issues.length > 0) {
+    lines.push('', 'Diagnostics:')
+    for (const issue of result.issues) {
+      lines.push(`- ${issue.message}`)
+    }
+  } else {
+    lines.push('', 'No forbidden or discouraged slide diagnostics detected.')
+  }
+  return lines.join('\n')
+}
+
+async function main() {
+  let opts
+  try {
+    opts = parseSlideCheckArgs(process.argv.slice(2))
+  } catch (err) {
+    process.stderr.write(`Error: ${err.message}\n\n`)
+    printUsage(process.stderr)
+    process.exit(2)
+  }
+
+  if (opts.help || (!opts.target && !opts.qmd && !opts.html)) {
+    printUsage(opts.help ? process.stdout : process.stderr)
+    process.exit(opts.help ? 0 : 2)
+  }
+
+  try {
+    const result = await runSlideCheck(opts)
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
+    } else {
+      process.stdout.write(`${formatSlideCheckReport(result)}\n`)
+    }
+    process.exit(result.ok ? 0 : 1)
+  } catch (err) {
+    process.stderr.write(`tlda-slide-check failed at ${new Date().toISOString()}: ${err.stack || err.message}\n`)
+    process.exit(2)
+  }
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename)) {
+  main()
+}

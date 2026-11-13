@@ -1,0 +1,27 @@
+---
+title: "Sampling and inference (agent-style, synthetic)"
+format: revealjs
+---
+
+## Sampling and inference
+
+- The sample mean varies from sample to sample because each new sample draws different units from the population and so the mean moves around a bit every time you take another sample from the same population.
+  - A deeper point about variation that also runs on and on and on without ever quite stopping to let the presenter breathe at all.
+    - Even deeper nesting that David never uses in his own decks at all.
+
+![sampling distribution](figs/sampling.png)
+
+---
+
+## Randomization
+
+- Randomization is important because it ensures that the treatment and control groups are comparable on average across all of the background characteristics that we can observe and also the ones that we cannot observe in the data.
+- The causal effect is the difference in means.
+
+---
+
+## Conditioning
+
+- Conditioning on age changes the comparison in ways that are subtle and hard to keep straight because the groups being compared are no longer the same groups that you started with before conditioning.
+
+$$ \hat{\tau} = \bar{Y}(1) - \bar{Y}(0) $$

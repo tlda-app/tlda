@@ -1,0 +1,58 @@
+---
+title: "Sampling and randomization (David-style, synthetic)"
+format: revealjs
+---
+
+## Sampling
+
+![sampling distribution](figs/sampling.png)
+
+- The sample mean varies from sample to sample.
+- It centers on the population mean.
+  - ... and its spread shrinks as n grows.
+- A bigger sample gives a tighter picture.
+
+---
+
+## Randomization and causality
+
+- Randomization breaks the link between treatment and background.
+- The difference in means estimates the causal effect.
+
+::: {.center}
+$$ \hat{\tau} = \bar{Y}(1) - \bar{Y}(0) $$
+:::
+
+---
+
+## Conditioning I
+
+- Conditioning changes the question. It changes the comparison. It changes the answer.
+- Age enters only as a household covariate.
+  - ... not as the donor example from last year.
+
+---
+
+## Combining sampling and randomization
+
+![combined design](figs/combined.png)
+
+- Sampling gives the population. Randomization gives the comparison.
+  - ... together they give a causal claim about the population.
+- Each step stays short enough to say aloud.
+
+---
+
+## Potential outcomes
+
+- Potential outcomes name the two worlds.
+  - ... one where the unit is treated.
+  - ... one where it is not.
+- We observe only one world per unit.
+
+---
+
+## Wrap-up
+
+- Short bullets carry the talk.
+- The picture does the showing.

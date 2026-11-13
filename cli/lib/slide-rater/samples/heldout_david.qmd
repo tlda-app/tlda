@@ -1,0 +1,25 @@
+---
+title: "Combining sampling and randomization (held-out David-style, synthetic)"
+format: revealjs
+---
+
+## Combining sampling and randomization
+
+![combined design](figs/combined.png)
+
+- Sampling gives the population.
+- Randomization gives the comparison.
+  - ... together they answer a causal question.
+- Each claim stays short enough to say.
+
+---
+
+## Conditioning II
+
+- Conditioning narrows the population.
+- The comparison stays within the group.
+  - ... so the effect is read inside that group.
+
+::: {.center}
+$$ E[Y \mid X] $$
+:::
