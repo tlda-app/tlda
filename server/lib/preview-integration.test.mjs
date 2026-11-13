@@ -8,9 +8,9 @@ import { fileURLToPath } from 'node:url'
 import express from 'express'
 import { referenceArtifactOnBranch, retainArtifact } from './build-artifacts.mjs'
 import { linkBook } from './book-link.mjs'
-import { assembleStaticHalf, integrationItems, preparePreviewIntegration, readIntegrationArtifact, refreshPreviewFromIntegration, runPreviewIntegration } from './preview-integration.mjs'
+import { assembleStaticHalf, instrumentStaticHalfOffLoop, integrationItems, preparePreviewIntegration, readIntegrationArtifact, refreshPreviewFromIntegration, runPreviewIntegration } from './preview-integration.mjs'
 import { createPreviewCopyReceiver } from '../routes/preview-copy.mjs'
-import { injectBridge } from './html-injector.mjs'
+import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
 import { previewManifest } from './publish-copy.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -601,6 +601,77 @@ test('cumulative static assembly preserves issued bytes and page metadata before
   assert(result.toc.some(entry => entry.title === 'Issued' && entry.page === 1))
   assert.equal(readFileSync(join(previous, issued.file), 'utf8'), issuedBytes)
   await assert.rejects(assembleStaticHalf({ linkedBookDir: linked, courseDir, staticDir: previous, previousStaticDir: previous }), /separate previous and staging/)
+})
+
+test('child-process HTML pass produces identical page-info.json, toc.json, bridged HTML, missing-link logs, and walkthrough refusal', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-preview-html-worker-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const linked = join(root, 'linked')
+  const courseDir = join(root, 'course')
+  const out = join(root, 'static')
+  mkdirSync(courseDir, { recursive: true })
+  fixtureCourse(courseDir)
+
+  const chapterRaw = '<html><head><title>Alpha</title></head><body><h1 id="alpha">Alpha Heading</h1><section id="sec-1"><h2>Sub 1</h2></section></body></html>'
+  const slidesRaw = '<html><head><title>Deck</title></head><body><div class="reveal"><div class="slides"><section id="slide-1"><h1>Deck Heading</h1></section></div></div></body></html>'
+  mkdirSync(join(linked, 'chapters'), { recursive: true })
+  mkdirSync(join(linked, 'decks'), { recursive: true })
+  writeFileSync(join(linked, 'index.html'), LANDING)
+  writeFileSync(join(linked, 'chapters', 'a.html'), chapterRaw)
+  writeFileSync(join(linked, 'decks', 'd.html'), slidesRaw)
+  writeFileSync(join(linked, 'page-info.json'), JSON.stringify([
+    { file: 'index.html', width: 1041, height: 1000, title: 'Old Index', build: { buildId: 'idx-1' } },
+    { file: 'chapters/a.html', width: 1041, height: 1000, title: '', source: { file: 'chapters/a.qmd' }, build: { buildId: 'a-1' } },
+    { file: 'decks/d.html', width: 1041, height: 1000, title: '', variant: 'slides', source: { file: 'decks/d.qmd' }, build: { buildId: 'd-1' } },
+  ]))
+
+  const logs = []
+  const result = await assembleStaticHalf({
+    linkedBookDir: linked,
+    courseDir,
+    assets: ['homework/handouts/sample-handout.zip', 'homework/handouts/missing-handout.zip'],
+    staticDir: out,
+    log: line => logs.push(line),
+  })
+
+  // Verify child-process execution happens in a distinct OS process
+  const workerRun = await instrumentStaticHalfOffLoop({
+    staticDir: out,
+    selectedPages: [],
+    pages: result.pages,
+  })
+  assert.equal(typeof workerRun.workerPid, 'number')
+  assert.notEqual(workerRun.workerPid, process.pid, 'HTML pass runs in a child OS process, not unified-server')
+
+  // Verify bridged HTML for landing, chapter, and slides
+  assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), injectBridge(LANDING, '', '', { publication: true }))
+  assert.equal(readFileSync(join(out, 'book', 'chapters', 'a.html'), 'utf8'), injectBridge(chapterRaw, '', '', { publication: true }))
+  assert.equal(readFileSync(join(out, 'book', 'decks', 'd.html'), 'utf8'), injectSlidesBridge(slidesRaw, { publication: true }))
+
+  // Verify page-info.json and toc.json written by worker match returned structures
+  assert.deepEqual(JSON.parse(readFileSync(join(out, 'page-info.json'), 'utf8')), JSON.parse(JSON.stringify(result.pages)))
+  assert.deepEqual(JSON.parse(readFileSync(join(out, 'toc.json'), 'utf8')), result.toc)
+  assert.ok(result.toc.some(row => row.title === 'Alpha Heading' && row.page === 2))
+  assert.ok(result.toc.some(row => row.title === 'Sub 1' && row.anchor === 'sec-1' && row.page === 2))
+
+  // Verify missing-link logs
+  assert.deepEqual(result.missingLinks.sort(), [
+    'book/chapters/not-ready.html',
+    'book/homework/handouts/missing-handout.zip',
+  ])
+  assert.ok(logs.includes('[preview-integration] landing link not carried: book/chapters/not-ready.html'))
+  assert.ok(logs.includes('[preview-integration] landing link not carried: book/homework/handouts/missing-handout.zip'))
+
+  // Verify walkthrough refusal propagates exact assertNoWalkthrough error message from child process
+  writeFileSync(
+    join(linked, 'decks', 'd.html'),
+    `${slidesRaw}\n<!-- working-spec\nprivate instructor notes\n-->`,
+  )
+  const outWalkthrough = join(root, 'static-walkthrough')
+  await assert.rejects(
+    assembleStaticHalf({ linkedBookDir: linked, courseDir, staticDir: outWalkthrough, log: () => {} }),
+    /Rendered output contains a private slide walkthrough; refusing retention\/publication/,
+  )
 })
 
 test('post-publish hook ignores non-members and a disabled switch', async () => {

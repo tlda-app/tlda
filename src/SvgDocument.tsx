@@ -19,6 +19,7 @@ import 'tldraw/tldraw.css'
 import { probe } from './perf-probe'
 import { installLivePerfProbe } from './livePerfProbe'
 import { observedSyncConnect } from './canvasSyncSocket.mjs'
+import { useSyncOfflineBadge } from './syncOfflineGrace'
 import { downloadEmergencyDump } from './emergencyDump'
 import { MathNoteShapeUtil, setMathNoteEntryMode } from './shapes/MathNoteShape'
 import { TocDropTargetShapeUtil } from './shapes/TocDropTargetShape'
@@ -991,6 +992,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
   // that every render refreshes instead.
   const syncStatusRef = useRef(storeWithStatus)
   syncStatusRef.current = storeWithStatus
+  const showOfflineBadge = useSyncOfflineBadge(storeWithStatus)
 
   // A copy whose pages are files can show its book without the sync server: the
   // pages come from the file host, and the room carries only what people drew on
@@ -1316,7 +1318,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
       )}
       <div className="build-pills-row">
         <PresentationModeSwitch document={document} />
-        {storeWithStatus.status === 'synced-remote' && storeWithStatus.connectionStatus === 'offline' && (
+        {showOfflineBadge && (
           <span className="sync-offline-badge" title="Connection lost — signals and sync paused">⚡ offline</span>
         )}
         <BookLayersSlot />

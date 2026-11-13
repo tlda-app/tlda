@@ -14,9 +14,10 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { cp, readFile, rm, writeFile } from 'node:fs/promises'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { createHash } from 'node:crypto'
 import lockfile from 'proper-lockfile'
@@ -27,19 +28,17 @@ import { linkBookOffLoop, retainedLessonOutputs } from './book-link.mjs'
 import { describeArtifactMiss, listRootArtifacts, retainedArtifact } from './build-artifacts.mjs'
 import { declaredEntriesOfRevision } from './build-quarto-project.mjs'
 import { ROOT_REDIRECT, publicationRedirect } from './course-publication-build.mjs'
-import { extractHtmlTocAsync } from './html-toc-extractor.mjs'
-import { injectBridge, injectPublicationBridge, injectSlidesBridge } from './html-injector.mjs'
+import { injectPublicationBridge } from './html-injector.mjs'
 import { injectFileAppSwitch, injectHomeScreen } from './presentation-switch.mjs'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
 import { patchStagedTreeForDestination, previewManifest, sendPreviewCopy, swapPreviewCopyIntoPlace } from './publish-copy.mjs'
 import { copyTree } from './clone-tree.mjs'
 import { readAcceptedCourseSources } from './course-preview-sources.mjs'
-import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
 
 export const PREVIEW_PUBLIC_BASE_URL = 'https://imac.cormorant-matrix.ts.net:10000'
 
-const LOCAL_LINK_REF = /<a\b[^>]*\bhref=(["'])(.*?)\1/gi
+const HTML_WORKER_PATH = fileURLToPath(new URL('./preview-integration-html-worker.mjs', import.meta.url))
 const execFileAsync = promisify(execFile)
 
 function newestRetained(project, root, branch, storeRoot) {
@@ -179,25 +178,38 @@ async function copyCourseAssetsToBook(courseDir, bookDir, assets, log) {
   return skipped
 }
 
-function landingLinksNotCarried(html, staticDir) {
-  const missing = new Set()
-  const base = 'https://tlda-preview.invalid/static/'
-  const root = resolve(staticDir)
-  for (const match of html.matchAll(LOCAL_LINK_REF)) {
-    const href = match[2].trim()
-    let parsed
-    try { parsed = new URL(href, base) } catch { continue }
-    if (parsed.origin !== 'https://tlda-preview.invalid') continue
-    let rel = parsed.pathname
-    if (rel.startsWith('/static/')) rel = rel.slice('/static/'.length)
-    else rel = rel.replace(/^\/+/, '')
-    let decoded
-    try { decoded = decodeURIComponent(rel) } catch { decoded = rel }
-    const target = resolve(root, decoded)
-    if (target !== root && !target.startsWith(`${root}${sep}`)) continue
-    if (!existsSync(target)) missing.add(href)
-  }
-  return [...missing]
+/**
+ * Run the static HTML bridge injection, ToC extraction, and missing-link scan
+ * in a short-lived child OS process so unified-server's V8 heap and event loop
+ * never touch the rendered course HTML strings.
+ */
+export function instrumentStaticHalfOffLoop(payload) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [HTML_WORKER_PATH], {
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    })
+    let response = null
+    let failure = null
+    let stderr = ''
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('message', message => { response = message })
+    child.on('error', error => { failure = error })
+    child.on('close', code => {
+      if (failure) { reject(failure); return }
+      if (response && response.ok === false) {
+        const err = new Error(response.error?.message || 'Preview HTML worker failed')
+        if (response.error?.code) err.code = response.error.code
+        reject(err)
+        return
+      }
+      if (code !== 0 || !response?.ok) {
+        reject(new Error(stderr.trim() || `Preview HTML worker exited ${code} without completing`))
+        return
+      }
+      resolve(response)
+    })
+    child.send(payload)
+  })
 }
 
 /**
@@ -256,7 +268,6 @@ export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = []
     if (prepared) rmSync(prepared, { recursive: true, force: true })
   }
   if (rendered.stdout.trim()) log(`[preview-integration] ${rendered.stdout.trim()}`)
-  const landing = readFileSync(join(staticDir, 'index.html'), 'utf8')
   // The landing is the index the app reads too. Do not carry the retained
   // book index's independently rendered schedule beside it.
   writeFileSync(join(bookDir, 'index.html'), publicationRedirect('../index.html'))
@@ -267,21 +278,7 @@ export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = []
   const pagesByFile = new Map(carriedPages.map(page => [page.file, page]))
   for (const page of selectedPages) pagesByFile.set(page.file, page)
   const pages = [...pagesByFile.values()]
-  // Instrument the one static tree before it is reviewed. Both plain-file
-  // hosts and preview serve these exact bytes; only canvas requests activate
-  // the existing bridge. Each assembly starts from retained member output.
-  for (const page of selectedPages) {
-    const path = join(staticDir, page.file)
-    const html = await readFile(path, 'utf8')
-    assertNoWalkthrough(html)
-    await writeFile(path, page.variant === 'slides'
-      ? injectSlidesBridge(html, { publication: true })
-      : injectBridge(html, '', '', { publication: true }))
-  }
-  writeFileSync(join(staticDir, 'page-info.json'), `${JSON.stringify(pages, null, 2)}\n`)
-  const toc = await extractHtmlTocAsync(staticDir, pages)
-  writeFileSync(join(staticDir, 'toc.json'), `${JSON.stringify(toc, null, 2)}\n`)
-  const missingLinks = landingLinksNotCarried(landing, staticDir)
+  const { toc, missingLinks } = await instrumentStaticHalfOffLoop({ staticDir, selectedPages, pages })
   for (const href of missingLinks) log(`[preview-integration] landing link not carried: ${href}`)
   return { bookDir, pages, toc, skippedAssets, missingLinks }
 }
