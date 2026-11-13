@@ -348,3 +348,88 @@ test('viewer capture records walkVersion, counts rendered pictures in figureCoun
   assert.equal(staleExplicitResult.isError, undefined);
   assert.match(staleExplicitResult.content[0].text, new RegExp(`walk ${currentWalk - 1}`));
 });
+
+test('runDeckRead with pinRevision: true reuses cached capture when project sourceRevision advances past entry.build.sourceRevision', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { readWalkVersion } = await import('./deck-capture.mjs');
+  const projectRoot = fileURLToPath(new URL('../..', import.meta.url));
+  const currentWalk = readWalkVersion(projectRoot);
+  const dir = mkdtempSync(join(tmpdir(), 'reader-pin-revision-cache-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const validPngBase64 = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64');
+  let currentProjectSourceRevision = 'deck-rev-1';
+  let viewerCaptureCalls = 0;
+
+  const reader = createDocumentReader({
+    configDir: dir,
+    projectRoot,
+    environment: 'fixture',
+    serverUrl: 'http://fixture.invalid',
+    serverFetch: async (url) => {
+      if (url === metadataUrl) {
+        return {
+          ...projectInfo({
+            pageInfo: [{
+              file: pageFile,
+              variant: 'slides',
+              source: { file: sourceFile },
+              build: { sourceRevision: 'deck-rev-1', buildId: 'deck-build-1' },
+            }],
+          }),
+          sourceRevision: currentProjectSourceRevision,
+        };
+      }
+      if (url === `/docs/${project}/${pageFile}`) {
+        return '<html><body><div class="reveal"><div class="slides"><section class="slide"><h1>Deck</h1></section></div></div><script>/* tlda-fragment-state setCurrentScrollPage fixture */</script></body></html>';
+      }
+      if (url === `/api/projects/${project}/viewer-deck-capture`) {
+        viewerCaptureCalls += 1;
+        return {
+          ok: true,
+          walkVersion: currentWalk,
+          walkSummary: { walkVersion: currentWalk, slideCount: 1, frameCount: 1 },
+          states: [{
+            walkVersion: currentWalk,
+            slideIndex: 1,
+            indexh: 0,
+            indexv: 0,
+            slideId: 'slide-1',
+            frame: 1,
+            totalFrames: 1,
+            pngBase64: validPngBase64,
+            slideBox: { x: 0, y: 0, w: 1290, h: 1000 },
+            clip: { x: 0, y: 0, width: 645, height: 500 },
+            ground: '#ffffff',
+            sample: {
+              blocks: [{ tag: 'p', id: null, text: 'Pinned deck frame', lines: ['Pinned deck frame'], reflowLines: [] }],
+              figureCount: 0,
+              pictures: [],
+            },
+          }],
+        };
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    },
+  });
+
+  const first = await reader.runDeckRead(project, { range: '1', human: 'skip', pinRevision: true });
+  assert.equal(first.isError, undefined);
+  assert.equal(viewerCaptureCalls, 1);
+
+  // Filing rehearsals/<id>.md advances the project's git HEAD (info.sourceRevision),
+  // while the served deck's entry.build.sourceRevision stays at 'deck-rev-1'.
+  currentProjectSourceRevision = 'rehearsal-doc-rev-2';
+
+  const second = await reader.runDeckRead(project, { range: '1', human: 'skip', pinRevision: true });
+  assert.equal(second.isError, undefined);
+  assert.equal(viewerCaptureCalls, 1, 'pinRevision: true reuses the cached capture with zero cold recapture');
+
+  // Counterfactual: without pinRevision: true, the advanced info.sourceRevision misses the cache.
+  const unpinned = await reader.runDeckRead(project, { range: '1', human: 'skip' });
+  assert.equal(unpinned.isError, undefined);
+  assert.equal(viewerCaptureCalls, 2, 'without pinRevision: true, advancing info.sourceRevision misses the cache');
+});

@@ -495,7 +495,12 @@ function viewUploadCache(recordPath, artifactId) {
   async function runDeckRead(project, args, { info } = {}) {
     let resolved;
     try {
-      resolved = await resolveDeckForRead(project, { deckFile: args?.deckFile, info, version: args?.version });
+      resolved = await resolveDeckForRead(project, {
+        deckFile: args?.deckFile,
+        info,
+        version: args?.version,
+        ...(args?.pinRevision !== undefined ? { pinRevision: args.pinRevision } : {}),
+      });
     } catch (e) {
       return { content: [{ type: 'text', text: e.message }], isError: true };
     }

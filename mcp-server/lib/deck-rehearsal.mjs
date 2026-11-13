@@ -410,7 +410,24 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
     if (!fs.existsSync(file)) return { error: `rehearse: no rehearsal ${JSON.stringify(id)} on this box (looked in ${stateDir()}).` };
     return { rehearsal: JSON.parse(fs.readFileSync(file, 'utf8')) };
   }
-  const saveRehearsal = r => writeJsonAtomic(rehearsalPath(r.rehearsalId), r);
+  function saveRehearsal(r) {
+    const { rehearsal: latest } = loadRehearsal(r.rehearsalId);
+    if (latest) {
+      if (
+        latest.beats.length > r.beats.length
+        || (latest.finishedAt && !r.finishedAt)
+        || latest.cursor.pos > r.cursor.pos
+        || (latest.cursor.pos === r.cursor.pos && latest.cursor.frame > r.cursor.frame)
+      ) {
+        return;
+      }
+    }
+    const doc = r.document ?? latest?.document;
+    const next = { ...r, ...(doc !== undefined ? { document: doc } : {}) };
+    if (doc === undefined) delete next.document;
+    else r.document = doc;
+    writeJsonAtomic(rehearsalPath(r.rehearsalId), next);
+  }
   // Filing awaits the server (the submission and the declaration), and the
   // presenter may step meanwhile. After filing, only the document record is
   // written onto the rehearsal as it now stands on disk, so no beat recorded
@@ -440,18 +457,20 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
   const slideOf = (r, slideIndex) => r.slides.find(s => s.slideIndex === slideIndex);
   const currentSlide = r => r.slides[r.cursor.pos];
 
-  async function captureFrame(r, slideIndex, frame) {
+  async function captureFrame(r, slideIndex, frame, { agentId } = {}) {
     // One walk per slide: every frame of the slide lands in the reader's
     // store, so the slide's later frames are store reads.
     const result = await reader.runDeckRead(r.project, {
       deckFile: r.deckFile, version: r.version || undefined, range: String(slideIndex),
-      resolution: r.resolution, human: r.human || undefined, agentId: r.presenterId || undefined,
+      resolution: r.resolution, human: r.human || undefined, agentId: agentId || r.presenterId || undefined,
+      pinRevision: true,
     });
     const view = frameFromReadResult(result, { slideIndex, frame });
     return { text: stripNotesText(view.text, slideOf(r, slideIndex)?.notes), image: view.image };
   }
 
-  function prewarm(r, fromPos) {
+  function prewarm(r, fromPos, { agentId } = {}) {
+    const effectiveAgentId = agentId || r.presenterId || undefined;
     const key = `${r.rehearsalId}:${fromPos}`;
     if (prewarming.has(key)) return;
     prewarming.add(key);
@@ -462,7 +481,8 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
         try {
           await reader.runDeckRead(r.project, {
             deckFile: r.deckFile, version: r.version || undefined, range: batch.join(','),
-            resolution: r.resolution, human: r.human || undefined, agentId: r.presenterId || undefined,
+            resolution: r.resolution, human: r.human || undefined, agentId: effectiveAgentId,
+            pinRevision: true,
           });
         } catch {
           // A step captures its own slide on demand; prewarming is only speed.
@@ -521,14 +541,24 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
       return fail(`${prefix ? `${prefix}\n` : ''}rehearse: capturing slide ${slide.slideIndex} frame ${r.cursor.frame} failed: ${e.message}\nThe rehearsal is saved at this frame; rehearse({ action: "status", rehearsalId: "${r.rehearsalId}" }) captures it again.`);
     }
     r.currentView = { slideIndex: slide.slideIndex, frame: r.cursor.frame, text: view.text };
-    saveRehearsal(r);
+    const { rehearsal: latest } = loadRehearsal(r.rehearsalId);
+    if (
+      latest
+      && !latest.finishedAt
+      && latest.beats.length === r.beats.length
+      && latest.cursor.pos === r.cursor.pos
+      && latest.cursor.frame === r.cursor.frame
+    ) {
+      writeJsonAtomic(rehearsalPath(r.rehearsalId), { ...latest, currentView: r.currentView });
+    }
     return { content: [text(`${prefix ? `${prefix}\n\n` : ''}${frameText(r, view)}`), view.image] };
   }
 
   // ---- filing ----
 
   async function fileDocument(r) {
-    const markdown = renderRehearsalMarkdown(r, attendancesFor(r.rehearsalId));
+    let latest = loadRehearsal(r.rehearsalId).rehearsal || r;
+    let markdown = renderRehearsalMarkdown(latest, attendancesFor(r.rehearsalId));
     const projectFile = `rehearsals/${r.rehearsalId}.md`;
     const base = String(publicUrl() || '').replace(/\/$/, '');
     const docUrl = `${base}/docs/${r.project}/rehearsals/${r.rehearsalId}.html`;
@@ -557,13 +587,13 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
     // revision SHA). Declaring before the publication worker advances the
     // accepted head finds nothing in `/source-files`, so always wait for the
     // accepted head to carry this exact text.
-    const awaitAccepted = async (previous) => {
+    const awaitAccepted = async (previous, expectedMarkdown) => {
       const started = Date.now();
       let lastHead = null;
       while (Date.now() - started < acceptTimeoutMs) {
         const { head, text } = await readAccepted();
         lastHead = head;
-        if (text === markdown) return head;
+        if (text === expectedMarkdown) return head;
         if (text !== null && text !== previous) {
           throw new Error(`${projectFile} in ${r.project} was changed by someone else while this tool's write was queued (accepted revision ${head}); it was not overwritten`);
         }
@@ -577,13 +607,17 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
     // the next attempt reads again before writing anything.
     let revision = null;
     let lastError = null;
+    let knownDoc = latest.document ?? r.document;
     for (let attempt = 0; attempt < 3 && !revision; attempt++) {
+      latest = loadRehearsal(r.rehearsalId).rehearsal || r;
+      markdown = renderRehearsalMarkdown(latest, attendancesFor(r.rehearsalId));
+      knownDoc = latest.document ?? r.document;
       const { head, text: current } = await readAccepted();
       if (current !== null && current !== markdown) {
-        if (r.document?.contentSha === undefined) {
+        if (knownDoc?.contentSha === undefined) {
           throw new Error(`${projectFile} already exists in ${r.project} and was not written by this rehearsal; it was not overwritten`);
         }
-        if (sha256Hex(current) !== r.document.contentSha) {
+        if (sha256Hex(current) !== knownDoc.contentSha) {
           throw new Error(`${projectFile} in ${r.project} has changed since this tool last wrote it (someone edited it); it was not overwritten`);
         }
       }
@@ -604,10 +638,12 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
         if (e.status !== 409) break;
         continue;
       }
-      revision = await awaitAccepted(current);
+      revision = await awaitAccepted(current, markdown);
     }
     if (!revision) throw new Error(`submitting ${projectFile} to ${r.project} failed: ${lastError?.message || 'no attempt was accepted'}`);
-    let declared = r.document?.declared === true;
+    let declared = Boolean(knownDoc?.declared);
+    r.document = { markdownPath: null, projectFile, contentSha: sha256Hex(markdown), revision, declared, writtenAt: new Date().toISOString() };
+    saveDocument(r);
     let declareError = null;
     if (!declared) {
       try {
@@ -621,8 +657,9 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
       } catch (e) {
         declareError = e.message;
       }
+      r.document = { ...r.document, declared, writtenAt: new Date().toISOString() };
+      saveDocument(r);
     }
-    r.document = { markdownPath: null, projectFile, contentSha: sha256Hex(markdown), revision, declared, writtenAt: new Date().toISOString() };
     return { markdownPath: null, projectFile, docUrl, appUrl, revision, declareError };
   }
 
@@ -670,7 +707,7 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
     if (!['half', 'full'].includes(resolution)) return fail(`rehearse start: resolution must be "half" or "full"; got ${JSON.stringify(resolution)}.`);
     let resolved;
     try {
-      resolved = await reader.resolveDeckForRead(project, { deckFile: args.file ?? args.deckFile, version: args.version });
+      resolved = await reader.resolveDeckForRead(project, { deckFile: args.file ?? args.deckFile, version: args.version, pinRevision: true });
     } catch (e) {
       return fail(`rehearse start: ${e.message}`);
     }
@@ -826,9 +863,9 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
 
   // ---- attend ----
 
-  async function beatView(r, beatIndex) {
+  async function beatView(r, beatIndex, a) {
     const beat = r.beats[beatIndex];
-    const capture = await captureFrame(r, beat.slideIndex, beat.frame);
+    const capture = await captureFrame(r, beat.slideIndex, beat.frame, { agentId: a?.attendeeId });
     return { text: beat.visibleText ?? capture.text, image: capture.image };
   }
 
@@ -861,7 +898,7 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
     const beat = r.beats[a.cursor];
     let view;
     try {
-      view = await beatView(r, a.cursor);
+      view = await beatView(r, a.cursor, a);
     } catch (e) {
       return fail(`${prefix ? `${prefix}\n` : ''}attend: capturing beat ${a.cursor + 1} (slide ${beat.slideIndex} frame ${beat.frame}) failed: ${e.message}\nattend({ action: "status", attendanceId: "${a.attendanceId}" }) captures it again.`);
     }
@@ -909,7 +946,9 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
       responses: [],
     };
     saveAttendance(a);
-    return presentBeat(r, a, `Attendance ${a.attendanceId} started: ${r.beats.length} beats recorded by ${r.presenter}${r.finishedAt ? '' : ' (the rehearsal is still in progress; you can watch what is recorded)'}.`);
+    const shown = await presentBeat(r, a, `Attendance ${a.attendanceId} started: ${r.beats.length} beats recorded by ${r.presenter}${r.finishedAt ? '' : ' (the rehearsal is still in progress; you can watch what is recorded)'}.`);
+    prewarm(r, 0, { agentId: a.attendeeId });
+    return shown;
   }
 
   async function attendStep(args) {
@@ -917,7 +956,13 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
     if (error) return fail(error);
     const { rehearsal: r, error: rError } = loadRehearsal(a.rehearsalId);
     if (rError) return fail(rError);
-    if (a.finishedAt || a.cursor >= r.beats.length) return finishAttendance(a, r);
+    if (a.finishedAt) return finishAttendance(a, r);
+    if (a.cursor >= r.beats.length) {
+      if (!r.finishedAt) {
+        return { content: [text(`Attendance ${a.attendanceId}: you have watched every beat recorded so far (${r.beats.length}); the rehearsal is still in progress. attend({ action: "status", attendanceId: "${a.attendanceId}" }) shows later beats once they are recorded, and attend finish merges your responses.`)] };
+      }
+      return finishAttendance(a, r);
+    }
     const beat = r.beats[a.cursor];
     const clean = v => (typeof v === 'string' ? v.trim() : '');
     const answer = clean(args.answer);

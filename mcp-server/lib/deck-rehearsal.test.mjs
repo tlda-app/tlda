@@ -37,11 +37,15 @@ const VISIBLE = {
   '5:1': 'FUTURE SECRET TITLE\n\nFUTURE CONTENT',
 };
 
-function fakeReader() {
+function fakeReader({ readGate = null } = {}) {
   const reads = [];
+  const resolves = [];
   return {
     reads,
-    async resolveDeckForRead(project, { version } = {}) {
+    resolves,
+    async resolveDeckForRead(project, opts = {}) {
+      resolves.push({ project, ...opts });
+      const { version } = opts;
       return {
         deckFile: 'deck.html', sourceFile: 'deck.qmd', sourceRevision: 'a'.repeat(40), buildId: 'build-1',
         pageEntry: { file: 'deck.html', title: 'Deck Title', source: { file: 'deck.qmd' } },
@@ -50,6 +54,7 @@ function fakeReader() {
     },
     async runDeckRead(project, args) {
       reads.push(args);
+      if (readGate) await readGate(args);
       const content = [];
       for (const n of String(args.range).split(',').map(Number)) {
         const slide = SLIDES[n - 1];
@@ -161,10 +166,10 @@ function fakeServer({ raceOnce = false, raceCount = raceOnce ? 1 : 0, submitErro
 const dirs = [];
 after(() => dirs.forEach(d => rmSync(d, { recursive: true, force: true })));
 
-function setup(serverOpts, timing = {}) {
+function setup(serverOpts = {}, timing = {}) {
   const configDir = mkdtempSync(path.join(tmpdir(), 'deck-rehearsal-'));
   dirs.push(configDir);
-  const reader = fakeReader();
+  const reader = fakeReader({ readGate: serverOpts?.readGate });
   const server = fakeServer(serverOpts);
   let who = { id: 'fleet:presenter', name: 'presenter' };
   const tools = createDeckRehearsal({
@@ -568,4 +573,151 @@ test('render: a slide with only clean beats folds; a presenter flag opens it', (
   assert.match(clean, /<details>\n<summary><strong>Slide 1: One<\/strong><\/summary>/);
   const flagged = renderRehearsalMarkdown({ ...base, beats: [{ slideIndex: 1, frame: 1, say: 'hi', point: [], dismiss: [], flag: ['broken'] }] });
   assert.match(flagged, /<details open>\n<summary><strong>Slide 1: One<\/strong> · ⚠ 1<\/summary>/);
+});
+
+test('in-flight presentCurrent capture does not rewind newer beats or clobber document.contentSha', async () => {
+  let releaseSlide2;
+  let slide2Entered = false;
+  const slide2Gate = new Promise(r => { releaseSlide2 = r; });
+  const { tools, server, configDir, as } = setup({
+    readGate: async args => {
+      if (args.range === '2' && !slide2Entered) {
+        slide2Entered = true;
+        await slide2Gate;
+      }
+    },
+  });
+  const onDisk = id => JSON.parse(readFileSync(path.join(configDir, 'deck-rehearsals', 'unit', `${id}.json`), 'utf8'));
+
+  const rehearsalId = idOf(await tools.rehearse({ action: 'start', project: 'deck-project', range: '1-2' }));
+  // Beat 1 on slide 1 saves beat 1, advances cursor to slide 2, and enters presentCurrent(r) -> captureFrame for slide 2.
+  const firstStepPromise = tools.rehearse({ action: 'step', rehearsalId, say: 'Welcome; today is about expectations.' });
+  while (!slide2Entered) await new Promise(r => setImmediate(r));
+
+  // While presentCurrent for slide 2 is still parked on runDeckRead:
+  // 1) An attendee aborts and files rehearsals/<rehearsalId>.md, setting document.contentSha on disk.
+  as({ id: 'fleet:student-1', name: 'student-1' });
+  const att1 = textOf(await tools.attend({ action: 'start', rehearsalId })).match(/Attendance (\S+) started/)[1];
+  const abortRes = await tools.attend({ action: 'finish', attendanceId: att1, abort: true });
+  assert.ok(!abortRes.isError, textOf(abortRes));
+  const filedDoc = onDisk(rehearsalId).document;
+  assert.ok(filedDoc?.contentSha, 'attend finish recorded document.contentSha on disk');
+
+  // 2) Presenter records beat 2 on slide 2 (finishing the 2-slide rehearsal and re-filing the document).
+  as({ id: 'fleet:presenter', name: 'presenter' });
+  const secondStep = await tools.rehearse({
+    action: 'step', rehearsalId,
+    say: 'On the left, ten draws of X.',
+    point: ['s2-col-1'],
+    flag: [{ target: 's2-fig-1', issue: 'no axis label' }],
+  });
+  assert.ok(!secondStep.isError, textOf(secondStep));
+  assert.equal(onDisk(rehearsalId).beats.length, 2);
+  assert.ok(onDisk(rehearsalId).finishedAt);
+  const shaAfterSecondStep = onDisk(rehearsalId).document?.contentSha;
+  assert.ok(shaAfterSecondStep, 'document.contentSha updated after beat 2 finish');
+  assert.notEqual(shaAfterSecondStep, filedDoc.contentSha);
+
+  // Now release the late slide-2 capture from the first rehearse step.
+  releaseSlide2();
+  const firstStep = await firstStepPromise;
+  assert.ok(!firstStep.isError, textOf(firstStep));
+
+  // On-disk state must NOT have been rewound to beat 1 or had document clobbered.
+  const afterLatePresent = onDisk(rehearsalId);
+  assert.equal(afterLatePresent.beats.length, 2, 'late presentCurrent must not rewind beats.length to 1');
+  assert.ok(afterLatePresent.finishedAt, 'late presentCurrent must not clear finishedAt');
+  assert.equal(afterLatePresent.document?.contentSha, shaAfterSecondStep, 'late presentCurrent must not clobber document.contentSha');
+
+  // A subsequent rehearse finish and a second attendee finishing must succeed without clobber refusal.
+  const explicitFinish = await tools.rehearse({ action: 'finish', rehearsalId });
+  assert.ok(!explicitFinish.isError, textOf(explicitFinish));
+
+  as({ id: 'fleet:student-2', name: 'student-2' });
+  const att2 = textOf(await tools.attend({ action: 'start', rehearsalId })).match(/Attendance (\S+) started/)[1];
+  await tools.attend({ action: 'step', attendanceId: att2, pass: true });
+  const att2Done = await tools.attend({ action: 'step', attendanceId: att2, question: 'Why ten draws?' });
+  assert.ok(!att2Done.isError, textOf(att2Done));
+  const finalMd = server.files.get(`rehearsals/${rehearsalId}.md`);
+  assert.match(finalMd, /On the left, ten draws of X\./);
+  assert.match(finalMd, /\[Attendee student-2\] ✋ Question: Why ten draws\?/);
+});
+
+test('attend step when caught up on a live rehearsal does not early-finish the attendance', async () => {
+  const { tools, server, configDir, as } = setup();
+  const rehearsalId = idOf(await tools.rehearse({ action: 'start', project: 'deck-project', range: '1-2' }));
+  // Presenter records beat 1 on slide 1; rehearsal is still live (!r.finishedAt).
+  const b1 = await tools.rehearse({ action: 'step', rehearsalId, say: 'Welcome; today is about expectations.' });
+  assert.ok(!b1.isError, textOf(b1));
+
+  as({ id: 'fleet:student', name: 'student' });
+  const attendanceId = textOf(await tools.attend({ action: 'start', rehearsalId })).match(/Attendance (\S+) started/)[1];
+  const attPath = path.join(configDir, 'deck-rehearsals', 'unit', 'attendance', `${attendanceId}.json`);
+  const attOnDisk = () => JSON.parse(readFileSync(attPath, 'utf8'));
+
+  // First attend step records reaction to beat 1 and reports caught-up on live rehearsal.
+  const s1 = await tools.attend({ action: 'step', attendanceId, pass: true });
+  assert.ok(!s1.isError, textOf(s1));
+  assert.match(textOf(s1), /you have watched every beat recorded so far \(1\); the rehearsal is still in progress/);
+  assert.equal(attOnDisk().finishedAt, undefined);
+
+  // Calling attend step again while still caught up on the live rehearsal must NOT finish the attendance!
+  const s1Again = await tools.attend({ action: 'step', attendanceId, pass: true });
+  assert.ok(!s1Again.isError, textOf(s1Again));
+  assert.match(textOf(s1Again), /you have watched every beat recorded so far \(1\); the rehearsal is still in progress/);
+  assert.equal(attOnDisk().finishedAt, undefined, 'caught-up attend step on live rehearsal must leave finishedAt unset');
+  assert.equal(attOnDisk().cursor, 1, 'cursor stays at 1 while waiting for beat 2');
+  assert.equal(server.files.get(`rehearsals/${rehearsalId}.md`), undefined, 'must not file rehearsal document on caught-up poll');
+
+  // Presenter records beat 2 (finishing the 2-slide rehearsal).
+  as({ id: 'fleet:presenter', name: 'presenter' });
+  const b2 = await tools.rehearse({
+    action: 'step', rehearsalId,
+    say: 'On the left, ten draws of X.',
+    point: ['s2-col-1'],
+    flag: [{ target: 's2-fig-1', issue: 'no axis label' }],
+  });
+  assert.ok(!b2.isError, textOf(b2));
+
+  // Same attendanceId now sees Beat 2/2 and steps beat 2 to completion.
+  as({ id: 'fleet:student', name: 'student' });
+  const status = await tools.attend({ action: 'status', attendanceId });
+  assert.ok(!status.isError, textOf(status));
+  assert.match(textOf(status), /Beat 2\/2 · Slide 2 · Frame 1\/1/);
+
+  const s2 = await tools.attend({ action: 'step', attendanceId, question: 'Why ten draws?' });
+  assert.ok(!s2.isError, textOf(s2));
+  assert.match(textOf(s2), /2 beats answered, 0 prompt answers, 1 questions/);
+  assert.ok(attOnDisk().finishedAt, 'attendance finishes after final beat of finished rehearsal');
+  assert.match(server.files.get(`rehearsals/${rehearsalId}.md`), /\[Attendee student\] ✋ Question: Why ten draws\?/);
+});
+
+test('rehearse and attend pass pinRevision: true, and attendStart prewarms from slide 0 with attendee agentId', async () => {
+  const { tools, reader, as } = setup();
+  const rehearsalId = idOf(await tools.rehearse({ action: 'start', project: 'deck-project' }));
+  // Wait for rehearseStart's fire-and-forget prewarm(r, 1) to complete.
+  await new Promise(r => setImmediate(r));
+
+  assert.equal(reader.resolves.length, 1);
+  assert.equal(reader.resolves[0].pinRevision, true, 'rehearseStart pins the rendered deck revision');
+  assert.ok(reader.reads.every(call => call.pinRevision === true && call.agentId === 'fleet:presenter'),
+    'presenter captures and prewarm pass pinRevision: true and presenter agentId');
+  assert.ok(reader.reads.some(call => call.range === '2,3,4'), 'rehearseStart prewarmed slides 2..4');
+
+  await tools.rehearse({ action: 'step', rehearsalId, say: 'Welcome; today is about expectations.' });
+  await new Promise(r => setImmediate(r));
+
+  const readsBeforeAttend = reader.reads.length;
+  as({ id: 'fleet:student-1', name: 'student-1' });
+  const startAttend = await tools.attend({ action: 'start', rehearsalId });
+  assert.ok(!startAttend.isError, textOf(startAttend));
+  await new Promise(r => setImmediate(r));
+
+  const attendReads = reader.reads.slice(readsBeforeAttend);
+  assert.ok(attendReads.some(call => call.range === '1' && call.agentId === 'fleet:student-1' && call.pinRevision === true),
+    'beatView captures beat 1 with attendee agentId and pinRevision: true');
+  assert.ok(attendReads.some(call => call.range === '1,2,3' && call.agentId === 'fleet:student-1' && call.pinRevision === true),
+    'attendStart prewarms from pos 0 (slides 1,2,3) with attendee agentId and pinRevision: true');
+  assert.ok(attendReads.some(call => call.range === '4,5' && call.agentId === 'fleet:student-1' && call.pinRevision === true),
+    'attendStart prewarms remaining slides 4,5 with attendee agentId and pinRevision: true');
 });
