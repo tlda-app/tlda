@@ -552,10 +552,11 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
       if (!res.ok) throw new Error(`reading ${projectFile} at ${head} failed: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
       return { head, text: await res.text() };
     };
-    // A daemon-bound project answers a submission 202 queued, with no
-    // revision: the daemon commits and pushes the revision back a moment
-    // later. Declaring before it lands finds nothing in the accepted source,
-    // so wait for the accepted head to carry exactly this text.
+    // `/source-room/files` answers 202 once the proposal is submitted to the
+    // publication queue (even when its body already names the proposed
+    // revision SHA). Declaring before the publication worker advances the
+    // accepted head finds nothing in `/source-files`, so always wait for the
+    // accepted head to carry this exact text.
     const awaitAccepted = async (previous) => {
       const started = Date.now();
       let lastHead = null;
@@ -603,7 +604,7 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
         if (e.status !== 409) break;
         continue;
       }
-      revision = submitted.revision || await awaitAccepted(current);
+      revision = await awaitAccepted(current);
     }
     if (!revision) throw new Error(`submitting ${projectFile} to ${r.project} failed: ${lastError?.message || 'no attempt was accepted'}`);
     let declared = r.document?.declared === true;

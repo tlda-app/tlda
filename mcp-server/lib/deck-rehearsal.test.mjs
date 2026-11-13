@@ -129,7 +129,10 @@ function fakeServer({ raceOnce = false, raceCount = raceOnce ? 1 : 0, submitErro
           onQueuedHook = null;
           hook(changes[0][0]);
         }
-        return { ok: true, status: 'queued' };
+        // Like source-room-daemon.mjs (202 { ok: true, status: 'submitted', revision }),
+        // a queued proposal response already carries the proposed revision SHA before
+        // publication advances the accepted head.
+        return { ok: true, status: 'submitted', revision: (counter + 1).toString(16).padStart(40, '0') };
       }
       return { ok: true, status: 'submitted', revision: commit(changes) };
     }
