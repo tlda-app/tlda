@@ -65,12 +65,18 @@ function fakeReader() {
 
 // The accepted source as the server keeps it: every revision's tree, so a read
 // at a revision answers with that revision's text.
-function fakeServer({ raceOnce = false, beforeRace = null, partsGate = null } = {}) {
+// Wire shapes follow server/routes/projects.mjs: `source-files` lists paths as
+// strings; a daemon-bound project answers `source-room/files` 202 queued with no
+// revision and the commit lands a few polls later; `/parts` refuses a path the
+// accepted head does not hold.
+function fakeServer({ raceOnce = false, beforeRace = null, partsGate = null, queued = null } = {}) {
   const trees = new Map([[null, new Map()]]);
   let head = null;
   let counter = 0;
   let raced = !raceOnce;
   const calls = [];
+  let pending = null; // a queued submission: { files, pollsLeft }
+  let onQueuedHook = null; // runs once when the next submission is queued
   const commit = changes => {
     const tree = new Map(trees.get(head));
     for (const [file, content] of changes) tree.set(file, content);
@@ -82,7 +88,15 @@ function fakeServer({ raceOnce = false, beforeRace = null, partsGate = null } = 
     calls.push({ url, method: options.method || 'GET', body: options.body, raw: options.raw === true });
     if (url.endsWith('/source-head')) return { revision: head };
     if (url.endsWith('/source-files')) {
-      return { sourceRevision: head, files: head ? [...trees.get(head).keys()].map(path => ({ path })) : null };
+      if (pending) {
+        pending.pollsLeft -= 1;
+        if (pending.pollsLeft === 1 && queued?.unrelatedFirst) commit([['other.md', `unrelated ${counter}`]]);
+        if (pending.pollsLeft <= 0) {
+          commit(pending.files);
+          pending = null;
+        }
+      }
+      return { sourceRevision: head, files: head ? [...trees.get(head).keys()] : null };
     }
     if (url.includes('/source/') && !options.method) {
       const [filePart, query = ''] = url.split('/source/')[1].split('?');
@@ -106,10 +120,23 @@ function fakeServer({ raceOnce = false, beforeRace = null, partsGate = null } = 
         throw Object.assign(new Error('stale base'), { status: 409 });
       }
       if (options.body.expectedRevision !== head) throw Object.assign(new Error('stale base'), { status: 409 });
-      return { ok: true, status: 'submitted', revision: commit(options.body.files.map(f => [f.path, f.content])) };
+      const changes = options.body.files.map(f => [f.path, f.content]);
+      if (queued) {
+        pending = { files: changes, pollsLeft: queued.polls };
+        if (onQueuedHook) {
+          const hook = onQueuedHook;
+          onQueuedHook = null;
+          hook(changes[0][0]);
+        }
+        return { ok: true, status: 'queued' };
+      }
+      return { ok: true, status: 'submitted', revision: commit(changes) };
     }
     if (url.endsWith('/parts')) {
       if (partsGate) await partsGate();
+      if (!trees.get(head)?.has(options.body.sourcePath)) {
+        throw Object.assign(new Error(`deck-project: ${options.body.sourcePath} is not in the accepted source at ${head}`), { status: 404 });
+      }
       return { ok: true, projectPath: options.body.sourcePath };
     }
     throw new Error(`unexpected ${url}`);
@@ -118,13 +145,18 @@ function fakeServer({ raceOnce = false, beforeRace = null, partsGate = null } = 
     get: file => trees.get(head)?.get(file),
     set: (file, content) => commit([[file, content]]),
   };
-  return { fetch, files, calls, head: () => head, rearm: () => { raced = false; } };
+  return {
+    fetch, files, calls, head: () => head,
+    rearm: () => { raced = false; },
+    queueNext: next => { queued = next; },
+    onQueued: hook => { onQueuedHook = hook; },
+  };
 }
 
 const dirs = [];
 after(() => dirs.forEach(d => rmSync(d, { recursive: true, force: true })));
 
-function setup(serverOpts) {
+function setup(serverOpts, timing = {}) {
   const configDir = mkdtempSync(path.join(tmpdir(), 'deck-rehearsal-'));
   dirs.push(configDir);
   const reader = fakeReader();
@@ -133,6 +165,7 @@ function setup(serverOpts) {
   const tools = createDeckRehearsal({
     reader, serverFetch: server.fetch, configDir, environment: 'unit',
     publicUrl: () => 'https://tlda.example', caller: () => who,
+    acceptPollIntervalMs: 5, acceptTimeoutMs: 1_000, ...timing,
   });
   return { tools, reader, server, configDir, as: next => { who = next; } };
 }
@@ -434,6 +467,51 @@ test('ids that are not tool-issued are refused before any file is touched', asyn
     assert.equal(res.isError, true, attendanceId);
     assert.match(textOf(res), /attendanceId must be the id attend start returned/);
   }
+});
+
+test('a queued submission is awaited until the accepted head holds the document, then declared on the first call', async () => {
+  const { tools, server, as } = setup({ queued: { polls: 2 } });
+  const { rehearsalId, outputs } = await walkToFinish(tools);
+  const finished = outputs.at(-1);
+  assert.ok(!finished.isError, textOf(finished));
+  const result = JSON.parse(textOf(finished).slice(textOf(finished).lastIndexOf('\n\n{') + 2));
+  assert.equal(result.declareError, null, 'declared on the first call');
+  assert.equal(result.revision, server.head(), 'the revision is the accepted head that holds the document');
+  const file = `rehearsals/${rehearsalId}.md`;
+  assert.match(server.files.get(file), /# Rehearsal: Deck Title/);
+  const parts = server.calls.filter(c => c.url.endsWith('/parts'));
+  assert.equal(parts.length, 1);
+
+  // Re-filing on attend: the head first advances on an unrelated commit that
+  // still carries the previous text, then the queued write lands.
+  as({ id: 'fleet:student', name: 'student' });
+  const before = server.files.get(file);
+  server.queueNext({ polls: 3, unrelatedFirst: true });
+  const attendanceId = textOf(await tools.attend({ action: 'start', rehearsalId })).match(/Attendance (\S+) started/)[1];
+  let last;
+  for (const args of [{ pass: true }, { pass: true }, { answer: 'linearity' }, { pass: true }, { pass: true }, { pass: true }]) {
+    last = await tools.attend({ action: 'step', attendanceId, ...args });
+  }
+  assert.ok(!last.isError, textOf(last));
+  assert.notEqual(server.files.get(file), before);
+  assert.match(server.files.get(file), /\[Attendee student\] Prompt answer: linearity/);
+});
+
+test('a queued write overtaken by someone else\'s edit to the document is reported, not overwritten', async () => {
+  const { tools, server } = setup({ queued: { polls: 3 } });
+  const rehearsalId = idOf(await tools.rehearse({ action: 'start', project: 'deck-project', range: '1' }));
+  server.onQueued(file => server.files.set(file, 'A reviewer wrote this first.\n'));
+  const done = await tools.rehearse({ action: 'step', rehearsalId, say: 'Welcome.' });
+  assert.equal(done.isError, true, textOf(done));
+  assert.match(textOf(done), /changed by someone else while this tool's write was queued/);
+});
+
+test('a queued write that never lands times out with what was observed', async () => {
+  const { tools } = setup({ queued: { polls: 1e9 } }, { acceptTimeoutMs: 60 });
+  const rehearsalId = idOf(await tools.rehearse({ action: 'start', project: 'deck-project', range: '1' }));
+  const done = await tools.rehearse({ action: 'step', rehearsalId, say: 'Welcome.' });
+  assert.equal(done.isError, true, textOf(done));
+  assert.match(textOf(done), /rehearsals\/\S+\.md was submitted to deck-project but had not reached the accepted source after \d+ ms \(last accepted revision/);
 });
 
 test('fileToProject false writes the document on this box and leaves the project alone', async () => {

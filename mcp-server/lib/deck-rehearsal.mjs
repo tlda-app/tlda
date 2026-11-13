@@ -397,7 +397,7 @@ export function frameFromReadResult(result, { slideIndex, frame }) {
   throw new Error(`capture returned no image for slide ${slideIndex} frame ${frame}`);
 }
 
-export function createDeckRehearsal({ reader, serverFetch, configDir, environment, publicUrl = () => '', caller = () => ({ id: null, name: null }) }) {
+export function createDeckRehearsal({ reader, serverFetch, configDir, environment, publicUrl = () => '', caller = () => ({ id: null, name: null }), acceptPollIntervalMs = 200, acceptTimeoutMs = 30_000 }) {
   const envName = () => (typeof environment === 'function' ? environment() : environment) || 'testing';
   const stateDir = () => path.join(configDir, 'deck-rehearsals', envName());
   const rehearsalPath = id => path.join(stateDir(), `${id}.json`);
@@ -540,6 +540,36 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
       return { markdownPath, projectFile: null, docUrl: null, appUrl: null };
     }
     const projectApi = `/api/projects/${encodeURIComponent(r.project)}`;
+    // The accepted head and this file's text at exactly that head (null when
+    // the head does not hold it). `source-files` lists paths as strings.
+    const readAccepted = async () => {
+      const tree = await serverFetch(`${projectApi}/source-files`);
+      const head = tree?.sourceRevision || null;
+      const present = Boolean(head) && Array.isArray(tree?.files) && tree.files.includes(projectFile);
+      if (!present) return { head, text: null };
+      // Raw text: a file whose body happens to parse as JSON is still text.
+      const res = await serverFetch(`${projectApi}/source/${encodeURIComponent(projectFile)}?revision=${encodeURIComponent(head)}`, { raw: true });
+      if (!res.ok) throw new Error(`reading ${projectFile} at ${head} failed: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
+      return { head, text: await res.text() };
+    };
+    // A daemon-bound project answers a submission 202 queued, with no
+    // revision: the daemon commits and pushes the revision back a moment
+    // later. Declaring before it lands finds nothing in the accepted source,
+    // so wait for the accepted head to carry exactly this text.
+    const awaitAccepted = async (previous) => {
+      const started = Date.now();
+      let lastHead = null;
+      while (Date.now() - started < acceptTimeoutMs) {
+        const { head, text } = await readAccepted();
+        lastHead = head;
+        if (text === markdown) return head;
+        if (text !== null && text !== previous) {
+          throw new Error(`${projectFile} in ${r.project} was changed by someone else while this tool's write was queued (accepted revision ${head}); it was not overwritten`);
+        }
+        await new Promise(res => setTimeout(res, acceptPollIntervalMs));
+      }
+      throw new Error(`${projectFile} was submitted to ${r.project} but had not reached the accepted source after ${Date.now() - started} ms (last accepted revision ${lastHead || 'none'})`);
+    };
     // Each attempt reads the accepted head and the file's text at exactly that
     // head, runs the no-clobber checks on that text, and submits against that
     // head. A 409 means the head moved (possibly a person editing the file), so
@@ -547,16 +577,7 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
     let revision = null;
     let lastError = null;
     for (let attempt = 0; attempt < 3 && !revision; attempt++) {
-      const tree = await serverFetch(`${projectApi}/source-files`);
-      const head = tree?.sourceRevision || null;
-      const present = Boolean(head) && Array.isArray(tree?.files) && tree.files.some(f => f?.path === projectFile);
-      let current = null;
-      if (present) {
-        // Raw text: a file whose body happens to parse as JSON is still text.
-        const res = await serverFetch(`${projectApi}/source/${encodeURIComponent(projectFile)}?revision=${encodeURIComponent(head)}`, { raw: true });
-        if (!res.ok) throw new Error(`reading ${projectFile} at ${head} failed: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
-        current = await res.text();
-      }
+      const { head, text: current } = await readAccepted();
       if (current !== null && current !== markdown) {
         if (r.document?.contentSha === undefined) {
           throw new Error(`${projectFile} already exists in ${r.project} and was not written by this rehearsal; it was not overwritten`);
@@ -569,20 +590,21 @@ export function createDeckRehearsal({ reader, serverFetch, configDir, environmen
         revision = head;
         break;
       }
+      let submitted;
       try {
-        const submitted = await serverFetch(`${projectApi}/source-room/files`, {
+        submitted = await serverFetch(`${projectApi}/source-room/files`, {
           method: 'POST',
           body: { files: [{ path: projectFile, content: markdown, encoding: 'utf8' }], expectedRevision: head, editedBy: r.presenterId || 'rehearse' },
           timeoutMs: 60_000,
         });
         if (!submitted?.ok) throw new Error(submitted?.error || 'submission not accepted');
-        revision = submitted.revision || head || 'unchanged';
       } catch (e) {
         lastError = e;
         if (e.status !== 409) break;
+        continue;
       }
+      revision = submitted.revision || await awaitAccepted(current);
     }
-    if (!revision && lastError) throw new Error(`submitting ${projectFile} to ${r.project} failed: ${lastError.message}`);
     let declared = r.document?.declared === true;
     let declareError = null;
     if (!declared) {
