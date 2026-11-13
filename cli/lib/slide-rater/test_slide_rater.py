@@ -755,6 +755,89 @@ class TestSkipClarificationsAndBadGallery(unittest.TestCase):
         r2 = [d["rule"] for d in evaluate_slide_rules(slides[2])]
         self.assertNotIn("blank-titled-slide", r2)
 
+    def test_columns_side_by_side_passes_and_same_column_text_above_figure_fails(self):
+        side_by_side = self._parse(
+            "## Animals eat\n\n"
+            ":::: {.columns}\n"
+            "::: {.column width=\"50%\"}\n"
+            "- Left column bullet beside the figure.\n"
+            ":::\n"
+            "::: {.column width=\"50%\"}\n"
+            "![](figs/pic.png)\n"
+            ":::\n"
+            "::::\n"
+        )[0]
+        self.assertTrue(side_by_side.features()["picture_above_text"])
+        sbs_rules = [d["rule"] for d in evaluate_slide_rules(side_by_side)]
+        self.assertNotIn("text-above-figure", sbs_rules)
+        tree = build_tree(side_by_side)
+        self.assertEqual([c.label for c in tree.children], ["Picture", "Bullets"])
+
+        side_by_side_r_chunk = self._parse(
+            "## Animals eat\n\n"
+            ":::: {.columns}\n"
+            "::: {.column width=\"50%\"}\n"
+            "- Left column bullet beside the R plot.\n"
+            ":::\n"
+            "::: {.column width=\"50%\"}\n"
+            "```{r}\n"
+            "knitr::include_graphics('figs/pic.png')\n"
+            "```\n"
+            ":::\n"
+            "::::\n"
+        )[0]
+        self.assertTrue(side_by_side_r_chunk.features()["picture_above_text"])
+        self.assertNotIn(
+            "text-above-figure",
+            [d["rule"] for d in evaluate_slide_rules(side_by_side_r_chunk)],
+        )
+
+        same_col_bad = self._parse(
+            "## Animals eat\n\n"
+            ":::: {.columns}\n"
+            "::: {.column width=\"50%\"}\n"
+            "- Bullet placed above figure inside the same column.\n\n"
+            "![](figs/pic.png)\n"
+            ":::\n"
+            "::: {.column width=\"50%\"}\n"
+            "- Right column bullet.\n"
+            ":::\n"
+            "::::\n"
+        )[0]
+        self.assertFalse(same_col_bad.features()["picture_above_text"])
+        bad_diags = [d for d in evaluate_slide_rules(same_col_bad)
+                     if d["rule"] == "text-above-figure"]
+        self.assertEqual(len(bad_diags), 1)
+        self.assertEqual(bad_diags[0]["severity"], "forbidden")
+
+    def test_mixed_slide_splitting_hash_h2_and_hr(self):
+        slides = self._parse(
+            "---\n"
+            "title: \"Mixed Deck\"\n"
+            "---\n\n"
+            "# Part One\n\n"
+            "## First Slide\n\n"
+            "- Bullet on first slide.\n\n"
+            "## Second Slide Without HR\n\n"
+            "- Bullet on second slide.\n\n"
+            "---\n\n"
+            "## Third Slide After HR\n\n"
+            "- Bullet on third slide.\n\n"
+            "---\n\n"
+            "- Fourth untitled slide after HR.\n"
+        )
+        self.assertEqual(len(slides), 5)
+        self.assertEqual(
+            [(s.title, s.title_level) for s in slides],
+            [
+                ("Part One", 1),
+                ("First Slide", 2),
+                ("Second Slide Without HR", 2),
+                ("Third Slide After HR", 2),
+                (None, None),
+            ],
+        )
+
 
 def _walk(node):
     yield node

@@ -75,6 +75,10 @@ test('runSlideCheck bridges live rendered HTML geometry into PCFG measurements (
     fs.writeFileSync(
       qmdPath,
       [
+        '---',
+        'title: "Synthetic Title Slide Deck"',
+        '---',
+        '',
         '## Animals eat',
         '',
         '![](figs/pic.png)',
@@ -101,7 +105,7 @@ test('runSlideCheck bridges live rendered HTML geometry into PCFG measurements (
   .reveal { width: 1050px; height: 700px; position: relative; overflow: hidden; }
   .reveal .slides { width: 1050px; height: 700px; position: relative; }
   section.slide { width: 1050px; height: 700px; position: relative; box-sizing: border-box; padding: 30px 40px; }
-  h2 { font-size: 48px; line-height: 1.2; margin: 0 0 20px 0; }
+  h1, h2 { font-size: 48px; line-height: 1.2; margin: 0 0 20px 0; }
   li { font-size: 32px; line-height: 1.3; margin-bottom: 14px; }
   .step-cue { float: right; font-size: 28px; color: #06d6a0; }
 </style>
@@ -109,8 +113,14 @@ test('runSlideCheck bridges live rendered HTML geometry into PCFG measurements (
 <body>
 <div class="reveal">
   <div class="slides">
+    <section id="title-slide" class="quarto-title-block center">
+      <h1 class="title">Synthetic Title Slide Deck naturally wrapping across two lines</h1>
+    </section>
     <section id="slide-1" class="slide level2">
       <h2>Animals eat</h2>
+      <svg width="400" height="180" style="display: block; margin-bottom: 16px;">
+        <rect width="400" height="180" fill="#eee" />
+      </svg>
       <ul>
         <li style="width: 900px;">Short clean bullet on slide one. <span class="step-cue">&gt; Simulation</span></li>
       </ul>

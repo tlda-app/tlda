@@ -2,7 +2,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { checkSlideGeometry } from '../cli/lib/slide-geometry-check.mjs'
+import {
+  alignHtmlSlidesToQmd,
+  checkSlideGeometry,
+  toRaterMeasurements,
+} from '../cli/lib/slide-geometry-check.mjs'
 import { DEFAULT_GRAMMAR_PATH, retrainGrammar, scoreQmdDeck } from '../cli/lib/slide-pcfg.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -122,8 +126,16 @@ export async function runSlideCheck(rawOptions = {}) {
   }
 
   let pcfgResult = null
+  let htmlToQmdMap = null
   if (qmdTarget) {
-    const measurements = opts.annotations || (geometryResult ? geometryResult.raterMeasurements : null)
+    let measurements = opts.annotations || null
+    if (!measurements && geometryResult) {
+      const unmeasuredPcfg = scoreQmdDeck(qmdTarget, {
+        grammarPath: opts.grammar || DEFAULT_GRAMMAR_PATH,
+      })
+      htmlToQmdMap = alignHtmlSlidesToQmd(geometryResult.slides, unmeasuredPcfg.slides)
+      measurements = toRaterMeasurements(geometryResult, unmeasuredPcfg.slides)
+    }
     pcfgResult = scoreQmdDeck(qmdTarget, {
       measurements,
       grammarPath: opts.grammar || DEFAULT_GRAMMAR_PATH,
@@ -132,24 +144,34 @@ export async function runSlideCheck(rawOptions = {}) {
   }
 
   // Merge issues across PCFG/source and rendered geometry, avoiding duplicate
-  // wrap/crossref entries when both run on the same slide.
+  // wrap/crossref/text-above-figure entries when both run on the same slide.
   const combinedIssues = []
+  const geometryRuleKeys = new Set()
   if (geometryResult) {
     for (const issue of geometryResult.issues) {
+      const alignedSlideIndex =
+        htmlToQmdMap && htmlToQmdMap.has(issue.slideIndex)
+          ? htmlToQmdMap.get(issue.slideIndex)
+          : issue.slideIndex
+      const updatedMessage =
+        alignedSlideIndex !== issue.slideIndex
+          ? issue.message.replace(/^Slide \d+/, `Slide ${alignedSlideIndex}`)
+          : issue.message
+      geometryRuleKeys.add(`${alignedSlideIndex}::${issue.rule}`)
       combinedIssues.push({
         source: 'geometry',
         ...issue,
+        htmlSlideIndex: issue.slideIndex,
+        slideIndex: alignedSlideIndex,
+        message: updatedMessage,
       })
     }
   }
   if (pcfgResult) {
-    const geometryRuleKeys = new Set(
-      (geometryResult?.issues || []).map(i => `${i.slideIndex}::${i.rule}`),
-    )
     for (const issue of pcfgResult.issues) {
       if (
         geometryResult &&
-        ['title-wrap', 'body-wrap', 'broken-crossref'].includes(issue.rule) &&
+        ['title-wrap', 'body-wrap', 'broken-crossref', 'text-above-figure'].includes(issue.rule) &&
         geometryRuleKeys.has(`${issue.slideIndex}::${issue.rule}`)
       ) {
         continue

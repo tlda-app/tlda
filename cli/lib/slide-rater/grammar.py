@@ -62,8 +62,8 @@ from dataclasses import dataclass, field
 
 from extractor import (BULLET, CENTERED, ELLIPSIS, MANUAL_BREAK, MATH,
                        SUBBULLET, WRAPPED, Slide, Unit, connective,
-                       head_word, split_sentences, strip_title_footnotes,
-                       word_tokens)
+                       head_word, is_text_vertically_above_image,
+                       split_sentences, strip_title_footnotes, word_tokens)
 
 SHORT_MAX_WORDS = 15
 ALPHA = 0.1   # unlexicalized smoothing (small: unseen stays clearly bad)
@@ -194,9 +194,14 @@ def build_tree(slide: Slide) -> Node:
     pic_first = False
     if has_pic:
         img_i = next(i for i, u in enumerate(units) if u.kind == "image")
-        first_text = next((i for i, u in enumerate(units)
-                           if u.kind in ("bullet", "paragraph")), None)
-        pic_first = first_text is None or img_i < first_text
+        img_unit = units[img_i]
+        first_above_text = next(
+            (i for i, u in enumerate(units[:img_i])
+             if u.kind in ("bullet", "paragraph")
+             and is_text_vertically_above_image(u, img_unit)),
+            None,
+        )
+        pic_first = first_above_text is None
 
     math_units = [u for u in units if u.kind == "math"]
     bullets = [u for u in units if u.kind == "bullet"]
@@ -642,15 +647,17 @@ def evaluate_slide_rules(slide: Slide) -> list[dict]:
 
     # 3. Text between slide title and figure (chat#10426722: forbidden)
     #    Note: slide.units title has kind == "title" and is ignored by
-    #    _picture_above_text; only bullet/paragraph units before the
-    #    first image unit trigger picture_above_text == False.
-    img_idx = next((i for i, u in enumerate(slide.units)
-                    if u.kind == "image"), None)
-    if img_idx is not None:
+    #    _picture_above_text; prose/bullets in an earlier sibling `.column`
+    #    are BESIDE the figure (not above it). Only bullet/paragraph units
+    #    vertically above a figure trigger text-above-figure.
+    for img_idx, img_unit in enumerate(slide.units):
+        if img_unit.kind != "image":
+            continue
         pre_text = [
             u for idx, u in enumerate(slide.units[:img_idx])
             if u.kind in ("bullet", "paragraph")
             and not _is_inside_multiline_math(slide, idx)
+            and is_text_vertically_above_image(u, img_unit)
         ]
         if pre_text:
             offending = pre_text[0].text[:100]
@@ -661,6 +668,7 @@ def evaluate_slide_rules(slide: Slide) -> list[dict]:
                             f"'{offending}' appears above figure"),
                 "evidence": offending,
             })
+            break
 
     # 4. Source-level KaTeX and cross-reference checks (bad-slide-gallery #2, #4)
     raw_source = "\n".join(slide.source_lines)

@@ -132,6 +132,39 @@ describe('slide-geometry-check', () => {
         <p><svg id="zero-svg" width="0" height="0"></svg></p>
         <p><span class="katex-error" title="ParseError: KaTeX parse error: Undefined control sequence: \\sb*">\\E\\sb*{W_j}</span></p>
       </section>
+
+      <!-- Slide 7 (g): Title + Figure + Prose below figure (passes cleanly) -->
+      <section id="slide-title-figure-clean" class="slide">
+        <h2>Animals eat</h2>
+        <svg id="clean-fig" width="400" height="200" style="display: block; margin-bottom: 20px;">
+          <rect width="400" height="200" fill="#eee" />
+        </svg>
+        <p>Short prose below the figure.</p>
+      </section>
+
+      <!-- Slide 8 (h): Title + Prose above figure + Figure (forbidden text-above-figure) -->
+      <section id="slide-text-above-figure" class="slide">
+        <h2>Animals eat</h2>
+        <p>Prose placed between the title and the figure.</p>
+        <svg id="bad-fig" width="400" height="200" style="display: block; margin-top: 16px;">
+          <rect width="400" height="200" fill="#eee" />
+        </svg>
+      </section>
+
+      <!-- Slide 9 (i): Side-by-side columns with left prose and right figure (passes cleanly) -->
+      <section id="slide-columns-side-by-side" class="slide">
+        <h2>Animals eat</h2>
+        <div class="columns" style="display: flex; gap: 40px; align-items: flex-start;">
+          <div class="column" style="width: 45%;">
+            <p>Short left column text.</p>
+          </div>
+          <div class="column" style="width: 45%;">
+            <svg id="side-fig" width="360" height="220" style="display: block;">
+              <rect width="360" height="220" fill="#eee" />
+            </svg>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 </body>
@@ -156,7 +189,7 @@ describe('slide-geometry-check', () => {
       viewport: { width: 1050, height: 700 },
     })
 
-    assert.equal(result.totalSlides, 6)
+    assert.equal(result.totalSlides, 9)
     assert.equal(result.ok, false, 'Deck with forbidden issues must report ok: false')
 
     // (a) Slide 1: wrapped <h2> title -> forbidden title-wrap, with exact "wordA ↵ wordB" break boundary
@@ -224,6 +257,23 @@ describe('slide-geometry-check', () => {
     const s6Tex = slide6.issues.find(i => i.rule === 'unrendered-tex')
     assert.ok(s6Tex, 'Slide 6 must flag .katex-error as unrendered-tex')
     assert.equal(s6Tex.severity, 'forbidden')
+
+    // (g) Slide 7: Title + Figure + Prose below figure -> 0 issues
+    const slide7 = result.slides.find(s => s.slideIndex === 7)
+    assert.ok(slide7)
+    assert.equal(slide7.issues.length, 0, `Slide 7 (TITLE + FIGURE + P) must have 0 issues, got: ${JSON.stringify(slide7.issues)}`)
+
+    // (h) Slide 8: Title + Prose above figure + Figure -> forbidden text-above-figure
+    const slide8 = result.slides.find(s => s.slideIndex === 8)
+    assert.ok(slide8)
+    const s8TextAboveFig = slide8.issues.find(i => i.rule === 'text-above-figure')
+    assert.ok(s8TextAboveFig, 'Slide 8 prose between title and figure must be flagged as text-above-figure')
+    assert.equal(s8TextAboveFig.severity, 'forbidden')
+
+    // (i) Slide 9: Side-by-side columns -> 0 issues
+    const slide9 = result.slides.find(s => s.slideIndex === 9)
+    assert.ok(slide9)
+    assert.equal(slide9.issues.length, 0, `Slide 9 side-by-side columns must have 0 issues, got: ${JSON.stringify(slide9.issues)}`)
 
     const reportText = formatGeometryCheckReport(result)
     assert.match(reportText, /Slide Geometry Check: FAIL/)

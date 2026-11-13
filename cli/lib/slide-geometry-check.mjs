@@ -1,6 +1,7 @@
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
+import { pictureLayoutRelations } from '../../shared/frame-text.mjs'
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -130,7 +131,7 @@ export function parseSlideFilter(spec) {
  * Browser-side function evaluated inside the page at each (slide, fragment) state.
  * Keep self-contained (no Node closures).
  */
-function measureCurrentSlideInDom({ slideIndex1Based, frameIndex }) {
+function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameIndex }) {
   const STEP_CUE_SELECTOR = '.step-cue'
   const INTRINSIC_GRAPHIC_TEXT = 'svg,canvas,.modebar,.plotly-notifier'
   const INTRINSIC_MATH_TEXT = 'math,.katex,.MathJax,.MathJax_Display,mjx-container'
@@ -142,7 +143,8 @@ function measureCurrentSlideInDom({ slideIndex1Based, frameIndex }) {
     document.querySelectorAll('.reveal .slides section, section.slide')
   ).filter(sec => !sec.querySelector('section'))
 
-  const root = allLeafSections[slideIndex1Based - 1] ||
+  const secIdx = Number.isInteger(domSectionIndex) ? domSectionIndex : slideIndex1Based - 1
+  const root = allLeafSections[secIdx] ||
     (typeof window.Reveal !== 'undefined' && window.Reveal.getCurrentSlide ? window.Reveal.getCurrentSlide() : null) ||
     document.querySelector('.reveal .slides section.present') ||
     document.body
@@ -441,10 +443,43 @@ function measureCurrentSlideInDom({ slideIndex1Based, frameIndex }) {
       }
     }
 
+    const blockRect = block.getBoundingClientRect()
+    const colEl = block.closest('.column')
+    const colsEl = colEl ? colEl.closest('.columns') : null
+    const allColsGroups = colsEl ? Array.from(root.querySelectorAll('.columns')) : []
+    const colGroup = colsEl ? allColsGroups.indexOf(colsEl) + 1 : null
+    const colSiblings = colsEl ? Array.from(colsEl.querySelectorAll(':scope > .column')) : []
+    const colIndex = colEl && colSiblings.length > 0 ? colSiblings.indexOf(colEl) + 1 : null
+    const isAsideOrCaption = Boolean(
+      block.closest('aside, .aside, .footnotes, figcaption, .figure-caption, .caption')
+    )
+    const cloneWithoutDisplayMath = block.cloneNode(true)
+    for (const dm of cloneWithoutDisplayMath.querySelectorAll(
+      '.katex-display, .math.display, mjx-container[display="true"], .step-cue'
+    )) {
+      dm.remove()
+    }
+    const nonDisplayMathText = String(cloneWithoutDisplayMath.textContent || '').replace(/\s+/g, ' ').trim()
+    const isMathOnly = nonDisplayMathText.length === 0
+
     return {
       tag: block.tagName.toLowerCase(),
       id: block.id || null,
       isTitle,
+      isAsideOrCaption,
+      isMathOnly,
+      columnGroup: colGroup,
+      columnIndex: colIndex,
+      rect: blockRect
+        ? {
+            left: blockRect.left,
+            right: blockRect.right,
+            top: blockRect.top,
+            bottom: blockRect.bottom,
+            width: blockRect.width,
+            height: blockRect.height,
+          }
+        : null,
       text: renderedLines.join(' '),
       lines: renderedLines,
       reflowLines,
@@ -466,6 +501,7 @@ function measureCurrentSlideInDom({ slideIndex1Based, frameIndex }) {
       continue
     }
     if (isSlideTitleElement(node)) continue
+    if (node.closest('.panel-tabset-tabby, [role="tablist"], nav')) continue
     if (node.tagName === 'P' && node.closest('li')) {
       const parentLi = node.closest('li')
       const liParagraphs = Array.from(parentLi.querySelectorAll('p')).filter(p => p.closest('li') === parentLi)
@@ -473,6 +509,43 @@ function measureCurrentSlideInDom({ slideIndex1Based, frameIndex }) {
     }
     const measured = measureBlockLines(node, false)
     if (measured) blocks.push(measured)
+  }
+
+  // Collect visible picture/figure bounding boxes for text-above-figure layout check
+  const pictures = []
+  const picElements = Array.from(root.querySelectorAll('img, svg, canvas, video'))
+  for (const picEl of picElements) {
+    if (isStepCue(picEl) || !isVisibleLayoutElement(picEl)) continue
+    if (!picEl.parentElement || !isVisibleLayoutElement(picEl.parentElement)) continue
+    const tag = picEl.tagName.toLowerCase()
+    if (tag === 'svg' && picEl.closest('.katex, .math, .MathJax, .MathJax_Display, mjx-container')) continue
+    if (picEl.parentElement && picEl.parentElement.closest('svg')) continue
+    const r = picEl.getBoundingClientRect()
+    if (!r || r.width < 4 || r.height < 4) continue
+    const colEl = picEl.closest('.column')
+    const colsEl = colEl ? colEl.closest('.columns') : null
+    const allColsGroups = colsEl ? Array.from(root.querySelectorAll('.columns')) : []
+    const colGroup = colsEl ? allColsGroups.indexOf(colsEl) + 1 : null
+    const colSiblings = colsEl ? Array.from(colsEl.querySelectorAll(':scope > .column')) : []
+    const colIndex = colEl && colSiblings.length > 0 ? colSiblings.indexOf(colEl) + 1 : null
+    pictures.push({
+      tag,
+      id: picEl.id || null,
+      kind: picEl.closest('figure, .quarto-figure, .cell-output-display') ? 'figure' : 'picture',
+      label: `<${tag}${picEl.id ? '#' + picEl.id : ''}>`,
+      columnGroup: colGroup,
+      columnIndex: colIndex,
+      layoutRect: {
+        x: r.left,
+        y: r.top,
+        left: r.left,
+        right: r.right,
+        top: r.top,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+      },
+    })
   }
 
   // Slide reference bounding box for overflow checks
@@ -714,6 +787,7 @@ function measureCurrentSlideInDom({ slideIndex1Based, frameIndex }) {
     titleLines: titleMeasurement ? titleMeasurement.lines : [],
     titleBreakBoundaries: titleMeasurement ? titleMeasurement.breakBoundaries : [],
     blocks,
+    pictures,
     overflowXPx,
     overflowYPx,
     overflowXSource,
@@ -756,7 +830,8 @@ export async function checkSlideGeometry(target, options = {}) {
     await page.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve()))
 
     // Initialise / normalize Reveal or standalone section layout
-    const deckMeta = await page.evaluate(async () => {
+    const includeTitleSlide = options.includeTitleSlide === true
+    const deckMeta = await page.evaluate(async ({ includeTitle }) => {
       if (typeof window.Reveal !== 'undefined') {
         const waitReady = () =>
           new Promise((resolve) => {
@@ -789,30 +864,38 @@ export async function checkSlideGeometry(target, options = {}) {
         document.head.appendChild(style)
       }
 
-      const leafSections = Array.from(
+      const allLeafSections = Array.from(
         document.querySelectorAll('.reveal .slides section, section.slide')
       ).filter(sec => !sec.querySelector('section'))
 
-      return leafSections.map((sec, idx) => {
+      const filtered = []
+      allLeafSections.forEach((sec, domIdx) => {
+        const isSyntheticTitleSlide =
+          sec.id === 'title-slide' || sec.classList.contains('quarto-title-block')
+        if (!includeTitle && isSyntheticTitleSlide && allLeafSections.length > 1) {
+          return
+        }
         const indices =
           typeof window.Reveal !== 'undefined' && window.Reveal.getIndices
-            ? window.Reveal.getIndices(sec) || { h: idx, v: 0 }
-            : { h: idx, v: 0 }
+            ? window.Reveal.getIndices(sec) || { h: domIdx, v: 0 }
+            : { h: domIdx, v: 0 }
         const fragments = Array.from(sec.querySelectorAll('.fragment'))
         const fragKeys = new Set()
         fragments.forEach((f, fIdx) => {
           const attr = f.getAttribute('data-fragment-index')
           fragKeys.add(attr !== null ? `idx:${attr}` : `auto:${fIdx}`)
         })
-        return {
-          slideIndex: idx + 1,
-          indexh: indices.h ?? idx,
+        filtered.push({
+          slideIndex: filtered.length + 1,
+          domSectionIndex: domIdx,
+          indexh: indices.h ?? domIdx,
           indexv: indices.v ?? 0,
           slideId: sec.id || null,
           totalFragments: fragKeys.size,
-        }
+        })
       })
-    })
+      return filtered
+    }, { includeTitle: includeTitleSlide })
 
     const slidesResult = []
     const allIssues = []
@@ -826,11 +909,11 @@ export async function checkSlideGeometry(target, options = {}) {
 
       for (let f = 0; f <= meta.totalFragments; f++) {
         await page.evaluate(
-          async ({ slideIndex, indexh, indexv, frame }) => {
+          async ({ domSectionIndex, indexh, indexv, frame }) => {
             const leafSections = Array.from(
               document.querySelectorAll('.reveal .slides section, section.slide')
             ).filter(sec => !sec.querySelector('section'))
-            const sec = leafSections[slideIndex - 1]
+            const sec = leafSections[domSectionIndex]
             if (!sec) return
 
             // Promote lazy media on this slide
@@ -854,7 +937,7 @@ export async function checkSlideGeometry(target, options = {}) {
             } else {
               // Standalone HTML deck: activate only the target slide and set fragment visibility
               leafSections.forEach((s, idx) => {
-                if (idx === slideIndex - 1) {
+                if (idx === domSectionIndex) {
                   s.classList.add('present')
                   s.style.display = 'block'
                 } else {
@@ -903,11 +986,12 @@ export async function checkSlideGeometry(target, options = {}) {
             ])
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
           },
-          { slideIndex: meta.slideIndex, indexh: meta.indexh, indexv: meta.indexv, frame: f }
+          { domSectionIndex: meta.domSectionIndex, indexh: meta.indexh, indexv: meta.indexv, frame: f }
         )
 
         const measured = await page.evaluate(measureCurrentSlideInDom, {
           slideIndex1Based: meta.slideIndex,
+          domSectionIndex: meta.domSectionIndex,
           frameIndex: f,
         })
         frames.push(measured)
@@ -960,6 +1044,39 @@ export async function checkSlideGeometry(target, options = {}) {
               lines: block.lines,
               message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, frame ${f}) [discouraged] body-wrap: <${block.tag}> wraps across ${block.lines.length} visual lines at "${boundary}" (${block.lines.map((l, idx) => `line ${idx + 1}: "${l}"`).join(' ↵ ')}).`,
             })
+          }
+        }
+
+        // 2b. Non-title prose/bullets above figure (forbidden, via shared/frame-text.mjs)
+        if (Array.isArray(measured.pictures) && measured.pictures.length > 0) {
+          const textRectsForLayout = (measured.blocks || [])
+            .filter(b => b.rect && !b.isAsideOrCaption && !b.isMathOnly)
+            .map(b => ({
+              ...b.rect,
+              tag: b.tag,
+              isTitle: b.isTitle,
+              text: b.text,
+              columnGroup: b.columnGroup ?? null,
+              columnIndex: b.columnIndex ?? null,
+            }))
+          const picRelations = pictureLayoutRelations(textRectsForLayout, measured.pictures)
+          for (const rel of picRelations) {
+            if (rel.relation === 'belowText' && rel.textAboveFigureForbidden) {
+              const pic = measured.pictures[rel.picture - 1]
+              const off = rel.offendingTextRect
+              const offText = off?.text ? off.text.slice(0, 80) : 'body text'
+              pushIssue({
+                slideIndex: meta.slideIndex,
+                slideId: measured.slideId,
+                heading: measured.heading,
+                frame: f,
+                severity: 'forbidden',
+                rule: 'text-above-figure',
+                element: off?.tag ? `<${off.tag}>` : '<p>',
+                text: offText,
+                message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, frame ${f}) [forbidden] text-above-figure: non-title text "${offText}" appears above figure ${pic?.label || `<picture ${rel.picture}>`}.`,
+              })
+            }
           }
         }
 
@@ -1086,39 +1203,97 @@ export async function checkSlideGeometry(target, options = {}) {
   }
 }
 
+export function normalizeSlideHeading(str) {
+  if (!str) return ''
+  return String(str)
+    .replace(/\^\[[^\]]*\]/g, '')
+    .replace(/\[([^\]]*)\]\{[^}]*\}/g, '$1')
+    .replace(/[`*_~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+/**
+ * Align measured HTML slides with parsed `.qmd` slides by normalized heading
+ * and monotonic order so `.html` and `.qmd` slide indices never drift.
+ */
+export function alignHtmlSlidesToQmd(htmlSlides, qmdSlides) {
+  const hList = Array.isArray(htmlSlides) ? htmlSlides : []
+  const qList = Array.isArray(qmdSlides) ? qmdSlides : []
+  const htmlToQmdIndex = new Map()
+  if (!qList.length) {
+    for (const h of hList) {
+      htmlToQmdIndex.set(h.slideIndex, h.slideIndex)
+    }
+    return htmlToQmdIndex
+  }
+
+  let qCursor = 0
+  for (const h of hList) {
+    const hNorm = normalizeSlideHeading(h.heading)
+    let matchedQ = null
+    if (hNorm) {
+      for (let k = qCursor; k < Math.min(qList.length, qCursor + 8); k += 1) {
+        const qNorm = normalizeSlideHeading(qList[k].title ?? qList[k].heading)
+        if (qNorm && (qNorm === hNorm || qNorm.includes(hNorm) || hNorm.includes(qNorm))) {
+          matchedQ = qList[k]
+          qCursor = k + 1
+          break
+        }
+      }
+    }
+    if (!matchedQ && qCursor < qList.length) {
+      const candidate = qList[qCursor]
+      const cNorm = normalizeSlideHeading(candidate.title ?? candidate.heading)
+      if ((!hNorm && !cNorm) || hList.length === qList.length) {
+        matchedQ = candidate
+        qCursor += 1
+      }
+    }
+    if (matchedQ) {
+      htmlToQmdIndex.set(h.slideIndex, Number(matchedQ.slideIndex))
+    }
+  }
+  return htmlToQmdIndex
+}
+
 /**
  * Convert `checkSlideGeometry()` output to the exact `--measurements` JSON
  * schema consumed by `cli/lib/slide-rater/rater.py`:
  *   { slides: [{ slide_index: 0, blocks: [{ tag, text, lines, reflowLines }] }] }
  */
-export function toRaterMeasurements(geometryResult) {
+export function toRaterMeasurements(geometryResult, qmdSlides = null) {
   const slides = Array.isArray(geometryResult?.slides) ? geometryResult.slides : []
-  return {
-    slides: slides.map((slide) => {
-      const seen = new Set()
-      const blocks = []
-      const frames = Array.isArray(slide.frames) ? slide.frames : []
-      // Collect unique measured blocks across fragment frames in document order.
-      for (const frame of frames) {
-        for (const b of frame.blocks || []) {
-          if (!b || !['h1', 'h2', 'li', 'p'].includes(b.tag)) continue
-          const key = `${b.tag}::${b.text}`
-          if (seen.has(key)) continue
-          seen.add(key)
-          blocks.push({
-            tag: b.tag,
-            text: b.text,
-            lines: Array.isArray(b.lines) ? b.lines : [],
-            reflowLines: Array.isArray(b.reflowLines) ? b.reflowLines : [],
-          })
-        }
+  const htmlToQmd = qmdSlides ? alignHtmlSlidesToQmd(slides, qmdSlides) : null
+  const outSlides = []
+  for (const slide of slides) {
+    const targetSlideIndex = htmlToQmd ? htmlToQmd.get(slide.slideIndex) : slide.slideIndex
+    if (targetSlideIndex == null) continue
+    const seen = new Set()
+    const blocks = []
+    const frames = Array.isArray(slide.frames) ? slide.frames : []
+    // Collect unique measured blocks across fragment frames in document order.
+    for (const frame of frames) {
+      for (const b of frame.blocks || []) {
+        if (!b || !['h1', 'h2', 'li', 'p'].includes(b.tag)) continue
+        const key = `${b.tag}::${b.text}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        blocks.push({
+          tag: b.tag,
+          text: b.text,
+          lines: Array.isArray(b.lines) ? b.lines : [],
+          reflowLines: Array.isArray(b.reflowLines) ? b.reflowLines : [],
+        })
       }
-      return {
-        slide_index: Math.max(0, Number(slide.slideIndex || 1) - 1),
-        blocks,
-      }
-    }),
+    }
+    outSlides.push({
+      slide_index: Math.max(0, Number(targetSlideIndex) - 1),
+      blocks,
+    })
   }
+  return { slides: outSlides }
 }
 
 export function formatGeometryCheckReport(result) {

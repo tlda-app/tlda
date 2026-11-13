@@ -1,13 +1,111 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { RATER_DIR, scoreQmdContent, scoreQmdDeck } from './slide-pcfg.mjs'
 
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = path.dirname(__filename)
+const BAD_SLIDE_GALLERY_EXHIBITS = [
+  {
+    num: 1,
+    expectedRules: ['katex-starred-macro', 'split-display-sentence', 'unanticipated-fragment', 'opaque-by-warrant'],
+    qmd: [
+      '## Formalizing Shuffling',
+      '',
+      '- We can represent shuffling by random treatment indicators $W_1 \\ldots W_m \\in \\{0, 1\\}$.',
+      '  - Exactly $m_1$ of the $m$ units are assigned to treatment, so $\\sum_{j=1}^m W_j = m_1$.',
+      '  - And by symmetry, $W_1 \\ldots W_m$ are identically distributed: every unit has the same chance of being one of the $m_1$ treated units.',
+      '',
+      '::: {.fragment}',
+      '- Taking the expectation of both sides gives',
+      '  $$',
+      '  \\P(W_j = 1) = \\E\\sb*{1_{=1}(W_j)} = \\frac{m_1}{m}',
+      '  $$',
+      '  and $\\P(W_j = 0) = \\frac{m_0}{m}$ for $m_0 = m - m_1$.',
+      ':::',
+      '',
+      '::: aside',
+      'Since $W_j \\in \\{0,1\\}$, $1_{=1}(W_j) = W_j$, so by linearity and identical distribution, $m_1 = \\E\\sb*{\\sum_{k=1}^m W_k} = \\sum_{k=1}^m \\E[W_k] = m\\,\\E[W_j]$.',
+      ':::',
+    ].join('\n'),
+  },
+  {
+    num: 2,
+    expectedRules: ['interpolated-figure-caption'],
+    qmd: [
+      '## Exercise',
+      '',
+      '```{r}',
+      '# plot of g(f) = 1/(f(1-f)) with two unmarked dots at f = 0.05 and f = 0.50',
+      '```',
+      '',
+      '- The flat-ish curve is $g$, which controls the standard error of $\\hat\\Delta$: $\\mathrm{SE}(\\hat\\Delta) \\propto \\sqrt{g(f)/n}$.',
+      '- The dots mark $f = 0.05$ and $f = 0.50$.',
+      '- By what factor does the standard error increase when we move from an even split ($f = 0.50$) to a 5% split ($f = 0.05$)?',
+    ].join('\n'),
+  },
+  {
+    num: 3,
+    expectedRules: ['leftover-alt-title', 'split-display-sentence'],
+    qmd: [
+      '## Why does splitting evenly cost so little? (alt)',
+      '',
+      '- Taking a Taylor approximation around the flat point $f = 1/2$, where',
+      '  $$',
+      '  g\'(1/2) = 0, \\qquad g\'\'(1/2) = 16,',
+      '  $$',
+      '  gives',
+      '  $$',
+      '  g(f) \\approx 2 + 8(f - 1/2)^2.',
+      '  $$',
+    ].join('\n'),
+  },
+  {
+    num: 4,
+    expectedRules: ['long-bullet'],
+    qmd: [
+      '## When shouldn\'t we use an even allocation?',
+      '',
+      '- Even allocation is nearly optimal when the two groups have similar variances and costs per observation, but when one group is much more variable or much more expensive to sample than the other, shifting sample toward the noisier or cheaper group can substantially reduce variance for a fixed budget.',
+    ].join('\n'),
+  },
+  {
+    num: 5,
+    expectedRules: ['slide-crossref', 'appendix-pointer', 'long-bullet'],
+    qmd: [
+      '## Three Comparisons',
+      '',
+      '- In @fig-nsw-three-comparisons (or see the figure in the appendix), we compare the experimental benchmark from the 1976 NSW randomized trial to two observational comparisons constructed using CPS and PSID control groups.',
+    ].join('\n'),
+  },
+  {
+    num: 6,
+    expectedRules: ['imperative-slide-command', 'subscript-indicator'],
+    qmd: [
+      '## Negative definition and subscript indicator',
+      '',
+      '- Note that this is not a superpopulation parameter; it is the finite-population average over the $m$ units in the study.',
+      '- Using the indicator $1_{W_j = 1}$, the sample mean among treated units is $\\bar Y_1$.',
+    ].join('\n'),
+  },
+  {
+    num: 7,
+    expectedRules: ['imperative-slide-command'],
+    qmd: [
+      '## Instructions to the presenter',
+      '',
+      '- Write $W_n = \\frac{1}{\\sqrt{n}} \\sum_{i=1}^n X_i$.',
+      '- Define $Z \\sim \\mathcal{N}(0, \\sigma^2)$.',
+    ].join('\n'),
+  },
+  {
+    num: 8,
+    expectedRules: ['compound-bullet'],
+    qmd: [
+      '## Survey Design',
+      '',
+      '- Each group\'s turnout is estimated by its own sample\'s turnout. Then we subtract.',
+    ].join('\n'),
+  },
+]
 
 test('scoreQmdContent: TITLE + FIGURE + UL passes while TITLE + BULLET + FIGURE is forbidden', () => {
   const cleanRes = scoreQmdContent([
@@ -38,6 +136,45 @@ test('scoreQmdContent: TITLE + FIGURE + UL passes while TITLE + BULLET + FIGURE 
   assert.ok(textAboveFig, 'Expected text-above-figure issue')
   assert.equal(textAboveFig.severity, 'forbidden')
   assert.equal(badRes.slides[0].worstProduction.production, 'Slide -> Bullets Picture')
+})
+
+test('scoreQmdContent: side-by-side :::: {.columns} passes while same-column text-above-figure is forbidden', () => {
+  const sideBySide = scoreQmdContent([
+    '## Animals eat',
+    '',
+    ':::: {.columns}',
+    '::: {.column width="50%"}',
+    '- Left column bullet beside the figure.',
+    ':::',
+    '::: {.column width="50%"}',
+    '![](figs/pic.png)',
+    ':::',
+    '::::',
+  ].join('\n'))
+
+  assert.equal(sideBySide.ok, true)
+  assert.equal(sideBySide.summary.forbiddenCount, 0)
+  assert.equal(sideBySide.slides[0].features.picture_above_text, true)
+  assert.equal(sideBySide.slides[0].judgement, 'PARSES LIKE DAVID')
+
+  const sameColBad = scoreQmdContent([
+    '## Animals eat',
+    '',
+    ':::: {.columns}',
+    '::: {.column width="50%"}',
+    '- Bullet placed above figure inside the same column.',
+    '',
+    '![](figs/pic.png)',
+    ':::',
+    '::: {.column width="50%"}',
+    '- Right column bullet.',
+    ':::',
+    '::::',
+  ].join('\n'))
+
+  assert.equal(sameColBad.ok, false)
+  assert.equal(sameColBad.slides[0].features.picture_above_text, false)
+  assert.ok(sameColBad.issues.some(i => i.rule === 'text-above-figure' && i.severity === 'forbidden'))
 })
 
 test('scoreQmdContent: simple sentence title passes; complex title, (alt) title, and wrapped title are forbidden', () => {
@@ -112,62 +249,20 @@ test('scoreQmdContent: [.step-cue] spans do not count toward bullet length or wr
   assert.equal(res.slides[0].perBullet[0].text.includes('Simulation'), false)
 })
 
-test('scoreQmdContent: flags all rejected exhibits (#1-#8) in bad-slide-gallery.md', () => {
-  const galleryPath = '/Users/skip/work/dot-claude/reference/bad-slide-gallery.md'
-  if (!fs.existsSync(galleryPath)) return
-  const galleryMd = fs.readFileSync(galleryPath, 'utf-8')
-  const sections = galleryMd.split(/(?=^## \d+\.)/m).filter(s => /^## [1-8]\./.test(s))
-  assert.equal(sections.length, 8, 'Expected 8 source exhibits (#1-#8) in bad-slide-gallery.md')
-
-  const expectedRulesByExhibit = {
-    1: ['katex-starred-macro', 'split-display-sentence', 'unanticipated-fragment', 'opaque-by-warrant'],
-    2: ['interpolated-figure-caption'],
-    3: ['leftover-alt-title', 'split-display-sentence'],
-    4: ['long-bullet'],
-    5: ['slide-crossref', 'appendix-pointer', 'long-bullet'],
-    6: ['imperative-slide-command', 'subscript-indicator'],
-    7: ['imperative-slide-command'],
-    8: ['compound-bullet'],
-  }
-
-  for (const sec of sections) {
-    const numMatch = sec.match(/^## (\d+)\./)
-    const num = Number(numMatch[1])
-    const lines = sec.split('\n')
-    let inMd = false
-    let inR = false
-    const codeLines = []
-    for (const ln of lines.slice(1)) {
-      if (!inMd && ln.trim().startsWith('```markdown')) {
-        inMd = true
-        continue
-      }
-      if (inMd) {
-        if (ln.trim().startsWith('```{')) {
-          inR = true
-          codeLines.push(ln)
-        } else if (ln.trim() === '```' && inR) {
-          inR = false
-          codeLines.push(ln)
-        } else if (ln.trim() === '```' && !inR) {
-          break
-        } else {
-          codeLines.push(ln)
-        }
-      }
-    }
-    const res = scoreQmdContent(codeLines.join('\n'))
+test('scoreQmdContent: flags all rejected exhibits (#1-#8) from bad-slide-gallery', () => {
+  for (const ex of BAD_SLIDE_GALLERY_EXHIBITS) {
+    const res = scoreQmdContent(ex.qmd)
     const rulesFound = new Set(res.issues.map(i => i.rule))
-    for (const expRule of expectedRulesByExhibit[num]) {
+    for (const expRule of ex.expectedRules) {
       assert.ok(
         rulesFound.has(expRule),
-        `Exhibit #${num} should flag ${expRule}, got [${[...rulesFound].join(', ')}]`,
+        `Exhibit #${ex.num} should flag ${expRule}, got [${[...rulesFound].join(', ')}]`,
       )
     }
   }
 })
 
-test('scoreQmdDeck: held-out David slides and MLT lectures outscore agent_style and gamed decks', () => {
+test('scoreQmdDeck: held-out David slides outscore agent_style and gamed decks', () => {
   const samplesDir = path.join(RATER_DIR, 'samples')
   const measDir = path.join(samplesDir, 'measurements')
 
@@ -191,19 +286,4 @@ test('scoreQmdDeck: held-out David slides and MLT lectures outscore agent_style 
   )
   assert.equal(agentStyle.ok, false, 'agent_style has text-above-figure and should fail')
   assert.ok(gamedStyle.issues.some(i => i.rule === 'manual-break-gaming'))
-
-  // Check real phase2 heldout.qmd if available in /Users/skip/work/dot-claude
-  if (fs.existsSync('/Users/skip/work/dot-claude/.git')) {
-    const heldoutQmd = execFileSync(
-      'git',
-      ['-C', '/Users/skip/work/dot-claude', '--no-pager', 'show', '604ba9c:slide-rater/phase2/corpus/heldout.qmd'],
-      { encoding: 'utf-8', maxBuffer: 16 * 1024 * 1024 },
-    )
-    const fullHeldout = scoreQmdContent(heldoutQmd)
-    assert.equal(fullHeldout.scoredSlides, 58)
-    assert.ok(
-      fullHeldout.meanLogProbPerBullet > -5.0 && fullHeldout.meanLogProbPerBullet > agentStyle.meanLogProbPerBullet,
-      `Expected phase2 heldout.qmd mean (${fullHeldout.meanLogProbPerBullet}) > -5.0 and > agent_style (${agentStyle.meanLogProbPerBullet})`,
-    )
-  }
 })

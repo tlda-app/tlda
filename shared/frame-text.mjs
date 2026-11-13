@@ -240,18 +240,41 @@ export function pictureLayoutRelations(textRects, pictures) {
       }
     }
     // Fails vertical rule, no geometric overlap: either genuinely below
-    // some text (stacked) or beside it. Distinguish by vertical overlap
-    // with any text range: beside = shares vertical band with text it
-    // sits next to; below = its top is at/below the bottom of all text
-    // it fails against.
-    const sharesVerticalBand = rects.some((r) => rect.top < r.bottom && r.top < rect.bottom)
-    const relation = sharesVerticalBand ? 'besideText' : 'belowText'
+    // some text (stacked) or beside it.
+    // A text rect in a different `.column` of the same `.columns` group
+    // (or sharing the vertical band while horizontally disjoint) is beside
+    // the picture; any non-sibling-column text rect whose bottom is at/above
+    // the picture top makes the picture `belowText` (forbidden).
+    const offendingAbove = rects.find((r) => {
+      if (r.bottom > rect.top) return false
+      if (
+        r.columnGroup != null &&
+        picture?.columnGroup != null &&
+        r.columnGroup === picture.columnGroup &&
+        r.columnIndex !== picture?.columnIndex
+      ) {
+        return false
+      }
+      return true
+    })
+    const isSiblingColumnBeside = rects
+      .filter((r) => rect.bottom > r.top)
+      .every(
+        (r) =>
+          (r.columnGroup != null &&
+            picture?.columnGroup != null &&
+            r.columnGroup === picture.columnGroup &&
+            r.columnIndex !== picture?.columnIndex) ||
+          (rect.top < r.bottom && r.top < rect.bottom),
+      )
+    const relation = !offendingAbove && isSiblingColumnBeside ? 'besideText' : 'belowText'
     return {
       picture: index + 1,
       kind: picture?.kind ?? null,
       relation,
       tldaWarning: true,
       textAboveFigureForbidden: relation === 'belowText',
+      offendingTextRect: offendingAbove || null,
     }
   })
 }

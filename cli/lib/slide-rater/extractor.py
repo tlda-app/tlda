@@ -225,6 +225,8 @@ class Unit:
     text: str = ""
     indent: int = 0            # 0 = main bullet, 1 = subbullet, 2+ = too deep
     centered: bool = False
+    column_group: int | None = None  # outer :::: {.columns} id in slide
+    column_index: int | None = None  # 1-based ::: {.column} index in group
     inferred_figure: bool = False  # image unit inferred from a chunk
     figure_reason: str = ""        # why it was inferred (see _classify_chunk)
     has_manual_break: bool = False
@@ -305,19 +307,33 @@ class Slide:
         }
 
 
+def is_text_vertically_above_image(text_unit: Unit, img_unit: Unit) -> bool:
+    """Return True when text_unit precedes img_unit vertically (not in a sibling column)."""
+    if (text_unit.column_group is not None
+            and text_unit.column_group == img_unit.column_group
+            and text_unit.column_index != img_unit.column_index):
+        return False
+    return True
+
+
 def _picture_above_text(slide: Slide) -> bool | None:
     # Figure units only: Markdown images AND figures inferred from
     # chunks (kind "image"). Echoed code (kind "code") is NOT a figure
     # and never counts here; dropped chunks leave no unit at all.
+    # Prose/bullets in an earlier sibling `.column` of the same `.columns`
+    # group are BESIDE the figure, not above it.
     img_idx = next((i for i, u in enumerate(slide.units)
                     if u.kind == "image"), None)
     if img_idx is None:
         return None
-    first_text = next((i for i, u in enumerate(slide.units)
-                       if u.kind in ("bullet", "paragraph")), None)
-    if first_text is None:
-        return True
-    return img_idx < first_text
+    img_unit = slide.units[img_idx]
+    first_above_text = next(
+        (i for i, u in enumerate(slide.units[:img_idx])
+         if u.kind in ("bullet", "paragraph")
+         and is_text_vertically_above_image(u, img_unit)),
+        None,
+    )
+    return first_above_text is None
 
 
 # ---------------------------------------------------------------------------
@@ -363,9 +379,12 @@ def _relative_indent_level(step: int,
 
 def _strip_front_matter(lines: list[str]) -> list[str]:
     """Drop a leading YAML front-matter block (--- ... ---)."""
-    if lines and lines[0].strip() == "---":
-        for i in range(1, len(lines)):
-            if lines[i].strip() == "---":
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    if start < len(lines) and lines[start].strip() == "---":
+        for i in range(start + 1, len(lines)):
+            if lines[i].strip() in ("---", "..."):
                 return lines[i + 1:]
     return lines
 
@@ -373,32 +392,45 @@ def _strip_front_matter(lines: list[str]) -> list[str]:
 def _split_slides(lines: list[str]) -> list[list[str]]:
     """Split a .qmd body into slide chunks.
 
-    Quarto/Reveal: ``---`` (a line of exactly that, after front matter) is
-    the slide separator. If a file has no such separator, fall back to
-    splitting on ``## `` headings, which are also slide boundaries in
-    Reveal. Never split on both at once -- a deck using ``---`` with
-    ``##`` titles inside would double-split.
+    Quarto/Reveal slide boundaries occur at:
+    - ``---`` horizontal rules (outside fenced code blocks and YAML front matter)
+    - ``# Title`` level-1 section headings (outside fenced code blocks)
+    - ``## Title`` level-2 slide headings (outside fenced code blocks)
     """
     body = _strip_front_matter(lines)
-    sep_idx = [i for i, ln in enumerate(body) if ln.strip() == "---"]
-    if sep_idx:
-        chunks, start = [], 0
-        for i in sep_idx:
-            chunks.append(body[start:i])
-            start = i + 1
-        chunks.append(body[start:])
-        return [c for c in chunks if any(ln.strip() for ln in c)]
-    # Fallback: split on level-2 headings.
-    chunks, cur = [], []
+    chunks: list[list[str]] = []
+    cur: list[str] = []
+    in_fence = False
+
+    def _has_content(chunk_lines: list[str]) -> bool:
+        return any(
+            ln.strip() and not ln.strip().startswith("<!--")
+            for ln in chunk_lines
+        )
+
     for ln in body:
-        if ln.startswith("## ") and cur and any(l.strip() for l in cur):
-            chunks.append(cur)
-            cur = [ln]
-        else:
+        stripped = ln.strip()
+        if _FENCE_RE.match(stripped):
+            in_fence = not in_fence
             cur.append(ln)
-    if cur:
+            continue
+        if not in_fence:
+            if stripped == "---":
+                if _has_content(cur):
+                    chunks.append(cur)
+                cur = []
+                continue
+            if re.match(r"^#{1,2}\s+\S", ln):
+                if _has_content(cur):
+                    chunks.append(cur)
+                    cur = [ln]
+                else:
+                    cur.append(ln)
+                continue
+        cur.append(ln)
+    if _has_content(cur):
         chunks.append(cur)
-    return [c for c in chunks if any(ln.strip() for ln in c)]
+    return chunks
 
 
 # ---------------------------------------------------------------------------
@@ -485,7 +517,7 @@ _PLOT_CALL_RE = re.compile(
     r"\b(ggplot|geom_\w+|stat_\w+|lsq\.plot|with_annotations|histograms?"
     r"|scatter[\w.]*|jitter|plot\.sampling\.distribution|plot\.image"
     r"|plothist|exercise\.grid|solution\.grid|with\.summaries|hist\.group"
-    r"|[\w.]*plot[\w.]*)\s*\(")
+    r"|include_graphics|plt\.\w+|sns\.\w+|[\w.]*plot[\w.]*)\s*\(")
 _TABLE_CALL_RE = re.compile(
     r"\b(data\.frame|summary|table|style\.tab)\s*\(|\bkable\b")
 _BARE_PLOT_NAME_RE = re.compile(
@@ -660,7 +692,7 @@ def _figure_key(body: list[str]) -> str:
 
 def _div_kind(stripped: str) -> str:
     """Kind of a div-fence opener line: center | tabset | r-stack |
-    fragment | columns | aside | other."""
+    fragment | columns | column | aside | other."""
     m = re.match(r"^:{3,}\s*(.*)$", stripped)
     rest = (m.group(1) or "").strip()
     if ".center" in rest:
@@ -672,8 +704,10 @@ def _div_kind(stripped: str) -> str:
     if (rest == "fragment" or rest.startswith("fragment")
             or ".fragment" in rest):
         return "fragment"
-    if "column" in rest:
+    if re.search(r"\bcolumns\b", rest):
         return "columns"
+    if re.search(r"\bcolumn\b", rest):
+        return "column"
     if rest == "aside":
         return "aside"
     return "other"
@@ -686,6 +720,20 @@ def _current_tabset_id(div_stack: list) -> int | None:
     return None
 
 
+def _current_columns_group(div_stack: list) -> int | None:
+    for kind, payload in reversed(div_stack):
+        if kind == "columns":
+            return payload
+    return None
+
+
+def _current_column_pos(div_stack: list) -> tuple[int | None, int | None]:
+    for kind, payload in reversed(div_stack):
+        if kind == "column" and isinstance(payload, tuple):
+            return payload
+    return (None, None)
+
+
 def _parse_slide(chunk: list[str], index: int) -> Slide:
     slide = Slide(index=index, source_lines=list(chunk))
     centered = False
@@ -695,8 +743,10 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
     indent_stack: list[tuple[int, int]] = []
     # Open divs as (kind, tabset_id); tabset ids count tabset instances
     # in this slide, for the count-once-per-tabset figure dedupe.
-    div_stack: list[tuple[str, int | None]] = []
+    div_stack: list[tuple[str, object]] = []
     tabset_counter = 0
+    columns_group_counter = 0
+    column_counter_by_group: dict[int, int] = {}
     seen_figures: dict[int, set[str]] = {}  # tabset id -> figure keys
     # Open r-stacks as [seq_unit, n_fragment_children]; a stack that
     # closes with < 2 fragment children is a singleton, not a sequence,
@@ -707,6 +757,7 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
         raw = chunk[i]
         line = raw.rstrip("\n")
         stripped = line.strip()
+        col_group, col_index = _current_column_pos(div_stack)
 
         # Fenced chunk: capture the whole chunk, classify it, emit at
         # most one unit ([CODE] if echoed, [IMG inferred] if it outputs
@@ -732,7 +783,9 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
                 j += 1
             kind, reason, detail = _classify_chunk(lang, fence_rest, body)
             if kind == "code":
-                slide.units.append(Unit(kind="code", tokens=[CODE]))
+                slide.units.append(Unit(
+                    kind="code", column_group=col_group,
+                    column_index=col_index, tokens=[CODE]))
             elif kind == "figure":
                 tid = _current_tabset_id(div_stack)
                 key = ("chunk", _figure_key(body))
@@ -742,6 +795,7 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
                         seen_figures[tid].add(key)
                     slide.units.append(Unit(
                         kind="image", text=detail, centered=centered,
+                        column_group=col_group, column_index=col_index,
                         inferred_figure=True, figure_reason=reason,
                         tokens=[IMG_INFERRED]
                         + ([CENTERED] if centered else [])))
@@ -777,6 +831,23 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
             elif dkind == "tabset":
                 tabset_counter += 1
                 div_stack.append(("tabset", tabset_counter))
+            elif dkind == "columns":
+                columns_group_counter += 1
+                div_stack.append(("columns", columns_group_counter))
+            elif dkind == "column":
+                # If a sibling ::: {.column} opens while an unclosed
+                # column is on top of div_stack (or with the same ::: fence
+                # count), pop the previous column only if needed; normal
+                # Quarto closes ::: before opening the next ::: {.column}.
+                cg_id = _current_columns_group(div_stack)
+                if cg_id is None:
+                    columns_group_counter += 1
+                    cg_id = columns_group_counter
+                    div_stack.append(("columns", cg_id))
+                c_idx = column_counter_by_group.get(cg_id, 0) + 1
+                column_counter_by_group[cg_id] = c_idx
+                div_stack.append(("column", (cg_id, c_idx)))
+                indent_stack = []
             elif dkind == "r-stack":
                 div_stack.append(("r-stack", None))
                 seq_unit = Unit(kind="seq", tokens=[SEQ])
@@ -841,9 +912,11 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
                         break
                     j += 1
                 i = j
-            slide.units.append(Unit(kind="math", text=" ".join(math_lines),
-                                    centered=centered, tokens=[MATH]
-                                    + ([CENTERED] if centered else [])))
+            slide.units.append(Unit(
+                kind="math", text=" ".join(math_lines),
+                centered=centered, column_group=col_group,
+                column_index=col_index,
+                tokens=[MATH] + ([CENTERED] if centered else [])))
             i += 1
             continue
 
@@ -863,6 +936,7 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
                 seen_figures[tid].add(key)
             slide.units.append(Unit(
                 kind="image", text=m_img.group(1), centered=centered,
+                column_group=col_group, column_index=col_index,
                 tokens=[IMG] + ([CENTERED] if centered else [])))
             i += 1
             continue
@@ -875,7 +949,8 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
             indent = _relative_indent_level(step, indent_stack)
             indent_stack.append((step, indent))
             text = m.group(3)
-            unit = _parse_text_unit("bullet", text, indent, centered)
+            unit = _parse_text_unit("bullet", text, indent, centered,
+                                    col_group, col_index)
             slide.units.append(unit)
             i += 1
             continue
@@ -885,13 +960,16 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
         text = re.sub(r"\s*\{[^}]*\}\s*$", "", stripped)
         if text:
             slide.units.append(_parse_text_unit("paragraph", text, 0,
-                                                centered))
+                                                centered, col_group,
+                                                col_index))
         i += 1
     return slide
 
 
 def _parse_text_unit(kind: str, text: str, indent: int,
-                     centered: bool) -> Unit:
+                     centered: bool,
+                     column_group: int | None = None,
+                     column_index: int | None = None) -> Unit:
     """Build a bullet/paragraph unit and its token stream.
 
     Token order for a bullet: [indent:N] [bullet|subbullet] <words...>
@@ -903,7 +981,8 @@ def _parse_text_unit(kind: str, text: str, indent: int,
     """
     text = strip_step_cues(text)
     unit = Unit(kind=kind, text=_BR_RE.sub(" ", text).strip(),
-                indent=indent, centered=centered)
+                indent=indent, centered=centered,
+                column_group=column_group, column_index=column_index)
     br = _BR_RE.search(text)
     if br:
         unit.has_manual_break = True
