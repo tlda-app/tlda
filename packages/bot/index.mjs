@@ -405,12 +405,18 @@ export function createBot({
   // the send-state suite pins. A recipient that carries the label is
   // dropped with a log line; when every recipient drops, nothing is sent.
   // Unknown ids deliver and are warmed in the background for next time.
-  function chat(to, message) {
+  function chat(to, message, metadata) {
     if (!isCanonical()) return;
     const { deliver } = mute.filter(to);
     mute.warm(to);
     if (!deliver.length) return;
-    send({ type: 'chat', from: id, to: Array.isArray(to) ? deliver : deliver[0], message });
+    send({
+      type: 'chat',
+      from: id,
+      to: Array.isArray(to) ? deliver : deliver[0],
+      message,
+      ...(metadata && typeof metadata === 'object' ? { metadata } : {}),
+    });
   }
 
   // Strip an optional leading "<name>[,:]" address; return the remaining command

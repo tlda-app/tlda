@@ -111,3 +111,24 @@ test('a non-canonical instance stays silent on the send path', async t => {
   assert.deepEqual(heartbeatLines(heartbeatFile).map(line => line.reason), ['tick'])
   assert.equal(logs.some(line => line.includes('send path down')), false)
 })
+
+test('chat forwards optional metadata on outbound chat frames', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'send-state-'))
+  const { bot, transport } = makeBot(t, directory)
+  await login(transport.sockets[0], 'sendprobe')
+  assert.equal(bot.canonical, true)
+
+  const lintCardMeta = {
+    type: 'lint_card',
+    linter: 'slides',
+    project: 'week03-slides',
+    hash: '7a8b9c0',
+    flags: [{ slideKey: 'slide-4', slideNumber: 4, rule: 'title-wrap', severity: 'forbidden' }],
+  }
+  bot.chat('fleet:author', 'Slide check on `week03-slides`: 1 forbidden', lintCardMeta)
+
+  const sentChat = transport.sockets[0].sent.find(message => message.type === 'chat')
+  assert.ok(sentChat)
+  assert.equal(sentChat.to, 'fleet:author')
+  assert.deepEqual(sentChat.metadata, lintCardMeta)
+})

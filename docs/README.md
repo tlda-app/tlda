@@ -51,6 +51,10 @@ the release archive.
   contract and reviewed controls extraction; real-app verification outstanding
 - [Where a book item's book-level files come from](book-item-config-source.md) —
   why book items render a stale `_quarto.yml`, and the proposed change; awaiting a decision
+- [Out-of-process slide lint flags and one-click deck exceptions](deck-lint-flags.md) —
+  slide diagnostics in the `grammar` bot (`tlda-bots/grammar`), lint cards and
+  exceptions carried as fleet chat messages, subtle authoring-only deck badges,
+  and one-click `×` exceptions that call off the nudged agent; awaiting a decision
 
 The schemas exposed by the running CLI and MCP server remain authoritative for
 exact command/tool arguments.
