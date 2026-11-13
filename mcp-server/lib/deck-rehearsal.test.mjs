@@ -577,11 +577,12 @@ test('render: a slide with only clean beats folds; a presenter flag opens it', (
 
 test('in-flight presentCurrent capture does not rewind newer beats or clobber document.contentSha', async () => {
   let releaseSlide2;
+  let armGate = false;
   let slide2Entered = false;
   const slide2Gate = new Promise(r => { releaseSlide2 = r; });
   const { tools, server, configDir, as } = setup({
     readGate: async args => {
-      if (args.range === '2' && !slide2Entered) {
+      if (armGate && args.range === '2' && !slide2Entered) {
         slide2Entered = true;
         await slide2Gate;
       }
@@ -590,6 +591,9 @@ test('in-flight presentCurrent capture does not rewind newer beats or clobber do
   const onDisk = id => JSON.parse(readFileSync(path.join(configDir, 'deck-rehearsals', 'unit', `${id}.json`), 'utf8'));
 
   const rehearsalId = idOf(await tools.rehearse({ action: 'start', project: 'deck-project', range: '1-2' }));
+  // Let rehearseStart's fire-and-forget prewarm(r, 1) complete before arming the gate on presentCurrent's captureFrame.
+  await new Promise(r => setImmediate(r));
+  armGate = true;
   // Beat 1 on slide 1 saves beat 1, advances cursor to slide 2, and enters presentCurrent(r) -> captureFrame for slide 2.
   const firstStepPromise = tools.rehearse({ action: 'step', rehearsalId, say: 'Welcome; today is about expectations.' });
   while (!slide2Entered) await new Promise(r => setImmediate(r));
