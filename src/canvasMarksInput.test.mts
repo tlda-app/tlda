@@ -41,6 +41,9 @@ const {
   computeDodgedPoints,
   defaultRCodeForFigure,
   parseRDataFrameToDots,
+  overlayMarks,
+  shouldApplyDefaultR,
+  rControlLayout,
 } = await import('./canvasMarksCore')
 
 function equal(actual: unknown, expected: unknown, label: string) {
@@ -977,6 +980,54 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
   equal(longParsed[0].y, 0, 'snapped y=0.1 to lattice 0')
   equal(longParsed[1].x, 3, 'snapped x=3.1 to lattice 3')
   equal(longParsed[1].y, 1, 'snapped y=0.9 to lattice 1')
+}
+
+// --- one ink dot draws one dot: no overlay circle beside canvas strokes ---
+{
+  const poFig = { ...CANDY_FIGURE, mode: 'potential-outcomes' as const }
+  const one = [{ x: 2, y: 1, w: 1 }]
+  // Counterfactual: the raw dodge does produce a point for the lone dot.
+  equal(computeDodgedPoints(one, poFig).points.length, 1, 'dodge alone yields a point for one ink dot')
+  equal(overlayMarks(one, poFig, false).points.length, 0, 'canvas dotting: no circle beside the ink')
+  const repeats = [{ x: 2, y: 1, w: 0 }, { x: 2, y: 1, w: 0 }]
+  equal(overlayMarks(repeats, CANDY_FIGURE, false).points.length, 0, 'canvas dotting: repeat cluster draws no circles')
+  const pair = [{ x: 2, y: 0, w: 0 }, { x: 2, y: 1, w: 1 }]
+  equal(overlayMarks(pair, poFig, false).segments.length, 1, 'canvas dotting keeps the pairing segment')
+  equal(overlayMarks(pair, poFig, true).points.length, 2, 'R input draws its rows as circles')
+}
+
+// --- default R input drives the figure until the canvas has dots or is cleared ---
+{
+  equal(shouldApplyDefaultR({ canvasDots: 0, cleared: false }), true, 'empty canvas: default applies')
+  equal(shouldApplyDefaultR({ canvasDots: 1, cleared: false }), false, 'a canvas dot governs')
+  equal(shouldApplyDefaultR({ canvasDots: 0, cleared: true }), false, 'cleared: hand dotting governs')
+  const fig = { ...CANDY_FIGURE, defaultR: 'data.frame(j = c(1, 8, 2, 6, 2), w = c(0, 0, 0, 1, 1), y = c(1, 0, 1, 1, 1))' }
+  equal(defaultRCodeForFigure(fig), fig.defaultR, 'data-default-r is the default input')
+  const rows = parseRDataFrameToDots(
+    [
+      { j: 1, w: 0, y: 1 }, { j: 8, w: 0, y: 0 }, { j: 2, w: 0, y: 1 }, { j: 6, w: 1, y: 1 }, { j: 2, w: 1, y: 1 },
+    ],
+    fig,
+  )
+  equal(rows.length, 5, 'all five default rows become marks')
+  equal(rows.filter(r => r.w === 1).length, 2, 'two treated rows')
+}
+
+// --- R controls take no layout space and the popover stays on screen ---
+{
+  const view = { width: 1000, height: 700, scrollX: 0, scrollY: 40 }
+  const at = rControlLayout({ left: 100, top: 100, right: 500, width: 400, height: 300 }, view)
+  if (!at) throw new Error('layout for a visible figure')
+  equal(at.button.left, 500 - 22 - 4, 'toggle in the figure top-right corner')
+  equal(at.button.top, 100 + 4 + 40, 'toggle tracks page scroll')
+  equal(at.popover.left, 508, 'popover opens to the right of the figure')
+  equal(at.popover.width, 380, 'popover is wide enough to edit data.frame code')
+  const edge = rControlLayout({ left: 500, top: 100, right: 900, width: 400, height: 300 }, view)
+  if (!edge) throw new Error('layout at the right edge')
+  equal(edge.popover.left + edge.popover.width <= view.width - 12, true, 'popover clamped inside the viewport')
+  const narrow = rControlLayout({ left: 10, top: 10, right: 200, width: 190, height: 100 }, { width: 300, height: 400, scrollX: 0, scrollY: 0 })
+  equal(narrow?.popover.width, 300 - 24, 'popover narrows to fit a small viewport')
+  equal(rControlLayout({ left: 0, top: 0, right: 0, width: 0, height: 0 }, view), null, 'hidden figure: no controls')
 }
 
 console.log('canvasMarksInput.test.mts: ok')

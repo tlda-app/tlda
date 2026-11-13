@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { evalDeckRDataFrame, runDeckCalculation, runDeckConsole, type RSession } from '../src/deckRSession'
+import { evalDeckRDataFrame, resolveDeckWebRBaseUrl, runDeckCalculation, runDeckConsole, WEBR_CDN_BASE_URL, type RSession } from '../src/deckRSession'
 
 function frame(value?: (name: string) => Promise<unknown>, authoredR = false) {
   return {
@@ -151,4 +151,23 @@ test('evalDeckRDataFrame parses serialized R data.frame rows from WebR output', 
     { j: 1, y0: 0, y1: 1 },
     { j: 2, y0: 1, y1: 1 },
   ])
+})
+
+test('a deck whose live runtime ships no webr/ boots WebR from the CDN, not a same-origin 404', async t => {
+  const script = 'https://tlda.example/docs/deck/site_libs/quarto-contrib/live-runtime/live-runtime.js'
+  const seen: string[] = []
+  const realFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = realFetch })
+  // The app's SPA fallback answers a missing path with 200 text/html.
+  globalThis.fetch = (async (url: string) => {
+    seen.push(String(url))
+    return new Response('<!doctype html>', { status: 200, headers: { 'content-type': 'text/html' } })
+  }) as typeof fetch
+  assert.equal(await resolveDeckWebRBaseUrl(script), WEBR_CDN_BASE_URL)
+  assert.deepEqual(seen, ['https://tlda.example/docs/deck/site_libs/quarto-contrib/live-runtime/webr/webr-worker.js'])
+  globalThis.fetch = (async () => new Response('', { status: 404 })) as typeof fetch
+  assert.equal(await resolveDeckWebRBaseUrl(script), WEBR_CDN_BASE_URL)
+  // Counterfactual: a deck that does bundle the engine uses its own copy.
+  globalThis.fetch = (async () => new Response('', { status: 200, headers: { 'content-type': 'text/javascript' } })) as typeof fetch
+  assert.equal(await resolveDeckWebRBaseUrl(script), 'https://tlda.example/docs/deck/site_libs/quarto-contrib/live-runtime/webr/')
 })

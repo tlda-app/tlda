@@ -80,7 +80,9 @@ import {
   claimColor,
   compactJ,
   computeAnnotations,
-  computeDodgedPoints,
+  overlayMarks,
+  rControlLayout,
+  shouldApplyDefaultR,
   dataToViewBox,
   defaultRCodeForFigure,
   dotMetaKey,
@@ -542,6 +544,12 @@ function attachResolvedFigure(
   // Manual WebR fallback override: when non-null, its rows replace canvas-drawn
   // dots in `<ojsName>_marks`, `<ojsName>_pairs`, the live table, and overlay.
   let manualOverrideRows: DotRow[] | null = null
+  // Where the override came from. The figure's default R input drives it only
+  // until the canvas has dots; rows from an explicit Run stay until cleared.
+  let overrideSource: 'default' | 'run' | null = null
+  // The reader chose to dot by hand; the default input never comes back.
+  let defaultCleared = false
+  let syncRControls: (() => void) | null = null
 
   const ensureFigure = (): Promise<void> => {
     if (figurePromise) return figurePromise
@@ -821,6 +829,12 @@ function attachResolvedFigure(
       px: d.px,
       py: d.py,
     })))
+    if (overrideSource === 'default' && !shouldApplyDefaultR({ canvasDots: dots.length, cleared: defaultCleared })) {
+      // Canvas strokes govern once they exist (drawn now, or hydrated late).
+      manualOverrideRows = null
+      overrideSource = null
+      syncRControls?.()
+    }
     const activeAnnotationDots = manualOverrideRows
       ? manualOverrideRows
           .filter(
@@ -952,6 +966,7 @@ function attachResolvedFigure(
   let overlayResize: ResizeObserver | null = null
 
   const repositionOverlay = () => {
+    syncRControls?.()
     if (!overlayDiv || !figure) return
     const r = figureImg.getBoundingClientRect()
     if (r.width <= 0 || r.height <= 0) {
@@ -1002,7 +1017,7 @@ function attachResolvedFigure(
     const { pointranges, hlines } = fig.annotate
       ? computeAnnotations(dots)
       : { pointranges: [], hlines: [] }
-    const { segments, points } = computeDodgedPoints(dots, fig)
+    const { segments, points } = overlayMarks(dots, fig, manualActive)
     while (overlaySvg.firstChild) overlaySvg.firstChild.remove()
     // Mean points take the guides' own radius: same visual weight as
     // the dots they summarize, measured not assumed.
@@ -1040,9 +1055,8 @@ function attachResolvedFigure(
       const b = dataToViewBox(fit, seg.x2, seg.y2)
       line(a.cx, a.cy, b.cx, b.cy, '#888888', 1.5, 0.45, undefined, 'canvas-marks-po-segment')
     }
-    // Dodged endpoints (in potential-outcomes mode, repeat-observation clusters, or manual R input)
+    // R data.frame input only: canvas dotting draws no circles (the ink is the dot).
     for (const pt of points) {
-      if (!pt.dodged && !manualActive) continue
       const pos = dataToViewBox(fit, pt.x, pt.y)
       const c = GROUP_COLORS[pt.w] ?? '#888'
       dot(pos.cx, pos.cy, c, 'canvas-marks-dodged-point', Math.max(3.5, pr * 0.85))
@@ -1157,79 +1171,59 @@ function attachResolvedFigure(
   tabset.addEventListener('click', onTabClick)
   removeTabListener = () => tabset.removeEventListener('click', onTabClick)
 
-  // ---- Manual WebR Fallback Input Toggle & Panel.
-  // Places a subtle `R input` button at the top-right of the figure container.
-  // Clicking toggles open an editable R `data.frame(...)` panel to the right of
-  // the plot without reparenting `figureImg` or disturbing calibration when closed.
+  // ---- R data.frame input: a small `R` toggle in the figure's top-right
+  // corner and a popover beside the figure. Both are absolutely positioned on
+  // the body, like `#canvas-marks-annotations`, so neither takes layout space
+  // on the slide, closed or open: anything that moves the slide is a slide
+  // element, not an annotation.
   const installManualRPanel = () => {
-    const container =
-      (fig.containerSelector
-        ? (doc.querySelector(fig.containerSelector) as HTMLElement | null)
-        : null) ??
-      (figureImg.closest('.canvas-marks, .cell-output-display, .quarto-figure') as HTMLElement | null) ??
-      figureImg.parentElement
-    if (!container) return noop
-
-    if (!doc.getElementById('canvas-marks-r-fallback-styles')) {
+    if (!doc.getElementById('canvas-marks-r-styles')) {
       const styleEl = doc.createElement('style')
-      styleEl.id = 'canvas-marks-r-fallback-styles'
+      styleEl.id = 'canvas-marks-r-styles'
       styleEl.textContent = `
         @media print { .canvas-marks-r-toggle, .canvas-marks-r-panel { display: none !important; } }
-        .canvas-marks-r-host { position: relative; }
-        .canvas-marks-r-host.canvas-marks-r-open {
-          display: flex !important;
-          flex-direction: row;
-          align-items: flex-start;
-          gap: 12px;
-          flex-wrap: wrap;
-        }
         .canvas-marks-r-toggle {
           position: absolute;
-          top: 6px;
-          right: 6px;
-          z-index: 8;
-          font: 500 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
-          padding: 3px 8px;
-          border-radius: 4px;
-          border: 1px solid rgba(128, 128, 128, 0.35);
-          background: rgba(250, 250, 250, 0.88);
-          color: #444;
-          cursor: pointer;
-          opacity: 0.65;
-          transition: opacity 0.15s ease, background 0.15s ease;
-          pointer-events: auto;
-        }
-        .canvas-marks-r-toggle:hover, .canvas-marks-r-toggle[aria-expanded="true"] {
-          opacity: 1;
-          background: #fff;
-        }
-        .canvas-marks-r-toggle.canvas-marks-r-active {
-          border-color: #00BFC4;
-          color: #0a6c70;
-          opacity: 0.95;
-        }
-        .canvas-marks-r-panel {
-          display: none;
-          flex: 0 0 280px;
-          max-width: 100%;
+          z-index: 20;
           box-sizing: border-box;
-          padding: 8px 10px;
+          width: 22px;
+          height: 22px;
+          padding: 0;
+          font: 600 11px/20px ui-monospace, SFMono-Regular, Menlo, monospace;
+          text-align: center;
+          border-radius: 11px;
           border: 1px solid rgba(128, 128, 128, 0.35);
-          border-radius: 6px;
-          background: rgba(250, 250, 252, 0.96);
+          background: rgba(250, 250, 250, 0.85);
+          color: #555;
+          cursor: pointer;
+          opacity: 0.55;
+          transition: opacity 0.15s ease;
+        }
+        .canvas-marks-r-toggle:hover, .canvas-marks-r-toggle[aria-expanded="true"] { opacity: 1; background: #fff; }
+        .canvas-marks-r-toggle.canvas-marks-r-active { border-color: #00BFC4; color: #0a6c70; }
+        .canvas-marks-r-panel {
+          position: absolute;
+          z-index: 20;
+          display: none;
+          flex-direction: column;
+          gap: 8px;
+          box-sizing: border-box;
+          padding: 10px 12px;
+          border: 1px solid rgba(128, 128, 128, 0.3);
+          border-radius: 8px;
+          background: #fff;
+          box-shadow: 0 6px 24px rgba(0, 0, 0, 0.14);
           color: #222;
           font: 12px/1.4 -apple-system, BlinkMacSystemFont, sans-serif;
-          z-index: 7;
-          pointer-events: auto;
         }
-        .canvas-marks-r-panel.open { display: flex; flex-direction: column; gap: 6px; }
-        .canvas-marks-r-header { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 11px; color: #555; }
+        .canvas-marks-r-panel.open { display: flex; }
+        .canvas-marks-r-header { font-weight: 600; font-size: 11px; color: #555; }
         .canvas-marks-r-textarea {
           width: 100%;
-          min-height: 92px;
+          min-height: 150px;
           box-sizing: border-box;
-          font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
-          padding: 6px;
+          font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+          padding: 8px;
           border: 1px solid rgba(128, 128, 128, 0.4);
           border-radius: 4px;
           background: #fff;
@@ -1237,7 +1231,7 @@ function attachResolvedFigure(
           resize: vertical;
         }
         .canvas-marks-r-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-        .canvas-marks-r-run, .canvas-marks-r-reset {
+        .canvas-marks-r-run, .canvas-marks-r-clear {
           font: 500 11px/1.2 -apple-system, BlinkMacSystemFont, sans-serif;
           padding: 4px 9px;
           border-radius: 4px;
@@ -1246,20 +1240,21 @@ function attachResolvedFigure(
         }
         .canvas-marks-r-run { background: #118ab2; color: #fff; border-color: #0e7496; }
         .canvas-marks-r-run:disabled { opacity: 0.5; cursor: default; }
-        .canvas-marks-r-reset { background: transparent; color: #444; }
+        .canvas-marks-r-clear { background: transparent; color: #444; }
         .canvas-marks-r-status { font-size: 11px; color: #555; white-space: pre-wrap; }
         .canvas-marks-r-status.error { color: #c92a2a; }
       `
       ;(doc.head ?? doc.body).append(styleEl)
     }
 
-    container.classList.add('canvas-marks-r-host')
     const toggleBtn = doc.createElement('button')
     toggleBtn.type = 'button'
     toggleBtn.className = 'canvas-marks-r-toggle'
-    toggleBtn.textContent = 'R input'
+    toggleBtn.textContent = 'R'
+    toggleBtn.title = 'R data input'
+    toggleBtn.setAttribute('data-ojs-name', fig.ojsName)
     toggleBtn.setAttribute('aria-expanded', 'false')
-    toggleBtn.setAttribute('aria-label', `Toggle manual R data input for ${fig.ojsName}`)
+    toggleBtn.setAttribute('aria-label', `R data input for ${fig.ojsName}`)
 
     const panel = doc.createElement('div')
     panel.className = 'canvas-marks-r-panel'
@@ -1283,92 +1278,138 @@ function attachResolvedFigure(
     runBtn.className = 'canvas-marks-r-run'
     runBtn.textContent = 'Run (WebR)'
 
-    const resetBtn = doc.createElement('button')
-    resetBtn.type = 'button'
-    resetBtn.className = 'canvas-marks-r-reset'
-    resetBtn.textContent = 'Use canvas dots'
-    resetBtn.style.display = 'none'
+    const clearBtn = doc.createElement('button')
+    clearBtn.type = 'button'
+    clearBtn.className = 'canvas-marks-r-clear'
+    clearBtn.textContent = 'Clear & dot on canvas'
 
     const status = doc.createElement('div')
     status.className = 'canvas-marks-r-status'
 
-    actions.append(runBtn, resetBtn)
+    actions.append(runBtn, clearBtn)
     panel.append(header, textarea, actions, status)
-    container.append(toggleBtn, panel)
+    doc.body.append(toggleBtn, panel)
 
-    const notifyLayout = () => {
-      repositionOverlay()
-      scheduleResolve()
-      try {
-        win?.dispatchEvent(new Event('resize'))
-      } catch {
-        // Ignore cross-window event dispatch errors
+    const position = () => {
+      const r = figureImg.getBoundingClientRect()
+      const view = iframe.contentWindow
+      const layout = rControlLayout(
+        { left: r.left, top: r.top, right: r.right, width: r.width, height: r.height },
+        {
+          width: view?.innerWidth ?? doc.documentElement.clientWidth,
+          height: view?.innerHeight ?? doc.documentElement.clientHeight,
+          scrollX: view?.scrollX ?? 0,
+          scrollY: view?.scrollY ?? 0,
+        },
+      )
+      if (!layout) {
+        toggleBtn.style.display = 'none'
+        panel.style.visibility = 'hidden'
+        return
       }
-      setTimeout(() => {
-        if (!disposed) {
-          repositionOverlay()
-          scheduleResolve()
-        }
-      }, 50)
+      toggleBtn.style.display = ''
+      panel.style.visibility = ''
+      toggleBtn.style.left = `${layout.button.left}px`
+      toggleBtn.style.top = `${layout.button.top}px`
+      panel.style.left = `${layout.popover.left}px`
+      panel.style.top = `${layout.popover.top}px`
+      panel.style.width = `${layout.popover.width}px`
     }
+    const showState = () => {
+      const active = manualOverrideRows !== null
+      toggleBtn.classList.toggle('canvas-marks-r-active', active)
+      clearBtn.style.display = active ? '' : 'none'
+    }
+    syncRControls = () => {
+      if (disposed) return
+      position()
+      showState()
+    }
+    syncRControls()
+    const controlsResize = new ResizeObserver(() => syncRControls?.())
+    controlsResize.observe(figureImg)
 
     toggleBtn.addEventListener('click', e => {
       e.stopPropagation()
       const isOpen = panel.classList.toggle('open')
-      container.classList.toggle('canvas-marks-r-open', isOpen)
       toggleBtn.setAttribute('aria-expanded', String(isOpen))
-      notifyLayout()
+      syncRControls?.()
     })
 
-    const runManualR = async () => {
-      const code = textarea.value.trim()
-      if (!code) return
+    const applyR = async (code: string, source: 'default' | 'run') => {
       runBtn.disabled = true
       status.classList.remove('error')
       status.textContent = 'Running WebR…'
       try {
-        const rawRows = await evalDeckRDataFrame(iframe, code)
-        const parsedRows = parseRDataFrameToDots(rawRows, fig)
+        const parsedRows = parseRDataFrameToDots(await evalDeckRDataFrame(iframe, code), fig)
+        if (disposed) return
+        if (source === 'default' && !shouldApplyDefaultR({
+          canvasDots: readDots(editor, shapeId, fig.key).filter(d => d.x !== null).length,
+          cleared: defaultCleared,
+        })) {
+          status.textContent = ''
+          return
+        }
         manualOverrideRows = parsedRows
-        resetBtn.style.display = ''
-        toggleBtn.classList.add('canvas-marks-r-active')
-        status.textContent = `Applied ${parsedRows.length} rows from R.`
+        overrideSource = source
+        status.textContent = `Showing ${parsedRows.length} rows from R.`
         resolve()
         pushMarks?.()
       } catch (err) {
         status.classList.add('error')
         status.textContent = err instanceof Error ? err.message : String(err)
+        if (source === 'default') {
+          console.error('[canvas-marks] default R input failed', {
+            shapeId,
+            figure: fig.key,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
       } finally {
         runBtn.disabled = false
+        syncRControls?.()
       }
     }
 
     runBtn.addEventListener('click', e => {
       e.stopPropagation()
-      void runManualR()
+      const code = textarea.value.trim()
+      if (code) void applyR(code, 'run')
     })
 
     textarea.addEventListener('keydown', e => {
       e.stopPropagation()
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
-        void runManualR()
+        const code = textarea.value.trim()
+        if (code) void applyR(code, 'run')
       }
     })
 
-    resetBtn.addEventListener('click', e => {
+    clearBtn.addEventListener('click', e => {
       e.stopPropagation()
       manualOverrideRows = null
-      resetBtn.style.display = 'none'
-      toggleBtn.classList.remove('canvas-marks-r-active')
+      overrideSource = null
+      defaultCleared = true
       status.classList.remove('error')
-      status.textContent = 'Using canvas dots.'
+      status.textContent = 'Dot on the canvas to add data.'
       resolve()
       pushMarks?.()
+      syncRControls?.()
     })
 
+    // The figure's default input drives it out of the box, unless the canvas
+    // already holds dots for it.
+    if (shouldApplyDefaultR({
+      canvasDots: readDots(editor, shapeId, fig.key).filter(d => d.x !== null).length,
+      cleared: defaultCleared,
+    })) {
+      void applyR(defaultRCodeForFigure(fig), 'default')
+    }
+
     return () => {
-      container.classList.remove('canvas-marks-r-host', 'canvas-marks-r-open')
+      syncRControls = null
+      controlsResize.disconnect()
       toggleBtn.remove()
       panel.remove()
     }

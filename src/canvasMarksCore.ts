@@ -1169,6 +1169,57 @@ export function computeDodgedPoints(
 }
 
 /**
+ * What `#canvas-marks-annotations` draws for one resolve. Point circles are
+ * drawn only for R `data.frame` input, where nothing is on the canvas. With
+ * canvas dotting, the reader's own ink stroke is the dot: a circle drawn
+ * beside it (dodged or snapped) makes one dot look like two.
+ */
+export function overlayMarks(
+  dots: { x: number; y: number; w: number }[],
+  fig: Pick<FigureDescriptor, 'mode' | 'lattice' | 'guideRows'>,
+  manualActive: boolean,
+): { segments: OverlaySegment[]; points: OverlayPoint[] } {
+  const { segments, points } = computeDodgedPoints(dots, fig)
+  return { segments, points: manualActive ? points : [] }
+}
+
+/**
+ * Whether the figure's default R input should drive it: only while nothing is
+ * dotted on the canvas and the reader has not cleared it to dot by hand.
+ */
+export function shouldApplyDefaultR(state: { canvasDots: number; cleared: boolean }): boolean {
+  return state.canvasDots === 0 && !state.cleared
+}
+
+export type RControlRect = { left: number; top: number; right: number; width: number; height: number }
+
+/**
+ * Document positions for the R toggle and its popover, from the figure's
+ * viewport rect. Both are absolutely positioned on the body, so neither takes
+ * layout space on the slide. The toggle sits in the figure's top-right corner;
+ * the popover opens to the right of the figure and is clamped inside the
+ * viewport. Null when the figure has no box (hidden tab or off-screen slide).
+ */
+export function rControlLayout(
+  fig: RControlRect,
+  viewport: { width: number; height: number; scrollX: number; scrollY: number },
+  sizes: { button: number; popoverWidth: number; margin?: number } = { button: 22, popoverWidth: 380 },
+): { button: { left: number; top: number }; popover: { left: number; top: number; width: number } } | null {
+  if (!(fig.width > 0) || !(fig.height > 0)) return null
+  const margin = sizes.margin ?? 12
+  const width = Math.max(0, Math.min(sizes.popoverWidth, viewport.width - 2 * margin))
+  const button = {
+    left: fig.right - sizes.button - 4 + viewport.scrollX,
+    top: fig.top + 4 + viewport.scrollY,
+  }
+  let left = fig.right + 8
+  if (left + width > viewport.width - margin) left = viewport.width - margin - width
+  left = Math.max(margin, left)
+  const top = Math.max(margin, Math.min(fig.top, viewport.height - margin - 200))
+  return { button, popover: { left: left + viewport.scrollX, top: top + viewport.scrollY, width } }
+}
+
+/**
  * Synthesize a clean, immediately runnable default R `data.frame(...)`
  * expression for the manual WebR fallback input panel on a `.canvas-marks` figure.
  */

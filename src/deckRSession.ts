@@ -296,6 +296,30 @@ async function ensureDeckContextLoaded(
   }
 }
 
+/** quarto-live's own default engine URL (`live.lua`), used when a deck ships no WebR of its own. */
+export const WEBR_CDN_BASE_URL = 'https://webr.r-wasm.org/v0.5.8/'
+
+/**
+ * Where the deck's WebR engine lives. quarto-live's `live-runtime/` does not
+ * bundle `webr/`; it boots WebR from the engine URL (by default the CDN). A
+ * same-origin `webr/` guess that is not there makes WebR start a same-origin
+ * worker on a 404 and fail with "An error occurred initialising the webR
+ * PostMessageChannel worker". The CDN is cross-origin, so WebR loads its
+ * worker through a Blob instead.
+ */
+export async function resolveDeckWebRBaseUrl(scriptUrl: string): Promise<string> {
+  const local = new URL('webr/', scriptUrl).href
+  if (typeof fetch !== 'function') return WEBR_CDN_BASE_URL
+  try {
+    const res = await fetch(new URL('webr-worker.js', local).href, { method: 'HEAD' })
+    const type = res.headers?.get?.('content-type') || ''
+    if (res.ok && !/text\/html/i.test(type)) return local
+  } catch {
+    // Unreachable local path: the deck has no bundled engine.
+  }
+  return WEBR_CDN_BASE_URL
+}
+
 /**
  * When a Reveal deck was built with `quarto-live` (`live-runtime.js`), boot
  * WebR from the deck's own runtime and mount any discovered shared package
@@ -314,7 +338,7 @@ async function bootDeckLiveRuntimeSession(frame: HTMLIFrameElement | null): Prom
   if (!scriptUrl) return null
 
   win.__tldaDeckStandaloneSession = (async () => {
-    const baseUrl = new URL('webr/', scriptUrl).href
+    const baseUrl = await resolveDeckWebRBaseUrl(scriptUrl)
     const webR = new WebRCtor({ baseUrl })
     try {
       await webR.init()
@@ -336,9 +360,9 @@ async function bootDeckLiveRuntimeSession(frame: HTMLIFrameElement | null): Prom
 let fallbackStandalonePromise: Promise<RSession> | null = null
 function defaultStandaloneSession(): Promise<RSession> {
   fallbackStandalonePromise ??= (async () => {
-    const url = 'https://webr.r-wasm.org/v0.5.8/webr.mjs'
+    const url = new URL('webr.mjs', WEBR_CDN_BASE_URL).href
     const { WebR } = await import(/* @vite-ignore */ url)
-    const session = new WebR({ baseUrl: new URL('.', url).href })
+    const session = new WebR({ baseUrl: WEBR_CDN_BASE_URL })
     try {
       await session.init()
     } catch (error) {
