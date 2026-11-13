@@ -4733,6 +4733,11 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   color: rgba(168, 168, 192, 0.3);
 }
 
+.tlda-composer-field {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(128, 128, 128, 0.25) transparent;
+}
+
 /* A subtle clickable character, not a button — like the chat field's inline
    affordances. */
 .fleet-chat-shape .fleet-terminal-hover-ctrl-c,

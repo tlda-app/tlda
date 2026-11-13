@@ -46,6 +46,52 @@ export function composerInputMode(isTouchDevice: boolean, recording: boolean): '
   return isTouchDevice && recording ? 'none' : undefined
 }
 
+const composerHadContent = new WeakMap<HTMLTextAreaElement, boolean>()
+
+export function resolveComposerMaxHeight(
+  ta: HTMLTextAreaElement,
+  configuredMaxHeight?: number | string,
+): number {
+  if (typeof configuredMaxHeight === 'number' && Number.isFinite(configuredMaxHeight) && configuredMaxHeight > 0) {
+    return configuredMaxHeight
+  }
+  if (typeof configuredMaxHeight === 'string') {
+    const parsed = parseFloat(configuredMaxHeight)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  const inlineMax = parseFloat(ta.style?.maxHeight || '')
+  if (Number.isFinite(inlineMax) && inlineMax > 0) return inlineMax
+  const view = ta.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null)
+  if (view && typeof view.getComputedStyle === 'function') {
+    const computedMax = parseFloat(view.getComputedStyle(ta).maxHeight || '')
+    if (Number.isFinite(computedMax) && computedMax > 0) return computedMax
+  }
+  return 200
+}
+
+/** Synchronize textarea vertical overflow so subpixel line-height rounding
+ *  below maxHeight never paints a scrollbar; only switch to overflow-y: auto
+ *  when content genuinely exceeds maxHeight. */
+export function syncComposerOverflow(
+  ta: HTMLTextAreaElement | null | undefined,
+  configuredMaxHeight?: number | string,
+): 'hidden' | 'auto' {
+  if (!ta) return 'hidden'
+  if (ta.value.length > 0) {
+    composerHadContent.set(ta, true)
+  } else if (composerHadContent.get(ta)) {
+    if (ta.style.overflowY !== 'hidden') ta.style.overflowY = 'hidden'
+    return 'hidden'
+  }
+  const maxH = resolveComposerMaxHeight(ta, configuredMaxHeight)
+  const belowMaxBox = ta.offsetHeight > 0 && ta.offsetHeight < maxH - 1
+  const next: 'hidden' | 'auto' = !belowMaxBox && ta.scrollHeight > maxH + 2 ? 'auto' : 'hidden'
+  if (ta.style.overflowY !== next) {
+    ta.style.overflowY = next
+  }
+  return next
+}
+
 export function ComposerField({
   sendTargets,
   agentNames,
@@ -113,6 +159,29 @@ export function ComposerField({
     const textarea = inputRef.current
     return () => { if (textarea) clearVoiceTarget(textarea) }
   }, [inputRef])
+  useLayoutEffect(() => {
+    const textarea = inputRef.current
+    if (!textarea) return
+    syncComposerOverflow(textarea, style?.maxHeight)
+    const onNativeInput = () => {
+      syncComposerOverflow(textarea, style?.maxHeight)
+    }
+    textarea.addEventListener('input', onNativeInput)
+    const Observer =
+      (textarea.ownerDocument?.defaultView as (Window & typeof globalThis) | undefined)?.ResizeObserver ??
+      (typeof ResizeObserver !== 'undefined' ? ResizeObserver : undefined)
+    let observer: ResizeObserver | null = null
+    if (typeof Observer === 'function') {
+      observer = new Observer(() => {
+        syncComposerOverflow(textarea, style?.maxHeight)
+      })
+      observer.observe(textarea)
+    }
+    return () => {
+      textarea.removeEventListener('input', onNativeInput)
+      observer?.disconnect()
+    }
+  }, [inputRef, style?.maxHeight])
   // Unsent text outlives the textarea. Anything that unmounts this component —
   // filter mode opening on a chat panel, the viewport culling shell, an inbox
   // thread switch, a terminal pane dismiss — used to destroy the only copy.
@@ -125,11 +194,12 @@ export function ComposerField({
       const saved = getComposerDraft(draftKey)
       if (saved) {
         ta.value = saved
+        syncComposerOverflow(ta, style?.maxHeight)
         ta.dispatchEvent(new Event('input', { bubbles: true }))
       }
     }
     return () => { flushComposerDraft(draftKey, ta?.value ?? '') }
-  }, [draftKey, inputRef])
+  }, [draftKey, inputRef, style?.maxHeight])
   const [recording, setRecording] = useState(() => isRecording())
   useEffect(() => onRecordingChange(setRecording), [])
   const inputMode = composerInputMode(isTouchDevice, recording)
@@ -186,6 +256,7 @@ export function ComposerField({
    *  `.value`, including the ones that bypass the input event (Escape, history). */
   const recordDraft = (ta: HTMLTextAreaElement) => {
     if (draftKey) saveComposerDraft(draftKey, ta.value)
+    syncComposerOverflow(ta, style?.maxHeight)
   }
 
   const submitCurrent = (submittedText?: string) => {
@@ -193,12 +264,16 @@ export function ComposerField({
     const rawText = ta?.value || ''
     const text = rawText.trim()
     if (!ta || !text || sendTargets.length === 0 || sendPendingRef.current) return false
-    if (keyPolicy === 'chat' && onCommand?.(text, sendTargets, ta)) return true
+    if (keyPolicy === 'chat' && onCommand?.(text, sendTargets, ta)) {
+      syncComposerOverflow(ta, style?.maxHeight)
+      return true
+    }
     const sendOwner = sendOwnerRef.current
     const restore = () => {
       if (sendOwnerRef.current !== sendOwner) return
       ta.value = ta.value ? `${rawText}\n${ta.value}` : rawText
       recordDraft(ta)
+      syncComposerOverflow(ta, style?.maxHeight)
       ta.dispatchEvent(new Event('input', { bubbles: true }))
     }
     const finish = (sent: boolean) => {
@@ -221,6 +296,7 @@ export function ComposerField({
         ta.style.height = 'auto'
         void ta.offsetHeight
         ta.style.height = ''
+        syncComposerOverflow(ta, style?.maxHeight)
         ta.dispatchEvent(new Event('input', { bubbles: true }))
       } else {
         recordDraft(ta)
@@ -273,6 +349,7 @@ export function ComposerField({
     ta.value = ''
     if (draftKey) clearComposerDraft(draftKey)
     ta.style.height = ''
+    syncComposerOverflow(ta, style?.maxHeight)
     ta.dispatchEvent(new Event('input', { bubbles: true }))
     completeMessageSend(submittedText ?? text)
     sentHistoryRef.current = [...sentHistoryRef.current, text]
@@ -291,6 +368,7 @@ export function ComposerField({
         ta.value = history[history.length - 1 - nextIdx]
         ta.setSelectionRange(ta.value.length, ta.value.length)
         recordDraft(ta)
+        syncComposerOverflow(ta, style?.maxHeight)
       }
       return
     }
@@ -305,12 +383,16 @@ export function ComposerField({
       ta.setSelectionRange(ta.value.length, ta.value.length)
     }
     recordDraft(ta)
+    syncComposerOverflow(ta, style?.maxHeight)
   }
+
+  const mergedClassName = className ? `tlda-composer-field ${className}` : 'tlda-composer-field'
+  const mergedStyle = { overflowY: 'hidden' as const, ...style }
 
   return (
     <textarea
       ref={inputRef as any}
-      className={className}
+      className={mergedClassName}
       placeholder={placeholder}
       rows={1}
       inputMode={inputMode}
@@ -402,6 +484,7 @@ export function ComposerField({
           // command owns its own clearing, so the composer just stops here.
           if (onCommand && onCommand(val.trim(), sendTargets, ta)) {
             e.preventDefault()
+            syncComposerOverflow(ta, style?.maxHeight)
             return
           }
           // Get text before cursor on current line (blank line = double-enter send,
@@ -421,7 +504,7 @@ export function ComposerField({
           }
         }
       }}
-      onInput={(e) => { recordDraft(e.currentTarget); onKeyActivity?.() }}
+      onInput={(e) => { syncComposerOverflow(e.currentTarget, style?.maxHeight); recordDraft(e.currentTarget); onKeyActivity?.() }}
       onPointerDown={(e) => {
         stopEventPropagation(e)
         // Register this field as the voice target — dictated text appends here and
@@ -448,7 +531,7 @@ export function ComposerField({
       } : undefined}
       onDragOver={onDragOver}
       onPaste={onPaste}
-      style={style}
+      style={mergedStyle}
     />
   )
 }
