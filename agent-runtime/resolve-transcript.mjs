@@ -24,6 +24,13 @@ import { promisify } from 'node:util'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { closeSync, openSync, readSync, readdirSync, statSync } from 'node:fs'
+import {
+  agyConversationDbPath,
+  agySessionIdFromPath,
+   inspectAgyConversationOwner,
+  isAgyOpenIdentityPath,
+} from './agy-session-identity.mjs'
+import { agyConversationIdForCwd } from './agy-activity.mjs'
 
 const execFileP = promisify(execFile)
 const HOME = homedir()
@@ -296,6 +303,27 @@ export function museSessionIdFromPath(p) {
 }
 
 // ---------------------------------------------------------------------------
+// Adapter: Antigravity CLI (agy)
+// ---------------------------------------------------------------------------
+// A live agy process holds `~/.gemini/antigravity-cli/presence/<uuid>.lock`
+// open (`au` / `aw`) for its entire lifetime and opens
+// `~/.gemini/antigravity-cli/conversations/<uuid>.db` during turns.
+const agyAdapter = {
+  label: 'agy',
+  isTranscriptPath(p) {
+    return isAgyOpenIdentityPath(p)
+  },
+  findByLaunchWindow({ agent, home = HOME }) {
+    if (!agent?.cwd) return null
+    const convId = agyConversationIdForCwd(agent.cwd, home, () => true, {
+      agent,
+      requireVerifiedOwner: true,
+    })
+    return convId ? agyConversationDbPath(convId, home) : null
+  },
+}
+
+// ---------------------------------------------------------------------------
 // Kind dispatch
 // ---------------------------------------------------------------------------
 // `kind` comes from the daemon's process classification (it already does isClaude /
@@ -305,6 +333,7 @@ const ADAPTERS = {
   claude: claudeAdapter,
   codex: codexAdapter,
   muse: museAdapter,
+  agy: agyAdapter,
   // goose: gooseAdapter,  // (future — goose transcripts live in sqlite, not a jsonl file; see lib/goose-activity.mjs)
 }
 
@@ -329,11 +358,21 @@ export async function resolveTranscript({
   // is unbounded when called for hibernating/stale roster rows. Without a PID
   // there is no live writer to bind, so do not scan the global Codex session tree.
   if (!pid && kind === 'codex') return null
-  const open = await findOpenTranscript(pid, adapter.isTranscriptPath, acceptTranscript)
+  const acceptCandidate = (candidatePath) => {
+    if (!acceptTranscript(candidatePath)) return false
+    if (kind === 'agy' && agent) {
+      const sessionId = agySessionIdFromPath(candidatePath)
+      if (!sessionId) return false
+      const owner = inspectAgyConversationOwner(sessionId, { agent })
+      if (owner.status === 'mismatch') return false
+    }
+    return true
+  }
+  const open = await findOpenTranscript(pid, adapter.isTranscriptPath, acceptCandidate)
   if (open) return open // PRIMARY (K.39)
   if (processOwnedOnly) return null
   const fallback = await (findFallbackTranscript || adapter.findByLaunchWindow.bind(adapter))({ agent, launchTs })
-  return fallback && acceptTranscript(fallback) ? fallback : null // FALLBACK
+  return fallback && acceptCandidate(fallback) ? fallback : null // FALLBACK
 }
 
-export { claudeAdapter, codexAdapter, museAdapter, codexRolloutBelongsToAgent, codexRolloutHasOwnerEvidence, codexRolloutIsTopLevel, codexRolloutMatchesLaunch, findOpenTranscriptFd }
+export { claudeAdapter, codexAdapter, museAdapter, agyAdapter, agySessionIdFromPath, codexRolloutBelongsToAgent, codexRolloutHasOwnerEvidence, codexRolloutIsTopLevel, codexRolloutMatchesLaunch, findOpenTranscriptFd }

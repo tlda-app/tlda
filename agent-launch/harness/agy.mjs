@@ -10,6 +10,11 @@ import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
 import { assertManagedMcpEntry, managedMcpCommand } from '../../shared/managed-mcp.mjs'
+import {
+  inspectAgyConversationOwner,
+  probeAgyOpenConversations,
+  readAgyLastConversationsPointer,
+} from '../../agent-runtime/agy-session-identity.mjs'
 
 const execFileP = promisify(execFile)
 
@@ -218,14 +223,15 @@ function summariesDbPath(home = os.homedir()) {
   return path.join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db')
 }
 
-// Live session identity for an agy TUI. The only owner-neutral signals agy
-// records are process-shaped: exactly one `agy` runtime under the tmux pane
-// (soleOwnedRuntime, the claude rule) plus the cwd-scoped last-conversation
-// pointer (<cwd> -> conversation id) gated on the row's workspace URIs and
-// last-modified time vs launch. Message text lives in per-conversation
-// sqlite blobs (protobuf), so there is no cheap kickoff-marker owner check;
-// concurrent agents sharing one workspace cwd share the pointer (last writer
-// wins), the same race class as the workspace MCP file. Reported, not hidden.
+// Live session identity for an agy TUI:
+//   1. Primary: sole `agy` runtime under the tmux pane -> open `presence/<uuid>.lock`
+//      or `conversations/<uuid>.db` descriptor held by that PID (or `--conversation`
+//      in argv), refused if held by another live `agy` PID, already claimed in
+//      `claimedSessionIds`, or whose kickoff/login transcript belongs to another seat.
+//   2. Fallback: cwd-scoped `last_conversations.json[cwd]`, gated on owner
+//      verification (refusing any conversation claimed by another PID/seat or
+//      unverified when multiple agy runtimes are live) plus `conversation_summaries.db`
+//      workspace URI and launch timestamp checks.
 export async function resolveLiveSessionIdentity({
   agent,
   tmuxSession,
@@ -234,6 +240,7 @@ export async function resolveLiveSessionIdentity({
   now = Date.now,
   diagnose = false,
   processOwnedOnly = false,
+  claimedSessionIds = null,
   _deps = {},
 } = {}) {
   const unresolved = (failureStage) => diagnose ? { sessionId: null, conversationId: null, model: null, cwd: null, failureStage } : null
@@ -256,9 +263,7 @@ export async function resolveLiveSessionIdentity({
   }
   const owned = soleOwnedRuntime(panePids, psOut, args => AGY_RUNTIME.test(args))
   if (!owned) return unresolved('pid')
-  // processOwnedOnly is honoured by construction: the store match below is
-  // required on every path, so there is no lax fallback to skip.
-  void processOwnedOnly
+
   const rawCwd = agent?.cwd || null
   if (!rawCwd) return unresolved('cwd')
   let cwd = null
@@ -267,58 +272,97 @@ export async function resolveLiveSessionIdentity({
   } catch {
     return unresolved('cwd')
   }
-  let pointer = null
-  try {
-    const text = (_deps.readFileSync || fs.readFileSync)(_deps.lastConversationsPath || lastConversationsPath(), 'utf8')
-    pointer = JSON.parse(text)
-  } catch {
-    return unresolved('conversations')
-  }
-  // The pointer is keyed by launch cwd verbatim, which may or may not have
-  // symlinks resolved (/tmp vs /private/tmp on macOS): match the resolved
-  // form, the raw form, then every key resolved. Measured live: the pointer
-  // held /tmp/... while the row's workspace URIs held both forms.
-  let conversationId = pointer?.[cwd] || pointer?.[rawCwd] || null
-  if (!conversationId && pointer && typeof pointer === 'object') {
-    for (const key of Object.keys(pointer)) {
-      let resolvedKey = null
-      try {
-        resolvedKey = fs.realpathSync(key)
-      } catch {
-        continue
-      }
-      if (resolvedKey === cwd) {
-        conversationId = pointer[key]
-        break
-      }
+
+  const home = _deps.home || os.homedir()
+  const probe = await probeAgyOpenConversations({
+    ownedPid: owned.pid,
+    ownedArgs: owned.args,
+    psText: psOut,
+    isAgyRuntime: args => AGY_RUNTIME.test(args),
+    execFile: run,
+    probeOpenFds: _deps.probeOpenFds,
+  })
+
+  const claimedByOthers = new Set(probe.otherLiveConversationIds)
+  for (const source of [claimedSessionIds, agent?.claimedSessionIds]) {
+    if (!source) continue
+    for (const id of source) {
+      if (typeof id === 'string' && id.trim()) claimedByOthers.add(id.trim())
     }
   }
-  if (!conversationId) return unresolved('conversations')
+
   const launchTs = Date.parse(agent?.registered_at || '') || (now() - 60_000)
-  try {
-    const { DatabaseSync } = _deps.sqlite || await import('node:sqlite')
-    const db = new DatabaseSync(_deps.summariesDbPath || summariesDbPath(), { readOnly: true })
-    try {
-      const row = db.prepare(
-        'SELECT conversation_id, workspace_uris, last_modified_time FROM conversation_summaries WHERE conversation_id = ?',
-      ).get(conversationId)
-      const uris = row?.workspace_uris ? JSON.parse(row.workspace_uris) : []
-      const scoped = Array.isArray(uris) && uris.some(uri => {
-        try {
-          const p = new URL(uri).pathname
-          return p === cwd || decodeURIComponent(p) === cwd
-        } catch {
-          return uri === cwd || uri === `file://${cwd}`
-        }
-      })
-      if (!scoped) return unresolved('workspace')
-      const modifiedTs = row?.last_modified_time ? Date.parse(row.last_modified_time) : NaN
-      if (!Number.isFinite(modifiedTs) || modifiedTs < launchTs - 60_000) return unresolved('launch')
-      return { sessionId: conversationId, conversationId, model: null, cwd }
-    } finally {
-      db.close()
+  const checkSummaryRow = async (conversationId, { allowMissingStore = false } = {}) => {
+    const dbFile = _deps.summariesDbPath || summariesDbPath(home)
+    if (allowMissingStore && !_deps.summariesDbPath && !fs.existsSync(dbFile)) {
+      return { ok: true }
     }
-  } catch {
-    return unresolved('store')
+    try {
+      const { DatabaseSync } = _deps.sqlite || await import('node:sqlite')
+      const db = new DatabaseSync(dbFile, { readOnly: true })
+      try {
+        const row = db.prepare(
+          'SELECT conversation_id, workspace_uris, last_modified_time FROM conversation_summaries WHERE conversation_id = ?',
+        ).get(conversationId)
+        if (!row) return allowMissingStore ? { ok: true } : { ok: false, stage: 'workspace' }
+        const uris = row.workspace_uris ? JSON.parse(row.workspace_uris) : []
+        const scoped = Array.isArray(uris) && uris.some(uri => {
+          try {
+            const p = new URL(uri).pathname
+            const decoded = decodeURIComponent(p)
+            if (p === cwd || decoded === cwd || p === rawCwd || decoded === rawCwd) return true
+            try { return fs.realpathSync(decoded) === cwd } catch { return false }
+          } catch {
+            return uri === cwd || uri === `file://${cwd}` || uri === rawCwd || uri === `file://${rawCwd}`
+          }
+        })
+        if (!scoped) return { ok: false, stage: 'workspace' }
+        const modifiedTs = row.last_modified_time ? Date.parse(row.last_modified_time) : NaN
+        if (!Number.isFinite(modifiedTs) || modifiedTs < launchTs - 60_000) {
+          return { ok: false, stage: 'launch' }
+        }
+        return { ok: true }
+      } finally {
+        db.close()
+      }
+    } catch {
+      return allowMissingStore ? { ok: true } : { ok: false, stage: 'store' }
+    }
   }
+
+  if (probe.conversationId) {
+    if (claimedByOthers.has(probe.conversationId)) return unresolved('claimed')
+    const owner = inspectAgyConversationOwner(probe.conversationId, {
+      home,
+      agent,
+      readFileSync: _deps.readTranscriptFileSync || fs.readFileSync,
+    })
+    if (owner.status === 'mismatch') return unresolved('owner')
+    const summaryCheck = await checkSummaryRow(probe.conversationId, { allowMissingStore: true })
+    if (!summaryCheck.ok) return unresolved(summaryCheck.stage)
+    return { sessionId: probe.conversationId, conversationId: probe.conversationId, model: null, cwd }
+  }
+
+  if (probe.heldByOtherPid) return unresolved('claimed')
+  if (processOwnedOnly) return unresolved('lock')
+
+  const conversationId = readAgyLastConversationsPointer(rawCwd, {
+    home,
+    lastConversationsPath: _deps.lastConversationsPath || lastConversationsPath(home),
+    readFileSync: _deps.readFileSync || fs.readFileSync,
+  })
+  if (!conversationId) return unresolved('conversations')
+  if (claimedByOthers.has(conversationId)) return unresolved('claimed')
+
+  const owner = inspectAgyConversationOwner(conversationId, {
+    home,
+    agent,
+    readFileSync: _deps.readTranscriptFileSync || fs.readFileSync,
+  })
+  if (owner.status === 'mismatch') return unresolved('owner')
+  if (probe.allAgyPids.length > 1 && owner.status !== 'verified') return unresolved('owner')
+
+  const summaryCheck = await checkSummaryRow(conversationId, { allowMissingStore: false })
+  if (!summaryCheck.ok) return unresolved(summaryCheck.stage)
+  return { sessionId: conversationId, conversationId, model: null, cwd }
 }

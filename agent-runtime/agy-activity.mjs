@@ -21,6 +21,12 @@ import Database from 'better-sqlite3'
 import { humanToolName, toolBaseName } from '../shared/activity-tool-classification.mjs'
 import { isObservableDaemonProcessBinding } from './daemon-process-binding.mjs'
 import { SEARCH_INDEX_RECORD_BYTES } from '../shared/search-index-record.mjs'
+import {
+  AGY_CONVERSATION_ID_RE,
+  inspectAgyConversationOwner,
+  normalizeExpectedAgentName,
+  readAgyLastConversationsPointer,
+} from './agy-session-identity.mjs'
 
 export const AGY_STEP_USER = 14
 export const AGY_STEP_ASSISTANT = 15
@@ -393,45 +399,116 @@ export function agyTranscriptBinding(conversationId) {
   return `agy\0${conversationId}`
 }
 
-// cwd → conversation id via the pointer agy itself maintains. Last writer
-// wins across concurrent agents sharing one workspace (the same race the
-// identity resolver documents); fleet seats normally have distinct
-// checkouts. No pointer, no crash: the tick skips the agent.
-export function agyConversationIdForCwd(cwd, home = os.homedir(), transcriptPathAllowed = () => true) {
-  if (!cwd) return null
-  const pointerPath = path.join(home, '.gemini', 'antigravity-cli', 'cache', 'last_conversations.json')
-  if (!transcriptPathAllowed(pointerPath)) return null
-  let parsed
-  try {
-    const text = fs.readFileSync(pointerPath, 'utf8')
-    parsed = JSON.parse(text)
-  } catch {
-    return null
+function memoizePathAllowed(transcriptPathAllowed = () => true) {
+  if (transcriptPathAllowed?._memoized) return transcriptPathAllowed
+  const cache = new Map()
+  const fn = (filePath) => {
+    if (cache.has(filePath)) return cache.get(filePath)
+    const allowed = Boolean(transcriptPathAllowed(filePath))
+    cache.set(filePath, allowed)
+    return allowed
   }
-  if (!parsed || typeof parsed !== 'object') return null
-  // agy keys this pointer by the cwd as given (measured: '/tmp/...' stored
-  // unresolved on macOS), while callers may hand over either form; try raw
-  // first, then resolved.
-  const direct = parsed[cwd]
-  if (typeof direct === 'string' && direct) return direct
-  try {
-    const resolved = parsed[fs.realpathSync(cwd)]
-    return typeof resolved === 'string' && resolved ? resolved : null
-  } catch {
-    return null
-  }
+  fn._memoized = true
+  return fn
 }
 
-// The agent's own conversation. A binding that names its session reads that
-// conversation and nothing else: the cwd pointer belongs to whichever agy
-// process wrote last in that directory, so it never overrides a known binding.
-// Only an agent with no bound session falls back to the pointer.
-const AGY_CONVERSATION_ID_RE = /^[A-Za-z0-9_-]+$/
-export function agyConversationIdForAgent(agent, home = os.homedir(), transcriptPathAllowed = () => true) {
-  if (agent?.session_id != null && agent.session_id !== '') {
-    return AGY_CONVERSATION_ID_RE.test(String(agent.session_id)) ? String(agent.session_id) : null
+// cwd → conversation id via the pointer agy itself maintains, gated on
+// kickoff/login ownership whenever a target agent (or shared-cwd verification
+// requirement) is present. Never attributes `last_conversations.json[cwd]` to
+// an agent when the conversation's kickoff/login names a different seat.
+export function agyConversationIdForCwd(
+  cwd,
+  home = os.homedir(),
+  transcriptPathAllowed = () => true,
+  options = {},
+) {
+  if (!cwd) return null
+  const allowPath = memoizePathAllowed(transcriptPathAllowed)
+  const convId = readAgyLastConversationsPointer(cwd, {
+    home,
+    transcriptPathAllowed: allowPath,
+  })
+  if (!convId) return null
+  if (options.claimedByOthers?.has?.(convId)) return null
+
+  const targetAgent = options.agent || (options.agentName ? { name: options.agentName } : null)
+  if (targetAgent || options.requireVerifiedOwner) {
+    const owner = inspectAgyConversationOwner(convId, {
+      home,
+      agent: targetAgent,
+      transcriptPathAllowed: allowPath,
+    })
+    if (owner.status === 'mismatch') return null
+    if ((options.requireVerifiedOwner || normalizeExpectedAgentName(targetAgent)) && owner.status !== 'verified') {
+      return null
+    }
   }
-  return agyConversationIdForCwd(agent?.cwd, home, transcriptPathAllowed)
+  return convId
+}
+
+// The agent's own conversation:
+//   1. Bound `agent.session_id` (validated against kickoff/login owner so a
+//      misbound session_id belonging to another seat is refused instead of
+//      cross-attributing activity or completion).
+//   2. PID-owned open `presence/<uuid>.lock` / `conversations/<uuid>.db`
+//      when supplied by the caller.
+//   3. `last_conversations.json[cwd]` fallback, only when unclaimed by other
+//      agents/PIDs and verified for the target agent.
+export function agyConversationIdForAgent(
+  agent,
+  home = os.homedir(),
+  transcriptPathAllowed = () => true,
+  options = {},
+) {
+  const allowPath = memoizePathAllowed(transcriptPathAllowed)
+  const rawPidConvId = options.pidOwnedConversationId
+    || options.pidConversationsByAgentId?.get?.(agent?.id)
+    || (agent?.tmux_session ? options.pidConversationsByTmuxSession?.get?.(agent.tmux_session) : null)
+    || null
+  const pidConvId = rawPidConvId && AGY_CONVERSATION_ID_RE.test(String(rawPidConvId))
+    ? String(rawPidConvId)
+    : null
+
+  if (agent?.session_id != null && agent.session_id !== '') {
+    const sid = String(agent.session_id)
+    if (!AGY_CONVERSATION_ID_RE.test(sid)) return null
+    const sidClaimedByOther = Boolean(options.claimedByOthers?.has?.(sid))
+    const owner = sidClaimedByOther
+      ? { status: 'mismatch' }
+      : inspectAgyConversationOwner(sid, {
+          home,
+          agent,
+          transcriptPathAllowed: allowPath,
+        })
+    if (sidClaimedByOther || owner.status === 'mismatch') {
+      if (pidConvId && pidConvId !== sid && !options.claimedByOthers?.has?.(pidConvId)) {
+        const pidOwner = inspectAgyConversationOwner(pidConvId, {
+          home,
+          agent,
+          transcriptPathAllowed: allowPath,
+        })
+        if (pidOwner.status !== 'mismatch') return pidConvId
+      }
+      return null
+    }
+    return sid
+  }
+
+  if (pidConvId) {
+    if (options.claimedByOthers?.has?.(pidConvId)) return null
+    const owner = inspectAgyConversationOwner(pidConvId, {
+      home,
+      agent,
+      transcriptPathAllowed: allowPath,
+    })
+    if (owner.status === 'mismatch') return null
+    return pidConvId
+  }
+
+  return agyConversationIdForCwd(agent?.cwd, home, allowPath, {
+    ...options,
+    agent,
+  })
 }
 
 function agyConversationsDir(home = os.homedir()) {
@@ -468,7 +545,19 @@ function agyDbFileSignature(dbPath) {
 }
 
 export function agyActivityTick(agents, deps) {
-  const { bufferActivity, indexEntries, submitStatus, log = console, lastSeen, isNoise, home = os.homedir(), transcriptPathAllowed = () => true } = deps
+  const {
+    bufferActivity,
+    indexEntries,
+    submitStatus,
+    log = console,
+    lastSeen,
+    isNoise,
+    home = os.homedir(),
+    transcriptPathAllowed = () => true,
+    pidConversationsByAgentId = null,
+    pidConversationsByTmuxSession = null,
+  } = deps
+  const allowPath = memoizePathAllowed(transcriptPathAllowed)
   let sigMap = lastSeen && typeof lastSeen === 'object' ? agyFileSigByLastSeen.get(lastSeen) : null
   if (!sigMap && lastSeen && typeof lastSeen === 'object') {
     sigMap = new Map()
@@ -492,13 +581,61 @@ export function agyActivityTick(agents, deps) {
     }
     return chunk.length ? indexEntries(chunk) !== false : true
   }
-  for (const agent of agents || []) {
-    const kind = agent?.metadata?.kind
-    if (!agent || kind !== 'agy' || !isObservableDaemonProcessBinding(agent)) continue
-    const convId = agyConversationIdForAgent(agent, home, transcriptPathAllowed)
+
+  const observableAgyAgents = (agents || []).filter(
+    agent => agent && agent?.metadata?.kind === 'agy' && isObservableDaemonProcessBinding(agent),
+  )
+  const normalizeCwdKey = (cwd) => {
+    if (!cwd) return ''
+    return fs.existsSync(cwd) ? fs.realpathSync(cwd) : String(cwd)
+  }
+  const cwdCounts = new Map()
+  for (const agent of observableAgyAgents) {
+    const key = normalizeCwdKey(agent.cwd)
+    if (!key) continue
+    cwdCounts.set(key, (cwdCounts.get(key) || 0) + 1)
+  }
+
+  const resolvedByAgentId = new Map()
+  for (const agent of observableAgyAgents) {
+    const claimedByOthers = new Set()
+    for (const other of observableAgyAgents) {
+      if (other === agent || other.id === agent.id) continue
+      const otherPidConv = pidConversationsByAgentId?.get?.(other.id)
+        || (other.tmux_session ? pidConversationsByTmuxSession?.get?.(other.tmux_session) : null)
+        || null
+      if (otherPidConv && AGY_CONVERSATION_ID_RE.test(String(otherPidConv))) {
+        claimedByOthers.add(String(otherPidConv))
+      }
+      if (other.session_id && AGY_CONVERSATION_ID_RE.test(String(other.session_id))) {
+        const otherSid = String(other.session_id)
+        const otherOwner = inspectAgyConversationOwner(otherSid, {
+          home,
+          agent: other,
+          transcriptPathAllowed: allowPath,
+        })
+        if (otherOwner.status !== 'mismatch') claimedByOthers.add(otherSid)
+      }
+    }
+    for (const [, already] of resolvedByAgentId.entries()) {
+      if (already) claimedByOthers.add(already)
+    }
+    const cwdKey = normalizeCwdKey(agent.cwd)
+    const requireVerifiedOwner = Boolean(cwdKey && (cwdCounts.get(cwdKey) || 0) > 1)
+    const convId = agyConversationIdForAgent(agent, home, allowPath, {
+      claimedByOthers,
+      pidConversationsByAgentId,
+      pidConversationsByTmuxSession,
+      requireVerifiedOwner,
+    })
+    resolvedByAgentId.set(agent.id, convId)
+  }
+
+  for (const agent of observableAgyAgents) {
+    const convId = resolvedByAgentId.get(agent.id)
     if (!convId) continue
     const dbPath = path.join(agyConversationsDir(home), `${convId}.db`)
-    if (!transcriptPathAllowed(dbPath)) continue
+    if (!allowPath(dbPath)) continue
     const fileSig = agyDbFileSignature(dbPath)
     if (lastSeen.has(agent.id) && fileSig && sigMap?.get(agent.id) === fileSig) continue
     const entriesFor = (rows) => rows
@@ -569,16 +706,17 @@ export function agyActivityTick(agents, deps) {
 //
 // `binding` is compared only against the binding on the agent's own recorded
 // completion, so a conversation that changes under an agent invalidates it.
-export function agyIdleEvidence(agent, { lastSeen, home = os.homedir(), transcriptPathAllowed = () => true } = {}) {
+export function agyIdleEvidence(agent, { lastSeen, home = os.homedir(), transcriptPathAllowed = () => true, ...options } = {}) {
   const hold = reason => ({ held: true, reason })
   let completedTurnNow = false
   let completedAtMs = null
   if (!agent || agent.metadata?.kind !== 'agy') return hold('agy-binding-unavailable')
   if (!isObservableDaemonProcessBinding(agent)) return hold('agy-binding-unavailable')
-  const convId = agyConversationIdForAgent(agent, home, transcriptPathAllowed)
+  const allowPath = memoizePathAllowed(transcriptPathAllowed)
+  const convId = agyConversationIdForAgent(agent, home, allowPath, options)
   if (!convId) return hold('agy-conversation-unresolved')
   const dbPath = path.join(agyConversationsDir(home), `${convId}.db`)
-  if (!transcriptPathAllowed(dbPath)) return hold('agy-conversation-unreadable')
+  if (!allowPath(dbPath)) return hold('agy-conversation-unreadable')
   const cursor = lastSeen?.get(agent.id)
   if (!Number.isSafeInteger(cursor)) return hold('agy-conversation-unread')
   let db = null

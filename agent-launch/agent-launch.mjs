@@ -533,20 +533,31 @@ export function createAgentLauncher({
       const derivedResolvers = liveIdentityResolverMap()
       const wrappedDerived = {}
       for (const [harness, adapterFn] of Object.entries(derivedResolvers)) {
-        wrappedDerived[harness] = async (args) => adapterFn({
-          agent: {
-            id: args.fleetId,
-            session_id: args.sessionId || null,
-            cwd: args.cwd,
-            registered_at: args.launchStartedAt,
-          },
-          tmuxSession: args.tmuxSession,
-          tmuxArgs,
-          tmuxSocket,
-          // Read only by the claude adapter's exact session-file lookup; every
-          // other resolver ignores the extra argument.
-          projectsBase: claudeProjectsBaseForConfig(spawnConfig || {}),
-        })
+        wrappedDerived[harness] = async (args) => {
+          const ledgerRows = typeof permissionLedger?.listProcessBindingSummaries === 'function'
+            ? permissionLedger.listProcessBindingSummaries()
+            : []
+          const claimedSessionIds = ledgerRows
+            .filter(row => row?.fleetId && row.fleetId !== args.fleetId && typeof row.sessionId === 'string' && row.sessionId)
+            .map(row => row.sessionId)
+          return adapterFn({
+            agent: {
+              id: args.fleetId,
+              friendly_name: args.agentName || null,
+              name: args.agentName || null,
+              session_id: args.sessionId || null,
+              cwd: args.cwd,
+              registered_at: args.launchStartedAt,
+            },
+            claimedSessionIds,
+            tmuxSession: args.tmuxSession,
+            tmuxArgs,
+            tmuxSocket,
+            // Read only by the claude adapter's exact session-file lookup; every
+            // other resolver ignores the extra argument.
+            projectsBase: claudeProjectsBaseForConfig(spawnConfig || {}),
+          })
+        }
       }
       const effectiveResolvers = liveIdentityResolvers || wrappedDerived
       const liveIdentityResolver = effectiveResolvers[launched.harness] || null

@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
-import { agyActivityTick, agyConversationIdForCwd, agyStepEvents, agyStepSearchEntry, protoFields } from './agy-activity.mjs'
+import { agyActivityTick, agyConversationIdForAgent, agyConversationIdForCwd, agyIdleEvidence, agyStepEvents, agyStepSearchEntry, protoFields } from './agy-activity.mjs'
 
 // Real step payloads captured from live agy sessions (hex): an assistant
 // reply ("RESUMED42") and an MCP tool call (tlda login). The walker is
@@ -422,4 +422,100 @@ test('a long conversation is indexed in records under the search record bound, a
     assert.ok(bytes <= 64 * 1024, `record of ${entries.length} entries is ${bytes} bytes`)
   }
   assert.deepEqual(records.flat().map(e => Number(e.text.split(' ')[0])), [...Array(30).keys()])
+})
+
+test('3 concurrent agy agents sharing a cwd never cross-attribute last_conversations.json[cwd] or misbound session_id', t => {
+  const home = mkdtempSync(path.join(tmpdir(), 'agy-activity-3way-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const cwd = mkdtempSync(path.join(tmpdir(), 'agy-activity-3way-cwd-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+
+  const conv1 = '11111111-0000-4000-8000-000000000001'
+  const conv2 = '22222222-0000-4000-8000-000000000002'
+  const conv3 = '33333333-0000-4000-8000-000000000003'
+
+  const cacheDir = path.join(home, '.gemini', 'antigravity-cli', 'cache')
+  const convDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations')
+  mkdirSync(cacheDir, { recursive: true })
+  mkdirSync(convDir, { recursive: true })
+  // Agent 3 overwrote last_conversations.json[cwd] with conv3.
+  writeFileSync(path.join(cacheDir, 'last_conversations.json'), JSON.stringify({ [cwd]: conv3 }))
+
+  const seedConv = (convId, ownerName, fleetId) => {
+    const logDir = path.join(home, '.gemini', 'antigravity-cli', 'brain', convId, '.system_generated', 'logs')
+    mkdirSync(logDir, { recursive: true })
+    writeFileSync(
+      path.join(logDir, 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: `Logged in ${fleetId}\nYour name: "${ownerName}"` })}\n`,
+    )
+    const db = new Database(path.join(convDir, `${convId}.db`))
+    db.exec('CREATE TABLE steps (idx integer, step_type integer, status integer, step_payload blob)')
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(
+      0,
+      14,
+      3,
+      userStep(1793309897, `Logged in ${fleetId}\nYour name: "${ownerName}"`),
+    )
+    db.close()
+  }
+  seedConv(conv1, 'argon-1', 'fleet:agy-1')
+  seedConv(conv2, 'argon-2', 'fleet:agy-2')
+  seedConv(conv3, 'argon-3', 'fleet:agy-3')
+
+  // Counterfactual 1: Unbound agents 1 and 2 in the same cwd refuse conv3 from last_conversations.json[cwd].
+  const unbound1 = { id: 'fleet:agy-1', friendly_name: 'argon-1', cwd, tmux_session: 's1', metadata: { kind: 'agy' } }
+  const unbound2 = { id: 'fleet:agy-2', friendly_name: 'argon-2', cwd, tmux_session: 's2', metadata: { kind: 'agy' } }
+  const unbound3 = { id: 'fleet:agy-3', friendly_name: 'argon-3', cwd, tmux_session: 's3', metadata: { kind: 'agy' } }
+
+  assert.equal(agyConversationIdForAgent(unbound1, home), null, 'argon-1 refuses conv3 pointer owned by argon-3')
+  assert.equal(agyConversationIdForAgent(unbound2, home), null, 'argon-2 refuses conv3 pointer owned by argon-3')
+  assert.equal(agyConversationIdForAgent(unbound3, home), conv3, 'argon-3 matches its own conv3 pointer')
+
+  // Counterfactual 2: A misbound session_id (argon-1 accidentally bound to conv3) is refused by both tick and idle evidence.
+  const misbound1 = { ...unbound1, session_id: conv3 }
+  assert.equal(agyConversationIdForAgent(misbound1, home), null, 'misbound session_id owned by argon-3 is refused')
+  assert.deepEqual(
+    agyIdleEvidence(misbound1, { lastSeen: new Map([[misbound1.id, 0]]), home }),
+    { held: true, reason: 'agy-conversation-unresolved' },
+  )
+
+  // Positive control: With PID-owned presence locks (or verified per-seat bindings), all 3 agents in the same cwd read only their own conversation.
+  const pidConversationsByAgentId = new Map([
+    ['fleet:agy-1', conv1],
+    ['fleet:agy-2', conv2],
+    ['fleet:agy-3', conv3],
+  ])
+  const seen = new Map()
+  const buffered = []
+  const deps = {
+    home,
+    lastSeen: seen,
+    pidConversationsByAgentId,
+    log: { warn() {} },
+    isNoise: () => false,
+    bufferActivity: (id, evts) => buffered.push([id, evts]),
+  }
+  agyActivityTick([misbound1, unbound2, unbound3], deps)
+  assert.equal(seen.get('fleet:agy-1'), 0)
+  assert.equal(seen.get('fleet:agy-2'), 0)
+  assert.equal(seen.get('fleet:agy-3'), 0)
+
+  const appendReply = (convId, text) => {
+    const db = new Database(path.join(convDir, `${convId}.db`))
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(1, 15, 3, assistantStep(1793309920, text))
+    db.close()
+  }
+  appendReply(conv1, 'Reply from argon-1 only.')
+  appendReply(conv2, 'Reply from argon-2 only.')
+  appendReply(conv3, 'Reply from argon-3 only.')
+
+  agyActivityTick([misbound1, unbound2, unbound3], deps)
+  assert.deepEqual(
+    buffered.map(([id, evts]) => [id, evts.map(e => e.arg)]),
+    [
+      ['fleet:agy-1', ['Reply from argon-1 only.']],
+      ['fleet:agy-2', ['Reply from argon-2 only.']],
+      ['fleet:agy-3', ['Reply from argon-3 only.']],
+    ],
+  )
 })
