@@ -338,12 +338,14 @@ export function extractRecordOutputs({ agentId, sessionId, harnessKind, terminal
   if (transcriptStatusState) applyTranscriptStatusFacts(transcriptStatusState, statusFacts)
   const ev = parseRecordForHarness(harnessKind, record)
   if (ev) {
-    const activity = defaultActivityExtractor.extractActivityEvents([ev],
-      museHistoryOperationStamper({ harnessKind, jsonlPath, recordKey: record?.id || record?.sequence }))
+    const activity = defaultActivityExtractor.extractActivityEvents([ev], {
+      ...museHistoryOperationStamper({ harnessKind, jsonlPath, recordKey: record?.id || record?.sequence }),
+      correlationScope: sessionId || jsonlPath || agentId,
+    })
     if (activity.length > 0) outputs.push({ type: 'activity', events: activity })
     if (ev.usage) {
       const used = ev.usage.input
-      const pct = Math.max(0, Math.round((1 - used / MAX_CONTEXT) * 100))
+      const pct = Math.max(0, Math.round((1 - used / (ev.usage.contextWindow || MAX_CONTEXT)) * 100))
       outputs.push({ type: 'context', contextPercent: pct, inputTokens: used })
     }
     outputs.push({ type: 'qualification', event: ev })

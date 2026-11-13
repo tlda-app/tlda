@@ -13,6 +13,15 @@ const opts = {
   backfillSearch: false,
 }
 
+test('Codex context percent uses the model context window in the rollout', () => {
+  const outputs = extractRecordOutputs(opts, { timestamp: TS, type: 'event_msg', payload: {
+    type: 'token_count', info: {
+      last_token_usage: { input_tokens: 20139, output_tokens: 51 }, model_context_window: 258400,
+    },
+  } })
+  assert.equal(outputs.find(o => o.type === 'context')?.contextPercent, 92)
+})
+
 function codexStatusOutputs(record, options = opts) {
   return extractRecordOutputs(options, record).filter(output => output.type === 'codexStatus')
 }

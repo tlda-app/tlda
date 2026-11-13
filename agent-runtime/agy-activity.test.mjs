@@ -617,3 +617,227 @@ test('agyActivityTick scales linearly for 600 observable agy agents (< 50ms on c
   assert.equal(lastSeen.get('fleet:agy-599'), 0)
   assert.equal(lastSeen.has('fleet:agy-550'), false)
 })
+
+function toolStepWithOutcome(name, args, {
+  idx = 7,
+  status = 3,
+  callId = 'call_900001',
+  seconds = 1793309915,
+  nanos = 125_000_000,
+  error31 = null,
+  resultText = null,
+  outcome = null,
+  exitCode = null,
+  bg148 = null,
+} = {}) {
+  const call = lenField(4, Buffer.concat([
+    lenField(1, callId),
+    lenField(2, name),
+    lenField(3, JSON.stringify(args)),
+  ]))
+  const tsField = lenField(1, Buffer.concat([intField(1, seconds), intField(2, nanos)]))
+  const f5 = lenField(5, Buffer.concat([tsField, call]))
+  const fields = [intField(1, 132), intField(4, status), f5]
+  if (error31 != null) {
+    fields.push(lenField(31, lenField(2, error31)))
+  }
+  if (resultText != null || outcome != null || exitCode != null) {
+    const meta3Parts = []
+    if (outcome != null) meta3Parts.push(lenField(5, outcome))
+    if (exitCode != null) meta3Parts.push(lenField(10, lenField(3, intField(3, exitCode))))
+    const res2Parts = []
+    if (resultText != null) res2Parts.push(lenField(1, resultText))
+    if (meta3Parts.length) res2Parts.push(lenField(3, Buffer.concat(meta3Parts)))
+    fields.push(lenField(140, lenField(2, Buffer.concat(res2Parts))))
+  }
+  if (bg148) {
+    const parts = []
+    if (bg148.taskId) parts.push(lenField(1, bg148.taskId))
+    if (bg148.logPath) parts.push(lenField(2, bg148.logPath))
+    if (bg148.command) parts.push(lenField(4, bg148.command))
+    if (bg148.summary) parts.push(lenField(7, bg148.summary))
+    fields.push(lenField(148, Buffer.concat(parts)))
+  }
+  return { idx, step_type: 132, status, step_payload: Buffer.concat(fields) }
+}
+
+test('tool events carry 5.1 timestamp, correlationId, status, and activityResult digest', () => {
+  // Captured live failed MCP login step: status 7 and 31.2 error text.
+  const [liveFailed] = agyStepEvents(
+    { idx: 6, step_type: 132, status: 7, step_payload: Buffer.from(MCP_TOOL_HEX, 'hex') },
+    () => false,
+    () => '2026-09-16T05:46:06.000Z',
+  )
+  assert.equal(liveFailed.status, 'error')
+  assert.equal(liveFailed.correlationId, 'call_171354')
+  assert.equal(liveFailed.ts, '2026-09-16T05:34:14.048Z', 'timestamp comes from 5.1, not now()')
+  assert.deepEqual(liveFailed.result, {
+    error: 'calling "tools/call": FLEET_HARNESS is required; no harness default is allowed',
+  })
+
+  // read_file: parses read range { file, start, end, total } and first-line digest.
+  const [readEvt] = agyStepEvents(toolStepWithOutcome(
+    'read_file',
+    { Path: '/example/work/agent-runtime/agy-activity.mjs', StartLine: 1, EndLine: 800 },
+    {
+      callId: 'call_900010',
+      outcome: 'Analyzed',
+      resultText: 'Created At: 2026-11-10T18:55:47-05:00\nCompleted At: 2026-11-10T18:55:48-05:00\nShowing lines 1-800 of 1524\n1: // header',
+    },
+  ), () => false)
+  assert.equal(readEvt.status, 'completed')
+  assert.equal(readEvt.correlationId, 'call_900010')
+  assert.equal(readEvt.ts, '2026-10-29T21:38:35.125Z')
+  assert.deepEqual(readEvt.result, {
+    line: 'Showing lines 1-800 of 1524',
+    read: {
+      file: '/example/work/agent-runtime/agy-activity.mjs',
+      start: 1,
+      end: 800,
+      total: 1524,
+    },
+  })
+
+  // edit_file: carries the replacement summary line in result.line.
+  const [editEvt] = agyStepEvents(toolStepWithOutcome(
+    'edit_file',
+    { Path: '/example/deck.qmd', Target: 'old', Replacement: 'new', toolSummary: 'Update deck header' },
+    {
+      callId: 'call_900011',
+      outcome: 'Edited',
+      resultText: 'Made 1 replacement in /example/deck.qmd at line 101 (+3/-21 lines).',
+    },
+  ), () => false)
+  assert.equal(editEvt.status, 'completed')
+  assert.equal(editEvt.correlationId, 'call_900011')
+  assert.equal(editEvt.arg, 'Update deck header')
+  assert.deepEqual(editEvt.result, {
+    line: 'Made 1 replacement in /example/deck.qmd at line 101 (+3/-21 lines).',
+  })
+
+  // run_command: preserves toolSummary in arg and input, and sets result.line from 140.2.1 or exit code.
+  const [bashEvt] = agyStepEvents(toolStepWithOutcome(
+    'run_command',
+    { CommandLine: 'node --test agent-runtime/agy-activity.test.mjs', Cwd: '/example/work', toolSummary: 'Run agy-activity unit tests' },
+    {
+      callId: 'call_900012',
+      outcome: 'Ran',
+      exitCode: 0,
+      resultText: 'exit 0\n✔ 19 tests passed',
+    },
+  ), () => false)
+  assert.equal(bashEvt.tool, 'Bash')
+  assert.equal(bashEvt.arg, 'Run agy-activity unit tests')
+  assert.equal(bashEvt.input.toolSummary, 'Run agy-activity unit tests')
+  assert.equal(bashEvt.status, 'completed')
+  assert.equal(bashEvt.correlationId, 'call_900012')
+  assert.deepEqual(bashEvt.result, { line: 'exit 0' })
+
+  // run_command with non-zero exitCode marks status as error.
+  const [failedBashEvt] = agyStepEvents(toolStepWithOutcome(
+    'run_command',
+    { CommandLine: 'false', Cwd: '/example/work', toolSummary: 'Failing command' },
+    {
+      callId: 'call_900013',
+      outcome: 'Ran',
+      exitCode: 2,
+      resultText: 'Created At: 2026-11-10T18:55:47-05:00\nCompleted At: 2026-11-10T18:55:48-05:00\nCommand exited with code 2.',
+    },
+  ), () => false)
+  assert.equal(failedBashEvt.status, 'error')
+  assert.deepEqual(failedBashEvt.result, { error: 'Command exited with code 2.' })
+
+  // Error from 140.2.1 when 31.2 is absent and outcome is 'Errored'.
+  const [erroredFrom140] = agyStepEvents(toolStepWithOutcome(
+    'read_file',
+    { Path: '/missing/file.mjs' },
+    {
+      status: 3,
+      outcome: 'Errored',
+      resultText: 'open /missing/file.mjs: no such file or directory',
+    },
+  ), () => false)
+  assert.equal(erroredFrom140.status, 'error')
+  assert.deepEqual(erroredFrom140.result, {
+    error: 'open /missing/file.mjs: no such file or directory',
+  })
+
+  // Cancelled from status 6 or outcome 'Canceled'.
+  const [cancelledByStatus] = agyStepEvents(toolStepWithOutcome(
+    'run_command',
+    { CommandLine: 'sleep 30', toolSummary: 'Wait 30s' },
+    { status: 6, outcome: 'Canceled' },
+  ), () => false)
+  assert.equal(cancelledByStatus.status, 'cancelled')
+
+  // Pretty-print MCP tool (e.g. tlda/inbox) populates prettyResult with preamble stripped.
+  const [inboxEvt] = agyStepEvents(toolStepWithOutcome(
+    'call_mcp_tool',
+    { ServerName: 'tlda', ToolName: 'inbox', Arguments: {} },
+    {
+      callId: 'call_900014',
+      resultText: 'Created At: 2026-11-10T18:55:47-05:00\nCompleted At: 2026-11-10T18:55:48-05:00\n\n{"messages":[{"id":"m1","text":"hello"}]}',
+    },
+  ), () => false)
+  assert.equal(inboxEvt.tool, 'tlda/inbox')
+  assert.equal(inboxEvt.status, 'completed')
+  assert.equal(inboxEvt.prettyResult, '{"messages":[{"id":"m1","text":"hello"}]}')
+})
+
+test('background commands emit Backgrounded on start (148) and Finished (exit N) on type 101 task_notification', () => {
+  const startStep = toolStepWithOutcome(
+    'run_command',
+    {
+      CommandLine: 'quarto render homework/homework-06.qmd',
+      Cwd: '/example/homework-06',
+      WaitMsBeforeAsync: 10000,
+      toolSummary: 'Render homework-06 with Quarto',
+    },
+    {
+      idx: 61,
+      callId: 'call_900061',
+      seconds: 1793933176,
+      bg148: {
+        taskId: '09e8bba7-ac3a-4a2e-b2c0-683ad11e72d2/task-61',
+        logPath: 'file:///tmp/task-61.log',
+        command: 'quarto render homework/homework-06.qmd',
+        summary: 'Render homework-06, handout, and solutions with Quarto',
+      },
+    },
+  )
+  const [bgStart] = agyStepEvents(startStep, () => false)
+  assert.equal(bgStart.tool, 'Bash')
+  assert.equal(bgStart.arg, 'Backgrounded: Render homework-06, handout, and solutions with Quarto')
+  assert.equal(bgStart.input.toolSummary, 'Backgrounded: Render homework-06, handout, and solutions with Quarto')
+  assert.equal(bgStart.correlationId, 'call_900061')
+  assert.equal(bgStart.status, 'completed')
+
+  const notice114 = lenField(114, Buffer.concat([
+    lenField(2, Buffer.concat([
+      lenField(1, 'Render homework-06, handout, and solutions with Quarto finished'),
+      lenField(10, lenField(3, Buffer.concat([
+        lenField(1, 'quarto render homework/homework-06.qmd'),
+        intField(3, 0),
+      ]))),
+    ])),
+    lenField(3, 'task_notification'),
+    lenField(4, Buffer.concat([
+      lenField(3, '09e8bba7-ac3a-4a2e-b2c0-683ad11e72d2/task-61'),
+      lenField(4, 'Task id "09e8bba7-ac3a-4a2e-b2c0-683ad11e72d2/task-61" finished with result:\nCommand exited with code 0.\n\nCommand output:\nOutput created: homework-06.html'),
+    ])),
+  ]))
+  const finishStep = {
+    idx: 63,
+    step_type: 101,
+    status: 3,
+    step_payload: Buffer.concat([intField(1, 101), intField(4, 3), stamp(1793933595, 336_000_000), notice114]),
+  }
+  const [bgFinish] = agyStepEvents(finishStep, () => false)
+  assert.equal(bgFinish.tool, 'Bash')
+  assert.equal(bgFinish.arg, 'Finished: Render homework-06, handout, and solutions with Quarto (exit 0)')
+  assert.equal(bgFinish.id, '09e8bba7-ac3a-4a2e-b2c0-683ad11e72d2/task-61')
+  assert.equal(bgFinish.correlationId, '09e8bba7-ac3a-4a2e-b2c0-683ad11e72d2/task-61')
+  assert.equal(bgFinish.status, 'completed')
+  assert.equal(bgFinish.ts, '2026-11-06T02:53:15.336Z')
+  assert.deepEqual(bgFinish.result, { line: 'Command exited with code 0.' })
+})

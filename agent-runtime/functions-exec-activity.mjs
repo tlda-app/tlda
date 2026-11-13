@@ -2,6 +2,8 @@
 // tool. The source rollout remains untouched; this module only projects real
 // inner tools into the canonical activity shape consumed by the daemon.
 
+import { activityResult } from '../shared/activity-result.mjs'
+
 const MCP_PREFIX = 'mcp__'
 
 function skipQuoted(source, start) {
@@ -209,6 +211,7 @@ export function mcpEndEvent(payload, timestamp) {
         status: failed || body?.isError === true ? 'error' : 'completed',
         duration: payload.duration || null,
         correlationId: id,
+        result: activityResult(failed || body?.isError === true ? { error: text || 'MCP call failed' } : { line: text }),
       },
       { type: 'tool_result', id, text, is_error: failed || body?.isError === true },
     ],

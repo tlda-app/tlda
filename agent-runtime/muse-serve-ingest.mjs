@@ -34,7 +34,7 @@ import { harnessKindForAgent } from './daemon-guards.mjs'
 import { serveStateDir } from './muse-serve-host.mjs'
 import { mspViewNotificationToParserRecords } from './muse-serve-events.mjs'
 import { createMuseRecordParser } from './muse-activity.mjs'
-import { extractActivityEvents } from '../daemon/activity-events.mjs'
+import { createActivityExtractor } from './jsonl-event-extract.mjs'
 
 export function museServeOperationStamper({ agentId, recordKey }) {
   if (!agentId || recordKey == null || recordKey === '') return undefined
@@ -51,6 +51,7 @@ export function createMuseServeIngest({ bufferActivity, log = console, isDurable
   if (!bufferActivity) throw new Error('muse serve ingest requires bufferActivity')
   const cursors = new Map()
   const parsers = new Map()
+  const extractors = new Map()
 
   function parserFor(agentId) {
     let parse = parsers.get(agentId)
@@ -59,6 +60,15 @@ export function createMuseServeIngest({ bufferActivity, log = console, isDurable
       parsers.set(agentId, parse)
     }
     return parse
+  }
+
+  function extractorFor(agentId) {
+    let extractor = extractors.get(agentId)
+    if (!extractor) {
+      extractor = createActivityExtractor()
+      extractors.set(agentId, extractor)
+    }
+    return extractor
   }
 
   function ingestAgent(agent) {
@@ -124,6 +134,7 @@ export function createMuseServeIngest({ bufferActivity, log = console, isDurable
     cursor.offset = stat.size
     cursors.set(agentId, cursor)
     const parse = parserFor(agentId)
+    const extractor = extractorFor(agentId)
     for (const line of text.split('\n')) {
       if (!line.trim()) continue
       let msg
@@ -136,7 +147,7 @@ export function createMuseServeIngest({ bufferActivity, log = console, isDurable
       for (const record of records) {
         const ev = parse(record)
         if (!ev) continue
-        const activity = extractActivityEvents(
+        const activity = extractor.extractActivityEvents(
           [ev],
           museServeOperationStamper({ agentId, recordKey: record?.id }),
         )
@@ -161,6 +172,7 @@ export function createMuseServeIngest({ bufferActivity, log = console, isDurable
       if (!live.has(id)) {
         cursors.delete(id)
         parsers.delete(id)
+        extractors.delete(id)
       }
     }
   }

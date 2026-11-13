@@ -36,6 +36,8 @@
 import { normalizePrettyResult } from '../shared/activity-pretty-result.mjs'
 import { extractFunctionsExecCalls, isMcpToolName, mcpEndEvent } from './functions-exec-activity.mjs'
 import { editOperation, textChange } from './edit-operation.mjs'
+import { activityResult } from '../shared/activity-result.mjs'
+import { isToolSchemaLookup } from '../shared/activity-tool-classification.mjs'
 
 // Native Codex tool name → Claude vocabulary, so a Codex agent's activity
 // stream reads identically to a Claude agent's (Skip's call, 2026-06-15:
@@ -141,6 +143,7 @@ function normalizedToolUseEvent({ name, namespace, input, callId, ts }) {
       name: normalizedName || 'codex_tool',
       input: normalizedInput,
       id: callId,
+      codex: true,
     }],
   }
 }
@@ -242,26 +245,120 @@ export function parseApplyPatchFiles(patch) {
   return files
 }
 
-// Build an assistant event with one Edit tool_use block per file the patch
-// touches. file_path drives the daemon's edit attribution + qualification
-// checks + the activity card; `diff` carries the hunk for the diff view.
+// One patch is one act, including when it touches several files. Attribution
+// retains every path; the completion supplies every file's actual diff.
 function applyPatchEvent(patchBody, callId, ts) {
   const files = parseApplyPatchFiles(patchBody)
   if (!files.length) {
     // unparseable patch — still surface as a single Edit so it's not lost
-    return { type: 'assistant', timestamp: ts, blocks: [{ type: 'tool_use', name: 'Edit', input: { _raw: patchBody }, id: callId }] }
+    return { type: 'assistant', timestamp: ts, blocks: [{ type: 'tool_use', name: 'Edit', input: { _raw: patchBody }, id: callId, codex: true }] }
   }
-  const blocks = files.map((f, i) => {
+  const changes = files.map(f => {
     const removed = f.diff.split('\n').filter(line => line.startsWith('-') && !line.startsWith('---')).map(line => line.slice(1)).join('\n')
     const added = f.diff.split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => line.slice(1)).join('\n')
-    const operation = editOperation('edit', `${callId || 'patch'}#${i}`, [f.path, f.movedTo], [textChange(f.path, removed, added)])
-    return {
+    return textChange(f.path, removed, added)
+  })
+  const operation = editOperation('edit', callId || 'patch', files.flatMap(f => [f.path, f.movedTo]), changes)
+  const f = files[0]
+  return { type: 'assistant', timestamp: ts, blocks: [{
     type: 'tool_use',
     name: 'Edit',
-    input: { file_path: f.path, op: f.op, diff: f.diff, edit_operation: operation, ...(f.movedTo ? { movedTo: f.movedTo } : {}) },
-    id: (callId || 'patch') + '#' + i,
-  }})
-  return { type: 'assistant', timestamp: ts, blocks }
+    input: { file_path: f.path, op: f.op, diff: f.diff, patch: patchBody, edit_operation: operation, ...(f.movedTo ? { movedTo: f.movedTo } : {}) },
+    id: callId || 'patch',
+    codex: true,
+  }] }
+}
+
+function outputText(value) {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) return value.map(part => typeof part?.text === 'string' ? part.text : '').join('')
+  return value && typeof value === 'object' ? outputText(value.content) : ''
+}
+
+function commandText(command) {
+  if (!Array.isArray(command)) return typeof command === 'string' ? command : ''
+  // CommandExecution records the shell argv, while exec_command took its body.
+  const shellFlag = command.findIndex(arg => /^-[a-z]*c$/.test(arg))
+  return shellFlag >= 0 ? (command[shellFlag + 1] || '') : command.join(' ')
+}
+
+function filePath(value) {
+  if (!String(value || '').startsWith('file://')) return value || ''
+  return decodeURIComponent(new URL(value).pathname)
+}
+
+function readResult(item) {
+  const commands = item.parsed_cmd || []
+  const read = commands.find(cmd => cmd.type === 'read' && cmd.path)
+  if (!read) return null
+  const result = { file: read.path }
+  // A mixed shell script has one output stream; do not claim a range for one
+  // file using other commands' output, or read today's file to invent a total.
+  if (commands.length !== 1 || read.cmd !== commandText(item.command)) return result
+  const text = item.aggregated_output || ''
+  if (/truncated output|output truncated|\d+ (?:tokens|lines) truncated/i.test(text)) return result
+  const count = text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0
+  const sed = /^sed\s+-n\s+['"]?(\d+)(?:,(\d+|\$))?p['"]?\s/.exec(read.cmd)
+  if (sed && count) {
+    result.start = Number(sed[1])
+    result.end = result.start + count - 1
+  } else if (/^cat\s+(?:--\s+)?(?:"[^"]+"|'[^']+'|[^\s<>|;&]+)\s*$/.test(read.cmd)) {
+    if (count) { result.start = 1; result.end = count }
+    result.total = count
+  }
+  return result
+}
+
+function completedToolEvent(item, timestamp, { name, input, result, match }) {
+  const failed = item.status === 'failed' || item.status === 'error' || Boolean(result?.error)
+  return { type: 'assistant', timestamp, blocks: [{
+    type: 'tool_use', name, input, id: item.id,
+    status: failed ? 'error' : 'completed', duration: item.duration || null,
+    correlationId: item.id, result, codex: true, codexCompletion: match,
+  }] }
+}
+
+function commandCompletedEvent(item, timestamp) {
+  if (!['completed', 'failed', 'error'].includes(item.status)) return null
+  const command = commandText(item.command)
+  const workdir = filePath(item.cwd)
+  const failed = item.status === 'failed' || item.status === 'error' || (Number.isInteger(item.exit_code) && item.exit_code !== 0)
+  const first = String(item.aggregated_output || '').split('\n').map(s => s.trim()).find(Boolean)
+  const outcome = `${Number.isInteger(item.exit_code) ? `exit ${item.exit_code}` : item.status}${first ? `: ${first}` : ''}`
+  return completedToolEvent(item, timestamp, {
+    name: 'Bash', input: { command, ...(workdir ? { workdir } : {}) },
+    result: activityResult(failed ? { error: outcome } : { line: outcome, read: readResult(item) }),
+    match: { kind: 'command', command, workdir },
+  })
+}
+
+function fileChangeCompletedEvent(item, timestamp) {
+  const edits = Object.entries(item.changes || {}).map(([file, change]) => ({ file, diff: change.unified_diff || '' }))
+  const failed = item.status === 'failed' || item.status === 'error'
+  const first = edits[0]
+  return completedToolEvent(item, timestamp, {
+    name: 'Edit', input: first ? { file_path: first.file, diff: first.diff } : {},
+    result: activityResult(failed ? { error: item.stderr || item.stdout || 'patch failed' }
+      : { edits, line: item.stdout }),
+    match: { kind: 'patch', files: edits.map(e => e.file) },
+  })
+}
+
+// The completed item and the script call have different IDs. Only match real
+// command text / patch paths within the caller's session, never by arrival
+// position: parallel calls routinely finish in the reverse order.
+export function matchesCodexCompletion(block, pending) {
+  if (!pending.codex || !block.codexCompletion) return false
+  const match = block.codexCompletion
+  if (match.kind === 'command') {
+    return pending.tool === 'Bash' && pending.input.command === match.command
+      && (!pending.input.workdir || !match.workdir || pending.input.workdir === match.workdir)
+  }
+  if (match.kind === 'patch' && pending.tool === 'Edit') {
+    const files = pending.input.edit_operation?.files?.map(f => f.path) || [pending.input.file_path]
+    return match.files.length > 0 && match.files.every(file => files.some(f => f && (file === f || (!f.startsWith('/') && file.endsWith(`/${f}`)))))
+  }
+  return false
 }
 
 // Project a current-schema McpToolCall item into the same assistant-event
@@ -274,9 +371,8 @@ export function mcpItemCompletedEvent(item, timestamp) {
   const tool = item?.tool
   if (!server || !tool) return null
   const result = item.result || {}
-  const content = Array.isArray(result.content) ? result.content : []
-  const text = content.map(part => part?.text || '').join('')
-  const failed = item.status === 'failed' || result.isError === true
+  const text = outputText(result) || outputText(item.error) || item.error?.message || ''
+  const failed = item.status === 'failed' || item.status === 'error' || result.isError === true
   const id = item.id
   return {
     type: 'assistant',
@@ -290,6 +386,7 @@ export function mcpItemCompletedEvent(item, timestamp) {
         status: item.status || (failed ? 'error' : 'completed'),
         duration: item.duration || null,
         correlationId: id,
+        result: activityResult(failed ? { error: text || 'MCP call failed' } : { line: text }),
       },
       { type: 'tool_result', id, text, is_error: failed },
     ],
@@ -305,7 +402,7 @@ export function mcpItemCompletedEvent(item, timestamp) {
 //   token usage         → { type:'assistant', usage:{input, output} }
 // Codex performs file edits via a distinct `apply_patch` tool that arrives as a
 // `custom_tool_call` (NOT function_call) carrying the patch body — we map it to
-// one Edit block per file so edits render like Claude's (with the diff), instead
+// one Edit block per patch so edits render like Claude's (with the diff), instead
 // of vanishing or masquerading as Bash.
 export function parseCodexLine(jsonStr) {
   let o
@@ -447,7 +544,7 @@ export function parseCodexRecord(o) {
       // apply_patch can also surface as a function_call in some Codex builds —
       // route it through the same Edit mapping as the custom_tool_call form.
       if (p.name === 'apply_patch' && !p.namespace) {
-        return applyPatchEvent(input.input || input.patch || input.arguments || '', p.call_id, ts)
+        return applyPatchEvent(input.input || input.patch || input.arguments || input.value || '', p.call_id, ts)
       }
       return normalizedToolUseEvent({ name: p.name, namespace: p.namespace, input, callId: p.call_id, ts })
     }
@@ -461,14 +558,22 @@ export function parseCodexRecord(o) {
           const nativeCalls = calls.filter(call => !isMcpToolName(call.name))
           if (!nativeCalls.length) return null
           const blocks = nativeCalls.flatMap((call, index) => {
-            if (call.name === 'apply_patch' && typeof call.input?._resolvedString === 'string') {
-              return applyPatchEvent(call.input._resolvedString, `${p.call_id}#${index}`, ts).blocks
+            const id = nativeCalls.length === 1 ? p.call_id : `${p.call_id}#${index}`
+            const patch = call.input?._resolvedString ?? call.input?.value
+            if (call.name === 'apply_patch' && typeof patch === 'string') {
+              return applyPatchEvent(patch, id, ts).blocks.map(block => ({ ...block, completionExpected: true }))
             }
+            // A dynamic argument is not a command or patch. Its actual item
+            // will supply the input; do not invent a row from a JS variable.
+            if (call.name === 'apply_patch' || (['exec_command', 'shell', 'local_shell'].includes(call.name)
+              && call.input?.cmd == null && call.input?.command == null)) return []
             return [{
               type: 'tool_use',
               name: normalizeToolName(call.name),
               input: addGenericArgSummary(aliasNativeArgs(call.name, call.input)),
-              id: nativeCalls.length === 1 ? p.call_id : `${p.call_id}#${index}`,
+              id,
+              codex: true,
+              completionExpected: ['exec_command', 'shell', 'local_shell', 'apply_patch'].includes(call.name),
             }]
           })
           return {
@@ -480,7 +585,7 @@ export function parseCodexRecord(o) {
         // An exec cell with no recognizable tools is still real activity. Keep
         // it honest without presenting the transport envelope as Bash.
         return normalizedToolUseEvent({
-          name: 'Code',
+          name: isToolSchemaLookup(p.input) ? 'ToolSearch' : 'Code',
           input: { description: 'run JavaScript', code: typeof p.input === 'string' ? p.input : '' },
           callId: p.call_id,
           ts,
@@ -496,9 +601,8 @@ export function parseCodexRecord(o) {
       return normalizedToolUseEvent({ name: 'tool_search', input: p.arguments || {}, callId: p.call_id, ts })
     }
     if (TOOL_OUTPUT_TYPES.has(p.type)) {
-      // output is a string (may carry a "Wall time:\n…Output:\n" preamble).
-      const rawText = typeof p.output === 'string' ? p.output
-        : (p.output && typeof p.output.content === 'string' ? p.output.content : '')
+      // Current Codex stores output as an array of input_text content blocks.
+      const rawText = outputText(p.output)
       const text = unwrapCodexToolOutput(rawText)
       const is_error = /Process exited with code [1-9]/.test(rawText) || /\berror\b/i.test(text.slice(0, 60))
       return { type: 'user', timestamp: ts, blocks: [{ type: 'tool_result', id: p.call_id, text, is_error }] }
@@ -514,6 +618,13 @@ export function parseCodexRecord(o) {
       // the event_msg 'user_message' below.
       return null
     }
+    if (p.type === 'agent_message') {
+      const text = outputText(p.content)
+      const final = /^Message Type: FINAL_ANSWER\n[\s\S]*?\nPayload:\n([\s\S]*)$/.exec(text)
+      if (!final) return null
+      return { type: 'assistant', timestamp: ts, blocks: [{ type: 'text',
+        text: `${p.author || 'Subagent'}:\n${final[1]}` }] }
+    }
     if (typeof p.name === 'string' || p.call_id) {
       return normalizedToolUseEvent({ name: p.name || p.type, namespace: p.namespace, input: p.arguments || p.input || {}, callId: p.call_id, ts })
     }
@@ -522,8 +633,10 @@ export function parseCodexRecord(o) {
 
   if (o.type === 'event_msg') {
     if (p.type === 'mcp_tool_call_end') return mcpEndEvent(p, ts)
-    if (p.type === 'item_completed' && p.item?.type === 'McpToolCall') {
-      return mcpItemCompletedEvent(p.item, ts)
+    if (p.type === 'item_completed') {
+      if (p.item?.type === 'McpToolCall') return mcpItemCompletedEvent(p.item, ts)
+      if (p.item?.type === 'CommandExecution') return commandCompletedEvent(p.item, ts)
+      if (p.item?.type === 'FileChange') return fileChangeCompletedEvent(p.item, ts)
     }
     if (p.type === 'user_message') {
       return { type: 'user', timestamp: ts, blocks: [{ type: 'text', text: p.message || '' }] }
@@ -533,7 +646,8 @@ export function parseCodexRecord(o) {
       if (!u) return null
       return {
         type: 'assistant', timestamp: ts,
-        usage: { input: u.input_tokens || 0, output: u.output_tokens || 0 },
+        usage: { input: u.input_tokens || 0, output: u.output_tokens || 0,
+          ...(p.info.model_context_window > 0 ? { contextWindow: p.info.model_context_window } : {}) },
       }
     }
     // agent_message duplicates the response_item assistant text (same turn) — skip

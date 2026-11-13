@@ -11,14 +11,14 @@
 //
 // New rows flow to the daemon's existing bufferActivity() so they ride the
 // same throttle + `activity-event` WS message — no new card pipeline.
-// Tool RESULT bodies are not mapped (v1): cards show the tool and its args,
-// and result-built pretty cards do not fire for agy.
 
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import Database from 'better-sqlite3'
-import { humanToolName, toolBaseName } from '../shared/activity-tool-classification.mjs'
+import { truncatePrettyResult } from '../shared/activity-pretty-result.mjs'
+import { activityResult } from '../shared/activity-result.mjs'
+import { humanToolName, isPrettyPrintTool, toolBaseName } from '../shared/activity-tool-classification.mjs'
 import { isObservableDaemonProcessBinding } from './daemon-process-binding.mjs'
 import { SEARCH_INDEX_RECORD_BYTES } from '../shared/search-index-record.mjs'
 import {
@@ -137,6 +137,11 @@ function textField(buf, field) {
   return hit ? hit.bytes.toString('utf8') : null
 }
 
+function varintField(buf, field) {
+  const hit = buf && protoFields(buf).find((f) => f.field === field && f.value !== undefined)
+  return hit ? Number(hit.value) : null
+}
+
 // agy's native tools, mapped onto the names and argument shapes the rest of
 // the app already renders -- the same translation codex-activity.mjs performs
 // for Codex (`exec` to Bash, `read_file` to Read, `apply_patch` to Edit, and
@@ -235,6 +240,92 @@ export function agyNativeToolInput(name, args) {
   }
 }
 
+function cleanAgyResultText(raw) {
+  if (typeof raw !== 'string') return ''
+  return raw
+    .split(/\r?\n/)
+    .filter((line) => {
+      const t = line.trim()
+      if (!t) return false
+      if (/^The tool's output was truncated due to being too long\b/.test(t)) return false
+      if (/^Here is a preview with the middle of the output truncated:?$/.test(t)) return false
+      if (/^(?:Created|Completed) At:\s+\S+/.test(t)) return false
+      if (/^(?:File Path|Total Lines|Total Bytes):\s+/.test(t)) return false
+      if (/^Task id "[^"]+" (?:finished|was cancell?ed|failed) with result:?$/i.test(t)) return false
+      return true
+    })
+    .join('\n')
+}
+
+function stripAgyResultPreamble(raw) {
+  if (typeof raw !== 'string') return ''
+  const lines = raw.split(/\r?\n/)
+  let i = 0
+  while (i < lines.length) {
+    const t = lines[i].trim()
+    if (
+      !t ||
+      /^(?:Created|Completed) At:\s+\S+/.test(t) ||
+      /^The tool's output was truncated due to being too long\b/.test(t) ||
+      /^Here is a preview with the middle of the output truncated:?$/.test(t)
+    ) {
+      i++
+      continue
+    }
+    break
+  }
+  return lines.slice(i).join('\n').trim()
+}
+
+function parseAgyReadRange(rawName, input, rawResultText) {
+  if (rawName !== 'read_file' && rawName !== 'view_file') return null
+  const file = input?.file_path
+  if (!file || typeof rawResultText !== 'string') return null
+  const m = rawResultText.match(/^Showing lines (\d+)\s*(?:-|–|to)\s*(\d+)(?:\s+of\s+(\d+))?\b/im)
+  if (!m) return null
+  const totalMatch = m[3] == null ? rawResultText.match(/^Total Lines:\s*(\d+)\b/im) : null
+  const total = m[3] != null ? Number(m[3]) : (totalMatch ? Number(totalMatch[1]) : undefined)
+  return {
+    file,
+    start: Number(m[1]),
+    end: Number(m[2]),
+    ...(total != null ? { total } : {}),
+  }
+}
+
+function agyTaskNotificationEvent(step, payload, ts, isNoise) {
+  const notice = nested(payload, 114)
+  if (!notice || textField(notice, 3) !== 'task_notification') return null
+  if (isNoise && (isNoise('run_command') || isNoise('bash'))) return null
+  const notice2 = nested(notice, 2)
+  const notice4 = nested(notice, 4)
+  const title = (textField(notice2, 1) || '').trim()
+  if (/:\s*Timer has expired$/i.test(title)) return null
+  const cmdMeta = nested(notice2, 10, 3)
+  const summary = title.replace(/\s+(?:finished|was cancell?ed|failed)$/i, '').trim()
+    || textField(cmdMeta, 1)
+    || textField(notice4, 3)
+    || ''
+  if (!summary) return null
+  const rawResultText = textField(notice4, 4) || ''
+  let exitCode = varintField(cmdMeta, 3)
+  if (exitCode == null) {
+    const codeMatch = rawResultText.match(/(?:Command|The command) exited with code (-?\d+)/i)
+    if (codeMatch) exitCode = Number(codeMatch[1])
+  }
+  const rowStatus = step.status ?? varintField(payload, 4)
+  const cancelled = rowStatus === 6 || varintField(notice2, 4) === 1 || /\bwas cancell?ed$/i.test(title)
+  const errored = !cancelled && (rowStatus === 7 || /\bfailed$/i.test(title) || (exitCode != null && exitCode !== 0))
+  const status = errored ? 'error' : cancelled ? 'cancelled' : 'completed'
+  const arg = exitCode != null ? `Finished: ${summary} (exit ${exitCode})` : `Finished: ${summary}`
+  const id = textField(notice4, 3) || `agy-step-${step.idx ?? '?'}`
+  const cleaned = cleanAgyResultText(rawResultText) || (exitCode != null ? `exit ${exitCode}` : '')
+  const result = activityResult(errored ? { error: cleaned } : { line: cleaned })
+  const evt = { tool: 'Bash', arg, ts, id, correlationId: id, status }
+  if (result) evt.result = result
+  return evt
+}
+
 // Map one agy step row to activity events matching extractActivityEvents:
 //   assistant text → { tool: '_text', arg: text, ts }
 //   tool call      → { tool, arg, ts, id, input }
@@ -245,10 +336,15 @@ export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(
   const events = []
   const payload = step?.step_payload
   if (!payload || payload.length === 0) return events
-  const ts = now()
+  const ts = agyStepTimestamp(payload) || now()
   if (step.step_type === AGY_STEP_ASSISTANT) {
     const text = (textField(nested(payload, 20), 1) || '').trim()
     if (text) events.push({ tool: '_text', arg: text, ts })
+    return events
+  }
+  if (step.step_type === AGY_STEP_NOTICE) {
+    const noticeEvt = agyTaskNotificationEvent(step, payload, ts, isNoise)
+    if (noticeEvt) events.push(noticeEvt)
     return events
   }
   if (step.step_type !== AGY_STEP_TOOL) return events
@@ -285,11 +381,43 @@ export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(
   const mapped = normalized === null ? null : AGY_NATIVE_NAME_MAP[rawName]
   const tool = mapped || humanToolName(rawName)
   const input = mapped ? normalized : args
-  const arg = input
-    ? (input.toolSummary || input.toolAction || input.command || input.file_path || input.pattern || input.query || input.path || input.text || '')
+  const bg = rawName === 'run_command' ? nested(payload, 148) : null
+  const bgSummary = bg
+    ? (textField(bg, 7) || input?.toolSummary || input?.toolAction || textField(bg, 4) || input?.command || '')
     : ''
-  const evt = { tool, arg: String(arg), ts, id }
+  const arg = bg
+    ? (bgSummary ? `Backgrounded: ${bgSummary}` : 'Backgrounded')
+    : input
+      ? (input.toolSummary || input.toolAction || input.command || input.file_path || input.pattern || input.query || input.path || input.text || '')
+      : ''
+  if (bg && input && typeof input === 'object') {
+    input.toolSummary = String(arg)
+  }
+  const rowStatus = step.status ?? varintField(payload, 4)
+  const result2 = nested(payload, 140, 2)
+  const meta3 = nested(result2, 3)
+  const outcome = textField(meta3, 5)
+  const error31 = textField(nested(payload, 31), 2)
+  const rawResultText = textField(result2, 1) || ''
+  const cleanedResultText = cleanAgyResultText(rawResultText)
+  const exitCode = varintField(nested(meta3, 10, 3), 3)
+  const status = (rowStatus === 7 || outcome === 'Errored' || Boolean(error31) || (exitCode != null && exitCode !== 0))
+    ? 'error'
+    : (rowStatus === 6 || outcome === 'Canceled' || outcome === 'Cancelled')
+      ? 'cancelled'
+      : 'completed'
+  const result = activityResult({
+    error: status === 'error' ? (error31 || cleanedResultText || (exitCode != null ? `exit ${exitCode}` : null)) : null,
+    line: status === 'error' ? null : (cleanedResultText || (exitCode != null ? `exit ${exitCode}` : null)),
+    read: parseAgyReadRange(rawName, input, rawResultText),
+  })
+  const evt = { tool, arg: String(arg), ts, id, correlationId: id, status }
   if (input && Object.keys(input).length > 0) evt.input = input
+  if (result) evt.result = result
+  if (status !== 'error' && isPrettyPrintTool(rawName)) {
+    const prettyBody = stripAgyResultPreamble(rawResultText)
+    if (prettyBody) evt.prettyResult = truncatePrettyResult(prettyBody, rawName)
+  }
   events.push(evt)
   return events
 }

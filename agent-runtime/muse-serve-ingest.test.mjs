@@ -187,3 +187,37 @@ test('a failing predicate never suppresses the serve feed', () => {
   assert.equal(buffered.length, 1)
   rmServeDir(tmux)
 })
+
+test('serve ingest preserves failure reasons and read range digests on emitted activity rows', () => {
+  const tmux = `serve-ingest-digest-${process.pid}-${Date.now()}`
+  const agentId = `fleet:serve-digest-${Date.now()}`
+  const failCall = `fail-call-${Date.now()}`
+  const readCall = `read-call-${Date.now()}`
+  writeView(tmux, [
+    toolItem('i10', failCall, 'bash', {
+      status: 'failed',
+      args: '{"command":"false","description":"Run failing check"}',
+      failureReason: 'Permission denied (os error 13)',
+      visibleOutput: 'tool failed: Permission denied (os error 13)',
+    }),
+    toolItem('i11', readCall, 'read_file', {
+      args: '{"path":"/tmp/x/notes.md"}',
+      visibleOutput: 'Read text file `/tmp/x/notes.md`.\n1|alpha\n2|beta',
+    }),
+  ])
+  const buffered = []
+  const ingest = createMuseServeIngest({
+    bufferActivity: (id, evts) => buffered.push([id, evts]),
+    log: { warn() {} },
+  })
+  ingest.sync([serveAgent(tmux, agentId)])
+  const rows = buffered.flatMap(([, evts]) => evts)
+  const failedRow = rows.find(r => r.id === failCall)
+  assert.equal(failedRow?.status, 'error')
+  assert.deepEqual(failedRow?.result, { error: 'Permission denied (os error 13)' })
+  const readCompletion = rows.find(r => r.id === readCall && r.result?.read)
+  assert.deepEqual(readCompletion?.result, {
+    read: { file: '/tmp/x/notes.md', start: 1, end: 2, total: 2 },
+  })
+  rmServeDir(tmux)
+})

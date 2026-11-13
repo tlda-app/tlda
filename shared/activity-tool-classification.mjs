@@ -29,7 +29,20 @@ export const ACTIVITY_NOISE = new Set([
   'mcp__tlda__chat', 'mcp__tlda__timer',
   // Harness plumbing: loading a tool's schema is not an act.
   'ToolSearch',
+  'tool_search',
+  // Hosted tlda's read-only tools carry either dotted or flattened names.
+  ...['hosted_binding', 'inbox', 'tasks', 'roster', 'thread', 'search', 'ref',
+    'documents', 'document_search', 'annotations'].flatMap(tool => [
+    `mcp__codex_apps__tlda.${tool}`, `mcp__codex_apps__tlda_${tool}`,
+  ]),
 ])
+
+// Called only after the exec parser found no inner tool calls. A lookup of
+// the provided schema catalogue is the same plumbing as ToolSearch.
+export function isToolSchemaLookup(source) {
+  const code = String(source || '').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '')
+  return /\bALL_TOOLS\b/.test(code)
+}
 
 /**
  * Tools whose result is carried to the browser so a card can be built from it.

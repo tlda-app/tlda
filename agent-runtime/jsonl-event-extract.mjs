@@ -1,7 +1,9 @@
 import fs from 'fs'
 import { truncatePrettyResult } from '../shared/activity-pretty-result.mjs'
 import { ACTIVITY_NOISE, isPrettyPrintTool } from '../shared/activity-tool-classification.mjs'
+import { activityResult } from '../shared/activity-result.mjs'
 import { editOperation, textChange } from './edit-operation.mjs'
+import { matchesCodexCompletion } from './codex-activity.mjs'
 
 function todoSummary(todos) {
   if (!Array.isArray(todos)) return ''
@@ -29,6 +31,38 @@ function normalizedToolInput(name, input, id) {
     ? (input.edits || []).map(item => [item.old_string || '', item.new_string || ''])
     : [[input.old_string ?? input.before ?? '', input.new_string ?? input.after ?? input.content ?? '']]
   return { ...input, edit_operation: editOperation(kind, id, [file], pairs.map(pair => textChange(file, pair[0], pair[1]))) }
+}
+
+function patchEdit(file, hunks) {
+  if (!file || !Array.isArray(hunks) || !hunks.length) return null
+  return {
+    file,
+    diff: [
+      `--- ${file}`, `+++ ${file}`,
+      ...hunks.flatMap(h => [`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...h.lines]),
+    ].join('\n'),
+  }
+}
+
+function claudeResultDigest(toolUseResult, text, isError) {
+  const edits = (toolUseResult?.bashEditDiff?.files || [])
+    .map(file => patchEdit(file.filePath, file.hunks))
+  const patch = patchEdit(toolUseResult?.filePath, toolUseResult?.structuredPatch)
+  if (patch) edits.push(patch)
+  const file = toolUseResult?.file
+  return activityResult({
+    error: isError ? text || 'failed' : null,
+    // A receipt states an outcome. Arbitrary stdout (or a read's first line)
+    // does not, so keep it out of the outcome line.
+    line: !isError && /^\s*Report accepted\b/.test(text) ? text : null,
+    edits,
+    read: file?.filePath ? {
+      file: file.filePath,
+      start: file.startLine,
+      end: Number(file.startLine) + Number(file.numLines) - 1,
+      total: file.totalLines,
+    } : null,
+  })
 }
 
 export function parseSessionLine(jsonStr) {
@@ -68,7 +102,10 @@ export function parseSessionRecord(obj) {
         const imgItem = items.find(x => x.type === 'image')
         const imgData = imgItem?.source?.type === 'base64' ? imgItem.source.data : (imgItem?.data || null)
         const imgMime = imgItem?.source?.media_type || imgItem?.mimeType || 'image/png'
-        return { type: 'tool_result', id: c.tool_use_id, text, is_error: c.is_error || false, imgData, imgMime }
+        const result = claudeResultDigest(obj.toolUseResult, items.map(x => x.text || '').join('\n'), c.is_error)
+        return { type: 'tool_result', id: c.tool_use_id, text, is_error: c.is_error || false, imgData, imgMime,
+          ...(result ? { result } : {}),
+        }
       }
       if (c.type === 'text') return { type: 'text', text: c.text }
       return { type: c.type }
@@ -125,7 +162,7 @@ export function createActivityExtractor({ now = () => Date.now() } = {}) {
     return bounded ? `${pending.tool}: ${bounded}` : (pending.tool || '')
   }
 
-  function extractActivityEvents(events, { operationIdFor } = {}) {
+  function extractActivityEvents(events, { operationIdFor, correlationScope = '' } = {}) {
     const result = []
     // Creation-order index for operation stamps. Deferred emissions (pretty
     // cards resolved by a later record, expiry flushes) keep the stamp they
@@ -152,17 +189,31 @@ export function createActivityExtractor({ now = () => Date.now() } = {}) {
               text = text ? text + '\n\nimage:' + imgPath : 'image:' + imgPath
             } catch { /* disk write failed — fall back to text-only prettyResult */ }
           }
-          toolResults.set(block.id, text)
+          const digest = block.result || activityResult({ error: block.is_error ? block.text || 'failed' : null })
+          toolResults.set(block.id, { text, isError: block.is_error === true || Boolean(digest?.error), result: digest })
         }
       }
     }
     for (const ev of events) {
       if (!ev.blocks) continue
-      for (const block of ev.blocks) {
+      for (const originalBlock of ev.blocks) {
+        let block = originalBlock
         // Skip text from user turns — terminal input is captured separately
         // as terminal-chat. tool_result blocks fall through fine.
         if (ev.type === 'user' && block.type === 'text') continue
         if (block.type === 'tool_use') {
+          if (block.codexCompletion) {
+            const match = [...pendingTools].find(([, pending]) => pending.scope === correlationScope && matchesCodexCompletion(block, pending))
+            if (match) {
+              const [id, pending] = match
+              block = { ...block, id, correlationId: id, input: { ...block.input, ...pending.input } }
+            }
+          }
+          const blockStatus = block.status === 'failed' ? 'error' : block.status
+          if (blockStatus === 'completed' || blockStatus === 'error') {
+            pendingTools.delete(block.id)
+            pendingPrettyPrint.delete(block.id)
+          }
           const name = block.name || ''
           if (ACTIVITY_NOISE.has(name)) continue
           const humanName = name.replace(/^mcp__/, '').replace(/__/g, '/')
@@ -202,13 +253,16 @@ export function createActivityExtractor({ now = () => Date.now() } = {}) {
             todoSummary(input.todos) || input.name || input.action || input.session || input.filter ||
             input.text || input._raw || ''
           const evt = stampOperationId({ tool: humanName, arg, ts: ev.timestamp, id: block.id })
-          evt.status = block.status || 'started'
+          evt.status = blockStatus || 'started'
+          if (block.result) evt.result = block.result
           if (block.duration) evt.duration = block.duration
           if (block.correlationId) evt.correlationId = block.correlationId
           if (Object.keys(input).length > 0) evt.input = input
           if (block.id && evt.status !== 'completed' && evt.status !== 'error') {
             pendingTools.set(block.id, {
               tool: humanName, arg, input, ts: ev.timestamp,
+              codex: block.codex === true, scope: correlationScope,
+              completionExpected: block.completionExpected === true,
               ...(evt.operationId ? { operationId: evt.operationId } : {}),
             })
           }
@@ -217,7 +271,7 @@ export function createActivityExtractor({ now = () => Date.now() } = {}) {
           // metadata; the call's own arguments remain unchanged in the UI.
           if ((isPrettyPrintTool(name) || input._unknownCodexToolKind) && block.id) {
             if (toolResults.has(block.id)) {
-              const raw = toolResults.get(block.id)
+              const raw = toolResults.get(block.id).text
               evt.prettyResult = truncatePrettyResult(raw, name)
             } else {
               // Result not in this batch — stash and wait so the eventual card
@@ -245,12 +299,12 @@ export function createActivityExtractor({ now = () => Date.now() } = {}) {
         ? [resultId]
         : [...pendingTools.keys()].filter(id => id.startsWith(`${resultId}#`))
       const matchingPendings = matchingIds.map(id => pendingTools.get(id)).filter(Boolean)
-      const resultText = toolResults.get(resultId) || ''
+      const stored = toolResults.get(resultId)
+      const resultText = stored.text
       const yieldedCell = resultText.match(/Script running with cell ID\s+([^\s]+)/)?.[1]
       const yieldedLabel = pendingOperationLabel(matchingPendings)
       for (const id of matchingIds) {
         const pending = pendingTools.get(id)
-        pendingTools.delete(id)
         if (yieldedCell) {
           // A poll is never a parent. It either passes on what it was waiting
           // for or it registers nothing, so the chain keeps naming the command.
@@ -263,25 +317,33 @@ export function createActivityExtractor({ now = () => Date.now() } = {}) {
         } else if (pending.input?.cell != null) {
           pendingOutputParents.delete(`cell:${pending.input.cell}`)
         }
+        // An exec script finishing (or yielding) does not establish that each
+        // command it mentioned succeeded. Its completed items carry that fact.
+        if (pending.completionExpected) continue
+        pendingTools.delete(id)
         result.push({
           tool: pending.tool,
           arg: pending.arg,
           input: pending.input,
           ts: events.at(-1)?.timestamp || pending.ts,
           id,
-          status: 'completed',
+          status: stored.isError ? 'error' : 'completed',
+          ...(stored.result ? { result: stored.result } : {}),
           correlationId: id,
           ...(pending.operationId ? { operationId: pending.operationId } : {}),
         })
       }
     }
     // Check if any tool_results in this batch match pending pretty-print requests
-    for (const [id, resultText] of toolResults) {
+    for (const [id, stored] of toolResults) {
       const pending = pendingPrettyPrint.get(id)
       if (pending) {
         pendingPrettyPrint.delete(id)
-        const capped = truncatePrettyResult(resultText, pending.evt.tool)
-        result.push({ ...pending.evt, prettyResult: capped })
+        const capped = truncatePrettyResult(stored.text, pending.evt.tool)
+        result.push({ ...pending.evt, prettyResult: capped,
+          status: stored.isError ? 'error' : 'completed',
+          ...(stored.result ? { result: stored.result } : {}),
+        })
       }
     }
     // Expire old pending entries

@@ -74,7 +74,10 @@ export function mspViewNotificationToParserRecords(msg, { now = Date.now } = {})
         record: {
           call_id: callId,
           tool_name: item.tool || null,
-          outcome: { kind: failed ? 'failed' : 'completed' },
+          outcome: {
+            kind: failed ? 'failed' : 'completed',
+            ...(item.failureReason != null ? { reason: String(item.failureReason) } : {}),
+          },
         },
       },
     })
