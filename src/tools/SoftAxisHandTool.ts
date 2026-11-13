@@ -43,7 +43,7 @@ function pointerOnFleetPanel(editor: Editor): boolean {
   const rect = editor.getContainer().getBoundingClientRect()
   const clientX = rect.left + sp.x
   const clientY = rect.top + sp.y
-  const el = document.elementFromPoint(clientX, clientY)
+  const el = document.elementFromPoint?.(clientX, clientY) ?? null
   const onFleetPanel = !!el?.closest('.fleet-hud-wrap')
   log.debug(LOG_NS, 'hand panel gate', {
     onFleetPanel,

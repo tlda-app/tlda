@@ -16,6 +16,14 @@ export function isPlainPencil(info: TLPointerEventInfo) {
   return info.isPen && info.button === 0 && !info.shiftKey && !info.altKey && !info.ctrlKey && !info.metaKey
 }
 
+/** True when pointer capture moved to an ancestor or the editor container rather than leaving the surface. */
+export function hasInternalPointerCapture(target: EventTarget | null, pointerId: number, container?: Element | null) {
+  for (let el = target && typeof (target as Element).hasPointerCapture === 'function' ? (target as Element) : null; el; el = el.parentElement) {
+    if (el.hasPointerCapture?.(pointerId)) return true
+  }
+  return !!container?.hasPointerCapture?.(pointerId)
+}
+
 type BrowseMemory = StateNode & { lastDrawingTool?: 'draw' | 'highlight'; lastDrawingColor?: string }
 
 export function rememberDrawingTool(editor: Editor) {

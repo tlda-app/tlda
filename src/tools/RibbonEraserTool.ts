@@ -20,8 +20,8 @@ import type {
   TLViewportId,
 } from '@tldraw/editor'
 import { getHumanId } from '../fleet/fleet-data.mjs'
-import { isPlainPencil, togglePencilBrowse } from './pencilGestures'
-import { beginPenToolWheel } from './penToolWheel'
+import { distance, hasInternalPointerCapture, isPlainPencil, PENCIL_HOLD_DRIFT_PX, togglePencilBrowse } from './pencilGestures'
+import { beginPenToolWheel, ensureEditorPenWheel } from './penToolWheel'
 
 // Not in type declarations but exists at runtime
 const isAccelKey = (inputs: any): boolean =>
@@ -42,6 +42,7 @@ class RibbonEraserIdle extends StateNode {
 class RibbonEraserPointing extends StateNode {
   static override id = 'pointing'
   private wheel?: ReturnType<typeof beginPenToolWheel>
+  private origin = { x: 0, y: 0 }
 
   _isHoldingAccelKey = false
 
@@ -49,9 +50,10 @@ class RibbonEraserPointing extends StateNode {
     const tool = this.parent as RibbonEraserTool
     tool.viewportId = info.viewportId
     this._isHoldingAccelKey = isAccelKey(this.editor.inputs)
+    this.origin = { ...this.editor.inputs.getCurrentScreenPoint() }
     if (isPlainPencil(info) && !tool.isTemporary()) this.wheel = beginPenToolWheel(this.editor, {
       pointerId: info.pointerId, start: { x: info.point.x, y: info.point.y }, sources: [window],
-      toScreen: event => ({ x: event.clientX, y: event.clientY }), onSolid: () => this.cancel(),
+      toScreen: event => ({ x: event.clientX, y: event.clientY }), consume: true, onSolid: () => this.cancel(),
     })
 
     const zoomLevel = tool.getInputZoom()
@@ -115,6 +117,12 @@ class RibbonEraserPointing extends StateNode {
 
   override onPointerMove(info: TLPointerEventInfo) {
     if (this._isHoldingAccelKey) return
+    if (this.wheel) {
+      if (distance(this.origin, this.editor.inputs.getCurrentScreenPoint()) > PENCIL_HOLD_DRIFT_PX) {
+        this.parent.transition('erasing', info)
+      }
+      return
+    }
     if (this.editor.inputs.getIsDragging()) {
       this.parent.transition('erasing', info)
     }
@@ -321,6 +329,7 @@ export class RibbonEraserTool extends StateNode {
   private pointerId?: number
 
   override onEnter(info?: { returnToTool?: string; pointerId?: number }) {
+    ensureEditorPenWheel(this.editor)
     this.returnToTool = info?.returnToTool
     this.pointerId = info?.pointerId
     this.editor.setCursor({ type: 'cross', rotation: 0 })
@@ -366,7 +375,9 @@ export class RibbonEraserTool extends StateNode {
   private onBlur = () => { if (!document.hasFocus()) this.cancelTemporary() }
   private onVisibility = () => { if (document.hidden) this.cancelTemporary() }
   private onPointerLost = (event: PointerEvent) => {
-    if (this.returnToTool && this.pointerId === event.pointerId && this.editor.inputs.getIsPointing()) this.cancelTemporary()
+    if (!this.returnToTool || this.pointerId !== event.pointerId || !this.editor.inputs.getIsPointing()) return
+    if (event.type === 'lostpointercapture' && hasInternalPointerCapture(event.target, event.pointerId, this.editor.getContainer())) return
+    this.cancelTemporary()
   }
 
   override onExit() {

@@ -1,7 +1,7 @@
-import { DefaultColorStyle, type Editor } from 'tldraw'
+import { DefaultColorStyle, type Editor, type TLPointerEventInfo } from 'tldraw'
 import { getPref } from '../preferences'
 import { BROWSE_ICON_URL, CROSS_ROWS, TLDRAW_ICON_BASE, ZONE_HIGHLIGHT_MASK_URL, ZONE_PENCIL_MASK_URL } from '../highlighterSlots'
-import { distance, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
+import { distance, isPlainPencil, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
 import { deckPresentation, isDeckNavActive, requestDeckStep, type DeckStep } from '../deckNavHandshake'
 
 /** tldraw's small highlighter stroke width, in page px: the highlight shape's
@@ -103,6 +103,14 @@ export function wheelTargetAt(center: Point, point: Point, radius: number): Whee
   return null
 }
 
+function wheelHoleAt(center: Point, point: Point, radius: number): WheelTarget | null {
+  const hitRadius = penToolWheel.holePx / 2 + penToolWheel.bandWidthPx
+  for (const t of WHEEL_TARGETS) {
+    if (distance(point, { x: center.x + t.dx * radius, y: center.y + t.dy * radius }) <= hitRadius) return t.tool
+  }
+  return null
+}
+
 export function wheelStepAt(center: Point, point: Point, radius: number): DeckStep | null {
   const dx = point.x - center.x, dy = point.y - center.y
   const r = distance(center, point)
@@ -140,6 +148,77 @@ export const penToolWheelView = {
   set(next: WheelView | null) { view = next; listeners.forEach(fn => fn()) },
 }
 
+type ActiveWheelSession = {
+  editor: Editor
+  pointerId: number
+  isDone: () => boolean
+  isSolid: () => boolean
+  cancel: () => void
+  addSolidHook: (fn: () => void) => void
+  movePoint: (point: Point) => void
+  upPoint: (point: Point) => void
+}
+
+let activeWheel: ActiveWheelSession | null = null
+const hookedEditors = new WeakSet<Editor>()
+
+/** Ensure any active tool on `editor` (select, hand, text-select, note, math-note,
+ * voice-note, arrow, geo, laser, etc.) opens the pen tool wheel on a 1s motionless
+ * Pencil hold and rolls back any provisional mark/shape when the wheel solidifies. */
+export function ensureEditorPenWheel(editor: Editor) {
+  if (hookedEditors.has(editor)) return
+  hookedEditors.add(editor)
+  const origDispatch = editor.dispatch.bind(editor)
+  editor.dispatch = ((info: TLPointerEventInfo | any) => {
+    if (info?.type === 'pointer') {
+      if (info.name === 'pointer_down') {
+        const toolId = editor.getCurrentToolId()
+        const selfManaged = toolId === 'draw' || toolId === 'highlight' || toolId === 'eraser'
+        if (!selfManaged && isPlainPencil(info) && penToolWheel.enabled()) {
+          const prevToolId = toolId
+          const editingBefore = editor.getEditingShapeId()
+          const shapesBefore = new Set(editor.getCurrentPageShapeIds())
+          const markId = editor.markHistoryStoppingPoint('pen-wheel-hold')
+          const cleanup = () => {
+            editor.cancel()
+            if (editor.getEditingShapeId() !== editingBefore) {
+              editor.setEditingShape(editingBefore)
+            }
+            const created = [...editor.getCurrentPageShapeIds()].filter(id => !shapesBefore.has(id))
+            if (created.length) {
+              editor.deleteShapes(created)
+              if (markId) editor.squashToMark(markId)
+            }
+            if (editor.getCurrentToolId() !== prevToolId) {
+              editor.setCurrentTool(prevToolId)
+            }
+          }
+          const result = origDispatch(info)
+          beginPenToolWheel(editor, {
+            pointerId: info.pointerId,
+            start: { x: info.point.x, y: info.point.y },
+            sources: [window],
+            toScreen: e => ({ x: e.clientX, y: e.clientY }),
+            consume: true,
+            currentTool: prevToolId,
+            onSolid: cleanup,
+          })
+          return result
+        }
+      } else if (info.name === 'pointer_move') {
+        if (activeWheel && activeWheel.editor === editor && activeWheel.pointerId === info.pointerId && !activeWheel.isDone()) {
+          activeWheel.movePoint({ x: info.point.x, y: info.point.y })
+        }
+      } else if (info.name === 'pointer_up') {
+        if (activeWheel && activeWheel.editor === editor && activeWheel.pointerId === info.pointerId && !activeWheel.isDone()) {
+          activeWheel.upPoint({ x: info.point.x, y: info.point.y })
+        }
+      }
+    }
+    return origDispatch(info)
+  }) as typeof editor.dispatch
+}
+
 /** A hold that starts at pen-down. Nothing is touched until it solidifies:
  * moving before then dissipates it and the pen's ordinary behavior continues.
  * Once solid the pen is the wheel's until lift. `toScreen` maps an event on any
@@ -153,38 +232,84 @@ export function beginPenToolWheel(editor: Editor, opts: {
   onSolid?: () => void
   /** Keep the solid hold's events (and the click after lift) from the page under it. */
   consume?: boolean
+  /** Override the starting tool ID if the active tool auto-switched on pointer_down. */
+  currentTool?: string
 }) {
   if (!penToolWheel.enabled()) return null
+  if (activeWheel && activeWheel.editor === editor && activeWheel.pointerId === opts.pointerId && !activeWheel.isDone()) {
+    if (opts.onSolid) activeWheel.addSolidHook(opts.onSolid)
+    return { cancel: activeWheel.cancel, isSolid: activeWheel.isSolid }
+  }
+  const sources = [...new Set(opts.sources)]
+  const documents = [...new Set(sources.map(s => {
+    if (s === window) return document
+    if ('documentElement' in (s as Document)) return s as Document
+    return (s as Node).ownerDocument
+  }).filter((d): d is Document => !!d?.documentElement))]
+  const savedSelect: Array<{ doc: Document; htmlUser: string; htmlWebkit: string; bodyUser: string; bodyWebkit: string }> = []
+  const solidHooks: Array<() => void> = opts.onSolid ? [opts.onSolid] : []
   const radius = wheelRadius(editor.getZoomLevel())
   const presentation = deckPresentation(editor)
   const navigation = !!presentation && isDeckNavActive(presentation.ownerShapeId)
-  const toolId = editor.getCurrentToolId()
+  const toolId = opts.currentTool ?? editor.getCurrentToolId()
   const current = WHEEL_TARGETS.some(t => t.tool === toolId) ? toolId as WheelTool : null
   const color = (editor.getInstanceState().stylesForNextShape?.['tldraw:color'] as string) || 'yellow'
   let solid = false
   let done = false
-  let colors: { tool: 'draw' | 'highlight'; rotation: number } | null = null
+  let colors: { tool: 'draw' | 'highlight'; rotation: number; turned?: boolean } | null = null
   const show = (phase: WheelView['phase'], hover: WheelTarget | null = null, step: DeckStep | null = null) =>
     penToolWheelView.set({ phase, x: opts.start.x, y: opts.start.y, radius, current, hover, navigation, step })
   const showColors = (point: Point) => {
     const { tool, rotation } = colors!
-    penToolWheelView.set({ phase: 'colors', x: opts.start.x, y: opts.start.y, radius, current, hover: tool, colorTool: tool, color, colorRotation: rotation, colorHover: wheelColorAt(opts.start, point, radius, rotation) })
+    const colorHover = wheelColorAt(opts.start, point, radius, rotation)
+    if (colorHover && colorHover !== color) colors!.turned = true
+    penToolWheelView.set({ phase: 'colors', x: opts.start.x, y: opts.start.y, radius, current, hover: tool, colorTool: tool, color, colorRotation: rotation, colorHover })
   }
   const ghostTimer = setTimeout(() => { if (!done) show('ghost') }, penToolWheel.ghostMs)
   const solidTimer = setTimeout(() => {
     if (done) return
     solid = true
-    opts.onSolid?.()
+    for (const doc of documents) {
+      const htmlStyle = doc.documentElement.style as CSSStyleDeclaration & { webkitUserSelect?: string }
+      const bodyStyle = doc.body?.style as (CSSStyleDeclaration & { webkitUserSelect?: string }) | undefined
+      savedSelect.push({
+        doc,
+        htmlUser: htmlStyle.userSelect,
+        htmlWebkit: htmlStyle.webkitUserSelect ?? '',
+        bodyUser: bodyStyle?.userSelect ?? '',
+        bodyWebkit: bodyStyle?.webkitUserSelect ?? '',
+      })
+      htmlStyle.userSelect = 'none'
+      htmlStyle.webkitUserSelect = 'none'
+      if (bodyStyle) {
+        bodyStyle.userSelect = 'none'
+        bodyStyle.webkitUserSelect = 'none'
+      }
+      doc.getSelection?.()?.removeAllRanges()
+    }
+    for (const fn of solidHooks) fn()
     show('solid')
   }, penToolWheel.solidMs)
 
   const consume = (e: Event) => { if (opts.consume) { e.preventDefault(); e.stopImmediatePropagation() } }
   const swallowClick = (e: Event) => { e.preventDefault(); e.stopImmediatePropagation() }
   const finish = () => {
+    if (done) return
     done = true
+    if (activeWheel === session) activeWheel = null
     clearTimeout(ghostTimer)
     clearTimeout(solidTimer)
-    for (const s of opts.sources) {
+    for (const s of savedSelect.splice(0)) {
+      const htmlStyle = s.doc.documentElement.style as CSSStyleDeclaration & { webkitUserSelect?: string }
+      const bodyStyle = s.doc.body?.style as (CSSStyleDeclaration & { webkitUserSelect?: string }) | undefined
+      htmlStyle.userSelect = s.htmlUser
+      htmlStyle.webkitUserSelect = s.htmlWebkit
+      if (bodyStyle) {
+        bodyStyle.userSelect = s.bodyUser
+        bodyStyle.webkitUserSelect = s.bodyWebkit
+      }
+    }
+    for (const s of sources) {
       s.removeEventListener('pointermove', onMove, true)
       s.removeEventListener('pointerup', onUp, true)
       s.removeEventListener('pointercancel', onCancel, true)
@@ -196,16 +321,22 @@ export function beginPenToolWheel(editor: Editor, opts: {
       setTimeout(() => { if (penToolWheelView.get()?.phase === 'closing') penToolWheelView.set(null) }, 200)
     }
   }
-  const onMove = (event: Event) => {
-    const e = event as PointerEvent
-    if (e.pointerId !== opts.pointerId) return
-    const point = opts.toScreen(e)
+  const movePoint = (point: Point) => {
+    if (done) return
     if (!solid) {
       if (distance(opts.start, point) > PENCIL_HOLD_DRIFT_PX) finish()
       return
     }
-    consume(e)
-    if (colors) return showColors(point)
+    for (const s of savedSelect) s.doc.getSelection?.()?.removeAllRanges()
+    if (colors) {
+      if (!colors.turned) {
+        const hole = wheelHoleAt(opts.start, point, radius)
+        if (hole && hole !== colors.tool && (navigation || (hole !== 'prev' && hole !== 'next'))) {
+          colors = null
+        }
+      }
+      if (colors) return showColors(point)
+    }
     const hover = wheelTargetAt(opts.start, point, radius)
     // Keep the circle fixed. Align the current color with the arrival point,
     // so lifting there changes only the tool; a second turn chooses a color.
@@ -217,17 +348,15 @@ export function beginPenToolWheel(editor: Editor, opts: {
     const step = navigation ? wheelStepAt(opts.start, point, radius) : null
     show('solid', step ? (step.endsWith('next') ? 'next' : 'prev') : hover === 'prev' || hover === 'next' ? null : hover, step)
   }
-  const onUp = (event: Event) => {
-    const e = event as PointerEvent
-    if (e.pointerId !== opts.pointerId) return
+  const upPoint = (point: Point, domEvent?: Event) => {
+    if (done) return
     const wasSolid = solid
-    const point = opts.toScreen(e)
     const tool = colors ? colors.tool : wasSolid ? wheelTargetAt(opts.start, point, radius) : null
     const step = wasSolid && !colors && navigation ? wheelStepAt(opts.start, point, radius) : null
     const pickedColor = colors ? wheelColorAt(opts.start, point, radius, colors.rotation) : null
     if (wasSolid) {
-      consume(e)
-      if (opts.consume) for (const s of opts.sources) {
+      if (domEvent) consume(domEvent)
+      if (opts.consume) for (const s of sources) {
         s.addEventListener('click', swallowClick, true)
         setTimeout(() => s.removeEventListener('click', swallowClick, true), 400)
       }
@@ -239,10 +368,37 @@ export function beginPenToolWheel(editor: Editor, opts: {
       penWheelClicker.set({ ...point, shapeId: presentation.ownerShapeId, step })
     } else if (tool && tool !== 'prev' && tool !== 'next') editor.setCurrentTool(tool)
   }
+  const onMove = (event: Event) => {
+    if (done) return
+    const e = event as PointerEvent
+    if (e.pointerId !== opts.pointerId) return
+    if (solid) consume(e)
+    movePoint(opts.toScreen(e))
+  }
+  const onUp = (event: Event) => {
+    if (done) return
+    const e = event as PointerEvent
+    if (e.pointerId !== opts.pointerId) return
+    upPoint(opts.toScreen(e), e)
+  }
   const onCancel = (event: Event) => { if ((event as PointerEvent).pointerId === opts.pointerId) finish() }
   // Moving focus into an app iframe blurs the window while the app keeps focus.
   const onBlur = () => { if (!document.hasFocus() || document.hidden) finish() }
-  for (const s of opts.sources) {
+  const session: ActiveWheelSession = {
+    editor,
+    pointerId: opts.pointerId,
+    isDone: () => done,
+    isSolid: () => solid,
+    cancel: finish,
+    addSolidHook: (fn: () => void) => {
+      if (solid && !done) fn()
+      else solidHooks.push(fn)
+    },
+    movePoint,
+    upPoint: (pt: Point) => upPoint(pt),
+  }
+  activeWheel = session
+  for (const s of sources) {
     s.addEventListener('pointermove', onMove, true)
     s.addEventListener('pointerup', onUp, true)
     s.addEventListener('pointercancel', onCancel, true)

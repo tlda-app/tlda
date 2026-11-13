@@ -1,10 +1,15 @@
-import { DrawShapeTool } from 'tldraw'
-import type { TLStateNodeConstructor } from 'tldraw'
+import { DrawShapeTool, type Editor, type StateNode, type TLStateNodeConstructor } from 'tldraw'
 import { PenDrawing } from './PenDrawing'
 import { rememberDrawingTool } from '../pencilGestures'
+import { ensureEditorPenWheel } from '../penToolWheel'
 
 export class PenTool extends DrawShapeTool {
   static override id = 'draw'
+
+  constructor(editor: Editor, parent?: StateNode) {
+    super(editor, parent)
+    ensureEditorPenWheel(editor)
+  }
 
   override onExit() {
     rememberDrawingTool(this.editor)

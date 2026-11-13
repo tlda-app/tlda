@@ -1,6 +1,6 @@
 import { DrawShapeTool, type Editor, type StateNode, type TLDrawShape, type TLHighlightShape, type TLPointerEventInfo } from 'tldraw'
 import { beginPenToolWheel } from './penToolWheel'
-import { beginPencilErase, distance, isPlainPencil, pencilHoldGestures, rememberDrawingTool, PENCIL_HOLD_MS, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
+import { beginPencilErase, distance, hasInternalPointerCapture, isPlainPencil, pencilHoldGestures, rememberDrawingTool, PENCIL_HOLD_MS, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
 
 const Drawing = DrawShapeTool.children().find(child => child.id === 'drawing')! as unknown as {
   new (editor: Editor, parent?: StateNode): StateNode & {
@@ -47,6 +47,7 @@ export class PencilDrawing extends Drawing {
       start: { x: this.down.point.x, y: this.down.point.y },
       sources: [window],
       toScreen: e => ({ x: e.clientX, y: e.clientY }),
+      consume: true,
       onSolid: () => this.cancelPencil(),
     })
     window.addEventListener('blur', this.onBlur)
@@ -84,7 +85,9 @@ export class PencilDrawing extends Drawing {
   private onBlur = () => { if (!document.hasFocus()) this.cancelPencil() }
   private onVisibility = () => { if (document.hidden) this.cancelPencil() }
   private onPointerLost = (event: PointerEvent) => {
-    if (this.down?.pointerId === event.pointerId && this.editor.inputs.getIsPointing()) this.cancelPencil()
+    if (this.down?.pointerId !== event.pointerId || !this.editor.inputs.getIsPointing()) return
+    if (event.type === 'lostpointercapture' && hasInternalPointerCapture(event.target, event.pointerId, this.editor.getContainer())) return
+    this.cancelPencil()
   }
 
   override onExit() {

@@ -1,19 +1,26 @@
 import { tlenv, type Editor, type TLPointerEventInfo, type TLShapeId, type TLViewportId } from 'tldraw'
-import { beginPenToolWheel, penToolWheel } from './penToolWheel'
-import { distance, pencilHoldGestures, PENCIL_HOLD_MS, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
+import { beginPenToolWheel, ensureEditorPenWheel, penToolWheel } from './penToolWheel'
+import { distance, hasInternalPointerCapture, pencilHoldGestures, PENCIL_HOLD_MS, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
 import { clientPointToPage } from '../wm/viewport-coordinates'
 
-const CONTROLS = 'a,button,input,select,textarea,[contenteditable="true"],[role="button"],[role="slider"],[role="tab"],[data-bs-toggle],.fleet-chat-shape,.tlui-layout'
+const CONTROLS = 'a,button,input,select,textarea,[contenteditable="true"],[role="button"],[role="slider"],[role="tab"],[data-bs-toggle],.CodeMirror,.cm-editor,.fleet-shape,.fleet-chat-shape,.tlui-layout'
 
 /** Native Browse input is untouched until a Pencil hold starts erasing or a canvas shape is hit over an iframe. */
 export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement | Document, frame?: HTMLIFrameElement) {
+  ensureEditorPenWheel(editor)
   let active: { down: PointerEvent; last: PointerEvent; point: { x: number; y: number }; erasing: boolean; selecting?: boolean; capture?: Element; viewportId?: string } | undefined
   let holdTimer: ReturnType<typeof setTimeout> | undefined
   let wheel: ReturnType<typeof beginPenToolWheel>
+  const inFrame = (event: PointerEvent) => {
+    if (!frame) return false
+    const t = event.target as (Node & { ownerDocument?: Document | null }) | null
+    const frameDoc = frame.contentDocument
+    return !!t && (t === frameDoc || (!!frameDoc && t.ownerDocument === frameDoc))
+  }
   const point = (event: PointerEvent) => {
-    if (!frame) return { x: event.clientX, y: event.clientY, z: event.pressure }
-    const rect = frame.getBoundingClientRect()
-    return { x: rect.left + event.clientX * rect.width / frame.clientWidth, y: rect.top + event.clientY * rect.height / frame.clientHeight, z: event.pressure }
+    if (!inFrame(event)) return { x: event.clientX, y: event.clientY, z: event.pressure }
+    const rect = frame!.getBoundingClientRect()
+    return { x: rect.left + event.clientX * rect.width / frame!.clientWidth, y: rect.top + event.clientY * rect.height / frame!.clientHeight, z: event.pressure }
   }
   const info = (event: PointerEvent, name: 'pointer_down' | 'pointer_move' | 'pointer_up'): TLPointerEventInfo => ({
     type: 'pointer', name, target: 'canvas', point: point(event), pointerId: event.pointerId, viewportId: active?.viewportId,
@@ -43,7 +50,9 @@ export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement 
   const down = (event: Event) => {
     const e = event as PointerEvent
     const target = e.target as Element | null
-    if (!e.isPrimary || e.button !== 0 || editor.getCurrentToolId() !== 'select' || !target?.closest || target.closest(CONTROLS)) return
+    const toolId = editor.getCurrentToolId()
+    const isSelect = toolId === 'select'
+    if (!e.isPrimary || e.button !== 0 || !target?.closest || target.closest(CONTROLS)) return
     const canvas = target.closest('canvas')
     if (canvas && !canvas.classList.contains('tl-canvas-overlays')) return
     if (!frame && !target.closest('.tl-canvas')) return
@@ -55,8 +64,9 @@ export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement 
     const viewportId = (frame ?? target).closest('[data-viewport-id]')?.getAttribute('data-viewport-id') ?? undefined
     const screenPt = point(e)
     const plainPen = e.pointerType === 'pen' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
-    const holdAllowed = pencilHoldGestures.enabled && plainPen
-    const wheelAllowed = penToolWheel.enabled() && plainPen
+    const holdAllowed = isSelect && pencilHoldGestures.enabled && plainPen
+    const selfManaged = !frame && (toolId === 'draw' || toolId === 'highlight' || toolId === 'eraser')
+    const wheelAllowed = !selfManaged && penToolWheel.enabled() && plainPen
     // When clicking/dragging inside an HtmlPageShape iframe in Browse mode,
     // unlocked canvas shapes (pen strokes, highlights, notes) sit in the SVG
     // layer with pointer-events:none so the iframe receives the pointerdown.
@@ -66,7 +76,7 @@ export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement 
     // Pencil, keep the hold-to-erase timer armed as well.
     let selecting = false
     let capture: Element | undefined
-    if (frame) {
+    if (frame && isSelect) {
       const pagePt = clientPointToPage(editor, screenPt, viewportId as TLViewportId | undefined)
       const hitMargin = (e.pointerType === 'coarse' || e.pointerType === 'touch' ? 16 : editor.options.hitTestMargin) / editor.getZoomLevel()
       const hitShape = editor.getShapeAtPoint(pagePt, {
@@ -91,14 +101,16 @@ export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement 
     }
     clearTimeout(holdTimer)
     // A one-second motionless hold opens the tool wheel; moving first leaves
-    // Browse exactly as it was. Over a slide, the iframe's events are the pen's.
+    // Browse exactly as it was. Include `window` in sources so dragging across
+    // an iframe edge onto the parent document still tracks and selects cleanly.
     wheel?.cancel()
     if (wheelAllowed) wheel = beginPenToolWheel(editor, {
       pointerId: e.pointerId,
       start: screenPt,
-      sources: [surface],
+      sources: surface === (window as unknown as EventTarget) ? [window] : [surface, window],
       toScreen: point,
-      consume: !!frame,
+      consume: true,
+      currentTool: toolId,
       onSolid: () => editor.cancel(),
     })
     if (!holdAllowed) return
@@ -145,7 +157,12 @@ export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement 
   // Entering an iframe blurs the parent window while the app still has focus.
   const blur = () => { if (!document.hasFocus()) cancel() }
   const visibility = () => { if (document.hidden) cancel() }
-  const cancelPointer = (event: Event) => { if (active?.down.pointerId === (event as PointerEvent).pointerId) cancel() }
+  const cancelPointer = (event: Event) => {
+    const e = event as PointerEvent
+    if (active?.down.pointerId !== e.pointerId) return
+    if (e.type === 'lostpointercapture' && hasInternalPointerCapture(e.target, e.pointerId, surface instanceof Element ? surface : undefined)) return
+    cancel()
+  }
   const listeners = { pointerdown: down, pointermove: move, pointerup: up, pointercancel: cancelPointer, lostpointercapture: cancelPointer, contextmenu: context }
   for (const [name, handler] of Object.entries(listeners)) surface.addEventListener(name, handler, true)
   window.addEventListener('blur', blur)

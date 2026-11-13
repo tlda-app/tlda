@@ -33,6 +33,8 @@ const { Editor, createTLStore, defaultShapeUtils, defaultBindingUtils, defaultTo
 const { PenTool } = await import('../src/tools/PenTool/PenTool')
 const { RibbonHighlightTool } = await import('../src/tools/RibbonHighlightTool')
 const { RibbonEraserTool } = await import('../src/tools/RibbonEraserTool')
+const { SoftAxisHandTool } = await import('../src/tools/SoftAxisHandTool')
+const { TextSelectTool } = await import('../src/tools/TextSelectTool')
 const { togglePencilBrowse, pencilHoldGestures } = await import('../src/tools/pencilGestures')
 // The hold gestures ship off. The tests below exercise the gesture code itself, so
 // they run with it on; the tests that assert the shipped default turn it off.
@@ -59,7 +61,7 @@ function setup(candidate = true) {
     store: createTLStore({ shapeUtils: defaultShapeUtils, bindingUtils: defaultBindingUtils }),
     shapeUtils: defaultShapeUtils, bindingUtils: defaultBindingUtils,
     tools: candidate
-      ? [...[...defaultTools, ...defaultShapeTools].filter(tool => !['draw', 'highlight', 'eraser'].includes(tool.id)), PenTool, RibbonHighlightTool, RibbonEraserTool]
+      ? [...[...defaultTools, ...defaultShapeTools].filter(tool => !['draw', 'highlight', 'eraser', 'hand'].includes(tool.id)), PenTool, RibbonHighlightTool, RibbonEraserTool, SoftAxisHandTool, TextSelectTool]
       : [...defaultTools, ...defaultShapeTools],
     getContainer: () => container, initialState: 'draw',
   })
@@ -1082,6 +1084,139 @@ test('shipped default: resting the Pencil never changes the tool, in drawing too
         assert.equal(editor.getCurrentToolId(), 'draw')
         assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'light-green')
       } finally { detach(); surface.remove(); editor.dispose() }
+    })
+
+    test('opens and selects cleanly from every active tool without leaving provisional shapes', t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+      const allTools = ['select', 'draw', 'highlight', 'eraser', 'hand', 'text-select', 'note', 'arrow', 'geo', 'laser', 'line', 'frame'] as const
+      for (const from of allTools) {
+        for (const to of ['draw', 'highlight', 'eraser', 'select'] as const) {
+          const { editor, pointer } = setup()
+          try {
+            editor.setCurrentTool(from)
+            solidHold(t, pointer)
+            assert.equal(penToolWheelView.get()?.phase, 'solid', `${from}: wheel solidifies`)
+            assert.equal(editor.getCurrentPageShapes().length, 0, `${from}: no provisional shape remains on solid`)
+            const p = target(to)
+            win('pointermove', p.x, p.y)
+            assert.equal(penToolWheelView.get()?.hover, to, `${from} -> ${to}: hover tracks target`)
+            win('pointerup', p.x, p.y)
+            pointer('pointer_up', p.x, p.y)
+            assert.equal(editor.getCurrentToolId(), to, `${from} -> ${to}: tool selected on lift`)
+            assert.equal(editor.getCurrentPageShapes().length, 0, `${from} -> ${to}: no stray shape after lift`)
+          } finally { editor.dispose() }
+        }
+      }
+    })
+
+    test('drawing and eraser holds survive internal pointer capture transfer and 12px wobble', t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+      const { editor, pointer } = setup()
+      const container = editor.getContainer()
+      const overlay = document.createElement('div')
+      container.appendChild(overlay)
+      let containerCaptured = false
+      container.hasPointerCapture = (id: number) => containerCaptured && id === 1
+      try {
+        // 1. Drawing hold survives internal lostpointercapture from child overlay to container.
+        for (const tool of ['draw', 'highlight'] as const) {
+          editor.setCurrentTool(tool)
+          containerCaptured = true
+          pointer('pointer_down', 100, 100)
+          penEvent(overlay, 'lostpointercapture', 100, 100, 'pen', 1)
+          t.mock.timers.tick(1000)
+          assert.equal(penToolWheelView.get()?.phase, 'solid', `${tool}: internal capture transfer preserves wheel`)
+          const p = target('select')
+          win('pointermove', p.x, p.y)
+          win('pointerup', p.x, p.y)
+          pointer('pointer_up', p.x, p.y)
+          assert.equal(editor.getCurrentToolId(), 'select')
+          assert.equal(editor.getCurrentPageShapes().length, 0)
+        }
+        // 2. Eraser hold accepts up to 12px wobble without entering scribble erasing or deleting a mark.
+        editor.setCurrentTool('draw')
+        pointer('pointer_down', 90, 100)
+        pointer('pointer_move', 130, 100)
+        pointer('pointer_up', 130, 100)
+        assert.equal(editor.getCurrentPageShapes().length, 1, 'positive control mark exists')
+        editor.setCurrentTool('eraser')
+        pointer('pointer_down', 100, 100)
+        pointer('pointer_move', 108, 100)
+        win('pointermove', 108, 100)
+        t.mock.timers.tick(1000)
+        assert.equal(penToolWheelView.get()?.phase, 'solid', '8px wobble in eraser still opens the wheel')
+        const p = target('highlight')
+        win('pointermove', p.x, p.y)
+        win('pointerup', p.x, p.y)
+        pointer('pointer_up', p.x, p.y)
+        assert.equal(editor.getCurrentToolId(), 'highlight')
+        assert.equal(editor.getCurrentPageShapes().length, 1, 'the mark underneath was not erased')
+      } finally {
+        container.hasPointerCapture = () => false
+        overlay.remove()
+        editor.dispose()
+      }
+    })
+
+    test('over a slide iframe, solid hold suppresses userSelect and tracks across the iframe edge', t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+      for (const startTool of ['select', 'text-select'] as const) {
+        const { editor } = setup()
+        const host = document.createElement('div')
+        const frame = document.createElement('iframe')
+        host.append(frame)
+        document.body.append(host)
+        Object.defineProperties(frame, { clientWidth: { value: 500 }, clientHeight: { value: 400 } })
+        frame.getBoundingClientRect = () => ({ left: 50, top: 40, width: 500, height: 400 }) as DOMRect
+        const doc = frame.contentDocument!
+        const htmlStyle = doc.documentElement.style as CSSStyleDeclaration & { webkitUserSelect?: string }
+        htmlStyle.userSelect = 'text'
+        htmlStyle.webkitUserSelect = 'text'
+        editor.setCurrentTool(startTool)
+        const detach = attachBrowsePencilGestures(editor, doc, frame)
+        try {
+          // Quick tap < 1000ms leaves userSelect untouched.
+          penEvent(doc.body, 'pointerdown', 100, 100)
+          t.mock.timers.tick(400)
+          assert.equal(htmlStyle.userSelect, 'text', 'userSelect untouched before solid')
+          penEvent(doc.body, 'pointerup', 100, 100)
+
+          // Solid hold at (100, 100) inside iframe => screen (150, 140).
+          penEvent(doc.body, 'pointerdown', 100, 100)
+          t.mock.timers.tick(1000)
+          assert.equal(penToolWheelView.get()?.phase, 'solid', `${startTool}: wheel opens over iframe`)
+          assert.equal(htmlStyle.userSelect, 'none', `${startTool}: userSelect suppressed on solid`)
+          assert.equal(htmlStyle.webkitUserSelect, 'none', `${startTool}: webkitUserSelect suppressed on solid`)
+
+          // Drag across the iframe boundary onto the parent window and release on eraser.
+          const p = target('eraser', { x: 150, y: 140 })
+          penEvent(window as unknown as Element, 'pointermove', p.x, p.y)
+          assert.equal(penToolWheelView.get()?.hover, 'eraser', `${startTool}: tracks on parent window`)
+          penEvent(window as unknown as Element, 'pointerup', p.x, p.y)
+          assert.equal(editor.getCurrentToolId(), 'eraser', `${startTool}: selects tool on parent window lift`)
+          assert.equal(htmlStyle.userSelect, 'text', `${startTool}: userSelect restored after lift`)
+          assert.equal(htmlStyle.webkitUserSelect, 'text', `${startTool}: webkitUserSelect restored after lift`)
+        } finally { detach(); host.remove(); editor.dispose() }
+      }
+    })
+
+    test('brushing a drawing tool without turning to another color still allows sliding onto another tool hole', t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+      const { editor, pointer } = setup()
+      try {
+        editor.setCurrentTool('draw')
+        solidHold(t, pointer)
+        const drawTarget = target('draw')
+        win('pointermove', drawTarget.x, drawTarget.y)
+        assert.equal(penToolWheelView.get()?.phase, 'colors')
+        const selectTarget = target('select')
+        win('pointermove', selectTarget.x, selectTarget.y)
+        assert.equal(penToolWheelView.get()?.phase, 'solid')
+        assert.equal(penToolWheelView.get()?.hover, 'select')
+        win('pointerup', selectTarget.x, selectTarget.y)
+        pointer('pointer_up', selectTarget.x, selectTarget.y)
+        assert.equal(editor.getCurrentToolId(), 'select')
+      } finally { editor.dispose() }
     })
   })
 })
