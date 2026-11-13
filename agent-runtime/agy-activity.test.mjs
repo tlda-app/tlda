@@ -519,3 +519,101 @@ test('3 concurrent agy agents sharing a cwd never cross-attribute last_conversat
     ],
   )
 })
+
+test('agyActivityTick scales linearly for 600 observable agy agents (< 50ms on cached tick)', t => {
+  const home = mkdtempSync(path.join(tmpdir(), 'agy-activity-600-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const sharedCwd = mkdtempSync(path.join(tmpdir(), 'agy-activity-600-cwd-'))
+  t.after(() => rmSync(sharedCwd, { recursive: true, force: true }))
+
+  const cacheDir = path.join(home, '.gemini', 'antigravity-cli', 'cache')
+  const convDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations')
+  mkdirSync(cacheDir, { recursive: true })
+  mkdirSync(convDir, { recursive: true })
+
+  const pointerWinnerConv = 'conv-shared-winner-599'
+  writeFileSync(
+    path.join(cacheDir, 'last_conversations.json'),
+    JSON.stringify({ [sharedCwd]: pointerWinnerConv }),
+  )
+
+  const writeTranscriptOwner = (convId, name, fleetId) => {
+    const logDir = path.join(home, '.gemini', 'antigravity-cli', 'brain', convId, '.system_generated', 'logs')
+    mkdirSync(logDir, { recursive: true })
+    writeFileSync(
+      path.join(logDir, 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: `Logged in ${fleetId}\nYour name: "${name}"` })}\n`,
+    )
+  }
+
+  writeTranscriptOwner(pointerWinnerConv, 'argon-seat-599', 'fleet:agy-599')
+  const winnerDb = new Database(path.join(convDir, `${pointerWinnerConv}.db`))
+  winnerDb.exec('CREATE TABLE steps (idx integer, step_type integer, status integer, step_payload blob)')
+  winnerDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(
+    0,
+    14,
+    3,
+    userStep(1793309897, 'Logged in fleet:agy-599\nYour name: "argon-seat-599"'),
+  )
+  winnerDb.close()
+
+  const agents = []
+  for (let i = 0; i < 600; i++) {
+    const id = `fleet:agy-${i}`
+    const name = `argon-seat-${i}`
+    if (i < 400) {
+      // 400 bound agents with verified transcript.jsonl owners
+      const convId = `conv-claimed-${i}`
+      writeTranscriptOwner(convId, name, id)
+      agents.push({
+        id,
+        friendly_name: name,
+        cwd: sharedCwd,
+        session_id: convId,
+        tmux_session: `s-${i}`,
+        metadata: { kind: 'agy' },
+      })
+    } else if (i < 550) {
+      // 150 bound agents with unclaimed/not-yet-written conversations
+      agents.push({
+        id,
+        friendly_name: name,
+        cwd: sharedCwd,
+        session_id: `conv-unclaimed-${i}`,
+        tmux_session: `s-${i}`,
+        metadata: { kind: 'agy' },
+      })
+    } else {
+      // 50 unbound agents sharing sharedCwd (only i === 599 matches pointerWinnerConv)
+      agents.push({
+        id,
+        friendly_name: name,
+        cwd: sharedCwd,
+        tmux_session: `s-${i}`,
+        metadata: { kind: 'agy' },
+      })
+    }
+  }
+
+  const lastSeen = new Map()
+  const deps = {
+    home,
+    lastSeen,
+    log: { warn() {} },
+    isNoise: () => false,
+    bufferActivity() {},
+  }
+
+  // First tick warms caches and snapshots the winner conversation DB.
+  agyActivityTick(agents, deps)
+  assert.equal(lastSeen.get('fleet:agy-599'), 0, 'winner seat resolved its shared-cwd conversation')
+  assert.equal(lastSeen.has('fleet:agy-550'), false, 'other unbound seats refused the shared-cwd winner conversation')
+
+  // Second tick over all 600 observable agy agents must run in < 50ms.
+  const t0 = performance.now()
+  agyActivityTick(agents, deps)
+  const elapsedMs = performance.now() - t0
+  assert.ok(elapsedMs < 50, `expected 600-agent cached tick < 50ms, got ${elapsedMs.toFixed(2)}ms`)
+  assert.equal(lastSeen.get('fleet:agy-599'), 0)
+  assert.equal(lastSeen.has('fleet:agy-550'), false)
+})

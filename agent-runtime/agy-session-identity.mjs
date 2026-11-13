@@ -277,25 +277,43 @@ export function agyConversationDbPath(conversationId, home = os.homedir()) {
   return path.join(home, '.gemini', 'antigravity-cli', 'conversations', `${conversationId}.db`)
 }
 
-// Inspect the kickoff prompt and initial login marker recorded in an agy
-// conversation's transcript.jsonl or conversations/<uuid>.db.
-// Only inspects early kickoff/login records so later file reads or chat quotes
-// in the session cannot be mistaken for the conversation's own seat identity.
-export function inspectAgyConversationOwner(
+const MAX_OWNER_EVIDENCE_CACHE = 4096
+const ownerEvidenceCache = new Map()
+const pointerFileCache = new Map()
+
+function readAgyConversationEvidence(
   conversationId,
   {
     home = os.homedir(),
-    agent = null,
     transcriptPathAllowed = () => true,
     readFileSync = fs.readFileSync,
   } = {},
 ) {
-  const empty = { status: 'unclaimed', reason: null, names: [], fleetIds: [] }
-  if (!conversationId || !AGY_CONVERSATION_ID_RE.test(String(conversationId))) return empty
+  const useCache = readFileSync === fs.readFileSync
+  const cacheKey = `${home}\0${conversationId}`
+  const cached = useCache ? ownerEvidenceCache.get(cacheKey) : null
+  if (cached?.immutable) {
+    if (!cached.sourcePath || transcriptPathAllowed(cached.sourcePath)) {
+      return cached
+    }
+    return { names: new Set(), fleetIds: new Set(), namesList: [], fleetIdsList: [], immutable: false }
+  }
+
+  const transcriptPath = agyTranscriptJsonlPath(conversationId, home)
+  const dbPath = agyConversationDbPath(conversationId, home)
+  const tStat = transcriptPath ? fs.statSync(transcriptPath, { throwIfNoEntry: false }) : null
+  const dStat = dbPath ? fs.statSync(dbPath, { throwIfNoEntry: false }) : null
+  const tAllowed = Boolean(tStat && transcriptPathAllowed(transcriptPath))
+  const dAllowed = Boolean(dStat && (!tAllowed) && transcriptPathAllowed(dbPath))
+  const sig = `${tStat?.mtimeMs ?? -1}:${tStat?.size ?? -1}:${dStat?.mtimeMs ?? -1}:${dStat?.size ?? -1}:${tAllowed ? 1 : 0}:${dAllowed ? 1 : 0}`
+  if (cached && cached.sig === sig) {
+    return cached
+  }
 
   const evidence = { names: new Set(), fleetIds: new Set() }
-  const transcriptPath = agyTranscriptJsonlPath(conversationId, home)
-  if (transcriptPath && fs.existsSync(transcriptPath) && transcriptPathAllowed(transcriptPath)) {
+  let sourcePath = null
+  if (tStat && tAllowed) {
+    sourcePath = transcriptPath
     const prefix = readPrefixSync(transcriptPath, readFileSync, 256 * 1024)
     const lines = prefix.split(/\r?\n/).filter(Boolean).slice(0, 25)
     let seenFirstUser = false
@@ -327,8 +345,8 @@ export function inspectAgyConversationOwner(
     }
   }
 
-  const dbPath = agyConversationDbPath(conversationId, home)
-  if (evidence.names.size === 0 && evidence.fleetIds.size === 0 && dbPath && fs.existsSync(dbPath) && transcriptPathAllowed(dbPath)) {
+  if (evidence.names.size === 0 && evidence.fleetIds.size === 0 && dStat && transcriptPathAllowed(dbPath)) {
+    sourcePath = dbPath
     let db = null
     try {
       db = new Database(dbPath, { readonly: true })
@@ -359,8 +377,51 @@ export function inspectAgyConversationOwner(
     }
   }
 
-  const names = [...evidence.names]
-  const fleetIds = [...evidence.fleetIds]
+  const namesList = [...evidence.names]
+  const fleetIdsList = [...evidence.fleetIds]
+  const immutable = namesList.length > 0 || fleetIdsList.length > 0
+  const record = {
+    names: evidence.names,
+    fleetIds: evidence.fleetIds,
+    namesList,
+    fleetIdsList,
+    immutable,
+    sourcePath,
+    sig,
+  }
+  if (useCache) {
+    if (ownerEvidenceCache.size >= MAX_OWNER_EVIDENCE_CACHE && !ownerEvidenceCache.has(cacheKey)) {
+      const oldestKey = ownerEvidenceCache.keys().next().value
+      if (oldestKey !== undefined) ownerEvidenceCache.delete(oldestKey)
+    }
+    ownerEvidenceCache.set(cacheKey, record)
+  }
+  return record
+}
+
+// Inspect the kickoff prompt and initial login marker recorded in an agy
+// conversation's transcript.jsonl or conversations/<uuid>.db.
+// Only inspects early kickoff/login records so later file reads or chat quotes
+// in the session cannot be mistaken for the conversation's own seat identity.
+export function inspectAgyConversationOwner(
+  conversationId,
+  {
+    home = os.homedir(),
+    agent = null,
+    transcriptPathAllowed = () => true,
+    readFileSync = fs.readFileSync,
+  } = {},
+) {
+  const empty = { status: 'unclaimed', reason: null, names: [], fleetIds: [] }
+  if (!conversationId || !AGY_CONVERSATION_ID_RE.test(String(conversationId))) return empty
+
+  const evidence = readAgyConversationEvidence(String(conversationId), {
+    home,
+    transcriptPathAllowed,
+    readFileSync,
+  })
+  const names = evidence.namesList
+  const fleetIds = evidence.fleetIdsList
   if (names.length === 0 && fleetIds.length === 0) {
     return { status: 'unclaimed', reason: null, names, fleetIds }
   }
@@ -394,12 +455,39 @@ export function readAgyLastConversationsPointer(
   if (!cwd) return null
   const pointerPath = lastConversationsPath || path.join(home, '.gemini', 'antigravity-cli', 'cache', 'last_conversations.json')
   if (!transcriptPathAllowed(pointerPath)) return null
+
   let parsed = null
-  try {
-    const text = readFileSync(pointerPath, 'utf8')
-    parsed = JSON.parse(text)
-  } catch {
-    return null
+  let cacheEntry = null
+  if (readFileSync === fs.readFileSync) {
+    const st = fs.statSync(pointerPath, { throwIfNoEntry: false })
+    if (!st) return null
+    const sig = `${st.mtimeMs}:${st.size}`
+    const existing = pointerFileCache.get(pointerPath)
+    if (existing && existing.sig === sig) {
+      cacheEntry = existing
+      parsed = existing.parsed
+    } else {
+      try {
+        const text = fs.readFileSync(pointerPath, 'utf8')
+        parsed = JSON.parse(text)
+      } catch {
+        return null
+      }
+      cacheEntry = { sig, parsed, byCwd: new Map() }
+      if (pointerFileCache.size >= 256 && !pointerFileCache.has(pointerPath)) {
+        const oldestKey = pointerFileCache.keys().next().value
+        if (oldestKey !== undefined) pointerFileCache.delete(oldestKey)
+      }
+      pointerFileCache.set(pointerPath, cacheEntry)
+    }
+    if (cacheEntry.byCwd.has(cwd)) return cacheEntry.byCwd.get(cwd)
+  } else {
+    try {
+      const text = readFileSync(pointerPath, 'utf8')
+      parsed = JSON.parse(text)
+    } catch {
+      return null
+    }
   }
   if (!parsed || typeof parsed !== 'object') return null
 
@@ -410,7 +498,10 @@ export function readAgyLastConversationsPointer(
     realCwd = null
   }
   const direct = (realCwd && parsed[realCwd]) || parsed[cwd] || null
-  if (typeof direct === 'string' && AGY_CONVERSATION_ID_RE.test(direct)) return direct
+  if (typeof direct === 'string' && AGY_CONVERSATION_ID_RE.test(direct)) {
+    cacheEntry?.byCwd.set(cwd, direct)
+    return direct
+  }
 
   if (realCwd) {
     for (const key of Object.keys(parsed)) {
@@ -422,9 +513,12 @@ export function readAgyLastConversationsPointer(
       }
       if (resolvedKey === realCwd) {
         const candidate = parsed[key]
-        return typeof candidate === 'string' && AGY_CONVERSATION_ID_RE.test(candidate) ? candidate : null
+        const resolved = typeof candidate === 'string' && AGY_CONVERSATION_ID_RE.test(candidate) ? candidate : null
+        cacheEntry?.byCwd.set(cwd, resolved)
+        return resolved
       }
     }
   }
+  cacheEntry?.byCwd.set(cwd, null)
   return null
 }

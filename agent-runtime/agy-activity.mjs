@@ -585,40 +585,54 @@ export function agyActivityTick(agents, deps) {
   const observableAgyAgents = (agents || []).filter(
     agent => agent && agent?.metadata?.kind === 'agy' && isObservableDaemonProcessBinding(agent),
   )
+  const cwdKeyCache = new Map()
   const normalizeCwdKey = (cwd) => {
     if (!cwd) return ''
-    return fs.existsSync(cwd) ? fs.realpathSync(cwd) : String(cwd)
+    const raw = String(cwd)
+    if (cwdKeyCache.has(raw)) return cwdKeyCache.get(raw)
+    const resolved = fs.existsSync(raw) ? fs.realpathSync(raw) : raw
+    cwdKeyCache.set(raw, resolved)
+    return resolved
   }
   const cwdCounts = new Map()
+  const claimOwnersByConv = new Map()
+  const addClaimOwner = (convId, agentId) => {
+    if (!convId || !agentId) return
+    let owners = claimOwnersByConv.get(convId)
+    if (!owners) {
+      owners = new Set()
+      claimOwnersByConv.set(convId, owners)
+    }
+    owners.add(agentId)
+  }
   for (const agent of observableAgyAgents) {
     const key = normalizeCwdKey(agent.cwd)
-    if (!key) continue
-    cwdCounts.set(key, (cwdCounts.get(key) || 0) + 1)
+    if (key) cwdCounts.set(key, (cwdCounts.get(key) || 0) + 1)
+    const pidConv = pidConversationsByAgentId?.get?.(agent.id)
+      || (agent.tmux_session ? pidConversationsByTmuxSession?.get?.(agent.tmux_session) : null)
+      || null
+    if (pidConv && AGY_CONVERSATION_ID_RE.test(String(pidConv))) {
+      addClaimOwner(String(pidConv), agent.id)
+    }
+    if (agent.session_id && AGY_CONVERSATION_ID_RE.test(String(agent.session_id))) {
+      const sid = String(agent.session_id)
+      const owner = inspectAgyConversationOwner(sid, {
+        home,
+        agent,
+        transcriptPathAllowed: allowPath,
+      })
+      if (owner.status !== 'mismatch') addClaimOwner(sid, agent.id)
+    }
   }
 
   const resolvedByAgentId = new Map()
   for (const agent of observableAgyAgents) {
-    const claimedByOthers = new Set()
-    for (const other of observableAgyAgents) {
-      if (other === agent || other.id === agent.id) continue
-      const otherPidConv = pidConversationsByAgentId?.get?.(other.id)
-        || (other.tmux_session ? pidConversationsByTmuxSession?.get?.(other.tmux_session) : null)
-        || null
-      if (otherPidConv && AGY_CONVERSATION_ID_RE.test(String(otherPidConv))) {
-        claimedByOthers.add(String(otherPidConv))
-      }
-      if (other.session_id && AGY_CONVERSATION_ID_RE.test(String(other.session_id))) {
-        const otherSid = String(other.session_id)
-        const otherOwner = inspectAgyConversationOwner(otherSid, {
-          home,
-          agent: other,
-          transcriptPathAllowed: allowPath,
-        })
-        if (otherOwner.status !== 'mismatch') claimedByOthers.add(otherSid)
-      }
-    }
-    for (const [, already] of resolvedByAgentId.entries()) {
-      if (already) claimedByOthers.add(already)
+    const claimedByOthers = {
+      has(convId) {
+        const owners = claimOwnersByConv.get(convId)
+        if (!owners || owners.size === 0) return false
+        return owners.size > 1 || !owners.has(agent.id)
+      },
     }
     const cwdKey = normalizeCwdKey(agent.cwd)
     const requireVerifiedOwner = Boolean(cwdKey && (cwdCounts.get(cwdKey) || 0) > 1)
@@ -628,6 +642,7 @@ export function agyActivityTick(agents, deps) {
       pidConversationsByTmuxSession,
       requireVerifiedOwner,
     })
+    if (convId) addClaimOwner(convId, agent.id)
     resolvedByAgentId.set(agent.id, convId)
   }
 
@@ -637,7 +652,8 @@ export function agyActivityTick(agents, deps) {
     const dbPath = path.join(agyConversationsDir(home), `${convId}.db`)
     if (!allowPath(dbPath)) continue
     const fileSig = agyDbFileSignature(dbPath)
-    if (lastSeen.has(agent.id) && fileSig && sigMap?.get(agent.id) === fileSig) continue
+    if (!fileSig) continue
+    if (lastSeen.has(agent.id) && sigMap?.get(agent.id) === fileSig) continue
     const entriesFor = (rows) => rows
       .map((r) => agyStepSearchEntry(r, { agentId: agent.id, sessionId: convId }))
       .filter(Boolean)
