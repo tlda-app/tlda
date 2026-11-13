@@ -9580,6 +9580,53 @@ async function dispatchFleetWsMessage(ws, msg) {
         searchAgentSpans = spans.length ? spans : null
         resolvedAgentIds = ids
       }
+      // Identity rows, not messages: one row per agent, which the browser
+      // groups under Agents.
+      const agentIdentityRows = async (ids) => {
+        const agentRows = await fleetSearchStore.getAgentsByIds(ids)
+        const agentById = new Map(agentRows.map(agent => [agent.id, agent]))
+        return ids
+          .map(id => agentById.get(id))
+          .filter(Boolean)
+          .map(agent => ({
+            source: 'fleet',
+            type: 'project_agent',
+            id: agent.id,
+            agentId: agent.id,
+            from: agent.id,
+            to: null,
+            agentName: agent.friendly_name || null,
+            agentNameNow: agent.friendly_name || null,
+            prettyName: agent.pretty_name || null,
+            friendly_name: agent.friendly_name || null,
+            timestamp: agent.last_seen || agent.registered_at || '',
+            latest_relevant_at: agent.last_seen || agent.registered_at || '',
+            text: '',
+            snippet: '',
+            project: msg.project || null,
+            cwd: agent.cwd || null,
+            latest_activity: { source: 'agent', type: 'agent', summary: '' },
+            status: { dead: !!agent.dead, last_seen: agent.last_seen || null, last_active: agent.last_active || null },
+            thread: { agent: agent.id, query: `thread(agent: "${agent.id}")` },
+          }))
+      }
+      // `type:agent` asks which AGENTS match, so the answer is agent rows and
+      // nothing else. No event or document carries type `agent`, and the store
+      // and document searches would only ever add other kinds of rows: the
+      // name text narrows the agents instead of being matched against
+      // messages, and an agent filter (`agent:`, `from:`) narrows them too.
+      if (msg.eventType === 'agent') {
+        const text = (msg.query || '').trim()
+        const filtered = Array.isArray(searchAgent) ? searchAgent.filter(id => id !== noMatch) : resolvedAgentIds
+        const named = text
+          ? [...new Set(await fleetSearchStore.resolveAgentSelector({ fragment: text, _requestContext: searchRequestContext }))]
+          : null
+        const narrowed = searchAgent || resolvedAgentIds.length ? filtered : null
+        const ids = named && narrowed ? named.filter(id => narrowed.includes(id)) : named || narrowed || []
+        const results = await stampNames(await agentIdentityRows(ids.slice(0, msg.limit || 50)))
+        reply({ results, context: {}, unresolvedNames: [...unresolvedNames] })
+        return
+      }
       const hasText = (msg.query || '').trim().length > 0;
       let results = await fleetSearchStore.searchAll(msg.query || '', {
         taskId: msg.task_id,
@@ -9665,33 +9712,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       }
       const agentIdentityQuery = naturalAgentOnly || msg.agentIdentityQuery === true || msg.agentResolve?.scope === 'any'
       if (agentIdentityQuery && (!hasText || naturalAgentOnly)) {
-        const agentRows = await fleetSearchStore.getAgentsByIds(resolvedAgentIds)
-        const agentById = new Map(agentRows.map(agent => [agent.id, agent]))
-        const agentResults = resolvedAgentIds
-          .map(id => agentById.get(id))
-          .filter(Boolean)
-          .map(agent => ({
-            source: 'fleet',
-            type: 'project_agent',
-            id: agent.id,
-            agentId: agent.id,
-            from: agent.id,
-            to: null,
-            agentName: agent.friendly_name || null,
-            agentNameNow: agent.friendly_name || null,
-            prettyName: agent.pretty_name || null,
-            friendly_name: agent.friendly_name || null,
-            timestamp: agent.last_seen || agent.registered_at || '',
-            latest_relevant_at: agent.last_seen || agent.registered_at || '',
-            text: '',
-            snippet: '',
-            project: msg.project || null,
-            cwd: agent.cwd || null,
-            latest_activity: { source: 'agent', type: 'agent', summary: '' },
-            status: { dead: !!agent.dead, last_seen: agent.last_seen || null, last_active: agent.last_active || null },
-            thread: { agent: agent.id, query: `thread(agent: "${agent.id}")` },
-          }))
-        results = [...agentResults, ...results]
+        results = [...await agentIdentityRows(resolvedAgentIds), ...results]
       }
       if (hasText && !msg.historyOnly && !msg.eventOnly) {
         // The date bound goes to this path too. `since`/`before` arrive as their
