@@ -607,6 +607,16 @@ export function parseCodexRecord(o) {
       const is_error = /Process exited with code [1-9]/.test(rawText) || /\berror\b/i.test(text.slice(0, 60))
       return { type: 'user', timestamp: ts, blocks: [{ type: 'tool_result', id: p.call_id, text, is_error }] }
     }
+    if (p.type === 'reasoning') {
+      const extractText = v => {
+        if (typeof v === 'string') return v
+        if (!Array.isArray(v)) return ''
+        return v.map(item => (typeof item === 'string' ? item : (item?.text || ''))).filter(Boolean).join('\n')
+      }
+      const reasoningText = (extractText(p.summary) || extractText(p.content)).trim()
+      if (!reasoningText) return null
+      return { type: 'assistant', timestamp: ts, blocks: [{ type: 'thinking', thinking: reasoningText }] }
+    }
     if (p.type === 'message') {
       if (p.role === 'assistant') {
         const text = (p.content || []).filter(c => c && c.type === 'output_text').map(c => c.text).join('')

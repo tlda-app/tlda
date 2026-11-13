@@ -216,3 +216,19 @@ test('serve mode keeps the description and the failure reason like the durable p
   assert.equal(events[0].status, 'error')
   assert.deepEqual(events[0].result, { error: 'No such file or directory (os error 2)' })
 })
+
+test('a committed reasoning summary emits _reasoning when non-empty and drops empty summaries', () => {
+  const events = runAll([
+    record('runtime.session', {
+      kind: 'run',
+      event: { kind: 'reasoning_summary_committed', text: '  Inspecting the deck source before editing.  ' },
+    }),
+    record('runtime.session', {
+      kind: 'run',
+      event: { kind: 'reasoning_summary_committed', text: '   ' },
+    }),
+  ])
+  assert.equal(events.length, 1)
+  assert.equal(events[0].tool, '_reasoning')
+  assert.equal(events[0].arg, 'Inspecting the deck source before editing.')
+})

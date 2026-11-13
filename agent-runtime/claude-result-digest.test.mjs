@@ -177,3 +177,22 @@ test('authoritative tool_use completions forward a digest from another harness',
   }] }])
   assert.deepEqual(rows[0].result, digest)
 })
+
+test('Claude thinking blocks emit _reasoning when non-empty and skip empty or redacted thinking', () => {
+  const rows = extract([{
+    type: 'assistant',
+    timestamp: '2026-11-10T12:00:00.000Z',
+    message: {
+      content: [
+        { type: 'thinking', thinking: '  Let me check the slide heights first.  ' },
+        { type: 'thinking', thinking: '   ' },
+        { type: 'redacted_thinking', data: 'encrypted' },
+        { type: 'text', text: 'Checking slide heights.' },
+      ],
+    },
+  }])
+  assert.deepEqual(rows.map(r => [r.tool, r.arg]), [
+    ['_reasoning', 'Let me check the slide heights first.'],
+    ['_text', 'Checking slide heights.'],
+  ])
+})

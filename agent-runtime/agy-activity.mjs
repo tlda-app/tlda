@@ -338,7 +338,12 @@ export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(
   if (!payload || payload.length === 0) return events
   const ts = agyStepTimestamp(payload) || now()
   if (step.step_type === AGY_STEP_ASSISTANT) {
-    const text = (textField(nested(payload, 20), 1) || '').trim()
+    const m = nested(payload, 20)
+    const text = (textField(m, 1) || '').trim()
+    const reasoning = (textField(m, 3) || '').trim()
+    if (reasoning && reasoning !== text) {
+      events.push({ tool: '_reasoning', arg: reasoning, ts })
+    }
     if (text) events.push({ tool: '_text', arg: text, ts })
     return events
   }

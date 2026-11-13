@@ -228,6 +228,9 @@ export function createMuseRecordParser() {
       if (event.kind === 'assistant_message_committed' && event.text) {
         return { type: 'assistant', timestamp: ts, blocks: [{ type: 'text', text: event.text }] }
       }
+      if (event.kind === 'reasoning_summary_committed' && typeof event.text === 'string' && event.text.trim()) {
+        return { type: 'assistant', timestamp: ts, blocks: [{ type: 'thinking', thinking: event.text.trim() }] }
+      }
       // MSP-mapped terminals carry the provider's result text inline as
       // `record.result_text` (visibleOutput on the item). The durable path
       // never sets it — effect records hold no text there — so this branch

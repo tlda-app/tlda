@@ -560,6 +560,10 @@ export function taskCallActLine(toolName, rawInput, resultTaskId = '') {
 export function fileToolActLine(toolName, input) {
   if (!input || typeof input !== 'object') return ''
   const tool = String(toolName || '').toLowerCase()
+  if (tool === 'filechange' && Array.isArray(input.files) && input.files.length) {
+    const names = input.files.map(f => String(f).split('/').pop()).filter(Boolean)
+    if (names.length) return `edited ${names.join(', ')}`
+  }
   const file = input.file_path || input.path || ''
   if (!file || typeof file !== 'string') return ''
   const name = file.split('/').pop()
@@ -572,6 +576,63 @@ export function fileToolActLine(toolName, input) {
   }
   if (tool === 'edit' || tool === 'multiedit') return `edited ${name}`
   return ''
+}
+
+export function formatActivityDuration(duration) {
+  if (duration == null || duration === '' || typeof duration === 'boolean') return ''
+  let ms = NaN
+  if (typeof duration === 'number') {
+    ms = duration
+  } else if (typeof duration === 'object') {
+    if (duration.secs != null || duration.nanos != null) {
+      const secs = Number(duration.secs ?? 0)
+      const nanos = Number(duration.nanos ?? 0)
+      if (Number.isFinite(secs) && Number.isFinite(nanos) && secs >= 0 && nanos >= 0) {
+        ms = secs * 1000 + nanos / 1e6
+      }
+    } else if (duration.ms != null || duration.durationMs != null) {
+      ms = Number(duration.ms ?? duration.durationMs)
+    }
+  } else if (typeof duration === 'string') {
+    const s = duration.trim()
+    if (!s) return ''
+    if (/^\d+(?:\.\d+)?$/.test(s)) {
+      ms = Number(s)
+    } else {
+      const msMatch = /^(\d+(?:\.\d+)?)\s*ms$/i.exec(s)
+      if (msMatch) {
+        ms = Number(msMatch[1])
+      } else {
+        const sMatch = /^(\d+(?:\.\d+)?)\s*s$/i.exec(s)
+        if (sMatch) {
+          ms = Number(sMatch[1]) * 1000
+        } else {
+          const hmMatch = /^(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+(?:\.\d+)?)\s*s)?$/i.exec(s)
+          if (hmMatch && (hmMatch[1] || hmMatch[2] || hmMatch[3])) {
+            ms = ((Number(hmMatch[1] || 0) * 3600) + (Number(hmMatch[2] || 0) * 60) + Number(hmMatch[3] || 0)) * 1000
+          }
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(ms) || ms < 0) return ''
+  const roundedMs = Math.round(ms)
+  if (roundedMs < 1000) return `${roundedMs}ms`
+  if (ms < 10000) {
+    const tenths = Math.round(ms / 100) / 10
+    if (tenths < 10) return `${tenths.toFixed(1)}s`
+  }
+  const totalSecs = Math.round(ms / 1000)
+  if (totalSecs < 60) return `${totalSecs}s`
+  if (totalSecs < 3600) {
+    const mins = Math.floor(totalSecs / 60)
+    const secs = totalSecs % 60
+    return secs > 0 ? `${mins}m${secs}s` : `${mins}m`
+  }
+  const totalMins = Math.floor(totalSecs / 60)
+  const hours = Math.floor(totalMins / 60)
+  const mins = totalMins % 60
+  return mins > 0 ? `${hours}h${mins}m` : `${hours}h`
 }
 
 // What a call did, from its result digest (shared/activity-result.mjs), as the
@@ -608,6 +669,15 @@ export function toolCallArgs(input, fallbackArg = '') {
     out = out ? `${out}, ${part}` : part
   }
   return out
+}
+
+export function toolCallFullArgs(input, fallbackArg = '') {
+  const entries = callArgEntries(input)
+  if (!entries.length) return String(fallbackArg || '').trim()
+  return entries.map(([key, value]) => {
+    const text = typeof value === 'string' ? value : (JSON.stringify(value) ?? String(value))
+    return `${key}: ${text.trim()}`
+  }).join(', ')
 }
 
 export function toolToCommand(name, input) {
@@ -1220,6 +1290,14 @@ function drawnByItsCard(t) {
   return t._toolStatus === 'completed' && !t._toolResult?.error
 }
 
+function isReasoningItem(t) {
+  return Boolean(t?._isReasoning || t?._toolName === '_reasoning' || t?.tool === '_reasoning')
+}
+
+function reasoningTextOf(t) {
+  return String(t?._reasoning ?? t?._toolArg ?? t?.arg ?? t?.text ?? '').trim()
+}
+
 export function renderActivityGroup(group, ctx) {
   const { agentLabel, getNickClass, getAgents } = ctx
   const m = group[group.length - 1]
@@ -1229,11 +1307,13 @@ export function renderActivityGroup(group, ctx) {
   const ctxPct = m._ctxPct ?? agent?.context_pct
   const ctxHtml = ctxPct != null ? `<span class="activity-ctx">${ctxPct}%</span>` : ''
 
-  const tools = group.filter(t => t._toolName && !drawnByItsCard(t))
+  const tools = group.filter(t => t._toolName && !isReasoningItem(t) && !drawnByItsCard(t))
   const lastTool = tools.length ? tools[tools.length - 1] : null
   const texts = group.filter(t => t._isText)
   const lastText = texts.length ? texts[texts.length - 1] : null
-  if (!tools.length && !texts.length) return ''
+  const reasonings = group.filter(t => isReasoningItem(t) && reasoningTextOf(t))
+  const lastReasoning = reasonings.length ? reasonings[reasonings.length - 1] : null
+  if (!tools.length && !texts.length && !reasonings.length) return ''
 
   // The collapsed card's row, same call the tool lines carry. Note this row does
   // not currently draw: its CSS is `:not(.collapsed)`, and nothing in this client
@@ -1250,15 +1330,26 @@ export function renderActivityGroup(group, ctx) {
       : `${esc(lastTool._toolName)}: ${esc(taskCallActLine(lastTool._toolName, lastTool._toolInput, lastTool._resultTaskId) || toolCallArgs(lastTool._toolInput, lastTool._toolArg))}${extra}`
   } else if (lastText && lastText._text) {
     headerSummary = esc(lastText._text.split('\n')[0])
+  } else if (lastReasoning) {
+    headerSummary = esc(reasoningTextOf(lastReasoning).split('\n')[0])
   }
 
   const segments = []
   let currentTools = []
   for (const t of group) {
-    if (t._isText) {
+    if (isReasoningItem(t)) {
+      if (!reasoningTextOf(t)) continue
+      if (currentTools.length) { segments.push({ type: 'tools', items: currentTools }); currentTools = [] }
+      const prevSeg = segments[segments.length - 1]
+      if (prevSeg && prevSeg.type === 'reasoning') {
+        prevSeg.items.push(t)
+      } else {
+        segments.push({ type: 'reasoning', items: [t] })
+      }
+    } else if (t._isText) {
       if (currentTools.length) { segments.push({ type: 'tools', items: currentTools }); currentTools = [] }
       segments.push({ type: 'text', item: t })
-    } else if (!drawnByItsCard(t)) {
+    } else if (t._toolName && !drawnByItsCard(t)) {
       currentTools.push(t)
     }
   }
@@ -1267,6 +1358,23 @@ export function renderActivityGroup(group, ctx) {
   let lineNum = 1
   let drawnTexts = 0
   const detailHtml = segments.map((seg, segIndex) => {
+    if (seg.type === 'reasoning') {
+      const fullText = seg.items.map(reasoningTextOf).filter(Boolean).join('\n').trim()
+      if (!fullText || isFullyMarked(fullText)) return ''
+      drawnTexts++
+      const allLines = fullText.split('\n')
+      const body = ctx.renderMarkdown ? ctx.renderMarkdown(esc(fullText)) : esc(fullText)
+      if (allLines.length <= 3 && fullText.length <= 240) {
+        return `<div class="activity-reasoning-block"><div class="reasoning-body">${body}</div></div>`
+      }
+      const previewText = allLines.length > 3 ? allLines.slice(0, 3).join('\n') : `${fullText.slice(0, 240)}…`
+      const previewBody = ctx.renderMarkdown ? ctx.renderMarkdown(esc(previewText)) : esc(previewText)
+      return `<div class="activity-reasoning-block activity-reasoning-folded" style="--fold-lines:3">`
+        + `<div class="reasoning-body reasoning-short">${previewBody}</div>`
+        + `<div class="reasoning-body reasoning-full" style="display:none">${body}</div>`
+        + `<div class="pretty-msg-expand reasoning-expand" onclick="var p=this.parentElement;p.classList.remove('activity-reasoning-folded');p.querySelector('.reasoning-short').style.display='none';p.querySelector('.reasoning-full').style.display='';this.style.display='none'">▸ show all (${allLines.length} lines)</div>`
+        + `</div>`
+    }
     if (seg.type === 'text') {
       const t = seg.item
       const fullText = (t._text || '')
@@ -1361,7 +1469,11 @@ export function renderActivityGroup(group, ctx) {
       const renderInput=regionTransferInput||(canonicalEdit?{...t._toolInput,file_path:t._toolInput.canonical_source.file,old_string:canonicalDisplay.old_source||'',new_string:canonicalDisplay.new_source||''}:t._toolInput)
       const isEdit = Boolean(regionTransferInput)||((tnLower === 'edit' || isPropose) && t._toolInput?.old_string && t._toolInput?.new_string)||canonicalEdit
       const isUnifiedEdit = tnLower === 'edit' && typeof t._toolInput?.diff === 'string' && t._toolInput.diff.trim()
-      const hasDiff = (isEdit || isUnifiedEdit) ? ' has-diff' : ''
+      const codeCardHtml = renderCodeCard(t._toolName, t._toolInput, ctx)
+      const resultEdits = !codeCardHtml && Array.isArray(t._toolResult?.edits)
+        ? t._toolResult.edits.filter(e => e?.diff)
+        : []
+      const hasDiff = (isEdit || isUnifiedEdit || resultEdits.length > 0) ? ' has-diff' : ''
       // The propose result text ("**Proposal proposal-1** …") carries the id the
       // matching apply_proposal references; stamp it on the card so the apply
       // line's hover can find this card in the DOM by `data-proposal-id`.
@@ -1370,8 +1482,9 @@ export function renderActivityGroup(group, ctx) {
         : ''
       const diffHtml = isEdit
         ? renderEditDiff(renderInput, ctx, { isPropose, proposalId, badge:renderInput?.canonical_source?.ambiguous?'ambiguous':'' })
-        : (isUnifiedEdit ? renderUnifiedEditDiff(t._toolInput, ctx) : '')
-      const codeCardHtml = renderCodeCard(t._toolName, t._toolInput, ctx)
+        : resultEdits.length > 0
+          ? resultEdits.map(edit => renderUnifiedEditDiff({ file_path: edit.file, diff: edit.diff }, ctx)).join('')
+          : (isUnifiedEdit ? renderUnifiedEditDiff(t._toolInput, ctx) : '')
       const cmd = toolToCommand(t._toolName, t._toolInput)
       const cmdAttr = cmd ? ` data-cmd="${esc(cmd)}"` : ''
       const copyBtn = cmd ? `<span class="tool-copy" title="Copy command">⎘</span>` : ''
@@ -1381,6 +1494,14 @@ export function renderActivityGroup(group, ctx) {
       if (taskAct) arg = esc(taskAct)
       const resultAct = taskAct ? '' : (resultActLine(t._toolResult) || fileToolActLine(t._toolName, t._toolInput))
       if (resultAct) arg = esc(resultAct)
+      const shortArgRaw = (!t._mergedArgs && !isSkill && !taskAct && !resultAct) ? toolCallArgs(t._toolInput, t._toolArg) : ''
+      const fullArgRaw = shortArgRaw ? toolCallFullArgs(t._toolInput, t._toolArg) : ''
+      const isArgShortened = Boolean(showArg && shortArgRaw && fullArgRaw && fullArgRaw !== shortArgRaw && shortArgRaw.includes('…'))
+      const expandLineAttrs = isArgShortened
+        ? ` data-short-arg="${esc(shortArgRaw)}" data-full-arg="${esc(fullArgRaw)}" onclick="var a=this.querySelector('.tool-arg');if(a&&this.hasAttribute('data-full-arg')){var exp=this.classList.toggle('tool-line-expanded');a.textContent=exp?this.getAttribute('data-full-arg'):this.getAttribute('data-short-arg')}"`
+        : ''
+      const durationStr = formatActivityDuration(t._toolDuration ?? t.duration)
+      const durationHtml = durationStr ? `<span class="tool-duration">${esc(durationStr)}</span>` : ''
       const failed = Boolean(t._toolResult?.error) || t._toolStatus === 'error'
       const resultHtml = renderResultDigest(t._toolResult, ctx, failed)
       // For a propose_edit the diff card already shows the change; its result text
@@ -1396,12 +1517,13 @@ export function renderActivityGroup(group, ctx) {
         : (t._prettyResult && !isPropose && !regionTransferInput)
           ? renderPrettyResult(t._toolName, t._prettyResult, ctx, t._toolInput, t.timestamp, t._toolArg, t._inlineAttachments)
           : ''
-      return `<div class="tool-line${hasDiff}${failed ? ' tool-failed' : ''}"${cmdAttr}${t._toolCallId ? ` data-tool-id="${esc(String(t._toolCallId))}"` : ''} data-line="${num}" data-tool-name="${esc(t._toolName || '')}" data-tool-arg="${esc(t._toolArg || '')}">`
+      return `<div class="tool-line${hasDiff}${failed ? ' tool-failed' : ''}${isArgShortened ? ' tool-line-expandable' : ''}"${cmdAttr}${t._toolCallId ? ` data-tool-id="${esc(String(t._toolCallId))}"` : ''} data-line="${num}" data-tool-name="${esc(t._toolName || '')}" data-tool-arg="${esc(t._toolArg || '')}"${expandLineAttrs}>`
         + `<span class="drag-handle" title="Drag tool call"></span>`
         + `<span class="tool-linenum">${num}</span>`
         + `${countHtml}`
         + `<span class="tool-name">${esc(displayName)}</span>`
         + (showArg ? `<span class="tool-sep">:</span> <span class="tool-arg">${arg}</span>` : '')
+        + durationHtml
         + detail
         + copyBtn
         + `</div>`

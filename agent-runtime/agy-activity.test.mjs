@@ -841,3 +841,16 @@ test('background commands emit Backgrounded on start (148) and Finished (exit N)
   assert.equal(bgFinish.ts, '2026-11-06T02:53:15.336Z')
   assert.deepEqual(bgFinish.result, { line: 'Command exited with code 0.' })
 })
+
+test('an assistant step with field 20.3 reasoning emits _reasoning before _text when distinct, and skips identical or empty reasoning', () => {
+  const withReasoning = planner(lenField(1, 'Checking the inbox now.'), lenField(3, 'Need to inspect inbox first.'))
+  const events = agyStepEvents({ idx: 7, step_type: 15, step_payload: withReasoning }, () => false, () => '2026-11-13T06:00:00.000Z')
+  assert.deepEqual(events.map(e => [e.tool, e.arg]), [
+    ['_reasoning', 'Need to inspect inbox first.'],
+    ['_text', 'Checking the inbox now.'],
+  ])
+
+  const duplicateReasoning = planner(lenField(1, 'Same text'), lenField(3, 'Same text'))
+  const dupEvents = agyStepEvents({ idx: 8, step_type: 15, step_payload: duplicateReasoning }, () => false)
+  assert.deepEqual(dupEvents.map(e => [e.tool, e.arg]), [['_text', 'Same text']])
+})

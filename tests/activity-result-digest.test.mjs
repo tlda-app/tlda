@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 
-import { renderActivityGroup } from '../src/fleet/activity-render.mjs'
+import { formatActivityDuration, renderActivityGroup } from '../src/fleet/activity-render.mjs'
 import { activityResult } from '../shared/activity-result.mjs'
 import { foldToolCompletions } from '../src/fleet/activity-duplicate.mjs'
 
@@ -18,7 +18,7 @@ const CTX = {
   agentLabel: () => 'writer', getNickClass: () => '', getAgents: () => [],
   renderMarkdown: v => v, highlightSyntax: v => v, langFromFilePath: () => '',
 }
-const render = group => new JSDOM(renderActivityGroup(group, CTX)).window.document
+const render = group => new JSDOM(renderActivityGroup(group, CTX), { runScripts: 'dangerously' }).window.document
 
 test('a refused call draws as failed, with its reason', () => {
   const doc = render([{ from: 'fleet:w', _toolName: 'mcp__tlda__report', _toolStatus: 'error', _toolInput: { task_id: 'fleet:abcd-123456', close: true, summary: 'done' },
@@ -58,4 +58,86 @@ test('the digest is bounded', () => {
   assert.ok(r.error.length <= 300)
   assert.equal(r.edits.length, 20)
   assert.ok(r.edits[0].diff.length <= 16000)
+})
+
+test('formatActivityDuration normalizes ms numbers, strings, and Rust Duration objects into human-readable times', () => {
+  assert.equal(formatActivityDuration(420), '420ms')
+  assert.equal(formatActivityDuration(5812), '5.8s')
+  assert.equal(formatActivityDuration('5812'), '5.8s')
+  assert.equal(formatActivityDuration('5.8s'), '5.8s')
+  assert.equal(formatActivityDuration({ secs: 5, nanos: 812000000 }), '5.8s')
+  assert.equal(formatActivityDuration(42000), '42s')
+  assert.equal(formatActivityDuration(605000), '10m5s')
+  assert.equal(formatActivityDuration('10m5s'), '10m5s')
+  assert.equal(formatActivityDuration(600000), '10m')
+  assert.equal(formatActivityDuration(3720000), '1h2m')
+  assert.equal(formatActivityDuration({}), '')
+  assert.equal(formatActivityDuration(null), '')
+
+  const doc = render([{
+    from: 'fleet:w',
+    _toolName: 'Read',
+    _toolStatus: 'completed',
+    _toolDuration: { secs: 5, nanos: 812000000 },
+    _toolInput: { file_path: '/w/notes.md' },
+  }])
+  assert.equal(doc.querySelector('.tool-duration')?.textContent, '5.8s')
+  assert.ok(!doc.body.textContent.includes('[object Object]'))
+})
+
+test('consecutive _reasoning items coalesce into terminal-talk blocks, inline when short and folded after 3 lines', () => {
+  const shortDoc = render([
+    { from: 'fleet:w', _toolName: '_reasoning', _toolArg: 'First thought line.' },
+    { from: 'fleet:w', _toolName: '_reasoning', _toolArg: 'Second thought line.' },
+    { from: 'fleet:w', _toolName: 'Read', _toolStatus: 'completed', _toolInput: { file_path: '/w/notes.md' } },
+  ])
+  const blocks = shortDoc.querySelectorAll('.activity-reasoning-block')
+  assert.equal(blocks.length, 1, 'consecutive reasoning items coalesce into one block')
+  assert.equal(blocks[0].classList.contains('activity-reasoning-folded'), false, '2-line reasoning stays inline')
+  assert.match(blocks[0].textContent, /First thought line\.\nSecond thought line\./)
+  assert.equal(shortDoc.querySelectorAll('.tool-linenum').length, 1, 'reasoning is never a numbered tool call')
+  assert.equal(shortDoc.querySelector('.activity-text-block'), null, 'reasoning is never styled as a full-weight assistant reply')
+
+  const longLines = ['Line 1', 'Line 2', 'Line 3', 'Line 4', 'Line 5'].join('\n')
+  const longDoc = render([
+    { from: 'fleet:w', _toolName: '_reasoning', _toolArg: longLines },
+  ])
+  const folded = longDoc.querySelector('.activity-reasoning-block.activity-reasoning-folded')
+  assert.ok(folded, '5-line reasoning is folded by default')
+  assert.equal(folded.querySelector('.reasoning-short')?.textContent, 'Line 1\nLine 2\nLine 3')
+  const expand = folded.querySelector('.reasoning-expand')
+  assert.match(expand?.textContent || '', /show all \(5 lines\)/)
+  expand.click()
+  assert.equal(folded.querySelector('.reasoning-full')?.style.display, '')
+  assert.match(folded.querySelector('.reasoning-full')?.textContent || '', /Line 5/)
+})
+
+test('result.edits renders unified diffs inline on Edit/FileChange rows, and clicking a shortened row reveals the full argument', () => {
+  const diffA = '--- a/a.qmd\n+++ b/a.qmd\n@@ -1,1 +1,1 @@\n-old a\n+new a'
+  const diffB = '--- a/b.qmd\n+++ b/b.qmd\n@@ -1,1 +1,1 @@\n-old b\n+new b'
+  const editDoc = render([{
+    from: 'fleet:w',
+    _toolName: 'FileChange',
+    _toolStatus: 'completed',
+    _toolInput: { files: ['/w/a.qmd', '/w/b.qmd'] },
+    _toolResult: activityResult({ edits: [{ file: '/w/a.qmd', diff: diffA }, { file: '/w/b.qmd', diff: diffB }] }),
+  }])
+  assert.equal(editDoc.querySelector('.tool-arg')?.textContent, 'edited a.qmd, b.qmd')
+  assert.equal(editDoc.querySelectorAll('.edit-diff-wrap').length, 2, 'both diffs render inline')
+  assert.match(editDoc.body.textContent, /new a/)
+  assert.match(editDoc.body.textContent, /new b/)
+
+  const longNote = 'A'.repeat(120)
+  const clipDoc = render([{
+    from: 'fleet:w',
+    _toolName: 'mcp__tlda__annotations',
+    _toolStatus: 'completed',
+    _toolInput: { project: 'nsw-precision-nov05', note: longNote },
+  }])
+  const line = clipDoc.querySelector('.tool-line')
+  const argEl = clipDoc.querySelector('.tool-arg')
+  assert.ok(argEl.textContent.includes('…'), 'shortened initially')
+  line.click()
+  assert.ok(argEl.textContent.includes(longNote), 'clicking the shortened row reveals the full argument')
+  assert.ok(!argEl.textContent.includes('…'))
 })

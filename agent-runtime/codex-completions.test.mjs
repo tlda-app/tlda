@@ -148,7 +148,33 @@ test('multi-file FileChange completes one patch row with all actual diffs', () =
   assert.equal(folded.length, 1)
   assert.deepEqual(folded[0]._toolResult.edits, Object.entries(changes).map(([file, change]) => ({ file, diff: change.unified_diff })))
   assert.match(draw(events).body.textContent, /edited a\.mjs/)
+  assert.match(draw(events).body.textContent, /b\.mjs\+1 −1[\s\S]*before[\s\S]*after/)
   assert.match(draw(events).body.textContent, /Success\. Updated the following files:/)
+})
+
+test('plain-text Codex reasoning emits _reasoning while encrypted-only reasoning stays silent', () => {
+  const plain = parseCodexRecord({
+    timestamp,
+    type: 'response_item',
+    payload: {
+      type: 'reasoning',
+      summary: [{ type: 'summary_text', text: 'Checking slide layout bounds.' }],
+      content: null,
+      encrypted_content: 'gAAAAAB...',
+    },
+  })
+  assert.equal(plain?.type, 'assistant')
+  const events = createActivityExtractor().extractActivityEvents([plain])
+  assert.equal(events.length, 1)
+  assert.equal(events[0].tool, '_reasoning')
+  assert.equal(events[0].arg, 'Checking slide layout bounds.')
+
+  const encryptedOnly = parseCodexRecord({
+    timestamp,
+    type: 'response_item',
+    payload: { type: 'reasoning', summary: [], content: null, encrypted_content: 'gAAAAAB...' },
+  })
+  assert.equal(encryptedOnly, null)
 })
 
 test('failed MCP item carries its result text as the failure, never a second success', () => {

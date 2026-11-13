@@ -83,6 +83,7 @@ export function parseSessionRecord(obj) {
     ev.blocks = content.map(c => {
       if (c.type === 'tool_use') return { type: 'tool_use', name: c.name, input: normalizedToolInput(c.name, c.input || {}, c.id), id: c.id }
       if (c.type === 'text') return { type: 'text', text: c.text }
+      if (c.type === 'thinking' && typeof c.thinking === 'string' && c.thinking.trim()) return { type: 'thinking', thinking: c.thinking }
       return { type: c.type }
     })
     if (msg.usage) {
@@ -210,7 +211,7 @@ export function createActivityExtractor({ now = () => Date.now(), maxPendingTool
         let block = originalBlock
         // Skip text from user turns — terminal input is captured separately
         // as terminal-chat. tool_result blocks fall through fine.
-        if (ev.type === 'user' && block.type === 'text') continue
+        if (ev.type === 'user' && (block.type === 'text' || block.type === 'thinking')) continue
         if (block.type === 'tool_use') {
           if (block.codexCompletion) {
             const match = [...pendingTools].reverse().find(([, pending]) => pending.scope === correlationScope && matchesCodexCompletion(block, pending))
@@ -297,6 +298,12 @@ export function createActivityExtractor({ now = () => Date.now(), maxPendingTool
             arg: block.text,
             ts: ev.timestamp,
             ...(ev.synthetic ? { synthetic: true } : {}),
+          }))
+        } else if (block.type === 'thinking' && block.thinking?.trim().length > 0) {
+          result.push(stampOperationId({
+            tool: '_reasoning',
+            arg: block.thinking.trim(),
+            ts: ev.timestamp,
           }))
         }
       }

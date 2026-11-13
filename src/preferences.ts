@@ -175,6 +175,38 @@ const DEFAULTS = {
 
 export type PrefKey = keyof typeof DEFAULTS
 
+export const VOICE_BACKEND_DEVICE_STORAGE_KEY = 'tlda:device-pref:voice-backend'
+
+function hasLocalVoiceBackendStorage(): boolean {
+  try {
+    return typeof localStorage !== 'undefined'
+      && typeof localStorage?.getItem === 'function'
+      && typeof localStorage?.setItem === 'function'
+  } catch {
+    // Accessing localStorage can throw in restricted browser contexts.
+    return false
+  }
+}
+
+function readLocalVoiceBackend(): string | null {
+  if (!hasLocalVoiceBackendStorage()) return null
+  try {
+    return localStorage.getItem(VOICE_BACKEND_DEVICE_STORAGE_KEY)
+  } catch {
+    // Storage reads can fail in restricted browser contexts; treat as unset.
+    return null
+  }
+}
+
+function writeLocalVoiceBackend(value: string): void {
+  if (!hasLocalVoiceBackendStorage()) return
+  try {
+    localStorage.setItem(VOICE_BACKEND_DEVICE_STORAGE_KEY, value)
+  } catch {
+    // Storage writes can fail under quota or private-mode restrictions; _cache keeps the session value.
+  }
+}
+
 const _cache: Partial<typeof DEFAULTS> = {}
 const _listeners = new Set<() => void>()
 let _userId: string | null = null
@@ -206,10 +238,24 @@ export function subscribePref(cb: () => void): () => void {
 export function getPrefsLoadError(): string | null { return _loadError }
 
 export function getPref<K extends PrefKey>(key: K): (typeof DEFAULTS)[K] {
+  if (key === 'voice-backend') {
+    if (hasLocalVoiceBackendStorage()) {
+      const localVal = readLocalVoiceBackend()
+      return (localVal !== null ? localVal : DEFAULTS['voice-backend']) as (typeof DEFAULTS)[K]
+    }
+    return ('voice-backend' in _cache ? _cache['voice-backend'] : DEFAULTS['voice-backend']) as (typeof DEFAULTS)[K]
+  }
   return (key in _cache ? _cache[key] : DEFAULTS[key]) as (typeof DEFAULTS)[K]
 }
 
 export function setPref<K extends PrefKey>(key: K, value: (typeof DEFAULTS)[K]) {
+  if (key === 'voice-backend') {
+    const strVal = String(value ?? '')
+    _cache['voice-backend'] = strVal
+    writeLocalVoiceBackend(strVal)
+    _notify()
+    return
+  }
   _cache[key] = value
   _notify()
   if (_userId) {
@@ -219,7 +265,7 @@ export function setPref<K extends PrefKey>(key: K, value: (typeof DEFAULTS)[K]) 
 }
 
 export function getAllPrefs(): typeof DEFAULTS {
-  return { ...DEFAULTS, ..._cache }
+  return { ...DEFAULTS, ..._cache, 'voice-backend': getPref('voice-backend') }
 }
 
 /** Fetch all prefs for a user and populate the local cache. Call after login. */
@@ -228,8 +274,21 @@ export async function loadPrefs(userId: string): Promise<void> {
   let loaded = false
   try {
     const data = await fleetEphemeral('prefs-get-all', { user: userId })
-    const readability = migrateReadabilityProfiles(data['readability-profiles'])
-    Object.assign(_cache, { ...data, 'readability-profiles': readability.profiles })
+    const readability = migrateReadabilityProfiles(data?.['readability-profiles'])
+    const { 'voice-backend': serverVoiceBackend, ...restData } = data || {}
+    const localVoiceBackend = readLocalVoiceBackend()
+    let resolvedVoiceBackend = DEFAULTS['voice-backend']
+    if (localVoiceBackend !== null) {
+      resolvedVoiceBackend = localVoiceBackend
+    } else if (typeof serverVoiceBackend === 'string' && serverVoiceBackend.length > 0) {
+      resolvedVoiceBackend = serverVoiceBackend
+      writeLocalVoiceBackend(serverVoiceBackend)
+    }
+    Object.assign(_cache, {
+      ...restData,
+      'readability-profiles': readability.profiles,
+      'voice-backend': resolvedVoiceBackend,
+    })
     if (readability.migrated) {
       fleetDurable('prefs-set', { user: userId, key: 'readability-profiles', value: readability.profiles })
         .catch((e: Error) => console.warn('[prefs] readability migration save failed:', e.message))
