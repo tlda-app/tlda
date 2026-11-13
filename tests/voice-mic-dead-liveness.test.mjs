@@ -497,3 +497,110 @@ test('healthy Deepgram idle pause keeps HUD at "mic live" across connected -> id
 
   __test.resetForVoiceTest()
 })
+
+test('external wireless receiver / dongle sending all-zero Int16 PCM surfaces 8-char "no sound" + device detail after 5s, clears immediately on non-zero PCM, warns at 15s on wireless Tx drop, and never warns on built-in mics', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'] })
+  try {
+    t.mock.timers.setTime(20_000)
+    __test.resetForVoiceTest()
+    __test.forceDeepgram()
+    __test.setRecording(true)
+    attachTarget()
+    __test.setRelaySocket({ readyState: 1, bufferedAmount: 0, send() {} })
+
+    // 1. Built-in mic streaming all-zero PCM for 30s must NEVER warn or leave 'mic live':
+    const builtinTrack = makeMockTrack({
+      label: 'MacBook Air Microphone (Built-in)',
+      muted: false,
+      enabled: true,
+      readyState: 'live',
+    })
+    mockGetUserMedia = async () => makeMockStream([builtinTrack])
+    await __test.startDeepgramMic()
+    for (let step = 1; step <= 60; step++) {
+      t.mock.timers.tick(500)
+      __test.workletMessage({ pcm: new Int16Array(128).buffer })
+      __test.runLivenessWatchdog()
+    }
+    assert.equal(__test.statusLabel(), 'mic live')
+    assert.equal(hudVoiceState(), 'mic live')
+    assert.equal(document.querySelector('#voice-hud [data-voice-mic-warning="true"]'), null)
+    assert.equal(getVoiceRuntimeSummary(Date.now()).deepgram.zeroPcmMs, 30_000)
+    assert.equal(getVoiceRuntimeSummary(Date.now()).deepgram.trackLabel, 'MacBook Air Microphone (Built-in)')
+    assert.equal(getVoiceRuntimeSummary(Date.now()).deepgram.everSawNonZeroPcm, false)
+
+    // 2. External wireless receiver ("Wireless Mic Rx (2ca3:4011)") streaming all-zero PCM from start:
+    __test.stopDeepgramMic()
+    const wirelessTrack = makeMockTrack({
+      label: 'Wireless Mic Rx (2ca3:4011)',
+      muted: false,
+      enabled: true,
+      readyState: 'live',
+    })
+    mockGetUserMedia = async () => makeMockStream([wirelessTrack])
+    await __test.startDeepgramMic()
+
+    // Before 5s (e.g. at 4s), still 'mic live':
+    for (let step = 1; step <= 8; step++) {
+      t.mock.timers.tick(500)
+      __test.workletMessage({ pcm: new Int16Array(128).buffer })
+      __test.runLivenessWatchdog()
+    }
+    assert.equal(__test.statusLabel(), 'mic live')
+    assert.equal(document.querySelector('#voice-hud [data-voice-mic-warning="true"]'), null)
+
+    // At 5s of 100% digital-zero PCM without any non-zero sample, HUD transitions to 'no sound' + 'Wireless Mic Rx · 0 audio':
+    t.mock.timers.tick(1000)
+    __test.workletMessage({ pcm: new Int16Array(128).buffer })
+    __test.runLivenessWatchdog()
+    assert.equal(__test.statusLabel(), 'no sound')
+    assert.equal(__test.statusLabel().length, 8)
+    assert.equal(hudVoiceState(), 'no sound')
+    const warningEl = document.querySelector('#voice-hud [data-voice-mic-warning="true"]')
+    assert.ok(warningEl, 'expected [data-voice-mic-warning="true"] row in #voice-hud')
+    assert.equal(warningEl.textContent, 'Wireless Mic Rx · 0 audio')
+
+    // First non-zero PCM frame immediately clears 'no sound' back to 'mic live' and removes the warning row (without waiting for 1Hz watchdog):
+    t.mock.timers.tick(100)
+    __test.workletMessage({ pcm: new Int16Array([0, 256, -256, 0]).buffer })
+    assert.equal(getVoiceRuntimeSummary(Date.now()).deepgram.everSawNonZeroPcm, true)
+    assert.equal(getVoiceRuntimeSummary(Date.now()).deepgram.zeroPcmMs, 0)
+    assert.equal(__test.statusLabel(), 'mic live')
+    assert.equal(hudVoiceState(), 'mic live')
+    assert.equal(document.querySelector('#voice-hud [data-voice-mic-warning="true"]'), null)
+
+    // 3. Mid-session wireless Tx battery death: after 15s of exact-zero PCM on a wireless receiver, warns again:
+    for (let step = 1; step <= 29; step++) {
+      t.mock.timers.tick(500)
+      __test.workletMessage({ pcm: new Int16Array(128).buffer })
+      __test.runLivenessWatchdog()
+    }
+    assert.equal(__test.statusLabel(), 'mic live') // 14s of zeroPcmMs -> not yet 15s
+    t.mock.timers.tick(1000)
+    __test.workletMessage({ pcm: new Int16Array(128).buffer })
+    __test.runLivenessWatchdog()
+    assert.equal(__test.statusLabel(), 'no sound')
+    assert.equal(document.querySelector('#voice-hud [data-voice-mic-warning="true"]')?.textContent, 'Wireless Mic Rx · 0 audio')
+
+    // 4. Non-wireless external mic (e.g. AirPods) that already produced non-zero speech does NOT false-warn at 15s of quiet gating:
+    __test.stopDeepgramMic()
+    const airpodsTrack = makeMockTrack({
+      label: 'AirPods Pro Hands-Free',
+      muted: false,
+      enabled: true,
+      readyState: 'live',
+    })
+    mockGetUserMedia = async () => makeMockStream([airpodsTrack])
+    await __test.startDeepgramMic()
+    __test.workletMessage({ pcm: new Int16Array([0, 512, -512, 0]).buffer })
+    for (let step = 1; step <= 40; step++) {
+      t.mock.timers.tick(500)
+      __test.workletMessage({ pcm: new Int16Array(128).buffer })
+      __test.runLivenessWatchdog()
+    }
+    assert.equal(__test.statusLabel(), 'mic live')
+    assert.equal(document.querySelector('#voice-hud [data-voice-mic-warning="true"]'), null)
+  } finally {
+    __test.resetForVoiceTest()
+  }
+})

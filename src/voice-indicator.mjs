@@ -18,6 +18,56 @@ export function pcmHasNonZeroSample(buffer) {
   return false
 }
 
+const BUILTIN_MIC_LABEL_RE = /\b(built-?in|macbook|imac|mac\s*(?:mini|studio|pro)|internal|iphone|ipad)\b/i
+const GENERIC_MIC_LABEL_RE = /^(?:default|communications|microphone|audio input)$/i
+const WIRELESS_RECEIVER_MIC_LABEL_RE = /\b(wireless|rx|receiver)\b/i
+
+export function isExternalMicLabel(label) {
+  if (typeof label !== 'string') return false
+  const trimmed = label.trim()
+  if (!trimmed) return false
+  if (GENERIC_MIC_LABEL_RE.test(trimmed)) return false
+  if (BUILTIN_MIC_LABEL_RE.test(trimmed)) return false
+  return true
+}
+
+export function shortMicDeviceName(label, maxLength = 28) {
+  if (typeof label !== 'string') return 'external mic'
+  let cleaned = label
+    .trim()
+    .replace(/^(?:default|communications)\s*-\s*/i, '')
+    .replace(/(?:\s*\((?:[0-9a-f]{4}:[0-9a-f]{4}|built-?in|virtual)\)\s*)+$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) cleaned = 'external mic'
+  if (Number.isFinite(maxLength) && maxLength > 1 && cleaned.length > maxLength) {
+    return `${cleaned.slice(0, maxLength - 1).trimEnd()}…`
+  }
+  return cleaned
+}
+
+export function externalMicSilentWarning({
+  recording,
+  backend,
+  trackLabel,
+  trackMuted = false,
+  zeroPcmMs = 0,
+  everSawNonZeroPcm = false,
+  wirelessIdleZeroWarnMs = 15000,
+  initialZeroWarnMs = 5000,
+} = {}) {
+  if (!recording || backend !== 'deepgram' || trackMuted) return null
+  if (!isExternalMicLabel(trackLabel)) return null
+  if (!Number.isFinite(zeroPcmMs) || zeroPcmMs <= 0) return null
+  const initialSilent = !everSawNonZeroPcm && zeroPcmMs >= initialZeroWarnMs
+  const wirelessSilent = WIRELESS_RECEIVER_MIC_LABEL_RE.test(trackLabel) && zeroPcmMs >= wirelessIdleZeroWarnMs
+  if (!initialSilent && !wirelessSilent) return null
+  return {
+    statusWord: 'no sound',
+    detail: `${shortMicDeviceName(trackLabel)} · 0 audio`,
+  }
+}
+
 export function voiceIndicatorState(recording, healthLabel) {
   if (!recording) return 'off'
   const label = healthLabel || ''

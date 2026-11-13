@@ -5,9 +5,12 @@ import {
   PcmBacklog,
   composeVoiceText,
   deliverVoiceComposition,
+  externalMicSilentWarning,
+  isExternalMicLabel,
   partitionAtCursor,
   pcmHasNonZeroSample,
   pcmInputLevel,
+  shortMicDeviceName,
   voiceIndicatorState,
 } from '../src/voice-indicator.mjs'
 
@@ -43,6 +46,63 @@ assert.equal(pcmInputLevel(new ArrayBuffer(0)), 0)
 assert.equal(pcmHasNonZeroSample(new Int16Array(128).buffer), false)
 assert.equal(pcmHasNonZeroSample(new Int16Array([0, 0, -1, 0]).buffer), true)
 assert.equal(pcmHasNonZeroSample(new ArrayBuffer(0)), false)
+assert.equal(isExternalMicLabel(null), false)
+assert.equal(isExternalMicLabel(''), false)
+assert.equal(isExternalMicLabel('Default'), false)
+assert.equal(isExternalMicLabel('MacBook Air Microphone (Built-in)'), false)
+assert.equal(isExternalMicLabel('MacBook Pro Microphone'), false)
+assert.equal(isExternalMicLabel('Internal Microphone'), false)
+assert.equal(isExternalMicLabel('iPhone Microphone'), false)
+assert.equal(isExternalMicLabel('iPad Microphone'), false)
+assert.equal(isExternalMicLabel('Wireless Mic Rx (2ca3:4011)'), true)
+assert.equal(isExternalMicLabel('AirPods Pro Hands-Free'), true)
+assert.equal(isExternalMicLabel('USB Audio CODEC (08bb:2902)'), true)
+assert.equal(shortMicDeviceName('Wireless Mic Rx (2ca3:4011)'), 'Wireless Mic Rx')
+assert.equal(shortMicDeviceName('Default - Wireless Mic Rx (2ca3:4011)'), 'Wireless Mic Rx')
+assert.equal(shortMicDeviceName('Very Long External Wireless Microphone Receiver Name (2ca3:4011)').length <= 28, true)
+assert.equal(externalMicSilentWarning({
+  recording: true,
+  backend: 'deepgram',
+  trackLabel: 'MacBook Air Microphone (Built-in)',
+  zeroPcmMs: 60000,
+  everSawNonZeroPcm: false,
+}), null)
+assert.equal(externalMicSilentWarning({
+  recording: true,
+  backend: 'deepgram',
+  trackLabel: 'Wireless Mic Rx (2ca3:4011)',
+  zeroPcmMs: 4999,
+  everSawNonZeroPcm: false,
+}), null)
+const wirelessInitialWarn = externalMicSilentWarning({
+  recording: true,
+  backend: 'deepgram',
+  trackLabel: 'Wireless Mic Rx (2ca3:4011)',
+  zeroPcmMs: 5000,
+  everSawNonZeroPcm: false,
+})
+assert.deepEqual(wirelessInitialWarn, {
+  statusWord: 'no sound',
+  detail: 'Wireless Mic Rx · 0 audio',
+})
+assert.equal(wirelessInitialWarn.statusWord.length, 8)
+assert.equal(externalMicSilentWarning({
+  recording: true,
+  backend: 'deepgram',
+  trackLabel: 'AirPods Pro Hands-Free',
+  zeroPcmMs: 20000,
+  everSawNonZeroPcm: true,
+}), null)
+assert.deepEqual(externalMicSilentWarning({
+  recording: true,
+  backend: 'deepgram',
+  trackLabel: 'Wireless Mic Rx (2ca3:4011)',
+  zeroPcmMs: 15000,
+  everSawNonZeroPcm: true,
+}), {
+  statusWord: 'no sound',
+  detail: 'Wireless Mic Rx · 0 audio',
+})
 const detachedTextarea = { value: 'kept', isConnected: false }
 const detachedReceipt = deliverVoiceComposition(detachedTextarea, { left: '', interim: 'lost', right: '' }, () => { throw new Error('detached target must not be written') })
 assert.deepEqual(detachedReceipt, {

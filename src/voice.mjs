@@ -20,7 +20,7 @@ const _bridgeTransitions = createSocketTransitionTracker('voice-bridge')
 // The whisper bridge is a separate socket and a separate kind.
 const _whisperTransitions = createSocketTransitionTracker('voice-whisper')
 import { getPref, normalizeRadioSubtitleDwellSec, parseCsvPref, subscribePref, whenPrefsLoaded } from './preferences.ts'
-import { DEFAULT_PCM_BACKLOG_MAX_BYTES, PCM_BYTES_PER_SECOND, PcmBacklog, deliverVoiceComposition, isPriorFinalSuffixEcho, normalizeTranscriptText as normalizeDeepgramText, partitionAtCursor, pcmHasNonZeroSample, pcmInputLevel, reclaimVoiceInterim, trimSubmittedPrefixFromDeepgramText, voiceIndicatorState } from './voice-indicator.mjs'
+import { DEFAULT_PCM_BACKLOG_MAX_BYTES, PCM_BYTES_PER_SECOND, PcmBacklog, deliverVoiceComposition, externalMicSilentWarning, isPriorFinalSuffixEcho, normalizeTranscriptText as normalizeDeepgramText, partitionAtCursor, pcmHasNonZeroSample, pcmInputLevel, reclaimVoiceInterim, trimSubmittedPrefixFromDeepgramText, voiceIndicatorState } from './voice-indicator.mjs'
 import { agentKeytermNames } from './voice-keyterms.mjs'
 import { getFleetAgents, getFleetEvents } from './fleet/fleet-data.ts'
 import { getHumanId } from './fleet/fleet-data.mjs'
@@ -873,6 +873,20 @@ function deepgramTrackHasLiveInput(stream = _deepgramStream) {
   return true
 }
 
+function currentExternalMicSilentWarning(now = Date.now()) {
+  const micTrack = deepgramMicTrack(_deepgramStream)
+  const trackLabel = micTrack?.label || _micTrackLabel || null
+  const zeroPcmMs = _zeroPcmSince !== null ? Math.max(0, now - _zeroPcmSince) : 0
+  return externalMicSilentWarning({
+    recording: _recording,
+    backend: _backend,
+    trackLabel,
+    trackMuted: Boolean(micTrack?.muted),
+    zeroPcmMs,
+    everSawNonZeroPcm: _micSawNonZeroPcm,
+  })
+}
+
 // Chrome Web Speech can be legitimately silent for a long time. Treat silence
 // as live while a recognition object is active; report death only when the
 // session is no longer active and either never produced results or has been
@@ -1429,6 +1443,24 @@ function showHud(text, stateColor) {
   // from the bottom, phone plaques downward from the top.
   if (phone) hud.prepend(statusRow)
   else hud.appendChild(statusRow)
+  const micWarning = _recording && statusRow.dataset.voiceState === 'no sound'
+    ? currentExternalMicSilentWarning()
+    : null
+  if (micWarning?.detail) {
+    const warningRow = document.createElement('div')
+    warningRow.dataset.voiceMicWarning = 'true'
+    warningRow.textContent = micWarning.detail
+    Object.assign(warningRow.style, {
+      fontSize: '9px',
+      opacity: '0.78',
+      color: '#e0a96d',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+      maxWidth: '100%',
+    })
+    hud.appendChild(warningRow)
+  }
   hud.style.color = activeAgentColor() || stateColor || 'rgba(255,255,255,0.7)'
   paintMicLevel()
   requestAnimationFrame(() => { hud.style.opacity = '1' })
@@ -1563,6 +1595,8 @@ function voiceStatusLabel() {
   // talking and nothing has come back for a long time. Gated on mic level so ordinary
   // silence never trips it, and held at 2x the flowing window so it can't flutter.
   if (_micAudible && _lastResultTime && Date.now() - _lastResultTime > AUDIO_FLOWING_MS * 2) return 'reconnecting'
+  const silentExternalWarning = currentExternalMicSilentWarning()
+  if (silentExternalWarning) return silentExternalWarning.statusWord
   return receivingRecently() ? 'speaking' : 'mic live'
 }
 
@@ -1993,8 +2027,10 @@ export function getVoiceRuntimeSummary(now = Date.now()) {
       wsReadyState: _deepgramWs?.readyState ?? null,
       wsBufferedAmount: _deepgramWs?.bufferedAmount ?? null,
       hasMicStream: !!_deepgramStream,
+      trackLabel: deepgramMicTrack()?.label || _micTrackLabel || null,
       trackMuted: Boolean(deepgramMicTrack()?.muted),
       zeroPcmMs: _zeroPcmSince !== null ? Math.max(0, now - _zeroPcmSince) : 0,
+      everSawNonZeroPcm: _micSawNonZeroPcm,
       audioContextState: _deepgramContext?.state ?? null,
       upstreamPaused: _dgUpstreamPaused,
       micFrameCadenceMs: _micFrameCadenceMs,
@@ -2767,6 +2803,8 @@ let _dgHasSeenInterim = false   // true after first interim in current session; 
 let _lastAudioChunkTime = 0     // timestamp of last audio chunk sent to bridge (for heartbeat logging)
 let _lastMicFrameTime = 0       // timestamp of last RAW worklet frame (mic delivering), stamped pre-gate
 let _zeroPcmSince = null        // timestamp when consecutive all-zero PCM started (null after any non-zero sample)
+let _micTrackLabel = null       // label of the active Deepgram MediaStreamTrack
+let _micSawNonZeroPcm = false   // true once any non-zero Int16 PCM sample arrives on the current stream
 let _audioHeartbeatInterval = null  // periodic interval that logs audio-flow health
 let _dgTrickleWords = []         // words currently being trickled in
 let _dgTrickleShown = 0          // how many trickle words are visible
@@ -3937,6 +3975,8 @@ async function startDeepgramMic() {
     }
     _deepgramStream = stream
     const resolvedTrack = deepgramMicTrack(_deepgramStream)
+    _micTrackLabel = resolvedTrack?.label || null
+    _micSawNonZeroPcm = false
     const resolvedSettings = resolvedTrack?.getSettings?.() || null
     if (deepgramTrackHasLiveInput(_deepgramStream)) {
       _lastMicFrameTime = Date.now()
@@ -4044,6 +4084,10 @@ async function startDeepgramMic() {
     const pcm = e.data?.pcm ?? e.data
     if (pcmHasNonZeroSample(pcm)) {
       _zeroPcmSince = null
+      _micSawNonZeroPcm = true
+      if (_recording && _lastStatusWord === 'no sound') {
+        showRecordingHud()
+      }
     } else if (_zeroPcmSince === null) {
       _zeroPcmSince = now
     }
@@ -4171,6 +4215,8 @@ function stopDeepgramMic() {
   _audioHeartbeatInterval = null
   _lastMicFrameTime = 0
   _zeroPcmSince = null
+  _micTrackLabel = null
+  _micSawNonZeroPcm = false
   if (_deepgramWorklet) {
     try { _deepgramWorklet.port.onmessage = null; _deepgramWorklet.disconnect() } catch {}
     _deepgramWorklet = null
@@ -4895,6 +4941,8 @@ export const __test = {
     _lastMicFrameTime = 0
     _lastAudioChunkTime = 0
     _zeroPcmSince = null
+    _micTrackLabel = null
+    _micSawNonZeroPcm = false
     _voiceHealthLabel = ''
     _lastStatusWord = null
     _micAudible = false
