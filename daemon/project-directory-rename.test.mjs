@@ -217,7 +217,20 @@ test('directory rename carries agent cwd through wake and leaves session identit
   const parent = path.join(s.root, 'course', '_projects')
   await mkdir(parent, { recursive: true })
   const destinationDir = path.join(parent, 'agents-moved')
-  const onMoved = prepareProjectAgentDirectoryMove({ sourceDir: s.source, destinationDir, envName: 'testing', mintStore: mints, permissionLedger: ledger })
+  const projectWorldsFile = path.join(s.root, 'project-worlds.json')
+  const untouchedDir = path.join(s.root, 'untouched-world')
+  await writeFile(projectWorldsFile, JSON.stringify({
+    [s.source]: 'paper',
+    [untouchedDir]: 'untouched',
+  }, null, 2) + '\n')
+  const onMoved = prepareProjectAgentDirectoryMove({
+    sourceDir: s.source,
+    destinationDir,
+    envName: 'testing',
+    mintStore: mints,
+    permissionLedger: ledger,
+    projectWorldsFile,
+  })
   const result = await s.manager.renameDirectory('paper', undefined, { onMoved, destinationDir })
   assert.equal(mints.get('ours').launchRecipe.cwd, result.sourceDir)
   assert.equal(mints.get('ours').processState.cwd, result.sourceDir)
@@ -226,6 +239,10 @@ test('directory rename carries agent cwd through wake and leaves session identit
   assert.equal(ledger.get('fleet:ours').permissionGrant, 'app-dev')
   assert.equal(mints.get('other-environment').launchRecipe.cwd, s.source)
   assert.equal(ledger.get('fleet:other-environment').cwd, s.source)
+  assert.deepEqual(JSON.parse(await readFile(projectWorldsFile, 'utf8')), {
+    [result.sourceDir]: 'paper',
+    [untouchedDir]: 'untouched',
+  })
   let alive = false
   const wake = createDaemonWakeCore({ store: mints, processAlive: async () => alive, resumeSession: async facts => {
     assert.equal(facts.launchRecipe.cwd, result.sourceDir)
@@ -234,7 +251,14 @@ test('directory rename carries agent cwd through wake and leaves session identit
     return facts.processState
   } })
   assert.equal((await wake({ fleet_id: 'fleet:ours' })).ok, true)
-  const rollbackAgents = prepareProjectAgentDirectoryMove({ sourceDir: result.sourceDir, directoryName: 'refused-agent-move', envName: 'testing', mintStore: mints, permissionLedger: ledger })
+  const rollbackAgents = prepareProjectAgentDirectoryMove({
+    sourceDir: result.sourceDir,
+    directoryName: 'refused-agent-move',
+    envName: 'testing',
+    mintStore: mints,
+    permissionLedger: ledger,
+    projectWorldsFile,
+  })
   const originalRename = fs.renameSync
   t.mock.method(fs, 'renameSync', (from, to) => {
     if (to === s.bindingsFile) throw new Error('Binding write refused for agent rollback test')
@@ -244,5 +268,9 @@ test('directory rename carries agent cwd through wake and leaves session identit
   assert.equal(mints.get('ours').launchRecipe.cwd, result.sourceDir)
   assert.equal(mints.get('ours').processState.cwd, result.sourceDir)
   assert.equal(ledger.get('fleet:ours').cwd, result.sourceDir)
+  assert.deepEqual(JSON.parse(await readFile(projectWorldsFile, 'utf8')), {
+    [result.sourceDir]: 'paper',
+    [untouchedDir]: 'untouched',
+  })
   assert.equal(await git(result.sourceDir, 'show', 'HEAD:main.md'), '# Document')
 })

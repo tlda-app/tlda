@@ -620,6 +620,7 @@ let _sinkPrevSpan = null
 // When set, fillTextarea() calls onUpdate instead of writing to a DOM element.
 // { onUpdate(text), onSend(text)|null, onStop()|null, label } | null
 let _accumulator = null
+let _documentRecording = null
 const DOUBLE_TAP_MS = 350
 
 const _micChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('fleet-voice-mic') : null
@@ -1764,7 +1765,7 @@ function activeAgentColor() {
 // the handle underneath it may be a stale terminal that is not what you're
 // speaking into. Only mark the kind when the handle is what the label names.
 function activeTargetKind() {
-  if (_voiceDumping || _accumulator) return null
+  if (_documentRecording || _voiceDumping || _accumulator) return null
   return _activeTargetHandle?.getTargetKind?.() || null
 }
 
@@ -1800,9 +1801,9 @@ export function setVoiceTarget(textarea, targetHandle) {
   //
   // Pending interim words go into the target they were spoken into, so this runs
   // while that target, a voice note's accumulator included, still exists.
-  if (_accumulator || textarea !== _activeTextarea || sameTextareaTargetSwitch) showPendingTrickleWords()
+  if (!_documentRecording && (_accumulator || textarea !== _activeTextarea || sameTextareaTargetSwitch)) showPendingTrickleWords()
   _accumulator = null
-  if (textarea !== _activeTextarea || sameTextareaTargetSwitch || _state !== 'speech') {
+  if (!_documentRecording && (textarea !== _activeTextarea || sameTextareaTargetSwitch || _state !== 'speech')) {
     _lastVoiceRetargetTextarea = textarea || null
     _lastVoiceRetargetAt = Date.now()
   }
@@ -1815,7 +1816,7 @@ export function setVoiceTarget(textarea, targetHandle) {
       hasMic: !!_deepgramStream,
       ...(sameTextareaTargetSwitch ? { prevTargets: _activeTargetTargetsKey, nextTargets: nextTargetsKey } : {}),
     })
-    if (_backend === 'whisper-stream') flushWhisperBridge()
+    if (!_documentRecording && _backend === 'whisper-stream') flushWhisperBridge()
     if (textarea !== _activeTextarea) {
       // Remove old listeners
       if (_inputListeners && _activeTextarea) {
@@ -1825,22 +1826,24 @@ export function setVoiceTarget(textarea, targetHandle) {
         _inputListeners = null
       }
     }
-    _state = 'edit'
-    _lastUserEditAt = 0
-    advanceSpeechEpoch('retarget')
-    _left = _interim = _right = ''
-    _span = null
-    if (_backend === 'deepgram') {
-      // The bridge was told the new epoch by advanceSpeechEpoch() above.
-      resetDeepgramTextState()
-    } else if (wasRecording && _recognition) {
-      // Browser callbacks belong to the old target's epoch. Retire that
-      // recognizer so onend starts one for the new target; otherwise every
-      // subsequent result is rejected while the HUD still says mic live.
-      _editStopped = true
-      _recognition.stop()
+    if (!_documentRecording) {
+      _state = 'edit'
+      _lastUserEditAt = 0
+      advanceSpeechEpoch('retarget')
+      _left = _interim = _right = ''
+      _span = null
+      if (_backend === 'deepgram') {
+        // The bridge was told the new epoch by advanceSpeechEpoch() above.
+        resetDeepgramTextState()
+      } else if (wasRecording && _recognition) {
+        // Browser callbacks belong to the old target's epoch. Retire that
+        // recognizer so onend starts one for the new target; otherwise every
+        // subsequent result is rejected while the HUD still says mic live.
+        _editStopped = true
+        _recognition.stop()
+      }
     }
-    if (textarea && textarea !== _activeTextarea) {
+    if (!_documentRecording && textarea && textarea !== _activeTextarea) {
       const onEdit = (event) => {
         if (_filling) return
         if (
@@ -1883,7 +1886,7 @@ export function setVoiceTarget(textarea, targetHandle) {
 
 export function clearVoiceTarget(textarea) {
   if (_activeTextarea === textarea) {
-    showPendingTrickleWords({ allowDisconnectedTextarea: true })
+    if (!_documentRecording) showPendingTrickleWords({ allowDisconnectedTextarea: true })
     if (_inputListeners && _activeTextarea) {
       _activeTextarea.removeEventListener('input', _inputListeners.input)
       _activeTextarea.removeEventListener('click', _inputListeners.click)
@@ -1919,6 +1922,7 @@ export function clearVoiceTarget(textarea) {
 // sink.onStop()     recording stopped (optional).
 // sink.label        shown in the HUD, e.g. 'note'.
 export function setVoiceAccumulator(sink) {
+  if (_documentRecording) return
   const { applyEdit, label } = sink
   // If the same sink is already registered, no-op — avoids interrupting an
   // active recording session when focus re-fires (e.g. clicking within CodeMirror).
@@ -1982,11 +1986,52 @@ export function clearVoiceAccumulator(applyEdit) {
 // Mirrors enterEdit() — interrupts the current speech session so the next
 // session will snapshot the new cursor position on first result.
 export function notifyAccumulatorCursorMoved() {
+  if (_documentRecording) return
   if (!_accumulator) return
   enterEdit()
 }
 
+export function setRecordingDocumentTarget({ append, label }) {
+  if (typeof append !== 'function') throw new Error('recording document target requires append(text)')
+  if (!_documentRecording) showPendingTrickleWords()
+  if (_inputListeners && _activeTextarea) {
+    _activeTextarea.removeEventListener('input', _inputListeners.input)
+    _activeTextarea.removeEventListener('click', _inputListeners.click)
+    _activeTextarea.removeEventListener('keydown', _inputListeners.keydown, true)
+    _inputListeners = null
+  }
+  _voiceDumping = false
+  _accumulator = null
+  const target = { append, label: label || 'transcript.md' }
+  _documentRecording = target
+  _state = 'edit'
+  advanceSpeechEpoch('recording document')
+  _left = _interim = _right = ''
+  _span = null
+  if (_backend === 'deepgram') resetDeepgramTextState()
+  if (_backend === 'whisper-stream') flushWhisperBridge()
+  startRecording()
+  if (_recording) showRecordingHud()
+  emitVoiceTargetChange()
+  return {
+    stop() {
+      if (_documentRecording !== target) return
+      const pending = (_interim || postProcessTranscript(_dgTrickleWords.join(' '))).trim()
+      _dgTrickleFlush()
+      _documentRecording = null
+      _state = 'edit'
+      _left = _interim = _right = ''
+      _span = null
+      if (_backend === 'deepgram') resetDeepgramTextState()
+      if (pending) target.append(pending)
+      stopRecording()
+      emitVoiceTargetChange()
+    },
+  }
+}
+
 export function dumpVoiceTarget() {
+  if (_documentRecording) return
   enterVoiceSink()
 }
 
@@ -1994,7 +2039,7 @@ export function dumpVoiceTarget() {
 // to nowhere. Streaming to Deepgram is
 // gated on this so "recording to nowhere" / dumb mode never bills.
 function voiceHasRoute() {
-  return _recordingTranscripts.size > 0 || (!_voiceDumping && (_activeTextarea?.isConnected === true || !!_accumulator))
+  return _recordingTranscripts.size > 0 || Boolean(_documentRecording) || (!_voiceDumping && (_activeTextarea?.isConnected === true || !!_accumulator))
 }
 
 export function getVoiceRuntimeSummary(now = Date.now()) {
@@ -2074,6 +2119,7 @@ export function upstreamAction({ recording, routed, tabHidden, paused }) {
 }
 
 function targetLabel() {
+  if (_documentRecording) return _documentRecording.label
   if (_voiceDumping) return '<nowhere>'
   if (_accumulator) return _accumulator.label || 'note'
   const targets = activeSendTargets()
@@ -2439,7 +2485,17 @@ function _setupRecognition() {
     }
     _interim = postProcessTranscript(interim)
 
-    if (e.results[e.results.length - 1]?.isFinal) {
+    const lastFinal = e.results[e.results.length - 1]?.isFinal
+    if (_documentRecording) {
+      if (lastFinal) {
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          if (e.results[i].isFinal) _documentRecording.append(postProcessTranscript(e.results[i][0].transcript))
+        }
+        _left = _interim = _right = ''
+      }
+      return
+    }
+    if (lastFinal) {
       const leftTrimmed = _left.trim()
 
       // Voice-switch: "left chat"/"right chat" at end of text
@@ -2694,6 +2750,11 @@ function onWhisperMessage(event) {
 
     // Append new transcription chunk to _left — once committed, text doesn't change
     const processed = postProcessTranscript(text)
+    if (_documentRecording) {
+      _documentRecording.append(processed)
+      _left = _interim = _right = ''
+      return
+    }
     _left += (_left.length && !_left.endsWith(' ') ? ' ' : '') + processed
     _interim = ''
 
@@ -3503,7 +3564,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
         return
       }
       _state = 'speech'
-      const ta = _activeTextarea
+      const ta = _documentRecording ? null : _activeTextarea
       const partition = partitionAtCursor(ta?.value, ta?.selectionStart, ta?.selectionEnd)
       const reclaimed = reclaimVoiceInterim(partition.left, _pendingVoiceInterim)
       _pendingVoiceInterim = ''
@@ -3639,6 +3700,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
         return
       }
       _left += (_left.length && !_left.endsWith(' ') ? ' ' : '') + processed
+      if (_documentRecording) _documentRecording.append(processed)
       _dgLastFinalNorm = normalizedFinal
       _dgFinalEchoPrefixNorm = rawFinalNorm || normalizedFinal
       _dgLastFinalAt = Date.now()
@@ -3712,21 +3774,28 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
       if (_dgTrickleShown > newWords.length) _dgTrickleShown = newWords.length
       const pending = newWords.length - _dgTrickleShown
       if (pending > 0 && newWords.length > prevLen && _dgTrickleShown >= prevLen) {
-        // Spread burst over ~200ms so pace feels even (min 30ms, max 90ms per word)
-        _dgTrickleDelay = Math.max(30, Math.min(90, Math.round(200 / pending)))
-        // Show first new word immediately for responsiveness
-        _dgTrickleShown++
-        _interim = postProcessTranscript(newWords.slice(0, _dgTrickleShown).join(' '))
-        const display = _left + (_interim ? ' ' + _interim : '') + _right
-        fillTextarea(display)
-        if (_dgTrickleShown < newWords.length && !_dgTrickleTimer) {
-          _dgTrickleEpoch = _speechEpoch
-          scheduleDgTrickle(_speechEpoch)
+        if (_documentRecording) {
+          _dgTrickleShown = newWords.length
+          _interim = postProcessTranscript(newWords.join(' '))
+        } else {
+          // Spread burst over ~200ms so pace feels even (min 30ms, max 90ms per word)
+          _dgTrickleDelay = Math.max(30, Math.min(90, Math.round(200 / pending)))
+          // Show first new word immediately for responsiveness
+          _dgTrickleShown++
+          _interim = postProcessTranscript(newWords.slice(0, _dgTrickleShown).join(' '))
+          const display = _left + (_interim ? ' ' + _interim : '') + _right
+          fillTextarea(display)
+          if (_dgTrickleShown < newWords.length && !_dgTrickleTimer) {
+            _dgTrickleEpoch = _speechEpoch
+            scheduleDgTrickle(_speechEpoch)
+          }
         }
       } else {
         _interim = postProcessTranscript(newWords.slice(0, _dgTrickleShown).join(' '))
       }
     }
+
+    if (_documentRecording) return
 
     const leftTrimmed = (_left + (_deepgramInterim ? ' ' + postProcessTranscript(_deepgramInterim) : '')).trim()
 
@@ -4241,6 +4310,7 @@ function stopDeepgramMic() {
 // next message. Resets text buffers and handles recognition restart.
 // One function, called from all send paths — no parallel implementations.
 function afterSend(submittedTextOverride) {
+  if (_documentRecording) return
   const submittedText = submittedTextOverride ?? currentSubmittedVoiceText()
   advanceSpeechEpoch('send')
   closeVoiceSpanBoundary('message-send', submittedText)
@@ -4284,6 +4354,7 @@ export function completeMessageSend(submittedText) {
 // the composer so a carried result can contribute only genuinely new words on
 // the blank line instead of repainting the preceding line.
 export function completeVoiceLineBreak(composerText) {
+  if (_documentRecording) return
   if (_backend !== 'deepgram' || _state !== 'speech') return
   closeVoiceSpanBoundary('line-break', composerText)
   resetDeepgramTextState({ ignoreUntilUtteranceEnd: true, submittedText: composerText })
@@ -4577,6 +4648,7 @@ async function hardResetVoice({ keepDeepgramMic = false } = {}) {
 }
 
 function sendCurrentText() {
+  if (_documentRecording) return
   const ta = _activeTextarea
   if (!ta) {
     showHud('no chat focused', '#c8956a')
@@ -4844,7 +4916,7 @@ export function isRecording() { return _recording }
 export function getActiveVoiceTextarea() { return _activeTextarea }
 export function isVoiceAccumulatorActive() { return Boolean(_accumulator) }
 export function hasActiveVoiceTarget() {
-  return Boolean((_activeTextarea && _activeTextarea.isConnected !== false) || _accumulator || _voiceDumping)
+  return Boolean(_documentRecording || (_activeTextarea && _activeTextarea.isConnected !== false) || _accumulator || _voiceDumping)
 }
 export function getTranscript() {
   if (_accumulator) return _left + _interim
@@ -4927,6 +4999,7 @@ export const __test = {
     _activeTargetTargetsKey = ''
     _activeTargetHasTargetsKey = false
     _accumulator = null
+    _documentRecording = null
     _voiceDumping = false
     _speechEpoch = 0
     _lastUserEditAt = 0
@@ -5019,6 +5092,7 @@ export async function setBackend(be) {
 }
 /** @param {string | null | undefined} submittedText */
 export function resetTranscript(submittedText = undefined) {
+  if (_documentRecording) return
   _state = 'edit'
   advanceSpeechEpoch('reset transcript')
   _left = _interim = _right = ''

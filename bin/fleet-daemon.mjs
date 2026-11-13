@@ -1120,15 +1120,23 @@ async function rpcRenameProjectDirectory({ project, directoryName, destinationDi
   const current = sourceSync.getSourceDir(project)
   const binding = sourceSync.bindingRecords().find(item => item.project === project)
   if (!current || current !== expectedSourceDir || binding?.bindingId !== bindingId) {
-    throw new Error(`${project}: checkout binding changed (expected ${expectedSourceDir}, current ${current || 'unbound'}); reopen project settings before renaming`)
+    throw new Error(`${project}: checkout binding changed (expected ${expectedSourceDir}, current ${current || 'unbound'}, bindingId ${binding?.bindingId || 'none'}); read GET /api/projects/${encodeURIComponent(project)}/directory or retry \`tlda project rename ${project} --dir ...\` with the current binding`)
   }
-  const onMoved = prepareProjectAgentDirectoryMove({ sourceDir: current, directoryName, destinationDir, envName: ACTIVE_ENV, mintStore, permissionLedger })
+  const onMoved = prepareProjectAgentDirectoryMove({
+    sourceDir: current,
+    directoryName,
+    destinationDir,
+    envName: ACTIVE_ENV,
+    mintStore,
+    permissionLedger,
+    projectWorldsFile: PROJECT_WORLDS_FILE,
+  })
   const result = await sourceSync.renameDirectory(project, directoryName, { onMoved, destinationDir })
   try {
     const registration = await sendMsgWithReply({ type: 'source-bindings-set', source_bindings: sourceSync.bindingRecords() })
     if (!registration?.ok) throw new Error('server did not confirm the updated binding')
   } catch (error) {
-    throw new Error(`${project}: directory is now ${result.sourceDir} and its local binding and watcher were updated, but server registration failed: ${error.message}. Reopen project settings to read the current directory before another rename.`)
+    throw new Error(`${project}: directory is now ${result.sourceDir} and its local binding and watcher were updated, but server registration failed: ${error.message}. Read GET /api/projects/${encodeURIComponent(project)}/directory before another rename.`)
   }
   return result
 }

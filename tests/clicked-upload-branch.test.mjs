@@ -287,6 +287,55 @@ test('filed chat ranges open beside compiled documents', { concurrency: 2 }, asy
   })))
 })
 
+test('accepted branch markdown (such as a voice recording transcript) files into documentRoots and serves as a project document', { concurrency: 2 }, async t => {
+  await Promise.all([
+    ['qmd', 'main.qmd', '# Existing deck\n'],
+    ['svg', 'main.tex', '\\documentclass{article}\\begin{document}Existing paper\\end{document}\n'],
+  ].map(([format, mainFile, source]) => t.test(`accepted transcript in ${format}`, async t => {
+    const { readProject } = await import('../server/lib/project-store.mjs')
+    const { liveMarkdownColumnForPage } = await import('../server/lib/historical-markdown.mjs')
+    const name = `filed-transcript-${format}`
+    const originalRoots = [{ path: mainFile, format }]
+    createProject({ name, mainFile, format, documentRoots: originalRoots })
+    writeFileSync(join(projectsDir, name, 'source', mainFile), source)
+    const { app, calls } = stubApp()
+    const content = '# Transcript\n\nVoice recording saved into the project.\n'
+    const submitted = await app.locals.sourceRoomDaemon.submitFiles(name, {
+      files: [{ path: 'transcript.md', content, encoding: 'utf8' }],
+      expectedRevision: null,
+    })
+    assert.equal(submitted.status, 200)
+    assert.equal(submitted.body?.ok, true)
+
+    const server = await new Promise(resolve => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s))
+    })
+    t.after(() => { server.closeAllConnections(); server.close() })
+
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/projects/${name}/parts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourcePath: 'transcript.md', title: 'transcript.md' }),
+    })
+    const filed = await response.json()
+    assert.equal(response.status, 200, JSON.stringify(filed))
+    assert.equal(filed.live, true)
+    assert.equal(filed.kind, 'project-document')
+    assert.equal(filed.projectPath, 'transcript.md')
+    assert.equal(filed.outputFile, 'transcript.html')
+    assert.equal(filed.branchAdd.added, false)
+    assert.equal(filed.branchAdd.revision, submitted.body.revision)
+
+    const project = await readProject(name)
+    assert.deepEqual(project.documentRoots, [...originalRoots, { path: 'transcript.md', format: 'markdown' }])
+    const column = await liveMarkdownColumnForPage(name, project, 'transcript.html')
+    assert.equal(column?.sourceFile, 'transcript.md')
+    assert.equal(column?.sourceRoot, join(projectsDir, name, 'source'))
+    // Declaring an already-accepted branch markdown file does not re-submit bytes.
+    assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 1)
+  })))
+})
+
 test.after(async () => {
   await closeProjectStore()
   rmSync(root, { recursive: true, force: true })

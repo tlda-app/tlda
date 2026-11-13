@@ -1,7 +1,13 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { DATABASE_HTTP } from '../activeConfig'
 import { searchFleet, sendMessage } from '../fleet-data-adapter'
 import { chatTranscriptMarkdown, readChatRange } from '../fleet/chat-transcript.mjs'
+import {
+  getProjectTranscriptRecording,
+  startProjectTranscriptRecording,
+  stopProjectTranscriptRecording,
+  subscribeProjectTranscriptRecording,
+} from '../recording/transcriptDocument'
 
 const localTime = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
 
@@ -13,7 +19,35 @@ export function ChatToFile({ recipients, project }: { recipients: string[]; proj
   const [since, setSince] = useState(() => localTime(new Date(Date.now() - 3600000)))
   const [until, setUntil] = useState(() => localTime(new Date()))
   const [file, setFile] = useState('chat.md')
+  const [recordFile, setRecordFile] = useState(() => getProjectTranscriptRecording(project)?.file || 'transcript.md')
+  const [recording, setRecording] = useState(() => Boolean(getProjectTranscriptRecording(project)))
   const [status, setStatus] = useState('')
+  useEffect(() => {
+    const sync = () => {
+      const active = getProjectTranscriptRecording(project)
+      setRecording(Boolean(active))
+      if (active) setRecordFile(active.file)
+    }
+    sync()
+    return subscribeProjectTranscriptRecording(sync)
+  }, [project])
+  const toggleRecordingFile = async () => {
+    if (!project) return
+    try {
+      if (recording) {
+        const stoppedFile = await stopProjectTranscriptRecording(project)
+        setStatus(`Stopped recording ${stoppedFile || recordFile}`)
+        return
+      }
+      setStatus(`Starting ${recordFile}…`)
+      const session = await startProjectTranscriptRecording(project, recordFile)
+      setRecordFile(session.file)
+      setStatus(`Recording voice to ${session.file}`)
+    } catch (error) {
+      setRecording(Boolean(getProjectTranscriptRecording(project)))
+      setStatus(error instanceof Error ? error.message : String(error))
+    }
+  }
   const save = async () => {
     try {
       if (!/^[^.][^\\]*\.md$/i.test(file)) throw new Error('Use a Markdown filename, such as chat.md')
@@ -63,6 +97,10 @@ export function ChatToFile({ recipients, project }: { recipients: string[]; proj
     <input aria-label="Until" type="datetime-local" step="1" value={until} onChange={e => setUntil(e.target.value)} />
     <input aria-label="Filename" value={file} onChange={e => setFile(e.target.value)} />
     <button type="button" disabled={!recipients.length && !project} onClick={save}>Save and share</button>
+    {project && <>
+      <input aria-label="Recording filename" disabled={recording} value={recordFile} onChange={e => setRecordFile(e.target.value)} />
+      <button type="button" onClick={toggleRecordingFile}>{recording ? 'Stop recording' : 'Record to file'}</button>
+    </>}
     {status && <span role="status">{status}</span>}
   </details>
 }

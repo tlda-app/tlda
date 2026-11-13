@@ -146,3 +146,123 @@ test('switching from one chat to another puts every pending interim word in the 
     __test.setRecording(false)
   }
 })
+
+test('recording to a document keeps speech through focus changes and chat sends, including the word send', async () => {
+  installBrowserGlobals()
+  globalThis.WebSocket = InertSocket
+  const voice = await import('../src/voice.mjs')
+  const { __test, completeMessageSend, setRecordingDocumentTarget, setVoiceAccumulator, setVoiceTarget } = voice
+  try {
+    __test.resetForVoiceTest()
+    __test.forceDeepgram()
+    const recorded = []
+    const first = document.createElement('textarea')
+    const second = document.createElement('textarea')
+    document.body.append(first, second)
+    setVoiceTarget(first, chatHandle)
+
+    const session = setRecordingDocumentTarget({
+      label: 'transcript.md',
+      append: (text) => recorded.push(text),
+    })
+    assert.equal(__test.state().targetLabel, 'transcript.md')
+
+    const epoch = __test.state().speechEpoch
+    __test.deepgramMessage({ type: 'transcript', epoch, text: 'Click the send button', is_final: true, speech_final: true })
+    setVoiceTarget(second, chatHandle)
+    const note = noteSink()
+    setVoiceAccumulator(note.accumulator)
+    completeMessageSend('typed chat message')
+    __test.deepgramMessage({ type: 'transcript', epoch, text: 'after moving focus', is_final: true, speech_final: true })
+    __test.deepgramMessage({ type: 'transcript', epoch, text: 'final pending words', is_final: false })
+    session.stop()
+
+    assert.deepEqual(recorded, ['Click the send button', 'after moving focus', 'final pending words'])
+    assert.equal(first.value, '')
+    assert.equal(second.value, '')
+    assert.equal(note.text, '')
+  } finally {
+    __test.setRecording(false)
+  }
+})
+
+test('createTranscriptDocument saves the transcript into project documentRoots and refuses overwrite unless reuse is set', async () => {
+  installBrowserGlobals()
+  const requests = []
+  let files = []
+  globalThis.fetch = async (url, init = {}) => {
+    const parsed = new URL(String(url), 'https://example.test')
+    const method = (init.method || 'GET').toUpperCase()
+    const body = init.body ? JSON.parse(String(init.body)) : null
+    requests.push({ method, pathname: parsed.pathname, body })
+    if (method === 'GET' && parsed.pathname === '/api/projects/demo/source-files') {
+      return {
+        ok: true,
+        json: async () => ({ sourceRevision: 'rev-1', files: [...files] }),
+      }
+    }
+    if (method === 'POST' && parsed.pathname === '/api/projects/demo/source-room/files') {
+      for (const entry of body.files || []) {
+        files.push({ path: entry.path, content: entry.content })
+      }
+      return {
+        ok: true,
+        json: async () => ({ ok: true, revision: 'rev-2' }),
+      }
+    }
+    if (method === 'GET' && parsed.pathname === '/source/demo/transcript.md') {
+      return {
+        ok: true,
+        headers: { get: (h) => (h === 'X-TLDA-Source-Revision' ? 'rev-2' : null) },
+        text: async () => files.find((f) => f.path === 'transcript.md')?.content || '',
+      }
+    }
+    if (method === 'POST' && parsed.pathname === '/api/projects/demo/parts') {
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          kind: 'project-document',
+          live: true,
+          project: 'demo',
+          projectPath: body.sourcePath,
+          outputFile: 'transcript.html',
+        }),
+      }
+    }
+    throw new Error(`Unexpected fetch: ${method} ${parsed.pathname}`)
+  }
+
+  const { createTranscriptDocument } = await import('../src/recording/transcriptDocument.ts')
+  const created = await createTranscriptDocument('demo', 'transcript', '# Lecture Notes\n')
+  assert.equal(created, 'transcript.md')
+  assert.deepEqual(
+    requests.map((r) => `${r.method} ${r.pathname}`),
+    [
+      'GET /api/projects/demo/source-files',
+      'POST /api/projects/demo/source-room/files',
+      'GET /source/demo/transcript.md',
+      'POST /api/projects/demo/parts',
+    ],
+  )
+  assert.equal(requests[1].body.expectedRevision, 'rev-1')
+  assert.deepEqual(requests[3].body, { sourcePath: 'transcript.md', title: 'transcript.md' })
+
+  await assert.rejects(
+    () => createTranscriptDocument('demo', 'transcript.md', '# Overwrite attempt\n', false),
+    /transcript\.md already exists\. Choose another filename\./,
+  )
+  assert.equal(files[0].content, '# Lecture Notes\n')
+
+  requests.length = 0
+  const reused = await createTranscriptDocument('demo', 'transcript.md', '# Ignored on reuse\n', true)
+  assert.equal(reused, 'transcript.md')
+  assert.deepEqual(
+    requests.map((r) => `${r.method} ${r.pathname}`),
+    [
+      'GET /api/projects/demo/source-files',
+      'POST /api/projects/demo/parts',
+    ],
+  )
+  assert.equal(files[0].content, '# Lecture Notes\n')
+})

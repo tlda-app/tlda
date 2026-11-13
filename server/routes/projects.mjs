@@ -747,6 +747,23 @@ async function submitClickedProjectFile(req, name, sourcePath) {
   return { path: adopted.path, staged: !adopted.wasTracked, revision: submission.revision }
 }
 
+// A Markdown file already committed in the project's accepted source revision
+// (such as a voice recording transcript created through /source-room/files)
+// is filed into the project by declaring it in documentRoots on that revision.
+async function findAcceptedBranchMarkdown(name, sourcePath) {
+  const relative = typeof sourcePath === 'string' ? sourcePath.trim().replace(/^\.\/+/, '') : ''
+  if (!relative || relative.startsWith('/') || relative.startsWith('.') || relative.includes('..') || !/\.(md|markdown)$/i.test(relative)) {
+    return null
+  }
+  const lifecycle = await sourceLifecycleStore(name)
+  const git = await lifecycle.gitRepository()
+  const revision = (await git.head(name)) || null
+  if (!revision) return null
+  const manifest = await git.readManifest(revision)
+  if (!manifest.some(entry => entry.path === relative)) return null
+  return { projectPath: relative, added: false, revision }
+}
+
 // An attachment's stored upload name is its stable identity in the destination
 // branch. Reopening it uses the edited branch file, not the original upload.
 async function addClickedAttachment(req, name, body) {
@@ -852,11 +869,13 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
     // Once the checkout identifies the file, a failed submission is an error;
     // falling back to the upload would silently replace the reader's source.
     const local = await submitClickedProjectFile(req, name, req.body?.sourcePath)
-    const attachment = local ? null : await addClickedAttachment(req, name, req.body)
-    const projectPath = local?.path || attachment.projectPath
-    if (attachment) {
-      // The filed upload is a project document. Declare it through the same
-      // metadata writer before the reader looks within the declared closure.
+    const branchFile = local || req.body?.sourceUrl ? null : await findAcceptedBranchMarkdown(name, req.body?.sourcePath)
+    const attachment = local || branchFile ? null : await addClickedAttachment(req, name, req.body)
+    const filed = branchFile || attachment
+    const projectPath = local?.path || filed.projectPath
+    if (filed) {
+      // The filed upload or accepted branch markdown is a project document. Declare it
+      // through the same metadata writer before the reader looks within the declared closure.
       await serializeProjectStoreOperation(name, async () => {
         const project = await readProject(name)
         if (!project) throw new Error(`Project ${name} disappeared while filing ${projectPath}`)
@@ -868,7 +887,7 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
       })
     }
     const outputFile = markdownColumnFileForSource(projectPath)
-    await waitForServedDocument(name, projectPath, outputFile, local?.revision || attachment?.revision)
+    await waitForServedDocument(name, projectPath, outputFile, local?.revision || filed?.revision)
     emitGlobalEvent('project-changed', { name })
     const result = liveDocumentForBranchPath({
       project: name,
@@ -876,7 +895,7 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
       title: req.body?.title,
       provenance: req.body?.provenance,
     })
-    res.json({ ok: true, ...result, adoption: local, branchAdd: attachment, outputFile })
+    res.json({ ok: true, ...result, adoption: local, branchAdd: filed, outputFile })
   } catch (error) {
     res.status(error.status || 500).json({ ok: false, error: error?.message || String(error) })
   }
@@ -1058,9 +1077,11 @@ router.patch('/:name/directory', requireOperatorWrite, async (req, res) => {
     if (!await readProject(req.params.name)) return res.status(404).json({ error: 'Project not found' })
     const send = req.app?.locals?.sendProjectSourceDaemon
     if (!send) return res.status(503).json({ error: 'Project source daemon routing is not configured' })
-    res.json({ ok: true, ...await send(req.params.name, 'project-source-rename-directory', {
+    const renamed = await send(req.params.name, 'project-source-rename-directory', {
       ...(destinationDir === null ? { directoryName } : { destinationDir }), expectedSourceDir, bindingId,
-    }) })
+    })
+    emitGlobalEvent('project-changed', { name: req.params.name })
+    res.json({ ok: true, ...renamed })
   } catch (error) { res.status(409).json({ error: error.message }) }
 })
 
@@ -1196,6 +1217,7 @@ router.patch('/:name/title', requireOperatorWrite, async (req, res) => {
   try {
     const project = await updateProject(req.params.name, { title, titleEdited: true })
     if (!project) return res.status(404).json({ error: `Project ${req.params.name} not found` })
+    emitGlobalEvent('project-changed', { name: req.params.name })
     res.json({ ok: true, title: project.title })
   } catch (e) {
     res.status(404).json({ error: e.message })

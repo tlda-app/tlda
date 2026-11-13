@@ -4905,7 +4905,7 @@ async function cmdMoveProject() {
 async function cmdRenameProject() {
   const name = getPositional(0) || await inferProjectName()
   const dirFlag = getFlag('dir')
-  const titleFlag = getFlag('title') ?? (!dirFlag ? getPositional(1) : null)
+  const titleFlag = getFlag('title') ?? getPositional(1)
   if (!name || (!titleFlag && !dirFlag)) {
     console.error('Usage: tlda project rename <project> [--title "Title"] [--dir <name-or-path>]')
     process.exit(1)

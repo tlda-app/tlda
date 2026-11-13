@@ -3,7 +3,15 @@ import path from 'node:path'
 
 // Capture paths before the move, while aliases still resolve. Only current
 // working directories change: session identity, transcript paths and grants stay.
-export function prepareProjectAgentDirectoryMove({ sourceDir, directoryName, destinationDir = null, envName, mintStore, permissionLedger }) {
+export function prepareProjectAgentDirectoryMove({
+  sourceDir,
+  directoryName,
+  destinationDir = null,
+  envName,
+  mintStore,
+  permissionLedger,
+  projectWorldsFile = null,
+}) {
   const from = fs.realpathSync(sourceDir)
   const to = destinationDir === null ? path.join(path.dirname(from), directoryName) : path.resolve(destinationDir)
   const relocated = cwd => {
@@ -15,6 +23,30 @@ export function prepareProjectAgentDirectoryMove({ sourceDir, directoryName, des
       ? undefined : path.join(to, relative)
   }
   const changes = []
+  if (projectWorldsFile && fs.existsSync(projectWorldsFile)) {
+    const raw = fs.readFileSync(projectWorldsFile, 'utf8')
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      let movedWorld = false
+      const nextWorlds = {}
+      for (const [dir, world] of Object.entries(parsed)) {
+        const nextDir = relocated(dir)
+        if (nextDir !== undefined && nextDir !== dir) {
+          nextWorlds[nextDir] = world
+          movedWorld = true
+        } else {
+          nextWorlds[dir] = world
+        }
+      }
+      if (movedWorld) {
+        changes.push({
+          label: `project worlds ${projectWorldsFile}`,
+          apply: () => fs.writeFileSync(projectWorldsFile, `${JSON.stringify(nextWorlds, null, 2)}\n`),
+          restore: () => fs.writeFileSync(projectWorldsFile, raw),
+        })
+      }
+    }
+  }
   for (const facts of mintStore.list()) {
     if (facts.envName !== envName) continue
     const launchCwd = relocated(facts.launchRecipe?.cwd)
