@@ -28,6 +28,9 @@ equal(formatFleetAgentModel('muse-spark-1.3-contributor', catalog), 'muse', 'id 
 
 // Unmatched strings keep the existing fallback (no catalog, unknown model).
 equal(formatFleetAgentModel('muse-meta'), 'muse', 'retired alias resolves without a catalog')
+equal(formatFleetAgentModel('gemini-4-carbon'), 'carbon', 'raw gemini-4-carbon resolves to carbon without a catalog')
+equal(formatFleetAgentModel('gemini-4-argon'), 'argon', 'raw gemini-4-argon resolves to argon without a catalog')
+equal(formatFleetAgentModel('gemini-4-hydrogen'), 'hydrogen', 'raw gemini-4-hydrogen resolves to hydrogen without a catalog')
 equal(formatFleetAgentModel('opus'), 'opus', 'live alias without a catalog')
 equal(formatFleetAgentModel('claude-opus-5-x', catalog), 'opus5x', 'unknown keeps mangled fallback')
 

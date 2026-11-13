@@ -97,6 +97,7 @@ import { listModels as listSpawnModels, resolveModelSpec } from '../agent-launch
 import { readDaemonConfig, readDaemonConfigForCwd, withDaemonModelAliases } from '../agent-launch/permission-ledger.mjs'
 import { DEFAULT_SUBSCRIPTION_QUERY, DEFAULT_SUBSCRIPTION_POLICY, MINT_SLOTS } from '../shared/subscriptions.mjs'
 import { labelsForAgent, parseFilter, parseMessageFilter, evalExpr } from '../shared/fleet-labels.mjs'
+import { matchesModelSelector } from '../shared/model-alias-history.mjs'
 import { agentNodesInMessageFilter } from './lib/message-filter-sql.mjs'
 import { parseAgentSelector as parseUnifiedAgentSelector } from '../shared/unified-filter-grammar.mjs'
 import { daemonHelloDecision } from '../shared/daemon-identity.mjs'
@@ -9422,7 +9423,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           case 'model': {
             const author = rowFrom(row) || row.agentId || null
             const current = await currentModelOf(author)
-            return !!current && String(current).toLowerCase() === String(node.v || '').toLowerCase()
+            return matchesModelSelector(current, node.v)
           }
           // The id we hand out is the event id. A session row carries an id of
           // its own that nothing prints and nobody can reference, so `id:` is

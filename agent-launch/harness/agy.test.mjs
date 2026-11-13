@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { AGY_STANDBY_MARKER, AGY_WAKE_LOGIN_TEXT, agyAgentKickoffTag, buildCmd as nativeBuildCmd, ensureAgyProjectTrusted, kickoffPrompt, resolveLiveSessionIdentity, resolveModelSelection, resumeId, standbyKickoffPrompt } from './agy.mjs'
+import { resolveModelSpec } from '../models.mjs'
 import { extractAgyOwnerEvidenceFromText } from '../../agent-runtime/agy-session-identity.mjs'
 import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
 import { injectAgyPrompt, rendezvousAgyKickoff } from '../tmux.mjs'
@@ -37,6 +38,10 @@ function config() {
 test('model selection uses the daemon schema and enforces harness ownership', () => {
   assert.equal(resolveModelSelection('agy', { config: config() }).model, AGY_MODEL)
   assert.throws(() => resolveModelSelection('missing', { config: config() }), /unknown daemon model/)
+  assert.throws(
+    () => resolveModelSpec('gemini', { config: config() }),
+    /model "gemini" names the Gemini model set \(carbon, argon, hydrogen\); specify carbon, argon, or hydrogen/,
+  )
   const other = config()
   other.modelSpecs.agy.harness = 'codex'
   assert.throws(() => resolveModelSelection('agy', { config: other }), /not "agy"/)
@@ -79,7 +84,12 @@ test('the standby kickoff wraps the shared contract without forking it', () => {
 test('build passes bare family ids so effort keys select real variants', () => {
   // agy rejects a suffixed --model that conflicts with --effort; aliases use
   // bare family ids with the flag selecting the variant.
-  for (const [model, efforts] of [['gemini-4-argon', ['low', 'medium', 'high']], ['gemini-3.8-flash', ['low', 'medium', 'high']]]) {
+  for (const [model, efforts] of [
+    ['gemini-4-argon', ['low', 'medium', 'high']],
+    ['gemini-4-carbon', ['low', 'medium', 'high']],
+    ['gemini-4-hydrogen', ['low', 'medium', 'high', 'xhigh']],
+    ['gemini-3.8-flash', ['low', 'medium', 'high']],
+  ]) {
     for (const effort of efforts) {
       const cmd = buildCmd({ model, cwd: tmpdir(), effort })
       assert.ok(cmd.includes(`--model '${model}'`))

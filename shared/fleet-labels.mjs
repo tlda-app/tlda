@@ -79,6 +79,7 @@ export function labelsForAgent(agent) {
  */
 
 import { RUNTIME_KIND, runtimeStatusForAgent } from './fleet-runtime-status.mjs'
+import { expandModelSelector } from './model-alias-history.mjs'
 import { desugarMessageFilter, parseUnifiedFilter } from './unified-filter-grammar.mjs'
 
 /**
@@ -127,8 +128,8 @@ export function evalExpr(ast, labels) {
       // `model:` parses to its own node rather than to the `model:X` literal
       // it used to be, so the membership test is spelled out: a label set
       // carrying `model:<present value>` (see fleetTableLabelsForAgent)
-      // matches exactly that value, and one without it matches nothing.
-      case 'model': return has(`model:${n.v}`)
+      // matches the selector or any alias/family member it expands to.
+      case 'model': return expandModelSelector(n.v).some(m => has(`model:${m}`))
       case 'not': return !ev(n.x)
       case 'and': return ev(n.l) && ev(n.r)
       case 'or': return ev(n.l) || ev(n.r)

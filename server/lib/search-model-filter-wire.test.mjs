@@ -73,6 +73,10 @@ function insertSessionEntry(store, { agentId, timestamp, text }) {
 async function seedModels(store) {
   await store.upsertAgent({ id: 'fleet:musewriter', friendly_name: 'musewriter', registered_at: '2026-09-20T00:00:00.000Z', metadata: { model: 'muse' } })
   await store.upsertAgent({ id: 'fleet:opuswriter', friendly_name: 'opuswriter', registered_at: '2026-09-20T00:00:00.000Z', metadata: { model: 'opus' } })
+  await store.upsertAgent({ id: 'fleet:carbonwriter', friendly_name: 'carbonwriter', registered_at: '2026-09-20T00:00:00.000Z', metadata: { model: 'carbon' } })
+  await store.upsertAgent({ id: 'fleet:argonwriter', friendly_name: 'argonwriter', registered_at: '2026-09-20T00:00:00.000Z', metadata: { model: 'argon' } })
+  await store.upsertAgent({ id: 'fleet:hydrogenwriter', friendly_name: 'hydrogenwriter', registered_at: '2026-09-20T00:00:00.000Z', metadata: { model: 'hydrogen' } })
+  await store.upsertAgent({ id: 'fleet:flashwriter', friendly_name: 'flashwriter', registered_at: '2026-09-20T00:00:00.000Z', metadata: { model: 'gemini-flash' } })
   await store.upsertAgent({ id: 'fleet:reader', friendly_name: 'reader', registered_at: '2026-09-20T00:00:00.000Z', metadata: { model: 'muse' } })
   // Each upsert above also writes a `register` event from the agent to
   // itself. Those are seed scaffolding, not fixture data — and they would
@@ -82,6 +86,10 @@ async function seedModels(store) {
   insertEvent(store, { timestamp: '2026-09-21T01:00:00.000Z', from: 'fleet:musewriter', to: 'fleet:reader', text: 'written on muse' })
   insertEvent(store, { timestamp: '2026-09-21T02:00:00.000Z', from: 'fleet:opuswriter', to: 'fleet:reader', text: 'written on opus' })
   insertEvent(store, { timestamp: '2026-09-21T03:00:00.000Z', from: 'fleet:opuswriter', to: 'fleet:musewriter', text: 'opus to muse' })
+  insertEvent(store, { timestamp: '2026-09-21T03:10:00.000Z', from: 'fleet:carbonwriter', to: 'fleet:reader', text: 'written on carbon' })
+  insertEvent(store, { timestamp: '2026-09-21T03:20:00.000Z', from: 'fleet:argonwriter', to: 'fleet:reader', text: 'written on argon' })
+  insertEvent(store, { timestamp: '2026-09-21T03:30:00.000Z', from: 'fleet:hydrogenwriter', to: 'fleet:reader', text: 'written on hydrogen' })
+  insertEvent(store, { timestamp: '2026-09-21T03:40:00.000Z', from: 'fleet:flashwriter', to: 'fleet:reader', text: 'written on flash' })
   insertSessionEntry(store, { agentId: 'fleet:musewriter', timestamp: '2026-09-21T04:00:00.000Z', text: 'muse session work' })
   insertSessionEntry(store, { agentId: 'fleet:opuswriter', timestamp: '2026-09-21T05:00:00.000Z', text: 'opus session work' })
 }
@@ -206,5 +214,15 @@ test('a session row matches by its owner, which is its author', async () => {
       filterExpression: 'model:muse',
     })
     assert.deepEqual(textsOf(result), ['muse session work', 'written on muse'])
+  })
+})
+
+test('`model:gemini` over the wire matches carbon, argon, and hydrogen senders and excludes gemini-flash', async () => {
+  await withServer(async ws => {
+    const result = await request(ws, 'm9', 'fleet-search', {
+      ...EVENT_PAGE,
+      filterExpression: expressionOf('model:gemini'),
+    })
+    assert.deepEqual(textsOf(result), ['written on argon', 'written on carbon', 'written on hydrogen'])
   })
 })
