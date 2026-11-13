@@ -89,7 +89,7 @@ import { isTerminalAvailableForAgent, visibleChatEvents } from '../fleet/fleet-c
 import type { Suggestion } from '../fleet-data-adapter'
 import { dropPillOnTarget, chatInsertBus, filterDropPreview, chipContentStore } from './FleetPillShape'
 import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
-import { agentDisplayLabel, agentExactName, createFleetShape, isFleetShapeForOwnerKey, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
+import { agentDisplayLabel, agentExactName, consumePendingVoiceClaim, createFleetShape, isFleetShapeForOwnerKey, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { usePillDrag, type FleetPillDropData } from './FleetAgentsShape'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
 import { ChatToFile } from './ChatToFile'
@@ -110,7 +110,7 @@ import { log } from '../logger'
 import { allowNativeLinkContextMenu } from '../nativeLinkContextMenu'
 
 // What the chat root keeps away from the canvas on pointerdown (see the root).
-const CHAT_CONTROL_SELECTOR = 'button, a[href], select, [role="button"]'
+const CHAT_CONTROL_SELECTOR = 'button, a[href], select, [role="button"], textarea, input, [contenteditable="true"], .fleet-chat-input-area'
 import { linkifyDocRefs, linkifyArrowRefs, linkifyAtRefs, linkifyLabelRefs, linkifyRefCommands, buildRefResolver, refToCanvas, type DocRef, type ResolvedRef, type LabelRegionInfo, type TheoremMapEntry } from '../docLinks'
 import { prettyFoldKey } from './fleet-chat-fold-key.mjs'
 import { fetchProofInfo, fetchTheoremMap } from '../docInfoCache'
@@ -985,6 +985,7 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
                 voiceKind="terminal"
                 submitViaVoiceFinal={false}
                 clearVoiceOnBlur
+                claimVoiceOnMount={pinned}
                 style={{
                   width: '100%',
                   background: 'transparent',
@@ -3755,8 +3756,9 @@ function FleetChatInner({ shape }: { shape: any }) {
   const { w, h, filter, trafficMode = 'normal' } = shape.props as { w: number; h: number; filter: [string, string][][]; trafficMode?: ChatTrafficMode }
   const quietDmTraffic = quietTrafficSuppressesActivity(filter, trafficMode)
   void useValue('editing', () => editor.getEditingShapeId() === shape.id, [editor, shape.id])
-  const penActive = useValue('pen-active', () => editor.getCurrentToolId() === 'draw', [editor])
   const highlighterActive = useValue('highlighter-active', () => editor.getCurrentToolId() === 'highlight', [editor])
+  const [claimVoiceOnMount] = useState(() => consumePendingVoiceClaim(String(shape.id)))
+  const pendingFilterVoiceClaimRef = useRef(false)
   const [filterOpen, setFilterOpen] = useState(false)
   const [filterOpenByPill, setFilterOpenByPill] = useState(false)
   const { startDrag: startUnreadRailDrag } = usePillDrag()
@@ -6721,6 +6723,7 @@ function FleetChatInner({ shape }: { shape: any }) {
   )
   const selectComposerTrafficMode = useCallback((nextMode: ComposerTrafficFilterMode) => {
     if (!composerAgentLabel) return
+    pendingFilterVoiceClaimRef.current = true
     editor.updateShape({
       id: shape.id,
       type: shape.type,
@@ -8100,8 +8103,13 @@ function FleetChatInner({ shape }: { shape: any }) {
     const filterHandler = (e: Event) => {
       const { chatId } = (e as CustomEvent).detail
       if (chatId !== shape.id) return
+      pendingFilterVoiceClaimRef.current = true
       setFilterOpen(false)
       setFilterOpenByPill(false)
+      const ta = inputRef.current as HTMLTextAreaElement | null
+      if (ta) {
+        setVoiceTarget(ta, composerVoiceTargetSnapshotRef.current?.() ?? undefined)
+      }
     }
     chatInsertBus.addEventListener('insert', handler)
     chatInsertBus.addEventListener('filter-applied', filterHandler)
@@ -8110,6 +8118,22 @@ function FleetChatInner({ shape }: { shape: any }) {
       chatInsertBus.removeEventListener('filter-applied', filterHandler)
     }
   }, [shape.id])
+
+  const prevFilterVoiceStateRef = useRef({ filterKey, filterOpen })
+  useEffect(() => {
+    const prev = prevFilterVoiceStateRef.current
+    const filterEditedWhileOpen = (prev.filterOpen || filterOpen) && prev.filterKey !== filterKey
+    const filterOverlayClosed = prev.filterOpen && !filterOpen && !filterOpenByPill
+    prevFilterVoiceStateRef.current = { filterKey, filterOpen }
+    if (filterEditedWhileOpen || filterOverlayClosed) {
+      pendingFilterVoiceClaimRef.current = true
+    }
+    if (!pendingFilterVoiceClaimRef.current) return
+    const ta = inputRef.current as HTMLTextAreaElement | null
+    if (!ta) return
+    pendingFilterVoiceClaimRef.current = false
+    setVoiceTarget(ta, composerVoiceTargetSnapshotRef.current?.() ?? undefined)
+  }, [filterKey, sendTargetsKey, filterOpen, filterOpenByPill])
 
   // Auto-focus textarea + start voice when a bullet tap targets this chat
   useEffect(() => {
@@ -8128,7 +8152,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       style={{
         width: w,
         height: h,
-        pointerEvents: penActive ? 'none' : 'all',
+        pointerEvents: 'all',
         overflow: 'visible',
       }}
     >
@@ -8153,7 +8177,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         }}
         onPointerUp={(event) => { if (event.button === 2) allowNativeLinkContextMenu(event) }}
         onContextMenu={allowNativeLinkContextMenu}
-        className={`fleet-shape fleet-chat-shape${shape.type === MINI_CHAT_TYPE ? ' mini-chat-shape' : ''}${readabilityProfile.faint ? ' fleet-faint' : ''}${penActive ? ' fleet-pen-mode' : ''}${highlighterActive ? ' fleet-highlight-mode' : ''}`}
+        className={`fleet-shape fleet-chat-shape${shape.type === MINI_CHAT_TYPE ? ' mini-chat-shape' : ''}${readabilityProfile.faint ? ' fleet-faint' : ''}${highlighterActive ? ' fleet-highlight-mode' : ''}`}
         style={{
           ...fleetStyleVars,
           width: '100%',
@@ -8290,6 +8314,18 @@ function FleetChatInner({ shape }: { shape: any }) {
         <div
           ref={inputAreaRef}
           className={`fleet-chat-input-area${shapeDropActive ? ' fleet-chat-input-drop-active' : ''}`}
+          onPointerDown={(e) => {
+            stopEventPropagation(e)
+            const target = e.target as Element | null
+            if (!target) return
+            if (target.closest('button, a[href], select, [role="button"], input, .fleet-composer-gutter, .fleet-terminal-hover-pane, .fleet-skill-hover-pane')) return
+            const ta = inputRef.current as HTMLTextAreaElement | null
+            if (!ta) return
+            setVoiceTarget(ta, composerVoiceTargetSnapshotRef.current?.() ?? undefined)
+            if (target !== ta && !target.closest('.fleet-chat-send-hint') && document.activeElement !== ta) {
+              ta.focus()
+            }
+          }}
           style={{
             borderTop: '1px solid rgba(128, 128, 128, 0.15)',
             padding: 4,
@@ -8332,6 +8368,10 @@ function FleetChatInner({ shape }: { shape: any }) {
             sendTargets={sendTargets}
             inputRef={inputRef}
             onInterruptTier={(tier) => runInterruptTierRef.current(tier, 'rail')}
+            onActivateVoice={() => {
+              const ta = inputRef.current as HTMLTextAreaElement | null
+              if (ta) setVoiceTarget(ta, composerVoiceTargetSnapshotRef.current?.() ?? undefined)
+            }}
           />
           {deadTargetAgent && (
             <div
@@ -8594,6 +8634,7 @@ function FleetChatInner({ shape }: { shape: any }) {
               isTouchDevice={_isTouchDevice}
               draftKey={composerDraftKey}
               voiceTargetSnapshotRef={composerVoiceTargetSnapshotRef}
+              claimVoiceOnMount={claimVoiceOnMount}
               placeholder=""
               style={{
                 width: '100%',
@@ -8774,11 +8815,13 @@ function SendHint({
   sendTargets,
   inputRef,
   onInterruptTier,
+  onActivateVoice,
 }: {
   filter: [string, string][][]
   sendTargets: string[]
   inputRef: React.RefObject<HTMLTextAreaElement | null>
   onInterruptTier: (tier: number) => void
+  onActivateVoice?: () => void
 }) {
   // kind: '' (hidden) | 'empty' (no text, show target) | 'newline' | 'enter'
   const [kind, setKind] = useState<'' | 'empty' | 'newline' | 'enter'>('')
@@ -8806,9 +8849,13 @@ function SendHint({
   // display:contents and has no box. With no such ancestor the kill tier is
   // unreachable rather than guessed.
   const onPointerDown = useCallback((e: React.PointerEvent) => {
-    if (!hasTargets) return
     stopEventPropagation(e)
+    onActivateVoice?.()
     const ta = inputRef.current as HTMLTextAreaElement | null
+    if (!hasTargets) {
+      if (ta && document.activeElement !== ta) ta.focus()
+      return
+    }
     const lh = ta ? parseFloat(getComputedStyle(ta).lineHeight) : NaN
     const step = Number.isFinite(lh) && lh > 0 ? lh : 16
     const chatEl = (e.currentTarget as HTMLElement).closest('.tl-shape') as HTMLElement | null
@@ -8816,7 +8863,7 @@ function SendHint({
     const chatTop = chatRect && chatRect.height > 0 ? chatRect.top : null
     dragRef.current = { startY: e.clientY, step, tier: 0, chatTop }
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
-  }, [hasTargets, inputRef])
+  }, [hasTargets, inputRef, onActivateVoice])
 
   const onPointerMove = useCallback((e: React.PointerEvent) => {
     const d = dragRef.current
@@ -8836,15 +8883,23 @@ function SendHint({
     dragRef.current = null
     setDragTier(0)
     try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId) } catch { /* pointer already gone */ }
-    if (d.tier >= 1) onInterruptTier(d.tier)
-  }, [onInterruptTier])
+    if (d.tier >= 1) {
+      onInterruptTier(d.tier)
+      return
+    }
+    onActivateVoice?.()
+    const ta = inputRef.current as HTMLTextAreaElement | null
+    if (ta && document.activeElement !== ta) ta.focus()
+  }, [inputRef, onActivateVoice, onInterruptTier])
 
   const dragProps = hasTargets ? {
     onPointerDown,
     onPointerMove,
     onPointerUp: endDrag,
     onPointerCancel: endDrag,
-  } : {}
+  } : {
+    onPointerDown,
+  }
 
   const update = useCallback(() => {
     const el = inputRef.current as HTMLTextAreaElement | null
@@ -8897,7 +8952,7 @@ function SendHint({
   // 'empty' and 'enter' both show the target list. 'enter' prefixes the ↵ glyph; with no targets
   // it's just ↵.
   const enterPrefix = kind === 'enter' ? '↵ ' : ''
-  if (!hasTargets) return <span className="fleet-chat-send-hint">↵</span>
+  if (!hasTargets) return <span className="fleet-chat-send-hint" {...dragProps}>↵</span>
 
   const targets = sendTargets.map((t, i) => (
     <span key={t} className="send-hint-target" style={{ display: 'inline-flex', alignItems: 'center' }}>

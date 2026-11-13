@@ -491,6 +491,19 @@ export type OwnedFleetPanelCreateInput = {
   markHistoryStoppingPoint?: boolean
 }
 
+const pendingVoiceClaimShapeIds = new Set<string>()
+
+export function markPendingVoiceClaim(shapeId: string): void {
+  if (shapeId) pendingVoiceClaimShapeIds.add(String(shapeId))
+}
+
+export function consumePendingVoiceClaim(shapeId: string): boolean {
+  const key = String(shapeId)
+  if (!pendingVoiceClaimShapeIds.has(key)) return false
+  pendingVoiceClaimShapeIds.delete(key)
+  return true
+}
+
 export async function createOwnedFleetPanelShape(
   editor: Editor,
   input: OwnedFleetPanelCreateInput,
@@ -508,6 +521,9 @@ export async function createOwnedFleetPanelShape(
   // operation. Mark the main editor (undo routes there) regardless of which
   // editor this create runs on.
   if (input.markHistoryStoppingPoint !== false) markMainEditorHistoryStoppingPoint(editor)
+  if (input.type === 'fleet-chat') {
+    markPendingVoiceClaim(id as unknown as string)
+  }
   editor.createShape({
     id,
     type: input.type as any,

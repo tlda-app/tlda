@@ -68,6 +68,7 @@ export function ComposerField({
   voiceKind = 'chat',
   submitViaVoiceFinal = true,
   clearVoiceOnBlur = false,
+  claimVoiceOnMount = false,
 }: {
   sendTargets: string[]
   agentNames: Record<string, string>
@@ -101,6 +102,9 @@ export function ComposerField({
   submitViaVoiceFinal?: boolean
   /** Terminal clears its voice target on blur; chat keeps it until unmount. */
   clearVoiceOnBlur?: boolean
+  /** Explicit user-initiated composer creation/pinning claims the voice target
+   *  even when another composer is already mounted or voice was in <nowhere>. */
+  claimVoiceOnMount?: boolean
 }) {
   const localRef = useRef<HTMLTextAreaElement>(null)
   const inputRef = externalRef ?? localRef
@@ -158,9 +162,17 @@ export function ComposerField({
     voiceTargetSnapshotRef.current = () => voiceTargetRef.current
   }
   const sendTargetsKey = sendTargets.join('\u0000')
+  const claimedVoiceOnMountRef = useRef(false)
   useEffect(() => {
     const ta = inputRef.current
     if (!ta) return
+    if (claimVoiceOnMount && !claimedVoiceOnMountRef.current) {
+      claimedVoiceOnMountRef.current = true
+      if (!isVoiceAccumulatorActive?.()) {
+        setVoiceTarget(ta, voiceTargetRef.current)
+        return
+      }
+    }
     if (getActiveVoiceTextarea?.() === ta) {
       setVoiceTarget(ta, voiceTargetRef.current)
       return
@@ -168,7 +180,7 @@ export function ComposerField({
     if (voiceKind === 'chat' && (recording || isRecording()) && !hasActiveVoiceTarget?.() && !isVoiceAccumulatorActive?.()) {
       setVoiceTarget(ta, voiceTargetRef.current)
     }
-  }, [voiceKind, recording, sendTargetsKey, agentNames, inputRef])
+  }, [claimVoiceOnMount, voiceKind, recording, sendTargetsKey, agentNames, inputRef])
 
   /** Persist what is in the field right now. Called from every path that changes
    *  `.value`, including the ones that bypass the input event (Escape, history). */

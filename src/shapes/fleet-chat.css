@@ -3951,11 +3951,6 @@ a[data-doc-url][data-link-state="unavailable"],
   pointer-events: auto !important;
 }
 
-.fleet-pen-mode,
-.fleet-pen-mode * {
-  pointer-events: none !important;
-}
-
 /* With the highlighter open, a stylus drag across words selects them. The log's
    pan-y would hand that drag to the browser as a scroll, so no mark is made.
    This rule (0,2,0) outranks `.fleet-chat-log { touch-action: pan-y }` (0,1,0);

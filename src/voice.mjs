@@ -1640,6 +1640,8 @@ function vtail(s, n = 48) {
 
 let _pendingVoiceInterim = ''
 let _lastUserEditAt = 0
+let _lastVoiceRetargetTextarea = null
+let _lastVoiceRetargetAt = 0
 const DEEPGRAM_EDIT_SUPPRESS_MS = 450
 
 function enterEdit(trigger = 'unknown') {
@@ -1766,6 +1768,10 @@ export function setVoiceTarget(textarea, targetHandle) {
   // while that target, a voice note's accumulator included, still exists.
   if (_accumulator || textarea !== _activeTextarea || sameTextareaTargetSwitch) showPendingTrickleWords()
   _accumulator = null
+  if (textarea !== _activeTextarea || sameTextareaTargetSwitch || _state !== 'speech') {
+    _lastVoiceRetargetTextarea = textarea || null
+    _lastVoiceRetargetAt = Date.now()
+  }
   if (textarea !== _activeTextarea || sameTextareaTargetSwitch) {
     const wasRecording = _recording
     vlog(sameTextareaTargetSwitch ? 'setVoiceTarget: switching recipient on active textarea' : 'setVoiceTarget: switching chat', {
@@ -1786,12 +1792,13 @@ export function setVoiceTarget(textarea, targetHandle) {
       }
     }
     _state = 'edit'
+    _lastUserEditAt = 0
     advanceSpeechEpoch('retarget')
     _left = _interim = _right = ''
     _span = null
     if (_backend === 'deepgram') {
       // The bridge was told the new epoch by advanceSpeechEpoch() above.
-      resetDeepgramTextState({ ignoreUntilUtteranceEnd: true })
+      resetDeepgramTextState()
     } else if (wasRecording && _recognition) {
       // Browser callbacks belong to the old target's epoch. Retire that
       // recognizer so onend starts one for the new target; otherwise every
@@ -1800,7 +1807,21 @@ export function setVoiceTarget(textarea, targetHandle) {
       _recognition.stop()
     }
     if (textarea && textarea !== _activeTextarea) {
-      const onEdit = (event) => { if (!_filling) enterEdit(event || 'unknown') }
+      const onEdit = (event) => {
+        if (_filling) return
+        if (
+          event &&
+          typeof event === 'object' &&
+          event.type === 'click' &&
+          _lastVoiceRetargetTextarea === textarea &&
+          Date.now() - _lastVoiceRetargetAt < 1000
+        ) {
+          _lastVoiceRetargetTextarea = null
+          _lastVoiceRetargetAt = 0
+          return
+        }
+        enterEdit(event || 'unknown')
+      }
       const onKeydown = (e) => {
         if (_filling) return
         if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key)) {
@@ -1840,6 +1861,8 @@ export function clearVoiceTarget(textarea) {
     _activeTargetHandle = null
     _activeTargetTargetsKey = ''
     _activeTargetHasTargetsKey = false
+    _lastVoiceRetargetTextarea = null
+    _lastVoiceRetargetAt = 0
     // Keep recording; just refresh the HUD to the targetless label.
     if (_recording) showRecordingHud()
     emitVoiceTargetChange()
@@ -3691,7 +3714,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
         advanceSpeechEpoch('switch-chat command')
         _left = _interim = _right = ''
         _span = null
-        resetDeepgramTextState({ ignoreUntilUtteranceEnd: true })
+        resetDeepgramTextState()
         setTimeout(() => { if (_recording) showRecordingHud() }, 1600)
         return
       }
@@ -4838,6 +4861,7 @@ export const __test = {
       right: _right,
       spanOpen: !!_span,
       submittedCarryArmed: !!_dgCarriedSubmittedText,
+      dgIgnoreUntilUtteranceEnd: !!_dgIgnoreUntilUtteranceEnd,
       activeTextarea: _activeTextarea,
       activeTargetTargets: activeSendTargets(),
       targetLabel: targetLabel(),
@@ -4860,6 +4884,8 @@ export const __test = {
     _voiceDumping = false
     _speechEpoch = 0
     _lastUserEditAt = 0
+    _lastVoiceRetargetTextarea = null
+    _lastVoiceRetargetAt = 0
     _deepgramWs = null
     _deepgramRelayConnected = false
     _deepgramRecognizerRelay = null

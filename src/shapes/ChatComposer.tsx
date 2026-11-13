@@ -34,6 +34,7 @@ export function ChatComposer({
   draftKey,
   voiceTargetSnapshotRef,
   onAlternateSend,
+  claimVoiceOnMount = false,
 }: {
   sendTargets: string[]
   agentNames: Record<string, string>
@@ -53,6 +54,7 @@ export function ChatComposer({
   draftKey?: string
   voiceTargetSnapshotRef?: React.MutableRefObject<(() => VoiceTargetHandle) | null>
   onAlternateSend?: ComposerSend
+  claimVoiceOnMount?: boolean
 }) {
   return (
     <ComposerField
@@ -76,6 +78,7 @@ export function ChatComposer({
       voiceKind="chat"
       submitViaVoiceFinal
       clearVoiceOnBlur={false}
+      claimVoiceOnMount={claimVoiceOnMount}
     />
   )
 }

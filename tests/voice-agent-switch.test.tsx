@@ -327,3 +327,123 @@ test('in-place sendTargets switch on an active composer updates live voiceTarget
     closeNewMessagePorts(handlesBefore)
   }
 })
+
+test('tapping another composer while recording (pointerdown + trailing click) switches voice without dropping the next transcript or arming utterance_end guard, and explicit claimVoiceOnMount claims voice even over an existing panel or <nowhere>', async () => {
+  const handlesBefore = new Set(activeHandles())
+  const dom = installBrowserGlobals()
+  Object.assign(globalThis, { WebSocket: InertSocket })
+  const fs = await import('node:fs')
+  const React = await import('react')
+  Object.assign(globalThis, { React })
+  const { act, createElement } = React
+  const { createRoot } = await import('react-dom/client')
+  const { ChatComposer } = await import('../src/shapes/ChatComposer')
+  const { markPendingVoiceClaim, consumePendingVoiceClaim } = await import('../src/shapes/fleet-utils')
+  const voice = await import('../src/voice.mjs')
+  const { __test, getActiveVoiceTextarea, enterVoiceSink } = voice
+
+  const root = createRoot(document.getElementById('root')!)
+  try {
+    __test.resetForVoiceTest()
+    __test.forceDeepgram()
+    __test.setRecording(true)
+    const ws = new InertSocket()
+    __test.setRelaySocket(ws)
+
+    // 1. Mount two composers (alpha and bravo); alpha claims targetless recording initially.
+    await act(async () => {
+      root.render(createElement('div', null,
+        createElement(ChatComposer, {
+          key: 'chat:alpha',
+          sendTargets: ['fleet:agent-a'],
+          agentNames: { 'fleet:agent-a': 'alpha-agent' },
+          draftKey: 'chat:alpha',
+          isTouchDevice: true,
+          onSend: () => true,
+        }),
+        createElement(ChatComposer, {
+          key: 'chat:bravo',
+          sendTargets: ['fleet:agent-b'],
+          agentNames: { 'fleet:agent-b': 'bravo-agent' },
+          draftKey: 'chat:bravo',
+          isTouchDevice: true,
+          onSend: () => true,
+        }),
+      ))
+    })
+
+    const [taA, taB] = Array.from(document.querySelectorAll('textarea'))
+    assert.equal(getActiveVoiceTextarea(), taA)
+    assert.equal(__test.state().targetLabel, 'alpha-agent')
+
+    // 2. Simulate real browser tap on bravo's textarea: pointerdown followed immediately by click.
+    taB.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }))
+    taB.dispatchEvent(new dom.window.Event('click', { bubbles: true }))
+
+    assert.equal(getActiveVoiceTextarea(), taB, 'tapping bravo textarea switches active voice target')
+    assert.equal(__test.state().targetLabel, 'bravo-agent')
+    assert.equal(
+      __test.state().dgIgnoreUntilUtteranceEnd,
+      false,
+      'retargeting must not arm _dgIgnoreUntilUtteranceEnd without submittedText',
+    )
+
+    // 3. Immediately speak into bravo within <450ms of the tap's trailing click:
+    //    must NOT be dropped as "DROPPED transcript (user editing)"!
+    const epochB = __test.state().speechEpoch
+    __test.deepgramMessage({ type: 'transcript', epoch: epochB, text: 'hello bravo immediately after tap', is_final: false })
+    assert.equal(taB.value, 'hello', 'interim immediately after tap must not be suppressed by trailing click')
+    __test.deepgramMessage({ type: 'transcript', epoch: epochB, text: 'hello bravo immediately after tap', is_final: true, speech_final: true })
+    assert.equal(taB.value, 'hello bravo immediately after tap', 'final transcript must land in bravo composer')
+
+    // 4. User spawns a new chat panel (markPendingVoiceClaim -> consumePendingVoiceClaim -> claimVoiceOnMount=true)
+    //    while voice is in <nowhere> (or while another composer is active): the new panel MUST claim voice!
+    enterVoiceSink()
+    assert.equal(__test.state().targetLabel, '<nowhere>')
+    markPendingVoiceClaim('shape:new-chat')
+    const shouldClaim = consumePendingVoiceClaim('shape:new-chat')
+    assert.equal(shouldClaim, true)
+    assert.equal(consumePendingVoiceClaim('shape:new-chat'), false, 'pending voice claim is consumed once')
+
+    await act(async () => {
+      root.render(createElement('div', null,
+        createElement(ChatComposer, {
+          key: 'chat:alpha',
+          sendTargets: ['fleet:agent-a'],
+          agentNames: { 'fleet:agent-a': 'alpha-agent' },
+          draftKey: 'chat:alpha',
+          isTouchDevice: true,
+          onSend: () => true,
+        }),
+        createElement(ChatComposer, {
+          key: 'chat:new',
+          sendTargets: ['fleet:agent-c'],
+          agentNames: { 'fleet:agent-c': 'charlie-agent' },
+          draftKey: 'chat:new',
+          isTouchDevice: true,
+          claimVoiceOnMount: shouldClaim,
+          onSend: () => true,
+        }),
+      ))
+    })
+
+    const textareas = Array.from(document.querySelectorAll('textarea'))
+    const taC = textareas[1]!
+    assert.equal(getActiveVoiceTextarea(), taC, 'user-spawned chat composer with claimVoiceOnMount must claim voice even from <nowhere>')
+    assert.equal(__test.state().targetLabel, 'charlie-agent')
+
+    // 5. Verify draw tool (Pencil) no longer disables pointer-events on FleetChatShape or HUD chat panels.
+    const chatShapeSource = fs.readFileSync(new URL('../src/shapes/FleetChatShape.tsx', import.meta.url), 'utf8')
+    const hudCssSource = fs.readFileSync(new URL('../src/overlays/FleetHUD.css', import.meta.url), 'utf8')
+    const chatCssSource = fs.readFileSync(new URL('../src/shapes/fleet-chat.css', import.meta.url), 'utf8')
+    assert.doesNotMatch(chatShapeSource, /fleet-pen-mode/, 'FleetChatShape must not apply fleet-pen-mode pointer-events: none')
+    assert.doesNotMatch(hudCssSource, /fleet-pen-mode/, 'FleetHUD.css must not disable pointer-events in draw mode')
+    assert.doesNotMatch(chatCssSource, /fleet-pen-mode/, 'fleet-chat.css must not disable pointer-events in draw mode')
+    assert.match(chatShapeSource, /CHAT_CONTROL_SELECTOR = '[^']*\.fleet-chat-input-area'/, 'CHAT_CONTROL_SELECTOR must protect .fleet-chat-input-area from canvas tool capture')
+  } finally {
+    __test.setRecording(false)
+    await act(async () => root.unmount())
+    dom.window.close()
+    closeNewMessagePorts(handlesBefore)
+  }
+})

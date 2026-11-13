@@ -104,13 +104,6 @@ body.fleet-hud-open .fleet-hud-wrap {
 .fleet-hud-wrap .clip-panel-fullvp .tl-shape[data-shape-type="fleet-report-artifact"] * {
   pointer-events: auto !important;
 }
-/* With the draw tool active a fleet shape marked fleet-pen-mode lets the pen
-   write through it. The rule above is more specific than .fleet-pen-mode in
-   fleet-chat.css, so without this one the class has no effect in the HUD. */
-.fleet-hud-wrap .clip-panel-fullvp .tl-shape .fleet-pen-mode,
-.fleet-hud-wrap .clip-panel-fullvp .tl-shape .fleet-pen-mode * {
-  pointer-events: none !important;
-}
 /* A docview with a stroke tool out keeps its panel hit-testable so the stroke
    reaches the panel's own viewport — but its pan/wheel capture layer must
    still step aside, as its inline style asks. The blanket auto above would
