@@ -1,0 +1,134 @@
+/**
+ * Scrolling up asks for older history once per arrival at the top: the latch
+ * that stops a request storm resets when the first rendered row changes. A page
+ * holding only events the panel does not render (agent diagnostics in a human
+ * reader's chat, quiet DM traffic) changes no rendered row, so the latch stayed
+ * set and a reader at the top could never ask for anything older again.
+ *
+ * The buffer's boundary moves whatever renders. This test holds the rendered
+ * rows fixed, moves the boundary as an older page would, and counts requests.
+ */
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import test from 'node:test'
+
+// The component imports its stylesheet the way the bundler expects. Node has
+// no loader for that, so stand one in: the test is about the rendered DOM,
+// not the styling, and without this the import fails before any assertion.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    // AnchoredChatList never touches the terminal; its module graph imports
+    // xterm, whose node subpath exports nothing usable here. Stand in a stub
+    // so the import succeeds and the list under test is the real one.
+    if (specifier === 'xterm') {
+      return {
+        url: 'data:text/javascript,export class Terminal {}',
+        shortCircuit: true,
+      }
+    }
+    return nextResolve(specifier, context)
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {}' }
+    return nextLoad(url, context)
+  },
+})
+
+const ESTIMATE = 80
+const VIEWPORT_H = 600
+
+test('an older page that renders nothing new still lets a reader at the top ask for more', async () => {
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://tlda.test/', pretendToBeVisual: true })
+  ;(dom.window as any).__TLDA_CONFIG__ = {
+    name: 'testing',
+    database: { http: 'https://tlda.test', ws: 'wss://tlda.test' },
+    store: { http: 'https://tlda.test', ws: 'wss://tlda.test' },
+    licenseKey: '',
+  }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    location: dom.window.location,
+    Event: dom.window.Event,
+    Blob: dom.window.Blob,
+    MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { userAgent: 'Mozilla/5.0 Chrome/125 Safari/537.36', maxTouchPoints: 0, sendBeacon: () => true },
+  })
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: dom.window.localStorage })
+  const realSetInterval = globalThis.setInterval
+  globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+    const timer = realSetInterval(...args)
+    ;(timer as any).unref?.()
+    return timer
+  }) as typeof setInterval
+
+  // Few short rows: the list is shorter than the viewport, so the mount lands
+  // at the top and the first request fires there.
+  const items = Array.from({ length: 4 }, (_, i) => ({ key: `r${i}` }))
+  Object.defineProperty(dom.window.Element.prototype, 'getBoundingClientRect', {
+    configurable: true,
+    value(this: Element) {
+      const h = this.getAttribute?.('data-chat-item-key') ? 26 : 0
+      return { x: 0, y: 0, top: 0, left: 0, bottom: h, right: 400, width: 400, height: h, toJSON: () => ({}) }
+    },
+  })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'clientHeight', {
+    configurable: true,
+    get(this: HTMLElement) { return this.classList?.contains('fleet-chat-log-anchored') ? VIEWPORT_H : 0 },
+  })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetHeight', {
+    configurable: true,
+    get(this: HTMLElement) { return this.getAttribute?.('data-chat-item-key') ? 26 : 0 },
+  })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetTop', {
+    configurable: true,
+    get(this: HTMLElement) {
+      const at = items.findIndex(item => item.key === this.getAttribute?.('data-chat-item-key'))
+      return at < 0 ? 0 : at * 26
+    },
+  })
+
+  const React = await import('react')
+  ;(globalThis as any).React = React
+  const { act, createElement } = React
+  const { createRoot } = await import('react-dom/client')
+  const { AnchoredChatList } = await import('../src/shapes/FleetChatShape.tsx')
+
+  const requests: number[] = []
+  const props = (historyBoundary: string) => ({
+    items,
+    resetKey: 'history-latch-test',
+    renderItem: (item: { key: string }) => createElement('div', null, item.key),
+    onStartReached: (window: number) => { requests.push(window); return true },
+    initialHistoryWindow: 5,
+    historyBoundary,
+  })
+  const root = createRoot(document.getElementById('root')!)
+  await act(async () => { root.render(createElement(AnchoredChatList as any, props('2026-11-13T10:00:00.000Z'))) })
+  // The list is shorter than the panel, so the reader sits at the hard top,
+  // where a further upward gesture moves nothing and re-evaluates nothing.
+  const afterMount = requests.length
+
+  // An older page arrives holding only unrendered events: same rows, older boundary.
+  await act(async () => { root.render(createElement(AnchoredChatList as any, props('2026-11-13T09:00:00.000Z'))) })
+  assert.equal(requests.length, afterMount + 1, 'the arrival of an older page lets the reader at the top ask for the next one')
+
+  // And again for the page after that: each older page re-arms exactly once.
+  await act(async () => { root.render(createElement(AnchoredChatList as any, props('2026-11-13T08:00:00.000Z'))) })
+  assert.equal(requests.length, afterMount + 2, 'every older page re-arms the request')
+
+  // A rerender with the boundary unchanged asks for nothing: no request storm.
+  await act(async () => { root.render(createElement(AnchoredChatList as any, props('2026-11-13T08:00:00.000Z'))) })
+  assert.equal(requests.length, afterMount + 2, 'an unchanged boundary does not ask again')
+
+  await act(async () => root.unmount())
+})

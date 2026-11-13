@@ -2608,6 +2608,9 @@ type AnchoredChatListProps<T extends AnchoredChatItem> = {
   renderItem: (item: T) => React.ReactNode
   onStartReached?: (window: number) => boolean
   initialHistoryWindow?: number
+  // Where the held scrollback ends (the oldest event the buffer holds, whether
+  // or not it renders). A change means an older page arrived.
+  historyBoundary?: string | null
   onTailModeChange?: (followingTail: boolean, detail: Record<string, unknown>) => void
   onAtBottomChange?: (atBottom: boolean) => void
   setScroller?: (el: HTMLDivElement | null) => void
@@ -2632,6 +2635,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   renderItem,
   onStartReached,
   initialHistoryWindow = CHAT_FIRST_PAGE,
+  historyBoundary = null,
   onTailModeChange,
   onAtBottomChange,
   setScroller,
@@ -2768,6 +2772,27 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     onTailModeChange?.(next, getDetail())
   }, [onTailModeChange])
 
+  // Keep one rendered viewport ahead of the reader. Event count cannot tell
+  // us how much scroll distance a page bought, so each prepended page is
+  // measured here; a short page triggers another request with a doubled
+  // window, while clearing the floor resets the next guess to the normal page.
+  const prefetchEarlierHistory = useCallback((top: number) => {
+    const prefetching = shouldPrefetchEarlierChatHistory({ top, viewportHeight })
+    if (!prefetching) {
+      didStartReachRef.current = false
+      earlierHistoryWindowRef.current = initialHistoryWindow
+    }
+    if (prefetching && !didStartReachRef.current) {
+      didStartReachRef.current = true
+      if (onStartReached?.(earlierHistoryWindowRef.current)) {
+        earlierHistoryWindowRef.current = nextEarlierChatHistoryWindow(
+          earlierHistoryWindowRef.current,
+          initialHistoryWindow,
+        )
+      }
+    }
+  }, [initialHistoryWindow, onStartReached, viewportHeight])
+
   const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean, gestureDown?: boolean, gestureUp?: boolean, pinDown?: boolean }) => {
     const prevTop = modelTopRef.current
     // pinDown is the commit-effect's arrival pin: following holds the
@@ -2860,26 +2885,23 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       if (engageEvt) emitChatScrollDetector('tail-engage-failure', { ...engageEvt, tailEpsPx: tailEpsRef.current })
     }
     onAtBottomChange?.(atBottom)
-    // Keep one rendered viewport ahead of the reader. Event count cannot tell
-    // us how much scroll distance a page bought, so each prepended page is
-    // measured here; a short page triggers another request with a doubled
-    // window, while clearing the floor resets the next guess to the normal page.
-    const prefetching = shouldPrefetchEarlierChatHistory({ top, viewportHeight })
-    if (!prefetching) {
-      didStartReachRef.current = false
-      earlierHistoryWindowRef.current = initialHistoryWindow
-    }
-    if (prefetching && !didStartReachRef.current) {
-      didStartReachRef.current = true
-      if (onStartReached?.(earlierHistoryWindowRef.current)) {
-        earlierHistoryWindowRef.current = nextEarlierChatHistoryWindow(
-          earlierHistoryWindowRef.current,
-          initialHistoryWindow,
-        )
-      }
-    }
+    prefetchEarlierHistory(top)
     setScrollVersion(version => version + 1)
-  }, [clampTop, emitChatScrollDetector, engageWatcher, initialHistoryWindow, onAtBottomChange, onStartReached, reversalDetector, scrollSnapshot, setTailMode, tailTop, viewportHeight])
+  }, [clampTop, emitChatScrollDetector, engageWatcher, onAtBottomChange, prefetchEarlierHistory, reversalDetector, scrollSnapshot, setTailMode, tailTop, viewportHeight])
+
+  // An older page re-arms the request. The latch above also resets when the
+  // first rendered row changes, but a page can hold only events the panel
+  // does not render (agent diagnostics in a human's chat, quiet DM traffic):
+  // the rows stay the same, the latch stayed set, and a reader at the top could
+  // never ask for anything older again. The boundary moves whatever renders.
+  const previousHistoryBoundaryRef = useRef(historyBoundary)
+  useEffect(() => {
+    const previous = previousHistoryBoundaryRef.current
+    previousHistoryBoundaryRef.current = historyBoundary
+    if (!previous || !historyBoundary || previous === historyBoundary) return
+    didStartReachRef.current = false
+    prefetchEarlierHistory(modelTopRef.current)
+  }, [historyBoundary, prefetchEarlierHistory])
 
   const recenterSensor = useCallback((el: HTMLDivElement) => {
     sensorTopRef.current = ANCHORED_SENSOR_MID
@@ -3829,6 +3851,8 @@ function FleetChatInner({ shape }: { shape: any }) {
   const liveEvents = useFleetEvents(dnfFilter, frameId, chatEventBufferKey)
   const liveEventsRef = useRef(liveEvents)
   useLayoutEffect(() => { liveEventsRef.current = liveEvents }, [liveEvents])
+  // Read off the same buffer the older-page request reads its boundary from.
+  const historyBoundary = useMemo(() => oldestBufferedEventTimestamp(chatEventBufferKey), [liveEvents, chatEventBufferKey])
   // A sender or recipient the tab does not hold would show as a bare ID; fetch it.
   useEffect(() => {
     const ids: string[] = []
@@ -8268,6 +8292,7 @@ function FleetChatInner({ shape }: { shape: any }) {
                 style={{ flex: 1, minHeight: 0 }}
                 setScroller={setAnchoredChatScroller}
                 initialHistoryWindow={CHAT_FIRST_PAGE}
+                historyBoundary={historyBoundary}
                 onStartReached={(window) => {
                   if (!chatEventBufferKey) return false
                   return requestEarlierChatHistory(
